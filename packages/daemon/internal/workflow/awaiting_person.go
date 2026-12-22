@@ -15,24 +15,33 @@ import (
 // Unresumable is the one rule for whether a root that waits on a person, holding the admission
 // slot it took when the daemon started it, may run again in its own architect session: it
 // returns why it may not, or "" when it may.
-// Its hand-over label gone, or its leaving the workflow, ends that, and so does a Dispatch claim
-// held by a person or by a session outside its tree, which owns the issue instead; the daemon's own
-// session and a session of its tree are legitimate holders. The daemon's own session is the
-// session of project, the daemon's own Dispatch project (dispatch.DaemonSession). A session of its
-// tree is one a claim of the tree names now or one it left behind (record.Store.SessionOfTree),
-// the read the claim release executor judges a holder by: the daemon queued a left session's claim
-// release when it left the session, so the root keeps its row until that release takes the claim,
-// rather than being removed for a claim of its own tree's.
+// Its leaving the workflow ends that, and so does a Dispatch claim held by a person or by a session
+// outside its tree, which owns the issue instead; Dispatch's backlog of it, itself or through an
+// ancestor, holds it until an explicit todo. The daemon's own session and a session of its tree are
+// legitimate claim holders. The daemon's own session
+// is the session of project, the daemon's own Dispatch project (dispatch.DaemonSession). A session
+// of its tree is one a claim of the tree names now or one it left behind
+// (record.Store.SessionOfTree), the read the claim release executor judges a holder by: the daemon
+// queued a left session's claim release when it left the session, so the root keeps its row until
+// that release takes the claim, rather than being removed for a claim of its own tree's.
 // The claim is the one the daemon's mirror of Dispatch's issues shows (record.Store.DispatchClaim).
 // ReconcileAwaiting keeps a root it answers no for at admitted, where it holds its slot unless it
 // waits on another issue (blockers.waitsOf), and admission removes an awaiting root, and skips an
-// answered one, that it answers no for.
+// answered one, that it answers no for, once it wants agents (admit's awaitingUnresumable).
+//
+// The legion label is not read (R36 of dispatch://INFRA-3570/spec). Dispatch moves an issue whose
+// label a person or the project's controller takes off to backlog in the same write, so the
+// label's removal stops the root as any backlog does and keeps it in the workflow: while Dispatch
+// shows it in backlog it wants no agents (record.WantsAgents), and admission releases nothing of
+// it. An explicit todo then restores its same run, with the label or without it: the root returns
+// to its wait through the line (record.LineReturning). Only a first admission needs the label
+// (record.QueuedRoot), and a root waiting on a person has had its own.
 func Unresumable(ctx context.Context, store record.Store, tx pgx.Tx, project string, issue record.Issue) (string, error) {
 	switch {
-	case !issue.HandedOver:
-		return "the legion label was removed", nil
-	case issue.Lingers() || !record.WantsAgents(issue):
+	case issue.Lingers() || !record.InWorkflow(issue):
 		return "it left the workflow", nil
+	case issue.WantsBacklogStop():
+		return "Dispatch stops it in backlog, itself or through an ancestor", nil
 	}
 	claimedBy, err := store.DispatchClaim(ctx, tx, issue.Key)
 	if err != nil || claimedBy == "" {

@@ -3615,8 +3615,8 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			}
 			if candidate.Kind == record.LineAnswered {
 				// The root's tree already runs: only a reason it may not resume in its own
-				// session holds it here (its label gone, a foreign Dispatch claim), which
-				// releaseUnslotted takes out of the workflow on this same pass. Its links hold
+				// session holds it here (a foreign Dispatch claim), which releaseUnslotted takes
+				// out of the workflow on this same pass. Its links hold
 				// nothing here: a root waiting on a person keeps its row through a wait
 				// (blockers.waitsOf).
 				reason, err := workflow.Unresumable(ctx, a.store, tx, a.project, issue)
@@ -4238,8 +4238,8 @@ func (a *Admission) unslotted(issue record.Issue, live map[string]struct{}, wait
 // leaving todo takes a waiting root out (workflow's LeaveUnslotted): no tree of it is open and
 // none will be opened again, so nothing would ever start it while its record went on saying its
 // tree runs. A conventional unslotted root belongs to no live tree (unslotted); an
-// awaiting-person root is live by design, and leaves only when its hand-over label or its current
-// Dispatch claim makes a resume unsafe (workflow's Unresumable). Legion starts nothing for
+// awaiting-person root is live by design, and leaves only when its current Dispatch claim makes a
+// resume unsafe (workflow's Unresumable). Legion starts nothing for
 // either — it is someone else's work now, or a person's move to make — and tells nobody: the
 // controller re-admits nothing for it. The log line names why it left. A key Reconcile holds is
 // left for release to apply first, when respectHolds is set. It reports whether it released any.
@@ -4277,8 +4277,11 @@ func (a *Admission) releaseUnslotted(ctx context.Context, tx pgx.Tx, issues []re
 // awaitingUnresumable returns why an awaiting root of this project may not resume (workflow's
 // Unresumable, the one rule ReconcileAwaiting also asks) and whether this pass must remove it. It
 // asks nothing of the slots because a row answers none of what it asks: the question is whether
-// this root may come back at all, which its label and its Dispatch claim decide, and the root
-// keeps its row through the whole wait either way (record.KeepsSlot).
+// this root may come back at all, which its Dispatch claim decides, and the root keeps its row
+// through the whole wait either way (record.KeepsSlot). A root Dispatch stops in backlog wants no
+// agents and is asked nothing: the backlog, the label's removal among its causes, holds it until
+// an explicit todo, which returns it to its wait with the label or without it (workflow's
+// Unresumable says why).
 func (a *Admission) awaitingUnresumable(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, bool, error) {
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) || issue.Lingers() || !record.WantsAgents(issue) || !issue.AwaitingPerson() {
 		return "", false, nil
