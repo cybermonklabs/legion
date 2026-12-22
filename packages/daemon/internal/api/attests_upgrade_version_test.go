@@ -100,6 +100,16 @@ func TestRegisterPlanKeepsBackfilledAttestsAcrossVersions(t *testing.T) {
 			} else if tc.explicit {
 				wantTargets, wantFromNeeds = []string{}, false
 			}
+			// register_plan answers each task's list as the store keeps it, so a block that omits
+			// attests is answered with the filled list it carries, not with none.
+			if answer.Code == http.StatusOK {
+				var response PlanRegisterResponse
+				decodeInto(t, answer, &response)
+				i := slices.IndexFunc(response.Plan.Tasks, func(task RegisteredTask) bool { return task.ID == "c" })
+				if i < 0 || response.Plan.Tasks[i].Attests == nil || !slices.Equal(*response.Plan.Tasks[i].Attests, wantTargets) {
+					t.Fatalf("register_plan answered c with attests %+v, want %#v", response.Plan.Tasks, wantTargets)
+				}
+			}
 			after := w.storedPlan(t)
 			row, ok = after.TaskOf("c")
 			if !ok || after.Version.Version != wantVersion || row.Attests == nil || !slices.Equal(row.Attests, wantTargets) {

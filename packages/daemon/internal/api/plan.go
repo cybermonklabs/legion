@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -223,13 +224,22 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		intake.PlanGiven{Issue: req.Issue, Generation: generation, Plan: given, GivenBy: grant.Claim, Held: held, Adopting: adopting}) {
 		return
 	}
-	running, added, err := s.takenAt(r.Context(), req.Issue, generation, artifactID, req.Version)
+	running, added, filled, err := s.takenAt(r.Context(), req.Issue, generation, artifactID, req.Version)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf(
 			"Legion took version %d of the plan, but could not read what it added and where its tasks stand; give register_plan the same version again to read them", req.Version))
 		return
 	}
-	s.writeAnswer(w, r, AnswerPlanRegister, http.StatusOK, PlanRegisterResponse{Plan: registeredPlan(given, running, added)})
+	// A block that omits attests keeps the list the upgrade filled (record.PlanTask.AttestsFromNeeds),
+	// which the document does not hold, so the answer reads that list from the store.
+	answered := given
+	answered.Tasks = slices.Clone(given.Tasks)
+	for i, task := range answered.Tasks {
+		if list, ok := filled[task.ID]; ok && task.Attests == nil {
+			answered.Tasks[i].Attests = list
+		}
+	}
+	s.writeAnswer(w, r, AnswerPlanRegister, http.StatusOK, PlanRegisterResponse{Plan: registeredPlan(answered, running, added)})
 }
 
 // heldAt is the plan in force of issue at generation as register_plan reads it before the fact
@@ -281,13 +291,15 @@ func (s *server) versionInForce(ctx context.Context, issue string, generation ui
 		})
 }
 
-// takenAt reads running tasks and the tasks added by a plan version in one snapshot.
-func (s *server) takenAt(ctx context.Context, issue string, generation uint64, artifactID string, version int) ([]record.RunningStep, []string, error) {
+// takenAt reads, in one snapshot, the running tasks, the tasks added by a plan version, and each
+// task of that version whose stored attests list the upgrade filled from its needs.
+func (s *server) takenAt(ctx context.Context, issue string, generation uint64, artifactID string, version int) ([]record.RunningStep, []string, map[string][]string, error) {
 	if s.pool == nil || s.records == nil {
-		return nil, nil, errors.New("record dependencies are unavailable")
+		return nil, nil, nil, errors.New("record dependencies are unavailable")
 	}
 	var running []record.RunningStep
 	var added []string
+	var filled map[string][]string
 	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if added, err = s.records.PlanAdded(ctx, tx, issue, generation, artifactID, version); err != nil {
@@ -297,10 +309,20 @@ func (s *server) takenAt(ctx context.Context, issue string, generation uint64, a
 		if err != nil || stored == nil {
 			return err
 		}
+		if stored.Version.ArtifactID == artifactID && stored.Version.Version == version {
+			for _, task := range stored.Tasks {
+				if task.AttestsFromNeeds {
+					if filled == nil {
+						filled = map[string][]string{}
+					}
+					filled[task.Task] = task.Attests
+				}
+			}
+		}
 		running, err = stored.Running()
 		return err
 	})
-	return running, added, err
+	return running, added, filled, err
 }
 
 // planOwner authorizes register_plan for an architect of the issue's tree, and answers the
