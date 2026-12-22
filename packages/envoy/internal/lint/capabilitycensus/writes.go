@@ -21,10 +21,10 @@ import (
 // (TestEveryReadOfACapabilityCheckRunsInOneReadOnlyTransaction), that POST
 // /api/v2/me/capability-checks writes nothing. It starts at the route's handler and at every
 // judge: judgeStep, each judge declareCapabilityJudge names and each read of a body's targets
-// declareStepBodyTargets names. It follows every call, a go and a deferred one among them, the
-// functions a call is handed and the literals a body declares, and it enters every census stop,
-// since a stop excuses a refusal and not a write. A call through a value of a judge's type reaches
-// every judge, and one of a body-target read's type every read.
+// its readsBodyTargets option gives. It follows every call, a go and a deferred one among them,
+// the functions a call is handed and the literals a body declares, and it enters every census
+// stop, since a stop excuses a refusal and not a write. A call through a value of a judge's type
+// reaches every judge, and one of a body-target read's type every read.
 //
 // The route's transaction is the variable the handler's read-only BeginTx answers, followed down
 // each call that hands it to a parameter. A statement sent there passes whatever it writes:
@@ -67,12 +67,11 @@ import (
 const (
 	checkWrites = "writes"
 	// capabilityRoute is the route whose handler the walk starts at, as the route table names it.
-	capabilityRoute            = "POST /api/v2/me/capability-checks"
-	bodyTargetsDeclarationName = "api.declareStepBodyTargets"
-	// judgesVar and bodyTargetsVar are package api's maps of the declared judges and the declared
-	// body-target reads: a call through a value of either's element type runs one of them.
-	judgesVar      = "capabilityJudges"
-	bodyTargetsVar = "stepBodyTargets"
+	capabilityRoute = "POST /api/v2/me/capability-checks"
+	// judgeFuncType and bodyReadType are package api's types of a judge and of a read of a body's
+	// targets: a call through a value of either runs each one declareCapabilityJudge gives.
+	judgeFuncType  = "capabilityJudge"
+	bodyReadType   = "stepBodyTargetRead"
 	depsType       = "Deps"
 	docsPath       = report.ModulePath + "/internal/dispatch/docs"
 	graphstorePath = report.ModulePath + "/internal/dispatch/graphstore"
@@ -227,8 +226,8 @@ type writesWalk struct {
 	// tx is the variable the handler's read-only BeginTx answers, and begin that call.
 	tx    *types.Var
 	begin *ast.CallExpr
-	// judgeType and readType are the element types of judgesVar and bodyTargetsVar; judges and
-	// reads the functions declared there.
+	// judgeType and readType are package api's types capabilityJudge and stepBodyTargetRead;
+	// judges and reads the functions of those types declareCapabilityJudge gives.
 	judgeType, readType types.Type
 	judges, reads       []*node
 	// reached is each function the walk ran, and judged each one a judge's walk ran.
@@ -282,12 +281,10 @@ func (c *checker) writes(r *run, table Census, judges map[string]judge) []findin
 		w.findings = append(w.findings, c.findingAt(handler, checkWrites, "the census finds no read-only BeginTx the handler's transaction is begun with, "+
 			"so it cannot tell a statement on the check's transaction from one off it: begin it as tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, …})"))
 	}
-	reads, faults := c.bodyReads()
-	findings = append(findings, faults...)
 	for _, route := range slices.Sorted(maps.Keys(judges)) {
 		w.judges = append(w.judges, judges[route].node)
 	}
-	w.reads = reads
+	w.reads = c.bodyReads()
 	w.judging = true
 	w.visit(c.apiNode(judgeStepName))
 	for _, origin := range append(slices.Clone(w.judges), w.reads...) {
@@ -360,8 +357,8 @@ func (c *checker) newWritesWalk(r *run, table Census, drops bool) *writesWalk {
 		maps.Copy(w.gate.converted, r.layers.converted)
 	}
 	if !drops {
-		w.judgeType = c.mapElement(judgesVar)
-		w.readType = c.mapElement(bodyTargetsVar)
+		w.judgeType = c.apiType(judgeFuncType)
+		w.readType = c.apiType(bodyReadType)
 	}
 	return w
 }
@@ -391,16 +388,13 @@ func (c *checker) checkLayerTypes(names []string, r *run) (map[string]bool, []fi
 	return converted, findings
 }
 
-// mapElement is the element type of package api's package-level map name, nil where it has none.
-func (c *checker) mapElement(name string) types.Type {
-	variable, ok := c.pass.Pkg.Scope().Lookup(name).(*types.Var)
+// apiType is the type package api declares as name, nil where it declares none.
+func (c *checker) apiType(name string) types.Type {
+	declared, ok := c.pass.Pkg.Scope().Lookup(name).(*types.TypeName)
 	if !ok {
 		return nil
 	}
-	if held, ok := variable.Type().Underlying().(*types.Map); ok {
-		return held.Elem()
-	}
-	return nil
+	return declared.Type()
 }
 
 // capabilityHandler is the handler the route table mounts the capability route with, nil where the
@@ -513,36 +507,6 @@ func readOnly(call *ast.CallExpr) bool {
 		})
 	}
 	return read
-}
-
-// bodyReads reads each declareStepBodyTargets("<METHOD> /api/v2<pattern>", (*server).<read>) call
-// of package api's non-test files, and the faults of a call the census cannot read.
-func (c *checker) bodyReads() ([]*node, []finding) {
-	var reads []*node
-	var faults []finding
-	for _, file := range c.files {
-		ast.Inspect(file, func(visited ast.Node) bool {
-			call, ok := visited.(*ast.CallExpr)
-			if !ok || c.calledName(call) != bodyTargetsDeclarationName {
-				return true
-			}
-			if len(call.Args) != 2 {
-				faults = append(faults, finding{at: call.Pos(), check: checkInput, subject: bodyTargetsDeclarationName, message: "declareStepBodyTargets takes a route and a read"})
-				return true
-			}
-			read := c.functionValue(call.Args[1])
-			if read == nil {
-				faults = append(faults, finding{at: call.Pos(), check: checkInput, subject: bodyTargetsDeclarationName,
-					message: "declareStepBodyTargets names a read the census cannot read: name it as (*server).<read>"})
-				return true
-			}
-			if !slices.Contains(reads, read) {
-				reads = append(reads, read)
-			}
-			return true
-		})
-	}
-	return reads, faults
 }
 
 // visit runs n and walks what it runs, once the types n converts are admitted.

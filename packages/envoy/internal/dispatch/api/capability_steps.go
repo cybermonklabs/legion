@@ -95,7 +95,7 @@ func (s *server) planCapabilitySteps(ctx context.Context, q queryer, caller rule
 	judged := make([]plannedStep, 0, len(steps))
 	for _, step := range steps {
 		name := step.route.Method + " " + step.route.Pattern
-		if _, declared := capabilityJudges[name]; !declared {
+		if _, declared := judgedRoutes[name]; !declared {
 			gaps = append(gaps, noDeclarationGap(name, "no judge of the capability route runs this route's rules yet, so no verdict here says whether its call would be refused"))
 			continue
 		}

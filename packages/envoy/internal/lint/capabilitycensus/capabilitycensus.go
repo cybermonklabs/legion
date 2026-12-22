@@ -637,38 +637,33 @@ func (c *checker) bindings() ([]routes.Binding, []finding) {
 	return bindings, faults
 }
 
-// judges reads each declareCapabilityJudge("<METHOD> /api/v2<pattern>", (*server).<judge>) call of
-// package api's non-test files, and the faults of a call the census cannot read.
+// judges is the judge of each route a declareCapabilityJudge call of package api's non-test files
+// declares (routes.ReadJudges), and the faults of each call or option the census cannot read.
 func (c *checker) judges() (map[string]judge, []finding) {
-	judges := map[string]judge{}
-	var faults []finding
-	for _, file := range c.files {
-		ast.Inspect(file, func(visited ast.Node) bool {
-			call, ok := visited.(*ast.CallExpr)
-			if !ok || c.calledName(call) != judgeDeclarationName {
-				return true
-			}
-			fault := func(message string) {
-				faults = append(faults, finding{at: call.Pos(), check: checkInput, subject: judgeDeclarationName, message: message})
-			}
-			if len(call.Args) != 2 {
-				fault("declareCapabilityJudge takes a route and a judge")
-				return true
-			}
-			route, readable := astread.StringValue(c.pass, call.Args[0])
-			held := c.functionValue(call.Args[1])
-			switch {
-			case !readable:
-				fault("declareCapabilityJudge names a route the census cannot read: write it as a string")
-			case held == nil:
-				fault("declareCapabilityJudge names for " + route + " a judge the census cannot read: name it as (*server).<judge>")
-			case judges[route].node != nil:
-				fault("declareCapabilityJudge names a second judge for " + route)
-			default:
-				judges[route] = judge{node: held, at: call.Pos()}
-			}
-			return true
-		})
+	declared, unread := routes.ReadJudges(c.pass, c.files)
+	judges := make(map[string]judge, len(declared))
+	for _, each := range declared {
+		judges[each.Route] = judge{node: c.nodeOf(each.Judge), at: each.At}
+	}
+	faults := make([]finding, 0, len(unread))
+	for _, each := range unread {
+		faults = append(faults, finding{at: each.At, check: checkInput, subject: judgeDeclarationName, message: each.Message})
 	}
 	return judges, faults
+}
+
+// bodyReads is each read of a step's body-named targets that a declareCapabilityJudge call gives
+// its route (readsBodyTargets), each once; judges holds the faults of the calls.
+func (c *checker) bodyReads() []*node {
+	declared, _ := routes.ReadJudges(c.pass, c.files)
+	var reads []*node
+	for _, each := range declared {
+		if each.BodyTargets == nil {
+			continue
+		}
+		if read := c.nodeOf(each.BodyTargets); !slices.Contains(reads, read) {
+			reads = append(reads, read)
+		}
+	}
+	return reads
 }

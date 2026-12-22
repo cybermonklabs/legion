@@ -19,8 +19,7 @@ import (
 
 var (
 	_ = declareCapabilityJudge("PATCH /api/v2/issues/{key}", (*server).judgeIssuePatch)
-	_ = declareCapabilityJudge("POST /api/v2/issues", (*server).judgeIssueCreate)
-	_ = declareTargetsReadByJudge("POST /api/v2/issues")
+	_ = declareCapabilityJudge("POST /api/v2/issues", (*server).judgeIssueCreate, judgeReadsTargets)
 	_ = declareCapabilityJudge("PUT /api/v2/issues/{key}/claim", (*server).judgeIssueClaim)
 	_ = declareCapabilityJudge("DELETE /api/v2/issues/{key}/claim", (*server).judgeIssueRelease)
 )
