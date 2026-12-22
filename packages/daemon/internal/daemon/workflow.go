@@ -418,8 +418,6 @@ type workflowRuntime struct {
 	launchedMu    sync.Mutex
 	launched      map[string]ghbranch.Repository
 	workspaceHeld func(issue string, repo ghrepo.Repository) bool
-	// reviewAppLogin is the boot lease's bot login, for attributing pushes made by the review App.
-	reviewAppLogin string
 	// oneApp is github_apps.one_app_for_both_roles.
 	oneApp bool
 	// failed carries the first supervision terminal fact that could not be applied. serve stops
@@ -606,7 +604,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	}
 	logins, ok := tokens.(appauth.Logins)
 	if !ok {
-		return nil, fmt.Errorf("the GitHub App token source answers no App login for push attribution")
+		return nil, fmt.Errorf("the GitHub App token source cannot identify the Apps configured for the roles")
 	}
 	client := daemonDispatchClient(cfg, dispatchTransport, release, log)
 	w := &workflowRuntime{
@@ -636,14 +634,14 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	// One policy and one clock for every wait of the start for GitHub's rate limit: the App logins
 	// read, then the key proof (appCallBounds.rateLimits).
 	waits := newStartWaits(w.callBounds())
-	reviewAppLogin, err := appLoginsAtBoot(ctx, logins, cfg.GitHubApps.OneAppForBothRoles, waits, log)
+	reviewLogin, err := appLoginsAtBoot(ctx, logins, cfg.GitHubApps.OneAppForBothRoles, waits, log)
 	if err != nil {
 		return nil, err
 	}
 	w.oneApp = cfg.GitHubApps.OneAppForBothRoles
 	log.Info("legion daemon: github apps", "project", cfg.Project, "one_app_for_both_roles", w.oneApp,
 		"implement_app_id", strings.TrimSpace(cfg.GitHubApps.Implement.AppID), "review_app_id", strings.TrimSpace(cfg.GitHubApps.Review.AppID),
-		"review_login", reviewAppLogin)
+		"review_login", reviewLogin)
 	if err := proveAppKeys(ctx, tokens, installed, w.oneApp, waits, log); err != nil {
 		return nil, err
 	}
@@ -670,7 +668,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		})
 		return written, err
 	}, time.Second)
-	engineCfg := engineConfig(cfg, reviewAppLogin, hookPrompts)
+	engineCfg := engineConfig(cfg, hookPrompts)
 	// The engine reads and writes the pod tables of the idle release through the store's own
 	// view of this project (store.Store.PodRecordsOf), which derives the claim token's spelling
 	// of the project the tables are keyed by.
@@ -729,7 +727,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	// the mirror row itself: the engine returns early on an event whose sequence or status it has
 	// already seen (Engine.dispatchIssue), which is exactly the blocked-by-only edit the mirror
 	// exists for, and admission runs second in any case.
-	w.handlers, w.reviewAppLogin = handlers, reviewAppLogin
+	w.handlers = handlers
 	w.gatedSteps = cfg.Gates.Steps()
 	// The boot records itself, with the reset after an earlier release's boot and the run's boot
 	// event, before its first write of a record and before any fact (recordBoot). A step after it

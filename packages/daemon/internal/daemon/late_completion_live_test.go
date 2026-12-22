@@ -556,7 +556,7 @@ func (r *lateCompletionLive) seed() {
 	t.Helper()
 	ctx := context.Background()
 	listed := r.dispatch.issue(r.key)
-	engine := workflow.New(r.records, engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
+	engine := workflow.New(r.records, engineConfig(r.cfg, nil), quietLogger(), workflowtest.Core)
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: r.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
@@ -786,7 +786,11 @@ func answeredAsTaken(what string, answer lateAnswer, head string) string {
 
 // report is the report a completion of word carries: a body naming the pull request's head.
 func (r *lateCompletionLive) report(word string) string {
-	return string(headBody(r.key, word, r.head))
+	body := string(headBody(r.key, word, r.head))
+	if word == "review" {
+		body = strings.TrimSuffix(body, "}\n") + `,"decision":"approved"}` + "\n"
+	}
+	return body
 }
 
 // recorded is the newest record of word on the issue, which the daemon wrote from the report the

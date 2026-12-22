@@ -195,7 +195,7 @@ func reviewHarness(t *testing.T, commentReviews bool, clock ...func() time.Time)
 	}
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), ReviewAppLogin: owedReviewApp, CommentReviews: commentReviews}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
+		Steps: config.DesignGateRootIssues.Steps(), CommentReviews: commentReviews}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	h.completions = workflowCompletions(h, records, engine)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
@@ -317,7 +317,7 @@ func TestASubmittedApprovalRecordsAReceiptWithoutDecidingItsRound(t *testing.T) 
 
 	completion(t, h.complete(HandoffCompleteRequest{
 		GrantID: reviewer.grant(t), Summary: "Approved after review.", Verdict: "approve", Commit: headSHA,
-		Report: reviewer.report("review", 1),
+		Report: reviewReport(headSHA, "approved"),
 	}))
 	if decision := reviewerDecision(t, h); decision == nil || decision.State != "approved" || decision.Head != headSHA {
 		t.Fatalf("completion left the reviewer's decision at %+v, want approved at %s", decision, headSHA)

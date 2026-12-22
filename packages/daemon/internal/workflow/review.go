@@ -15,6 +15,7 @@ import (
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -1018,7 +1019,7 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	case intake.PullRequestDraft:
 		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
 	case intake.HandoffComplete:
-		if fact.Role != claim.RoleReviewer {
+		if !NamesTheRound(fact.Role) {
 			return nil
 		}
 		prs, err = e.completedReviewPullRequests(ctx, tx, fact)
@@ -1059,6 +1060,15 @@ func (e *Engine) completedReviewPullRequests(ctx context.Context, tx pgx.Tx, fac
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return nil, err
+	}
+	if fact.Role != claim.RoleReviewer {
+		if fact.Entry == 0 {
+			return nil, nil
+		}
+		run, found, err := e.store.RunOfEntry(ctx, tx, fact.Issue, fact.Generation, factClaim(*issue, fact.Role, fact.Claim), fact.Role, fact.Entry)
+		if err != nil || !found || plan.Type(run.Kept.Type) != plan.TypeReview {
+			return nil, err
+		}
 	}
 	s, ok, err := e.completionScope(ctx, tx, *issue, fact)
 	if err != nil || !ok {

@@ -480,8 +480,6 @@ func completedReviewRow(verdict, decision string) Row {
 	row := reviewedRow(decision, "h2")
 	row.Verdict = verdict
 	row.Decision.Body, row.Decision.Entry = reviewBody, 1
-	row.ReviewedHead = "h2"
-	row.Reviews = []ReviewRead{{Claim: cReviewer, Head: "h2", Entry: 1}}
 	return row
 }
 
@@ -1247,12 +1245,15 @@ func sequences() []sequence {
 			control: "the waiting review inherits the old verdict or loses the old review history",
 			start: with(busyReviewer(""), func(s *State) {
 				s.Runs = append(s.Runs, run(4, Reviewer, cReviewer, 1))
-				s.Rows = append(s.Rows, completedReviewRow(VerdictPass, DecisionApproved))
+				row := completedReviewRow(VerdictPass, DecisionApproved)
+				row.Commit, row.Decision.Head, row.ReviewedHead = trHeadTwo, trHeadTwo, trHeadTwo
+				row.Reviews = []ReviewRead{{Claim: cReviewer, Head: trHeadTwo, Entry: 1}}
+				s.Rows = append(s.Rows, row)
 			}),
 			steps: []step{{NewReport(200, testerPass()), with(waitsForReviewer(busyReviewer("")), func(s *State) {
 				s.Runs = append(s.Runs, run(4, Reviewer, cReviewer, 1))
-				s.Rows = append(s.Rows, Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, ReviewedHead: "h2",
-					Reviews: []ReviewRead{{Claim: cReviewer, Head: "h2", Entry: 1}}})
+				s.Rows = append(s.Rows, Row{Task: "a", Place: 4, Role: Reviewer, Claim: cReviewer, ReviewedHead: trHeadTwo,
+					Reviews: []ReviewRead{{Claim: cReviewer, Head: trHeadTwo, Entry: 1}}})
 			}), awaitReviewer()}},
 		},
 		{

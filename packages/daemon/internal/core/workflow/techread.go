@@ -5,8 +5,9 @@ import "cmp"
 // Read the head's merge state after an approval on a confirmed conflict: the resulting
 // evidence decides whether the base must be merged before GitHub can run the checks.
 func technicalReadOwed(s State, t Task, row Row) bool {
-	return !s.OutOfWorkflow && standing(t) == Reviewing && reviewedConflictingHead(row, s.PullRequest) &&
-		!owedMergeForward(s, s.PullRequest, Reviewing)
+	place, step, reviewing := currentReviewStep(t)
+	return !s.OutOfWorkflow && reviewing && place == t.At && reviewedConflictingHead(row, s.PullRequest) &&
+		!owedMergeForward(s, s.PullRequest, step.Phase)
 }
 
 // deferredStuck names the pull request, the head and the handoff record the deferred notice is of,
@@ -24,16 +25,17 @@ func deferredStuck(pr PullRequest, row Row) DeferredStuck {
 // each agent's newest review under the run's claim and entry, and only a commit spelled as a head,
 // since the task names it as one.
 func reviewedHead(s State, row Row, entry Run, r Report) Row {
-	if r.Role != Reviewer {
-		if keepsOneCommit(s, r.Role) {
-			if r.Commit != "" {
-				row.ReviewedHead = r.Commit
-			}
-			return row
+	if entry.Role != r.Role || !entry.ReviewType || !entry.Given || r.Entry != entry.Entry {
+		return row
+	}
+	if keepsOneCommit(s, r.Role) {
+		if r.Commit != "" {
+			row.ReviewedHead = r.Commit
 		}
-		if !isHead(r.Commit) {
-			return row
-		}
+		return row
+	}
+	if !isHead(r.Commit) {
+		return row
 	}
 	row.Reviews = putReviewRead(row.Reviews, ReviewRead{Claim: entry.Claim, Head: r.Commit, Entry: entry.Entry})
 	row.ReviewedHead = r.Commit

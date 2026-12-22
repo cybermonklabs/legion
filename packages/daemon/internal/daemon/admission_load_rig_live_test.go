@@ -835,7 +835,7 @@ func (r *loadRig) seedBootWork() {
 	if err != nil {
 		t.Fatalf("load the arm's configuration %s: %v", r.config, err)
 	}
-	engine := workflow.New(record.NewStore(), engineConfig(cfg, "", nil), quietLogger(), workflowtest.Core)
+	engine := workflow.New(record.NewStore(), engineConfig(cfg, nil), quietLogger(), workflowtest.Core)
 	st, err := store.Open(ctx, r.dsnFor(r.in.adminDSN, ""))
 	if err != nil {
 		t.Fatal(err)
@@ -1721,7 +1721,7 @@ func (r *loadRig) submitApproval(reviewer *loadIssue) {
 	if r.in.reviewVerdicts {
 		req := reviewCompletion("approve", reviewer.head)
 		req.GrantID = granted.GrantID
-		req.Report = handoffReport(reviewer.key, report.SessionID, "review")
+		req.Report = reviewHandoffReport(reviewer.key, report.SessionID, req)
 		status, body = r.request(http.MethodPost, "/legion/v1/handoff/complete", req)
 	} else {
 		// The load proof also runs released daemon binaries from before completion decided review.

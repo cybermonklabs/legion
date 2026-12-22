@@ -27,6 +27,9 @@ func signOff(s State, at core.Time, task string) (State, []Effect) {
 		return st.refuse(409, code, words)
 	}
 	t := s.Tasks[ti]
+	if place := acceptanceRerun(t); place != 0 {
+		t.At = place
+	}
 	st.s.Rows = putRow(st.s.Rows, signedOffRow(s, t, at))
 	st.settleAttestations()
 	return st.s, st.effects
@@ -94,7 +97,7 @@ func signOffTaskOf(s State, task string) (ti int, code, words string) {
 		if !ok {
 			return 0, taskNotAtPhase, taskNotAtPhaseWords(s.Issue, task, "", Accepting)
 		}
-		if stands := taskStandingOf(s, s.Tasks[i]); stands != Accepting {
+		if stands := taskStandingOf(s, s.Tasks[i]); stands != Accepting && acceptanceRerun(s.Tasks[i]) == 0 {
 			return 0, taskNotAtPhase, taskNotAtPhaseWords(s.Issue, task, stands, Accepting)
 		}
 		return i, "", ""
@@ -118,7 +121,7 @@ func signOffTaskOf(s State, task string) (ti int, code, words string) {
 func acceptingTasks(s State) []int {
 	var accepting []int
 	for i, t := range s.Tasks {
-		if taskStandingOf(s, t) == Accepting {
+		if taskStandingOf(s, t) == Accepting || acceptanceRerun(t) != 0 {
 			accepting = append(accepting, i)
 		}
 	}

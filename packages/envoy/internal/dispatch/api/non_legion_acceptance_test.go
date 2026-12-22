@@ -24,6 +24,25 @@ func TestNonLegionPullRequestUsesOnlyIssueAcceptance(t *testing.T) {
 		t.Error(err)
 	}
 	t.Logf("inspected write registrations in %d HTTP routes and %d Dispatch tools", len(routes), len(tools))
+	t.Run("renamed side-review route", func(t *testing.T) {
+		const path = "/api/v2/settlements"
+		type settlement struct {
+			Repo    string `json:"repo"`
+			Number  int    `json:"number"`
+			Head    string `json:"head_sha"`
+			Verdict string `json:"verdict" enum:"approve,changes"`
+		}
+		renamed := mountRow(routeRow{
+			Method: http.MethodPost, Pattern: "/settlements", Versions: onlyV2,
+			Body: requestBody{Kind: bodyJSON, Type: struct {
+				Submission settlement `json:"submission"`
+			}{}},
+		})
+		err := noSideReviewRegistration(append(slices.Clone(routes), renamed...), tools)
+		if err == nil || !strings.Contains(err.Error(), http.MethodPost+" "+path) {
+			t.Fatalf("renamed route for a standalone pull-request decision: got %v, want rejection naming %s", err, path)
+		}
+	})
 
 	issue := issueInRepository(t, rig.handler, "OUT", "acme/widgets", "A change made outside Legion").Key
 	const number = 12
@@ -144,11 +163,12 @@ func noSideReviewRegistration(routes []apiRoute, tools []toolspec.DispatchTool) 
 				fields[segment[1:len(segment)-1]] = true
 			}
 		}
-		registeredJSONFields(reflect.TypeOf(route.shape().Request), fields)
+		visiting := make(map[reflect.Type]bool)
+		shaped := sideReviewJSONInput(reflect.TypeOf(route.shape().Request), fields, visiting)
 		for _, arm := range route.Body.Arms {
-			registeredJSONFields(reflect.TypeOf(arm), fields)
+			shaped = sideReviewJSONInput(reflect.TypeOf(arm), fields, visiting) || shaped
 		}
-		if sideReviewInput(fields) || strings.Contains(path, "/pull-requests/") || strings.Contains(path, "/pulls/") {
+		if shaped || sideReviewInput(fields) || strings.Contains(path, "/pull-requests/") || strings.Contains(path, "/pulls/") {
 			unexpected = append(unexpected, route.Method+" "+route.Pattern)
 		}
 	}
@@ -168,19 +188,27 @@ func sideReviewInput(fields map[string]bool) bool {
 	return pull || head && (fields["verdict"] || fields["decision"] || fields["approval"])
 }
 
-func registeredJSONFields(typ reflect.Type, fields map[string]bool) {
-	if typ == nil {
-		return
-	}
-	if typ.Kind() == reflect.Pointer {
+func sideReviewJSONInput(typ reflect.Type, fields map[string]bool, visiting map[reflect.Type]bool) bool {
+	for typ != nil && (typ.Kind() == reflect.Pointer || typ.Kind() == reflect.Array || typ.Kind() == reflect.Slice) {
 		typ = typ.Elem()
 	}
-	if typ.Kind() != reflect.Struct {
-		return
+	if typ == nil || typ.Kind() != reflect.Struct || visiting[typ] {
+		return false
+	}
+	visiting[typ] = true
+	defer delete(visiting, typ)
+	if fields == nil {
+		fields = make(map[string]bool)
 	}
 	for _, f := range reflect.VisibleFields(typ) {
-		if field, _, _ := strings.Cut(f.Tag.Get("json"), ","); field != "" && field != "-" {
+		field, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if field != "" && field != "-" {
 			fields[field] = true
 		}
+		// Fields in unrelated objects do not together name one pull request.
+		if field != "-" && f.IsExported() && sideReviewJSONInput(f.Type, nil, visiting) {
+			return true
+		}
 	}
+	return sideReviewInput(fields)
 }

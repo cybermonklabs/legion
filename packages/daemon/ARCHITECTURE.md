@@ -108,9 +108,14 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The attester's own pull request and an attested input's are attested at the heads the workflow core checked the verdict at, and a later fail also reaches every pull request an earlier verdict of its task, attester and place reached (`task_attestations.publication_pulls`), while a pass or a read names only the pull requests its run read.
   An attestation identifies the step run whose work the workflow judged, and a repository rename republishes each affected pull request's last verdict in the rename transaction.
 
-- The workflow reads a review verdict only from the completion of the claim running that review step. The completion binds `approve` or `changes` to the commit the reviewer read.
-  `submit_review` publishes findings as a GitHub comment review. In `review_on_github: approve` it also lets the reviewer satisfy a required repository approval separately. Neither submission decides the workflow.
-  A forward merge of `main` keeps the verdict at the approved commit. A fresh GitHub approval of the resulting head is only for repository protection. When new work makes a pass stale at the merge, the workflow reruns the stale steps without moving the task off its merge.
+- The workflow reads a review verdict only from the completion of the claim running that review step.
+  The completion binds `approve` or `changes` to the commit the reviewer read.
+  `submit_review` publishes findings as a GitHub comment review.
+  In `review_on_github: approve` it also lets the reviewer satisfy a required repository approval separately.
+  Neither submission decides the workflow.
+  A forward merge of `main` keeps the verdict at the approved commit.
+  A fresh GitHub approval of the resulting head is only for repository protection.
+  When new work makes a pass stale at the merge, the workflow reruns the stale steps without moving the task off its merge.
 
 - A CI settlement relays conclusions to the workers and moves no issue.
   A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.

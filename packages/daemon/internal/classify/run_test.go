@@ -225,12 +225,12 @@ func TestEveryOrderOfThePushesGivesTheJudgementOfThePushesFirst(t *testing.T) {
 		name   string
 		pushes []record.ClassifiedPush
 	}{
-		{"red tests, then red tests", []record.ClassifiedPush{{SHA: "h3", Before: "h2", ByReviewApp: true}, {SHA: "h4", Before: "h3", ByReviewApp: true}}},
-		{"code, then red tests", []record.ClassifiedPush{{SHA: "h3", Before: "h2"}, {SHA: "h4", Before: "h3", ByReviewApp: true}}},
+		{"red tests, then red tests", []record.ClassifiedPush{{SHA: "h3", Before: "h2", Sender: "review"}, {SHA: "h4", Before: "h3", Sender: "review"}}},
+		{"code, then red tests", []record.ClassifiedPush{{SHA: "h3", Before: "h2"}, {SHA: "h4", Before: "h3", Sender: "review"}}},
 		{"code, then code", []record.ClassifiedPush{{SHA: "h3", Before: "h2"}, {SHA: "h4", Before: "h3"}}},
-		{"red tests, then code", []record.ClassifiedPush{{SHA: "h3", Before: "h2", ByReviewApp: true}, {SHA: "h4", Before: "h3"}}},
-		{"red tests past an unrecorded h3", []record.ClassifiedPush{{SHA: "h3", Before: "h2", ByReviewApp: true}, {SHA: "h4", Before: "h3", ByReviewApp: true}}},
-		{"code, then red tests past an unrecorded h3", []record.ClassifiedPush{{SHA: "h3", Before: "h2"}, {SHA: "h4", Before: "h3", ByReviewApp: true}}},
+		{"red tests, then code", []record.ClassifiedPush{{SHA: "h3", Before: "h2", Sender: "review"}, {SHA: "h4", Before: "h3"}}},
+		{"red tests past an unrecorded h3", []record.ClassifiedPush{{SHA: "h3", Before: "h2", Sender: "review"}, {SHA: "h4", Before: "h3", Sender: "review"}}},
+		{"code, then red tests past an unrecorded h3", []record.ClassifiedPush{{SHA: "h3", Before: "h2"}, {SHA: "h4", Before: "h3", Sender: "review"}}},
 	}
 	sequences := []struct {
 		name  string
@@ -351,7 +351,7 @@ func TestAHeadRunStaysBounded(t *testing.T) {
 			largestRun, largestMoves, largestRow := 0, 0, 0
 			for i := 1; i <= 200; i++ {
 				if tc.pushFirst {
-					pr = ApplyPush(pr, record.ClassifiedPush{SHA: sha(i), Before: sha(i - 1), ByReviewApp: i%2 == 0})
+					pr = ApplyPush(pr, record.ClassifiedPush{SHA: sha(i), Before: sha(i - 1), Sender: [2]string{"review", ""}[i%2]})
 				}
 				pr = AdvancePullRequestHead(pr, Arrival{}, sha(i))
 				settlement := SettlementCandidate{Head: sha(i), CheckRuns: tenChecks(i), Generation: int64(i + 1),
@@ -365,7 +365,7 @@ func TestAHeadRunStaysBounded(t *testing.T) {
 					t.Fatalf("after %d heads the redelivered settlement took a step: %d steps, want %d", i, len(pr.Run.Steps), steps)
 				}
 				if late := i - 3; !tc.pushFirst && late >= 1 && late != tc.lost {
-					pr = ApplyPush(pr, record.ClassifiedPush{SHA: sha(late), Before: sha(late - 1), ByReviewApp: late%2 == 0})
+					pr = ApplyPush(pr, record.ClassifiedPush{SHA: sha(late), Before: sha(late - 1), Sender: [2]string{"review", ""}[late%2]})
 				}
 				if pr.Run != nil {
 					largestRun = max(largestRun, encoded(pr.Run))

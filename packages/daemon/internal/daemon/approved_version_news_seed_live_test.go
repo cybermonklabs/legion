@@ -166,7 +166,7 @@ func (r *versionNewsLive) seed() {
 	}
 	// The engine the booted daemon runs, built from the same configuration (engineConfig), so
 	// each start written through it is the row the daemon's own admission writes.
-	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
+	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, nil), quietLogger(), workflowtest.Core)
 	names := slices.Sorted(maps.Keys(r.trees))
 	var differences []string
 	if err := seedTransact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

@@ -611,7 +611,7 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 		t.Fatal(err)
 	}
 	rig := &cutoverRig{cfg: cfg, project: project, pool: st.Pool(), records: record.NewStore(), built: &built{},
-		engine: workflow.New(record.NewStore(), engineConfig(cfg, "", nil), quietLogger(), workflowtest.Core),
+		engine: workflow.New(record.NewStore(), engineConfig(cfg, nil), quietLogger(), workflowtest.Core),
 		board:  newLiveDispatch(t, cfg.Project), agents: map[claim.Token][]*cutoverAgent{}, upgraded: map[string]cutoverMergerRow{}}
 	rig.board.lists = true
 	rig.cfg.DispatchURL = rig.board.url

@@ -72,7 +72,7 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 		t.Fatal(err)
 	}
 	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Pods: tables,
-		ReviewAppLogin: reviewReadApp, Clock: r.clock.Now}, log, workflowtest.Core)
+		Clock: r.clock.Now}, log, workflowtest.Core)
 	boot := func(what string, want float64) {
 		t.Helper()
 		w := &workflowRuntime{pool: r.pool, records: r.records, engine: engine, dispatchProject: "LEGION", log: log}

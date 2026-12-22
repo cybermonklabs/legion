@@ -36,9 +36,14 @@ func TestStallProducerSameReviewerLaunchReplaysDeliveredHold(t *testing.T) {
 		t.Fatalf("reviewer claim = %+v, want a registered launch", before)
 	}
 	publisher.holdBy(func() string { return machine.Claim().Session })
-	seedEntryRun(t, pool, key, claim.RoleReviewer, record.RunEntry{Entry: 1}, time.Time{})
-	applyCompletion(t, pool, "technical-review", intake.HandoffComplete{Issue: key, Generation: 1, Role: claim.RoleReviewer,
-		Claim: reviewer, Commit: "sha-1", Summary: "technical review completed", HandoffRecord: "review-1", HandoffVersion: 1}, engine)
+	const reviewTask = "Review the change."
+	run := seedEntryRun(t, pool, key, claim.RoleReviewer, record.RunEntry{Entry: 1, Task: reviewTask, Given: reviewTask}, time.Time{})
+	if run.Claim != reviewer {
+		t.Fatalf("review run claim = %s, want the launched reviewer %s", run.Claim, reviewer)
+	}
+	applyCompletion(t, pool, "technical-review", intake.HandoffComplete{Issue: key, Generation: run.Ref.Generation(), Role: claim.RoleReviewer,
+		Claim: run.Claim, Entry: run.Entry.Entry, Verdict: "pass", Commit: "sha-1",
+		Summary: "technical review completed", HandoffRecord: "review-1", HandoffVersion: 1, Session: before.Session}, engine)
 	read := intake.PullRequestMergeability{Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "sha-1",
 		Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, HeadChecks: record.HeadChecksConcluded,
 		Rules: &record.BaseRules{Required: []string{"ci"}}, ReadAt: time.Now().Add(-2 * time.Minute)}

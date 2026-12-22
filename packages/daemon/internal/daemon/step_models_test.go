@@ -245,7 +245,7 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		})
 		gone := r.d.claim(implementer.token).Generation
 		req := reviewCompletion("changes", stepRecordsHead)
-		req.Report = r.report(reviewer.session, "review")
+		req.Report = reviewHandoffReport(r.key, reviewer.session, req)
 		req.GrantID = reviewer.grant()
 		answered := make(chan error, 1)
 		go func() {

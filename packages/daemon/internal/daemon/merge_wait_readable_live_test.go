@@ -33,10 +33,7 @@
 // which can be made to answer nothing at all for a head, the state a round is in before its first
 // answering read. Dispatch is the board the package's whole-daemon live proofs share
 // (liveDispatch, in live_proof_test.go), and Envoy's listener the package's noticeListener. The
-// two Apps' tokens are workflowTokenRecorder's placeholders, which is also where the review App's
-// login comes from: appLoginsAtBoot asks the lease for it and gets `legion-review[bot]`, the
-// reviewAppLogin this package already spells (pull_request_reads_test.go). The fake runtime
-// launches whatever claim a move starts, and the proof acts as one role, the reviewer: the
+// fake runtime launches whatever claim a move starts, and the proof acts as one role, the reviewer:
 // operator resumes each released reviewer claim, the proof registers each launch of it under the
 // session the claim kept, as its pane does, and submits each review through the daemon's review
 // submission route with that claim's grant, which posts it as the review App on the stand-in's
@@ -654,7 +651,7 @@ func (r *mergeWaitReadableLive) completeReview(key, verdict, head string) {
 	req := reviewCompletion(verdict, head)
 	req.GrantID = r.reviewerGrant(key, head)
 	held := r.reviewers[key]
-	req.Report = handoffReport(key, held.session, "review")
+	req.Report = reviewHandoffReport(key, held.session, req)
 	prompt := held.sh.prompt()
 	held.sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
 	held.sh.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})

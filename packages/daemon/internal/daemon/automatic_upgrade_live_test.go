@@ -535,7 +535,7 @@ func (r *upgradeRun) seed(s *upgradeStep) {
 	r.board.show(r.issue, workflow.PhaseStatus(phase.Implementing))
 	r.board.approve(artifact, 1, 1)
 	records := record.NewStore()
-	engine := workflow.New(records, engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
+	engine := workflow.New(records, engineConfig(r.cfg, nil), quietLogger(), workflowtest.Core)
 	proof := &liveProof{t: t, cfg: r.cfg, board: r.board, st: r.st, records: records, project: r.ptoken}
 	head := r.origin.head(r.origin.branch)
 	issue := record.Issue{
@@ -931,7 +931,7 @@ func (r *upgradeRun) nameSecondImplementer(s *upgradeStep) claim.Agent {
 	}
 	fact := intake.PlanGiven{Issue: r.issue, Generation: r.generation, Plan: given, GivenBy: owner, Held: intake.HeldPlanOf(held)}
 	id := fmt.Sprintf("plan:%s:%d:%s:%d", r.issue, r.generation, given.ArtifactID, given.Version)
-	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
+	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, nil), quietLogger(), workflowtest.Core)
 	result, err := intake.ApplyFact(context.Background(), r.st.Pool(), "api", id, fact, engine)
 	if err != nil || result.Refusal != nil {
 		s.fail("give version %d of the plan, which names %s: %+v (%v)", given.Version, agent, result.Refusal, err)

@@ -133,7 +133,7 @@ func TestTheReadFollowsAPushAboveAnApprovalAsANewHead(t *testing.T) {
 	seedCapture(t, pool, phase.Reviewing, "needs_review", record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer, Claim: "review-claim"})
 	github := &activityGitHub{}
 	github.moved("pushed", read, activityEntry("legion/CAPTURE-1", "push", "code", "pushed", implementerLogin, read.Add(-time.Minute)))
-	w := reviewAppRuntime(pool, github.serve(t).URL, quietLogger())
+	w := activityReadRuntime(pool, github.serve(t).URL, quietLogger())
 	readCapture(t, w)
 	_, pr := capturePhase(t, pool)
 	if pr.HeadSHA != "pushed" {
@@ -582,14 +582,12 @@ func (g *activityGitHub) serve(t *testing.T) *httptest.Server {
 	}})
 }
 
-// reviewAppRuntime is readRuntime whose workflow knows the review App by reviewAppLogin, as a
-// workflow boot always does.
-func reviewAppRuntime(pool *store.Pool, api string, log *slog.Logger) *workflowRuntime {
+func activityReadRuntime(pool *store.Pool, api string, log *slog.Logger) *workflowRuntime {
 	w := readRuntime(pool, api, log)
 	w.engine = workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		ReviewAppLogin: reviewAppLogin, ProductionCheckRole: claim.RoleTester, ReadMergeState: w.queueMergeStateOf,
+		ProductionCheckRole: claim.RoleTester, ReadMergeState: w.queueMergeStateOf,
 		ReadBaseMergeStates: w.queueBaseMergeStates}, log, workflowtest.Core)
-	w.handlers, w.reviewAppLogin = []intake.Handler{w.engine}, reviewAppLogin
+	w.handlers = []intake.Handler{w.engine}
 	return w
 }
 
@@ -597,6 +595,26 @@ func reviewAppRuntime(pool *store.Pool, api string, log *slog.Logger) *workflowR
 // (intake's decodePush): its two commits and its pusher.
 func webhookPush(before, after, pusher string) intake.Push {
 	return intake.Push{Repo: "acme/widgets", Branch: "legion/CAPTURE-1", Before: before, After: after, Pusher: pusher}
+}
+
+func TestARecordedPushKeepsTheSenderWithoutAnAppVote(t *testing.T) {
+	pool := isolatedOutboxPool(t)
+	seedCapture(t, pool, phase.Testing, "testing")
+	w := activityReadRuntime(pool, "", quietLogger())
+	push := webhookPush("code", "pushed", reviewAppLogin)
+	push.Sender = reviewAppLogin
+	if result, err := intake.ApplyFact(t.Context(), pool, "github", "push", push, w.handlers...); err != nil || result.Refusal != nil {
+		t.Fatalf("apply push: %+v, %v", result, err)
+	}
+
+	var stored bool
+	if err := pool.QueryRow(t.Context(), `select pushes = $1::jsonb from pull_requests where repo = 'acme/widgets' and number = 86`,
+		`[{"before":"code","sha":"pushed","sender":"legion-review[bot]"}]`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if !stored {
+		t.Error("the pull request did not store exactly the push's two heads and sender")
+	}
 }
 
 // The review App pushes the tester's red tests twice, and both push webhooks are lost, with the
@@ -614,7 +632,7 @@ func TestTheReadRebuildsTheReviewAppsRedTestPushesLost(t *testing.T) {
 		activityEntry("legion/CAPTURE-1", "push", "red-tests", "more-red-tests", reviewAppLogin, at.Add(-time.Minute)),
 		activityEntry("legion/CAPTURE-1", "push", "code", "red-tests", reviewAppLogin, at.Add(-2*time.Minute)),
 		activityEntry("legion/CAPTURE-1", "push", "base", "code", implementerLogin, at.Add(-time.Hour)))
-	w := reviewAppRuntime(pool, github.serve(t).URL, quietLogger())
+	w := activityReadRuntime(pool, github.serve(t).URL, quietLogger())
 	readCapture(t, w)
 	_, pr := capturePhase(t, pool)
 	if pr.HeadSHA != "more-red-tests" || pr.Run != nil {
@@ -643,7 +661,7 @@ func TestTheReadRebuildsAPushLostWhateverTheActivityCallsIt(t *testing.T) {
 			seedCapture(t, pool, phase.Implementing, "in_progress")
 			github := &activityGitHub{}
 			github.moved("rewritten", at, activityEntry("legion/CAPTURE-1", kind, "code", "rewritten", implementerLogin, at.Add(-time.Minute)))
-			w := reviewAppRuntime(pool, github.serve(t).URL, quietLogger())
+			w := activityReadRuntime(pool, github.serve(t).URL, quietLogger())
 			readCapture(t, w)
 			_, pr := capturePhase(t, pool)
 			if pr.HeadSHA != "rewritten" || pr.Run != nil || headReads(t, pool, "push-read") != 1 {
@@ -678,7 +696,7 @@ func TestTheReadAppliesNoPushWhenTheActivityCannotBeFollowed(t *testing.T) {
 			github := &activityGitHub{activityStatus: tc.status}
 			github.moved("pushed", at, tc.activity...)
 			var logged bytes.Buffer
-			w := reviewAppRuntime(pool, github.serve(t).URL, slog.New(slog.NewJSONHandler(&logged, nil)))
+			w := activityReadRuntime(pool, github.serve(t).URL, slog.New(slog.NewJSONHandler(&logged, nil)))
 			readCapture(t, w)
 			_, pr := capturePhase(t, pool)
 			if pr.HeadSHA != "pushed" || headReads(t, pool, "head-read") != 1 {

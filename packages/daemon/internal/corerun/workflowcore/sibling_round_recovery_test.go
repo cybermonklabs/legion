@@ -147,11 +147,12 @@ func TestReviewCompletionChangesOnlyItsTasksPullRequestApproval(t *testing.T) {
 	for _, tc := range []struct {
 		name, owner, verdict string
 		want                 workflow.Approval
+		result               string
 	}{
 		{name: "approve sibling", owner: "a", verdict: workflow.VerdictPass, want: workflow.Approval{Yes: true, Head: "h1"}},
-		{name: "reject sibling", owner: "a", verdict: workflow.VerdictFail, want: workflow.Approval{Yes: true, Head: "h1"}},
-		{name: "approve own", owner: task, verdict: workflow.VerdictPass, want: workflow.Approval{Yes: true, Head: "h2"}},
-		{name: "reject own", owner: task, verdict: workflow.VerdictFail},
+		{name: "reject sibling", owner: "a", verdict: workflow.VerdictFail, want: workflow.Approval{Yes: true, Head: "h1"}, result: workflow.ResultFailed},
+		{name: "approve own", owner: task, verdict: workflow.VerdictPass, want: workflow.Approval{Yes: true, Head: "h2"}, result: workflow.ResultPassed},
+		{name: "reject own", owner: task, verdict: workflow.VerdictFail, result: workflow.ResultFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -160,18 +161,22 @@ func TestReviewCompletionChangesOnlyItsTasksPullRequestApproval(t *testing.T) {
 					Line: []workflow.LineStep{{Phase: workflow.StepPhase, Type: workflow.TypeReview, Role: "auditor", Claim: reviewer}}}},
 				Runs: []workflow.Run{{Task: task, Place: 1, Role: "auditor", Claim: reviewer, Entry: 1, Given: true, PullRequest: 42}},
 				PullRequest: workflow.PullRequest{Task: tc.owner, Repo: "o/r", Number: 42, State: workflow.PullRequestOpen, Head: "h2",
-					Approval: workflow.Approval{Yes: true, Head: "h1"}}}
+					MergeState: workflow.MergeStateClean, Approval: workflow.Approval{Yes: true, Head: "h1"}}}
 			report := workflow.Report{Key: "review", Task: task, Claim: reviewer, Role: "auditor", Generation: 7, Serving: 7,
 				Entry: 1, Commit: "h2", Verdict: tc.verdict}
 			next, effects := workflow.Step(start, workflow.NewReport(100, report))
-			result := workflow.ResultPassed
-			if tc.verdict == workflow.VerdictFail {
-				result = workflow.ResultFailed
+			if tc.verdict == workflow.VerdictPass && (len(next.Rows) != 1 || next.Rows[0].Task != task ||
+				next.Rows[0].Decision.State != workflow.DecisionApproved || next.Rows[0].Decision.Head != "h2" || next.Rows[0].Decision.Entry != 1) {
+				t.Fatalf("b's approval was not recorded at h2: rows %+v, effects %+v", next.Rows, effects)
 			}
-			if !slices.ContainsFunc(effects, func(e workflow.Effect) bool {
-				return e.Kind == workflow.EffectEndStep && e.Step.Task == task && e.Step.Commit == "h2" && e.Step.Result == result
+			if tc.result == "" {
+				if next.Tasks[0].Round == 0 || slices.ContainsFunc(effects, func(e workflow.Effect) bool { return e.Kind == workflow.EffectEndStep }) {
+					t.Errorf("b's approval ended its round on a's clean merge state: %+v", effects)
+				}
+			} else if !slices.ContainsFunc(effects, func(e workflow.Effect) bool {
+				return e.Kind == workflow.EffectEndStep && e.Step.Task == task && e.Step.Commit == "h2" && e.Step.Result == tc.result
 			}) {
-				t.Fatalf("report did not end b's review at h2 with result %q: %+v", result, effects)
+				t.Errorf("report did not end b's review at h2 with result %q: %+v", tc.result, effects)
 			}
 			if got := next.PullRequest.Approval; got != tc.want {
 				t.Errorf("approval of %s's pull request = %+v, want %+v", tc.owner, got, tc.want)

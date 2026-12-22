@@ -1437,7 +1437,7 @@ func TestAConfigWithoutADeploymentStartsLegionsRoles(t *testing.T) {
 	// deployment: New, with no Config.Deployment.
 	noDeployment := func() *Engine {
 		return New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(), Linger: time.Hour,
-			ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories, Clock: func() time.Time { return stepClock }}, nil, testCore)
+			ProductionCheckRole: claim.RoleTester, Repositories: testRepositories, Clock: func() time.Time { return stepClock }}, nil, testCore)
 	}
 	// testerRuns fails unless the implementer's completion of key started the tester once, the
 	// issue's one task runs, and no task stopped.

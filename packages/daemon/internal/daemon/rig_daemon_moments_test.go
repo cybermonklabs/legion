@@ -425,9 +425,10 @@ func testRigMoments(t *testing.T) {
 			}
 			r.wantMomentDelivery(pane, file, tc.at)
 			if file.Moment == "reviewing" {
-				if status, body := r.complete(pane, api.HandoffCompleteRequest{
-					Summary: "Changes needed.", Verdict: "changes", Commit: r.world.head, Report: r.report(pane.session, "review"),
-				}); status != http.StatusOK {
+				req := reviewCompletion("changes", r.world.head)
+				req.Summary = "Changes needed."
+				req.Report = reviewHandoffReport(r.key, pane.session, req)
+				if status, body := r.complete(pane, req); status != http.StatusOK {
 					t.Fatalf("the reviewer's changes verdict = %d %s, want 200", status, body)
 				}
 				pane.endTurn()

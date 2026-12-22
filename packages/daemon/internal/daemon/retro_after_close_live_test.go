@@ -1794,7 +1794,9 @@ func (r *retroLive) registerTask(key, tree string, role claim.Role) *retroAgent 
 func (r *retroLive) complete(key, tree string, role claim.Role, word string, req api.HandoffCompleteRequest) {
 	r.t.Helper()
 	agent := r.registerTask(key, tree, role)
-	if word != "" {
+	if word == "review" {
+		req.Report = reviewHandoffReport(key, agent.session, req)
+	} else if word != "" {
 		req.Report = handoffReport(key, agent.session, word)
 	}
 	if status, body := agent.complete(req); status != http.StatusOK {

@@ -548,7 +548,7 @@ func TestAReviewersCompletionHoldsAParentForItsChildren(t *testing.T) {
 	mustTake(t, "merge state", apply("merge-state", intake.PullRequestMergeability{Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA,
 		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean, HeadChecks: record.HeadChecksConcluded}))
 	mustTake(t, "GitHub approval", apply("github-approval", intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, ID: run.Ref.Starts(),
-		State: "approved", CommitID: pr.HeadSHA, HeadSHA: pr.HeadSHA, Author: engine.cfg.ReviewAppLogin,
+		State: "approved", CommitID: pr.HeadSHA, HeadSHA: pr.HeadSHA, Author: testReviewApp,
 		Submitted: submittedAt(run.Claim, pr.HeadSHA, run.Entry.Entry)}))
 	assertPhase(t, pool, phase.Reviewing)
 	finishRetroWalkAncestry(t, pool, engine, root.Key, task.Task)

@@ -307,7 +307,7 @@ func (g *codecGen) effect() workflow.Effect {
 		Moot:  core.Moot{Kind: g.text(), Subject: g.text(), Episode: g.num(), By: core.Withdrawal(g.text())},
 		Step:  g.stepRecord(), Read: g.pullRequestKey(), Merge: g.pullRequestKey(), Tell: g.tell(), Late: g.lateReview(),
 		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message(),
-		Bind: workflow.ApprovalBinding{Task: g.text(), Head: g.text(), Entry: g.num(), PullRequest: g.num()},
+		Bind:    workflow.ApprovalBinding{Task: g.text(), Head: g.text(), Entry: g.num(), PullRequest: g.num()},
 		Forward: g.readForward()}
 }
 

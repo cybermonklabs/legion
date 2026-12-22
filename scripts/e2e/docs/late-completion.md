@@ -8,7 +8,9 @@
   with the tester's commit, pushed nowhere, now the commit that workspace stands on, the finished implementer, given a second turn by `legion claims deliver`, calls `handoff_complete` again with the same report, the tool runs none of its push checks for the phase the implementer left and sends the head its report names, and the call is answered `409 HANDOFF_ALREADY_RECORDED`, the answer of every retry of a completion taken, in one request with no second record written, which the daemon's own line for each answer counts;
   the tester completes testing with its report, the daemon writes the test record, and the issue moves to `reviewing`;
   the finished tester, given a second turn the same way, calls `handoff_complete` again with the same report, and the call is answered `409 HANDOFF_ALREADY_RECORDED` in one request;
-  the reviewer calls `handoff_complete` with `approve` and its report at the reviewed head. The completion writes the review record and moves the issue to `accepting`. When `legion claims deliver` gives the finished reviewer another turn, the same completion is answered `409 HANDOFF_ALREADY_RECORDED` without writing a second review record;
+  The reviewer calls `handoff_complete` with `approve` and its report at the reviewed head.
+  The completion writes the review record and moves the issue to `accepting`.
+  When `legion claims deliver` gives the finished reviewer another turn, the same completion is answered `409 HANDOFF_ALREADY_RECORDED` without writing a second review record.
   and the architect signs off through its real tool, starting the merger, whose first completion is held until the merge moves the issue to `verifying`, then taken without a handoff record, clearing the owed mark and recording its actual run/entry receipt; a repeat is refused `409 HANDOFF_ALREADY_RECORDED`, and a completion at another commit after the merger's step ended is refused `409 HANDOFF_NOT_CURRENT_PHASE`.
   Needs an Oh My Pi (`LEGION_OMP_PATH`), `jj`, `git` and `bun`, and under `--claude` a Claude Code (`LEGION_TEST_CLAUDE`); no cluster, no GitHub and no tmux, and with no argument no Claude Code, so a Legion pod, a devbox and `e2e.yaml`'s hosted runner all run the default mode
 
@@ -27,7 +29,8 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
 
 dispatch://INFRA-3146's live proof that a completion the `legion` tool sends after the issue moved on is answered for the phase the role left: the Verification check `c-late-completion-real-tool`.
 A finished implementer that completes again with its report while the issue is in `testing`, with the tester's commit as the commit the issue's shared workspace stands on, is answered by the daemon and not by the tool's push checks, which a phase the role left runs none of: `409 HANDOFF_ALREADY_RECORDED`, the answer of every retry of a completion taken (the contract entry 20261218082832), in one request, at the head its report names, with no second record written.
-A finished tester or reviewer that completes again is answered the same in one request. The reviewer reaches acceptance without a separate GitHub review.
+A finished tester or reviewer that completes again is answered the same in one request.
+The reviewer reaches acceptance without a separate GitHub review.
 Unit tests already hold each half: `packages/pi-shared/src/handoff-record.test.ts` the commit the tool sends for a phase its claim has left, and `internal/api/handoff_test.go` and `internal/workflow/handoff_test.go` what the route and the engine answer such a completion.
 None of them runs the tool a pane loads against the daemon a pane talks to, and that is what this proof is for.
 It runs on any Linux host with `go`, `awk`, `tar`, `jj`, `git`, `bun` (after `bun install` at the checkout's root) and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)) — no Docker, no cluster, no kube context, no GitHub and no tmux, and with no argument no Claude Code, so a Legion pod, a devbox and `e2e.yaml`'s hosted runner all run the default mode.

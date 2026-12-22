@@ -647,12 +647,10 @@ func readCompared(stored *record.StoredPlan, evidence []record.Attestation, task
 	}
 }
 
-// toldKinds are the kinds of what the attestation tells once, each a source of processed_events: an
-// input's head told to the tasks that need it, and a rejection that returns nothing told to the
-// reviewer (workflow's tellRejection).
-var toldKinds = []string{workflow.ToldInputHead, workflow.ToldFailureOnMain, workflow.ToldLinkedUndecided}
+// These processed-event sources keep notices from being sent again after the core reloads.
+var toldKinds = []string{workflow.ToldInputHead, workflow.ToldFailureOnMain, workflow.ToldLinkedUndecided, workflow.ToldStaleAcceptance}
 
-// told is each mark of what the attestation told on the issue's generation, by kind and key.
+// The generation is part of each notice key so a new run can send its own notices.
 func told(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow.Told, error) {
 	var marks []workflow.Told
 	for _, kind := range toldKinds {

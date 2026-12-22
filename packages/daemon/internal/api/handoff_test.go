@@ -203,6 +203,10 @@ func (c liveClaim) report(word string, attempt int) string {
 	return fmt.Sprintf(`{"phase":%q,"attempt":%d,"session":%q}`, word, attempt, c.session)
 }
 
+func reviewReport(head, decision string) string {
+	return fmt.Sprintf(`{"phase":"review","head":%q,"decision":%q}`, head, decision)
+}
+
 // writtenRecord is the handoff record the daemon wrote through the harness's Dispatch for the
 // report body, and fails the test where it wrote none.
 func (h *harness) writtenRecord(body string) dispatch.Handoff {
@@ -955,7 +959,7 @@ func TestAReviewEntryTakesOnlyItsFirstVerdict(t *testing.T) {
 	if _, _, pull := handoffRecord(t, h, reviewer.issue); pull == nil || pull.HeadChecks != record.HeadChecksRunning {
 		t.Fatalf("the pull request = %+v; want pending checks at the reviewed head", pull)
 	}
-	approve := HandoffCompleteRequest{Summary: "approved", Verdict: "approve", Commit: headSHA, Report: reviewer.report("review", 1)}
+	approve := HandoffCompleteRequest{Summary: "approved", Verdict: "approve", Commit: headSHA, Report: reviewReport(headSHA, "approved")}
 	submit := func(req HandoffCompleteRequest) *httptest.ResponseRecorder {
 		req.GrantID = reviewer.grant(t)
 		return h.complete(req)
@@ -971,7 +975,7 @@ func TestAReviewEntryTakesOnlyItsFirstVerdict(t *testing.T) {
 		t.Fatalf("first completion wrote %+v; want one Dispatch record", h.handoffs.written)
 	}
 
-	changes := HandoffCompleteRequest{Summary: "fix the widget", Verdict: "changes", Commit: headSHA, Report: reviewer.report("review", 2)}
+	changes := HandoffCompleteRequest{Summary: "fix the widget", Verdict: "changes", Commit: headSHA, Report: reviewReport(headSHA, "changes_requested")}
 	answer := submit(changes)
 	if len(h.handoffs.written) != 1 {
 		t.Errorf("opposite verdict left %d Dispatch records; want just the approval", len(h.handoffs.written))
@@ -1004,8 +1008,8 @@ func TestAReviewReportCannotNameAHeadOtherThanItsVerdictCommit(t *testing.T) {
 	h.handoffs.beforeHandoff = func(dispatch.HandoffWrite) { writes++ }
 	req := HandoffCompleteRequest{Summary: "approved", Verdict: "approve", Commit: headSHA}
 	for _, report := range []string{
-		fmt.Sprintf(`{"head":%q,"decision":"approve"}`, pushedSHA),
-		fmt.Sprintf(`{"head":%q,"Head":%q,"decision":"approve"}`, pushedSHA, headSHA),
+		fmt.Sprintf(`{"head":%q,"decision":"approved"}`, pushedSHA),
+		fmt.Sprintf(`{"head":%q,"Head":%q,"decision":"approved"}`, pushedSHA, headSHA),
 	} {
 		req.GrantID, req.Report = reviewer.grant(t), report
 		answer := h.complete(req)
@@ -1017,17 +1021,61 @@ func TestAReviewReportCannotNameAHeadOtherThanItsVerdictCommit(t *testing.T) {
 			t.Fatalf("bad report spent completion keys %v; want none", keys)
 		}
 	}
-	req.GrantID, req.Report = reviewer.grant(t), fmt.Sprintf(`{"head":%q,"decision":"approve"}`, headSHA)
+	req.GrantID, req.Report = reviewer.grant(t), reviewReport(headSHA, "approved")
 	completion(t, h.complete(req))
 	if id := h.writtenRecord(req.Report).ID; writes != 1 || id == "" {
 		t.Fatalf("corrected report left %d Dispatch handoff writes and record %q, want one matching record", writes, id)
 	}
 }
 
+func TestAReviewReportMustNameItsVerdictAndHead(t *testing.T) {
+	for _, tc := range []struct {
+		name, verdict, report, corrected, state string
+	}{
+		{"approval with a rejection report", "approve",
+			fmt.Sprintf(`{"head":%q,"decision":"changes_requested"}`, headSHA),
+			fmt.Sprintf(`{"head":%q,"decision":"approved"}`, headSHA), "approved"},
+		{"rejection with an approval report", "changes",
+			fmt.Sprintf(`{"head":%q,"decision":"approved"}`, headSHA),
+			fmt.Sprintf(`{"head":%q,"decision":"changes_requested"}`, headSHA), "changes_requested"},
+		{"report without a head", "approve", `{"decision":"approved"}`,
+			fmt.Sprintf(`{"head":%q,"decision":"approved"}`, headSHA), "approved"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+			reviewer := reviewCompletionWorker(t, h)
+			req := HandoffCompleteRequest{
+				GrantID: reviewer.grant(t), Summary: "reviewed", Verdict: tc.verdict, Commit: headSHA, Report: tc.report,
+			}
+			answer := h.complete(req)
+			if len(h.handoffs.written) != 0 {
+				t.Errorf("invalid report wrote %d Dispatch handoffs; want none", len(h.handoffs.written))
+			}
+			if keys := completionKeys(t, h, reviewer.issue); len(keys) != 0 {
+				t.Errorf("invalid report spent completion keys %v; want none", keys)
+			}
+			refused(t, answer, http.StatusBadRequest, "HANDOFF_REPORT_INVALID")
+			assertIssuePhase(t, h, phase.Reviewing)
+			if decision := reviewerDecision(t, h); decision != nil && decision.State != "" {
+				t.Fatalf("invalid report left a decision: %+v", decision)
+			}
+
+			req.GrantID, req.Report = reviewer.grant(t), tc.corrected
+			completion(t, h.complete(req))
+			if decision := reviewerDecision(t, h); decision == nil || decision.State != tc.state || decision.Head != headSHA {
+				t.Fatalf("corrected report left decision %+v; want %s at %s", decision, tc.state, headSHA)
+			}
+			if len(h.handoffs.written) != 1 || h.writtenRecord(req.Report).ID == "" {
+				t.Fatalf("corrected report left %d Dispatch handoffs; want exactly one for %s", len(h.handoffs.written), req.Report)
+			}
+		})
+	}
+}
+
 func TestAReviewStepsVerdictWithItsCommitFillsItsReviewDecision(t *testing.T) {
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	reviewer := reviewCompletionWorker(t, h)
-	report := reviewer.report("review", 1)
+	report := reviewReport(headSHA, "approved")
 	completion(t, h.complete(HandoffCompleteRequest{
 		GrantID: reviewer.grant(t), Summary: "approved", Verdict: "approve", Commit: headSHA, Report: report,
 	}))
@@ -1119,7 +1167,7 @@ func TestAReviewCompletionRefusesADifferentPullRequestAtTheSameHead(t *testing.T
 				t.Fatal(err)
 			}
 
-			report := reviewer.report("review", 1)
+			report := reviewReport(headSHA, "approved")
 			answer := h.complete(HandoffCompleteRequest{
 				GrantID: reviewer.grant(t), Summary: "approved", Verdict: "approve", Commit: headSHA, Report: report,
 			})
@@ -1184,15 +1232,15 @@ func TestAModernReviewCompletionRequiresAReviewVerdict(t *testing.T) {
 }
 
 func TestAStaleReviewerPassIsApproveAndFailIsChanges(t *testing.T) {
-	for _, tc := range []struct{ old, modern, verdict string }{
-		{old: "pass", modern: "approve", verdict: "pass"},
-		{old: "fail", modern: "changes", verdict: "fail"},
+	for _, tc := range []struct{ old, modern, decision string }{
+		{old: "pass", modern: "approve", decision: "approved"},
+		{old: "fail", modern: "changes", decision: "changes_requested"},
 	} {
 		t.Run(tc.old, func(t *testing.T) {
 			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 			reviewer := reviewCompletionWorker(t, h)
 			h.makeStale(t, reviewer.token, reviewer.session, reviewer.secret, entryNumber(reviewerCompletionVerdictContract)-1)
-			req := HandoffCompleteRequest{Summary: "reviewed", Commit: headSHA, Report: reviewer.report("review", 1)}
+			req := HandoffCompleteRequest{Summary: "reviewed", Commit: headSHA, Report: reviewReport(headSHA, tc.decision)}
 
 			req.GrantID = reviewer.grant(t)
 			message := refused(t, h.complete(req), http.StatusBadRequest, "REVIEWER_VERDICT_REQUIRED")
@@ -1203,8 +1251,8 @@ func TestAStaleReviewerPassIsApproveAndFailIsChanges(t *testing.T) {
 
 			req.Verdict, req.GrantID = tc.old, reviewer.grant(t)
 			completion(t, h.complete(req))
-			if fact := lastCompletion(t, facts); fact.Verdict != tc.verdict || fact.Commit != headSHA {
-				t.Fatalf("review fact = %+v, want %s at %s", fact, tc.verdict, headSHA)
+			if fact := lastCompletion(t, facts); fact.Verdict != tc.old || fact.Commit != headSHA {
+				t.Fatalf("review fact = %+v, want %s at %s", fact, tc.old, headSHA)
 			}
 
 			req.Verdict, req.GrantID = tc.modern, reviewer.grant(t)
@@ -1249,7 +1297,7 @@ func TestHandoffCompleteRecordsALateCompletionOfThePhaseItLeft(t *testing.T) {
 	seedEntry(t, h, "LEGION-208", claim.RoleReviewer, 1)
 	reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
 	takeTask(t, h, reviewer.token, "outbox:left-review", "Review the change.", 1, 1)
-	report := reviewer.report("review", 1)
+	report := reviewReport(headSHA, "changes_requested")
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "reviewed",
 		Commit: headSHA, Verdict: "changes", Report: report}))
 	written := h.writtenRecord(report)
@@ -1272,7 +1320,7 @@ func TestHandoffCompleteRecordsALateCompletionOfReviewingWhileTheIssueIsAcceptin
 	reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
 	markPhaseStarted(t, h, "LEGION-208", claim.RoleReviewer)
 	takeTask(t, h, reviewer.token, "outbox:left-review", "Review the change.", 1, 1)
-	own := reviewer.report("review", 1)
+	own := reviewReport("ccddee", "approved")
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "approved",
 		Commit: "ccddee", Verdict: "approve", Report: own}))
 	if row := phaseRowOf(t, h, "LEGION-208", claim.RoleReviewer); row == nil || row.HandoffRecord != h.writtenRecord(own).ID || row.HandoffVersion != 1 {
@@ -2885,6 +2933,7 @@ func TestTheCompletionLineNamesTookAndTheStartedRole(t *testing.T) {
 			req := HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "completed", Report: worker.report(tc.word, 1)}
 			if tc.at == phase.Reviewing {
 				req.Verdict, req.Commit = "approve", headSHA
+				req.Report = reviewReport(headSHA, "approved")
 			}
 			if tc.refused {
 				req.Ready = new(true)

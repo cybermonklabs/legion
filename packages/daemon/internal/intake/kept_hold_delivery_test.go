@@ -49,7 +49,7 @@ func TestAnInterruptedRecorderCanReplayItsStoredReview(t *testing.T) {
 				}
 				if err := record.KeepPullRequestFact(ctx, tx, record.KeptPullRequestFact{Project: project, Repo: repo, Number: number,
 					Kind: "review", Source: "github", EventID: "legacy-review", StreamCreated: now.Add(-time.Hour), StreamSeq: 1,
-					Fact: []byte(`{"Repo":"sjawhar/legion","Number":42,"HeadSHA":"reviewed-head","State":"approved","AuthorCanWrite":true}`),
+					Fact:   []byte(`{"Repo":"sjawhar/legion","Number":42,"HeadSHA":"reviewed-head","State":"approved","AuthorCanWrite":true}`),
 					KeptAt: now.Add(-tc.age)}, message); err != nil {
 					return err
 				}

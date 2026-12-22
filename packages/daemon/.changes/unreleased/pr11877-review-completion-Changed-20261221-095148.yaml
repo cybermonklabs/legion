@@ -3,4 +3,4 @@ body: |-
     The reviewer completes a review with `approve` or `changes` at the commit it read. GitHub reviews publish findings or meet repository rules, but cannot pass the review step or return a task. Projects can set `review_on_github: comment`.
 time: 2026-12-21T09:51:48Z
 custom:
-    Issue: INFRA-3570
+    Issue: pr11877

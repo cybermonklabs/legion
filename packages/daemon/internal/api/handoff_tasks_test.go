@@ -415,6 +415,7 @@ func TestALateCompletionIsOfTheTaskOfItsClaimsLatestRun(t *testing.T) {
 			commit := ""
 			if tc.role == claim.RoleReviewer {
 				commit = headSHA
+				written = reviewReport(commit, "changes_requested")
 			}
 			completion(t, h.complete(HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "reported after the task moved", Verdict: tc.verdict,
 				Commit: commit, Report: written}))

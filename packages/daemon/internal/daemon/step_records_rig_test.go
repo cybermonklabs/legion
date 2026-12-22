@@ -741,7 +741,9 @@ func (r *stepRecordsRig) finish(c *stepClaimant, word string, req api.HandoffCom
 func (r *stepRecordsRig) finishOf(issue string, c *stepClaimant, word string, req api.HandoffCompleteRequest, next phase.Phase) {
 	t := r.t
 	t.Helper()
-	if word != "" {
+	if word == "review" {
+		req.Report = reviewHandoffReport(issue, c.session, req)
+	} else if word != "" {
 		req.Report = handoffReport(issue, c.session, word)
 	}
 	if status, body := r.complete(c, req); status != http.StatusOK {
@@ -965,6 +967,15 @@ func (r *stepRecordsRig) report(session, word string) string {
 // phase, the issue and session.
 func handoffReport(issue, session, word string) string {
 	return fmt.Sprintf(`{"schemaVersion": 1, "phase": %q, "issue": %q, "summary": "written by %s"}`, word, issue, session)
+}
+
+func reviewHandoffReport(issue, session string, req api.HandoffCompleteRequest) string {
+	decision := "approved"
+	if req.Verdict == "changes" {
+		decision = "changes_requested"
+	}
+	return fmt.Sprintf(`{"schemaVersion": 1, "phase": "review", "issue": %q, "summary": "written by %s", "head": %q, "decision": %q}`,
+		issue, session, req.Commit, decision)
 }
 
 // writeHandoffBodyOf writes issue's handoff record of word under session with body, as

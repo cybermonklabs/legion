@@ -19,6 +19,40 @@ const (
 	trHeadTwo = "2222222222222222222222222222222222222222"
 )
 
+func TestReviewedHeadRequiresTheGivenReviewRun(t *testing.T) {
+	t.Parallel()
+	const claim = "LEG-7/reviewer"
+	for _, tc := range []struct {
+		name       string
+		role       string
+		given      bool
+		reviewType bool
+		entry      int64
+		commit     string
+		want       string
+	}{
+		{name: "given review run", role: Reviewer, given: true, reviewType: true, entry: 2, commit: trHeadTwo, want: trHeadTwo},
+		{name: "no given task", role: Reviewer, reviewType: true, entry: 2, commit: trHeadTwo},
+		{name: "another entry", role: Reviewer, given: true, reviewType: true, entry: 1, commit: trHeadTwo},
+		{name: "untyped run", role: Reviewer, given: true, entry: 2, commit: trHeadTwo},
+		{name: "wrong role", role: Tester, given: true, reviewType: true, entry: 2, commit: trHeadTwo},
+		{name: "not a GitHub head", role: Reviewer, given: true, reviewType: true, entry: 2, commit: "h2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := Run{Role: tc.role, Claim: claim, Given: tc.given, ReviewType: tc.reviewType, Entry: tc.entry}
+			report := Report{Role: Reviewer, Claim: claim, Entry: 2, Commit: tc.commit, Verdict: VerdictPass}
+			got := reviewedHead(State{}, Row{}, run, report)
+			var want []ReviewRead
+			if tc.want != "" {
+				want = []ReviewRead{{Claim: claim, Entry: 2, Head: trHeadTwo}}
+			}
+			if got.ReviewedHead != tc.want || !slices.Equal(got.Reviews, want) {
+				t.Errorf("reviewed head %q and reads %+v; want head %q and reads %+v", got.ReviewedHead, got.Reviews, tc.want, want)
+			}
+		})
+	}
+}
+
 func TestStepTechread(t *testing.T) {
 	t.Parallel()
 	for _, c := range techreadSequences() {

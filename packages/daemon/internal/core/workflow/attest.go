@@ -270,12 +270,6 @@ func onMainByOwnPullRequest(t Task) bool {
 	return t.PullState == PullRequestMerged && !t.PullMergedIntoIssueBase
 }
 
-// onMain says whether t's work is already on main, by either way R7 names ("it merged by itself, or
-// a person merged it outside Legion's merge"): its own pull request merged to main
-// (onMainByOwnPullRequest), or its last passed head is an ancestor of the head of the issue's base
-// branch (PassedHeadOnMain, the fact the loader reads with each task). Every rule of merged work
-// reads this one fact (LEGION's decisions of 2026-12-17 23:45Z and 2026-12-18 00:51Z and 03:00Z,
-// INFRA-3570).
 func onMain(t Task) bool {
 	return onMainByOwnPullRequest(t) || t.PassedHeadOnMain
 }
@@ -302,14 +296,7 @@ func inputDone(need Task) bool {
 	return isDone(need) || standsOnMain(need)
 }
 
-// onMainFailure says whether a failure names at least one task (failed, the tasks attestationReport
-// settles on: the tasks the report names, or the one input of a failure that names none) and every
-// task it names is on main (onMain), an implementing task failed by its own tester or reviewer
-// included. Such a failure is main's: no return can take that work back, so a current report of it
-// is refused (FAILED_INPUTS_ON_MAIN), recording nothing. LEGION's decision of 2026-12-17 22:48Z
-// (INFRA-3570, (i)(a)): any current failure that names only merged work is refused. A late report
-// (attestationOf's late) is not refused: it is taken as main takes it, keeping no evidence (LEGION
-// 2026-12-18 17:14Z; main 689380f4 workflow/attestation.go:43-45).
+// An already merged input cannot be returned to its implementer.
 func onMainFailure(s State, failed []string) bool {
 	return len(failed) > 0 && !slices.ContainsFunc(failed, func(id string) bool {
 		input, _ := taskOf(s.Tasks, id)
@@ -317,21 +304,23 @@ func onMainFailure(s State, failed []string) bool {
 	})
 }
 
-// Only the tester and configured step paths return directly. The review round preserves a failure
-// on work already on main without returning it.
 func returnsTask(t Task, r Report) bool {
 	at := standing(t)
 	return (at == Testing || at == StepPhase) && r.Verdict == VerdictFail
 }
 
-// ownOnMainFailure says whether t's own pull request merged to main and the current report r would
-// send it back (returnsTask). LEGION's rule of 2026-12-17 22:52Z (INFRA-3570): no step changes a task
-// whose own pull request merged to main, except to close it; a failure that would send it back is
-// refused, whether or not the plan attests and whatever inputs the failure names. LEGION confirmed on
-// 2026-12-18 00:00Z that this holds for an integration task whose failure names inputs not merged:
-// their work is on main through the merged task's head, so R7's refusal applies as written.
 func ownOnMainFailure(t Task, r Report) bool {
 	return onMain(t) && returnsTask(t, r)
+}
+
+func reviewFailureOnMain(s State, t Task, row Row) bool {
+	if row.Verdict != VerdictFail || !completionDecided(row, row.Decision) {
+		return false
+	}
+	if failed := failedInputs(s, t, row.Place, row.Decision.Entry); len(failed) != 0 {
+		return onMainFailure(s, failed)
+	}
+	return onMain(t)
 }
 
 // implementsOnSettledPullRequest says whether the current report r is the completion of t's
@@ -661,13 +650,10 @@ func lastRunOfRole(runs []Run, task, role string) (Run, bool) {
 	return found, ran
 }
 
-// attestationOf judges the inputs a report r of t attests (rules 14b and 14c): the evidence its
-// taking keeps, and the code and words of its refusal, "" where none. Before every other clause, a
-// current report that would send back a task whose own pull request merged to main is refused
-// (ownOnMainFailure), and so is a current completion of an implementation whose own pull request is
-// closed without merging, or merged at another head (implementsOnSettledPullRequest).
-func attestationOf(s State, t Task, row Row, entry Run, r Report, place int64, current, late bool) ([]Attestation, string, string) {
-	if current && ownOnMainFailure(t, r) {
+func attestationOf(s State, t Task, entry Run, r Report, place int64, current bool) ([]Attestation, string, string) {
+	step, _ := stepAt(t, place)
+	review := r.Role == Reviewer || step.Type == TypeReview || entry.ReviewType
+	if current && !review && ownOnMainFailure(t, r) {
 		return nil, "FAILED_INPUTS_ON_MAIN", ownOnMainWords(t.ID)
 	}
 	if current && implementsOnSettledPullRequest(s, t, r) {
@@ -680,19 +666,18 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, place int64, c
 		return nil, "", ""
 	}
 	inputs := attestedInputs(s, t, place)
-	fails := r.Verdict == VerdictFail || r.Role == Reviewer && (len(r.FailedTasks) > 0 || row.Decision.State == DecisionChangesRequested)
+	fails := r.Verdict == VerdictFail || review && len(r.FailedTasks) > 0
 	failed, code, words := attestationReport(t.ID, inputs, r.FailedTasks, fails)
 	switch {
 	case code != "":
 		return nil, code, words
-	case r.Role == Reviewer && len(failed) > 0 && row.Decision.State == DecisionApproved:
+	case review && len(failed) > 0 && r.Verdict == VerdictPass:
 		return nil, "FAILED_TASKS_NEED_REJECTION", failedNeedRejectionWords
-	case (r.Role == Reviewer || place != t.At) && fails && onMain(t):
-		// A review or a rerun cannot send inputs of a merged task back.
+	case (review || place != t.At) && fails && onMain(t):
 		return nil, "", ""
-	case !late && onMainFailure(s, failed):
+	case !review && onMainFailure(s, failed):
 		return nil, "FAILED_INPUTS_ON_MAIN", onMainWords(t.ID, failed)
-	case len(inputs) == 0 && !t.Line[place-1].Implements, late:
+	case len(inputs) == 0 && !t.Line[place-1].Implements:
 		return nil, "", ""
 	case t.Wait != "":
 		return nil, "ATTESTATION_WAITING", attestationWaitingWords
@@ -774,16 +759,6 @@ func attestationReport(task string, inputs, failed []string, fails bool) ([]stri
 	return failed, "", ""
 }
 
-// lateReviewReport says whether r is the first report of the reviewer's run of t whose request for
-// changes already returned t's inputs (intake.LateAttestationReport): t waits for attestation at
-// that step, the run and the row are t's own (another task's never make a report on t late), its
-// row is not completed, and r is at the head the request was made at.
-func lateReviewReport(s State, t Task, row Row, entry Run, r Report) bool {
-	return s.Attests && !implements(t) && entry.Role == Reviewer && entry.Task == t.ID && entry.Place == t.At && entry.Given &&
-		isStepPlace(t, t.At) && t.Wait == WaitAttestation && row.Task == t.ID && row.Place == t.At && row.Completed == 0 &&
-		row.Decision.State == DecisionChangesRequested && row.Decision.Head == r.Commit && r.Commit != ""
-}
-
 // keepAttestations keeps the evidence a taken report of the task at index ti attests, and the
 // heads its ancestry read proved joined at its commit, the task's own head left out.
 func (st *stepping) keepAttestations(ti int, r Report, kept []Attestation) {
@@ -803,39 +778,14 @@ func (st *stepping) keepAttestations(ti int, r Report, kept []Attestation) {
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 }
 
-// tellLateReview sends the report of a late review of the task at index ti to the worker of the
-// implementation step of each input its evidence of entry failed: the worker that took the work
-// back before the report existed. An input on main by its own pull request was never returned: its
-// worker hears nothing (LEGION 2026-12-17 22:48Z, (i)(b), INFRA-3570).
-func (st *stepping) tellLateReview(ti int, entry int64, carried Handoff, row Row) {
-	t := st.s.Tasks[ti]
-	for _, id := range failedInputs(st.s, t, t.At, entry) {
-		input, _ := taskOf(st.s.Tasks, id)
-		place := lastImplementation(input)
-		if place == 0 || onMain(input) {
-			continue
-		}
-		role := input.Line[place-1].Role
-		run, ok := lastRunOfRole(st.s.Runs, id, role)
-		if !ok {
-			continue
-		}
-		st.emit(Effect{Kind: EffectLateReview, Late: LateReview{Claim: run.Claim, Role: role, Task: id, Reviewed: t.ID, Report: carried,
-			ReviewHead: row.Decision.Head, ReviewBody: row.Decision.Body}})
+func stepHead(t Task, row Row) string {
+	if row.Commit != "" {
+		return row.Commit
 	}
-}
-
-// stepHead is the head the pass of t's step names, its row's commit or, at a review, the approved
-// head; where neither names one, the head of the task's own pull request (the copy's stepHead).
-func stepHead(t Task, step LineStep, row Row) string {
-	head := row.Commit
-	if step.Phase == Reviewing && row.Decision.State == DecisionApproved {
-		head = row.Decision.Head
+	if t.PullState != "" {
+		return t.PullHead
 	}
-	if head == "" && t.PullState != "" {
-		head = t.PullHead
-	}
-	return head
+	return ""
 }
 
 // acceptedHead is the head the owner's sign-off of t names, read as the engine's sign-off reads it:
@@ -846,7 +796,7 @@ func stepHead(t Task, step LineStep, row Row) string {
 func acceptedHead(rows []Row, t Task) string {
 	if t.At > 1 {
 		accepted := t.Line[t.At-2]
-		return stepHead(t, accepted, rowAt(rows, t.ID, t.At-1, accepted.Role))
+		return stepHead(t, rowAt(rows, t.ID, t.At-1, accepted.Role))
 	}
 	if t.PullState != "" {
 		return t.PullHead
@@ -860,7 +810,7 @@ func namedHead(rows []Row, t Task, step LineStep, row Row) string {
 	if step.Phase == Accepting {
 		return acceptedHead(rows, t)
 	}
-	return stepHead(t, step, row)
+	return stepHead(t, row)
 }
 
 // passHead is the head passAttested records of a pass: namedHead, and, last, at the owner's
@@ -987,14 +937,9 @@ func (st *stepping) waitAttestation(ti int) {
 // A failed attestation is revoked on the implementation task it attested, which goes back to its
 // implementer by the ordinary entry (the owner's rule, INFRA-3570): a done or verifying input
 // returns as a passed one does (revocable), and is done again only once finishAttested makes it so.
-// An input whose work is already on main by its own pull request (onMainByOwnPullRequest) stays,
-// since no return can take that work back; a failure every one of whose failed inputs is such an
-// input is refused before it is taken (attestationOf, FAILED_INPUTS_ON_MAIN). The tasks that need a
-// failed input are told its failed head only where it can go back: an input whose work is on main is
-// told to nobody (main's returnable, workflow/attestation.go:427-436 at cybermonklabs/legion#9982's
-// 22fa0ba1). A failure that holds
-// no failed input of its run's entry and join attempt claims nothing (false): it falls to
-// returnPlace, which enters the step the report names or runs the attester's own step again. A
+// An input already on main stays there and its worker receives no return notice. A failure that holds
+// no failed input of its run's entry and join attempt falls to returnPlace, which enters the step
+// the report names or runs the attester's own step again. A
 // failed input still at work holds the wait, which that input's own pass releases.
 func (st *stepping) returnAttested(ti int, carried Handoff, reason string) bool {
 	t := st.s.Tasks[ti]
@@ -1165,6 +1110,7 @@ func (st *stepping) settleAttestations() {
 		// done and verifying counts are read only for a round that added no effect.
 		before, effects := st.s.Tasks, len(st.effects)
 		st.settleSignOffs()
+		st.settleAcceptanceReruns()
 		st.settlePass()
 		if len(st.effects) == effects && doneTasks(st.s.Tasks) == doneTasks(before) && verifyingWaits(st.s.Tasks) == verifyingWaits(before) {
 			return
@@ -1198,14 +1144,15 @@ func (st *stepping) settlePass() {
 			}
 			continue
 		}
-		if !implements(t) && (rejectedJoin(settled.Evidence, t, step.Phase, row) || unreported(row) || !joinHolds(t, inputs)) {
+		failedOnMain := reviewFailureOnMain(settled, t, row)
+		if !implements(t) && (row.Verdict == VerdictFail && !failedOnMain || unreported(row) || !joinHolds(t, inputs)) {
 			st.rejoinAttester(ti, false)
 			continue
 		}
 		entry, ran := entryRun(st.s.Runs, t.ID, t.At, step.Role)
 		approved := step.Phase == Reviewing && ran && row.Decision.Entry == entry.Entry &&
 			approvedOnReport(row)
-		if step.Phase == Reviewing && !onMain(t) {
+		if step.Phase == Reviewing && !onMain(t) && !failedOnMain {
 			pr := &settled.PullRequest
 			stands := carriedTo(t, row.Commit)
 			if t.PullNumber != 0 && t.PullNumber == pr.Number && t.PullRepo == pr.Repo {
@@ -1224,6 +1171,9 @@ func (st *stepping) settlePass() {
 			word = ""
 		}
 		ended, worked := endingOf(st.s, t, step.Phase, row, entry)
+		if failedOnMain {
+			worked.Result = ResultFailed
+		}
 		var approvedHead string
 		if approved && entry.PullRequest > 0 {
 			approvedHead = row.Decision.Head
@@ -1249,19 +1199,6 @@ func (st *stepping) acceptedMove(p Phase, t Task, owed int) {
 			e.Owe.Accepted = t.At - 1
 		}
 	}
-}
-
-func rejectedJoin(evidence []Attestation, t Task, phase Phase, row Row) bool {
-	if row.Verdict != VerdictFail && row.Decision.State != DecisionChangesRequested {
-		return false
-	}
-	if phase != Reviewing || !onMain(t) || !completionDecided(row, row.Decision) {
-		return true
-	}
-	return slices.ContainsFunc(evidence, func(a Attestation) bool {
-		return a.Attester == t.ID && a.Position == t.At && a.Entry == row.Decision.Entry &&
-			a.Attempt == t.JoinAttempt && a.Verdict == VerdictFail
-	})
 }
 
 func approvedOnReport(row Row) bool {
@@ -1482,7 +1419,15 @@ func attesterCovered(s State, t Task) bool {
 			input, _ := taskOf(s.Tasks, id)
 			a, ok := evidenceOf(s.Evidence, id, t.ID, p)
 			if !ok || input.PassedHead == "" || id != t.ID && !stepsPassed(input) ||
-				a.SourceHead != input.PassedHead || a.Verdict != VerdictPass || a.ReadHead == "" {
+				a.SourceHead != input.PassedHead || a.ReadHead == "" {
+				return false
+			}
+			if a.Verdict == VerdictPass {
+				continue
+			}
+			row := rowAt(s.Rows, t.ID, p, t.Line[p-1].Role)
+			if a.Verdict != VerdictFail || !onMain(input) || a.Attempt != t.JoinAttempt ||
+				a.Entry != row.Decision.Entry || a.ReadHead != row.Commit || !reviewFailureOnMain(s, t, row) {
 				return false
 			}
 		}

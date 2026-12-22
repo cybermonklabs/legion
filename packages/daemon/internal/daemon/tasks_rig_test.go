@@ -1432,7 +1432,7 @@ func (r *tasksRig) review(c *stepClaimant, step taskStep) {
 	}
 	head := r.repo.Head(t, step.branch)
 	req := reviewCompletion("approve", head)
-	req.Report = r.report(c.session, "review")
+	req.Report = reviewHandoffReport(r.key, c.session, req)
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the completion of the reviewer of task %s = %d %s, want 200", step.task, status, body)
 	}
@@ -1447,7 +1447,7 @@ func (r *tasksRig) requestChanges(c *stepClaimant, step taskStep) {
 		t.Fatalf("the reviewer of task %s is given its review with no pull request open on %s", step.task, step.branch)
 	}
 	req := reviewCompletion("changes", r.repo.Head(t, step.branch))
-	req.Report = r.report(c.session, "review")
+	req.Report = reviewHandoffReport(r.key, c.session, req)
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the changes verdict of the reviewer of task %s = %d %s, want 200", step.task, status, body)
 	}

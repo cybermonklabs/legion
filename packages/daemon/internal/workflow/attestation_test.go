@@ -2273,7 +2273,7 @@ func TestAGitHubReviewOfMergedInputsDoesNotDecideAStoredJoin(t *testing.T) {
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 				planTask{id: "c", steps: []string{"tester", plan.JoinMark + "reviewer"}, agents: []claim.Agent{"test-c", "rev-c"}, needs: []string{"a"},
 					state: record.TaskRunning, place: stepPlace(1)})
-			f.engine.cfg.CommentReviews, f.engine.cfg.ReviewAppLogin = tc.comment, testReviewApp
+			f.engine.cfg.CommentReviews = tc.comment
 			merged := f.pulls["a"]
 			merged.State = record.PullRequestMerged
 			seedPR(t, f.pool, merged)

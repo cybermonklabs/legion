@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -67,7 +66,7 @@ func TestAStaleReviewHeadNeverWritesAHandoff(t *testing.T) {
 			})
 			complete := func(head string) *httptest.ResponseRecorder {
 				return h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "approved", Verdict: "approve", Commit: head,
-					Report: fmt.Sprintf(`{"head":%q,"decision":"approve"}`, head)})
+					Report: reviewReport(head, "approved")})
 			}
 			writes := 0
 			h.handoffs.beforeHandoff = func(dispatch.HandoffWrite) { writes++ }

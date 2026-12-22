@@ -208,7 +208,7 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		seedTwoOnTheBranch(t, pool)
 		github := &twoOnTheBranch{head: "pushed", updated: read, activity: []string{lostPush}}
-		readCapture(t, reviewAppRuntime(pool, github.serve(t).URL, quietLogger()))
+		readCapture(t, activityReadRuntime(pool, github.serve(t).URL, quietLogger()))
 		for _, number := range []int{86, 87} {
 			pr := linkedRow(t, pool, "acme/widgets", number)
 			switch {
@@ -226,7 +226,7 @@ func TestEachReadByBranchTakesEveryOpenPullRequestOnIt(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		seedTwoOnTheBranch(t, pool)
 		github := &twoOnTheBranch{head: "pushed", updated: read, activity: []string{lostPush}}
-		w := reviewAppRuntime(pool, github.serve(t).URL, quietLogger())
+		w := activityReadRuntime(pool, github.serve(t).URL, quietLogger())
 		listed := twoOnTheBranchRecords()[0]
 		client, pull, err := w.readPullRequest(context.Background(), listed)
 		if err != nil {

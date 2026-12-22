@@ -32,8 +32,8 @@ func TestARootsCloseIsFencedOnItsOwnGeneration(t *testing.T) {
 		Title: "Root", Phase: phase.Admitted, Generation: 4, Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
 	engine := New(record.NewStore(), Config{
 		Project: "ACME", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, ProductionCheckRole: claim.RoleTester,
-		ReviewAppLogin: testReviewApp, Repositories: testRepositories,
-		Clock: func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) },
+		Repositories: testRepositories,
+		Clock:        func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) },
 	}, nil, testCore)
 	apply := func(source, id string, fact intake.Fact) {
 		t.Helper()

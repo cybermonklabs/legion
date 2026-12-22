@@ -472,19 +472,23 @@ So for each surface the two builds share, this is what build N+1 may change whil
   An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.
   The caller must require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
   The blocker commands (`dispatch issue blocker add` and `dispatch issue blocker remove`) use this exception: their issue PATCH sends `needs_add` or `needs_remove` without other issue changes, and they require `needs_change` in the answer.
-  An older exception rests on the recorded deploy order rather than on an acknowledgement: the `needs` of each task of a plan write (`api/plans.go`, `planTaskInput`), whose loss changes only what the steps read shows, never what Legion runs.
-  The release that added it deploys Dispatch before the daemon, the route's one writer (`docs/rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.md`, "Rolling back the release that records each task's needs").
-  A second member rests on the same deploy order, Dispatch before the daemon: the `attesters` of each task of a plan write (`api/plans.go`, `planTaskInput`).
-  An older Dispatch drops it and reads the task's attesters as `null` (not recorded), rather than `[]` (none required), so Dispatch's check of a Legion pull request fails closed.
-  A later write of the plan at the same version fills the missing attesters (`workflowstore.PutPlan`).
-  The same deploy order applies to `block_id` on a plan task and to `task_block_id` and `attester_block_id` on an attestation (`api/plans.go` and `api/attestations.go`). An older Dispatch stores verdicts by slug alone. A newer Dispatch can fill a plan's missing block IDs on a later write of the same document version, but it leaves a verdict whose IDs do not match the plan out of the check.
-  Do not require the check until both releases serve and the gated plans have block IDs (`docs/rollbacks/20261221211005_attestation_block_identity.md`).
-  The `end_commit` of a step write (`api/steps.go`, `stepWriteInput`) needs no such order: Dispatch takes it from a person's acceptance alone (`putIssueStepFrom`), and the release that added it also first took a person's step write, so no Dispatch that admits that writer drops the member.
+  The `end_commit` of a step write (`api/steps.go`, `stepWriteInput`) does not constrain deploy order: Dispatch takes it from a person's acceptance alone (`putIssueStepFrom`), and the release that added it also first took a person's step write, so no Dispatch that admits that writer drops the member.
   A member a route stops taking stays declared and is refused by name, so a page or command that still sends it is told rather than silently served without it:
   `primary` on the JSON upload, `idempotency_key` on a broadcast, whose key is the `Idempotency-Key` header.
   `POST /api/v1/issues/{key}/status-change` and `PATCH /api/v2/issues/{key}` accept and ignore `include_parent` so a request from an older client still applies its other fields.
   That member does not change any ancestor's status; a reopen can still reopen closed ancestors in listed projects under the parent status rule.
   A test hook (`/_test/…`, mounted only in a test process, never in a real deployment) refuses every member it does not declare (`decodeJSONTestHook`): no client of another build calls one.
+
+- **Plan and attestation writes.**
+  The `needs` of each task of a plan write (`api/plans.go`, `planTaskInput`) relies on deploy order rather than on an acknowledgement because losing it changes only what the steps read shows, never what Legion runs.
+  The release that added it deploys Dispatch before the daemon, the route's one writer (`docs/rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.md`, "Rolling back the release that records each task's needs").
+  The `attesters` of each task of a plan write (`api/plans.go`, `planTaskInput`) relies on the same deploy order.
+  An older Dispatch drops it and reads the task's attesters as `null` (not recorded), rather than `[]` (none required), so Dispatch's check of a Legion pull request fails closed.
+  A later write of the plan at the same version fills the missing attesters (`workflowstore.PutPlan`).
+  The same deploy order applies to `block_id` on a plan task and to `task_block_id` and `attester_block_id` on an attestation (`api/plans.go` and `api/attestations.go`).
+  An older Dispatch stores verdicts by slug alone.
+  A newer Dispatch can fill a plan's missing block IDs on a later write of the same document version, but it leaves a verdict whose IDs do not match the plan out of the check.
+  Do not require the check until both releases serve and the gated plans have block IDs (`docs/rollbacks/20261221211005_attestation_block_identity.md`).
 
 - **Routes.**
   A route is added freely.

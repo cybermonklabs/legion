@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
@@ -174,6 +175,10 @@ func reviewRound(s State, t Task, row Row, at core.Time) round {
 		own = &s.PullRequest
 	}
 	r := pullRound(at, row, row.Decision, own, true)
+	// A configured review can read work with no pull request. It still reads any linked pull requests in its round.
+	if s.PullRequest.State == "" && standing(t) == StepPhase && completionApproves(row, row.Commit) {
+		r.outcome = roundApproved
+	}
 	if r.outcome == roundRejected || !worksLinks(t) {
 		return r
 	}
@@ -206,14 +211,17 @@ func linkedInRound(pr *PullRequest) bool {
 
 // A completion can write the reads it was given, not the heads a later observation holds.
 func (st *stepping) recordLinkedReview(t Task, entry Run, decision ReviewDecision) {
-	if !roundStands(t) || entry.Role != Reviewer || !worksLinks(t) {
+	place, step, reviewing := currentReviewStep(t)
+	if t.Wait == WaitVerifying || !reviewing || place != entry.Place || step.Role != entry.Role || !worksLinks(t) {
 		return
 	}
 	linked := st.s.Linked
 	cloned := false
 	for _, read := range entry.LinkedPulls {
-		i, found := linkedIndex(linked, read.Repo, read.Number)
-		if !found || read.Head == "" {
+		i := slices.IndexFunc(linked, func(pr PullRequest) bool {
+			return pr.Number == read.Number && strings.EqualFold(pr.Repo, read.Repo)
+		})
+		if i < 0 || read.Head == "" {
 			continue
 		}
 		if !cloned {
@@ -230,7 +238,9 @@ func linkedRoundDecision(row Row, entry Run, pr *PullRequest) ReviewDecision {
 	d := pr.Decision
 	if completionDecided(row, row.Decision) && d.Entry == row.Decision.Entry && d.Entry == entry.Entry &&
 		d.State == row.Decision.State && d.Review == 0 && !d.Person && d.Head != "" &&
-		slices.Contains(entry.LinkedPulls, PullRead{Repo: pr.Repo, Number: pr.Number, Head: d.Head}) {
+		slices.ContainsFunc(entry.LinkedPulls, func(read PullRead) bool {
+			return read.Head == d.Head && read.Number == pr.Number && strings.EqualFold(read.Repo, pr.Repo)
+		}) {
 		return d
 	}
 	return ReviewDecision{}
@@ -255,7 +265,7 @@ func StuckReason(s State, task string, at core.Time) string {
 		return ""
 	}
 	t := s.Tasks[ti]
-	if r := reviewRound(s, t, rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer), at); r.outcome == roundStuck {
+	if r := reviewRound(s, t, reviewRoundRow(s, t), at); r.outcome == roundStuck {
 		return r.reason
 	}
 	return ""
@@ -327,16 +337,43 @@ func approvalSetAside(pr PullRequest, own bool, reviewed string) bool {
 	return reviewed != "" && !approvalStands(pr, own, reviewed) && !codeOnItsWay(pr)
 }
 
-// reviewRerun says whether the review step of t runs again in place at its merge (S3; LEGION,
-// 2026-12-17 23:31Z, point 2): t stands at its merge and the first of its stale places is its review
-// step's.
+func reviewStep(step LineStep) bool {
+	return !step.Owner && step.Phase != Accepting && (step.Phase == Reviewing || step.Type == TypeReview)
+}
+
+func currentReviewStep(t Task) (int64, LineStep, bool) {
+	place := t.At
+	switch standing(t) {
+	case Reviewing, StepPhase:
+	case Merging:
+		if len(t.Reruns) == 0 {
+			return 0, LineStep{}, false
+		}
+		place = t.Reruns[0]
+	default:
+		return 0, LineStep{}, false
+	}
+	step, ok := stepAt(t, place)
+	return place, step, ok && reviewStep(step)
+}
+
+func reviewRoundRow(s State, t Task) Row {
+	place, step, _ := currentReviewStep(t)
+	return rowAt(s.Rows, t.ID, place, step.Role)
+}
+
 func reviewRerun(t Task) bool {
-	return standing(t) == Merging && len(t.Reruns) > 0 && t.Reruns[0] == rolePlace(t, Reviewer)
+	if standing(t) != Merging {
+		return false
+	}
+	_, _, reviewing := currentReviewStep(t)
+	return reviewing
 }
 
 // Verification holds both an ordinary review round and a review rerun at the merge.
 func roundStands(t Task) bool {
-	return t.Wait != WaitVerifying && (standing(t) == Reviewing || reviewRerun(t))
+	_, _, reviewing := currentReviewStep(t)
+	return t.Wait != WaitVerifying && reviewing
 }
 
 // A held round can still receive pull request observations for when the task is released.
@@ -414,13 +451,14 @@ func (st *stepping) settleRound(ti int, row Row, by string, at core.Time, carrie
 	r := reviewRound(st.s, t, row, at)
 	switch r.outcome {
 	case roundRejected:
-		if onMain(t) {
+		if reviewFailureOnMain(st.s, t, row) {
 			st.tellRejection(t, row, r.other, by)
 			if by != byCompletion {
 				return
 			}
+			worked.Result = ResultFailed
 			if reviewRerun(t) {
-				st.rerunPassed(ti, rolePlace(t, Reviewer), worked)
+				st.rerunPassed(ti, row.Place, worked)
 				return
 			}
 			st.moveOn(ti, carried, ended, worked)
@@ -445,6 +483,10 @@ func (st *stepping) settleRound(ti int, row Row, by string, at core.Time, carrie
 		}
 		if reviewRerun(t) {
 			st.rerunPassed(ti, row.Place, worked)
+			return
+		}
+		if row.Role != Reviewer && (!worksLinks(t) || st.s.PullRequest.State == "" || !taskOwnsApproval(t, st.s.PullRequest)) {
+			st.moveOn(ti, carried, ended, worked)
 			return
 		}
 		st.moveOnWithApproval(ti, carried, ended, worked, row.Decision.Head, st.s.PullRequest.Number)
@@ -491,13 +533,19 @@ const byDeferredReviewExpired = "the wait for a merge-state answer expired"
 // of a wait the row no longer holds, which an answer of GitHub's or a completion already ended or
 // replaced, decides nothing, and a lingering tree leaves the wait pending.
 func (st *stepping) deferredReviewExpired(t Task, pr PullRequest, at core.Time) {
-	row := rowAt(st.s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
-	if st.s.Lingers || !taskOwnsApproval(t, pr) || !deferredFor(row, pr) {
+	if st.s.Lingers || !taskOwnsApproval(t, pr) {
 		return
 	}
-	row = withoutDeferred(row)
+	i := slices.IndexFunc(st.s.Rows, func(row Row) bool {
+		return row.Task == t.ID && row.Decision.Deferred != (DeferredStuck{}) && deferredFor(row, pr)
+	})
+	if i < 0 {
+		return
+	}
+	row := withoutDeferred(st.s.Rows[i])
 	st.s.Rows = putRow(st.s.Rows, row)
-	if owedMergeForward(st.s, pr, Reviewing) {
+	place, step, reviewing := currentReviewStep(t)
+	if !reviewing || row.Place != place || row.Role != step.Role || owedMergeForward(st.s, pr, Reviewing) {
 		return
 	}
 	if r := reviewRound(st.s, t, row, at); r.outcome == roundStuck {
@@ -632,7 +680,7 @@ func roundWaits(s State, t Task) bool {
 	if !own && len(s.Linked) == 0 {
 		return false
 	}
-	row := rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
+	row := reviewRoundRow(s, t)
 	if !roundStands(t) || !reviewRerunDecisionCurrent(s, t, row) {
 		return false
 	}
@@ -669,7 +717,7 @@ func roundAsks(s State, task string, key PullRequestKey, waitsOnly bool) bool {
 		return false
 	}
 	t := s.Tasks[ti]
-	row := rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer)
+	row := reviewRoundRow(s, t)
 	if !reviewRerunDecisionCurrent(s, t, row) {
 		return false
 	}
@@ -712,7 +760,8 @@ func (st *stepping) approveAttestation(t Task, row Row) bool {
 	if head == "" || t.Wait != "" {
 		return false
 	}
-	entry, _ := entryRun(st.s.Runs, t.ID, rolePlace(t, Reviewer), Reviewer)
+	_, step, _ := currentReviewStep(t)
+	entry, _ := entryRun(st.s.Runs, t.ID, place, step.Role)
 	var approvals []Attestation
 	for _, id := range inputs {
 		input, _ := taskOf(st.s.Tasks, id)
@@ -763,7 +812,7 @@ func (st *stepping) rejectedAttestation(t Task, row Row) bool {
 	if len(inputs) == 0 {
 		return true
 	}
-	entry, _ := entryRun(st.s.Runs, t.ID, rolePlace(t, Reviewer), Reviewer)
+	entry, _ := entryRun(st.s.Runs, t.ID, row.Place, row.Role)
 	decided := decisionHeld(row.Decision)
 	if failed := failedInputs(st.s, t, t.At, entry.Entry); len(failed) > 0 && decided {
 		for _, id := range failed {
@@ -811,7 +860,7 @@ func rejectionTell(s State, t Task, row Row, other int) (string, []string, bool)
 	if len(inputs) == 0 {
 		return "", nil, false
 	}
-	entry, _ := entryRun(s.Runs, t.ID, rolePlace(t, Reviewer), Reviewer)
+	entry, _ := entryRun(s.Runs, t.ID, row.Place, row.Role)
 	decided := decisionHeld(row.Decision)
 	failed := failedInputs(s, t, t.At, entry.Entry)
 	switch {
@@ -866,7 +915,7 @@ func clarificationWords(task, head string, inputs []string) string {
 // tells nothing. The prompt goes to the reviewer's claim, as the engine's cap prompt did (EffectTell),
 // where the issue's key is an issue key.
 func (st *stepping) tellClarification(t Task, row Row, inputs []string) {
-	entry, _ := entryRun(st.s.Runs, t.ID, rolePlace(t, Reviewer), Reviewer)
+	entry, _ := entryRun(st.s.Runs, t.ID, row.Place, row.Role)
 	told := Told{Kind: ToldFailureClarification, Key: fmt.Sprintf("%s:%d:%s:%d:%d:%s", st.s.Issue, st.s.Generation, t.ID, entry.Entry,
 		t.JoinAttempt, row.Decision.Head)}
 	if slices.Contains(st.s.Told, told) {
@@ -874,13 +923,13 @@ func (st *stepping) tellClarification(t Task, row Row, inputs []string) {
 	}
 	st.s.Told = putTold(st.s.Told, told)
 	if reviewer := reviewerClaim(st.s, t); reviewer != "" && isIssueKey(st.s.Issue) {
-		st.emit(Effect{Kind: EffectTell, Tell: Tell{Claim: reviewer, Role: Reviewer, Task: t.ID, Why: clarificationWords(t.ID, row.Decision.Head, inputs)}})
+		st.emit(Effect{Kind: EffectTell, Tell: Tell{Claim: reviewer, Role: row.Role, Task: t.ID, Why: clarificationWords(t.ID, row.Decision.Head, inputs)}})
 	}
 }
 
 func (st *stepping) tellReviewerOnce(t Task, row Row, other int, kind string, words func(pull, head string) string) {
 	pull, head := rejectedPull(st.s, t, row, other)
-	entry, _ := entryRun(st.s.Runs, t.ID, rolePlace(t, Reviewer), Reviewer)
+	entry, _ := entryRun(st.s.Runs, t.ID, row.Place, row.Role)
 	told := Told{Kind: kind, Key: fmt.Sprintf("%s:%d:%s:%d:%d:%s:%s", st.s.Issue, st.s.Generation, t.ID, entry.Entry, t.JoinAttempt, pull, head)}
 	if slices.Contains(st.s.Told, told) {
 		return
@@ -890,7 +939,7 @@ func (st *stepping) tellReviewerOnce(t Task, row Row, other int, kind string, wo
 	if reviewer == "" || !isIssueKey(st.s.Issue) {
 		return
 	}
-	st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: reviewer, Role: Reviewer, Body: words(pull, head)}})
+	st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: reviewer, Role: row.Role, Body: words(pull, head)}})
 }
 
 // rejectedPull is the pull request a rejected round names and the head of the decision that rejected
@@ -952,7 +1001,7 @@ func (st *stepping) tellStuckMergeState(t Task, row Row, r round, by string) {
 		if by == byDeferredReviewExpired {
 			topic = roleTopicPrefix + reviewer
 		} else {
-			st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: reviewer, Role: Reviewer, Body: stuckRoleMessageWords(r.reason)}})
+			st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: reviewer, Role: row.Role, Body: stuckRoleMessageWords(r.reason)}})
 		}
 	}
 	d.ToldHead, d.ToldState = r.head, r.state
@@ -984,11 +1033,10 @@ func toldFindings(d ReviewDecision, head string) []StuckTold {
 // reviewerClaim is the claim of the worker on t's reviewer step: its run's of the highest entry,
 // else the claim its start runs under.
 func reviewerClaim(s State, t Task) string {
-	place := rolePlace(t, Reviewer)
-	if run, ran := entryRun(s.Runs, t.ID, place, Reviewer); ran {
+	place, step, _ := currentReviewStep(t)
+	if run, ran := entryRun(s.Runs, t.ID, place, step.Role); ran {
 		return run.Claim
 	}
-	step, _ := stepAt(t, place)
 	return step.Claim
 }
 
@@ -1117,7 +1165,7 @@ func (st *stepping) clearRejoinedRound(t Task, place int64, step LineStep) {
 		}
 	}
 	st.s.Rows = rows
-	if step.Role == Reviewer {
+	if reviewStep(step) {
 		st.s.Linked = withoutLinkedDecisions(st.s.Linked)
 	}
 }

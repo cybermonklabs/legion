@@ -3,10 +3,7 @@
   "protocol": "the workflow core's application of a phase worker's report: the next task owed, the current entry's task for a stale entry, or nothing for an applied retry (internal/core/workflow); agreement is claimed for states with distinct task IDs",
   "owner": "INFRA-6532",
   "limit": "5m",
-  "code": [
-    "packages/daemon/internal/core/workflow/",
-    "packages/daemon/internal/core/core.go"
-  ],
+  "code": ["packages/daemon/internal/core/workflow/", "packages/daemon/internal/core/core.go"],
   "lean": {
     "modules": [
       "Cores.Workflow",
@@ -243,9 +240,7 @@
     "archive": "Cores.Workflow.Link"
   },
   "go": {
-    "packages": [
-      "./internal/core/workflow/leancopy/..."
-    ],
+    "packages": ["./internal/core/workflow/leancopy/..."],
     "fuzz": {
       "package": "./internal/core/workflow/leancopy",
       "target": "FuzzStepAgreesWithLean"

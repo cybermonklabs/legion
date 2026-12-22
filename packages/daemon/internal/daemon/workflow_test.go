@@ -36,12 +36,12 @@ func TestTheProjectsDefaultStepsReachTheEngine(t *testing.T) {
 	t.Parallel()
 	steps := []planwords.Step{{Role: "implementer"}, {Role: "reviewer"}}
 	cfg := config.Config{Project: "DEMO", Projects: map[string]config.Project{"DEMO": {DefaultSteps: steps}, "ACME": {}}}
-	if got := engineConfig(cfg, "legion-reviewer[bot]", nil).DefaultSteps; !reflect.DeepEqual(got, steps) {
+	if got := engineConfig(cfg, nil).DefaultSteps; !reflect.DeepEqual(got, steps) {
 		t.Fatalf("the engine's default steps = %+v, want DEMO's %+v", got, steps)
 	}
 	cfg.Project = "ACME"
 	want := []planwords.Step{{Role: "planner"}, {Role: "implementer"}, {Role: "tester"}, {Role: "reviewer"}, {Role: "acceptance", Key: "owner"}}
-	if got := engineConfig(cfg, "legion-reviewer[bot]", nil).DefaultSteps; !reflect.DeepEqual(got, want) {
+	if got := engineConfig(cfg, nil).DefaultSteps; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the engine's default steps for ACME, which names none = %+v, want the five serial steps %+v", got, want)
 	}
 }
@@ -60,7 +60,7 @@ func TestTheProjectsReviewOnGitHubReachesTheEngineAndThePrompts(t *testing.T) {
 			cfg.EnvoyTokenFile = writeSecret(t, "envoy-token", "envoy-bearer")
 			cfg.NatsNkeySeedFile = testnkeys.SeedFile(t, testnkeys.UserSeed(t))
 			cfg.Projects = map[string]config.Project{cfg.Project: {CommentReviews: comment}}
-			if got := engineConfig(cfg, "legion-reviewer[bot]", nil).CommentReviews; got != comment {
+			if got := engineConfig(cfg, nil).CommentReviews; got != comment {
 				t.Errorf("the engine has comment reviews %t, want %t", got, comment)
 			}
 			p, err := prepare(cfg, quietLogger(), overrides{environ: []string{}})
@@ -121,7 +121,7 @@ func TestTheDeploymentReachesTheEngine(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Project: "DEMO", Projects: map[string]config.Project{"DEMO": {}},
 		Roles: []config.Role{{Name: "checker", Type: "testing"}}}
-	deployment := engineConfig(cfg, "legion-reviewer[bot]", nil).Deployment
+	deployment := engineConfig(cfg, nil).Deployment
 	if got := deployment.Roles["checker"].Type; got != "testing" {
 		t.Fatalf("the engine's type of checker = %q, want testing", got)
 	}
@@ -276,10 +276,6 @@ func bootLine(t *testing.T, logged string) map[string]any {
 	return nil
 }
 
-// The boot reads the review App's bot login, the login the engine reads every push and review
-// against, under the App's own JWT, with no owner to mint for: the review App's own, or, under
-// github_apps.one_app_for_both_roles, the one App's, read once as the implement App's and never
-// again as the review App's.
 func TestAppLoginsAtBootReturnsTheReviewAppLogin(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {

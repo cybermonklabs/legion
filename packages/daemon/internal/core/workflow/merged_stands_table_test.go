@@ -307,6 +307,8 @@ const (
 	msBindX          = "effect bind_approval task=x head=x1 entry=1 pull=12"
 )
 
+const msInputFailureOnMain = "effect role_message to=v body=Your review of task c's pull request at head c1 recorded a failure in task c's step. For tasks [a], the failure is main's. Nothing was sent back. Tell the architect what failed on main."
+
 func TestMergedStandsTable(t *testing.T) {
 	t.Parallel()
 	implTest := []LineStep{msImplStep("i"), msTestStep}
@@ -352,7 +354,10 @@ func TestMergedStandsTable(t *testing.T) {
 				told := slices.ContainsFunc(effects, func(e Effect) bool {
 					return e.Kind == EffectRoleMessage && e.Message.To == "v" && e.Message.Role == Reviewer
 				})
-				if got.Tasks[0].At != 2 || !rrEndsAt(effects, 2) || endsFailed(effects) || !told ||
+				failed := slices.ContainsFunc(effects, func(e Effect) bool {
+					return e.Kind == EffectEndStep && e.Step.Task == "m" && e.Step.Place == 2 && e.Step.Result == ResultFailed && e.Step.ReturnedTo == 0
+				})
+				if got.Tasks[0].At != 2 || got.Tasks[0].State != TaskPassed || got.Tasks[0].Pass != 0 || !failed || !told ||
 					row.Decision.State != DecisionChangesRequested || row.Decision.Head != "m1" || refusalOf(effects) != "" {
 					t.Errorf("failure of own merged work: task=%+v, row=%+v, effects=%v; want the verdict recorded, no return, and notice to the reviewer",
 						got.Tasks[0], row, effectKinds(effects))
@@ -362,20 +367,22 @@ func TestMergedStandsTable(t *testing.T) {
 		{name: "row8_a_own_rejection_a_merged",
 			start: msIntegration(PullRequestMerged, ReviewDecision{}, nil),
 			event: NewReport(200, msReviewerReport("c", "c1", "rev-1", VerdictFail)),
+			want: []string{"task a: at=1 state=done wait= pass=0 pull=merged joinAttempt=0",
+				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1", "evidence a<-c fail",
+				"told attestation-failure-on-main L-7:3:c:1:1:task c's pull request:c1", msInputFailureOnMain,
+				"effect read_attestations", "effect end_step task=c result=failed returnedTo=0"}},
+		{name: "row8_a_late_completion_cannot_attach_to_an_old_rejection",
+			start: msCaseALate(), event: NewReport(200, msReviewerReport("c", "c1", "rev-1", VerdictFail)),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
-				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "effect refuse 409 FAILED_INPUTS_ON_MAIN"}},
-		// Row 8 (a), the late path: the review already returned a, a's own pull request merged after, and the
-		// reviewer's report arrives late. Row 7 refuses no late report, which is taken as main takes it:
-		// the report's step is recorded and c joins again.
-		{name: "row8_a_late_path", start: msCaseALate(), event: NewReport(200, msReviewerReport("c", "c1", "rev-1", VerdictFail)),
-			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
-				"task c: at=1 state=running wait=join pass=1 pull=open joinAttempt=2", "evidence a<-c fail",
-				"effect report_step", "effect join task=c attempt=2"}},
+				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1", "evidence a<-c fail",
+				"effect refuse 409 ATTESTATION_WAITING"}},
 		{name: "a_completion_cannot_return_linked_work_on_main",
 			start: readLinked(msIntegration(PullRequestMerged, ReviewDecision{}, linked)),
 			event: NewReport(200, msReviewerReport("c", "c1", "rev-1", VerdictFail)),
-			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
-				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "effect refuse 409 FAILED_INPUTS_ON_MAIN"}},
+			want: []string{"task a: at=1 state=done wait= pass=0 pull=merged joinAttempt=0",
+				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1", "evidence a<-c fail",
+				"told attestation-failure-on-main L-7:3:c:1:1:task c's pull request:c1", msInputFailureOnMain,
+				"effect read_attestations", "effect end_step task=c result=failed returnedTo=0"}},
 		{name: "a_completion_answers_the_earlier_round_and_opens_another",
 			start: with(msIntegration(PullRequestMerged, ReviewDecision{}, nil), func(s *State) {
 				s.PullRequest = PullRequest{}
@@ -411,7 +418,7 @@ func TestMergedStandsTable(t *testing.T) {
 			want: []string{"task m: at=3 state=verifying wait= pass=0 pull=merged joinAttempt=0",
 				"told attestation-failure-on-main L-7:3:m:1:0:task m's pull request:m1",
 				"effect role_message to=v body=Your review of task m's pull request at head m1 recorded a failure in task m's step. For tasks [m], the failure is main's. Nothing was sent back. Tell the architect what failed on main.",
-				"effect notice", "effect take_merge", "effect end_step task=m result=passed returnedTo=0"}},
+				"effect notice", "effect take_merge", "effect end_step task=m result=failed returnedTo=0"}},
 		{name: "site4_b2_control_open",
 			start: msImplementing(PullRequestOpen, implReviewMerge, 2, Reviewer, "v", ReviewDecision{}, linked, true),
 			event: NewReport(200, msReviewerReport("m", "m1", "rev-1", VerdictFail)),
@@ -511,10 +518,7 @@ func TestMergedStandsTable(t *testing.T) {
 		{name: "site5_go_only_passed_at_end_merged", start: msPassedAt(PullRequestMerged, []LineStep{msImplStep("i")}),
 			event: msPullEvent(msPassedAt(PullRequestMerged, nil)),
 			want:  []string{"task b: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0"}},
-		// Go only: the late review tells no input on main by its own pull request (the copy's
-		// Attest.lean tellLateReview): a, merged and never returned, is told nothing;
-		// b, returned and running again, is told.
-		{name: "late_review_go_only_skips_merged_input", start: msLateTwo(),
+		{name: "late_completion_cannot_attach_to_a_rejection_of_two_inputs", start: msLateTwo(),
 			event: NewReport(200, func() Report {
 				r := msReviewerReport("c", "c1", "rev-1", VerdictFail)
 				r.FailedTasks = []string{"a", "b"}
@@ -523,7 +527,7 @@ func TestMergedStandsTable(t *testing.T) {
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
 				"task b: at=1 state=running wait= pass=1 pull=open joinAttempt=0",
 				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1", "evidence a<-c fail",
-				"evidence b<-c fail", "effect late_review to=ib task=b", "effect report_step"}},
+				"evidence b<-c fail", "effect refuse 409 ATTESTATION_WAITING"}},
 		// Site (i), Go only: an implementer's completion while its own pull request
 		// is closed without merging is refused, with its reason, and records nothing; one with no pull request
 		// recorded is taken and held, moving nothing.

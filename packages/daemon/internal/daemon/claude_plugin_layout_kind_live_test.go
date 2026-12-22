@@ -362,7 +362,7 @@ func (r *layoutCaptureRun) seed(number int, configured bool) claim.Token {
 			record.NameAgents(nil, nil, nil, rows)); err != nil {
 			return err
 		}
-		engine := workflow.New(records, engineConfig(r.cfg, "", nil), r.log, workflowtest.Core)
+		engine := workflow.New(records, engineConfig(r.cfg, nil), r.log, workflowtest.Core)
 		return startRoles(ctx, tx, records, engine, member, []claim.Role{claim.RoleImplementer})
 	}); err != nil {
 		r.t.Fatalf("record issue %s: %v", issue, err)

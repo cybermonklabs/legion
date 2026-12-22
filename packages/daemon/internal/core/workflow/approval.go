@@ -15,39 +15,8 @@ func rerunWaits(t Task, place int64) bool {
 	return (t.State == TaskRunning || t.State == TaskHeld) && t.Wait == "" && step.Phase == Merging && len(t.Reruns) > 0 && t.Reruns[0] == place
 }
 
-// placesFrom is the places of line whose step keep takes, in line order.
-func placesFrom(keep func(LineStep) bool, line []LineStep) []int64 {
-	var places []int64
-	for i, step := range line {
-		if keep(step) {
-			places = append(places, int64(i+1))
-		}
-	}
-	return places
-}
-
 func mergePlace(t Task) int64 {
 	return int64(slices.IndexFunc(t.Line, func(step LineStep) bool { return step.Phase == Merging })) + 1
-}
-
-// beforeMerge is the places of places before t's merge.
-func beforeMerge(t Task, places []int64) []int64 {
-	merge := mergePlace(t)
-	var kept []int64
-	for _, p := range places {
-		if p < merge {
-			kept = append(kept, p)
-		}
-	}
-	return kept
-}
-
-// typedStalePlaces is the steps of t's line before its merge, selected by type: the steps of the
-// type review, the owner's acceptance aside, and with testing the steps of the type testing too.
-func typedStalePlaces(t Task, testing bool) []int64 {
-	return beforeMerge(t, placesFrom(func(step LineStep) bool {
-		return typedStaleStep(step, testing)
-	}, t.Line))
 }
 
 func typedStaleStep(step LineStep, testing bool) bool {
@@ -55,28 +24,105 @@ func typedStaleStep(step LineStep, testing bool) bool {
 		(step.Phase == Reviewing || step.Type == TypeReview || testing && (step.Phase == Testing || step.Type == TypeTesting))
 }
 
-// A task with input attestations needs fresh passes from the steps the merge gate reads.
-// The reviewer is also required because only its round can restore the approval.
-func gateStalePlaces(s State, t Task, testing bool) []int64 {
-	var places []int64
-	merge := mergePlace(t)
-	for i := range t.Line {
-		p := int64(i + 1)
+func lastAcceptance(t Task, place int64, step LineStep) bool {
+	return step.Phase == Accepting && !isStepPlace(t, place+1)
+}
+
+func acceptanceRerun(t Task) int64 {
+	if standing(t) != Merging || len(t.Reruns) == 0 {
+		return 0
+	}
+	place := t.Reruns[0]
+	if step, ok := stepAt(t, place); ok && lastAcceptance(t, place, step) {
+		return place
+	}
+	return 0
+}
+
+const ToldStaleAcceptance = "stale-acceptance"
+
+func (st *stepping) tellStaleAcceptance(t Task, place int64) {
+	head := t.PullHead
+	if pr := st.s.PullRequest; taskOwnsApproval(t, pr) && pr.Head != "" {
+		head = pr.Head
+	}
+	mark := Told{Kind: ToldStaleAcceptance, Key: fmt.Sprintf("%s:%d:%s:%d:%s", st.s.Issue, st.s.Generation, t.ID, place, head)}
+	if slices.Contains(st.s.Told, mark) {
+		return
+	}
+	st.s.Told = putTold(st.s.Told, mark)
+	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeReviewStuck, Task: t.ID, Place: place,
+		Why: fmt.Sprintf("New work at head %s made task %s's acceptance stale. Read the new work and call sign_off again before the merger proceeds.", head, t.ID)}})
+}
+
+func (st *stepping) clearAcceptance(t Task, places []int64) {
+	for _, p := range places {
 		step, _ := stepAt(t, p)
-		if p < merge && isStepPlace(t, p) && !step.Owner && step.Phase != Accepting &&
-			(p == rolePlace(t, Reviewer) || len(attestedInputs(s, t, p)) > 0 && (testing || step.Type == TypeReview)) {
+		if !lastAcceptance(t, p, step) {
+			continue
+		}
+		if row, ok := rowOf(st.s.Rows, t.ID, p, step.Role); ok && row.Completed != 0 {
+			row.Completed = 0
+			st.s.Rows = putRow(st.s.Rows, row)
+		}
+	}
+}
+
+func (st *stepping) settleAcceptanceReruns() {
+	if st.s.Lingers || signOffHeld(st.s) {
+		return
+	}
+	for ti, t := range st.s.Tasks {
+		p := acceptanceRerun(t)
+		if p == 0 {
+			continue
+		}
+		step := t.Line[p-1]
+		row := rowAt(st.s.Rows, t.ID, p, step.Role)
+		if row.Completed == 0 {
+			continue
+		}
+		view := t
+		view.At = p
+		_, worked := endingOf(st.s, view, Accepting, row, Run{})
+		pr := st.s.PullRequest
+		worked.Commit = t.PullHead
+		if taskOwnsApproval(t, pr) {
+			worked.Commit = pr.Head
+		}
+		if st.s.Attests && worked.Commit != "" {
+			if !implements(t) {
+				t.PassedHeadOnMain = t.PassedHeadOnMain && t.PassedHead == worked.Commit
+				t.PassedHead = worked.Commit
+			}
+			t.JoinedHead = worked.Commit
+			st.s.Tasks = putTask(st.s.Tasks, ti, t)
+		}
+		st.rerunPassed(ti, p, worked)
+	}
+}
+
+func stalePlaces(s State, t Task, testing bool) []int64 {
+	merge, reviewer := mergePlace(t), rolePlace(t, Reviewer)
+	var places []int64
+	for p := int64(1); p < merge; p++ {
+		step := t.Line[p-1]
+		if testing && lastAcceptance(t, p, step) {
+			places = append(places, p)
+			continue
+		}
+		if !s.Attests {
+			if typedStaleStep(step, testing) {
+				places = append(places, p)
+			}
+			continue
+		}
+		if isStepPlace(t, p) && !step.Owner && step.Phase != Accepting &&
+			(p == reviewer || len(attestedInputs(s, t, p)) > 0 && (testing || step.Type == TypeReview)) {
 			places = append(places, p)
 		}
 	}
 	return places
-}
-
-// A non-forward head move also makes testing passes stale; a dismissal leaves the code unchanged.
-func stalePlaces(s State, t Task, testing bool) []int64 {
-	if s.Attests {
-		return gateStalePlaces(s, t, testing)
-	}
-	return typedStalePlaces(t, testing)
 }
 
 // joinReruns is t's reruns joined with stale, each place once, in line order.
@@ -122,6 +168,10 @@ func (st *stepping) oweRerun(ti int) {
 	if !ok || standing(t) != Merging {
 		return
 	}
+	if acceptanceRerun(t) != 0 {
+		st.tellStaleAcceptance(t, place)
+		return
+	}
 	st.forgetRunningAgent(t.ID)
 	tasks := slices.Clone(st.s.Tasks)
 	view := t
@@ -137,6 +187,11 @@ const (
 
 // An approval can be missing without ever having been reset, so the reason is optional.
 func holdWhy(pr PullRequest, t Task) string {
+	for _, place := range t.Reruns {
+		if step, ok := stepAt(t, place); ok && lastAcceptance(t, place, step) {
+			return "the owner must sign off again after the other stale steps report"
+		}
+	}
 	switch {
 	case rolePlace(t, Reviewer) != 0 && !pr.Approval.Yes:
 		if pr.ResetWhy == approvalRerunUnavailable {
@@ -160,6 +215,20 @@ func taskOwnsApproval(t Task, pr PullRequest) bool {
 		pr.Number == t.MergePull && pr.Repo == t.PullRepo)
 }
 
+func reviewFailureAllowsMerge(s State, t Task, pr PullRequest) bool {
+	if !taskOwnsApproval(t, pr) || pr.Head == "" || codeOnItsWay(pr) {
+		return false
+	}
+	return slices.ContainsFunc(s.Rows, func(row Row) bool {
+		if row.Task != t.ID || row.Commit != pr.Head && !(t.PullHead == pr.Head && carriedTo(t, row.Commit)) ||
+			!reviewFailureOnMain(s, t, row) {
+			return false
+		}
+		entry, ok := entryRun(s.Runs, t.ID, row.Place, row.Role)
+		return ok && entry.Entry == row.Decision.Entry
+	})
+}
+
 func (st *stepping) tellMerger(ti int) {
 	st.checkMergerApproval(ti)
 	st.tellMergerApproval(ti)
@@ -180,7 +249,8 @@ func (st *stepping) tellMergerApproval(ti int) {
 	if standing(t) != Merging || pr.State != PullRequestOpen || !taskOwnsApproval(t, pr) {
 		return
 	}
-	needsReview := rolePlace(t, Reviewer) != 0
+	reviewFailedOnMain := reviewFailureAllowsMerge(st.s, t, pr)
+	needsReview := rolePlace(t, Reviewer) != 0 && !reviewFailedOnMain
 	// A pre-upgrade task already at this head has no saved approval. A fact
 	// that leaves no rerun owed must not give its merger a hold it cannot lift.
 	// A replacement pull request at the merge is no such case: its reset
@@ -225,7 +295,7 @@ func (st *stepping) tellMergerApproval(ti int) {
 func (st *stepping) prepareMergeReruns(ti int, t Task) Task {
 	pr := st.s.PullRequest
 	if t.State != TaskRunning || standing(t) != Merging || len(t.Reruns) != 0 ||
-		!taskOwnsApproval(t, pr) || pr.Approval.Yes {
+		!taskOwnsApproval(t, pr) || pr.Approval.Yes || reviewFailureAllowsMerge(st.s, t, pr) {
 		return t
 	}
 	switch pr.ResetWhy {
@@ -252,6 +322,7 @@ func (st *stepping) prepareMergeReruns(ti int, t Task) Task {
 	}
 	if len(t.Reruns) != 0 {
 		t.RerunWhy = pr.ResetWhy
+		st.clearAcceptance(t, t.Reruns)
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	}
 	return t
@@ -268,7 +339,8 @@ func (st *stepping) afterEntry(t Task, step LineStep) {
 	if hasReruns {
 		st.oweRerun(ti)
 	}
-	if st.checkMergerApproval(ti) || hasReruns || st.s.PullRequest.ResetWhy == approvalRerunUnavailable {
+	if st.checkMergerApproval(ti) || hasReruns || st.s.PullRequest.ResetWhy == approvalRerunUnavailable ||
+		reviewFailureAllowsMerge(st.s, t, st.s.PullRequest) {
 		st.tellMergerApproval(ti)
 	}
 }
@@ -284,8 +356,6 @@ func withoutReruns(t Task) Task {
 	return t
 }
 
-// The next stale step can use the agent the previous rerun released. If the pull request
-// merged while stale steps ran, the last pass must take that merge without a new entry.
 func (st *stepping) rerunPassed(ti int, place int64, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	if len(t.Reruns) == 0 || t.Reruns[0] != place {
@@ -297,7 +367,9 @@ func (st *stepping) rerunPassed(ti int, place int64, worked StepRecord) {
 	}
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.forgetRunningAgent(t.ID)
-	worked.Result = ResultPassed
+	if worked.Result == "" {
+		worked.Result = ResultPassed
+	}
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 	if step, ok := stepAt(t, t.At); ok && takesMergeNow(st.s, t) {
 		st.takeMerge(t, step, claimOf(st.s, t, t.At), Notice{})
@@ -342,6 +414,9 @@ func (st *stepping) rerunAgain(ti int, why string, stale []int64, newCommit bool
 func (st *stepping) bindReruns(ti int, why string, stale []int64, restart bool) {
 	before := st.s.Tasks[ti]
 	joined := joinReruns(before, stale)
+	if restart {
+		st.clearAcceptance(before, stale)
+	}
 	delivered := len(joined) > 0 && slices.Contains(before.Reruns, joined[0]) && rerunDelivered(st.s, before, joined[0])
 	st.supersedeReruns(before)
 	t := withoutReruns(before)
@@ -623,27 +698,27 @@ func answersDeferredReview(t Task, row Row, pr PullRequest, by string) bool {
 func (st *stepping) roundAfter(ti int, by string) {
 	t := st.s.Tasks[ti]
 	if !st.s.Lingers {
-		place := rolePlace(t, Reviewer)
-		row := rowAt(st.s.Rows, t.ID, place, Reviewer)
 		pr := st.s.PullRequest
 		standingRound := roundStands(t)
 		view := t
 		if t.Wait == WaitVerifying {
 			view.Wait = ""
 		}
+		place, step, _ := currentReviewStep(view)
+		row := rowAt(st.s.Rows, t.ID, place, step.Role)
 		readEnds := roundStands(view) && answersDeferredReview(t, row, pr, by)
 		if readEnds {
 			row = withoutDeferred(row)
 			st.s.Rows = putRow(st.s.Rows, row)
 		}
 		if standingRound {
-			word, writer := handoffOf(Reviewing)
+			word, writer := handoffOf(step.Phase)
 			if writer != row.Role {
 				word = ""
 			}
-			entry, _ := entryRun(st.s.Runs, t.ID, place, Reviewer)
+			entry, _ := entryRun(st.s.Runs, t.ID, place, step.Role)
 			view.At = place
-			ended, worked := endingOf(st.s, view, Reviewing, row, entry)
+			ended, worked := endingOf(st.s, view, step.Phase, row, entry)
 			st.settleRound(ti, row, summaryOf(by), st.at, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session,
 				Head: row.Commit, Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked, 0)
 		} else if readEnds {
@@ -671,7 +746,7 @@ func roundEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 		view, pr := t, p.PullRequest
 		view.Wait = ""
 		if t.Wait != WaitVerifying || s.Lingers || !roundStands(view) || !s.OwnsPullRequest(pr) ||
-			!answersDeferredReview(t, rowAt(s.Rows, t.ID, rolePlace(t, Reviewer), Reviewer), pr, p.Cause) {
+			!answersDeferredReview(t, reviewRoundRow(s, view), pr, p.Cause) {
 			return s, nil
 		}
 	}

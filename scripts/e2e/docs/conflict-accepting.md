@@ -17,8 +17,11 @@ These proofs land an outstanding forward merge after the reviewer's approval, in
 They use the same prerequisites, loopback database, private broker and external-service stand-ins as [`conflict-merger.sh`](./conflict-merger.md#conflict-mergersh), through `lib/live-daemon-proof.sh`.
 Each runs one named test in `internal/daemon/conflict_after_review_live_test.go` with `-tags e2e`.
 The driver seeds an implementing issue, then drives the implementer's completion, the tester's pass and the reviewer's task through the daemon.
-A push onto the base confirms a conflict while a required check is not green. The reviewer completes with `approve` at the conflicting head. The completed review asks the implementer for a forward merge before the round can advance.
-The GitHub stand-in then returns a clean read at the same head so the test reaches `accepting` before delivering the outstanding merge. The retro proof also drives the architect's sign-off before the landing.
+A push onto the base confirms a conflict while a required check is not green.
+The reviewer completes with `approve` at the conflicting head.
+The completed review asks the implementer for a forward merge before the round can advance.
+The GitHub stand-in then returns a clean read at the same head so the test reaches `accepting` before delivering the outstanding merge.
+The retro proof also drives the architect's sign-off before the landing.
 
 Both assert that the landing keeps the phase, records the merged head, sends nothing to the reviewer's role topic or live connection, and logs no review request.
 The earlier delivery of the hold to that reviewer is the observation's positive control.

@@ -10,13 +10,15 @@ package api
 // without a Dispatch record, and an identical retry still answers HANDOFF_ALREADY_RECORDED. A
 // different pull request, including one named only after delivery, answers 409
 // REVIEW_PULL_REQUEST_MOVED. A stale head or an outstanding push on the reviewed pull request
-// answers 409 REVIEW_HEAD_MOVED before a Dispatch write. A built-in review report whose head
-// differs from its verdict commit answers 400 HANDOFF_REPORT_INVALID before a Dispatch write.
+// answers 409 REVIEW_HEAD_MOVED before a Dispatch write. A built-in review report must name the
+// verdict's commit in head and its decision must be approved for approve or changes_requested
+// for changes. A missing or mismatched value answers 400 HANDOFF_REPORT_INVALID before any write.
 // An older run without a kept type reads the configured step's type for the same verdict rules.
 // A configured nonreview step sending approve or changes answers 400 VERDICT_ROLE_FORBIDDEN.
 // POST /legion/v1/reviews/submit refuses approve in comment mode with 403 REVIEW_APPROVAL_FORBIDDEN
-// without calling GitHub. REVIEW_EVENT_INVALID names approve and comment; a legacy
-// request_changes submission still uses its existing receipt rules.
+// without calling GitHub. REVIEW_EVENT_INVALID names approve and comment. The route still accepts
+// request_changes, posts a COMMENT with its findings, and can recover a matching earlier
+// CHANGES_REQUESTED review if its reply was lost. Neither decides a round.
 // Tester and owner sign_off contracts and all body shapes are unchanged.
 const reviewerCompletionVerdictContract = 20261221090631
 

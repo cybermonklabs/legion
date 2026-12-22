@@ -113,7 +113,10 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		if pr := r.pullRequestOf(r.key); pr.MergeForward != nil {
 			t.Fatalf("the active review has a merge request before its completion: %+v", pr.MergeForward)
 		}
-		status, failure := reviewer.complete("technical review passed; required CI cannot run", afterReviewHead, "approve", reviewer.report("review"))
+		req := reviewCompletion("approve", afterReviewHead)
+		req.Summary = "technical review passed; required CI cannot run"
+		req.Report = reviewHandoffReport(r.key, reviewer.session, req)
+		status, failure := reviewer.completeWith(req)
 		if status != http.StatusOK {
 			t.Fatalf("reviewer's approval at completion = %d %+v, want 200", status, failure)
 		}

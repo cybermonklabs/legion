@@ -143,8 +143,8 @@ func TestAReviewCompletionVerdictMovesTheRoundWithNoGitHubReview(t *testing.T) {
 		Summary: "The implementation satisfies the spec.",
 		Verdict: "approve",
 		Commit:  stepRecordsHead,
-		Report:  r.report(reviewer.session, "review"),
 	}
+	req.Report = reviewHandoffReport(r.key, reviewer.session, req)
 	if status, body := r.complete(reviewer, req); status != http.StatusOK {
 		t.Fatalf("the reviewer's approve completion at %s = %d %s, want 200 without a GitHub review", req.Commit, status, body)
 	}
@@ -310,7 +310,7 @@ func (r *stepRecordsRig) reviewAcrossDispatchOutage() {
 	reviewer := r.worker(claim.RoleReviewer)
 	reviewer.take()
 	req := reviewCompletion("approve", stepRecordsHead)
-	req.Report = r.report(reviewer.session, "review")
+	req.Report = reviewHandoffReport(r.key, reviewer.session, req)
 	r.dispatch.stop()
 	if status, body := r.complete(reviewer, req); status != http.StatusBadGateway || !strings.Contains(body, `"DISPATCH_WRITE_FAILED"`) {
 		t.Fatalf("review completion with Dispatch stopped = %d %s, want 502 DISPATCH_WRITE_FAILED", status, body)

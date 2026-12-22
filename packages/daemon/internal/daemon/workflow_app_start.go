@@ -244,17 +244,8 @@ func distinctApps(oneApp bool) []appauth.AppRole {
 	return appauth.Roles
 }
 
-// appLoginsAtBoot reads each App's bot login under its own JWT (appauth.Logins), which needs no
-// installation, so a daemon serving no repository yet still knows the review App's login, as one
-// attempt run again after a failure GitHub reports as its own trouble (appauth.TransientError) and
-// after GitHub's rate limit, waited out on the start's waits (appAttempt); any other failure is
-// refused at once. An attempt after one App's login was read reads only the other's, as the key
-// proof skips an App it proved (proveAppKeys): in token mode each read of an App is a run of its
-// token_command, which may wait on a person's approval of a grant.
-//
-// The result identifies pushes by the review App. Separate Apps let a repository count a
-// required GitHub approval from an identity other than its author. In one-App mode only
-// the implementation App's login is needed.
+// Checking the two bot logins ensures repository protection can distinguish reviewer and author.
+// Keep a login already read across attempts: a token command can require a person's approval.
 func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, oneApp bool, waits *startWaits, log *slog.Logger) (string, error) {
 	const call = "GitHub App logins read"
 	logins := map[appauth.AppRole]string{}
@@ -277,7 +268,7 @@ func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, oneApp bool, wait
 	review, implement := logins[appauth.Review], logins[appauth.Implement]
 	switch {
 	case oneApp && implement == "":
-		return "", fmt.Errorf("the implement App names no bot login: github_apps.one_app_for_both_roles runs it in both roles, and the engine tells the reviewer's reviews by its login")
+		return "", fmt.Errorf("the implement App names no bot login: github_apps.one_app_for_both_roles runs it in both roles")
 	case oneApp:
 		return implement, nil
 	case review == "" || review == implement:

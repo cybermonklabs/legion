@@ -116,7 +116,7 @@ func newRangeRig(t *testing.T, aSteps []record.PlanStep) *rangeRig {
 	}
 	records.taskRecords = taskRecordsAt(t, records.issue, records.plan, nil)
 	records.plan = records.taskRecords.plan
-	r := &rangeRig{t: t, engine: New(records, Config{ReviewAppLogin: testReviewApp}, slog.New(slog.DiscardHandler), testCore), records: records}
+	r := &rangeRig{t: t, engine: New(records, Config{}, slog.New(slog.DiscardHandler), testCore), records: records}
 	r.stands()
 	return r
 }

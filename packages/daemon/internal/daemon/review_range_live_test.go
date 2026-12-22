@@ -243,7 +243,7 @@ func (r *reviewRangeLive) requestChanges(issue *reviewRangeIssue) {
 		r.t.Fatalf("a GitHub review alone moved %s to %s, want reviewing", issue.key, got)
 	}
 	req := reviewCompletion("changes", issue.first)
-	req.Report = string(r.smallBody(issue.key, "review", "Changes needed."))
+	req.Report = reviewHandoffReport(issue.key, issue.reviewer.session, req)
 	if status, failure := issue.reviewer.complete(req); status != http.StatusOK {
 		r.t.Fatalf("the reviewer's changes verdict at %s = %d %+v, want 200", issue.first, status, failure)
 	}

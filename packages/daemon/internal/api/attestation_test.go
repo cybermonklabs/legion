@@ -118,6 +118,9 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 	tester.worksTask(t, supervise.RequestDeliver{ID: "outbox:" + run.Kept.ID, Task: run.Entry.Task, Phase: at,
 		Generation: run.Ref.Generation(), Entry: run.Entry.Entry, Role: run.Role, PlanTask: run.Ref.Task().String()})
 	req := HandoffCompleteRequest{Summary: "A failed; B passed", Verdict: verdict, Commit: "joined-head", Report: tester.report(word, 1)}
+	if role == claim.RoleReviewer {
+		req.Report = reviewReport(req.Commit, "changes_requested")
+	}
 	return h, facts, tester, req
 }
 
@@ -145,30 +148,20 @@ func testAmbiguousAttestationRole(t *testing.T, role claim.Role) {
 	}
 }
 
-// An attester's failure that names only inputs whose work is already on main, each one's own pull
-// request merged, is the workflow core's to refuse, FAILED_INPUTS_ON_MAIN with its words and its key
-// unspent: the failure is main's, and the tester's pass of the same read then applies.
-func TestAttestationFailureOfInputsOnMainIsRefused(t *testing.T) {
-	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
-		t.Run(string(role), func(t *testing.T) {
-			const key = "LEGION-211"
-			h, _, attester, req := attestationHandoffFixture(t, role, nil)
-			mergeTaskPullRequests(t, h, key, "a", "b")
-			req.FailedTasks, req.GrantID = []string{"a", "b"}, attester.grant(t)
-			refusedSaying(t, h.complete(req), http.StatusConflict, "FAILED_INPUTS_ON_MAIN",
-				"task c fails only implementation inputs [a b], and the own pull request of each is merged, so its work is already on main: "+
-					"the failure is main's, and no return can take that work back. Pass this step, and tell the architect what fails on main. "+
-					"Nothing was recorded.")
-			if keys := completionKeys(t, h, key); len(keys) != 0 {
-				t.Fatalf("a refused report spent the completion identities %v", keys)
-			}
-			if role != claim.RoleTester {
-				return
-			}
-			req.Verdict, req.FailedTasks, req.GrantID = "pass", nil, attester.grant(t)
-			completion(t, h.complete(req))
-		})
+func TestTesterFailureOfInputsOnMainIsRefused(t *testing.T) {
+	const key = "LEGION-211"
+	h, _, tester, req := attestationHandoffFixture(t, claim.RoleTester, nil)
+	mergeTaskPullRequests(t, h, key, "a", "b")
+	req.FailedTasks, req.GrantID = []string{"a", "b"}, tester.grant(t)
+	refusedSaying(t, h.complete(req), http.StatusConflict, "FAILED_INPUTS_ON_MAIN",
+		"task c fails only implementation inputs [a b], and the own pull request of each is merged, so its work is already on main: "+
+			"the failure is main's, and no return can take that work back. Pass this step, and tell the architect what fails on main. "+
+			"Nothing was recorded.")
+	if keys := completionKeys(t, h, key); len(keys) != 0 {
+		t.Fatalf("a refused report spent the completion identities %v", keys)
 	}
+	req.Verdict, req.FailedTasks, req.GrantID = "pass", nil, tester.grant(t)
+	completion(t, h.complete(req))
 }
 
 // mergeTaskPullRequests records the own pull request of each task of tasks of key, generation 1,
@@ -308,6 +301,7 @@ func TestAReviewRerunReadsItsInputsAtTheReviewPlace(t *testing.T) {
 		return records.SetTaskReruns(ctx, tx, key, 1, "c", []int64{1}, "the head changed without a forward merge of main")
 	})
 	req.Verdict, req.GrantID = "approve", reviewer.grant(t)
+	req.Report = reviewReport(req.Commit, "approved")
 	completion(t, h.complete(req))
 	read := lastCompletion(t, facts).AttestationRead
 	if read == nil || read.Task != "c" || read.Position != 1 || read.Entry != 1 || read.Head != req.Commit ||

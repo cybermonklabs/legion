@@ -399,7 +399,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		assertIssuePhase(t, h, phase.Reviewing)
 		reviewer.owes(t, "the reviewing phase of LEGION-208")
 		changed := completionOf(t, reviewer, "review", headSHA, 1)
-		changed.Verdict = "changes"
+		changed.Verdict, changed.Report = "changes", reviewReport(headSHA, "changes_requested")
 		completion(t, h.complete(changed))
 		assertIssuePhase(t, h, phase.Implementing)
 		reviewer.owesNothing(t)
@@ -440,6 +440,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 		changed := func(report int) HandoffCompleteRequest {
 			req := completionOf(t, reviewer, "review", headSHA, report)
 			req.Verdict = "changes"
+			req.Report = fmt.Sprintf(`{"phase":"review","head":%q,"decision":"changes_requested","attempt":%d}`, headSHA, report)
 			return req
 		}
 		completion(t, h.complete(changed(1)))
@@ -613,7 +614,7 @@ const owedReviewApp = "legion-review[bot]"
 func newOwedHarness(t *testing.T) (*harness, *workflow.Engine) {
 	t.Helper()
 	h, engine, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), ReviewAppLogin: owedReviewApp})
+		Steps: config.DesignGateRootIssues.Steps()})
 	return h, engine
 }
 
@@ -697,7 +698,7 @@ func completionOf(t *testing.T, c liveClaim, word, commit string, version int) H
 		Report: c.report(word, version)}
 	switch word {
 	case "review":
-		request.Verdict = "approve"
+		request.Verdict, request.Report = "approve", reviewReport(commit, "approved")
 	case "test":
 		request.Verdict = "pass"
 	}

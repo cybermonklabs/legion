@@ -224,8 +224,7 @@ func noDeadEndSequences() []sequence {
 			steps: []step{{NewReport(200, reviewerCompletion(VerdictFail)), with(reviewingFirst(), func(s *State) {
 				s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
 				s.PullRequest.ResetWhy = "the reviewer requested changes"
-				s.Rows = []Row{{Task: "a", Place: 1, Role: Reviewer, Claim: cReviewer, ReviewedHead: "h2",
-					Reviews: []ReviewRead{{Claim: cReviewer, Head: "h2", Entry: 1}}}}
+				s.Rows = []Row{{Task: "a", Place: 1, Role: Reviewer, Claim: cReviewer}}
 				s.MovedAt = 200
 				s.Tasks[0].Pass = 1
 				s.Runs = append(s.Runs, Run{Task: "a", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 2, MovedBack: true, Given: true})

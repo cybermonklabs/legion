@@ -257,7 +257,6 @@ func attestSequences() []sequence {
 	failA := cReport(func(r *Report) { cFail(r); r.FailedTasks = []string{"a"} })
 	failCarried := Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "c1", Verdict: VerdictFail, Summary: "tests fail", Body: failBody}
 
-	// Persisted runs may already have returned an input before their handoff arrived.
 	late := State{
 		Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true,
 		PullRequest: PullRequest{State: PullRequestOpen, Head: "c1", Number: 12, Task: "c"},
@@ -273,17 +272,10 @@ func attestSequences() []sequence {
 			{Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 2, MovedBack: true, Given: true},
 			{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Given: true},
 		},
-		Rows: []Row{{Task: "c", Place: 1, Role: Reviewer, Decision: ReviewDecision{State: DecisionChangesRequested, Head: "c1", Body: "fix a"}}},
+		Rows: []Row{{Task: "c", Place: 1, Role: Reviewer, Decision: ReviewDecision{State: DecisionChangesRequested, Head: "c1", Body: "fix a", Review: 42}}},
 	}
 	lateReport := Report{Key: "c-review-late", Claim: cReviewer, Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 1, Commit: "c1",
 		Verdict: VerdictFail, Summary: "reviewed", Body: reviewBody, Record: "rec-c-review", Version: 1, Session: "s-reviewer"}
-	lateTaken := with(late, func(s *State) {
-		s.Applied = []Applied{{Key: lateReport.Key, Report: reviewBody}}
-		s.Rows = []Row{{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Commit: "c1", Summary: "reviewed", Record: "rec-c-review", Version: 1,
-			Verdict: VerdictFail, Report: reviewBody, Session: "s-reviewer", Completed: 200,
-			Decision: ReviewDecision{State: DecisionChangesRequested, Head: "c1", Body: "fix a"}}}
-		s.MovedAt = 200
-	})
 
 	// repaired is attesting after the tester's failure of a returned a's work: a runs its
 	// implementation on entry 3, owed by effect 2, and c waits for attestation.
@@ -304,7 +296,7 @@ func attestSequences() []sequence {
 	// review, and criticFails its fail of a.
 	criticizing := with(attesting(), func(s *State) {
 		s.Tasks[2].Line = []LineStep{{Phase: StepPhase, Role: trCritic, Claim: trClaim, Attests: true, Type: TypeReview}}
-		s.Runs[2] = Run{Task: "c", Place: 1, Role: trCritic, Claim: trClaim, Entry: 1, Given: true}
+		s.Runs[2] = Run{Task: "c", Place: 1, Role: trCritic, Claim: trClaim, Entry: 1, Given: true, ReviewType: true}
 	})
 	criticFails := cReport(func(r *Report) {
 		cFail(r)
@@ -530,8 +522,7 @@ func attestSequences() []sequence {
 				s.Applied = []Applied{{Key: "c-review", Report: reviewBody}}
 				s.Rows = []Row{{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Commit: "c1", Verdict: VerdictPass, Summary: "reviewed",
 					Record: "rec-c-review", Version: 1, Report: reviewBody, Session: "s-reviewer", Completed: 200,
-					Decision:     ReviewDecision{State: DecisionApproved, Head: "c1", Body: reviewBody, Entry: 1},
-					ReviewedHead: "c1", Reviews: []ReviewRead{{Claim: cReviewer, Head: "c1", Entry: 1}}}}
+					Decision: ReviewDecision{State: DecisionApproved, Head: "c1", Body: reviewBody, Entry: 1}}}
 				s.PullRequest.Approval = Approval{Yes: true, Head: "c1"}
 				s.MovedAt = 200
 				s.Evidence = []Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "a1", ReadHead: "c1", Verdict: VerdictRead, Report: "rec-c-review"}}
@@ -624,14 +615,11 @@ func attestSequences() []sequence {
 			}}},
 		},
 		{
-			name:    "a reviewer's first report after its request for changes returned the inputs reaches the inputs' workers, writes its record on the reviewer's run and moves nothing",
-			control: "the late review is not late, so the waiting step refuses it; or the late review moves as any review; or its report reaches no worker; or it writes no record on the reviewer's run",
+			name:    "a late completion cannot attach to a GitHub rejection that already returned an input",
+			control: "a GitHub rejection lets an old completion spend its key, write its report or notify the returned input",
 			start:   late,
-			steps: []step{{NewReport(200, lateReport), with(lateTaken, func(s *State) { s.LastEffect = 2 }), []Effect{{ID: 1, Kind: EffectLateReview, Late: LateReview{
-				Claim: cImplA, Role: Implementer, Task: "a", Reviewed: "c",
-				Report:     Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "c1", Verdict: VerdictFail, Summary: "reviewed", Body: reviewBody},
-				ReviewHead: "c1", ReviewBody: "fix a"}},
-				{ID: 2, Kind: EffectReportStep, Step: StepRecord{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Record: "rec-c-review"}}}}},
+			steps: []step{{NewReport(200, lateReport), refused(late, 1),
+				[]Effect{refuse(1, 409, "ATTESTATION_WAITING", "This step waits for its inputs or its gate. Nothing was recorded.")}}},
 		},
 		{
 			name: "an input's repaired pass records its head, and the attester its failure waits on reads the inputs again after a new join",

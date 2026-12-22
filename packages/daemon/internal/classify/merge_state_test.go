@@ -21,7 +21,7 @@ import (
 func TestEveryMoveTakesTheMergeVerdictAndNoMoveKeepsIt(t *testing.T) {
 	read := time.Date(2026, 11, 12, 7, 5, 3, 0, time.UTC)
 	code := record.ClassifiedPush{SHA: "h3", Before: "h2"}
-	tests := record.ClassifiedPush{SHA: "h3", Before: "h2", ByReviewApp: true}
+	tests := record.ClassifiedPush{SHA: "h3", Before: "h2", Sender: "review"}
 	for _, tc := range []struct {
 		name  string
 		facts []runFact

@@ -3,4 +3,4 @@ body: |-
     `legion handoff_complete` accepts `approve` and `changes` for review steps. A configured reviewer sends no handoff report and supplies the reviewed `commit` if the launch has no recorded head. Use `submit_review` with `comment` for findings and `approve` only for a separate GitHub approval.
 time: 2026-12-21T09:51:48Z
 custom:
-    Issue: INFRA-3570
+    Issue: pr11877

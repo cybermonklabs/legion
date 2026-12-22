@@ -54,7 +54,7 @@ func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 			"Working copy: branch legion/LEGION-208, directory " + unnamedPane + "."},
 	} {
 		t.Run(name, func(t *testing.T) {
-			cfg := engineConfig(tc.cfg, "", nil)
+			cfg := engineConfig(tc.cfg, nil)
 			dir := cfg.WorkspaceDir
 			if got := dir(issue.Key, repo); got != tc.want || got == "" {
 				t.Fatalf("the engine's workspace of %s = %q, want the runtime's %q", issue.Key, got, tc.want)

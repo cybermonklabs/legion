@@ -438,7 +438,7 @@ func TestEveryFactThatCanChangeGitHubsAnswerAsksForAMergeStateRead(t *testing.T)
 				Decision: &record.ReviewDecision{State: "approved", Head: headOne, Entry: 1}})
 			var asked []string
 			engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
-				Linger: time.Hour, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
+				Linger: time.Hour, Repositories: testRepositories,
 				Clock:          func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) },
 				ReadMergeState: func(pr PullRequestKey) { asked = append(asked, prName(pr.Repo, pr.Number)) },
 				ReadBaseMergeStates: func(_, _ string, reads []BaseRead) {
@@ -1498,7 +1498,7 @@ func TestACarriedApprovalAsksTheReadItsRoundWaitsOn(t *testing.T) {
 				Decision: &record.ReviewDecision{State: "approved", Head: approved, Entry: 1}})
 			var asked []string
 			engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(),
-				Linger: time.Hour, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
+				Linger: time.Hour, Repositories: testRepositories,
 				Clock:          func() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) },
 				ReadMergeState: func(pr PullRequestKey) { asked = append(asked, prName(pr.Repo, pr.Number)) }}, nil, testCore)
 			apply := applyFacts(t, pool, engine)

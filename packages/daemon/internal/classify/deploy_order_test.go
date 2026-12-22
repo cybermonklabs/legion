@@ -213,7 +213,7 @@ func TestTheBoundCountsEachTwoHeadsOnce(t *testing.T) {
 	pr := redAtH0()
 	for round := range 2 {
 		for i := 1; i <= maxWaitingPushes; i++ {
-			pr = delivered(t, pr, pushed(record.ClassifiedPush{SHA: fmt.Sprintf("w%d", i), Before: fmt.Sprintf("w%d", i-1), ByReviewApp: round == 1}))
+			pr = delivered(t, pr, pushed(record.ClassifiedPush{SHA: fmt.Sprintf("w%d", i), Before: fmt.Sprintf("w%d", i-1), Sender: [2]string{"", "review"}[round]}))
 		}
 	}
 	if len(pr.Pushes) != 2*maxWaitingPushes {
@@ -221,7 +221,7 @@ func TestTheBoundCountsEachTwoHeadsOnce(t *testing.T) {
 	}
 	next := record.ClassifiedPush{SHA: fmt.Sprintf("w%d", maxWaitingPushes+1), Before: fmt.Sprintf("w%d", maxWaitingPushes)}
 	got, dropped := ApplyPushDropping(pr, next)
-	want := record.ClassifiedPush{SHA: "w1", Before: "w0", ByReviewApp: true}
+	want := record.ClassifiedPush{SHA: "w1", Before: "w0", Sender: "review"}
 	if len(dropped.Waiting) != 1 || dropped.Waiting[0] != want || len(got.Pushes) != 2*maxWaitingPushes-1 {
 		t.Errorf("the seventeenth pair let go %+v and kept %d pushes, want w0..w1 named once (its newest push) and %d kept", dropped.Waiting, len(got.Pushes), 2*maxWaitingPushes-1)
 	}

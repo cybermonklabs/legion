@@ -753,7 +753,7 @@ func TestBasisGateStaysOnTheRootDocument(t *testing.T) {
 // handlers answered.
 func (r *personHandoverRig) applyAsTheDaemon(source, id string, fact intake.Fact) intake.Result {
 	r.t.Helper()
-	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
+	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, nil), quietLogger(), workflowtest.Core)
 	var result intake.Result
 	var err error
 	if completion, ok := fact.(intake.HandoffComplete); ok {

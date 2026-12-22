@@ -45,7 +45,7 @@ func TestALegacyMergeCarriesOnlyAnApprovalOfThePreMoveHead(t *testing.T) {
 		{name: "forward_with_a_materialized_completion_approval_at_the_prior_head", decisionHead: before, materialized: true,
 			want: record.Approval{Yes: true, Head: before, MergerTold: "merge@" + after}},
 		{name: "new_work_from_the_approved_head", decisionHead: before, newWork: true,
-			want: record.Approval{ResetWhy: "the head changed without a forward merge of main", MergerTold: "hold@" + after}, reruns: []int64{3, 4}, role: claim.RoleTester},
+			want: record.Approval{ResetWhy: "the head changed without a forward merge of main", MergerTold: "hold@" + after}, reruns: []int64{3, 4, 5}, role: claim.RoleTester},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

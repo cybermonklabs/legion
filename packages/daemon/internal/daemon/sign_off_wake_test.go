@@ -65,9 +65,6 @@ func (r *priorityWakeRig) rootIn(at phase.Phase) string {
 	return key
 }
 
-// engine is the workflow engine over the rig's records and pod tables on the rig's clock, as the
-// daemon builds it for project LEGION, with no step of the design gate gated and reviewReadApp as
-// the review App.
 func (r *priorityWakeRig) engine() *workflow.Engine {
 	r.t.Helper()
 	tables, err := r.st.PodRecordsOf("LEGION")
@@ -75,7 +72,7 @@ func (r *priorityWakeRig) engine() *workflow.Engine {
 		r.t.Fatal(err)
 	}
 	return workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Pods: tables,
-		ReviewAppLogin: reviewReadApp, Clock: r.clock.Now}, quietLogger(), workflowtest.Core)
+		Clock: r.clock.Now}, quietLogger(), workflowtest.Core)
 }
 
 // queuedStarts is every start of role on issue the outbox holds, oldest first, each read whole

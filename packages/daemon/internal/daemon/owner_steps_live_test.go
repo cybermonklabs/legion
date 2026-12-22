@@ -285,7 +285,7 @@ func (l *ownerStepsLive) returnAcceptanceAtMovedHead() {
 	l.openGate(phase.Implementing)
 	l.runStep("implementer", answerPass, phase.Testing)
 	l.test()
-	l.review("APPROVED", phase.Accepting)
+	l.review("approve", phase.Accepting)
 
 	movedHead := stepCommitsTested
 	movedAt := time.Now().UTC().Truncate(time.Second)
@@ -385,8 +385,7 @@ func (l *ownerStepsLive) returnAcceptanceAtMovedHead() {
 	reviewer.relaunched()
 	reviewer.take()
 	waitStartedAt("step", 3, 2, movedHead)
-	l.approveAt(reviewer, l.number, movedHead)
-	l.finish(reviewer, "review", api.HandoffCompleteRequest{Summary: "Reviewed the current head.", Commit: movedHead}, phase.Accepting)
+	l.finish(reviewer, "review", reviewCompletion("approve", movedHead), phase.Accepting)
 	checkMergeRun(false)
 
 	signOff()

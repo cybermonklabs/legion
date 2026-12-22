@@ -43,14 +43,20 @@ func judged(pr record.PullRequest, fresh, again string) string {
 // head, each push delivered before its head or after it (late), each synchronize naming its move.
 // by says whose each push was: the review App's or the implementer's.
 func moveAgain(by [3]bool, late bool, again string) []runFact {
+	sender := func(review bool) string {
+		if review {
+			return "review"
+		}
+		return ""
+	}
 	var facts []runFact
 	for i, s := range []struct {
 		push record.ClassifiedPush
 		head string
 	}{
-		{record.ClassifiedPush{SHA: "h1", Before: "h0", ByReviewApp: by[0]}, "h1"},
-		{record.ClassifiedPush{SHA: "h0", Before: "h1", ByReviewApp: by[1]}, "h0"},
-		{record.ClassifiedPush{SHA: again, Before: "h0", ByReviewApp: by[2]}, again},
+		{record.ClassifiedPush{SHA: "h1", Before: "h0", Sender: sender(by[0])}, "h1"},
+		{record.ClassifiedPush{SHA: "h0", Before: "h1", Sender: sender(by[1])}, "h0"},
+		{record.ClassifiedPush{SHA: again, Before: "h0", Sender: sender(by[2])}, again},
 	} {
 		settle := settles(s.head, int64(i+2), "ci")
 		if late {
@@ -88,7 +94,7 @@ func TestAMoveMadeAgainIsJudgedByThePushThatMadeItAgain(t *testing.T) {
 // own red settlement standing in every order, as on main.
 func TestARepeatStandsOnlyForTheMoveItsSynchronizeNames(t *testing.T) {
 	code, back := record.ClassifiedPush{SHA: "h1", Before: "h0"}, record.ClassifiedPush{SHA: "h0", Before: "h1"}
-	tests, onto := record.ClassifiedPush{SHA: "hx", Before: "h0", ByReviewApp: true}, record.ClassifiedPush{SHA: "h1", Before: "hx", ByReviewApp: true}
+	tests, onto := record.ClassifiedPush{SHA: "hx", Before: "h0", Sender: "review"}, record.ClassifiedPush{SHA: "h1", Before: "hx", Sender: "review"}
 	const want = `head="h1" checked="h1" failing=[ci] run=false`
 	for _, start := range []struct {
 		name  string
@@ -138,9 +144,9 @@ func TestAnArrivalThatNamesNoMoveTakesNoRepeat(t *testing.T) {
 // implementer's push, so the run closes, judged as for a fresh commit h1b, with the pushes
 // delivered before the head or after it.
 func TestARepeatCompletesTheMovesASynchronizeSkipped(t *testing.T) {
-	first, back := record.ClassifiedPush{SHA: "h1", Before: "h0", ByReviewApp: true}, record.ClassifiedPush{SHA: "h0", Before: "h1"}
+	first, back := record.ClassifiedPush{SHA: "h1", Before: "h0", Sender: "review"}, record.ClassifiedPush{SHA: "h0", Before: "h1"}
 	history := func(again string, late bool) []runFact {
-		redo, on := record.ClassifiedPush{SHA: again, Before: "h0", ByReviewApp: true}, record.ClassifiedPush{SHA: "h2", Before: again}
+		redo, on := record.ClassifiedPush{SHA: again, Before: "h0", Sender: "review"}, record.ClassifiedPush{SHA: "h2", Before: again}
 		facts := []runFact{pushed(first), arrivesFrom("h0", "h1"), settles("h1", 2, "ci"), pushed(back), arrivesFrom("h1", "h0"), settles("h0", 3, "ci")}
 		if late {
 			return append(facts, arrivesFrom(again, "h2"), settles("h2", 4, "ci"), pushed(redo), pushed(on))
@@ -162,10 +168,10 @@ func TestARepeatCompletesTheMovesASynchronizeSkipped(t *testing.T) {
 func TestAMoveMadeAgainInsideAHeadRun(t *testing.T) {
 	start := record.PullRequest{HeadSHA: "c0", CheckedHead: "c0", Failing: []string{"ci"},
 		CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}, Generation: 1}
-	opening := record.ClassifiedPush{SHA: "h0", Before: "c0", ByReviewApp: true}
+	opening := record.ClassifiedPush{SHA: "h0", Before: "c0", Sender: "review"}
 	first, back := record.ClassifiedPush{SHA: "h1", Before: "h0"}, record.ClassifiedPush{SHA: "h0", Before: "h1"}
 	history := func(again string) []runFact {
-		redo := record.ClassifiedPush{SHA: again, Before: "h0", ByReviewApp: true}
+		redo := record.ClassifiedPush{SHA: again, Before: "h0", Sender: "review"}
 		return []runFact{arrivesFrom("c0", "h0"), settles("h0", 2, "ci"), pushed(first), arrivesFrom("h0", "h1"), settles("h1", 3, "ci"),
 			pushed(back), arrivesFrom("h1", "h0"), settles("h0", 4, "ci"), pushed(redo), arrivesFrom("h0", again), settles(again, 5, "ci")}
 	}
@@ -191,7 +197,7 @@ func TestAMoveMadeAgainInsideAHeadRun(t *testing.T) {
 func TestTheSameMoveMadeThreeTimesInAHeadRun(t *testing.T) {
 	start := record.PullRequest{HeadSHA: "c0", CheckedHead: "c0", Failing: []string{"ci"},
 		CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}, Generation: 1}
-	opening := record.ClassifiedPush{SHA: "h0", Before: "c0", ByReviewApp: true}
+	opening := record.ClassifiedPush{SHA: "h0", Before: "c0", Sender: "review"}
 	history := func(heads [3]string) []runFact {
 		facts := []runFact{arrivesFrom("c0", "h0"), settles("h0", 2, "ci")}
 		id := int64(3)
@@ -268,7 +274,7 @@ func TestEveryOrderOfAMoveMadeAgainIsJudgedAsOnAFreshCommit(t *testing.T) {
 // last or never, h0..h1 changes nothing of it.
 func TestAPushTheRecordLetsGoIsLetGoByItsHeadRun(t *testing.T) {
 	lost := record.ClassifiedPush{SHA: "h1", Before: "h0"}
-	facts := []runFact{arrivesFrom("h0", "h1"), settles("h1", 2, "ci"), pushed(record.ClassifiedPush{SHA: "x", Before: "h1", ByReviewApp: true}),
+	facts := []runFact{arrivesFrom("h0", "h1"), settles("h1", 2, "ci"), pushed(record.ClassifiedPush{SHA: "x", Before: "h1", Sender: "review"}),
 		pushed(record.ClassifiedPush{SHA: "h2", Before: "h1"}), arrivesFrom("h1", "h2"), settles("h2", 3, "ci")}
 	for i := 1; i <= maxWaitingPushes; i++ {
 		facts = append(facts, pushed(record.ClassifiedPush{SHA: fmt.Sprintf("w%d", i), Before: fmt.Sprintf("w%d", i-1)}))
@@ -313,7 +319,7 @@ func TestAHeadRunHoldsNoMorePushesThanTheRecordsBound(t *testing.T) {
 	}
 	pr = opened()
 	for i := 1; i <= 100; i++ {
-		pr = delivered(t, pr, pushed(record.ClassifiedPush{SHA: "h2", Before: "h1", ByReviewApp: i%2 == 0}))
+		pr = delivered(t, pr, pushed(record.ClassifiedPush{SHA: "h2", Before: "h1", Sender: [2]string{"review", ""}[i%2]}))
 	}
 	if pr.Run == nil || len(pr.Run.Pushes) > maxRepeats+1 {
 		t.Errorf("100 pushes of h1..h2 again: the run %v, want at most %d pushes", pr.Run, maxRepeats+1)
@@ -330,8 +336,8 @@ func TestAHeadRunHoldsNoMorePushesThanTheRecordsBound(t *testing.T) {
 // the review App, its push before its head or after it. Each is judged as the same history on a
 // fresh commit h1b.
 func TestAMoveMadeByAChainAndMadeAgainByAPush(t *testing.T) {
-	tests, onto := record.ClassifiedPush{SHA: "hx", Before: "h0", ByReviewApp: true}, record.ClassifiedPush{SHA: "h1", Before: "hx", ByReviewApp: true}
-	backByApp := record.ClassifiedPush{SHA: "h0", Before: "h1", ByReviewApp: true}
+	tests, onto := record.ClassifiedPush{SHA: "hx", Before: "h0", Sender: "review"}, record.ClassifiedPush{SHA: "h1", Before: "hx", Sender: "review"}
+	backByApp := record.ClassifiedPush{SHA: "h0", Before: "h1", Sender: "review"}
 	back := record.ClassifiedPush{SHA: "h0", Before: "h1"}
 	for _, late := range []bool{false, true} {
 		tail := func(push record.ClassifiedPush, id int64) []runFact {
@@ -348,8 +354,8 @@ func TestAMoveMadeByAChainAndMadeAgainByAPush(t *testing.T) {
 		}
 		twice := []runFact{pushed(record.ClassifiedPush{SHA: "h1", Before: "h0"}), arrivesFrom("h0", "h1"), settles("h1", 2, "ci"), pushed(back), arrivesFrom("h1", "h0"), settles("h0", 3, "ci"),
 			pushed(record.ClassifiedPush{SHA: "h1", Before: "h0"}), arrivesFrom("h0", "h1"), settles("h1", 4, "ci"), pushed(backByApp), arrivesFrom("h1", "h0"), settles("h0", 5, "ci")}
-		got = delivered(t, redAtH0(), append(append([]runFact{}, twice...), tail(record.ClassifiedPush{SHA: "h1", Before: "h0", ByReviewApp: true}, 6)...)...)
-		control = delivered(t, redAtH0(), append(append([]runFact{}, twice...), tail(record.ClassifiedPush{SHA: "h1b", Before: "h0", ByReviewApp: true}, 6)...)...)
+		got = delivered(t, redAtH0(), append(append([]runFact{}, twice...), tail(record.ClassifiedPush{SHA: "h1", Before: "h0", Sender: "review"}, 6)...)...)
+		control = delivered(t, redAtH0(), append(append([]runFact{}, twice...), tail(record.ClassifiedPush{SHA: "h1b", Before: "h0", Sender: "review"}, 6)...)...)
 		if g, w := judged(got, "", ""), judged(control, "h1b", "h1"); g != w || got.Run != nil {
 			t.Errorf("made a third time by the review App, late %v: %s, a fresh commit %s", late, g, w)
 		}

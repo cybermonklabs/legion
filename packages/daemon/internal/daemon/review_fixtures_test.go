@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// reviewReadApp is the review App's bot login in these tests.
-const reviewReadApp = "legion-reviewer[bot]"
-
 // listedReview is one review as GitHub's GET /pulls/{number}/reviews lists it: submitted reviews
 // carry submitted_at, a pending one (a draft) carries none.
 func listedReview(id int64, login, state, commit, submitted string) string {
@@ -50,13 +47,11 @@ func captureHeadAt(t *testing.T, pool *store.Pool, head string) {
 	}
 }
 
-// reviewReadRuntime is a workflow runtime over pool whose GitHub reads go to api, with the review
-// App's login set on the engine and the runtime as a boot sets both.
 func reviewReadRuntime(pool *store.Pool, api string) *workflowRuntime {
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), ReviewAppLogin: reviewReadApp}, quietLogger(), workflowtest.Core)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	return &workflowRuntime{
 		pool: pool, records: projectRecords{Store: record.NewStore(), project: "CAPTURE"}, engine: engine, handlers: []intake.Handler{engine},
-		tokens: outboxTokens{}, dispatchProject: "CAPTURE", bootID: "test-boot", log: quietLogger(), githubAPI: api, reviewAppLogin: reviewReadApp, repositories: servedAcme(),
+		tokens: outboxTokens{}, dispatchProject: "CAPTURE", bootID: "test-boot", log: quietLogger(), githubAPI: api, repositories: servedAcme(),
 	}
 }
 

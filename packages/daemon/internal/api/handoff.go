@@ -498,11 +498,15 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	word, writer, handoffPhase := phase.Handoff(of)
 	recordBacked := works && handoffPhase && writer == role && req.Report != ""
 	if recordBacked {
-		var reviewCommit string
+		var reviewCommit, reviewDecision string
 		if review {
 			reviewCommit = req.Commit
+			reviewDecision = "approved"
+			if verdict == "fail" {
+				reviewDecision = "changes_requested"
+			}
 		}
-		if refusal := reportInvalid(req.Report, reviewCommit); refusal != nil {
+		if refusal := reportInvalid(req.Report, reviewCommit, reviewDecision); refusal != nil {
 			s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 			return
 		}
@@ -814,7 +818,7 @@ func (s *server) reviewPullRequestMoved(run *record.Run) bool {
 	return pull.Number != given.Number || !s.renames.Same(pull.Repo, given.Repo)
 }
 
-func reportInvalid(report, reviewCommit string) *intake.Refusal {
+func reportInvalid(report, reviewCommit, reviewDecision string) *intake.Refusal {
 	stored := dispatch.StoredHandoffBody(report)
 	if length := len(stored); length > dispatch.DispatchHandoffBodyMax {
 		return &intake.Refusal{Status: http.StatusBadRequest, Code: "HANDOFF_REPORT_INVALID", Message: fmt.Sprintf(
@@ -830,15 +834,21 @@ func reportInvalid(report, reviewCommit string) *intake.Refusal {
 		return nil
 	}
 	var fields struct {
-		Head json.RawMessage `json:"head,case:strict"`
+		Head     json.RawMessage `json:"head,case:strict"`
+		Decision json.RawMessage `json:"decision,case:strict"`
 	}
 	if json.Unmarshal([]byte(stored), &fields) != nil {
 		return reportNotJSONObject()
 	}
 	var head string
-	if fields.Head != nil && (json.Unmarshal(fields.Head, &head) != nil || head != reviewCommit) {
+	if json.Unmarshal(fields.Head, &head) != nil || head != reviewCommit {
 		return &intake.Refusal{Status: http.StatusBadRequest, Code: "HANDOFF_REPORT_INVALID",
 			Message: "the review report's head must match the commit in the completion. Nothing was recorded."}
+	}
+	var decision string
+	if json.Unmarshal(fields.Decision, &decision) != nil || decision != reviewDecision {
+		return &intake.Refusal{Status: http.StatusBadRequest, Code: "HANDOFF_REPORT_INVALID",
+			Message: fmt.Sprintf("the review report's decision must be %q to match the completion verdict. Nothing was recorded.", reviewDecision)}
 	}
 	return nil
 }

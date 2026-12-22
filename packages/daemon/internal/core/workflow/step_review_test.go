@@ -132,20 +132,20 @@ func TestApprovalCannotReplaceARejectionWhileTheTaskWaitsForItsInput(t *testing.
 	}
 }
 
-func TestLateReviewCanAttachTheReportToItsEarlierRejection(t *testing.T) {
+func TestLateReviewCannotAttachTheReportToAnUnbackedRejection(t *testing.T) {
 	t.Parallel()
 	start := lateReportState(false, true)
 	start.Rows[0].Decision.Entry = 1
 	start.PullRequest.Head, start.Tasks[1].PullHead = "c2", "c2"
 	report := reviewerCompletion(VerdictFail)
 	report.Claim, report.Task, report.Commit, report.Record = "v", "c", "c1", "rec-rev"
-	_, effects := Step(start, NewReport(200, report))
-	if refusalOf(effects) != "" || !slices.ContainsFunc(effects, func(e Effect) bool {
-		return e.Kind == EffectReportStep && e.Step.Task == "c" && e.Step.Place == 1 &&
-			e.Step.Entry == 1 && e.Step.Record == "rec-rev"
-	}) {
-		t.Fatalf("late review did not attach its report to the run that already returned the input: refusal %q, effects %v",
+	next, effects := Step(start, NewReport(200, report))
+	if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != "REVIEW_HEAD_MOVED" {
+		t.Fatalf("old-head review returned %q with effects %v; want only REVIEW_HEAD_MOVED",
 			refusalOf(effects), effectKinds(effects))
+	}
+	if !reflect.DeepEqual(next, refused(start, effects[0].ID)) {
+		t.Error("the refused completion changed state or spent its key")
 	}
 }
 
@@ -446,13 +446,14 @@ func again(key string, at core.Time) Event {
 func reviewStepTask(place int64) State {
 	return with(atTesting(), func(s *State) {
 		s.PullRequest.Task = "d"
+		s.PullRequest.MergeState = MergeStateClean
 		s.Tasks = []Task{{ID: "d", At: place, State: TaskRunning, Line: []LineStep{
 			{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true, Type: TypeImplementation},
 			{Phase: StepPhase, Role: "auditor", Claim: cAuditor, Type: TypeReview},
 			{Phase: StepPhase, Role: "checker", Claim: "LEG-7/checker", Type: TypeTesting},
 		}}}
 		s.Runs = []Run{{Task: "d", Place: 1, Role: Implementer, Claim: cImplementer, Entry: 1, Given: true},
-			{Task: "d", Place: 2, Role: "auditor", Claim: cAuditor, Entry: 1, Given: true}}
+			{Task: "d", Place: 2, Role: "auditor", Claim: cAuditor, Entry: 1, Given: true, ReviewType: true}}
 		s.Rows = nil
 	})
 }

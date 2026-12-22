@@ -879,7 +879,7 @@ func TestALateCompletionWhileTheIssueStandsInRetroEndsNoRetro(t *testing.T) {
 	if got := pluginContractOf(t, h, reviewer.token); got < PlanRatingContract {
 		t.Fatalf("the reviewer's plugin declared contract %d, below PlanRatingContract %d: this case proves nothing", got, PlanRatingContract)
 	}
-	own := reviewer.report("review", 1)
+	own := reviewReport("ccddee", "approved")
 	late := HandoffCompleteRequest{Summary: "approved", Commit: "ccddee", Verdict: "approve", Report: own}
 
 	rated := late

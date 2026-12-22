@@ -25,7 +25,7 @@ func TestAnOpenChildHoldsTheTestersPassAndStopsAParentInItsPhase(t *testing.T) {
 	pool := migratedPool(t)
 	engine := New(record.NewStore(), Config{
 		Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
-		ProductionCheckRole: claim.RoleTester, ReviewAppLogin: testReviewApp, Repositories: testRepositories,
+		ProductionCheckRole: claim.RoleTester, Repositories: testRepositories,
 		Clock: func() time.Time { return cwAt },
 	}, nil, testCore)
 	t.Run("the tester's pass", func(t *testing.T) {

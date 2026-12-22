@@ -317,7 +317,7 @@ func MarkState(at int64, s workflow.State) workflow.State {
 		OpenRuns: leancodec.MarkList(at+34, s.OpenRuns, MarkOpenRun), TreeWaits: leancodec.MarkBool(at+35, s.TreeWaits),
 		MergeCannotLand: leancodec.MarkBool(at+36, s.MergeCannotLand), AwaitingPerson: leancodec.MarkBool(at+37, s.AwaitingPerson),
 		OwnState: leancodec.MarkString(at+38, s.OwnState), OpenStep: MarkStepEntry(at+39, s.OpenStep),
-		LostWorkers: leancodec.MarkList(at+40, s.LostWorkers, MarkLostWorker),
+		LostWorkers:    leancodec.MarkList(at+40, s.LostWorkers, MarkLostWorker),
 		AttestationRun: MarkRun(at+41, s.AttestationRun)}
 }
 
@@ -1104,7 +1104,7 @@ func GetEffect(r *leancodec.Reader) workflow.Effect {
 		Notice: GetNotice(r), Refuse: GetRefusal(r), Open: leancodec.GetOpen(r), Close: leancodec.GetClose(r),
 		Moot: leancodec.GetMoot(r), Step: GetStepRecord(r), Read: GetPullRequestKey(r), Merge: GetPullRequestKey(r), Tell: GetTell(r),
 		Late: GetLateReview(r), Inputs: GetReadInputs(r), Join: GetJoin(r), AgentWait: GetAgentWaitIdentity(r), Message: GetMessage(r),
-		Bind: workflow.ApprovalBinding{Task: r.String(), Head: r.String(), Entry: r.Int64(), PullRequest: r.Int64()},
+		Bind:    workflow.ApprovalBinding{Task: r.String(), Head: r.String(), Entry: r.Int64(), PullRequest: r.Int64()},
 		Forward: GetReadForward(r)}
 }
 

@@ -295,7 +295,7 @@ func (r *inFlightRig) approvedIntoRetro() error {
 	reviewer := r.worker(claim.RoleReviewer)
 	reviewer.take()
 	req := reviewCompletion("approve", stepRecordsHead)
-	req.Report = r.report(reviewer.session, "review")
+	req.Report = reviewHandoffReport(r.key, reviewer.session, req)
 	if status, body := r.complete(reviewer, req); status != http.StatusOK {
 		return fmt.Errorf("the reviewer's approval completion of %s = %d %s, want 200", r.key, status, body)
 	}

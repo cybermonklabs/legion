@@ -24,18 +24,8 @@ func (w *workflowRuntime) useRankWake() {
 	})
 }
 
-// engineConfig is the workflow engine's configuration from the daemon's and the review App's bot
-// login from its boot lease: its own project's production_check is the role that works the checks
-// a merge opens (empty, it opens none), its own project's review_on_github says whether a review of
-// the review App decides a round, its own project's default steps are what an issue whose
-// owner gives no plan runs, the file's deployment (config.Config.Deployment: Legion's own roles of
-// a step and each role of `roles`, each with its type, its model and its harness, and the listed
-// models) is the engine's, which a stored step takes the type of its role from, through
-// plan.RolesOf (the type the plan's own role gives, else the deployment's), and its own project's
-// declared experiments are what each issue the engine records is drawn for. hookPrompts are the
-// words boot read for the hooks that name a file (readBoot), which engineHooks puts in the place of
-// each such hook's path.
-func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[string]string) workflow.Config {
+// The boot reads hook prompts before the workflow starts, so the engine needs no file paths.
+func engineConfig(cfg config.Config, hookPrompts map[string]string) workflow.Config {
 	project := cfg.Projects[cfg.Project]
 	return workflow.Config{
 		Project: cfg.Project, Steps: cfg.Gates.Steps(),
@@ -44,7 +34,6 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 		ProductionCheckRole: project.ProductionCheck,
 		DefaultSteps:        project.RunsByDefault(),
 		Deployment:          cfg.Deployment(),
-		ReviewAppLogin:      reviewAppLogin,
 		CommentReviews:      project.CommentReviews,
 		RepositoryRenames:   cfg.RepositoryRenames, Hooks: engineHooks(cfg.Hooks, hookPrompts),
 		Experiments:  cfg.ExperimentsDeclared(),
@@ -52,9 +41,6 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 	}
 }
 
-// promptReview is the review the daemon's own project's reviewer submits on GitHub, which boot
-// composes the reviewer's and the merger's texts for (prompts.NewForReview), as the engine judges
-// that project's reviews by it (engineConfig).
 func promptReview(cfg config.Config) prompts.Review {
 	if cfg.Projects[cfg.Project].CommentReviews {
 		return prompts.ReviewComment

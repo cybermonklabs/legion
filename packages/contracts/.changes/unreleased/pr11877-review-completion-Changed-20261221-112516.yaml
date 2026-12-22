@@ -3,4 +3,4 @@ body: |-
     A review step's `LegionHandoffCompleteRequest` carries `approve` or `changes` and the reviewed commit. Clients served on older contracts can still send `pass` or `fail`. Posting a GitHub review does not record a workflow verdict.
 time: 2026-12-21T11:25:16Z
 custom:
-    Issue: INFRA-4192
+    Issue: pr11877

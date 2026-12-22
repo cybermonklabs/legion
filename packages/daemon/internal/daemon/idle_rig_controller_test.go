@@ -195,7 +195,7 @@ func (r *idleWakeRig) controllerNoticeTopic() string {
 func (r *idleWakeRig) holdIssue(issue idleRigIssue) {
 	r.t.Helper()
 	ctx := context.Background()
-	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
+	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, nil), quietLogger(), workflowtest.Core)
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		stored, err := records.Issue(ctx, tx, issue.key)

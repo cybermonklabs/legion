@@ -76,8 +76,9 @@ func TestAReviewRerunFailureDoesNotReturnWorkOnMain(t *testing.T) {
 			})
 			if task.At != 6 || task.State != TaskVerifying || task.Pass != 0 || len(task.Reruns) != 0 ||
 				!slices.Equal(effectKinds(effects), []EffectKind{EffectRoleMessage, EffectEndStep, EffectTakeMerge}) ||
-				!rrEndsAt(effects, 4) || effects[1].Step.Entry != 2 || effects[1].Step.ReturnedTo != 0 || !toldReviewer || !tookMerge {
-				t.Errorf("failed review of work on main: task=%+v, effects=%+v; want notice to the reviewer, a passed rerun without return, and the take of o/r#7",
+				effects[1].Step.Place != 4 || effects[1].Step.Result != ResultFailed || effects[1].Step.Entry != 2 ||
+				effects[1].Step.ReturnedTo != 0 || !toldReviewer || !tookMerge {
+				t.Errorf("failed review of work on main: task=%+v, effects=%+v; want notice to the reviewer, a failed rerun without return, and the take of o/r#7",
 					task, effects)
 			}
 		} else if task.At != 2 || task.State != TaskRunning || !endsFailed(effects) {

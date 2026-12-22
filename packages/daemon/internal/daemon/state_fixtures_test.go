@@ -270,7 +270,7 @@ func (s *seeding) served(c composition) []byte {
 	// catch-up row has a due moment of its own and is not held (record.CatchUpIsHeld), so
 	// pacedCatchUps names it by that moment, as a daemon with or without the pacing does.
 	records := projectRecords{Store: s.records, project: cfg.Project}
-	engineCfg := engineConfig(cfg, "", nil)
+	engineCfg := engineConfig(cfg, nil)
 	engineCfg.Clock = clock.Now
 	engine := workflow.New(records, engineCfg, log, workflowtest.Core)
 	admission := workflowAdmission(records, engine, cfg, clock.Now, log)

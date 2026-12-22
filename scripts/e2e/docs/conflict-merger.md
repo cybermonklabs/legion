@@ -10,7 +10,8 @@
   GitHub's merge moves the issue to `verifying`, and the read of its checks after the merge closes it, since the project runs no production check and the issue has no check to wait for.
   The daemon recorded `accepting`, `retro`, `merging`, `verifying` and `done` in order.
   The issue never returned to `implementing`, and the daemon did not write `in_progress`.
-  A separate case merges another task's branch. The merger is told to hold, and the tester gets a new task while the issue stays in `merging`.
+  A separate case merges another task's branch.
+  The merger is told to hold, and the tester gets a new task while the issue stays in `merging`.
 
 
 ```sh
@@ -36,7 +37,8 @@ The four checks below are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.m
 | `driver` | a test binary of `TestAConflictPastTheReviewIsTheMergersLive` (`internal/daemon/conflict_merger_live_test.go`, `-tags e2e`) |
 | `proof` | the cases below, each step printing what it drove and read back between `== <name>` and `ok <name>` |
 
-In the forward-merge case the driver seeds one root in `accepting` on an open pull request at its approved head. Its required `ci` check passed, it holds its tree's slot, and the boot restarts its interrupted architect claim.
+In the forward-merge case the driver seeds one root in `accepting` on an open pull request at its approved head.
+Its required `ci` check passed, it holds its tree's slot, and the boot restarts its interrupted architect claim.
 The daemon starts every other role itself: the implementer for `retro` and the merger for `merging`.
 Facts enter only as production's do:
 the push onto the base that asks the daemon to read every open pull request on it, the merger's push and its synchronize, each naming the implement App as its sender, CI's settlement and GitHub's merge as `notifications.github.…` envelopes on the `ENVOY_NOTIFICATIONS` stream;
@@ -48,15 +50,16 @@ So the order of the moves is read from the daemon's own `workflow: phase changed
 
 | step | driven by | read back as |
 | :--- | :--- | :--- |
-| `a-merge-of-another-branch-holds-the-merger-and-restarts-testing` | the merger registers on a task already at its merge. GitHub reports a new two-parent head with one parent at the approved head and the other on another task's branch | the merger's role topic tells it to hold because the approval no longer stands. The tester's worker connection takes a task for the stale pass. The issue stays in `merging` at the new head |
-| `step1-a-conflict-in-accepting-is-recorded-and-asks-nobody` | the architect registers, then a push onto the base makes GitHub answer `CONFLICTING` at the approved head | the daemon confirms the conflict on the second read. It sends one informational message to the architect's role topic and nothing on its connection. There is no `checks-red` notice or merge request. The issue stays in `accepting` |
-| `step2-sign-off-and-retro-ask-nothing-and-merging-asks-the-merger` | the architect signs off, and the implementer completes `retro` with a plan rating. The listener knows `ses_merger` before the merger registers | there is no request in `retro`. In `merging` the daemon starts the merger, which takes its task. Only after it registers does its role topic take one merge-forward request. The architect gets one `checks-red` notice. Nothing goes to the implementer |
-| `step3-the-mergers-push-lands-and-asks-no-review` | the merger pushes a merge of `main` and GitHub reports the new head as mergeable | the merger's role topic gets the landing message and approval to merge the new head. The record shows the merge forward landed. Nothing reaches the merger's connection. Neither the tester nor the reviewer starts. The issue stays in `merging` |
-| `step4-a-red-check-in-merging-reaches-the-merger-and-not-the-implementer` | CI reports `ci` failed at the new head while the implementer's claim is idle | the merger's and architect's role topics get the settled checks. No other topic takes a message. The daemon logs no role message to the implementer. The issue stays in `merging` |
-| `step5-githubs-merge-moves-the-issue-to-verifying-and-its-checks-close-it-which-never-entered-implementing` | GitHub reports the pull request merged at the new head | the daemon logs the moves from `accepting` to `retro`, `merging`, `verifying` and `done` in that order. State samples start at `accepting` and end at `done` and never show `implementing`. Dispatch receives no `in_progress` status, and neither the implementer nor the reviewer gets a merge-forward message |
+| `a-merge-of-another-branch-holds-the-merger-and-restarts-testing` | the merger registers on a task already at its merge, then GitHub reports a new two-parent head with one parent at the approved head and the other on another task's branch | the merger's role topic tells it to hold because the approval no longer stands; the tester's worker connection takes a task for the stale pass; the issue stays in `merging` at the new head |
+| `step1-a-conflict-in-accepting-is-recorded-and-asks-nobody` | the architect registers, then a push onto the base makes GitHub answer `CONFLICTING` at the approved head | the daemon confirms the conflict on the second read and sends one informational message to the architect's role topic, nothing on its connection and no `checks-red` notice or merge request; the issue stays in `accepting` |
+| `step2-sign-off-and-retro-ask-nothing-and-merging-asks-the-merger` | the architect signs off, and the implementer completes `retro` with a plan rating; the listener knows `ses_merger` before the merger registers | there is no request in `retro`; in `merging` the daemon starts the merger, which takes its task; only after it registers does its role topic take one merge-forward request; the architect gets one `checks-red` notice, and nothing goes to the implementer |
+| `step3-the-mergers-push-lands-and-asks-no-review` | the merger pushes a merge of `main` and GitHub reports the new head as mergeable | the merger's role topic gets the landing message and approval to merge the new head, and the record shows the merge forward landed; nothing reaches the merger's connection, neither the tester nor the reviewer starts, and the issue stays in `merging` |
+| `step4-a-red-check-in-merging-reaches-the-merger-and-not-the-implementer` | CI reports `ci` failed at the new head while the implementer's claim is idle | only the merger's and architect's role topics get the settled checks; the daemon logs no role message to the implementer, and the issue stays in `merging` |
+| `step5-githubs-merge-moves-the-issue-to-verifying-and-its-checks-close-it-which-never-entered-implementing` | GitHub reports the pull request merged at the new head | the daemon logs the moves from `accepting` to `retro`, `merging`, `verifying` and `done` in that order; state samples start at `accepting` and end at `done` and never show `implementing`; Dispatch receives no `in_progress` status, and neither the implementer nor the reviewer gets a merge-forward message |
 
 Both pushes have two-parent compare responses for the old head and for `main` against the new head.
-Only the forward merge's other parent is on `main`. This lets the two cases distinguish approval that always carries from approval that always resets.
+Only the forward merge's other parent is on `main`.
+This lets the two cases distinguish approval that always carries from approval that always resets.
 
 What the proof stands in for lies outside the change:
 the broker is a native `nats-server`, GitHub is a REST stand-in for the pull request (its `mergeable` as the driver sets it, the base branch's ruleset requiring `ci` and the branch otherwise unprotected, its reviews and the repository a launch reads, with a GraphQL root that knows no pull request), Dispatch is the board the whole-daemon drivers share (`liveDispatch`, in `internal/daemon/dispatch_board_test.go`), which keeps every status the daemon writes, Envoy's listener is the package's `noticeListener`, which, as the real listener does, names the session a role registered as the holder it stored a message for and refuses a publish to a role no session holds (`refuseUnheldRoles`), the two Apps' tokens are placeholders, and no agent runs:

@@ -411,25 +411,10 @@ func (w *workflowRuntime) headPushes(ctx context.Context, github githubrest.Clie
 	return nil, nil
 }
 
-// lostPushes is the pushes that took pr's branch from the recorded head to head, oldest first, as
-// their push webhooks would have carried them, less those the record holds already (its pushes and
-// the moves it made): GitHub's activity of the branch (githubrest.Client.BranchActivity, its newest
-// hundred entries) followed back from head to the recorded head (followActivity). Each is GitHub's
-// push, force push or branch creation, with Before and After its two commits and Pusher its
-// actor's login - an App's <slug>[bot], the form of the push webhook's pusher.name, by which the
-// workflow tells the review App's pushes. Repo and Branch are the record's, the names the webhook's
-// push carries. BaseRepo is answered, the repository GitHub answered the pull request in
-// (githubPullRequest.baseRepository), where that is another repository than the record's
-// (repositories.same): the record keeps a linked pull request under the name its link carries,
-// which for a repository GitHub renamed with no configured rename is the name it had, and the
-// other pull requests on its head branch are recorded under the name GitHub holds now, which the
-// workflow runs the push's base push under (intake.Push.BaseRepo, as decodePush sets it for the
-// webhook's push). The workflow judges a move by the chain of its pushes, so one push from the
-// recorded head to head would judge it wrong. Each push's event id names the project, the pull
-// request and the push's two commits (pushReadEventID), so a later read skips it before any
-// transaction, and the push webhook arriving later is the same push recorded again, which the
-// record keeps as its move's push or a repeat of it and which changes no judgement
-// (classify.ApplyPush).
+// Rebuild the chain, not one push from the old head to the new one: an intermediate move can be
+// needed to match a synchronize. A later webhook can still supply a sender the read did not have.
+// The push keeps the linked pull request's recorded repository; BaseRepo addresses other pull
+// requests under GitHub's current name when that repository has been renamed.
 //
 // unfollowed says why the pushes cannot be rebuilt, and then there are none: the page does not
 // lead back from head to the recorded head, an entry on the way is no push, or GitHub answered the
@@ -469,7 +454,7 @@ func (w *workflowRuntime) lostPushes(ctx context.Context, github githubrest.Clie
 		}
 		pushes = append(pushes, readPush{
 			eventID: w.pushReadEventID(pr, entry.Before, entry.After),
-			fact:    intake.Push{Repo: pr.Repo, Branch: pr.Branch, BaseRepo: baseRepo, Before: entry.Before, After: entry.After, Pusher: entry.Actor.Login},
+			fact:    intake.Push{Repo: pr.Repo, Branch: pr.Branch, BaseRepo: baseRepo, Before: entry.Before, After: entry.After},
 		})
 	}
 	return pushes, "", nil

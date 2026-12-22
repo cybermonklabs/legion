@@ -21,7 +21,7 @@ func TestAKeyedClaimCompletesTheStepOfItsOtherRoleAsThatRole(t *testing.T) {
 	h, facts, keyed := retiredKeyedReviewer(t)
 	keyed.owes(t, "the reviewing phase of "+keyed.issue)
 	completion(t, h.complete(HandoffCompleteRequest{GrantID: keyed.grant(t), Summary: "reviewed",
-		Verdict: "approve", Commit: headSHA, Report: keyed.report("review", 1)}))
+		Verdict: "approve", Commit: headSHA, Report: reviewReport(headSHA, "approved")}))
 	applied := facts.recorded()
 	fact, ok := applied[len(applied)-1].(intake.HandoffComplete)
 	if !ok || fact.Issue != keyed.issue || fact.Claim != keyed.token || fact.Role != claim.RoleReviewer || fact.Task != "b" || fact.Entry != 2 ||

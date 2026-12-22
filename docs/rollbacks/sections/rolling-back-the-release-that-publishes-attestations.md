@@ -2,16 +2,20 @@
 
 The daemon queues `attestation_record` rows for writes of `task_attestations` and replays saved publications under the new generation when it carries a plan (`PutAttestation` and `CarryPlan` in `record`).
 It also writes each task's `attesters` on every `plan_record` row: the plan steps that attest its work, or `[]` if none are required (`PlanRecordTask` in `record/outbox_dispatch.go`).
-The earlier daemon does not run `attestation_record` rows. It cannot decode a `plan_record` row with `attesters` and retries the row until roll forward.
-The procedure on this page changes only queued rows. Follow the separate rollback instructions if the rollback also crosses the release that added [attestation block identities](../20261221211005_attestation_block_identity.md).
+The earlier daemon does not run `attestation_record` rows.
+It cannot decode a `plan_record` row with `attesters` and retries the row until roll forward.
+The procedure on this page changes only queued rows.
+Follow the separate rollback instructions if the rollback also crosses the release that added [attestation block identities](../20261221211005_attestation_block_identity.md).
 
 Deploy Dispatch first, then the daemon.
 An older Dispatch returns 404 on attestation writes; the daemon keeps the rows queued until Dispatch is upgraded.
-An older Dispatch also drops `attesters` from plan writes. A missing list makes the check of a Legion pull request fail closed; it is not the same as `[]`.
+An older Dispatch also drops `attesters` from plan writes.
+A missing list makes the check of a Legion pull request fail closed; it is not the same as `[]`.
 A later write of the same plan version can fill a missing list (`workflowstore.PutPlan`).
 Do not require the check for a project until both services run the release and the plan of each gated run has been published with its attesters and block identities.
 Do not require it while that project has an open run without task attestations (`run_retros.task_attestations` is false, or the run has no plan rows), or an open plan leaves an implementation task without an attesting step, including through the project's `default_steps`.
-An unattested task publishes `[]`, so the check would require no attestation. Validation of new plans does not repair a plan already in force.
+An unattested task publishes `[]`, so the check would require no attestation.
+Validation of new plans does not repair a plan already in force.
 
 On boot, the daemon queues missing per-pull-request publications for the current generation of each open issue (`QueueOpenAttestations` in `record/attestations.go`).
 It replays the last publication for each pull request, or rebuilds an older publication from the reporting step when the daemon recorded that step.

@@ -254,7 +254,7 @@ func (r *sessionsRun) seed() {
 	}
 	// The engine the booted daemon runs, built from the same configuration (engineConfig), so
 	// each start written through it is the row the daemon's own admission writes.
-	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
+	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, nil), quietLogger(), workflowtest.Core)
 	one := 1
 	var starts map[claim.Token]record.SuperviseRequest
 	var differences []string

@@ -107,7 +107,7 @@ func testBootPullRequestRecovery(t *testing.T, mode bootRead) {
 	}
 	seed(bootPool)
 	seed(livePool)
-	engine := workflow.New(record.NewStore(), engineConfig(cfg, "", nil), quietLogger(), workflowtest.Core)
+	engine := workflow.New(record.NewStore(), engineConfig(cfg, nil), quietLogger(), workflowtest.Core)
 	// The live daemon meets the same facts in the same order: in bootReadAfterWebhook, the
 	// webhook's close (no closed_at) and then the read's.
 	readClose := intake.PullRequestClosed{Repo: "acme/widgets", Number: 2, HeadSHA: "closed-head", UpdatedAt: readUpdated, ClosedAt: closedAt}

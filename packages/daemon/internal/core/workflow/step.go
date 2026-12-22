@@ -104,7 +104,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	stands := standing(t)
 	place, row, entry, ran := site.Place, site.Row, site.Entry, site.Ran
 	step, foundStep := stepAt(t, place)
-	reviews := r.Role == Reviewer || step.Type == TypeReview || entry.ReviewType
+	reviews := r.Role == Reviewer || reviewStep(step) || entry.ReviewType
 	worker := entry.Claim
 	if foundStep && !ran {
 		worker = claimOf(s, t, place)
@@ -178,9 +178,8 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 			return st.refuse(400, "REVIEWER_VERDICT_REQUIRED", "a review completion must report approve or changes")
 		}
 	}
-	lateReview := current && lateReviewReport(s, t, row, entry, r)
-	decides := reviews && current && !lateReview
-	if d := row.Decision; decides && d.Entry == entry.Entry && d.State != "" && d.Review == 0 && !d.Person {
+	decides := reviews && current
+	if d := row.Decision; decides && d.Entry == entry.Entry && completionDecided(row, d) {
 		return st.refuse(409, "REVIEW_ALREADY_DECIDED", reviewAlreadyDecidedWords(d))
 	}
 	if r.ReturnTo > 0 {
@@ -219,7 +218,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if rerun {
 		attestingPlace = place
 	}
-	kept, code, words := attestationOf(s, t, row, entry, r, attestingPlace, current, lateReview)
+	kept, code, words := attestationOf(s, t, entry, r, attestingPlace, current)
 	if code != "" {
 		return st.refuse(409, code, words)
 	}
@@ -288,16 +287,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 	carried := Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
 		Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}
-	if lateReview {
-		run, _ := reportedRun(s, r)
-		st.tellLateReview(ti, run.Entry, carried, row)
-		if row.Record != "" {
-			st.emit(Effect{Kind: EffectReportStep, Step: StepRecord{Task: entry.Task, Place: entry.Place, Role: r.Role, Claim: row.Claim,
-				Entry: entry.Entry, Record: row.Record}})
-		}
-		st.settleAttestations()
-		return st.s, st.effects
-	}
 	phase, view := stands, t
 	if rerun {
 		step, _ := stepAt(t, place)
@@ -310,14 +299,18 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	// task as R24 says"): its pass is rerunPassed, never moveOn, so the task does not leave its merge
 	// while a rerun is owed (16:27Z).
 	var answeredRound int64
-	switch phase {
-	case Planning, Retro:
+	switch {
+	case phase == Reviewing || phase == StepPhase && reviewStep(step):
+		answeredRound = st.clearRound(ti)
+		st.settleRound(ti, row, byCompletion, at, carried, ended, worked, r.ReturnTo)
+		st.endRound(ti)
+	case phase == Planning || phase == Retro:
 		if rerun {
 			st.rerunPassed(ti, place, worked)
 		} else {
 			st.moveOn(ti, carried, ended, worked)
 		}
-	case Implementing:
+	case phase == Implementing:
 		switch {
 		case r.GitHubUnread && pr.State == PullRequestOpen && pr.Head != r.Commit:
 			st.tellPullRequestAtAnotherHead(t, r.Commit, pr)
@@ -326,7 +319,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		case appliesImplementation(pr):
 			st.moveOn(ti, carried, ended, worked)
 		}
-	case Testing, StepPhase:
+	case phase == Testing || phase == StepPhase:
 		switch r.Verdict {
 		case VerdictPass:
 			if rerun {
@@ -349,10 +342,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 				st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
 			}
 		}
-	case Reviewing:
-		answeredRound = st.clearRound(ti)
-		st.settleRound(ti, row, byCompletion, at, carried, ended, worked, r.ReturnTo)
-		st.endRound(ti)
 	}
 	if stands == Retro && r.Rating != 0 {
 		st.emit(Effect{Kind: EffectRateRetro, Step: StepRecord{Task: t.ID, Place: t.At, Role: worked.Role, Claim: row.Claim,
@@ -383,7 +372,7 @@ func endingOf(s State, t Task, stands Phase, row Row, entry Run) (Notice, StepRe
 	// A review decision ends its step at the head the decision names, over the commit the completion
 	// reported and over the pull request's head then (the engine's reviewedCommitOf).
 	endCommit := row.Commit
-	if stands == Reviewing && row.Decision.State != "" {
+	if reviewStep(ending) && row.Decision.State != "" {
 		endCommit = row.Decision.Head
 	}
 	return ended, StepRecord{Task: t.ID, Place: t.At, Role: ending.Role, Claim: row.Claim, Entry: entry.Entry,
@@ -576,7 +565,7 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 	}
 	entry := max(highestEntry(st.s.Runs, step.Role), roleEntry(st.s.Entries, step.Role)) + 1
 	st.s.Runs = putRun(st.s.Runs, Run{Task: t.ID, Place: t.At, Role: step.Role, Claim: claim, Entry: entry, MovedBack: movedBack, Given: true})
-	if step.Role == Reviewer {
+	if reviewStep(step) {
 		st.s.Linked = withoutLinkedDecisions(st.s.Linked)
 	}
 	st.owe(EffectOweTask, Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase, Entry: entry,
