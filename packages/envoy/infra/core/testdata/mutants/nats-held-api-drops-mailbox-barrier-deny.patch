@@ -1,0 +1,14 @@
+# nats-held-api-drops-mailbox-barrier-deny: HeldAPI keeps the grant's publish denies but notifications.envoy.mailbox.hold.barrier, so the held render's user publishing > stores the mailbox barrier.
+# package: ./infra/core/
+# must fail: TestNoBuiltOrRenderedGrantStoresABarrier/held-wildcard-allow
+--- a/packages/envoy/natsgrant/held_static.go
++++ b/packages/envoy/natsgrant/held_static.go
+@@ -43,7 +43,7 @@
+ func HeldAPI(p Permissions) Permissions {
+ 	return Permissions{
+ 		Publish:       heldPublish(p.Publish, underJetStream),
+-		PublishDeny:   union(slices.Clone(p.PublishDeny), []string{jsAPI + ">", jsAck + ">"}),
++		PublishDeny:   union(slices.DeleteFunc(slices.Clone(p.PublishDeny), func(s string) bool { return s == "notifications.envoy.mailbox.hold.barrier" }), []string{jsAPI + ">", jsAck + ">"}),
+ 		Subscribe:     slices.Clone(p.Subscribe),
+ 		SubscribeDeny: slices.Clone(p.SubscribeDeny),
+ 	}

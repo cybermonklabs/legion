@@ -1,0 +1,14 @@
+# nats-barrier-prepared: the prepared operator publishes the mailbox stream's barrier, before any hold.
+# package: ./infra/core/
+# must fail: TestNoBuiltOrRenderedGrantStoresABarrier/prepared-operator
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -1500,7 +1500,7 @@
+ // updates, which the server refuses for a consumer that does not exist, and the hold's approval
+ // states the residual.
+ func operatorPrepare() []string {
+-	publish := append(operatorReleased(), jsAPI+"CONSUMER.CREATE."+bus.Stream+".*")
++	publish := append(operatorReleased(), jsAPI+"CONSUMER.CREATE."+bus.Stream+".*", bus.MailboxHoldBarrier)
+ 	for _, stream := range otherProtectedBuckets() {
+ 		publish = append(publish, jsAPI+"STREAM.INFO."+stream)
+ 	}

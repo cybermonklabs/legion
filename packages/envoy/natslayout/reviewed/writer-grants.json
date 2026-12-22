@@ -9,7 +9,9 @@
       "notifications.envoy.retire.>",
       "notifications.legion.*.wake",
       "private.*.notifications.legion.*.wake",
-      "$JS.API.DIRECT.GET.KV_envoy_fanout"
+      "$JS.API.DIRECT.GET.KV_envoy_fanout",
+      "$JS.API.STREAM.INFO.KV_envoy_presence",
+      "$JS.API.STREAM.INFO.KV_envoy_session_positions"
     ],
     "subscribe": ["_INBOX_envoy._fanout_fixture.>"],
     "publish_deny": [],
