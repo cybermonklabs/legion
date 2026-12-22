@@ -2065,7 +2065,10 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		return err
 	})
 	call("PutGatedSteps", false, func() error { return client.PutGatedSteps(ctx, rigP, []string{}) })
-	call("PutProjectController", false, func() error { _, err := client.PutProjectController(ctx, rigP, nil, 0); return err })
+	call("PutProjectController", false, func() error {
+		_, err := client.PutProjectController(ctx, rigP, dispatch.ProjectControllerPublication{})
+		return err
+	})
 	call("PutDesignGates", false, func() error { return client.PutDesignGates(ctx, issueKey, []dispatch.DesignGateDocument{}, nil) })
 	call("PutRoleHolders", false, func() error { return client.PutRoleHolders(ctx, issueKey, []dispatch.RoleHolder{}) })
 	stepID, step := uuid.NewString(), daemonStep(issueKey, time.Now().UTC())
