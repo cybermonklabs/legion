@@ -1,8 +1,8 @@
 diff --git a/packages/daemon/internal/supervise/delivery.go b/packages/daemon/internal/supervise/delivery.go
-index c4918100ab..2500a4b4d7 100644
+index f1cb3d0804..cd544fc101 100644
 --- a/packages/daemon/internal/supervise/delivery.go
 +++ b/packages/daemon/internal/supervise/delivery.go
-@@ -1287,6 +1287,11 @@ func (m *Machine) sendPending(ctx context.Context) error {
+@@ -1311,6 +1311,11 @@ func (m *Machine) sendPending(ctx context.Context) error {
  	// stale, Deps.NoPluginInstall reads the plan of the claim's issue from the daemon's store, and
  	// every send of a claim holding nothing would otherwise pay for it.
  	if m.staleRefusesClaim(ctx) {
@@ -13,4 +13,4 @@ index c4918100ab..2500a4b4d7 100644
 +		}
  		return nil
  	}
- 	// The definition of the claim's role on its issue (roleCommits) decides the rest of the send:
+ 	// The definition of the claim's role on its issue (reviewsRecordedHead, over roleCommits)

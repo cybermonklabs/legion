@@ -36,6 +36,11 @@ The merge also moves lines in `refresh_hold_handoff_alert_test.go` (one fewer ab
 above line 66), so the rows that name lines below those moves name the new lines. Every other
 patch applies alone to ea030c74.
 
+The rehearsed merge of the merge train's sg1 head `6e17e16e` (`cbbf751c0a151c06f19fd869518bdccb0cec2bb0`)
+rewrites the lines after `sendPending`'s stale-plugin guard (sg1's task send, e471e9cd), so
+`task-arrival`, whose context was those lines, was remade there with `git diff`, with the same
+inserted lines inside the same guard. Every other patch applies alone to cbbf751c.
+
 Every row but the two of the exit-wake round was seen red in builds-bet Jobs
 (`legion/remote-test/legion-remote-test.sh --namespace builds-bet --mem 8Gi --sh 'bash mutants/run.sh …'`)
 on a run branch that is the commit it names plus this directory, `rows.tsv` and `run.sh`:
