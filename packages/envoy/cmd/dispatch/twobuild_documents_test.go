@@ -30,7 +30,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 
 	gws "github.com/gorilla/websocket"
@@ -517,14 +516,10 @@ func corpusFiles(t *testing.T, dir string) []string {
 	return files
 }
 
-// A document either build wrote reads and edits on the other. For each writer X and each file of
-// X's own corpus: a document created on X and settled answers /text on Y and takes an append edit
-// there, and X then renders it as its first render with the appended paragraph after it; on Y, a
-// document socket opened with X's page parameters is admitted writable, its room answers its sync
-// step 1, and it is still open once every socket's room has answered. A version X wrote holding
-// every typed block X creates and Y reads is approved, the answer to its ask block makes Y write
-// the next version, and the approval is carried to it: Y's version keeps each block X wrote, those
-// Y reads but does not create yet included (typedBlocksMarkdown). A body holding every reference
+// A version X wrote holding every typed block X creates and Y reads is approved, the answer to
+// its ask block makes Y write the next version, and the approval is carried to it. Y's version
+// keeps each block X wrote, those Y reads but does not create yet included (typedBlocksMarkdown).
+// A body holding every reference
 // form of X's text/testdata that Y's own table holds too keeps its refs rows after Y rewrites it,
 // but for the edges a Y from before the unknown-kind guard drops and the rows D10's grammar change
 // makes Y add, each of which it logs (requireRefsKept); a body holding the forms only X's table
@@ -536,37 +531,12 @@ func corpusFiles(t *testing.T, dir string) []string {
 // so runs last.
 func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 	t.Parallel()
-	builds := newTwoBuilds(t)
-	// Finish the shared lane template before taking the two slots the running pair needs.
-	dispatchSlots.reserve(t, 2)
-	env := referenceEnv()
-	builds.startPrevious(t, env)
-	builds.startCurrent(t, env)
-	sides := builds.documentSides(t)
-	var directions, projects [2]string
-	// The corpora write separate projects on the same running pair. Run them together without
-	// t.Parallel: the parent already holds two process slots and must keep both servers running.
-	var corpora sync.WaitGroup
+	builds, sides := startDocumentPair(t)
 	for index, writer := range sides {
 		reader := sides[1-index]
-		directions[index] = writer.name + " writes, " + reader.name + " reads"
-		projects[index] = uniqueProjectKey(t, "DOC")
-		writer.process.createProject(t, projects[index], "Two builds")
-	}
-	for index, writer := range sides {
-		reader := sides[1-index]
-		corpora.Go(func() {
-			t.Run(directions[index]+" corpus", func(t *testing.T) {
-				requireCorpusCrossesBuilds(t, builds, writer, reader, projects[index])
-			})
-		})
-	}
-	corpora.Wait()
-	// Reference checks may stop the servers, so neither corpus can still be using them here.
-	for index, writer := range sides {
-		reader := sides[1-index]
-		t.Run(directions[index], func(t *testing.T) {
-			project := projects[index]
+		t.Run(writer.name+" writes, "+reader.name+" reads", func(t *testing.T) {
+			project := uniqueProjectKey(t, "DOC")
+			writer.process.createProject(t, project, "Two builds")
 			t.Run("approval carry", func(t *testing.T) {
 				requireApprovalCarriedAcrossBuilds(t, writer, reader, project)
 			})
@@ -575,6 +545,39 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 			})
 		})
 	}
+}
+
+// The directions use different databases so a corpus full of writes on one build cannot keep the
+// other corpus's settle and edit work behind it. Within a direction both builds still share a
+// database. Each file settles on its writer, accepts an edit on its reader, and keeps a socket open
+// with the writer's page parameters once all the rooms answered sync step 1.
+func TestThePreviousCorpusReadsAndEditsOnThisBuild(t *testing.T) {
+	t.Parallel()
+	testCorpusFrom(t, 0)
+}
+
+func TestThisCorpusReadsAndEditsOnThePreviousBuild(t *testing.T) {
+	t.Parallel()
+	testCorpusFrom(t, 1)
+}
+
+func testCorpusFrom(t *testing.T, writerIndex int) {
+	t.Helper()
+	builds, sides := startDocumentPair(t)
+	writer, reader := sides[writerIndex], sides[1-writerIndex]
+	project := uniqueProjectKey(t, "DOC")
+	writer.process.createProject(t, project, "Two builds")
+	requireCorpusCrossesBuilds(t, builds, writer, reader, project)
+}
+
+func startDocumentPair(t *testing.T) (*twoBuilds, []documentSide) {
+	t.Helper()
+	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
+	env := referenceEnv()
+	builds.startPrevious(t, env)
+	builds.startCurrent(t, env)
+	return builds, builds.documentSides(t)
 }
 
 // A move that the previous build makes changes no definition of the list of terms of The Spec
