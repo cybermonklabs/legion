@@ -431,9 +431,19 @@ func streamNotFound(err error) bool {
 // read sent once would log a raise that failed over a question nobody answered. The keeper sends
 // it apart from the raise (raiseStream), to know which of the raise's two requests an error is the
 // answer to. The lines of its reads sent again go to logger.
-func readBucketStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, bucket string) (*nats.StreamInfo, error) {
+//
+// Each send goes through c's admission and its connection's watch (requestOnConnectionOnce): the
+// keeper reads in the bucket's probe slot under WithLockHeld, and js's request alone, which takes
+// no context of its own, waits behind nats.go's connection lock through a reconnect's handshake,
+// where the read limit's end is neither a loss nor a refusal and the read is sent again with the
+// slot still held. The admission answers that loss at once, and the watch the loss of a read in
+// flight at the drop.
+func readBucketStream(ctx context.Context, logger *slog.Logger, c *Client, js nats.JetStreamContext, bucket string) (*nats.StreamInfo, error) {
 	stream := "KV_" + bucket
-	info, err := readAgain(ctx, logger, stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(stream) })
+	read := func(ctx context.Context) (*nats.StreamInfo, error) { return js.StreamInfo(stream, nats.Context(ctx)) }
+	info, err := readAgain(ctx, logger, stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) {
+		return requestOnConnectionOnce(ctx, c, read)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("raise %s: %w", stream, err)
 	}

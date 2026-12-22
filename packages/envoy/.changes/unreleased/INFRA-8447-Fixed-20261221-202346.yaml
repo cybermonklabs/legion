@@ -25,6 +25,18 @@ body: |-
   that stream the loss of the connection cut off, now sends the whole create step again once the
   connection is back, instead of looking the bucket up on a connection that is still down.
 
+  A start's or the stream keeper's read of a stream that drew no answer within its read limit now
+  waits for NATS to reconnect when the connection drops before the read is sent again, and is sent
+  again once connected; an unlocked resend refused while NATS reconnects logs `envoy nats stream
+  request refused while NATS reconnects; sending it again once connected` at WARN. Before, it was
+  sent into the outage, where nats.go refused it, and the step ended with `bus: NATS is
+  reconnecting`. A first read refused while NATS reconnects still answers at once. The keeper's
+  read of a bucket it raises, which holds the bucket's probe slot, takes no such wait in the slot:
+  a read refused while NATS reconnects, or made while a reconnect's handshake is held, lets the
+  slot go and is made again once NATS is connected. Before, the refused read ended with the keeper
+  logging that it could not raise the bucket, and the read made during a held handshake kept the
+  slot, and every other probe of that bucket waiting, until the handshake ended.
+
   The CI store's expiry sweep times its reads on the store's clock instead of the wall clock. In
   production that clock is the real one, so only a store given a test clock behaves differently.
 

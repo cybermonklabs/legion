@@ -223,9 +223,11 @@ func (c *Client) keeperStep(ctx context.Context, run func(ctx context.Context) e
 // episode open. The backoff is timed on the client's clock (WithReconnectErrClock).
 //
 // The read runs in the bucket's probe slot (probeCopiedBucket), which every other probe of the
-// bucket waits on, so it holds no wait for the connection: a read lost with its connection answers
-// the loss (WithLockHeld, sentAgain), the slot is let go, and the read is made again in a slot of
-// its own once the connection is back (Reconnected).
+// bucket waits on, so it holds no wait for the connection: a read lost with its connection, or
+// refused while nats.go reconnects it, and one made while a reconnect's handshake holds nats.go's
+// connection lock, which the client's admission answers as the loss (readBucketStream), answers at
+// once (WithLockHeld, sentAgain), the slot is let go, and the read is made again in a slot of its
+// own once the connection is back (Reconnected, reconnectedAfterRefusal).
 func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buckets []string, replicas int) {
 	if replicas <= 1 {
 		return
@@ -247,9 +249,9 @@ func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buck
 			for {
 				info, err = probeCopiedBucket(ctx, c, read, func() (*nats.StreamInfo, error) {
 					readBefore = c.bucketRefusalDeadline(read)
-					return readBucketStream(WithLockHeld(ctx), c.log(), js, bucket)
+					return readBucketStream(WithLockHeld(ctx), c.log(), c, js, bucket)
 				})
-				if !Reconnected(ctx, err) {
+				if !Reconnected(ctx, err) && !c.reconnectedAfterRefusal(ctx, err) {
 					break
 				}
 			}
@@ -303,6 +305,10 @@ func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buck
 			c.log().Warn("envoy nats keeper raised a bucket", slog.String("name", c.name), slog.String("bucket", bucket), slog.String("replicas", fmt.Sprintf("%d -> %d", from, replicas)))
 		}
 	}
+}
+
+func (c *Client) reconnectedAfterRefusal(ctx context.Context, err error) bool {
+	return errors.Is(err, ErrReconnecting) && ctx.Err() == nil && c.ensureConnWithContext(ctx) == nil
 }
 
 // answeredRequests identifies the bucket requests the server answered during a raise.

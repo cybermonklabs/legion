@@ -1084,6 +1084,24 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
 	}
 }
 
+// requestOnConnectionOnce is RequestOnConnection's admission and one send, with no send again: a
+// send nats.go refuses while it reconnects answers that refusal (RequestOnConnectionWithoutWait),
+// where RequestOnConnection waits for the connection and sends again. Under a context its caller
+// marks as made under a lock (WithLockHeld) the admission answers the loss, unsent, at once on a
+// connection that is down, a reconnect whose handshake holds nats.go's connection lock included
+// (connForRequest, upWithinLockWait), where a send would wait behind that lock. So neither answer
+// waits for the connection: the caller lets go of what it holds before it waits (keepBuckets'
+// probe slot).
+func requestOnConnectionOnce[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
+	if client.Connection() != nil {
+		if err := client.connForRequest(ctx); err != nil {
+			var zero T
+			return zero, closedIfStopped(err)
+		}
+	}
+	return RequestOnConnectionWithoutWait(ctx, client, request)
+}
+
 // RequestOnConnectionWithoutWait makes one request under the same pre-send connection watch as
 // RequestOnConnection, without its admission wait or retry of a send nats.go refused while
 // reconnecting. A caller holding a consumer lease uses it to release that lease at the refusal or
@@ -1119,7 +1137,7 @@ func RequestOnConnectionWithoutWait[T any](ctx context.Context, client *Client, 
 		return zero, reconnectWaitEnded(ctx)
 	}
 	if down {
-		return zero, Reconnecting(nats.ErrConnectionReconnecting)
+		return zero, reconnectingOn(watch.conn, nats.ErrConnectionReconnecting)
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
@@ -1203,9 +1221,10 @@ func watchOwnedConnection(conn *nats.Conn) (connWatch, bool) {
 // loss of conn cut off is ErrRequestLostWithConnection at the loss, on a running client, its close
 // included (closedUnder), and nats.ErrConnectionClosed on a stopped one. Nothing waits for the
 // connection before the send: a call made while nats.go reconnects conn is refused at once, and
-// both returns name that refusal ErrReconnecting (Reconnecting), so every call of a bucket's
-// handle answers it by that name, a watcher's stop among them, and the named error still unwraps
-// to nats.go's refusal. The name is not read from conn's state (namedOn): that read waits for
+// both returns name that refusal ErrReconnecting with conn (reconnectingOn), so every call of a
+// bucket's handle answers it by that name, a watcher's stop among them, the named error still
+// unwraps to nats.go's refusal, and a caller that sends again waits for conn (awaitReconnect).
+// The name is not read from conn's state (namedOn): that read waits for
 // nats.go's connection lock through a reconnect's handshake, and a watcher's stop, made under a
 // context that never ends, must answer at the loss. A loss that call answers already, a call of
 // another place made inside it (an edge listener's stream message reads, namedRequests), is
@@ -1228,14 +1247,14 @@ func watchOwnedConnection(conn *nats.Conn) (connWatch, bool) {
 func watchedOn[T any](ctx context.Context, owner *Client, conn *nats.Conn, call func() (T, error)) (T, error) {
 	if owner == nil || alreadyWatched(ctx) || ctx.Err() != nil {
 		value, err := call()
-		return value, Reconnecting(err)
+		return value, reconnectingOn(conn, err)
 	}
 	current := clientOwning(conn)
 	value, err := watchedBy(namedRequests{conn: conn}, ctx, current, call)
 	if closeAnswer(err) && (current != owner || clientOwning(conn) != owner) {
 		err = owner.lostIfClosed(err, conn, current != owner)
 	}
-	return value, Reconnecting(onHandle(err, conn))
+	return value, reconnectingOn(conn, onHandle(err, conn))
 }
 
 // watched is call, a request kv makes of its bucket or its stream, as a request waited for beside

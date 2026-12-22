@@ -394,22 +394,42 @@ func awaitApplied[T any](ctx context.Context, logger *slog.Logger, what, waiting
 // bound out, and ended the program over a send that was never going to be answered.
 //
 // A send the connection's loss cut off is sent again once the client is connected again, waiting
-// at most RequestTimeout on the run's clock each time (awaitReconnect), except under a context its
-// caller marks as made while it holds something across the send (WithLockHeld), which answers the
-// loss at once, for the caller to let go of what it holds before it waits (the keeper's probe slot,
-// keepBuckets). A send refused while the connection is already reconnecting still answers
-// ErrReconnecting at once.
+// at most RequestTimeout on the run's clock each time (awaitReconnect). A first send refused while
+// the connection is already reconnecting still answers ErrReconnecting at once. A send again that
+// nats.go refuses while it reconnects (reconnectingSend) sent nothing: the connection dropped
+// between the send before it, which drew no answer, and this one. It is made again once the
+// connection it was refused on is connected again, waiting at most RequestTimeout each time
+// (awaitReconnect), and is no send of the count: a caller that answered it would end its step over
+// an outage it was waiting out. Under a context its caller marks as made while it holds something
+// across the send (WithLockHeld), a loss or a refusal while the connection reconnects answers at
+// once instead, at any send, for the caller to let go of what it holds before it waits (the
+// keeper's probe slot, keepBuckets).
 func sentAgain[T any](ctx context.Context, logger *slog.Logger, request string, send func() (T, error)) (T, error) {
 	var last T
 	var lastErr error
 	for sends := 1; ; sends++ {
-		// No connection is waited for (Bounded's nil conn): a send nats.go refuses while it
-		// reconnects fails at once as ErrReconnecting (namedRequests), and that is an answer.
+		// No connection is waited for before a send (Bounded's nil conn): a first send nats.go
+		// refuses while it reconnects fails at once as ErrReconnecting (namedRequests), which is
+		// that send's answer.
 		answer, answered, err := Bounded(ctx, nil, send)
 		if !answered {
 			return last, unansweredUntil(sends-1, lastErr, context.Cause(ctx))
 		}
-		if !unanswered(err) || LockHeld(ctx) && errors.Is(err, ErrRequestLostWithConnection) {
+		if LockHeld(ctx) && (errors.Is(err, ErrRequestLostWithConnection) || errors.Is(err, ErrReconnecting)) {
+			return answer, err
+		}
+		var refused reconnectingSend
+		if sends > 1 && errors.As(err, &refused) {
+			sends--
+			logger.Warn("envoy nats stream request refused while NATS reconnects; sending it again once connected",
+				slog.String("request", request), slog.Int("sent", sends))
+			awaitReconnect(ctx, readLimitOf(ctx).clock, err)
+			if ended := pause(ctx, bucketAppliedInterval); ended != nil {
+				return last, unansweredUntil(sends, lastErr, ended)
+			}
+			continue
+		}
+		if !unanswered(err) {
 			return answer, err
 		}
 		last, lastErr = answer, err
@@ -422,15 +442,23 @@ func sentAgain[T any](ctx context.Context, logger *slog.Logger, request string, 
 	}
 }
 
-// awaitReconnect waits at most RequestTimeout, and no longer than ctx, for the client a lost
-// request was sent through to be connected again. Any other error returns at once.
+// awaitReconnect waits at most RequestTimeout, and no longer than ctx, for the connection err
+// names to be connected again: the client a lost request was sent through (Reconnected), or the
+// connection nats.go refused a JetStream request on while it reconnected (reconnectingSend's
+// conn, awaitConnected). Any other error returns at once.
 func awaitReconnect(ctx context.Context, clk clock.Clock, err error) {
-	if !errors.Is(err, ErrRequestLostWithConnection) {
+	var refused reconnectingSend
+	lost := errors.Is(err, ErrRequestLostWithConnection)
+	if !lost && (!errors.As(err, &refused) || refused.conn == nil) {
 		return
 	}
 	waitCtx, cancel := clk.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
-	Reconnected(waitCtx, err)
+	if lost {
+		Reconnected(waitCtx, err)
+		return
+	}
+	_ = awaitConnected(waitCtx, refused.conn)
 }
 
 // unansweredUntil is sentAgain's error once ended, its context's cause, stopped it: the sends it

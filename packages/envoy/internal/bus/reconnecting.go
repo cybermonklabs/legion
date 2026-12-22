@@ -34,9 +34,13 @@ var ErrReconnecting = errors.New("NATS is reconnecting")
 // own. The text of nats.ErrReconnectBufExceeded is `nats: outbound buffer limit exceeded`, and a
 // reader of an answer or a log line reads that as a client that sent too much, where the bus is
 // only reconnecting. It unwraps to nats.go's error, so a caller that reads that error, such as
-// kvwatch's lostConnection or cistore's kvErrorLasts, reads it as nats.go's own.
+// kvwatch's lostConnection or cistore's kvErrorLasts, reads it as nats.go's own. conn is the
+// connection the refused send was made on, where the place that named the refusal holds it
+// (namedOn, reconnectingOn), so a send again waits for that connection before it goes
+// (awaitReconnect); nil elsewhere.
 type reconnectingSend struct {
 	refusal error
+	conn    *nats.Conn
 }
 
 func (e reconnectingSend) Error() string   { return "bus: " + ErrReconnecting.Error() }
@@ -70,6 +74,13 @@ func (e reconnectingSend) Unwrap() []error { return []error{ErrReconnecting, e.r
 // A caller that sends through a nats.go handle none of these cover names its error with it too,
 // such as cmd/listener's relay socket's publishes.
 func Reconnecting(err error) error {
+	return reconnectingOn(nil, err)
+}
+
+// reconnectingOn is Reconnecting for a send made on conn: the refusal carries conn, read from no
+// state of nats.go's, as the places that wait for no connection lock name it (watchedOn,
+// RequestOnConnectionWithoutWait).
+func reconnectingOn(conn *nats.Conn, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -78,7 +89,7 @@ func Reconnecting(err error) error {
 		return err
 	}
 	if errors.Is(err, nats.ErrReconnectBufExceeded) || errors.Is(err, nats.ErrConnectionReconnecting) {
-		return reconnectingSend{refusal: err}
+		return reconnectingSend{refusal: err, conn: conn}
 	}
 	return err
 }
@@ -345,7 +356,7 @@ func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
 	if reconnecting, answered := readWithin(ctx, func() bool { return connecting(conn) }); answered && !reconnecting {
 		return Reconnecting(err)
 	}
-	return reconnectingSend{refusal: err}
+	return reconnectingSend{refusal: err, conn: conn}
 }
 
 func (j namedRequests) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
