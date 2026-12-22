@@ -80,6 +80,29 @@ func deniedBecause(base cipheraddr.Address, detail *string) string {
 	return ": " + base.Words(*detail)
 }
 
+// pilotGrantDecisionWords does not print a pending approval link or an unknown state. A denial
+// gets the same address masking as exec, with a bound on the detail before it is quoted.
+func pilotGrantDecisionWords(base cipheraddr.Address, result RequestResult) string {
+	switch result.State {
+	case "pending":
+		return "the pilot grant is pending approval; the relay will not wait"
+	case "denied":
+		detail := result.Detail
+		if detail != nil {
+			detail = new(record.ClipArgument(*detail))
+		}
+		return "the broker denied the pilot grant" + deniedBecause(base, detail)
+	case "cancelled":
+		return "the broker cancelled the pilot grant request"
+	case "expired":
+		return "the pilot grant request expired"
+	case "granted":
+		return "the broker granted the request without a valid grant ID"
+	default:
+		return "the broker returned an unexpected state for the pilot grant request"
+	}
+}
+
 // printDetail writes the broker's own sentence about a request, the one the request row keeps as
 // its decision_detail, as the "detail: <text>" line the request and status forms both end with,
 // as the broker's address base lets its answer print (cipheraddr.Address.Words). A broker that
