@@ -1635,12 +1635,12 @@ func (e *Engine) carryIfAlreadyMerged(ctx context.Context, tx pgx.Tx, issue reco
 	return e.readStackedCarry(ctx, tx, issue, wait, merged)
 }
 
-// carryStandingWaits carries the stacked waits issue still holds at a keep that returns it to done
-// (closedHistoryMove): no merge carried them while issue was not done (openStackedChecks reads only
-// issues closed as done), so each is carried from the first later merge of its base, or asks the
-// read where none is recorded. As at a live merge, only a wait on a pull request of issue's
-// repository, under its configured rename too, is read: a merge there holds nothing of a pull request
-// issue had in a repository it has since moved from.
+// carryStandingWaits carries the stacked waits issue still holds when it returns to done, either
+// by keeping its merged work (closedHistoryMove) or by closing after repair (closeReopenedParent).
+// No merge carried them while issue was not done, so each is carried from the first later merge
+// of its base, or asks the read where none is recorded. As at a live merge, only a wait on a pull
+// request of issue's repository, under its configured rename too, is read: a merge there holds
+// nothing of a pull request issue had in a repository it has since moved from.
 func (e *Engine) carryStandingWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	repos := []string{issue.GitHubRepo}
 	if other, ok := e.cfg.RepositoryRenames.Partner(issue.GitHubRepo); ok {

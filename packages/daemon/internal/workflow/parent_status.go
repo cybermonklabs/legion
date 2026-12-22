@@ -112,7 +112,10 @@ func (e *Engine) closeReopenedParent(ctx context.Context, tx pgx.Tx, issue recor
 		return err
 	}
 	issue.Status = record.DoneStatus
-	return e.WriteIssue(ctx, tx, issue)
+	if err := e.WriteIssue(ctx, tx, issue); err != nil {
+		return err
+	}
+	return e.carryStandingWaits(ctx, tx, issue)
 }
 
 func (e *Engine) storeReopenedParentWait(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView) error {

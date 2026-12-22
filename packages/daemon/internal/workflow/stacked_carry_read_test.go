@@ -919,6 +919,65 @@ func TestAKeptChildIsCarriedByTheMergeOfItsBaseUnderItsTodo(t *testing.T) {
 	}
 }
 
+// Dispatch can reopen a closed parent while its phase stays done. If the base merges during that
+// repair, closing the parent again must carry its wait without another merge event.
+func TestAReopenedParentCarriesItsStackedWaitWhenItClosesAgain(t *testing.T) {
+	t.Parallel()
+	const root, parent, repo, base = "ACME-0", "ACME-1", "acme/widgets", "legion/ACME-0"
+	childAt := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	pool, apply := stackedJoinTree(t)
+	seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 42, Branch: base, Base: "main", HeadSHA: "head", State: record.PullRequestOpen})
+	seedPR(t, pool, record.PullRequest{Issue: parent, Repo: repo, Number: 43, Branch: "legion/ACME-1", Base: base, HeadSHA: "head", State: record.PullRequestOpen})
+	mergeChildAndClose(t, pool, apply, base, childAt)
+
+	// The issue's earlier main-branch merge passed production. Its separate stacked wait on
+	// #43 is still standing, so that wait does not keep the repaired issue from closing again.
+	prior := storedIssue(t, pool, parent)
+	passedAt := childAt.Add(-time.Minute)
+	merge := record.Merge{Number: 41, Head: "head-41", SHA: "merge-41", Repo: repo, Base: "main", MergedAt: passedAt.Add(-time.Minute)}
+	seedPR(t, pool, record.PullRequest{Issue: parent, Repo: repo, Number: merge.Number, Branch: "legion/ACME-1",
+		Base: merge.Base, HeadSHA: merge.Head, MergeSHA: merge.SHA, MergedAt: merge.MergedAt, State: record.PullRequestMerged})
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		store := record.NewStore()
+		written, err := store.PutMergeSnapshot(t.Context(), tx, parent, merge)
+		if err != nil || !written {
+			t.Fatalf("save the previously checked merge: wrote=%t err=%v", written, err)
+		}
+		return store.PutProductionCheck(t.Context(), tx, record.ProductionCheck{
+			Issue: parent, Tree: root, Project: "ACME", Repo: repo, Number: 41, MergeSHA: "merge-41",
+			Role: claim.RoleTester, Generation: prior.Generation, OpenedGeneration: prior.Generation,
+			OpenedAt: passedAt.Add(-time.Minute), ClosedAt: &passedAt, BoundAt: childAt.Add(checkBound),
+			Looks: 1, Outcome: record.CheckRecorded,
+		})
+	})
+
+	apply("parent-reopened", intake.DispatchIssue{Key: parent, ResolvedRepo: repo, Seq: 3, Type: "issue.updated",
+		Status: "in_progress", Title: "child", Parent: root, Rank: "B", ParentReopened: true, StatusChanged: true})
+	reopened := storedIssue(t, pool, parent)
+	wait, err := storedWaitOf(reopened)
+	if err != nil || !wait.ReopenedParent || reopened.Phase != phase.Done ||
+		reopened.Status != "in_progress" || reopened.DispatchStatus != "in_progress" {
+		t.Fatalf("after Dispatch reopens %s: phase=%s status=%s shown=%s wait=%+v err=%v; want a reopened wait at phase done",
+			parent, reopened.Phase, reopened.Status, reopened.DispatchStatus, wait, err)
+	}
+
+	apply("root-merged", intake.PullRequestMerged{Repo: repo, Number: 42, HeadSHA: "head", MergeSHA: "merge-42", Base: "main", MergedAt: childAt.Add(2 * time.Minute)})
+	if check := productionCheck(t, pool, parent); check == nil || check.Open() || check.Number != 41 {
+		t.Fatalf("production check after the base merged while %s was reopened = %+v, want only the closed #41 check", parent, check)
+	}
+
+	answer := answerOf(parent, nil)
+	apply("last-descendant-closed", intake.CloseChecksRead{Issue: parent, Generation: reopened.Generation, ReadAt: wait.Entered.Add(time.Second), Answer: &answer})
+	closed := storedIssue(t, pool, parent)
+	if closed.Phase != phase.Done || closed.Status != record.DoneStatus || closed.Generation != reopened.Generation {
+		t.Fatalf("%s after its counted close read: phase=%s status=%s generation=%d merge=%+v wait=%s; want done in generation %d",
+			parent, closed.Phase, closed.Status, closed.Generation, closed.Merge, closed.CloseWait, reopened.Generation)
+	}
+	if check := productionCheck(t, pool, parent); check == nil || !check.Open() || check.Number != 42 {
+		t.Fatalf("production check of %s after it closed again = %+v, want open on #42, the merge of %s into main", parent, check, base)
+	}
+}
+
 // A keep carries a wait through a hop its base made while the child was not done. ACME-1 merges
 // #43 into legion/ACME-0 and closes, and holds a person's todo; under it ACME-0's #42 merges
 // legion/ACME-0 into legion/ACME-2, the branch of the sibling ACME-2, whose #50 then merges
