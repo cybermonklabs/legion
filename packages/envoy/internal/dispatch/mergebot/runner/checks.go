@@ -30,8 +30,8 @@ type Check struct {
 	NotNeeded  string
 }
 
-// DockerCanary is the one ci-step test today: the test Docker's contract, ci.yaml's step "Check
-// the test Docker's contract", which a leg whose selection entry says docker runs before its part.
+// DockerCanary is the label recorded by the old CI's "Check the test Docker's contract" step.
+// Keep it for comparing evidence captured before the workflow removed that step.
 const DockerCanary = "//packages/envoy/internal/dockercanary:dockercanary_test"
 
 // PostgresContract is the runner's equivalent of the host legs' two Postgres steps: it reads back
