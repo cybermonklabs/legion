@@ -9,6 +9,10 @@
 // doubling backoff (Strike, InForce, Get and Clear). The database's now() is the one clock both
 // processes read, as embeddings_rate_limit's is (migration 0078), so they agree on when a limit
 // ends whatever their hosts' clocks say.
+//
+// It also holds the GitHub GraphQL lanes (GraphQLLanes), which let each installation send one
+// targeted and one bulk GraphQL read at a time across every process, each on a connection of its
+// lane's own pool beside the shared pool; a Store takes its GraphQL slots through them.
 package ratelimit
 
 import (

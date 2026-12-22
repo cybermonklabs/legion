@@ -1,10 +1,12 @@
 package ratelimit
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The bulk and targeted lanes are two pools, each at the size a process's budget gives its
@@ -46,4 +48,38 @@ func TestTheLanesAreTwoPoolsAtTheSizesTheBudgetGivesThem(t *testing.T) {
 			}
 		})
 	}
+}
+
+// From the moment Close begins, a slot of either lane is refused, also while the close of the
+// targeted lane's pool waits for a slot that holds one of its connections: the bulk lane's pool,
+// which Close has not reached yet, opens no connection for it.
+func TestASlotAskedForWhileTheLanesCloseIsRefused(t *testing.T) {
+	t.Parallel()
+	lanes := NewGraphQLLanes(storetest.Open(t).Pool, store.Budget{})
+	ctx := testwait.Context(t)
+	release, err := lanes.TakeGraphQLSlot(ctx, 7, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan struct{})
+	go func() {
+		lanes.Close()
+		close(closed)
+	}()
+	testwait.Eventually(t, "the lanes' close to begin", func() bool {
+		lanes.mu.Lock()
+		defer lanes.mu.Unlock()
+		return lanes.closed
+	})
+	if bulk, err := lanes.TakeGraphQLSlot(ctx, 8, true); !errors.Is(err, store.ErrPoolClosed) {
+		if bulk != nil {
+			bulk()
+		}
+		t.Errorf("a bulk slot asked for while the targeted lane's close waits: %v, want store.ErrPoolClosed", err)
+	}
+	if stat := lanes.pools[graphQLBulkLane].Stat(); stat != nil {
+		t.Errorf("the bulk lane's pool opened %d connections after the close began, want it never opened", stat.TotalConns())
+	}
+	release()
+	testwait.Receive(t, "the lanes' close once the targeted slot is released", closed)
 }

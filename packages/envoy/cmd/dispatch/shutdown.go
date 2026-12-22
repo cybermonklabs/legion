@@ -128,11 +128,11 @@ func shutdownProbes(probe time.Duration) silenceBounds {
 }
 
 // processPools are the database pools a server process opens, which its shutdown waits on and
-// closes in order (closePool): the purpose pools main declares beside the shared pool for the
-// process's features (the listener, outbox and event horizon pools), the GitHub GraphQL lanes'
-// (githubLanes, ratelimit.GraphQLLanes.Close), the lease pool's callers (leases,
-// store.LeaseCallers.Close) and the document service's own (docs.Service.ClosePools), then the
-// shared pool, then the health probe's, last, so the probe answers while the others close.
+// closes in order (closePool): the document service's own (docs.Service.ClosePools), the purpose
+// pools main declares beside the shared pool for the process's features (the listener, outbox and
+// event horizon pools), the GitHub GraphQL lanes' (githubLanes, ratelimit.GraphQLLanes.Close) and
+// the lease pool's callers (leases, store.LeaseCallers.Close), then the shared pool, then the
+// health probe's, last, so the probe answers while the others close.
 type processPools struct {
 	shared      *store.Pool
 	documents   *docs.Service
@@ -333,17 +333,18 @@ func waitUntilIdle(drained <-chan struct{}, pools processPools, bounds silenceBo
 }
 
 // closePool closes the process's pools and returns once they have closed, or once the database
-// has stopped answering. It closes the feature pools, the GitHub GraphQL lanes', the lease pool and
-// the document service's first, then the shared pool, and the health probe's last, once every
-// other pool has closed, so the probe answers while they close. waitUntilIdle saw no connection in
-// use, but work shutdown does not stop can take one after that - ygo's persistence worker
-// compacting a room as it exits, which takes its connection with no deadline - and a close waits
-// for every connection in use to come back. So the close waits by waitUntilIdle's rule: for as
-// long as the database answers, and no longer once silentProbes probes in a row have failed with
-// no connection taken back meanwhile, when Dispatch exits with the close still waiting. bounds
-// times those probes and the pause before each, on bounds.clock, as it does waitUntilIdle's. At
-// the serving exit deadline the lease pool's close detaches sessions held by cancelled lease
-// callbacks (store.LeaseCallers.Close), but every close still joins ordinary connections.
+// has stopped answering. It closes the document service's pools, the feature pools, the GitHub
+// GraphQL lanes' and the lease pool first, then the shared pool, and the health probe's last, once
+// every other pool has closed, so the probe answers while they close. waitUntilIdle saw no
+// connection in use, but work shutdown does not stop can take one after that - ygo's persistence
+// worker compacting a room as it exits, which takes its connection with no deadline - and a close
+// waits for every connection in use to come back. So the close waits by waitUntilIdle's rule: for
+// as long as the database answers, and no longer once silentProbes probes in a row have failed
+// with no connection taken back meanwhile, when Dispatch exits with the close still waiting.
+// bounds times those probes and the pause before each, on bounds.clock, as it does
+// waitUntilIdle's. At the serving exit deadline the lease pool's close detaches sessions held by
+// cancelled lease callbacks (store.LeaseCallers.Close), but every close still joins ordinary
+// connections.
 func closePool(pools processPools, bounds silenceBounds) {
 	closed := make(chan struct{})
 	// Per-process shutdown worker.

@@ -857,36 +857,13 @@ func (w *seedWriter) writeItemEvents(ctx context.Context) error {
 	return nil
 }
 
-// writeEvents writes the queued events, each owner's numbered in the order they happened, as a
-// server that wrote them one by one would have numbered them: the writers above go kind by kind
-// (issues, asks, comments, messages), so a comment can be queued before an earlier message. Events
-// of one owner at the same time are numbered latest queued first. Each event is inserted with its
-// final number, in the order it was queued, since each history trigger copies the number the
-// insert writes. An issue event that carries the issue's state also carries the issue's last_seq as
-// that event left it, its own number, as the server's append does
-// (model.IssueEventPayload.WithOwnerLastSeq).
+// writeEvents writes the queued events, each owner's numbered in the order they happened
+// (eventSeqs), and inserts each with its final number, in the order it was queued, since each
+// history trigger copies the number the insert writes. An issue event that carries the issue's
+// state also carries the issue's last_seq as that event left it, its own number, as the server's
+// append does (model.IssueEventPayload.WithOwnerLastSeq).
 func (w *seedWriter) writeEvents(ctx context.Context) error {
-	order := make([]int, len(w.events))
-	for i := range order {
-		order[i] = i
-	}
-	// Postgres keeps a time to the microsecond, so two events it stores at one time are ordered as
-	// one time here.
-	slices.SortFunc(order, func(a, b int) int {
-		return cmp.Or(w.events[a].at.Round(time.Microsecond).Compare(w.events[b].at.Round(time.Microsecond)), cmp.Compare(b, a))
-	})
-	seqs := make([]int, len(w.events))
-	last := map[string]int{}
-	for _, i := range order {
-		key := "artifact:"
-		if where := w.events[i].where; where.issue != nil {
-			key = "issue:" + *where.issue
-		} else {
-			key += *where.artifact
-		}
-		last[key]++
-		seqs[i] = last[key]
-	}
+	seqs := eventSeqs(w.events)
 	for i, event := range w.events {
 		if _, err := w.tx.Exec(ctx, `
 			insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, published_at, created_at)
@@ -899,6 +876,35 @@ func (w *seedWriter) writeEvents(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// eventSeqs numbers each owner's events in the order they happened, as a server that wrote them
+// one by one would have numbered them: the writers go kind by kind (issues, asks, comments,
+// messages), so a comment can be queued before an earlier message. Events of one owner stored at
+// the same time are numbered latest queued first. The times are compared as Postgres stores them:
+// pgx writes a time with its nanoseconds below the microsecond cut off
+// (store/microsecond_ceiling.go).
+func eventSeqs(events []seedEvent) []int {
+	order := make([]int, len(events))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortFunc(order, func(a, b int) int {
+		return cmp.Or(events[a].at.Truncate(time.Microsecond).Compare(events[b].at.Truncate(time.Microsecond)), cmp.Compare(b, a))
+	})
+	seqs := make([]int, len(events))
+	last := map[string]int{}
+	for _, i := range order {
+		key := "artifact:"
+		if where := events[i].where; where.issue != nil {
+			key = "issue:" + *where.issue
+		} else {
+			key += *where.artifact
+		}
+		last[key]++
+		seqs[i] = last[key]
+	}
+	return seqs
 }
 
 // indexItem indexes a comment's or a message's blocks with the server's indexer, writes their

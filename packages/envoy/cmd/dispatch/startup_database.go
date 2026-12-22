@@ -101,7 +101,7 @@ var healthPurpose = store.Purpose{Name: "health probe", Size: healthPoolSize, Ap
 var budgetedPools = []store.Purpose{
 	store.SharedPurpose, docs.RoomsPurpose, docs.RoomAppendsPurpose, leasePurpose, outbox.PoolPurpose,
 	docs.CompactionPurpose, texttreefill.PoolPurpose, events.HorizonPurpose,
-	ratelimit.TargetedGraphQLPurpose, ratelimit.BulkGraphQLPurpose,
+	ratelimit.BulkGraphQLPurpose, ratelimit.TargetedGraphQLPurpose,
 }
 
 // budgetFixed is what a process given a connection budget opens outside budgetedPools, whatever its

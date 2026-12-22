@@ -500,6 +500,36 @@ func TestTheSeededHistoriesHoldTheirEventsNumbers(t *testing.T) {
 	}
 }
 
+// An owner's events are numbered by the time Postgres stores for each, the microsecond pgx writes,
+// which cuts the nanoseconds below it off: two events stored at different microseconds are
+// numbered by their time whichever was queued first, and two stored at one microsecond latest
+// queued first.
+func TestTheSeedNumbersEventsByTheMicrosecondPostgresStores(t *testing.T) {
+	t.Parallel()
+	second := time.Date(2026, 11, 16, 11, 2, 0, 0, time.UTC)
+	issue := "DEMO-1"
+	for _, row := range []struct {
+		name string
+		// past is each event's time past second, in the order the events are queued.
+		past []time.Duration
+		want []int
+	}{
+		{"0.6 and 1.1 µs, stored at 0 and 1 µs", []time.Duration{600, 1100}, []int{1, 2}},
+		{"1.4 and 1.6 µs, both stored at 1 µs", []time.Duration{1400, 1600}, []int{2, 1}},
+		{"two seconds, queued later first", []time.Duration{2 * time.Second, time.Second}, []int{2, 1}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			events := make([]seedEvent, len(row.past))
+			for i, past := range row.past {
+				events[i] = seedEvent{where: owner{issue: &issue}, kind: "comment.created", at: second.Add(past)}
+			}
+			if got := eventSeqs(events); !slices.Equal(got, row.want) {
+				t.Errorf("events queued at %v past %s are numbered %v, want %v", row.past, second, got, row.want)
+			}
+		})
+	}
+}
+
 // seededServer is the route table a Dispatch server serves over database, as the eval's server
 // serves the seeded store, with header identity naming the person a request is made as.
 func seededServer(t *testing.T, database *store.Store) http.Handler {
