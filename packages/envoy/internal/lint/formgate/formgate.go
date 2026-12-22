@@ -1,10 +1,11 @@
 // Package formgate holds the route census of the form gate (internal/dispatch/api/spec_form.go):
 // every way to a person's approval passes one of the gate's call sites.
 //
-// An approval request opens or is handed back in requestApproval, the work both versions' route
-// hands it (requestArtifactApproval at /api/v1, requestArtifactApprovalV2 at /api/v2); an approval
-// in a person's name is judged in approvalDocuments, which gives the documents that approval
-// covers; and a reopen or the repair pass opens a withdrawn request again in openRestoredRequests,
+// An approval request opens or is handed back in requestApprovalOnce, each attempt of
+// requestApproval, the work both versions' route hands it (requestArtifactApproval at /api/v1,
+// requestArtifactApprovalV2 at /api/v2); an approval in a person's name is judged in
+// approvalDocuments, which gives the documents that approval covers; and a reopen or the repair
+// pass opens a withdrawn request again in openRestoredRequests,
 // which judges it first, through docs.WriteRestoredAsks, which nothing else calls but the reopen
 // itself (prepareRestoration), for the asks that are no approval request. Each writer of an approval in a
 // person's name asks approvalDocuments: a person's review in queueApprovalReviews, and the carry
@@ -92,12 +93,12 @@ var AskOpeningChangeCensus = map[string]string{
 // themselves, and hand the requests to openRestoredRequests, which judges them (specFormOf) before
 // it writes the second.
 var ApprovalCallers = map[string][]string{
-	"openApprovalAsk":           {"requestApproval"},
-	"renewApprovalAsk":          {"requestApproval"},
+	"openApprovalAsk":           {"requestApprovalOnce"},
+	"renewApprovalAsk":          {"requestApprovalOnce"},
 	"docs.QueueReview(person)":  {"queueApprovalReviews"},
 	"docs.WriteRestoredAsks":    {"openRestoredRequests", "prepareRestoration"},
 	"approvalDocuments":         {"carryBreaksForm", "queueApprovalReviews"},
-	"refuseSpecForm":            {"approvalDocuments", "requestApproval"},
+	"refuseSpecForm":            {"approvalDocuments", "requestApprovalOnce"},
 	"specFormOf":                {"getArtifactSpecForm", "openRestoredRequests", "refuseSpecForm"},
 	"docs: QueueReview(person)": {"writeCarriedReview"},
 	"docs: gate":                {"writeCarriedReview"},
