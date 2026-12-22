@@ -5,9 +5,9 @@
 // strategy, and `legion start` refuses a second daemon of the project on one machine), so a lock
 // of the process holds every writer of the project's issues.
 //
-// The lock is taken before the fact lock every fact applies under (intake.SerializeFacts) and
-// never while that lock is held: an acceptance holds its issue's lock while its fact waits for the
-// fact lock, so a fact handler that waited for an issue's lock could wait on it for ever. A fact
+// The lock is taken before the project barrier every fact applies under (treelock) and
+// never while that barrier is held: an acceptance holds its issue's lock while its fact waits for
+// the barrier, so a fact handler that waited for an issue's lock could wait on it for ever. A fact
 // handler asks Accepting instead, which never waits.
 package issuelock
 
