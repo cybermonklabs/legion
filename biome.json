@@ -181,8 +181,6 @@
         "!packages/envoy-client/src/__tests__/ci-results.live.test.ts",
         "!packages/envoy-client/src/__tests__/dispatch-proxy-process.test.ts",
         "!packages/envoy-client/src/__tests__/dispatch-proxy.test.ts",
-        "!packages/envoy-client/src/__tests__/dispatch-token-files.test.ts",
-        "!packages/envoy-client/src/__tests__/envoy-config.test.ts",
         "!packages/envoy-client/src/__tests__/nats-credential.test.ts",
         "!packages/envoy-client/src/__tests__/session-reply-grant.test.ts",
         "!packages/pi-envoy/extensions/envoy.test.ts",

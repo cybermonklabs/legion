@@ -60,14 +60,6 @@
       "category": "timing-as-subject",
       "reason": "Keeps the two 300 ms silences after the first 10 bytes of an incomplete JSON 401 (JSON_401_CUT_AFTER_10), during which the proxy reads a body that never comes on a native Bun HTTP connection."
     },
-    "packages/envoy-client/src/__tests__/dispatch-token-files.test.ts": {
-      "category": "outside-process-or-server",
-      "reason": "Polls a log file written by a real spawned renamer child process rotating credentials during live HTTP reads."
-    },
-    "packages/envoy-client/src/__tests__/envoy-config.test.ts": {
-      "category": "outside-process-or-server",
-      "reason": "Spawns child Bun and shell subprocesses to test kernel process-group termination on real OS signals."
-    },
     "packages/envoy-client/src/__tests__/nats-credential.test.ts": {
       "category": "outside-process-or-server",
       "reason": "Polls live TCP reconnects and auth callout refusals against real spawned NATS server and Go auth subprocesses."
