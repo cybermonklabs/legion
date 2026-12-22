@@ -63,7 +63,6 @@ go_test(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/clock/clocktest",
-        "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
@@ -71,7 +70,6 @@ go_test(
         "//packages/daemon/internal/stream",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testtmp",
-        "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
