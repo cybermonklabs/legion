@@ -2168,14 +2168,10 @@ theorem Ok.waitVerifying {st : Stepping} {ti : Nat} (h : Ok s e A st) : Ok s e A
   · exact ok_update h (C5Frames.lines_putTask h.lines
       (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl))
 
-/-- A settle rejoin withdraws the starts it supersedes. With distinct source ids the caller supplies
-the actual branch, and the retry arm records the pass's snapshot and all of its guards. -/
-theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Ok s e A st)
-    (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) (ha : s.attests = true)
-    (hl : s.lingers = false)
-    (hc : C5Frames.DistinctTasks s → ∀ t ∈ s.tasks,
-      t.id = (st.s.tasks.getD ti default).id → t.line = (st.s.tasks.getD ti default).line →
-      implements (st.s.tasks.getD ti default) = false ∨ C5Frames.ListedRetryJoin t) :
+/-- The join is the witness for the starts the rejoin withdraws; its caller provides the exact cause. -/
+theorem Ok.rejoinAttester_cause {st : Stepping} {ti : Nat} {c : Bool} (h : Ok s e A st)
+    (hc : (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 = true →
+      C5Frames.JoinedByEvent s e (st.s.tasks.getD ti default).id) :
     Ok s e A (rejoinAttester st ti c) := by
   unfold Workflow.rejoinAttester
   simp only [Id.run_pure, Id.run_bind, id_pure, id_run, clearRejoinedRound_eq]
@@ -2184,27 +2180,9 @@ theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Ok s e A st
   · rename_i hg
     split
     · exact Ok.waitVerifying h
-    have hg' : (stepAt (st.s.tasks.getD ti default)
-        (if implements (st.s.tasks.getD ti default) then (st.s.tasks.getD ti default).«at»
-         else firstAttesting (st.s.tasks.getD ti default))).2 = true := by
+    have hg' : (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 = true := by
       exact Bool.of_not_eq_true (fun he => hg (by simp only [he, Bool.not_false]))
-    have hj : C5Frames.JoinedByEvent s e (st.s.tasks.getD ti default).id := by
-      refine ⟨hev, ha, hl, ?_⟩
-      rcases C5Frames.linked_getD h.lines ti with ⟨hnil, -⟩ | ⟨original, ho, hid, hline, -, -⟩
-      · exfalso
-        have h2 := hg'
-        generalize st.s.tasks.getD ti default = T at hnil h2
-        unfold stepAt at h2
-        simp [hnil] at h2
-      · refine ⟨original, ho, hid, fun hd => ?_⟩
-        rcases hc hd original ho hid hline with hi | hr
-        · have hs : implements original = false := by unfold implements; rw [hline]; exact hi
-          refine Or.inl ⟨hs, ?_⟩
-          simp only [hi, Bool.false_eq_true, ↓reduceIte] at hg'
-          unfold stepAt firstAttesting
-          rw [hline]
-          exact hg'
-        · exact Or.inr hr
+    have hj := hc hg'
     refine ok_of_block (m := fun o => o.task == (st.s.tasks.getD ti default).id) (by_ := Core.EntrySuperseded)
       (tail := [?j]) h ?hi ?ho ?ha ?heff ?howed ?hp ?hk ?hw ?hlines
         (by simpa only [emit_eq, mootOwed_eq] using h.pull) (WaitersFrom.of_eq (by simp only [emit_eq, mootOwed_eq]))
@@ -2234,6 +2212,28 @@ theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Ok s e A st
     case hlines =>
       simp only [emit_eq, mootOwed_eq]
       exact C5Frames.lines_putTask h.lines (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl)
+
+theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Ok s e A st)
+    (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) (ha : s.attests = true)
+    (hl : s.lingers = false)
+    (hc : C5Frames.DistinctTasks s → ∀ t ∈ s.tasks,
+      t.id = (st.s.tasks.getD ti default).id → t.line = (st.s.tasks.getD ti default).line →
+      implements (st.s.tasks.getD ti default) = false ∨ C5Frames.ListedRetryJoin t) :
+    Ok s e A (rejoinAttester st ti c) := by
+  apply h.rejoinAttester_cause
+  intro hok
+  refine Or.inl ⟨hev, ha, hl, ?_⟩
+  rcases C5Frames.linked_getD h.lines ti with ⟨hnil, -⟩ | ⟨original, ho, hid, hline, -, -⟩
+  · unfold stepAt at hok
+    simp [hnil] at hok
+  · refine ⟨original, ho, hid, fun hd => ?_⟩
+    rcases hc hd original ho hid hline with hi | hr
+    · have hs : implements original = false := by unfold implements; rw [hline]; exact hi
+      refine Or.inl ⟨hs, ?_⟩
+      unfold stepAt firstAttesting
+      rw [hline]
+      exact hok
+    · exact Or.inr hr
 
 /-! ## The failed input an `owe_task` carries -/
 
@@ -3052,11 +3052,16 @@ theorem good_refuse {st : Stepping} {status : Int64} {code w : String} (h : Ok s
 theorem good_refuseSpent {st : Stepping} {r : Report} {code w : String} (h : Ok s e A st) :
     Good s e (refuseSpent st r code w).2 := good_refuse (ok_spend h)
 
-theorem good_refShape {t : Core.Time} {r : Report} {out : State × List Effect} (he : e.kind = EventReport) (h : RefShape s t r out) :
-    Good s e out.2 := by
-  rcases h with ⟨code, w, rfl⟩ | ⟨status, code, w, rfl⟩
+theorem good_refShape {t : Core.Time} {out : State × List Effect} (he : e.kind = EventReport)
+    (h : RefShape s t e.report out) : Good s e out.2 := by
+  rcases h with ⟨code, w, rfl⟩ | ⟨status, code, w, rfl⟩ | ⟨code, w, hguard, hc, hf, rfl⟩
   · exact good_refuseSpent (ok_init t he)
   · exact good_refuse (ok_init t he)
+  · apply good_refuse
+    apply Ok.rejoinAttester_cause (ok_init t he)
+    intro hok
+    refine Or.inr ⟨he, ?_, rfl, hc ▸ hguard, hok⟩
+    exact (C5Frames.taskIndex_found hf).2.1
 
 theorem paired_closes {issue outcome : String} {L : Core.EffectID} {l : List Owed} :
     Paired s (emitted (closeOf issue outcome) L l) := by
