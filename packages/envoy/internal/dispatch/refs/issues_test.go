@@ -559,3 +559,84 @@ func TestIssueInheritingDescendantRowsStopBelowAnOwnPriority(t *testing.T) {
 		}
 	})
 }
+
+// IssueStopDescendantRows descends from an issue through every issue but one in backlog, at any
+// status and into any project, and keeps the issue in backlog it stops at. Under ALPHA-1: ALPHA-2,
+// its done child ALPHA-3, ALPHA-7 under that, BETA-1 of another project under ALPHA-2 and BETA-2
+// under that are in, and so is ALPHA-4, in backlog; ALPHA-5 under ALPHA-4 is not. The rows come
+// nearest first, by project and number at one depth, each with its parent, status and depth.
+// IssueDescendantRows over the same rows lists ALPHA-5, so the fixture holds what the stop leaves
+// out. Once ALPHA-1's parent is BETA-2, a cycle through ALPHA-1 no API write can make, the walk
+// answers the same rows once each and never ALPHA-1 itself. A leaf and the empty key answer none.
+func TestIssueStopDescendantRowsStopBelowAnIssueInBacklog(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the fixture: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "ALPHA")
+	createReferenceProject(t, tx, "BETA")
+	if _, err := tx.Exec(ctx, `
+		insert into issues (key, project_key, number, title, parent_key, status, closed_at, created_by, rank) values
+			('ALPHA-1', 'ALPHA', 1, 'A root', null, 'todo', null, '{"kind":"user","id":"alice"}', '00000001'),
+			('ALPHA-2', 'ALPHA', 2, 'Its child', 'ALPHA-1', 'todo', null, '{"kind":"user","id":"alice"}', '00000002'),
+			('ALPHA-3', 'ALPHA', 3, 'A done grandchild', 'ALPHA-2', 'done', now(), '{"kind":"user","id":"alice"}', '00000003'),
+			('ALPHA-4', 'ALPHA', 4, 'A child in backlog', 'ALPHA-1', 'backlog', null, '{"kind":"user","id":"alice"}', '00000004'),
+			('ALPHA-5', 'ALPHA', 5, 'Under that child', 'ALPHA-4', 'todo', null, '{"kind":"user","id":"alice"}', '00000005'),
+			('BETA-1', 'BETA', 1, 'A grandchild in another project', 'ALPHA-2', 'todo', null, '{"kind":"user","id":"alice"}', '00000001'),
+			('BETA-2', 'BETA', 2, 'Under it', 'BETA-1', 'todo', null, '{"kind":"user","id":"alice"}', '00000002'),
+			('ALPHA-7', 'ALPHA', 7, 'Under the done grandchild', 'ALPHA-3', 'todo', null, '{"kind":"user","id":"alice"}', '00000007')
+	`); err != nil {
+		t.Fatalf("write the issues: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the fixture: %v", err)
+	}
+	texts := func(read func(context.Context, store.Queryer, string) ([]IssueDescendant, error), name, key string) []string {
+		t.Helper()
+		rows, err := read(ctx, database.Pool, key)
+		if err != nil {
+			t.Fatalf("read the %s of %q: %v", name, key, err)
+		}
+		got := make([]string, 0, len(rows))
+		for _, row := range rows {
+			got = append(got, descendantText(row))
+		}
+		return got
+	}
+	want := []string{
+		"ALPHA-2 under ALPHA-1, todo, depth 1",
+		"ALPHA-4 under ALPHA-1, backlog, depth 1",
+		"ALPHA-3 under ALPHA-2, done, depth 2",
+		"BETA-1 under ALPHA-2, todo, depth 2",
+		"ALPHA-7 under ALPHA-3, todo, depth 3",
+		"BETA-2 under BETA-1, todo, depth 3",
+	}
+	if got := texts(IssueStopDescendantRows, "descendants no issue in backlog stops", "ALPHA-1"); !slices.Equal(got, want) {
+		t.Errorf("the descendants of ALPHA-1 that no issue in backlog stops are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if got := texts(IssueDescendantRows, "descendants", "ALPHA-1"); !slices.Contains(got, "ALPHA-5 under ALPHA-4, todo, depth 2") {
+		t.Errorf("the descendants of ALPHA-1 are\n%s\nwant ALPHA-5 under ALPHA-4 among them: the fixture holds no issue the stop leaves out", strings.Join(got, "\n"))
+	}
+
+	for _, key := range []string{"BETA-2", ""} {
+		rows, err := IssueStopDescendantRows(ctx, database.Pool, key)
+		if err != nil {
+			t.Fatalf("read the descendants of %q that no issue in backlog stops: %v", key, err)
+		}
+		if rows == nil || len(rows) != 0 {
+			t.Errorf("the descendants of %q that no issue in backlog stops are %v, want []", key, rows)
+		}
+	}
+
+	// BETA-2 is under ALPHA-1, so this closes a loop through ALPHA-1, which no API write can do.
+	if _, err := database.Pool.Exec(ctx, `update issues set parent_key = 'BETA-2' where key = 'ALPHA-1'`); err != nil {
+		t.Fatalf("loop the tree through ALPHA-1: %v", err)
+	}
+	if got := texts(IssueStopDescendantRows, "descendants no issue in backlog stops", "ALPHA-1"); !slices.Equal(got, want) {
+		t.Errorf("in a loop through ALPHA-1, the descendants of ALPHA-1 that no issue in backlog stops are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}

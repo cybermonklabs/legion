@@ -181,6 +181,33 @@ func TestTheRemovalOfAWorkingCopyFinishesWithoutActingWhereALiveTaskHoldsItOrAPo
 	}
 }
 
+// A removal of a removed task's working copy queued before Dispatch stops the issue removes nothing
+// while the stop lasts (R36 of dispatch://INFRA-3570/spec), in each of backlogStops: each run is a
+// wait (wait.ErrWaiting). Once the issue is back the same row removes b's working copy. The fault it
+// catches is a removal that runs while its issue is stopped (agents-b-red-revq-copy-backlog.patch),
+// which removes legion-208.b during the backlog.
+func TestTheRemovalOfAWorkingCopyWaitsForTheIssuesReturnFromBacklog(t *testing.T) {
+	t.Parallel()
+	rig := newCopyRig(t, copyIssue, "a", "c")
+	row := rig.enqueue(t, copyIssue.Key, record.TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b"})
+	for _, stop := range backlogStops {
+		standIssue(t, rig.pool, copyIssue.Key, stop.set)
+		if err := rig.runner.execute(context.Background(), row); !errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("where %s, the removal of b's working copy answered %v, want a wait for the issue's return (wait.ErrWaiting)", stop.name, err)
+		}
+		if len(rig.removed) != 0 {
+			t.Fatalf("where %s, the removal of b's working copy removed %+v, want nothing", stop.name, rig.removed)
+		}
+	}
+	standIssue(t, rig.pool, copyIssue.Key, backlogReturn)
+	if err := rig.runner.execute(context.Background(), row); err != nil {
+		t.Fatalf("after the return, the removal of b's working copy answered %v, want it removed", err)
+	}
+	if want := []workspace.Workspace{rig.taskCopy(t, "legion/LEGION-208.b")}; !reflect.DeepEqual(rig.removed, want) {
+		t.Fatalf("after the return, the working copies removed = %+v, want b's alone, %+v", rig.removed, want)
+	}
+}
+
 // A removal waits while the claim still holds a pending delivery on the branch: its turn
 // may work there, or its next start may deliver there. Once the claim is over, the copy goes.
 func TestTheRemovalOfAWorkingCopyWaitsForAnyDeliveryOnItsBranch(t *testing.T) {

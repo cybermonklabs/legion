@@ -69,7 +69,10 @@ func (r *outbox) branchClient(ctx context.Context, issue record.Issue) (githubre
 // not running, its step does not wait for a join, or its attempt is not the row's
 // (record.PlanTask.JoinAttempt), a row that a stop and a later start of the task left behind. A row
 // of a task its plan no longer holds, of a generation the issue has left, or of a tree that lingers
-// finishes without acting too, as issueBranch's does.
+// finishes without acting too, as issueBranch's does. A row of the attempt the task waits for, of an
+// issue Dispatch stops in backlog, itself or through an ancestor, or whose stop has not yet returned
+// through admission (record.Issue.WantsBacklogStop, BacklogAt), waits on its backoff before it reads
+// or writes anything on GitHub, and joins once the issue is back (R36 of dispatch://INFRA-3570/spec).
 func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload record.TaskBranch) error {
 	issue, err := r.issue(ctx, row.Issue)
 	if err != nil {
@@ -109,6 +112,9 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 		r.log.Info("outbox task branch of a join the task's step does not wait for; finished without acting", "row", row.ID, "issue", issue.Key,
 			"task", payload.Task, "state", task.State, "wait", task.StepWait, "attempt", task.JoinAttempt, "row_attempt", payload.Attempt)
 		return nil
+	}
+	if err := backlogWait(issue, "the join of task "+payload.Task); err != nil {
+		return err
 	}
 	needs := make([]record.PlanTask, 0, len(task.Needs))
 	var inputs map[string]string

@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // closingGitHub is what a test of a close of pull requests adds to the fake repository, which opens,
@@ -357,5 +359,39 @@ func TestTheMergeOfAnIssueOfOneTaskQueuesNoCloseOfPullRequests(t *testing.T) {
 
 	if closes := outboxRowsOfKindAnywhere(t, rig.pool, record.OutboxKindTaskPullRequestsClose); closes != 0 {
 		t.Fatalf("the rows that close pull requests after the merge of a plan of one task = %d, want none", closes)
+	}
+}
+
+// A close of task pull requests queued before Dispatch stops the issue calls GitHub for nothing
+// while the stop lasts (R36 of dispatch://INFRA-3570/spec), in each of backlogStops: each run is a
+// wait (wait.ErrWaiting), and #1 stays open with no comment. Once the issue is back the same row
+// comments on #1 once and closes it. The fault it catches is a close that runs while its issue is
+// stopped (agents-b-red-revq-close-backlog.patch), which closes #1 during the backlog.
+func TestACloseOfTaskPullRequestsWaitsForTheIssuesReturnFromBacklog(t *testing.T) {
+	t.Parallel()
+	rig := newTaskBranchRig(t, plannedTask{id: "a"})
+	closing := &closingGitHub{}
+	rig.pullRequestsOnGitHub(t, closing, rig.branch(t, "a"))
+	opened := len(closing.requests())
+	row := mustOutboxRow(t, taskBranchIssue.Key, record.TaskPullRequestsClose{Generation: taskBranchIssue.Generation,
+		Numbers: []int{1}, Comment: "Merged in #2."}, time.Now())
+	for _, stop := range backlogStops {
+		standIssue(t, rig.pool, taskBranchIssue.Key, stop.set)
+		if err := rig.runner.execute(context.Background(), row); !errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("where %s, the close answered %v, want a wait for the issue's return (wait.ErrWaiting)", stop.name, err)
+		}
+		if called := closing.requests()[opened:]; len(called) != 0 {
+			t.Fatalf("where %s, the close called GitHub %v, want no call", stop.name, called)
+		}
+	}
+	standIssue(t, rig.pool, taskBranchIssue.Key, backlogReturn)
+	if err := rig.runner.execute(context.Background(), row); err != nil {
+		t.Fatalf("after the return, the close answered %v, want #1 closed", err)
+	}
+	if state := rig.pullRequestStates()[1]; state != "closed" {
+		t.Errorf("after the return, #1 on GitHub stands %s, want closed", state)
+	}
+	if got := closing.bodies(1); len(got) != 1 {
+		t.Errorf("after the return, the comments on #1 = %q, want one", got)
 	}
 }

@@ -17,6 +17,7 @@ The issue's sessions have ended, the store holds no save of its work, and the ta
 The issue's admission slot is read as evidence; Verification v115 judges no slot, since admission is outside INFRA-3570.
 
 The driver is `TestBacklogFreezeInIssuePod` in `packages/daemon/internal/daemon/backlog_freeze_kind_live_test.go` (`-tags e2e`).
+Its scripted model stand-in, `freezeModel`, is in `backlog_freeze_model_live_test.go`, and its merge-queue seam and GraphQL stand-in, `freezeQueue` and `freezeQueueStandin`, are in `backlog_freeze_queue_live_test.go`, both beside it with the same tag.
 Its judge, `judgeBacklogFreeze`, is in `backlog_freeze_judge_test.go` beside it, with no build tag, so the package's ordinary `go test` holds the judge to its rows (`TestTheBacklogFreezeJudgeAnswersEachClauseFromItsReading`).
 
 ## The runs
@@ -40,7 +41,7 @@ A merge queue whose minimum is one entry, as staging's sandbox repository's is, 
 The `queue-fault-merge` run drives that branch end to end in every dispatch of the row.
 
 The candidate is `--candidate <rev>`, `HEAD` by default.
-Each run's tree is that commit's, taken with `git archive`, with this checkout's two driver files laid over it, so a candidate from before the driver runs the same check.
+Each run's tree is that commit's, taken with `git archive`, with this checkout's four driver files (the driver, its two stand-ins and its judge) laid over it, so a candidate from before the driver runs the same check.
 A candidate whose test helpers the driver no longer compiles against fails at that run's `driver` check.
 The control's tree also takes the control patch with `patch --batch --forward --fuzz=0`, and a candidate the patch does not apply to fails at `trees`.
 Each tree gets node_modules of its own (`bun install --frozen-lockfile --ignore-scripts`).

@@ -24,6 +24,14 @@ func failedTaskInvalidWords(id, task string) string {
 	return fmt.Sprintf("failedTasks names %q, which is not a distinct implementation input of task %s. Nothing was recorded.", id, task)
 }
 
+// rerunWords is the reason a step that failed before its task's implementation runs again with, once
+// the task's last step passed at head (R24): it tests or reviews the task at that head.
+func rerunWords(head string) string {
+	return fmt.Sprintf("This step failed before the task's implementation. The task's last step has passed since: "+
+		"check the task again at its passed head %s. A pass records your attestation of it; a fail sends the work back "+
+		"to the task's last implementation step.", head)
+}
+
 func failedTasksRequiredWords(task string, inputs []string) string {
 	return fmt.Sprintf("task %s reads implementation tasks %v; its failure must identify every failed input with failedTasks. Nothing was recorded.", task, inputs)
 }

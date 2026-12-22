@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -310,6 +311,39 @@ func TestAnIssueBranchRowOfALeftRunFinishesWithoutACreate(t *testing.T) {
 	}
 	if got := github.created(); len(got) != 0 {
 		t.Fatalf("GitHub creates = %+v, want none", got)
+	}
+}
+
+// A branch row of an issue Dispatch stops calls GitHub for nothing while the stop lasts (R36 of
+// dispatch://INFRA-3570/spec), in each of backlogStops: each run is a wait (wait.ErrWaiting), with
+// no read and no create. Once the issue is back the same row creates the branch, once. The fault it
+// catches is a branch row that runs while its issue is stopped
+// (agents-b-red-revq-issue-branch-backlog.patch), which creates the branch during the backlog.
+func TestAnIssueBranchRowWaitsForTheIssuesReturnFromBacklog(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	github := newBranchGitHub(t, nil, branchCreated)
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, tokens: roleTokens{}, project: "legion",
+		githubAPI: github.url, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Admitted,
+		Generation: 1, Status: "in_progress", Rank: "U"})
+	row := mustOutboxRow(t, "LEGION-208", record.IssueBranch{Generation: 1}, time.Now())
+	for _, stop := range backlogStops {
+		standIssue(t, pool, "LEGION-208", stop.set)
+		if err := runner.execute(context.Background(), row); !errors.Is(err, wait.ErrWaiting) {
+			t.Fatalf("where %s, the branch row answered %v, want a wait for the issue's return (wait.ErrWaiting)", stop.name, err)
+		}
+		if read, created := github.read(), github.created(); len(read) != 0 || len(created) != 0 {
+			t.Fatalf("where %s, the branch row read %v and created %+v on GitHub, want neither", stop.name, read, created)
+		}
+	}
+	standIssue(t, pool, "LEGION-208", backlogReturn)
+	if err := runner.execute(context.Background(), row); err != nil {
+		t.Fatalf("after the return, the branch row answered %v, want the branch created", err)
+	}
+	if created := github.created(); len(created) != 1 || created[0].ref != "refs/heads/legion/LEGION-208" {
+		t.Fatalf("after the return, GitHub creates = %+v, want the one of refs/heads/legion/LEGION-208", created)
 	}
 }
 

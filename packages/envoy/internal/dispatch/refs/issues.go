@@ -170,6 +170,26 @@ func IssueInheritingDescendantRows(ctx context.Context, q store.Queryer, key str
 	return readIssueDescendantRows(ctx, q, key, issueInheritingDescendantRowsStatement, " that take its priority")
 }
 
+// IssueStopDescendantRows is every issue below the issue key on `child_of` that has no issue in
+// backlog between it and key, at any status and in any project, read through q: the issues whose
+// ancestor_in_backlog follows key's own stop, which a write that moves key into backlog or out of
+// it, or reparents it across that boundary, stops or starts (api's readBacklogStop). The walk
+// passes below every issue but one in backlog: that issue is in the answer, since key stands above
+// it, and the issues under it are not, since it stops them whatever key does. A closed issue it
+// passes below like any other. It is IssueDescendantRows' walk in its rows and order, nearest
+// first, so each issue's parent comes before it and its ancestors follow from the rows before it
+// and the key's own; it never steps back onto key, so a raced reparent's cycle through key ends
+// there and each issue comes once, and it is bounded by IssueDepthCap, as that walk is. The key
+// itself is not in the answer. An issue with no child, an issue no row has, and the empty key
+// answer [].
+//
+// It binds no visibility predicate and takes no acting person, for the reason IssueAncestors
+// gives: it is a rule of a write, which must tell every issue whose stop the write moves, seen or
+// not, and it answers no reader. It names none of them to the writer.
+func IssueStopDescendantRows(ctx context.Context, q store.Queryer, key string) ([]IssueDescendant, error) {
+	return readIssueDescendantRows(ctx, q, key, issueStopDescendantRowsStatement, " that no issue in backlog stops")
+}
+
 // IssueInheritingDescent is the recursive term, named term, of the descent from seeds to every
 // issue under them that takes its priority from them, at any status and in any project: the
 // children whose own priority is null, their children whose own priority is null, and so on. It
@@ -208,13 +228,13 @@ func IssueInheritingDescent(term, extraColumns string, seeds ...string) string {
 	)`
 }
 
-// issueDescendantColumns are the columns of the issue c that the walks of IssueDescendantRows and
-// IssueInheritingDescendantRows carry after its key, c.key, which IssueInheritingDescent writes
-// first itself and IssueDescendantRows' walk writes before them; and issueDescendantRowsAnswer the
-// select both answer their rows by, in IssueDescendant's order, nearest first and at one depth in
-// the order of their projects and numbers, so the two answer the same rows the same way and differ
-// only in where the walk stops. The answer leaves out depth 0, the issue IssueInheritingDescent
-// starts from.
+// issueDescendantColumns are the columns of the issue c that the walks of IssueDescendantRows,
+// IssueStopDescendantRows and IssueInheritingDescendantRows carry after its key, c.key, which
+// IssueInheritingDescent writes first itself and the other two walks write before them; and
+// issueDescendantRowsAnswer the select all three answer their rows by, in IssueDescendant's order,
+// nearest first and at one depth in the order of their projects and numbers, so the three answer
+// the same rows the same way and differ only in where the walk stops. The answer leaves out depth
+// 0, the issue IssueInheritingDescent starts from.
 const (
 	issueDescendantColumns    = `c.parent_key, c.status, c.project_key, c.number`
 	issueDescendantRowsAnswer = `
@@ -224,10 +244,11 @@ const (
 	`
 )
 
-// The statements of IssueDescendantRows and IssueInheritingDescendantRows, $1 the key each starts
-// at, built once, at start. IssueDescendantRows' walk starts at the key's children, at depth 1, and
-// passes below every issue; IssueInheritingDescendantRows' is IssueInheritingDescent from the
-// key's own issue, at depth 0.
+// The statements of IssueDescendantRows, IssueStopDescendantRows and IssueInheritingDescendantRows,
+// $1 the key each starts at, built once, at start. IssueDescendantRows' walk starts at the key's
+// children, at depth 1, and passes below every issue; IssueStopDescendantRows' is that walk but
+// that it passes below no issue in backlog and never steps back onto the key;
+// IssueInheritingDescendantRows' is IssueInheritingDescent from the key's own issue, at depth 0.
 var (
 	issueDescendantRowsStatement = `
 		with recursive descendants as (
@@ -237,6 +258,15 @@ var (
 			select c.key, ` + issueDescendantColumns + `, d.depth + 1
 			from issues c join descendants d on c.parent_key = d.key
 			where d.depth < ` + issueDepthCapSQL + `
+		)` + issueDescendantRowsAnswer
+	issueStopDescendantRowsStatement = `
+		with recursive descendants as (
+			select c.key, ` + issueDescendantColumns + `, 1 as depth
+			from issues c where c.parent_key = $1 and c.key <> $1
+			union
+			select c.key, ` + issueDescendantColumns + `, d.depth + 1
+			from issues c join descendants d on c.parent_key = d.key
+			where d.depth < ` + issueDepthCapSQL + ` and d.status <> 'backlog' and c.key <> $1
 		)` + issueDescendantRowsAnswer
 	issueInheritingDescendantRowsStatement = `
 		with recursive ` + IssueInheritingDescent("descendants", issueDescendantColumns, "c.key = $1") +

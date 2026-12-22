@@ -325,7 +325,10 @@ func implementationInputs(tasks []Task, t Task) []string {
 
 // attestedInputs is the work the step at place of t attests: t's own where t implements and its
 // last implementation step is behind the step, since a step before it reads no implementation of
-// the task yet; else the implementation inputs t reads.
+// the task yet; else the implementation inputs t reads. A step before that last implementation step
+// attests t's own work too where it runs once t's implementation passed, or left evidence of t in
+// such a run (R24, earlyAttests), so its pass in its run again counts at t's passed head and the
+// gate waits for that pass at each later passed head; its ordinary run attests nothing.
 func attestedInputs(s State, t Task, place int64) []string {
 	if !s.Attests {
 		return nil
@@ -334,12 +337,26 @@ func attestedInputs(s State, t Task, place int64) []string {
 		return nil
 	}
 	if implements(t) {
-		if place < lastImplementation(t) {
+		if place < lastImplementation(t) && !earlyAttests(s, t, place) {
 			return nil
 		}
 		return []string{t.ID}
 	}
 	return implementationInputs(s.Tasks, t)
+}
+
+// earlyAttests says whether t's early attesting step at place attests t's own work (R24): t stands
+// at it with a passed head recorded, as in its run again once t's last step passed, or it left
+// evidence of t in such a run. record.StoredPlan.AttestedInputs reads the first alone, and the
+// engine's attesterCovered the second beside it.
+func earlyAttests(s State, t Task, place int64) bool {
+	if !earlyAttesting(s, t, place) {
+		return false
+	}
+	if _, ok := evidenceOf(s.Evidence, t.ID, t.ID, place); ok {
+		return true
+	}
+	return t.At == place && t.PassedHead != ""
 }
 
 // lastImplementation is the place of t's last step of the type implementation, which a failed
@@ -744,33 +761,15 @@ func (st *stepping) tellLateReview(ti int, entry int64, carried Handoff, row Row
 }
 
 // passAttested records, on an attesting plan, the head of the pass of the task at index ti at its
-// last implementation step or its last step, and holds a task of a line that merges at its last
-// step, waiting for attestation, until mergeAttested lets it on; true where it holds the task. A
-// task that moves leaves its step's wait behind. The on-main fact is of the passed head the loader
-// read it at, so a pass at another head drops it (the copy's passAttested, Attest.lean:858-859).
+// last implementation step or its last step (recordPassHead), and holds a task of a line that merges
+// at its last step, waiting for attestation, until mergeAttested lets it on; true where it holds the
+// task. A task that moves leaves its step's wait behind.
 func (st *stepping) passAttested(ti int) bool {
+	changed := st.s.Tasks[ti].Wait != ""
+	changed = st.recordPassHead(ti) || changed
 	t := st.s.Tasks[ti]
 	lastStep := isStepPlace(t, t.At) && !isStepPlace(t, t.At+1)
-	implemented := t.At == lastImplementation(t)
-	changed := t.Wait != ""
-	if st.s.Attests && isStepPlace(t, t.At) && t.Wait != WaitAttestation && (implemented || lastStep) {
-		step := t.Line[t.At-1]
-		row := rowAt(st.s.Rows, t.ID, t.At, step.Role)
-		head := row.Commit
-		if step.Phase == Reviewing && row.Decision.State == DecisionApproved {
-			head = row.Decision.Head
-		}
-		if head == "" && t.PullState != "" {
-			head = t.PullHead
-		}
-		if implemented || !implements(t) {
-			t.PassedHeadOnMain = t.PassedHeadOnMain && head == t.PassedHead
-			t.PassedHead = head
-		}
-		t.JoinedHead, changed = head, true
-	}
 	if st.s.Attests && Merges(t) && lastStep && t.At < int64(len(t.Line)) {
-		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		if !st.mergeAttested(ti) {
 			st.waitAttestation(ti)
 			return true
@@ -783,6 +782,37 @@ func (st *stepping) passAttested(ti int) bool {
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	}
 	return false
+}
+
+// recordPassHead records, on an attesting plan, the head of the pass of the task at index ti at its
+// last implementation step or its last step, where the task does not wait for attestation: its
+// passed head, where the step is that implementation step or the task implements nothing, and its
+// joined head; and answers whether it recorded one. The on-main fact is of the passed head the
+// loader read it at, so a pass at another head drops it (the copy's passAttested,
+// Attest.lean:858-859).
+func (st *stepping) recordPassHead(ti int) bool {
+	t := st.s.Tasks[ti]
+	lastStep := isStepPlace(t, t.At) && !isStepPlace(t, t.At+1)
+	implemented := t.At == lastImplementation(t)
+	if !st.s.Attests || !isStepPlace(t, t.At) || t.Wait == WaitAttestation || !implemented && !lastStep {
+		return false
+	}
+	step := t.Line[t.At-1]
+	row := rowAt(st.s.Rows, t.ID, t.At, step.Role)
+	head := row.Commit
+	if step.Phase == Reviewing && row.Decision.State == DecisionApproved {
+		head = row.Decision.Head
+	}
+	if head == "" && t.PullState != "" {
+		head = t.PullHead
+	}
+	if implemented || !implements(t) {
+		t.PassedHeadOnMain = t.PassedHeadOnMain && head == t.PassedHead
+		t.PassedHead = head
+	}
+	t.JoinedHead = head
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	return true
 }
 
 // doneState is the state of t past its last place: passed, waiting for attestation, on an

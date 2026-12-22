@@ -14,7 +14,10 @@ import (
 // on each, once (closeComment), then it is closed (ghbranch.ClosePullRequest). A pull request GitHub
 // shows closed already is done, with no comment, so a row that runs again, or one that a failure or
 // a wait cut short and that runs again, closes only those still open. A row of a generation the
-// issue has left finishes without acting.
+// issue has left finishes without acting. A row of an issue Dispatch stops in backlog, itself or
+// through an issue above it, or whose stop has not yet returned through admission, calls GitHub for
+// nothing and waits, and closes once the issue is back (backlogWait, R36 of
+// dispatch://INFRA-3570/spec).
 func (r *outbox) closeTaskPullRequests(ctx context.Context, row record.OutboxRow, payload record.TaskPullRequestsClose) error {
 	issue, err := r.issue(ctx, row.Issue)
 	if err != nil {
@@ -24,6 +27,9 @@ func (r *outbox) closeTaskPullRequests(ctx context.Context, row record.OutboxRow
 		r.log.Info("outbox close of task pull requests serves an earlier generation; finished without acting", "row", row.ID, "issue", issue.Key,
 			"generation", payload.Generation, "current", issue.Generation)
 		return nil
+	}
+	if err := backlogWait(issue, "the close of task pull requests"); err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()

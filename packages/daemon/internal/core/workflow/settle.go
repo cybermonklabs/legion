@@ -287,12 +287,15 @@ func lastReport(s State, t Task) Handoff {
 // running task whose step waits for its join, whose join no row of the issue's generation makes
 // (JoinUnqueued), and whose start the issue's wait on its open children does not hold, is joined at
 // its own JoinAttempt (join, Carried, keeping the start the task's row keeps). A tree that lingers
-// joins nothing, as no move starts anything there.
+// joins nothing, as no move starts anything there, and so does an issue that takes no agents
+// (OutOfWorkflow: Dispatch backlog of it or of an issue above it, R36), since a join writes the
+// task's branch on GitHub: the wait stays unqueued, and the settle of the person's todo that ends
+// the backlog makes the join.
 //
 // Obligations (C5): it opens, closes and withdraws none: a join owes no task to a claim, and the
 // start it holds is owed only once the join is made.
 func (st *stepping) joinCarried() {
-	if st.s.Lingers {
+	if st.s.Lingers || st.s.OutOfWorkflow {
 		return
 	}
 	for ti := range st.s.Tasks {

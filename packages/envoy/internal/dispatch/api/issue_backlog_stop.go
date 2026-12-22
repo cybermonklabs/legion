@@ -67,9 +67,10 @@ type backlogStop struct {
 	// and standsAfter the same under the parent the write leaves it under.
 	standsBefore, standsAfter bool
 	// walk is each issue under the issue with no issue in backlog between the two, nearest first,
-	// each after its parent, where the write starts or stops what stands under the issue, and none
-	// where it leaves that as it stood: the chain each event's ancestors are read from. told is
-	// those of them whose own stop the write moves (backlogTells), which it tells.
+	// each after its parent (refs.IssueStopDescendantRows), where the write starts or stops what
+	// stands under the issue, and none where it leaves that as it stood: the chain each event's
+	// ancestors are read from. told is those of them whose own stop the write moves (backlogTells),
+	// which it tells.
 	walk, told []refs.IssueDescendant
 }
 
@@ -89,8 +90,9 @@ func (stop backlogStop) afterInBacklog(input updateIssueInput, status string) bo
 // readBacklogStop reads, under the dependency lock, what a write of the issue key that crosses
 // the backlog boundary stops or starts: the issue's own state, whether it stands under backlog
 // before the write and after it, under parent where the write names one (parentProvided, nil for
-// none), and the issues under it whose ancestor_in_backlog it moves. An issue no row holds answers
-// nothing, and the read under the owner lock refuses the write.
+// none), and the issues under it whose ancestor_in_backlog it moves, which the walk itself keeps
+// to the issues no issue in backlog below key stops (refs.IssueStopDescendantRows). An issue no row
+// holds answers nothing, and the read under the owner lock refuses the write.
 func readBacklogStop(ctx context.Context, tx pgx.Tx, key string, input updateIssueInput, status string, parent *string, parentProvided bool) (backlogStop, error) {
 	var stop backlogStop
 	err := tx.QueryRow(ctx, `select i.status = 'backlog', exists (select 1 from unnest(i.labels) label where `+legion.LabelSQL+`),
@@ -116,11 +118,9 @@ func readBacklogStop(ctx context.Context, tx pgx.Tx, key string, input updateIss
 	if (stop.inBacklog || stop.standsBefore) == (stop.afterInBacklog(input, status) || stop.standsAfter) {
 		return stop, nil
 	}
-	descendants, err := refs.IssueDescendantRows(ctx, tx, key)
-	if err != nil {
+	if stop.walk, err = refs.IssueStopDescendantRows(ctx, tx, key); err != nil {
 		return backlogStop{}, err
 	}
-	stop.walk = standingOnlyUnder(key, descendants)
 	for _, row := range stop.walk {
 		if backlogTells(row) {
 			stop.told = append(stop.told, row)
@@ -129,32 +129,11 @@ func readBacklogStop(ctx context.Context, tx pgx.Tx, key string, input updateIss
 	return stop, nil
 }
 
-// standingOnlyUnder is each issue of descendants, the rows of refs.IssueDescendantRows from key,
-// that has no issue in backlog between it and key: the issues whose ancestor_in_backlog follows
-// key's own stop. An issue in backlog is among them, since key is above it, and the issues under
-// it are not. A row that a raced reparent's cycle brings back is taken once.
-func standingOnlyUnder(key string, descendants []refs.IssueDescendant) []refs.IssueDescendant {
-	open := map[string]bool{key: true}
-	taken := map[string]bool{key: true}
-	below := make([]refs.IssueDescendant, 0, len(descendants))
-	for _, row := range descendants {
-		if taken[row.Key] || !open[row.Parent] {
-			continue
-		}
-		taken[row.Key] = true
-		below = append(below, row)
-		if row.Status != "backlog" {
-			open[row.Key] = true
-		}
-	}
-	return below
-}
-
 // backlogTells is whether a write that starts or stops what stands under an issue tells row, an
-// issue of standingOnlyUnder's, with an issue.updated naming ancestor_in_backlog: the issues in
-// the workflow (todo, in_progress, testing, needs_review, retro), whose agents the stop ends or the
-// return starts again. An issue in backlog, icebox, triage or done wants no agent whatever stands
-// above it, and its own next status write carries the bit as it then stands.
+// issue of refs.IssueStopDescendantRows', with an issue.updated naming ancestor_in_backlog: the
+// issues in the workflow (todo, in_progress, testing, needs_review, retro), whose agents the stop
+// ends or the return starts again. An issue in backlog, icebox, triage or done wants no agent
+// whatever stands above it, and its own next status write carries the bit as it then stands.
 func backlogTells(row refs.IssueDescendant) bool {
 	switch row.Status {
 	case "backlog", "icebox", model.IssueStatusTriage, "done":

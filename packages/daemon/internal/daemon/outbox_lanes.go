@@ -87,48 +87,88 @@ func nudge(wake chan struct{}) {
 	}
 }
 
+// laneBound is how many lanes run at once, the backlog lane's among them: half the pool's
+// connections, and at least one.
 func laneBound(pool *store.Pool) int {
 	return max(1, int(pool.Config().MaxConns)/2)
 }
 
-// lanePermits queues requests in wake order. A granted channel is closed under
-// mu; cancellation can therefore distinguish a queued request from a grant.
+// laneBacklogReserve is how many of bound permits only a backlog lane's request takes: one, where
+// bound leaves the other lanes another, so a backlog stop (record.LaneBacklog) waits for no launch
+// or other lane's run to end; none where bound is one, and that one permit serves every lane.
+func laneBacklogReserve(bound int) int {
+	return min(1, bound-1)
+}
+
+// lanePermits queues requests in wake order, each first request (askFirst, the backlog lane's)
+// ahead of every plain one (ask). At most bound permits are held at once, and a plain request is
+// granted only while fewer than bound-reserved are held, so a first request finds a permit whenever
+// plain requests alone hold them. A granted channel is closed under mu; cancellation can therefore
+// distinguish a queued request from a grant.
 type lanePermits struct {
-	mu          sync.Mutex
-	bound, held int
-	queue       []chan struct{}
-	observe     func(int)
+	mu              sync.Mutex
+	bound, reserved int
+	held            int
+	first, queue    []chan struct{}
+	observe         func(int)
 }
 
-func newLanePermits(bound int) *lanePermits {
-	return &lanePermits{bound: bound}
+func newLanePermits(bound, reserved int) *lanePermits {
+	return &lanePermits{bound: bound, reserved: reserved}
 }
 
+// ask is a plain request.
 func (p *lanePermits) ask() <-chan struct{} {
+	return p.request(&p.queue)
+}
+
+// askFirst is a request that goes ahead of every plain one and may take the reserved permits.
+func (p *lanePermits) askFirst() <-chan struct{} {
+	return p.request(&p.first)
+}
+
+func (p *lanePermits) request(queue *[]chan struct{}) <-chan struct{} {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	ch := make(chan struct{})
-	if p.held < p.bound {
-		p.held++
-		if p.observe != nil {
-			p.observe(p.held)
-		}
-		close(ch)
-	} else {
-		p.queue = append(p.queue, ch)
-	}
+	*queue = append(*queue, ch)
+	p.grantLocked()
 	return ch
+}
+
+// grantLocked grants the waiting requests the held permits leave room for, the first requests
+// before the plain ones, each in wake order.
+func (p *lanePermits) grantLocked() {
+	for len(p.first) > 0 && p.held < p.bound {
+		p.held++
+		close(popPermit(&p.first))
+	}
+	for len(p.queue) > 0 && p.held < p.bound-p.reserved {
+		p.held++
+		close(popPermit(&p.queue))
+	}
+	if p.observe != nil {
+		p.observe(p.held)
+	}
+}
+
+// popPermit takes the request at the head of queue off it.
+func popPermit(queue *[]chan struct{}) chan struct{} {
+	next := (*queue)[0]
+	(*queue)[0] = nil
+	*queue = (*queue)[1:]
+	return next
 }
 
 func (p *lanePermits) cancel(ask <-chan struct{}) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for i, ch := range p.queue {
-		if ch == ask {
-			copy(p.queue[i:], p.queue[i+1:])
-			p.queue[len(p.queue)-1] = nil
-			p.queue = p.queue[:len(p.queue)-1]
-			return
+	for _, queue := range []*[]chan struct{}{&p.first, &p.queue} {
+		for i, ch := range *queue {
+			if ch == ask {
+				*queue = slices.Delete(*queue, i, i+1)
+				return
+			}
 		}
 	}
 	p.releaseLocked()
@@ -141,20 +181,8 @@ func (p *lanePermits) release() {
 }
 
 func (p *lanePermits) releaseLocked() {
-	if len(p.queue) == 0 {
-		p.held--
-		if p.observe != nil {
-			p.observe(p.held)
-		}
-		return
-	}
-	next := p.queue[0]
-	p.queue[0] = nil
-	p.queue = p.queue[1:]
-	if p.observe != nil {
-		p.observe(p.held)
-	}
-	close(next)
+	p.held--
+	p.grantLocked()
 }
 
 func (p *lanePermits) running() int {
@@ -178,11 +206,9 @@ func (r *outbox) Run(ctx context.Context) {
 	}
 	r.mu.Lock()
 	if r.permits == nil {
-		r.permits = newLanePermits(laneBound(r.pool))
+		bound := laneBound(r.pool)
+		r.permits = newLanePermits(bound, laneBacklogReserve(bound))
 		r.permits.observe = r.laneCount
-	}
-	if r.backlogPermits == nil {
-		r.backlogPermits = newLanePermits(laneBound(r.pool))
 	}
 	r.running, r.laneCtx = true, ctx
 	if r.lanes == nil {
@@ -289,25 +315,27 @@ func (r *outbox) wakeLane(key record.LaneKey) {
 		r.nudgeLaneLocked(lane)
 		return
 	}
-	lane := &outboxLane{key: key, wake: make(chan struct{}, 1), permit: r.permitsFor(key.Lane).ask()}
+	lane := &outboxLane{key: key, wake: make(chan struct{}, 1), permit: r.askPermit(key.Lane)}
 	r.lanes[key] = lane
 	nudge(lane.wake)
 	r.wg.Add(1)
 	go r.runLane(r.laneCtx, lane)
 }
 
-func (r *outbox) permitsFor(lane record.OutboxLane) *lanePermits {
+// askPermit asks the outbox's permits for a run of lane: the backlog lane's request goes first and
+// may take the permit the other lanes leave it (lanePermits.askFirst).
+func (r *outbox) askPermit(lane record.OutboxLane) <-chan struct{} {
 	if lane == record.LaneBacklog {
-		return r.backlogPermits
+		return r.permits.askFirst()
 	}
-	return r.permits
+	return r.permits.ask()
 }
 
 // nudgeLaneLocked reserves a place when an idle lane wakes, before another
 // wake can pass it. A running lane already has a permit; its wake is coalesced.
 func (r *outbox) nudgeLaneLocked(lane *outboxLane) {
 	if lane.waiting {
-		lane.permit = r.permitsFor(lane.key.Lane).ask()
+		lane.permit = r.askPermit(lane.key.Lane)
 		lane.waiting = false
 	}
 	nudge(lane.wake)
@@ -352,7 +380,7 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 	for {
 		select {
 		case <-ctx.Done():
-			r.permitsFor(lane.key.Lane).cancel(lane.permit)
+			r.permits.cancel(lane.permit)
 			return
 		case <-lane.permit:
 		}
@@ -363,7 +391,7 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 		r.mu.Lock()
 		select {
 		case <-lane.wake:
-			lane.permit = r.permitsFor(lane.key.Lane).ask()
+			lane.permit = r.askPermit(lane.key.Lane)
 			r.mu.Unlock()
 			continue
 		default:
@@ -379,7 +407,7 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 		case <-ctx.Done():
 			r.mu.Lock()
 			if !lane.waiting {
-				r.permitsFor(lane.key.Lane).cancel(lane.permit)
+				r.permits.cancel(lane.permit)
 			}
 			r.mu.Unlock()
 			return
@@ -394,7 +422,7 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 // the drain finished and whether a later row is now armed, and whether the lane goroutine must
 // stop because ctx ended; next holds the armed timer across the loop's iterations.
 func (r *outbox) runGranted(ctx context.Context, lane *outboxLane, kinds []record.OutboxKind, clock supervise.Clock, next *supervise.Cancel) (drained, later, stop bool) {
-	defer r.permitsFor(lane.key.Lane).release()
+	defer r.permits.release()
 	if ctx.Err() != nil {
 		return false, false, true
 	}
