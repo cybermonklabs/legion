@@ -135,9 +135,10 @@ const (
 // with it at step 3 (plan_steps.together), each on its own open run and claim. Here the join took
 // the reviewer's report (plan_tasks.join_reported): a group with a member past its lead that has
 // not reported stops the migration instead, whatever that member's claim
-// (TestAHeldJoinedGroupWithAMemberThisReleaseCannotRestartStopsTheMigration). The migration reads
-// the group to its end (v_group_end, 3) and takes work only from the lead, where the hold stopped
-// its claim (v_join_recovered):
+// (TestAHeldJoinedGroupWithAMemberThisReleaseCannotRestartStopsTheMigration). The owner's
+// acceptance at step 4 runs on its own, past the group's end, with no run and no report taken: the
+// group ends before it (v_group_end, 3), so it stops nothing. The migration takes work only from
+// the lead, where the hold stopped its claim (v_join_recovered):
 //   - tester_lead_failed: the tester's saved entry 3 is resent with its task, under a new
 //     obligation; the reviewer member stays as it was.
 //   - reported_member_not_live: the reviewer's claim is suspended and the tester is live. A
@@ -409,7 +410,8 @@ func joinedHoldReason(sinks bool) string {
 }
 
 // heldJoinedPlan is the plan of the held joined group, given now: task default of implementer,
-// tester and a reviewer together with the tester (plan_steps.together), as an owner's version 1.
+// tester and a reviewer together with the tester (plan_steps.together), then the owner's acceptance
+// on its own at step 4, past the group's end, as an owner's version 1.
 func heldJoinedPlan(t *testing.T, now time.Time) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	t.Helper()
 	version := record.PlanVersion{Issue: joinedKey, Generation: joinedGeneration, Version: 1, Source: record.PlanSourceOwner,
@@ -420,6 +422,7 @@ func heldJoinedPlan(t *testing.T, now time.Time) (record.PlanVersion, []record.P
 		{Issue: joinedKey, Generation: joinedGeneration, Task: joinedTask, Position: 1, Role: "implementer", Type: "implementation"},
 		{Issue: joinedKey, Generation: joinedGeneration, Task: joinedTask, Position: 2, Role: "tester", Type: "testing"},
 		{Issue: joinedKey, Generation: joinedGeneration, Task: joinedTask, Position: 3, Role: "reviewer", Type: "review", Together: true},
+		{Issue: joinedKey, Generation: joinedGeneration, Task: joinedTask, Position: 4, Role: "acceptance", Type: "review", AgentKey: "owner"},
 	}
 	return version, tasks, steps
 }
