@@ -1308,7 +1308,8 @@ export function createLegionTool(deps: {
         "suspension by the operator or the controller over a role the round asks keeps the " +
         "pod past the bound, until a resume of that role lifts it. The controller's own suspension counts too, so a controller that " +
         "suspended a role and then asks replace_pod waits on itself, and the round comes back as update-stalled. " +
-        "replace_pod is the one way the controller removes an issue pod whose workspace can hold work. The " +
+        "Remove an issue pod whose workspace can hold work with replace_pod: a delete of its Sandbox, where your " +
+        "deployment grants it, takes the pod's disk and its unpushed work with it. The " +
         "answer names the round, its reasons, and opened, which is false when a round was already open over the pod. " +
         "The daemon refuses it for an issue of another project and for an issue with no claim that it supervises " +
         "(NO_CLAIM), for an issue whose claims run no worker in a pod (NO_POD), for an issue whose pod it replaces " +
