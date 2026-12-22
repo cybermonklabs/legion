@@ -10,6 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/going-runs/{id}/state", Auth: authAny, Versions: onlyV2,
+		Sight:       sightOwn,
 		Description: "Set state to stopped on the caller's run and release its lease. An ended run is returned unchanged.",
 		Handler:     s.stopMyGoingRun, Resource: "state", Kind: kindState,
 		Body:     requestBody{Kind: bodyStateUnion, Arms: map[string]any{"stopped": stopGoingRunStateInput{}}},
