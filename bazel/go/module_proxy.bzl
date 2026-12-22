@@ -12,7 +12,7 @@ its inputs, so a leg whose go.sum files match an earlier run's reads the tree fr
 cache, and only where a test that holds it runs.
 
 The action copies the srcs (go.work, go.work.sum, each go.mod and go.sum) into a scratch tree at
-their paths in their own repository and runs module-proxy.sh over it, this repository's one Go
+their workspace paths and runs module-proxy.sh over it, this repository's one Go
 module downloader, which dispatch_release_source (packages/envoy/scripts/defs.bzl) runs over a
 release commit's tree as well. It runs, with the SDK rules_go selects for go.work, `go mod download`
 in workspace mode at the root and, with GOWORK=off, in each directory holding a go.mod: the modules
@@ -65,9 +65,9 @@ def _go_module_proxy_impl(ctx):
         if src.basename not in ("go.work", "go.work.sum", "go.mod", "go.sum"):
             fail("go_module_proxy %s: %s is no go.work, go.work.sum, go.mod or go.sum" % (ctx.label, src.short_path))
 
-        # Use the file's path relative to its own repository.
-        root = src.owner.workspace_root
-        args.add("%s=%s" % (src.path, src.path[len(root) + 1:] if root else src.short_path))
+        if src.owner.workspace_name:
+            fail("go_module_proxy %s: %s is not a file in the main repository" % (ctx.label, src.owner))
+        args.add("%s=%s" % (src.path, src.short_path))
     ctx.actions.run_shell(
         command = _SCRIPT,
         arguments = [args],
