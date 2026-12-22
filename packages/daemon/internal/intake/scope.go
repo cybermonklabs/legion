@@ -74,14 +74,22 @@ func typeScope(fact Fact) treelock.Scope {
 	case PullRequestSynchronized:
 		return pullRequestIfRecorded(f.Repo, f.Number)
 	case PullRequestReview:
+		var scope treelock.Scope
 		if strings.EqualFold(f.State, "approved") {
 			// An approval of an issue in reviewing moves it out of reviewing and owes its slot,
 			// which admission restores in the same fact (an admission grant): the take reads that
 			// before any lock and runs such an approval exclusive; any other takes its pull
 			// request's tree (treelock.ForApproval).
-			return treelock.ForApproval(f.Repo, f.Number)
+			scope = treelock.ForApproval(f.Repo, f.Number)
+		} else {
+			scope = pullRequestIfRecorded(f.Repo, f.Number)
 		}
-		return pullRequestIfRecorded(f.Repo, f.Number)
+		if f.Submitted != nil && f.Submitted.Issue != "" {
+			// The submission recorder writes this issue's row even for a side pull request
+			// the daemon does not record yet. Keep the pull request's own scope as well.
+			scope.Issues = []string{f.Submitted.Issue}
+		}
+		return scope
 	case PullRequestChecks:
 		return pullRequestIfRecorded(f.Repo, f.Number)
 	case PullRequestDraft:
@@ -110,7 +118,7 @@ func typeScope(fact Fact) treelock.Scope {
 		}
 		return scope
 	case PullRequestLinkReadDone:
-		scope := treelock.ForIssues(f.Issue)
+		scope := treelock.ForIssueWork(f.Issue)
 		ref := treelock.PullRequestRef{Repo: f.Repo, Number: f.Number}
 		scope.OptionalPullRequests = []treelock.PullRequestRef{ref}
 		scope.LinkOwners = []treelock.PullRequestRef{ref}
@@ -228,7 +236,7 @@ func typeScope(fact Fact) treelock.Scope {
 	case ClaimLaunched:
 		return claimScope(f.Issue)
 	case PlanGiven:
-		return claimScope(f.Issue)
+		return claimScope(f.Issue).WithIssueWork(f.Issue)
 	case DispatchCheckState:
 		// A check state is held only for an issue the workflow records.
 		return treelock.ForIssueIfRecorded(f.Key)
@@ -296,6 +304,11 @@ func typeScope(fact Fact) treelock.Scope {
 			}
 		}
 		return scope
+	case TaskJoined, CloseChecksRead, RetroReport, HandoffComplete, TaskStopped, BackwardMove, RetryOrEscalate:
+		// These facts can revisit an issue's wait or settle it in the core. Hold the
+		// keys of its open children and resting roots as well as its own tree.
+		issue, _ := IssueOf(fact)
+		return treelock.ForIssueWork(issue)
 	}
 	if issue, ok := IssueOf(fact); ok {
 		return treelock.ForIssues(issue)

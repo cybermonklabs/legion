@@ -9,6 +9,19 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+const (
+	treeScopeHeadsVersion  = 20261222045321
+	projectBarriersVersion = 20261222045352
+)
+
+// rollBackC3TreeLocks removes the replacement triggers and signatures before a fixture rolls
+// back the earlier write fence or a table that fence protects.
+func rollBackC3TreeLocks(t *testing.T, st *Store) {
+	t.Helper()
+	execAll(t, st, wayBackOf(t, projectBarriersVersion, "the barriers of other projects"),
+		wayBackOf(t, treeScopeHeadsVersion, "the head parameters"))
+}
+
 func TestTreeScopeRefusesAnUnrecordedIssueOrPullRequest(t *testing.T) {
 	t.Parallel()
 	pool := migratedStore(t).Pool()
@@ -86,7 +99,7 @@ func TestTreeLockMigrationWayBackAndRollForward(t *testing.T) {
 	if got := signatures(); !slices.Equal(got, withProjects) {
 		t.Fatalf("functions before the way back = %v, want %v", got, withProjects)
 	}
-	rollBack(20261222045352, "the barriers of other projects")
+	rollBack(projectBarriersVersion, "the barriers of other projects")
 	withHeads := []string{
 		"legion_take_exclusive(text)",
 		"legion_take_trees(text,text[],text[],text[],text[],integer[],text[],text[],text[])",
@@ -95,7 +108,7 @@ func TestTreeLockMigrationWayBackAndRollForward(t *testing.T) {
 	if got := signatures(); !slices.Equal(got, withHeads) {
 		t.Fatalf("functions after the way back of the barriers of other projects = %v, want %v", got, withHeads)
 	}
-	rollBack(20261222045321, "the head parameters")
+	rollBack(treeScopeHeadsVersion, "the head parameters")
 	c1 := []string{
 		"legion_take_exclusive(text)",
 		"legion_take_trees(text,text[],text[],text[],text[],integer[],text[])",
@@ -148,5 +161,47 @@ func TestTreeScopeResolvesEveryPullRequestOnAHead(t *testing.T) {
 	var pgerr *pgconn.PgError
 	if !errors.As(err, &pgerr) || pgerr.Code != "LGT03" {
 		t.Fatalf("an unrecorded head: %v, want LGT03", err)
+	}
+}
+
+func TestCorePointHighWaterMigrationPreservesSpentIDsAndExistingRows(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := migratedStore(t)
+	for _, version := range []int{20261222073043, 20261222072933} {
+		if _, err := st.Pool().Exec(ctx, wayBackOf(t, version, "the spent point index and backfill")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into core_obligation_tables (core, project, now, state)
+		values ('workflow', 'kept', 7, '{"Table":{"LastEffect":19}}');
+		insert into core_events(core, subject, key, at, source_at, effects) values
+		('workflow','EARLIER-1','point:legacy:99',1,1,'[]'),
+		('workflow','EARLIER-2','point:legacy:100',1,1,'[]'),
+		('workflow','EARLIER-3','point:kept:200',1,1,'[]'),
+		('workflow','EARLIER-3','point:legacy:bad',1,1,'[]'),
+		('workflow','EARLIER-3','point:legacy:9223372036854775808',1,1,'[]'),
+		('workflow','EARLIER-3','report:legacy:999',1,1,'[]')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		project string
+		now, id int64
+	}{{"legacy", 0, 100}, {"kept", 7, 19}} {
+		var now, id int64
+		if err := st.Pool().QueryRow(ctx, `select now, (state #>> '{Table,LastEffect}')::bigint
+			from core_obligation_tables where core = 'workflow' and project = $1`, row.project).Scan(&now, &id); err != nil {
+			t.Fatalf("read point state of %s: %v", row.project, err)
+		}
+		if now != row.now || id != row.id {
+			t.Errorf("%s point state = (%d, %d), want (%d, %d)", row.project, now, id, row.now, row.id)
+		}
+	}
+	var n int
+	if err := st.Pool().QueryRow(ctx, `select count(*) from core_events where key like 'point:%'`).Scan(&n); err != nil || n != 5 {
+		t.Fatalf("spent keys after backfill = %d (%v), want all five event records", n, err)
 	}
 }

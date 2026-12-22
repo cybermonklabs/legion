@@ -22,7 +22,7 @@ func (r *Runner[S, E, F]) Apply(ctx context.Context, subject, key string, e E) (
 		return Result[F]{}, fmt.Errorf("apply a %s event: it needs a subject and a key", r.core.Name())
 	}
 	var result Result[F]
-	err := store.TransactScoped(ctx, r.pool, "apply a "+r.core.Name()+" event", treelock.ForIssues(subject), func(ctx context.Context, tx pgx.Tx) error {
+	err := store.TransactScoped(ctx, r.pool, "apply a "+r.core.Name()+" event", treelock.ForIssueWork(subject), func(ctx context.Context, tx pgx.Tx) error {
 		held, err := r.lock(ctx, tx, subject)
 		if err != nil {
 			return err
@@ -77,7 +77,7 @@ func (r *Runner[S, E, F]) ApplyIn(ctx context.Context, tx pgx.Tx, subject, key s
 // ends; the outbox runs such a row again on its backoff.
 func (r *Runner[S, E, F]) DeliverPoint(ctx context.Context, p Point) (bool, error) {
 	delivered := false
-	err := store.TransactScoped(ctx, r.pool, "deliver a "+r.core.Name()+" point", treelock.ForIssues(p.Issue), func(ctx context.Context, tx pgx.Tx) error {
+	err := store.TransactScoped(ctx, r.pool, "deliver a "+r.core.Name()+" point", treelock.ForIssueWork(p.Issue), func(ctx context.Context, tx pgx.Tx) error {
 		delivered = false
 		h, err := r.lock(ctx, tx, p.Issue)
 		if err != nil {

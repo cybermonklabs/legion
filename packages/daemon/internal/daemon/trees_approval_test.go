@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -10,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -31,6 +34,20 @@ func censusLines(t *testing.T) func() []string {
 		defer mu.Unlock()
 		return slices.Clone(lines)
 	}
+}
+
+// moveApprovalIssue changes the real task placement and open run as well as the phase copy.
+func moveApprovalIssue(ctx context.Context, tx pgx.Tx, key string, at phase.Phase) error {
+	records := record.NewStore()
+	issue, err := records.Issue(ctx, tx, key)
+	if err != nil {
+		return err
+	}
+	if issue == nil {
+		return fmt.Errorf("the record holds no approval fixture %s", key)
+	}
+	_, err = seedIssueAt(ctx, tx, records, *issue, at)
+	return err
 }
 
 // An approving review owes its issue's slot where its issue stands in reviewing: the move out of
@@ -58,8 +75,10 @@ func TestAnApprovalThatOwesASlotRunsExclusiveFromItsFirstTake(t *testing.T) {
 	}
 	seedMergeTreePullRequest(t, pool, reviewing, 1, "main", "open", "")
 	seedMergeTreePullRequest(t, pool, implementing, 2, "main", "open", "")
-	for key, at := range map[string]string{reviewing: "reviewing", implementing: "implementing"} {
-		if _, err := pool.Exec(context.Background(), `update issues set phase = $2 where key = $1`, key, at); err != nil {
+	for key, at := range map[string]phase.Phase{reviewing: phase.Reviewing, implementing: phase.Implementing} {
+		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			return moveApprovalIssue(ctx, tx, key, at)
+		}); err != nil {
 			t.Fatalf("move %s to %s: %v", key, at, err)
 		}
 	}
@@ -73,8 +92,7 @@ func TestAnApprovalThatOwesASlotRunsExclusiveFromItsFirstTake(t *testing.T) {
 		review := intake.PullRequestReview{Repo: "acme/widgets", Number: number, ID: int64(number), SubmittedAt: time.Now().UTC(),
 			State: "approved", CommitID: "aaaa" + issue, HeadSHA: "aaaa" + issue, Author: "legion-reviewer[bot]"}
 		if _, err := intake.ApplyFact(markHold(context.Background(), name), w.pool, "github", name, review, w.handlers...); err != nil {
-			// The handlers' answer to this fixture is not judged: the test judges the scope.
-			t.Logf("%s: the handlers answered %v (not judged)", name, err)
+			t.Fatalf("%s: apply the approval: %v", name, err)
 		}
 		return fallbacks()[before:]
 	}
@@ -114,11 +132,14 @@ func TestAnApprovalReadsItsConditionAgainUnderItsTreesKey(t *testing.T) {
 	seedLiveTree(t, pool, tree)
 	seedTickMirror(t, pool, tree, "in_progress", 1)
 	seedMergeTreePullRequest(t, pool, tree, 1, "main", "open", "")
-	if _, err := pool.Exec(context.Background(), `update issues set phase = 'implementing' where key = $1`, tree); err != nil {
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return moveApprovalIssue(ctx, tx, tree, phase.Implementing)
+	}); err != nil {
 		t.Fatalf("move %s to implementing: %v", tree, err)
 	}
 	takes := &takeRecord{}
 	moving := newTreesTakeHold(marked("mover"))
+	defer moving.let()
 	useTakeHolds(t, takes.hook, moving)
 	fallbacks := fallbackLines(t)
 	lines := censusLines(t)
@@ -126,8 +147,7 @@ func TestAnApprovalReadsItsConditionAgainUnderItsTreesKey(t *testing.T) {
 	go func() {
 		moved <- factOutcome{err: store.TransactScoped(markHold(context.Background(), "mover"), secondPool(t, pool, w.pool.Project()), "move to reviewing",
 			treelock.ForIssues(tree), func(ctx context.Context, tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, `update issues set phase = 'reviewing' where key = $1`, tree)
-				return err
+				return moveApprovalIssue(ctx, tx, tree, phase.Reviewing)
 			})}
 	}()
 	moving.await(t, "the move to reviewing")
@@ -140,7 +160,7 @@ func TestAnApprovalReadsItsConditionAgainUnderItsTreesKey(t *testing.T) {
 		t.Fatalf("the move to reviewing: %v", err)
 	}
 	if err := receive(t, "the approval", approved); err != nil {
-		t.Logf("the approval: the handlers answered %v (not judged)", err)
+		t.Fatalf("apply the approval: %v", err)
 	}
 	if got := fallbacks(); !slices.Equal(got, []string{"intake.PullRequestReview (condition)"}) {
 		t.Errorf("the approval fell back %v, want one condition fallback: its issue entered reviewing before its take", got)

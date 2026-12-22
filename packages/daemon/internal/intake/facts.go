@@ -3349,8 +3349,6 @@ type Result struct {
 	WaitEnded  bool
 	Started    []claim.Role
 	OutdatedBy int64
-	// marked says that this fact committed a new processed_events mark and did not remove it.
-	marked bool
 }
 
 // Refusal is a committed API response or JetStream log record, never a transaction failure.
@@ -3901,11 +3899,17 @@ func LookIDLine(id string) string {
 // with that pull request's key (ErrPullRequestKeyNotHeld), and a recorder whose transaction found
 // a review kept after its reads runs again (keptReviewAttempts).
 func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
+	result, _, err := applyFact(ctx, pool, source, eventID, fact, handlers...)
+	return result, err
+}
+
+// applyFact also reports whether the committed transaction kept a new processed-events mark.
+func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, bool, error) {
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
 	hooks := hooksFor(fact)
 	if hooks != nil && hooks.BeforeTransaction != nil {
 		if err := hooks.BeforeTransaction(ctx, source, eventID, fact); err != nil {
-			return Result{}, err
+			return Result{}, false, err
 		}
 	}
 	joins := pg.CommitScoped(ctx)
@@ -3924,7 +3928,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	resolver := reviewResolverOf(handlers)
 	var unnamed []PullRequestLink
 	for attempt := 1; ; {
-		result, err := applyFactAttempt(ctx, pool, source, eventID, fact, unnamed, handlers, hooks, joins, resolver, attempt)
+		result, marked, err := applyFactAttempt(ctx, pool, source, eventID, fact, unnamed, handlers, hooks, joins, resolver, attempt)
 		var refused *pullRequestKeyNotHeld
 		if errors.As(err, &refused) && !joins && len(unnamed) < unnamedKeysBound &&
 			!slices.ContainsFunc(unnamed, func(pr PullRequestLink) bool { return pr.Number == refused.number }) {
@@ -3941,13 +3945,13 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 			}
 			slog.Info("intake: a recorder found a review kept after its reads at each of its attempts; it wrote nothing and runs again on its own retry",
 				"source", source, "event_id", eventID, "attempts", attempt, "error", err)
-			return result, keptReviewRetry(err)
+			return result, false, keptReviewRetry(err)
 		}
 		if attempt > 1 {
 			slog.Info("intake: a recorder ran again because a review was kept for its pull request after it read the kept reviews",
 				"source", source, "event_id", eventID, "attempts", attempt, "attempts_bound", keptReviewAttempts, "error", err)
 		}
-		return result, err
+		return result, marked, err
 	}
 }
 
@@ -3961,7 +3965,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 // another: a handler that took the barrier after the identity lock would take the two in the
 // reverse of a normal fact's order.
 func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, unnamed []PullRequestLink, handlers []Handler,
-	hooks *TestHooks, joins bool, resolver ReviewResolver, attempt int) (Result, error) {
+	hooks *TestHooks, joins bool, resolver ReviewResolver, attempt int) (Result, bool, error) {
 	// The fact's transaction names read committed rather than taking the database's default level:
 	// a fact's writes that wait on another transaction's write of their row read that row again once
 	// it commits, the claim's message mark of a listener's report among them
@@ -3998,16 +4002,17 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 	if !joins {
 		var err error
 		if resolution, err = resolveKeptReviews(ctx, pool, recorders, resolver); err != nil {
-			return Result{}, err
+			return Result{}, false, err
 		}
 		if hooks != nil && hooks.AfterKeptReviewsResolved != nil && len(recorders) > 0 {
 			hooks.AfterKeptReviewsResolved(ctx, source, eventID, fact, attempt)
 		}
 	}
 	var result Result
+	var marked bool
 	all := handlers
 	if err := transact(func(ctx context.Context, tx pgx.Tx) error {
-		result = Result{}
+		result, marked = Result{}, false
 		// The pull request identity locks come after the barriers and tree keys, before any
 		// handler reads or takes another leaf lock.
 		rec := &recording{held: map[int]bool{}, points: recordingPoints(ctx, fact), resolved: resolution}
@@ -4063,7 +4068,7 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 			}
 		}
 		if kept || older {
-			result.marked = firstSeen
+			marked = firstSeen
 			return closeReplayed(ctx, tx, record.IntakeApplied)
 		}
 
@@ -4105,18 +4110,18 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
 		// unmarked again: a PlanGiven applies whatever its mark (factApplies), and its mark from a
 		// give taken stays, for a release before, which reads the give as one applied.
 		_, report := fact.(CheckReport)
-		result.marked = firstSeen
+		marked = firstSeen
 		if firstSeen && ((report && result.Refusal != nil) || result.Unspent) {
 			if err := record.NewStore().ForgetProcessed(ctx, tx, source, eventID); err != nil {
 				return err
 			}
-			result.marked = false
+			marked = false
 		}
 		return closeReplayed(ctx, tx, record.IntakeApplied)
 	}); err != nil {
-		return Result{}, err
+		return Result{}, false, err
 	}
-	return result, nil
+	return result, marked, nil
 }
 
 // OnCommitBeforeNextFact runs fn after the commit and before a later exclusive fact can take

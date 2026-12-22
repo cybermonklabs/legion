@@ -34,14 +34,14 @@ type class struct {
 // Each query level is judged on its own (levels.go): the SELECT itself, each part of a UNION,
 // INTERSECT or EXCEPT, each WITH query, each subquery of a FROM, and each subquery of an expression
 // (an EXISTS, an IN, a scalar or ARRAY subquery, under a NOT or not). Every table of tree state a
-// level reads must be keyed there on its own: one of keyColumns, or a repository with its number or
-// branch, compared (=, = any()) to a bound value, in the level's WHERE or in a join's condition
-// (an outer join's keys only its nullable side). A bound value is a parameter ($n, or inside a
-// function's body an argument its call binds), a column of a relation already keyed at that level
-// or at a level that holds it (`claims c join issues i on i.key = c.issue where c.token = $1` keys
-// both), a row of a function over bound values (`unnest($1) k`), or a subquery whose one output is
-// one. A constant binds nothing, and neither does a column of an unkeyed relation, so `issues i,
-// claims c where i.key = $1` reads every claim. Only the keys every branch of an OR gives a
+// level reads must be keyed there on its own: one of keyColumns, or a repository with its number,
+// branch or submitted review ID, compared (=, = any()) to a bound value, in the level's WHERE
+// or in a join's condition (an outer join's keys only its nullable side). A bound value is a
+// parameter ($n, or inside a function's body an argument its call binds), a column of a relation
+// already keyed at that level or a level that holds it (`claims c join issues i on i.key = c.issue
+// where c.token = $1` keys both), a row of a function over bound values (`unnest($1) k`), or a
+// subquery whose one output is one. Neither a constant nor an unkeyed column binds anything:
+// `issues i, claims c where i.key = $1` reads every claim. Only the keys each OR branch gives a
 // relation key it, and a NOT keys nothing: under `$1 is null or key = any($1)`, a null parameter
 // reads every row. A subquery is keyed by its own level's keys, with the keyed columns of the levels
 // that hold it in sight. It keys a relation of theirs only as a semi-join: a key column IN a
@@ -144,8 +144,8 @@ type statementKeys struct {
 	column, repo, repoPart bool
 }
 
-// bound is whether the keys bind a read to one key's rows: a key column, or a repository with its
-// number or branch.
+// bound is whether the keys bind a read to one key's rows: a key column, or a repository with
+// the other part of its key.
 func (k statementKeys) bound() bool {
 	return k.column || (k.repo && k.repoPart)
 }

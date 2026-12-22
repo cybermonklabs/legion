@@ -55,29 +55,29 @@ func (c composedCore) project(ctx context.Context, tx pgx.Tx, subject string) (s
 }
 
 // LockComposition takes the project row after the runner holds the subject's tree, and before it
-// locks the subject row. A project with no row needs the exclusive barrier to read spent keys.
-// Its new table mints effects and points above every point id the runner spent for the project.
-// The spent keys (point:<project>:<id>) survive an obligation-table rollback, so starting at zero
-// could reuse a key and skip the new point.
+// locks the subject row. A shared attempt can create the row only while holding the subject's
+// current tree; otherwise the runner retries exclusive.
 func (c composedCore) LockComposition(ctx context.Context, tx pgx.Tx, subject string) (core.Time, error) {
 	project, err := c.project(ctx, tx, subject)
 	if err != nil {
 		return 0, err
 	}
-	var held bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from core_obligation_tables where core = $1 and project = $2)`, Name, project).Scan(&held); err != nil {
+	var exists bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from core_obligation_tables where core = $1 and project = $2)`, Name, project).Scan(&exists); err != nil {
 		return 0, fmt.Errorf("read the project obligation table: %w", err)
 	}
-	if !held {
-		if err := treelock.ProjectRead(ctx); err != nil {
-			return 0, fmt.Errorf("read spent point keys to create the project obligation table: %w", err)
+	if !exists {
+		if _, shared := treelock.HeldTrees(ctx); shared {
+			covered, err := treelock.HasCurrentIssueTree(ctx, tx, subject)
+			if err != nil {
+				return 0, fmt.Errorf("check the subject's tree before creating the project obligation table: %w", err)
+			}
+			if !covered {
+				return 0, fmt.Errorf("create the project obligation table without the subject's current tree: %w", treelock.ErrNeedsExclusive)
+			}
 		}
-		prefix := "point:" + project + ":"
-		if _, err := tx.Exec(ctx, `insert into core_obligation_tables (core, project, state)
-			select $1, $2, jsonb_build_object('Table', jsonb_build_object('LastEffect', coalesce(max(substr(key, length($3) + 1)::bigint), 0)))
-			from core_events where core = $1 and left(key, length($3)) = $3 and substr(key, length($3) + 1) ~ '^[0-9]+$'
-			on conflict (core, project) do nothing`, Name, project, prefix); err != nil {
-			return 0, fmt.Errorf("create the project obligation table: %w", err)
+		if err := initializeComposition(ctx, tx, project); err != nil {
+			return 0, err
 		}
 	}
 	var now core.Time
@@ -89,6 +89,20 @@ func (c composedCore) LockComposition(ctx context.Context, tx pgx.Tx, subject st
 	}
 	observed.Finish(id, lockobserve.Taken)
 	return now, nil
+}
+
+// initializeComposition reads only the indexed spent point keys of this project. A point spend
+// has to lock the same project row first, so a concurrent initializer must leave the winner's
+// row unchanged.
+func initializeComposition(ctx context.Context, tx pgx.Tx, project string) error {
+	_, err := tx.Exec(ctx, `insert into core_obligation_tables (core, project, state)
+		select $1, $2, jsonb_build_object('Table', jsonb_build_object('LastEffect', coalesce(max(legion_spent_point_id(key)), 0)))
+		from core_events where core = $1 and split_part(key, ':', 2) = $2 and legion_spent_point_id(key) is not null
+		on conflict (core, project) do nothing`, Name, project)
+	if err != nil {
+		return fmt.Errorf("create the project obligation table: %w", err)
+	}
+	return nil
 }
 
 // At gives the composed step the event at runner time at, and answers the source time the event

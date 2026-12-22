@@ -10,9 +10,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// TestSchema is the schema that holds the tests' own tables: the base and state log. No migration
-// writes it.
-const TestSchema = "legion_test"
+// TestSchema holds the test-only write log. Its name must not match the build Job's database
+// user, which would put it ahead of public on PostgreSQL's default search path.
+const TestSchema = "legion_tree_audit"
 
 // baseStateLog is the test schema's log of each write of a pull request's base or state that the
 // database could not count as the engine's write path's, which a trigger on pull_requests writes.
@@ -38,9 +38,9 @@ const TestSchema = "legion_test"
 // The log is in a schema of its own, so no test that reads the daemon's own schema sees it, and the
 // write fence holds none of it. A write is kept once by its digest, since a long statement is past
 // what a btree index holds.
-const baseStateLog = `create schema legion_test;
-create table legion_test.base_state_writes (digest text primary key, query text not null, mark text not null, moved boolean not null, op text not null);
-create function legion_test.log_base_state_write() returns trigger language plpgsql as $$
+const baseStateLog = `create schema ` + TestSchema + `;
+create table ` + TestSchema + `.base_state_writes (digest text primary key, query text not null, mark text not null, moved boolean not null, op text not null);
+create function ` + TestSchema + `.log_base_state_write() returns trigger language plpgsql as $$
 declare mark text := coalesce(current_setting('legion.pull_request_write', true), '');
   moved boolean := tg_op <> 'UPDATE' or old.base is distinct from new.base or old.state is distinct from new.state;
 begin
@@ -55,12 +55,12 @@ begin
       return null;
     end if;
   end if;
-  insert into legion_test.base_state_writes (digest, query, mark, moved, op)
+  insert into ` + TestSchema + `.base_state_writes (digest, query, mark, moved, op)
     values (md5(current_query() || mark), current_query(), mark, moved, tg_op) on conflict do nothing;
   return null;
 end $$;
 create trigger zz_test_base_state_writes after insert or update of base, state on pull_requests
-  for each row execute function legion_test.log_base_state_write();`
+  for each row execute function ` + TestSchema + `.log_base_state_write();`
 
 // execer runs a statement, as a pool does.
 type execer interface {
@@ -127,7 +127,7 @@ func BaseStateViolations(ctx context.Context, q querier) ([]string, error) {
 	if err := q.QueryRow(ctx, "select current_database()").Scan(&database); err != nil {
 		return nil, fmt.Errorf("read the name of the database holding the log of pull_requests' base and state writes: %w", err)
 	}
-	rows, err := q.Query(ctx, "select query, mark, moved, op from legion_test.base_state_writes order by query, mark")
+	rows, err := q.Query(ctx, "select query, mark, moved, op from "+TestSchema+".base_state_writes order by query, mark")
 	if err != nil {
 		return nil, fmt.Errorf("read the log of pull_requests' base and state writes: %w", err)
 	}
