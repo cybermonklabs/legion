@@ -46,9 +46,9 @@ import (
 // generation above this build's before the listener starts, so the listener leaves it as it is,
 // and a topic under it is one the deployed stream captures and this build does not store. Each
 // step reports its own result, so a step that fails does not hide the steps after it.
+//
+//nolint:paralleltest // step 5 keeps a fenced write's budget (sessionConsumerCallTimeout) open while it narrows the stream and reads the new subjects in the write's second pass (afterStoredRowRead).
 func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing.T) {
-	// Not parallel: step 5 keeps a fenced write's budget (sessionConsumerCallTimeout) open while it
-	// narrows the stream and reads the new subjects in the write's second pass (afterStoredRowRead).
 	const (
 		teamT      = "notifications.team.t"
 		teamU      = "notifications.team.u"
@@ -199,8 +199,8 @@ func TestASessionKeepsAStoredTopicInItsFilterWhileTheStreamIsNarrowed(t *testing
 		built := 0
 		rig.deps.consumers.afterRepairPlan = func() { built++ }
 		defer func() { rig.deps.consumers.afterRepairPlan = nil }()
-		if _, err := rig.deps.consumers.repairRegistered(ctx, rig.deps, sesA, 0, "narrowed test"); err != nil {
-			t.Errorf("the repair lost its connection: %v", err)
+		if repair := rig.deps.consumers.repairRegistered(ctx, rig.deps, sesA, 0, "narrowed test"); repair.lost != nil {
+			t.Errorf("the repair lost its connection: %v", repair.lost)
 		}
 		if built == 0 {
 			t.Errorf("the repair built no target through registeredTarget")

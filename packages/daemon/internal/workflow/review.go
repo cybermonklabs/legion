@@ -1205,7 +1205,12 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	// Every review that gets here decides the round, and the only review-App review that does is
 	// the reviewer's own (RefusesRound), so a review the review App did not submit is a person's,
 	// whose approval waits for the reviewer's completion (reviewRound).
-	if !s.reviewRoundStands() {
+	//
+	// A task whose step waits for a verifying (record.StepWaitVerifying, the hold of a rejoin or a
+	// return while the issue's merged change verifies) runs no round: nothing re-attests while a task
+	// verifies, so a review of its pull request decides nothing, and the next change, after the
+	// verifying ends, opens the round again (LEGION's rule and ruling (a)).
+	if !s.reviewRoundStands() || s.walk.Wait == record.StepWaitVerifying {
 		return intake.Result{}, nil
 	}
 	decision := record.ReviewDecision{State: state, Body: fact.Body, Head: e.reviewHead(fact), Person: !byApp}
@@ -1222,6 +1227,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 				return intake.Result{}, err
 			}
 		}
+		decision.PullRequest = &record.StepPullRequest{Repo: pulls.own.Repo, Number: pulls.own.Number}
 		reviewer.Decision = &decision
 		if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
 			return intake.Result{}, err
@@ -1795,6 +1801,10 @@ func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, s TaskScope, row re
 }
 
 func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pulls roundPulls, before round, by string, reviewerAnswered bool) (bool, error) {
+	// A task whose step waits for a verifying runs no round (review, above): no fact settles one.
+	if s.walk.Wait == record.StepWaitVerifying {
+		return false, nil
+	}
 	issue, at := s.issue, s.at()
 	r := e.reviewRound(s.roundAt(), row, pulls)
 	// At a join (tester+reviewer), the round's end, an approval or a request for changes, is the

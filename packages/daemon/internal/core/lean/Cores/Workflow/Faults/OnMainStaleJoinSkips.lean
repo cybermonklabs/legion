@@ -56,7 +56,7 @@ def bodySkip (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Steppi
   let (ended, worked) := endingOf st.s t step.phase row entry
   return .yield (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
                                 head := row.commit, verdict := row.verdict, summary := row.summary,
-                                body := row.report } ended worked)
+                                body := row.report, record := row.record } ended worked)
 
 /-- Today's settle of the attestations (first-start-guard 225183f7). -/
 def skipSettle (st : Stepping) : Stepping :=
@@ -164,7 +164,7 @@ it passed. -/
 theorem refutes_skip : ¬ RejoinsOnMain skipSettle := by
   intro h
   obtain ⟨hN, ha, hl, hm, hR, hok, -, -⟩ := facts
-  have hs := (h classB hN ha hl 1 (by decide) hm hR hok).2.2.2.2.2.2.1
+  have hs := (h classB hN ha hl 1 (by decide) hm hR hok (by decide +kernel)).2.2.2.2.2.2.1
   rw [skip_leaves] at hs
   exact absurd hs (by decide)
 
@@ -173,7 +173,7 @@ theorem refutes_skip : ¬ RejoinsOnMain skipSettle := by
 theorem refutes_fields : ¬ RejoinsOnMain fieldsSettle := by
   intro h
   obtain ⟨hN, ha, hl, hm, hR, hok, -, -⟩ := facts
-  have hid := (h classB hN ha hl 1 (by decide) hm hR hok).1
+  have hid := (h classB hN ha hl 1 (by decide) hm hR hok (by decide +kernel)).1
   exact fields_id hid
 
 /-- info: 'Workflow.Faults.OnMainStaleJoinSkips.facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/

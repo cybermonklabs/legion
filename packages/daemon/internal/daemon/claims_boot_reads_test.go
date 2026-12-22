@@ -16,8 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -44,7 +44,7 @@ func projectHistory(t *testing.T, cfg config.Config, poisoned bool) string {
 func seedProjectHistory(t *testing.T, cfg config.Config, poisoned bool) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -195,7 +195,7 @@ func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) 
 	seedProjectHistory(t, cfg, true)
 
 	// A live claim the store holds and no machine does: its row is written straight to the store.
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,8 +230,7 @@ func TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired(t *testing.T) 
 	})
 }
 
-// A restart restores every project claim once; the stranded report reads shown claims once in its
-// own repeatable-read transaction. Retrying the retired claim resumes its recorded session.
+// A retry after restart loads the retired claim on demand and resumes its recorded session.
 func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -257,32 +256,24 @@ func TestARetiredClaimIsRetriedAfterARestart(t *testing.T) {
 	trace := &claimsTrace{}
 	o := fakeRuntime(rt, &built{})
 	o.storeTracer = trace
-	reported := strandedReportDone(&o)
+	type bootResult struct {
+		supervisor *supervisor
+		reads      []tracedStatement
+	}
+	booted := make(chan bootResult, 1)
+	o.bootSupervisor = func(s *supervisor) {
+		booted <- bootResult{s, trace.since(0)}
+	}
 	restarted := startDaemon(t, cfg, o)
-	testwait.Receive(t, "the restarted daemon's stranded report", reported)
-	reads := claimsReads(t, trace.since(0))
-	// The stranded report's transaction is repeatable read and read only (reportStranded), and
-	// pgx begins it with this statement (pgx.TxOptions).
-	const reportBegin = "begin isolation level repeatable read read only"
-	restore, report := 0, 0
-	for _, read := range reads {
-		switch {
-		case read.is("internal/store Store.EveryClaimOfProjectTx 1") && read.Begin != reportBegin:
-			restore++
-		case read.is("internal/store Store.EveryClaimOfProjectTx 1"):
-			t.Error("the stranded report read every project claim")
-		case read.is("internal/store Store.ShownClaimsTx 1") && read.Begin == reportBegin:
-			report++
-		}
+	boot := <-booted
+	if _, ok := boot.supervisor.Machine(retired); ok {
+		t.Fatalf("boot restored retired claim %s", retired)
 	}
-	if restore != 1 {
-		t.Errorf("the boot read every claim of the project in %d statements outside the stranded report's transaction, want one, the supervisor's restore", restore)
+	if live := countReads(claimsReads(t, boot.reads), "internal/store Store.LiveClaimsTx 1"); live != 1 {
+		t.Errorf("boot read live claims in %d statements, want one", live)
 	}
-	if report != 1 {
-		t.Errorf("the stranded report read shown claims in %d statements, want one", report)
-	}
-	if pages := countReads(reads, "internal/store Store.ClaimsPage 1"); pages != 0 {
-		t.Errorf("the boot read %d pages of the project's claims, want none", pages)
+	if status, body := restarted.request(http.MethodPost, "/legion/v1/operator/claims/"+string(retired)+"/stop", nil, true); status != http.StatusOK {
+		t.Fatalf("the repeated stop of the retired reviewer after restart = %d; body %s", status, body)
 	}
 	if status, body := restarted.request(http.MethodPost, "/legion/v1/operator/claims/"+string(retired)+"/retry", nil, true); status/100 != 2 {
 		t.Fatalf("the retry of the retired reviewer after the restart = %d; body %s", status, body)
@@ -306,7 +297,7 @@ func TestTheControllerWatchReadsItsOwnClaimAmongTenThousandRetired(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatal(err)
 	}

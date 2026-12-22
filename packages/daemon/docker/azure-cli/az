@@ -8,7 +8,7 @@
 # It sets two defaults, each only when the variable is unset or empty, so a role's own value of
 # either wins. They are set here rather than by an ENV of the image because Oh My Pi's Python tool
 # starts its kernel with an allowlisted environment, which a default the image's ENV set would not
-# reach (docs/kubernetes.md, "Per-deployment toolchains layer on top", says such a variable goes
+# reach (docs/kubernetes/per-deployment-toolchains-layer-on-top.md, "Per-deployment toolchains layer on top", says such a variable goes
 # in a wrapper). REQUESTS_CA_BUNDLE holds azure-cli's HTTP client to Debian's root bundle, and
 # AZURE_CORE_COLLECT_TELEMETRY=no stops its telemetry upload.
 #

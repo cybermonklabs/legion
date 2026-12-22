@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  The Dispatch README guard reads the repository it runs in even when a Git hook gives it
+  another repository's GIT_DIR, GIT_WORK_TREE or GIT_INDEX_FILE. The server guides and the store's
+  README now match the code on the origin refusal at a former address, the outbox's publish
+  failures, the delivery-rank summary, time links in an answer, body-read refusals of keyed writes
+  and the answers that echo no key, `as_of` on a comment read, the merge bot's results log,
+  failed-target uploads and setup steps, the checks settlement envelope, the CI store's held
+  records, verify claims, suite holds and the heads a record carries, the session restore after a
+  retired index's drop, the retired-index list, what `dispatch-seed --no-migrate` skips, what a
+  delegated token may write and how it is refused, the writers of a daemon's issue records, the
+  merge window's file reads and a Rewrite's thinking effort. `DELEGATION_ONLY_TOKEN` has a doc
+  comment, and seventeen migration notes name the code that exists; no migration statement changes.
+time: 2026-12-20T14:09:00Z
+custom:
+    Issue: INFRA-7393

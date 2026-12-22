@@ -34,10 +34,10 @@ const maxRequestBytes = 1 << 20
 type Supervisor interface {
 	// Machine is the claim's machine, if the daemon supervises the claim.
 	Machine(token claim.Token) (*supervise.Machine, bool)
-	// Create stores c — a new claim, queued — with its role prompt and starts supervising it,
-	// reporting true. A claim the daemon already supervises is returned as it is, with false:
-	// what may happen to it is its machine's to decide, and its role prompt is not replaced.
-	Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, bool, error)
+	// MachineOf pins the supervised or stored claim until release is called.
+	MachineOf(ctx context.Context, token claim.Token) (*supervise.Machine, func(), bool, error)
+	// Create pins an existing claim or admits a new one. The caller releases the pin.
+	Create(ctx context.Context, c supervise.Claim, rolePrompt string) (*supervise.Machine, func(), bool, error)
 	// ShownClaims is the live claims and retired claims of open or lingering trees.
 	ShownClaims(ctx context.Context) ([]supervise.Claim, error)
 	// ShownClaimsPage is a keyset page of the same claims.
@@ -102,15 +102,31 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	}
 	m, supervised := s.supervisor.Machine(launch.Claim)
 	if !supervised {
+		c, found, err := s.supervisor.ClaimOfProject(r.Context(), launch.Claim)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: read a registration's claim")
+			s.refuse(w, r, http.StatusInternalServerError, "register failed: the daemon could not read the claim")
+			return
+		}
+		if found && c.State == supervise.StateRetired {
+			if c.Role == claim.RoleController && !s.controllerLaunched {
+				s.refuseOperatorControllerLaunch(w, r, launch, req.SessionID)
+				return
+			}
+			if c.Role != claim.RoleController && s.refusedDeploymentRole(w, r, c, launch, req.PluginContract) {
+				return
+			}
+			if refusal, retired := supervise.RetiredRegistrationRefusal(&c, launch.Generation, req.SessionID); retired {
+				s.claimFailure(w, r, "register", launch.Claim, refusal)
+				return
+			}
+		}
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
 		return
 	}
 	if m.Claim().Role == claim.RoleController {
 		if !s.controllerLaunched {
-			s.log.Warn("api: refused a launched controller's registration: this daemon leaves the controller to its operator",
-				"claim", launch.Claim, "generation", launch.Generation, "session", req.SessionID)
-			s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
-				"%s is a launch of the daemon's own controller, and this daemon leaves the controller to its operator (controller: operator)", launch.Claim))
+			s.refuseOperatorControllerLaunch(w, r, launch, req.SessionID)
 			return
 		}
 		s.registerLaunchedController(w, r, req, launch, m)
@@ -226,6 +242,13 @@ func (s *server) logRegistrationEnded(token claim.Token, answered, end error) {
 		return
 	}
 	s.logFailure("api: a registration answered before its decision ended ended in an error", "claim", token, "answered", answered, "error", end)
+}
+
+func (s *server) refuseOperatorControllerLaunch(w http.ResponseWriter, r *http.Request, launch BootToken, session string) {
+	s.log.Warn("api: refused a launched controller's registration: this daemon leaves the controller to its operator",
+		"claim", launch.Claim, "generation", launch.Generation, "session", session)
+	s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
+		"%s is a launch of the daemon's own controller, and this daemon leaves the controller to its operator (controller: operator)", launch.Claim))
 }
 
 // refusedDeploymentRole answers the registration of c, the claim of launch, from a plugin of
@@ -513,12 +536,13 @@ func (s *server) turnOutcomeCaller(w http.ResponseWriter, r *http.Request, req c
 // counts for the pane that replaced it, and its unprompted refusals to that claim's run of
 // provider-error turns, which a refusal that cannot clear fails the claim on (supervise's
 // turnOutcome). A retired claim's current boot token, reporting for that launch's generation, is
-// answered 409 CLAIM_RETIRED, whether the daemon still holds the claim's machine (supervise refuses
-// the report) or not (the stored claim is read). A token of an earlier launch is refused
-// InvalidBootToken; a report for another generation is refused StaleGeneration while the machine
-// is held and InvalidBootToken once it is not. The visibility route uses the same check so a
-// stale pane cannot read through the newer launch; its retired claim's 409 says the read was
-// refused rather than that a report was not recorded (bootOperation.retiredRefusal).
+// answered 409 CLAIM_RETIRED here, whether the daemon still holds the claim's machine (its
+// published claim is read) or not (the stored claim is read). A token of an earlier launch is refused
+// InvalidBootToken; a retired claim's report for another generation is refused StaleGeneration
+// whether the machine is held or not, as a live claim's is while its machine is held. The
+// visibility route uses the same check so a stale pane cannot read through the newer launch; its
+// retired claim's 409 says the read was refused rather than that a report was not recorded
+// (bootOperation.retiredRefusal).
 func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller claim.BootCaller, generation uint64, operation bootOperation) (claim.Token, *supervise.Machine, bool) {
 	name := string(operation)
 	launch, known, err := s.bootTokens.Resolve(r.Context(), caller.BootToken)
@@ -533,12 +557,16 @@ func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller
 		return "", nil, false
 	}
 	if !supervised {
-		if generation == launch.Generation {
-			c, _, found, read := s.claimWithoutSecret(w, r, launch.Claim, "a "+name, "the "+name)
-			if !read {
+		c, _, found, read := s.claimWithoutSecret(w, r, launch.Claim, "a "+name, "the "+name)
+		if !read {
+			return "", nil, false
+		}
+		if found && c.State == supervise.StateRetired {
+			if generation != launch.Generation {
+				s.refuseStaleGeneration(w, r, name, launch, generation)
 				return "", nil, false
 			}
-			if found && c.State == supervise.StateRetired && c.Generation == launch.Generation {
+			if c.Generation == launch.Generation {
 				s.writeFailure(w, r, http.StatusConflict, claim.RetiredClaimCode, operation.retiredRefusal())
 				return "", nil, false
 			}
@@ -547,12 +575,26 @@ func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller
 		return "", nil, false
 	}
 	if generation != launch.Generation {
-		s.log.Warn("api: refused a "+name+" reported for another generation", "claim", launch.Claim,
-			"launch", launch.Generation, "reported", generation)
-		s.writeAnswer(w, r, AnswerRefusal, claim.StaleGeneration.Status, claim.StaleGeneration)
+		s.refuseStaleGeneration(w, r, name, launch, generation)
+		return "", nil, false
+	}
+	// A held retired machine is refused as its stored claim is once the machine is evicted (the
+	// branch above), so the answer does not depend on whether eviction has run.
+	if held := m.View(); held.State == supervise.StateRetired {
+		if held.Generation == launch.Generation {
+			s.writeFailure(w, r, http.StatusConflict, claim.RetiredClaimCode, operation.retiredRefusal())
+		} else {
+			s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
+		}
 		return "", nil, false
 	}
 	return launch.Claim, m, true
+}
+
+func (s *server) refuseStaleGeneration(w http.ResponseWriter, r *http.Request, name string, launch BootToken, generation uint64) {
+	s.log.Warn("api: refused a "+name+" reported for another generation", "claim", launch.Claim,
+		"launch", launch.Generation, "reported", generation)
+	s.writeAnswer(w, r, AnswerRefusal, claim.StaleGeneration.Status, claim.StaleGeneration)
 }
 
 // turnOutcomeBySecret is the claim the body names, authenticated by the secret its registration

@@ -253,6 +253,14 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 			if err != nil {
 				return err
 			}
+			// A run that began before a correction moved the issue can name a pull request of the
+			// repository the issue left, which is none of the issue's (record.LeftBehind): its close,
+			// merge or reopen, which the workflow writes on its row alone, told nobody and moves
+			// nothing, so every reader of the position - a completion, an owed read, a review -
+			// judges the task as naming none.
+			if pr := pos.pullRequest; pr != nil && record.LeftBehind(issue, pr, s.renames.Same) {
+				pos.pullRequest = nil
+			}
 			if pr := pos.pullRequest; pr != nil {
 				// The task's worker is needed to judge an ask made at its implementation step.
 				if _, open := record.OpenMergeForward(*pr); open {

@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  The daemon does not wait for repository caches during startup. It maintains them in a bounded pass when the background orphan sweep starts and after each periodic orphan reconciliation. If the pass runs out of time, the next pass starts after the last cache it tried so one stuck cache does not delay all others on every pass. A launch still ensures its own repository's cache.
+time: 2026-12-21T08:28:31Z
+custom:
+    Issue: pr11570

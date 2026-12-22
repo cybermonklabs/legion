@@ -233,7 +233,9 @@ func outboxRows(t *testing.T, pool *store.Pool) int {
 func isolatedOutboxPool(t *testing.T) *store.Pool {
 	t.Helper()
 	testdb.RequireUnderBazel(t)
-	return store.NewPool(testpg.ClonePool(t, "legion_outbox_test"))
+	pool := store.NewPool(testpg.ClonePool(t, "legion_outbox_test"))
+	pool.UseProject(testpg.Project)
+	return pool
 }
 
 func outboxSuffix(t *testing.T) string {
@@ -888,8 +890,9 @@ const probeStatusRowKind = record.StatusRowKind("probe")
 // fails on that resolution, which is where a kind with no rule stops the row on that path. The
 // list and the switch are made to disagree from this file rather than in the production list, so
 // the hole is probed without one being left open.
+//
+//nolint:paralleltest // it writes the package variable record.StatusRowKinds, which parallel tests read.
 func TestAStatusRowKindWithNoRuleFailsBothPathsWithoutWriting(t *testing.T) {
-	// Not parallel: it writes the package variable record.StatusRowKinds, which parallel tests read.
 	listed := record.StatusRowKinds
 	record.StatusRowKinds = append(slices.Clone(listed), probeStatusRowKind)
 	t.Cleanup(func() { record.StatusRowKinds = listed })
@@ -1269,7 +1272,7 @@ func TestOutboxTreeCloseRowEndsTheTreesRootClaim(t *testing.T) {
 	if err != nil {
 		t.Fatalf("claim token: %v", err)
 	}
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleArchitect, State: supervise.StateQueued,
 	}, "")
 	if err != nil {
@@ -1307,7 +1310,7 @@ func TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("claim token: %v", err)
 	}
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleArchitect, State: supervise.StateQueued,
 	}, "")
 	if err != nil {
@@ -1359,7 +1362,7 @@ func TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("claim token: %v", err)
 	}
-	machine, _, err := sup.Create(ctx, supervise.Claim{
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued,
 	}, "")
 	if err != nil {
@@ -1448,7 +1451,7 @@ func TestOutboxStartWaitingOnThePendingDeliveryIsNotAFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("claim token: %v", err)
 	}
-	machine, _, err := sup.Create(context.Background(), supervise.Claim{
+	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued,
 	}, "")
 	if err != nil {

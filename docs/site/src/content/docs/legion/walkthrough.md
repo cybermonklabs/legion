@@ -95,7 +95,8 @@ message to the checking role still reaches its saved session, and it starts no l
 finds the merge in production drives the change and records a result of each check of the issue
 that runs after the merge (for a check with `subject` `production` or `graph`, at the commit
 `dispatch results` names as its program's deploy, which holds the merge), naming what woke the
-look, with each result's line on the pull request.
+look. Dispatch keeps those results: the pull request's one `Checks:` line names
+`dispatch results --issue <KEY>`, which shows them, and the pull request's full head commit.
 
 When each check of the issue passes and the production check passes, the daemon closes the issue:
 its status becomes `done`.

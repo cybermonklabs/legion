@@ -13,7 +13,7 @@ package api
 // image gates require a paired daemon, plugin and worker image. This request-only change adds
 // no answer key or enumeration value: no shaping band changes, and every previous contract's
 // answer and request record stays intact. Before rollback, clear kept looks only for running
-// issues of the rolled-back project, as docs/kubernetes.md documents and the store test
+// issues of the rolled-back project, as docs/rollbacks/sections/rolling-back-the-release-whose-check-report-names-its-check.md documents and the store test
 // exercises.
 const lookNamesItsCheckContract = 20261125181543
 

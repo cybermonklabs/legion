@@ -43,6 +43,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -113,13 +114,14 @@ func init() {
 // TestMain: os.Exit(testnats.Main(m)). A TestMain that composes with another fixture's Main calls
 // MainRun instead.
 func Main(m *testing.M) int {
-	return MainRun(m.Run)
+	return MainRun(func() int { return testwait.Run(m) })
 }
 
 // MainRun runs the package's tests through run, then shuts the shared server down and removes its
 // store if a test started it, and returns the exit code. A package whose tests use URL calls it
-// from TestMain, directly or composed with another fixture's Main:
-// os.Exit(storetest.Run(func() int { return testnats.MainRun(m.Run) })).
+// from TestMain, directly or composed with another fixture's Main, with a run that runs the tests
+// through testwait.Run:
+// os.Exit(storetest.Run(func() int { return testnats.MainRun(func() int { return testwait.Run(m) }) })).
 func MainRun(run func() int) int {
 	mainRuns = true
 	code := run()
@@ -143,7 +145,7 @@ func MainRun(run func() int) int {
 func URL(t testing.TB) string {
 	t.Helper()
 	if !mainRuns {
-		t.Fatal("testnats: the package's TestMain must return testnats.Main(m) or testnats.MainRun(m.Run), which shuts the shared NATS server down")
+		t.Fatal("testnats: the package's TestMain must return testnats.Main(m), or testnats.MainRun(run) with a run that calls testwait.Run(m), which shuts the shared NATS server down")
 	}
 	return sharedServer(t).url(t)
 }
@@ -480,19 +482,55 @@ func (s *Server) Connz() (*natsserver.Connz, error) {
 }
 
 // Stop shuts the server down, as stopping a server an operator restarts does, and keeps its store
-// and its URL for the Start that follows. Stopping a stopped server does nothing.
+// and its URL for the Start that follows. Stopping a stopped server does nothing. A shutdown that
+// has not ended within shutdownWait fails t (stop says how).
 func (s *Server) Stop(t testing.TB) {
 	t.Helper()
-	s.stop()
+	s.stop(t)
 }
 
-func (s *Server) stop() {
+// shutdownWait is how long stop waits for the server's shutdown to end before it fails the test:
+// testwait.CleanupShare, the share of the margin before go test's alarm that a cleanup may wait for
+// what it has just ended, since the cleanup start registers stops each server so.
+const shutdownWait = testwait.CleanupShare
+
+// stop shuts the running server down and waits for the shutdown to end, for at most shutdownWait.
+// nats-server's Shutdown waits for every goroutine of the server's own, each client's read loop
+// among them, with no bound, so one that never returns would hold the test to go test's alarm.
+// Past shutdownWait stop fails t with Errorf, naming the server and its store, with every
+// goroutine's stack, and returns while the shutdown goes on. It calls no method of t that ends the
+// test, so a caller may run it on a goroutine of its own.
+func (s *Server) stop(t testing.TB) {
+	t.Helper()
 	srv := s.detach()
 	if srv == nil {
 		return
 	}
-	srv.Shutdown()
-	srv.WaitForShutdown()
+	down := make(chan struct{})
+	go func() {
+		defer close(down)
+		srv.Shutdown()
+		srv.WaitForShutdown()
+	}()
+	timer := time.NewTimer(shutdownWait)
+	defer timer.Stop()
+	select {
+	case <-down:
+	case <-timer.C:
+		name := s.url
+		if s.name != "" {
+			name = s.name + " at " + s.url
+		}
+		for size := 1 << 20; ; size *= 2 {
+			stacks := make([]byte, size)
+			n := runtime.Stack(stacks, true)
+			if n < len(stacks) {
+				t.Errorf("the NATS server %s (store %s) had not shut down %s after its stop began; every goroutine:\n%s",
+					name, s.store, shutdownWait, stacks[:n])
+				return
+			}
+		}
+	}
 }
 
 // detach takes the running nats-server off s and returns it, or nil when none runs, for the caller
@@ -511,13 +549,13 @@ func (s *Server) detach() *natsserver.Server {
 // accepting clients, hands off the JetStream leaderships it holds, and closes its clients over its
 // lame-duck window (rigLameDuck), so they move to the other servers they know rather than all at
 // once. It returns once the server has shut down, keeping its store and URL for a later Start as
-// Stop does, and has no bound of its own, as Stop has none. A stopped server does nothing. It takes
-// no t, so a caller may run it on a goroutine of its own while the test's goroutine waits for the
-// clients to move, and wait for its end there (testwait.Receive on a channel it closes after). It
-// returns only once the lame duck itself has returned, which shuts JetStream down, writing every
-// stream's state to the store, before it shuts the server down, so the cleanup start registers
-// never removes that store under it. It returns nil: the error result is main's, from when a lame
-// duck had a bound of its own.
+// Stop does, and has no bound of its own, where Stop has shutdownWait. A stopped server does
+// nothing. It takes no t, so a caller may run it on a goroutine of its own while the test's
+// goroutine waits for the clients to move, and wait for its end there (testwait.Receive on a
+// channel it closes after). It returns only once the lame duck itself has returned, which shuts
+// JetStream down, writing every stream's state to the store, before it shuts the server down, so
+// the cleanup start registers never removes that store under it. It returns nil: the error result
+// is main's, from when a lame duck had a bound of its own.
 // A2's callers still use this error result; A2 deletes it with its last caller.
 func (s *Server) LameDuck() error {
 	srv := s.detach()
@@ -547,7 +585,7 @@ func (s *Server) Start(t testing.TB) {
 // cleanup start registers does this itself, so a test calls it only to end a server early.
 func (s *Server) Terminate(t testing.TB) {
 	t.Helper()
-	s.stop()
+	s.stop(t)
 	s.relay.Close(t)
 }
 
@@ -767,7 +805,7 @@ func awaitServed(t testing.TB, srv *natsserver.Server, end waitEnd) error {
 // config governs and sends its subscriptions again, which that server accepts or refuses afresh.
 func (s *Server) Restart(t testing.TB, config string) {
 	t.Helper()
-	s.stop()
+	s.stop(t)
 	if err := os.WriteFile(s.configPath, []byte(config), 0o600); err != nil {
 		t.Fatalf("write the new configuration: %v", err)
 	}
@@ -952,7 +990,7 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, authentic
 	registerServer(address, server)
 	t.Cleanup(func() {
 		unregisterServer(address)
-		server.stop()
+		server.stop(t)
 		server.relay.Close(t)
 		if err := os.RemoveAll(dir); err != nil {
 			t.Errorf("remove the test NATS server's directory: %v", err)
@@ -1994,8 +2032,7 @@ func Context(t testing.TB) context.Context {
 }
 
 // waitForJetStream retries a real JetStream operation until the end of a wait on a server's own
-// fact (until, testDeadline), rather than trusting a successful core-NATS connect. Kept separate
-// so its transient boundary has a direct unit test.
+// fact (until, testDeadline), rather than trusting a successful core-NATS connect.
 func waitForJetStream(t testing.TB, check func() error) {
 	t.Helper()
 	until(t, boundOf(t), "JetStream to answer an operation", func() (error, bool) {

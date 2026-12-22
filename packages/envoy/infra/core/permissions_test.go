@@ -409,10 +409,10 @@ func withoutStreamCalls(t *testing.T, entries []string) []string {
 // hold the create, the update or the restore of a stream (testnats.StreamConfigurations):
 // ListenerPermissions, ListenerHostPermissions, WebhookListenerHostPermissions and
 // DispatchPermissions, each a user that its own listener holds and no session shares.
-// HostPermissions, which every session on a host shares, SessionPermissions, DaemonPermissions and
-// EdgePermissions hold none, read from each set as a hub renders it (renderedRules): a create,
-// update or restore carries a stream's whole configuration, whose republish into notifications.ci.
-// the server acts on with no client.
+// HostPermissions, which every session on a host shares, SessionPermissions, DaemonPermissions,
+// EdgePermissions and ClickHousePermissions hold none, read from each set as a hub renders it
+// (renderedRules): a create, update or restore carries a stream's whole configuration, whose
+// republish into notifications.ci. the server acts on with no client.
 func TestOnlyAStreamOwnersSetCreatesUpdatesOrRestoresAStream(t *testing.T) {
 	t.Parallel()
 	owners := map[string]bool{"listener": true, "listener host": true, "webhook listener host": true, "dispatch": true}
@@ -460,6 +460,7 @@ func TestDispatchPermissions(t *testing.T) {
 	dispatchPublish := append(append([]string{}, listenerBasePublish...),
 		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.delivery-events",
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events.>",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events",
 		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events",
 		"$JS.ACK.ENVOY_NOTIFICATIONS.delivery-events.>",
 		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.delivery-jobs",
@@ -470,6 +471,11 @@ func TestDispatchPermissions(t *testing.T) {
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-state-events.>",
 		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-state-events",
 		"$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>",
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events.>",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+		"$JS.ACK.ENVOY_NOTIFICATIONS.merge-bot-runner-events.>",
 		"$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
 		"$JS.API.STREAM.CREATE.KV_envoy_webhook_redelivery",
 		"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
@@ -507,6 +513,7 @@ func permissionSets(t *testing.T) map[string]core.Permissions {
 		"daemon":                core.DaemonPermissions(),
 		"dispatch":              core.DispatchPermissions("example-host-a"),
 		"edge":                  edgePermissions(t, "example-host-a", "OTHER", "PRIV"),
+		"clickhouse":            core.ClickHousePermissions(),
 	}
 }
 
