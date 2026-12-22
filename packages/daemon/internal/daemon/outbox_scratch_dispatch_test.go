@@ -618,6 +618,19 @@ type scratchDispatch struct {
 	proofOrigins []string
 }
 
+func (s *scratchDispatch) dispatchSQL(statement string, args ...any) {
+	s.t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, s.database)
+	if err != nil {
+		s.t.Fatalf("connect to the scratch Dispatch's database: %v", err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, statement, args...); err != nil {
+		s.t.Fatalf("%s: %v", statement, err)
+	}
+}
+
 func newScratchDispatch(t *testing.T, root, binary, database, home string) *scratchDispatch {
 	return &scratchDispatch{
 		t: t, binary: binary, dir: filepath.Join(root, "packages", "envoy"),

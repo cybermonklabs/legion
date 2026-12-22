@@ -8,7 +8,7 @@ import (
 
 // OpenedForOf reads the import marker from the issue's creator and links, not the actor of its latest event.
 func OpenedForOf(createdBy Actor, links []IssueLink, repository string) OpenedFor {
-	if !isPullRequestIssueCreator(createdBy) || repository == "" {
+	if createdBy.Kind != pullrequestissue.ActorKind || createdBy.ID != pullrequestissue.ActorID || repository == "" {
 		return OpenedFor{}
 	}
 	var opened OpenedFor
@@ -23,8 +23,4 @@ func OpenedForOf(createdBy Actor, links []IssueLink, repository string) OpenedFo
 		opened = OpenedFor{Repo: repo, Number: number}
 	}
 	return opened
-}
-
-func isPullRequestIssueCreator(actor Actor) bool {
-	return actor.Kind == pullrequestissue.ActorKind && actor.ID == pullrequestissue.ActorID
 }

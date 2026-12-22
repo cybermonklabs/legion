@@ -176,17 +176,20 @@ func PullRequestCopyBranch(key, task string) string {
 
 func (p *StoredPlan) NamesPullRequest(repo string, number int) bool {
 	return p != nil && slices.ContainsFunc(p.Tasks, func(t PlanTask) bool {
-		return t.PullRequest.Number == int64(number) && number > 0 && strings.EqualFold(t.PullRequest.Repo.String(), repo)
+		return t.namesPullRequest(repo, number)
 	})
+}
+
+func (t PlanTask) namesPullRequest(repo string, number int) bool {
+	return number > 0 && t.PullRequest.Number == int64(number) && strings.EqualFold(t.PullRequest.Repo.String(), repo)
 }
 
 func (p *StoredPlan) TaskOfPullRequest(issue Issue, repo string, number int, branch string) (string, bool) {
 	if p == nil {
-		return "", false
+		return "", p.HoldsBranch(issue, repo, branch)
 	}
 	for _, task := range p.Tasks {
-		if task.Branch != "" && task.PullRequest.Number == int64(number) && number > 0 &&
-			strings.EqualFold(task.PullRequest.Repo.String(), repo) {
+		if task.Branch != "" && task.namesPullRequest(repo, number) {
 			return task.Task, true
 		}
 	}

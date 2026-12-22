@@ -531,7 +531,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
 		OutboxKindConflictConfirm, OutboxKindMergeForward,
-		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
+		OutboxKindPullRequestLinkRead, OutboxKindTaskPullRequestRead, OutboxKindPullRequestBranchRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
 		OutboxKindCorePoint, OutboxKindGatewayClass)
@@ -651,6 +651,8 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// The read of a pull request an issue links reads it from GitHub in its own repository and
 		// applies what it read as a fact, as the conflict's second read does, and starts no turn.
 		OutboxKindPullRequestLinkRead: "",
+		// Like a link read, the binding read starts no turn itself; the role start its fact queues is held.
+		OutboxKindTaskPullRequestRead: "",
 		// The read of the branches of an issue's tasks reads GitHub and applies what it read as a
 		// fact, as the read of a linked pull request does, and starts no turn; the notice its fact
 		// writes is held (dispatch://INFRA-5910 D5).

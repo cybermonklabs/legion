@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -392,14 +391,8 @@ func (i DispatchIssue) OpenedForOr(held plan.PullRequest) plan.PullRequest {
 }
 
 func OpenedPullRequest(opened dispatch.OpenedFor) plan.PullRequest {
-	if opened.Number == 0 {
-		return plan.PullRequest{}
-	}
-	repo, err := ghrepo.Parse("opened pull request repository", opened.Repo)
-	if err != nil {
-		return plan.PullRequest{}
-	}
-	return plan.PullRequest{Repo: repo, Number: opened.Number}
+	p, _ := plan.PullRequestOf("opened pull request repository", opened.Repo, opened.Number)
+	return p
 }
 
 // OwnStatusWrite is the event the daemon's own status write makes, as the Dispatch consumer

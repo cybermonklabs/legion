@@ -143,11 +143,8 @@ func ValidImportedRef(ref string) bool {
 		strings.HasSuffix(ref, ".") || strings.Contains(ref, "..") || strings.Contains(ref, "@{") {
 		return false
 	}
-	for i := range len(ref) {
-		b := ref[i]
-		if b <= ' ' || b == 0x7f || strings.IndexByte("~^:?*[\\", b) >= 0 {
-			return false
-		}
+	if strings.ContainsAny(ref, "~^:?*[\\\x7f") || strings.IndexFunc(ref, func(r rune) bool { return r <= ' ' }) >= 0 {
+		return false
 	}
 	for part := range strings.SplitSeq(ref, "/") {
 		if part == "" || part[0] == '.' || strings.HasSuffix(part, ".lock") {

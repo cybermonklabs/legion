@@ -103,11 +103,15 @@ func taskWorkingCopy(issue record.Issue, at phase.Phase, branch string, dir Work
 	return standing, nil
 }
 
+// walkWorkingCopy is the working copy of w's task, which taskWorkingCopy gives an ordinary task. A
+// task whose work is an existing pull request has a copy of its own named for its Legion branch
+// (Walk.copyBranch), checked out at the pull request's head branch, w.Branch, which no agent pushes
+// to: its line names that head and its offer the `legion working-copy --ref` that makes the copy.
 func walkWorkingCopy(issue record.Issue, at phase.Phase, w Walk, dir WorkspaceDir) (Standing, error) {
 	if !w.PullRequestWork {
 		return taskWorkingCopy(issue, at, w.Branch, dir)
 	}
-	branch := record.PullRequestCopyBranch(issue.Key, w.Task)
+	branch := w.copyBranch(issue.Key)
 	name, ok := workingCopyName(issue.Key, branch)
 	if !ok || !claim.ValidImportedRef(w.Branch) {
 		return Standing{}, fmt.Errorf("task %s of %s cannot check out pull request head branch %q", w.Task, issue.Key, w.Branch)
@@ -798,6 +802,16 @@ func (e *Engine) acceptancePart(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return fmt.Sprintf(" %s: %s.", pullRequestLabel, strings.Join(named, "; ")), nil
 }
 
+// copyBranch is the branch that names w's task's working copy: its own branch, or, for a task whose
+// work is an existing pull request, the Legion branch of its own copy (record.PullRequestCopyBranch),
+// since its own branch is the pull request's head.
+func (w Walk) copyBranch(key string) string {
+	if w.PullRequestWork {
+		return record.PullRequestCopyBranch(key, w.Task)
+	}
+	return w.Branch
+}
+
 // standingText is standingPart's text for the worker of w's task, a task of issue's run, at the
 // phase it works there (Walk.workPhase), from the directory dir gives each working copy, its
 // phases rows, which only a step's text reads, told, what the issue's plan tells the task of its
@@ -810,6 +824,9 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	at, err := walkWorkingCopy(issue, works, w, dir)
 	if err != nil {
 		return Standing{}, fmt.Errorf("the task of a start of %s in %s: task %s: %w", issue.Key, works, w.Task, err)
+	}
+	if w.PullRequestWork {
+		at.workingCopy = workingCopyLineOfRef(w.Branch, at.where)
 	}
 	at.own = pullRequestPart(works, pr, scopedPulls{})
 	if at.pullNotes, err = pullRequestNotes(issue, works, pr); err != nil {

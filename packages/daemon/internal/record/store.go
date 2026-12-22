@@ -511,7 +511,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		return nil, err
 	}
 	var err error
-	if issue.OpenedFor, err = readStoredPullRequest(openedRepo, openedNumber); err != nil {
+	if issue.OpenedFor, err = plan.PullRequestOf("pull request repository", openedRepo, openedNumber); err != nil {
 		return nil, fmt.Errorf("read the pull request issue %s was opened for: %w: %w", issue.Key, err, ErrIssueUnreadable)
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)

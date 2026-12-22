@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
@@ -63,17 +62,15 @@ type pullRequestRow struct {
 }
 
 // classify sets what row's reads choose by from issue and plan, its issue's plan at a generation
-// (nil for a generation with no plan rows): its task (PullRequest.Task, StoredPlan.TaskOfBranch),
+// (nil for a generation with no plan rows): its task (PullRequest.Task, StoredPlan.TaskOfPullRequest),
 // held, ownRepo, noPlan, taskBase and the merging task. scanPullRequest classifies each row by its
 // issue's plan at the issue's generation; a clear classifies them again by the plan of the
 // generation it leaves (clearedMerge). A generation with no plan rows gives every row the task ""
 // and the rule of the issue's own branch (StoredPlan.HoldsBranch of a nil plan), and has a merge.
 func (row *pullRequestRow) classify(issue Issue, plan *StoredPlan) {
-	row.Task, row.mergeTask, row.hasMerge = "", "", true
-	if plan == nil {
-		row.held = plan.HoldsBranch(issue, row.Repo, row.Branch)
-	} else {
-		row.Task, row.held = plan.TaskOfPullRequest(issue, row.Repo, row.Number, row.Branch)
+	row.mergeTask, row.hasMerge = "", true
+	row.Task, row.held = plan.TaskOfPullRequest(issue, row.Repo, row.Number, row.Branch)
+	if plan != nil {
 		row.mergeTask, row.hasMerge = plan.MergingTask()
 	}
 	row.ownRepo = inIssueRepository(issue, row.Repo)
@@ -427,7 +424,7 @@ func (s *Postgres) PullRequestByNumber(ctx context.Context, tx pgx.Tx, repo stri
 
 // BoundPullRequests loads the heads intake cannot route by a Legion branch name.
 func BoundPullRequests(ctx context.Context, tx pgx.Tx, project string) ([]PullRequest, error) {
-	rows, err := tx.Query(ctx, `select p.issue, p.repo, p.number, p.branch
+	rows, err := tx.Query(ctx, `select p.repo, p.number, p.branch
 		from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation
 		join pull_requests p on p.issue = t.issue and p.number = t.work_number and p.branch = t.branch
 		where i.project = $1 and t.work_number <> 0 and t.branch <> ''
@@ -437,7 +434,7 @@ func BoundPullRequests(ctx context.Context, tx pgx.Tx, project string) ([]PullRe
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (PullRequest, error) {
 		var pr PullRequest
-		err := row.Scan(&pr.Issue, &pr.Repo, &pr.Number, &pr.Branch)
+		err := row.Scan(&pr.Repo, &pr.Number, &pr.Branch)
 		return pr, err
 	})
 }
@@ -1090,13 +1087,11 @@ func scanPullRequest(row scanner) (*pullRequestRow, error) {
 		for i, task := range *of.Tasks {
 			tasks[i] = PlanTask{Task: task.Task, Branch: task.Branch, Needs: task.Needs, State: task.State,
 				Place: TaskPlace{Kind: task.Place.Kind, Position: task.Place.Position}}
-			if task.WorkNumber != 0 {
-				repo, err := ghrepo.Parse("task pull request", task.WorkRepo)
-				if err != nil {
-					return nil, err
-				}
-				tasks[i].PullRequest = plan.PullRequest{Repo: repo, Number: task.WorkNumber}
+			pull, err := plan.PullRequestOf("task pull request", task.WorkRepo, task.WorkNumber)
+			if err != nil {
+				return nil, fmt.Errorf("decode the plan of %s: %w", pr.Issue, err)
 			}
+			tasks[i].PullRequest = pull
 		}
 		stored = &StoredPlan{Tasks: tasks}
 	}

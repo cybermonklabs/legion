@@ -54,6 +54,7 @@ var placeholderValues = map[string]string{
 	"owner/repo":       "acme/widgets",
 	"issue":            "DEMO-1",
 	"branch":           "main",
+	"head-branch":      "deps/x",
 	"part":             "a",
 	"commit":           "0123456789abcdef0123456789abcdef01234567",
 	"sandbox":          "legion-demo-1",

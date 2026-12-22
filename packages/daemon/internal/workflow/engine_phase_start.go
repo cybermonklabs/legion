@@ -415,7 +415,6 @@ func (e *Engine) tellFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return e.notice(ctx, tx, issue.Key, ChildStartedNotice(issue.Key, issue.Tree, first, waited))
 }
 
-// gateOpened settles the plan before deciding whether a branch write is needed.
 // A run whose tasks all use existing pull requests must not create an issue branch.
 //
 // A child's architect is queued before its worker so the worker already has an owner.

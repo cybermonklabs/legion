@@ -666,8 +666,8 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 			if !ok || before.Branch == "" || before.PullRequest.Same(task.PullRequest) {
 				continue
 			}
-			if bound := e.cfg.BoundPullRequest; bound != nil && !before.PullRequest.IsZero() {
-				bound(ctx, before.PullRequest.Repo.String(), int(before.PullRequest.Number), "")
+			if !before.PullRequest.IsZero() {
+				e.bindPullRequest(ctx, before.PullRequest.Repo.String(), int(before.PullRequest.Number), "")
 			}
 			if err := record.ClearTaskBranch(ctx, tx, before); err != nil {
 				return writtenVersion{}, err
@@ -720,9 +720,7 @@ func (e *Engine) closeRemovedPullRequests(ctx context.Context, tx pgx.Tx, fact i
 			continue
 		}
 		if stored.NamesPullRequest(pr.Repo, pr.Number) {
-			if bound := e.cfg.BoundPullRequest; bound != nil {
-				bound(ctx, pr.Repo, pr.Number, "")
-			}
+			e.bindPullRequest(ctx, pr.Repo, pr.Number, "")
 			continue
 		}
 		if pr.Branch == claim.IssueBranch(fact.Issue) && len(fact.Plan.Tasks) == 1 {
