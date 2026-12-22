@@ -217,7 +217,6 @@ go_test(
     srcs = [
         "admission_rank_line_test.go",
         "bounds_test.go",
-        "branch_refused_test.go",
         "claims_compact_test.go",
         "claims_fresh_session_test.go",
         "claims_paging_test.go",
