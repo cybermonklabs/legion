@@ -493,7 +493,6 @@ another result. A task that moves on, or finishes past its last place, leaves it
 there is mooted, no longer wanted, before the move writes it (LEGION's decision of 2026-12-19 04:37:14Z, #10082
 design row 3: no obligation outlives its task's standing). -/
 def moveOnPrimary (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
-  let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
   let (held, st) := passAttested st ti
   if held then
@@ -575,18 +574,36 @@ def deferCITransition (st : Stepping) (ti : Nat) (target : Int64) (carried : Han
     st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return some (afterCIFix st ti)
 
-/-- `step.go:319-353` and `ci_fix.go:424-435`: defer an active repair's move, or park the final pass on CI. -/
-def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
+/-- `step.go:332`: a non-attesting plan holds its final, unmerged pass until CI clears. -/
+def parksCIPass (s : State) (t : Task) : Bool :=
+  !s.attests && isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1) && !onMain t && ciBlocked s t
+
+/-- `ci_fix.go:496-504`: keep the last completion at its place and end that run once. -/
+def parkCIPass (st : Stepping) (ti : Nat) (t : Task) (ended : Notice) (worked : StepRecord) : Stepping :=
+  let parked := { t with wait := WaitCI }
+  let st := forgetRunningAgent { st with s.tasks := putTask st.s.tasks ti parked } t.id
+  if t.wait != WaitCI && worked.entry > 0 then
+    tellEnded (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2 ended
+  else st
+
+/-- `step.go:326-335`: first defer to a repair; otherwise park the last pass if its check gate holds. -/
+def moveOnCI (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) :
+    Option Stepping :=
+  match deferCITransition st ti 0 carried worked with
+  | some next => some next
+  | none =>
+    let t := st.s.tasks.getD ti default
+    if parksCIPass st.s t then
+      let parked := parkCIPass st ti t ended worked
+      some (settleTaskCI resumeCIPass parked ti (parked.s.tasks.getD ti default))
+    else none
+
+/-- `step.go:322-358`: apply the CI move before trying the primary move. -/
+def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping :=
   let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
-  if let some next := deferCITransition st ti 0 carried worked then return next
-  let t := st.s.tasks.getD ti default
-  if !st.s.attests && isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1) && !onMain t && ciBlocked st.s t then
-    let parked := { t with wait := WaitCI }
-    let mut st := forgetRunningAgent { st with s.tasks := putTask st.s.tasks ti parked } t.id
-    if t.wait != WaitCI && worked.entry > 0 then
-      st := tellEnded (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2 ended
-    return settleTaskCI resumeCIPass st ti parked
-  return moveOnPrimary st ti carried ended worked
+  match moveOnCI st ti carried ended worked with
+  | some next => next
+  | none => moveOnPrimary st ti carried ended worked
 
 /-- `step.go` calls `reportCIFix` before classifying the primary report; `ci_fix.go:444-448` matches its run. -/
 def repairReportOf (s : State) (t : Task) (r : Report) : Option CIFix :=

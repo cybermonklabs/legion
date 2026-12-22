@@ -1922,28 +1922,38 @@ theorem workedEnd_worked (s : State) (t : Core.Time) (r : Report) :
     workedEnd (worked s t r) = { worked s t r with result := ResultPassed } := by
   simp [workedEnd, worked_result]
 
-/-- A move on leaves the task's place (`Leaves`), then ends the task or enters the next step. -/
+/-- A move first honors the two CI branches. Otherwise it leaves the primary place and ends the named run. -/
 theorem moveOn_off {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
     (h : st.s.attests = false) (hi : ti < st.s.tasks.length) :
     let T := { st.s.tasks.getD ti default with wait := "" }
     let e : Effect := { (default : Effect) with kind := EffectEndStep, step := workedEnd w }
     let L := Leaves { st with s.tasks := st.s.tasks.set ti T } T.id T.«at»
+    let endStep := fun x => if w.role != "" then (emit x e).2 else x
     moveOn st ti c n w =
-      if T.«at» + 1 > Int64.ofNat T.line.length then
-        (emit (tellEnded { forgetRunningAgent L T.id with
-          s.tasks := st.s.tasks.set ti { T with state := TaskDone } } n) e).2
-      else
-        let T' := { T with «at» := T.«at» + 1 }
-        (emit (enter { L with s.tasks := st.s.tasks.set ti T' } T' false c "" n) e).2 := by
-  intro T e L
+      match moveOnCI st ti c n (workedEnd w) with
+      | some next => next
+      | none =>
+        if T.«at» + 1 > Int64.ofNat T.line.length then
+          endStep (tellEnded { forgetRunningAgent L T.id with
+            s.tasks := st.s.tasks.set ti { T with state := TaskDone } } n)
+        else
+          let T' := { T with «at» := T.«at» + 1 }
+          endStep (enter { L with s.tasks := st.s.tasks.set ti T' } T' false c "" n) := by
+  intro T e L endStep
   dsimp only [L]
   unfold moveOn
-  rw [passAttested_off h]
-  simp only [Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure, putTask, getD_set_self_proof hi,
-    mootOwed_leaves, forgetRunningAgent_tasks, Leaves_tasks, Leaves_attests, List.set_set, doneState, h,
-    Bool.false_and]
-  dsimp only [T, e, workedEnd]
-  split <;> rfl
+  change (match moveOnCI st ti c n (workedEnd w) with
+    | some next => next
+    | none => moveOnPrimary st ti c n (workedEnd w)) = _
+  split
+  · rfl
+  · unfold moveOnPrimary
+    rw [passAttested_off h]
+    simp only [Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure, putTask, getD_set_self_proof hi,
+      mootOwed_leaves, forgetRunningAgent_tasks, Leaves_tasks, Leaves_attests, List.set_set, doneState, h,
+      Bool.false_and]
+    dsimp only [T, e, endStep, workedEnd]
+    split <;> split <;> rfl
 
 
 theorem enter_eq (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
