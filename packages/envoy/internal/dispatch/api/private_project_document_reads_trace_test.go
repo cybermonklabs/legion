@@ -2,7 +2,9 @@
 // project's document by its id to reading nothing of the document for a caller who does not read
 // the project: each statement the server sends on the context of a request the document check
 // marked is traced, and none names the document; and a hidden document whose id the mark cannot
-// read never reaches the handler at all. The rig, the callers and the route helpers are
+// read never reaches the handler at all. It holds a read of such a document's comment by the
+// comment's own id to the same: nothing of the document or of the thread's side tables is sent
+// before its refusal. The rig, the callers and the route helpers are
 // private_project_documents_test.go's.
 package api
 
@@ -20,13 +22,15 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // hiddenDocumentStatements is the statements a server sends on the context of a request the
-// document check marked with a document its caller does not read (hidesID), installed on every
-// connection of the server (testServerOptions.tracer): each statement sent on such a context, and
-// those of them whose text or any argument names the marked document, by its id in any spelling or
-// by its address (ref_key).
+// document check marked with a document its caller does not read (hidesID), or that a test marked
+// with one (heardDocumentKey), installed on every connection of the server
+// (testServerOptions.tracer): each statement sent on such a context, and those of them whose text
+// or any argument names the marked document, by its id in any spelling or by its address (ref_key).
 type hiddenDocumentStatements struct {
 	mu      sync.Mutex
 	address string
@@ -40,10 +44,18 @@ func markedIDs(ctx context.Context) []string {
 	return held.ids
 }
 
-// heard records sql and its arguments where ctx carries the document check's mark: as naming a
-// marked document where its text or an argument names any id ctx marks.
+// heardDocumentKey is the request-context key of the document a test hears a request's statements
+// for where the route's path names no document, so no document check marks the request: the
+// check's own mark is one the handler reads (hidesID), and would change what it does.
+type heardDocumentKey struct{}
+
+// heard records sql and its arguments where ctx carries the document check's mark or a test's: as
+// naming a marked document where its text or an argument names any id ctx marks.
 func (trace *hiddenDocumentStatements) heard(ctx context.Context, sql string, args []any) {
 	marked := markedIDs(ctx)
+	if document, ok := ctx.Value(heardDocumentKey{}).(string); ok {
+		marked = slices.Concat(marked, []string{document})
+	}
 	if len(marked) == 0 {
 		return
 	}
@@ -277,6 +289,122 @@ func TestAHiddenDocumentsHandlerReadsNothingOfIt(t *testing.T) {
 			if _, naming := trace.take(); (len(naming) > 0) != sender.heard {
 				t.Errorf("%s's read of the document's row: heard %d statements naming it, want heard %v", sender.login, len(naming), sender.heard)
 			}
+		}
+	})
+}
+
+// TestAHiddenDocumentsCommentIsRefusedBeforeItsDocumentOrItsThreadsSideTablesAreRead: GET
+// /api/v1/comments/{id} of an anchored comment on the private project's document, with a reply,
+// sent by every credential that does not read the project (deniedCallers, credentialCallers),
+// answers as it answers a comment id no row holds (answerDifferences), and before that answer
+// sends no statement naming the document, by its id in any spelling or by its address, but the read
+// of its project the refusal is made of (artifactProject), and none of the statements that read the
+// thread's side tables (hydrateCommentSideTables: its comments' mentions and delivery attempts, and
+// the blocks its replies answer). Only the comment's row, read by its id, comes before the refusal
+// (loadComment); its replies, the side tables, the cut and the anchor's block come after it. The
+// route names no document, so each request is marked with it (heardDocumentKey) for the trace to
+// hear. The control: the owner's read of the same comment, marked the same way, is heard reading
+// the side tables.
+func TestAHiddenDocumentsCommentIsRefusedBeforeItsDocumentOrItsThreadsSideTablesAreRead(t *testing.T) {
+	t.Parallel()
+	trace := &hiddenDocumentStatements{}
+	rig := newPrivateDocumentRig(t, testServerOptions{tracer: trace})
+	var address string
+	if err := rig.database.Pool.QueryRow(context.Background(), `select ref_key from artifacts where id = $1`, rig.private.document).Scan(&address); err != nil {
+		t.Fatalf("read the private document's address: %v", err)
+	}
+	trace.mu.Lock()
+	trace.address = address
+	trace.mu.Unlock()
+	comments := "/api/v1/artifacts/" + rig.private.document + "/comments"
+	written := dispatchRequest(t, rig.handler, http.MethodPost, comments, map[string]any{
+		"body":   "A note on the handbook.",
+		"anchor": map[string]string{"artifact": rig.private.documentSlug, "quote": "The handbook of " + rig.private.project},
+	}, brokerTestPerson)
+	requireTaken(t, "comment on the private project's handbook", written, http.StatusCreated)
+	comment := decodeBody[model.Comment](t, written)
+	replied := dispatchRequest(t, rig.handler, http.MethodPost, comments, map[string]any{"body": "Noted.", "reply_to": comment.ID}, brokerTestPerson)
+	requireTaken(t, "reply to the comment", replied, http.StatusCreated)
+
+	heardContext := context.WithValue(context.Background(), heardDocumentKey{}, rig.private.document)
+	trace.take()
+	if _, err := rig.served.hydrateCommentSideTables(heardContext, rig.database.Pool, model.Actor{}, []model.Comment{comment, decodeBody[model.Comment](t, replied)}); err != nil {
+		t.Fatalf("read the thread's side tables: %v", err)
+	}
+	sideTableStatements, _ := trace.take()
+	sideTables := map[string]bool{}
+	for _, statement := range sideTableStatements {
+		sideTables[statement] = true
+	}
+	if len(sideTables) == 0 {
+		t.Fatal("the read of the thread's side tables was heard sending nothing")
+	}
+	if _, _, err := artifactProject(heardContext, rig.database.Pool, rig.private.document); err != nil {
+		t.Fatalf("read the private document's project: %v", err)
+	}
+	_, projectRead := trace.take()
+	if len(projectRead) == 0 {
+		t.Fatal("the read of the private document's project was heard naming nothing of it")
+	}
+
+	// tableRoute's handlers are bound to an empty server; this one must read the rig's.
+	var route apiRoute
+	for _, served := range rig.served.routes() {
+		if served.Method+" "+served.Pattern == "GET /api/v1/comments/{id}" {
+			route = served
+		}
+	}
+	if route.Handler == nil {
+		t.Fatal("the rig's server mounts no GET /api/v1/comments/{id}")
+	}
+	handler := route.Handler
+	route.Handler = func(w http.ResponseWriter, r *http.Request) {
+		handler(w, r.WithContext(context.WithValue(r.Context(), heardDocumentKey{}, rig.private.document)))
+	}
+	mux := http.NewServeMux()
+	mux.Handle(route.Method+" "+route.Pattern, rig.served.routeHandler(route))
+	read := func(caller documentCaller, id string) (answer *httptest.ResponseRecorder, sent, naming []string) {
+		trace.take()
+		answer = rig.answerOn(mux, caller, http.MethodGet, "/api/v1/comments/"+id, "", "")
+		sent, naming = trace.take()
+		return answer, sent, naming
+	}
+	heard := 0
+	for _, caller := range append(rig.deniedCallers(t), rig.credentialCallers(t)...) {
+		hidden, sent, naming := read(caller, comment.ID)
+		missing, _, _ := read(caller, missingComment)
+		heard += len(sent)
+		for _, difference := range answerDifferences(hidden, missing, rig.private.missingAs(comment.ID)) {
+			t.Errorf("GET /api/v1/comments/{id} of the private project's document's comment, %s: %s", caller.name, difference)
+		}
+		var early []string
+		for _, statement := range naming {
+			if !slices.Contains(projectRead, statement) {
+				early = append(early, statement)
+			}
+		}
+		for _, statement := range sent {
+			if sideTables[statement] {
+				early = append(early, strings.Join(strings.Fields(statement), " "))
+			}
+		}
+		if len(early) > 0 {
+			t.Errorf("GET /api/v1/comments/{id} of the private project's document's comment, %s (%d): before its refusal it sent statements naming the document or reading the thread's side tables: %s",
+				caller.name, hidden.Code, strings.Join(early, "; "))
+		}
+	}
+	if heard == 0 {
+		t.Fatal("no request of the private project's document's comment was heard sending a statement, so the walk heard nothing of its handler")
+	}
+
+	t.Run("control: the owner's read of the comment is heard reading the thread's side tables", func(t *testing.T) {
+		owner := documentCaller{name: "the owner at a browser", present: func(r *http.Request) { r.Header.Set("X-Dispatch-User", brokerTestPerson) }}
+		answer, sent, _ := read(owner, comment.ID)
+		if answer.Code != http.StatusOK {
+			t.Fatalf("the owner's read of the comment: status=%d body=%s", answer.Code, answer.Body.String())
+		}
+		if !slices.ContainsFunc(sent, func(statement string) bool { return sideTables[statement] }) {
+			t.Errorf("the owner's read of the comment sent %d statements, none of them a read of the thread's side tables", len(sent))
 		}
 	})
 }
