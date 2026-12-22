@@ -3165,6 +3165,52 @@ func takeOwnCheck(t *testing.T, s workflow.State, effects []workflow.Effect, wan
 	}
 }
 
+func handedAgentWaitCases() []stepCase {
+	reviewer := genClaim(workflow.Reviewer)
+	event := workflow.NewAwaitAgent(300, workflow.Owe{
+		Task: "a", Place: 4, Role: workflow.Reviewer, Phase: workflow.Reviewing, Claim: reviewer,
+	})
+	var cases []stepCase
+	for _, c := range []struct {
+		name       string
+		busy, owed bool
+		wantWait   string
+		wantEffect workflow.EffectKind
+	}{
+		{"handoff_free_clears_wait", false, false, "", workflow.EffectOweTask},
+		{"handoff_free_already_owed_clears_wait", false, true, "", ""},
+		{"handoff_busy_keeps_wait", true, false, workflow.WaitAgent, workflow.EffectAwaitAgent},
+	} {
+		s := caseAt(4, false)
+		s.Tasks[0].Wait = workflow.WaitAgent
+		s.RunningAgentsKnown = true
+		if c.busy {
+			s.RunningAgents = []workflow.AgentOccupant{{Task: "m", Place: 1, ClaimAgent: reviewer}}
+		}
+		if c.owed {
+			s.Owed = []workflow.Owed{{Effect: 1, Task: "a", Place: 4, Role: workflow.Reviewer, Claim: reviewer, Entry: 1}}
+			s.LastEffect = 1
+		}
+		cases = append(cases, stepCase{name: c.name, start: s, events: []workflow.Event{event},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if got := states[0].Tasks[0].Wait; got != c.wantWait {
+					t.Fatalf("hand-off wait = %q, want %q", got, c.wantWait)
+				}
+				if c.owed {
+					wantKinds(t, "already owed hand-off", effects[0])
+					if !slices.Equal(states[0].Owed, s.Owed) {
+						t.Fatalf("the existing owe changed: %+v, want %+v", states[0].Owed, s.Owed)
+					}
+				} else if !slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
+					return e.Kind == c.wantEffect && e.Owe.Task == "a" && e.Owe.Place == 4
+				}) {
+					t.Fatalf("hand-off effects = %+v, want %s for a at 4", effects[0], c.wantEffect)
+				}
+			}})
+	}
+	return cases
+}
+
 func stepCases() []stepCase {
 	back := caseRun("a", 2, workflow.Implementer, 2)
 	back.MovedBack = true
@@ -4621,6 +4667,7 @@ func stepCases() []stepCase {
 			check:  settleFixpointLeft(1, 1, workflow.TaskRunning, workflow.WaitJoin),
 		},
 	}
+	cases = append(cases, handedAgentWaitCases()...)
 	return append(cases, pullRequestOwnRowCases()...)
 }
 
