@@ -186,6 +186,8 @@ func PaneVariableRefusal(name, value string) string {
 		return "the runtime sets it on every Claude Code pane itself, after the operator's variables"
 	case name == SessionExclusiveVariable:
 		return "the runtime sets it on every resumed Oh My Pi pane itself, after the operator's variables"
+	case name == SystemPromptArmsVariable:
+		return "the runtime points it at the launch's own system prompt arm manifest"
 	case name == RoleIdentitiesVariable:
 		return "every launch sets it (the identities of the issue's roles, which the push step reads)"
 	case name == RoleProfileVariable:

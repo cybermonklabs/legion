@@ -38,6 +38,10 @@ type Env struct {
 	// head's, with headCopy true; err names a file neither side holds. Execute asks it for each
 	// of a tool's Configs before Plan, to fill Row.ConfigNew and to fail the row on err.
 	ConfigSource func(name string) (path string, headCopy bool, err error)
+	// Narrow gives every later Classes and ConfigSource read ctx, a context that ends no later
+	// than the report's: the report narrows them to the job's deadline before any tool runs, so a
+	// read that starts after that deadline fails.
+	Narrow func(ctx context.Context)
 }
 
 // Config is the path ConfigSource gives name. A tool asks it only for its own Configs, whose

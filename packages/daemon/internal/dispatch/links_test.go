@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
 // The client reads an issue's links from Dispatch's answer for the issue (HTTPClient.IssueRow):
@@ -74,7 +76,7 @@ func TestTheClientReadsTheLinksOfAnIssueFromItsDetail(t *testing.T) {
 			}))
 			defer server.Close()
 
-			got, err := New(server.URL, BearerTransport(dispatchToken, nil)).IssueRow(context.Background(), "ACME-5768")
+			got, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).IssueRow(context.Background(), "ACME-5768")
 			if err != nil {
 				t.Fatalf("read ACME-5768: %v", err)
 			}

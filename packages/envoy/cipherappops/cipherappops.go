@@ -116,18 +116,33 @@ func (c *Client) RedeliverHookDelivery(ctx context.Context, id int64) (Answer, e
 // NextCursor is the cursor of the page after answer's, which a listing of the App webhook's
 // deliveries names in the rel="next" link of its Link header, and false at the last page.
 func NextCursor(answer Answer) (string, bool) {
-	for _, value := range answer.Header.Values("Link") {
+	target, ok := nextLinkTarget(answer.Header)
+	if !ok {
+		return "", false
+	}
+	parsed, err := url.Parse(target)
+	if err != nil {
+		return "", false
+	}
+	cursor := parsed.Query().Get("cursor")
+	return cursor, cursor != ""
+}
+
+// HasNext reports whether GitHub advertised another page in the Link header.
+// Numbered listings ask Cipher for the next page; they do not follow the URL.
+func HasNext(answer Answer) bool {
+	_, ok := nextLinkTarget(answer.Header)
+	return ok
+}
+
+func nextLinkTarget(headers http.Header) (string, bool) {
+	for _, value := range headers.Values("Link") {
 		for link := range strings.SplitSeq(value, ",") {
 			target, params, found := strings.Cut(strings.TrimSpace(link), ";")
 			if !found || !strings.HasPrefix(target, "<") || !strings.HasSuffix(target, ">") || !nextRelation(params) {
 				continue
 			}
-			parsed, err := url.Parse(strings.TrimSuffix(strings.TrimPrefix(target, "<"), ">"))
-			if err != nil {
-				return "", false
-			}
-			cursor := parsed.Query().Get("cursor")
-			return cursor, cursor != ""
+			return target[1 : len(target)-1], true
 		}
 	}
 	return "", false

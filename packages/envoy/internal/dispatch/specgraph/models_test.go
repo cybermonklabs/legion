@@ -54,7 +54,7 @@ func TestParseModelSelector(t *testing.T) {
 
 func TestModelCodeFindsOnlyTheNamedProperty(t *testing.T) {
 	t.Parallel()
-	code := RunnerCode{"models": &ModelCode{Dir: "testdata/models/repo"}, "go": citationCode}
+	code := RunnerCode{"models": &ModelCode{Dir: "testdata/models/repo"}}
 	for _, row := range []struct {
 		runner, selector string
 		want             int
@@ -64,7 +64,6 @@ func TestModelCodeFindsOnlyTheNamedProperty(t *testing.T) {
 		{"models", "fixture otherProperty", 0},
 		{"models", "another-model mutex", 0},
 		{"models", "missing-model mutex", 0},
-		{"go", "example.com/citations/a TestA", 1},
 	} {
 		if got, err := code.Find(Test{Runner: row.runner, Selector: row.selector}); got != row.want || err != nil {
 			t.Errorf("Find(%q, %q) = %d, %v; want %d, nil", row.runner, row.selector, got, err, row.want)

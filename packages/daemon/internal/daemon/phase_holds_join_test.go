@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -163,7 +164,7 @@ func TestPhaseHoldsDropsATaskOfAJoinsStepThatReported(t *testing.T) {
 	if !found {
 		t.Fatal("work-free start did not bring back the reported tester")
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if calls := rt.CallsOf("Spawn"); len(calls) != 1 {
 		t.Fatalf("work-free start made %d spawns, want one", len(calls))
 	}

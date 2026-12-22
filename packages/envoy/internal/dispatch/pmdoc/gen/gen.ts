@@ -1,8 +1,9 @@
 // Regenerate fixtures.json, splices.json, task-form-near.json, task-form-live.json,
-// task-form-paste.json, typed-fence-lines.json, testdata/engine-answers.json and
-// schema/editor-node-names.json from the browser editor's engine. task-form-live.json also takes
-// testdata/task-form-live-main.json, which `bun run gen/capture-main-live.ts --main <checkout>`
-// writes from a checkout of task-form-live.ts's MAIN.
+// task-form-paste.json, typed-fence-lines.json, testdata/engine-answers.json,
+// testdata/plan-with-pull-request.json and schema/editor-node-names.json from the browser editor.
+// The staged plan comes from testdata/plan-with-pull-request.md, outside the writable corpus.
+// task-form-live.json also takes testdata/task-form-live-main.json, which
+// `bun run gen/capture-main-live.ts --main <checkout>` writes from task-form-live.ts's MAIN.
 // With --check, compare the fixtures without writing them. With --questions, take the engine
 // inputs from the given JSONL file instead of testdata/engine-answers.json.
 // Run `bash gen/engine-answers.sh` from pmdoc to record new questions and regenerate the answers.
@@ -34,8 +35,8 @@ import {
 } from "./engine.ts";
 import {
   LIVE_ALIGNMENT_POLICY,
-  LIVE_SCHEMA_DEFAULT_POLICY,
   liveFixtures,
+  liveSchemaDefaults,
   MAIN,
   mainReadings,
   taskFormInputs,
@@ -57,6 +58,7 @@ const here = import.meta.dir;
 const corpus = join(here, "..", "testdata", "corpus");
 const out = join(here, "..", "testdata", "fixtures.json");
 const spliceOut = join(here, "..", "testdata", "splices.json");
+const stagedPlanOut = join(here, "..", "testdata", "plan-with-pull-request.json");
 
 // One happy-dom document draws every file's reading: `readDocument` serializes into the document
 // it is given, and a window per corpus file would buy nothing. It is also the global one, because
@@ -66,23 +68,34 @@ const domWindow = new Window();
 const domDocument = domWindow.document as unknown as Document;
 Object.assign(globalThis, { document: domDocument });
 
-const fixtures = [];
-for (const file of readdirSync(corpus)
-  .filter((f) => f.endsWith(".md"))
-  .sort()) {
+async function renderFixture(path: string, name: string) {
   let blockNumber = 0;
   const engine = await createEngine(false, () => `b-${String(++blockNumber).padStart(6, "0")}`);
-  const markdown = readFileSync(join(corpus, file), "utf8");
+  const markdown = readFileSync(path, "utf8");
   const doc = engine.parseMarkdown(markdown);
-  fixtures.push({
-    name: file.replace(/\.md$/, ""),
+  return {
+    name,
     markdown,
     pm_json: doc.toJSON(),
     yjs_update_v1_b64: yjsUpdateOf(doc),
     rendered_by_milkdown: engine.serializeMarkdown(doc),
     reading: readDocument(doc, domDocument),
-  });
+  };
 }
+
+const fixtures = [];
+for (const file of readdirSync(corpus)
+  .filter((f) => f.endsWith(".md"))
+  .sort()) {
+  fixtures.push(await renderFixture(join(corpus, file), file.replace(/\.md$/, "")));
+}
+
+// A reader can load this stored document, but the writers checked over the corpus cannot create it.
+const stagedPlan = await renderFixture(
+  join(here, "..", "testdata", "plan-with-pull-request.md"),
+  "plan-with-pull-request"
+);
+const nextStagedPlan = `${JSON.stringify([stagedPlan], null, 2)}\n`;
 
 // Near misses may be refused by the engine, and a document Go refuses cannot join the corpus.
 // Keep each reading or refusal beside the headless writer's output without requiring a round trip.
@@ -126,15 +139,14 @@ for (const fixture of nearFixtures) {
 const { schema, readMarkdown } = await createMarkdownReader();
 const mainTrees = mainReadings(join(testdata, "task-form-live-main.json"), taskForm);
 const blockSchema = readBlockSchema();
-// MAIN's raw capture stays unchanged. The head schema supplies plan_task's absent size/skills/docs
-// (#8725, c45f34c8) and issue (#8196, d32f68c9), and check's absent branches (#6335, aa8dc2d4), as
-// null; the existing alignment rule supplies "none" for null-aligned cells and headers (#8501,
-// 48cd1b3b8). liveFixtures refuses any other difference.
+const defaults = liveSchemaDefaults(blockSchema);
+// MAIN's raw capture stays unchanged. Derive the absent attributes from the current schema as
+// null, and supply "none" for null-aligned cells and headers. liveFixtures refuses other changes.
 function deriveLiveTree(tree: DocumentJSON): DocumentJSON {
   return withNullAlignmentsAsNone(documentFromJSON(schema, tree)).toJSON() as DocumentJSON;
 }
 const liveTrees = await withLiveReader(blockSchema, (read) =>
-  liveFixtures(taskForm, mainTrees, pmJsonOf, read, deriveLiveTree)
+  liveFixtures(taskForm, mainTrees, pmJsonOf, read, deriveLiveTree, defaults)
 );
 const pastes = [];
 for (const [index, { name, live_pm_json: tree }] of liveTrees.entries()) {
@@ -150,7 +162,7 @@ const taskFormLive = {
   schema: "pmdoc/task-form-live/v1",
   main: MAIN,
   soft_breaks: "inline",
-  schema_defaults: LIVE_SCHEMA_DEFAULT_POLICY,
+  schema_defaults: defaults.policy,
   table_alignments: LIVE_ALIGNMENT_POLICY,
   fixtures: liveTrees,
 };
@@ -158,7 +170,7 @@ const nextTaskFormLive = `${JSON.stringify(taskFormLive, null, 2)}\n`;
 const taskFormPaste = {
   schema: "pmdoc/task-form-paste/v1",
   main: MAIN,
-  schema_defaults: LIVE_SCHEMA_DEFAULT_POLICY,
+  schema_defaults: defaults.policy,
   table_alignments: LIVE_ALIGNMENT_POLICY,
   fixtures: pastes,
 };
@@ -757,6 +769,7 @@ if (check) {
   const currentSplices = readFileSync(spliceOut, "utf8");
   if (
     current !== next ||
+    readFileSync(stagedPlanOut, "utf8") !== nextStagedPlan ||
     currentSplices !== nextSplices ||
     readFileSync(taskFormNearOut, "utf8") !== nextTaskFormNear ||
     readFileSync(taskFormLiveOut, "utf8") !== nextTaskFormLive ||
@@ -780,6 +793,7 @@ if (check) {
   console.log(`task-form-paste.json up to date (${pastes.length} pastes)`);
 } else {
   writeFileSync(out, next);
+  writeFileSync(stagedPlanOut, nextStagedPlan);
   writeFileSync(spliceOut, nextSplices);
   writeFileSync(taskFormNearOut, nextTaskFormNear);
   writeFileSync(taskFormLiveOut, nextTaskFormLive);

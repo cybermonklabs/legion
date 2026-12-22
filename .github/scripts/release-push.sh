@@ -6,7 +6,7 @@
 # the credentials and runs no dependency code. `version`, `check-built`,
 # `extract-built`, `no-credential`, `fold-notes`, `pair-version` and
 # `legion-targets` are the build job's; `release`, `add-asset`,
-# `release-section`, `section-sha256`, `restart`, `push-tag`, `push-pin`, `hand-over`,
+# `release-section`, `section-sha256`, `push-tag`, `push-pin`, `hand-over`,
 # `plugin-pair` and `legion-assets` the publish job's; `tag`, `tagged` and `handed` serve both;
 # `fold-orphans`, `fold-check` and `version-paths` are a pull request's; `pin-commit` is for
 # whoever opens or updates the release-pin pull request.
@@ -47,37 +47,9 @@
 #            .github/scripts/check-legion-release-paths.sh runs it over
 #            release.yaml's LEGION_VERSION_ARGS to learn which words reach git
 #            as the release's paths.
-# restart:   what a publish job runs when `version --expect` exited 4: see to
-#            it that a run of <workflow-file> on this run's branch
-#            ($GITHUB_REF_NAME, which is main for every publish job) releases
-#            this checkout, with $GH_TOKEN for gh. The branch is fetched right
-#            after the runs are listed, so every listed run's commit is here. A
-#            run of the workflow on the branch with a higher run number than
-#            $GITHUB_RUN_NUMBER, not finished, whose commit holds HEAD, is
-#            left to release it: it publishes a release holding HEAD, loses in
-#            turn and runs this itself, or fails where a person sees it. A
-#            ::notice names it and nothing is started. Only a later run counts,
-#            so two runs of one commit never each leave the release to the
-#            other. Otherwise a workflow_dispatch of <workflow-file> on the
-#            branch with lost_races=<lost-races>+1 starts a run, which decides
-#            the version again from the tags as they are then, and a ::notice
-#            names the run URL gh printed. <lost-races> is how many runs
-#            before this one each lost their version and started the next, a
-#            count from 0 to 99 (anything else exits 2, starting nothing). At 3
-#            nothing is started and the command fails with an ::error:: naming
-#            the command a person runs: each loss means another run published
-#            in between, so a chain that long means something keeps moving the
-#            tags. A commit left to another run loses an image and a version
-#            number of its own, never its change:
-#            .github/ci-notes/release-envoy-listener.md#why-only-the-newest-waiting-push-builds-and-why-a-dispatch-is-never-replaced
-#            says why, and is the one copy of that reasoning. The run started
-#            here is a workflow_dispatch, which release-envoy-listener.yaml's
-#            workflow-level group keys on its run id, so it is a group of its
-#            own and no newer push replaces it while it waits.
-# tag:       create the release tag <tag> on $GITHUB_SHA, the commit the
-#            release run started on, which main contains, as the legion-v,
-#            legion-envoy-v and envoy-infra-v tags always named it; pushes
-#            nothing (`push-tag` pushes) and commits nothing. Nothing of a
+# tag:       create the release tag <tag> on RELEASE_SHA (or GITHUB_SHA when
+#            the caller supplies no pin), which must match the run's source.
+#            It pushes nothing (`push-tag` pushes) and commits nothing. Nothing of a
 #            release is committed: the tags record every version, so no file
 #            of this checkout is written and a package's committed manifest
 #            keeps whatever version was last written to it. Only a publish job
@@ -209,7 +181,7 @@
 #            refused, as its digest is that of a body without the section, and
 #            so is a file with a line starting '# ' or '## ': in a body that
 #            line ends the section, so no read would give the whole content.
-# Every GitHub call of `restart`, `release`, `add-asset` and
+# Every GitHub call of `release`, `add-asset` and
 #            `release-section` goes through gh_wait_reset of gh-read.sh,
 #            beside this file, which waits out a spent API budget within the
 #            step's JOB_TIMEOUT_MINUTES and fails by name past it; it runs gh,
@@ -483,7 +455,7 @@ set -euo pipefail
 # a listing git made in full (measured on 5.2.21, Ubuntu 24.04's, and 5.2.37).
 shopt -s inherit_errexit lastpipe
 
-command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh plugin-pair | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-section [--after <heading> <sha256>] <tag> <heading> <content-file> | release-push.sh section-sha256 <content-file> | release-push.sh push-tag <tag> | release-push.sh push-pin <tag> | release-push.sh pin-commit <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh hand-over <manifest> <tag-prefix> <version> <dir> | release-push.sh legion-targets | release-push.sh legion-assets <version> <dir> | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
+command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh plugin-pair | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-section [--after <heading> <sha256>] <tag> <heading> <content-file> | release-push.sh section-sha256 <content-file> | release-push.sh push-tag <tag> | release-push.sh push-pin <tag> | release-push.sh pin-commit <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh hand-over <manifest> <tag-prefix> <version> <dir> | release-push.sh legion-targets | release-push.sh legion-assets <version> <dir> | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
 
 # is_plain_version <value>: true when <value> is X.Y.Z, each field a number
 # without leading zeros (release-bump.sh does arithmetic on the fields, where a
@@ -994,11 +966,14 @@ handed_tag() {
   printf '%s\n' "$prefix$version"
 }
 
-# run_commit_sha: refuse a $GITHUB_SHA that is not 40 lower-case hex: `tag`
-# and checkout_run_commit name the commit the run releases by it.
+# `tag` and `checkout_run_commit` use the same pin and refuse a different source claim.
 run_commit_sha() {
   is_commit_sha "${GITHUB_SHA:-}" ||
     fail_error "GITHUB_SHA names the commit this run releases; $(quote_all "${GITHUB_SHA:-}") is not 40 lower-case hex"
+  local sha=${RELEASE_SHA:-$GITHUB_SHA}
+  [[ "$sha" == "$GITHUB_SHA" ]] ||
+    fail_error "RELEASE_SHA does not match GITHUB_SHA, the run's source commit"
+  printf '%s\n' "$sha"
 }
 
 # The branch push-pin moves to each release: one branch, so no release leaves a branch nobody
@@ -1068,8 +1043,9 @@ genuine_pin() {
 # the checkout's files is that commit's. git's lines go to stderr: stdout is
 # what the caller appends to $GITHUB_OUTPUT.
 checkout_run_commit() {
-  run_commit_sha
-  git checkout --force --detach "$GITHUB_SHA" >&2
+  local sha
+  sha=$(run_commit_sha)
+  git checkout --force --detach "$sha" >&2
   git clean -ffdx >&2
 }
 
@@ -1360,8 +1336,7 @@ case "$command" in
     tag=${3:?tag}
     is_plain_version "$version" ||
       fail_error "the release version $(quote_all "$version") is not X.Y.Z, each field a number without leading zeros; refusing it"
-    run_commit_sha
-    sha=$GITHUB_SHA
+    sha=$(run_commit_sha)
     # The tags are fetched so a tag pushed since the checkout is seen: a
     # re-run, or a second run on this commit, reuses it instead of failing to
     # make it. Nothing is committed and nothing is written: the tag names the
@@ -1515,56 +1490,6 @@ case "$command" in
     if [ ${#paths[@]} -gt 0 ]; then
       printf '%s\0' "${paths[@]}"
     fi
-    ;;
-  restart)
-    usage='usage: release-push.sh restart <workflow-file> <lost-races>'
-    if [ $# -ne 3 ]; then
-      echo "::error::release-push.sh restart: $usage" >&2
-      exit 2
-    fi
-    workflow=$2 lost=$3
-    if [ -z "${GITHUB_REPOSITORY:-}" ] || [ -z "${GITHUB_REF_NAME:-}" ] ||
-      ! [[ ${GITHUB_RUN_NUMBER:-} =~ ^[1-9][0-9]*$ ]]; then
-      echo "::error::release-push.sh restart: needs \$GITHUB_REPOSITORY, \$GITHUB_REF_NAME and \$GITHUB_RUN_NUMBER as GitHub Actions sets them" >&2
-      exit 2
-    fi
-    branch=$GITHUB_REF_NAME
-    by_hand="gh workflow run $workflow --repo $GITHUB_REPOSITORY --ref $branch"
-    # The count goes into arithmetic below, where bash would run a[$(…)].
-    if ! [[ $lost =~ ^(0|[1-9][0-9]?)$ ]]; then
-      echo "::error title=No release run started::release-push.sh restart: lost_races $(quote_all "$lost") is not a count from 0 to 99; start a run by hand: $by_hand" >&2
-      exit 2
-    fi
-    head=$(git rev-parse HEAD)
-    # shellcheck source=.github/scripts/gh-read.sh
-    source "$(dirname -- "${BASH_SOURCE[0]}")/gh-read.sh"
-    # Each in a command substitution, so a gh or jq failure fails the command.
-    runs=$(gh_wait_reset gh run list --repo "$GITHUB_REPOSITORY" --workflow "$workflow" \
-      --branch "$branch" --limit 50 --json databaseId,number,headSha,status)
-    later=$(jq -r --argjson self "$GITHUB_RUN_NUMBER" \
-      '.[] | select(.status != "completed" and .number > $self) | "\(.databaseId) \(.headSha)"' <<< "$runs")
-    # The branch is fetched after the list, so every run the list names has its commit here; a
-    # commit still missing counts as not holding HEAD, and a run is started.
-    git fetch -q origin "refs/heads/$branch"
-    while read -r id sha; do
-      { [[ $id =~ ^[0-9]+$ ]] && is_commit_sha "$sha"; } || continue
-      if git merge-base --is-ancestor "$head" "$sha" 2>/dev/null; then
-        echo "::notice title=No release run started::another run took this run's version first; run ${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY/actions/runs/$id, started later and not finished, is on $branch at $sha, which holds this commit: it releases this commit, or fails where a person sees it" >&2
-        exit 0
-      fi
-    done <<< "$later"
-    if [ "$lost" -ge 3 ]; then
-      echo "::error title=No release run started::release-push.sh restart: this run and the $lost before it each lost their version to another run; start a run by hand once releases stop landing: $by_hand" >&2
-      exit 1
-    fi
-    next=$((lost + 1))
-    # This `gh workflow run` is deliberately outside the leak guard, and stays
-    # there: its whole payload is lost_races, the count of 0 to 99 checked
-    # above, and nothing of this checkout reaches the run it starts.
-    # gh prints the new run's URL: gh 2.102.0 on ubuntu-24.04 did on 2026-10-25.
-    started=$(gh_wait_reset gh workflow run "$workflow" --repo "$GITHUB_REPOSITORY" --ref "$branch" \
-      -f "lost_races=$next")
-    echo "::notice title=Release run started::another run took this run's version first, so a new run on $branch, ${started:-the newest run of $workflow}, releases this commit (lost_races $next)" >&2
     ;;
   release)
     shift

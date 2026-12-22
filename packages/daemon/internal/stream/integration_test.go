@@ -131,7 +131,7 @@ func TestACopyStartedAsTheFakeOMPRunsAsTheFake(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "omp.pid")
-	cmd := exec.Command(fakeOMPCopy(t), "-h")
+	cmd := exec.CommandContext(testwait.Context(t), fakeOMPCopy(t), "-h")
 	cmd.Env = append(os.Environ(), fakeOMPEnv+"=1", "FAKE_OMP_STDIN="+filepath.Join(dir, "stdin"), "FAKE_OMP_PID="+pidFile)
 	out, err := cmd.CombinedOutput()
 	published, readErr := os.ReadFile(pidFile)
@@ -244,7 +244,8 @@ func buildLegion(t *testing.T) string {
 		if legionDir, legionErr = os.MkdirTemp("", "legion-it-bin"); legionErr != nil {
 			return
 		}
-		build := exec.Command("go", "build", "-o", filepath.Join(legionDir, "legion"),
+		// A build of cmd/legion from a cold cache takes minutes.
+		build := exec.CommandContext(testwait.Context(t, testwait.Span(15*time.Minute)), "go", "build", "-o", filepath.Join(legionDir, "legion"),
 			"github.com/sjawhar/legion/daemon/cmd/legion")
 		if build.Dir, legionErr = testcheckout.Find(); legionErr != nil {
 			return

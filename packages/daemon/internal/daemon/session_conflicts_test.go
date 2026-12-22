@@ -447,7 +447,7 @@ func TestARestoredClaimTakesNoSessionBeforeTheBootHoldsIt(t *testing.T) {
 		result <- w
 	}()
 	d := startDaemon(t, cfg, o)
-	w := <-result
+	w := testwait.Receive(t, "the probe of the held row", result)
 	if !w.blocked {
 		t.Fatalf("no statement of the boot waited on the held row within a minute (the last probe's error: %v), so the test could not see whether a restored timer runs before the backfill", w.probe)
 	}

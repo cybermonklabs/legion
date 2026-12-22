@@ -672,8 +672,10 @@ type versionNewsPrompt struct {
 // serve reads every frame the daemon sends the shim until the connection closes. It answers
 // protocol negotiation and state probes and keeps every prompt. Between turns it starts work
 // on a prompt separately, so state probes still receive answers while the turn reports activity.
+// Its context is the shim's life: it ends when the connection closes, which ends every prompt
+// turn's waits; each request a turn makes takes a replyContext of its own (workPrompt).
 func (c *versionNewsClaimant) serve(d *daemon, st *store.Store) {
-	ctx, cancel := replyContext(d.t)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	reader := c.sh.lines
 	for {
@@ -721,8 +723,8 @@ func (c *versionNewsClaimant) serve(d *daemon, st *store.Store) {
 
 // workPrompt waits for the previous prompt's frames before it starts its turn. It reports
 // activity once the daemon records AgentStart, then writes AgentEnd and PromptResult before
-// releasing the next turn. Closing the shim cancels its waits. A failed wait or report is
-// printed, not failed on.
+// releasing the next turn. Closing the shim cancels its waits and its report; the report also
+// ends at its own replyContext's end. A failed wait or report is printed, not failed on.
 func (c *versionNewsClaimant) workPrompt(ctx context.Context, d *daemon, st *store.Store, prompt shimwire.Prompt, before <-chan struct{}, done chan struct{}) {
 	defer c.sh.serving.Done()
 	defer func() {
@@ -767,7 +769,10 @@ func (c *versionNewsClaimant) workPrompt(ctx context.Context, d *daemon, st *sto
 	if !started {
 		fmt.Printf("   %s was not recorded working on %s within %s of AgentStart\n", c.name(), prompt.DeliveryID, versionNewsWait)
 	}
-	if err := c.reportActivity(ctx, d); err != nil {
+	replies, cancelReplies := replyContext(d.t)
+	defer cancelReplies()
+	defer context.AfterFunc(ctx, cancelReplies)()
+	if err := c.reportActivity(replies, d); err != nil {
 		fmt.Printf("   %s could not report turn-end activity: %v\n", c.name(), err)
 	}
 }

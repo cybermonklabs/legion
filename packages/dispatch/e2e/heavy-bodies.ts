@@ -6,12 +6,12 @@
 // `internal/dispatch/api`'s heavy-document-write test read them; Go spells five bodies more that
 // no spec here draws, and `nestedThenTextLines` is this side's alone. The bodies both sides spell
 // must be the very same bytes - a shape changed on one alone would leave the other comparing a
-// different body against the same numbers (sjawhar/legion#2519) - and what holds them to that is
+// different body against the same numbers (sjawhar/legion#2519) - and what records them is
 // the digest table `heavybodies/testdata/shared-bodies.json`: every body both sides spell, by its
 // id, with its length in bytes and the SHA-256 of those bytes, and every body one side has alone.
 // This side is held to it by `e2e/__tests__/heavy-bodies-digests.test.ts`, which walks every
-// string export of this module, and Go's by `heavybodies/digests_test.go`, so neither side can
-// gain, lose, rename or respell a body on its own. This module imports neither Playwright nor a
+// string export of this module, so this side cannot gain, lose, rename or respell a body without
+// its row; no Go test reads the table. This module imports neither Playwright nor a
 // browser module, so a spec loads it for its shapes alone.
 import { DISPATCH_BLOCK_UNITS } from "@legion/contracts/dispatch-tools";
 

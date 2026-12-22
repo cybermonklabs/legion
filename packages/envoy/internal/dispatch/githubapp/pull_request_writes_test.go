@@ -88,7 +88,7 @@ func TestListIssueCommentsSince(t *testing.T) {
 		// Send one distinct captured comment per page. Only Link says there are more.
 		switch query.Get("page") {
 		case "1":
-			w.Header().Set("Link", fmt.Sprintf(`<http://%s/repositories/10/issues/59/comments?per_page=100&page=2>; rel="next"`, r.Host))
+			w.Header().Set("Link", fmt.Sprintf(`<%s?per_page=100&page=2>; rel="next"`, githubtest.URL(r, "/repositories/10/issues/59/comments")))
 			fmt.Fprintf(w, "[%s]", comments[0])
 		case "2":
 			fmt.Fprintf(w, "[%s]", comments[1])

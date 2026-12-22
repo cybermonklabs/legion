@@ -14,6 +14,7 @@ import (
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // twoTaskAgents records the rig's root at step with two running tasks of one plan, written as plan
@@ -148,7 +149,7 @@ func TestANewsOnlyStartIsWeighedAgainstTheEntryOfItsOwnStep(t *testing.T) {
 		if err := r.runner.execute(r.ctx, byAgent[agent].row); err != nil {
 			t.Fatalf("run %s's news-only start: %v", agent, err)
 		}
-		machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 		if pending := machine.Claim().Pending; pending == nil {
 			t.Fatalf("%s's news-only start handed its claim no task, want one telling the spec from 4 to 5 on %s's record: "+
 				"the claim was given entry %d, its own step's", agent, agent, given[agent])

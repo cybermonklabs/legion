@@ -884,7 +884,9 @@ func TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot(t *testing.T) 
 		"('VP', 'private', 10, 1, []), ('PB', 'public', 20, 1, [])"); err != nil {
 		t.Fatalf("store the earlier release's snapshot rows: %v", err)
 	}
-	store.Migrate(t)
+	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), treeFactsVersion); err != nil {
+		t.Fatalf("apply the migrations before %d: %v", treeFactsVersion, err)
+	}
 	store.GrantReaders(t)
 	const copied = "SELECT groupArray((project_key, visibility, event_id, is_snapshot, source_rank)) FROM " +
 		"(SELECT * FROM events.project_visibility_ranked FINAL WHERE project_key IN ('VP', 'PB') ORDER BY project_key)"
@@ -915,4 +917,5 @@ func TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot(t *testing.T) 
 	if got := shown("PB"); got != "0" {
 		t.Errorf("control: with no stored row copied, legion_reader reads %s issues of PB, want 0", got)
 	}
+	t.Run("TreeFacts", func(t *testing.T) { checkTreeFacts(t, store) })
 }

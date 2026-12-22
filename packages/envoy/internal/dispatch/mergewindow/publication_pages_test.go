@@ -47,7 +47,7 @@ func TestPublicationObservationFollowsShortHistoryPages(t *testing.T) {
 	}
 	e := &Evaluator{GitHub: client}
 	reads := publicationReadBudget{remaining: 4}
-	got, err := e.latestPublication(t.Context(), "o", "r", token, head, appID, &reads)
+	got, err := windowJournal.latestPublication(e, t.Context(), "o", "r", token, head, appID, &reads)
 	if err != nil {
 		t.Fatal(err)
 	}

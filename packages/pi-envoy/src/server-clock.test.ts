@@ -20,13 +20,17 @@ test("a listener reply's Date says how far this machine's clock runs ahead of th
   expect(clock.offset()).toBe(BEHIND);
 });
 
-test("a reply with no Date, or one that is no time, keeps the last measurement", async () => {
-  const dates = [new Date(NOW + BEHIND).toUTCString(), undefined, "not a date"];
+test.each([
+  ["no Date", undefined],
+  ["an invalid Date", "not a date"],
+] as const)("a reply with %s keeps the last measurement", async (_description, date) => {
   const clock = new ServerClock(() => NOW);
-  const fetch = clock.observing(async () => reply(dates.shift()));
+  const measure = clock.observing(async () => reply(new Date(NOW + BEHIND).toUTCString()));
+  const fetch = clock.observing(async () => reply(date));
 
   expect(clock.offset()).toBeUndefined();
-  for (let each = 0; each < 3; each += 1) await fetch("http://listener/healthz");
-
+  await measure("http://listener/healthz");
+  expect(clock.offset()).toBe(-BEHIND);
+  await fetch("http://listener/healthz");
   expect(clock.offset()).toBe(-BEHIND);
 });

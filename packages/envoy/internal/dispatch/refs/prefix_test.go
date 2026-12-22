@@ -716,9 +716,11 @@ func TestResolvePrefixesHoldsTheScopeChecksOfResolvePrefix(t *testing.T) {
 // comment, an ask and a message of a project's issue, an ask on a project's document, that document
 // and a block of it, latest and pinned, are no candidate for it through ResolvePrefix and
 // ResolvePrefixes alike (requireNoPrefixMatch), and neither are they for a viewer that sees another
-// project. A direct message, which belongs to no project, is read whatever Projects holds. A viewer
-// that sees the project, and the server's own (model.ServerViewer, which the index-time resolver
-// reads with), read each of them.
+// project. A direct message, which belongs to no project, is held to its parties
+// (access.MessageClause): a viewer that is open reads it while it names a party, and one that is
+// not open and is no party - the zero Viewer and a human whose Projects is zero - reads none of it.
+// A viewer that sees the project, and the server's own (model.ServerViewer, which the index-time
+// resolver reads with), read each of them.
 func TestAViewerThatSeesNoProjectReadsNoItemOfOne(t *testing.T) {
 	t.Parallel()
 	tx := prefixFixture(t)
@@ -757,16 +759,21 @@ func TestAViewerThatSeesNoProjectReadsNoItemOfOne(t *testing.T) {
 		{"block", Scope{Document: handbook}, "5e7b1000", "5e7b10000"},
 		{"block", Scope{Document: handbook, Version: 1}, "5e8b1000", "5e8b10000"},
 	}
-	for name, viewer := range map[string]Viewer{
-		"the zero Viewer":                    {},
-		"a human whose Projects is zero":     {Human: true},
-		"a viewer that sees another project": seeingProjects("WEB"),
+	for name, view := range map[string]struct {
+		viewer Viewer
+		direct bool
+	}{
+		"the zero Viewer":                    {Viewer{}, false},
+		"a human whose Projects is zero":     {Viewer{Human: true}, false},
+		"a viewer that sees another project": {seeingProjects("WEB"), true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, item := range items {
-				requireNoPrefixMatch(t, tx, item.kind, item.scope, item.prefix, viewer)
+				requireNoPrefixMatch(t, tx, item.kind, item.scope, item.prefix, view.viewer)
 			}
-			if got := resolvedPrefix(t, tx, "message", Scope{}, "5e600000", viewer); got.ID != direct {
+			if !view.direct {
+				requireNoPrefixMatch(t, tx, "message", Scope{}, "5e600000", view.viewer)
+			} else if got := resolvedPrefix(t, tx, "message", Scope{}, "5e600000", view.viewer); got.ID != direct {
 				t.Errorf("the direct message = %#v, want %s", got, direct)
 			}
 		})

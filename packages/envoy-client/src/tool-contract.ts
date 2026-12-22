@@ -326,7 +326,7 @@ export const envoyToolSpecs = [
   {
     name: "envoy_whoami",
     description:
-      "Returns this session's Envoy identity: session ID, machine ID, port, and directory. session_id is the address a reply reaches. Where a host runs a task subagent inside its parent's process, such a subagent registers no Envoy session of its own, so its session_id is the parent session that spawned it and the result says so.",
+      "Return this session's Envoy address, machine ID, and directory. Send direct messages to the value of session_id.",
     arguments: () => ({}),
     operation: EnvoyToolOperation.whoami,
   },

@@ -78,3 +78,22 @@ func CurrentBlockText(ctx context.Context, q store.Queryer, artifactID, blockID 
 	}
 	return *current, nil
 }
+
+// RecordedBlockTextAt reads the text indexed at exactly version, not text carried forward from
+// an earlier version. It returns "" when the document version or its indexed text is missing.
+// An indexing pass can record a block's text at a version it did not index in full.
+func RecordedBlockTextAt(ctx context.Context, q store.Queryer, artifactID, blockID string, version int) (string, error) {
+	if version <= 0 || version > math.MaxInt32 {
+		return "", nil
+	}
+	var text string
+	if err := q.QueryRow(ctx, `
+		select coalesce((
+			select text from document_block_texts where artifact_id = $1 and block_id = $2 and version = $3
+			  and exists (select 1 from artifact_versions where artifact_id = $1 and number = $3)
+		), '')
+	`, artifactID, blockID, version).Scan(&text); err != nil {
+		return "", fmt.Errorf("read recorded text of block %q of %s at version %d: %w", blockID, artifactID, version, err)
+	}
+	return text, nil
+}

@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func testAppKey(t *testing.T) (*rsa.PrivateKey, string) {
@@ -1319,9 +1320,10 @@ func TestTokensDeduplicatesConcurrentRequests(t *testing.T) {
 			results <- lease
 		}()
 	}
-	<-exchangeStarted
+	testwait.Receive(t, "the token exchange to start", exchangeStarted)
 	close(releaseExchange)
-	first, second := <-results, <-results
+	first := testwait.Receive(t, "the first lease", results)
+	second := testwait.Receive(t, "the second lease", results)
 	select {
 	case err := <-errs:
 		t.Fatalf("Token: %v", err)
@@ -2495,7 +2497,7 @@ func TestOverlappingInstallationReadsOfOneAppShareOneRead(t *testing.T) {
 		answers <- owners
 	}
 	go read()
-	<-reading
+	testwait.Receive(t, "the first installation read to reach GitHub", reading)
 	// The second caller joins while the first is still inside GitHub's answer. Were it not
 	// sharing that read, its own request would reach the handler here and count a second read,
 	// since the first is held until release is closed.
@@ -2503,7 +2505,7 @@ func TestOverlappingInstallationReadsOfOneAppShareOneRead(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	close(release)
 	for range 2 {
-		if owners := <-answers; !slices.Equal(owners, []string{"acme"}) {
+		if owners := testwait.Receive(t, "an overlapping read's owners", answers); !slices.Equal(owners, []string{"acme"}) {
 			t.Fatalf("the owners read = %v, want acme", owners)
 		}
 	}

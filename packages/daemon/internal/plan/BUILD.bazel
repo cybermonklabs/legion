@@ -16,6 +16,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/dispatch/blockref",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/redact",
         "//packages/envoy/steprecord",

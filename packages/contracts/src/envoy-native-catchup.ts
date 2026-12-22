@@ -5,6 +5,8 @@ import {
   JSON_SEQUENCE_MAX,
   type NativeFrame,
   ROLE_GAP_KINDS,
+  ROLE_SERVICE_FRAME_MAX_BYTES,
+  STORED_READ_PAGE_MAX_ITEMS,
   storedReadPageBudgetBytes,
 } from "./envoy-native-frames";
 import { RecordReader, readBody } from "./envoy-native-record-reader";
@@ -35,9 +37,11 @@ import { isRandomId, RANDOM_ID_HEX_LENGTH, wholeNumberText } from "./envoy-nativ
  * two pieces; nothing here declares them.
  *
  * The ordered role catch-up is the read with which a role holder fills the gap before a role copy
- * whose predecessor is above its position: a request on `roleCatchupSubject`, catch-up frames of
- * that request in one chain, which `buildServiceFrame` makes, and an answer that names its last
- * frame's sequence and carries gap evidence, each gap as a gap with its gap digest.
+ * whose predecessor is above its position: a request on `roleCatchupSubject`,
+ * `envoy.roles.v1.catchup.session.<sid>.<ctx>`, the role service's request subject, which bounds
+ * its page by a count of frames and of bytes; catch-up frames of that request in one chain, which
+ * `buildServiceFrame` makes; and an answer that names its last frame's sequence, the last of the
+ * page, and carries gap evidence at or below it, each gap as a gap with its gap digest.
  *
  * The requests and answers are JSON in the rules of the context records: one object with no white
  * space and its fields in the order each encoder writes them, `v` (CATCHUP_FORM_VERSION) first; a
@@ -128,6 +132,11 @@ export interface RoleCatchupRequest {
   readonly role: string;
   /** The requested position: the read returns the role mailbox's copies above it. */
   readonly position: bigint;
+  /** The page's bounds, both required: the most frames, from 1 to STORED_READ_PAGE_MAX_ITEMS, the
+   *  operation-scoped stored read's page, and the most bytes, from ROLE_SERVICE_FRAME_MAX_BYTES,
+   *  which admits one frame, to JSON_SEQUENCE_MAX. */
+  readonly max_frames: number;
+  readonly max_bytes: number;
 }
 
 /** An ordered role catch-up's answer. */
@@ -135,12 +144,14 @@ export interface RoleCatchupAnswer {
   readonly request: string;
   /** The identity of the mailbox stream the service read, which each gap digest hashes. */
   readonly mailbox_stream_id: string;
-  /** The sequence of the read's last frame, or the requested position where it sent none. */
+  /** The sequence of the read's last frame, the last of the page the request's bounds allow, or
+   *  the requested position where it sent none. */
   readonly last_seq: bigint;
-  /** The read's gap evidence, at or below the requested position included, each a gap of
-   *  ROLE_GAP_KINDS with its gap digest and no field a reader could take for a handled message: a
-   *  scalar gap names its covered sequence, and a retention descriptor's gap its interval (`from`,
-   *  `through`] and its range digest. An encoder writes no digest; the decoder computes each. */
+  /** The read's gap evidence, at or below `last_seq`, at or below the requested position
+   *  included, each a gap of ROLE_GAP_KINDS with its gap digest and no field a reader could take
+   *  for a handled message: a scalar gap names its covered sequence, and a retention descriptor's
+   *  gap its interval (`from`, `through`] and its range digest. An encoder writes no digest; the
+   *  decoder computes each. */
   readonly gaps: readonly FrameGap[];
 }
 
@@ -155,7 +166,15 @@ const ROLE_CATCHUP_ANSWER = "role catch-up answer";
 const ENTRY_FIELDS = ["session", "last_seq"] as const;
 const INHERITED_READ_REQUEST_FIELDS = ["v", "request", PROGRESS_REPORT_FIELD, "from"] as const;
 const INHERITED_READ_ANSWER_FIELDS = ["v", "request", "covered", "next"] as const;
-const ROLE_CATCHUP_REQUEST_FIELDS = ["v", "request", "project", "role", "position"] as const;
+const ROLE_CATCHUP_REQUEST_FIELDS = [
+  "v",
+  "request",
+  "project",
+  "role",
+  "position",
+  "max_frames",
+  "max_bytes",
+] as const;
 const ROLE_CATCHUP_ANSWER_FIELDS = [
   "v",
   "request",
@@ -400,7 +419,8 @@ export function acceptFrameMailbox(frame: NativeFrame, context: FrameAcceptanceC
 }
 
 /** Decodes an ordered role catch-up request. It refuses a project that is neither a project key
- *  nor NO_PROJECT, and a role that is not one subject token, as `roleMailboxSubject` does. */
+ *  nor NO_PROJECT, a role that is not one subject token, as `roleMailboxSubject` does, and a
+ *  request that lacks either page bound or holds one outside its range. */
 export function decodeRoleCatchupRequest(body: string | Uint8Array): RoleCatchupRequest {
   const reader = RecordReader.parse(ROLE_CATCHUP_REQUEST, body).keys(ROLE_CATCHUP_REQUEST_FIELDS);
   reader.version(CATCHUP_FORM_VERSION);
@@ -412,27 +432,41 @@ export function decodeRoleCatchupRequest(body: string | Uint8Array): RoleCatchup
   } catch (error) {
     reader.fail(`names no role mailbox: ${(error as Error).message}`);
   }
-  return { request, project, role, position: BigInt(reader.integer("position")) };
+  return {
+    request,
+    project,
+    role,
+    position: BigInt(reader.integer("position")),
+    max_frames: reader.integer("max_frames", STORED_READ_PAGE_MAX_ITEMS, 1),
+    max_bytes: reader.integer("max_bytes", JSON_SEQUENCE_MAX, ROLE_SERVICE_FRAME_MAX_BYTES),
+  };
 }
 
-/** Writes an ordered role catch-up request, fields in this order: `v`, `request`, `project`, `role`
- *  and `position`, the bytes `native.EncodeRoleCatchupRequest` writes, refusing what
- *  `decodeRoleCatchupRequest` refuses. It goes on `roleCatchupSubject` of the context that sends
- *  it. */
+/** Writes an ordered role catch-up request, fields in this order: `v`, `request`, `project`,
+ *  `role`, `position`, `max_frames` and `max_bytes`, the bytes `native.EncodeRoleCatchupRequest`
+ *  writes, refusing what `decodeRoleCatchupRequest` refuses. It goes on `roleCatchupSubject` of the
+ *  context that sends it. */
 export function encodeRoleCatchupRequest(request: RoleCatchupRequest): string {
-  const text = `{"v":${CATCHUP_FORM_VERSION},"request":${jsonText(request.request)},"project":${jsonText(request.project)},"role":${jsonText(request.role)},"position":${seqText(request.position)}}`;
+  const text = `{"v":${CATCHUP_FORM_VERSION},"request":${jsonText(request.request)},"project":${jsonText(request.project)},"role":${jsonText(request.role)},"position":${seqText(request.position)},"max_frames":${wholeNumberText(request.max_frames, JSON_SEQUENCE_MAX)},"max_bytes":${wholeNumberText(request.max_bytes, JSON_SEQUENCE_MAX)}}`;
   decodeRoleCatchupRequest(text);
   return text;
 }
 
-/** One gap of a role catch-up answer: a scalar gap `{kind, covered_seq}` of a covered sequence of
- *  at least 1, or a retention descriptor's gap `{kind, from, through}`, its kind `retention` and
- *  0 ≤ `from` < `through`, each with its digest over the role mailbox and the stream identity. */
-function readRoleGap(gap: RecordReader, subject: string, streamId: string): FrameGap {
+/** One gap of a role catch-up answer: a scalar gap `{kind, covered_seq}` of a covered sequence
+ *  from 1 to `lastSeq`, or a retention descriptor's gap `{kind, from, through}`, its kind
+ *  `retention` and 0 ≤ `from` < `through` ≤ `lastSeq`, each with its digest over the role mailbox
+ *  and the stream identity. */
+function readRoleGap(
+  gap: RecordReader,
+  subject: string,
+  streamId: string,
+  lastSeq: bigint
+): FrameGap {
   const kind = gap.oneOf("kind", ROLE_GAP_KINDS);
   if (!gap.has("from") && !gap.has("through")) {
     gap.keys(SCALAR_GAP_FIELDS);
     const covered = BigInt(gap.integer("covered_seq", JSON_SEQUENCE_MAX, 1));
+    if (covered > lastSeq) gap.fail(`covered_seq ${covered} is above last_seq ${lastSeq}`);
     return {
       kind,
       form: "scalar",
@@ -445,6 +479,7 @@ function readRoleGap(gap: RecordReader, subject: string, streamId: string): Fram
   const through = BigInt(gap.integer("through"));
   if (kind !== "retention") gap.fail(`a ${kind} gap has no range form`);
   if (from >= through) gap.fail(`the interval (${from}, ${through}] is empty`);
+  if (through > lastSeq) gap.fail(`through ${through} is above last_seq ${lastSeq}`);
   return {
     kind,
     form: "range",
@@ -456,10 +491,11 @@ function readRoleGap(gap: RecordReader, subject: string, streamId: string): Fram
 
 /**
  * Decodes an ordered role catch-up's answer to `request`, the pending request it answers. It
- * refuses an answer naming another request id, a `last_seq` below the requested position, and a
- * gap that is not one of `readRoleGap`'s forms. Each gap decodes as a gap of its kind: a gap at or
- * below the requested position is gap evidence like any other, and a retention descriptor's gap
- * is the range form with the range digest `gapRangeDigest` computes, never a scalar gap.
+ * refuses an answer naming another request id, a `last_seq` below the requested position, a gap
+ * above `last_seq`, and a gap that is not one of `readRoleGap`'s forms. Each gap decodes as a gap
+ * of its kind: a gap at or below the requested position is gap evidence like any other, and a
+ * retention descriptor's gap is the range form with the range digest `gapRangeDigest` computes,
+ * never a scalar gap.
  */
 export function decodeRoleCatchupAnswer(
   body: string | Uint8Array,
@@ -477,7 +513,12 @@ export function decodeRoleCatchupAnswer(
   const gaps = reader
     .array("gaps")
     .map((gap, i) =>
-      readRoleGap(RecordReader.of(`${ROLE_CATCHUP_ANSWER} gap ${i}`, gap), subject, streamId)
+      readRoleGap(
+        RecordReader.of(`${ROLE_CATCHUP_ANSWER} gap ${i}`, gap),
+        subject,
+        streamId,
+        lastSeq
+      )
     );
   return { request: request.request, mailbox_stream_id: streamId, last_seq: lastSeq, gaps };
 }

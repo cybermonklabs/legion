@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "heavybodies",
@@ -6,13 +6,6 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = ["//packages/envoy/internal/contracts"],
-)
-
-go_test(
-    name = "heavybodies_test",
-    srcs = ["digests_test.go"],
-    data = glob(["testdata/**"]),
-    embed = [":heavybodies"],
 )
 
 # The digest table e2e/__tests__/heavy-bodies-digests.test.ts of //packages/dispatch reads.

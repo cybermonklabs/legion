@@ -28,7 +28,7 @@ type nativeAnswerTransport struct {
 }
 
 func (f nativeAnswerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	if request.URL.Path != "/graphql" {
+	if !strings.HasSuffix(request.URL.Path, "/graphql") {
 		return http.DefaultTransport.RoundTrip(request)
 	}
 	if f.err != nil {
@@ -103,7 +103,7 @@ func TestNativeReceiptClientRetainsAnswersAndAttemptCounts(t *testing.T) {
 				token = "ghu_user_invented"
 				as = UserCredential(token, 77)
 			}
-			body, status, header, err := client.graphQLAs(ctx, as, "query { rateLimit { cost } }", nil, responseLimit)
+			body, status, header, _, err := client.graphQLAs(ctx, as, "query { rateLimit { cost } }", nil, responseLimit, GraphQLTargeted)
 			if row.transport.bodyError && (!errors.Is(err, errNativeBodyTransfer) || string(body) != row.transport.body ||
 				status != max(row.transport.status, http.StatusOK) || header.Get("X-RateLimit-Resource") != "graphql") {
 				t.Fatalf("received priced body or its error was lost: body %q, status %d, header %v, error %v", body, status, header, err)
@@ -179,7 +179,7 @@ func TestNativeRESTReceiptAndObserverPrecedeBodyReads(t *testing.T) {
 			var calls RequestCounter
 			read := false
 			transport := restTransport(func(request *http.Request) (*http.Response, error) {
-				if request.URL.Path != "/repos/acme/widgets/pulls/1" {
+				if !strings.HasSuffix(request.URL.Path, "/repos/acme/widgets/pulls/1") {
 					return http.DefaultTransport.RoundTrip(request)
 				}
 				body := &nativeCheckingBody{ReadCloser: io.NopCloser(strings.NewReader(`{"id":1}`)), check: func() {
@@ -216,7 +216,7 @@ func TestNativeRESTReceiptAndObserverPrecedeBodyReads(t *testing.T) {
 type tokenAnswerTransport struct{ userToken string }
 
 func (f tokenAnswerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	if request.URL.Path != "/graphql" {
+	if !strings.HasSuffix(request.URL.Path, "/graphql") {
 		return http.DefaultTransport.RoundTrip(request)
 	}
 	body := `{"data":{"rateLimit":{"cost":7},"repository":null}}`

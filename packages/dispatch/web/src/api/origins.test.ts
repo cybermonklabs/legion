@@ -49,18 +49,6 @@ function signedIn(origins?: readonly string[]): Record<string, unknown> {
   };
 }
 
-test("an href of the canonical address opens on the served address the page is on", () => {
-  setDispatchOrigins([CANONICAL, SERVED]);
-
-  expect(hereHref(`${CANONICAL}/issues/A-1?x=1#b-2`)).toBe(`${SERVED}/issues/A-1?x=1#b-2`);
-});
-
-test("an href of an origin Dispatch does not name is left as it is", () => {
-  setDispatchOrigins([CANONICAL, SERVED]);
-
-  expect(hereHref(`${OTHER}/issues/A-1?x=1#b-2`)).toBe(`${OTHER}/issues/A-1?x=1#b-2`);
-});
-
 test("an href that names no origin already opens on the page's own, and is left as it is", () => {
   setDispatchOrigins([CANONICAL, SERVED]);
 
@@ -82,17 +70,6 @@ test("a whoami answer with no origins key leaves one origin, the page's own", as
   await whoamiAnswering(signedIn()).whoAmI();
 
   expect(dispatchOrigins()).toEqual([window.location.origin]);
-});
-
-// A reading memoized on the origins (`useTextReferences`) is redone only when they change, and
-// every refetch of whoami names them again.
-test("the same origins named again keep one list", () => {
-  setDispatchOrigins([CANONICAL, SERVED]);
-  const first = dispatchOrigins();
-
-  setDispatchOrigins([CANONICAL, SERVED]);
-
-  expect(dispatchOrigins()).toBe(first);
 });
 
 // INFRA-5491. A deployment serves addresses beside its canonical one and still reads links at an

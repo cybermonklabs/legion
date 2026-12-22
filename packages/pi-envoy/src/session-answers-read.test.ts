@@ -171,31 +171,40 @@ test("an edit fits the update when the unchanged item no longer takes up space",
     () => NOW
   );
   const session = {};
-  const placed = listMessage(renderSessionAnswers(items, { now: NOW }).text);
-  expect(await withSessionAnswers([skill, ask], requestOf(read, noBranch, session))).toEqual([
-    skill,
-    ask,
-    placed,
-  ]);
-  expect(JSON.stringify(placed)).toContain("Ship it.");
+  const initial = await withSessionAnswers([skill, ask], requestOf(read, noBranch, session));
+  expect(initial).toHaveLength(3);
+  expect(initial?.slice(0, 2)).toEqual([skill, ask]);
+  const placed = initial?.at(-1);
+  expect(placed).toMatchObject({
+    role: "user",
+    content: expect.arrayContaining([
+      expect.objectContaining({ text: expect.stringContaining("Ship it.") }),
+    ]),
+  });
   const edited = {
     ...shipIt,
     edited_at: new Date(NOW - 1_800_000).toISOString(),
     text: `Do not ship. ${"y".repeat(5_500)}`,
   };
   items = [newer, edited];
-  const appended = updateMessage(renderSessionAnswers([edited], { now: NOW }).text);
-  expect(JSON.stringify(appended)).toContain("Do not ship.");
-  expect(JSON.stringify(appended)).not.toContain(newer.text);
-  const turn = [skill, ask, readCall, readResult];
-  expect(await withSessionAnswers([...turn], requestOf(read, noBranch, session))).toEqual([
-    skill,
-    ask,
-    placed,
-    readCall,
-    readResult,
-    appended,
-  ]);
+  const updated = await withSessionAnswers(
+    [skill, ask, readCall, readResult],
+    requestOf(read, noBranch, session)
+  );
+  expect(updated?.slice(0, -1)).toEqual([skill, ask, placed, readCall, readResult]);
+  const delta = updated?.at(-1);
+  expect(delta).toMatchObject({
+    role: "user",
+    content: [
+      { type: "text", text: expect.stringContaining(edited.text) },
+      { type: "text", text: expect.stringContaining("other earlier items remain current") },
+    ],
+  });
+  expect(delta).not.toMatchObject({
+    content: expect.arrayContaining([
+      expect.objectContaining({ text: expect.stringContaining("x".repeat(40)) }),
+    ]),
+  });
 });
 
 test.each([
@@ -451,24 +460,40 @@ test("an edit to a never-shown oversized comment appends an update even though t
     () => NOW
   );
   const session = {};
-  const placed = listMessage(renderSessionAnswers(items, { now: NOW }).text);
-  await withSessionAnswers([skill, ask], requestOf(read, noBranch, session));
+  const initial = await withSessionAnswers([skill, ask], requestOf(read, noBranch, session));
+  expect(initial).toHaveLength(3);
+  expect(initial?.slice(0, 2)).toEqual([skill, ask]);
+  const placed = initial?.at(-1);
+  expect(placed).toMatchObject({
+    role: "user",
+    content: expect.arrayContaining([
+      expect.objectContaining({ text: expect.stringContaining("1 older item left out") }),
+    ]),
+  });
   const edited = {
     ...first,
     edited_at: new Date(NOW - 1_800_000).toISOString(),
     text: "v".repeat(9_000),
   };
   items = [edited];
-  expect(listMessage(renderSessionAnswers(items, { now: NOW }).text)).toEqual(placed);
-  const turn = [skill, ask, readCall, readResult];
-  expect(await withSessionAnswers([...turn], requestOf(read, noBranch, session))).toEqual([
-    skill,
-    ask,
-    placed,
-    readCall,
-    readResult,
-    updateMessage(renderSessionAnswers(items, { now: NOW }).text),
-  ]);
+  const updated = await withSessionAnswers(
+    [skill, ask, readCall, readResult],
+    requestOf(read, noBranch, session)
+  );
+  expect(updated?.slice(0, -1)).toEqual([skill, ask, placed, readCall, readResult]);
+  const delta = updated?.at(-1);
+  expect(delta).toMatchObject({
+    role: "user",
+    content: [
+      { type: "text", text: expect.stringContaining("1 older item left out") },
+      { type: "text", text: expect.stringContaining("other earlier items remain current") },
+    ],
+  });
+  expect(delta).not.toMatchObject({
+    content: expect.arrayContaining([
+      expect.objectContaining({ text: expect.stringContaining("v".repeat(40)) }),
+    ]),
+  });
 });
 
 test("a retracted answer is named without repeating an unchanged message", async () => {

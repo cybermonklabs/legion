@@ -71,7 +71,7 @@ func TestAStepOfATaskOnItsOwnBranchStartsInAPodOfAnEarlierImage(t *testing.T) {
 		pending := machine.Claim().Pending
 		return pending != nil && pending.Branch == branch
 	})
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	delivery := machine.Claim().Pending.ID
 	conn := fake.NewConn()
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)

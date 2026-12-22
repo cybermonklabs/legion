@@ -379,7 +379,7 @@ func (r *fleetRig) handle(issue string, role claim.Role, ev supervise.Event) {
 // has returned.
 func (r *fleetRig) sent(issue string, role claim.Role) {
 	r.t.Helper()
-	r.machineOf(issue, role).Wait()
+	testwait.Returns(r.t, "the machine of "+issue+"'s "+string(role)+" to end its decisions in flight", r.machineOf(issue, role).Wait)
 }
 
 func (r *fleetRig) machineOf(issue string, role claim.Role) *supervise.Machine {

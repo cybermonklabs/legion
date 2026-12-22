@@ -11,7 +11,7 @@ import "fmt"
 // CommitTies.fault, unitsFault, uncitedFault), or the entry's alone for a member that only an Input
 // holds (Input.check, historyFault), or the reader's alone for one that only a file holds
 // (approvedFileNode.unsetFault, readResults, jobRunFile.unsetFault). Each member has one of four
-// marks, and a test fails for a member with none (TestEachMemberOfAnInputHasAMark):
+// marks:
 //
 //   - input:"nonzero": its zero value is no value of the format, so the validation of its type
 //     refuses it, and a file that leaves it out is refused too, as its zero value. A nonzero

@@ -4,7 +4,7 @@ import type { Artifact } from "../../../api/types";
 import type { NodeChip, TreeNode } from "../issue-tree";
 import { BLOCK_ATTRIBUTE_LABELS, type NodeType } from "../page-words";
 import { blockNodeId } from "../statement-rules";
-import { type PlanEntry, planChart, planOrder, writtenOrder } from "./plan-order";
+import { needsChip, type PlanEntry, planChart, planOrder, writtenOrder } from "./plan-order";
 
 /**
  * The plan's order, read off the edges today's model holds.
@@ -34,7 +34,11 @@ function chip(ref: string, name = ""): NodeChip {
 /** The chip the tree draws for one `needs` pointer of a task's block (`tree-drafts.ts`'s
  *  `placeBlocks`): the target's name under the attribute's own word. */
 function need(blockId: string): NodeChip {
-  return { ...chip(taskRef(blockId), blockId), label: BLOCK_ATTRIBUTE_LABELS.needs };
+  return { ...unboundNeed(taskRef(blockId), blockId), localNeedId: blockNodeId(PLAN, blockId) };
+}
+
+function unboundNeed(reference: string, name = "build"): NodeChip {
+  return { ...chip(reference, name), label: BLOCK_ATTRIBUTE_LABELS.needs };
 }
 
 /** One plan task, by its block id, with the block ids of the tasks it needs. */
@@ -156,6 +160,69 @@ test("a task whose needs names a task the plan does not hold waits on nothing", 
   // plan gave it, and the task it does need still stands before it.
   const entries = planOrder([task("t2", ["t9"]), task("t3", ["t1", "t9"]), task("t1")]);
   expect(drawn(entries)).toEqual(["t2", "t1", "t3"]);
+});
+
+test("a foreign need does not order the task after a local task with the same block id", () => {
+  const foreign = unboundNeed("dispatch://CORE-2/artifact/plan-md#b-build");
+  const consumer: TreeNode = { ...task("consume"), chips: [foreign] };
+  const entries = planOrder([consumer, task("build")]);
+  expect(drawn(entries)).toEqual(["consume", "build"]);
+  expect(planChart(entries).rows).toEqual([
+    { kind: "bar", task: consumer, needs: [], start: 0 },
+    { kind: "bar", task: task("build"), needs: [], start: 0 },
+  ]);
+});
+
+test("a task can need a foreign task with the same block id without cycling", () => {
+  const foreign = unboundNeed("dispatch://CORE-2/artifact/plan-md#b-build");
+  expect(drawn(planOrder([{ ...task("build"), chips: [foreign] }]))).toEqual(["build"]);
+});
+
+test("a need into another document of the issue does not point to a local task", () => {
+  const other = unboundNeed("dispatch://CORE-1/artifact/notes-md#b-build");
+  const consumer: TreeNode = { ...task("consume"), chips: [other] };
+  const entries = planOrder([consumer, task("build")]);
+  expect(drawn(entries)).toEqual(["consume", "build"]);
+  expect(planChart(entries).rows).toEqual([
+    { kind: "bar", task: consumer, needs: [], start: 0 },
+    { kind: "bar", task: task("build"), needs: [], start: 0 },
+  ]);
+  expect(drawn(planOrder([{ ...task("build"), chips: [other] }]))).toEqual(["build"]);
+});
+
+test("a spec pointer names its primary document, not a plan task in another document", () => {
+  const specSlug = "primary-md";
+  const primaryTask = (id: string): TreeNode => ({
+    ...task(id),
+    id: blockNodeId(specSlug, id),
+    reference: `dispatch://CORE-1/spec#b-${id}`,
+  });
+  const specNeed = unboundNeed("dispatch://CORE-1/spec#b-build");
+  const localTarget = task("build");
+  const specTarget = primaryTask("build");
+  const localTask = { ...task("consume"), chips: [specNeed] };
+  const resolved = { ...specNeed, localNeedId: specTarget.id };
+  const specTask = { ...primaryTask("consume"), chips: [resolved] };
+  expect(drawn(planOrder([localTask, localTarget]))).toEqual(["consume", "build"]);
+  const ordered = planOrder([specTask, specTarget]);
+  expect(drawn(ordered)).toEqual(["build", "consume"]);
+  expect(planChart(ordered).rows.at(-1)).toEqual({
+    kind: "bar",
+    needs: [specTarget],
+    start: 1,
+    task: specTask,
+  });
+  expect(needsChip(specTask, specTarget)).toBe(resolved);
+});
+
+test("a need chip names only a task in its own issue and document", () => {
+  const needed = task("build");
+  const local = need("build");
+  const other = unboundNeed("dispatch://CORE-1/artifact/notes-md#b-build");
+  const foreign = unboundNeed("dispatch://CORE-2/artifact/plan-md#b-build");
+  const consumer: TreeNode = { ...task("consume"), chips: [foreign, other] };
+  expect(needsChip(consumer, needed)).toBeUndefined();
+  expect(needsChip({ ...consumer, chips: [foreign, other, local] }, needed)).toBe(local);
 });
 
 test("a chip that is no needs pointer is no need, whatever it names", () => {

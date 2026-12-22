@@ -15,14 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func documentPathOf(route apiRoute) projectPath {
+// documentRowOf is the one document a route's path names: by its id (projectPathArtifact), or as
+// the target of a mark (projectPathMarkedDocument).
+func documentRowOf(route apiRoute) projectPath {
 	switch {
 	case route.IDs != nil && route.IDs.Kind == "artifact", holdsSegments(route.Pattern, "/artifacts/{id}"):
 		return projectPathArtifact
-	case holdsSegments(route.Pattern, "/issues/{key}/artifacts"):
-		return projectPathIssue
-	case holdsSegments(route.Pattern, "/projects/{key}/artifacts"):
-		return projectPathProject
 	case holdsSegments(route.Pattern, "/marks/{kind}/{id}"):
 		return projectPathMarkedDocument
 	}
@@ -33,30 +31,26 @@ func holdsSegments(pattern, part string) bool {
 	return strings.Contains(pattern+"/", part+"/")
 }
 
-// withinSeenDocument holds the document a route's path names to the projects its caller reads
-// (readsDocumentProjectOf), which is the hidden-document rule: a document of a project the caller
-// does not read now answers as a document that does not exist, and on a route that names it by its
-// id exactly so - the status, every byte of the body and every header - by construction. Such a
-// route, whose handler reads the document by the id its path names (readsDocumentByID), reaches its
-// handler for a hidden document too, marked with that document's id (markedByID), and the
-// handler's read of the document by its id answers the marked id as an id no document has
-// (loadArtifactRowByID): so every refusal the handler makes before that read, of the credential,
-// the body or the input, is the one a missing id gets, and the 404 is the missing id's own. Every
-// other route is refused here as documents that do not exist are answered (missingDocumentAnswer):
-// a path that names the document by its issue's or its project's key, which the handlers read
-// through the issue's or the project's loaders and no read by id, so a refusal of its input that a
-// handler makes before that read can still tell a missing key from a hidden one, as for every read
-// of a private project's issue by its key; and a test hook's live room, which its handler reads in
-// this process's memory and not as a stored document. The layers outside keep to the rule too: a
-// short id names no item of a project the caller does not read (resolveIDPrefixes), and a
-// project-scoped write that names a hidden document by its id is refused as one that resolves to
-// nothing (withinProjectScope).
+// withinSeenDocument holds a route the sight gate admits every full member to while no statement
+// holds its rows (sightUntilPrivate) and whose path names one document (documentRowOf) - a person's
+// read state of a document and a mark of one - to the projects its caller reads
+// (readsDocumentProjectOf). A document of a project the caller does not read now answers exactly as
+// a document that does not exist - the status, every byte of the body and every header - by
+// construction: the route, whose handler reads the document by the id its path names
+// (readsDocumentByID), reaches its handler for a hidden document too, marked with that document's id
+// (markedByID), and the handler's read of the document by its id answers the marked id as an id no
+// document has (loadArtifactRowByID), so every refusal the handler makes before that read, of the
+// credential, the body or the input, is the one a missing id gets, and the 404 is the missing id's
+// own. Every other route whose path names a document is sightPath on that document's row, where the
+// gate is the document's one rule and answers a hidden document and a missing one alike before any
+// key is claimed or any body decoded; the census of every route that names a document
+// (documentCheckFaults) holds the table to that.
 func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	of := documentPathOf(route)
-	resolve, named := s.resolverOf(of)
-	if !named {
+	of := documentRowOf(route)
+	if route.Sight != sightUntilPrivate || of == projectPathNone {
 		return handler
 	}
+	resolve, _ := s.resolverOf(of)
 	hidden := s.hiddenDocumentAnswer(route, of, handler)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r, ok := s.readsDocumentProjectOf(w, r, resolve, hidden); ok {
@@ -68,10 +62,10 @@ func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) ht
 // hiddenDocumentAnswer is what route answers a request withinSeenDocument finds naming a document
 // of a project its caller does not read: for a route whose handler reads the document by its id
 // (readsDocumentByID), the handler, with the request marked, or where the mark cannot read the
-// path's {id}, the answer of documents that do not exist, so the check fails closed (markedByID);
-// for every other route, the answer of documents that do not exist (missingDocumentAnswer).
+// path's {id}, the answer of a document that does not exist, so the check fails closed (markedByID);
+// for any other, the answer of a document that does not exist (missingDocumentAnswer).
 func (s *server) hiddenDocumentAnswer(route apiRoute, of projectPath, handler http.HandlerFunc) http.HandlerFunc {
-	missing := s.missingDocumentAnswer(route, of)
+	missing := s.missingDocumentAnswer(route)
 	if !readsDocumentByID(route, of) {
 		return missing
 	}
@@ -87,53 +81,21 @@ func readsDocumentByID(route apiRoute, of projectPath) bool {
 	return of == projectPathMarkedDocument || of == projectPathArtifact && route.IDs != nil && route.IDs.Kind == "artifact"
 }
 
-// missingDocumentAnswer writes what route answers documents that do not exist, from the caller's
-// own spelling of the path: for an artifact or a document's mark named by its id, which its handler
-// reads by that id (readsDocumentByID) and a test hook's live room reads in memory, the 404 the
-// route gives an id that names none (idRoute.NotFound, else ARTIFACT_NOT_FOUND), in the route's
-// own words where it declares them (idRoute.NotFoundMessage), so the by-id text read answers
-// ARTIFACT_TEXT_NOT_FOUND in a removed document's words; a document named by its slug, the refusal
-// of a slug its issue or its project holds no document under (documentReferenceError), but for the
-// pre-mortem conversion, which refuses an issue no row holds in its own words (ConvertPremortem);
-// the documents of an issue or of a project, the 404 of an issue or a project that does not exist,
-// but for the /api/v1 list of an issue's documents, which answers an issue that does not exist an
-// empty list. The answer is chosen from the route's facts at mount, so the closure holds no
-// apiRoute.
-func (s *server) missingDocumentAnswer(route apiRoute, of projectPath) http.HandlerFunc {
-	var missing func(*http.Request) error
-	switch {
-	case of == projectPathArtifact, of == projectPathMarkedDocument:
-		code, message := apicode.ArtifactNotFound, "artifact not found"
-		if route.IDs != nil && !route.IDs.NotFound.IsZero() {
-			code = route.IDs.NotFound
-		}
-		if route.IDs != nil && route.IDs.NotFoundMessage != "" {
-			message = route.IDs.NotFoundMessage
-		}
-		missing = func(*http.Request) error { return errorf(code, "%s", message) }
-	case route.Method+" "+route.Pattern == premortemConvertRoute:
-		missing = func(r *http.Request) error {
-			return errorf(apicode.ArtifactNotFound, "no issue %s holds a document %q", r.PathValue("key"), r.PathValue("slug"))
-		}
-	case strings.Contains(route.Pattern, "{slug}"):
-		version := route.Version
-		missing = func(r *http.Request) error {
-			key := r.PathValue("key")
-			target := artifactTarget{Project: key}
-			if of == projectPathIssue {
-				target = artifactTarget{IssueKey: &key}
-			}
-			return documentReferenceError(version, target, r.PathValue("slug"), nil)
-		}
-	case route.Method+" "+route.Pattern == "GET /api/v1/issues/{key}/artifacts":
-		return func(w http.ResponseWriter, _ *http.Request) { WriteJSON(w, http.StatusOK, []artifactRead{}) }
-	case of == projectPathIssue:
-		missing = func(r *http.Request) error { return errorf(apicode.IssueNotFound, "no issue %s", r.PathValue("key")) }
-	default:
-		missing = func(*http.Request) error { return errProjectNotFound() }
+// missingDocumentAnswer writes what route answers a document that does not exist, named by its id
+// or as a mark's target, the paths withinSeenDocument holds: the 404 the route gives an id that
+// names none (idRoute.NotFound, else ARTIFACT_NOT_FOUND), in the route's own words where it
+// declares them (idRoute.NotFoundMessage). The answer is chosen from the route's facts at mount,
+// so the closure holds no apiRoute.
+func (s *server) missingDocumentAnswer(route apiRoute) http.HandlerFunc {
+	code, message := apicode.ArtifactNotFound, "artifact not found"
+	if route.IDs != nil && !route.IDs.NotFound.IsZero() {
+		code = route.IDs.NotFound
+	}
+	if route.IDs != nil && route.IDs.NotFoundMessage != "" {
+		message = route.IDs.NotFoundMessage
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		s.writeHandlerError(w, r, missing(r))
+		s.writeHandlerError(w, r, errorf(code, "%s", message))
 	}
 }
 
@@ -157,7 +119,9 @@ type documentSocket interface {
 // both refusals. A room the service refuses by its spelling (no id as Dispatch writes it) goes on
 // to the service, which refuses it before it reads anything. A request that reaches this with no
 // credential judged, which the mounted chain never sends, is refused as a credential the socket
-// does not admit, so the service opens no socket the check did not judge.
+// does not admit, so the service opens no socket the check did not judge. What that credential
+// sees was resolved by the sight gate in front of this (documentSocketViewer) and is carried on
+// the request, so an upgrade resolves it once.
 func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		reader, judged := r.Context().Value(documentSocketReaderKey{}).(model.Actor)
@@ -198,10 +162,11 @@ func canonicalUUID(value string) bool {
 }
 
 // callerReads answers whether caller, a request's credential as optionalActor resolves it, reads
-// project now (viewerReads), its viewer read as viewerOf reads it: today's, whatever cut the request
-// reads at.
+// project now (viewerReads), its viewer read as viewerOf reads it (viewerAt): the one the sight
+// gate resolved for the request where it carried one, so a request resolves its caller once, and
+// today's, whatever cut the request reads at.
 func (s *server) callerReads(ctx context.Context, caller model.Actor, project string) (bool, error) {
-	viewer, err := s.viewerOf(ctx, caller)
+	viewer, err := s.viewerAt(ctx, caller)
 	if err != nil {
 		return false, err
 	}

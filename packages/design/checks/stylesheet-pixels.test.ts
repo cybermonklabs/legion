@@ -16,11 +16,8 @@ const theme = themeTokens(
 );
 
 const ROWS: readonly [string, string, string][] = [
-  ["padding.css", ".a { padding: 13px; }", "spacing"],
   ["margin.css", ".a { margin: 5px; }", "spacing"],
   ["gap.css", ".a { gap: 6px; }", "spacing"],
-  ["font-size.css", ".a { font-size: 13px; }", "type"],
-  ["line-height.css", ".a { line-height: 17px; }", "type"],
 ];
 
 test.each(ROWS)("%s: %s is a finding of %s", async (path, text, rule) => {

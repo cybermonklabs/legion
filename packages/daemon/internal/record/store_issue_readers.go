@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func (s *Postgres) Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, error) {
@@ -25,6 +26,9 @@ func (s *Postgres) Issue(ctx context.Context, tx pgx.Tx, key string) (*Issue, er
 }
 
 func (s *Postgres) Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	issues, err := queryIssues(ctx, tx, string(issuesSQL))
 	if err != nil {
 		return nil, fmt.Errorf("list issues: %w", err)
@@ -39,6 +43,9 @@ func (s *Postgres) Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error) {
 // which admission's cap bounds, and never with the done records a project keeps for good; the
 // last comes through the slots, which the cap bounds too.
 func (s *Postgres) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	issues, err := queryIssues(ctx, tx, string(liveIssuesSQL), project)
 	if err != nil {
 		return nil, fmt.Errorf("list the live issues of project %s: %w", project, err)
@@ -50,6 +57,9 @@ func (s *Postgres) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([
 // root that an unfinished issue of its tree still names: the issues the daemon's boot publishes
 // a design-gate verdict for, and the roots whose rows that verdict reads.
 func (s *Postgres) PublicationIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	issues, err := queryIssues(ctx, tx, string(publicationIssuesSQL), project)
 	if err != nil {
 		return nil, fmt.Errorf("list gate publication issues of project %s: %w", project, err)
@@ -93,6 +103,9 @@ func (s *Postgres) IssuesByKey(ctx context.Context, tx pgx.Tx, keys []string) ([
 // only the key and the parent, and the records are read once at the end; `union` is what ends it,
 // since a chain that loops back on itself derives nothing new on its second turn.
 func (s *Postgres) AncestorsOf(ctx context.Context, tx pgx.Tx, project string, keys []string) ([]Issue, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	if len(keys) == 0 {
 		return []Issue{}, nil
 	}
@@ -104,6 +117,9 @@ func (s *Postgres) AncestorsOf(ctx context.Context, tx pgx.Tx, project string, k
 }
 
 func (s *Postgres) QueuedRootsUnder(ctx context.Context, tx pgx.Tx, key string) ([]Issue, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	issues, err := queryIssues(ctx, tx, string(queuedRootsUnderSQL), key)
 	if err != nil {
 		return nil, fmt.Errorf("list the queued roots whose chain holds %s: %w", key, err)
@@ -138,6 +154,9 @@ func queryIssues(ctx context.Context, tx pgx.Tx, query string, args ...any) ([]I
 // column scanIssue scans: the slots join is a derived table whose columns are renamed, so no
 // column of issueColumns is ambiguous.
 func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, string(slottedIssuesSQL), project)
 	if err != nil {
 		return nil, fmt.Errorf("list the slotted issues of project %s: %w", project, err)
@@ -158,6 +177,9 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 }
 
 func (s *Postgres) UnfilledIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	issues, err := queryIssues(ctx, tx, string(unfilledIssuesSQL), project)
 	if err != nil {
 		return nil, fmt.Errorf("list the issues of %s with no repository: %w", project, err)
@@ -166,6 +188,9 @@ func (s *Postgres) UnfilledIssues(ctx context.Context, tx pgx.Tx, project string
 }
 
 func (s *Postgres) UnnamedIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	issues, err := queryIssues(ctx, tx, string(unnamedIssuesSQL), project)
 	if err != nil {
 		return nil, fmt.Errorf("list the issues of %s with no GitHub spelling of their repository: %w", project, err)
@@ -185,6 +210,9 @@ type handedOffRow struct {
 // Its batched queries retain the stored task, run and pull request identities; standing comes from
 // StandingOfTask, never the copy of the issue's phase or hold.
 func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	const what = "in implementing with a recorded handoff and no open or merged pull request"
 	rows, err := tx.Query(ctx, string(handedOffSQL), project, time.Time{})
 	if err != nil {

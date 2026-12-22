@@ -8,6 +8,7 @@ A procedure with no migration page of its own stays under `docs/rollbacks/sectio
 Several migration pages can link to one procedure.
 
 Before pinning an earlier image for a release that names a `blocked_by` cycle, follow the [rollback procedure for queued cycle notices](sections/rolling-back-the-release-that-names-a-blocked-by-cycle.md).
+Before pinning an earlier image for a release that lists overdue merges, follow the [rollback procedure for queued overdue-merge notices](sections/rolling-back-the-release-that-lists-overdue-merges.md).
 
 ## What a new migration adds
 

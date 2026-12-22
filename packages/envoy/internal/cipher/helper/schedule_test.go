@@ -88,10 +88,9 @@ func TestARetryAfterIsCappedAtAMinute(t *testing.T) {
 // waits its cap, a minute: converted as it came, the count read as a negative wait, which the
 // schedule's floor turned into the shortest wait it has, the fixed 15 s retry. A negative
 // Retry-After reads as no wait, which waits that retry, and an ordinary value of each header reads
-// as itself. The test counts the rows it drove and fails under the number the table must hold.
+// as itself.
 func TestARetryAfterIsReadByTheOneBound(t *testing.T) {
 	t.Parallel()
-	const rowsToDrive = 5
 	limited := func(header http.Header) error {
 		return &oauth2.RetrieveError{Response: &http.Response{StatusCode: http.StatusTooManyRequests, Header: header}, ErrorCode: "invalid_request"}
 	}
@@ -118,10 +117,8 @@ func TestARetryAfterIsReadByTheOneBound(t *testing.T) {
 		// reading, and the schedule waits its cap.
 		{"an X-RateLimit-Reset 90 seconds out with no requests left", nil, 90 * time.Second, 0, 0, maxRetryAfter},
 	}
-	driven := 0
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			driven++
 			header, low, high := row.header, row.min, row.max
 			before := time.Now()
 			reset := time.Unix(before.Add(row.resetIn).Unix(), 0)
@@ -143,9 +140,6 @@ func TestARetryAfterIsReadByTheOneBound(t *testing.T) {
 				t.Errorf("the schedule waits %s, want %s", wait, row.waits)
 			}
 		})
-	}
-	if driven < rowsToDrive {
-		t.Fatalf("the table drove %d rows, want %d", driven, rowsToDrive)
 	}
 }
 

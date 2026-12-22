@@ -1,8 +1,11 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "natsimage_lib",
-    srcs = ["main.go"],
+    srcs = [
+        "main.go",
+        "process.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/testnats/cmd/natsimage",
     visibility = ["//visibility:private"],
     deps = [
@@ -18,9 +21,9 @@ go_library(
 
 # The helper the daemon's NATS fixture starts once per test binary for its containers
 # (packages/daemon/internal/testnats, container.go): data of each target whose tests start one
-# (testnats_container_test, daemon_nats_grant_servers_test), named to the test by
-# LEGION_TEST_NATS_IMAGE_HELPER. Built without the race detector, as a fixture the tests run rather
-# than code they test.
+# (testnats_container_test and daemon_nats_grant_servers_test), named to the
+# test by LEGION_TEST_NATS_IMAGE_HELPER. Built without the race detector, as a fixture the tests
+# run rather than code they test.
 # keep
 go_binary(
     name = "natsimage",
@@ -30,4 +33,12 @@ go_binary(
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/daemon/internal/testnats:__pkg__",
     ],
+)
+
+go_test(
+    name = "natsimage_test",
+    srcs = ["process_test.go"],
+    embed = [":natsimage_lib"],
+    tools = ["nats_servers"],
+    deps = ["//packages/envoy/internal/testnats/cmd/natsimage/helper"],
 )

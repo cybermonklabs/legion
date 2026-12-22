@@ -285,14 +285,16 @@ func splitWords(line string) ([]string, error) {
 // image hook's row comparable with the release before: under it the guard refuses a push for
 // want of a check, as every release did, where with no checker it would run its rules alone. A
 // run still going when its limit, testwait.Remaining, has passed is killed and fails the test by
-// name: a call that waits on something is no call the table can compare. A call that a loaded
-// machine makes slow passes; a fixed twenty seconds failed one.
+// name, a child of it that still holds its output given commandWaitDelay: a call that waits on
+// something is no call the table can compare. A call that a loaded machine makes slow passes; a
+// fixed twenty seconds failed one.
 func runInvocation(t *testing.T, legion string, args []string) (code int, digest, stderr string, err error) {
 	t.Helper()
 	limit := testwait.Remaining(t)
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, legion, args...)
+	cmd.WaitDelay = commandWaitDelay
 	home := t.TempDir()
 	cmd.Dir = t.TempDir()
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_STATE_HOME=" + home + "/state", "XDG_CONFIG_HOME=" + home + "/config",

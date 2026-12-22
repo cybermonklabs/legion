@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -145,7 +146,7 @@ func TestAClaimNamingNoActorIsUnknownOnAReadAsOnAnEvent(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	listed, err := dispatch.New(server.URL, dispatch.BearerTransport("token", nil)).ListIssues(context.Background(), testProject, nil)
+	listed, err := dispatch.New(server.URL, dispatchtest.Contract, dispatch.BearerTransport("token", nil)).ListIssues(context.Background(), testProject, nil)
 	if err != nil {
 		t.Fatalf("list issues: %v", err)
 	}

@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  When the `dispatch` command authenticates with a bearer token, it now inspects
+  `Dispatch-Token-Expires` on every answer (`readingTokenExpiry`) and prints one warning on stderr
+  per run when the personal token's expiry is within 7 days, naming the expiry and telling the
+  agent to ask its owner for a new token in Settings.
+
+  `DispatchClient` and `dispatch result --project` now treat `503 PROOF_STORE_UNAVAILABLE` as a
+  pre-handler refusal (`tokenNotChecked`) beside `429 BROKER_TOKEN_RATE_LIMITED` and
+  `503 BROKER_UNAVAILABLE`, so unkeyed writes are not marked unsettled on it and `dispatch result`
+  retries it after `Retry-After` (or 1 s). `dispatch result --project` raises its call-bound
+  reserve from 7 s to 9 s to cover both the 5 s broker token check and the 2 s proof spend plus a
+  2 s margin.
+time: 2026-12-02T14:01:38Z
+custom:
+  Issue: INFRA-7327

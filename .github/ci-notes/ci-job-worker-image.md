@@ -376,10 +376,13 @@ current build. A changed builder, source pin, compile command or bound patch fil
 forces the affected steps to run again. With no archive, the same build runs from
 source. The restored cache cannot supply the tar kernel and rename checks, the
 Debian tar negative control, the installed-tar gate, or any final-image layer.
+The rename stress check waits for the Debian package install and the Go build even on a
+tar cache hit. The Debian install and the Go build run in parallel with each other.
+The installed-tar gate checks the stress result before the remaining runtime layers are assembled.
 The scheduled daily pair still reads the cold path. For a warm CI measurement, use a merge
 group's ordinary Bazel attempt after the cache has been filled on `main`; record the restore
 step's time separately.
-The publishing workflow does not read this archive.
+The publishing workflow uses its final-image cache for this gate and does not read the tar archive.
 
 ## The image target beside the build
 

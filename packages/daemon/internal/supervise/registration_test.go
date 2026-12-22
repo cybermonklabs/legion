@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestTheRegistrationDeadlineRetiresALiveUnregisteredProcess(t *testing.T) {
@@ -148,11 +149,11 @@ func TestAHelloOrRegistrationAtALaunchThatRecordsNoProcessPromotesNothing(t *tes
 				go func() { helloed <- h.m.Handle(h.ctx, StreamHello{Claim: testToken, Generation: 1}) }()
 				go func() { registered <- h.m.Handle(h.ctx, registration(1)) }()
 				stop()
-				if err := <-launched; !errors.Is(err, context.Canceled) {
+				if err := testwait.Receive(t, "the cut-short launch's answer", launched); !errors.Is(err, context.Canceled) {
 					t.Fatalf("the cut-short launch returned %v, want its context's cancellation", err)
 				}
-				hello, register := <-helloed, <-registered
-				h.m.Wait()
+				hello, register := testwait.Receive(t, "the hello's answer", helloed), testwait.Receive(t, "the registration's answer", registered)
+				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 				return h, hello, register
 			},
 		},

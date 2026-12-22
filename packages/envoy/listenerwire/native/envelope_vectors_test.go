@@ -121,6 +121,12 @@ func TestEnvelopeFormatVectors(t *testing.T) {
 			t.Fatalf("encoded unknown FORMAT = %s; want it omitted", raw)
 		}
 	})
+	t.Run("a body with no format validates as today: white space is no event_id", func(t *testing.T) {
+		body := `{"event_id":"\t\n","source":"agent","source_event_id":"source","topic":"notifications.agent.INFRA.ses_b","dedupe_key":"dedupe","issued_at":1,"payload_summary":"message","trace_id":"trace"}`
+		if item, err := listenerwire.DecodeEnvelope([]byte(body)); err == nil {
+			t.Fatalf("DecodeEnvelope = %+v; want an event_id of white space refused", item)
+		}
+	})
 }
 
 func TestStatedSenderVectors(t *testing.T) {
