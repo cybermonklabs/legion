@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
-	"github.com/sjawhar/envoy/natslayout/reviewed"
 )
 
 // With no layout step, and Cipher's real decisions in front of the server, a static user of the
@@ -34,21 +33,18 @@ func TestTheDefaultRenderAnswersAGUsersJetStreamRequest(t *testing.T) {
 	require.Equal(t, bus.Stream, stream.CachedInfo().Config.Name)
 }
 
-// firstRequestOf is the first reviewed request operation of kind, the one operation a placement
-// row completes.
-func firstRequestOf(t *testing.T, kind string) string {
+// completesFirstRequest provides through store, a test-only admin's connection, the stores that
+// kind's first reviewed request names, and requires conn's request to succeed: the one operation a
+// placement row completes, which an answer that carries a JetStream error does not complete.
+func completesFirstRequest(t *testing.T, store, conn *natsgo.Conn, kind string) {
 	t.Helper()
-	for _, operation := range reviewed.SupportedOperations() {
-		if operation.Kind == kind && operation.Operation == reviewed.OperationRequest {
-			return operation.Subject
-		}
-	}
-	t.Fatalf("reviewed lists no request of %s", kind)
-	return ""
+	first := reviewedRequestsOfKind(t, kind)[0]
+	provideReviewedStores(t, store, []apiRequest{first}, 1)
+	requireSucceeded(t, conn, first)
 }
 
-// requireAnswered requires conn's request on subject to be answered: by the server's JetStream, an
-// error such as a stream it does not hold included, which shows the request reached it.
+// requireAnswered requires conn's request on subject to be answered by the server, an error answer
+// included, which shows the request reached it.
 func requireAnswered(t *testing.T, conn *natsgo.Conn, subject string) {
 	t.Helper()
 	got := answers(t, conn, subject, []byte("{}"))
@@ -57,14 +53,16 @@ func requireAnswered(t *testing.T, conn *natsgo.Conn, subject string) {
 
 // With no step tag, Cipher's real decisions place every callout kind, the operator in each phase,
 // ClickHouse's reader and a session in the account BROKER_NATS_ACCOUNT names, $G here, each
-// completing one operation: its first reviewed request is answered, the probe's own subject comes
-// back to it, a session receives a delivery. The hold census user is placed in $SYS while the row
-// is held, its CONNZ answered, and refused released, so its grant never sits in the configured
-// account.
+// completing one operation: its first reviewed request succeeds on the stores it names, which a
+// test-only admin provides; the probe's own subject comes back to it; a session receives a
+// delivery. The hold census user is placed in $SYS while the row is held, its CONNZ answered, and
+// refused released, so its grant never sits in the configured account.
 func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepNone)
-	s := startRigServer(t, "layout-default", "", h.text(t, natslayout.Layout{}))
+	admin := adminIn("")
+	s := startRigServer(t, "layout-default", "", withStatic(t, h.text(t, natslayout.Layout{}), admin))
+	store := static(t, s.url, admin.name, admin.seed).Conn
 	callout := h.startCallout(t, []string{s.url}, "")
 	for _, entry := range rigServices {
 		if entry.kind == natsgrant.KindOperator {
@@ -83,14 +81,14 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 				require.NoError(t, err, "the probe's own subject did not come back")
 				return
 			}
-			requireAnswered(t, c.Conn, firstRequestOf(t, entry.kind))
+			completesFirstRequest(t, store, c.Conn, entry.kind)
 		})
 	}
 	t.Run(natsgrant.KindClickHouse, func(t *testing.T) {
 		c, err := callout.clickHouseClient(t, s.url)
 		require.NoError(t, err)
 		require.Equal(t, natslayout.SourceGlobal, s.account(t, c.Conn))
-		requireAnswered(t, c.Conn, firstRequestOf(t, natsgrant.KindClickHouse))
+		completesFirstRequest(t, store, c.Conn, natsgrant.KindClickHouse)
 	})
 	t.Run(natslayout.KindSession, func(t *testing.T) {
 		c, err := callout.sessionClient(t, s.url, "s1")
@@ -113,7 +111,7 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 			c, err := service(t, s.url, natsgrant.KindOperator, "", "")
 			require.NoError(t, err)
 			require.Equal(t, natslayout.SourceGlobal, s.account(t, c.Conn))
-			requireAnswered(t, c.Conn, firstRequestOf(t, natsgrant.KindOperator))
+			completesFirstRequest(t, store, c.Conn, natsgrant.KindOperator)
 
 			census, err := service(t, s.url, natsgrant.KindOperator, natscred.HoldCensusUser, natsgrant.HoldCensusInbox)
 			if phase != "held" {
