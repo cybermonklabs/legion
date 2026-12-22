@@ -252,3 +252,57 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 		}
 	})
 }
+
+func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
+	held := []contracts.CIHead{{Owner: "example-org", Repo: "example-repo", Number: "7", SHA: heldSHA}}
+	const topic = "notifications.github.example-org.example-repo.ci.check_run.completed"
+	for _, row := range []struct {
+		name            string
+		heldErr         error
+		copyErr         error
+		wantCode        int
+		wantCopyAttempt bool
+	}{
+		{"written", nil, nil, http.StatusOK, true},
+		{"one record over bounds", bus.ErrTooLarge, nil, http.StatusOK, true},
+		{"copy unavailable", nil, fmt.Errorf("copy unavailable"), http.StatusServiceUnavailable, true},
+		{"store unavailable", fmt.Errorf("store unavailable"), nil, http.StatusServiceUnavailable, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := captureLog(t)
+			recorder := &mockRecorder{heldHeads: held, heldErr: row.heldErr}
+			publisher := &mockPublisher{err: row.copyErr}
+			handler := GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true))
+			response, lines := postHeld(t, handler, logged, "check_run", heldRunBody("unit", "15368", "feature/x", []any{}))
+			if response.Code != row.wantCode || len(recorder.heldCalls) != 1 {
+				t.Fatalf("status = %d, held calls = %d; want %d and one held call", response.Code, len(recorder.heldCalls), row.wantCode)
+			}
+			outcomes := linesStarting(lines, "github delivery outcome ")
+			if !row.wantCopyAttempt {
+				if len(publisher.published) != 0 || len(outcomes) != 0 {
+					t.Fatalf("store failure attempted %d publishes and logged %q", len(publisher.published), outcomes)
+				}
+				return
+			}
+			if len(publisher.published) != 1 || publisher.published[0].Topic != topic {
+				t.Fatalf("publishes = %+v, want one attempt on %s", publisher.published, topic)
+			}
+			copyLine := "github published "
+			if row.copyErr != nil {
+				copyLine = "github publish failed: "
+			}
+			recorded, copied := strings.Index(lines, "github recorded "), strings.Index(lines, copyLine)
+			if recorded < 0 || copied <= recorded {
+				t.Fatalf("held write must be logged before copy: %s", lines)
+			}
+			switch {
+			case row.copyErr != nil:
+				if len(outcomes) != 0 || !strings.Contains(lines, `delivery="d-held" event="check_run" topic=`+topic) {
+					t.Fatalf("copy failure must name its delivery and topic without an outcome: %s", lines)
+				}
+			case len(outcomes) != 1 || !strings.Contains(outcomes[0], `effect="ci-recorded" records=1`):
+				t.Fatalf("outcomes = %q, want one ci-recorded outcome with one held record", outcomes)
+			}
+		})
+	}
+}

@@ -176,8 +176,11 @@ func TestTheRenderedHostUserCannotRepublishOntoTheCILane(t *testing.T) {
 	requirePublishRefused(t, hostRefusals, update)
 	require.NoError(t, hostConn.Publish(keys+"host", []byte("written-by-host")))
 	require.NoError(t, hostConn.Flush())
-	_, err = admin.GetLastMsg(interests, keys+"host")
-	require.NoError(t, err, "%s holds no write of the host's, so a republish would have carried nothing", interests)
+	// A core publish is stored after Flush returns, so the read waits for it.
+	testwait.Until(t, interests+" to hold the host's write, without which a republish would carry nothing", func() (struct{}, bool) {
+		_, err := admin.GetLastMsg(interests, keys+"host")
+		return struct{}{}, err == nil
+	})
 
 	listenerConn, listenerJS, _ := connectGranted(t, uri, listenerSeed, 10*time.Second)
 	_, err = listenerJS.UpdateStream(&republishing)

@@ -837,7 +837,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		p.writeError(ctx, w, request, held)
 		return
 	}
-	if err := p.registeredPodSession(txCtx, session); err != nil {
+	if err := p.registeredPodSession(txCtx, request, session); err != nil {
 		p.writeError(ctx, w, request, err)
 		return
 	}
@@ -1269,6 +1269,7 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	if err := writeProjectScope(request, session, claims, read); err != nil {
 		return "", err
 	}
+	session.IssueCreateEligible = claims.IssueCreate && !read
 	if cut.IsZero() {
 		delete(session.Extra, ClaimAsOf)
 	} else {
@@ -1339,10 +1340,9 @@ func readCut(form url.Values, read bool, now time.Time) (time.Time, error) {
 // one kind of token that acts for that person; oauthwire.ScopeResults for
 // exchange.ProjectScopeResults, the result entry's decision; oauthwire.ScopeLegionStatus for a
 // named token that is not narrowed and whose claims.LegionStatus is set, the decision of a Legion
-// daemon's own entry (kubernetes's isLegionDaemon); and oauthwire.ScopeIssueCreate for a named
-// single-project person-backed token that is not narrowed and whose claims.IssueCreate is set,
-// the decision of an account entry marked by BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS. A Dispatch
-// sign-in's token is granted the scopes its person approved (below), and every other token no scope.
+// daemon's own entry (kubernetes's isLegionDaemon). A Dispatch sign-in's token is granted the
+// scopes its person approved (below). A pod eligible for issue-create is granted that scope later,
+// after registeredPodSession checks its key. Every other token gets no scope.
 // exchange.ProjectScopePublic, a job entry's decision, is written as oauthwire.ProjectScopePublic
 // with the entry's whole list, no legacy claim, which holds a named token's one project alone,
 // and no scope, since oauthwire.ScopeRead is a read entry's and a narrowed trade's, and a job's
@@ -1362,10 +1362,10 @@ func readCut(form url.Values, read bool, now time.Time) (time.Time, error) {
 // oauthwire.ScopeLegionStatus and oauthwire.ScopeIssueCreate among them, and it validates a
 // requested scope without granting it. So a request naming oauthwire.Scope is granted nothing for
 // it: under a read entry it is granted read and nothing else, under a result entry results and
-// nothing else, under a Legion daemon's own entry legion-status and nothing else, under an entry
-// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS marks issue-create and nothing else, and under any other
-// entry nothing at all. The result entry decides its scope, and no results token is narrowed, so
-// a trade under a result entry that asks for read is refused invalid_scope. A Legion daemon's
+// nothing else, under a Legion daemon's own entry legion-status and nothing else, and for the pod
+// BROKER_EXCHANGE_ISSUE_CREATE_PODS names issue-create alone if it proves its registered key.
+// Other entries grant nothing. A result entry grants results alone, so a trade under it that asks
+// for read is refused invalid_scope. A Legion daemon's
 // trade that asks for read is narrowed and is granted no legion-status: a token narrowed to
 // reading writes nothing, and a verifier takes a narrowed token that holds any word beside read
 // and person for no session's (ciphertoken's shapeOf).
@@ -1455,9 +1455,6 @@ func writeProjectScope(request oauth2.Requester, session *oauthstore.ExchangeSes
 	}
 	if claims.LegionStatus && !read {
 		request.GrantScope(oauthwire.ScopeLegionStatus)
-	}
-	if claims.IssueCreate && !read {
-		request.GrantScope(oauthwire.ScopeIssueCreate)
 	}
 	session.Extra[ClaimProjects] = oauthwire.JoinProjects(claims.Projects)
 	// A named token naming one project also stores it under the claim a broker before the list
@@ -2344,7 +2341,7 @@ func expiryOf(token map[string]any) (time.Time, bool) {
 // issue pod read one exchange token and are registered for one pod uid, so this is what keeps a
 // role holding the pod's token and a key of its own from trading for a sibling role's session. A
 // registration that names none is the pod's, as a session watch registers a session pod's one
-// session.
+// session. Its token keeps the ordinary or read scope, but cannot gain issue-create.
 //
 // That refusal is the one trade here that is the attack the key exists to stop, so it logs a WARN
 // line of its own naming the principal, the pod, the session, the key the registration is bound to
@@ -2372,13 +2369,13 @@ func expiryOf(token map[string]any) (time.Time, bool) {
 // Each WARN line names the principal, the pod, the session and the registrar that wrote the
 // registration, and the line of a name another daemon holds names the holder too; the operator
 // reads them and the pod does not.
-func (p *Provider) registeredPodSession(ctx context.Context, session *oauthstore.ExchangeSession) error {
+func (p *Provider) registeredPodSession(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession) error {
 	if session.Instance == "" {
 		return nil
 	}
 	name, _ := session.Extra[ClaimSession].(string)
 	presented := session.GetDPoPJWKThumbprint()
-	registered, err := p.store.PodSessionRegistered(ctx, session.Instance, name, presented)
+	registered, keyBound, err := p.store.PodSessionRegistered(ctx, session.Instance, name, presented)
 	var bound *oauthstore.PodSessionBoundError
 	var released *oauthstore.PodSessionReleasedError
 	var notThisRegistrars *oauthstore.PodSessionNotThisRegistrarsError
@@ -2412,6 +2409,9 @@ func (p *Provider) registeredPodSession(ctx context.Context, session *oauthstore
 			WithHintf("No registration says this pod may write under the session name '%s'. A pod writes under a session name its deployment registered for it.", name))
 	}
 	session.Registrar = registered
+	if keyBound && session.IssueCreateEligible {
+		request.GrantScope(oauthwire.ScopeIssueCreate)
+	}
 	return nil
 }
 

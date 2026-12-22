@@ -5,7 +5,7 @@
 // runs of a test of such a place beside forks, and fails the test if any run is refused as busy.
 // Unguarded names each write a module makes by package os that can meet the fault, and
 // RequireGuarded, which each module's internal/textcheck runs, fails the test on one.
-// docs/testing.md, "A file a test runs", states the rule.
+// docs/testing/a-file-a-test-runs.md, "A file a test runs", states the rule.
 package testexec
 
 import (
@@ -149,7 +149,7 @@ func RequireGuarded(t testing.TB, root string) {
 	}
 	if len(offences) > 0 {
 		t.Fatalf("%d writes of a file that runs can meet a fork beside it:\n\t%s\n"+
-			"write each with programfile.Write, or with testexec.WriteFile in a test (docs/testing.md at the repository's root, \"A file a test runs\")",
+			"write each with programfile.Write, or with testexec.WriteFile in a test (docs/testing/a-file-a-test-runs.md at the repository's root, \"A file a test runs\")",
 			len(offences), strings.Join(offences, "\n\t"))
 	}
 }
