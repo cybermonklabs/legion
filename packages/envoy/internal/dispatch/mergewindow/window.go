@@ -23,12 +23,16 @@ import (
 // Published is, of the heads of the pull requests whose queue move waits for a read, those at
 // which a merge-window run is published (merge_window_verdicts), which a keep needs
 // (keptAsRecorded); the evaluator fills it. Rules is what the last complete read of the default
-// branch's rules found beside the names they require. Bot is the merge bot's facts of a repository
-// whose bot mode is not off (BotView.Facts), nil for any other; the evaluator fills it too.
+// branch's rules found beside the names they require. Private is whether that read found the
+// repository private: false where it found it public or no read recorded it, so the check run
+// writes rank text for every reader of a public repository (rankText). Bot is the merge bot's
+// facts of a repository whose bot mode is not off (BotView.Facts), nil for any other; the
+// evaluator fills it too.
 type Snapshot struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
 	Rules                        BranchRules `json:",omitzero"`
+	Private                      bool        `json:",omitempty"`
 	BotHeadChecks                bool        `json:",omitempty"`
 	ApprovalCheck                ApprovalCheck
 	PullRequests                 []PullRequest

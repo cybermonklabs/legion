@@ -100,6 +100,11 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryTestSupport,
+		entry:  "internal/dispatch/text/units16cases",
+		reason: "The UTF-16 table's row schema, decoder and fuzz seeds that the tests of text and of every UTF-16 counter share; no production code imports it.",
+	},
+	{
+		kind:   entryTestSupport,
 		entry:  "internal/tests3",
 		reason: "The S3 container rig for tests.",
 	},
@@ -225,6 +230,12 @@ var envoySupportList = []supportListEntry{
 		reason: "The Cohere Rerank client on Azure AI Foundry, which no setting selects yet.",
 	},
 	{
+		kind:   entryNoProgramYet,
+		entry:  "internal/dispatch/lanerepair",
+		until:  "INFRA-3663's backfill and reconcile changes, which call its publisher from envoy-dispatch, link it",
+		reason: "The publisher of Dispatch's own CI reads on the GitHub lane's repair subject, which nothing calls yet.",
+	},
+	{
 		kind:   entryKeptImport,
 		entry:  "internal/dispatch/docs/testhooks.go",
 		target: "internal/dispatch/pmdoc/pmdoctest/crafted",
@@ -248,6 +259,7 @@ var envoyRequiredTestSupport = []string{
 	"internal/dispatch/pmdoc/heavybodies",
 	"internal/dispatch/legionfacts/independent",
 	"internal/dispatch/text/fencecases",
+	"internal/dispatch/text/units16cases",
 	"internal/dispatch/model/answercases",
 }
 
