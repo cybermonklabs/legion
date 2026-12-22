@@ -551,15 +551,6 @@ func (c composedCore) PointEvent(ctx context.Context, tx pgx.Tx, p corerun.Point
 	if !slices.ContainsFunc(table.Entries, func(entry composed.Entry) bool { return entry.ID == ref }) {
 		return composed.WorkflowEvent{}, false, nil
 	}
-	var owns bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from core_live_obligations
-		where core = $1 and project = $2 and issue = $3 and kind = $4 and subject = $5 and episode = $6)`,
-		Name, p.Project, p.Issue, ref.Kind, ref.Subject, ref.Episode).Scan(&owns); err != nil {
-		return composed.WorkflowEvent{}, false, fmt.Errorf("read the live obligation's owner: %w", err)
-	}
-	if !owns {
-		return composed.WorkflowEvent{}, false, fmt.Errorf("point issue %s does not own the live obligation %s %s episode %d", p.Issue, ref.Kind, ref.Subject, ref.Episode)
-	}
 	return composed.WorkflowTableEvent(composed.PointEvent(p.Due, ref, composed.Point(p.Point))), true, nil
 }
 

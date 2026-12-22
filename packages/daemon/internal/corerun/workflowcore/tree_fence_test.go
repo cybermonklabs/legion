@@ -73,7 +73,11 @@ func TestCoreEffectOfAnotherTreeIsRefusedBeforeRetry(t *testing.T) {
 	}
 }
 
-func TestComposedProjectBootstrapRetriesUnderTheExclusiveBarrier(t *testing.T) {
+// A first apply of a project under its own tree's key commits in its one attempt: it creates the
+// project's outage row and its issue's table, and reads no other issue's events, since a point is
+// keyed by its obligation, not by an id above every id the project spent. The other tree's spent
+// point key of the release before (point:LEGION:40) is no key of this release's points.
+func TestComposedProjectBootstrapCommitsUnderItsTreeKey(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
 	seedOtherTree(t, r)
@@ -83,26 +87,20 @@ func TestComposedProjectBootstrapRetriesUnderTheExclusiveBarrier(t *testing.T) {
 		return err
 	})
 	var attempts []error
-	var insertedBeforeRefusal bool
-	err := store.TransactScoped(t.Context(), r.facts, "initialize the workflow's project table", treelock.ForTrees(issueKey), func(ctx context.Context, tx pgx.Tx) error {
+	err := store.TransactScoped(t.Context(), r.facts, "apply the project's first workflow report", treelock.ForTrees(issueKey), func(ctx context.Context, tx pgx.Tx) error {
 		_, err := r.runner().ApplyIn(ctx, tx, issueKey, report.Key, workflowcore.Event(issueKey, workflow.NewReport(0, report)))
-		if len(attempts) == 0 && errors.Is(err, treelock.ErrNeedsExclusive) {
-			if readErr := tx.QueryRow(ctx, `select exists (select 1 from core_obligation_tables where core = $1 and project = 'LEGION')`,
-				workflowcore.Name).Scan(&insertedBeforeRefusal); readErr != nil {
-				return readErr
-			}
-		}
 		attempts = append(attempts, err)
 		return err
 	})
-	if err != nil || len(attempts) != 2 || !errors.Is(attempts[0], treelock.ErrNeedsExclusive) || attempts[1] != nil {
-		t.Fatalf("project bootstrap returned %v from attempts %v; want a project-read refusal, then an exclusive commit", err, attempts)
+	if err != nil || len(attempts) != 1 {
+		t.Fatalf("the project's first apply returned %v from attempts %v; want one attempt under its tree key", err, attempts)
 	}
-	if insertedBeforeRefusal {
-		t.Fatal("the first attempt inserted the project table before its read was refused")
+	if outage, tables := r.count(`select count(*) from core_obligation_tables where core = $1 and project = 'LEGION'`, workflowcore.Name),
+		r.count(`select count(*) from core_issue_tables where core = $1 and project = 'LEGION' and issue = $2`, workflowcore.Name, issueKey); outage != 1 || tables != 1 {
+		t.Fatalf("the first apply left %d outage rows and %d tables of %s; want one each", outage, tables, issueKey)
 	}
-	if n := r.count(`select count(*) from outbox where issue = $1 and kind = 'core_point' and (payload->>'id')::bigint > 40`, issueKey); n != 3 {
-		t.Fatalf("the new obligation queued %d points above the other subject's spent point 40, want three", n)
+	if n := r.count(`select count(*) from outbox where issue = $1 and kind = 'core_point'`, issueKey); n != 3 {
+		t.Fatalf("the new obligation queued %d points, want three", n)
 	}
 }
 
@@ -116,7 +114,7 @@ func TestAPointCannotApplyOnAnotherIssueOfItsProject(t *testing.T) {
 	point := corerun.Point{Project: "LEGION", Issue: otherTreeIssue, ID: work.ID, Due: work.Due,
 		Kind: id.Kind, Subject: id.Subject, Episode: id.Episode, Point: work.Point}
 	applied, err := r.runner().DeliverPoint(t.Context(), point)
-	if applied || err == nil || !strings.Contains(err.Error(), "does not own the live obligation") {
+	if applied || err == nil || !strings.Contains(err.Error(), "is an obligation of "+issueKey+", queued on "+otherTreeIssue) {
 		t.Fatalf("deliver point on the other issue: applied %t, %v; want point ownership refusal", applied, err)
 	}
 	point.Issue = issueKey
