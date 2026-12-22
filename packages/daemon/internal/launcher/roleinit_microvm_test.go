@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -565,9 +564,11 @@ func (s *microVMStage) start(role string, generation uint64, agent microVMAgentP
 }
 
 // finishGeneration takes raw, the status role-init reported once its status pipe ended, waits for
-// role-init, and prints `<who> status=` with the agent's exit, or none.
-func finishGeneration(who string, process *roleProcess, raw []byte) {
-	if err := process.cmd.Wait(); err != nil {
+// role-init within testwait's span, and prints `<who> status=` with the agent's exit, or none.
+func finishGeneration(t *testing.T, who string, process *roleProcess, raw []byte) {
+	var err error
+	testwait.Returns(t, who+"'s role-init to exit after its status", func() { err = process.cmd.Wait() })
+	if err != nil {
 		fmt.Printf("%s role-init=%v\n", who, err)
 	}
 	if status := parseStatus(raw); status == nil {
@@ -590,9 +591,7 @@ func (s *microVMStage) run(who string, role string, generation uint64, agent mic
 	if err != nil {
 		fmt.Printf("%s user-namespace=unread: %v\n", who, err)
 	}
-	raw, _ := io.ReadAll(process.status)
-	_ = process.status.Close()
-	finishGeneration(who, process, raw)
+	running(s.t, who, process).finish()
 	return user, nil
 }
 
@@ -765,7 +764,7 @@ func (s *microVMStage) proc() error {
 		if err != nil {
 			return err
 		}
-		roles = append(roles, running("stage-"+role.name, process))
+		roles = append(roles, running(s.t, "stage-"+role.name, process))
 	}
 	// Both agents stay until the release: a role-init that ends before its agent says it is ready
 	// ends the wait, and the case with it.

@@ -175,7 +175,7 @@ func TestANextChangeWaitsForTheOpenRetroBesideTheMergeOfTheRunBefore(t *testing.
 	}
 	const words = "by its report"
 	late := r.apply("late-retro-report:"+key, intake.RetroReport{Issue: key, Claim: claim.Token(treeRoleToken(t, key, claim.RoleImplementer)),
-		Generation: 1, PlanRating: record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}})
+		Generation: 1, PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}})
 	if refusalCode(late) != "RETRO_NOT_OPEN" || !strings.Contains(late.Refusal.Message, words) {
 		t.Fatalf("a late report of run 1's retro after the next change = %+v, want RETRO_NOT_OPEN naming its end %q", late.Refusal, words)
 	}

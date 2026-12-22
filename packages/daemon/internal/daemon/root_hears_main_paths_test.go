@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -382,8 +383,9 @@ func (r *mainPathRig) recordClaim() {
 // waitMachine waits for every send the architect's machine started to have had its outcome
 // handled, which is what makes a prompt part of the step that caused it.
 func (r *mainPathRig) waitMachine() {
+	r.t.Helper()
 	if machine, found := r.sup.Machine(r.token); found {
-		machine.Wait()
+		testwait.Returns(r.t, "the architect's machine's decisions in flight to end", machine.Wait)
 	}
 }
 

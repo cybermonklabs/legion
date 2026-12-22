@@ -568,13 +568,7 @@ func TestAListingReadEndsWithItsBoundThoughAnEscapedProcessHoldsThePipe(t *testi
 		cancel()
 		// Release even a read that regressed into waiting for the escaped writer's pipe end.
 		stopHolder()
-		teardown, stopTeardown := testwait.TeardownContext(t)
-		defer stopTeardown()
-		select {
-		case <-done:
-		case <-teardown.Done():
-			t.Errorf("the push whose listing an escaped process holds did not end during cleanup: %v", teardown.Err())
-		}
+		testwait.Receive(t, "the push whose listing an escaped process holds to end during cleanup", done)
 	})
 	go func() {
 		pushErr = guard.Push(ctx, push.req)

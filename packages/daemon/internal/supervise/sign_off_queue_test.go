@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -132,7 +133,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		h.mustPostTo(merger, RequestSpawn{Claim: mergerToken})
 		h.wantStarts(mergerToken, 0)
 		h.clock.Advance(wakeInterval + wakePart)
-		merger.Wait()
+		testwait.Returns(t, "the merger's decisions in flight to end", merger.Wait)
 		h.wantStarts(mergerToken, 1)
 		wantNoReason(t, h.wantWakeLine(mergerToken, "queue=other", "turnsWaited=1"))
 	})
@@ -155,7 +156,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		h.must(RequestRuleResume{Claim: h.token, Reason: "a merge forward's start"})
 		h.wantStarts(h.token, 1)
 		h.clock.Advance(wakeInterval + wakePart)
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		h.wantStarts(h.token, 2)
 		wantNoReason(t, h.wantWakeLine(h.token, "queue=other", "turnsWaited=1"))
 	})
@@ -179,7 +180,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		h.must(RequestRuleResume{Claim: h.token, Reason: "a CI settlement's start"})
 		h.wantStarts(h.token, 1)
 		h.clock.Advance(wakeInterval + wakePart)
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		h.wantStarts(h.token, 2)
 		wantNoReason(t, h.wantWakeLine(h.token, "queue=other", "turnsWaited=1"))
 	})
@@ -373,7 +374,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		newly := func() []claim.Token {
 			var out []claim.Token
 			for _, j := range order {
-				machines[j.token].Wait()
+				testwait.Returns(t, "the decisions in flight of "+string(j.token)+" to end", machines[j.token].Wait)
 				if n := h.starts(j.token); n != started[j.token] {
 					started[j.token] = n
 					out = append(out, j.token)
@@ -443,7 +444,7 @@ func TestASignOffMarkMovesAWaitingWakeToTheFirstQueueAndItsLineNamesTheReason(t 
 	for turn := range order {
 		h.clock.Advance(wakeInterval + wakePart)
 		for _, m := range []*Machine{tester, merger, messaged} {
-			m.Wait()
+			testwait.Returns(t, "the decisions in flight of "+string(m.Published().Token)+" to end", m.Wait)
 		}
 		for i, token := range order {
 			want := 0

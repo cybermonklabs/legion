@@ -18,12 +18,17 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 )
 
+// GithubEnvelopeInput is one GitHub delivery: its event (X-GitHub-Event), its delivery GUID, its
+// body decoded, and the ids its envelopes take. Raw is the body as GitHub sent it, given where the
+// listener publishes GitHub's body (ENVOY_GITHUB_BODIES): GithubEnvelopes then carries it whole on
+// each envelope of a non-CI kind (githubBodyEvent). Nil, no envelope carries a body.
 type GithubEnvelopeInput struct {
 	Event    string
 	Delivery string
 	Body     map[string]any
 	EventID  string
 	TraceID  string
+	Raw      []byte
 }
 
 func GithubEnvelope(input GithubEnvelopeInput) Envelope {
@@ -83,6 +88,16 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 		// omitempty, and every Legion daemon that hears the repository terminates such an envelope
 		// as poison.
 		return nil
+	}
+	if input.Raw != nil && githubBodyEvent(input.Event) {
+		// Every envelope of the delivery carries the body, each mention copy among them, since each
+		// is a copy of this one: a reader of any of its topics reads the same body. A body that holds
+		// another repository's object goes as its marker on each.
+		if reason := githubBodyOtherRepository(input.Event, input.Body); reason != "" {
+			item = GithubBodyMarker(item, input, len(input.Raw), reason)
+		} else {
+			item.GithubEvent, item.GithubBody = input.Event, string(input.Raw)
+		}
 	}
 	if copied, ok := githubDefaultBranchWorkflowCopy(input, item); ok {
 		// The copy goes first and keeps the envelope's dedupe key, as a mention copy does below: a
@@ -819,23 +834,19 @@ func githubTopicKinds() []string {
 // GithubFiltersWithoutCI keeps normal GitHub events, including Event Streams, without the raw CI
 // copies. prefix ends at the repository token, without a trailing dot.
 func GithubFiltersWithoutCI(prefix string) []string {
-	return githubFiltersWithoutCI(prefix, true)
+	return githubFiltersWithout(prefix, []string{GithubCIKind})
 }
 
-// GithubWebhookFiltersWithoutCI is for consumers that read only the listener's webhook events
-// and settlement topics, not cipher's Event Streams.
-func GithubWebhookFiltersWithoutCI(prefix string) []string {
-	return githubFiltersWithoutCI(prefix, false)
+// GithubFiltersWithoutNamedOnly keeps webhook and settlement topics without the CI copies
+// or Event Streams kinds that sessions must name explicitly.
+func GithubFiltersWithoutNamedOnly(prefix string) []string {
+	return githubFiltersWithout(prefix, githubKindsNamedOnly)
 }
 
-func githubFiltersWithoutCI(prefix string, streams bool) []string {
-	count := len(GithubTopicKinds) - 1
-	if !streams {
-		count--
-	}
-	filters := make([]string, 0, 2*count)
+func githubFiltersWithout(prefix string, excluded []string) []string {
+	filters := make([]string, 0, 2*(len(GithubTopicKinds)-len(excluded)))
 	for _, kind := range GithubTopicKinds {
-		if kind != GithubCIKind && (streams || kind != GithubEventStreamsKind) {
+		if !slices.Contains(excluded, kind) {
 			filter := prefix + "." + kind
 			filters = append(filters, filter, filter+".>")
 		}
@@ -1147,7 +1158,9 @@ func githubSummary(event string, body map[string]any) string {
 // githubPayload encodes, as one JSON object, the fields a consumer reads of an event the listener
 // normalizes. Every event githubEventKinds names has a case here but check_suite, and a check run
 // has one only as a finished Actions job: a pull request's CI folds into the CI store instead. An
-// authority event has one only for the actions it is published for (githubAuthorityPayload).
+// authority event has one only for the actions it is published for (githubAuthorityPayload). Each
+// payload of a delivery that names its repository carries the repository's ids beside its name
+// (repository_id and repository_node_id).
 func githubPayload(event string, body map[string]any) string {
 	repo := nestedString(body, "repository", "full_name")
 	if repo == "" {
@@ -1396,7 +1409,21 @@ func githubPayload(event string, body map[string]any) string {
 	default:
 		return ""
 	}
+	// payloadJSON drops each id that GitHub did not send, as in an installation's event, which names
+	// no single repository.
+	data["repository_id"], data["repository_node_id"] = githubRepositoryIDs(body)
 	return payloadJSON(data)
+}
+
+// githubRepositoryIDs is GitHub's numeric id of the repository a delivery names, in decimal, and
+// its GraphQL node id, each "" where GitHub sent none. A delivery's owner/name names a repository
+// only at the time of the delivery: a renamed repository's deliveries carry its new name, and a
+// repository made later under the old name, after the rename or a delete, carries that name too.
+// The two ids stay with the one repository, so a reader tells the two apart by them (INFRA-979 row
+// 76). Every payload the listener builds of a delivery carries them: githubPayload's and a CI
+// marker's (githubCIMarkerEnvelope); a CI copy carries GitHub's body whole, and so its repository.
+func githubRepositoryIDs(body map[string]any) (id, nodeID string) {
+	return githubAuthorityID(nested(body, "repository", "id")), nestedString(body, "repository", "node_id")
 }
 
 func githubWorkflowPullRequestNumbers(body map[string]any) string {
