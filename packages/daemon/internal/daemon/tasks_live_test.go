@@ -175,9 +175,9 @@ type tasksLive struct {
 // walks that case first: a control tasks.sh makes in the daemon's code reaches the four issues'
 // plans too (step-waits-for-agent's z needs two tasks of one step each, as the joined case's c
 // does), and the check the control names must be the one that fails.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newTasksLive).
 func TestTasksLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does
-	// (fixtureenv.Live, in newTasksLive).
 	l := newTasksLive(t)
 	if strings.HasPrefix(l.runsControl, joinedControlPrefix) {
 		l.joinedCase()

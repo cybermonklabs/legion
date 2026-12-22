@@ -219,15 +219,6 @@ type writeErrors struct {
 	Transport int `json:"transport"`
 }
 
-// joinDelivery joins the writes, commit rows and receipts of a step whose sessions are the flat
-// population alone: the join with no session window, which is what a step without the spec loop's
-// own sessions records (deliveryJoin.join holds the rule). Such a step names no session, so it
-// finds no lost pair to name either, and the join's second answer is nothing.
-func joinDelivery(writes []writeRec, commits []commitRow, receipts []receipt, watchers map[string]int, durationS float64) eventsSummary {
-	out, _ := deliveryJoin{writes: writes, commits: commits, receipts: receipts, watchers: watchers, durationS: durationS}.join()
-	return out
-}
-
 // deliveryJoin is one step's delivery as the join reads it: the writes the event generator sent,
 // the run's commit rows, the sessions' receipts, the flat population's subscriptions per issue
 // (watchers), the loop sessions' lives (windows, empty without -unit-starts), the deadline a
