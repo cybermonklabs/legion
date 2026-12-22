@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // compactHarness is the one daemon both doors are driven against, as freshSessionHarness is: the
@@ -104,9 +105,10 @@ func connected(h *harness, token claim.Token) *fake.Conn {
 // settled waits on the claim's machine (Machine.Wait) for what it started on goroutines of its
 // own: the send a compaction's end started, so what the connection was asked is all of what it was
 // asked, and the broker revocation a claim's exit or suspension started (session_hold_test.go).
+// It fails h.t where those goroutines have not ended within testwait's span.
 func settled(h *harness, token claim.Token) {
 	m, _ := h.supervisor.Machine(token)
-	m.Wait()
+	testwait.Returns(h.t, "the machine's decisions in flight to end", m.Wait)
 }
 
 // decodeCompaction reads a 200 answer as the compaction it reports.
@@ -277,7 +279,7 @@ func TestADelayedCompactionAnswersItsRealResultAndAFreshSessionDuringItIsRefused
 		t.Errorf("the refused claim records session %q, want the session it had", after.Session)
 	}
 	release()
-	if answer := decodeCompaction(t, <-answered); !answer.Compacted {
+	if answer := decodeCompaction(t, testwait.Receive(t, "the delayed compaction's answer", answered)); !answer.Compacted {
 		t.Fatalf("the delayed compaction answered %+v, want the real result, compacted", answer)
 	}
 }
@@ -337,7 +339,7 @@ func TestASecondCompactionOfAClaimBeingCompactedIsRefused(t *testing.T) {
 	refusedSaying(t, second, http.StatusConflict, claimInATurn,
 		string(token)+" is being compacted already. "+wantCompactionReaches+". "+wantAskAgainLater)
 	release()
-	<-answered
+	testwait.Receive(t, "the held compaction's answer", answered)
 }
 
 // A claim in a turn is refused through either door, and the refusal names the compaction: Oh My
@@ -432,7 +434,7 @@ func TestACompactionASuspensionHeldOverItEndedSaysTheClaimWasNotGivenBack(t *tes
 			}
 			release()
 
-			refusedSaying(t, <-answered, http.StatusConflict, compactionFailed, suspendedCompactionRefusal(token))
+			refusedSaying(t, testwait.Receive(t, "the compaction's answer", answered), http.StatusConflict, compactionFailed, suspendedCompactionRefusal(token))
 			settled(h, token)
 			after := h.stored(token)
 			if after.State != supervise.StateSuspended || after.SuspendedBy != supervise.SuspendedByOperator {
@@ -483,7 +485,7 @@ func TestACompactionThatEndedIntoATurnUnderAHeldSuspensionSaysTheClaimWasNotGive
 			}
 			release()
 
-			refusedSaying(t, <-answered, http.StatusConflict, compactionFailed, suspendedCompactionRefusal(token))
+			refusedSaying(t, testwait.Receive(t, "the compaction's answer", answered), http.StatusConflict, compactionFailed, suspendedCompactionRefusal(token))
 			settled(h, token)
 			after := h.stored(token)
 			if after.State != supervise.StateWorking {
@@ -778,7 +780,7 @@ func TestACompactionWhoseEndTheStoreWouldNotWriteAnswersTheStoreFailure(t *testi
 	h.store.Pool().Close()
 	release()
 
-	refused(t, <-answered, http.StatusInternalServerError, compactionFailed)
+	refused(t, testwait.Receive(t, "the compaction's answer", answered), http.StatusInternalServerError, compactionFailed)
 	if got := len(conn.Compactions()); got != 1 {
 		t.Fatalf("Oh My Pi was asked for %d compactions, want the one that ran", got)
 	}
@@ -807,7 +809,7 @@ func TestACompactionOfAClaimThatLosesItsProcessSaysItWasNotGivenBack(t *testing.
 	h.relaunch(token)
 	release()
 
-	refusedSaying(t, <-answered, http.StatusConflict, compactionFailed,
+	refusedSaying(t, testwait.Receive(t, "the compaction's answer", answered), http.StatusConflict, compactionFailed,
 		string(token)+" lost its process while its session was being compacted: it was not given back, and the task it owes was not sent. "+wantAskAgainLater)
 	settled(h, token)
 	if prompts := conn.Prompts(); len(prompts) != 0 {

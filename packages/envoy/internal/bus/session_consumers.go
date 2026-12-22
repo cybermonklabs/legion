@@ -242,8 +242,8 @@ type SessionConsumers struct {
 	// own where that was nil (sessionConsumersOn): where create and recordResumeFloorAt write
 	// their lines.
 	logger *slog.Logger
-	// pendingMu guards pending, createFault, deleteAnswerFault, deleteSendFault, infoFault,
-	// recordFault, flushEnded, drainBegun and beforeNextPull.
+	// pendingMu guards pending, createFault, updateFault, deleteAnswerFault, deleteSendFault,
+	// infoFault, recordFault, flushEnded, drainBegun and beforeNextPull.
 	pendingMu sync.Mutex
 	// pending holds, by consumer name, the start of each consumer a restart (RestartAtFloor) read
 	// the floor of and may have deleted, until a create at that start is confirmed: the position
@@ -252,6 +252,9 @@ type SessionConsumers struct {
 	// createFault, when not nil, runs before each consumer create is sent, and an error it returns
 	// fails the create unsent. It is nil outside tests (SetCreateFault).
 	createFault func(consumer string) error
+	// updateFault, when not nil, runs before each consumer update is sent, and an error it returns
+	// fails the update unsent. It is nil outside tests (SetUpdateFault).
+	updateFault func(consumer string) error
 	// deleteAnswerFault, when not nil, runs after each consumer delete the server answered, and an
 	// error it returns replaces that answer, as a request whose answer was lost after the server
 	// applied it returns one. deleteSendFault, when not nil, runs before each consumer delete is
@@ -400,6 +403,16 @@ func (s *SessionConsumers) SetCreateFault(fault func(consumer string) error) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	s.createFault = fault
+}
+
+// SetUpdateFault makes every consumer update call fault(consumer name) first and fail, unsent,
+// with the error it returns; nil removes it. It is a seam for tests, which deny a filter repair's
+// update as a hub's grant denies it (ErrConsumerNotGranted around ErrPublishDenied,
+// consumerRequest); nothing else sets it.
+func (s *SessionConsumers) SetUpdateFault(fault func(consumer string) error) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	s.updateFault = fault
 }
 
 // ForceReconnect has nats.go reconnect the connection in place, as it does when the server drops
@@ -1552,8 +1565,8 @@ func SessionConsumerReduction(subjects []string) []ReducedSessionFilter {
 	return filters
 }
 
-// sessionConsumerForms is every form of each of subjects (contracts.TopicForms), in order, and,
-// when track is set, beside each form the index in subjects of the subject it is a form of.
+// sessionConsumerForms is the physical filters for each subject, in order, and, when track is
+// set, beside each filter the index in subjects of the subject it came from.
 func sessionConsumerForms(subjects []string, track bool) ([]string, []int) {
 	forms := make([]string, 0, 2*len(subjects))
 	var fedBy []int
@@ -1561,6 +1574,23 @@ func sessionConsumerForms(subjects []string, track bool) ([]string, []int) {
 		fedBy = make([]int, 0, 2*len(subjects))
 	}
 	for index, subject := range subjects {
+		if IsTaskSubagentAgentTopic(subject) {
+			if strings.ContainsAny(subject, "*>") {
+				continue
+			}
+			if _, ok := contracts.TaskSubagentTopicOwner(subject); !ok {
+				continue
+			}
+			// Direct sends to task subagents are stored only in the legacy form.
+			if legacy, ok := contracts.LegacyTwin(subject); ok {
+				subject = legacy
+			}
+			forms = append(forms, subject)
+			if track {
+				fedBy = append(fedBy, index)
+			}
+			continue
+		}
 		for _, form := range contracts.TopicForms(subject) {
 			forms = append(forms, form)
 			if track {
@@ -1600,6 +1630,14 @@ func (s *SessionConsumers) update(ctx context.Context, sessionID, name string, i
 	passedOver, err := s.passedOverBy(ctx, name, info, filters, max(info.Delivered.Stream, ackFloor(info))+1)
 	if err != nil {
 		return false, err
+	}
+	s.pendingMu.Lock()
+	fault := s.updateFault
+	s.pendingMu.Unlock()
+	if fault != nil {
+		if err := fault(name); err != nil {
+			return false, err
+		}
 	}
 	if _, err := s.upsert(ctx, name, next, "update"); err != nil {
 		return false, err
@@ -1683,8 +1721,8 @@ func (s *SessionConsumers) reportUnansweredDelete(ctx context.Context, sessionID
 	}
 }
 
-// passedOverBy counts pending messages on each dropped filter. A GitHub wildcard that still
-// covers every non-CI kind passes over only the CI part not kept by an explicit follow.
+// passedOverBy counts pending messages on each dropped filter. A narrowed GitHub wildcard that
+// still covers all ordinary kinds passes over only separately named kinds it no longer follows.
 // A lost connection aborts the change so the caller counts again before changing the filter.
 func (s *SessionConsumers) passedOverBy(ctx context.Context, name string, info *jetstream.ConsumerInfo, filters []string, from uint64) (map[string]uint64, error) {
 	if s.narrowed == nil {
@@ -1698,11 +1736,11 @@ func (s *SessionConsumers) passedOverBy(ctx context.Context, name string, info *
 		if subject == "" || kept(subject) {
 			continue
 		}
-		ci := contracts.GithubCIOnlyFromWildcard(subject)
-		if len(ci) != 0 && !slices.ContainsFunc(contracts.GithubTopicWithoutCI(subject), func(filter string) bool {
+		namedOnly := contracts.GithubNamedOnlyFromWildcard(subject)
+		if len(namedOnly) != 0 && !slices.ContainsFunc(contracts.GithubSessionTopics(subject), func(filter string) bool {
 			return !kept(filter)
 		}) {
-			for _, part := range ci {
+			for _, part := range namedOnly {
 				if kept(part) {
 					continue
 				}
@@ -1727,7 +1765,7 @@ func (s *SessionConsumers) passedOverBy(ctx context.Context, name string, info *
 	return passedOver, nil
 }
 
-// The retained filters are disjoint, so a surviving CI message is subtracted at most once.
+// The retained filters are disjoint, so a surviving message is subtracted at most once.
 func (s *SessionConsumers) pendingOutsideFilters(ctx context.Context, name, subject string, filters []string, from uint64) (uint64, error) {
 	pending, err := s.pendingOn(ctx, name, subject, from)
 	for _, filter := range filters {

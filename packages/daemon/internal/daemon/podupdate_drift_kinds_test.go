@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // kindsThat is every declared kind that drains, or every one that breaks, in declared order, less
@@ -409,7 +410,7 @@ func TestAFloorKindOpensAPacedRoundAtOnce(t *testing.T) {
 	rig.clock.advance(50 * time.Second)
 	rig.tick()
 	for _, key := range keys {
-		rig.machineOf(key, claim.RoleArchitect).Wait()
+		rig.sent(key, claim.RoleArchitect)
 	}
 	if open := rig.openRounds(); !slices.Equal(open, keys[:1]) {
 		t.Errorf("the rounds open after a sweep 50 seconds after the first are %v, want only %v", open, keys[:1])
@@ -469,7 +470,7 @@ func TestAPodlessRoundGoingOnAtTheBootIsReplacedWithTheMarkedReasons(t *testing.
 	group := claimsOf(claims, podUpdateIssue)
 	now := rig.clock.Now()
 	sweep := rig.s.beginPodUpdateSweep(now, map[string][]supervise.Claim{podUpdateIssue: group})
-	replace := rig.s.reconcileIssuePodUpdate(rig.ctx, podUpdateIssue, group, nil, &sweep, rig.s.roundClockAt(now, nil))
+	replace := rig.s.reconcileIssuePodUpdate(rig.ctx, podUpdateIssue, group, nil, &sweep, rig.s.roundClockAt(now, podPause{}))
 	if replace == nil {
 		t.Fatal("the first sweep since the boot decided no replacement by issue of a round over drift that breaks its pod, which nothing holds")
 	}
@@ -500,7 +501,7 @@ func TestAPodlessBootRoundOverALeftRepositoryGoesOn(t *testing.T) {
 	group := claimsOf(claims, podUpdateIssue)
 	now := rig.clock.Now()
 	sweep := rig.s.beginPodUpdateSweep(now, map[string][]supervise.Claim{podUpdateIssue: group})
-	replace := rig.s.reconcileIssuePodUpdate(rig.ctx, podUpdateIssue, group, nil, &sweep, rig.s.roundClockAt(now, nil))
+	replace := rig.s.reconcileIssuePodUpdate(rig.ctx, podUpdateIssue, group, nil, &sweep, rig.s.roundClockAt(now, podPause{}))
 	if replace == nil {
 		t.Fatal("the first sweep since the boot decided no replacement by issue of a round over a repository the issue's record has left, a drift that breaks the pod")
 	}
@@ -799,7 +800,7 @@ func TestALaunchDuringTheBootRoundsEndKeepsThePod(t *testing.T) {
 	letLaunch()
 	c := rig.awaitClaim(claim.RoleImplementer, "its launch to record its process", func(c supervise.Claim) bool { return c.Locator != nil })
 	releaseSweep()
-	<-swept
+	testwait.Receive(t, "the sweep to end once released", swept)
 	if pod := podOf(c.Locator); pod != podUpdatePod {
 		t.Fatalf("the implementer was launched into pod %s while the sweep ended the round, want the round's pod %s kept", pod, podUpdatePod)
 	}

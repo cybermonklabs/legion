@@ -148,7 +148,7 @@ func (index termIndex) breaks(at int, term Term, noted footnotesHeld) []broken {
 	if listed, ok := index.listed[key]; ok {
 		found = append(found, broken{rule: ruleTermSecondDefinition, detail: fmt.Sprintf(
 			"%s already defines this term. Use that definition, or change it there and request approval of that document. When that issue has the status done, reopen it first",
-			listed.Where)})
+			listed.Where), issue: listed.Issue})
 	}
 	if same := index.proposed[key]; len(same) > 1 && same[1] == at {
 		found = append(found, broken{rule: ruleTermSecondDefinition, detail: fmt.Sprintf("this document defines this term %d times. Keep one definition", len(same))})
@@ -189,5 +189,5 @@ func (index termIndex) lineBreaks(line Text) []broken {
 	if !ok {
 		return nil
 	}
-	return []broken{{rule: ruleTermSecondDefinition, detail: fmt.Sprintf(lineDetail, definition.Where)}}
+	return []broken{{rule: ruleTermSecondDefinition, detail: fmt.Sprintf(lineDetail, definition.Where), issue: definition.Issue}}
 }

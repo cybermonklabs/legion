@@ -31,6 +31,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -1392,6 +1394,16 @@ type ClaimView struct {
 	// process retired and relaunched in one decision (chargePrompt, the registration deadline) is
 	// not stopping: its claim keeps its role.
 	Stopping bool
+	// OwedStops are the project pause's stops the machine owes the store (owedClaimWrite.stops,
+	// persistStop), oldest first, one per pause, and nil for none: each a stop whose transaction
+	// did not land, so the store holds neither its row nor the hold of its pod, with the pod it
+	// stopped the role in (PauseStop.PodUID) and when (PauseStop.At). A stop leaves it once its
+	// transaction lands (putStops). The daemon reads it to count such a stop as a hold of the
+	// pod while a pause stands and as covering that pod after (Machine.OwedPauseStops), without
+	// waiting on the decision in flight: that decision may be the one that owes the stop. No
+	// publish shows the claim stopped by a pause whose stop is owed without that stop here
+	// (persistStop).
+	OwedStops []PauseStop
 	// WakeWaiting is the wake the pacing holds over this claim until its turn (reserveWake), or
 	// the launch held out of the pacing for the claim's failed launches (WakeLaunchHeld), nil while
 	// neither waits. It travels on the published view rather than behind the machine's lock
@@ -1488,6 +1500,12 @@ type Store interface {
 	// claim it reads.
 	ReadClaim(ctx context.Context, token claim.Token) (Claim, bool, error)
 }
+
+// LaunchCaller is the caller kind (githubrate.WithCaller) of every GitHub call a launch makes
+// (Machine.start): its spec's reads, a reviewer's base among them, and the runtime's mints of the
+// launch's credentials. The daemon's rate reading counts a launch's calls on each installation by
+// it; a read inside the launch that names a narrower kind (the role file's) keeps that one.
+const LaunchCaller = "launch"
 
 // Specs builds the part of a launch the claim does not carry — the pane's environment, its
 // secrets, its prompt, its workspace. The machine fills in who the launch is for: the claim's
@@ -1719,14 +1737,12 @@ type Deps struct {
 	WaitHolds func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	// WaitTaskCurrent fences a wait-time delivery by its declaration, run and session.
 	WaitTaskCurrent func(ctx context.Context, c Claim, id string) (bool, error)
-	// LookHolds says whether production check look of issue, carrying lookID, still holds: the
-	// check is open, it is the check look names, look is its current look and is open, the issue
-	// is out of the workflow, and lookID is non-empty and equal to the check's current look id
-	// (record.LookHolds). It is asked only about a delivery that names a production check look
+	// LookHolds says whether this issue's claim role may take the current production check
+	// look with lookID (record.ReadLookHolds). It is asked only about a delivery that names a look
 	// (Delivery.CheckLook.Look > 0); every other delivery is never put to it, which the machine
 	// decides rather than this answer. A delivery carrying no look id never holds. nil holds every
 	// delivery.
-	LookHolds func(ctx context.Context, issue string, look CheckLook, lookID string) (bool, error)
+	LookHolds func(ctx context.Context, issue string, role claim.Role, look CheckLook, lookID string) (bool, error)
 	// RetroWakeHolds says whether the tree root issue still takes the wake of a retro's finding
 	// whose task its architect's claim holds (Delivery.RetroWake): its tree has left the workflow
 	// or lingers, and a retro after a close of it is open or the last one ended within the hour
@@ -4253,7 +4269,8 @@ func (m *Machine) Claim() Claim {
 // as the decision in flight last tried to write it to the store. It never waits, where Claim waits
 // out a decision that holds the machine through its runtime call — a Sandbox relaunch waits minutes
 // for its pods — so a reader of every claim, like the operator's listing, reads View. The waiting
-// wake's moment is the pacer's estimate for its place as of this read (publishedView.due).
+// wake's moment is the pacer's estimate for its place as of this read (publishedView.due), and the
+// owed stops are a copy of the published ones (ClaimView.OwedStops).
 func (m *Machine) View() ClaimView {
 	p := m.view.Load()
 	v := p.ClaimView
@@ -4261,6 +4278,7 @@ func (m *Machine) View() ClaimView {
 	if p.WakeWaiting != nil {
 		v.WakeWaiting = &WakeWaiting{Kind: p.WakeWaiting.Kind, At: p.due()}
 	}
+	v.OwedStops = slices.Clone(p.OwedStops)
 	return v
 }
 
@@ -4395,11 +4413,15 @@ func StoredClaim(c Claim) Claim {
 // (the start and load-end lines are its record). A launch held
 // for its claim's failed launches (waitOutLaunchFailures) is published as a wake of its own kind,
 // WakeLaunchHeld, with the moment the hold ends (publishedView.until), which nothing moves: it is
-// the moment TimerRelaunch raises the launch again, and no estimate of the pacing's. The caller
-// holds mu.
+// the moment TimerRelaunch raises the launch again, and no estimate of the pacing's. The pause
+// stops the machine owes the store go with it as a copy of the mark's (ClaimView.OwedStops), which
+// oweStop and putStops change in place. The caller holds mu.
 func (m *Machine) publish() {
 	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping},
 		bootRelaunchOwed: m.bootRelaunchOwed}
+	if owed := m.owedStops(); len(owed) > 0 {
+		view.OwedStops = slices.Clone(owed)
+	}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	} else if m.waitsOutLaunchFailures() {
@@ -6321,6 +6343,7 @@ const (
 // id the file it finds is named for (holdByID). One another claim holds is refused here, as a
 // launch failure the caller charges, and nothing starts under it.
 func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
+	ctx = githubrate.WithCaller(ctx, LaunchCaller)
 	launched := cmp.Or(m.claim.SessionRun.Profile, m.claim.LaunchProfile, runtime.LegacyRoleProfile)
 	spec, err := m.spawnSpec(ctx, token, false)
 	if err != nil {

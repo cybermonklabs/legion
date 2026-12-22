@@ -516,7 +516,10 @@ func (r *roleProfileRun) startListener() {
 	if err != nil {
 		t.Fatalf("start the listener %s: %v", bin, err)
 	}
-	t.Cleanup(func() { _ = cmd.Process.Signal(os.Interrupt); _ = cmd.Wait() })
+	t.Cleanup(func() {
+		_ = cmd.Process.Signal(os.Interrupt)
+		testwait.Returns(t, "the listener to exit after its interrupt", func() { _ = cmd.Wait() })
+	})
 	r.listener = "http://" + net.JoinHostPort(r.host, strconv.Itoa(port))
 	deadline := time.Now().Add(90 * time.Second)
 	for {
@@ -1326,7 +1329,7 @@ func (l *roleProfileLeg) awaitFirst(c *roleProfileCheck, w *roleProfileClaim, ma
 	if r.tmux {
 		stop, done := make(chan struct{}), make(chan struct{})
 		go func() { defer close(done); l.keepPanes(stop) }()
-		defer func() { close(stop); <-done }()
+		defer func() { close(stop); testwait.Receive(r.t, "the pane keeper to stop", done) }()
 	}
 	for time.Now().Before(deadline) {
 		if first := w.first(); first != nil && first.seq > mark {

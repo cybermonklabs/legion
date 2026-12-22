@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -80,7 +81,7 @@ func (r *onItsWayRig) machine(role claim.Role, state supervise.ClaimState, shape
 		Timeouts: supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 2, RPC: time.Second,
 			Probe: time.Hour, Stop: time.Second, LaunchBackoff: time.Millisecond}}
 	m.open(c)
-	r.t.Cleanup(func() { m.stop(); m.m.Wait() })
+	r.t.Cleanup(func() { m.stop(); testwait.Returns(r.t, "the machine's decisions in flight to end", m.m.Wait) })
 	return m
 }
 
@@ -100,7 +101,7 @@ func (h *onItsWayMachine) open(c supervise.Claim) {
 func (h *onItsWayMachine) restart() {
 	h.r.t.Helper()
 	h.stop()
-	h.m.Wait()
+	testwait.Returns(h.r.t, "the machine's decisions in flight to end", h.m.Wait)
 	c, found, err := h.r.st.ReadClaim(h.r.ctx, h.m.Claim().Token)
 	h.r.must("the claim at restart", err)
 	if !found {

@@ -11,7 +11,7 @@ import (
 )
 
 // staleRefreshHoldsMigration is the version of the migration that adds stale_refresh_holds.
-const staleRefreshHoldsMigration = 20261222033859
+const staleRefreshHoldsMigration = 20261222192846
 
 // The migration's way back drops each hold's start and its told mark, but not the once-only marks
 // of the tellings (processed_events), which nothing deletes. A launch told before the way back, held
