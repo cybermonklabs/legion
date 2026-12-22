@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // Each child runs in isolation. Subtract the setup-only profile from the profile
@@ -143,7 +144,7 @@ func TestCountedWalkRunfile(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, nil, 0o700); err != nil {
+	if err := testexec.WriteFile(path, nil, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if got, failed := countedWalkRunfile(root, relative); got != path || failed != "" {
