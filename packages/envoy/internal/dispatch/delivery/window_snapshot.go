@@ -32,13 +32,13 @@ var windowIssueFactsQuery = `
 // windowClaimedHeadsQuery is MergeBotClaimedHeads' statement after its WITH list: $1 the issue,
 // $2 the repository, $3 the broader attribution's open heads and $4 the requested pull request.
 // merge_bot_claimed_heads, the rule the bot's issue revision also digests (migration
-// 20261221220000), names the heads. Each is read from the relation pull_request_heads as
-// headsAttributedQuery reads a head: its rule, its proof, its refusal and its stamp, and, for a
-// pull request the issue links in a repository it does not resolve to (linked_pulls), that
-// repository and proof by the link. A head whose row the request's answers lay as no longer open
-// is left out.
+// 20261221220000), names the heads and whether each is a branch of the repository (in_repo). Each
+// is read from the relation pull_request_heads as headsAttributedQuery reads a head: its rule, its
+// proof, its refusal and its stamp, and, for a pull request the issue links in a repository it
+// does not resolve to (linked_pulls), that repository and proof by the link. A head whose row the
+// request's answers lay as no longer open is left out.
 var windowClaimedHeadsQuery = `
-	select h.repo, h.number, h.head_sha, case when c.in_repo then h.head_ref else '' end, h.checked_at, h.event_at,
+	select h.repo, h.number, h.head_sha, case when c.in_repo then h.head_ref else '' end, h.checked_at, h.event_at, c.in_repo,
 		coalesce(linked.repo, ''), h.attribution_rule, ` + headProven("h") + ` or linked.repo is not null, ` + headRefused("h") + `,
 		h.attribution_incomplete_by, h.attribution_incomplete_cause, h.attribution_incomplete_at
 	from merge_bot_claimed_heads($2, $1, $3::int[], $4) c
@@ -71,7 +71,7 @@ func MergeBotClaimedHeads(ctx context.Context, q store.Queryer, repo, issue stri
 		h := AttributedHead{Open: true}
 		var by, cause *string
 		var at *time.Time
-		if err := rows.Scan(&h.Repo, &h.Number, &h.HeadSHA, &h.HeadRef, &h.CheckedAt, &h.EventAt,
+		if err := rows.Scan(&h.Repo, &h.Number, &h.HeadSHA, &h.HeadRef, &h.CheckedAt, &h.EventAt, &h.InRepo,
 			&h.LinkedRepo, &h.AttributionRule, &h.Proven, &h.Refused, &by, &cause, &at); err != nil {
 			return nil, err
 		}
