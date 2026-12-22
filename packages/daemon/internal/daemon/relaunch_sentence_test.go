@@ -121,7 +121,7 @@ func handleAll(t *testing.T, m *supervise.Machine, events ...supervise.Event) {
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 }
 
 // boot drives the launched process through its shim's hello, its agent's registration and its
