@@ -661,18 +661,20 @@ func TestCodeSurvivalMeasuresAGonePullRequestBackOnTheChain(t *testing.T) {
 
 // TestCodeSurvivalReadsGitHubOnlyForCommitsTheStoreMayHaveLost measures the small history from an
 // empty store at day 40, when both pull requests are due, under three ways the store can hold
-// GitHub's messages. In each, the direct commit has no message. Before the trusted point the job
-// reads GitHub's list; it asks GitHub about each commit after it that no message names, and about
-// each the list did not name, the direct commit in every case.
+// GitHub's messages. In each, the direct commit has no message. For the commits before the trusted
+// point the job reads GitHub's list twice and asks GitHub about none of them, storing the direct
+// commit's "merged none"; it asks GitHub about each commit after the trusted point that no message
+// names, the direct commit where it is one.
 func TestCodeSurvivalReadsGitHubOnlyForCommitsTheStoreMayHaveLost(t *testing.T) {
 	for _, row := range []struct {
-		name     string
-		messages []int
-		pages    int
+		name       string
+		messages   []int
+		pages      int
+		asksDirect bool
 	}{
-		{name: "the store holds no GitHub message", pages: 2},
-		{name: "#1 merged before the oldest stored message", messages: []int{2}, pages: 2},
-		{name: "every commit after the oldest message", messages: []int{1, 2}},
+		{name: "the store holds no GitHub message", pages: 4},
+		{name: "#1 merged before the oldest stored message", messages: []int{2}, pages: 4},
+		{name: "every commit after the oldest message", messages: []int{1, 2}, asksDirect: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			h := buildSmallHistory(t)
@@ -680,9 +682,17 @@ func TestCodeSurvivalReadsGitHubOnlyForCommitsTheStoreMayHaveLost(t *testing.T) 
 			github := newFakeGitHub(t, "", h.githubPages(), 2, nil)
 			runJob(t, survivalJobAt(t, store, h.remote, github, at(40)))
 			requireView(t, "day 40", store.view(), h.view())
-			if github.listReads != row.pages || !slices.Equal(github.commitReads, []string{h.z}) {
-				t.Fatalf("read %d pages of GitHub's list and asked GitHub about commits %v, want %d pages (#1's and the one that ends a day before it, where the list is read) and the direct commit %s alone",
-					github.listReads, github.commitReads, row.pages, h.z)
+			var asked []string
+			if row.asksDirect {
+				asked = []string{h.z}
+			}
+			if github.listReads != row.pages || !slices.Equal(github.commitReads, asked) {
+				t.Fatalf("read %d pages of GitHub's list and asked GitHub about commits %v, want %d pages (twice #1's and the one that ends a day before it, where the list is read) and %v",
+					github.listReads, github.commitReads, row.pages, asked)
+			}
+			answers, _ := store.commitPulls(t.Context(), survivalRepo)
+			if !slices.ContainsFunc(answers, func(answer commitPullRow) bool { return answer.Commit == h.z && answer.PullRequest == 0 }) {
+				t.Fatalf("the store holds GitHub's answers %+v, want the direct commit's merged none", answers)
 			}
 		})
 	}
@@ -795,21 +805,22 @@ func TestCodeSurvivalKeepsTheRowOfARemoverDatedAtTheStart(t *testing.T) {
 	requireView(t, "after a commit dated before #1's mark", store.view(), want)
 }
 
-// TestCodeSurvivalAsksGitHubAboutACommitItsListSkipped measures the small history from a store with
-// no GitHub message, through a list that skips #1, as a page does when a pull request before it is
-// reopened during the read. The job asks GitHub about each commit the list did not name, #1's merge
-// commit and the direct commit, keeps both answers, and the next run asks GitHub nothing.
-func TestCodeSurvivalAsksGitHubAboutACommitItsListSkipped(t *testing.T) {
+// TestCodeSurvivalNamesAPullRequestOneReadOfTheListSkipped measures the small history from a store
+// with no GitHub message, through a first read of the list that skips #1, as a page does when a
+// pull request before it is reopened during the read, and a second read that names it. The job
+// takes #1 from the second read and asks GitHub about no commit, keeps the answers, and the next
+// run asks GitHub nothing.
+func TestCodeSurvivalNamesAPullRequestOneReadOfTheListSkipped(t *testing.T) {
 	h := buildSmallHistory(t)
 	store := &fakeCodeStore{t: t, listed: []listedRepository{listedAt(survivalT0)}}
-	pages := h.githubPages()
-	pages[0] = pages[0][:1]
-	github := newFakeGitHub(t, "", pages, 2, nil)
-	github.answer(h.m1, h.pullJSON(1))
+	skipped := h.githubPages()
+	skipped[0] = skipped[0][:1]
+	github := newFakeGitHub(t, "", h.githubPages(), 2, nil)
+	github.passPages = map[int][][]map[string]any{1: skipped}
 	runJob(t, survivalJobAt(t, store, h.remote, github, at(40)))
 	requireView(t, "day 40", store.view(), h.view())
-	if !slices.Equal(github.commitReads, []string{h.m1, h.z}) {
-		t.Fatalf("asked GitHub about %v, want #1's merge commit %s and the direct commit %s", github.commitReads, h.m1, h.z)
+	if len(github.commitReads) != 0 || github.listPasses != 2 {
+		t.Fatalf("read GitHub's list %d times and asked GitHub about %v, want two reads and no commit", github.listPasses, github.commitReads)
 	}
 
 	asked := github.requests
