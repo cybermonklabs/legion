@@ -3,6 +3,7 @@ package workflow
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -935,7 +937,10 @@ func (e *Engine) settleRoundsAfter(ctx context.Context, tx pgx.Tx, apply func(co
 // the merge is the one fact GitHub never sends again) it takes the merge of the pull request the
 // task's merge run selected, or holds the issue's last take while a link of the set or the boot
 // holds the close; elsewhere it applies the implementing gate and tells the owner once (pr-merged),
-// and the round is asked again here. A merge before merging is taken once the task reaches its
+// and the round is asked again here. Of an issue held for its plan's unrecorded needs the core
+// decides nothing (raiseMerge answers the hold): the merge of a task at its merge is the held
+// task's take (takeHeldTaskMerge), and elsewhere this handler tells the owner once (pr-merged) and
+// asks the round again. A merge before merging is taken once the task reaches its
 // merge, by the core's take at that move. So is a merge while a parent is held from merging for its
 // children, which awaits no merge (it stands at its retro): the release of that hold moves it into
 // merging, which takes the merge. A merge into another Legion
@@ -1169,11 +1174,21 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	}
 	// The core decides the merge (raiseMerge): at the task's merge place it takes the merge its run
 	// selected or holds the issue's last take, and outside it gates and tells the owner once. Only
-	// outside the merge place is the round asked again, after that notice.
-	if _, err := e.raiseMerge(ctx, tx, s, *pr, fact.MergedAt); err != nil {
+	// outside the merge place is the round asked again, after that notice. An issue held for its
+	// plan's unrecorded needs is one the core steps nothing of (pastTheSinksHold), so it tells
+	// nothing either: the merge outside the task's merge place is then told here, once, in the
+	// core's words (pr-merged), as this handler told it before the core decided merges.
+	held, err := e.raiseMerge(ctx, tx, s, *pr, fact.MergedAt)
+	if err != nil {
 		return intake.Result{}, err
 	}
 	if !s.awaitsMerge() {
+		if held {
+			if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: coreworkflow.NoticePullRequestMerged, Role: claim.RoleArchitect,
+				Reason: fmt.Sprintf("pull request %s of %s merged while its task %q was in %s, not merging", prName(pr.Repo, pr.Number), issue.Key, s.Task(), s.at())}); err != nil {
+				return intake.Result{}, err
+			}
+		}
 		if err := e.reaskRound(ctx, tx, s, pr, prior, byMerge); err != nil {
 			return intake.Result{}, err
 		}
@@ -1188,8 +1203,10 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 // issue's last take; outside it the implementing gate, then one pr-merged notice. Inside a batch
 // (settleRoundsAfter) its cause is merge_batch, which decides the take, the hold or the notice at
 // this observation; where it told the early notice, the batch's flush raises merge_batch_round for
-// the gate (heldBatch.raises), before it settles any round, so no gate reads half a batch.
-func (e *Engine) raiseMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.PullRequest, at time.Time) (record.MergeDecision, error) {
+// the gate (heldBatch.raises), before it settles any round, so no gate reads half a batch. It
+// answers whether the core held the issue for its plan's unrecorded needs (corerun.ErrSubjectHeld,
+// which pastTheSinksHold lets pass), and so decided nothing of the merge: no take, gate or notice.
+func (e *Engine) raiseMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.PullRequest, at time.Time) (bool, error) {
 	batch, _ := ctx.Value(heldRoundsKey{}).(*heldBatch)
 	cause := coreworkflow.CauseMerge
 	if batch != nil {
@@ -1197,8 +1214,11 @@ func (e *Engine) raiseMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr reco
 	}
 	issue, task := s.issue.Key, s.taskID.String()
 	decided, err := e.coreEvents.Merge(withAppliedMerge(ctx, issue, &pr), tx, issue, pullRequestEventKey(cause, pr, at), task, &pr, cause, at)
-	if err = pastTheSinksHold(err); err != nil {
-		return record.MergeDecision{}, err
+	if errors.Is(err, corerun.ErrSubjectHeld) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
 	}
 	if batch != nil && decided.Told {
 		batch.raises = append(batch.raises, func(ctx context.Context) error {
@@ -1207,7 +1227,7 @@ func (e *Engine) raiseMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr reco
 			return pastTheSinksHold(err)
 		})
 	}
-	return decided, nil
+	return false, nil
 }
 
 // markMerged is the only write that makes a record merged. It discards the record's conflict
