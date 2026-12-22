@@ -258,9 +258,9 @@ theorem joinInputs_congr_of_parts {a b : State} {t u : Task}
 -- A missing occurrence blocks the full join even when the local loop has no work.
 example :
     let ref : TaskRef := ⟨"LEG-8", "b1@1", "build"⟩
-    let t : Task := { default with qualified := [ref] }
+    let t := { (default : Task) with qualified := [ref] }
     let s : State := default
-    let need : QualifiedTask := ⟨ref, { default with state := TaskDone, passedHead := "h1" }, false, true, ""⟩
+    let need : QualifiedTask := ⟨ref, { (default : Task) with state := TaskDone, passedHead := "h1" }, false, true, ""⟩
     joinLocalInputs s.tasks t = ([], true) ∧
       joinInputs s t = ([], false) ∧
       joinInputs s { t with qualified := [] } = ([], true) ∧
@@ -270,12 +270,12 @@ example :
 
 example :
     let ref : TaskRef := ⟨"LEG-8", "b1@1", "build"⟩
-    let t : Task := { default with qualified := [ref] }
-    let need : QualifiedTask :=
-      ⟨ref, { default with state := TaskDone, passedHead := "h1",
-        line := [{ default with phase := Merging }] }, false, true, "main"⟩
-    joinInputs { default with qualified := [need] } t = ([{ key := "LEG-8/build", head := "main" }], true) ∧
-      joinInputs { default with qualified := [{ need with mainRevision := "" }] } t = ([], false) := by
+    let t := { (default : Task) with qualified := [ref] }
+    let line := [{ (default : LineStep) with phase := Merging }]
+    let source := { (default : Task) with state := TaskDone, passedHead := "h1", line }
+    let need : QualifiedTask := ⟨ref, source, false, true, "main"⟩
+    joinInputs { (default : State) with qualified := [need] } t = ([{ key := "LEG-8/build", head := "main" }], true) ∧
+      joinInputs { (default : State) with qualified := [{ need with mainRevision := "" }] } t = ([], false) := by
   decide +kernel
 
 /-- Go's `completionInputs`: the inputs a completion of `t`'s step at `place` reads. A task that implements reads its

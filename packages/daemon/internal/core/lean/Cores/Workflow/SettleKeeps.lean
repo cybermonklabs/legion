@@ -20,17 +20,21 @@ open Workflow
 
 set_option linter.unusedSimpArgs false
 
-/-- `st` keeps `a`'s time, open runs, Generation, Lingers, MergeCannotLand, OutOfWorkflow and TreeWaits. -/
+/-- The settle keeps these issue fields, including the qualified occurrences the loader read. -/
 def Kept (a st : Stepping) : Prop :=
   st.«at» = a.«at» ∧ st.s.openRuns = a.s.openRuns ∧ st.s.generation = a.s.generation ∧ st.s.lingers = a.s.lingers ∧
     st.s.mergeCannotLand = a.s.mergeCannotLand ∧ st.s.outOfWorkflow = a.s.outOfWorkflow ∧
-    st.s.treeWaits = a.s.treeWaits
+    st.s.treeWaits = a.s.treeWaits ∧ st.s.qualified = a.s.qualified
 
-theorem Kept.refl (a : Stepping) : Kept a a := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+theorem Kept.refl (a : Stepping) : Kept a a := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem Kept.trans {a b c : Stepping} (h1 : Kept a b) (h2 : Kept b c) : Kept a c :=
   ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, h2.2.2.1.trans h1.2.2.1, h2.2.2.2.1.trans h1.2.2.2.1,
-    h2.2.2.2.2.1.trans h1.2.2.2.2.1, h2.2.2.2.2.2.1.trans h1.2.2.2.2.2.1, h2.2.2.2.2.2.2.trans h1.2.2.2.2.2.2⟩
+    h2.2.2.2.2.1.trans h1.2.2.2.2.1, h2.2.2.2.2.2.1.trans h1.2.2.2.2.2.1,
+    h2.2.2.2.2.2.2.1.trans h1.2.2.2.2.2.2.1, h2.2.2.2.2.2.2.2.trans h1.2.2.2.2.2.2.2⟩
+
+theorem Kept.qualified {a b : Stepping} (h : Kept a b) : b.s.qualified = a.s.qualified :=
+  h.2.2.2.2.2.2.2
 
 def KeptP (a : Stepping) (p : Bool × Stepping) : Prop := Kept a p.2
 
@@ -58,7 +62,7 @@ theorem kept_ite {x y : Stepping} {c : Prop} [Decidable c] (hx : Kept a x) (hy :
   · exact hx
   · exact hy
 
-theorem kept_update {x : Stepping} {issue tree owner : String} {mergerOwed : Bool} {receipts : List MergerReceipt}
+theorem kept_update {x : Stepping} {issue tree owner : String} {mergerOwed : List MergerDebt} {receipts : List MergerReceipt}
     {attests : Bool} {evidence : List Attestation} {told : List Told} {pullRequest : PullRequest}
     {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run} {rows : List Row}
     {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
@@ -69,11 +73,11 @@ theorem kept_update {x : Stepping} {issue tree owner : String} {mergerOwed : Boo
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openStep : StepEntry}
     {lostWorkers : List LostWorker} {effects : List Effect}
     (h : Kept a x) :
-    Kept a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, attests, evidence, told,
+    Kept a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, x.s.outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, resting, linked, closeHeld, entries,
       agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.treeWaits, x.s.mergeCannotLand,
-      x.s.awaitingPerson, x.s.ownState, openStep, lostWorkers⟩,
+      mergerOwed, x.s.awaitingPerson, x.s.ownState, openStep, lostWorkers, x.s.qualified⟩,
       effects, x.«at»⟩ :=
   h
 

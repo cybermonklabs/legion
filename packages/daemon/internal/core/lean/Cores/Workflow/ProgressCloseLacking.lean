@@ -940,6 +940,17 @@ theorem settleInput_fix (s : State) («at» : Core.Time) (hs : Inv s) (hid : Ids
   rw [he, hJ (by rw [hE]; exact hl), hE]
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+theorem settleInput_qualified_fix (s : State) («at» : Core.Time) (hs : Inv s)
+    (hid : IdsPositive (step s (NewSettle «at»)).2) :
+    (settleInput s «at»).s.qualified = (settleFix s «at»).s.qualified := by
+  unfold settleInput
+  rw [show settleAttestations (releaseVerifying { s, effects := [], «at» := «at» }) = settleFix s «at» from rfl,
+    release_none s «at» hs hid]
+  have hl : (settleFix s «at»).s.lingers = false := (settleFix_keeps s «at» hs.1.1.1).2.2.trans hs.2.1.1
+  have hE := ProgressSettle.endOverRuns_eq (settleFix s «at») none
+  obtain ⟨-, hJ⟩ := SettleKeeps.joinedAgain_joinCarried (endOverRuns (settleFix s «at») none)
+  rw [hJ (by rw [hE]; exact hl), hE]
+
 /-- A task the carried joins wrote is the settle's stepping's of the same view, running and waiting for its join. -/
 theorem joinedTask_cases (t : Task) :
     SettleKeeps.joinedTask t = t ∨

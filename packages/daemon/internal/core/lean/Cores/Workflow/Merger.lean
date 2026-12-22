@@ -12,8 +12,8 @@ def dropMergerDebt (debts : List MergerDebt) (task : String) : List MergerDebt :
 def mergerCompleted (st : Stepping) (t : Task) (r : Report) (entry : Run) : Stepping :=
   let receipt : MergerReceipt :=
     { claim := r.claim, commit := r.commit, generation := st.s.generation, entry := entry.entry, task := t.id }
-  let st := { st with s.mergerOwed := dropMergerDebt st.s.mergerOwed t.id,
-    s.receipts := put st.s.receipts receipt fun x y =>
+  let st := { st with s.mergerOwed := dropMergerDebt st.s.mergerOwed t.id }
+  let st := { st with s.receipts := put st.s.receipts receipt fun x y =>
       (compare x.claim y.claim).then <| (compare x.commit y.commit).then <|
         (compare x.generation y.generation).then <| (compare x.entry y.entry).then (compare x.task y.task) }
   (emit st { (default : Effect) with kind := EffectJudgeClose }).2

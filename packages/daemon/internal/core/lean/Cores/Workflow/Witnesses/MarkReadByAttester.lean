@@ -158,7 +158,7 @@ def rejoinedState (m : Bool) : State := { markState m with tasks := [SettleAttes
 
 /-- `rejoinedState m` is `markState m` with a task rejoined (`RejoinMono.Rej`). -/
 theorem rejoined_rej (m : Bool) : RejoinMono.Rej (markState m) (rejoinedState m) := by
-  refine ⟨⟨rfl, fun i => ?_⟩, rfl, rfl⟩
+  refine ⟨⟨rfl, fun i => ?_⟩, rfl, rfl, rfl⟩
   rcases i with _ | _ | i
   · exact Or.inr (Or.inl rfl)
   · exact Or.inl rfl

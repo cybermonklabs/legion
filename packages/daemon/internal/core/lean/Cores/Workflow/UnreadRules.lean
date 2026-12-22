@@ -273,7 +273,7 @@ theorem merged_unread_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj 
     intro hd
     obtain ⟨h1, h2, -⟩ := finishAttested_reads_own_head st j hd (by rw [hp]; decide)
     obtain ⟨-, -, hf⟩ := finishAttested_keeps_read st
-    obtain ⟨f1, -, f3, f4⟩ := hf j
+    obtain ⟨f1, -, f3, f4, -⟩ := hf j
     have hcov : ownHeadCovered (st.s.tasks.getD j default) = true := by
       unfold ownKey at h2
       rw [f1, f3, f4] at h2
@@ -284,7 +284,7 @@ theorem merged_unread_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj 
     rw [ho] at hcov
     exact absurd hcov (by decide)
   exact ⟨((returnLacking_spec st hc).2.1 j hj).2.2 hr hu, hnd, inputDone_of_standsOnMain hs,
-    fun u => inputsDone_holds_no_dependent st.s.tasks j u hj hs⟩
+    fun u => fullInputsDone_holds_no_dependent st.s j u hj hs⟩
 
 /-- info: 'Workflow.UnreadRules.unread_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms unread_returns

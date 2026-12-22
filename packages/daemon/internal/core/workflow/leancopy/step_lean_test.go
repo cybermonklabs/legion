@@ -6838,6 +6838,32 @@ func TestStepAgreesWithLean_QualifiedNeeds(t *testing.T) {
 	if err != nil || d == nil || d.event != 0 || d.field != "State.LastEffect" {
 		t.Fatalf("ignoring the missing qualified need must start d at event 0: %v, %v", d, err)
 	}
+
+	t.Run("restart waits for a qualified need", func(t *testing.T) {
+		s := start
+		s.Tasks = slices.Clone(start.Tasks)
+		s.Tasks[1].State, s.Tasks[1].WaitingForNeeds = workflow.TaskHeld, false
+		s.Qualified = []workflow.QualifiedTask{done}
+		event := workflow.NewReadyFirstStart(100, workflow.ReadyFirstStart{Generation: 3,
+			Task: "d", Place: 1, Origin: workflow.ReadyFromRestart, Source: workflow.ReadyRestart})
+		next, effects := workflow.Step(s, event)
+		if len(effects) != 0 || next.Tasks[1].State != workflow.TaskHeld {
+			t.Fatalf("restart should wait at the ready door rather than start d: %+v", effects)
+		}
+		d, err := compareWithLean(leancopy.Copy, goWorkflow, s, []workflow.Event{event}, nil)
+		if err != nil || d != nil {
+			t.Fatalf("qualified restart comparison: %v, %v", d, err)
+		}
+		s.Tasks[1].Qualified = nil
+		_, effects = workflow.Step(s, event)
+		if len(effects) != 1 || effects[0].Kind != workflow.EffectStartReady || effects[0].Ready.Act != workflow.ReadyStart {
+			t.Fatalf("control without a need should start d: %+v", effects)
+		}
+		d, err = compareWithLean(leancopy.Copy, goWorkflow, s, []workflow.Event{event}, nil)
+		if err != nil || d != nil {
+			t.Fatalf("restart control comparison: %v, %v", d, err)
+		}
+	})
 }
 
 func TestStepAgreesWithLean_QualifiedCompletion(t *testing.T) {

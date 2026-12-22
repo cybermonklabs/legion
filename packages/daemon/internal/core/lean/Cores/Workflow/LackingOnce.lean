@@ -65,7 +65,7 @@ theorem runs_ite {x y : Stepping} {c : Prop} [Decidable c] (hx : RunsAt a x) (hy
   · exact hy
 
 theorem runs_update_same {x : Stepping} {issue tree : String} {generation : Int64} {owner : String} {lingers : Bool}
-    {mergerOwed : Bool} {receipts : List MergerReceipt}
+    {mergerOwed : List MergerDebt} {receipts : List MergerReceipt}
     {attests : Bool} {evidence : List Attestation} {told : List Told} {pullRequest : PullRequest}
     {implementer : String} {movedAt : Core.Time} {tasks : List Task} {rows : List Row}
     {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
@@ -75,12 +75,13 @@ theorem runs_update_same {x : Stepping} {issue tree : String} {generation : Int6
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
     {mergeCannotLand : Bool} {awaitingPerson : Bool} {ownState : String} {openStep : StepEntry}
-    {lostWorkers : List LostWorker} {effects : List Effect} {at_ : Core.Time} (h : RunsAt a x) :
-    RunsAt a ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
+    {lostWorkers : List LostWorker} {qualified : List QualifiedTask} {effects : List Effect} {at_ : Core.Time}
+    (h : RunsAt a x) :
+    RunsAt a ⟨⟨issue, tree, generation, owner, lingers, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, x.s.runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, resting, linked, closeHeld,
-      entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, awaitingPerson,
-      ownState, openStep, lostWorkers⟩,
+      entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, mergerOwed,
+      awaitingPerson, ownState, openStep, lostWorkers, qualified⟩,
       effects, at_⟩ :=
   h
 
@@ -124,7 +125,7 @@ theorem runsAt_putRun {runs : List Run} {run r : Run} (hr : r ∈ runs) :
       exact List.getElem_mem _
 
 theorem runs_update_put {x : Stepping} {run : Run} {issue tree : String} {generation : Int64} {owner : String}
-    {lingers : Bool} {mergerOwed : Bool} {receipts : List MergerReceipt}
+    {lingers : Bool} {mergerOwed : List MergerDebt} {receipts : List MergerReceipt}
     {attests : Bool} {evidence : List Attestation} {told : List Told} {pullRequest : PullRequest}
     {implementer : String} {movedAt : Core.Time} {tasks : List Task} {rows : List Row}
     {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
@@ -134,12 +135,13 @@ theorem runs_update_put {x : Stepping} {run : Run} {issue tree : String} {genera
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
     {mergeCannotLand : Bool} {awaitingPerson : Bool} {ownState : String} {openStep : StepEntry}
-    {lostWorkers : List LostWorker} {effects : List Effect} {at_ : Core.Time} (h : RunsAt a x) :
-    RunsAt a ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
+    {lostWorkers : List LostWorker} {qualified : List QualifiedTask} {effects : List Effect} {at_ : Core.Time}
+    (h : RunsAt a x) :
+    RunsAt a ⟨⟨issue, tree, generation, owner, lingers, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, putRun x.s.runs run, rows, applied, owed, lastEffect, planRoles,
       outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, resting, linked,
       closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand,
-      awaitingPerson, ownState, openStep, lostWorkers⟩,
+      mergerOwed, awaitingPerson, ownState, openStep, lostWorkers, qualified⟩,
       effects, at_⟩ := by
   intro r hr
   obtain ⟨r1, h1, ht, hp⟩ := h r hr
@@ -147,7 +149,7 @@ theorem runs_update_put {x : Stepping} {run : Run} {issue tree : String} {genera
   exact ⟨r2, h2, ht2.trans ht, hp2.trans hp⟩
 
 theorem runs_update_map {x : Stepping} {issue tree : String} {generation : Int64} {owner : String}
-    {lingers : Bool} {mergerOwed : Bool} {receipts : List MergerReceipt}
+    {lingers : Bool} {mergerOwed : List MergerDebt} {receipts : List MergerReceipt}
     {attests : Bool} {evidence : List Attestation} {told : List Told} {pullRequest : PullRequest}
     {implementer : String} {movedAt : Core.Time} {tasks : List Task} {rows : List Row}
     {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
@@ -157,12 +159,13 @@ theorem runs_update_map {x : Stepping} {issue tree : String} {generation : Int64
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
     {mergeCannotLand : Bool} {awaitingPerson : Bool} {ownState : String} {openStep : StepEntry}
-    {lostWorkers : List LostWorker} {effects : List Effect} {at_ : Core.Time} (h : RunsAt a x) :
-    RunsAt a ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
+    {lostWorkers : List LostWorker} {qualified : List QualifiedTask} {effects : List Effect} {at_ : Core.Time}
+    (h : RunsAt a x) :
+    RunsAt a ⟨⟨issue, tree, generation, owner, lingers, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, x.s.runs.map (fun run => { run with beforeWait := true }), rows, applied,
       owed, lastEffect, planRoles, outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath,
       resting, linked, closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,
-      mergeCannotLand, awaitingPerson, ownState, openStep, lostWorkers⟩, effects, at_⟩ := by
+      mergeCannotLand, mergerOwed, awaitingPerson, ownState, openStep, lostWorkers, qualified⟩, effects, at_⟩ := by
   intro r hr
   obtain ⟨r1, h1, ht, hp⟩ := h r hr
   exact ⟨{ r1 with beforeWait := true }, List.mem_map_of_mem h1, ht, hp⟩
@@ -626,20 +629,24 @@ theorem implementationInputs_low {a b : List Task} (h : LowerLe a b) (t : Task) 
 
 /-- Where the join of `t` is ready on `b`, it is the same join on `a`: each id it could read passed on `b`, so `b` holds
 there `a`'s task or `a`'s held, and the join reads the same ids, carried case and all (`RejoinMono.joinInputs_same`). -/
-theorem joinInputs_low {a b : List Task} (h : LowerLe a b) (t : Task) (hr : (joinInputs b t).2 = true) :
-    joinInputs b t = joinInputs a t := by
+theorem joinInputs_low {a b : List Task} (h : LowerLe a b) (t : Task) (hr : (joinLocalInputs b t).2 = true) :
+    joinLocalInputs b t = joinLocalInputs a t := by
   have hp := joinInputs_passed b t hr
   rw [implementationInputs_low h t] at hp
   exact joinInputs_same t (implementationInputs_low h t) fun id hid => h.taskOf_passed id (hp id hid)
 
-theorem joinedCurrent_low {a b : List Task} (h : LowerLe a b) (t : Task) (hr : (joinInputs b t).2 = true) :
-    joinedCurrent b t = joinedCurrent a t := by
-  unfold joinedCurrent
-  rw [joinInputs_low h t hr]
+theorem fullJoin_low {a b : State} (h : LowerLe a.tasks b.tasks) (hq : b.qualified = a.qualified)
+    (t : Task) (hr : (joinInputs b t).2 = true) : joinInputs b t = joinInputs a t :=
+  joinInputs_congr_of_parts (joinInputs_low h t ((joinInputs_ready_iff b t).mp hr).1) hq rfl
 
-theorem inputsDone_low {a b : List Task} (h : LowerLe a b) (t : Task) (hd : inputsDone b t = true) :
-    inputsDone a t = true := by
-  unfold inputsDone at hd ⊢
+theorem joinedCurrent_low {a b : State} (h : LowerLe a.tasks b.tasks) (hq : b.qualified = a.qualified)
+    (t : Task) (hr : (joinInputs b t).2 = true) : joinedCurrent b t = joinedCurrent a t := by
+  unfold joinedCurrent
+  rw [fullJoin_low h hq t hr]
+
+theorem localInputsDone_low {a b : List Task} (h : LowerLe a b) (t : Task) (hd : localInputsDone b t = true) :
+    localInputsDone a t = true := by
+  unfold localInputsDone at hd ⊢
   rw [List.all_eq_true] at hd ⊢
   intro id hid
   have hb := hd id hid
@@ -716,30 +723,37 @@ theorem neededAttestationHeads_low {sa sb : State} (ht : LowerLe sa.tasks sb.tas
   · rw [hv.2.2.2.1]
   · subst hv; rfl
 
+theorem inputsDone_low {a b : State} (h : LowerLe a.tasks b.tasks) (hq : b.qualified = a.qualified)
+    (t : Task) (hd : inputsDone b t = true) : inputsDone a t = true := by
+  simp only [inputsDone, Bool.and_eq_true, qualifiedOf, hq] at hd ⊢
+  exact ⟨localInputsDone_low h t hd.1, hd.2⟩
+
 /-- A read's inputs are ready only where the join is. -/
 theorem joinReady_of_readInputs {s : State} {t : Task} (h : (readInputs s t).2 = true) :
-    (joinInputs s.tasks t).2 = true := by
+    (joinInputs s t).2 = true := by
   unfold readInputs at h
   revert h
-  generalize joinInputs s.tasks t = p
+  generalize joinInputs s t = p
   obtain ⟨inputs, ready⟩ := p
   cases ready
   · simp
   · intro _; rfl
 
-theorem readInputs_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb.evidence = sa.evidence) (t : Task)
-    (hr : (joinInputs sb.tasks t).2 = true) : readInputs sb t = readInputs sa t := by
+theorem readInputs_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb.evidence = sa.evidence)
+    (hq : sb.qualified = sa.qualified) (t : Task)
+    (hr : (joinInputs sb t).2 = true) : readInputs sb t = readInputs sa t := by
   unfold readInputs
-  rw [joinInputs_low ht t hr, neededAttestationHeads_low ht he t]
+  rw [fullJoin_low ht hq t hr, neededAttestationHeads_low ht he t]
 
 /-- Where a read's inputs are ready on `sb`, a read of `t`'s own head stands on `sb` exactly where it stands on `sa`. -/
-theorem readStands_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb.evidence = sa.evidence) (t : Task)
+theorem readStands_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb.evidence = sa.evidence)
+    (hq : sb.qualified = sa.qualified) (t : Task)
     (hr : (readInputs sb t).2 = true) : readStands sb t = readStands sa t := by
   unfold readStands
-  rw [readInputs_low ht he t (joinReady_of_readInputs hr)]
+  rw [readInputs_low ht he hq t (joinReady_of_readInputs hr)]
 
 theorem readLacksInput_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb.evidence = sa.evidence)
-    (t : Task) (h : readLacksInput sb t = true) : readLacksInput sa t = true := by
+    (hq : sb.qualified = sa.qualified) (t : Task) (h : readLacksInput sb t = true) : readLacksInput sa t = true := by
   unfold readLacksInput at h ⊢
   simp only [Bool.and_eq_true] at h ⊢
   obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := h
@@ -748,8 +762,8 @@ theorem readLacksInput_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he 
     simp only [Bool.and_eq_true] at h3
     exact h3.1.1.1
   have hj := joinReady_of_readInputs hr
-  refine ⟨⟨⟨h1, inputsDone_low ht t h2⟩, by rw [← readStands_low ht he t hr]; exact h3⟩, ?_⟩
-  rw [← joinedCurrent_low ht t hj, ← containsAttestationHeads_low ht he t]
+  refine ⟨⟨⟨h1, inputsDone_low ht hq t h2⟩, by rw [← readStands_low ht he hq t hr]; exact h3⟩, ?_⟩
+  rw [← joinedCurrent_low ht hq t hj, ← containsAttestationHeads_low ht he t]
   exact h4
 
 /-- A run of the task's id at its place stands exactly where some run names that task and place. -/
@@ -783,14 +797,15 @@ theorem latestRunAt_ran (runs : List Run) (task : String) (place : Int64) :
       · simp
 
 theorem unreadable_low {sa sb : State} (ht : LowerLe sa.tasks sb.tasks) (he : sb.evidence = sa.evidence)
+    (hq : sb.qualified = sa.qualified)
     (hr : ∀ r ∈ sa.runs, ∃ r' ∈ sb.runs, r'.task = r.task ∧ r'.place = r.place)
     (t : Task) (h : unreadable sb t = true) : unreadable sa t = true := by
   unfold unreadable at h ⊢
   simp only [Bool.and_eq_true, Bool.not_eq_true'] at h ⊢
   obtain ⟨⟨⟨h1, h2⟩, h4⟩, h3⟩ := h
-  refine ⟨⟨⟨inputsDone_low ht t h1, ?_⟩, ?_⟩, ?_⟩
-  · rw [← readInputs_low ht he t (joinReady_of_readInputs h2)]; exact h2
-  · rw [← readStands_low ht he t h2]; exact h4
+  refine ⟨⟨⟨inputsDone_low ht hq t h1, ?_⟩, ?_⟩, ?_⟩
+  · rw [← readInputs_low ht he hq t (joinReady_of_readInputs h2)]; exact h2
+  · rw [← readStands_low ht he hq t h2]; exact h4
   rw [latestRunAt_ran] at h3 ⊢
   rw [List.any_eq_false] at h3 ⊢
   intro r hrm hm
@@ -807,6 +822,7 @@ structure Low (sa sb : State) : Prop where
   lingers : sb.lingers = sa.lingers
   evidence : sb.evidence = sa.evidence
   runs : ∀ r ∈ sa.runs, ∃ r' ∈ sb.runs, r'.task = r.task ∧ r'.place = r.place
+  qualified : sb.qualified = sa.qualified
 
 /-- A task the last pass returns on `sb` it returns on `sa`. -/
 theorem returnsLacking_low {sa sb : State} (h : Low sa sb) (t : Task) (hl : returnsLacking sb t = true) :
@@ -817,8 +833,8 @@ theorem returnsLacking_low {sa sb : State} (h : Low sa sb) (t : Task) (hl : retu
   obtain ⟨hA, hE⟩ := hl
   refine ⟨hA, ?_⟩
   rcases hE with hE | ⟨hi, hu⟩
-  · exact Or.inl (readLacksInput_low h.tasks h.evidence t hE)
-  · exact Or.inr ⟨hi, unreadable_low h.tasks h.evidence h.runs t hu⟩
+  · exact Or.inl (readLacksInput_low h.tasks h.evidence h.qualified t hE)
+  · exact Or.inr ⟨hi, unreadable_low h.tasks h.evidence h.qualified h.runs t hu⟩
 
 /-- A task the last pass rejoins on `sb` it rejoins on `sa`. -/
 theorem rejoinsUnread_low {sa sb : State} (h : Low sa sb) (t : Task) (hl : rejoinsUnread sb t = true) :
@@ -827,7 +843,7 @@ theorem rejoinsUnread_low {sa sb : State} (h : Low sa sb) (t : Task) (hl : rejoi
   rw [h.attests, h.lingers] at hl
   simp only [Bool.and_eq_true] at hl ⊢
   obtain ⟨hA, hu⟩ := hl
-  exact ⟨hA, unreadable_low h.tasks h.evidence h.runs t hu⟩
+  exact ⟨hA, unreadable_low h.tasks h.evidence h.qualified h.runs t hu⟩
 
 /-! ## The last pass leaves no return and no rejoin for the next -/
 
@@ -930,7 +946,8 @@ run of the input standing at its task and place. -/
 theorem lacking_low (st : Stepping) (hc : Contract st.s) : Low st.s (returnLacking st).s := by
   have hKD := KeepsDone.returnLacking (KeepsDone.refl st hc.1)
   have hK := SettleKeeps.Kept.returnLacking (SettleKeeps.Kept.refl st)
-  refine ⟨⟨hKD.2.2.2.1.symm, fun j => ?_⟩, hKD.2.1, hK.2.2.2.1, hKD.2.2.1, RunsAt.returnLacking (RunsAt.refl st)⟩
+  refine ⟨⟨hKD.2.2.2.1.symm, fun j => ?_⟩, hKD.2.1, hK.2.2.2.1, hKD.2.2.1,
+    RunsAt.returnLacking (RunsAt.refl st), hK.qualified⟩
   rcases lacking_task st hc j with h | ⟨h, -, -⟩ | ⟨h, -, -⟩
   · exact Or.inl h
   · exact Or.inr (Or.inl h)
