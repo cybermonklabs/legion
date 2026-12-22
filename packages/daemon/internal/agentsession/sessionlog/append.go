@@ -69,6 +69,7 @@ func (l *PG) AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event
 }
 
 // Write appends evs fenced by epoch. Each event's Epoch becomes epoch.
+// A turn_started loses to an already committed rewind request, leaving its inputs pending.
 func (l *PG) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error) {
 	var seqs []int64
 	err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
@@ -308,6 +309,9 @@ func (h *lockedHead) apply(ctx context.Context, tx pg.Tx, through door, actor ev
 	case event.KindToolPlanned, event.KindToolStarted, event.KindToolResult:
 		return h.applyCall(ctx, tx, through, ev)
 	case event.KindTurnStarted, event.KindTurnEnded:
+		if ev.Kind == event.KindTurnStarted && len(h.pendingRewinds) != 0 {
+			return 0, false, ErrRewinding
+		}
 		var b struct {
 			Turn      int            `json:"turn"`
 			InputSeqs []int64        `json:"input_seqs"`

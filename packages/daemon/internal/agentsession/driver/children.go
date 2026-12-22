@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
@@ -31,30 +32,37 @@ func (r *refusal) Error() string { return r.err.Error() }
 // so a task call run again after a crash finds the child the first run made. The task reaches the
 // child as its first input, which wakes it.
 func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, error) {
-	body, err := s.d.cfg.Agents(c.Agent)
-	if err == nil {
-		_, err = agentdef.Parse(body)
-	}
-	if err != nil {
-		return uuid.Nil, &refusal{fmt.Errorf("agent %q: %w", c.Agent, err)}
-	}
-	digest, err := s.log().PutAgentDefinition(ctx, c.Agent, body)
-	if err != nil {
-		return uuid.Nil, fmt.Errorf("store agent %q: %w", c.Agent, err)
+	pos, ok := s.taskPositions[core.CallID(c.Key)]
+	if !ok || pos.started == 0 {
+		return uuid.Nil, fmt.Errorf("task %s has no committed start", c.Key)
 	}
 	parent := s.id
 	actor := event.SessionActor(parent)
-	child, err := s.log().Create(ctx, actor, sessionlog.SessionSpec{
-		Parent: &parent, Root: s.head.Spec.Root, Key: c.Key, Detached: c.Detached,
-		Agent: c.Agent, AgentDigest: digest, Workspace: s.workspace,
-		Depth: c.Depth, Tools: c.Tools, Env: s.head.Spec.Env,
-	})
-	if err != nil {
-		err = fmt.Errorf("create the child: %w", err)
-		if errors.Is(err, sessionlog.ErrForbidden) {
-			return uuid.Nil, &refusal{err}
+	spec := sessionlog.SessionSpec{
+		Parent: &parent, Root: s.head.Spec.Root, Key: c.Key, Detached: c.Detached, ParentSeq: pos.started,
+		Workspace: s.workspace, Depth: c.Depth, Tools: c.Tools, Env: s.head.Spec.Env,
+	}
+	var child uuid.UUID
+	var err error
+	if c.Fork {
+		child, err = s.forkChild(ctx, actor, spec, pos.planned)
+	} else {
+		body, lookupErr := s.d.cfg.Agents(c.Agent)
+		if lookupErr == nil {
+			_, lookupErr = agentdef.Parse(body)
 		}
-		return uuid.Nil, err
+		if lookupErr != nil {
+			return uuid.Nil, &refusal{fmt.Errorf("agent %q: %w", c.Agent, lookupErr)}
+		}
+		spec.Agent = c.Agent
+		spec.AgentDigest, err = s.log().PutAgentDefinition(ctx, c.Agent, body)
+		if err != nil {
+			return uuid.Nil, fmt.Errorf("store agent %q: %w", c.Agent, err)
+		}
+		child, err = s.log().Create(ctx, actor, spec)
+	}
+	if err != nil {
+		return uuid.Nil, childCreationError(err)
 	}
 	task, err := event.New(event.KindInput, event.AuthorDriver, event.Input{
 		DeliveryID: "task:" + child.String(), Source: event.SourceParent, Wake: true,
@@ -67,6 +75,29 @@ func (s *session) StartChild(ctx context.Context, c tools.Child) (uuid.UUID, err
 		return uuid.Nil, fmt.Errorf("give the child %s its task: %w", child, err)
 	}
 	return child, nil
+}
+
+func childCreationError(err error) error {
+	err = fmt.Errorf("create the child: %w", err)
+	if errors.Is(err, sessionlog.ErrForbidden) {
+		return &refusal{err}
+	}
+	return err
+}
+
+func (s *session) forkChild(ctx context.Context, actor event.Actor, spec sessionlog.SessionSpec, planned int64) (uuid.UUID, error) {
+	id := uuid.New()
+	at, err := reqctx.WindowAt(ctx, s.log(), s.id, planned, reqctx.AtOptions{Self: spec.Key, SelfSession: id})
+	if err != nil {
+		return uuid.Nil, err
+	}
+	spec.Agent, spec.AgentDigest = s.head.Spec.Agent, s.head.Spec.AgentDigest
+	spec.Fork = &sessionlog.ForkPoint{Session: s.id, Seq: planned, Keep: spec.Tools}
+	cp, err := reqctx.ForkCheckpoint(at, event.ForkRef{Session: s.id, Seq: planned}, s.id.String(), false, spec.Tools)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return s.log().CreateFork(ctx, id, actor, spec, cp)
 }
 
 // SaveNotes writes a revision of the session's notes document, fenced by the lease. The model
@@ -157,7 +188,8 @@ func (s *session) publishChildEnd(e core.PublishChildEnd) error {
 	}
 	delivery := event.ChildEndDeliveryID(s.id)
 	in, err := event.New(event.KindInput, event.AuthorDriver, event.Input{DeliveryID: delivery, Source: event.SourceChildEnd,
-		Wake: true, Items: []event.Item{event.Text(event.RoleUser, b.String())}})
+		Wake: true, Items: []event.Item{event.Text(event.RoleUser, b.String())},
+		ChildEnd: &event.ChildEndRef{Child: s.id, ParentSeq: s.head.Spec.ParentSeq}})
 	if err != nil {
 		return err
 	}

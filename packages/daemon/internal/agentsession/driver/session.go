@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
@@ -60,11 +61,12 @@ type session struct {
 	facts facts
 	// planned is each call's tool_planned body; replyCalls each call's function_call item;
 	// startedOn the executor that started each call.
-	planned      map[core.CallID]event.ToolPlanned
-	replyCalls   map[core.CallID]event.Item
-	startedOn    map[core.CallID]string
-	incarnations map[string]uuid.UUID
-	unregistered map[string]bool
+	planned       map[core.CallID]event.ToolPlanned
+	replyCalls    map[core.CallID]event.Item
+	taskPositions map[core.CallID]taskPosition
+	startedOn     map[core.CallID]string
+	incarnations  map[string]uuid.UUID
+	unregistered  map[string]bool
 	// terminal is each failed model_reply that ends its turn, with the turn's fault: a failed
 	// attempt that another model followed is in the log but ends nothing.
 	terminal map[int64]core.Fault
@@ -78,6 +80,10 @@ type session struct {
 	stopping bool
 	// callID is the call a driver-side tool runs for, while it runs.
 	callID string
+}
+
+type taskPosition struct {
+	planned, started int64
 }
 
 type snap struct {
@@ -104,11 +110,12 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error 
 	defer l.end()
 	s := &session{
 		d: d, entry: e, id: sid, lease: l,
-		planned:    map[core.CallID]event.ToolPlanned{},
-		replyCalls: map[core.CallID]event.Item{},
-		startedOn:  map[core.CallID]string{},
-		terminal:   map[int64]core.Fault{},
-		modelDone:  make(chan modelResult, 1),
+		planned:       map[core.CallID]event.ToolPlanned{},
+		taskPositions: map[core.CallID]taskPosition{},
+		replyCalls:    map[core.CallID]event.Item{},
+		startedOn:     map[core.CallID]string{},
+		terminal:      map[int64]core.Fault{},
+		modelDone:     make(chan modelResult, 1),
 	}
 	release := true
 	defer func() {
@@ -229,7 +236,7 @@ func (s *session) resume() error {
 			parent = s.head.Spec.Parent.String()
 		}
 		s.state = core.State{}
-		s.apply(core.Opened{Parent: parent})
+		s.apply(core.Opened{Parent: parent, OneTurn: s.head.Spec.OneTurn})
 	}
 	if s.window, err = reqctx.Resume(loaded.Checkpoint, loaded.Tail); err != nil {
 		return err
@@ -256,6 +263,11 @@ func (s *session) resume() error {
 		return err
 	}
 	s.step(core.Recovered{Live: callIDs(rec.Live), Exited: callIDs(rec.Exited), Missing: callIDs(rec.Missing)})
+	if loaded.Checkpoint != nil {
+		if err := s.resumeRewindCloses(); err != nil {
+			return err
+		}
+	}
 	if loaded.Checkpoint == nil {
 		// The session's first decision: the checkpoint that opens its first window with the head
 		// every request of the window keeps.
@@ -277,12 +289,20 @@ func (s *session) resume() error {
 
 // setup reads the session's agent definition: its routes, the head of its requests, its tools and
 // its recursion limit. A child holds exactly the tools its row lists, within its definition's; a
-// root is bounded by its row's list only when it holds one. A root whose row holds no recursion
-// limit takes the driver's.
+// root is bounded by its row's list only when it holds one. A fork without a keep list inherits
+// no extra restriction; an empty keep list withdraws everything. A root with no recursion limit
+// takes the driver's.
 func (s *session) setup() {
 	spec := s.head.Spec
 	if spec.Parent != nil || len(spec.Tools) > 0 {
 		s.bound = append([]string{}, spec.Tools...)
+	}
+	if fork := spec.Fork; fork != nil && fork.Keep != nil {
+		if s.bound == nil {
+			s.bound = fork.Keep
+		} else {
+			s.bound = slices.DeleteFunc(s.bound, func(name string) bool { return !slices.Contains(fork.Keep, name) })
+		}
 	}
 	s.depth = spec.Depth
 	if spec.Parent == nil && s.depth == 0 {
@@ -331,12 +351,26 @@ func (s *session) definition(name, digest string) (agentdef.Definition, error) {
 func (s *session) refreshAllowed() {
 	names := s.base
 	if cp := s.window.Checkpoint; cp != nil && cp.WindowHead != nil {
-		names = make([]string, len(cp.WindowHead.Tools))
-		for i, t := range cp.WindowHead.Tools {
-			names[i] = t.Name
+		names = make([]string, 0, min(len(cp.WindowHead.Tools), len(s.base)))
+		marker, restricted := checkpointToolBound(cp)
+		for _, t := range cp.WindowHead.Tools {
+			if slices.Contains(s.base, t.Name) && (!restricted || slices.Contains(marker, t.Name)) {
+				names = append(names, t.Name)
+			}
 		}
 	}
 	s.allowed = s.placeable(names)
+}
+
+func checkpointToolBound(cp *event.Checkpoint) ([]string, bool) {
+	for _, items := range [...][]event.Item{cp.AfterItems, cp.WindowItems} {
+		for i := len(items) - 1; i >= 0; i-- {
+			if names, ok := items[i].AllowedTools(); ok {
+				return names, true
+			}
+		}
+	}
+	return nil, false
 }
 
 // placeable is the tools of names a call can run in now: every one in a workspace, the
@@ -456,9 +490,9 @@ func (s *session) reconcileOnce(id string, calls []string) (executor.Reconciliat
 // and a replay recomputes it), so from the moment the driver owes a cancel_applied it holds the
 // turn's model calls; the record itself releases the hold. Other stops set the core's state at
 // once, and the hold changes nothing for them. No model call runs when a stop is decided: the
-// loop feeds nothing while one runs, and a cancel or close request read meanwhile stops the call
-// in catchUp.
+// loop feeds nothing while one runs, and a cancel, close or rewind request stops the call in catchUp.
 func (s *session) apply(e core.Event) []core.Effect {
+	s.state = discardUncommittedStart(s.state, e)
 	if s.d.cfg.Stepped != nil {
 		s.d.cfg.Stepped(s.id, s.state, e)
 	}
@@ -537,7 +571,10 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 			s.queue = append(s.queue, s.apply(core.LimitReached{Turn: s.state.Turn})...)
 		}
 	}
-	if cp, ok := ce.(core.Checkpoint); ok {
+	switch cp := ce.(type) {
+	case core.Checkpoint:
+		s.rebase(cp.CoversTo)
+	case core.Rewound:
 		s.rebase(cp.CoversTo)
 	}
 	return nil
@@ -572,10 +609,19 @@ func (s *session) index(ev event.Event) {
 	case event.KindToolPlanned:
 		if p, err := event.Decode[event.ToolPlanned](ev.Body); err == nil {
 			s.planned[core.CallID(p.CallID)] = p
+			if p.Name == tools.Task {
+				pos := s.taskPositions[core.CallID(p.CallID)]
+				pos.planned = ev.Seq
+				s.taskPositions[core.CallID(p.CallID)] = pos
+			}
 		}
 	case event.KindToolStarted:
 		if st, err := event.Decode[event.ToolStarted](ev.Body); err == nil {
 			s.startedOn[core.CallID(st.CallID)] = st.ExecutorID
+			if pos, ok := s.taskPositions[core.CallID(st.CallID)]; ok {
+				pos.started = ev.Seq
+				s.taskPositions[core.CallID(st.CallID)] = pos
+			}
 		}
 	}
 }
@@ -590,7 +636,7 @@ func (s *session) at(seq int64) (core.State, facts) {
 			break
 		}
 		if ce, err := s.translate(ev); err == nil && ce != nil {
-			st, _ = core.Step(st, ce)
+			st, _ = core.Step(discardUncommittedStart(st, ce), ce)
 		}
 		f = f.add(ev, s.planned)
 	}
@@ -609,7 +655,7 @@ func (s *session) rebase(coversTo int64) {
 }
 
 // catchUp reads the log after the newest seq fed and feeds each event in order. While a model call
-// runs it feeds nothing, and a cancel or close request it reads cancels the call.
+// runs it feeds nothing, and a cancel, close or rewind request stops the call.
 func (s *session) catchUp() error {
 	evs, err := s.log().Range(s.ctx(), s.id, s.fed+1, math.MaxInt64)
 	if err != nil {
@@ -617,7 +663,8 @@ func (s *session) catchUp() error {
 	}
 	if s.model != nil {
 		for _, ev := range evs {
-			if ev.Kind == event.KindCancelRequested || ev.Kind == event.KindCloseRequested {
+			switch ev.Kind {
+			case event.KindCancelRequested, event.KindCloseRequested, event.KindRewindRequested:
 				s.model.stop()
 			}
 		}
