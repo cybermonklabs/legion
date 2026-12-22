@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -149,6 +151,9 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// boot is the server goroutine below.
 	visibility := newProjectVisibility(tokens, githubAPI, time.Now)
 	ready := &servingLatch{}
+	readSubWorkflowMilestone := func(ctx context.Context, tx pgx.Tx, child string) (record.SubWorkflowMilestone, error) {
+		return workflow.SubWorkflowMilestone(ctx, tx, records, child)
+	}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
 		State:                stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun),
 		ConsumerLag:          consumerLag,
@@ -212,6 +217,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		AfterSignOffStatusWrite: p.afterSignOffStatusWrite,
 		Acceptance:              acceptance,
 		Completions:             completions,
+		SubWorkflowMilestone:    readSubWorkflowMilestone,
 		IssueLocks:              issueLocks,
 		Pause:                   pauses,
 		P0BoundConfigured:       cfg.AdmissionP0Bound,

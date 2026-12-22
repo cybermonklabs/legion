@@ -75,11 +75,14 @@ func TestDelegatedAcceptanceAndRetroUseTheTaskOwner(t *testing.T) {
 	rig.seedRoot("admitted", "todo")
 	issue := rig.issue(waitRoot)
 	stored := &record.StoredPlan{
-		Tasks: []record.PlanTask{{Task: "group", Owner: "architect"}, {Task: "ordinary"}},
+		Tasks: []record.PlanTask{
+			{Task: "group", Owner: "architect", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 3}},
+			{Task: "ordinary", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+		},
 		Steps: map[string][]record.PlanStep{
 			"group": {{Role: "sub-owner", Agent: "sub-owner-2", Position: 1},
 				{Role: "implementer", Type: "implementation", Position: 2},
-				{Role: "acceptance", AgentKey: "owner", Position: 3}},
+				{Role: "acceptance", AgentKey: "owner", OwnerAgent: "sub-owner-2", Position: 3}},
 			"ordinary": {{Role: "acceptance", AgentKey: "owner", Position: 1}},
 		},
 	}
