@@ -105,9 +105,10 @@ func newRelayRigUnownedOnFakeClock(t *testing.T) (*relayRig, *clocktest.Fake) {
 // binding yet: it relays nothing, and no relay starts, until the test calls
 // rig.relays.setOwned(true). A test can set the relay's clock and first nak delay before that call.
 // A test that must run the durable path before any relay orders them this way rather than by timing.
-func newRelayRigUnowned(t *testing.T, first, max time.Duration) *relayRig {
+// sessionOptions configure the rig's session registry (newSessionConsumerRigOn).
+func newRelayRigUnowned(t *testing.T, first, max time.Duration, sessionOptions ...session.SessionRegistryOption) *relayRig {
 	t.Helper()
-	return newRelayRigUnownedAs(t, first, max, nil)
+	return newRelayRigUnownedAs(t, first, max, nil, sessionOptions...)
 }
 
 // newRelayRigUnownedWith is newRelayRigUnowned with options on the listener's client
@@ -120,10 +121,10 @@ func newRelayRigUnownedWith(t *testing.T, first, max time.Duration, options ...b
 // newRelayRigUnownedAs is newRelayRigUnowned whose relay is an edge listener's when edge is set,
 // as main starts it in edge mode (listenerDeliveryHandlerConfig.edge): its receipts arrive under
 // its machine's receipt family (natsgrant.EdgeRelayReplyPrefix, under bus.RelayReplyPrefix).
-func newRelayRigUnownedAs(t *testing.T, first, max time.Duration, edge *edgeGrant) *relayRig {
+func newRelayRigUnownedAs(t *testing.T, first, max time.Duration, edge *edgeGrant, sessionOptions ...session.SessionRegistryOption) *relayRig {
 	t.Helper()
 	url := testnats.URL(t)
-	return newRelayRigUnownedOnAs(t, relayRigClient(t, url), url, first, max, edge)
+	return newRelayRigUnownedOnAs(t, relayRigClient(t, url), url, first, max, edge, sessionOptions...)
 }
 
 // newRelayRigUnownedAsWith is newRelayRigUnownedAs with options on the listener's client
@@ -158,9 +159,9 @@ func newRelayRigUnownedOn(t *testing.T, client *bus.Client, url string, first, m
 
 // newRelayRigUnownedOnAs is newRelayRigUnownedOn whose relay is an edge listener's when edge is
 // set (newRelayRigUnownedAs).
-func newRelayRigUnownedOnAs(t *testing.T, client *bus.Client, url string, first, max time.Duration, edge *edgeGrant) *relayRig {
+func newRelayRigUnownedOnAs(t *testing.T, client *bus.Client, url string, first, max time.Duration, edge *edgeGrant, sessionOptions ...session.SessionRegistryOption) *relayRig {
 	t.Helper()
-	return relayRigOver(t, newSessionConsumerRigOn(t, client, url), url, first, max, edge)
+	return relayRigOver(t, newSessionConsumerRigOn(t, client, url, sessionOptions...), url, first, max, edge)
 }
 
 // relayRigOver is the relay rig over rig, whose session-consumer connection goes to url: a test
@@ -175,11 +176,13 @@ func relayRigOver(t *testing.T, rig *sessionConsumerRig, url string, first, max 
 }
 
 // startUnownedRelayRig starts the relay manager for a rig without giving it the durable binding.
+// Its binding-evidence holder is fixed at construction; a row can publish evidence into it before
+// giving the rig the binding.
 func startUnownedRelayRig(t *testing.T, rig *sessionConsumerRig, url string, edge *edgeGrant) *relayRig {
 	t.Helper()
 	config := rig.harness.config
 	config.edge = edge
-	relays, err := startSessionRelays(rig.deps.consumers, config)
+	relays, err := startSessionRelays(rig.deps.consumers, config, &bindEvidenceHolder{})
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
@@ -250,7 +253,7 @@ type sessionStandIn struct {
 }
 
 // answerDone answers a frame received and done at once: the session wrote it.
-func answerDone(relayedFrame) []string { return []string{relayReplyReceived, relayReplyDone} }
+func answerDone(relayedFrame) []string { return []string{bus.RelayReplyReceived, bus.RelayReplyDone} }
 
 func startSessionStandIn(t *testing.T, url, sessionID string, answer func(relayedFrame) []string) *sessionStandIn {
 	t.Helper()
@@ -268,7 +271,7 @@ func startSessionStandInOn(t *testing.T, conn *natsgo.Conn, sessionID string, an
 			standIn.probeReply.Store(&msg.Reply)
 			standIn.probed.Add(1)
 			if !standIn.silent.Load() {
-				if err := msg.Respond([]byte(relayReplyDone)); err != nil && !standIn.closedUnder(err) {
+				if err := msg.Respond([]byte(bus.RelayReplyDone)); err != nil && !standIn.closedUnder(err) {
 					t.Errorf("answer the connection probe of %s: %v", sessionID, err)
 				}
 			}
@@ -519,7 +522,7 @@ func TestASessionRelayRestartsAtTheAckFloorWhenItsConsumerConnectionReconnects(t
 	before, floor := rig.storeEvent(t, agent)
 	first := standIn.receive(t, 1)
 	requireFrames(t, first, before)
-	standIn.reply(first[0], relayReplyDone)
+	standIn.reply(first[0], bus.RelayReplyDone)
 	awaitAcked(t, rig.consumers, sessionID, floor)
 
 	const pullLost = "session relay lost its NATS connection to pull the session's consumer; it restarts at the ack floor once the connection is back"
@@ -527,7 +530,7 @@ func TestASessionRelayRestartsAtTheAckFloorWhenItsConsumerConnectionReconnects(t
 		held, _ := rig.storeEvent(t, agent)
 		pending := standIn.receive(t, 1)
 		requireFrames(t, pending, held)
-		standIn.reply(pending[0], relayReplyReceived)
+		standIn.reply(pending[0], bus.RelayReplyReceived)
 		awaitAckState(t, rig.consumers, sessionID, 1, floor)
 		awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 		awaitPulled(t, rig.consumers, []string{sessionID})
@@ -551,7 +554,7 @@ func TestASessionRelayRestartsAtTheAckFloorWhenItsConsumerConnectionReconnects(t
 		frames := standIn.receive(t, 2)
 		requireFrames(t, frames, held, after)
 		for _, frame := range frames {
-			standIn.reply(frame, relayReplyDone)
+			standIn.reply(frame, bus.RelayReplyDone)
 		}
 		awaitAcked(t, rig.consumers, sessionID, seq)
 
@@ -607,7 +610,7 @@ func TestSessionConsumerAcksAFrameOnlyOnDone(t *testing.T) {
 	}
 
 	awaitAckState(t, rig.consumers, sessionID, 1, 0)
-	standIn.reply(frame, relayReplyReceived)
+	standIn.reply(frame, bus.RelayReplyReceived)
 	testwait.Eventually(t, "the relay to process the first frame's received reply", func() bool {
 		var answered bool
 		withHeldRelayFrame(t, rig, frame, func(held *relayFrame) { answered = held.answered })
@@ -631,7 +634,7 @@ func TestSessionConsumerAcksAFrameOnlyOnDone(t *testing.T) {
 	})
 	// Replies on one inbox run in order. The marker's done follows received even if
 	// the server has not yet processed a wrong ack for the first frame.
-	standIn.reply(markerFrame, relayReplyDone)
+	standIn.reply(markerFrame, bus.RelayReplyDone)
 	info := testwait.Until(t, "the consumer to process the marker's done", func() (*jetstream.ConsumerInfo, bool) {
 		info := readConsumer()
 		return info, info.NumAckPending <= 1
@@ -640,7 +643,7 @@ func TestSessionConsumerAcksAFrameOnlyOnDone(t *testing.T) {
 		t.Fatalf("after received alone the consumer has %d pending ack, ack floor %d; want the message (seq %d) pending", info.NumAckPending, info.AckFloor.Stream, seq)
 	}
 
-	standIn.reply(frame, relayReplyDone)
+	standIn.reply(frame, bus.RelayReplyDone)
 	awaitAcked(t, rig.consumers, sessionID, markerFrame.seq)
 }
 
@@ -687,13 +690,13 @@ func TestSessionConsumerHeldFrameDoesNotDelayLaterReceiptsAndSurvivesARestart(t 
 		ledgerMu.Lock()
 		defer ledgerMu.Unlock()
 		if frame.item.EventID == held {
-			return []string{relayReplyReceived, relayReplyProgress}
+			return []string{bus.RelayReplyReceived, bus.RelayReplyProgress}
 		}
 		if !ledger[frame.item.EventID] {
 			ledger[frame.item.EventID] = true
 			shown = append(shown, frame.item.EventID)
 		}
-		return []string{relayReplyReceived, relayReplyDone}
+		return []string{bus.RelayReplyReceived, bus.RelayReplyDone}
 	}
 	first := startSessionStandIn(t, rig.url, sessionID, show)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
@@ -747,7 +750,7 @@ func TestSessionConsumerNewEpochHeardAfterTheRunRestartedRestartsNothing(t *test
 	rig, _ := newRelayRigOnFakeClock(t)
 	const sessionID = "ses_epoch_heard_late"
 	agent := contracts.LegacyAgentSubject(sessionID)
-	standIn := startSessionStandIn(t, rig.url, sessionID, func(relayedFrame) []string { return []string{relayReplyReceived} })
+	standIn := startSessionStandIn(t, rig.url, sessionID, func(relayedFrame) []string { return []string{bus.RelayReplyReceived} })
 	// A mark taken before the session's relay starts, as a registration takes its own before its
 	// entry write starts the relay.
 	heard := rig.deps.consumers.mark()
@@ -760,11 +763,11 @@ func TestSessionConsumerNewEpochHeardAfterTheRunRestartedRestartsNothing(t *test
 	// Observe a newer wake on this run first so the registration that opened it
 	// cannot be mistaken for the late notification below.
 	barrier := rig.deps.consumers.mark()
-	rig.relays.registered(sessionID, false, barrier)
+	rig.relays.registered(sessionID, false, barrier, relayConsumerFloor{})
 	awaitRelayWake(t, run, barrier)
 
 	// The run has restarted and sent a frame; the loop hears the registration only now.
-	rig.relays.registered(sessionID, true, heard)
+	rig.relays.registered(sessionID, true, heard, relayConsumerFloor{})
 	awaitRelayWake(t, run, heard)
 	marker := rig.noneThroughMarker(t, standIn, sessionID)
 
@@ -773,7 +776,7 @@ func TestSessionConsumerNewEpochHeardAfterTheRunRestartedRestartsNothing(t *test
 	frames := standIn.receive(t, 2)
 	requireFrames(t, frames, held, marker.item)
 	for _, frame := range frames {
-		standIn.reply(frame, relayReplyDone)
+		standIn.reply(frame, bus.RelayReplyDone)
 	}
 	awaitAcked(t, rig.consumers, sessionID, marker.seq)
 	rig.noneThroughMarker(t, standIn, sessionID)
@@ -813,7 +816,7 @@ func TestSessionConsumerRestartWritesTheTopicsStoredWhenItHoldsTheLock(t *testin
 	unlock := rig.deps.consumers.locks.lock(sessionID)
 	// A new epoch registered after the run's restart replaces the run, whose restart waits for
 	// the lock.
-	rig.relays.registered(sessionID, true, rig.deps.consumers.mark())
+	rig.relays.registered(sessionID, true, rig.deps.consumers.mark(), relayConsumerFloor{})
 	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 2)
 	followWhileLocked(t, rig.sessionConsumerRig, sessionID, followed)
 	unlock()
@@ -1125,7 +1128,7 @@ func TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff(t *
 	requireFrames(t, []relayedFrame{probe, next}, e1, e2)
 	rig.noneThroughMarker(t, standIn, sessionID)
 	requireOnePause(t, rig, sessionID)
-	for _, resume := range []string{relayReplyReceived, relayReplyDone, "registration"} {
+	for _, resume := range []string{bus.RelayReplyReceived, bus.RelayReplyDone, "registration"} {
 		t.Run(resume+" with an unseen prefetched message", func(t *testing.T) {
 			testPausedRelayProbeRewinds(t, resume)
 		})
@@ -1225,11 +1228,11 @@ func testPausedRelayProbeRewinds(t *testing.T, resume string) {
 		probe = standIn.receive(t, 1)[0]
 		requireFrames(t, []relayedFrame{probe}, first)
 		requireSameConsumer(t, "a same-epoch registration's probe", before, readConsumer())
-		answer = relayReplyReceived
+		answer = bus.RelayReplyReceived
 	}
 	standIn.reply(probe, answer)
 	frames := standIn.receive(t, 3)
-	if answer != relayReplyDone || frames[0].item.EventID == first.EventID {
+	if answer != bus.RelayReplyDone || frames[0].item.EventID == first.EventID {
 		frames = append(frames, standIn.receive(t, 1)...)
 		requireFrames(t, frames, first, barrier, hidden, later)
 	} else {
@@ -1240,7 +1243,7 @@ func testPausedRelayProbeRewinds(t *testing.T, resume string) {
 		t.Fatal("responsive delivery reused the consumer that held an unseen prefetched message")
 	}
 	for _, frame := range frames {
-		standIn.reply(frame, relayReplyDone)
+		standIn.reply(frame, bus.RelayReplyDone)
 	}
 	awaitAcked(t, rig.consumers, sessionID, frames[len(frames)-1].seq)
 	requireOnePause(t, rig, sessionID)
@@ -1407,7 +1410,7 @@ func testPausedProbeStaleDoneAfterStreamReplacement(t *testing.T) {
 	// Store a second message on incarnation B so a false ACK of seq 1 surfaces immediately.
 	markerB, _ := rig.storeEvent(t, agent)
 
-	standIn.reply(oldFrame, relayReplyDone)
+	standIn.reply(oldFrame, bus.RelayReplyDone)
 	first := standIn.receive(t, 1)[0]
 	if first.item.EventID != msgB.EventID || first.seq != 1 {
 		info, _ := rig.consumers.Info(ctx, sessionID)
@@ -1419,7 +1422,7 @@ func testPausedProbeStaleDoneAfterStreamReplacement(t *testing.T) {
 	}
 	second := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{first, second}, msgB, markerB)
-	standIn.reply(second, relayReplyDone)
+	standIn.reply(second, bus.RelayReplyDone)
 	awaitAckState(t, rig.consumers, sessionID, 1, 0)
 	info, err := rig.consumers.Info(ctx, sessionID)
 	if err != nil {
@@ -1554,7 +1557,7 @@ func TestSessionConsumerFramesStoredWhileTheOwnerWasDownArriveAfterItsRestart(t 
 	standIn := startSessionStandIn(t, uri, sessionID, func(frame relayedFrame) []string {
 		if frame.item.EventID == midFlight.EventID && !midFlightSeen.Swap(true) {
 			// The session is still writing it when the listener dies; its done reaches nobody.
-			return []string{relayReplyReceived}
+			return []string{bus.RelayReplyReceived}
 		}
 		return answerDone(frame)
 	})
@@ -2990,7 +2993,7 @@ func TestTheNakDelayClimbsWithTheMessagesDeliveryCount(t *testing.T) {
 		relays.frames[token] = frame
 		run.outstanding[token] = frame
 		relays.framesMu.Unlock()
-		relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + run.sessionID + "." + token, Data: []byte(relayReplyNak)})
+		relays.onReply(&natsgo.Msg{Subject: relays.replyPrefix + run.sessionID + "." + token, Data: []byte(bus.RelayReplyNak)})
 		return acker.last()
 	}
 
@@ -3167,8 +3170,8 @@ func TestARefusedFrameComesBackOnTheLadderRatherThanEverySecond(t *testing.T) {
 		if got := frame.msg.Header.Get(relayHeaderDelivered); got != strconv.Itoa(i+1) {
 			t.Fatalf("frame %d carries %s = %q, want %d", i+1, relayHeaderDelivered, got, i+1)
 		}
-		standIn.reply(frame, relayReplyReceived)
-		standIn.reply(frame, relayReplyNak)
+		standIn.reply(frame, bus.RelayReplyReceived)
+		standIn.reply(frame, bus.RelayReplyNak)
 		for {
 			msg := testwait.Receive(t, "the NAK sent to NATS", acks)
 			kind, body, hasBody := bytes.Cut(msg.Data, []byte(" "))
@@ -3243,7 +3246,7 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 			t.Fatalf("frame has delivery %q, want %d", got, delivery+1)
 		}
 		if delivery < 2 {
-			standIn.reply(frame, relayReplyNak)
+			standIn.reply(frame, bus.RelayReplyNak)
 		}
 	}
 	naks := recordRelayNaks(t, rig, []relayedFrame{frame})
@@ -3297,7 +3300,7 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 	}
 	until := fake.Now().Add(thirdDelay)
 	if !roleRefusal {
-		standIn.reply(frame, relayReplyNak)
+		standIn.reply(frame, bus.RelayReplyNak)
 	}
 	testwait.Until(t, "the existing NAK delay to guard the full rewind", func() ([]time.Time, bool) {
 		after := readConsumer()
@@ -3320,7 +3323,7 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 		// A same-epoch heartbeat does not bypass a NAK delay; only a new epoch restarts at once.
 		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 		mark := rig.deps.consumers.mark()
-		rig.relays.registered(sessionID, false, mark)
+		rig.relays.registered(sessionID, false, mark, relayConsumerFloor{})
 		testwait.Until(t, "the relay manager to apply the same-epoch heartbeat", func() (uint64, bool) {
 			run.exitMu.Lock()
 			defer run.exitMu.Unlock()
@@ -3354,7 +3357,7 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 		t.Fatal("the NAK delay ended without the required full rewind")
 	}
 	for _, replayed := range frames {
-		standIn.reply(replayed, relayReplyDone)
+		standIn.reply(replayed, bus.RelayReplyDone)
 	}
 	awaitAcked(t, rig.consumers, sessionID, frames[1].seq)
 }

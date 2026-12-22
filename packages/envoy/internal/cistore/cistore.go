@@ -1347,7 +1347,7 @@ func commitKey(owner, repo, sha string) string {
 // request's record, and a held write never makes one (RecordHeld), so it is left out. A key's row
 // never moves to another commit, since a record stored under a key other than the one its
 // identity builds is not kept (DecodeState). Callers hold s.mu.
-func (s *Store) storedLocked(key string, row cachedRecord) {
+func (s *Store) storedLocked(key string, row, _ cachedRecord, _ bool) {
 	if row.Number == "" {
 		return
 	}

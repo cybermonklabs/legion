@@ -910,12 +910,16 @@ filegroup(
 # or in its runfiles (a Go test). Some of the commands' targets, natsd's among them, are visible
 # inside this module alone, so the go_srcs live here.
 
-# The listener alone, for pack_envoy_binaries and gcp_natslive_test (infra/gcp), which build it with
-# the host go.
+# The listener alone, for the process tests that build it with the host go from the checkout:
+# pack_envoy_binaries and gcp_natslive_test (infra/gcp), envoy-probe's and listenertest's.
 # keep
 go_srcs(
     name = "listener_go_srcs",
-    visibility = ["//packages/envoy/infra/gcp:__pkg__"],
+    visibility = [
+        "//packages/envoy/cmd/envoy-probe:__pkg__",
+        "//packages/envoy/infra/gcp:__pkg__",
+        "//packages/envoy/internal/listenertest:__pkg__",
+    ],
     deps = ["//packages/envoy/cmd/listener"],
 )
 

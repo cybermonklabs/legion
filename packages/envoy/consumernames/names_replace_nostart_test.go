@@ -51,7 +51,7 @@ func TestAReplaceReservedWithNoStartKeepsTheSavedStart(t *testing.T) {
 		if rec.Op != nil || rec.Current != "session~A" || rec.Start != 7 {
 			t.Fatalf("the record after the Cleanup = %+v; want the replace closed, session~A current, start 7", rec)
 		}
-		if err := h.server.Delete(ctx, "session~A"); err != nil {
+		if _, err := h.server.Delete(ctx, "session~A"); err != nil {
 			t.Fatal(err)
 		}
 		sel, _, err := h.names("p3").Ensure(ctx, key, CreateRequest{Create: h.server.create(key), First: first(1)})

@@ -503,12 +503,12 @@ func aDeleteOfAConsumerAlreadyGone(t *testing.T, topo forcedTopology) {
 	ctx := testwait.Context(t)
 	s := r.pendingSession(t, "ses_forced_delete_absent")
 	r.RemoveFromOutside(t, r.conn, Stream, forcedName(s.start, s.id))
-	var floor uint64
+	var deleted SessionConsumerDelete
 	err := madeAgainOnceBack(ctx, func() (err error) {
-		floor, err = r.consumers.Delete(ctx, s.id, nil)
+		deleted, err = r.consumers.Delete(ctx, s.id, nil)
 		return err
 	})
-	t.Logf("the delete of the absent consumer answered floor %d, %v", floor, err)
+	t.Logf("the delete of the absent consumer answered %+v, %v", deleted, err)
 	other := forcedProcess(t, r.urls)
 	var again SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {

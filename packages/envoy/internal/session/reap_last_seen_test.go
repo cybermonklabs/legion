@@ -334,7 +334,7 @@ func TestADeleteAnotherListenerMakesDuringTheReapersKnownWriteReachesOnDelete(t 
 			if err := r.entries.Delete("ses_reap_heartbeat"); err != nil {
 				t.Fatalf("another listener's delete of the entry: %v", err)
 			}
-			awaitSessionChange(t, changes, func(c sessionChange) bool { return c.sessionID == "ses_reap_heartbeat" && !c.live }, "the copy's removal of the entry another listener deleted")
+			awaitSessionChange(t, changes, func(c sessionChange) bool { return c.SessionID == "ses_reap_heartbeat" && !c.live }, "the copy's removal of the entry another listener deleted")
 		}
 		return nil
 	}

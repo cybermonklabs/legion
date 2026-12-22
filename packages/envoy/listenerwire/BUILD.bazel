@@ -26,7 +26,7 @@ go_test(
     ],
     # Its tests run the declared go with its module proxy (go list, and go list -deps -export,
     # which compiles the clients' export data) in the tree of the files declared here (source_tree,
-    # testcheckout): this package, the six client packages' sources (commands_go_srcs), the load
+    # testcheckout): this package, the eight client packages' sources (commands_go_srcs), the load
     # test's package, whose Go files go list reads with the files they embed, and the workspace and
     # module files (the go tool's //:go_work). A file it does not declare is not in the tree, so it
     # runs in the sandbox and Bazel can reuse its result.
@@ -57,7 +57,7 @@ filegroup(
     visibility = ["//packages/contracts:__pkg__"],
 )
 
-# The seven client packages clients_test.go inspects with the declared go's `go list -deps -export`
+# The eight client packages clients_test.go inspects with the declared go's `go list -deps -export`
 # (wirecheck.Check), as their sources (bazel/go:srcs.bzl): no test runs a binary or archive Bazel
 # built, so a run of listenerwire_test compiles none of them with Bazel.
 # keep
@@ -67,6 +67,7 @@ go_srcs(
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/registrywrite",
+        "//packages/envoy/cmd/envoy-probe/probe",
         "//packages/envoy/internal/cipher/wake",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/testnats/cmd/refillrig",

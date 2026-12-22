@@ -260,6 +260,15 @@ ci_tools_archive(
     strip_prefix = "linux-arm64",
 )
 
+# promtool, which //packages/envoy/alerts:test_rules takes as data.
+ci_tools_archive(
+    name = "promtool_linux_amd64",
+    build_file_content = 'exports_files(["promtool"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "promtool",
+    strip_prefix = "prometheus-{version}.linux-amd64",
+)
+
 # The Pulumi CLI's language hosts and plugins sit beside it, where it looks for them.
 ci_tools_archive(
     name = "pulumi_cli_linux_amd64",

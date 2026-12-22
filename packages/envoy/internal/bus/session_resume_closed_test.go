@@ -56,7 +56,8 @@ func TestADeleteWhoseResumeRecordCouldNotBeWrittenDeletesNothing(t *testing.T) {
 		faulted = append(faulted, sessionID)
 		return &connectionLost{client: consumers.client, unsent: true}
 	})
-	floor, err := consumers.Delete(ctx, session, nil)
+	deleted, err := consumers.Delete(ctx, session, nil)
+	floor := deleted.Floor
 	setRecordFault(consumers, nil)
 	if len(faulted) != 1 || faulted[0] != session {
 		t.Fatalf("the delete wrote the records of %v through the fault, want one of %s", faulted, session)
@@ -73,7 +74,8 @@ func TestADeleteWhoseResumeRecordCouldNotBeWrittenDeletesNothing(t *testing.T) {
 		t.Fatalf("the delete whose resume record could not be written = %d, %v; want 0 and the record's ErrRequestLostWithConnection", floor, err)
 	}
 
-	floor, err = consumers.Delete(ctx, session, nil)
+	deleted, err = consumers.Delete(ctx, session, nil)
+	floor = deleted.Floor
 	if err != nil || floor != acked {
 		t.Fatalf("the delete made again once the record could be written = %d, %v; want the floor %d it acked", floor, err, acked)
 	}

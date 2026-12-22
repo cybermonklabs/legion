@@ -398,7 +398,7 @@ func TestUnitSessionStartsFollowsOneProposalAndStops(t *testing.T) {
 	if len(got) != 1 || got[0].Session != s.id || got[0].EventID != 10 || got[0].Published != stored.UnixNano() {
 		t.Fatalf("receipts %+v, want one of event 10 under %s with the stream's store time", got, s.id)
 	}
-	if answers := frame.answers(); !slices.Equal(answers, []string{string(relayReplyReceived), string(relayReplyDone)}) {
+	if answers := frame.answers(); !slices.Equal(answers, []string{bus.RelayReplyReceived, bus.RelayReplyDone}) {
 		t.Fatalf("the unit answered its frame %v, want received then done", answers)
 	}
 

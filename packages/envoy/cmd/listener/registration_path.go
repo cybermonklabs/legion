@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"maps"
+	"math"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -21,10 +22,10 @@ func (d *listenerDeps) initRegistrationMemory(machineID string) {
 		return
 	}
 	d.consumers.registrationWatch.Do(func() {
-		d.sessions.OnChange(func(sessionID string) {
-			entry, err := d.sessions.Get(sessionID)
+		d.sessions.OnChange(func(change session.Change) {
+			entry, err := d.sessions.Get(change.SessionID)
 			if err != nil || entry.MachineID != machineID {
-				d.consumers.registrations.mark(sessionID)
+				d.consumers.registrations.mark(change.SessionID)
 			}
 		})
 	})
@@ -44,7 +45,15 @@ func (m *sessionDelivery) bindingHeld() bool {
 // (consumerFor): a lock another call holds for the whole of it refuses the registration as that
 // call would, 503 consumer_error naming the lock (sessionDelivery.lockRefused), rather than wait
 // with no end and hold the registration past its budget and its client's attempt.
-func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, body listenerwire.SubscribeRequest, requested, projects []string, principal string, admission session.Admission, hold *edgeTopicHold) (registeredSession, *deliveryRefusal, error) {
+//
+// A resume point whose gap the listener's held first sequence shows (heldResumeGap) is told here,
+// once: the answer carries gap true, notice marks it before the write, as a full registration's
+// pass marks its own (registrationGap.found), and the one write records the point as told. A write
+// another one won leaves the mark to the full path that answers in this one's place. A full path
+// that answers in place of a write that landed, and tells no gap from the point, sets the entry's
+// told point back to the one this write replaced where the entry still records the point
+// (registrationGap.recordedOver, toldToRestore).
+func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, body listenerwire.SubscribeRequest, requested, projects []string, principal string, admission session.Admission, hold *edgeTopicHold, notice *registrationGap) (registeredSession, *deliveryRefusal, error) {
 	m := d.consumers
 	if m == nil {
 		return registeredSession{}, nil, nil
@@ -92,11 +101,27 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	registered.epochChanged, registered.returning = false, false
 	registered.uncaptured = kept.uncaptured
 	registered.delivery.heard = m.mark()
-	// Rebuild the known fields from the body and carry only the retained entry's gap and unknown
-	// keys, without merging onto the cache or reading the bucket. The heartbeat is an admitted
-	// registration, so it writes a new admission token as the full path does: the absence census
-	// reads a session whose token stops changing as absent.
-	entry = sessionEntryFromSubscribe(body, machineID, registered.delivery, projects, registered.entry)
+	// The kept registration's floor is a read of the consumer as it stood then; this heartbeat read
+	// none, so it offers the relay none (sessionRelays.floorOffered).
+	registered.delivery.floor = relayConsumerFloor{}
+	// The told point the write keeps is the one the session's entry holds now, which an earlier
+	// unchanged heartbeat may have recorded, and not the kept full registration's.
+	retained := registered.entry
+	retained.ToldResumeGap = entry.ToldResumeGap
+	registered.delivery.toldResume = m.heldResumeGap(body, kept, entry.ToldResumeGap)
+	if registered.delivery.toldResume != nil {
+		answer := *registered.delivery.answer
+		gap := true
+		answer.Gap = &gap
+		registered.delivery.answer = &answer
+		notice.found()
+	}
+	// Rebuild the known fields from the body and carry only the retained entry's gap mark and
+	// unknown keys and the told point read from the cache above, with no merge in the write and no
+	// read of the bucket. The heartbeat is an admitted registration, so it writes a new admission
+	// token as the full path does: the absence census reads a session whose token stops changing as
+	// absent.
+	entry = sessionEntryFromSubscribe(body, machineID, registered.delivery, projects, retained)
 	entry.AdmissionToken = id.New()
 	written, registeredAt, lost, err := d.sessions.PutAt(ctx, body.SessionID, entry, registered.entryRevision,
 		sentSeries(d.checkCounters.Registrations, "path", "unchanged"))
@@ -105,8 +130,10 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 		if err != nil {
 			return registered, nil, &sessionEntryWriteError{cause: err}
 		}
+		notice.withdrawn()
 		return registeredSession{}, nil, nil
 	}
+	notice.recordedOver(registered.delivery.toldResume, retained.ToldResumeGap, written)
 	// The renewal stamps the claims at the time this write stamped, not the kept registration's.
 	registered.registeredAt = registeredAt
 	m.registrations.written(body.SessionID, generation, written)
@@ -127,6 +154,29 @@ func (k *keptRegistration) resumesAnotherStream(body listenerwire.SubscribeReque
 	}
 	answer := k.registered.delivery.answer
 	return answer == nil || resume.StreamID != answer.StreamID
+}
+
+// heldResumeGap is the resume point whose gap an unchanged heartbeat of body tells, nil for none.
+// It judges the point as consumerFor judges a full registration's against that registration's read
+// of the stream, but against the stream's identity and first sequence this listener holds
+// (sessionDelivery.heldStream), which the presence observer's read every presenceInterval keeps,
+// so the heartbeat sends no read: the point names the stream the kept answer names and the held
+// identity, the sequence after it is below the held first sequence, and told, the point the
+// session's entry records as told already, is another point. When the stream's first sequence
+// rises above a point's next sequence after the last such read, the point is told at the first
+// heartbeat after the next read.
+func (m *sessionDelivery) heldResumeGap(body listenerwire.SubscribeRequest, kept *keptRegistration, told *session.ToldResumePoint) *session.ToldResumePoint {
+	resume := subscribeDelivery(body).Resume
+	answer := kept.registered.delivery.answer
+	if resume == nil || resume.Seq == nil || answer == nil || resume.StreamID != answer.StreamID || *resume.Seq == math.MaxUint64 {
+		return nil
+	}
+	held := m.heldStream.Load()
+	point := session.ToldResumePoint{StreamID: resume.StreamID, Seq: *resume.Seq}
+	if held == nil || held.streamID != point.StreamID || point.Seq+1 >= held.firstSeq || (told != nil && *told == point) {
+		return nil
+	}
+	return &point
 }
 
 // heldUncaptured uses the response's private-topic and left-out rules, with only the deployed

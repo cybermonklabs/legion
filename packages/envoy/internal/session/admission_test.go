@@ -17,6 +17,7 @@ import (
 var recordWriters = map[string]string{
 	"Put":                "registration",
 	"PutWithin":          "registration",
+	"PutSettingTold":     "registration",
 	"PutAt":              "unchanged registration",
 	"PutClearingGap":     "role claim",
 	"RenewWithin":        "edge renewal",
@@ -29,7 +30,7 @@ var recordWriters = map[string]string{
 // moves or ends the cache's watcher, and writes no record's value.
 var recordNonWriters = []string{
 	"CacheReady", "CacheSize", "CachedRegistration", "CachedWithRevision", "CopyRegistrations", "Delete", "DeleteIf",
-	"Disconnected", "EndWatch", "EntryState", "Get", "LastSeen", "List", "ListByIDs", "LiveCount",
+	"Disconnected", "EndWatch", "EntryState", "Get", "GetRevision", "LastSeen", "List", "ListByIDs", "LiveCount",
 	"Lookup", "NeedsRead", "Observe", "OnChange", "OnDelete", "OnLapse", "Ping", "PruneLapsed",
 	"ReapSessions", "Refresh", "RefreshFromLeader", "Rewatch", "Servable",
 	"SetStoredByWriterSeamForTest", "SetTTL", "StartSessionReaper", "StopWatch", "StoredByWriter",

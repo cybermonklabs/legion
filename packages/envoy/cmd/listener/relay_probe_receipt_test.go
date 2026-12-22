@@ -73,7 +73,7 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 					t.Fatalf("want the retained probe of %d on %s, got %d on %s", seq, original.msg.Reply, probe.seq, probe.msg.Reply)
 				}
 				done := natsgo.NewMsg(probe.msg.Reply)
-				done.Data = []byte(relayReplyDone)
+				done.Data = []byte(bus.RelayReplyDone)
 				done.Header.Set(relayHeaderWithheld, "true")
 				if err := session.conn.PublishMsg(done); err != nil {
 					t.Fatal(err)
@@ -110,8 +110,8 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 				barrier := startSessionStandInOn(t, session.conn, other, nil)
 				rig.subscribe(t, consumerRegistration(other, "epoch-1"))
 				marker := rig.noneThroughMarker(t, barrier, other)
-				session.reply(original, relayReplyDone)
-				barrier.reply(marker, relayReplyDone)
+				session.reply(original, bus.RelayReplyDone)
+				barrier.reply(marker, bus.RelayReplyDone)
 				awaitAcked(t, rig.consumers, other, marker.seq)
 				release()
 			}
@@ -125,7 +125,7 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 			})
 			awaitAcked(t, rig.consumers, holder, seq)
 			marker := rig.noneThroughMarker(t, session, holder)
-			session.reply(marker, relayReplyDone)
+			session.reply(marker, bus.RelayReplyDone)
 			awaitAcked(t, rig.consumers, holder, marker.seq)
 			if acks, naks := answers.acks.Load(), answers.naks.Load(); acks != 1 || naks != 0 {
 				t.Fatalf("sequence %d got %d acknowledgements and %d refusals, want one acknowledgement only", seq, acks, naks)

@@ -374,7 +374,7 @@ func (s *serverChangeSoak) postListenerUntilAccepted(t *testing.T, what, path st
 		if err == nil && status == http.StatusOK {
 			return
 		}
-		if !(err == nil && status == http.StatusServiceUnavailable && strings.Contains(string(answer), `"reason":"`+deliveryReasonConsumerError+`"`)) {
+		if !(err == nil && status == http.StatusServiceUnavailable && strings.Contains(string(answer), `"reason":"`+string(refusedConsumerError)+`"`)) {
 			t.Fatalf("%s: status %d: %s %v", path, status, answer, err)
 		}
 		if time.Now().Add(serverChangeReconnectWait).After(deadline) {
@@ -422,7 +422,7 @@ func (s *serverChangeSoak) receive(msg *natsgo.Msg) {
 		if msg.Reply != "" {
 			// A probe answer that does not go out reads as the probe's silence, which is
 			// connected too, so it is no failure of the soak's.
-			_ = msg.Respond([]byte(relayReplyDone))
+			_ = msg.Respond([]byte(bus.RelayReplyDone))
 		}
 		return
 	}
@@ -435,7 +435,7 @@ func (s *serverChangeSoak) receive(msg *natsgo.Msg) {
 		s.mu.Unlock()
 		return
 	}
-	for _, reply := range []string{relayReplyReceived, relayReplyDone} {
+	for _, reply := range []string{bus.RelayReplyReceived, bus.RelayReplyDone} {
 		// An answer that does not go out leaves the message unacknowledged, and the relay's next
 		// restart at the ack floor sends it again; it is counted, not a failure of its own.
 		if err := msg.Respond([]byte(reply)); err != nil {

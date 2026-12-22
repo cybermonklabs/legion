@@ -113,6 +113,9 @@ type listenerAPIAuth struct {
 	logger *logging.Logger
 	// requests is envoy_listener_requests_total (newListenerRequests); nil counts nothing.
 	requests *metrics.Counter
+	// refusals counts the refusals of the registration route this middleware writes, by cause
+	// (registrationRefusals); nil counts nothing.
+	refusals *registrationRefusals
 	// route names the route a request reaches, the counter's path label (startingGate.route);
 	// nil names the pattern the request was routed by (http.Request.Pattern).
 	route func(*http.Request) string
@@ -301,16 +304,16 @@ func identityRefusal(err error, reason string) error {
 // listenerwire.CodeIdentityUnchecked, which tells Dispatch's client that nothing was done and
 // that it may make the call again after the Retry-After, where that wait ends within the call's
 // window counted from its first try (Client.do). Every other outcome is a 401.
-func refuseIdentityToken(w http.ResponseWriter, err error) {
+func refuseIdentityToken(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, err error) {
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
 		w.Header().Set("Retry-After", "1")
-		writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{
+		refusals.writeJSON(w, r, refusedIdentityIssuerUnavailable, http.StatusServiceUnavailable, listenerwire.APIError{
 			Code:  listenerwire.CodeIdentityUnchecked,
 			Error: "this identity token could not be checked; try again in a minute",
 		})
 		return
 	}
-	writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+	refusals.writeError(w, r, refusedIdentityToken, http.StatusUnauthorized, "unauthorized")
 }
 
 // verifiedPrincipalKey is the context key the principal an identity token proved is carried
@@ -603,14 +606,14 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			auth.logger.Warn("listener: request for a host it does not serve",
 				slog.String("host", r.Host),
 				slog.String("path", r.URL.Path))
-			writeJSONError(w, http.StatusMisdirectedRequest,
+			auth.refusals.writeError(w, r, refusedHostNotAllowed, http.StatusMisdirectedRequest,
 				fmt.Sprintf("request Host %q is not a host this listener serves; an unauthenticated listener serves loopback and the names in ENVOY_ALLOWED_HOSTS", r.Host))
 			return
 		}
 		if r.ContentLength != 0 {
 			contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 			if err != nil || contentType != "application/json" {
-				writeJSONError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
+				auth.refusals.writeError(w, r, refusedContentTypeNotJSON, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
 				return
 			}
 		}
@@ -629,15 +632,15 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				if reason := brokerTokenReason(err); viaTrustedProxy && brokerTokenRefused(reason) {
 					auth.recordProxyRefusal(r, routeOf(r), reason)
 				}
-				refuseBrokerToken(w, auth.logger, r, auth.brokers, err)
+				refuseBrokerToken(w, auth.logger, r, auth.brokers, auth.refusals, err)
 				return
 			}
 			switch {
 			case caller.Held:
-				refuseHeldBrokerToken(w, auth.logger, r, caller)
+				refuseHeldBrokerToken(w, auth.logger, r, auth.refusals, caller)
 				return
 			case auth.brokers.lapsed(caller):
-				refuseLapsedBrokerToken(w, auth.logger, r)
+				refuseLapsedBrokerToken(w, auth.logger, r, auth.refusals)
 				return
 			}
 			if caller.Delegated && (r.Method != http.MethodPost || r.URL.EscapedPath() != sendRoute) {
@@ -645,7 +648,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 					slog.String("session", caller.Session),
 					slog.String("method", r.Method),
 					slog.String("path", r.URL.Path))
-				writeJSON(w, http.StatusForbidden, delegationOnlyRefusal())
+				auth.refusals.writeJSON(w, r, refusedDelegationOnly, http.StatusForbidden, delegationOnlyRefusal())
 				return
 			}
 			ctx := withBrokerCaller(r.Context(), caller)
@@ -656,7 +659,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 						slog.String("reason", err.Error()),
 						slog.Any("served", auth.edgeProjects),
 						slog.String("path", r.URL.Path))
-					writeJSON(w, http.StatusForbidden, listenerwire.EdgeRefusal{Reason: edgeTokenNotAdmitted, Error: err.Error()})
+					auth.refusals.writeJSON(w, r, refusedTokenNotAdmitted, http.StatusForbidden, listenerwire.EdgeRefusal{Reason: edgeTokenNotAdmitted, Error: err.Error()})
 					return
 				}
 				ctx = withEdgeHold(ctx, auth.logger)
@@ -678,7 +681,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 		// An edge listener admits a broker token alone (EdgeAdmits): whatever else a request
 		// presents, it is refused here as an unknown credential is, before any bearer is compared.
 		if len(auth.edgeProjects) > 0 {
-			writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+			auth.refusals.writeError(w, r, refusedEdgeCredential, http.StatusUnauthorized, "unauthorized")
 			return
 		}
 
@@ -699,7 +702,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 					admit(w, r.WithContext(withVerifiedPrincipal(r.Context(), account)), credentialGoogle)
 					return
 				}
-				refuseIdentityToken(w, err)
+				refuseIdentityToken(w, r, auth.refusals, err)
 				return
 			case auth.verifier != nil:
 				subject, err := auth.admitsServiceAccount(r, raw)
@@ -707,20 +710,23 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 					admit(w, r.WithContext(withVerifiedPrincipal(r.Context(), subject)), credentialOIDC)
 					return
 				}
-				refuseIdentityToken(w, err)
+				refuseIdentityToken(w, r, auth.refusals, err)
 				return
 			}
 		}
 
 		// A listener whose only credential is the broker token reaches here with a request that
 		// presents none, so it records the refusal as a trusted proxy's is recorded: a caller left
-		// without a broker token shows in the count and the log, not only in its own errors.
+		// without a broker token shows in the count and the log, not only in its own errors. Its
+		// cause, broker_token_required, tells it from the wrong bearer a bearer listener refuses.
 		if auth.brokerRequired {
 			path := routeOf(r)
 			auth.directRefusals.Inc([2]string{"path", path})
 			warnings.refused(auth.logger, path, r)
+			auth.refusals.writeError(w, r, refusedBrokerTokenRequired, http.StatusUnauthorized, "unauthorized")
+			return
 		}
-		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+		auth.refusals.writeError(w, r, refusedUnauthorized, http.StatusUnauthorized, "unauthorized")
 	})
 }
 
@@ -745,7 +751,7 @@ func (a listenerAPIAuth) readForwardedCaller(w http.ResponseWriter, r *http.Requ
 			slog.String("reason", err.Error()),
 			slog.String("path", r.URL.Path),
 			slog.String("remote", r.RemoteAddr))
-		writeJSONError(w, http.StatusBadRequest, forwardedRefusal)
+		a.refusals.writeError(w, r, refusedCallerAddressMissing, http.StatusBadRequest, forwardedRefusal)
 		return nil, false
 	}
 	if !forwarded {
@@ -768,10 +774,10 @@ const proxiedNeedsBrokerToken = "a request through a trusted proxy (ENVOY_TRUSTE
 // direct callers with no credential, or on a token they share, would serve that whole network as
 // well; behind it the broker token, bound to one session's key, is the one credential that says
 // which session is calling. It records the refusal as recordProxyRefusal does, under the reason
-// no_broker_token.
+// no_broker_token, and counts a registration's under its cause, proxied_without_broker_token.
 func (a listenerAPIAuth) refuseProxiedWithoutBrokerToken(w http.ResponseWriter, r *http.Request, path string) {
 	a.recordProxyRefusal(r, path, "no_broker_token")
-	writeJSONError(w, http.StatusUnauthorized, proxiedNeedsBrokerToken)
+	a.refusals.writeError(w, r, refusedProxiedWithoutBrokerToken, http.StatusUnauthorized, proxiedNeedsBrokerToken)
 }
 
 // recordProxyRefusal counts one request from a trusted proxy that the listener refused for want of
@@ -854,7 +860,10 @@ func newDirectRefusals(met *metrics.Registry) *metrics.Counter {
 // answer recorded nothing the listener knows of. That store's create may still land after it
 // stopped waiting, and the retry then meets it as a replay; proofReleasingWriter says why no
 // release follows it.
-func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Request, brokers *brokerTokens, err error) {
+//
+// Each outcome is counted under a cause of its own where r is a registration (refusals): the
+// relay socket, which takes the same credential, passes none.
+func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Request, brokers *brokerTokens, refusals *registrationRefusals, err error) {
 	reason := brokerTokenReason(err)
 	logger.Warn("listener: broker token rejected",
 		slog.String("reason", reason),
@@ -862,24 +871,24 @@ func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Re
 	switch {
 	case errors.Is(err, errBrokerTokensStarting):
 		w.Header().Set("Retry-After", "1")
-		writeJSONError(w, http.StatusServiceUnavailable, "service starting")
+		refusals.writeError(w, r, refusedTokensOpening, http.StatusServiceUnavailable, "service starting")
 	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
 		retryAfter := 1
 		if wait, named := ciphertoken.RetryAfter(err); named {
 			retryAfter = ratelimit.RetryAfterSeconds(wait)
 		}
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-		writeJSONError(w, http.StatusServiceUnavailable, "the secrets broker cannot be reached; try again in a minute")
+		refusals.writeError(w, r, refusedBrokerUnreachable, http.StatusServiceUnavailable, "the secrets broker cannot be reached; try again in a minute")
 	case errors.Is(err, ciphertoken.ErrRateLimited):
 		w.Header().Set("Retry-After", strconv.Itoa(brokers.retryAfter()))
-		writeJSONError(w, http.StatusTooManyRequests, "too many access tokens checked from this address")
+		refusals.writeError(w, r, refusedRateLimited, http.StatusTooManyRequests, "too many access tokens checked from this address")
 	case reason == brokerTokenCheckFailed:
 		w.Header().Set("Retry-After", "1")
-		writeJSONError(w, http.StatusServiceUnavailable, "this access token could not be checked; try again in a minute")
+		refusals.writeError(w, r, refusedTokenCheckFailed, http.StatusServiceUnavailable, "this access token could not be checked; try again in a minute")
 	case errors.Is(err, ciphertoken.ErrNotActive):
-		writeJSON(w, http.StatusUnauthorized, listenerwire.APIError{Code: oauthwire.TokenNotActiveCode, Error: "unauthorized"})
+		refusals.writeJSON(w, r, refusedTokenNotActive, http.StatusUnauthorized, listenerwire.APIError{Code: oauthwire.TokenNotActiveCode, Error: "unauthorized"})
 	default:
-		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+		refusals.writeError(w, r, refusedTokenRefused, http.StatusUnauthorized, "unauthorized")
 	}
 }
 
@@ -894,7 +903,7 @@ func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Re
 // to that person's hold without naming them (oauth.ClaimHeldFor); its refusal names the session's
 // person by that role, not by a name the answer does not carry. It logs the rejection line every
 // refused presentation writes, under the class membership_held.
-func refuseHeldBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Request, caller ciphertoken.Caller) {
+func refuseHeldBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Request, refusals *registrationRefusals, caller ciphertoken.Caller) {
 	logger.Warn("listener: broker token rejected",
 		slog.String("reason", relaySocketReasonMembershipHeld),
 		slog.String("path", r.URL.Path))
@@ -902,7 +911,7 @@ func refuseHeldBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *htt
 	if caller.Person == "" {
 		held = "the credentials of the person this session's name belongs to"
 	}
-	writeJSON(w, http.StatusUnauthorized, listenerwire.APIError{Code: "MEMBERSHIP_HELD", Error: fmt.Sprintf(
+	refusals.writeJSON(w, r, refusedMembershipHeld, http.StatusUnauthorized, listenerwire.APIError{Code: "MEMBERSHIP_HELD", Error: fmt.Sprintf(
 		"Dispatch holds %s; they work again once Dispatch confirms them", held)})
 }
 
@@ -914,12 +923,12 @@ func refuseHeldBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *htt
 // is served again once the broker answers a later deadline (Dispatch reads no deadline yet, and
 // serves such a token). It logs the rejection line every refused presentation writes, under the
 // class deadline_passed.
-func refuseLapsedBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Request) {
+func refuseLapsedBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Request, refusals *registrationRefusals) {
 	logger.Warn("listener: broker token rejected",
 		slog.String("reason", relaySocketReasonDeadlinePassed),
 		slog.String("path", r.URL.Path))
 	w.Header().Set("Retry-After", "60")
-	writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Code: "BROKER_UNAVAILABLE",
+	refusals.writeJSON(w, r, refusedMembershipLapsed, http.StatusServiceUnavailable, listenerwire.APIError{Code: "BROKER_UNAVAILABLE",
 		Error: "whether this token's person may still act could not be read; try again in a minute"})
 }
 

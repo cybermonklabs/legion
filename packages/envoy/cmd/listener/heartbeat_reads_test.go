@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -43,7 +44,9 @@ import (
 // ReadLaneHolders) and no read of any other role. Each role-bucket leader read names its key only
 // in its body, so that row decodes each one's last_by_subj and counts it by key: a heartbeat that
 // read one lane twice and the other not at all would show two reads on the subject as surely as
-// the right two.
+// the right two. The last row is a session whose resume point names the stream the listener
+// holds, whose first sequence a presence cycle read above that point plus 1 before the window:
+// the heartbeat tells that gap from the held value, with no read of the stream.
 func TestAnUnchangedHeartbeatReadsNoConsumerAndNoStream(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -54,6 +57,7 @@ func TestAnUnchangedHeartbeatReadsNoConsumerAndNoStream(t *testing.T) {
 		{"a repository whose warning the cache holds fresh", readsRowRepository},
 		{"a topic the held subjects do not capture", readsRowUncaptured},
 		{"the notice lanes of two controller roles", readsRowControllerLanes},
+		{"a resume point the held first sequence passed", readsRowHeldGap},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -296,5 +300,36 @@ func readsRowControllerLanes(t *testing.T) {
 				t.Errorf("%s made %d leader reads of %s, a role whose notice lane the session does not follow", what, n, strings.TrimPrefix(read, "leader read "))
 			}
 		}
+	}
+}
+
+// readsRowHeldGap is the row of a session whose resume point names the stream the listener holds
+// and lies below the first sequence a presence cycle read, with no registration, before the
+// window: the unchanged heartbeat tells that gap from the held first sequence
+// (sessionDelivery.heldResumeGap), answered gap true, and sends exactly what every unchanged
+// heartbeat sends, no read of the stream or of the consumer among it.
+func readsRowHeldGap(t *testing.T) {
+	const other = "notifications.team.reads-held-other"
+	c := newQuietCauseCase(t, causeRigConfig{})
+	s := newCauseSession(t, "reads_held_gap", "notifications.team.reads")
+	first := c.register(t, s, "the first registration", wantFullPath)
+	if first.Delivery == nil || first.Delivery.StreamID == "" {
+		t.Fatalf("the first registration of %s answered no stream id: %s", s.id, first.raw)
+	}
+	awaitPulled(t, c.a.consumers, []string{s.id})
+	c.register(t, s, "the heartbeat that finds the session kept", wantUnchangedPath)
+	resume := c.a.store(t, other)
+	c.a.store(t, other)
+	kept := c.a.store(t, other)
+	if err := c.a.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: kept}); err != nil {
+		t.Fatalf("purge the stream below %d: %v", kept, err)
+	}
+	if held := readPresenceOnce(t, c.a); held.streamID != first.Delivery.StreamID || held.firstSeq != kept {
+		t.Fatalf("the plant did not take: a presence cycle left the listener holding %+v, want stream %s at first sequence %d", held, first.Delivery.StreamID, kept)
+	}
+	s.body = s.body.with("delivery", map[string]any{"consumer": true, "epoch": "epoch-1", "resume": map[string]any{"stream_id": first.Delivery.StreamID, "seq": resume}})
+	answer, _ := requireHeartbeatRequests(t, c, s, "the unchanged heartbeat whose resume point the held first sequence passed", unchangedHeartbeatRequests(s.id, nil, nil))
+	if answer.Delivery == nil || answer.Delivery.Gap == nil || !*answer.Delivery.Gap {
+		t.Errorf("the unchanged heartbeat whose resume point %d the held first sequence %d passed was answered %s, want gap true", resume, kept, answer.raw)
 	}
 }

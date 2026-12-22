@@ -304,7 +304,8 @@ func TestASessionConsumerIsNeverCreatedPastTheStreamsEnd(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("Ensure: %v", err)
 			}
-			if want := (SessionConsumerStart{Name: fixedName(t, tc.session), CreatedAt: consumerCreatedAt(t, consumers, tc.session), Created: true, StartSeq: first, Clamped: true, StreamID: id, AckFloor: first - 1}); start != want {
+			if want := (SessionConsumerStart{Name: fixedName(t, tc.session), Created: true, StartSeq: first, Clamped: true, StreamID: id, AckFloor: first - 1, LastSeq: lastSeq,
+				CreatedAt: consumerInfo(t, consumers, tc.session).Created}); start != want {
 				t.Errorf("Ensure asked for a start of %d, past the stream's last sequence %d = %+v; want %+v, the consumer created at the stream's first sequence", asked, lastSeq, start, want)
 			}
 			requireConsumerStart(t, consumers, tc.session, first, "the stream's first sequence")
@@ -492,10 +493,15 @@ func TestAConsumerAnEarlierBuildLeftPastTheEndIsRestartedAtTheStreamsFirstSequen
 	// restarted requires session's consumer, created at lastSeq + 2^20 and restarted with the
 	// stream's last sequence at lastSeq + 2, to start at the stream's first sequence, and the
 	// clamp's one line for it: the restart asked create for lastSeq + 2^20, the sequence after
-	// the floor the server reports, lastSeq + 2^20 - 1.
-	restarted := func(t *testing.T, session string, lastSeq uint64, start SessionConsumerStart) {
+	// the floor the server reports, lastSeq + 2^20 - 1. The start reports that last sequence, from
+	// the read its start was held to, and, as its prior consumer, the one the restart deleted, as
+	// before, the info read just before the restart, reports it.
+	restarted := func(t *testing.T, session string, lastSeq uint64, before *jetstream.ConsumerInfo, start SessionConsumerStart) {
 		t.Helper()
-		if want := (SessionConsumerStart{Name: fixedName(t, session), CreatedAt: consumerCreatedAt(t, consumers, session), Created: true, StartSeq: first, Clamped: true, StreamID: id, AckFloor: first - 1}); start != want {
+		want := SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: first, Clamped: true, StreamID: id, AckFloor: first - 1, LastSeq: lastSeq + 2,
+			PriorDelivered: before.Delivered.Stream, PriorCreated: before.Created, PriorSent: before.Delivered.Consumer,
+			CreatedAt: consumerInfo(t, consumers, session).Created}
+		if start != want {
 			t.Errorf("RestartAtFloor of a consumer created at %d, past the stream's last sequence %d = %+v; want %+v, the consumer created again at the stream's first sequence", lastSeq+pastTheEnd, lastSeq+2, start, want)
 		}
 		requireConsumerStart(t, consumers, session, first, "the stream's first sequence, where the restart created it again")
@@ -527,6 +533,7 @@ func TestAConsumerAnEarlierBuildLeftPastTheEndIsRestartedAtTheStreamsFirstSequen
 		filters := []string{contracts.LegacyAgentSubject(session)}
 		lastSeq := createAsAnEarlierBuild(t, consumers, session, filters, pastTheEnd)
 		held := below(t, session, lastSeq)
+		before := consumerInfo(t, consumers, session)
 		var start SessionConsumerStart
 		if err := madeAgainOnceBack(ctx, func() (err error) {
 			start, err = consumers.RestartAtFloor(ctx, session, filters)
@@ -534,7 +541,7 @@ func TestAConsumerAnEarlierBuildLeftPastTheEndIsRestartedAtTheStreamsFirstSequen
 		}); err != nil {
 			t.Fatalf("restart at floor: %v", err)
 		}
-		restarted(t, session, lastSeq, start)
+		restarted(t, session, lastSeq, before, start)
 		delivered(t, session, held)
 	})
 
@@ -574,6 +581,7 @@ func TestAConsumerAnEarlierBuildLeftPastTheEndIsRestartedAtTheStreamsFirstSequen
 		if kept {
 			t.Errorf("KeepListed of a consumer created at %d, past the stream's last sequence %d = %+v, kept; want it not kept, so the relay restarts it", lastSeq+pastTheEnd, lastSeq+2, start)
 		} else {
+			before := consumerInfo(t, consumers, session)
 			var again SessionConsumerStart
 			if err := madeAgainOnceBack(ctx, func() (err error) {
 				again, err = consumers.RestartAtFloor(ctx, session, filters)
@@ -581,7 +589,7 @@ func TestAConsumerAnEarlierBuildLeftPastTheEndIsRestartedAtTheStreamsFirstSequen
 			}); err != nil {
 				t.Fatalf("restart at floor: %v", err)
 			}
-			restarted(t, session, lastSeq, again)
+			restarted(t, session, lastSeq, before, again)
 		}
 		delivered(t, session, held)
 	})

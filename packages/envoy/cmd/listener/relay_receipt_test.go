@@ -89,7 +89,7 @@ func TestADoneForARetainedProbeSendsTheRoleReceipt(t *testing.T) {
 	if reports := reportsOn(t, rig.harness.client, receiptReports); len(reports) != 0 {
 		t.Fatalf("the daemon holds %+v before the session answered the probe, want nothing", reports)
 	}
-	session.reply(probe, relayReplyDone)
+	session.reply(probe, bus.RelayReplyDone)
 	awaitAcked(t, rig.consumers, holder, seq)
 	requireReceipt(t, rig, item, id, key, holder, role)
 }
@@ -170,7 +170,7 @@ func checkRetainedProbeReceiptRetry(t *testing.T, nakLag time.Duration) {
 		t.Fatal(err)
 	}
 	retryAt := fake.Now().Add(firstDelay)
-	session.reply(probe, relayReplyDone)
+	session.reply(probe, bus.RelayReplyDone)
 	requirePending := func() {
 		t.Helper()
 		after, err := rig.consumers.Info(ctx, holder)
@@ -214,7 +214,7 @@ func checkRetainedProbeReceiptRetry(t *testing.T, nakLag time.Duration) {
 	if reports := reportsOn(t, rig.harness.client, receiptReports); len(reports) != 0 {
 		t.Fatalf("the daemon holds %+v before the session answered the retry, want nothing", reports)
 	}
-	session.reply(retry, relayReplyDone)
+	session.reply(retry, bus.RelayReplyDone)
 	awaitAcked(t, rig.consumers, holder, seq)
 	requireReceipt(t, rig, item, id, key, holder, role)
 }
@@ -260,7 +260,7 @@ func TestARelaySendsTheReceiptAFrameOwesWhenItsSessionAnswersDone(t *testing.T) 
 		}
 		frame := standIn.receive(t, 1)[0]
 		requireFrames(t, []relayedFrame{frame}, item)
-		standIn.reply(frame, relayReplyReceived)
+		standIn.reply(frame, bus.RelayReplyReceived)
 		// The done comes a whole second after the stream stored the frame, on the relay's own
 		// clock, so a receipt dated by the store and one dated by the done differ in both its
 		// issued_at and the second its text names.
@@ -272,7 +272,7 @@ func TestARelaySendsTheReceiptAFrameOwesWhenItsSessionAnswersDone(t *testing.T) 
 			t.Fatalf("the daemon holds %+v before the session answered done, want nothing", sent)
 		}
 		doneAt := time.Now()
-		standIn.reply(frame, relayReplyDone)
+		standIn.reply(frame, bus.RelayReplyDone)
 		awaitAcked(t, rig.consumers, holder, seq)
 		requireReceipt(t, rig, item, id, key, holder, role)
 		receipt := reportsOn(t, rig.harness.client, receiptReports)[0]
@@ -403,7 +403,7 @@ func TestADoneAnswerForAWithheldFrameSendsNoReceipt(t *testing.T) {
 			seq := storeOwed(t, rig, holder, item, header)
 			frame := standIn.receive(t, 1)[0]
 			done := natsgo.NewMsg(frame.msg.Reply)
-			done.Data = []byte(relayReplyDone)
+			done.Data = []byte(bus.RelayReplyDone)
 			if row.withheld {
 				done.Header.Set("Envoy-Relay-Withheld", "true")
 			}
@@ -466,7 +466,7 @@ func TestADoneDuringTheProbesClaimReadKeepsTheReceiptRetry(t *testing.T) {
 	before := rig.sessionConsumer(t, holder)
 	var run *relayRun
 	withHeldRelayFrame(t, rig, original, func(frame *relayFrame) { run = frame.run })
-	session.reply(original, relayReplyDone)
+	session.reply(original, bus.RelayReplyDone)
 	testwait.Eventually(t, "the relay to accept the original done during the claim read", run.answered.Load)
 	release()
 
@@ -488,7 +488,7 @@ func TestADoneDuringTheProbesClaimReadKeepsTheReceiptRetry(t *testing.T) {
 	fake.Set(retryAt)
 	retry := session.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{retry}, item)
-	session.reply(retry, relayReplyDone)
+	session.reply(retry, bus.RelayReplyDone)
 	awaitAcked(t, rig.consumers, holder, seq)
 	requireReceipt(t, rig, item, id, key, holder, role)
 }
@@ -541,7 +541,7 @@ func TestARetainedProbePublishesItsReceiptWithinTheIncarnationReadBudget(t *test
 		return nil
 	})
 	t.Cleanup(func() { delivery.consumers.SetInfoFault(nil) })
-	session.reply(probe, relayReplyDone)
+	session.reply(probe, bus.RelayReplyDone)
 	ctx := testwait.Receive(t, "the validated probe to start its receipt publish", publishing)
 	if elapsed := fake.Now().Sub(start); elapsed != budget/2 || lockUsers(&delivery.locks, holder) != 1 {
 		t.Fatalf("receipt started after %s, want half of %s spent reading the consumer under the session lock", elapsed, budget)
@@ -574,7 +574,7 @@ func TestARetainedProbePublishesItsReceiptWithinTheIncarnationReadBudget(t *test
 	fake.Set(retryAt)
 	retry := session.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{retry}, item)
-	session.reply(retry, relayReplyDone)
+	session.reply(retry, bus.RelayReplyDone)
 	awaitAcked(t, rig.consumers, holder, seq)
 	requireReceipt(t, rig, item, id, key, holder, role)
 }

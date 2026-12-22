@@ -17,8 +17,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// update writes the recipient-count fixture at the baseline described in testdata/README.md.
-var update = flag.Bool("update", false, "write testdata/recipient-counts-at-main.json at the baseline described in testdata/README.md")
+// update has the fixture and golden-file tests write what they computed or read rather than
+// compare it. Their commands name the test with -run, so each writes its own file:
+// TestRecipientCountsEqualMainsOverOneThousandPublishes writes testdata/recipient-counts-at-main.json,
+// run at the baseline commit testdata/README.md names with the files it names copied in, since the
+// file holds main's counts; and TestTheListenerServesEverySeriesOfItsList writes
+// testdata/served-series.txt from what the listener serves now (go test -run
+// '^TestTheListenerServesEverySeriesOfItsList$' ./cmd/listener/ -update).
+var update = flag.Bool("update", false, "write the fixture of the test -run names instead of comparing with it: testdata/recipient-counts-at-main.json, at the baseline commit testdata/README.md names, or testdata/served-series.txt, from what the listener serves now")
 
 // recipientCountsAtMain holds the recipient counts the listener's main branch answered, at the
 // commit testdata/README.md names, for the publishes of recipientCountCases.
