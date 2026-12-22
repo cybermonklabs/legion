@@ -54,9 +54,9 @@ type OwedResponse struct {
 // to the one the claim records; activity reads the session no further than its field. A session
 // the claim does not record gets claim.InvalidSecret too: the answer names the claim's work, and
 // the route tells it to no process but the one whose turn it is for, nor to a caller that cannot
-// prove it holds the claim. A claim the daemon holds no machine for is read from the store first,
-// so an unknown claim is still refused claim.InvalidSecret, but a store read that fails answers 500
-// where it answered 403; the plugins treat the two alike.
+// prove it holds the claim. A caller whose secret fails is answered from the store's claim, whether
+// or not the daemon holds a machine for it, so a live, retired or unknown claim gets the same
+// claim.InvalidSecret, and a store read that fails answers 500 for all of them alike.
 //
 // A retired claim needs its recorded session and the secret of the last launch before it answers
 // that nothing is owed, even after eviction. A failed claim answers only while it is in memory.
