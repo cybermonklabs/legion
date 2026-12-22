@@ -1001,9 +1001,10 @@ tree_names(
     visibility = ["//packages/envoy/internal/lint:__subpackages__"],
 )
 
-# The guides' layout target reads this package's architecture.
+# The guides' line-break test (//scripts:bun_test_semantic_line_breaks_guides) reads this package's
+# architecture.
 # keep
 exports_files(
     ["ARCHITECTURE.md"],
-    visibility = ["//:__pkg__"],
+    visibility = ["//scripts:__pkg__"],
 )
