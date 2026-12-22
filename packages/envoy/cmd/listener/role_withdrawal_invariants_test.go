@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -330,7 +331,12 @@ func runRecoveryWindowBound(t *testing.T, move time.Duration) {
 	rig.deps.delivery = &cfg
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- indexMarkedSend(t, rig, holder, role, key) }()
-	window.AwaitArmedAt(t, "the recovery's window before its native start", window.Now().Add(roleForwardBound()))
+	// The window blocks the publish once armed (pausedForwardWindow.WithTimeout), so an answer while
+	// it is not armed means the publish ended without starting recovery's forward.
+	at := window.Now().Add(roleForwardBound())
+	beforeAnswerWhen(t, "the recovery's window before its native start armed for "+at.Format(time.RFC3339Nano), func() bool {
+		return slices.ContainsFunc(window.Armed(), at.Equal)
+	}, answered)
 	rig.clock.advance(move)
 	release()
 	answer := testwait.Receive(t, "the recovery's HTTP entry after its window construction", answered)

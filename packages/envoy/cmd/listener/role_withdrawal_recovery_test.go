@@ -562,13 +562,14 @@ func runLateDuplicateWinner(t *testing.T, alreadyRead bool) {
 		}
 		read.Store(true)
 	}
-	awaitDuplicateMeeting(t, "recovery to meet W as a duplicate", held, stray, holder)
+	acked := originalReader{consumers: rig.consumers, session: holder, seq: original.Sequence, failure: "the original was acknowledged before recovery accepted W"}
+	awaitDuplicateMeeting(t, "recovery to meet W as a duplicate", held, stray, holder, acked)
 	info, err := rig.consumers.Info(ctx, holder)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if info.AckFloor.Stream >= original.Sequence {
-		t.Fatal("the original was acknowledged before recovery accepted W")
+		t.Fatal(acked.failure)
 	}
 	release()
 	awaitAcked(t, rig.consumers, holder, original.Sequence)
@@ -612,10 +613,22 @@ func (s *strayForward) note(subject string, forwarded contracts.Envelope, ack bu
 	}
 }
 
+// originalReader is the relay whose consumer holds the original recovery starts from: the relay
+// acknowledges it only after recovery returns (sessionRelays.takeOverFrame), and recovery's meeting
+// with W blocks in the row's afterStore hook, so on a clean run its ack floor cannot reach seq
+// before the meeting. failure is the row's own text for an original acknowledged that early.
+type originalReader struct {
+	consumers *bus.SessionConsumers
+	session   string
+	seq       uint64
+	failure   string
+}
+
 // awaitDuplicateMeeting waits for met, which the row's afterStore hook closes when recovery's
-// forward to holder meets W as its duplicate, and fails t when stray holds a forward that rules the
-// meeting out. met is read first, and again before stray fails t, so a meeting always wins.
-func awaitDuplicateMeeting(t *testing.T, what string, met <-chan struct{}, stray *strayForward, holder string) {
+// forward to holder meets W as its duplicate. It fails t when stray holds a forward that rules the
+// meeting out, or when reader acknowledged the original, which a consumer never delivers again.
+// met is read first, and again before stray fails t, so a meeting always wins.
+func awaitDuplicateMeeting(t *testing.T, what string, met <-chan struct{}, stray *strayForward, holder string, reader originalReader) {
 	t.Helper()
 	testwait.Until(t, what, func() (string, bool) {
 		select {
@@ -625,6 +638,13 @@ func awaitDuplicateMeeting(t *testing.T, what string, met <-chan struct{}, stray
 		}
 		ack := stray.first.Load()
 		if ack == nil {
+			info, err := reader.consumers.Info(testwait.Context(t), reader.session)
+			if err != nil {
+				return err.Error(), false
+			}
+			if info.AckFloor.Stream >= reader.seq {
+				t.Fatal(reader.failure)
+			}
 			return "recovery's forward has not met W", false
 		}
 		select {
@@ -987,11 +1007,22 @@ func awaitLateForwardSent(t *testing.T, rig *crashRig, stand *sessionStandIn, ho
 // the publish's answer when that comes first, since step can then no longer come.
 func beforeAnswer(t *testing.T, what string, step <-chan struct{}, answered <-chan *httptest.ResponseRecorder) {
 	t.Helper()
-	testwait.Until(t, what, func() (string, bool) {
+	beforeAnswerWhen(t, what, func() bool {
 		select {
 		case <-step:
-			return "", true
+			return true
 		default:
+			return false
+		}
+	}, answered)
+}
+
+// beforeAnswerWhen is beforeAnswer for a step that reached reports, rather than a channel closes.
+func beforeAnswerWhen(t *testing.T, what string, reached func() bool, answered <-chan *httptest.ResponseRecorder) {
+	t.Helper()
+	testwait.Until(t, what, func() (string, bool) {
+		if reached() {
+			return "", true
 		}
 		select {
 		case answer := <-answered:
@@ -1086,13 +1117,14 @@ func runPublishMarkedWinner(t *testing.T, consumedWhileAway bool) {
 	})
 
 	old := rig.relayed(origin, answerDone)
-	awaitDuplicateMeeting(t, "the recovery's first forward to "+holder+" meeting W as its duplicate", met, stray, holder)
+	acked := originalReader{consumers: rig.consumers, session: origin, seq: original.Sequence, failure: fmt.Sprintf("the original at %d was acknowledged before its recovery settled W", original.Sequence)}
+	awaitDuplicateMeeting(t, "the recovery's first forward to "+holder+" meeting W as its duplicate", met, stray, holder, acked)
 	info, err := rig.consumers.Info(ctx, origin)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if info.AckFloor.Stream >= original.Sequence {
-		t.Fatalf("the original at %d was acknowledged before its recovery settled W", original.Sequence)
+		t.Fatal(acked.failure)
 	}
 	letProceed()
 	awaitAcked(t, rig.consumers, origin, original.Sequence)
