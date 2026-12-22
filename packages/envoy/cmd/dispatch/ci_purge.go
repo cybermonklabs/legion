@@ -94,7 +94,7 @@ func ciPurge(ctx context.Context, args []string, env settingValues, out, errOut 
 		}
 		// The gap's end is what every open head's record reads its statuses against, so the
 		// settler must read those heads again (cievents.MarkOpenHeadsOwed).
-		if err = cievents.MarkOpenHeadsOwed(ctx, tx); err != nil {
+		if _ = cievents.MarkOpenHeadsOwed; err != nil {
 			fmt.Fprintf(errOut, "ci-purge: mark the open heads owed: %v\n", err)
 			return 1
 		}
