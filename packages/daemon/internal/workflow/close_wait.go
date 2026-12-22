@@ -504,22 +504,25 @@ func closeReadAgain(now time.Time, unreadSince time.Time) time.Time {
 	return now.Add(wait)
 }
 
-// enterVerifying is the move of s's task, the task that merges, into verifying on trigger, the
-// merge, where its close waits (D1), at place, the merge row's own place (Row.ToPlace): the move
-// itself (arrive, which writes the status testing and no message, the task done at its merge and
-// the issue in verifying over it), the stored wait with the moment of the entry, since when the
-// issue waits (GitHub's merged_at of the merge), read on the issue as the move wrote it
+// enterVerifying is the move of s's task, the task that merges, on trigger, its merge, at place,
+// the merge row's own place (Row.ToPlace): the move itself (arrive, the task done at its merge). Where
+// the move leaves another task of the plan unfinished, the merge is one of several and not the
+// issue's last (D2): the issue goes on where its other tasks put it, with their status, and each
+// task whose needs that merge made done starts (startReady), as at a task's last step. Where every
+// task is done, the issue's close waits (D1): it stands in verifying over this task with the status
+// testing, and the move writes the stored wait with the moment of the entry, since when the issue
+// waits (GitHub's merged_at of the merge), read on the issue as the move wrote it
 // (storeEnteredWait), the row that writes close-wait.md, the first read of the checks, and one
 // close-waits notice to the owning architect. It starts nobody and suspends nothing: no role works
 // the wait, the claims and the pod stand, and the idle release frees the pod.
 //
 // The merge ends the change it merged (changeMerged), whose reasons it marks merged, and it records
-// whether the merger's completion of the generation that merged is still owed
-// (Issue.MergerCompletionOwed), which a next change waits for (changeDue) and which lets the merger
-// report a defect in verifying until it lands (mayReportDefect). The move out of merging also ends
-// the slot binding of the approval (endSlotBinding): verifying holds no slot (record.MainRule), and
-// a binding left live there would mark a start in retro, an implementer's phase while the issue
-// waits, for a slot no pass gives.
+// the merger's completion that merge owes, on its task (record.PlanTask.MergerOwedEntry), and the
+// issue's mark of any such debt (Issue.MergerCompletionOwed), which a next change waits for
+// (changeDue) and which lets the merger report a defect in verifying until it lands
+// (mayReportDefect). The move out of merging also ends the slot binding of the approval
+// (endSlotBinding): verifying holds no slot (record.MainRule), and a binding left live there would
+// mark a start in retro, an implementer's phase while the issue waits, for a slot no pass gives.
 func (e *Engine) enterVerifying(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, place record.TaskPlace, handoff record.PhaseRow, pr *record.PullRequest) error {
 	if err := e.endSlotBinding(ctx, tx, &s.issue); err != nil {
 		return err
@@ -529,8 +532,18 @@ func (e *Engine) enterVerifying(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 	if err != nil {
 		return err
 	}
-	if _, _, err := e.arrive(ctx, tx, &s, trigger, phase.Verifying, place, nil, handoff, pr, ""); err != nil {
+	_, written, err := e.arrive(ctx, tx, &s, trigger, phase.Verifying, place, nil, handoff, pr, "")
+	if err != nil {
 		return err
+	}
+	if written.OwnState != record.IssueVerifying {
+		stored, err := e.store.Plan(ctx, tx, written.Key, written.Generation)
+		if err != nil {
+			return err
+		}
+		e.logOnCommit(ctx, "workflow: a task merged before the issue's last merge; the issue goes on with its other tasks", "issue", written.Key,
+			"tree", written.Tree, "task", s.walk.Task, "stands", written.Phase)
+		return e.startReady(ctx, tx, written, stored, trigger, fmt.Sprintf("task %s merged", s.walk.Task))
 	}
 	issue, view, err := e.storeEnteredWait(ctx, tx, &s, ended, now)
 	if err != nil {

@@ -147,7 +147,7 @@ func (e *Engine) WriteReadyStart(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	if op.Opening {
-		if err := e.writePlanOn(ctx, tx, s.issue, walksOf(s.issue.Key, s.plan)); err != nil {
+		if err := e.writePlanOn(ctx, tx, s.issue, s.plan); err != nil {
 			return err
 		}
 	}

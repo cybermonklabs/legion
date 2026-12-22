@@ -77,7 +77,7 @@ func TestAnIssuePodsLauncherRunsTheProcessCensusBesideItsGuard(t *testing.T) {
 			`launcher: memory guard: census window=2026-12-19T23:00:00Z at=2026-12-19T23:13:00Z role=- no_role=yes count=1 largest_tree=0 previous_count=- previous_largest_tree=- elapsed=0s hour_max_elapsed=0s dropped=0 root_pid=0 root=""`,
 			fmt.Sprintf(`launcher: memory guard: census window=2026-12-19T23:00:00Z at=2026-12-19T23:13:00Z role=tester no_role=no count=10 largest_tree=3 previous_count=- previous_largest_tree=- elapsed=0s hour_max_elapsed=0s dropped=0 root_pid=%d root="gopls"`, gopls),
 		}
-		if !testwait.Holds(beforeDeadline(t), testwait.Poll, func() bool { return len(guardLines(stderr, "census ")) >= len(want) }) {
+		if !testwait.Holds(waitBound(t), testwait.Poll, func() bool { return len(guardLines(stderr, "census ")) >= len(want) }) {
 			t.Fatalf("the census wrote the lines %q, want %q; the launcher's log:\n%s", guardLines(stderr, "census "), want, stderr.String())
 		}
 		if got := guardLines(stderr, "census "); !slices.Equal(got, want) {

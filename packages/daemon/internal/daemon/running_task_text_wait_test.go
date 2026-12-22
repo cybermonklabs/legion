@@ -214,8 +214,8 @@ func TestAReturnWithNoChildMergedDuringTheWaitSendsTheLaterText(t *testing.T) {
 
 // A finishes planning but its default task cannot start implementing until its child closes.
 // B keeps the only slot after reboot. When the child closes, A's stored start still waits for
-// the slot. While it waits, A's owner gives a text-only version. B finishes implementing and
-// releases its slot, and A's first implementer task has the new text.
+// the slot. While it waits, A's owner gives a text-only version. B finishes implementing, its
+// tester passes, and B releases its slot, and A's first implementer task has the new text.
 func TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile(t *testing.T) {
 	t.Parallel()
 	r := newDefaultTaskTextRig(t, 2, planwords.Step{Role: "planner"}, planwords.Step{Role: "implementer"}, planwords.Step{Role: "reviewer"})
@@ -223,7 +223,7 @@ func TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile(t *testing.T) {
 	const one, two = "Text one", "Text two"
 	plan, child := r.holdImplementerStart(one, two)
 	r.on(holding)
-	r.givePlan("implementer")
+	r.givePlan("implementer", "tester")
 	r.openGate(phase.Implementing)
 	holder := r.worker(claim.RoleImplementer)
 	holder.take()
@@ -239,7 +239,8 @@ func TestAStartThatWaitsForASlotSendsTheTextTakenMeanwhile(t *testing.T) {
 
 	r.on(holding)
 	r.github.open(claim.IssueBranch(holding), r.number)
-	r.finish(holder, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Merging)
+	r.finish(holder, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
+	r.runStep("tester", answerPass, phase.Merging)
 	r.on(waiting)
 	holdsTextThen(t, "implementer given the slot", takeText(r.worker(claim.RoleImplementer)), two, "", one)
 }
