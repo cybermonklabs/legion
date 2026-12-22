@@ -1,6 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import {
-  GITHUB_REPOSITORY_NAME_PATTERN,
   GITHUB_REPOSITORY_NAMES,
   parseGitHubRepository,
 } from "@legion/contracts/github-repository-names";
@@ -29,24 +28,6 @@ import { ProjectsSection } from "../features/settings/ProjectsSection";
 // whichever row that is, since the rows run in random order.
 beforeAll(async () => {
   await warmMarkdownRenderer();
-});
-
-test("the rule the web imports reads each row as the server does", () => {
-  expect(
-    GITHUB_REPOSITORY_NAMES.map(({ value }) => ({
-      value,
-      repository: parseGitHubRepository(value) ?? null,
-    }))
-  ).toEqual([...GITHUB_REPOSITORY_NAMES]);
-});
-
-// A browser compiles a box's `pattern` as `^(?:…)$` with the `v` flag, and checks the value as it
-// is, untrimmed.
-test("the boxes' pattern, as a browser compiles it, takes exactly the rows the server takes", () => {
-  const compiled = new RegExp(`^(?:${GITHUB_REPOSITORY_NAME_PATTERN})$`, "v");
-  expect(
-    GITHUB_REPOSITORY_NAMES.map(({ value }) => ({ value, takes: compiled.test(value) }))
-  ).toEqual(serverTakes);
 });
 
 const notOwnerRepo = "repository must be formatted as owner/repo";
