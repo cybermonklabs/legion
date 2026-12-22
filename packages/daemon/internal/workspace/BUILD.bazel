@@ -62,6 +62,7 @@ go_library(
 
 go_test(
     name = "workspace_test",
+    size = "large",  # keep
     srcs = [
         "bookmark_test.go",
         "cache_packs_test.go",
@@ -118,6 +119,9 @@ go_test(
     deadline = 900,  # keep
     embed = [":workspace"],
     tags = ["x86_64"],
+    # git: the workspace's reads run the pinned git, as a pod's does; a runner's older host git
+    # refuses their --no-lazy-fetch (exit 129).
+    tools = ["git"],  # keep
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/clock",
