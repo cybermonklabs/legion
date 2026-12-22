@@ -22,8 +22,9 @@ const qualifiedIssuePlan = ":::plan_task{#child steps=\"implementer\" issue=\"di
 // fixtures are. Each service stops before a different build's manifest is installed: the build
 // that creates issue, the build that first reads it, and the release before that one. Each version
 // is read off the manifest, so the test holds whatever version this build is.
+//
+//nolint:paralleltest // each process installs its build's process-wide manifest.
 func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
-	// Not parallel: each process installs its build's process-wide manifest.
 	versions := taskAttributeVersions(t, "issue")
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice")
@@ -78,7 +79,8 @@ func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 	testcleanup.Add(t, restoreOlder)
 	older, _ := versionBlocksProcess(t, database)
 	newer := dispatchRequest(t, older, http.MethodGet, "/api/v1/artifacts/"+plan.ID+"/versions/1?blocks=true", nil, "alice")
-	expectRefusal(t, "older reader", newer, http.StatusConflict, "DOC_NEWER_CONTENT", "issue")
+	expectRefusal(t, "older reader", newer, http.StatusConflict, "DOC_NEWER_CONTENT",
+		fmt.Sprintf("the version declares schema version %d, and this build reads schema version %d and below", versions.Since, versions.Since-1))
 	requireCommittedFixture(t, versionBlocksFixtures, "plan-with-issue.json", read.Body.Bytes(), sameVersionRead)
 	requireCommittedFixture(t, versionBlocksFixtures, "older-build-issue-newer-content.json", newer.Body.Bytes(), func(fixture, answer []byte) bool {
 		var a, b any
@@ -229,8 +231,9 @@ func TestThisBuildWritesATasksIssueIntoAPlanThatHoldsNone(t *testing.T) {
 // issue and plan_role staged one version further, as that release's migration would leave them.
 // Install reads those real nodes, and that release's document writes must keep refusing both,
 // while the elements this build creates stay creatable there.
+//
+//nolint:paralleltest // it installs the schema read from a real store.
 func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
-	// Not parallel: it installs the schema read from a real store.
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice")
 	restore, err := pmdoc.UseManifestForTest(pmdoc.SchemaJSON())

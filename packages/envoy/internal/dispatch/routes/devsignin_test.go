@@ -89,8 +89,8 @@ func whoamiAs(t *testing.T, handler http.Handler, cookie *http.Cookie) *httptest
 	return response
 }
 
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestDevSignInIssuesTheSessionCookieAndRecordsThePerson(t *testing.T) {
-	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
