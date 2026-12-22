@@ -477,6 +477,20 @@ theorem AddsOwes.passAttested {a x : Stepping} {ti : Nat} (h : AddsOwes a x) : A
   ok_unfold [Workflow.passAttested]
   repeat' adds_step
 
+theorem AddsOwes.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int64} {step : LineStep} (h : AddsOwes a x) :
+    AddsOwes a (clearRejoinedRound x t place step) := by
+  unfold Workflow.clearRejoinedRound
+  dsimp only [Id.run, pure, bind]
+  split <;> exact h
+
+theorem AddsOwes.waitVerifying {a x : Stepping} {ti : Nat} (h : AddsOwes a x) : AddsOwes a (waitVerifying x ti) := by
+  ok_unfold [Workflow.waitVerifying]
+  repeat' adds_step
+
+theorem AddsOwes.releaseVerifying {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (releaseVerifying x) := by
+  ok_unfold [Workflow.releaseVerifying]
+  repeat' adds_step
+
 theorem AddsOwes.rejoinAttester {a x : Stepping} {ti : Nat} (h : AddsOwes a x) :
     AddsOwes a (rejoinAttester x ti) := by
   ok_unfold [Workflow.rejoinAttester]
@@ -571,18 +585,29 @@ theorem AddsOwes.markAgentWait {a q : Stepping} {from_ : Nat} {id : String} {why
   rw [hw]
   exact AddsOwes.mk h rfl rfl
 
+theorem AddsOwes.leftFrom {a x : Stepping} {t : Task} {d : Int64} (h : AddsOwes a x) :
+    AddsOwes a (leftFrom x t d) := by
+  unfold Workflow.leftFrom
+  split
+  · exact AddsOwes.mootOwed (by decide) h
+  · exact h
+
 /-- The settle's return of a task: its entry, the failure written into its owe, the search for its start. -/
 theorem AddsOwes.returnMoved {a p : Stepping} {id : String} {why : FailedInput} (h : AddsOwes a p) :
     AddsOwes a (returnMoved p id why) := by
   unfold _root_.ProgressLine.Workflow.returnMoved
   dsimp only
-  have hlen : a.effects.length ≤ p.effects.length := by
-    obtain ⟨l, el, -, -⟩ := h
+  have hq := AddsOwes.leftFrom (t := p.s.tasks.getD (taskIndex p.s.tasks id).1 default)
+    (d := lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) h
+  generalize Workflow.leftFrom p (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)
+    (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) = q at hq ⊢
+  have hlen : a.effects.length ≤ q.effects.length := by
+    obtain ⟨l, el, -, -⟩ := hq
     rw [el, List.length_append]
     exact Nat.le_add_right _ _
   have h1 : AddsOwes a
-      { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) } :=
-    AddsOwes.mk h rfl rfl
+      { q with s.tasks := putTask q.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) } :=
+    AddsOwes.mk hq rfl rfl
   exact AddsOwes.markAgentWait (AddsOwes.oweFailedFrom (AddsOwes.enter h1) hlen)
 
 /-- The return pass of a `Settle` emits no run-end effect and owes a task only by an owe; its rejoin owes none. -/
@@ -620,8 +645,9 @@ theorem settle_run_end_owes : SettleRunEndOwes step := by
   intro s e he i g hg hk hr hpos o ho hfor
   rw [step_settle_eq he] at hg ho ⊢
   simp only [settle] at hg ho ⊢
-  have hA := AddsOwes.settleAttestations (AddsOwes.refl { s := s, effects := [], «at» := e.«at» })
-  generalize settleAttestations { s := s, effects := [], «at» := e.«at» } = sa at hA hg ho ⊢
+  have hA := AddsOwes.settleAttestations
+    (AddsOwes.releaseVerifying (AddsOwes.refl { s := s, effects := [], «at» := e.«at» }))
+  generalize settleAttestations (releaseVerifying { s := s, effects := [], «at» := e.«at» }) = sa at hA hg ho ⊢
   have hR := endOverRuns_pass sa none
   generalize endOverRuns sa none = mid at hR hg ho ⊢
   have hF := AddsOwes.returnLacking (AddsOwes.joinCarried (AddsOwes.releaseHeldRetro (AddsOwes.refl mid)))

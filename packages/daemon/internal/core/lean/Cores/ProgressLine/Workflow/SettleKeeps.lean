@@ -380,6 +380,20 @@ theorem Kept.passAttested {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (p
   kept_unfold [Workflow.passAttested]
   repeat' kept_step
 
+theorem Kept.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step : LineStep} (h : Kept a st) :
+    Kept a (clearRejoinedRound st t place step) := by
+  unfold Workflow.clearRejoinedRound
+  dsimp only [Id.run, pure, bind]
+  split <;> exact h
+
+theorem Kept.waitVerifying {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (waitVerifying st ti) := by
+  kept_unfold [Workflow.waitVerifying]
+  repeat' kept_step
+
+theorem Kept.releaseVerifying {st : Stepping} (h : Kept a st) : Kept a (Workflow.releaseVerifying st) := by
+  kept_unfold [Workflow.releaseVerifying, Std.Legacy.Range.forIn_eq_forIn_range']
+  repeat' kept_step
+
 theorem Kept.rejoinAttester {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (rejoinAttester st ti) := by
   kept_unfold [Workflow.rejoinAttester]
   repeat' kept_step

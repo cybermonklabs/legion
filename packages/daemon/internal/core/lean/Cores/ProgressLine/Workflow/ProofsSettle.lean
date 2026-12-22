@@ -827,25 +827,29 @@ theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : S
   obtain ⟨held, st1⟩ := p
   cases held
   · simp only [Bool.false_eq_true, ↓reduceIte]
-    have hl1 : j < st1.s.tasks.length := by rw [hF.1.length]; exact hj
-    have hN1 : (st1.s.tasks.map (·.id)).Nodup := by rw [hF.1.2.2.1]; exact hN
     generalize hT : st1.s.tasks.getD j default = T
+    have hM := same_mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted
+    generalize mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted = st2 at hM ⊢
+    have hF2 := hF.trans (hM.whole.frame j)
+    have hT2 : st2.s.tasks.getD j default = T := by rw [hM.1, hT]
+    have hl1 : j < st2.s.tasks.length := by rw [hM.1, hF.1.length]; exact hj
+    have hN1 : (st2.s.tasks.map (·.id)).Nodup := by rw [hM.1, hF.1.2.2.1]; exact hN
     split
-    · have hX := (hF.trans ((same_forgetRunningAgent st1 T.id).whole.frame j)).trans
-        ((frame_set _ j { T with state := doneState st1.s T } (by rw [forgetRunningAgent_tasks, hT])).same
+    · have hX := (hF2.trans ((same_forgetRunningAgent st2 T.id).whole.frame j)).trans
+        ((frame_set _ j { T with state := doneState st2.s T } (by rw [forgetRunningAgent_tasks, hT2])).same
           (same_tellEnded _ n))
       exact ⟨(end_frame_worked hX w).1, Or.inr (end_frame_worked hX w).2⟩
-    · have hY := hF.trans (frame_set st1 j { T with «at» := T.«at» + 1 } (by rw [hT]))
-      have hN2 : ((putTask st1.s.tasks j { T with «at» := T.«at» + 1 }).map (·.id)).Nodup := by
-        rw [putTask, map_id_set (by rw [hT])]; exact hN1
-      have hti : taskIndex ({ st1 with s.tasks := putTask st1.s.tasks j { T with «at» := T.«at» + 1 } } :
+    · have hY := hF2.trans (frame_set st2 j { T with «at» := T.«at» + 1 } (by rw [hT2]))
+      have hN2 : ((putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).map (·.id)).Nodup := by
+        rw [putTask, map_id_set (by rw [hT2])]; exact hN1
+      have hti : taskIndex ({ st2 with s.tasks := putTask st2.s.tasks j { T with «at» := T.«at» + 1 } } :
           Stepping).s.tasks ({ T with «at» := T.«at» + 1 } : Task).id = (j, true) := by
-        have hl2 : j < (putTask st1.s.tasks j { T with «at» := T.«at» + 1 }).length := by
+        have hl2 : j < (putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).length := by
           simpa [putTask] using hl1
         have := taskIndex_nodup hN2 hl2
         simp only [putTask, getD_set_self hl1] at this ⊢
         exact this
-      have hE := frame_enter { st1 with s.tasks := putTask st1.s.tasks j { T with «at» := T.«at» + 1 } }
+      have hE := frame_enter { st2 with s.tasks := putTask st2.s.tasks j { T with «at» := T.«at» + 1 } }
         { T with «at» := T.«at» + 1 } false c "" n (by rw [hti]) hN2
       rw [hti] at hE
       have hX := hY.trans hE

@@ -235,10 +235,14 @@ theorem moveOn_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
   · simp only [Bool.false_eq_true, ↓reduceIte]
     have hl1 : j < st1.s.tasks.length := by rw [hF.1.length]; exact hj
     have hw1 : (st1.s.tasks.getD j default).wait = "" := hthru rfl
+    have hN1 : (st1.s.tasks.map (·.id)).Nodup := by rw [hF.1.2.2.1]; exact hN
     generalize hT : st1.s.tasks.getD j default = T at hw1
+    have hM := Rows.mootOwed_tasks st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted
+    generalize mootOwed st1 (fun o => o.task == T.id && o.place == T.«at») Core.NoLongerWanted = st2 at hM ⊢
+    rw [← hM] at hl1 hN1 hT
     split
     · intro hrun _
-      have hl3 : j < (forgetRunningAgent st1 T.id).s.tasks.length := by
+      have hl3 : j < (forgetRunningAgent st2 T.id).s.tasks.length := by
         rw [Rows.forgetRunningAgent_tasks]; exact hl1
       rw [Rows.emit_tasks, Rows.tellEnded_tasks] at hrun
       dsimp only at hrun
@@ -247,16 +251,15 @@ theorem moveOn_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
       unfold doneState at hrun
       split at hrun <;> exact absurd hrun (by decide)
     · intro _ hwa
-      have hN1 : (st1.s.tasks.map (·.id)).Nodup := by rw [hF.1.2.2.1]; exact hN
-      have hN2 : ((putTask st1.s.tasks j { T with «at» := T.«at» + 1 }).map (·.id)).Nodup := by
+      have hN2 : ((putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).map (·.id)).Nodup := by
         rw [putTask, map_id_set (by rw [hT])]; exact hN1
-      have hl2 : j < (putTask st1.s.tasks j { T with «at» := T.«at» + 1 }).length := by simpa [putTask] using hl1
-      have hti : (taskIndex (putTask st1.s.tasks j { T with «at» := T.«at» + 1 })
+      have hl2 : j < (putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).length := by simpa [putTask] using hl1
+      have hti : (taskIndex (putTask st2.s.tasks j { T with «at» := T.«at» + 1 })
           ({ T with «at» := T.«at» + 1 } : Task).id).1 = j := by
         have := taskIndex_nodup hN2 hl2
         simp only [putTask, getD_set_self hl1] at this ⊢
         rw [this]
-      have hE := enter_wait { st1 with s.tasks := putTask st1.s.tasks j { T with «at» := T.«at» + 1 } }
+      have hE := enter_wait { st2 with s.tasks := putTask st2.s.tasks j { T with «at» := T.«at» + 1 } }
         { T with «at» := T.«at» + 1 } false c "" n j hti hl2 (putTask_getD hl1)
       simp only [Rows.emit_tasks] at hwa
       rcases hE with hE | hE
