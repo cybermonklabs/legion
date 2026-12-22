@@ -16,15 +16,15 @@
 // to a parameter or to another table's column, with the constants it sets others to; matched by
 // those constants alone; for an ON CONFLICT with no target, a conflict site naming each inserted
 // value, which the harness meets on every unique index the catalog names; and otherwise a
-// whole-table read. Each schema table a text of a statement's reading that does not parse names
-// is a whole-table read the census could not classify (unparsedTexts), as is each table no parsing
-// text reads that a part of one the census could not read, or a statement's own text that does
-// not parse, mentions; and each schema table a name completed at run time can complete to is a
-// whole-table read (completions). A route's sites are its handler's and the layers'. A statement
-// a text of which still reads a table whose name the census could not read is read again by its
-// function's parameters, each call path and struct value apart, and by its parts
-// (bodyStatements), and the census fails naming each statement a text of whose last reading it
-// then still cannot read, that no rebuild holds (unreadStatements).
+// whole-table read. Each schema table whose name stands as a word of the SQL of a text of a
+// statement's reading that does not parse is a whole-table read the census could not classify
+// (unparsedTexts), as is each table no parsing text reads that a part of one the census could not
+// read, or a statement's own text that does not parse, mentions; and each schema table a name
+// completed at run time can complete to is a whole-table read (completions). A route's sites are
+// its handler's and the layers'. A statement a text of which still reads a table whose name the
+// census could not read is read again by its function's parameters, each call path and struct
+// value apart, and by its parts (bodyStatements), and the census fails naming each statement a
+// text of whose last reading it then still cannot read, that no rebuild holds (unreadStatements).
 package main
 
 import (
@@ -103,6 +103,7 @@ var (
 	caseBefore         = regexp.MustCompile(`(?i)\bcase\s*$`)
 	armsEndAfter       = regexp.MustCompile(`(?i)^\s*(else|end)\b`)
 	mentionedRE        = regexp.MustCompile(`(?i)\b(?:from|join|update|into)\s+(?:only\s+)?(?:public\.)?([a-z_][a-z0-9_]*)`)
+	nameWord           = regexp.MustCompile(`[a-z_][a-z0-9_]*`)
 	// formatVerb is a verb of a fmt format string: a text that holds one is formatted, and the call
 	// that formats it sends its result in its place.
 	formatVerb   = regexp.MustCompile(`%(?:\[[0-9]+\])?[-+# 0-9.]*[sdvqgw](?:[^A-Za-z0-9_]|$)`)
@@ -536,7 +537,9 @@ type statement struct {
 
 // unparsedTexts is each text of s's last reading (readingTexts) that does not parse but a format
 // string, whose call sends its result in its place: the census cannot classify its reads, so it
-// holds each schema table the text names whole (classify), records it (resolutions) and counts it.
+// holds whole each schema table whose name stands as a word of the text's SQL, wherever it stands,
+// but in a string literal, a comment (sqlCode) or a part it could not read (classify), records it
+// (resolutions) and counts it.
 func (s statement) unparsedTexts() []string {
 	if s.inlined || s.walkUnreached {
 		return nil
@@ -874,7 +877,7 @@ func render(info *types.Info, e ast.Expr, globals map[types.Object]string) strin
 // is a part_of walk's start (walkStartParams); structs and varStructs are moduleStructs', calls and
 // escapes moduleCalls'; position names a position as the census does. choices caches
 // structChoices by body, bound paramTexts by function and siteBound its call paths kept apart
-// (bindParams), reassigns reassigned by body and parameter, binding holds each function being
+// (bindParams), reassigns written by body and parameter, binding holds each function being
 // bound, and unbound is why each parameter paramTexts leaves out is left out; trace, while a
 // statement is read, is each field (fieldName) and parameter it reads by a closed set, with that
 // set's texts.
@@ -1982,12 +1985,14 @@ func (r *renderer) alts(sc renderScope, e ast.Expr) []string {
 			return []string{s}
 		}
 		if vals, ok := sc.env[obj]; ok {
-			if param, isVar := obj.(*types.Var); isVar && !sc.visiting[obj] && sc.body != nil && r.reassigned(sc, param) {
-				if given := r.assigned(sc, param, vals); given != nil {
-					return given
-				}
+			param, isVar := obj.(*types.Var)
+			if !isVar || sc.visiting[obj] || sc.body == nil || !r.written(sc, param) {
+				return vals
 			}
-			return vals
+			if given := r.assigned(sc, param, vals); given != nil {
+				return given
+			}
+			break
 		}
 		if local, ok := obj.(*types.Var); ok && !local.IsField() && local.Pkg() != nil && local.Parent() != local.Pkg().Scope() && !sc.visiting[obj] && sc.body != nil {
 			if vals := r.assigned(sc, local, nil); vals != nil {
@@ -2146,21 +2151,28 @@ func (r *renderer) assigned(sc renderScope, local *types.Var, given []string) []
 	return out
 }
 
-// reassigned reports whether sc.body assigns param, a parameter its calls bind, so it is read as
-// a local variable is (assigned), with the texts they bind as its first value.
-func (r *renderer) reassigned(sc renderScope, param *types.Var) bool {
+// written reports whether sc.body writes param, a parameter its calls bind: assigns it, ranges
+// into it or takes its address. Such a parameter is read as a local variable is (assigned), with
+// the texts its calls bind as its first value, and stays unread where assigned cannot read a
+// write.
+func (r *renderer) written(sc renderScope, param *types.Var) bool {
 	key := reassignKey{sc.body, param}
 	if held, ok := r.reassigns[key]; ok {
 		return held
 	}
+	is := func(e ast.Expr) bool {
+		id, ok := ast.Unparen(e).(*ast.Ident)
+		return ok && sc.info.ObjectOf(id) == param
+	}
 	held := false
 	ast.Inspect(sc.body, func(n ast.Node) bool {
-		if s, ok := n.(*ast.AssignStmt); ok {
-			for _, lhs := range s.Lhs {
-				if id, ok := lhs.(*ast.Ident); ok && sc.info.ObjectOf(id) == param {
-					held = true
-				}
-			}
+		switch s := n.(type) {
+		case *ast.AssignStmt:
+			held = held || slices.ContainsFunc(s.Lhs, is)
+		case *ast.RangeStmt:
+			held = held || s.Key != nil && is(s.Key) || s.Value != nil && is(s.Value)
+		case *ast.UnaryExpr:
+			held = held || s.Op == token.AND && is(s.X)
 		}
 		return !held
 	})
@@ -2171,7 +2183,7 @@ func (r *renderer) reassigned(sc renderScope, param *types.Var) bool {
 	return held
 }
 
-// reassignKey is a parameter and the body reassigned reads it in.
+// reassignKey is a parameter and the body written reads it in.
 type reassignKey struct {
 	body  ast.Node
 	param *types.Var
@@ -3019,12 +3031,12 @@ type classifier struct {
 // (inlined), whose reads that statement's sites hold, though a rebuild at its position is held to
 // its text (drift); graph_tuples whole for a walk start the closure cannot reach (walkUnreached);
 // those of its rebuild where it has one (rebuilds); and otherwise the union of each parsing text's
-// (classifyTree), read whole and unclassified each schema table a text of its reading that does
-// not parse names (unparsedTexts), whatever a parsing text reads of it, each table a name
-// completed at run time can complete to, read whole (completions), and, read whole and
-// unclassified, each table that none of them reads and that one of s's own texts (its calls left
-// unread, as their callees' statements read their tables where they are written) mentions where it
-// does not parse, or in a ⟨part⟩ where it does.
+// (classifyTree), read whole and unclassified each schema table whose name stands as a word of the
+// SQL of a text of its reading that does not parse (unparsedTexts), whatever a parsing text reads
+// of it, each table a name completed at run time can complete to, read whole (completions), and,
+// read whole and unclassified, each table that none of them reads and that one of s's own texts
+// (its calls left unread, as their callees' statements read their tables where they are written)
+// mentions where it does not parse, or in a ⟨part⟩ where it does.
 func classify(s statement, columns map[string]map[string]bool) []site {
 	if s.inlined {
 		if r, ok := rebuilds[s.pos]; ok {
@@ -3056,10 +3068,11 @@ func classify(s statement, columns map[string]map[string]bool) []site {
 		}
 	}
 	for _, text := range s.unparsedTexts() {
-		for _, m := range mentionedRE.FindAllStringSubmatch(strings.ToLower(text), -1) {
-			if t := m[1]; columns[t] != nil {
-				sited[t] = true
-				add(site{Table: t, Pos: s.pos, Rule: "whole-unclassified"})
+		code, _ := sqlCode(placeholder.ReplaceAllString(text, " "))
+		for _, word := range nameWord.FindAllString(strings.ToLower(code), -1) {
+			if columns[word] != nil {
+				sited[word] = true
+				add(site{Table: word, Pos: s.pos, Rule: "whole-unclassified"})
 			}
 		}
 	}
@@ -3318,7 +3331,7 @@ var operandBefore = map[string]bool{
 
 // unreadTablePart is a part the census could not read written where a table is named, with the
 // name characters that follow it, and its source.
-var unreadTablePart = regexp.MustCompile(`(?i)\b(?:from|join|into|update)\s+(?:only\s+)?\$?(⟨([^⟩]*)⟩\w*)`)
+var unreadTablePart = regexp.MustCompile(`(?i)\b(?:from|join|into|update)\s+(?:only\s+)?(?:public\.)?\$?(⟨([^⟩]*)⟩\w*)`)
 
 // unreadTableParts is the source of each part of text the census could not read where a table is
 // named, but of a name text itself defines as a common table expression, which reads no table.
@@ -3935,11 +3948,17 @@ func standsUnread(literal string) bool {
 }
 
 // quoted reports whether a part that follows before stands inside a quoted literal: before, outside
-// the parts the census could not read, leaves a single-quoted string open, read past each closed
-// one (the backslash escapes of a string written E'...' among them), double-quoted name,
-// dollar-quoted string and comment.
+// the parts the census could not read, leaves a single-quoted string open (sqlCode).
 func quoted(before string) bool {
-	s := placeholder.ReplaceAllString(before, "")
+	_, open := sqlCode(placeholder.ReplaceAllString(before, ""))
+	return open
+}
+
+// sqlCode is s with each single-quoted string (the backslash escapes of one written E'...' among
+// them), dollar-quoted string and comment a space and each double-quoted name its name, so the
+// words left are the SQL's own; open reports whether s ends inside a single-quoted string.
+func sqlCode(s string) (code string, open bool) {
+	var b strings.Builder
 	for i := 0; i < len(s); i++ {
 		rest := s[i:]
 		switch {
@@ -3952,40 +3971,44 @@ func quoted(before string) bool {
 				}
 			}
 			if j >= len(s) {
-				return true
+				return b.String(), true
 			}
+			b.WriteByte(' ')
 			i = j
 		case s[i] == '"':
 			end := strings.IndexByte(rest[1:], '"')
 			if end < 0 {
-				return false
+				return b.String(), false
 			}
+			b.WriteString(rest[1 : end+1])
 			i += end + 1
 		case strings.HasPrefix(rest, "--"):
 			end := strings.IndexByte(rest, '\n')
 			if end < 0 {
-				return false
+				return b.String(), false
 			}
+			b.WriteByte(' ')
 			i += end
 		case strings.HasPrefix(rest, "/*"):
 			end := strings.Index(rest[2:], "*/")
 			if end < 0 {
-				return false
+				return b.String(), false
 			}
+			b.WriteByte(' ')
 			i += end + 3
-		case s[i] == '$' && (i == 0 || !isWordByte(s[i-1])):
+		case s[i] == '$' && (i == 0 || !isWordByte(s[i-1])) && dollarTag.MatchString(rest):
 			tag := dollarTag.FindString(rest)
-			if tag == "" {
-				continue
-			}
 			end := strings.Index(rest[len(tag):], tag)
 			if end < 0 {
-				return false
+				return b.String(), false
 			}
+			b.WriteByte(' ')
 			i += len(tag) + end + len(tag) - 1
+		default:
+			b.WriteByte(s[i])
 		}
 	}
-	return false
+	return b.String(), false
 }
 
 // dollarTag opens or closes a dollar-quoted string: $$ or $tag$.
