@@ -274,7 +274,7 @@ func RunOfStep(runs []Run, issue string, step RunningStep) (Run, bool) {
 	}
 	place := at.StepPlace(step.Task)
 	for _, run := range runs {
-		if run.Ref.Issue() == issue && run.Ref.Place() == place {
+		if run.AuxiliaryRead == nil && run.Ref.Issue() == issue && run.Ref.Place() == place {
 			return run, true
 		}
 	}
@@ -706,11 +706,12 @@ func (s *Postgres) RunOfNotice(ctx context.Context, tx pgx.Tx, issue string, ste
 	return run, found, nil
 }
 
-// LatestRun is the latest run of place on issue, the one of the highest count of starts, whatever
-// its generation and its mark, and true; the zero Run and false where the place has none.
+// LatestRun reads the latest ordinary run of the place, whatever its generation and mark. An extra
+// run has its own entry and cannot stand for the task's completion.
 func (s *Postgres) LatestRun(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (Run, bool, error) {
 	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+` from step_starts
-		where issue = $1 and task = $2 and kind = $3 and place = $4 order by starts desc limit 1`, issue, place.Task, place.Kind, place.Place))
+		where issue = $1 and task = $2 and kind = $3 and place = $4 and auxiliary_read is null
+		order by starts desc limit 1`, issue, place.Task, place.Kind, place.Place))
 	if err != nil {
 		return Run{}, false, fmt.Errorf("read the latest run of %s %s/%s/%d: %w", issue, place.Task, place.Kind, place.Place, err)
 	}
@@ -732,7 +733,7 @@ func (s *Postgres) OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]
 	return runs, nil
 }
 
-// Runs is the latest run of each place of each of issues, whatever its mark, by issue, task, kind
+// Runs is the latest ordinary run of each place of each of issues, by issue, task, kind
 // and place, in one read: where the latest run of a place stands (workflow's OpenUncountedRuns),
 // and when each place's latest run started (workflow's baselineTold). No issues read nothing.
 func (s *Postgres) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error) {
@@ -740,14 +741,15 @@ func (s *Postgres) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run,
 		return nil, nil
 	}
 	runs, err := queryRuns(ctx, tx, `select distinct on (issue, task, kind, place) `+string(runColumns)+`
-		from step_starts where issue = any($1) order by issue, task, kind, place, starts desc`, issues)
+		from step_starts where issue = any($1) and auxiliary_read is null
+		order by issue, task, kind, place, starts desc`, issues)
 	if err != nil {
 		return nil, fmt.Errorf("read the latest runs of %v: %w", issues, err)
 	}
 	return runs, nil
 }
 
-// LastRunOfRole is the run role works now or worked last on task of issue at generation: an open
+// LastRunOfRole is the ordinary run role works now or worked last on task of issue at generation: an open
 // run first, of open runs the one whose start came last, else the ended run whose start came
 // last. The generation is selected before the run, so a later generation at the same place cannot
 // hide it as Runs does.
@@ -757,7 +759,7 @@ func (s *Postgres) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run,
 // It answers the zero Run and false where role ran nothing at that generation on the named task.
 func (s *Postgres) LastRunOfRole(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, role claim.Role) (Run, bool, error) {
 	runs, err := queryRuns(ctx, tx, `select distinct on (task) `+string(runColumns)+` from step_starts
-		where issue = $1 and generation = $2 and ($3 = '' or task = $3) and `+string(runRole)+` = $4
+		where issue = $1 and generation = $2 and ($3 = '' or task = $3) and `+string(runRole)+` = $4 and auxiliary_read is null
 		order by task, run = 'open' desc, started_at desc nulls last, starts desc, kind, place limit 2`,
 		issue, int64(generation), task, string(role))
 	switch {
