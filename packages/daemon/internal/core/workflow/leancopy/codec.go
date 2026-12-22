@@ -680,6 +680,7 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.Bool(t.RecordLeft)
 	w.String(t.FirstStepAvailability)
 	w.Bool(t.OnIssueBranch)
+	w.Bool(t.MergeMoved)
 }
 
 func GetTask(r *leancodec.Reader) workflow.Task {
@@ -702,6 +703,7 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 	t.EndedUnmerged = r.Bool()
 	t.WaitingForNeeds, t.RecordLeft, t.FirstStepAvailability = r.Bool(), r.Bool(), r.String()
 	t.OnIssueBranch = r.Bool()
+	t.MergeMoved = r.Bool()
 	return t
 }
 
@@ -735,7 +737,8 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		WaitingForNeeds:         leancodec.MarkBool(at+29, t.WaitingForNeeds),
 		RecordLeft:              leancodec.MarkBool(at+30, t.RecordLeft),
 		FirstStepAvailability:   leancodec.MarkString(at+31, t.FirstStepAvailability),
-		OnIssueBranch:           leancodec.MarkBool(at+32, t.OnIssueBranch)}
+		OnIssueBranch:           leancodec.MarkBool(at+32, t.OnIssueBranch),
+		MergeMoved:              leancodec.MarkBool(at+33, t.MergeMoved)}
 }
 
 func PutForward(w *leancodec.Writer, f workflow.Forward) {

@@ -259,7 +259,7 @@ instance : Wire Task where
     Wire.put x.retroHeldMovedBack <| Wire.put x.passedHeadOnMain <| Wire.put x.readCompared <|
     Wire.put x.readComparedKnown <| Wire.put x.pullRepo <| Wire.put x.pullNumber <| Wire.put x.forward <|
     Wire.put x.attestationTargets <| Wire.put x.endedUnmerged <| Wire.put x.waitingForNeeds <|
-    Wire.put x.recordLeft <| Wire.put x.firstStepAvailability <| Wire.put x.onIssueBranch rest
+    Wire.put x.recordLeft <| Wire.put x.firstStepAvailability <| Wire.put x.onIssueBranch <| Wire.put x.mergeMoved rest
   get bs := do
     let (id, bs) ← Wire.get (α := String) bs
     let (line, bs) ← Wire.get (α := List LineStep) bs
@@ -293,11 +293,12 @@ instance : Wire Task where
     let (recordLeft, bs) ← Wire.get (α := Bool) bs
     let (firstStepAvailability, bs) ← Wire.get (α := String) bs
     let (onIssueBranch, bs) ← Wire.get (α := Bool) bs
+    let (mergeMoved, bs) ← Wire.get (α := Bool) bs
     pure (⟨id, line, at_, state, pass, ownersRetro, retroHeldTold, needs, passedHead,
       joinedHead, joinedInputs, joinAttempt, wait, joinBlocked, joinUnqueued, pullState, pullHead, pullMergeForward,
       pullMergedIntoIssueBase, retroHeldMovedBack, passedHeadOnMain, endedUnmerged, readCompared,
       readComparedKnown, pullRepo, pullNumber, attestationTargets, forward, waitingForNeeds, recordLeft,
-      firstStepAvailability, onIssueBranch⟩, bs)
+      firstStepAvailability, onIssueBranch, mergeMoved⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 /-- Go's `putAuxiliaryRead` and `getAuxiliaryRead` (`workflow/leancopy/codec.go:1233–1257`). -/
@@ -1189,7 +1190,8 @@ instance : Mark Task where
     Mark.mark (p + 28) x.endedUnmerged, Mark.mark (p + 22) x.readCompared, Mark.mark (p + 23) x.readComparedKnown,
     Mark.mark (p + 24) x.pullRepo, Mark.mark (p + 25) x.pullNumber,
     x.attestationTargets.map (Mark.mark (p + 27)), Mark.mark (p + 26) x.forward, Mark.mark (p + 29) x.waitingForNeeds,
-    Mark.mark (p + 30) x.recordLeft, Mark.mark (p + 31) x.firstStepAvailability, Mark.mark (p + 32) x.onIssueBranch⟩
+    Mark.mark (p + 30) x.recordLeft, Mark.mark (p + 31) x.firstStepAvailability, Mark.mark (p + 32) x.onIssueBranch,
+    Mark.mark (p + 33) x.mergeMoved⟩
 
 /-- Go's `markAuxiliaryRead` (`workflow/leancopy/codec.go:1259–1270`). -/
 instance : Mark (Option AuxiliaryRead) where

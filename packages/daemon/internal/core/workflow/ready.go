@@ -244,10 +244,11 @@ func (st *stepping) selectReady(r Ready) {
 
 // selectAfter selects the ready tasks a step of the core made ready (ReadyCompletion): a task the
 // step made passed or done (passedOrDone: a move into verifying starts nothing, and a verifying that
-// ends at done is a completion), a task that merges whose work reached main in the step
-// (needOnMain), or a task whose change in the step lets a task that waits for it start where it did
-// not before (letsANewNeed: a pass into the merge's gate, which its attester reads, or its own pull
-// request's merge to main, which Step reads as the event's, beforeMerge). The first such task in
+// ends at done is a completion), a task that merges by itself (mergesByItself, as needLets reads it:
+// not a task whose line keeps a merge a later version moved away from it) whose work reached main in
+// the step (needOnMain), or a task whose change in the step lets a task that waits for it start where
+// it did not before (letsANewNeed: a pass into the merge's gate, which its attester reads, or its own
+// pull request's merge to main, which Step reads as the event's, beforeMerge). The first such task in
 // task key order is the cause, with the role of the step it left, kept in one pass over the tasks.
 // A step that changed no task so selects nothing.
 func selectAfter(s, next State, effects []Effect) (State, []Effect) {
@@ -259,7 +260,7 @@ func selectAfter(s, next State, effects []Effect) (State, []Effect) {
 			continue
 		}
 		was, _ := taskOf(s.Tasks, t.ID)
-		if passedOrDone(t) && !passedOrDone(was) || Merges(t) && needOnMain(t) && !needOnMain(was) || letsANewNeed(s, next, was, t) {
+		if passedOrDone(t) && !passedOrDone(was) || mergesByItself(t) && needOnMain(t) && !needOnMain(was) || letsANewNeed(s, next, was, t) {
 			cause, left, found = t.ID, was, true
 		}
 	}
