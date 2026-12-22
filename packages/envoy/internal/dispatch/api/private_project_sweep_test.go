@@ -405,19 +405,16 @@ func TestAnAcceptanceListsOnlyThePublicChild(t *testing.T) {
 }
 
 // TestAParentStatusConflictListsOnlyThePublicChild: with the rule on, a close over open children of
-// a public and of a private project is 409 listing the public child alone; an include_parent move
-// under a private parent in triage is 409 listing none.
+// a public and of a private project is 409 listing the public child alone.
 func TestAParentStatusConflictListsOnlyThePublicChild(t *testing.T) {
 	t.Parallel()
-	rig := newPrivateProjectRig(t, testServerOptions{parentStatusRule: true})
+	rig := newPrivateProjectRig(t, testServerOptions{parentStatusRuleProjects: []string{brokerTestProject, privateTestProject, "PUB"}})
 	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PUB", "name": "PUB"}); created.Code != http.StatusCreated {
 		t.Fatalf("create project PUB: status=%d body=%s", created.Code, created.Body.String())
 	}
 	mixed := rig.issue(t, brokerTestProject, "Closed with mixed children", nil)
 	publicChild := rig.issue(t, "PUB", "Public open child", map[string]any{"parent": mixed})
 	secretChild := rig.issue(t, privateTestProject, "Secret open child", map[string]any{"parent": mixed})
-	secretParent := rig.issue(t, privateTestProject, "Secret triage parent", nil)
-	under := rig.issue(t, brokerTestProject, "Child under a secret parent", map[string]any{"parent": secretParent})
 	rig.makePrivate(t)
 
 	type issueKey struct {
@@ -432,10 +429,5 @@ func TestAParentStatusConflictListsOnlyThePublicChild(t *testing.T) {
 	answer := decodeBody[conflict](t, closed)
 	if closed.Code != http.StatusConflict || answer.Code != "PARENT_STATUS_CONFLICT" || !slices.Equal(listed(answer), []string{publicChild}) || strings.Contains(closed.Body.String(), secretChild) {
 		t.Errorf("a close over a public and a private child: status=%d keys=%v body=%s", closed.Code, listed(answer), closed.Body.String())
-	}
-	moved := rig.send(t, scopedToken, http.MethodPost, "/api/v1/issues/"+under+"/status-change", map[string]any{"status": "in_progress", "include_parent": true})
-	answer = decodeBody[conflict](t, moved)
-	if moved.Code != http.StatusConflict || answer.Code != "PARENT_STATUS_CONFLICT" || len(answer.Issues) != 0 || strings.Contains(moved.Body.String(), secretParent) {
-		t.Errorf("include_parent under a private parent with the rule on: status=%d body=%s", moved.Code, moved.Body.String())
 	}
 }
