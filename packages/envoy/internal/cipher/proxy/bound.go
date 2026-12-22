@@ -28,6 +28,7 @@ import (
 
 	"golang.org/x/net/http/httpguts"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
@@ -302,21 +303,63 @@ func (rate githubRate) fields() []any {
 	return fields
 }
 
+type githubQuotaReply struct {
+	observer     *githubrate.QuotaObserver
+	installation int64
+	token        string
+}
+
+func (q githubQuotaReply) installationOf(header http.Header) string {
+	if q.installation <= 0 || q.token == "" {
+		return ""
+	}
+	auth := header.Values("Authorization")
+	if len(auth) != 1 {
+		return ""
+	}
+	scheme, token, ok := strings.Cut(auth[0], " ")
+	if !ok || token != q.token || (!strings.EqualFold(scheme, "bearer") && !strings.EqualFold(scheme, "token")) {
+		return ""
+	}
+	return strconv.FormatInt(q.installation, 10)
+}
+
 type boundStatusTransport struct {
 	base   http.RoundTripper
 	result *boundResult
+<<<<<<< 7bd8d26e87d6cd179cbbcfa31b8c866c4301b3d6
 	github bool
+=======
+	quota  githubQuotaReply
+>>>>>>> e04e91ddfde23415e4d9477e6c9defffd7045b12
 }
 
 func (t *boundStatusTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	installation := t.quota.installationOf(r.Header)
 	answer, err := t.base.RoundTrip(r)
 	if answer != nil {
 		t.result.upstreamStatus = answer.StatusCode
+<<<<<<< 7bd8d26e87d6cd179cbbcfa31b8c866c4301b3d6
 		if t.github {
 			t.result.rate = githubRateOf(answer.Header)
+=======
+		t.result.rate = githubRateOf(answer.Header)
+		if err == nil && t.quota.observer != nil {
+			// ReverseProxy may have removed Authorization with the connection headers.
+			t.quota.observer.ObserveWireResponse(installation, r.Method, r.URL.Path, answer)
+>>>>>>> e04e91ddfde23415e4d9477e6c9defffd7045b12
 		}
 	}
 	return answer, err
+}
+
+func (s *Server) boundResponseTransport(base http.RoundTripper, result *boundResult, quota githubQuotaReply, conditionalGET bool, credential string) http.RoundTripper {
+	upstream := &boundStatusTransport{base: base, result: result, quota: quota}
+	if !conditionalGET {
+		return upstream
+	}
+	result.cache = "none"
+	return &githubConditionalTransport{base: upstream, cache: &s.githubCache, clock: s.clock, result: result, credential: credential}
 }
 
 // connectionHeaders belong to one connection, not to the forwarded representation.
@@ -836,8 +879,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// transport, so each destination takes the requests of its one host and no other.
 	var transport http.RoundTripper = s.upstream
 	scheme, upstreamHost := "https", info.target
-	if d := s.destinationOf(info.host); d != nil {
-		transport, scheme, upstreamHost = d.transport, d.upstream.URL.Scheme, d.upstream.URL.Host
+	destination := s.destinationOf(info.host)
+	if destination != nil {
+		transport, scheme, upstreamHost = destination.transport, destination.upstream.URL.Scheme, destination.upstream.URL.Host
 		// A call the destination did not answer is answered without the transport's error,
 		// which names the destination's in-cluster address (destinationUnreachable).
 		upstreamFailed = s.destinationUnreachable(info.host, r.URL.Path)
@@ -848,6 +892,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// the transport above.
 		transport = &mintedTransport{key: s.dpopKey, origin: "https://" + info.host, base: transport}
 	}
+<<<<<<< 7bd8d26e87d6cd179cbbcfa31b8c866c4301b3d6
 	result := &boundResult{}
 	transport = &boundStatusTransport{base: transport, result: result, github: info.host == s.gitHubAPIHost}
 	if info.host == s.gitHubAPIHost && r.Method == http.MethodGet {
@@ -856,6 +901,22 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	}
 	// A subscription ID stays bound to the App and installation that created it.
 	if recorder, records := s.grants.(eventSubscriptionRecorder); records && account.Account != "" && eventSubscriptionCreate(r, info.host, s.gitHubAPIHost) {
+=======
+	result := &boundResult{account: account}
+	githubAPI := info.host == s.gitHubAPIHost
+	var quota githubQuotaReply
+	if githubAPI && info.port == 443 && destination == nil {
+		quota.observer = s.gitHubQuota
+		if holdsPlaceholder && value != "" {
+			quota.installation = secret.GitHubScopes[chosen.slot].InstallationID
+			quota.token = value
+		}
+	}
+	transport = s.boundResponseTransport(transport, result, quota, githubAPI && r.Method == http.MethodGet, value)
+	// An Event Streams create the chooser placed is recorded with the secret, slot and installation
+	// it went out under, so a later call by the subscription's id goes there on any pod.
+	if recorder, records := s.grants.(eventSubscriptionRecorder); records && account.Secret != "" && eventSubscriptionCreate(r, info.host, s.gitHubAPIHost) {
+>>>>>>> e04e91ddfde23415e4d9477e6c9defffd7045b12
 		transport = &eventSubscriptionTransport{base: transport, recorder: recorder, log: s.log, record: requests.EventSubscription{
 			Secret: chosen.name, Slot: chosen.slot, Account: account.Account, Repository: account.Repository, Installation: account.Installation,
 		}}

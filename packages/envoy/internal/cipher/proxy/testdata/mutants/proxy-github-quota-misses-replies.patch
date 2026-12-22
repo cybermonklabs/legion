@@ -1,0 +1,15 @@
+# proxy-github-quota-misses-replies: carry GitHub's real reply without observing it.
+# must fail: TestGitHubQuotaObservesUpstreamRefusalsOnly
+# must fail: TestGitHubQuotaTransportObservesBeforeConditionalReplay
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -283,6 +283,6 @@
+ 	if answer != nil {
+ 		t.result.upstreamStatus = answer.StatusCode
+-		if err == nil && t.quota.observer != nil {
++		if false && err == nil && t.quota.observer != nil {
+ 			var installation string
+ 			if t.quota.installation > 0 {
+ 				installation = strconv.FormatInt(t.quota.installation, 10)
