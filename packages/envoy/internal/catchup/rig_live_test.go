@@ -98,7 +98,10 @@ type rigConfig struct {
 	// store, when not nil, changes each store's declaration before it is made.
 	store func(store *topology.Store)
 	// storeRoom is the room, in bytes, the cluster's stores need free under /dev/shm
-	// (testnats.CatchupClusterConfig.StoreRoom), for a test whose writes need more than most.
+	// (testnats.CatchupClusterConfig.StoreRoom), for a test whose writes need more than most. A
+	// test's room is 1.5 times the largest size of its stores, sampled each second with the test
+	// alone, rounded up to 8 MiB; the margin covers growth between samples and the Raft logs, which
+	// nats-server compacts only at 8 MiB a group or on a timer.
 	storeRoom uint64
 }
 

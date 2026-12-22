@@ -304,7 +304,7 @@ func TestMultipartRegistrationReplaysBeforeReadingCollectedParts(t *testing.T) {
 }
 
 func TestTheLargestRegistrationInPartsCommitsAllTopicsAndAuthorityParts(t *testing.T) {
-	r := newRig(t, rigConfig{})
+	r := newRig(t, rigConfig{storeRoom: 24 << 20})
 	r.start("a", 0, replicaConfig{env: []string{catchup.ClockSkewSetting + "=0s"}})
 	c, parts := wideContext(t, r)
 	topics := make([]string, 256)

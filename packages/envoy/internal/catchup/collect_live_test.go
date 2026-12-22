@@ -1034,7 +1034,7 @@ func TestCollectionAnAbandonedRegistrationInPartsHasAnIdentifiableCreationHead(t
 
 func TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations(t *testing.T) {
 	const secondSession = "ses_collect_second"
-	r := newRig(t, rigConfig{sessions: []string{secondSession}})
+	r := newRig(t, rigConfig{sessions: []string{secondSession}, storeRoom: 112 << 20})
 	clock := &collectionClock{}
 	a := r.start("a", 0, replicaConfig{now: clock.now})
 	clients := make([]*contextClient, 0, 8)

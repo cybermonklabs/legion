@@ -34,7 +34,7 @@ func TestTheLongestSessionsContextRegistersInPartsFollowsUnfollowsAndRetires(t *
 	if len(longest) < 253 {
 		t.Fatalf("the longest native session id holds %d bytes, want at least 253", len(longest))
 	}
-	r := newRig(t, rigConfig{sessions: []string{longest}})
+	r := newRig(t, rigConfig{sessions: []string{longest}, storeRoom: 32 << 20})
 	r.start("a", 0, recoveryReplicaConfig())
 	projects := make([]string, 45000)
 	for i := range projects {

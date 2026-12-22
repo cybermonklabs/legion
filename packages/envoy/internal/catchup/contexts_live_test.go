@@ -2080,7 +2080,7 @@ func TestARegisteredContextWhoseSourcedHeadsExpiredStaysRegisteredAndCounted(t *
 // change ids.
 func TestAThousandFollowCyclesLeaveTheHeadAsTheFirstCycleLeftIt(t *testing.T) {
 	const cycles = 1000
-	r := newRig(t, rigConfig{})
+	r := newRig(t, rigConfig{storeRoom: 56 << 20})
 	r.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
