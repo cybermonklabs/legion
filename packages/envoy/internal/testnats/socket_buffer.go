@@ -78,8 +78,8 @@ func socketOf(c net.Conn) (syscall.Conn, error) {
 
 // wrappedConn is the connection the wrapper c holds: its field socket when it has a net.Conn of
 // that name, which the bus's severable connection keeps its TCP socket in beside the net.Conn it
-// embeds, and else the net.Conn it embeds, as testnats' deadlineConn does. A wrapper of any other
-// shape is its error, naming its type, so no other field of a wrapper is taken for the socket.
+// embeds, and else the net.Conn it embeds. A wrapper of any other shape is its error, naming its
+// type, so no other field of a wrapper is taken for the socket.
 func wrappedConn(c net.Conn) (net.Conn, error) {
 	value := reflect.ValueOf(c)
 	if value.Kind() != reflect.Pointer || value.IsNil() || value.Elem().Kind() != reflect.Struct {
