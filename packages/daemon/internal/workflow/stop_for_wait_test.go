@@ -31,6 +31,9 @@ func TestAnOpenChildHoldsTheTestersNextStart(t *testing.T) {
 		t.Fatalf("%s = phase %s, held start %+v; want awaiting_children holding reviewing, since %s is open",
 			key, got.Phase, got.ChildrenWait, child)
 	}
+	if starts := roleStartsOf(t, pool, key, claim.RoleReviewer); len(starts) != 0 {
+		t.Fatalf("reviewer starts of %s = %+v, want none while its child is open", key, starts)
+	}
 	if told := noticesOfKind(t, pool, key, AwaitingChildrenNoticeKind); len(told) != 1 {
 		t.Fatalf("awaiting-children notices of %s = %+v, want one", key, told)
 	}

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -11,17 +12,17 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// inEngineFact runs fn with the workflow engine's commit hooks and settles the fact before commit.
-// The API harness has no admission pass to call ReturnFromChildren.
+// inEngineFact takes the exclusive fact barrier, runs fn with the workflow engine's commit hooks,
+// and settles the fact before commit. The API harness has no admission pass to call ReturnFromChildren.
 func inEngineFact(t *testing.T, h *harness, engine *workflow.Engine, fn func(ctx context.Context, tx pgx.Tx) error) {
 	t.Helper()
-	if err := store.Transact(engine.OpenFact(pg.InClass(context.Background(), pg.ClassFacts)), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(engine.OpenFact(context.Background()), h.store.Pool(), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := fn(ctx, tx); err != nil {
 			return err
 		}
@@ -69,8 +70,10 @@ func staleTesterCompletionAfterTheReturn(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if _, _, err := records.EndRun(ctx, tx, old.Ref, ""); err != nil {
+		if _, ended, err := records.EndRun(ctx, tx, old.Ref, ""); err != nil {
 			return err
+		} else if !ended {
+			return fmt.Errorf("the tester's previous entry %d had no open run to end", stopped)
 		}
 		issue.SetChildrenWait(&record.ChildrenWait{Owner: old.Ref.Task(), Start: phase.Testing, Task: old.Entry.Given,
 			TaskPull: old.Entry.GivenPull, Reason: child + " was open", Since: time.Now().UTC(), Children: []string{child}})

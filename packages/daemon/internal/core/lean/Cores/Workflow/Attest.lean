@@ -1001,7 +1001,7 @@ def stepHead (t : Task) (step : LineStep) (row : Row) : String := Id.run do
   return head
 
 /-- Go's `acceptedHead`: the head the owner's sign-off names, read as the engine's sign-off reads it: from the report of
-the step it accepts (the step before the acceptance, the engine's `acceptedRoleOn`), that row's commit or, at a review,
+the step it accepts (the step before the acceptance, `acceptedReport`), that row's commit or, at a review,
 the approved head, else the head of the task's own pull request; at an acceptance that is the task's first step, the
 pull request's head alone. The acceptance's own row, the sign-off (the loader's `signOffRows`), names no head. -/
 def acceptedHead (rows : List Row) (t : Task) : String :=

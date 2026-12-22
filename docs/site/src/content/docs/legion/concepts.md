@@ -161,7 +161,10 @@ It releases its admission slot, and Dispatch shows the issue as `in_progress`.
 The daemon refuses `sign_off`, `request_backward_move` and `stop_task` for the waiting work (`WAITING_ON_CHILDREN`).
 A plan the architect registers that keeps the default task ends its wait before the children finish: the task goes back to its saved start.
 When the children finish, the daemon gives the task back its saved start.
-A held retro or merge starts where it waited. A held test, review or acceptance returns to the first step after implementation unless the task's pull request merged into the issue's default branch.
+A held retro or merge starts where it waited.
+A held test, review or acceptance returns to the first step after implementation unless the task's pull request merged into the issue's default branch.
+A merge into another issue's branch or a join branch does not count as a merge of the parent or child.
+
 Parent checking uses the pushed parent head merged with the needed base tip in the tester's or reviewer's private checkout.
 That scratch merge is pushed nowhere.
 Each parent result records the original parent head and identifies the tested base commit.
@@ -888,7 +891,16 @@ and the base. The issue then ends by that architect's `done` on a child, or by a
 a root, without waiting for the base to merge. The merge that carries the change to the default
 branch or to a branch that is not another issue's closes the open pull requests of the issue's
 other tasks, with `Merged in #<n>.`, and the production check, where the project runs one, waits
-for it. A path into another issue's join branch ([another issue's
+for it. A wait on the branch of another task of the other issue is carried by the merge of that
+issue's task that merges into the default branch only where GitHub shows that task's branch
+holding the change: the daemon asks GitHub's compare of the merge commit the change stands at on
+that branch with the head of the merged pull request, whose tree the merge puts on the default
+branch whether GitHub merged or squashed it, and opens the check where the answer is ahead or
+identical. Any other answer, a failed read, or a commit the record does not hold spends the
+wait, opens no check, and tells the architect in a `pr-merged-into-base` notice that Legion cannot
+confirm the change reached the default branch. A merge into the join branch made of the pull
+request's own head leaves the wait on that head, which a later merge of it carries. A path into
+another issue's join branch made of another branch ([another issue's
 branch](/legion/legion/running-legion/#the-github-apps)), directly or through another base, opens
 no production check, records no wait and closes no other task's pull request, and the
 `pr-merged-into-base` notice tells the architect why: the change does not reach its task's branch
@@ -1377,10 +1389,11 @@ daemon refuses a backward move of a closed issue. A requirement that the retro f
 the architect of the tree's root, which puts it to you as one decision. A requirement that another
 open child of the same parent carries is pending and goes to no one. If the issue is still open but
 its pull request merged, the retro reports an unmet requirement as a defect with `report_defect`,
-which starts the issue's next change. A pull request that merged into another issue's branch is the
-exception: that issue stays in `merging` until you, or for a child its architect, end it with
-`done`, so its retro sends an unmet requirement to the architect of the tree's root, as after a
-close.
+which starts the issue's next change. A pull request that merged into another issue's branch or a
+join branch is the exception: that issue stays in `merging` until you, or for a child its
+architect, end it with `done`, or, after a merge into a join branch, whose change is on no base,
+until a later merge of the task's branch, so its retro sends an unmet requirement to the architect
+of the tree's root, as after a close.
 
 The retro ends with its report, which rates the plan as every retro does, or 24 hours after it
 starts, with no rating. A `todo` that runs the issue again also ends it. The issue's status stays

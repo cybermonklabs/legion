@@ -67,7 +67,7 @@ def bodyOld (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Steppin
   let (ended, worked) := endingOf st.s t step.phase row entry
   return .yield (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
                                 head := row.commit, verdict := row.verdict, summary := row.summary,
-                                body := row.report } ended worked)
+                                body := row.report, record := row.record } ended worked)
 
 /-- The copy's `settleAttestations` at 324e7d84. -/
 def settleOld (st : Stepping) : Stepping :=
@@ -171,7 +171,7 @@ def pullRequestGuarded (held : Task → Bool) (s : State) («at» : Core.Time) (
         let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1
         st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session,
                                        head := row.commit, verdict := row.verdict, summary := row.summary,
-                                       body := row.report } ended worked (mainHead t pr)
+                                       body := row.report, record := row.record } ended worked (mainHead t pr)
       else
         st := endHold st ti (settledPullRequestWords t.id row.commit pr)
           (endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1).2
@@ -182,7 +182,7 @@ def pullRequestGuarded (held : Task → Bool) (s : State) («at» : Core.Time) (
       let (entry, _) := entryRun s.runs t.id row.place Implementer
       let (ended, worked) := endingOf s t Implementing row entry
       st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-                           verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+                           verdict := row.verdict, summary := row.summary, body := row.report, record := row.record } ended worked
   else if p.tells && pr.state == PullRequestOpen then
     st := tellPullRequestAtAnotherHead st t row.commit pr
   return (st.s, st.effects)
@@ -273,16 +273,21 @@ theorem site5_facts :
       [EffectOweTask, EffectOpen, EffectNotice, EffectEndStep] := by
   decide +kernel
 
+/-- A plant whose site 5 facts hold holds no passed task there. -/
 theorem refutes_of {f : State → Event → State × List Effect} {s : State} {pr : PullRequest} {tells : Bool}
     (hf : Site5 f s pr tells) : ¬ HeldCompletion.PassedHolds f := by
   intro h
   obtain ⟨ho, hn, hp, hne⟩ := hf
   exact hne (h s 200 (prEvent pr tells).pullRequest 0 ho hn hp)
 
+/-- Open at the passed head, `stepOld` moves the passed task. -/
 theorem refutes_open : ¬ HeldCompletion.PassedHolds stepOld := refutes_of site5_facts.1
 
+/-- Synchronized to another head and told, `stepOld` tells the owner a passed task stays in implementing (the review's
+red case). -/
 theorem refutes_told : ¬ HeldCompletion.PassedHolds stepOld := refutes_of site5_facts.2.1
 
+/-- Merged into another issue's branch at the passed head, `stepOld` moves the passed task on again. -/
 theorem refutes_merged_into_issue : ¬ HeldCompletion.PassedHolds stepOld := refutes_of site5_facts.2.2.1
 
 /-- The pull request event must leave the passed task where it stood, even though its merge removes the child hold. -/

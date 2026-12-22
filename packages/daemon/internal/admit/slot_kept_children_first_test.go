@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // keptWorkerStart is the id of key's one start of role's phase worker — the supervise start that
@@ -148,6 +149,7 @@ func TestAMirroredChildTakesItsParentsOnlySlotAndTheParentComesBackInLine(t *tes
 	seedMirrorChild(t, pool, child, "todo", parent)
 
 	// Rank the child before the approval's admission pass can grant the slot.
+	// Without that rank, the pass would start the root ranked behind it first.
 	seedFixtureRank(t, pool, admission)
 
 	pwApplied(t, pool, admission, "github", "approval-"+parent, pwReview("APPROVED", "the change is right"))
@@ -243,7 +245,7 @@ func TestSignOffStillRefusesAnAlreadyAcceptingParentWithAReleasedChild(t *testin
 	seedMirrorChild(t, pool, child, "todo", parent)
 
 	by, generation, entry := rootArchitectsRead(t, pool, parent)
-	signOff, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "sign-off",
+	signOff, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "sign-off",
 		intake.SignOff{Issue: parent, By: by, Generation: generation, Entry: entry}, admission.engine)
 	if err != nil {
 		t.Fatalf("apply the sign-off of %s: %v", parent, err)
@@ -251,6 +253,8 @@ func TestSignOffStillRefusesAnAlreadyAcceptingParentWithAReleasedChild(t *testin
 	if signOff.Refusal == nil || signOff.Refusal.Code != "SIGNOFF_CHILD_IN_WORKFLOW" || !strings.Contains(signOff.Refusal.Message, child) {
 		t.Fatalf("the sign-off of %s with %s released beneath it = %+v, want SIGNOFF_CHILD_IN_WORKFLOW naming %s", parent, child, signOff.Refusal, child)
 	}
+	standsIn(t, pool, parent, phase.Accepting, "the refused sign-off moves nothing")
+	assertSlots(t, pool, []record.Slot{kept})
 	spPass(t, pool, admission)
 	standsIn(t, pool, parent, phase.Accepting, "the refusal and the next pass leave acceptance in progress")
 	assertRowHolders(t, pool, child)

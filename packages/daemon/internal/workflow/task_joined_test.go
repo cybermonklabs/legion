@@ -188,7 +188,7 @@ func ownerAndAddedTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, apply f
 // The start of the task whose start its issue's wait on open Dispatch children holds, the wait's
 // owner, waits for the return out of awaiting_children, and the join of a task the wait does not
 // hold runs as it would with no child open: a plan of several tasks has its starts held by no
-// unbound child (unboundChildrenHold), and no task inherits the owner's wait
+// unbound child, and no task inherits the owner's wait
 // (record.StartHeldByChildren). Version 2 adds f beside the owner a:
 //
 //   - an unrelated task joins and starts while the child is open: f's step waits for its join, the

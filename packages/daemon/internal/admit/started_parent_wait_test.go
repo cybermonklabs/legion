@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -51,7 +52,11 @@ func spPass(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 
 func spPassBeforeRank(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+		// An admission pass runs under the project barrier held exclusive, as the daemon's does.
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
 		ctx, settle := intake.OpenSettlers(ctx, admission)
 		if _, _, err := (&operation{Admission: admission}).promote(ctx, tx); err != nil {
 			return err
@@ -468,41 +473,64 @@ func TestSignOffAndAdmissionUseTheAcceptingRunsPullRequest(t *testing.T) {
 	}
 }
 
+// The run's pull request can release a saved retro while its child is open, but a merge into a
+// join branch is not a merge of the issue.
 func TestAdmissionReleasesASavedRetroWhenItsRunPullRequestMerged(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 1)
 	const parent, child = "LEGION-830", "LEGION-831"
-	spSeedParent(t, pool, parent, phase.Retro, false, nil)
-	spSeedRunBeforeAttestations(t, pool, parent)
-	pwPullRequest(t, pool, parent, record.PullRequestOpen)
-	entry := openStepOf(t, pool, parent)
-	waiting := issue(t, pool, parent)
-	waiting.Phase, waiting.Status = phase.AwaitingChildren, "in_progress"
-	waiting.SetChildrenWait(&record.ChildrenWait{Start: phase.Retro, Since: fixedNow.Add(-time.Minute), Children: []string{child}})
-	putIssue(t, pool, waiting)
-	seedMirrorChild(t, pool, child, "backlog", parent)
-	inTx(t, pool, func(tx pgx.Tx) {
-		ctx, records := t.Context(), record.NewStore()
-		if err := records.PutPullRequest(ctx, tx, record.PullRequest{
-			Issue: parent, Repo: "acme/widgets", Number: 43, Branch: "earlier-work", Base: "main",
-			Generation: int64(waiting.Generation), State: record.PullRequestMerged, HeadSHA: "head-43",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		pr, err := records.MergePullRequestRow(ctx, tx, parent)
-		if err != nil || pr == nil || pr.Number != 42 || pr.State != record.PullRequestOpen {
-			t.Fatalf("the issue-level pull request = %+v, %v, want open #42", pr, err)
-		}
-	})
-	spNameRunPullRequest(t, pool, parent, waiting.Generation, entry, new(43))
+	for _, tc := range []struct {
+		base string
+		join bool
+	}{
+		{base: "main"},
+		{base: "legion/" + parent + claim.JoinBranchSuffix, join: true},
+	} {
+		t.Run(tc.base, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := quiet(t, 1)
+			spSeedParent(t, pool, parent, phase.Retro, false, nil)
+			spSeedRunBeforeAttestations(t, pool, parent)
+			pwPullRequest(t, pool, parent, record.PullRequestOpen)
+			entry := openStepOf(t, pool, parent)
+			waiting := issue(t, pool, parent)
+			waiting.Phase, waiting.Status = phase.AwaitingChildren, "in_progress"
+			waiting.SetChildrenWait(&record.ChildrenWait{Start: phase.Retro, Since: fixedNow.Add(-time.Minute), Children: []string{child}})
+			putIssue(t, pool, waiting)
+			seedMirrorChild(t, pool, child, "backlog", parent)
+			inTx(t, pool, func(tx pgx.Tx) {
+				ctx, records := t.Context(), record.NewStore()
+				if err := records.PutPullRequest(ctx, tx, record.PullRequest{
+					Issue: parent, Repo: "acme/widgets", Number: 43, Branch: "earlier-work", Base: tc.base,
+					Generation: int64(waiting.Generation), State: record.PullRequestMerged, HeadSHA: "head-43",
+					MergedIntoIssueBase: tc.join,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				pr, err := records.MergePullRequestRow(ctx, tx, parent)
+				if err != nil || pr == nil || pr.Number != 42 || pr.State != record.PullRequestOpen {
+					t.Fatalf("the issue-level pull request = %+v, %v, want open #42", pr, err)
+				}
+			})
+			spNameRunPullRequest(t, pool, parent, waiting.Generation, entry, new(43))
 
-	spPass(t, pool, admission)
+			spPass(t, pool, admission)
 
-	if got := issue(t, pool, parent); got.Phase != phase.Retro || got.ChildrenWait != nil {
-		t.Fatalf("the parent = %s, wait %+v; want the saved retro released with %s still open", got.Phase, got.ChildrenWait, child)
+			got := issue(t, pool, parent)
+			if tc.join {
+				if got.Phase != phase.AwaitingChildren || !sameHeldStart(got.ChildrenWait, waiting.ChildrenWait) {
+					t.Fatalf("the parent after the join merge = %s, wait %+v; want the saved retro still held for %s", got.Phase, got.ChildrenWait, child)
+				}
+				if starts := pwWorkerStarts(t, pool, parent); len(starts) != 0 {
+					t.Fatalf("worker starts after the join merge = %+v, want none", starts)
+				}
+				return
+			}
+			if got.Phase != phase.Retro || got.ChildrenWait != nil {
+				t.Fatalf("the parent = %s, wait %+v; want the saved retro released with %s still open", got.Phase, got.ChildrenWait, child)
+			}
+			assertRetroStarted(t, pool, parent, "with its latest retro run's pull request merged into main")
+		})
 	}
-	assertRetroStarted(t, pool, parent, "with its latest retro run's pull request merged")
 }
 
 func spNameRunPullRequest(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, entry record.StepEntry, number *int) {

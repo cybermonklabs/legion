@@ -39,7 +39,7 @@ core's order to the order the engine's sign-off passed.
 The rule is `passHead` (`Attest.lean`): the head the pass names (`namedHead`), and, last, at an acceptance (`Accepting`,
 the owner's step) of a task that implements nothing where `namedHead` names none, the task's joined head
 (`Task.joinedHead`). At an acceptance the named head is `acceptedHead`, read as the engine's sign-off reads it: from the
-row of the step the acceptance accepts (the step before it, the engine's `acceptedRoleOn`), its commit or, at a review,
+row of the step the acceptance accepts (the step before it, `acceptedReport`), its commit or, at a review,
 the approved head, else the task's own pull request's head; the acceptance's own row, the sign-off, names nothing. At
 every other step it is `stepHead` of the step's own row, as before. The copy knows what the task joined from one field:
 the loader reads it from `plan_tasks.joined_head`, which the end of the task's join writes (`workflow/task_copy.go`'s

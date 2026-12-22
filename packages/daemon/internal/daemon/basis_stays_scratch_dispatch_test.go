@@ -18,11 +18,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -857,12 +857,13 @@ func recordTaskAt(ctx context.Context, tx pgx.Tx, records record.Store, issue re
 }
 
 // seedTransact runs write in one transaction on pool whose commit runs the hooks its writes
-// register (store.Transact), as a fact the daemon applies writes them, so in the facts class: a
-// start it seeds settles through the workflow core's runner, which takes the fact lock, and the
-// lock needs a connection counted in facts. The approved-version-news seed takes its transaction
-// here (recordTaskAt says why it is a seam).
+// register, as a fact the daemon applies writes them, so opened as the daemon opens a fact's
+// (store.TransactScoped under treelock.Exclusive): a start it seeds settles through the workflow
+// core's runner, whose lock of the composition refuses a transaction the runner did not open
+// (treelock.ErrNotRunner). The approved-version-news seed takes its transaction here
+// (recordTaskAt says why it is a seam).
 func seedTransact(ctx context.Context, pool *store.Pool, write func(ctx context.Context, tx pgx.Tx) error) error {
-	return store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, write)
+	return store.TransactScoped(ctx, pool, "a test's seed", treelock.Exclusive(), write)
 }
 
 // versionNewsPluginContract is the contract the approved-version-news driver's claims register

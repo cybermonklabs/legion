@@ -80,6 +80,10 @@ func TestOnMainTable(t *testing.T) {
 				"effect owe_task task=a place=1", "effect open", "effect end_step task=c result=failed returnedTo=0"}},
 		// Site 1, the settle's stale join, reads no on-main fact: it rejoins an attester on main as main
 		// does (merged_stands_table's site1 cases).
+		// Site 5, a passed task's own pull request event before its line's end, reads no on-main fact
+		// either: a passed task holds no completion, on main or not (the review of
+		// cybermonklabs/legion#11055, F1), as merged_stands_table's site5_passed_open_moves_nothing and
+		// site5_control_running_open state.
 		// The merge's gate of a task whose read lacks an input: on main it opens, and the move into the
 		// merge takes no merge, since the task's own pull request is open (takesMergeAtMove), so its
 		// merger's start is owed as usual (the copy's OnMainProbe trace).

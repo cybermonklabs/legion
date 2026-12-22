@@ -7,10 +7,44 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
+
+// New worker failures no longer hold a task. A repeat report must leave a saved failure hold
+// untouched, and a stored hold without a date must still read as undated.
+func TestARepeatedClaimFailureKeepsAnExistingHoldsStartTime(t *testing.T) {
+	t.Parallel()
+	const dated, undated = "LEGION-208", "LEGION-209"
+	pool := migratedPool(t)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	seedAt(t, pool, record.Issue{Key: dated, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: dated, Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
+	seedAt(t, pool, record.Issue{Key: undated, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: undated, Project: "LEGION", Title: "undated hold", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing},
+		Generation: 1, Status: "in_progress", Rank: "V"}, phase.Held)
+	began := engine.now()
+	heldByFailure(t, pool, engine, dated, claim.RoleImplementer, "")
+
+	clockReads(engine, began.Add(time.Hour))
+	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "implementer-failed-again",
+		intake.ClaimFailed{Issue: dated, Role: claim.RoleImplementer, Reason: budgetRanOut}, engine, admissionStub{})
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("report the implementer's failure again: refusal %+v, error %v", result.Refusal, err)
+	}
+	held := storedIssue(t, pool, dated)
+	if held.Phase != phase.Held || held.Hold == nil || held.Hold.From != phase.Implementing ||
+		held.Hold.Since == nil || !held.Hold.Since.Equal(began) {
+		t.Fatalf("the repeated failure left %s in %s with hold %+v, want held from implementing since %s",
+			dated, held.Phase, held.Hold, began.Format(time.RFC3339))
+	}
+	if saved := storedIssue(t, pool, undated); saved.Hold == nil || saved.Hold.Since != nil {
+		t.Fatalf("the stored undated hold reads %+v, want it with no time", saved.Hold)
+	}
+}
 
 // A new hold dates its start at the engine's clock (record.Hold.Since), and a wait before the
 // default task's retro dates its saved start (ChildrenWait.Since). Stopping a task that already

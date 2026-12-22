@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -27,6 +28,11 @@ func implementingRoot(t *testing.T, engine *Engine) (*pgxpool.Pool, record.Issue
 	return pool, root
 }
 
+const (
+	retryReleaseLog = "workflow: a held phase is released"
+	retryRestartLog = "workflow: a phase its issue stands in is restarted"
+)
+
 // The operator's retry of a phase worker (`legion claims retry`) resends the step's existing entry
 // to the same claim, even if the claim already received it (record.SuperviseRequest.ResendEntry).
 // With `--fresh-session`, the retry starts the claim in a new session. The retry replaces the
@@ -36,6 +42,8 @@ func TestTheOperatorsRetryResendsTheEntryItsStepStandsOn(t *testing.T) {
 	for _, fresh := range []bool{false, true} {
 		t.Run(map[bool]string{false: "resumed", true: "fresh session"}[fresh], func(t *testing.T) {
 			engine := returnEngine()
+			var logged bytes.Buffer
+			engine.log = slog.New(slog.NewTextHandler(&logged, nil))
 			pool, root := implementingRoot(t, engine)
 			before := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
 			if len(before) != 1 || before[0].Entry == 0 || before[0].ResendEntry {
@@ -43,6 +51,7 @@ func TestTheOperatorsRetryResendsTheEntryItsStepStandsOn(t *testing.T) {
 			}
 			entry := before[0].Entry
 
+			logged.Reset()
 			result := applyFacts(t, pool, engine)("operator-retry", intake.RestartPhase{Issue: root.Key, Role: claim.RoleImplementer, FreshSession: fresh})
 
 			if result.Refusal != nil {
@@ -55,6 +64,13 @@ func TestTheOperatorsRetryResendsTheEntryItsStepStandsOn(t *testing.T) {
 			if got := after[len(after)-1]; got.Entry != entry || !got.ResendEntry || got.FreshSession != fresh {
 				t.Fatalf("the retry's start = entry %d, re-sent %t, fresh %t; want entry %d re-sent, fresh %t", got.Entry, got.ResendEntry, got.FreshSession, entry, fresh)
 			}
+			if got := after[0]; got.Phase != phase.Implementing || !strings.Contains(got.Task, operatorRetryReason) {
+				t.Fatalf("the retry started %s on %q, want implementing with the operator's reason", got.Phase, got.Task)
+			}
+			// The core re-sends the entry; it does not run the legacy hold-release path.
+			if line := logged.String(); strings.Contains(line, retryReleaseLog) {
+				t.Errorf("the retry of an unheld step logged a hold release: %q", line)
+			}
 			if at := issueOf(t, pool, engine, root.Key).Phase; at != phase.Implementing {
 				t.Fatalf("the retry left %s in %s, want implementing", root.Key, at)
 			}
@@ -62,8 +78,7 @@ func TestTheOperatorsRetryResendsTheEntryItsStepStandsOn(t *testing.T) {
 	}
 }
 
-// The core refuses a retry of a role that works no step of the issue's task, and one in a
-// lingering tree, each starting nothing and moving nothing.
+// The core refuses to retry a role that works no step where the task stands.
 func TestTheOperatorsRetryOfARoleThatWorksNoStepIsRefused(t *testing.T) {
 	t.Parallel()
 	engine := returnEngine()
@@ -72,8 +87,50 @@ func TestTheOperatorsRetryOfARoleThatWorksNoStepIsRefused(t *testing.T) {
 	if result.Refusal == nil || result.Refusal.Code != "PHASE_NOT_RESTARTED" {
 		t.Fatalf("the tester's retry = %+v, want PHASE_NOT_RESTARTED: the tester works no step at implementing", result.Refusal)
 	}
-	if starts := roleStartsOf(t, pool, root.Key, claim.RoleTester); len(starts) != 0 {
-		t.Fatalf("the refused retry started the tester %+v, want nothing", starts)
+	if at, starts := storedIssue(t, pool, root.Key).Phase, roleStartsOf(t, pool, root.Key, claim.RoleTester); at != phase.Implementing || len(starts) != 0 {
+		t.Fatalf("the refused retry left %s with the tester's starts %+v, want implementing and no tester start", at, starts)
+	}
+}
+
+func TestTheOperatorsRetryDoesNotStartAdmittedClosedOrLingeringIssues(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		at      phase.Phase
+		role    claim.Role
+		lingers bool
+		code    string
+	}{
+		{"admitted before any worker step", phase.Admitted, claim.RolePlanner, false, "PHASE_NOT_RESTARTED"},
+		{"closed", phase.Done, claim.RoleImplementer, false, "PHASE_NOT_RESTARTED"},
+		{"in a lingering tree", phase.Implementing, claim.RoleImplementer, true, "TREE_LINGERING"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
+				Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
+			if tc.lingers {
+				until := engine.now().Add(time.Hour)
+				root.Phase, root.Status, root.LingerUntil = phase.Done, "done", &until
+			}
+			seedAt(t, pool, root, root.Phase)
+			child := record.Issue{Key: "LEGION-209", Repo: root.Repo, DefaultBranch: root.DefaultBranch, GitHubRepo: root.GitHubRepo,
+				Tree: root.Key, Parent: record.ParentOf(root.Key), Project: root.Project, Title: "child",
+				Phase: tc.at, Generation: 1, Status: PhaseStatus(tc.at), Rank: "V"}
+			if child.Status == "" {
+				child.Status = "todo"
+			}
+			seedAt(t, pool, child, tc.at)
+
+			result := applyFacts(t, pool, engine)("operator-retry", intake.RestartPhase{Issue: child.Key, Role: tc.role})
+			if result.Refusal == nil || result.Refusal.Code != tc.code {
+				t.Fatalf("the retry answered %+v, want %s", result.Refusal, tc.code)
+			}
+			if at, starts := storedIssue(t, pool, child.Key).Phase, superviseRowsOf(t, pool, child.Key, "start"); at != tc.at || len(starts) != 0 {
+				t.Fatalf("the refused retry left the child in %s with %+v queued, want %s and no start", at, starts, tc.at)
+			}
+		})
 	}
 }
 
@@ -82,28 +139,43 @@ func TestTheOperatorsRetryOfARoleThatWorksNoStepIsRefused(t *testing.T) {
 // and logs the release.
 func TestTheOperatorsRetryOfAHeldClaimReleasesItsHold(t *testing.T) {
 	t.Parallel()
-	const released = "workflow: a held phase is released"
-	var logged bytes.Buffer
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil)))
-	pool := migratedPool(t)
-	root := "LEGION-208"
-	seedAt(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
-		Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
-	heldByFailure(t, pool, engine, root, claim.RoleImplementer, "")
-	if at := storedIssue(t, pool, root).Phase; at != phase.Held {
-		t.Fatalf("premise: the stored failure holds %s in %s, want held", root, at)
-	}
+	const reason = "retry held phase"
+	for _, tc := range []struct {
+		at   phase.Phase
+		role claim.Role
+	}{
+		{phase.Implementing, claim.RoleImplementer},
+		{phase.Testing, claim.RoleTester},
+	} {
+		t.Run(string(tc.at), func(t *testing.T) {
+			var logged bytes.Buffer
+			engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil)))
+			pool := migratedPool(t)
+			const root = "LEGION-208"
+			seedAt(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
+				Project: "LEGION", Title: "root", Phase: tc.at, Generation: 1, Status: PhaseStatus(tc.at), Rank: "U"}, tc.at)
+			heldByFailure(t, pool, engine, root, tc.role, "")
+			if issue := storedIssue(t, pool, root); issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != tc.at {
+				t.Fatalf("premise: %s is in %s with hold %+v, want held from %s", root, issue.Phase, issue.Hold, tc.at)
+			}
+			logged.Reset()
 
-	result := applyFacts(t, pool, engine)("operator-retry", intake.RetryOrEscalate{Issue: root, Decision: intake.RetryDecision})
+			result := applyFacts(t, pool, engine)("operator-retry", intake.RetryOrEscalate{Issue: root, Decision: intake.RetryDecision})
 
-	if result.Refusal != nil {
-		t.Fatalf("the retry of the held claim was refused: %+v", result.Refusal)
-	}
-	if at := storedIssue(t, pool, root).Phase; at != phase.Implementing {
-		t.Fatalf("the retry left %s in %s, want implementing restored", root, at)
-	}
-	if line := logged.String(); !strings.Contains(line, released) {
-		t.Errorf("the log of the retry = %q, want %q", line, released)
+			if result.Refusal != nil {
+				t.Fatalf("the retry of the held claim was refused: %+v", result.Refusal)
+			}
+			if issue := storedIssue(t, pool, root); issue.Phase != tc.at || issue.Hold != nil {
+				t.Fatalf("the retry left %s in %s with hold %+v, want %s with no hold", root, issue.Phase, issue.Hold, tc.at)
+			}
+			if starts := superviseRowsOf(t, pool, root, "start"); len(starts) != 1 || starts[0].Role != tc.role ||
+				starts[0].Phase != tc.at || !strings.Contains(starts[0].Task, reason) {
+				t.Fatalf("the retry queued %+v, want one %s start for %s with %q", starts, tc.role, tc.at, reason)
+			}
+			if line := logged.String(); !strings.Contains(line, retryReleaseLog) || !strings.Contains(line, reason) || strings.Contains(line, retryRestartLog) {
+				t.Errorf("the log of the retry = %q, want %q with %q and no %q", line, retryReleaseLog, reason, retryRestartLog)
+			}
+		})
 	}
 }
 
