@@ -8,8 +8,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // This file is not in the base overlay: the producer's Part B inputs are new.
@@ -67,7 +67,7 @@ func TestTheDaemonRunsItsOwnRecoveryPartBStops(t *testing.T) {
 				worker, record.RunEntry{Entry: entry}, engine.Now(), true)
 
 			ctx := t.Context()
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -81,14 +81,18 @@ func TestTheDaemonRunsItsOwnRecoveryPartBStops(t *testing.T) {
 			}
 			fact := intake.ClaimFailedOf(failed, supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2})
 			for _, id := range []string{"worker-failed", "worker-failure-replayed"} {
-				result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "supervise", id, fact, engine, admissionStub{})
+				result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", id, fact, engine, admissionStub{})
 				if err != nil {
 					t.Fatalf("apply %s: %v", id, err)
 				}
 				mustTake(t, id, result)
 				// Read the outbox first so ignoring either stop fails on the fresh session it wrote.
 				assertWorkerRecoveryOutbox(t, pool, failed, tc.fresh)
-				assertWorkerRecoveryMark(t, pool, worker, launch, tc.fresh)
+				outcome := ""
+				if tc.fresh {
+					outcome = "queued"
+				}
+				assertWorkerRecoveryMark(t, pool, worker, launch, outcome)
 				assertWorkerNotHeld(t, pool, issue)
 				if !tc.fresh {
 					assertCoreWorkerFailure(t, pool, failed, entry, true)

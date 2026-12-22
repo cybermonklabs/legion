@@ -11,11 +11,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
+// RecoveryMark reads an actual recovery step, not a standalone controller receipt.
 func (s *Postgres) RecoveryMark(ctx context.Context, tx pgx.Tx, token claim.Token, c RecoveryCase) (RecoveryMark, bool, error) {
 	var mark RecoveryMark
 	var ended, told *time.Time
 	err := tx.QueryRow(ctx, `select step, op, outcome, refusal, acting_launch, failed_launch, queued_at, ended_at, told_at
-		from recoveries where claim = $1 and recovery = $2`, string(token), string(c)).Scan(
+		from recoveries where claim = $1 and recovery = $2 and step > 0`, string(token), string(c)).Scan(
 		&mark.Step, &mark.Op, &mark.Outcome, &mark.Refusal, &mark.ActingLaunch, &mark.FailedLaunch, &mark.QueuedAt, &ended, &told)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return RecoveryMark{}, false, nil

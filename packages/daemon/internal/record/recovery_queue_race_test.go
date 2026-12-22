@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -45,6 +46,8 @@ func TestTwoRecoveryQueueDecisionsHaveOneWinner(t *testing.T) {
 	must(t, err)
 	must(t, store.TransactScoped(t.Context(), st.Pool(), "seed the recovery queue issue", treelock.Exclusive(),
 		func(ctx context.Context, tx pgx.Tx) error { return writeIssue(ctx, tx, records, issue) }))
+	_, err = st.OpenTreeLifecycle(t.Context(), project, issue.Tree, treelifecycle.AuthorityWorkflow)
+	must(t, err)
 	reportedAt := time.Unix(1000, 0).UTC()
 	_, err = st.AdmitClaim(t.Context(), supervise.Claim{
 		Token: token, Project: project, Issue: issue.Key, Tree: issue.Tree,
