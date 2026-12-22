@@ -8,16 +8,18 @@ import (
 	"testing"
 )
 
-// Watcher holds an inotify watch of IN_OPEN on each path Watch was given.
+// Watcher holds an inotify watch of IN_OPEN and IN_MOVE_SELF on the file each path Watch was given
+// named.
 type Watcher struct {
 	fd    int
 	paths map[int32]string
-	// lost is why the watch can no longer see an open, once an event said so; every later answer
-	// of Opened carries it.
+	// lost is why Opened can no longer answer for a watched path, once an event said so; every
+	// later answer of Opened carries it.
 	lost error
 }
 
-// Watch watches each of paths for opens until t ends. Each path must exist when the watch begins.
+// Watch watches the file each of paths names for opens until t ends. Each path must exist when the
+// watch begins.
 func Watch(t testing.TB, paths ...string) *Watcher {
 	t.Helper()
 	fd, err := syscall.InotifyInit1(syscall.IN_NONBLOCK | syscall.IN_CLOEXEC)
@@ -36,12 +38,20 @@ func Watch(t testing.TB, paths ...string) *Watcher {
 	return w
 }
 
-// Opened answers whether any watched path was opened since the watch began or since Opened last
-// answered true. Its error says the watch went blind, where false would otherwise read as no open:
-// a watched path was moved (IN_MOVE_SELF), and the watch follows the moved file rather than the
-// path, or it was removed or replaced, or its file system unmounted (IN_IGNORED, IN_UNMOUNT), so a
-// later open of that path is not seen; or the kernel's event queue overflowed and dropped events
-// (IN_Q_OVERFLOW). Once blind, the watch stays so, and every later answer carries the error.
+// Opened answers whether any watched file was opened since the watch began or since Opened last
+// answered true. A watch follows the file each path named when it began, not the path, so an open
+// of that file through another of its names counts. Its error says Opened can no longer answer for
+// the path, where false would otherwise read as no open there: the file was moved (IN_MOVE_SELF),
+// so the watch still sees that file's opens but no longer the path's; its last name went with
+// nothing holding it open (IN_IGNORED) or its file system was unmounted (IN_UNMOUNT), so the watch
+// ended; or the kernel's event queue overflowed and dropped events (IN_Q_OVERFLOW). Once it has
+// said so, every later answer carries the error.
+//
+// A path that comes to name another file with none of those events goes unseen with no error: the
+// path unlinked while another name or an open descriptor still holds the file, a parent directory
+// renamed, a symlink on the path pointed elsewhere, or a mount over it. So a caller keeps a control
+// that opens each watched path by name after the code under test ran, and fails where Opened does
+// not answer that open.
 func (w *Watcher) Opened() (bool, error) {
 	// Room for many events: each is SizeofInotifyEvent bytes and a name of at most 255 bytes and its
 	// NUL (NAME_MAX), which an event on a watched path itself, rather than on an entry of a watched
