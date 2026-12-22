@@ -4071,7 +4071,8 @@ func (a *Admission) tellDesignReportNeeded(ctx context.Context, tx pgx.Tx, issue
 		}
 		token, err := claim.NewToken(project, root.Key, claim.RoleArchitect)
 		if err != nil {
-			return err
+			// A key no claim can carry has no architect to ask, as in the architect lookup above.
+			continue
 		}
 		roots, tokens = append(roots, root), append(tokens, token)
 	}

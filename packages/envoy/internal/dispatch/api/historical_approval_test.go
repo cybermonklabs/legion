@@ -341,7 +341,8 @@ func TestThePresentApprovalReadKeepsItsAnswerWithManyTargets(t *testing.T) {
 				{"wide both repeated", openApprovalAsksStatement,
 					wide(verification.Artifact.ID, issue.PrimaryArtifactID, verification.Artifact.ID),
 					[]string{issue.PrimaryArtifactID, verification.Artifact.ID}},
-				{"gate secondary", gateOpenAsksStatement, []string{issue.Key, issue.Key, "ACME-999999"}, []string{verification.Artifact.ID}},
+				{"gate spec and Verification", gateOpenAsksStatement,
+					[]string{issue.Key, issue.Key, "ACME-999999"}, []string{issue.PrimaryArtifactID, verification.Artifact.ID}},
 				{"gate missing", gateOpenAsksStatement, []string{"ACME-999999"}, nil},
 			} {
 				want := map[string]openApprovalRequest{}
