@@ -226,13 +226,12 @@ func TestTwoLostDurablesRemakeUnderIndependentPoolMarks(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	pool := migratedPool(t)
-	cutover(t, pool, consumernames.CutoverDone)
-	js, stream, _ := freshJetStream(t)
-	spec := freshSpec(t, &lockedBuffer{}, js)
+	js, stream := testJetStream(t)
+	spec := consumerSpec(&lockedBuffer{})
 	consumers := openIntake(t, js, pool, spec)
 	t.Cleanup(consumers.Close)
 	consumers.sweepEvery = time.Hour
-	names := map[string]string{}
+	names := map[string]time.Time{}
 	stopped := make(chan struct{})
 	ready := make(chan struct{}, 2)
 	defer func() {
@@ -244,7 +243,7 @@ func TestTwoLostDurablesRemakeUnderIndependentPoolMarks(t *testing.T) {
 	}()
 	for _, kind := range []durableKind{githubDurable, wakeDurable} {
 		d := consumers.durables[kind]
-		names[d.name] = selectionOf(t, pool, d.name).Current
+		names[d.name] = d.consumer.CachedInfo().Created
 		d.consumer = stopFetchOnSignal{Consumer: d.consumer, started: ready, stopped: stopped}
 	}
 	run, cancel := context.WithCancel(pg.Worker(ctx, pg.ClassFacts))
@@ -260,8 +259,7 @@ func TestTwoLostDurablesRemakeUnderIndependentPoolMarks(t *testing.T) {
 			t.Fatal(ctx.Err())
 		}
 	}
-	// Pause both selection reads after they take a pool connection. A shared mark refuses the
-	// second acquire instead of letting both reads wait for this Postgres lock.
+	// Hold the reconnect watch's read transaction while the other workers remake consumers.
 	lock, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -274,24 +272,32 @@ func TestTwoLostDurablesRemakeUnderIndependentPoolMarks(t *testing.T) {
 	if err := lock.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
 		t.Fatal(err)
 	}
-	for _, physical := range names {
-		if err := stream.DeleteConsumer(ctx, physical); err != nil {
-			t.Fatal(err)
-		}
+	if err := js.Conn().ForceReconnect(); err != nil {
+		t.Fatal(err)
 	}
-	close(stopped)
-	testwait.Eventually(t, "both lost consumers separately hold a connection while waiting for the selection table", func() bool {
-		select {
-		case err := <-done:
-			t.Fatalf("intake stopped while the two durables were lost: %v", err)
-		default:
-		}
+	blockedReads := func() int {
+		t.Helper()
 		var waiting int
 		if err := pool.QueryRow(ctx, `select count(*) from pg_stat_activity
 			where datname = current_database() and query like 'select record, revision from %' and $1 = any(pg_blocking_pids(pid))`, pid).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
-		return waiting == 2
+		return waiting
+	}
+	testwait.Eventually(t, "the reconnect watch holds a connection while waiting for the selection table", func() bool { return blockedReads() == 1 })
+	for physical := range names {
+		if err := stream.DeleteConsumer(ctx, physical); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(stopped)
+	testwait.Eventually(t, "the reconnect watch and a remake separately hold connections while waiting for the selection table", func() bool {
+		select {
+		case err := <-done:
+			t.Fatalf("intake stopped while the two durables were lost: %v", err)
+		default:
+		}
+		return blockedReads() == 2
 	})
 	if err := lock.Commit(ctx); err != nil {
 		t.Fatal(err)
@@ -302,12 +308,9 @@ func TestTwoLostDurablesRemakeUnderIndependentPoolMarks(t *testing.T) {
 			t.Fatalf("intake stopped before remaking both durables: %v", err)
 		default:
 		}
-		for logical, old := range names {
-			selected := selectionOf(t, pool, logical).Current
-			if selected == "" || selected == old {
-				return false
-			}
-			if _, err := stream.Consumer(ctx, selected); err != nil {
+		for physical, old := range names {
+			current, err := stream.Consumer(ctx, physical)
+			if err != nil || !current.CachedInfo().Created.After(old) {
 				return false
 			}
 		}
