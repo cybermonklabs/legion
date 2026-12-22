@@ -392,6 +392,58 @@ theorem roundRule_other (s : State) (T : Task) (row : Row) (t : Core.Time) :
     (roundRule s T row t).2.2 = (reviewRound s T row t).other := by
   rw [← reviewRound_rule]; rfl
 
+def InRound (pr : PullRequest) : Prop := pr.state = PullRequestOpen ∧ pr.draft = false
+
+private theorem linkedRules_member (t : Core.Time) (row : Row) (entry : Run) :
+    ∀ (prs : List PullRequest) (i : Nat) (current : Judged),
+      (linkedRules t row entry prs i current).2.2 = current.2.2 ∨
+        ∃ k, (linkedRules t row entry prs i current).2.2 = i + k ∧ InRound (prs.getD k default) := by
+  intro prs
+  induction prs with
+  | nil => exact fun _ _ => Or.inl rfl
+  | cons pr rest ih =>
+    intro i current
+    simp only [linkedRules]
+    split
+    · rename_i active
+      have hm : InRound pr := by
+        simpa only [InRound, linkedInRound, Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] using active
+      split
+      · exact Or.inr ⟨0, by simp, hm⟩
+      · rcases ih (i + 1) _ with h | ⟨k, hk, hmem⟩
+        · rw [h]
+          split
+          · exact Or.inr ⟨0, by simp, hm⟩
+          · exact Or.inl rfl
+        · exact Or.inr ⟨k + 1, by rw [hk]; omega, by simpa using hmem⟩
+    · rcases ih (i + 1) current with h | ⟨k, hk, hmem⟩
+      · exact Or.inl h
+      · exact Or.inr ⟨k + 1, by rw [hk]; omega, by simpa using hmem⟩
+
+/-- A nonzero linked result names an open, non-draft pull request in the round. -/
+theorem round_names_a_member (s : State) (T : Task) (row : Row) (t : Core.Time) (n : Nat)
+    (h : (reviewRound s T row t).other = n + 1) : InRound (s.linked.getD n default) := by
+  rw [← roundRule_other] at h
+  by_cases hs : RoundStands T ∧ CurrentRerunDecision s T row
+  · let own := pullRule t row row.decision
+      (if s.pullRequest.state ≠ "" ∧ taskOwnsApproval T s.pullRequest = true then some s.pullRequest else none) true
+    let entry := (entryRun s.runs T.id row.place row.role).1
+    let initial : Judged := (own.1, own.2, 0)
+    have ho : (if (initial.1 == .roundRejected || !worksLinks T) = true then initial
+        else linkedRules t row entry s.linked 1 initial).2.2 = n + 1 := by
+      simpa only [roundRule, if_neg (not_not_intro hs)] using h
+    by_cases hstop : (initial.1 == .roundRejected || !worksLinks T) = true
+    · rw [if_pos hstop] at ho
+      simp [initial] at ho
+    · rw [if_neg hstop] at ho
+      rcases linkedRules_member t row entry s.linked 1 initial with hc | ⟨k, hk, hmem⟩
+      · rw [ho] at hc
+        simp [initial] at hc
+      · have : k = n := by omega
+        subst k
+        exact hmem
+  · simp [roundRule, hs] at h
+
 theorem copy_outcome {s : State} {T : Task} {row : Row} {t : Core.Time} {o : RoundOutcome}
     (h : (roundRule s T row t).1 = o) : (reviewRound s T row t).outcome = o := by
   rw [← roundRule_outcome]; exact h

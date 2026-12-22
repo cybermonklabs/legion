@@ -79,6 +79,7 @@ def reportWith (guard : State → Task → Int64 → Row → Phase → Bool) (s 
   let (entry, ran) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
   if place == 0 && ran then
     row := rowAt s.rows entry.task entry.place r.role
+  let reviews := effectiveReview t place entry r
   let mut worker := entry.claim
   let (_, ok) := stepAt t place
   if ok && !ran then
@@ -110,30 +111,37 @@ def reportWith (guard : State → Task → Int64 → Row → Phase → Bool) (s 
           st := owe st EffectOweEntry owed
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
-  -- Rule 9a: phase alone would also read as current a report of another place of `t` whose phase is `t`'s, or one
-  -- another task running `r.role` makes current, so past this rule a report of `t`'s phase is of `t`'s active place and
-  -- of `t`'s own current run there.
-  if reported == stands && !reportPlaced s t place r then
+  let rerun := stands == Merging && t.state == TaskRunning && place != t.«at» && t.reruns.head? == some place && ran &&
+    entry.given
+  if !rerun && reported == stands && !reportPlaced s t place r then
     return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" (notCurrentStepWords r.role t.id s.issue t.«at» stands)
-  let current := reported == stands
+  let current := reported == stands || rerun
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
   if guard s t place row reported then
     return refuseSpent st r "ACCEPTANCE_IS_SIGN_OFF" (signOffWords s.issue)
   if s.lingers then
     return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
+  let lateReview := current && lateReviewReport s t row entry r
+  let decides := reviews && current && !lateReview
+  if let some (status, code, words) := reviewAdmission reviews ran decides row entry r
+      (!rerun || rerunEntryRaised s t place entry) then
+    return refuse st status code words
   if r.returnTo > 0 then
-    let mut site := stepOfRole t r.role
-    if current then
-      site := t.«at»
+    let site := reportReturnSite t place rerun reviews current r
     let words := returnRefusal s.issue t site reported r.returnTo
     if words != "" then
       return refuseSpent st r "RETURN_REFUSED" words
   let (words, fenced) := mergedForwardRefusal s t r reported current
   if fenced then
     return refuseSpent st r "HANDOFF_HEAD_MERGED_FORWARD" words
-  let lateReview := current && lateReviewReport s t row entry r
-  let (kept, code, words) := attestationOf s t row entry r current lateReview
+  let bound := !rerun || t.mergePull == 0 || entry.pullRequest == t.mergePull && taskOwnsApproval t s.pullRequest
+  if let some (code, words) := reviewBasisRefusal decides s.pullRequest entry r bound then
+    return refuse st 409 code words
+  row := reviewRow decides row entry r
+  let decision := row.decision
+  let attestingPlace := if rerun then place else t.«at»
+  let (kept, code, words) := attestationOfAt s t row entry r attestingPlace current lateReview
   if code != "" then
     return refuse st 409 code words
   let (word, writer) := handoffOf reported
@@ -149,15 +157,17 @@ def reportWith (guard : State → Task → Int64 → Row → Phase → Bool) (s 
   if !endsRetro && r.rating != 0 then
     return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
 
-  let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }
   st := spend st r
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
   row := { row with completed := «at», failedTasks := r.failedTasks }
+  row := if decides then reviewedHead s row entry r else row
+  st := { st with s.linked := completionLinked decides s.linked t entry decision,
+                  s.pullRequest := completionPull decides s.pullRequest t.id r }
   if endsRetro then
     row := { row with rating := r.rating, reason := r.reason }
-  let deferred := current && technicalReadOwed s t row
+  let deferred := current && s.pullRequest.task == t.id && technicalReadOwed s t row
   if deferred then
     row := { row with decision.deferred := deferredStuck s.pullRequest row }
   st := { st with s.rows := putRow st.s.rows row }
@@ -191,24 +201,32 @@ def reportWith (guard : State → Task → Int64 → Row → Phase → Bool) (s 
           task := entry.task, place := entry.place, role := r.role,
           claim := row.claim, entry := entry.entry, record := row.record } }).2
     return settleStep st
-  let (ended, worked) := endingOf s t stands row entry
+  let phase := if rerun then (stepAt t place).1.phase else stands
+  let (ended, worked) := endingOf s (if rerun then { t with «at» := place } else t) phase row entry
   let pr := s.pullRequest
-  if stands == Planning || stands == Retro then
-    st := moveOn st ti carried ended worked
-  else if stands == Implementing then
+  let answeredRound := if phase == Reviewing then t.round else 0
+  if phase == Planning || phase == Retro then
+    st := if rerun then rerunPassed st ti place worked else moveOn st ti carried ended worked
+  else if phase == Implementing then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
       st := tellPullRequestAtAnotherHead st t r.commit pr
+    else if rerun then
+      st := rerunPassed st ti place worked
     else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
-  else if stands == Testing || stands == StepPhase then
-    if stands == StepPhase then
-      st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
+  else if phase == Testing || phase == StepPhase then
     if r.verdict == VerdictPass then
-      st := moveOn st ti carried ended worked
+      st := if rerun then rerunPassed st ti place worked else moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
-      st := returnWork st ti r.returnTo carried "" ended worked
-  else if stands == Reviewing then
-    st := settleRound st ti row before «at» carried ended worked
+      if rerun && onMain t then
+        st := rerunPassed st ti place worked
+      else
+        if rerun then
+          st := clearReruns st ti
+        st := returnWork st ti r.returnTo carried "" ended worked
+  else if phase == Reviewing then
+    st := settleRound (clearRound st ti).2 ti row byCompletion «at» carried ended worked r.returnTo
+    st := endRound st ti
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectRateRetro
@@ -217,10 +235,18 @@ def reportWith (guard : State → Task → Int64 → Row → Phase → Bool) (s 
         reason := r.reason } }).2
   if deferred then
     st := (emit st { (default : Effect) with kind := EffectReadMergeState, read := { repo := pr.repo, number := pr.number } }).2
-  return settleStep st
+  return settleAnsweredRound st (roundSubject s.issue t.id) answeredRound
 where
   settleStep (st : Stepping) : State × List Effect :=
     let st := settleAttestations st
+    (st.s, st.effects)
+
+  settleAnsweredRound (st : Stepping) (subject : String) (answeredRound : Core.EffectID) : State × List Effect :=
+    let st := settleAttestations st
+    let st := if answeredRound == 0 then st else
+      (emit st { (default : Effect) with
+        kind := EffectClose
+        close := { kind := ObligationRound, subject, episode := answeredRound, outcome := Core.Answered } }).2
     (st.s, st.effects)
 
 /-- The copy's `step` with its report read by `reportWith guard`; every other event is the copy's. -/

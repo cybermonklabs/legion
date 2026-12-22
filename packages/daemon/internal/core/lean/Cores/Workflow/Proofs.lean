@@ -344,21 +344,14 @@ def afterTaken (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.ru
           record := row.record } }).2
     return st
   let carried := carried s «at» r
-  if Case.current s r && lateReviewReport s t (Case.row s r) entry r then
-    let (run, _) := reportedRun s r
-    st := tellLateReview st ti run.entry carried row
-    if row.record != "" then
-      st := (emit st { (default : Effect) with
-        kind := EffectReportStep
-        step := { (default : StepRecord) with
-          task := entry.task, place := entry.place, role := r.role,
-          claim := row.claim, entry := entry.entry, record := row.record } }).2
-    return st
   let ended := ended s «at» r
   let worked := worked s «at» r
   let pr := s.pullRequest
   let phase := phaseOf s r
-  if phase == Planning || phase == Retro then
+  if phase == Reviewing || phase == StepPhase && reviewStep (stepAt t (Case.place s r)).1 then
+    st := settleRound (clearRound st ti).2 ti row byCompletion «at» carried ended worked r.returnTo
+    st := endRound st ti
+  else if phase == Planning || phase == Retro then
     st := if Case.rerun s r then rerunPassed st ti (Case.place s r) worked else moveOn st ti carried ended worked
   else if phase == Implementing then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
@@ -377,9 +370,6 @@ def afterTaken (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.ru
         if Case.rerun s r then
           st := clearReruns st ti
         st := returnWork st ti r.returnTo carried "" ended worked
-  else if phase == Reviewing then
-    st := settleRound (clearRound st ti).2 ti row byCompletion «at» carried ended worked r.returnTo
-    st := endRound st ti
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectRateRetro
@@ -2721,7 +2711,7 @@ theorem awaitChildren_eq (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : 
     {reason : String} :
     let held := { t with state := TaskAwaitingChildren }
     let step := (stepAt t t.«at»).1
-    let cause := heldCause n.phase n.role mb n.why
+    let cause := heldCause n.phase n.role mb n.why reason
     ∃ cs, awaitChildren st ti t mb c n reason =
       { s := { st.s with
           tasks := st.s.tasks.set ti held,
@@ -7289,7 +7279,7 @@ theorem passRecorded_round (st : Stepping) (ti : Nat) :
   unfold passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> rfl
   · rfl
 
 /-- A pass the merge's gate holds (doc.go "To record a pass"): the gate's part keeps every task's place, owes and runs

@@ -363,6 +363,18 @@ private def clearAcceptance (st : Stepping) (t : Task) (places : List Int64) : S
         { st with s.rows := putRow st.s.rows { row with completed := 0 } }
       else st) st
 
+theorem clearAcceptance_keeps_tasks (st : Stepping) (t : Task) (places : List Int64) :
+    (clearAcceptance st t places).s.tasks = st.s.tasks := by
+  induction places generalizing st with
+  | nil => rfl
+  | cons place rest ih =>
+    unfold clearAcceptance
+    simp only [List.foldl_cons]
+    rw [show ∀ x, (List.foldl _ x rest).s.tasks = x.s.tasks from fun x => ih x]
+    split
+    · rfl
+    · split <;> rfl
+
 /-- `t`'s reruns joined with `stale`, each place once, in line order. -/
 def joinReruns (t : Task) (stale : List Int64) : List Int64 :=
   placesFrom (fun _ => true) t.line 1 |>.filter fun p => t.reruns.contains p || stale.contains p
@@ -403,6 +415,20 @@ def oweRerun (st : Stepping) (ti : Nat) (why : String) : Stepping :=
       else { rerunStart (forgetRunningAgent st t.id) { t with «at» := place } (stepAt t place).1 (claimOf st.s t place)
                (rerunWords t why) with s.tasks := st.s.tasks }
     else st
+
+theorem oweRerun_keeps_tasks (st : Stepping) (ti : Nat) (why : String) :
+    (oweRerun st ti why).s.tasks = st.s.tasks := by
+  unfold oweRerun
+  dsimp only
+  split
+  · rfl
+  · split
+    · split
+      · unfold tellStaleAcceptance
+        dsimp only
+        split <;> rfl
+      · rfl
+    · rfl
 
 def approvalRerunUnavailable : String := "no reviewer step can run again before this merge"
 def missingPriorApproval : String := "no recorded approval names the prior head"
