@@ -5044,7 +5044,7 @@ theorem keepEvidence_evidence (st : Stepping) (kept : List Attestation) :
   refine forIn_invariant kept st _ (fun st' => EvidenceOnly st st') ⟨rfl, rfl⟩ ?_
   rintro a st' ⟨he, hs⟩
   refine ⟨he, ?_⟩
-  show ({ st'.s with evidence := putAttestation st'.s.evidence a } : State) = _
+  show ({ st'.s with evidence := putAttestation st'.s.evidence (stampFail st'.s.tasks a) } : State) = _
   rw [hs]
   rfl
 
@@ -6868,10 +6868,20 @@ theorem Al.leftFrom {st : Stepping} {t : Task} {d : Int64} (h : Al L st) : Al L 
   ok_unfold [Workflow.leftFrom]
   repeat' al_step
 
-theorem Al.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
+private theorem Al.returnInput0 {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
     (h : Al L st) : Al L (returnInput st id place why c) := by
   ok_unfold [Workflow.returnInput]
   repeat' al_step
+
+/-- The return, marked or not (`returnInput`'s `mark`): the receipt writes the evidence alone, so the marked return's
+effects and allocator are the return's (`returnInput_marked_effects`, `returnInput_marked_lastEffect`). -/
+theorem Al.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff} {mark : Bool}
+    (h : Al L st) : Al L (returnInput st id place why c mark) := by
+  cases mark
+  · exact Al.returnInput0 h
+  · unfold Al
+    rw [returnInput_marked_effects, returnInput_marked_lastEffect]
+    exact Al.returnInput0 h
 
 theorem Al.returnInputs {st : Stepping} {ids : List String} {base : FailedInput} {c : Handoff}
     (h : Al L st) : Al L (returnInputs st ids base c) := by
@@ -8087,7 +8097,7 @@ def InputReturn (B : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : 
       Entry L k moved true carried "" default [] s1 (L.effects ++ entered) ∧
       FailureMark (L.effects ++ entered) effs L.effects.length id why ∧
       ∃ last ws, s' = { s1 with lastEffect := last, agentWaiters := ws,
-        evidence := markReturned s1.evidence id t.id t.«at» })
+                                evidence := markReturned s1.evidence s1.tasks id t.id t.«at» })
 
 /-- The returns of the failed inputs `ids` in turn, from `B` to `R`, at `B`'s time. -/
 def InputReturns (t : Task) (row : Row) (carried : Handoff) :
@@ -8232,12 +8242,14 @@ theorem inputReturn_step (p : Stepping) (t : Task) (row : Row) (c : Handoff) (id
     obtain ⟨entered, marked, he, hfm, hef⟩ := returnInputStep_effects p t row c id hmove
     simp only [leftFrom_leavesFor] at he hfm
     have hstate : ∃ L ws, (returnInputStep p t row c id).s =
-        { (enter { LeavesFor p (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)
+        (fun X : State => { X with lastEffect := L, agentWaiters := ws,
+                                   evidence := markReturned X.evidence X.tasks id t.id t.«at» })
+          (enter { LeavesFor p (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)
               (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) with
             s.tasks := putTask (LeavesFor p (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)
               (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default))).s.tasks
               (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
-            (returnedInput p.s id) true c "" default).s with lastEffect := L, agentWaiters := ws } ∧
+            (returnedInput p.s id) true c "" default).s ∧
         (returnInputStep p t row c id).«at» = p.«at» := by
       rw [returnInputStep_moved p t row c id hmove]
       dsimp only
