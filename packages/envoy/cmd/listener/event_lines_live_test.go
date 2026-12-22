@@ -1621,7 +1621,7 @@ func (r *linesRun) queries(t *testing.T, output string, lines []map[string]any, 
 		}
 		confirmed := map[deliveryKey]string{}
 		for _, f := range ledger.frames {
-			if slices.Contains(f.words, bus.RelayReplyReceived) || slices.Contains(f.words, bus.RelayReplyDone) {
+			if !f.notice && (slices.Contains(f.words, bus.RelayReplyReceived) || slices.Contains(f.words, bus.RelayReplyDone)) {
 				confirmed[deliveryKey{f.recipient, f.seq}] = eventline.SubjectFamily(f.subject)
 			}
 		}

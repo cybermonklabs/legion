@@ -15,7 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -49,7 +49,7 @@ func TestTheIntakeWritesOneLineForEachAnswerItSends(t *testing.T) {
 		}
 		return Result{}, nil
 	})
-	consumers, err := OpenConsumers(testwait.Context(t), js, store.NewPool(pool), spec)
+	consumers, err := OpenConsumers(testwait.Context(t), js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
