@@ -58,7 +58,17 @@
       "want": "notifications.role._.lead-reviewer"
     },
     { "fn": "legionWakeSubject", "args": ["priv"], "want": "notifications.legion.priv.wake" },
-    { "fn": "legionStateSubject", "args": ["infra"], "want": "notifications.legion.infra.state" }
+    { "fn": "legionStateSubject", "args": ["infra"], "want": "notifications.legion.infra.state" },
+    {
+      "fn": "mergeBotRunSubject",
+      "args": ["infra", "started"],
+      "want": "notifications.legion.infra.mergebot.run.started"
+    },
+    {
+      "fn": "mergeBotRunSubject",
+      "args": ["priv", "finished"],
+      "want": "notifications.legion.priv.mergebot.run.finished"
+    }
   ],
   "issueProject": [
     { "key": "INFRA-12", "project": "INFRA", "ok": true },
