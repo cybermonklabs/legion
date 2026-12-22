@@ -10,9 +10,10 @@
 #
 # On one private kind cluster with Agent Sandbox and gVisor (lib/kind-sandbox.sh), it runs the
 # driver (TestBacklogFreezeInIssuePod, packages/daemon/internal/daemon/
-# backlog_freeze_kind_live_test.go, -tags e2e) three times, each through lib/live-rig.sh's
-# live_rig_proof in a container of the candidate's worker image on the kind network, as
-# first-message-pod-kind.sh runs its driver:
+# backlog_freeze_kind_live_test.go, with its model and merge-queue stand-ins in
+# backlog_freeze_model_live_test.go and backlog_freeze_queue_live_test.go, -tags e2e) three times,
+# each through lib/live-rig.sh's live_rig_proof in a container of the candidate's worker image on
+# the kind network, as first-message-pod-kind.sh runs its driver:
 #   control            the candidate with the freeze taken out (testdata/backlog-freeze-kind-no-
 #                      freeze.patch, so only the end of each session stops its writers): its
 #                      verdict line must say background-writer=FAIL, and a verdict of INCONCLUSIVE
@@ -32,11 +33,12 @@
 # run drives that branch end to end.
 #
 # The candidate is <rev> (HEAD by default): its tree, taken with `git archive`, with this
-# checkout's two driver files laid over it, so a candidate from before the driver runs the same
-# check; a candidate whose test helpers the driver no longer compiles against fails at its run's
-# `driver` check. Its pods run ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of rev>
-# by digest, or LEGION_E2E_IMAGE (<image>@sha256:<64 hex>). worker-image.yaml publishes the tag for
-# a branch's head; e2e.yaml's head-worker-image job builds it before a dispatch of this row.
+# checkout's driver files (driver_files below) laid over it, so a candidate from before the driver
+# runs the same check; a candidate whose test helpers the driver no longer compiles against fails
+# at its run's `driver` check. Its pods run ghcr.io/cybermonklabs/legion-worker:sha-<the first 12
+# hex of rev> by digest, or LEGION_E2E_IMAGE (<image>@sha256:<64 hex>). worker-image.yaml publishes
+# the tag for a branch's head; e2e.yaml's head-worker-image job builds it before a dispatch of this
+# row.
 #
 # Needs an amd64 Linux host with docker, git, tar, bun, patch, kubectl, curl, jq, zstd and a tar
 # that supports --zstd. BACKLOG_FREEZE_KIND_EVIDENCE_DIR (default a fresh directory, kept and
@@ -101,6 +103,8 @@ started=$SECONDS
 label="backlog freeze kind e2e (${runs[*]})"
 driver_files=(
   packages/daemon/internal/daemon/backlog_freeze_kind_live_test.go
+  packages/daemon/internal/daemon/backlog_freeze_model_live_test.go
+  packages/daemon/internal/daemon/backlog_freeze_queue_live_test.go
   packages/daemon/internal/daemon/backlog_freeze_judge_test.go
 )
 control_patch=$root/scripts/e2e/testdata/backlog-freeze-kind-no-freeze.patch
