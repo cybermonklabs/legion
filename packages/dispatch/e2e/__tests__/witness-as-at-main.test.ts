@@ -10,8 +10,10 @@ import {
   witnessControls,
 } from "../witness/cases";
 import { resultFailures, rowExpectation } from "../witness/expectations";
+import { judge, netChange } from "../witness/judge";
 import { knownLoss } from "../witness/known-losses";
 import { measuredAtMergeBase } from "../witness/merge-base-results";
+import { topologyOf } from "../witness/run-plan";
 import { judged, misplaced, named, rowsOf } from "./witness-rows";
 
 /** `tree` with the paragraph reading `text` taken out of the list item that holds it, and that
@@ -147,12 +149,15 @@ test("every other list-item case but a known loss keeps its class, and only the 
   ).toEqual([...classed, "K-api-move-list-delete-second"].sort());
 });
 
-test("every case knownLoss lists names no placement and has main's measured losses in every order it runs", () => {
+test("every case knownLoss lists names no placement and has main's measured losses, duplicates and extras in every order it runs", () => {
   for (const id of knownLoss.keys()) {
     const witnessCase = named(id);
     expect(witnessCase.placement, id).toBeUndefined();
     for (const { order } of rowsOf(witnessCase)) {
-      expect(measuredAtMergeBase.get(`${id} ${order}`)?.lost, `${id} ${order}`).toBeDefined();
+      const measured = measuredAtMergeBase.get(`${id} ${order}`);
+      expect(measured?.lost, `${id} ${order}`).toBeDefined();
+      expect(measured?.duplicated, `${id} ${order}`).toBeDefined();
+      expect(measured?.extra, `${id} ${order}`).toBeDefined();
     }
   }
 });
@@ -179,7 +184,67 @@ test("a case knownLoss lists, which this change does not fix, keeps main's measu
       "word CHARLIE",
       "word DELTA",
     ]);
+    expect({ duplicated: wanted.duplicated, extra: wanted.extra }, where).toEqual({
+      duplicated: [],
+      extra: [],
+    });
     expect(resultFailures(wanted, judged(witnessCase, itemLost)), where).toEqual([]);
     expect(resultFailures(wanted, judged(witnessCase, introLostToo)), where).not.toEqual([]);
   }
+});
+
+test("a known loss's row fails where the head brings back a deleted paragraph on one surface, or loses one thing fewer than main", () => {
+  const witnessCase = named("L-checked-bullet-list-only");
+  const seed = fixture(witnessCase.seed).pm_json;
+  const [intro] = seed.content ?? [];
+  if (intro === undefined) throw new Error("the seed holds no Intro");
+  const paragraph = (text: string): DocumentJSON => ({
+    content: [{ text, type: "text" }],
+    type: "paragraph",
+  });
+  const itemLost: DocumentJSON = { ...seed, content: [intro] };
+  const alphaBack = judge({
+    ...netChange(witnessCase.steps),
+    fixture: witnessCase.fixture,
+    surfaces: [
+      { name: "stored", tree: itemLost },
+      { name: "reloaded:A", tree: { ...seed, content: [intro, paragraph("ALPHA")] } },
+      { name: "live:b", tree: itemLost },
+    ],
+  });
+  const charlieKept = judged(witnessCase, { ...seed, content: [intro, paragraph("CHARLIE")] });
+  for (const row of everyRow(witnessCase)) {
+    const wanted = rowExpectation(row);
+    const where = `${row.order} ${row.topology.processes} ${row.mergeBase}`;
+    expect(resultFailures(wanted, alphaBack), where).toEqual([
+      'extra ["reloaded:A: deleted word ALPHA within ALPHA"], wanted []',
+    ]);
+    expect(resultFailures(wanted, charlieKept), where).toEqual([
+      `lost ${JSON.stringify(
+        ["live:b", "reloaded:A", "stored"].flatMap((surface) =>
+          [
+            "box checked=true of the item holding CHARLIE DELTA",
+            "mark strong of DELTA",
+            "word DELTA",
+          ].map((loss) => `${surface}: ${loss}`)
+        )
+      )}, wanted ${JSON.stringify(
+        ["live:b", "reloaded:A", "stored"].flatMap((surface) =>
+          (wanted.namedLosses ?? []).map((loss) => `${surface}: ${loss}`)
+        )
+      )}`,
+    ]);
+  }
+});
+
+test("a row of a case knownLoss lists that has no measured result refuses to assert nothing", () => {
+  const witnessCase = named("L-checked-bullet-list-only");
+  expect(() =>
+    rowExpectation({
+      case: witnessCase,
+      mergeBase: false,
+      order: "b-offline",
+      topology: topologyOf(witnessCase, 1),
+    })
+  ).toThrow("no measured result names main's result, so the row would assert nothing");
 });

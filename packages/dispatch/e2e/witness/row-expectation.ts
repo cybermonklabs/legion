@@ -16,8 +16,9 @@ import type { PlacementExpectation } from "./placement";
  *    records give one (`measuredAtMergeBase`), exactly its losses and its placement: at the merge
  *    base, in every run of a case this release leaves as `main` gives it
  *    (`WitnessCase.keepsMainResult`), in every row of a case `knownLoss` lists, whose measured
- *    result names its losses alone, and in each row of the no-marker limit, whose reconnecting
- *    page takes b's answer (`noMarkerLimited`, `expectations.ts`);
+ *    result names no placement but its losses, duplicates and extras, each held exactly, and in
+ *    each row of the no-marker limit, whose reconnecting page takes b's answer (`noMarkerLimited`,
+ *    `expectations.ts`);
  *  - `deletion control`: the same delete as with the change: its placement, its deleted words, and
  *    no word a step deletes on purpose standing anywhere;
  *  - `typed-word loss asserted; rest recorded`: the marker-only producer's page-before-api row at
@@ -54,6 +55,10 @@ export interface RowExpectation {
    *  `MeasuredResult.duplicated` names it; for `preserved`, the fragments a decision of the spec
    *  leaves (`WitnessCase.keptFragments`). No other duplicate stands. */
   readonly duplicated?: readonly string[];
+  /** Where set, each extra the judge reads on every surface, as `MeasuredResult.extra` names it:
+   *  no other extra, a kept deleted word included, stands. Unset, a placement or the row's class
+   *  says which words stand. */
+  readonly extra?: readonly string[];
   /** Whether the row requires the server to refuse its API write with
    *  `409 EDIT_LOST_TO_CONCURRENT_CHANGE`, as `main`'s does. */
   readonly refused?: true;

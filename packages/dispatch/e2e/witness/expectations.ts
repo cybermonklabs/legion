@@ -8,10 +8,10 @@
  *  A page promoter of this release removes matching duplicate runs (R2).
  *
  *  mainResults keeps the losses the witness child recorded at main, separate from knownLoss's
- *  skip list; a case knownLoss lists asserts at the head, as at the merge base, the losses
- *  measured in the merge base's records (`measuredAtMergeBase`); a case's `atMergeBase` keeps
- *  main's result measured for a case it did not record, or one that names more than the
- *  measurer reads.
+ *  skip list; a case knownLoss lists asserts at the head, as at the merge base, exactly the
+ *  losses, duplicates and extras measured in the merge base's records (`measuredAtMergeBase`); a
+ *  case's `atMergeBase` keeps main's result measured for a case it did not record, or one that
+ *  names more than the measurer reads.
  *  The marker-only producer's page-before-api row at the merge base asserts typed-word loss and
  *  records the rest.
  *  Merge-base mode asserts recorded and measured losses, doubled headers, deliberate deletes and
@@ -345,13 +345,18 @@ export function rowExpectation(row: RowPlace): RowExpectation {
     ...(result.refused ? { refused: true as const } : {}),
   });
   const known = knownLoss.get(witnessCase.id);
-  if (known !== undefined && measured !== undefined) {
+  if (known !== undefined) {
+    const why =
+      `as at main: knownLoss records this loss at main (${known}); this change does not fix it, ` +
+      "so the head loses exactly this";
+    if (measured === undefined) throw assertsNothing(why, "no measured result");
+    // It names no placement, so its duplicates and extras say which words stand, none included.
     return {
       class: "lost as at main",
-      why:
-        `as at main: knownLoss records this loss at main (${known}); this change does not fix ` +
-        "it, so the head loses exactly this",
+      why,
       ...asMeasured(measured),
+      duplicated: measured.duplicated ?? [],
+      extra: measured.extra ?? [],
     };
   }
   const promoters = witnessCase.steps
@@ -503,26 +508,31 @@ export function resultFailures(want: RowExpectation, read: Judgement | null): st
   if (JSON.stringify(lost) !== JSON.stringify(wanted)) {
     failures.push(`lost ${JSON.stringify(lost)}, wanted ${JSON.stringify(wanted)}`);
   }
+  // `named`, each as the judge names a duplicate or an extra, on every surface and no other.
+  const listFailures = (list: "duplicated" | "extra", named: readonly string[]): string[] => {
+    const shown = read[list]
+      .map(({ kind, surface, text, within }) => `${surface}: ${kind} ${text} within ${within}`)
+      .sort();
+    const wantedList = read.surfaces
+      .flatMap((surface) => named.map((each) => `${surface}: ${each}`))
+      .sort();
+    return JSON.stringify(shown) === JSON.stringify(wantedList)
+      ? []
+      : [`${list} ${JSON.stringify(shown)}, wanted ${JSON.stringify(wantedList)}`];
+  };
   // The doubled-header limit deliberately duplicates A; its exact placement is checked next. A
   // measured result names main's own duplicates, a kept fragment this release's, and every
   // surface must show exactly those.
   if (want.duplicated !== undefined) {
-    const named = read.duplicated
-      .map(({ kind, surface, text, within }) => `${surface}: ${kind} ${text} within ${within}`)
-      .sort();
-    const wantedDuplicates = read.surfaces
-      .flatMap((surface) => want.duplicated?.map((each) => `${surface}: ${each}`) ?? [])
-      .sort();
-    if (JSON.stringify(named) !== JSON.stringify(wantedDuplicates)) {
-      failures.push(
-        `duplicated ${JSON.stringify(named)}, wanted ${JSON.stringify(wantedDuplicates)}`
-      );
-    }
+    failures.push(...listFailures("duplicated", want.duplicated));
   } else if (want.class !== "doubled header" && read.duplicated.length > 0) {
     failures.push(`duplicated: ${JSON.stringify(read.duplicated)}`);
   }
-  // A measured result's placement says which words stand, a deleted one that comes back included.
-  if (want.class !== "lost as at main" && want.class !== "lost to a limit") {
+  // Named extras hold every surface to exactly those, a kept deleted word included; otherwise a
+  // measured result's placement says which words stand, a deleted one that comes back included.
+  if (want.extra !== undefined) {
+    failures.push(...listFailures("extra", want.extra));
+  } else if (want.class !== "lost as at main" && want.class !== "lost to a limit") {
     for (const extra of read.extra) {
       if (extra.kind === "deleted word") {
         failures.push(`${extra.surface} kept deliberately deleted word ${extra.text}`);

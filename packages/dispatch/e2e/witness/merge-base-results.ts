@@ -25,6 +25,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -36,15 +38,17 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
     "A-plain-delete-p2 api-while-held",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
   [
     "A-plain-delete-p2 page-before-api",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
   [
     "A-unchecked-delete-p2 api-while-held",
@@ -55,6 +59,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -66,6 +72,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4018,6 +4026,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4029,6 +4039,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4040,6 +4052,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4051,6 +4065,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4062,6 +4078,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4073,6 +4091,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4084,6 +4104,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4095,6 +4117,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4106,6 +4130,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4117,6 +4143,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4128,6 +4156,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4139,31 +4169,57 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
     "L-checked-code-only a-first",
-    { lost: ["box checked=true of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"] },
+    {
+      lost: ["box checked=true of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"],
+      duplicated: [],
+      extra: [],
+    },
   ],
   [
     "L-checked-code-only b-first",
-    { lost: ["box checked=true of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"] },
+    {
+      lost: ["box checked=true of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"],
+      duplicated: [],
+      extra: [],
+    },
   ],
   [
     "L-checked-code-only both-local",
-    { lost: ["box checked=true of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"] },
+    {
+      lost: ["box checked=true of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"],
+      duplicated: [],
+      extra: [],
+    },
   ],
   [
     "L-checked-code-siblings a-first",
-    { lost: ["box checked=true of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"] },
+    {
+      lost: ["box checked=true of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"],
+      duplicated: [],
+      extra: [],
+    },
   ],
   [
     "L-checked-code-siblings b-first",
-    { lost: ["box checked=true of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"] },
+    {
+      lost: ["box checked=true of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"],
+      duplicated: [],
+      extra: [],
+    },
   ],
   [
     "L-checked-code-siblings both-local",
-    { lost: ["box checked=true of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"] },
+    {
+      lost: ["box checked=true of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"],
+      duplicated: [],
+      extra: [],
+    },
   ],
   [
     "L-checked-heading-only a-first",
@@ -4174,6 +4230,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4185,6 +4243,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4196,6 +4256,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4207,6 +4269,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4218,6 +4282,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4229,25 +4295,33 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
-  ["L-checked-none-only a-first", { lost: ["box checked=true of the item holding no word left"] }],
-  ["L-checked-none-only b-first", { lost: ["box checked=true of the item holding no word left"] }],
+  [
+    "L-checked-none-only a-first",
+    { lost: ["box checked=true of the item holding no word left"], duplicated: [], extra: [] },
+  ],
+  [
+    "L-checked-none-only b-first",
+    { lost: ["box checked=true of the item holding no word left"], duplicated: [], extra: [] },
+  ],
   [
     "L-checked-none-only both-local",
-    { lost: ["box checked=true of the item holding no word left"] },
+    { lost: ["box checked=true of the item holding no word left"], duplicated: [], extra: [] },
   ],
   [
     "L-checked-none-siblings a-first",
-    { lost: ["box checked=true of the item holding no word left"] },
+    { lost: ["box checked=true of the item holding no word left"], duplicated: [], extra: [] },
   ],
   [
     "L-checked-none-siblings b-first",
-    { lost: ["box checked=true of the item holding no word left"] },
+    { lost: ["box checked=true of the item holding no word left"], duplicated: [], extra: [] },
   ],
   [
     "L-checked-none-siblings both-local",
-    { lost: ["box checked=true of the item holding no word left"] },
+    { lost: ["box checked=true of the item holding no word left"], duplicated: [], extra: [] },
   ],
   [
     "L-checked-quote-only a-first",
@@ -4258,6 +4332,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4269,6 +4345,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4280,6 +4358,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4291,6 +4371,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4302,6 +4384,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4313,19 +4397,21 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
     "L-checked-rule-siblings a-first",
-    { lost: ["box checked=true of the item holding no word left"] },
+    { lost: ["box checked=true of the item holding no word left"], duplicated: [], extra: [] },
   ],
   [
     "L-checked-rule-siblings b-first",
-    { lost: ["box checked=true of the item holding no word left"] },
+    { lost: ["box checked=true of the item holding no word left"], duplicated: [], extra: [] },
   ],
   [
     "L-checked-rule-siblings both-local",
-    { lost: ["box checked=true of the item holding no word left"] },
+    { lost: ["box checked=true of the item holding no word left"], duplicated: [], extra: [] },
   ],
   [
     "L-checked-table-only a-first",
@@ -4336,6 +4422,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4347,6 +4435,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4358,6 +4448,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4369,6 +4461,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4380,6 +4474,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4391,121 +4487,153 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
     "L-plain-bullet-list-only a-first",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
   [
     "L-plain-bullet-list-only b-first",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
   [
     "L-plain-bullet-list-only both-local",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
   [
     "L-plain-bullet-list-siblings a-first",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
   [
     "L-plain-bullet-list-siblings b-first",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
   [
     "L-plain-bullet-list-siblings both-local",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
   [
     "L-plain-callout-only a-first",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
   [
     "L-plain-callout-only b-first",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
   [
     "L-plain-callout-only both-local",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
   [
     "L-plain-callout-siblings a-first",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
   [
     "L-plain-callout-siblings b-first",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
   [
     "L-plain-callout-siblings both-local",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
-  ["L-plain-code-only a-first", { lost: ["word CHARLIE", "word DELTA"] }],
-  ["L-plain-code-only b-first", { lost: ["word CHARLIE", "word DELTA"] }],
-  ["L-plain-code-only both-local", { lost: ["word CHARLIE", "word DELTA"] }],
-  ["L-plain-code-siblings a-first", { lost: ["word CHARLIE", "word DELTA"] }],
-  ["L-plain-code-siblings b-first", { lost: ["word CHARLIE", "word DELTA"] }],
-  ["L-plain-code-siblings both-local", { lost: ["word CHARLIE", "word DELTA"] }],
+  [
+    "L-plain-code-only a-first",
+    { lost: ["word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
+  ],
+  [
+    "L-plain-code-only b-first",
+    { lost: ["word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
+  ],
+  [
+    "L-plain-code-only both-local",
+    { lost: ["word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
+  ],
+  [
+    "L-plain-code-siblings a-first",
+    { lost: ["word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
+  ],
+  [
+    "L-plain-code-siblings b-first",
+    { lost: ["word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
+  ],
+  [
+    "L-plain-code-siblings both-local",
+    { lost: ["word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
+  ],
   [
     "L-plain-heading-only a-first",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
   [
     "L-plain-heading-only b-first",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
   [
     "L-plain-heading-only both-local",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
   [
     "L-plain-heading-siblings a-first",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
   [
     "L-plain-heading-siblings b-first",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
   [
     "L-plain-heading-siblings both-local",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
-  ["L-plain-quote-only a-first", { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] }],
-  ["L-plain-quote-only b-first", { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] }],
+  [
+    "L-plain-quote-only a-first",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
+  ],
+  [
+    "L-plain-quote-only b-first",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
+  ],
   [
     "L-plain-quote-only both-local",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
   [
     "L-plain-quote-siblings a-first",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
   [
     "L-plain-quote-siblings b-first",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
   [
     "L-plain-quote-siblings both-local",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
-  ["L-plain-table-only a-first", { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] }],
-  ["L-plain-table-only b-first", { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] }],
+  [
+    "L-plain-table-only a-first",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
+  ],
+  [
+    "L-plain-table-only b-first",
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
+  ],
   [
     "L-plain-table-only both-local",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
   [
     "L-plain-table-siblings a-first",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
   [
     "L-plain-table-siblings b-first",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
   [
     "L-plain-table-siblings both-local",
-    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"] },
+    { lost: ["mark strong of DELTA", "word CHARLIE", "word DELTA"], duplicated: [], extra: [] },
   ],
   [
     "L-unchecked-bullet-list-only a-first",
@@ -4516,6 +4644,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4527,6 +4657,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4538,6 +4670,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4549,6 +4683,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4560,6 +4696,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4571,6 +4709,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4582,6 +4722,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4593,6 +4735,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4604,6 +4748,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4615,6 +4761,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4626,6 +4774,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4637,31 +4787,57 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
     "L-unchecked-code-only a-first",
-    { lost: ["box checked=false of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"] },
+    {
+      lost: ["box checked=false of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"],
+      duplicated: [],
+      extra: [],
+    },
   ],
   [
     "L-unchecked-code-only b-first",
-    { lost: ["box checked=false of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"] },
+    {
+      lost: ["box checked=false of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"],
+      duplicated: [],
+      extra: [],
+    },
   ],
   [
     "L-unchecked-code-only both-local",
-    { lost: ["box checked=false of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"] },
+    {
+      lost: ["box checked=false of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"],
+      duplicated: [],
+      extra: [],
+    },
   ],
   [
     "L-unchecked-code-siblings a-first",
-    { lost: ["box checked=false of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"] },
+    {
+      lost: ["box checked=false of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"],
+      duplicated: [],
+      extra: [],
+    },
   ],
   [
     "L-unchecked-code-siblings b-first",
-    { lost: ["box checked=false of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"] },
+    {
+      lost: ["box checked=false of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"],
+      duplicated: [],
+      extra: [],
+    },
   ],
   [
     "L-unchecked-code-siblings both-local",
-    { lost: ["box checked=false of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"] },
+    {
+      lost: ["box checked=false of the item holding CHARLIE DELTA", "word CHARLIE", "word DELTA"],
+      duplicated: [],
+      extra: [],
+    },
   ],
   [
     "L-unchecked-heading-only a-first",
@@ -4672,6 +4848,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4683,6 +4861,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4694,6 +4874,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4705,6 +4887,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4716,6 +4900,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4727,31 +4913,33 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
     "L-unchecked-none-only a-first",
-    { lost: ["box checked=false of the item holding no word left"] },
+    { lost: ["box checked=false of the item holding no word left"], duplicated: [], extra: [] },
   ],
   [
     "L-unchecked-none-only b-first",
-    { lost: ["box checked=false of the item holding no word left"] },
+    { lost: ["box checked=false of the item holding no word left"], duplicated: [], extra: [] },
   ],
   [
     "L-unchecked-none-only both-local",
-    { lost: ["box checked=false of the item holding no word left"] },
+    { lost: ["box checked=false of the item holding no word left"], duplicated: [], extra: [] },
   ],
   [
     "L-unchecked-none-siblings a-first",
-    { lost: ["box checked=false of the item holding no word left"] },
+    { lost: ["box checked=false of the item holding no word left"], duplicated: [], extra: [] },
   ],
   [
     "L-unchecked-none-siblings b-first",
-    { lost: ["box checked=false of the item holding no word left"] },
+    { lost: ["box checked=false of the item holding no word left"], duplicated: [], extra: [] },
   ],
   [
     "L-unchecked-none-siblings both-local",
-    { lost: ["box checked=false of the item holding no word left"] },
+    { lost: ["box checked=false of the item holding no word left"], duplicated: [], extra: [] },
   ],
   [
     "L-unchecked-quote-only a-first",
@@ -4762,6 +4950,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4773,6 +4963,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4784,6 +4976,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4795,6 +4989,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4806,6 +5002,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4817,19 +5015,21 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
     "L-unchecked-rule-siblings a-first",
-    { lost: ["box checked=false of the item holding no word left"] },
+    { lost: ["box checked=false of the item holding no word left"], duplicated: [], extra: [] },
   ],
   [
     "L-unchecked-rule-siblings b-first",
-    { lost: ["box checked=false of the item holding no word left"] },
+    { lost: ["box checked=false of the item holding no word left"], duplicated: [], extra: [] },
   ],
   [
     "L-unchecked-rule-siblings both-local",
-    { lost: ["box checked=false of the item holding no word left"] },
+    { lost: ["box checked=false of the item holding no word left"], duplicated: [], extra: [] },
   ],
   [
     "L-unchecked-table-only a-first",
@@ -4840,6 +5040,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4851,6 +5053,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4862,6 +5066,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4873,6 +5079,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4884,6 +5092,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [
@@ -4895,6 +5105,8 @@ export const measuredAtMergeBase: ReadonlyMap<string, MeasuredResult> = new Map(
         "word CHARLIE",
         "word DELTA",
       ],
+      duplicated: [],
+      extra: [],
     },
   ],
   [

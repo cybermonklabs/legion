@@ -7,9 +7,10 @@
  *  the whole document around a list item, and whether main's server refused the API's write. A row
  *  of such a case then asserts that result at the merge base, single-build and cross-build alike,
  *  and so does a row of a limit that gives main's result (`rowExpectation`, `expectations.ts`).
- *  For a case `knownLoss` lists, which names no placement, it writes the losses alone, and every
- *  row of that case, at the head too, asserts them. A case that names no placement and is no known
- *  loss asserts no result of main's, so it writes none for it.
+ *  For a case `knownLoss` lists, which names no placement, it writes the losses, the duplicates
+ *  and the extras every surface shows, an empty list included, and every row of that case, at the
+ *  head too, asserts exactly those. A case that names no placement and is no known loss asserts no
+ *  result of main's, so it writes none for it.
  *  It refuses a case and order whose records disagree,
  *  across surfaces, topologies, process counts or builds, since one result per order must hold for
  *  every one of them, and it reads each record back through `placementOf` before it writes. */
@@ -190,20 +191,20 @@ export function measuredLosses(record: WitnessRecord): string[] {
   return [...(by.values().next().value ?? [])].sort();
 }
 
-/** The duplicates every surface of `record` shows, each `<kind> <text> within <text>`; refused
- *  where surfaces differ. */
-export function measuredDuplicates(record: WitnessRecord): string[] {
+/** The entries of the judgement's `list`, its duplicates or its extras, that every surface of
+ *  `record` shows, each `<kind> <text> within <text>`; refused where surfaces differ. */
+export function measuredTexts(record: WitnessRecord, list: "duplicated" | "extra"): string[] {
   const judgement = record.judgement;
   if (judgement === null || judgement.verdict === "not producible") {
     throw new Error("the record has no content judgement");
   }
   const by = new Map<string, string[]>();
   for (const surface of judgement.surfaces) by.set(surface, []);
-  for (const { kind, surface, text, within } of judgement.duplicated) {
+  for (const { kind, surface, text, within } of judgement[list]) {
     by.get(surface)?.push(`${kind} ${text} within ${within}`);
   }
   const sets = [...by.values()].map((each) => [...each].sort().join("\n"));
-  if (new Set(sets).size !== 1) throw new Error("the surfaces show different duplicates");
+  if (new Set(sets).size !== 1) throw new Error(`the surfaces show different ${list} lists`);
   return [...(by.values().next().value ?? [])].sort();
 }
 
@@ -246,7 +247,7 @@ interface MeasuredRecord {
 
 /** The records of `records` that measure main's own result: a row of a class that asserts it,
  *  no control, no error, and a case and order that names no result of its own at main: a case
- *  that names where its text stands, or one `knownLoss` lists, whose losses alone are read. */
+ *  that names where its text stands, or one `knownLoss` lists, which names no placement. */
 function measuredRecords(records: readonly WitnessRecord[]): MeasuredRecord[] {
   return records.flatMap((record) => {
     const rowClass = record.expectation?.class;
@@ -278,11 +279,19 @@ export function measureMergeBase(records: readonly WitnessRecord[]): Map<string,
     const refused = record.order.events.some(
       ({ what }) => what === "the server refused the API write"
     );
-    const duplicated = measuredDuplicates(record);
+    const duplicated = measuredTexts(record, "duplicated");
     const placement = head === undefined ? undefined : measuredPlacement(tree, head);
+    // A known loss names no placement to say which words stand, so its result names main's
+    // duplicates and extras whole, none included.
+    const texts =
+      head === undefined
+        ? { duplicated, extra: measuredTexts(record, "extra") }
+        : duplicated.length > 0
+          ? { duplicated }
+          : {};
     const result: MeasuredResult = {
       lost: measuredLosses(record),
-      ...(duplicated.length > 0 ? { duplicated } : {}),
+      ...texts,
       ...(placement === undefined ? {} : { placement }),
       ...(refused ? { refused: true as const } : {}),
     };

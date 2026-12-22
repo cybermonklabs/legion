@@ -83,14 +83,31 @@ test("main's result is read in the shape of the head's placement, and every reco
   ).toThrow("two records disagree");
 });
 
-test("a known loss's records give main's losses alone, and a case that names no placement and is no known loss gives none", () => {
+test("a known loss's records give main's losses, duplicates and extras, and a case that names no placement and is no known loss gives none", () => {
   const tree = fixture("witness-L-checked-bullet-list-only").pm_json;
   const lost = ["mark strong of DELTA", "word CHARLIE", "word DELTA"];
   const results = measureMergeBase([
     baseRecord("L-checked-bullet-list-only", "a-first", tree, lost),
     baseRecord("L-plain-none-only", "a-first", fixture("witness-L-plain-none-only").pm_json, []),
   ]);
-  expect([...results]).toEqual([["L-checked-bullet-list-only a-first", { lost }]]);
+  expect([...results]).toEqual([
+    ["L-checked-bullet-list-only a-first", { duplicated: [], extra: [], lost }],
+  ]);
+  const alphaBack = baseRecord("L-checked-bullet-list-only", "b-first", tree, lost);
+  const judgement = alphaBack.judgement;
+  if (judgement === null || judgement.verdict === "not producible") throw new Error("unjudged");
+  alphaBack.judgement = {
+    ...judgement,
+    extra: judgement.surfaces.map((surface) => ({
+      kind: "deleted word",
+      surface,
+      text: "ALPHA",
+      within: "ALPHA",
+    })),
+  };
+  expect(measureMergeBase([alphaBack]).get("L-checked-bullet-list-only b-first")?.extra).toEqual([
+    "deleted word ALPHA within ALPHA",
+  ]);
   expect(() =>
     measureMergeBase([
       baseRecord("L-checked-bullet-list-only", "a-first", tree, lost),

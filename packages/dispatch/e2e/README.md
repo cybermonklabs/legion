@@ -1159,7 +1159,8 @@ Each content-measuring row asserts its classified result after attaching its rec
 With this release's writers, that is no loss, or exactly the word its order deletes on purpose.
 Cross-build rows assert their one-build result; merge-base rows use main's classification.
 Only a measured baseline loss belongs in `knownLoss`, with its record's link; such rows use `test.fixme` outside witness mode.
-In witness mode each row of such a case, at the head as at the merge base, is `lost as at main`: exactly the losses `measure-merge-base.ts` reads from the merge base's records of its case and order (`witness/merge-base-results.ts`), on every judged surface, citing its record, so the head loses exactly what main loses, and a fix of the case takes its entry out.
+In witness mode each row of such a case, at the head as at the merge base, is `lost as at main`: exactly the losses, the duplicates and the extras (a kept deleted word among them), each list as `measure-merge-base.ts` reads it from the merge base's records of its case and order (`witness/merge-base-results.ts`), an empty one included, on every judged surface, citing its record, so the head loses exactly what main loses and keeps no word main does not keep, and a fix of the case takes its entry out.
+A row of such a case and an order the merge base's records hold no result of fails rather than asserting nothing.
 The main-results table for the merge-base controls is separate (`witness/expectations.ts`), so it never skips a fixed case.
 
 The judge finds each word wherever a surface holds it, so a word carried into the wrong cell, text whose words changed places, and the header cell `AA1` that two promotions both wrote read as no loss.
@@ -1317,7 +1318,7 @@ A table's rows and cells must be in that table's block, each cell with its openi
 b's blocks list no list item, so a list item's own block ID is read through b's block path of its first block: the node that path puts directly above that block must be a list item with the stored item's ID, and a stored list item whose first block has no block ID is a finding.
 The blocks read and the paths give findings only, not a judged surface: the blocks' ranges index the live Markdown the judgement already reads.
 No line b logged since it started may report a schema or admission refusal, a deletion, a repair of a document's stored history or a failed document room; a schema refusal includes a skip by one of b's readers (the block index, the refs forms index, the reference excerpts, an approval's carry, an issue's ask states) of a document holding an element b's build cannot read or outside the Proof schema.
-`witness/rollback.ts` lists the messages of each kind that the files of `packages/envoy/internal/dispatch/docs` it names log, in this tree and in legion-envoy-v42.1.0, each by the start of its `msg`.
+`witness/rollback.ts` lists the messages of each kind that the files of `packages/envoy/internal/dispatch/docs` it names log, in this tree and in the release `--previous-release` builds for the merge base, each by the start of its `msg`.
 b's log is `dispatch-b.log` in `DISPATCH_E2E_SERVER_LOG_DIR`, which `e2e/harness-pool.ts` sets for each stack in witness mode, and a rollback row fails where the stack names no such directory.
 Do not set `DISPATCH_E2E_REUSE_SERVERS=1`: rollback needs the harness process controller.
 
@@ -1333,7 +1334,7 @@ The record's `expectation` and the list reporter's title (`[main: <class>]`) say
   for every other case and order, exactly the losses, the target's text, marks, boxes and list or table, the whole document around a list item, the runs of fixture words the judge reads inside other text (in `K-api-move-strong`, `K` and `LAST` within `KKEPTLAST`), and main's refusal of the API's write where it refused, that `witness/merge-base-results.ts` holds, which `bun e2e/witness/measure-merge-base.ts <merge-base records dir>...` reads from the merge base's records, single-build and cross-build alike, refusing a case and order whose records disagree;
   the marker-only producer's `page-before-api` rows, whose first read holds no typed word, are among them: `KEPT` lost;
   a case this release leaves as `main` gives it (`keepsMainResult`), such as `K-api-move-list-delete-second`, asserts that measured result at the head too;
-  a case `knownLoss` lists names no placement, so its rows, at the head too, assert the losses alone that the measurer reads from its records;
+  a case `knownLoss` lists names no placement, so its rows, at the head too, assert exactly the losses, duplicates and extras that the measurer reads from its records;
 
 - `doubled header`: `AA1` and `AA2` in the two-header-delete rows;
 
