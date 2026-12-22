@@ -277,7 +277,7 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 	b.last = nil
 	for _, statement := range last {
 		what, sql, args := statement.build(statement.values)
-		b.QueueTry(what, sql, args...)
+		b.Queue(what, sql, args...)
 	}
 	if b.batch.Len() == 0 {
 		return nil

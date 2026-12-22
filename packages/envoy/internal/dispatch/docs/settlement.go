@@ -489,9 +489,6 @@ func (s *Service) settlementHold(ctx context.Context, room, copies string) ([]st
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(lists) > 0 {
-		steps = append(steps, store.HoldStep{}.AwaitingCommentWatermarks(lists...))
-	}
 	return steps, lists, nil
 }
 
