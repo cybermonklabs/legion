@@ -104,7 +104,10 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 				omitted = append(omitted, reason)
 			}
 		}
-		if !hasWork {
+		// A plan of the current generation whose work the selected plan keeps gives way to it: the
+		// selected plan, another generation's or the project's default steps, is written into this
+		// generation by the first step, and the work goes on under its task of the same name.
+		if !hasWork || len(omitted) == 0 && version.Generation == issue.Generation {
 			pass = append(pass, version)
 		}
 		if len(omitted) != 0 && (retained == nil || version.Generation > retained.Version.Generation) {
