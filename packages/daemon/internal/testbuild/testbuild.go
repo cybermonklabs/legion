@@ -139,7 +139,7 @@ func buildEnvoy(command string) (string, error) {
 	started := time.Now()
 	args := []string{"build", "-C", module, "-o", binary}
 	if command == dispatchCommand {
-		// The Dispatch this builds for a test is the testhooks build.
+		// The Dispatch this builds is the testhooks build.
 		args = append(args, "-tags", dispatchTestTag)
 	}
 	build := exec.Command("go", append(args, command)...)
