@@ -434,6 +434,10 @@ func TestTheCIStoreHeapServer(t *testing.T) {
 	case "":
 		t.Skip(heapServerEnv + " is not set: this test is the child of TestTheListenersCIStoreKeepsItsMemoryAsTheBucketDoubles")
 	}
+	// Both brokers hold their buckets in RAM. Limit heap growth here, in the
+	// broker child only, so the two live buckets do not also reserve as much
+	// room for garbage. The measured listeners keep their normal GC settings.
+	debug.SetGCPercent(25)
 	if err := serveHeapBucket(os.Stdin, os.Stdout, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
