@@ -201,8 +201,8 @@ bun_test(
     srcs = _ALONE,
     before = _SAME_TEST_SCRIPT,
     data = _TEST_DATA,
-    services = ["nats"],
     script = "test:alone",
+    services = ["nats"],
     tags = [
         "cpu:4",
     ],
