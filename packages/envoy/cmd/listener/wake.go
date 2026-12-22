@@ -322,8 +322,9 @@ func (p wakeProject) count(counter *metrics.Counter, kind string) {
 // role's name, the token alone or a project and then the token (contracts.CanonicalRole), whose
 // token is legion-<project token>-…, an issue's role token and the controller's
 // legion-<project token>-controller alike. A project token is lower-case letters and digits and
-// holds no hyphen (claim.ProjectToken), so it is the token's part up to its next hyphen. Any other
-// role names no project (wakeCauseNotALegionRole).
+// holds no hyphen (contracts' legionProjectToken, generated as listenerwire.LegionProjectToken),
+// so it is the token's part up to its next hyphen. Any other role names no project
+// (wakeCauseNotALegionRole).
 func roleWakeProject(role string) wakeProject {
 	_, name, _ := contracts.CanonicalRole(role)
 	rest, legion := strings.CutPrefix(name, "legion-")
