@@ -90,55 +90,155 @@ func TestANeedThatNamesNoTaskIsRefused(t *testing.T) {
 	}
 }
 
-// A task can need only a task of its own plan, and an issue waits for another issue by a
-// blocked_by link between the two, so a need written as a reference into another issue (an issue
-// key after `dispatch://` that is not the plan's) is kept out of the task's needs, whatever task of
-// this plan its block id would name, and Validate refuses it for good, once for each such word,
-// with a reason of its own that names the word and that issue: a pinned word whole, since the URL
-// rule reads the pin's "@" as the pin it is (redact.URLCredentials), and a word whose "@" starts no
-// pin as a URL with credentials, since what follows that "@" can be a host. Every other word is
-// read as before: a reference into the plan's own issue by its block id, so a block of another
-// document of that issue that is no task gets the refusal of a need of no task, and a word with no
-// `dispatch://` as a block of the plan's own document. The fault is a reference into another issue
-// read as the task of this plan its block id names, which Validate takes (d needs a); the control
-// is the read without the check of the issue, under which the first four cases and the last fail.
-// The fault of the quote is a pin read as a host, as the URL rule read one before, under which the
-// second case quotes `dispatch://[a URL with credentials]`; and a rule that keeps every "@" of a
-// `dispatch://` reference, under which the last quotes the word whole.
-func TestANeedIntoAnotherIssueIsRefused(t *testing.T) {
-	d := Deployment{Roles: BuiltinRoles()}
-	into := func(word string) Refusal {
-		return Refusal{Task: "d", Reason: "task d needs " + word + ", which names another issue, ACME-2: a task can need only a task of this plan, " +
-			"and an issue waits for another issue by a blocked_by link between the two, which dispatch issue blocker add makes."}
-	}
-	other := "dispatch://ACME-2/artifact/plan-md#b-a"
+func TestANeedIntoAnotherIssueIsKeptQualified(t *testing.T) {
+	const otherDoc = "dispatch://ACME-2/artifact/plan-md"
+	const other = otherDoc + "#b-a"
 	for _, tc := range []struct {
-		name  string
-		block Block
-		needs []string
-		want  []Refusal
+		name      string
+		block     Block
+		needs     []string
+		qualified []QualifiedNeed
+		want      []Refusal
 	}{
-		{name: "a reference to a task of another issue's plan", block: taskNeeding("d", other), want: []Refusal{into(other)}},
+		{name: "a reference to a task of another issue's plan", block: taskNeeding("d", other),
+			qualified: []QualifiedNeed{{Word: other, Issue: "ACME-2", Document: otherDoc, Task: "a"}}},
 		{name: "that reference pinned and written twice, beside a task of this plan", block: taskNeeding("d", other+"@v2", needWord("a"), other+"@v2"),
-			needs: []string{"a"}, want: []Refusal{into(other + "@v2")}},
+			needs: []string{"a"}, qualified: []QualifiedNeed{{Word: other + "@v2", Issue: "ACME-2", Document: otherDoc, Task: "a"}}},
 		{name: "a reference to a block of another issue that is no task here", block: taskNeeding("d", "dispatch://ACME-2/spec#b-r1"),
-			want: []Refusal{into("dispatch://ACME-2/spec#b-r1")}},
-		{name: "another issue itself", block: taskNeeding("d", "dispatch://ACME-2"), want: []Refusal{into("dispatch://ACME-2")}},
+			qualified: []QualifiedNeed{{Word: "dispatch://ACME-2/spec#b-r1", Issue: "ACME-2", Document: "dispatch://ACME-2/spec", Task: "r1"}}},
+		{name: "another issue itself", block: taskNeeding("d", "dispatch://ACME-2"),
+			qualified: []QualifiedNeed{{Word: "dispatch://ACME-2", Issue: "ACME-2"}}},
 		{name: "a block of another document of the plan's issue that is no task", block: taskNeeding("d", "dispatch://ACME-1/spec#b-r1"),
 			want: []Refusal{{Task: "d", Reason: "task d needs dispatch://ACME-1/spec#b-r1, which names no task of this plan."}}},
 		{name: "a reference with no dispatch://, to the plan's own document", block: taskNeeding("d", "plan-md#b-a"), needs: []string{"a"}},
-		{name: "a reference whose @ starts no pin, quoted as a URL with credentials", block: taskNeeding("d", other+"@h.example"),
-			want: []Refusal{into("dispatch://" + redact.URLWithCredentials)}},
+		{name: "a reference with a malformed pin names no block", block: taskNeeding("d", other+"@h.example"),
+			qualified: []QualifiedNeed{{Word: other + "@h.example", Issue: "ACME-2", Document: otherDoc}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := planOf(t, 1, taskNeeding("a"), tc.block)
 			if got := p.Tasks[1].Needs; !reflect.DeepEqual(got, tc.needs) {
 				t.Fatalf("d needs %q, want %q", got, tc.needs)
 			}
-			if got := Validate(p, d); !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("Validate =\n%+v\nwant\n%+v", got, tc.want)
+			if got := p.Tasks[1].Qualified; !reflect.DeepEqual(got, tc.qualified) {
+				t.Errorf("d has qualified needs %+v, want %+v", got, tc.qualified)
+			}
+			if got := Validate(p, builtin); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("Validate =\n%+v\nwant\n%+v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestQualifiedNeedAliasesResolveOnceInBlockOrder(t *testing.T) {
+	const build = "dispatch://ACME-2/artifact/plan-md#b-build"
+	const specBuild = "dispatch://ACME-2/artifact/spec-md#b-build"
+	const otherBuild = "dispatch://ACME-3/artifact/plan-md#b-build"
+	p := planOf(t, 1, taskNeeding("build"), taskNeeding("join", build+"@v2", needWord("build"), specBuild, build, otherBuild))
+	got := p.Tasks[1]
+	want := []QualifiedNeed{
+		{Word: build + "@v2", Issue: "ACME-2", Document: "dispatch://ACME-2/artifact/plan-md", Task: "build"},
+		{Word: specBuild, Issue: "ACME-2", Document: "dispatch://ACME-2/artifact/spec-md", Task: "build"},
+		{Word: otherBuild, Issue: "ACME-3", Document: "dispatch://ACME-3/artifact/plan-md", Task: "build"},
+	}
+	if !reflect.DeepEqual(got.Qualified, want) {
+		t.Errorf("qualified needs = %+v, want %+v", got.Qualified, want)
+	}
+	if !reflect.DeepEqual(got.Needs, []string{"build"}) || len(got.Unresolved) != 0 {
+		t.Errorf("local needs = %q, unresolved = %q; want only local build", got.Needs, got.Unresolved)
+	}
+	if refused := Validate(p, builtin); len(refused) != 0 {
+		t.Errorf("Validate refused qualified needs before composition resolution: %+v", refused)
+	}
+}
+
+func TestRunningChangeComparesQualifiedEndpoints(t *testing.T) {
+	const build = "dispatch://ACME-2/artifact/plan-md#b-build"
+	from := planOf(t, 1, taskNeeding("join", build))
+	for _, tc := range []struct {
+		name, need string
+		refused    bool
+	}{
+		{name: "same endpoint with a pin", need: build + "@v2"},
+		{name: "same task id in another issue", need: "dispatch://ACME-3/artifact/plan-md#b-build", refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			to := planOf(t, 2, taskNeeding("join", tc.need))
+			if got := RunningChange(from, to, "join"); (got != nil) != tc.refused {
+				t.Fatalf("RunningChange = %+v, want refusal=%t", got, tc.refused)
+			}
+		})
+	}
+}
+
+func TestQualifiedRefusalWords(t *testing.T) {
+	const doc = "dispatch://ACME-2/artifact/plan-md"
+	const word = doc + "#b-build@v2"
+	for _, tc := range []struct {
+		name    string
+		problem QualifiedProblem
+		words   []string
+	}{
+		{"no block", QualifiedProblem{Fault: QualifiedNoBlock, Need: QualifiedNeed{Issue: "ACME-2", Word: doc}},
+			[]string{`"` + doc + `"`, "names no block", "ACME-2"}},
+		{"another project", QualifiedProblem{Fault: QualifiedOtherProject, Need: QualifiedNeed{Issue: "OTHER-9", Word: "dispatch://OTHER-9/artifact/plan-md#b-build", Task: "build"}},
+			[]string{`"dispatch://OTHER-9/artifact/plan-md#b-build"`, "OTHER-9", "project OTHER", "daemon"}},
+		{"different trees", QualifiedProblem{Fault: QualifiedOutsideComposition, Need: QualifiedNeed{Issue: "ACME-2", Word: word}, SubjectRoot: "ACME-1", TargetRoot: "ACME-8"},
+			[]string{`"` + word + `"`, "ACME-2", "rooted at ACME-1", "rooted at ACME-8"}},
+		{"no daemon record", QualifiedProblem{Fault: QualifiedNoIssueRecord, Need: QualifiedNeed{Issue: "ACME-2", Word: word}, SubjectRoot: "ACME-1"},
+			[]string{`"` + word + `"`, "this daemon holds no record of ACME-2", "rooted at ACME-1"}},
+		{"no selected plan", QualifiedProblem{Fault: QualifiedNoSelectedPlan, Need: QualifiedNeed{Issue: "ACME-2", Word: word}},
+			[]string{`"` + word + `"`, "ACME-2 has no selected plan"}},
+		{"missing task", QualifiedProblem{Fault: QualifiedMissingTask, Need: QualifiedNeed{Issue: "ACME-2", Word: word, Task: "build"}, PlanVersion: 7},
+			[]string{`"` + word + `"`, "version 7 of the selected plan of ACME-2", "no task build", "planner element is not an executable task", "missing task is no work"}},
+		{"other document", QualifiedProblem{Fault: QualifiedWrongDocument, Need: QualifiedNeed{Issue: "ACME-2", Word: "dispatch://ACME-2/artifact/spec-md#b-build"}, PlanDocument: doc},
+			[]string{`"dispatch://ACME-2/artifact/spec-md#b-build"`, "selected plan document of ACME-2", `"` + doc + `"`}},
+		{"redacted credentials", QualifiedProblem{Fault: QualifiedNoBlock, Need: QualifiedNeed{Issue: "ACME-2", Word: word + "@h.example"}},
+			[]string{`"dispatch://` + redact.URLWithCredentials + `"`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.problem.Task = "join"
+			got := QualifiedRefusals([]QualifiedProblem{tc.problem})
+			if len(got) != 1 || got[0].Task != "join" {
+				t.Fatalf("QualifiedRefusals = %+v, want one refusal of join", got)
+			}
+			for _, word := range append(tc.words, "task join") {
+				if !strings.Contains(got[0].Reason, word) {
+					t.Errorf("%q does not name %q", got[0].Reason, word)
+				}
+			}
+		})
+	}
+}
+
+func TestNeededTaskRemovedRefusalWords(t *testing.T) {
+	got := NeededTaskRemovedRefusals([]NeededTaskRemoval{{Issue: "ACME-2", Task: "build", NeederIssue: "ACME-1", NeederTask: "join"}})
+	if len(got) != 1 || got[0].Task != "build" {
+		t.Fatalf("NeededTaskRemovedRefusals = %+v, want one refusal of build", got)
+	}
+	for _, word := range []string{"removes or replaces", "task build of ACME-2", "task join of ACME-1", "not done"} {
+		if !strings.Contains(got[0].Reason, word) {
+			t.Errorf("%q does not name %q", got[0].Reason, word)
+		}
+	}
+}
+
+func TestQualifiedRefusalBuildersBoundEachCause(t *testing.T) {
+	problems := make([]QualifiedProblem, MostReasons+2)
+	for i := range problems {
+		problems[i] = QualifiedProblem{Fault: QualifiedNoBlock, Task: "join", Need: QualifiedNeed{Issue: "ACME-2", Word: "dispatch://ACME-2"}}
+	}
+	problems = append(problems, QualifiedProblem{Fault: QualifiedNoSelectedPlan, Task: "deploy", Need: QualifiedNeed{Issue: "ACME-3", Word: "dispatch://ACME-3/artifact/plan-md#b-build"}})
+	got := QualifiedRefusals(problems)
+	if len(got) != MostReasons+2 || got[MostReasons].Task != "" || !strings.Contains(got[MostReasons].Reason, "2 more of the qualified needs that name no block") || got[MostReasons+1].Task != "deploy" {
+		t.Errorf("qualified refusals = %+v, want %d block refusals, a count of 2, and the selected-plan refusal", got, MostReasons)
+	}
+	removals := make([]NeededTaskRemoval, MostReasons+2)
+	for i := range removals {
+		removals[i] = NeededTaskRemoval{Issue: "ACME-2", Task: "build", NeederIssue: "ACME-1", NeederTask: "join"}
+	}
+	got = NeededTaskRemovedRefusals(removals)
+	if len(got) != MostReasons+1 || got[MostReasons].Task != "" || !strings.Contains(got[MostReasons].Reason, "2 more of the removals or replacements") {
+		t.Errorf("removal refusals = %+v, want %d removals and a count of 2", got, MostReasons)
 	}
 }
 

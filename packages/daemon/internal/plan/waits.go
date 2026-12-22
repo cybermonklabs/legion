@@ -25,6 +25,75 @@ func SelectedWaitRefusals(tasks []Task, steps func(Task) []WaitStep) []Refusal {
 	return found.refusals()
 }
 
+// ComposedPlan is one selected plan in the issue tree.
+type ComposedPlan struct {
+	Issue string
+	Tasks []Task
+	Steps func(Task) []WaitStep
+}
+
+// CompositionWaitRefusals judges the execution waits of selected plans together, after
+// each plan's ordinary needs have passed validation. The subject is the issue giving a plan.
+// A refusal names the subject's first task in ID order on its cycle, or no task if none is on it.
+// The workflow reports missing qualified endpoints separately.
+func CompositionWaitRefusals(subject string, plans []ComposedPlan) []Refusal {
+	tasks, needs, input := resolveCompositionWaits(plans)
+	if len(tasks) < 2 {
+		return nil
+	}
+	g := newWaitGraph(tasks, needs, input)
+	g.subject = subject
+	var found reasons
+	g.reasons(&found)
+	return found.refusals()
+}
+
+func resolveCompositionWaits(plans []ComposedPlan) ([]Task, [][]int, []waitInputTask) {
+	size := 0
+	for _, p := range plans {
+		size += len(p.Tasks)
+	}
+	// The wait wire uses a single string as task identity, so qualify IDs before graph assembly.
+	type taskKey struct{ issue, id string }
+	index := make(map[taskKey]int, size)
+	tasks := make([]Task, 0, size)
+	for _, p := range plans {
+		prefix := p.Issue + "/"
+		for _, task := range p.Tasks {
+			index[taskKey{p.Issue, task.ID}] = len(tasks)
+			resolved := Task{ID: prefix + task.ID}
+			if task.PartOf != "" {
+				resolved.PartOf = prefix + task.PartOf
+			}
+			tasks = append(tasks, resolved)
+		}
+	}
+	needs, local := make([][]int, size), make([][]int, size)
+	input := make([]waitInputTask, size)
+	at := 0
+	for _, p := range plans {
+		resolveWaitSteps(p.Tasks, p.Steps, input[at:at+len(p.Tasks)])
+		for _, task := range p.Tasks {
+			row := make([]int, 0, len(task.Needs)+len(task.Qualified))
+			for _, id := range task.Needs {
+				if target, ok := index[taskKey{p.Issue, id}]; ok {
+					row = append(row, target)
+				}
+			}
+			local[at] = row
+			for _, need := range task.Qualified {
+				if target, ok := index[taskKey{need.Issue, need.Task}]; ok {
+					row = append(row, target)
+				}
+			}
+			needs[at] = row
+			at++
+		}
+	}
+	resolveWaitTargets(input, local)
+	return tasks, needs, input
+}
+
 type waitKind uint8
 
 const (
@@ -51,6 +120,7 @@ type taskWaits struct {
 }
 
 type waitGraph struct {
+	subject    string
 	tasks      []Task
 	needs      [][]int
 	waits      []taskWaits
@@ -74,8 +144,8 @@ func (g *waitGraph) done(task int) int {
 	return t.finish
 }
 
-// waitInputTask holds the selected step groups and their actual attestation targets. Its indices
-// refer to the plan's task and step order; the Lean wire normalizes the task lists by ID.
+// waitInputTask holds the selected step groups and attestation targets for one task.
+// Both the Go graph and the Lean wire consume these already-resolved targets.
 type waitInputTask struct {
 	line               []WaitStep
 	lastImplementation int
@@ -100,6 +170,13 @@ func (t waitInputTask) reportTargets(p int) []int {
 
 func resolveWaits(tasks []Task, needs [][]int, stepsOf func(Task) []WaitStep) []waitInputTask {
 	input := make([]waitInputTask, len(tasks))
+	resolveWaitSteps(tasks, stepsOf, input)
+	resolveWaitTargets(input, needs)
+	return input
+}
+
+func resolveWaitSteps(tasks []Task, stepsOf func(Task) []WaitStep, input []waitInputTask) {
+	// An inbound need from another issue must not change whether this task merges.
 	needed := neededIDs(tasks)
 	for i, task := range tasks {
 		in := &input[i]
@@ -111,19 +188,22 @@ func resolveWaits(tasks []Task, needs [][]int, stepsOf func(Task) []WaitStep) []
 		}
 		in.merges = TaskMerges(task, needed[task.ID], in.lastImplementation >= 0)
 	}
-	seen := make([]int, len(tasks))
+}
+
+func resolveWaitTargets(input []waitInputTask, localNeeds [][]int) {
+	// A task attests work from its own plan, even when its start waits on more tasks.
+	seen := make([]int, len(input))
 	var queue []int
 	for i := range input {
 		in := &input[i]
 		if slices.ContainsFunc(in.line, WaitStep.Attests) {
 			if in.lastImplementation < 0 {
-				in.targets, queue = waitImplementationInputs(i, input, needs, seen, queue)
+				in.targets, queue = waitImplementationInputs(i, input, localNeeds, seen, queue)
 			} else {
 				in.targets = []int{i}
 			}
 		}
 	}
-	return input
 }
 
 func newWaitGraph(tasks []Task, needs [][]int, input []waitInputTask) waitGraph {
@@ -213,6 +293,10 @@ func waitReasons(tasks []Task, needs [][]int, stepsOf func(Task) []WaitStep, fou
 		return
 	}
 	g := newWaitGraph(tasks, needs, resolveWaits(tasks, needs, stepsOf))
+	g.reasons(found)
+}
+
+func (g *waitGraph) reasons(found *reasons) {
 	component, count := components(g.edges)
 	first, members := make([]int, count), make([]int, count)
 	for at, event := range g.events {
@@ -222,14 +306,14 @@ func waitReasons(tasks []Task, needs [][]int, stepsOf func(Task) []WaitStep, fou
 		}
 		members[c]++
 	}
-	g.attesterReasons(component, members, found)
+	g.attesterReasons(component, members, first, found)
 	parent := make([]int, len(g.events))
 	for i := range parent {
 		parent[i] = -1
 	}
 	for c, root := range first {
 		if members[c] > 1 {
-			found.add(waitsCycle, g.tasks[g.events[root].task].ID, func() string {
+			found.add(waitsCycle, g.refusalTask(g.events[root].task), func() string {
 				return g.cycleReason(cycleFrom(g.edges, component, parent, root))
 			})
 		}
@@ -241,6 +325,13 @@ func (g *waitGraph) before(a, b waitEvent) bool {
 		return a.kind < b.kind
 	}
 	if a.task != b.task {
+		if g.subject != "" {
+			aIssue, _ := g.taskIdentity(a.task)
+			bIssue, _ := g.taskIdentity(b.task)
+			if aOnSubject, bOnSubject := aIssue == g.subject, bIssue == g.subject; aOnSubject != bOnSubject {
+				return aOnSubject
+			}
+		}
 		return g.tasks[a.task].ID < g.tasks[b.task].ID
 	}
 	if a.kind != b.kind {
@@ -249,7 +340,7 @@ func (g *waitGraph) before(a, b waitEvent) bool {
 	return a.step < b.step
 }
 
-func (g *waitGraph) attesterReasons(component, members []int, found *reasons) {
+func (g *waitGraph) attesterReasons(component, members, first []int, found *reasons) {
 	var dependents [][]int
 	var toward, queue []int
 	for target, w := range g.waits {
@@ -282,10 +373,13 @@ func (g *waitGraph) attesterReasons(component, members []int, found *reasons) {
 			if event.task == target || toward[event.task] == 0 {
 				continue
 			}
-			name := g.tasks[event.task].ID
-			found.add(waitsAttester, name, func() string {
-				input := g.tasks[target].ID
-				return fmt.Sprintf("step %d of task %s attests task %s, which merges by itself, and task %s needs %s, which starts only once the merge of %s is on main: that merge waits for step %d of task %s, and that step waits for the merge.",
+			task := event.task
+			if g.subject != "" {
+				task = g.events[first[component[w.merge]]].task
+			}
+			found.add(waitsAttester, g.refusalTask(task), func() string {
+				name, input := g.taskWords(event.task), g.taskWords(target)
+				return fmt.Sprintf("step %d of %s attests %s, which merges by itself, and %s needs %s, which starts only once the merge of %s is on main: that merge waits for step %d of %s, and that step waits for the merge.",
 					event.step, name, input, name, g.waiterPath(event.task, toward), input, event.step, name)
 			})
 		}
@@ -300,7 +394,7 @@ func (g *waitGraph) waiterPath(from int, toward []int) string {
 	at := toward[from] - 1
 	for steps := 0; ; steps++ {
 		if steps < MostReasons || toward[at] == at+1 {
-			path = append(path, "task "+g.tasks[at].ID)
+			path = append(path, g.taskWords(at))
 		} else if steps == MostReasons {
 			path = append(path, "more tasks")
 		}
@@ -338,18 +432,41 @@ func (g *waitGraph) cycleReason(path []int) string {
 	return chain.String()
 }
 
+func (g *waitGraph) taskIdentity(task int) (issue, id string) {
+	if issue, id, qualified := strings.Cut(g.tasks[task].ID, "/"); qualified {
+		return issue, id
+	}
+	return "", g.tasks[task].ID
+}
+
+func (g *waitGraph) refusalTask(task int) string {
+	issue, id := g.taskIdentity(task)
+	if issue != g.subject {
+		return ""
+	}
+	return id
+}
+
+func (g *waitGraph) taskWords(task int) string {
+	issue, id := g.taskIdentity(task)
+	if issue != g.subject {
+		return "task " + id + " of " + issue
+	}
+	return "task " + id
+}
+
 func (g *waitGraph) eventWords(event waitEvent) string {
-	id := g.tasks[event.task].ID
+	task := g.taskWords(event.task)
 	switch event.kind {
 	case waitStart:
-		return "the start of task " + id
+		return "the start of " + task
 	case waitReport:
-		return fmt.Sprintf("the report of step %d of task %s", event.step, id)
+		return fmt.Sprintf("the report of step %d of %s", event.step, task)
 	case waitLast:
-		return "the pass of the last step of task " + id
+		return "the pass of the last step of " + task
 	case waitFinish:
-		return "the finish of task " + id
+		return "the finish of " + task
 	default:
-		return "the merge of task " + id
+		return "the merge of " + task
 	}
 }

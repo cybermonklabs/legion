@@ -41,9 +41,8 @@ type Block struct {
 // task of the plan and is kept in Elements for Validate. Each task keeps who its parent is, its
 // `parent` whole, in ParentRef. A task block whose parent is an id that no block of blocks holds
 // stands at the top with that id in Task.MissingParent, which Validate refuses. A `needs` word
-// that names an element of document moves to Task.ElementNeeds (elementNeeds), and each other
-// need is the id of the task it names (resolveNeeds), so no plan holds a need of a task as a word;
-// a reference into another issue than document's names none and moves to Task.OutsideIssue.
+// names a local task only if it is a bare id or refers to this document. Needs into another issue
+// go to Task.Qualified for resolution against that issue's selected plan.
 // A document with no task block is read as a plan with no task, which Validate refuses. It answers
 // an error only for a block it cannot read at all: a task or a role with no id, one id on two such
 // blocks, a task block whose id is outside Dispatch's task form (steprecord.TaskIDHolds), whose
@@ -206,15 +205,6 @@ func elementNeeds(p Plan, document string) Plan {
 	return p
 }
 
-// resolveNeeds is p with each task's Needs as task ids: each word's id read against document
-// (idInDocument), the id of the block after its last "#b-", decoded as Dispatch encodes a block
-// id (neededID), or the word itself where it holds no "#b-". So a reference to a block of another
-// document or another issue names no task of p, whatever its id, as elementNeeds reads it. The ids
-// keep the order the block writes the words in, and a task a block names twice is needed once. A
-// reference into an issue other than document's (issueOf) stays in Task.OutsideIssue, and any
-// other word that names no task of p in Task.Unresolved, each once however often the block writes
-// it, and Validate refuses both. It reads the words elementNeeds left, so a word that names an
-// element is never one of them.
 func resolveNeeds(p Plan, document string) Plan {
 	ids := make(map[string]bool, len(p.Tasks))
 	for _, task := range p.Tasks {
@@ -223,7 +213,7 @@ func resolveNeeds(p Plan, document string) Plan {
 	issue := issueOf(document)
 	tasks := make([]Task, len(p.Tasks))
 	for i, task := range p.Tasks {
-		task.Needs, task.Unresolved, task.OutsideIssue = resolved(task.Needs, ids, document, issue)
+		task.Needs, task.Unresolved, task.Qualified = resolved(task.Needs, ids, document, issue)
 		tasks[i] = task
 	}
 	p.Tasks = tasks
@@ -242,25 +232,28 @@ func idInDocument(word, document string) string {
 	return neededID(word)
 }
 
-// resolved is one task's `needs` words as the ids of the tasks of ids they name, read against
-// document (idInDocument), the words that name none, and the references into an issue other than
-// issue, document's own (issueOf), each kept once in the block's order. Each word is looked up in a
-// set of what is kept already, so the read takes time linear in the words, where a scan of the
-// kept list for each word would be quadratic in the words of one block, and one `needs` attribute
-// within Dispatch's document limit holds hundreds of thousands of words.
-// TestEachNeedOfAPlanIsReadInLinearTime holds the read to its thread's CPU time, since no count
-// kept here would see a scan. A word is a reference into another issue or it is not, so one set
-// holds the words kept in either list.
-func resolved(words []string, ids map[string]bool, document, issue string) (needs, unresolved, outside []string) {
+// A block can contain hundreds of thousands of needs words; scan them once rather than
+// scanning the accumulated lists after each word.
+func resolved(words []string, ids map[string]bool, document, issue string) (needs, unresolved []string, qualified []QualifiedNeed) {
 	if len(words) == 0 {
 		return nil, nil, nil
 	}
 	needed, left := map[string]bool{}, map[string]bool{}
+	var qualifiedSeen map[qualifiedEndpoint]struct{}
 	for _, word := range words {
 		if other := issueOf(word); other != "" && other != issue {
-			if !left[word] {
-				left[word] = true
-				outside = append(outside, word)
+			need := QualifiedNeed{Word: word, Issue: other}
+			if at := strings.LastIndex(word, "#b-"); at >= 0 {
+				need.Document = word[:at]
+				need.Task = decodeNeedBlockID(word[at+len("#b-"):])
+			}
+			key := need.endpoint()
+			if _, seen := qualifiedSeen[key]; !seen {
+				if qualifiedSeen == nil {
+					qualifiedSeen = make(map[qualifiedEndpoint]struct{})
+				}
+				qualifiedSeen[key] = struct{}{}
+				qualified = append(qualified, need)
 			}
 			continue
 		}
@@ -276,7 +269,13 @@ func resolved(words []string, ids map[string]bool, document, issue string) (need
 			needs = append(needs, id)
 		}
 	}
-	return needs, unresolved, outside
+	return needs, unresolved, qualified
+}
+
+type qualifiedEndpoint struct{ issue, document, task string }
+
+func (n QualifiedNeed) endpoint() qualifiedEndpoint {
+	return qualifiedEndpoint{n.Issue, n.Document, n.Task}
 }
 
 // issueOf is the issue a `needs` word names when it is a `dispatch://` reference, as Dispatch reads
@@ -312,7 +311,10 @@ func neededID(word string) string {
 	if at < 0 {
 		return word
 	}
-	encoded := word[at+len("#b-"):]
+	return decodeNeedBlockID(word[at+len("#b-"):])
+}
+
+func decodeNeedBlockID(encoded string) string {
 	if unpinned, version, pinned := strings.Cut(encoded, "@"); pinned {
 		if !pin.MatchString(version) {
 			return ""
@@ -476,10 +478,6 @@ func removedWithItsTask(partOf Giver, before, after map[string]Giver) bool {
 	return false
 }
 
-// sameBlock says whether two tasks of one id say the same thing: their needs are compared as the
-// tasks they name. Neither side holds a word that names no task: the held plan's needs are read
-// from stored rows, which hold task ids, and a later version passed Validate, which refuses each
-// such word.
 func sameBlock(a, b Task) bool {
 	return a.Text == b.Text && sameBesideText(a, b)
 }
@@ -499,20 +497,13 @@ func (t Task) Replaces(held Task, heldVersion int) bool {
 	return at >= 0 && err == nil && began > heldVersion
 }
 
-// sameBesideText says whether two tasks of one id say the same thing but for their text: the same
-// steps, `needs`, `owner`, `issue` and `merges`, the same task they are a part of, and the same
-// parent (sameParent). It is the one rule of a change that is only text: the change a running task takes
-// (RunningChange). Every `needs` word is compared, each where FromBlocks put it: a task it names
-// (Needs), an element it names (ElementNeeds), a reference into another issue (OutsideIssue), and
-// a word that names none of these (Unresolved). register_plan's Validate refuses a version that
-// holds a word of the last three before the workflow compares it, and a held plan, whose needs are
-// read from stored rows and whose part, parent and owner alone from the blocks of its version
-// (the workflow's heldPlan), holds none, so in Legion the three compare empty with empty; a caller
-// of RunningChange on two versions FromBlocks read sees all four.
+// A pin changes the spelling but not the endpoint of a qualified need.
+// A running task may change only its text, not which selected task it needs.
 func sameBesideText(a, b Task) bool {
 	return a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.IssueRef == b.IssueRef && a.Owner == b.Owner && a.Merges == b.Merges &&
 		slices.Equal(a.Needs, b.Needs) && slices.Equal(a.ElementNeeds, b.ElementNeeds) &&
-		slices.Equal(a.OutsideIssue, b.OutsideIssue) && slices.Equal(a.Unresolved, b.Unresolved) && slices.Equal(a.Steps, b.Steps)
+		slices.EqualFunc(a.Qualified, b.Qualified, func(a, b QualifiedNeed) bool { return a.endpoint() == b.endpoint() }) &&
+		slices.Equal(a.Unresolved, b.Unresolved) && slices.Equal(a.Steps, b.Steps)
 }
 
 // sameParent says whether two parents, each a block's `parent` whole (Task.ParentRef), name one

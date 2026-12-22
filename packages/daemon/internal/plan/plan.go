@@ -128,15 +128,21 @@ func (a Agent) Owner() bool { return a.Key == "owner" }
 // experiment's group takes none, which runs the project's default steps.
 const DefaultTask = "default"
 
+// QualifiedNeed is a `needs` word into an issue other than the plan's.
+// The workflow resolves it against the other issue's selected plan, not the word's pin.
+type QualifiedNeed struct {
+	Word     string // The word as the block writes it.
+	Issue    string
+	Document string // The reference before its last "#b-", or empty when there is none.
+	Task     string // The decoded block ID, or empty when the word names no block.
+}
+
 // Task is one `plan_task` block of a plan that Legion carries out, a task at the top or a part of a
 // task (Places), as FromBlocks reads it.
 type Task struct {
 	// ID is the task's slug. BlockID identifies the particular occurrence of that slug in Dispatch.
 	ID, BlockID string
-	// Needs are the tasks this task needs, each by its id, in the order the block writes them:
-	// FromBlocks reads each `needs` word, a reference to a block or a word, as the id of the task
-	// it names, moves a word that names an element to ElementNeeds, keeps a reference into another
-	// issue in OutsideIssue, and keeps any other word that names no task in Unresolved.
+	// Needs are local task IDs, in the order the block first names them.
 	Needs []string
 	// ElementNeeds are the `needs` words that name an element of the plan (Plan.Elements), in the
 	// block's order, as FromBlocks leaves them. Legion does not carry out an element, so no task
@@ -146,11 +152,8 @@ type Task struct {
 	// no reference into another issue, in the block's order, as FromBlocks leaves them; Validate
 	// refuses each one.
 	Unresolved []string
-	// OutsideIssue are the `needs` words that are `dispatch://` references into an issue other
-	// than the plan's, in the block's order, as FromBlocks leaves them: a task needs only tasks of
-	// its own plan, and an issue waits for another issue by a link between the two issues.
-	// Validate refuses each one.
-	OutsideIssue []string
+	// Qualified holds cross-issue references in block order, once per issue, document and task.
+	Qualified []QualifiedNeed
 	// PartOf is the task this task is a part of, "" for a task at the top (Places): what Legion
 	// carries out. Owner is `owner` as the block writes it, "" when unset.
 	PartOf, Owner string

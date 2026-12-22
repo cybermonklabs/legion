@@ -156,3 +156,131 @@ func graphCanRank(edges [][]int) bool {
 	}
 	return len(queue) == len(edges)
 }
+
+func TestCompositionRefusesImplicitAttestationMergeCycle(t *testing.T) {
+	a := taskNeeding("a")
+	a.Attributes["merges"] = "true"
+	compose := func(needs ...string) []ComposedPlan {
+		attester := taskNeeding("t", needs...)
+		attester.Attributes["steps"] = "tester acceptance:owner"
+		return []ComposedPlan{
+			composedFixture(t, "ACME-1", attester, a),
+			composedFixture(t, "ACME-2", taskNeeding("u", needWord("a")), taskNeeding("v", "u")),
+		}
+	}
+	plans := compose("a", "dispatch://ACME-2/artifact/plan-md#b-u")
+	for _, tc := range []struct {
+		subject, task, want string
+	}{
+		{"ACME-1", "a", "the start of task u of ACME-2"},
+		{"ACME-2", "u", "the merge of task a of ACME-1"},
+		{"ACME-3", "", "the report of step 1 of task t of ACME-1"},
+	} {
+		t.Run(tc.subject, func(t *testing.T) {
+			refused := CompositionWaitRefusals(tc.subject, plans)
+			for _, reason := range refused {
+				if reason.Task != tc.task {
+					t.Errorf("refusal task = %q, want %q: %s", reason.Task, tc.task, reason.Reason)
+				}
+				if strings.Contains(reason.Reason, "the waits of the plan form a cycle") &&
+					strings.Contains(reason.Reason, tc.want) && strings.Contains(reason.Reason, "task t") {
+					return
+				}
+			}
+			t.Errorf("refusals = %+v, want a cycle through a, u and t naming %q", refused, tc.want)
+		})
+	}
+	if got := CompositionWaitRefusals("ACME-1", compose("a")); len(got) != 0 {
+		t.Errorf("the same composition without t's qualified need was refused: %+v", got)
+	}
+}
+
+func TestCompositionDefaultMergeCountsOnlyLocalInboundNeeds(t *testing.T) {
+	const foreignBuild = "dispatch://ACME-1/artifact/plan-md#b-build"
+	for _, tc := range []struct {
+		name, issue, need string
+		milestone         waitKind
+	}{
+		{"qualified inbound need", "ACME-2", foreignBuild, waitMerge},
+		{"local inbound need", "ACME-1", "build", waitLast},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			build, consumer := taskNeeding("build"), taskNeeding("consumer", tc.need)
+			var plans []ComposedPlan
+			if tc.issue == "ACME-1" {
+				plans = []ComposedPlan{composedFixture(t, tc.issue, build, consumer)}
+			} else {
+				plans = []ComposedPlan{composedFixture(t, "ACME-1", build), composedFixture(t, tc.issue, consumer)}
+			}
+			tasks, needs, input := resolveCompositionWaits(plans)
+			graph := newWaitGraph(tasks, needs, input)
+			waits := graph.edges[graph.waits[1].start]
+			if len(waits) != 1 {
+				t.Fatalf("consumer start has %d prerequisites, want the build milestone", len(waits))
+			}
+			if got := graph.events[waits[0]]; got.task != 0 || got.kind != tc.milestone {
+				t.Errorf("consumer start waits for %+v, want task 0, milestone kind %d", got, tc.milestone)
+			}
+		})
+	}
+}
+
+func TestCompositionKeepsSameTaskIDInTwoIssuesDistinct(t *testing.T) {
+	const foreignBuild = "dispatch://ACME-2/artifact/plan-md#b-build"
+	consumer := composedFixture(t, "ACME-1", taskNeeding("build", foreignBuild))
+	plans := []ComposedPlan{consumer, composedFixture(t, "ACME-2", taskNeeding("build"))}
+	for _, order := range [][]ComposedPlan{plans, {plans[1], plans[0]}} {
+		if got := CompositionWaitRefusals("ACME-1", order); len(got) != 0 {
+			t.Fatalf("ACME-1's build needs a different build, not itself: %+v", got)
+		}
+	}
+	tasks, _, _ := resolveCompositionWaits(plans)
+	if tasks[0].ID == tasks[1].ID {
+		t.Fatalf("both builds have ID %q in the resolved wait input", tasks[0].ID)
+	}
+	plans[1] = composedFixture(t, "ACME-2", taskNeeding("build", needWord("build")))
+	if got := CompositionWaitRefusals("ACME-1", plans); len(got) == 0 {
+		t.Fatal("the two builds now need each other, but the composition was accepted")
+	}
+}
+
+func TestCompositionAttestationFollowsOnlyLocalNeeds(t *testing.T) {
+	a := taskNeeding("a")
+	tester := taskNeeding("test", "a", "dispatch://ACME-2/artifact/plan-md#b-build")
+	tester.Attributes["steps"] = "tester acceptance:owner"
+	plans := []ComposedPlan{
+		composedFixture(t, "ACME-1", a, tester),
+		composedFixture(t, "ACME-2", taskNeeding("build")),
+	}
+	tasks, needs, input := resolveCompositionWaits(plans)
+	graph := newWaitGraph(tasks, needs, input)
+	if got := input[1].reportTargets(0); len(got) != 1 || got[0] != 0 {
+		t.Errorf("test report targets = %v, want only the local task at index 0", got)
+	}
+	foreign := graph.waits[2]
+	if len(graph.edges[foreign.attested]) != 1 {
+		t.Errorf("foreign task has %d reports, want only its own", len(graph.edges[foreign.attested]))
+	}
+	var start, builtOn, merge bool
+	for _, e := range graph.edges[graph.waits[1].start] {
+		start = start || e == foreign.merge
+	}
+	for _, e := range graph.edges[graph.waits[1].builtOn] {
+		builtOn = builtOn || e == foreign.builtOn
+	}
+	for _, e := range graph.edges[graph.waits[1].merge] {
+		merge = merge || e == foreign.merge
+	}
+	if !start || !builtOn || !merge {
+		t.Errorf("qualified need edges: start=%t built-on=%t merge=%t, want all three", start, builtOn, merge)
+	}
+}
+
+func composedFixture(t *testing.T, issue string, blocks ...Block) ComposedPlan {
+	t.Helper()
+	p, err := FromBlocks("artifact", "dispatch://"+issue+"/artifact/plan-md", 1, blocks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ComposedPlan{Issue: issue, Tasks: p.Tasks, Steps: fixtureWaitSteps(p)}
+}

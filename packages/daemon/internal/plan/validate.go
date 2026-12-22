@@ -20,10 +20,8 @@ import (
 // word of at most MostQuotedBytes (quoted), a list of at most MostReasons ids (listed) and a chain
 // of at most MostReasons needs, of two ids each (chainOf).
 
-// Refusals is every reason Legion does not take p: Supported's, what this release does not carry
-// out yet, then Validate's, what no release can. Each check bounds its own kinds (reasons), and the
-// two share none, so joining their reasons bounds each kind of the refusal. Registration uses
-// RegistrationRefusals because it can also read the steps held by a previous version.
+// Refusals checks one plan without consulting the composition.
+// Registration uses RegistrationRefusals because selection knows the exact steps still in force.
 func Refusals(p Plan, d Deployment) []Refusal {
 	return append(Supported(p, d), Validate(p, d)...)
 }
@@ -134,64 +132,69 @@ const (
 	elementNames
 	elementNeed
 	unresolvedNeed
-	outsideIssueNeed
 	undefinedRole
 	longKey
 	joinKey
 	needsItself
 	waitsAttester
 	waitsCycle
+	qualifiedNoBlock
+	qualifiedOtherProject
+	qualifiedOutsideComposition
+	qualifiedNoIssueRecord
+	qualifiedNoSelectedPlan
+	qualifiedMissingTask
+	qualifiedWrongDocument
+	neededTaskRemoved
 	causes // how many kinds there are
 )
 
 // causeWords is each kind as the reason that counts the rest of it names it.
 var causeWords = [causes]string{
-	manySinks:              "plans of more than one task that no task needs",
-	manyMerges:             "plans in which more than one task merges",
-	taskOwner:              "tasks that name owner",
-	taskPartOf:             "tasks that are a part of another task",
-	taskIssue:              "tasks that bind another issue's workflow",
-	acceptanceNoKey:        "steps that name acceptance with no key",
-	stepKey:                "steps that name a key this release does not take",
-	roleTwice:              "roles a task names at two steps",
-	noImplementer:          "tasks with no step implementer that need no task or have a step of the type implementation",
-	readsBeforeImplementer: "steps that read a pull request before their task's step implementer",
-	implementationAfter:    "steps of the type implementation after the step implementer",
-	joinOff:                "joins of steps",
-	joinRole:               "joins of a step of a role but the tester and the reviewer",
-	noTaskBlock:            "plans with no task block",
-	roleName:               "roles the plan defines whose name Dispatch's step record cannot hold",
-	roleTaken:              "roles the plan defines whose name the deployment or Legion defines already",
-	roleType:               "roles the plan defines whose type Dispatch's step record cannot hold",
-	numberedRole:           "roles the plan defines that share a name with an agent of another role",
-	slotName:               "agents of the plan whose names Kubernetes cannot use for a physical slot",
-	slotVolume:             "agents of the plan whose slot would hold a volume of the name of an operator's pod volume",
-	ghDirectory:            "names that would take the path of another agent's GitHub directory",
-	unlistedModel:          "roles whose model the deployment does not list",
-	agentModel:             "steps whose role runs on another model than their agent's",
-	missingParent:          "task blocks whose parent no typed block of the version holds",
-	elementNames:           "elements that name steps, owner, merges or issue",
-	elementNeed:            "needs that name an element",
-	unresolvedNeed:         "needs that name no task of this plan",
-	outsideIssueNeed:       "needs that name another issue",
-	undefinedRole:          "roles that neither the deployment nor the plan defines",
-	longKey:                "keys longer than an agent's name",
-	joinKey:                "keys that two steps of one join name",
-	needsItself:            "sets of tasks that need each other",
-	waitsAttester:          "attesting steps that need a waiter on the merge they attest",
-	waitsCycle:             "cycles of plan waits",
+	manySinks:                   "plans of more than one task that no task needs",
+	manyMerges:                  "plans in which more than one task merges",
+	taskOwner:                   "tasks that name owner",
+	taskPartOf:                  "tasks that are a part of another task",
+	taskIssue:                   "tasks that bind another issue's workflow",
+	acceptanceNoKey:             "steps that name acceptance with no key",
+	stepKey:                     "steps that name a key this release does not take",
+	roleTwice:                   "roles a task names at two steps",
+	noImplementer:               "tasks with no step implementer that need no task or have a step of the type implementation",
+	readsBeforeImplementer:      "steps that read a pull request before their task's step implementer",
+	implementationAfter:         "steps of the type implementation after the step implementer",
+	joinOff:                     "joins of steps",
+	joinRole:                    "joins of a step of a role but the tester and the reviewer",
+	noTaskBlock:                 "plans with no task block",
+	roleName:                    "roles the plan defines whose name Dispatch's step record cannot hold",
+	roleTaken:                   "roles the plan defines whose name the deployment or Legion defines already",
+	roleType:                    "roles the plan defines whose type Dispatch's step record cannot hold",
+	numberedRole:                "roles the plan defines that share a name with an agent of another role",
+	slotName:                    "agents of the plan whose names Kubernetes cannot use for a physical slot",
+	slotVolume:                  "agents of the plan whose slot would hold a volume of the name of an operator's pod volume",
+	ghDirectory:                 "names that would take the path of another agent's GitHub directory",
+	unlistedModel:               "roles whose model the deployment does not list",
+	agentModel:                  "steps whose role runs on another model than their agent's",
+	missingParent:               "task blocks whose parent no typed block of the version holds",
+	elementNames:                "elements that name steps, owner, merges or issue",
+	elementNeed:                 "needs that name an element",
+	unresolvedNeed:              "needs that name no task of this plan",
+	undefinedRole:               "roles that neither the deployment nor the plan defines",
+	longKey:                     "keys longer than an agent's name",
+	joinKey:                     "keys that two steps of one join name",
+	needsItself:                 "sets of tasks that need each other",
+	waitsAttester:               "attesting steps that need a waiter on the merge they attest",
+	waitsCycle:                  "cycles of plan waits",
+	qualifiedNoBlock:            "qualified needs that name no block",
+	qualifiedOtherProject:       "qualified needs served by another project's daemon",
+	qualifiedOutsideComposition: "qualified needs outside the composition",
+	qualifiedNoIssueRecord:      "qualified needs the daemon has no issue record for",
+	qualifiedNoSelectedPlan:     "qualified needs of issues with no selected plan",
+	qualifiedMissingTask:        "qualified needs of tasks missing from a selected plan",
+	qualifiedWrongDocument:      "qualified needs of a document other than the selected plan",
+	neededTaskRemoved:           "removals or replacements of tasks still needed by other issues",
 }
 
-// reasons is the reasons of one refusal of a plan, as Supported and Validate find them: of each
-// kind of cause, the first MostReasons in the order found, and past them one more reason that
-// counts the rest of that kind, right after the kind's last reason named. The reasons named keep
-// the order the checks find them in. Every cause of either check is added here with its kind, so
-// each kind a plan has is named at least once, and a plan whose blocks give a cause for each of
-// their items (each `needs` word that names no task, each role nobody defines, each step's key this
-// release does not take, each step that reads a pull request before its task's implementer) gets
-// a refusal of at most MostReasons + 1 reasons of each kind, however many items it holds: one
-// reason for each item answered a 1 MiB attribute in 34 MB (its `needs` words), 44 MB (roles) or
-// tens of MB (keyed steps).
+// A cause has its own limit so a frequent problem cannot hide a different one.
 type reasons struct {
 	named []namedReason
 	found [causes]int // the causes of each kind found, named or not
@@ -237,6 +240,98 @@ func (r *reasons) refusals() []Refusal {
 	return refusals
 }
 
+// QualifiedFault identifies why a qualified need did not resolve against the composition.
+type QualifiedFault cause
+
+const (
+	// QualifiedNoBlock means the word names no block.
+	QualifiedNoBlock QualifiedFault = QualifiedFault(qualifiedNoBlock)
+	// QualifiedOtherProject means the referenced issue is served by another project's daemon.
+	QualifiedOtherProject QualifiedFault = QualifiedFault(qualifiedOtherProject)
+	// QualifiedOutsideComposition means the referenced issue is in a different tree.
+	QualifiedOutsideComposition QualifiedFault = QualifiedFault(qualifiedOutsideComposition)
+	// QualifiedNoIssueRecord means this daemon has no record for the referenced issue.
+	QualifiedNoIssueRecord QualifiedFault = QualifiedFault(qualifiedNoIssueRecord)
+	// QualifiedNoSelectedPlan means the referenced issue has not selected a plan.
+	QualifiedNoSelectedPlan QualifiedFault = QualifiedFault(qualifiedNoSelectedPlan)
+	// QualifiedMissingTask means the selected plan has no executable task with the referenced ID.
+	QualifiedMissingTask QualifiedFault = QualifiedFault(qualifiedMissingTask)
+	// QualifiedWrongDocument means the word refers to a document other than the selected plan.
+	QualifiedWrongDocument QualifiedFault = QualifiedFault(qualifiedWrongDocument)
+)
+
+// QualifiedProblem records the consuming task and the endpoint the workflow could not resolve.
+type QualifiedProblem struct {
+	Task                    string
+	SubjectRoot, TargetRoot string // Unknown roots are empty.
+	Need                    QualifiedNeed
+	Fault                   QualifiedFault
+	PlanVersion             int    // For QualifiedMissingTask.
+	PlanDocument            string // For QualifiedWrongDocument.
+}
+
+// QualifiedRefusals reports the first MostReasons problems of each fault and counts the rest.
+func QualifiedRefusals(problems []QualifiedProblem) []Refusal {
+	var found reasons
+	for _, problem := range problems {
+		found.add(cause(problem.Fault), problem.Task, problem.reason)
+	}
+	return found.refusals()
+}
+
+func (p QualifiedProblem) reason() string {
+	const needs = "task %s needs %q: "
+	word, issue := quoted(p.Need.Word), quoted(p.Need.Issue)
+	switch p.Fault {
+	case QualifiedNoBlock:
+		return fmt.Sprintf(needs+"the reference into %s names no block.", p.Task, word, issue)
+	case QualifiedOtherProject:
+		return fmt.Sprintf(needs+"%s runs under the daemon of project %s.", p.Task, word, issue, quoted(claim.ProjectOfKey(p.Need.Issue)))
+	case QualifiedOutsideComposition, QualifiedNoIssueRecord:
+		var reason strings.Builder
+		fmt.Fprintf(&reason, needs, p.Task, word)
+		if p.Fault == QualifiedNoIssueRecord {
+			reason.WriteString("this daemon holds no record of ")
+			reason.WriteString(issue)
+		} else {
+			reason.WriteString(issue)
+			reason.WriteString(" is outside this issue's composition")
+		}
+		if p.SubjectRoot != "" {
+			fmt.Fprintf(&reason, ". This issue's tree is rooted at %s", quoted(p.SubjectRoot))
+		}
+		if p.TargetRoot != "" {
+			fmt.Fprintf(&reason, ". The tree of %s is rooted at %s", issue, quoted(p.TargetRoot))
+		}
+		reason.WriteByte('.')
+		return reason.String()
+	case QualifiedNoSelectedPlan:
+		return fmt.Sprintf(needs+"%s has no selected plan.", p.Task, word, issue)
+	case QualifiedMissingTask:
+		return fmt.Sprintf(needs+"version %d of the selected plan of %s has no task %s. "+
+			"A planner element is not an executable task. A missing task is no work.", p.Task, word, p.PlanVersion, issue, quoted(p.Need.Task))
+	case QualifiedWrongDocument:
+		return fmt.Sprintf(needs+"the word does not name the selected plan document of %s, %q.", p.Task, word, issue, quoted(p.PlanDocument))
+	default:
+		panic("plan: unknown qualified fault")
+	}
+}
+
+// NeededTaskRemoval records a removed or replaced task and its unfinished consumer in another issue.
+type NeededTaskRemoval struct{ Issue, Task, NeederIssue, NeederTask string }
+
+// NeededTaskRemovedRefusals reports up to MostReasons rejected removals or replacements and counts the rest.
+func NeededTaskRemovedRefusals(removals []NeededTaskRemoval) []Refusal {
+	var found reasons
+	for _, removal := range removals {
+		found.add(neededTaskRemoved, removal.Task, func() string {
+			return fmt.Sprintf("this version removes or replaces task %s of %s, which task %s of %s still needs. That task is not done.",
+				removal.Task, removal.Issue, removal.NeederTask, removal.NeederIssue)
+		})
+	}
+	return found.refusals()
+}
+
 // Validate is what Legion cannot carry out in any release: a plan with no task; each role the plan
 // defines whose name or type Dispatch's step record cannot hold, or whose name the deployment or
 // Legion holds already (IsLegionName), and each role the plan defines that would share a name with
@@ -248,15 +343,14 @@ func (r *reasons) refusals() []Refusal {
 // document that no typed block of the version holds (Task.MissingParent), in the document's order;
 // each element that names `steps`, `owner`, `merges` or `issue` (Element.Names), in the document's
 // order, since Legion does not carry out an element; for each task, each `needs` word that names an
-// element (Task.ElementNeeds), then each `needs` word that names no task of the plan
-// (Task.Unresolved), then each `needs` word that is a reference into another issue
-// (Task.OutsideIssue), naming that issue, each in the block's order, as FromBlocks fills them, then
-// each step whose key is longer than MostKeyBytes and each step that names a role neither d nor the
+// element (Task.ElementNeeds), then each unresolved local need (Task.Unresolved), then each step
+// whose key is longer than MostKeyBytes and each step that names a role neither d nor the
 // plan defines, refused once for each role at the first step of each task that names it, then each
 // key that two or more steps of one join name (joinKeyReasons); then one cycle of each set of tasks
 // that need each other (cycles), named by its first task in id order with the chain from that
-// task. If ordinary needs pass, it also refuses cycles among the events those needs order
-// (waitReasons). A type no list holds, and a role with no type or no model, are taken. It refuses no plan
+// task. If ordinary needs pass, it also refuses cycles among the events those needs order.
+// Qualified needs are resolved by the workflow against the composition, not by Validate.
+// A type no list holds, and a role with no type or no model, are taken. It refuses no plan
 // for a step the plan lacks, and it holds a role's prompt to no bound of its own. The key of a join
 // is judged here although Supported refuses every public join in this release, so that no release
 // takes such a key. The other refusals of a plan no release carries out need an attribute or a
@@ -318,12 +412,6 @@ func validate(p Plan, d Deployment, checkWaits bool) []Refusal {
 				return fmt.Sprintf("task %s needs %s, which names no task of this plan.", task.ID, quoted(word))
 			})
 		}
-		for _, word := range task.OutsideIssue {
-			found.add(outsideIssueNeed, task.ID, func() string {
-				return fmt.Sprintf("task %s needs %s, which names another issue, %s: "+
-					"a task can need only a task of this plan, and an issue waits for another issue by a blocked_by link between the two, which dispatch issue blocker add makes.", task.ID, quoted(word), quoted(issueOf(word)))
-			})
-		}
 		refused := map[string]bool{}
 		for i, step := range task.Steps {
 			if len(step.Key) > MostKeyBytes {
@@ -350,7 +438,7 @@ func validate(p Plan, d Deployment, checkWaits bool) []Refusal {
 		})
 	}
 	if checkWaits && len(sets) == 0 && found.found[elementNeed] == 0 && found.found[unresolvedNeed] == 0 &&
-		found.found[outsideIssueNeed] == 0 && found.found[undefinedRole] == 0 {
+		found.found[undefinedRole] == 0 {
 		waitReasons(p.Tasks, needs, func(task Task) []WaitStep {
 			steps := StepsOf(task, defaultSteps)
 			resolved := make([]WaitStep, len(steps))
