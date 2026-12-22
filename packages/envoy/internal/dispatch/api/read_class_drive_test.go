@@ -107,9 +107,9 @@ const postHistoryStatement = `\bleft\s+join\s+lateral\s*\(\s*select\s+id,\s*body
 
 var projectControllerReadStatement = statementOf(`\bfrom\s+projects\s+p\s+left\s+join\s+project_controllers\b`)
 
-// projectTelemetryProjectRead is loadProject's read from the handler's requireProjectV2 check,
-// distinct from the route's visibility queries. It runs even without a telemetry reader.
-var projectTelemetryProjectRead = statementOf(`^\s*select\s+key,\s*name,\s*gated_steps,\s*default_repo,\s*proven_sessions,\s*created_at\s+from\s+projects\s+where\s+key\s*=\s*\$1\s*$`)
+// projectRowRead is loadProject's read of a project's row, which a project's Delivery and
+// Pipeline reads run (requireProjectV2) before they read the telemetry store.
+var projectRowRead = statementOf(`\bselect\s+key,\s*name,\s*gated_steps,\s*default_repo,\s*proven_sessions,\s*created_at\s+from\s+projects\s+where\s+key\s*=\s*\$1\b`)
 
 var issueMapReadStatement = statementOf(`\bwith\s+recursive\s+map_subtree\s+as\b`)
 
@@ -158,16 +158,17 @@ var readRowDrives = map[string]rowDrive{
 		target:    "/api/v2/projects/$project/controller",
 		statement: projectControllerReadStatement,
 	},
-	// The drive has no telemetry reader. Both reports still load the seeded project and answer
-	// 200 with telemetry not_configured, as they do on a deployment without a reader.
+	// The drive rig configures no telemetry reader, so a project's Delivery and Pipeline reads
+	// read the project's row and answer telemetry not_configured with empty lists. Each target pins
+	// the days the read shows, so the two credentials' answers differ only in the moment of the read.
 	"GET /api/v2/projects/{key}/delivery": {
 		target:    "/api/v2/projects/$project/delivery?from=2026-12-01T00:00:00Z&to=2026-12-08T00:00:00Z",
-		statement: projectTelemetryProjectRead,
+		statement: projectRowRead,
 		volatile:  []volatileMember{{"computed_at", readTime}},
 	},
 	"GET /api/v2/projects/{key}/pipeline": {
 		target:    "/api/v2/projects/$project/pipeline?at=2026-12-07T12:00:00Z",
-		statement: projectTelemetryProjectRead,
+		statement: projectRowRead,
 		volatile:  []volatileMember{{"computed_at", readTime}},
 	},
 	"GET /api/v1/projects/{key}/related": {
@@ -206,8 +207,14 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/settings/new-issue":           {target: "/api/v1/settings/new-issue", fromMemory: "the new-issue settings are the deployment's configuration, held in memory"},
 	"GET /api/v1/settings/delivery":            {target: "/api/v1/settings/delivery", statement: statementOf(`\bfrom\s+delivery_settings\b`)},
 	"GET /api/v1/projects/{key}/legion/daemon": {target: "/api/v1/projects/$project/legion/daemon", statement: statementOf(`\bfrom\s+legion_settings\s+where\s+project\b`)},
+	// The board's numbers are read over the seven days up to the moment of the read (readTelemetry),
+	// which its telemetry window names.
 	"GET /api/v1/projects/{key}/legion/board": {target: "/api/v1/projects/$project/legion/board", statement: statementOf(`\bfrom\s+legion_reads\b`),
-		volatile: []volatileMember{{"computed_at", readTime}}},
+		volatile: []volatileMember{
+			{"computed_at", readTime},
+			{"telemetry.window.from", "seven days before the moment of the read, which each read takes from its own clock"},
+			{"telemetry.window.to", readTime},
+		}},
 	"GET /api/v1/projects/{key}/legion/observations": {
 		target:    "/api/v1/projects/$project/legion/observations?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z",
 		statement: statementOf(`\bfrom\s+legion_observations\s+where\s+project\b`),
