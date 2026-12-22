@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // Spell the wire value independently of the server's constant.
@@ -92,7 +93,7 @@ func TestAgentSocketReadTypeMatchesTheRegistry(t *testing.T) {
 	}
 	entry := &toolspec.DispatchTools[at]
 	original := entry.Arguments
-	t.Cleanup(func() { entry.Arguments = original })
+	testcleanup.Add(t, func() { entry.Arguments = original })
 	entry.Arguments = append(slices.Clone(original), toolspec.ToolField{Name: planted, Kind: toolspec.ToolFieldNumber, Required: true})
 	changed, _ := readTypeOverSocket(t, client, claim, "issue")
 	if want := (goingTypeTestField{Name: planted, Type: string(toolspec.ToolFieldNumber), Required: true}); !slices.Contains(changed.Fields, want) {
@@ -266,7 +267,7 @@ func readTypeSocketClient(t *testing.T, served *server) agentwire.Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
 	return agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
 }
 

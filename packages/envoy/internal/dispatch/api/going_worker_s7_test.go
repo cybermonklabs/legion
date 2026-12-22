@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func s7RequirePrivateReadRefused(t *testing.T, client agentwire.Client, run *agentwire.ClaimedRun, issue, marker string) {
@@ -312,7 +313,7 @@ func TestS7SavedEvidenceRereadPanicLeavesServerServing(t *testing.T) {
 	if err != nil {
 		t.Fatal("open the parent-owned test database")
 	}
-	t.Cleanup(db.Pool.Close)
+	testcleanup.Add(t, db.Pool.Close)
 	mux, _, _, served := newRegisteredTestServer(t, testServerOptions{store: db})
 	issue := createInteractionIssue(t, mux, "DEMO", s7IssueTitle, "").Key
 	var reads atomic.Int32
@@ -593,7 +594,7 @@ func s7Start(t *testing.T, client agentwire.Client, model *goingtest.Model) func
 			t.Error("worker ignored cancellation")
 		}
 	})
-	t.Cleanup(stop)
+	testcleanup.Add(t, stop)
 	return stop
 }
 
@@ -617,7 +618,7 @@ func s7SocketBefore(t *testing.T, served *server, beforeForward func(agentwire.R
 		t.Fatal(err)
 	}
 	stopServer := sync.OnceFunc(func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
-	t.Cleanup(stopServer)
+	testcleanup.Add(t, stopServer)
 	direct := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
 	proxy, err := net.Listen("unix", listener.Path()+".test")
 	if err != nil {
@@ -637,7 +638,7 @@ func s7SocketBefore(t *testing.T, served *server, beforeForward func(agentwire.R
 		_ = proxy.Close()
 		stopServer()
 	})
-	t.Cleanup(stop)
+	testcleanup.Add(t, stop)
 	return direct, trace, stop
 }
 
@@ -702,7 +703,7 @@ func s7Decider(t *testing.T, served *server, choice string) *atomic.Int32 {
 		decisions.Add(1)
 		_, _ = fmt.Fprintf(w, `{"model":"typed-test","answers":{"read_intent":{"type":"choice","choice":%q,"arguments":{"issue":"UNUSED-1"}}},"usage":{"input_tokens":12,"output_tokens":3}}`, choice)
 	}))
-	t.Cleanup(decider.Close)
+	testcleanup.Add(t, decider.Close)
 	served.deps.Decider = &Decider{timeout: time.Second, model: agentloop.Model{ID: "typed-test", Endpoint: agentloop.Endpoint{
 		Kind: agentloop.SystemOne, BaseURL: decider.URL, Token: func(context.Context) (string, error) { return "fixture", nil },
 	}}}
@@ -821,7 +822,7 @@ func TestAnAgentStepCarriesTheCacheMarks(t *testing.T) {
 			"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n"+
 			"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
 	}))
-	t.Cleanup(provider.Close)
+	testcleanup.Add(t, provider.Close)
 	client, _, stop := s7Socket(t, served)
 	defer stop()
 	id := s7Queue(t, mux, "What is the title of "+issue+"?", "")
@@ -869,7 +870,7 @@ func TestAStaleOwnerWritesNothing(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, "data: {\"id\":\"s7\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Old draft\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 	}))
-	t.Cleanup(provider.Close)
+	testcleanup.Add(t, provider.Close)
 	hold := sync.OnceFunc(func() { close(release) })
 	defer hold()
 	client, _, stop := s7Socket(t, served)

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // An interface assertion keeps the old API buildable. Only the real server can satisfy it;
@@ -165,7 +166,7 @@ func TestReadTypeMatchesTheRegistry(t *testing.T) {
 	}
 	entry := &toolspec.DispatchTools[at]
 	original := entry.Arguments
-	t.Cleanup(func() { entry.Arguments = original })
+	testcleanup.Add(t, func() { entry.Arguments = original })
 	entry.Arguments = append(slices.Clone(original), toolspec.ToolField{Name: plantedName, Kind: toolspec.ToolFieldNumber, Required: true})
 	changedTool, ok := goingtools.Lookup(entry.Name)
 	if !ok || !slices.ContainsFunc(changedTool.Spec.Arguments, func(field toolspec.ToolField) bool { return field.Name == plantedName }) {

@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const (
@@ -160,7 +161,7 @@ func TestS7PrivateWorkerTLSAuthority(t *testing.T) {
 		// key lookup stay the same, so refusal must check the signature.
 		unpublished := oidctest.NewKey(t, workerTLSKeyID)
 		writeWorkerTLSToken(t, tokenFile, issuer.Mint(t, unpublished, claims))
-		t.Cleanup(func() { writeWorkerTLSToken(t, tokenFile, valid) })
+		testcleanup.Add(t, func() { writeWorkerTLSToken(t, tokenFile, valid) })
 		_, err := good.Hello(ctx, hello)
 		workerTLSRequireCode(t, err, agentwire.CodeUnauthorized)
 		refuse(t, read, decision, agentwire.CodeUnauthorized)
@@ -183,7 +184,7 @@ func TestS7PrivateWorkerTLSAuthority(t *testing.T) {
 			// Change one signed claim and replace the same token file. The same
 			// production client must read it again even with live run authority.
 			writeWorkerTLSToken(t, tokenFile, issuer.Mint(t, key, claims))
-			t.Cleanup(func() { writeWorkerTLSToken(t, tokenFile, valid) })
+			testcleanup.Add(t, func() { writeWorkerTLSToken(t, tokenFile, valid) })
 			_, err := good.Hello(ctx, hello)
 			workerTLSRequireCode(t, err, agentwire.CodeUnauthorized)
 			_, err = good.Claim(ctx, agentwire.ClaimRequest{Instance: instance})
@@ -552,7 +553,7 @@ func newWorkerTLSFixture(t *testing.T, served *server, chatToken func(context.Co
 		t.Fatal(err)
 	}
 	listener := &workerFaultListener{Listener: raw, connections: make(map[*workerFaultConn]struct{})}
-	t.Cleanup(func() { _ = listener.Close() })
+	testcleanup.Add(t, func() { _ = listener.Close() })
 	if chatToken == nil {
 		chatToken = func(context.Context) (string, error) { return workerChatCanary, nil }
 	}
@@ -563,7 +564,7 @@ func newWorkerTLSFixture(t *testing.T, served *server, chatToken func(context.Co
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(endpoint.Stop)
+	testcleanup.Add(t, endpoint.Stop)
 	return listener, roots, tokenFile, issuer, key
 }
 
@@ -656,7 +657,7 @@ func workerTLSStart(t *testing.T, client agentwire.Client, config agent.Config) 
 		defer close(exit.done)
 		exit.err = agent.Run(ctx, client, config)
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		stop()
 		select {
 		case <-exit.done:
@@ -703,7 +704,7 @@ func TestS7PrivateWorkerTLSConnectionLoss(t *testing.T) {
 				<-r.Context().Done()
 				canceled <- time.Now()
 			}))
-			t.Cleanup(gateway.Close)
+			testcleanup.Add(t, gateway.Close)
 			unwind := make(chan struct{})
 			release := sync.OnceFunc(func() { close(unwind) })
 			defer release()

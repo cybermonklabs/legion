@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/going/agent"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/goingtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestS7PrivateWorkerTLSIsolatedCallFault(t *testing.T) {
@@ -181,7 +182,7 @@ func workerTLSRelay(t *testing.T, target net.Listener, roots *x509.CertPool, tok
 	socket := &workerFaultListener{Listener: raw, connections: make(map[*workerFaultConn]struct{})}
 	cert, frontRoots := workerTLSCertificate()
 	front := tls.NewListener(socket, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}})
-	t.Cleanup(func() { _ = front.Close() })
+	testcleanup.Add(t, func() { _ = front.Close() })
 	upstreamTLS := &tls.Config{MinVersion: tls.VersionTLS13, ServerName: workerTLSName, RootCAs: roots}
 	go func() {
 		for {
