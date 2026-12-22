@@ -260,8 +260,8 @@ reads them all. The request waits at most 800 ms for the list and carries the la
 Dispatch does not answer.
 
 `dispatch ask` limits the submitted question to 1,000 UTF-16 units, not counting options or
-references and images the command appends. When the question offers choices, give each choice
-its own `--option` so the reader can select it. A free-text question needs no options.
+references and images the command appends. The command accepts questions without options. When
+the question offers choices, give each choice its own `--option` so the reader can select it.
 
 The server applies separate size limits. It refuses rather than truncates and names the limit
 the write exceeded. `dispatch limits` prints the limits of the server you write to:
