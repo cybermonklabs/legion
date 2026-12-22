@@ -65,7 +65,7 @@ The clone that each workspace runs contains none of these stand-in files.
 | `<leg>-each-role-holds-its-repository-role-file` | A role file appears at the correct layer without its front matter, and an absent file adds nothing. |
 | `<leg>-each-repository-role-file-follows-the-precedence-line` | The repository guidance has its heading and precedence rule before the file. |
 | `rebuilt-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference` | The controller sees both repository skills and reads each marked reference. |
-| `<leg>-each-role-takes-its-repository-guidance-from-its-legion-file` | Author checks, CI test policy and architecture rules appear in the repository layer, not the generic role text. |
+| `<leg>-each-role-takes-its-repository-guidance-from-its-legion-file` | Every line of this checkout's `.legion/roles/<role>.md`, read at run time, appears in the repository layer and none in the generic role text; blank lines, headings, fences and lines with no letter or digit are not compared, and a file with no other line fails. |
 | `<leg>-each-role-lists-its-selected-skills` | Visible Legion and community skills match the role's row. |
 | `<leg>-each-role-offers-its-selected-task-agents` | OMP and Claude offer every canonical ID and description from pi-legion's unchanged source catalog, and generated omissions cannot reduce the required Claude set. |
 | `<leg>-no-role-offers-ask-or-holds-a-start-text-its-profile-drops` | No request offers `ask` or `AskUserQuestion` or holds community start text, and each has dispatch-first text. |
@@ -73,13 +73,8 @@ The clone that each workspace runs contains none of these stand-in files.
 | `rebuilt-overlay-each-launch-is-the-launch-with-no-front-matter` | Explicit overlay and plain files produce the same prompt, skills and tools. |
 | `every-other-source-gives-each-launch-the-same-skills` | Other plugins, repository discovery and harness skills stay visible. |
 | `no-deployment-file-or-setting-names-the-repository-role-files` | Repository files load without a deployment pointer, and a planted pointer is detected. |
-| `legions-own-role-files-map-kinds-of-issue-to-skills-and-send-to-no-other-file` | Repository role tables select shipped skills without importing another guide. |
 | `the-start-text-and-ask-reads-see-what-a-control-holds` | Ordinary Oh My Pi sessions expose the community start text and native `ask` tool that role launches omit. |
 | `a-session-with-pi-legion-removed-offers-no-canonical-agent` | After the daemon roles and ordinary controls stop, native `plugin uninstall` removes pi-legion from the isolated profile and the proof deletes its unpacked target; then a fresh ordinary session in an empty scratch cwd retains pi-envoy, offers `task`, and offers none of the unchanged canonical IDs or descriptions. |
-
-`TestLegionsOwnRoleFilesMapKindsOfIssueToSkills` runs the repository-table check without launching roles.
-It accepts any table heading words and detects missing tables or file pointers on planted copies.
-`TestTheRoleProfileScratchRepositoryHoldsGitsOwnTreesAndBlobs` compares the stand-in's objects with Git's objects for the same files.
 
 Each `--control` removes a behavior that the normal proof requires:
 
@@ -96,7 +91,7 @@ Each `--control` removes a behavior that the normal proof requires:
 | `replace-drops-working-with-legion` | Removes Working with Legion from replace composition. | `rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text` |
 | `overlay-differs` | Parses overlay as replace. | `rebuilt-overlay-each-launch-is-the-launch-with-no-front-matter` |
 | `unread-controller-skills` | Stops reading the controller's repository skills. | `rebuilt-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference` |
-| `guidance-in-generic-prompt` | Puts the repository's author-verification command into the generic implementer prompt. | `rebuilt-legion-role-files-each-role-takes-its-repository-guidance-from-its-legion-file` |
+| `guidance-in-generic-prompt` | Appends a line of this checkout's `.legion/roles/implementer.md` to the generic implementer prompt. | `rebuilt-legion-role-files-each-role-takes-its-repository-guidance-from-its-legion-file` |
 | `unfiltered-community-skills` | Exposes both complete community skill roots instead of the role's row. | `rebuilt-each-role-lists-its-selected-skills` |
 
 The `unfiltered-community-skills` control installs a scratch-built plugin but reads expectations from the unchanged checkout.
