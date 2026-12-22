@@ -98,6 +98,8 @@ type Settings struct {
 	// its roles reach Dispatch, never with what: the credential is a broker trade, and no path of
 	// a file holding one rides here (`dispatch_token_transition_file` stays out).
 	DispatchTokenBroker bool `json:"dispatch_token_broker,omitempty"`
+	// BlockerMergeEndsWait lets an issue start before its blocker is done when the required merges are confirmed.
+	BlockerMergeEndsWait bool `json:"blocker_merge_ends_wait,omitempty"`
 	// Projects is `{}` while the file declares none.
 	Projects map[string]ProjectSettings `json:"projects"`
 	Gates    GatesSettings              `json:"gates"`
@@ -654,6 +656,7 @@ func SettingsOf(cfg config.Config) Settings {
 		NatsURLs:                                make([]string, len(cfg.NatsURLs)),
 		DispatchURL:                             endpointOf(cfg.DispatchURL),
 		DispatchTokenBroker:                     cfg.DispatchTokenBroker,
+		BlockerMergeEndsWait:                    cfg.BlockerMergeEndsWait,
 		Projects:                                make(map[string]ProjectSettings, len(cfg.Projects)),
 		Gates:                                   GatesSettings{Design: append([]record.DesignStep{}, cfg.Gates.Steps()...)},
 		LingerHours:                             cfg.Linger.Hours(),

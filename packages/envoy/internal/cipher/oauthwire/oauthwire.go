@@ -102,12 +102,13 @@ const (
 	// issues under and calls the Envoy listener as: legion-daemon:<PROJECT>. The broker marks an
 	// entry that fixes it for its own project as a Legion daemon's own
 	// (exchange.Claims.LegionStatus), and gives a session so named only as the fixed session of an
-	// entry (exchange.DaemonNamed). Dispatch reads it through ciphertoken.LegionDaemonSessionPrefix
-	// and the listener takes a ProjectScopeNamed token of legion-daemon:<P> with the one project P
-	// and ScopeLegionStatus for the Legion daemon of P (cmd/listener's daemonCaller): one spelling
-	// for every end of this module. The daemon's DaemonSession
-	// (packages/daemon/internal/dispatch/client.go), another Go module, writes the name and changes
-	// together with this one.
+	// entry (exchange.DaemonNamed). Dispatch's API reads it through ciphertoken.LegionDaemonSessionPrefix.
+	// The listener takes a ProjectScopeNamed token of legion-daemon:<P> with the one project P
+	// and ScopeLegionStatus for the Legion daemon of P (cmd/listener's daemonCaller).
+	// Dispatch packages that cannot import Cipher read the copy in internal/contracts.
+	// TestTheLegionDaemonSessionPrefixIsCiphers holds both values equal.
+	// The daemon's DaemonSession (packages/daemon/internal/dispatch/client.go), in a separate Go
+	// module, must use the same prefix.
 	LegionDaemonSessionPrefix = "legion-daemon:"
 	// PersonPodSessionPrefix opens every session name the broker gives a person's pod of a role
 	// namespace, pod/<UID> (podperson.SessionName), which only that pod's own enrolment is given:

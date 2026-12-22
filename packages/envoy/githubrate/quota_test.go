@@ -120,7 +120,7 @@ func TestCountedQuotaDoesNotPublishLegacyPacingAsARefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer fixture")
-	response, err := counter.Transport("", nil).RoundTrip(request)
+	response, err := counter.Transport(url, nil).RoundTrip(request)
 	if err != nil {
 		t.Fatal(err)
 	}

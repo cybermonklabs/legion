@@ -18,6 +18,16 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 )
 
+// LegionDaemonSessionPrefix mirrors oauthwire for packages that cannot import Cipher.
+// TestTheLegionDaemonSessionPrefixIsCiphers holds both values equal.
+const LegionDaemonSessionPrefix = "legion-daemon:"
+
+// IsLegionDaemonSession recognizes a Legion daemon's session for any Dispatch project.
+func IsLegionDaemonSession(id string) bool {
+	project, found := strings.CutPrefix(id, LegionDaemonSessionPrefix)
+	return found && projectKey.MatchString(project)
+}
+
 // GithubEnvelopeInput is one GitHub delivery: its event (X-GitHub-Event), its delivery GUID, its
 // body decoded, and the ids its envelopes take. Raw is the body as GitHub sent it, given where the
 // listener publishes GitHub's body (ENVOY_GITHUB_BODIES): GithubEnvelopes then carries it whole on
