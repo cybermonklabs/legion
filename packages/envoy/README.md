@@ -319,6 +319,7 @@ The job reads pull request facts from `events.github_pull_messages`.
 For older commits with no stored message, it reads GitHub's pull request list.
 For a missing message at or after the oldest stored one, it asks GitHub about the commit and saves the answer in `events.code_commit_pulls`, including when the commit merged no pull request.
 The job also fetches a body marked truncated when it needs it.
+When GitHub answers that a rate limit holds a read back (a 403 or 429 with `Retry-After`, or with `X-RateLimit-Remaining: 0`), the job waits as long as the answer says, at most an hour at a time, and reads again.
 The deployment installs the job's views and result tables before the first run.
 The job checks the columns it uses at startup.
 A run's result is its rows of `events.code_removals`, then of `events.code_line_versions`, then its `events.code_tips` row, all of one stamp; the tip row is written last and marks the run committed.
@@ -351,6 +352,7 @@ A repository's first run, one with no `ok` row in `events.git_runs`, is its back
 It reads GitHub's list of pull requests: each one created on or after 2026-11-01, each one open now, and each one `EVENT_JOBS_GIT_BACKFILL_PRS` names.
 For each pull request created before the store's oldest `pr` or `review` item of the repository, it also reads GitHub's reviews from before that item.
 Every later run reads nothing from GitHub.
+A backfill can need more GitHub reads than one hour's rate limit allows; it waits out the limit as code survival does.
 It reads the pull requests whose newest record says open, either the newest stored `pr` item or the pull request's newest `events.git_pr_runs` row, and those that a stored `pr` item closed after their newest `events.git_pr_runs` row.
 Stored items come from `events.github_pull_items`.
 
