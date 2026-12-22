@@ -1,11 +1,15 @@
 package workflowcore_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
@@ -162,9 +166,10 @@ func TestEndingAnOutageRequiresItsOriginsTree(t *testing.T) {
 	if _, err := runner.Apply(ctx, origin, "deliver-origin", workflowcore.Event(origin, delivered)); err != nil {
 		t.Fatal(err)
 	}
-	state := r.projectState()
-	if state.Table.Outage == 0 || len(state.Table.Entries) != 1 {
-		t.Fatalf("after delivering the origin, the table is %+v, want the other obligation still in the outage", state.Table)
+	table := r.tableOf(last)
+	if table.Outage.Item == 0 || len(table.Outage.Members) != 1 || len(table.Entries) != 1 ||
+		table.Outage.Members[0] != table.Entries[0].ID {
+		t.Fatalf("after delivering the origin, the last issue's table is %+v, want its obligation alone in the outage", table)
 	}
 	const key = "deliver-last"
 	event := workflowcore.Event(last, delivered)
@@ -187,7 +192,8 @@ func TestEndingAnOutageRequiresItsOriginsTree(t *testing.T) {
 		}
 		_, refusal = runner.ApplyIn(ctx, tx, last, key, event)
 		return abort
-	}); !errors.Is(err, abort) || !errors.Is(refusal, treelock.ErrNeedsExclusive) {
+	}); !errors.Is(err, abort) || !errors.Is(refusal, treelock.ErrNeedsExclusive) ||
+		!strings.Contains(refusal.Error(), "require the outage origin's tree") {
 		t.Fatalf("ending the outage under the last issue's tree answered %v (outer: %v), want the scope refusal", refusal, err)
 	}
 	if err := holder.Rollback(ctx); err != nil {
