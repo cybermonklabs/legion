@@ -385,13 +385,9 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 			// B da72fb0f and H), in its window (artifact_removal.go:605 at B and H, :505 at W). The
 			// related-terms refresh the issue's related check started for the case's new project drops
 			// every queue row of the project its snapshot sees (searchTermStatsRebuild, related_terms.go
-			// :276-279 at W, B and H), so the document waits for that refresh to commit and its row
-			// stands at the request on every build.
-			served, err := env.Stack.servingSince()
-			if err != nil {
-				t.Fatalf("%s %s/%s: read when the serving process registered: %v", env.Stack.Role, entry.ID, form, err)
-			}
-			if err := identifierAwaitTermStatsRefresh(context.Background(), env.Stack.Pool, served, env.Project, r4WindowSettleBound); err != nil {
+			// :276-279 at W, B and H), so the document waits until that refresh has committed or
+			// logged its failure (awaitTermStats), and its row stands at the request on every build.
+			if err := env.Stack.awaitTermStats(t.Name(), t.Logf, "seed", env.Project, true); err != nil {
 				t.Fatalf("%s %s/%s: %v", env.Stack.Role, entry.ID, form, err)
 			}
 			id = actRowSeedEmptyIssueDoc(t, env, issue.Key, fmt.Sprintf("document-%d.md", env.Seq))

@@ -1322,20 +1322,16 @@ func (c *actorRowCase) seedIssue() actorRowIssue {
 	return out
 }
 
-// awaitProjectTermStats waits, failing the case by the project's name once r4WindowSettleBound
+// awaitProjectTermStats waits, failing the case by the project's name once identifierTermStatsBound
 // passes, until the related-terms refresh that the seeded issue's related check started for the
-// case's new project has committed (identifierAwaitTermStatsRefresh). That refresh runs on its own
-// goroutine from the check's pick (ensureSearchTermStats, api/related_terms.go:728 and :433-449 at
-// B da72fb0f and H, :727 and :434-450 at W) and drops every search_term_queue row of the project its
-// statement's snapshot sees (searchTermStatsRebuild, :276-279 at W, B and H), so a queue row a later
-// seed writes stands at the request on each build only where that seed follows the commit.
+// case's new project has committed or logged its failure (awaitTermStats). That refresh runs on its
+// own goroutine from the check's pick (ensureSearchTermStats, api/related_terms.go:728 and :433-449
+// at B da72fb0f and H, :727 and :434-450 at W) and drops every search_term_queue row of the project
+// its statement's snapshot sees (searchTermStatsRebuild, :276-279 at W, B and H), so a queue row a
+// later seed writes stands at the request on each build only where that seed follows the commit.
 func (c *actorRowCase) awaitProjectTermStats() {
 	c.t.Helper()
-	served, err := c.stack.servingSince()
-	if err != nil {
-		c.t.Fatalf("%s %s/%s: read when the serving process registered: %v", c.stack.Role, c.entry.ID, c.form, err)
-	}
-	if err := identifierAwaitTermStatsRefresh(context.Background(), c.stack.Pool, served, c.project, r4WindowSettleBound); err != nil {
+	if err := c.stack.awaitTermStats(c.t.Name(), c.t.Logf, "seed", c.project, true); err != nil {
 		c.t.Fatalf("%s %s/%s: %v", c.stack.Role, c.entry.ID, c.form, err)
 	}
 }
