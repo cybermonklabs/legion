@@ -7778,16 +7778,17 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 	lack = runtime.JudgedLack(lack, judged, role)
 	made := podMade(lack, slot, role)
 	told := row.AwaitsPodSince != nil && strings.HasPrefix(row.LastError, startWaitToldPrefix)
-	holdCheck := check != nil && !record.InWorkflow(issue) && !r.idleReleases
-	if !told || holdCheck {
-		notice, err := r.podlessWaitNotice(ctx, issue.Key, role, pod, made)
-		if err == nil && notice != nil {
-			if holdCheck {
-				cause := fmt.Sprintf("pod %s was built %s and needs an operator to replace it", pod, made)
-				return true, r.endUnreportedCheckLook(ctx, row, *check, cause, true)
+	mayHoldCheck := check != nil && !record.InWorkflow(issue)
+	if !told || mayHoldCheck {
+		notice, operatorOnly, err := r.podlessWaitNotice(ctx, issue.Key, role, pod, made)
+		if err == nil && notice.Kind != "" {
+			if mayHoldCheck && operatorOnly {
+				return true, r.endUnreportedCheckLook(ctx, row, *check, notice.Reason, true)
 			}
-			err = r.enqueueNotice(ctx, issue.Key, notice.Kind, *notice)
-			told = err == nil
+			if !told {
+				err = r.enqueueNotice(ctx, issue.Key, notice.Kind, notice)
+				told = err == nil
+			}
 		}
 		if err != nil {
 			r.log.Warn("outbox start waits: could not tell the controller of a start that waits for its pod; its next try asks again",
@@ -7822,8 +7823,9 @@ func podMade(lack runtime.PodLack, slot claim.Agent, role claim.Role) string {
 	return "before the deployment defined " + string(role)
 }
 
-// podlessWaitNotice is what the controller is told of the wait of a start of role on pod, issue's
-// pod, and nil where nothing is told. The issue's claims are read as the walk groups them
+// podlessWaitNotice returns what the controller is told of a role waiting for its issue's pod.
+// operatorOnly distinguishes holds with no automatic retry from an unread workspace's timed hold.
+// The zero notice means nothing is told. The issue's claims are read as the walk groups them
 // (podUpdateGroups), with the hold a project's pause has on the pod (store.Store.PausePodHoldOf),
 // and whether that hold holds the pod is read by the walk's own rule (podHolds.held, through
 // podHolds.lacked): a hold that stands over a pod that nothing needs any more (the store's
@@ -7838,36 +7840,39 @@ func podMade(lack runtime.PodLack, slot claim.Agent, role claim.Role) string {
 // the decline found and what ends it (podWaitDeclinedWords); otherwise that release
 // (releaseUnownedPod, which takes a pod under an unused hold too) ends the wait, and nothing is
 // told.
-func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim.Role, pod, made string) (*record.ControllerNotice, error) {
+func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim.Role, pod, made string) (
+	notice record.ControllerNotice, operatorOnly bool, err error,
+) {
 	claims, err := r.supervisor.IssueClaims(ctx, issue)
 	if err != nil {
-		return nil, fmt.Errorf("read the claims of %s for the wait of its %s: %w", issue, role, err)
+		return notice, false, fmt.Errorf("read the claims of %s for the wait of its %s: %w", issue, role, err)
 	}
 	_, byIssue := r.supervisor.podUpdateGroups(claims)
 	group := byIssue[issue]
 	hold, stands, err := r.supervisor.store.PausePodHoldOf(ctx, r.dispatchProject, issue)
 	if err != nil {
-		return nil, fmt.Errorf("read the pause's hold of the pod of %s for the wait of its %s: %w", issue, role, err)
+		return notice, false, fmt.Errorf("read the pause's hold of the pod of %s for the wait of its %s: %w", issue, role, err)
 	}
 	var holds podHolds
 	if stands {
 		holds = podHolds{hold}.lacked(issue, r.supervisor.deps.Runtime)
 	}
 	if ownership, _ := walkOwnsPod(group, holds.held()); ownership != walkOwnsNoPod {
-		return nil, nil
+		return notice, false, nil
 	}
 	if !r.idleReleases {
-		return &record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: podWaitWithNoReleaseWords(issue, pod, role, made)}, nil
+		return record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: podWaitWithNoReleaseWords(issue, pod, role, made)}, true, nil
 	}
 	declined, err := r.supervisor.store.IdleDeclineOf(ctx, r.project, issue)
 	if err != nil {
-		return nil, fmt.Errorf("read the decline of the pod of %s for the wait of its %s: %w", issue, role, err)
+		return notice, false, fmt.Errorf("read the decline of the pod of %s for the wait of its %s: %w", issue, role, err)
 	}
 	held := r.podlessDeclineHold(issue, pod, claims, declined)
 	if held == workflow.IdleHoldNone {
-		return nil, nil
+		return notice, false, nil
 	}
-	return &record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: podWaitDeclinedWords(issue, pod, role, made, held)}, nil
+	operatorOnly = held == workflow.IdleHoldUnownedUnpushedWork || held == workflow.IdleHoldUnownedWorkspaceNoReader
+	return record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: podWaitDeclinedWords(issue, pod, role, made, held)}, operatorOnly, nil
 }
 
 // podlessDeclineHold is the hold that declined, the decline on record of issue's pod, puts on pod
@@ -8157,7 +8162,8 @@ func (r *outbox) checkLookStartError(ctx context.Context, row record.OutboxRow, 
 		!errors.Is(err, treelifecycle.ErrLifecycleAbsent) && !errors.Is(err, treelifecycle.ErrLifecycleClosed) {
 		return err
 	}
-	return r.endUnreportedCheckLook(ctx, row, *check, "the issue's tree has no open lifecycle", true)
+	cause := fmt.Sprintf("Legion cannot start %s because the issue's tree has no open lifecycle.", check.Role)
+	return r.endUnreportedCheckLook(ctx, row, *check, cause, true)
 }
 
 func (r *outbox) endUnreportedCheckLook(ctx context.Context, row record.OutboxRow, check record.ProductionCheck, cause string, holdUntilBound bool) error {
