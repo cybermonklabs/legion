@@ -455,21 +455,15 @@ func (try relayTry) String() string {
 		try.attempt.State, session, failure, try.claimed, try.tries, last)
 }
 
-// messageTry and mentionTry read the first attempt of a message, or of a comment's mention of
-// target, beside its delivery intent. The claim is judged as an older build's sender judges it
+// mentionTry reads the first attempt of a post's mention of target beside its delivery intent: a
+// comment's, and a message's, which its route writes as the comment of the message's id whose one
+// mention is the message's target. The claim is judged as an older build's sender judges it
 // (model.DeliveryClaimFreeRowSQL).
-var (
-	messageTry = `
-		select d.session_id, d.state, d.error, i.attempt_count, i.last_error, not ` + model.DeliveryClaimFreeRowSQL("d") + `
-		from message_deliveries d
-		join delivery_intents i on i.post_kind = 'message' and i.post_id = d.message_id and i.attempt = d.attempt
-		where d.message_id = $1 and d.attempt = 1`
-	mentionTry = `
-		select d.session_id, d.state, d.error, i.attempt_count, i.last_error, not ` + model.DeliveryClaimFreeRowSQL("d") + `
-		from comment_deliveries d
-		join delivery_intents i on i.post_kind = 'comment' and i.post_id = d.comment_id and i.target = d.target and i.attempt = d.attempt
-		where d.comment_id = $1 and d.target = $2 and d.attempt = 1`
-)
+var mentionTry = `
+	select d.session_id, d.state, d.error, i.attempt_count, i.last_error, not ` + model.DeliveryClaimFreeRowSQL("d") + `
+	from comment_deliveries d
+	join delivery_intents i on i.post_kind = 'comment' and i.post_id = d.comment_id and i.target = d.target and i.attempt = d.attempt
+	where d.comment_id = $1 and d.target = $2 and d.attempt = 1`
 
 // tried holds of an attempt the relay has tried: settled, or pending with a try backed off.
 func tried(try relayTry) bool { return try.attempt.State != "pending" || try.tries > 0 }
@@ -477,18 +471,18 @@ func tried(try relayTry) bool { return try.attempt.State != "pending" || try.tri
 // settled holds of an attempt the relay has settled.
 func settled(try relayTry) bool { return try.attempt.State != "pending" }
 
-// awaitTry reads the first attempt of the post args name (query, messageTry or mentionTry) from
-// the rig's store until done holds of it, moving the rig's clock past each bound a try of the
-// relay waits on (step), and answers it as it then stands.
-func (rig *dispatchRig) awaitTry(t *testing.T, what, query string, done func(relayTry) bool, args ...any) relayTry {
+// awaitTry reads the first attempt of post's mention of target (mentionTry) from the rig's store
+// until done holds of it, moving the rig's clock past each bound a try of the relay waits on
+// (step), and answers it as it then stands.
+func (rig *dispatchRig) awaitTry(t *testing.T, what string, done func(relayTry) bool, post, target string) relayTry {
 	t.Helper()
 	var try relayTry
 	testwait.Until(t, what, func() (string, bool) {
 		try = relayTry{}
-		if err := rig.database.Pool.QueryRow(t.Context(), query, args...).Scan(
+		if err := rig.database.Pool.QueryRow(t.Context(), mentionTry, post, target).Scan(
 			&try.attempt.SessionID, &try.attempt.State, &try.attempt.Error, &try.tries, &try.lastError, &try.claimed,
 		); err != nil {
-			t.Fatalf("read the first attempt of %v and its delivery intent: %v", args, err)
+			t.Fatalf("read the first attempt of %s's mention of %s and its delivery intent: %v", post, target, err)
 		}
 		if done(try) {
 			return try.String(), true
@@ -853,7 +847,7 @@ func (rig *dispatchRig) mention(t *testing.T, issueKey, sessionID, body string, 
 			sessionID, created.Code, created.Body.String())
 	}
 	comment := decodeRigBody[rigComment](t, created)
-	return rig.awaitTry(t, "the relay's try of the mention of "+sessionID, mentionTry, done, comment.ID, "session:"+sessionID)
+	return rig.awaitTry(t, "the relay's try of the mention of "+sessionID, done, comment.ID, "session:"+sessionID)
 }
 
 // A person mentions a session the listener Dispatch asks has not refilled into its cache. Before
@@ -1128,7 +1122,7 @@ func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 		message := decodeRigBody[struct {
 			ID string `json:"id"`
 		}](t, response)
-		attempt := rig.awaitTry(t, "the relay to settle the message to "+tc.session, messageTry, settled, message.ID)
+		attempt := rig.awaitTry(t, "the relay to settle the message to "+tc.session, settled, message.ID, "session:"+tc.session)
 		if got := attempt.attempt; got.State != "queued" || got.Error != nil || got.SessionID == nil || *got.SessionID != tc.session {
 			t.Fatalf("the message's attempt: %s; want it queued for %s with no failure", attempt, tc.session)
 		}
@@ -1142,7 +1136,7 @@ func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 			t.Fatalf("decode the stored copy %s: %v", stored.Data, err)
 		}
 		if queued.Topic != subject || queued.Source != "dispatch" ||
-			queued.DedupeKey != contracts.AgentSendDedupeKey(tc.session, message.ID+":"+rigDeliveryMode) ||
+			queued.DedupeKey != contracts.AgentSendDedupeKey(tc.session, model.CommentMentionIdempotencyKey(message.ID, "session:"+tc.session, rigDeliveryMode)) ||
 			queued.PayloadSummary != "Pick the release back up." || !strings.Contains(queued.Payload, message.ID) {
 			t.Fatalf("the stored copy = %#v, want message %s from dispatch under its send's key, its frame as payload", queued, message.ID)
 		}
