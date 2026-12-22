@@ -14467,7 +14467,7 @@ func (c *identifierEffectContext) bindLevelSuggestion(root, table string, lBefor
 // identifierOutboxBackoff is the bounds of the wait the events outbox puts after an event's
 // attempt'th failed publish, jitter included: retry.Delay(attempt), which the record adds to the
 // database's clock, next_attempt_at = now() + make_interval(secs => o.delay) (outbox/publisher.go
-// backOffAttempt :831 and recordBatch :1058 at W 6cece6d2, :848 and :1079 at B 222d669e, :849 and
+// backOffAttempt :827 and recordBatch :1058 at W 6cece6d2, :848 and :1079 at B 222d669e, :849 and
 // :1080 at H). Delay is Backoff{Base: BaseDelay, Cap: MaxDelay}.Ceiling, one second doubled per
 // attempt up to five minutes with no jitter (retry/retry.go:20, :24 and :34-35 at all three), so
 // both bounds are that one wait.
@@ -14655,7 +14655,7 @@ func identifierEditNoticeDueOwn(image map[string]any, settings map[string]string
 // later until already recorded (githubapp/ratelimit/ratelimit.go:116-118 at W 6cece6d2,
 // :127-129 at B 222d669e and H), so an until the window moved is that now() plus the wait; the
 // wait is Retry-After's whole seconds (at W rateLimitWait's serverwait.Read,
-// githubapp/deliveries.go:449 and internal/serverwait/serverwait.go:57; at B and H
+// githubapp/deliveries.go:449 and internal/serverwait/serverwait.go:55; at B and H
 // githubrate.ClassifyLimit's LimitWait, githubrate/limits.go:62-73, from
 // githubapp/deliveries.go:226). The clock rule holds updated_at inside its side's window. An until
 // the window left as it found it compares as any column does.
@@ -14891,7 +14891,7 @@ func (c *identifierEffectContext) bindTransactionValues(root, table string, lBef
 // 195-199 at W, :200-204 at B and H) writes the issue's created_at as seconds since the epoch,
 // extract(epoch from created_at), a time on the database's clock, then its embeddings row's id and
 // xmin, then issueSource (embedqueue/coverage.go:191 at W, :190 at B and H, the migration's :257
-// at W, :260 at B and H): the spec version's id and xmin, the embedding's content hash and the
+// at W, :262 at B and H): the spec version's id and xmin, the embedding's content hash and the
 // title, which may hold a colon. Each id and xmin is '-' where there is no row.
 type identifierCoverageInputs struct {
 	createdAt, embeddingID, embeddingXmin, specID, specXmin, contentHash, title string
