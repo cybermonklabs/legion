@@ -89,8 +89,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   a retry after a lost answer advances nothing twice, and a retry with another report is refused (`HANDOFF_RETRY_CHANGED`).
 
 - The plan is the issue's `plan.md`.
-  It may hold several tasks, but one task needs every other task, directly or through the tasks it needs, and only that task's work merges.
-  Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
+  The plan may name tasks and their parts, with at most one top-level task that no task needs and at most one task that merges.
+  A task can name a sub-owner for its inline parts or bind a child issue's workflow with `issue`; a binding without `owner` uses the child's architect.
+  Tasks written under a binding belong to the declaring plan, not to the bound plan.
+  The daemon writes bindings in the same transaction as the plan version and refuses a plan whose workflow events wait on each other in a cycle.
   A tester, reviewer or acceptance step reads a pull request, so in a task with an implementer it comes after the implementer's step, whose pull request it reads.
   A task with no implementer must need other tasks and have no step of the type implementation: Legion opens its pull request, and its steps' work attests the work of the tasks it needs.
   Each task with a step of the type implementation needs a step that attests its work, a testing or review step but acceptance after its last implementation step, or such a step of a task with none of that type that needs it: the engine moves a task to done once every step that attests it passed, which holds nothing where no step attests it, so the workflow refuses a new or newly unattested task when it records a version, against the plan in force under the fact lock, and takes one the plan in force holds unchanged, logging each (`compareVersion`, `plan.Unattested`, `plan.UnattestedSince`, events `plan_refused_unattested` and `plan_would_refuse`).

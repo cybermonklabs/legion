@@ -5,9 +5,8 @@ import (
 	"testing"
 )
 
-// The control keeps the staged binding refusal: it rejects the bound owner and fails to
-// tell the ownerless task which role it must supply.
-func TestQualifiedWorkflowBindingsRequireASubOwner(t *testing.T) {
+// The control keeps the staged binding refusal, so the plan cannot use its child's architect.
+func TestQualifiedWorkflowBindingsUseTheChildsArchitectByDefault(t *testing.T) {
 	t.Parallel()
 	const document = "dispatch://ACME-1/artifact/plan-md"
 	blocks := []Block{{ID: "child", Type: TaskBlockType, Text: "Use the child workflow.", Attributes: map[string]string{"issue": "dispatch://ACME-2"}}}
@@ -18,15 +17,29 @@ func TestQualifiedWorkflowBindingsRequireASubOwner(t *testing.T) {
 	if len(read.Tasks) != 1 || read.Tasks[0].IssueRef != "dispatch://ACME-2" {
 		t.Fatalf("qualified task = %+v", read.Tasks)
 	}
-	refused := Supported(read, Deployment{})
-	want := Refusal{Task: "child", Reason: "task child binds workflow dispatch://ACME-2 but names no owner; a bound workflow needs a sub-owner."}
-	if len(refused) != 1 || refused[0] != want {
-		t.Fatalf("Supported without owner = %+v, want %+v", refused, want)
+	child := read.Tasks[0]
+	if got := child.SubWorkflowChild(); got != "ACME-2" {
+		t.Errorf("SubWorkflowChild = %q, want ACME-2", got)
 	}
-	blocks[0].Attributes["owner"] = "architect"
+	if got := child.SubOwnerRole(); got != "architect" {
+		t.Errorf("SubOwnerRole = %q, want architect", got)
+	}
+	if got := StepsOf(child, DefaultSteps()); len(got) != 0 {
+		t.Errorf("StepsOf the bound workflow = %+v, want no local steps", got)
+	}
+	if got := Merging(read.Tasks); !slices.Equal(got, []string{"child"}) {
+		t.Errorf("Merging = %q, want [child]", got)
+	}
+	if got := Refusals(read, builtin); len(got) != 0 {
+		t.Fatalf("Refusals without an explicit owner = %+v, want none", got)
+	}
+	blocks[0].Attributes["owner"] = "planner"
 	bound, err := FromBlocks("plan-1", document, 1, blocks)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got := bound.Tasks[0].SubOwnerRole(); got != "planner" {
+		t.Errorf("SubOwnerRole with an explicit role = %q, want planner", got)
 	}
 	if got := Refusals(bound, builtin); len(got) != 0 {
 		t.Fatalf("Refusals with an owner = %+v, want none", got)
@@ -62,15 +75,42 @@ func TestQualifiedWorkflowBindingsRequireASubOwner(t *testing.T) {
 	}
 }
 
-// The control permits inline parts for any owner task, so the local plan could start work
-// that only the bound child's plan can define.
-func TestABoundWorkflowCannotDefineInlineParts(t *testing.T) {
+// The control keeps the inline-part refusal. It rejects this plan instead of
+// running f1 in the parent's plan with only its declared needs.
+func TestTasksUnderABoundWorkflowStayInTheParentsPlan(t *testing.T) {
 	t.Parallel()
-	f := under("f", "", "architect")
-	f.Attributes["issue"] = "dispatch://ACME-2"
-	p := planOf(t, 1, f, under("f1", "f", ""))
-	want := Refusal{Task: "f1", Reason: "task f1 is an inline part of task f, which binds workflow dispatch://ACME-2; the bound workflow defines its own parts."}
-	if got := Refusals(p, builtin); len(got) != 1 || got[0] != want {
-		t.Fatalf("Refusals = %+v, want %+v", got, want)
+	for _, tc := range []struct {
+		name, owner string
+		before      bool
+	}{
+		{"before a binding with its default owner", "", true},
+		{"after a binding with an explicit owner", "architect", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := Block{ID: "f", Type: TaskBlockType, Attributes: map[string]string{"issue": "dispatch://ACME-2"}}
+			if tc.owner != "" {
+				f.Attributes["owner"] = tc.owner
+			}
+			part := withParent(stepsNeeding("f1", "implementer reviewer"), "f")
+			var needs []string
+			if tc.before {
+				f.Attributes["needs"] = needWord("f1")
+			} else {
+				part.Attributes["needs"] = needWord("f")
+				needs = []string{"f"}
+			}
+			p := planOf(t, 1, f, part, stepsNeeding("h", "implementer reviewer acceptance:owner", "f", "f1"))
+			if got := Refusals(p, builtin); len(got) != 0 {
+				t.Fatalf("Refusals = %+v, want none", got)
+			}
+			if len(p.Tasks) != 3 || len(p.Elements) != 0 {
+				t.Fatalf("tasks = %+v, elements = %+v; want three tasks and no elements", p.Tasks, p.Elements)
+			}
+			got := p.Tasks[1]
+			if got.ID != "f1" || got.PartOf != "" || got.ParentRef != needWord("f") ||
+				got.SubWorkflowChild() != "" || !slices.Equal(got.Needs, needs) {
+				t.Fatalf("nested block = %+v, want an ordinary task f1 with parent reference to f and needs %q", got, needs)
+			}
+		})
 	}
 }

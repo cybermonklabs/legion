@@ -428,14 +428,12 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	return written, nil
 }
 
-// subWorkflowRows is each sub-workflow fact's version declares: a task that names a sub-owner and
-// the child issue whose workflow it binds (plan.Task.SubWorkflowChild).
 func subWorkflowRows(fact intake.PlanGiven) []record.SubWorkflow {
 	var bindings []record.SubWorkflow
 	for _, task := range fact.Plan.Tasks {
 		if child := task.SubWorkflowChild(); child != "" {
 			bindings = append(bindings, record.SubWorkflow{Child: child, Issue: fact.Issue, Generation: fact.Generation,
-				Task: task.ID, Owner: task.Owner})
+				Task: task.ID, Owner: task.SubOwnerRole()})
 		}
 	}
 	return bindings

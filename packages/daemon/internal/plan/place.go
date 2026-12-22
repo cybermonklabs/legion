@@ -27,10 +27,9 @@ type Place struct {
 // stands directly under, by its id, as FromBlocks reads it (ParentOf); a block with no entry
 // stands under no block. A task block whose parent is no task block of blocks is a task at the
 // top: no parent, a typed block that is no task block, or an id no block holds, which FromBlocks
-// keeps for Validate. A task block under a task with a sub-owner (`owner`) is a part of that task,
-// and one under a task with no sub-owner is an element of it. A task block under an element is an
-// element of that element's task. So a part of a part with a sub-owner is a part of it, at any
-// depth.
+// keeps for Validate. A task under a bound workflow stays at the top level because its
+// work belongs to this plan, not the bound child's plan. A task under an inline
+// sub-owner becomes a part; one under an ordinary task or element becomes an element.
 //
 // It errs where task blocks stand under each other in a cycle, which gives none of them a place,
 // naming them from the first in the document's order, and where a task block stands under itself.
@@ -76,6 +75,8 @@ func Places(blocks []Block, parents map[string]string) (map[string]Place, error)
 			switch upper := placeOf(above.ID); {
 			case upper.Kind == PlaceElement:
 				place = Place{Kind: PlaceElement, Task: upper.Task}
+			case above.Attributes["issue"] != "":
+				place = Place{Kind: PlaceTop}
 			case above.Attributes["owner"] != "":
 				place = Place{Kind: PlacePart, Task: above.ID}
 			default:

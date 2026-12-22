@@ -350,18 +350,6 @@ func TestSupportedRefusesWhatThisReleaseDoesNotCarryOut(t *testing.T) {
 	}
 }
 
-// The control keeps the blanket owner refusal, which does not tell the author to remove steps or owner.
-func TestSubOwnerTaskWithStepsIsRefused(t *testing.T) {
-	t.Parallel()
-	f := under("f", "", "architect")
-	f.Attributes["steps"] = "implementer reviewer acceptance:owner"
-	p := planOf(t, 1, f)
-	want := []Refusal{{Task: "f", Reason: "task f names both steps and owner; a task with a sub-owner has no steps."}}
-	if got := Refusals(p, builtin); !reflect.DeepEqual(got, want) {
-		t.Fatalf("Refusals = %+v, want %+v", got, want)
-	}
-}
-
 // The control omits the owner role lookup, so Validate takes a task whose owner cannot start.
 func TestSubOwnerRoleMustBeDefined(t *testing.T) {
 	t.Parallel()

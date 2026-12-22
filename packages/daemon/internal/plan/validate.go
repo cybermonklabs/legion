@@ -102,9 +102,6 @@ type cause int
 const (
 	manySinks cause = iota
 	manyMerges
-	stepsAndOwner
-	issueWithoutOwner
-	boundPart
 	acceptanceNoKey
 	stepKey
 	roleTwice
@@ -141,9 +138,6 @@ const (
 var causeWords = [causes]string{
 	manySinks:              "plans of more than one task that no task needs",
 	manyMerges:             "plans in which more than one task merges",
-	stepsAndOwner:          "tasks that name both steps and owner",
-	issueWithoutOwner:      "tasks that bind another issue's workflow without an owner",
-	boundPart:              "inline parts of tasks that bind another issue's workflow",
 	acceptanceNoKey:        "steps that name acceptance with no key",
 	stepKey:                "steps that name a key this release does not take",
 	roleTwice:              "roles a task names at two steps",
@@ -884,36 +878,11 @@ func Supported(p Plan, d Deployment) []Refusal {
 		})
 	}
 	roles := RolesOf(p, d)
-	bound := map[string]string{}
 	for _, task := range p.Tasks {
-		if task.IssueRef != "" {
-			bound[task.ID] = task.IssueRef
+		if !task.NamesSteps() {
+			continue
 		}
-	}
-	for _, task := range p.Tasks {
-		taskReasons(task, bound[task.PartOf], roles, &found)
+		stepReasons(task, roles, &found)
 	}
 	return found.refusals()
-}
-
-func taskReasons(t Task, parentIssue string, roles map[string]RoleDef, found *reasons) {
-	if t.Owner != "" && t.NamesSteps() {
-		found.add(stepsAndOwner, t.ID, func() string {
-			return fmt.Sprintf("task %s names both steps and owner; a task with a sub-owner has no steps.", t.ID)
-		})
-	}
-	if t.IssueRef != "" && t.Owner == "" {
-		found.add(issueWithoutOwner, t.ID, func() string {
-			return fmt.Sprintf("task %s binds workflow %s but names no owner; a bound workflow needs a sub-owner.", t.ID, quoted(t.IssueRef))
-		})
-	}
-	if parentIssue != "" {
-		found.add(boundPart, t.ID, func() string {
-			return fmt.Sprintf("task %s is an inline part of task %s, which binds workflow %s; the bound workflow defines its own parts.",
-				t.ID, t.PartOf, quoted(parentIssue))
-		})
-	}
-	if t.NamesSteps() {
-		stepReasons(t, roles, found)
-	}
 }

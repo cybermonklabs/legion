@@ -1,11 +1,5 @@
 package plan
 
-// validate_steps.go holds the rules a plan's steps are checked by: Validate's check of the keys of
-// one join (joinKeyReasons), the attestation of each implementation task (unattestedTasks, read by
-// Unattested and UnattestedSince), Supported's causes in the steps of a task (stepReasons, entered
-// through taskReasons, with the roles that read the implementer's pull request, readsPullRequest),
-// and the roles whose steps this release runs together (runsTogether, RolesThatRunTogether).
-
 import (
 	"fmt"
 	"maps"
@@ -67,7 +61,7 @@ func lastDeclaredImplementation(task Task, roles map[string]RoleDef) int {
 }
 
 func implementsWithDefaults(task Task, last int) bool {
-	return last >= 0 || !task.NamesSteps() && task.Owner == ""
+	return last >= 0 || !task.NamesSteps() && task.SubOwnerRole() == ""
 }
 
 // unattestedTask is a task of a plan whose work no step attests: at is its index in the plan's

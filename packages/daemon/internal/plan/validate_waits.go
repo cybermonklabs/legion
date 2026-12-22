@@ -102,7 +102,7 @@ func newWaitGraph(tasks []Task, roles map[string]RoleDef, partsOnly bool) (waitG
 		if parent, ok := at[task.PartOf]; task.PartOf != "" && ok {
 			p := line[parent]
 			g.waits(w.start, p.start)
-			if tasks[parent].Owner != "" {
+			if ownerTask := tasks[parent]; !ownerTask.NamesSteps() && ownerTask.SubOwnerRole() != "" {
 				g.waits(p.pass, w.done)
 			}
 			g.waits(w.buildReports, p.buildReports)

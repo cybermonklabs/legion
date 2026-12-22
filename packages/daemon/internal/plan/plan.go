@@ -632,26 +632,30 @@ func DefaultSteps() []Step {
 	return slices.Clone(defaultSteps)
 }
 
-// StepsOf is the steps task t runs: its own when its block names any, the project's defaults
-// when it names neither steps nor a sub-owner, and none for the task of a sub-owner, whose
-// work is its parts. The answer is t's or defaults' own slice, which the caller does not change.
+// StepsOf uses the named steps first. With no named steps, a sub-owner's work runs
+// through the parts or the bound child, not through the project's default steps.
 func StepsOf(t Task, defaults []Step) []Step {
 	if t.NamesSteps() {
 		return t.Steps
 	}
-	if t.Owner == "" {
+	if t.SubOwnerRole() == "" {
 		return defaults
 	}
 	return nil
 }
 
-// SubWorkflowChild is the key of the child issue whose workflow t binds as its sub-workflow: the
-// issue its `issue` names, where t also names a sub-owner, and "" for any other task.
+// SubWorkflowChild is the issue whose existing workflow the task binds, or "" for no binding.
 func (t Task) SubWorkflowChild() string {
-	if t.Owner == "" {
-		return ""
-	}
 	return issueOf(t.IssueRef)
+}
+
+// SubOwnerRole is the declared role, or the bound child's own architect when the
+// binding leaves the role implicit. An ordinary task has no sub-owner.
+func (t Task) SubOwnerRole() string {
+	if t.Owner == "" && t.IssueRef != "" {
+		return string(claim.RoleArchitect)
+	}
+	return t.Owner
 }
 
 // WriterOf is the writer of task in p, who alone changes it: "" for a task of the top level,
