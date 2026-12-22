@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+# gazelle:build_tags odatrace
+
 go_library(
     name = "session",
     srcs = [
@@ -98,6 +100,9 @@ go_test(
     # Its inner keeps no args, so session_stale_bound_ten_runs_test (go_test_part's shared) runs
     # this one race binary with its own args, compiled and linked once.
     shared_inner = True,  # keep
+    # forced-order.sh's run of this package compiles its tests (go_srcs of
+    # //packages/envoy/scripts:forced_order_linked_go_srcs).
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",

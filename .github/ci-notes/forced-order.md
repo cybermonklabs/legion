@@ -4,7 +4,7 @@
 
 Five targets of `packages/envoy/scripts/BUILD.bazel` run the forced-order proofs, which a test leg of `.github/workflows/ci.yaml` runs wherever a change reaches them ([graph selection](ci-job-targets.md#graph-selection-and-partitioning)): the three below run the envoy module's, and `forced_order_daemon_test` and `forced_order_intake_test` the daemon module's.
 `forced_order_test` runs the refusal harness.
-`forced_order_linked_test` runs `forced-order.sh` on `./internal/testnats/hooktest/`, `./internal/bus/`, `./internal/forcedorder/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/` against the nats-server version the workspace links, v2.15.4, which the clustered hub runs.
+`forced_order_linked_test` runs `forced-order.sh` on `./internal/testnats/hooktest/`, `./internal/bus/`, `./internal/forcedorder/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/`, `./internal/topology/`, `./internal/session/`, `./internal/store/` and `./internal/testnats/` against the nats-server version the workspace links, v2.15.4, which the clustered hub runs.
 `forced_order_v2_10_29_test` runs hooktest and `./consumernames/` against v2.10.29.
 That server writes a consumer's state file in place, so a read during the write can find the file empty or cut short.
 Every reader of the file in these runs reads it again until it is whole (`testnats.AwaitConsumerStored`, `forcedorder.StoredState` and hooktest's `state`), so the target runs beside the others: a busy machine only makes such a reader read again.
@@ -39,7 +39,7 @@ Both targets run in the sandbox on a copy of their declared sources.
 They use the declared Go SDK, jq and module proxy, with Go caches of their own.
 
 Each of the five targets runs go test under a 10-minute timeout: its `GO_TEST_TIMEOUT`, or the script's default.
-Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
+Every row of `internal/bus` but the replicated-write races (`testnats.Cluster.HoldRace`), and every row of `consumernames`, runs on one copy, an R1 cluster and R3.
 `internal/bus`, the longest package, took 175 to 197 s in four-CPU build Jobs, and 411 to 436 s at `main` in a Job of the same size; it took 409 s on the server the workspace then linked, v2.15.1, and 392 s on v2.15.3 in run 48123142241 (job 147684657931).
 Two waits made most of that time, and both now end on the server's own fact.
 
@@ -66,8 +66,11 @@ CI's job service initialization, tool and cache setup, service checks and Bazel 
 ## The clusters' stores, and the room they need
 
 On the linked server, v2.15.4, a cluster the rig starts keeps its members' JetStream stores under `/dev/shm` (`forcedorder.Start`, `testnats.StartClusterOnMemoryFilesystem`); a lone server, and a cluster on v2.10.29, keep theirs on the disk.
+The rows that hold a replicated write's stores (`testnats.Cluster.HoldRace`, `testnats.Cluster.HoldStores`) start theirs there too (`testnats.StartClusterOnMemoryFilesystem`).
 A Raft member syncs each term and vote to its store before it sends a vote request or grants a vote, so an election waits on that store's disk, and v2.15.4's new cluster needs every member's vote for its first meta leader.
 A node under write-back can hold such an election past a row's deadline: in four-CPU build Jobs with a writer on the tests' disk, where a 64-byte synchronous-write probe took up to 15.6 s, `internal/bus`'s two restart rows failed 5 of 6 Jobs with the stores on the disk and 0 of 10 with them in memory.
 
 The three packages' rows held at most 1.44 MB in `/dev/shm` at once, read every 200 ms over a whole run of `internal/bus`, `consumernames` and `cmd/listener`.
+The rows that race a replicated write held at most 74 KiB there each, and one package's rows at most 103 KiB, read the same way (`du -sk /dev/shm`, which counted a sparse file's whole size in that pod, so a reading is an upper bound).
+A start on a memory filesystem requires 16 MiB free there (`testnats.memoryStoreRoom`) and fails by name, naming the bytes free, with less: a full `/dev/shm` would otherwise fail JetStream's store writes and leave the start to wait out the test's give-up.
 A build Job's container gets 64 MiB there with no size of its own, and a test leg runs on the runner itself, `ubuntu-24.04` or `ubuntu-24.04-arm` with no `container:`, where `/dev/shm` is the runner's.

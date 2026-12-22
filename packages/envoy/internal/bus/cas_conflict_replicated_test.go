@@ -1,3 +1,5 @@
+//go:build odatrace
+
 package bus
 
 import (
@@ -25,9 +27,12 @@ var replicatedConflict = &nats.APIError{ErrorCode: nats.JSErrCodeStreamWrongLast
 // Purge at its revision (nats.LastRevision). nats.ErrKeyExists matches 10071 alone, so it misses the
 // Delete and the Purge, which nats.go v1.55.0 names nats.ErrKeyRevisionMismatch; nats.go wraps a
 // Create's 10164 in nats.ErrKeyExists itself, and this package's Update wraps its own (Update).
-func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.T) {
-	t.Parallel()
-	cluster := testnats.StartCluster(t, 3)
+func TestForcedOrderAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.T) {
+	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
+	// CompareAndSwap that refuses a second test hooking the server at once, and holds each race's
+	// rewrite at every member's store of it (testnats.Cluster.HoldRace).
+	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
+	hooks := testnats.Hook(t)
 	conn, js := memberJetStream(t, cluster, 0)
 	const bucket = "envoy_replicated_conflict_test"
 	opened, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
@@ -36,8 +41,8 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 	}
 	cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
 	// A Create that lost reads the key back to tell a deleted key from one that is there, and that
-	// read can go to a copy behind a route. The race thaws the routes once the leader has answered
-	// the write (testnats.HeldRace.Lose), so the read is answered then and waits as any read does.
+	// read can go to any copy. The race holds no route (testnats.HeldRace), so the read is answered
+	// as any read is, and waits as any read does.
 	rowJS, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
@@ -74,7 +79,7 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 			// takes it (testnats.PutFixture), and not through kv: sent once just after the move of the
 			// leader, a put can draw no answer at all.
 			revision := testnats.PutFixture(t, row.key, opened.WatchHandle(), row.key, []byte("v"))
-			err := cluster.HoldRace(t, "KV_"+bucket, "$KV."+bucket+"."+row.key).Lose(t, 1, func() error {
+			err := cluster.HoldRace(t, hooks, "KV_"+bucket, "$KV."+bucket+"."+row.key).Lose(t, 1, func() error {
 				return row.write(row.key, revision)
 			})
 			if !errors.Is(err, replicatedConflict) {
@@ -103,12 +108,13 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 //
 // Only the write at the marker's revision must lose the race, so the hold stands for it alone: the
 // Create goes through a proxy to member 0 that keeps that write back (testnats.Proxy.Withhold)
-// until the hold stands. The hold keeps the cluster's routes frozen until the leader has answered
-// the write it races (testnats.HeldRace.Lose), and they must not stay frozen while the first
-// write's answer and the read reach the client.
-func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *testing.T) {
-	t.Parallel()
-	cluster := testnats.StartCluster(t, 3)
+// until the hold stands.
+func TestForcedOrderACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *testing.T) {
+	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
+	// CompareAndSwap that refuses a second test hooking the server at once, and holds the race's
+	// rewrite at every member's store of it (testnats.Cluster.HoldRace).
+	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
+	hooks := testnats.Hook(t)
 	conn, js := memberJetStream(t, cluster, 0)
 	const bucket = "envoy_replicated_marker_test"
 	opened, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
@@ -153,7 +159,7 @@ func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *t
 		created <- err
 	}()
 	testwait.Receive(t, "the Create's write at the delete marker's revision to reach the proxy", again.Held())
-	err = cluster.HoldRace(t, "KV_"+bucket, subject).Lose(t, 1, func() error {
+	err = cluster.HoldRace(t, hooks, "KV_"+bucket, subject).Lose(t, 1, func() error {
 		again.Release()
 		return <-created
 	})
@@ -182,25 +188,17 @@ func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *t
 	}
 }
 
-// IsCASConflict answers for nothing but a lost conditional write: no error, a key that is not
-// there, a stream that is not there, and a request nobody answered are no conflicts.
-func TestIsCASConflictAnswersNoOtherError(t *testing.T) {
-	t.Parallel()
-	for _, err := range []error{nil, nats.ErrKeyNotFound, nats.ErrStreamNotFound, nats.ErrTimeout, errors.New("nats: no responders available for request")} {
-		if IsCASConflict(err) {
-			t.Errorf("IsCASConflict(%v) = true, want false", err)
-		}
-	}
-}
-
 // A cursor write over a sequence that loses to a write of its subject still being replicated, on a
 // stream of three copies, is ErrCursorMoved: the leader answers it 10164, not the 10071 a stream of
 // one copy answers, and a lost cursor is a lost cursor whichever it answers. Only 10071 was
 // ErrCursorMoved, so a kept role drain that lost its cursor to another listener's write on a
 // replicated stream read the loss as a failed write.
-func TestACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
-	t.Parallel()
-	cluster := testnats.StartCluster(t, 3)
+func TestForcedOrderACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
+	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
+	// CompareAndSwap that refuses a second test hooking the server at once, and holds the race's
+	// rewrite at every member's store of it (testnats.Cluster.HoldRace).
+	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
+	hooks := testnats.Hook(t)
 	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, WithReplicas(3), acknowledgementsUntilTheGiveUp(t))...)
 	if err != nil {
 		t.Fatalf("start on member %s: %v", cluster.Name(0), err)
@@ -215,7 +213,7 @@ func TestACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
 		return client.PublishCursorAt(ctx, subject, data, 0)
 	}, ErrCursorMoved)
 
-	err = cluster.HoldRace(t, Stream, subject).Lose(t, 1, func() error {
+	err = cluster.HoldRace(t, hooks, Stream, subject).Lose(t, 1, func() error {
 		_, err := client.PublishCursorAt(ctx, subject, []byte(`{"kept":2}`), first)
 		return err
 	})
@@ -230,9 +228,12 @@ func TestACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
 // A takeover record write over a sequence that loses to a write of its subject still being
 // replicated, on a stream of three copies, is ErrTakeoverRecordMoved: the leader answers it 10164,
 // not the 10071 a stream of one copy answers, and a lost race is a lost race whichever it answers.
-func TestATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved(t *testing.T) {
-	// Not parallel: routes frozen past the 4 s election timeout let a follower campaign.
-	cluster := testnats.StartCluster(t, 3)
+func TestForcedOrderATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved(t *testing.T) {
+	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
+	// CompareAndSwap that refuses a second test hooking the server at once, and holds the race's
+	// rewrite at every member's store of it (testnats.Cluster.HoldRace).
+	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
+	hooks := testnats.Hook(t)
 	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, WithReplicas(3), acknowledgementsUntilTheGiveUp(t))...)
 	if err != nil {
 		t.Fatalf("start on member %s: %v", cluster.Name(0), err)
@@ -252,7 +253,7 @@ func TestATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved(t *testing.T) {
 
 	read := StoredTakeoverRecord{Subject: subject, Sequence: first, Record: record}
 	record.Next = 2
-	err = cluster.HoldRace(t, Stream, subject).Lose(t, 1, func() error {
+	err = cluster.HoldRace(t, hooks, Stream, subject).Lose(t, 1, func() error {
 		_, err := client.WriteTakeoverRecordAt(ctx, read, record)
 		return err
 	})

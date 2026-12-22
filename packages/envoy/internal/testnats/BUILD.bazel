@@ -35,6 +35,7 @@ go_library(
         "procnet.go",
         "proxy.go",
         "relay.go",
+        "replicated_stream.go",
         "replicating_write.go",
         "reply_hold.go",
         "responsetimer.go",
@@ -169,6 +170,7 @@ go_test(
         "image_test.go",
         "image_url_test.go",
         "loopback_test.go",
+        "memory_room_linux_test.go",
         "nats_test.go",
         "past_give_up_test.go",
         "proxy_test.go",
@@ -199,6 +201,9 @@ go_test(
     deadline = 1800,  # keep
     embed = [":testnats"],
     race = "on",  # keep
+    # forced-order.sh's run of this package compiles its tests (go_srcs of
+    # //packages/envoy/scripts:forced_order_linked_go_srcs).
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/envoy/internal/testwait",
         "@com_github_docker_docker//api/types/container",

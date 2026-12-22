@@ -391,6 +391,29 @@ func pullsGetOnlyDeliveries(t *testing.T, consumers *SessionConsumers) {
 	consumers.pullExpires = 2 * consumers.pullHeartbeat
 }
 
+// requirePullGetsOnlyDeliveries requires the request pull sent to wait at the server, and its idle
+// heartbeat to come, no sooner than the test binary's deadline (pullsGetOnlyDeliveries), for a row
+// whose count of what the pull holds would pass on a status as on a delivery: only then does the
+// server send the pull no status while the row runs. It reads the request as the pull sent it.
+// Under -timeout 0 no deadline is set, and it requires nothing.
+func requirePullGetsOnlyDeliveries(t *testing.T, pull *SessionPull) {
+	t.Helper()
+	deadline, bounded := t.Deadline()
+	if !bounded {
+		return
+	}
+	var request struct {
+		Expires   time.Duration `json:"expires"`
+		Heartbeat time.Duration `json:"idle_heartbeat"`
+	}
+	if err := json.Unmarshal(pull.request, &request); err != nil {
+		t.Fatalf("decode the pull's request %s: %v", pull.request, err)
+	}
+	if left := time.Until(deadline); request.Expires < left || request.Heartbeat < left {
+		t.Fatalf("the pull's request carries an expiry of %s and an idle heartbeat of %s, so the server can send it a status within the %s left to the test binary's deadline", request.Expires, request.Heartbeat, left)
+	}
+}
+
 // consumerInfo reads the info of sessionID's consumer. Its read waits until the test's deadline
 // (rowWait), whatever request wait the client was built with: a read with no deadline of its
 // own waits the client's confirmedWait, which is the bus's 10 s on a client built without one. A

@@ -667,11 +667,14 @@ exports_files(
 # envoy's run on the linked server takes the hooks' own tests (hooktest), the session consumers'
 # rows (internal/bus), the forced-order rig's own rows (internal/forcedorder), the naming
 # protocol's rows (consumernames), the listener durable's (cmd/listener), the Legion intake's
-# (internal/dispatch/legion) and the consumer remake's row (internal/topology), under the
-# 10-minute GO_TEST_TIMEOUT the target sets (env). Most of internal/bus's rows, and two of
-# consumernames', run on one copy, an R1 cluster and R3. Each package's timeout runs from that
-# package's own start. Bazel's deadline also includes compilation, so it can stop a late-starting
-# package before Go prints a timeout dump; .github/ci-notes/forced-order.md records the timing.
+# (internal/dispatch/legion), the consumer remake's row (internal/topology), and the rows that hold
+# a write still being replicated at every copy's store, at the hooked server's stream.apply
+# (testnats.Cluster.HoldRace and HoldStores: internal/bus, cmd/listener, internal/session,
+# internal/store, and internal/testnats's own row), under the 10-minute GO_TEST_TIMEOUT the target
+# sets (env). Most of internal/bus's rows, and two of consumernames', run on one copy, an R1 cluster
+# and R3. Each package's timeout runs from that package's own start. Bazel's deadline also includes
+# compilation, so it can stop a late-starting package before Go prints a timeout dump;
+# .github/ci-notes/forced-order.md records the timing.
 # The v2.10.29 run takes hooktest and consumernames alone: the session consumers and the listener
 # refuse 2.10.29 (natsversion.Refusal), and cmd/listener's row also holds the hooked server where
 # a stream update has re-armed its purge of remembered duplicate ids and not stored the new window
@@ -772,6 +775,9 @@ with_tools_test(
         "./cmd/listener/",
         "./internal/dispatch/legion/",
         "./internal/topology/",
+        "./internal/session/",
+        "./internal/store/",
+        "./internal/testnats/",
     ],
     data = [
         "forced-order.sh",
@@ -783,6 +789,8 @@ with_tools_test(
         "//packages/envoy/internal/bus:all_files",
         "//packages/envoy/internal/dispatch/legion:all_files",
         "//packages/envoy/internal/forcedorder:all_files",
+        "//packages/envoy/internal/session:all_files",
+        "//packages/envoy/internal/store:all_files",
         "//packages/envoy/internal/testnats:all_files",
         "//packages/envoy/internal/testnats/hooktest:all_files",
         "//packages/envoy/internal/topology:all_files",
@@ -859,6 +867,9 @@ go_srcs(
     deps = [
         "//packages/envoy/internal/dispatch/legion:legion_test",
         "//packages/envoy/internal/forcedorder:forcedorder_test",
+        "//packages/envoy/internal/session:session_test",
+        "//packages/envoy/internal/store:store_test",
+        "//packages/envoy/internal/testnats:testnats_test",
         "//packages/envoy/internal/topology:topology_test",
     ],
 )

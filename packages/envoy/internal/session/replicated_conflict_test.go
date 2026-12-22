@@ -1,3 +1,5 @@
+//go:build odatrace
+
 package session
 
 import (
@@ -13,12 +15,11 @@ import (
 )
 
 // openReplicatedRegistry opens a registry whose bucket holds three copies on a cluster of three,
-// on a connection to member 0, and has member 0 lead the bucket, so a write the registry sends
-// reaches the leader without a route (testnats.Cluster.RaceKeyValue). The connection is a
-// fixture's (bustest.Connect), so the open creates the bucket, since no listener creates one.
+// on a connection to member 0, and has member 0 lead the bucket. The connection is a fixture's
+// (bustest.Connect), so the open creates the bucket, since no listener creates one.
 func openReplicatedRegistry(t *testing.T) (*testnats.Cluster, *SessionRegistry) {
 	t.Helper()
-	cluster := testnats.StartCluster(t, 3)
+	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
 	conn := bustest.Connect(t, cluster.Servers[0].URL())
 	t.Cleanup(conn.Close)
 	reg, err := OpenSessionRegistry(t.Context(), conn, WithSessionReplicas(3), WithSessionTTL(10*time.Second))
@@ -41,9 +42,12 @@ func openReplicatedRegistry(t *testing.T) (*testnats.Cluster, *SessionRegistry) 
 // nats.ErrKeyExists does not match. DeleteIf runs its read and its delete once more and deletes the
 // entry, and the gone-session reaper keeps the registration and reports no error. Before, both
 // answered the loss as a failure of the bucket.
-func TestASessionDeleteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
-	t.Parallel()
+func TestForcedOrderASessionDeleteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
+	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
+	// CompareAndSwap that refuses a second test hooking the server at once, and holds each race's
+	// rewrite at every member's store of it (testnats.Cluster.RaceKeyValue).
 	cluster, reg := openReplicatedRegistry(t)
+	hooks := testnats.Hook(t)
 	const instanceID = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"
 	// Any copy may answer a read, and the leader answers a write once a quorum holds it, so each
 	// read of what a write left waits until every copy holds it.
@@ -53,7 +57,7 @@ func TestASessionDeleteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		const sessionID = "ses_replicated_delete_if"
 		putForInstanceDelete(t, reg, sessionID, instanceID)
 		replicated(t)
-		race := cluster.RaceKeyValue(t, reg.watcher.KV().Legacy(), 1)
+		race := cluster.RaceKeyValue(t, hooks, reg.watcher.KV().Legacy(), 1)
 		useKV(t, reg, race)
 
 		outcome, err := reg.DeleteIf(context.Background(), sessionID, DeleteConditions{ClientInstanceID: instanceID})
@@ -80,7 +84,7 @@ func TestASessionDeleteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the registration: %v", err)
 		}
-		race := cluster.RaceKeyValue(t, reg.watcher.KV().Legacy(), 1)
+		race := cluster.RaceKeyValue(t, hooks, reg.watcher.KV().Legacy(), 1)
 		useKV(t, reg, race)
 
 		deleted, err := reg.deleteGone(context.Background(), goneCandidate{sessionID: sessionID, revision: entry.Revision()}, nil)

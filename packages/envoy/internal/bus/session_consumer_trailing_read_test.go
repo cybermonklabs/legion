@@ -196,7 +196,7 @@ func TestACreateAtAStartPastOnlyATrailingReadStartsThere(t *testing.T) {
 // next create would hand the session again every message it acked.
 func TestADeleteRecordsAFloorPastOnlyATrailingRead(t *testing.T) {
 	t.Parallel()
-	owner, consumers, _ := sessionConsumersLogging(t)
+	owner, consumers, _ := sessionConsumersLogging(t, acknowledgementsUntilTheGiveUp(t))
 	ctx := testwait.Context(t)
 	const session = "ses_trailing_delete"
 	stored := storeThree(t, owner, consumers, session)

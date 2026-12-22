@@ -32,7 +32,8 @@ func StartOnMemoryFilesystem(t testing.TB) (*Server, string) {
 // first leader needs every member's vote in one term (raft.go runAsCandidate, processVoteRequest):
 // a disk whose sync takes seconds can split that vote term after term. On a memory filesystem the
 // sync waits on no disk. Before it starts a member it fails the test when /dev/shm is no memory
-// filesystem (requireMemoryFilesystem): it never falls back to a store on disk.
+// filesystem, or has too little room free (requireMemoryFilesystem): it never falls back to a
+// store on disk.
 func StartClusterOnMemoryFilesystem(t testing.TB, n int) *Cluster {
 	t.Helper()
 	requireMemoryFilesystem(t, memoryRoot)
@@ -50,11 +51,21 @@ func (l FileStoreLimit) StartClusterWithCalloutOnMemoryFilesystem(t testing.TB, 
 	return l.startClusterWithCallout(t, memoryRoot, n, keys, static...)
 }
 
+// memoryStoreRoom is the room a start on a memory filesystem requires free there: several times
+// what a three-member cluster's stores hold at once (.github/ci-notes/forced-order.md, "The
+// clusters' stores, and the room they need"). A full /dev/shm fails JetStream's store writes, and a
+// start would then wait for a JetStream that never answers until the test's give-up.
+const memoryStoreRoom = 16 << 20
+
 // requireMemoryFilesystem fails t, naming path and what it found there, unless path is on a
-// memory filesystem, tmpfs or ramfs (memoryFilesystem).
+// memory filesystem, tmpfs or ramfs (memoryFilesystem), with at least memoryStoreRoom bytes free
+// (memoryRoom).
 func requireMemoryFilesystem(t testing.TB, path string) {
 	t.Helper()
 	if err := memoryFilesystem(path); err != nil {
 		t.Fatalf("testnats: a server whose store is in memory needs a memory filesystem at %s, and %s %v", path, path, err)
+	}
+	if err := memoryRoom(path, memoryStoreRoom); err != nil {
+		t.Fatalf("testnats: a server whose store is in memory needs %d bytes free at %s (memoryStoreRoom), and %s %v", memoryStoreRoom, path, path, err)
 	}
 }
