@@ -122,10 +122,10 @@ harness_main() {
   fetch_source "$WARNING_COMMIT" /work/warning
   source /work/head/scripts/e2e/lib/go-tests-passed.sh
   say "building the warning release W and the head H"
-  go -C /work/warning/packages/envoy build \
+  go -C /work/warning/packages/envoy build -tags testhooks \
     -ldflags "-X main.buildCommit=$WARNING_COMMIT -X github.com/sjawhar/envoy/internal/buildversion.commit=$WARNING_COMMIT" \
     -o /work/bin-w ./cmd/dispatch > /work/out/w-build.log 2>&1
-  go -C /work/head/packages/envoy build \
+  go -C /work/head/packages/envoy build -tags testhooks \
     -ldflags "-X main.buildCommit=$HEAD_COMMIT -X github.com/sjawhar/envoy/internal/buildversion.commit=$HEAD_COMMIT" \
     -o /work/bin-h ./cmd/dispatch > /work/out/h-build.log 2>&1
   go version -m /work/bin-w > /work/out/w-go-version-m.txt
@@ -134,7 +134,7 @@ harness_main() {
   if [ "$FILL_PASS" = forced-retention ]; then
     say "fetching and building B $BASE_COMMIT, whose display tree retention the image's is held to"
     fetch_source "$BASE_COMMIT" /work/base
-    go -C /work/base/packages/envoy build \
+    go -C /work/base/packages/envoy build -tags testhooks \
       -ldflags "-X main.buildCommit=$BASE_COMMIT -X github.com/sjawhar/envoy/internal/buildversion.commit=$BASE_COMMIT" \
       -o /work/bin-b ./cmd/dispatch > /work/out/b-build.log 2>&1
     go version -m /work/bin-b > /work/out/b-go-version-m.txt
@@ -277,14 +277,15 @@ rehearse() {
   say "rehearsal: building B, the listeners of B and W, the pre-first-stage seed, the issuer and the test binary"
   build() {
     local tree=$1 commit=$2 out=$3 pkg=$4
-    go -C "$tree/packages/envoy" build \
+    shift 4
+    go -C "$tree/packages/envoy" build "$@" \
       -ldflags "-X main.buildCommit=$commit -X github.com/sjawhar/envoy/internal/buildversion.commit=$commit" \
       -o "$out" "$pkg" > "/work/out/build-${out##*/}.log" 2>&1
   }
-  build /work/base "$BASE_COMMIT" /work/bin-b ./cmd/dispatch
+  build /work/base "$BASE_COMMIT" /work/bin-b ./cmd/dispatch -tags testhooks
   build /work/base "$BASE_COMMIT" /work/bin-b-listener ./cmd/listener
   build /work/warning "$WARNING_COMMIT" /work/bin-w-listener ./cmd/listener
-  build /work/prestage "$PRESTAGE_COMMIT" /work/bin-prestage ./cmd/dispatch
+  build /work/prestage "$PRESTAGE_COMMIT" /work/bin-prestage ./cmd/dispatch -tags testhooks
   go -C /work/head/packages/envoy build -o /work/bin-issuer ./cmd/dev-oidc-issuer > /work/out/build-issuer.log 2>&1
   # The nil-Envoy claim cases' API-host harness, built unchanged from each role's own tree as the
   # main harness's prepare_apihost builds it, then removed from the tree.
@@ -295,7 +296,7 @@ rehearse() {
     fi
     pkg=$(mktemp -d "$tree/packages/envoy/cmd/apihost-harness-XXXXXXXX")
     cp "$src" "$pkg/main.go"
-    build "$tree" "$commit" "$out" "./cmd/${pkg##*/}"
+    build "$tree" "$commit" "$out" "./cmd/${pkg##*/}" -tags testhooks
     rm -rf "$pkg"
     sha256sum "$src" > "$out.harness-source.sha256"
   }

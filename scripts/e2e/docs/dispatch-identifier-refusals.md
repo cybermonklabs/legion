@@ -636,7 +636,7 @@ A command of `legion-remote-test.sh` given `--store-key <key>` reads the same na
 - `LEGION_TEST_PG_DSN` — required loopback PostgreSQL server checked through [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh).
 
 - `DISPATCH_BIN`, `DISPATCH_COMMIT`, `DISPATCH_CLI`, `LISTENER_BIN`, `APIHOST_BIN` — head `H` (or production `P`) binaries, CLI, and separately labelled nil-Envoy API-host harness executable.
-  When omitted, the wrapper builds `envoy-dispatch`, `envoy-listener`, and the per-revision API-host harness from the checkout stamped with `main.buildCommit` and `internal/buildversion.commit`.
+  When omitted, the wrapper builds `envoy-dispatch`, `envoy-listener`, and the per-revision API-host harness from the checkout stamped with `main.buildCommit` and `internal/buildversion.commit`, the server and the API-host harness with `-tags testhooks`, as every launcher of a Dispatch server for a test builds it.
   The API-host harness is labelled as an API-host harness against the named revision, never `cmd/dispatch` or a serving image.
 
 - `BASE_BIN`, `BASE_COMMIT`, `BASE_CLI`, `BASE_LISTENER_BIN`, `BASE_APIHOST_BIN` — exact incorporated main control `B` (including its per-revision API-host harness).

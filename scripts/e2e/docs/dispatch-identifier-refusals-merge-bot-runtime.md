@@ -13,7 +13,7 @@ DISPATCH_TEST_DATABASE_URL=postgres://<user>@<host>:<port>/<database>?sslmode=di
 ```
 
 `H` is the checkout that holds the script.
-The run installs its packages (`bun install --frozen-lockfile`), builds `B`'s `./cmd/dispatch` from `--base-root` with `B`'s commit stamped (`-X main.buildCommit`), runs `go vet` on `H`'s `./cmd/dispatch` with and without the `e2e` tag, and builds that package's test binary twice, once with the tag.
+The run installs its packages (`bun install --frozen-lockfile`), builds `B`'s `./cmd/dispatch` from `--base-root` with `-tags testhooks`, as every launcher of a Dispatch server for a test builds it, and `B`'s commit stamped (`-X main.buildCommit`), runs `go vet` on `H`'s `./cmd/dispatch` with and without the `e2e` tag, and builds that package's test binary twice, once with the tag.
 The test binaries run each case on `H`'s server unless `MERGE_BOT_RUNTIME_SERVER_BIN` names `B`'s.
 The builds go to a work directory under `TMPDIR`, which the run removes on any exit.
 

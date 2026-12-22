@@ -722,7 +722,7 @@ source_tree_of() {
 build_dispatch_bin() {
   local tree=$1 commit=$2 out=$3
   local ldflags="-X main.buildCommit=$commit -X github.com/sjawhar/envoy/internal/buildversion.commit=$commit"
-  go -C "$tree/packages/envoy" build -ldflags "$ldflags" -o "$out" ./cmd/dispatch ||
+  go -C "$tree/packages/envoy" build -tags testhooks -ldflags "$ldflags" -o "$out" ./cmd/dispatch ||
     fail "building ./cmd/dispatch from $commit failed"
 }
 
@@ -733,16 +733,18 @@ build_listener_bin() {
     fail "building ./cmd/listener from $commit failed"
 }
 
+# go_package_source_sha256 TREE PKG [EXCLUDE_DIR] [TAGS] hashes the files that go build -tags TAGS of
+# PKG compiles from TREE, so a server built with testhooks is hashed over the files that tag selects.
 go_package_source_sha256() {
-  local tree=$1 pkg_spec=$2 exclude_pkg_dir=${3:-}
-  python3 - "$tree" "$pkg_spec" "$exclude_pkg_dir" <<'PY'
+  local tree=$1 pkg_spec=$2 exclude_pkg_dir=${3:-} tags=${4:-}
+  python3 - "$tree" "$pkg_spec" "$exclude_pkg_dir" "$tags" <<'PY'
 import hashlib, os, subprocess, sys
 
-tree, pkg_spec, exclude_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+tree, pkg_spec, exclude_dir, tags = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 envoy_dir = os.path.join(tree, "packages", "envoy")
 fmt = "{{.Dir}}\t{{range .GoFiles}}{{.}} {{end}}\t{{range .CgoFiles}}{{.}} {{end}}\t{{range .EmbedFiles}}{{.}} {{end}}"
 out = subprocess.check_output(
-    ["go", "-C", envoy_dir, "list", "-deps", "-f", fmt, pkg_spec],
+    ["go", "-C", envoy_dir, "list", "-deps"] + (["-tags", tags] if tags else []) + ["-f", fmt, pkg_spec],
     text=True,
 )
 exclude_real = os.path.realpath(exclude_dir) if exclude_dir else ""
@@ -819,10 +821,10 @@ prepare_apihost() {
     rm -rf "$pkg_dir"
     fail "copying API-host harness source into $pkg_dir failed"
   }
-  prepared_apihost_src_sha=$(go_package_source_sha256 "$tree" "./cmd/$pkg_name" "$pkg_dir") || rc=$?
+  prepared_apihost_src_sha=$(go_package_source_sha256 "$tree" "./cmd/$pkg_name" "$pkg_dir" testhooks) || rc=$?
   if [ "$rc" -eq 0 ] && [ "$do_build" = "1" ]; then
     ldflags="-X main.buildCommit=$commit -X github.com/sjawhar/envoy/internal/buildversion.commit=$commit"
-    go -C "$tree/packages/envoy" build -ldflags "$ldflags" -o "$out" "./cmd/$pkg_name" || rc=$?
+    go -C "$tree/packages/envoy" build -tags testhooks -ldflags "$ldflags" -o "$out" "./cmd/$pkg_name" || rc=$?
   fi
   rm -rf "$pkg_dir"
   [ "$rc" -eq 0 ] || fail "preparing API-host harness against revision $commit failed"
@@ -986,7 +988,7 @@ if [ "$mode" = "complete" ] || [ "$mode" = "production" ]; then
   prestage_tree_id=$resolved_tree_id
   source_tree_of prestage-seed "$prestage_seed_commit" "$prestage_tree"
   prestage_src_dir=$source_tree_dir
-  prestage_src_sha=$(go_package_source_sha256 "$prestage_tree" "./cmd/dispatch") ||
+  prestage_src_sha=$(go_package_source_sha256 "$prestage_tree" "./cmd/dispatch" "" testhooks) ||
     fail "hashing ./cmd/dispatch source at $prestage_seed_commit failed"
   if [ -z "$prestage_seed_bin" ]; then
     prestage_seed_bin="$work/bin/envoy-dispatch-prestage-seed"
@@ -1091,13 +1093,13 @@ elif [ "$mode" = "complete" ]; then
 fi
 
 if [ "$mode" = "complete" ] || [ "$mode" = "production" ]; then
-  historical_base_seed_src_sha=$(go_package_source_sha256 "$historical_base_seed_tree" "./cmd/dispatch") ||
+  historical_base_seed_src_sha=$(go_package_source_sha256 "$historical_base_seed_tree" "./cmd/dispatch" "" testhooks) ||
     fail "hashing ./cmd/dispatch source at $historical_base_seed_commit failed"
   historical_base_seed_listener_src_sha=$(go_package_source_sha256 "$historical_base_seed_tree" "./cmd/listener") ||
     fail "hashing ./cmd/listener source at $historical_base_seed_commit failed"
   historical_base_seed_rev=$(apihost_version_m_revision "$historical_base_seed_bin")
   historical_base_seed_listener_rev=$(apihost_version_m_revision "$historical_base_seed_listener_bin")
-  historical_warning_seed_src_sha=$(go_package_source_sha256 "$historical_warning_seed_tree" "./cmd/dispatch") ||
+  historical_warning_seed_src_sha=$(go_package_source_sha256 "$historical_warning_seed_tree" "./cmd/dispatch" "" testhooks) ||
     fail "hashing ./cmd/dispatch source at $historical_warning_seed_commit failed"
   historical_warning_seed_listener_src_sha=$(go_package_source_sha256 "$historical_warning_seed_tree" "./cmd/listener") ||
     fail "hashing ./cmd/listener source at $historical_warning_seed_commit failed"
