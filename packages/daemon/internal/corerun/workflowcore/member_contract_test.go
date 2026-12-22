@@ -351,12 +351,14 @@ func TestAStaleJoinedLeadWaitDoesNotGiveItsAgentToTheSibling(t *testing.T) {
 func TestAStaleJoinedReportDoesNotReoweTheLeadsAgent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, agent, refusal string
-		wait, solo, reowe    bool
+		name, agent, refusal            string
+		wait, solo, taken, blank, reowe bool
 	}{
 		{name: "shared", agent: "planner", refusal: "HANDOFF_STALE_ENTRY"},
 		{name: "already waiting", agent: "planner", refusal: "HANDOFF_STALE_ENTRY", wait: true},
 		{name: "unjoined", agent: "planner", refusal: "HANDOFF_NOT_CURRENT_PHASE", solo: true},
+		{name: "already reported", agent: "implementer", refusal: "HANDOFF_STALE_ENTRY", taken: true},
+		{name: "unnamed historical agent", refusal: "HANDOFF_STALE_ENTRY", blank: true},
 		{name: "distinct", agent: "implementer", refusal: "HANDOFF_STALE_ENTRY", reowe: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -377,7 +379,7 @@ func TestAStaleJoinedReportDoesNotReoweTheLeadsAgent(t *testing.T) {
 					return err
 				}
 				key := "k"
-				if tc.reowe {
+				if tc.reowe || tc.taken || tc.blank {
 					key = "other"
 				}
 				if _, err := tx.Exec(ctx, `update plan_steps set together = true, agent_key = $2, agent = $3
@@ -410,6 +412,11 @@ func TestAStaleJoinedReportDoesNotReoweTheLeadsAgent(t *testing.T) {
 					return err
 				})
 			}
+			if tc.taken {
+				r.write(func(ctx context.Context, tx pgx.Tx) error {
+					return record.NewStore().SetJoinReports(ctx, tx, issueKey, 7, "a", []int{2}, 0)
+				})
+			}
 			report := workflow.Report{Key: "stale-implementer", Claim: implementer, Role: workflow.Implementer, Task: "a",
 				Generation: 7, Serving: 7, Entry: 1, Commit: "old", Body: `{"head":"old"}`, Record: "rec-old", Version: 1, Session: "ses-implementer"}
 			event := workflow.NewReport(0, report)
@@ -421,6 +428,15 @@ func TestAStaleJoinedReportDoesNotReoweTheLeadsAgent(t *testing.T) {
 			if !found || site.Entry.Entry != 2 || site.Entry.Place != 2 || !leadRuns || len(before.Owed) != 0 {
 				t.Fatalf("load did not give the live lead and historical entry 2: report site = %+v, open runs = %+v, owes = %+v",
 					site, before.OpenRuns, before.Owed)
+			}
+			memberRow := slices.IndexFunc(before.RunningAgents, func(o workflow.AgentOccupant) bool {
+				return o.Task == "a" && o.Place == 2
+			})
+			if (memberRow >= 0) != (!tc.wait && !tc.solo && !tc.taken) {
+				t.Fatalf("the load gave an unexpected member row: %+v", before.RunningAgents)
+			}
+			if memberRow >= 0 && (before.RunningAgents[memberRow].ClaimAgent == "") != tc.blank {
+				t.Fatalf("the load gave an unexpected claim agent: %+v", before.RunningAgents[memberRow])
 			}
 			if tc.wait != slices.ContainsFunc(before.AgentWaiters, func(w workflow.AgentWaiter) bool {
 				return w.Task == "a" && w.Place == 2 && w.Generation == 7 && w.Episode != 0 && w.Claim == implementer &&

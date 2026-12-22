@@ -1,4 +1,5 @@
 import Cores.Workflow.ProofsAttest
+import Cores.Workflow.Rows.Frame
 
 /-!
 # What a return of failed inputs does to the tasks: `returnAttested`'s `returnInputs`
@@ -464,11 +465,21 @@ theorem WriteShape.enterMembers {st : Stepping} {k : Nat} {t : Task} (u : Task) 
 theorem WriteShape.enterGroup (q : Stepping) (u : Task) (mb : Bool) (c : Handoff) (reason : String)
     (ended : Notice) (hu : isStepPlace u u.«at» = true) :
     WriteShape q (Workflow.enterGroup q u mb c reason ended) (taskIndex q.s.tasks u.id).1 u := by
+  let k := (taskIndex q.s.tasks u.id).1
+  let B := endGroupEntryRuns q u ((groupOf u).getLastD u.«at»)
+  let W := { u with groupTaken := [], groupReturnTo := 0 }
+  have h := Rows.endGroupEntryRuns_frame q u ((groupOf u).getLastD u.«at»)
+  have ht : B.s.tasks = q.s.tasks := congrArg (·.s.tasks) h.stepping
+  have hB : WriteShape q B k u :=
+    ⟨congrArg (·.s.applied) h.stepping, congrArg (·.s.movedAt) h.stepping, Or.inl ht, h.append⟩
+  have hW : WriteShape q { B with s.tasks := putTask B.s.tasks k W } k u :=
+    WriteShape.replace _ hB rfl rfl rfl rfl rfl rfl
+  have hk : (taskIndex B.s.tasks u.id).1 = k := by rw [ht]
   unfold Workflow.enterGroup
   dsimp only
-  refine WriteShape.enterMembers _ mb c reason _ _ _
-    (WriteShape.mootAgentTask _ _ (WriteShape.put _ rfl rfl rfl rfl rfl rfl))
-    (fun p hp => mem_groupOf_isStepPlace (t := { u with groupTaken := [], groupReturnTo := 0 }) hu hp)
+  rw [hk]
+  exact WriteShape.enterMembers _ mb c reason _ _ _
+    (WriteShape.mootAgentTask _ _ hW) (fun p hp => mem_groupOf_isStepPlace (t := u) hu hp)
 
 /-- `q` kept the task at `k` to `t`'s id, place and line, so does any state written from it. -/
 theorem WriteShape.getD {st q : Stepping} {k : Nat} {t : Task} (h : WriteShape st q k t)
@@ -594,12 +605,15 @@ theorem mootOwed_attests (q : Stepping) (m : Owed → Bool) (by_ : Core.Withdraw
     (mootOwed q m by_).s.attests = q.s.attests := by
   simp only [mootOwed_eq]
 
+theorem forgetRunningAgent_attests (q : Stepping) (task : String) :
+    (forgetRunningAgent q task).s.attests = q.s.attests := by
+  obtain ⟨ra, h⟩ := forgetRunningAgent_eq q task
+  rw [h]
+
 theorem takeMerge_attests (q : Stepping) (t : Task) (step : LineStep) (claim : String) (ended : Notice) :
     (takeMerge q t step claim ended).s.attests = q.s.attests := by
   unfold takeMerge
-  simp only [Id.run_bind, Id.run_pure]
-  repeat' split
-  all_goals simp only [emit_attests, tellEnded_attests]
+  simp only [Id.run_bind, Id.run_pure, emit_attests, tellEnded_attests, forgetRunningAgent_attests]
 
 theorem holdsStart_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r : String) (ended : Notice) :
     (holdsStart st t mb c r ended).2.s.attests = st.s.attests := by
@@ -609,11 +623,6 @@ theorem holdsStart_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) 
   all_goals first
     | rfl
     | simp only [Id.run_pure, emit_attests, tellEnded_attests]
-
-theorem forgetRunningAgent_attests (q : Stepping) (task : String) :
-    (forgetRunningAgent q task).s.attests = q.s.attests := by
-  obtain ⟨ra, h⟩ := forgetRunningAgent_eq q task
-  rw [h]
 
 theorem rememberRunningAgent_attests (q : Stepping) (u : Task) (step : LineStep) (claim : String) :
     (rememberRunningAgent q u step claim).s.attests = q.s.attests := by
@@ -679,6 +688,7 @@ theorem enterGroup_attests (q : Stepping) (u : Task) (mb : Bool) (c : Handoff) (
   unfold enterGroup
   dsimp only
   rw [enterMembers_attests, mootAgentTask_attests]
+  exact Rows.endGroupEntryRuns_attests _ _ _
 
 set_option backward.split false in
 theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
@@ -935,10 +945,13 @@ theorem returnInputStep_context (st : Stepping) (t : Task) (row : Row) (carried 
       ctx (rememberRunningAgent q u sp claim) = ctx q := by
     obtain ⟨_, h⟩ := rememberRunningAgent_eq q u sp claim
     rw [h]
+  have forgetK (q : Stepping) (task : String) : ctx (forgetRunningAgent q task) = ctx q := by
+    obtain ⟨_, h⟩ := forgetRunningAgent_eq q task
+    rw [h]
   have mergeK (q : Stepping) (u : Task) (sp : LineStep) (claim : String) (n : Notice) :
       ctx (takeMerge q u sp claim n) = ctx q := by
     unfold takeMerge
-    simp only [Id.run_pure, Id.run_bind, emitK, tellK, mkK]
+    simp only [Id.run_pure, Id.run_bind, emitK, tellK, forgetK, mkK]
   have readyK (q : Stepping) (u : Task) (sp : LineStep) (claim : String) (mb : Bool) (c : Handoff)
       (reason : String) (n : Notice) (fa : Bool) (failed : FailedInput) :
       ctx (enterReady q u sp claim mb c reason n fa failed) = ctx q := by
@@ -972,6 +985,10 @@ theorem returnInputStep_context (st : Stepping) (t : Task) (row : Row) (carried 
     unfold enterGroup
     dsimp only
     rw [membersK, taskK]
+    change ctx (endGroupEntryRuns q u ((groupOf u).getLastD u.«at»)) = ctx q
+    let f := Rows.endGroupEntryRuns_frame q u ((groupOf u).getLastD u.«at»)
+    refine (congrArg ctx f.stepping).trans ?_
+    rfl
   have holdsK (q : Stepping) (u : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
       ctx (holdsStart q u mb c reason n).2 = ctx q := by
     unfold holdsStart holdRetro awaitChildren

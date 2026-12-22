@@ -264,7 +264,7 @@ func (st *stepping) releaseHeldRetro() {
 			st.holdRetro(ti, t, hold, Notice{})
 			continue
 		}
-		t.State = TaskRunning
+		t.State, t.Wait = TaskRunning, ""
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		st.s.MovedAt = st.at
 		st.enter(t, false, lastReport(st.s, t), "", Notice{})

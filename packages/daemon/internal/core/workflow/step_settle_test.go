@@ -33,6 +33,38 @@ func TestStepSettle(t *testing.T) {
 	}
 }
 
+func TestReleasingAHeldRetroStartsWithoutItsOldWait(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, wait string }{
+		{name: "held with an old attestation wait", wait: WaitAttestation},
+		{name: "held with no old wait"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			in := State{Issue: issueKey, Generation: 3, LastEffect: 1, RunningAgentsKnown: true,
+				Tasks: []Task{{ID: "a", At: 2, State: TaskHeldForChildren, Wait: tc.wait, Line: []LineStep{
+					{Phase: Implementing, Role: Implementer, Claim: cImplementer, Agent: "x", Implements: true},
+					{Phase: Retro, Role: Implementer, Claim: cImplementer, Agent: "x"},
+				}}},
+			}
+			out, effects := Step(in, NewSettle(300))
+			if a := out.Tasks[0]; a.State != TaskRunning || a.At != 2 {
+				t.Fatalf("released task is %s at %d, want running at retro place 2", a.State, a.At)
+			}
+			if len(effects) != 2 || effects[0].Kind != EffectOweTask || effects[0].Owe.Task != "a" ||
+				effects[0].Owe.Place != 2 || effects[1].Kind != EffectOpen {
+				t.Fatalf("release emitted %s, want the retro's owed start and its open obligation", encoded(effects))
+			}
+			if row := (AgentOccupant{Task: "a", Place: 2, Agent: "x", ClaimAgent: cImplementer}); !slices.Equal(out.RunningAgents, []AgentOccupant{row}) {
+				t.Fatalf("running agents after release = %+v, want %+v", out.RunningAgents, row)
+			}
+			if wait := out.Tasks[0].Wait; wait != "" {
+				t.Errorf("released retro is running but keeps wait %q", wait)
+			}
+		})
+	}
+}
+
 // A settle decides the loaded issue's own runs, retro and joins, and never another issue's: each run
 // it ends is one OpenRuns holds, each task an effect of it names is one of the issue's own, each
 // obligation it opens, closes or withdraws is the issue's, it adds no run to OpenRuns, and the facts

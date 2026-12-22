@@ -172,4 +172,61 @@ info: 'Workflow.Witnesses.MergedGateUnloaded.RealEvents.pull_request_serial' dep
 -/
 #guard_msgs in #print axioms RealEvents.pull_request_serial
 
+namespace HeldTake
+
+private def merge : LineStep := { (default : LineStep) with
+  role := Merger, phase := Merging, claim := "m" }
+
+private def task : Task := { (default : Task) with
+  id := "a", «at» := 1, line := [merge], state := TaskRunning, wait := WaitAgent
+  pullState := PullRequestMerged }
+
+private def waiter : AgentWaiter := { (default : AgentWaiter) with
+  task := "a", place := 1, role := Merger, claim := "m", claimAgent := "m", episode := 1, generation := 3
+  start := { (default : Owe) with task := "a", place := 1, role := Merger, phase := Merging, claim := "m" } }
+
+private def own : AgentOccupant :=
+  { task := "a", place := 1, agent := "", claimAgent := "m", childrenHeld := false }
+
+private def other : AgentOccupant :=
+  { task := "b", place := 1, agent := "", claimAgent := "x", childrenHeld := false }
+
+private def input (closeHeld : Bool) : State := { (default : State) with
+  issue := "L-7", generation := 3, lastEffect := 1, tasks := [task], agentWaiters := [waiter]
+  runningAgentsKnown := true, runningAgents := [own, other], closeHeld }
+
+/-- Taking the already-merged work clears only its own occupant, even when started from an agent wait. -/
+theorem held_take_witness :
+    let s := input false
+    let out := agentAvailable s 200 s.generation none
+    invalidAgentWait s waiter = "" ∧ agentWaitReady s 0 = true ∧
+      out.2.map (·.kind) = [EffectClose, EffectTakeMerge] ∧
+      (out.1.tasks.getD 0 default).state = TaskVerifying ∧ out.1.runningAgents = [other] ∧
+      out.1.runningAgents ≠ s.runningAgents := by
+  decide +kernel
+
+/-- A close hold prevents the take. The ordinary owed start keeps an occupant at the task's own place. -/
+theorem untaken_control :
+    let s := input true
+    let out := agentAvailable s 200 s.generation none
+    out.2.map (·.kind) = [EffectClose, EffectOweTask, EffectOpen, EffectTellCloseHolds] ∧
+      (out.1.tasks.getD 0 default).state = TaskRunning ∧
+      out.1.runningAgents.any (fun a => a.task == task.id && a.place == task.«at») = true := by
+  decide +kernel
+
+/--
+info: 'Workflow.Witnesses.MergedGateUnloaded.HeldTake.held_take_witness' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms held_take_witness
+/--
+info: 'Workflow.Witnesses.MergedGateUnloaded.HeldTake.untaken_control' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms untaken_control
+
+end HeldTake
+
 end Workflow.Witnesses.MergedGateUnloaded

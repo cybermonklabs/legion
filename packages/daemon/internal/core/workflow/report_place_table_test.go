@@ -3,6 +3,7 @@ package workflow
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -386,6 +387,9 @@ func TestReportsOfAJoinedMemberWhoseStartWaits(t *testing.T) {
 				Line: []LineStep{{Phase: StepPhase, Role: "next", Claim: rpNextZ, Agent: otherAgent}}})
 			start.RunningAgentsKnown = true
 			start.RunningAgents = []AgentOccupant{{Task: "z", Place: 1, Agent: otherAgent, ClaimAgent: rpNextZ}}
+			if !tc.held {
+				start.RunningAgents = append([]AgentOccupant{{Task: "a", Place: place, Agent: "checker", ClaimAgent: rpNext}}, start.RunningAgents...)
+			}
 			start.LastEffect = 1
 			if tc.held {
 				start.AgentWaiters = []AgentWaiter{{
@@ -393,6 +397,29 @@ func TestReportsOfAJoinedMemberWhoseStartWaits(t *testing.T) {
 					Agent: "checker", ClaimAgent: rpNext, Since: 150, Episode: 1,
 					Start: Owe{Claim: rpNext, Task: "a", Place: place, Role: "next", Phase: StepPhase},
 				}}
+			}
+
+			if tc.busy && !tc.held {
+				t.Run("blank historical run claim", func(t *testing.T) {
+					blank := with(start, func(s *State) {
+						s.Runs = slices.Clone(s.Runs)
+						s.Runs[1].Claim = ""
+					})
+					r := olReport("stale", rpNext, "next", "a", oldEntry, VerdictPass, "next on a", 0)
+					_, effects := Step(blank, NewReport(200, r))
+					if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != "HANDOFF_STALE_ENTRY" {
+						t.Fatalf("blank historical claim let the stale report re-owe a busy agent: %s", encoded(effects))
+					}
+				})
+			}
+			if !tc.busy && !tc.held {
+				t.Run("blank report claim", func(t *testing.T) {
+					r := olReport("stale", "", "next", "a", oldEntry, VerdictPass, "next on a", 0)
+					_, effects := Step(start, NewReport(200, r))
+					if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != "HANDOFF_STALE_ENTRY" {
+						t.Fatalf("stale report tried to re-owe to an empty claim: %s", encoded(effects))
+					}
+				})
 			}
 			refusedAlone := func(t *testing.T, got State, effects []Effect, code string) {
 				t.Helper()

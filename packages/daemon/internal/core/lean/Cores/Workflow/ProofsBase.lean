@@ -1355,11 +1355,14 @@ def staleOwe (s : State) (r : Report) : Owe :=
     phase := (stepAt (Case.task s r) (Case.entry s r).place).1.phase, entry := (Case.entry s r).entry,
     movedBack := (Case.entry s r).movedBack }
 
-/-- Rule 8c re-owes a live entry only if its place is free. For a member, its sibling must not hold the agent. -/
+/-- Rule 8c re-owes a live entry only if its place is free. A joined member also needs its own recorded claim and
+an agent not held by a sibling. -/
 def staleReoweAllowed (s : State) (g : Option GroupTake) (r : Report) : Bool :=
   let t := Case.task s r
   let entry := Case.entry s r
-  runsFreeAt s entry.task entry.place && (g.isNone || !memberBusy s t (stepAt t entry.place).1 entry.claim)
+  runsFreeAt s entry.task entry.place && (g.isNone || r.claim != "" && s.runningAgentsKnown &&
+    s.runningAgents.any (fun a => a.task == t.id && a.place == entry.place && !a.childrenHeld &&
+      a.claimAgent != "") && !memberBusy s t (stepAt t entry.place).1 r.claim)
 
 /-- Rule 8c on the stepping `reportOn` returns: re-owe when allowed, then refuse without changing its group. -/
 theorem reportOn_behind_fin {s : State} {t : Core.Time} {g : Option GroupTake} {r : Report}
@@ -1815,12 +1818,17 @@ def testerReport (entry : Int64) : Report :=
   { (default : Report) with
     key := "k", claim := "t", role := Tester, task := "a", generation := 1, serving := 1, entry, body := "{\"test\":1}" }
 
+private def lintReowable : State :=
+  { lintStanding [] with
+    runningAgentsKnown := true
+    runningAgents := [{ task := "a", place := 3, agent := "", claimAgent := "t", childrenHeld := false }] }
+
 /-- The tester's report of entry 1 is ahead of its run read at `a`'s place, where no tester runs (rule 8b); read at
 the tester's own place, where the tester runs, it is behind its run of entry 2 (rule 8c), and the run is owed to it
 again before the refusal: more than one effect. -/
 theorem ahead_member :
-    StaleEntryAhead (lintStanding []) (testerReport 1) ∧
-      (report (lintStanding []) 5 (testerReport 1)).2.map (·.kind) ≠ [EffectRefuse] := by
+    StaleEntryAhead lintReowable (testerReport 1) ∧
+      (report lintReowable 5 (testerReport 1)).2.map (·.kind) ≠ [EffectRefuse] := by
   decide +kernel
 
 /-- The tester's row of its run, completed before: the tester ran and reported. -/
