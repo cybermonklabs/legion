@@ -1791,3 +1791,111 @@ func TestARequestJoinedToASocketChecksIntrospectionGetsTheBrokersAnswer(t *testi
 		t.Fatalf("the socket check and the joined request sent %d introspections to the broker, want 1", got)
 	}
 }
+
+// A broker token's live socket whose check reads the verifier's kept answer before that answer's
+// end U and returns after it checks once more at once: the end it took has passed when it
+// returns, and the next check on the interval would find the answer gone with almost none of its
+// deadline (brokerTokenStillLive: U plus CredentialCheck) left for the broker. The checks fall
+// half a second off U's whole seconds: a request on the token half a second before the open
+// leaves the answer the upgrade reads, kept until U, so the checks fall at U - 0.5 s and
+// U + 0.5 s. The check at U - 0.5 s is held in its read of the verifier's clock
+// (verifierClock.hold), which answers U - 0.5 s once let go, while the fake moves to U. With the
+// clock still at U, that check and one more return, the second having asked the broker, whose
+// fresh answer moves the socket's kept end to U + 5 s, and the check after is armed at U + 1 s.
+//
+// Control: a wake at the kept end only while that end is still to come (until.After(now)) arms
+// the next check at U + 0.5 s, and the row gives up waiting for the fresh kept end.
+func TestABrokerSocketWhoseKeptAnswerEndsDuringACheckIsCheckedAtOnceOnce(t *testing.T) {
+	t.Parallel()
+	const check = time.Second
+	fake := clocktest.New(time.Now())
+	warmed := fake.Now()
+	rig := newDocumentSocketTokenRig(t, check, fake)
+	caller := newBrokerCaller(t)
+	const token = "a-token-whose-kept-answer-ends-during-a-check"
+	rig.broker.Says(token, liveNamedTokenAt(caller.jkt, warmed))
+	warm := httptest.NewRecorder()
+	rig.api.ServeHTTP(warm, caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+	if warm.Code != http.StatusOK {
+		t.Fatalf("the request that leaves the verifier's answer kept: status=%d body=%s, want 200", warm.Code, warm.Body.String())
+	}
+	kept := warmed.Add(ciphertoken.AffirmativeCacheTTL)
+	opened := warmed.Add(check / 2)
+	fake.Set(opened)
+	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(rig.server.URL, "http")+"/ws/live",
+		presentedHeaders(caller.presenting(t, http.MethodGet, "/ws/live", token, nil))).read()
+	socket := registeredLiveSocket(t, rig)
+	awaitSocketKeptEnd(t, socket, kept, "the kept end the upgrade read")
+	held := kept.Add(-check / 2)
+	socketChecksResolve(t, rig.served, rig.verifierClock, opened.Add(check), held, check)
+
+	release := rig.verifierClock.hold(t, held)
+	checked, asked, reads := rig.served.heartbeatChecks.Load(), rig.broker.Count(), rig.verifierClock.reads.Load()
+	fake.Set(held)
+	waitUntil(t, "the check half a second before the kept end to read the verifier's clock", func() bool {
+		return rig.verifierClock.reads.Load() > reads
+	})
+	fake.Set(kept)
+	release()
+	awaitSocketKeptEnd(t, socket, kept.Add(ciphertoken.AffirmativeCacheTTL), "the check at the kept end to take the broker's fresh answer")
+	if ended(socket.ctx.Done()) {
+		t.Fatalf("the live socket ended (%v) at its kept end, want it open on the broker's fresh answer", context.Cause(socket.ctx))
+	}
+	waitUntil(t, "the held check and the one at the kept end to return", func() bool {
+		return rig.served.heartbeatChecks.Load() >= checked+2
+	})
+	awaitArmedAt(t, fake, "the check one check after the kept end", kept.Add(check))
+	if got := rig.served.heartbeatChecks.Load() - checked; got != 2 {
+		t.Fatalf("%d checks returned with the clock at the kept end, want 2: the held one and one at once after it", got)
+	}
+	if got := rig.broker.Count() - asked; got != 1 {
+		t.Fatalf("the checks around the kept end sent %d introspections to the broker, want 1", got)
+	}
+	if !client.open() {
+		t.Fatalf("the page's live socket closed at its kept end: %v", client.err)
+	}
+}
+
+// A broker token's live socket whose kept end U no check refreshes is checked once at U and then
+// on its interval, never in a spin: a check that began at or after an end can only take it again.
+// The row stands in a check that counts its calls and leaves the kept end as the upgrade's
+// verification left it, set before the socket opens, and moves the server's clock to U and to
+// U + 1 s, each once that check has been armed (checkedThrough).
+//
+// Control: a wake at once at every kept end that has passed, whenever the check that found it
+// began, checks again at U each time a check there returns, and the calls climb at U.
+func TestABrokerSocketWhoseKeptEndNoCheckRefreshesIsCheckedOnceNotInASpin(t *testing.T) {
+	t.Parallel()
+	const check = time.Second
+	fake := clocktest.New(time.Now())
+	opened := fake.Now()
+	rig := newDocumentSocketTokenRig(t, check, fake)
+	var asked atomic.Int64
+	rig.served.brokerTokenCheck = func(*http.Request) error {
+		asked.Add(1)
+		return nil
+	}
+	caller := newBrokerCaller(t)
+	const token = "a-token-whose-kept-end-no-check-refreshes"
+	rig.broker.Says(token, liveNamedTokenAt(caller.jkt, opened))
+	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(rig.server.URL, "http")+"/ws/live",
+		presentedHeaders(caller.presenting(t, http.MethodGet, "/ws/live", token, nil))).read()
+	socket := registeredLiveSocket(t, rig)
+	kept := opened.Add(ciphertoken.AffirmativeCacheTTL)
+	awaitSocketKeptEnd(t, socket, kept, "the kept end the upgrade's verification left")
+	if at := checkedThrough(t, rig.served, fake, opened.Add(check), 4, check, 1); !at.Equal(kept) {
+		t.Fatalf("the check after the open's first four is armed for %s, want the kept end %s", at.Format(time.RFC3339Nano), kept.Format(time.RFC3339Nano))
+	}
+	before := asked.Load()
+	checkedThrough(t, rig.served, fake, kept, 1, check, 1)
+	if got := asked.Load() - before; got != 1 {
+		t.Fatalf("the socket's check was asked %d times with the clock at its kept end, want once", got)
+	}
+	checkedThrough(t, rig.served, fake, kept.Add(check), 1, check, 1)
+	if got := asked.Load() - before; got != 2 {
+		t.Fatalf("the socket's check was asked %d times from its kept end to one check after, want twice: once at each", got)
+	}
+	if !client.open() {
+		t.Fatalf("the page's live socket closed past its kept end: %v", client.err)
+	}
+}

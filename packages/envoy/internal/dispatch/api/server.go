@@ -1776,10 +1776,11 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // the same way, and the reopened upgrade asks the broker afresh. Such a socket's first check is
 // armed only once the upgrade's own verification has returned (brokerSocketKept.verified), at the
 // end of the kept answer that verification left or CredentialCheck after it returned, whichever
-// is first. A check armed before would join the introspection the upgrade waits on and, at its
-// deadline, cancel this context, the parent of the upgrade's own, so a slow broker would refuse
-// the upgrade the check was there to keep. The upgrade, a reopened one included, is admitted or
-// refused by its own verification alone, which waits for the broker as long as the
+// is first, and at once where that end has passed by then, whatever waited between
+// (wakeAtKeptEnd). A check armed before would join the introspection the upgrade waits on and,
+// at its deadline, cancel this context, the parent of the upgrade's own, so a slow broker would
+// refuse the upgrade the check was there to keep. The upgrade, a reopened one included, is
+// admitted or refused by its own verification alone, which waits for the broker as long as the
 // introspection's own bound allows (ciphertoken's introspectTimeout).
 //
 // For the same reason a live socket's first check, whatever its credential, is armed only once
@@ -1811,7 +1812,9 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 				case <-resolved:
 				}
 			}
-			var next time.Time
+			// For a broker token's socket (kept), next is when its next check falls, and
+			// checkedFrom when the check last taken began, the zero time before its first.
+			var next, checkedFrom time.Time
 			if kept != nil {
 				select {
 				case <-ctx.Done():
@@ -1829,13 +1832,24 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 				// Without waking at the kept answer's end, the check that finds it ended starts
 				// anywhere inside the CredentialCheck second before its deadline, so a sound
 				// socket would close for a reopen whenever the broker's answer took longer than
-				// what remained of that second. Each check that asks the broker leaves an end
-				// still to come; an end already past is one no check refreshed, as where a test
-				// replaces brokerTokenCheck, and it waits for the next check rather than re-arm
-				// the timer at once on every pass.
-				if until := kept.get(); !until.IsZero() && until.Before(next) && until.After(s.clock().Now()) {
+				// what remained of that second. An end that has already passed is checked at
+				// once when no check has begun since it: the socket's first check, whatever
+				// waited between the upgrade's verification and its resolution, and the check
+				// after one that began before the end and returned after it. An end at or before
+				// the last check's start is one that check took and did not refresh, as where a
+				// test replaces brokerTokenCheck, and it waits for the next check rather than
+				// re-arm the timer at once on every pass.
+				until := kept.get()
+				if until.IsZero() || !until.Before(next) {
+					return
+				}
+				switch now := s.clock().Now(); {
+				case until.After(now):
 					next = until
 					checks.ResetAt(until)
+				case until.After(checkedFrom):
+					next = now
+					checks.ResetAt(now)
 				}
 			}
 			wakeAtKeptEnd()
@@ -1854,7 +1868,8 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 					}
 				case <-checks.C():
 					if kept != nil {
-						next = s.clock().Now().Add(s.deps.CredentialCheck)
+						checkedFrom = s.clock().Now()
+						next = checkedFrom.Add(s.deps.CredentialCheck)
 					}
 					checks.Reset(s.deps.CredentialCheck)
 					// The check resolves the admission's credential from a detached copy of
