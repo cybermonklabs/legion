@@ -1073,11 +1073,8 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 			return intake.Result{}, err
 		}
 	}
-	// A merge holds no completion. It reaches the workflow core as its pull_request event in every
-	// phase (raisePullRequest), and the core alone judges whether it is the task's own and the task
-	// stands in implementing: then the implementer's completion held at the merged head applies, and
-	// one held at another head ends as the refusal it would have had at its own time, its implementer
-	// owed again with the words that name the merged head.
+	// The core settles a held implementation or ends a task's merge run when its own pull request
+	// merges into another issue's branch. The latter leaves the task at its merge step.
 	if err := e.raisePullRequest(ctx, tx, s, "merged", *pr, false, fact.MergedAt); err != nil {
 		return intake.Result{}, err
 	}

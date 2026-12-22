@@ -198,15 +198,19 @@ func (st *stepping) endOverRuns(starting *StartPlace) {
 		}
 		restarts := starting != nil && starting.Entry != 0 && r.Task == starting.Task && r.Place == starting.Place &&
 			r.Role == starting.Role && r.Entry == starting.Entry
-		if r.Entry > 0 && !restarts {
-			st.mootOwed(func(o Owed) bool { return o.Task == r.Task && o.Role == r.Role && o.Entry == r.Entry }, core.RunEnd)
-		}
-		st.emit(Effect{Kind: EffectEndStep, Step: StepRecord{Task: r.Task, Place: r.Place, Role: r.Role, Claim: r.Claim, Entry: r.Entry,
-			Result: ResultStopped, Generation: r.Generation}})
+		st.endOpenRun(r, !restarts)
 	}
 	if len(open) != len(st.s.OpenRuns) {
 		st.s.OpenRuns = open
 	}
+}
+
+func (st *stepping) endOpenRun(r OpenRun, withdrawStart bool) {
+	if withdrawStart && r.Entry > 0 {
+		st.mootOwed(func(o Owed) bool { return o.Task == r.Task && o.Role == r.Role && o.Entry == r.Entry }, core.RunEnd)
+	}
+	st.emit(Effect{Kind: EffectEndStep, Step: StepRecord{Task: r.Task, Place: r.Place, Role: r.Role, Claim: r.Claim, Entry: r.Entry,
+		Result: ResultStopped, Generation: r.Generation}})
 }
 
 // runOver is the end rule (the engine's runOver) of r, a run of the issue's own, where starting, nil

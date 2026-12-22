@@ -1,8 +1,15 @@
 package workflow
 
-import "github.com/sjawhar/legion/daemon/internal/core"
+import (
+	"slices"
 
-// pullRequestEvent resumes an implementation its completion left held: the completion was taken
+	"github.com/sjawhar/legion/daemon/internal/core"
+)
+
+// pullRequestEvent ends the merge run when a task's own pull request merges into another issue's
+// branch. The task still waits for a merge into its own base.
+//
+// It also resumes an implementation its completion left held: the completion was taken
 // while the record held no pull request it moves on (none, or one open at another head than its
 // commit; a completion on a pull request closed without merging, or merged at another head, is
 // refused, attestationOf), so only a pull request that reaches the completion's commit and applies
@@ -19,10 +26,20 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	st := &stepping{s: s, at: at}
 	st.s.PullRequest = p.PullRequest
 	ti, found := taskIndex(s.Tasks, p.Task)
-	if !found || standing(s.Tasks[ti]) != Implementing {
+	if !found {
 		return st.s, nil
 	}
 	t := s.Tasks[ti]
+	pr := p.PullRequest
+	if pr.State == PullRequestMerged && pr.MergedIntoIssueBase {
+		if place, stands := stepStanding(t); stands && t.Line[place-1].Phase == Merging {
+			st.endExternalMergeRun(t, t.Line[place-1].Role)
+			return st.s, st.effects
+		}
+	}
+	if standing(t) != Implementing {
+		return st.s, nil
+	}
 	// A passed task holds no completion, on main or not: its own pull request's event moves nothing
 	// and tells nothing (record.PhaseAt reads a passed task as done, so main's engine never raised it).
 	if stepsPassed(t) {
@@ -35,7 +52,6 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	if row.Commit == "" && row.Record == "" {
 		return st.s, nil
 	}
-	pr := p.PullRequest
 	switch {
 	// A pull request that can change no more holds no completion: one closed without merging, or
 	// merged at another head, ends the hold as the refusal the completion would have had then. Where
@@ -66,6 +82,16 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 		st.tellPullRequestAtAnotherHead(t, row.Commit, pr)
 	}
 	return st.s, st.effects
+}
+
+func (st *stepping) endExternalMergeRun(t Task, role string) {
+	for i, r := range st.s.OpenRuns {
+		if r.Generation == st.s.Generation && r.Task == t.ID && r.Place == t.At && r.Role == role {
+			st.endOpenRun(r, true)
+			st.s.OpenRuns = slices.Concat(st.s.OpenRuns[:i], st.s.OpenRuns[i+1:])
+			return
+		}
+	}
 }
 
 // endHold ends the hold of the task at ti, not on main, whose held completion's pull request can

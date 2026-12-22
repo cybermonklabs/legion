@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -104,5 +105,42 @@ func TestAPullRequestEventMovesATaskOnlyOnItsOwnStepsRow(t *testing.T) {
 	if a := got.Tasks[0]; a.At != 2 || a.Pass != 1 || !ended {
 		t.Errorf("the builder's own row, closed: z is at %d with pass %d, and the event emitted\n%s\nwant z at 2, its pass raised to 1, its builder run of entry 2 and claim \"b\" ended failed at h2, returned to 2",
 			a.At, a.Pass, encoded(effects))
+	}
+}
+
+func TestExternalMergeEventEndsOnlyItsTasksOpenMergeRun(t *testing.T) {
+	t.Parallel()
+	own := PullRequest{Repo: "o/r", Number: 42, State: PullRequestOpen}
+	otherRun := OpenRun{Generation: 3, Task: "other", Place: 1, Role: Merger, Claim: "other-merger", Entry: 7}
+	mergeRun := OpenRun{Generation: 3, Task: "m", Place: 2, Role: Merger, Claim: "merger", Entry: 8}
+	start := State{Generation: 3, PullRequest: own, Tasks: []Task{
+		{ID: "m", State: TaskRunning, At: 2, Line: []LineStep{{Phase: Implementing, Role: Implementer}, {Phase: Merging, Role: Merger}}},
+		{ID: "other", State: TaskRunning, At: 1, Line: []LineStep{{Phase: Merging, Role: Merger}}},
+	}, OpenRuns: []OpenRun{otherRun, mergeRun}}
+	externallyMerged := own
+	externallyMerged.State, externallyMerged.MergedIntoIssueBase = PullRequestMerged, true
+
+	step := func(s State, pr PullRequest) (State, []Effect) {
+		return Step(s, NewPullRequest(250, PullRequestEvent{Task: "m", PullRequest: pr}))
+	}
+	got, effects := step(start, externallyMerged)
+	want := StepRecord{Task: "m", Place: 2, Role: Merger, Claim: "merger", Entry: 8, Result: ResultStopped, Generation: 3}
+	if len(effects) != 1 || effects[0].Kind != EffectEndStep || !reflect.DeepEqual(effects[0].Step, want) {
+		t.Errorf("external merge effects = %+v, want only end_step for %+v", effects, want)
+	}
+	if !reflect.DeepEqual(got.Tasks, start.Tasks) || !slices.Equal(got.OpenRuns, []OpenRun{otherRun}) {
+		t.Errorf("external merge left tasks %+v and open runs %+v, want unchanged tasks and only the other run", got.Tasks, got.OpenRuns)
+	}
+	if !slices.Equal(start.OpenRuns, []OpenRun{otherRun, mergeRun}) {
+		t.Fatal("pull request event changed its input's open runs")
+	}
+	if _, effects := step(got, externallyMerged); len(effects) != 0 {
+		t.Errorf("external merge with no open merge run emitted %+v, want no effects", effects)
+	}
+
+	unrelated := externallyMerged
+	unrelated.Number++
+	if got, effects := step(start, unrelated); len(effects) != 0 || !slices.Equal(got.OpenRuns, start.OpenRuns) {
+		t.Errorf("unrelated pull request left runs %+v and emitted %+v, want both runs open and no effects", got.OpenRuns, effects)
 	}
 }

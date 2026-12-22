@@ -260,6 +260,7 @@ go_test(
         "every_claim_walk_test.go",
         "every_start_waits_test.go",
         "experiment_test.go",
+        "external_merge_test.go",
         "fact_repository_test.go",
         "facts_of_a_task_test.go",
         "finished_attester_on_main_test.go",
