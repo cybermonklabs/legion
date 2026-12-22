@@ -1,7 +1,7 @@
 import { parseArgs } from "node:util";
+import { COMMIT_ID } from "@legion/contracts/commit-id";
 import {
   assetPattern,
-  commitPattern,
   DAY,
   fail,
   issuePattern,
@@ -156,8 +156,7 @@ function readDeployments(source: string): Selection {
     if (typeof rumEvidence !== "string" || !validEvidence(rumEvidence))
       fail(`${name} needs rumEvidence as an HTTPS link to its RUM-settings presence evidence.`);
     return {
-      server:
-        text(entry.server, commitPattern) ?? fail(`${name} needs server as a 40-digit commit.`),
+      server: text(entry.server, COMMIT_ID) ?? fail(`${name} needs server as a full commit id.`),
       browser:
         text(entry.browser, assetPattern) ??
         fail(`${name} needs browser as its exact /assets/index-*.js asset.`),
@@ -181,9 +180,9 @@ function readDeployments(source: string): Selection {
   }
   const podBuilds = new Map<string, string>();
   for (const [pod, server] of Object.entries(pods)) {
-    const build = text(server, commitPattern);
+    const build = text(server, COMMIT_ID);
     if (!podPattern.test(pod) || build === undefined)
-      fail("Each podBuilds entry maps a Kubernetes pod name to a 40-digit server commit.");
+      fail("Each podBuilds entry maps a Kubernetes pod name to a full server commit id.");
     podBuilds.set(pod, build);
   }
   const rawImages = manifest.listenerImages ?? [];
@@ -197,7 +196,7 @@ function readDeployments(source: string): Selection {
     )
       fail(`${name} needs only image, commit and proof.`);
     const image = text(entry.image, listenerImagePattern);
-    const commit = text(entry.commit, commitPattern);
+    const commit = text(entry.commit, COMMIT_ID);
     const proof = entry.proof;
     if (
       image === undefined ||
@@ -206,7 +205,7 @@ function readDeployments(source: string): Selection {
       !validEvidence(proof)
     )
       fail(
-        `${name} needs a sha256-pinned registry image, a 40-digit commit and an HTTPS proof link.`
+        `${name} needs a sha256-pinned registry image, a full commit id and an HTTPS proof link.`
       );
     return { image, commit, proof };
   });
@@ -335,7 +334,7 @@ async function args(
       selection = {
         deployments: [
           {
-            server: need("server-build", commitPattern),
+            server: need("server-build", COMMIT_ID),
             browser: need("browser-build", assetPattern),
             since,
             until,
@@ -354,7 +353,7 @@ async function args(
       environment: need("rum-environment", /^[a-z0-9][a-z0-9_.-]*$/),
       builds: [...selectionAssets(selection)],
     };
-    provenance = { merge: need("merge", commitPattern), selection };
+    provenance = { merge: need("merge", COMMIT_ID), selection };
     const { deployments } = selection;
     from = Math.ceil(Math.min(...deployments.map(({ since }) => since)) / DAY) * DAY;
     const spanEnd = Math.min(now, Math.max(...deployments.map(({ until }) => until ?? now)));

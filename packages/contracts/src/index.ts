@@ -3,6 +3,7 @@ export * from "./agent-stream";
 export * from "./block-schema.generated";
 export * from "./check-results-words";
 export * from "./claim-holds";
+export * from "./commit-id";
 export * from "./dispatch-api";
 export * from "./dispatch-block-reader";
 export * from "./dispatch-block-ref";

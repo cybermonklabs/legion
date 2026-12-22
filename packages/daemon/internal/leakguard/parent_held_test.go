@@ -231,9 +231,9 @@ if [[ $git_dir && -e $git_dir/objects/info/alternates ]]; then printf 'yes'; fi 
 if [[ $git_dir && -d $git_dir/objects ]]; then
     shopt -s nullglob
     for idx in "$git_dir"/objects/pack/*.idx; do
-        "$real_git" --git-dir="$git_dir" verify-pack -v "$idx" > "$record/pack"
+        "$real_git" verify-pack -v "$idx" > "$record/pack"
         while read -r oid type rest; do
-            if [[ (${#oid} == 40 || ${#oid} == 64) && $oid != *[!0-9a-f]* ]]; then printf '%s\n' "$type"; fi
+            if [[ ${#oid} == 40 && $oid != *[!0-9a-f]* ]]; then printf '%s\n' "$type"; fi
         done < "$record/pack"
     done > "$record/object-types"
     for obj in "$git_dir"/objects/??/*; do

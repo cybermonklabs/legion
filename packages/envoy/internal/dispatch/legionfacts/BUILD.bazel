@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags farm
+
 go_library(
     name = "legionfacts",
     srcs = [
@@ -7,7 +9,9 @@ go_library(
         "consumer.go",
         "facts.go",
         "feeds.go",
+        "kept.go",
         "scope.go",
+        "settled.go",
         "store.go",
         "stored_numbers.go",
         "workflow_feed.go",
@@ -15,6 +19,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/legionfacts",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/commitid",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/duty",
@@ -49,6 +54,8 @@ go_test(
         "golden_parts_test.go",
         "held_backoff_test.go",
         "join_test.go",
+        "kept_bounds_test.go",
+        "kept_farm_test.go",
         "later_page_loss_test.go",
         "main_pass_oracle_test.go",
         "measurement_farm_test.go",
@@ -77,6 +84,7 @@ go_test(
         "session_issues_oracle_test.go",
         "session_left_closed_row_test.go",
         "setting_only_project_test.go",
+        "settled_test.go",
         "slow_pass_test.go",
         "stale_closed_test.go",
         "stale_row_test.go",
@@ -86,6 +94,8 @@ go_test(
         "stored_repo_test.go",
         "title_stands_test.go",
         "tree_scope_agreement_test.go",
+        "warm_pass_oracle_test.go",
+        "warm_reads_farm_test.go",
         "whole_project_pass_test.go",
         "widened_columns_test.go",
         "workflow_feed_test.go",
@@ -104,6 +114,7 @@ go_test(
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/horizontest",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/legiontest",
         "//packages/envoy/internal/dispatch/legion/metrics",
@@ -118,6 +129,7 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
     ],

@@ -13,7 +13,10 @@ import (
 // record: it is the vocabulary of the phases themselves, a package of words that imports
 // internal/claim alone, so it carries no transport, no clock, no database and no workflow, and a
 // decision whose question is which phase an issue stands in (RoundWaitsOnMergeState) must name
-// the phase in that vocabulary rather than restate its spelling here.
+// the phase in that vocabulary rather than restate its spelling here. envoy's commitid is allowed
+// for the same reason: a leaf of generated constants and pure functions of a string, with no clock,
+// I/O or state, and the one rule of a whole commit id and of GitHub's zero commit (Valid, Zero),
+// which the record imports already, so a classifier reads it rather than keep a copy.
 func TestClassifyImportsArePure(t *testing.T) {
 	packageDirectory := filepath.Join("..", "classify")
 	files, err := filepath.Glob(filepath.Join(packageDirectory, "*.go"))
@@ -35,8 +38,9 @@ func TestClassifyImportsArePure(t *testing.T) {
 		}
 	}
 	allowed := map[string]bool{
-		"sort": true,
-		"time": true,
+		"sort":                              true,
+		"time":                              true,
+		"github.com/sjawhar/envoy/commitid": true,
 		"github.com/sjawhar/legion/daemon/internal/phase":  true,
 		"github.com/sjawhar/legion/daemon/internal/record": true,
 	}

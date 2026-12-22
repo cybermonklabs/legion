@@ -14,8 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // These rows hold the browser principal GitHub linking reads to the person a verified sign-in
@@ -59,17 +62,18 @@ const (
 // share theirs.
 type principalDatabase struct {
 	database *store.Store
-	sessions *store.PgSessionStore
+	sessions *peoplestore.PgSessionStore
 }
 
 func newPrincipalDatabase(t *testing.T) principalDatabase {
 	t.Helper()
 	database := storetest.Open(t)
-	return principalDatabase{database: database, sessions: store.NewPgSessionStore(database.Pool)}
+	return principalDatabase{database: database, sessions: peoplestore.NewPgSessionStore(database.Pool)}
 }
 
 // process is one Dispatch process over d, signing cookies with keys and signing people in through
-// pool, the router main serves for a cookie-identity boot of the members of dispatch-members.
+// pool, the router main serves for a cookie-identity boot of the members of dispatch-members, its
+// code flow armed with the test's give-up as signInRouter's is.
 func (d principalDatabase) process(t *testing.T, pool *oidctest.Issuer, keys auth.SigningKeys) http.Handler {
 	t.Helper()
 	boot := resolveWith(t, githubLinkSettings(map[string]string{
@@ -77,10 +81,10 @@ func (d principalDatabase) process(t *testing.T, pool *oidctest.Issuer, keys aut
 		"DISPATCH_SIGNIN_GROUP":  "dispatch-members",
 	}))
 	return routerFor(t, boot, routes.AppContextOptions{
-		People:     store.NewPgPeopleStore(d.database.Pool, keys, nil),
+		People:     peoplestore.NewPgPeopleStore(d.database.Pool, keys, nil),
 		ServerURL:  principalOrigin,
 		Sessions:   d.sessions,
-		SignIn:     signInFlow(boot),
+		SignIn:     signInFlow(boot, oidc.WithWaitArm(testwait.BoundArm(t))),
 		SigningKey: keys,
 		Store:      d.database,
 	})

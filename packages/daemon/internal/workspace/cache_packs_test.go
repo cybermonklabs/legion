@@ -540,7 +540,7 @@ func TestStreamCacheFallsBackFromPacksToTar(t *testing.T) {
 				streamClock = test
 				runner = &slowSteps{recordingRunner: run, clock: test, step: bucketFirst(fillStep), took: tc.took, timeouts: map[string][]time.Duration{}}
 			}
-			report, err := StreamCache(context.Background(), runner, cacheStream(address, streamClock, func(string) {}, runner, gitDir), gitDir)
+			report, err := StreamCache(context.Background(), runner, cacheStream(address, streamClock, func(string) {}), gitDir)
 			t.Logf("the clone's source: %q, because %q; the fill's failure: %v", report.Source, report.TarReason, err)
 			if tc.fails == "" && err != nil {
 				t.Fatalf("StreamCache = %+v, %v", report, err)

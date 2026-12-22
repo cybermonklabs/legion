@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// defectHead is the head of the pull request a role saw a defect at: 40 lowercase hex.
+// defectHead is the head of the pull request a role saw a defect at, in a SHA-1 repository.
 const defectHead = "4d2f6a0c8e1b3d5f7a9c0e2b4d6f8a1c3e5b7d90"
 
 // defectText is the defect these tests report.
@@ -265,20 +265,6 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 		}
 	})
 
-	t.Run("a defect of a SHA-256 repository is recorded at its 64-digit head", func(t *testing.T) {
-		t.Parallel()
-		h, _, _ := statusHarness(t)
-		acceptPhase(t, h, statusRoot, phase.Retro)
-		implementer := newLiveClaim(t, h, statusRoot, claim.RoleImplementer)
-		head := strings.Repeat("4d", 32)
-		if answer := answeredDefect(t, reportDefectAs(h, implementer.grant(t), statusRoot, defectText, head, "")); answer.State != "recorded" {
-			t.Fatalf("answer = %+v, want recorded", answer)
-		}
-		if rows := defectRows(t, h, statusRoot); len(rows) != 1 || rows[0].head != head {
-			t.Fatalf("defects = %+v, want the one defect at %s", rows, head)
-		}
-	})
-
 	t.Run("the merger in merging records the defect", func(t *testing.T) {
 		t.Parallel()
 		h, _, _ := statusHarness(t)
@@ -313,8 +299,8 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 		h, handlers, _ := statusHarness(t)
 		merger := newLiveClaim(t, h, statusRoot, claim.RoleMerger)
 		mergedWithItsMergerAtWork(t, h, handlers, merger.token)
-		result, err := intake.ApplyFact(context.Background(), h.store.Pool(), "api", "merger-completion", intake.HandoffComplete{
-			Generation: 1, Issue: statusRoot, Role: claim.RoleMerger, Claim: merger.token, Summary: "merged", Commit: defectHead}, handlers...)
+		result, err := h.applyCompletion("merger-completion", intake.HandoffComplete{Generation: 1, Serving: 1, OwnClaim: true,
+			Issue: statusRoot, Role: claim.RoleMerger, Claim: merger.token, Summary: "merged", Commit: defectHead}, handlers...)
 		if err != nil || result.Refusal != nil {
 			t.Fatalf("the merger's completion in verifying = %+v, %v; want it recorded", result.Refusal, err)
 		}
@@ -425,6 +411,7 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 		{"no head", defectText, "", "", "DEFECT_HEAD_REQUIRED"},
 		{"a short head", defectText, "4d2f6a0", "", "DEFECT_HEAD_REQUIRED"},
 		{"an uppercase head", defectText, strings.ToUpper(defectHead), "", "DEFECT_HEAD_REQUIRED"},
+		{"a head of 63 digits", defectText, strings.Repeat("a", 63), "", "DEFECT_HEAD_REQUIRED"},
 		{"a check that runs onto a line of its own", defectText, defectHead, "c-done\n## Closed", "DEFECT_CHECK_INVALID"},
 		{"a check holding a carriage return, which Dispatch reads as a line of its own", defectText, defectHead, "c-done\r## Closed", "DEFECT_CHECK_INVALID"},
 		{"a check longer than a block id", defectText, defectHead, strings.Repeat("c", dispatchbody.MaxBlockIDBytes+1), "DEFECT_CHECK_INVALID"},
@@ -483,6 +470,45 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 			t.Fatalf("defects = %+v, want none", rows)
 		}
 	})
+}
+
+// A role that saw a defect in a SHA-256 repository names the pull request's head in 64 digits, and
+// report_defect records the defect at that head as it records one at a SHA-1 repository's 40. A
+// head one digit short of that format or one past it is no full commit id, which the route refuses
+// before anything is recorded (DEFECT_HEAD_REQUIRED).
+func TestReportDefectTakesASHA256Head(t *testing.T) {
+	t.Parallel()
+	head := strings.Repeat("4d2f6a0c8e1b3d5f", 4)
+	for _, tc := range []struct {
+		name, head string
+		recorded   bool
+	}{
+		{name: "a head of 64 digits is recorded", head: head, recorded: true},
+		{name: "a head of 63 digits is refused", head: head[:63]},
+		{name: "a head of 65 digits is refused", head: head + "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h, _, _ := statusHarness(t)
+			acceptPhase(t, h, statusRoot, phase.Retro)
+			implementer := newLiveClaim(t, h, statusRoot, claim.RoleImplementer)
+			recorder := reportDefectAs(h, implementer.grant(t), statusRoot, defectText, tc.head, "")
+			rows := defectRows(t, h, statusRoot)
+			if !tc.recorded {
+				refused(t, recorder, http.StatusBadRequest, "DEFECT_HEAD_REQUIRED")
+				if len(rows) != 0 {
+					t.Fatalf("defects = %+v, want none", rows)
+				}
+				return
+			}
+			if answer := answeredDefect(t, recorder); answer.State != "recorded" {
+				t.Fatalf("answer = %+v, want recorded", answer)
+			}
+			if len(rows) != 1 || rows[0].head != tc.head || rows[0].kind != "defect" {
+				t.Fatalf("defects = %+v, want the one defect at %s", rows, tc.head)
+			}
+		})
+	}
 }
 
 // withdraw_defect answers each case of the shared contract: the owning architect withdraws a

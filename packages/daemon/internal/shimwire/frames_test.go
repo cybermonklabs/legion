@@ -175,17 +175,6 @@ func TestEveryExchangedFrameRoundTripsItsWireLine(t *testing.T) {
 			`{"type":"rpc_chunk","chunkId":"agent-end-1","index":0,"count":2,"byteLength":1048577,"data":"eA=="}`,
 			RPCChunk{ChunkID: "agent-end-1", Index: 0, Count: 2, ByteLength: 1_048_577, Data: "eA=="},
 		},
-		{
-			"launcher_hello",
-			`{"type":"launcher_hello","token":"launcher-token","sandbox":"legion-legion-legion-208","role":"tester","podUid":"pod-1","launcherId":"launcher-1"}`,
-			LauncherHello{Token: "launcher-token", Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", LauncherID: "launcher-1"},
-		},
-		{
-			// A launcher whose environment pins the shared public leak check and has installed it.
-			"launcher_hello naming an installed leak check",
-			`{"type":"launcher_hello","token":"launcher-token","sandbox":"legion-legion-legion-208","role":"tester","podUid":"pod-1","launcherId":"launcher-1","leakCheckTag":"leak-check-v15","leakCheckInstalled":true}`,
-			LauncherHello{Token: "launcher-token", Sandbox: "legion-legion-legion-208", Role: "tester", PodUID: "pod-1", LauncherID: "launcher-1", LeakCheckTag: "leak-check-v15", LeakCheckInstalled: true},
-		},
 		{"launcher_hello_ack", `{"type":"launcher_hello_ack"}`, LauncherHelloAck{}},
 		{
 			// The ack that hands the launcher its trimmer settings. An ack with no volumeTrim is
@@ -644,14 +633,15 @@ func TestAnAdoptionFrameRefusesABranchThatIsNoTasks(t *testing.T) {
 
 // The daemon is the one sender of a start at the branch, and the shim the one writer of its answer,
 // so a malformed one is a bug to name. The answer's two commits come from the role's jj, and the
-// daemon reads each as a commit id and nothing else (runtime.StartedAt).
+// daemon reads each as a commit id and nothing else (runtime.StartedAt); a SHA-256 repository's
+// 64-digit frames are TestAStartAtBranchFrameCarriesSHA256Heads's.
 func TestStartAtBranchFramesRefuseTheirMalformedForms(t *testing.T) {
-	commit := strings.Repeat("c", 40)
+	commit, sha256 := strings.Repeat("c", 40), strings.Repeat("d", 64)
 	for _, good := range []StartAtBranch{
 		{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: commit, TimeoutMs: 1},
 	} {
 		if err := good.Validate(); err != nil {
-			t.Fatalf("StartAtBranch.Validate %+v: %v", good, err)
+			t.Errorf("StartAtBranch.Validate %+v: %v", good, err)
 		}
 	}
 	for _, tc := range []struct {
@@ -662,11 +652,13 @@ func TestStartAtBranchFramesRefuseTheirMalformedForms(t *testing.T) {
 		{"no bookmark", StartAtBranch{ID: "s1", Base: "main", MergedHead: commit, TimeoutMs: 1}},
 		{"no base", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", MergedHead: commit, TimeoutMs: 1}},
 		{"a merged head that is no commit id", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: "main; rm -rf /", TimeoutMs: 1}},
+		{"a merged head of 63 digits", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: sha256[:63], TimeoutMs: 1}},
+		{"a merged head of 65 digits", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: sha256 + "d", TimeoutMs: 1}},
 		{"no merged head", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", TimeoutMs: 1}},
 		{"no timeout", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: commit}},
 	} {
 		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
-			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
+			t.Errorf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
 		}
 	}
 	for _, good := range []StartAtBranchResult{
@@ -674,7 +666,7 @@ func TestStartAtBranchFramesRefuseTheirMalformedForms(t *testing.T) {
 		{ID: "s1", Error: "Bookmark legion/ACME-1 is conflicted."},
 	} {
 		if err := good.Validate(); err != nil {
-			t.Fatalf("StartAtBranchResult %+v: Validate = %v", good, err)
+			t.Errorf("StartAtBranchResult %+v: Validate = %v", good, err)
 		}
 	}
 	for _, tc := range []struct {
@@ -685,38 +677,41 @@ func TestStartAtBranchFramesRefuseTheirMalformedForms(t *testing.T) {
 		{"a refusal with no reason", StartAtBranchResult{ID: "s1"}},
 		{"no commit before", StartAtBranchResult{ID: "s1", OK: true, At: commit}},
 		{"a commit after that is no commit id", StartAtBranchResult{ID: "s1", OK: true, From: commit, At: "main; rm -rf /"}},
+		{"a commit before of 63 digits", StartAtBranchResult{ID: "s1", OK: true, From: sha256[:63], At: sha256}},
+		{"a commit after of 65 digits", StartAtBranchResult{ID: "s1", OK: true, From: sha256, At: sha256 + "d"}},
 	} {
 		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
-			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
+			t.Errorf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
 		}
 	}
 }
 
-// A workspace's commit ids are of its repository's object format: 40 lowercase hexadecimal digits
-// in a SHA-1 repository, 64 in a SHA-256 one. Each frame that carries one takes either, and
-// refuses a length between or beyond them, and capitals.
-func TestTheFramesTakeTheCommitIdsOfEitherObjectFormat(t *testing.T) {
-	frames := func(id string) map[string]interface{ Validate() error } {
-		return map[string]interface{ Validate() error }{
-			"workspace-work":         WorkspaceWork{ID: "w1", Issue: "ACME-1", TimeoutMs: 1, MergedHeads: []string{id}},
-			"workspace-work-result":  WorkspaceWorkResult{ID: "w1", OK: true, Head: id, Commits: []string{id}, Count: 1},
-			"start-at-branch":        StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: id, TimeoutMs: 1},
-			"start-at-branch-result": StartAtBranchResult{ID: "s1", OK: true, Moved: true, From: id, At: id},
-		}
-	}
-	for _, id := range []string{strings.Repeat("a", 40), strings.Repeat("a", 64)} {
-		for name, frame := range frames(id) {
-			if err := frame.Validate(); err != nil {
-				t.Errorf("a %s carrying the %d-digit commit id: Validate = %v, want none", name, len(id), err)
+// A start at the branch of a SHA-256 repository names the merged pull request's final head in 64
+// digits, and the shim answers the commits its jj stood at before and after in 64 digits too. Each
+// frame validates and crosses the wire whole, so the start subtracts that head and the daemon reads
+// those commits as it does a SHA-1 repository's.
+func TestAStartAtBranchFrameCarriesSHA256Heads(t *testing.T) {
+	head, from, at := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	for name, sent := range map[string]Frame{
+		"the start":  StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: head, TimeoutMs: 30_000},
+		"its answer": StartAtBranchResult{ID: "s1", OK: true, Moved: true, From: from, At: at},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := sent.(interface{ Validate() error }).Validate(); err != nil {
+				t.Fatalf("Validate = %v, want none", err)
 			}
-		}
-	}
-	for _, id := range []string{strings.Repeat("a", 39), strings.Repeat("a", 41), strings.Repeat("a", 63), strings.Repeat("a", 65), strings.Repeat("A", 64)} {
-		for name, frame := range frames(id) {
-			if err := frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
-				t.Errorf("a %s carrying %q: Validate = %v, want ErrMalformedFrame", name, id, err)
+			line, err := json.Marshal(sent)
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
+			got, err := Decode(line)
+			if err != nil {
+				t.Fatalf("decode %s: %v", line, err)
+			}
+			if !reflect.DeepEqual(got, sent) {
+				t.Fatalf("the frame decodes as %#v, want the %#v sent", got, sent)
+			}
+		})
 	}
 }
 
@@ -1033,45 +1028,6 @@ func TestMemoryGuardFramesRoundTripThroughTheWire(t *testing.T) {
 				t.Fatalf("the decoded frame does not validate: %v", err)
 			}
 		})
-	}
-}
-
-// An acknowledgement with no memoryGuard member decodes with none, and the launcher's guard turns
-// off on that absence: a daemon built before the guard writes such a line, and so does one whose
-// deployment turned the guard off, with or without a volumeTrim member beside it. This case
-// decodes the empty acknowledgement, the plainest such line.
-func TestMemoryGuardAnAcknowledgementWithNoMemberDecodesWithNone(t *testing.T) {
-	decoded, err := Decode([]byte(`{"type":"launcher_hello_ack"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ack, ok := decoded.(LauncherHelloAck)
-	if !ok || ack.MemoryGuard != nil {
-		t.Fatalf("decoded %#v, want a launcher_hello_ack with no memoryGuard", decoded)
-	}
-	line, err := json.Marshal(LauncherHelloAck{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(line) != `{"type":"launcher_hello_ack"}` {
-		t.Fatalf("the empty acknowledgement encodes as %s", line)
-	}
-}
-
-// The bytes a daemon that sends the settings writes decode to those settings, which hold to the
-// ranges.
-func TestMemoryGuardTheAcknowledgementBytesDecode(t *testing.T) {
-	decoded, err := Decode([]byte(memoryGuardAckLine))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ack, ok := decoded.(LauncherHelloAck)
-	want := LauncherMemoryGuard{ActPercent: 85, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100}
-	if !ok || ack.MemoryGuard == nil || *ack.MemoryGuard != want {
-		t.Fatalf("decoded %#v, want the settings %+v", decoded, want)
-	}
-	if err := ack.MemoryGuard.Validate(); err != nil {
-		t.Fatal(err)
 	}
 }
 

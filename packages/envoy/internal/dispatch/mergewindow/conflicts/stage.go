@@ -1,6 +1,7 @@
 package conflicts
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,8 @@ type StageMember struct {
 	Below  string `json:"below"`
 }
 
+// StageRequest builds a staging chain of Members on Base and, with Push, pushes it to Ref. The
+// worker fetches and pushes with Token, through Proxy where it is set.
 type StageRequest struct {
 	Repo      string        `json:"repo"`
 	Token     string        `json:"token"`
@@ -23,9 +26,12 @@ type StageRequest struct {
 	Push      bool          `json:"push"`
 	Ref       string        `json:"ref"`
 	ExpectSHA string        `json:"expect_sha"`
+	Proxy     *Proxy        `json:"proxy,omitempty"`
 }
 
-func (r StageRequest) fetchToken() string { return r.Token }
+func (r StageRequest) secrets() []string { return r.remote().secrets() }
+
+func (r StageRequest) remote() remote { return remote{token: r.Token, proxy: r.Proxy} }
 
 type StageConflict struct {
 	Number    int      `json:"number"`
@@ -43,13 +49,17 @@ type StageAnswer struct {
 	Method   int            `json:"method"`
 }
 
+// DeleteRefsRequest deletes Refs from the origin with Token, through Proxy where it is set.
 type DeleteRefsRequest struct {
 	Repo  string   `json:"repo"`
 	Token string   `json:"token"`
 	Refs  []string `json:"refs"`
+	Proxy *Proxy   `json:"proxy,omitempty"`
 }
 
-func (r DeleteRefsRequest) fetchToken() string { return r.Token }
+func (r DeleteRefsRequest) secrets() []string { return r.remote().secrets() }
+
+func (r DeleteRefsRequest) remote() remote { return remote{token: r.Token, proxy: r.Proxy} }
 
 // StaleStackError refuses an upper member whose head does not contain its lower layer's head.
 // Repeating a build of the same heads cannot resolve this refusal.
@@ -86,6 +96,9 @@ func parseStage(req StageRequest) (StageRequest, error) {
 		return StageRequest{}, err
 	}
 	if req.Base, err = parseCommit("base", req.Base); err != nil {
+		return StageRequest{}, err
+	}
+	if req.Proxy, err = parseProxy(req.Proxy); err != nil {
 		return StageRequest{}, err
 	}
 	for i := range req.Members {
@@ -157,7 +170,7 @@ func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, 
 			shas = append(shas, member.Below)
 		}
 	}
-	if err := r.prepareAll(ctx, req.Token, [][]string{shas})[0]; err != nil {
+	if err := r.prepareAll(ctx, req.remote(), [][]string{shas})[0]; err != nil {
 		return StageAnswer{}, err
 	}
 	defer r.worked(ctx)
@@ -168,7 +181,7 @@ func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, 
 		return StageAnswer{}, err
 	}
 	defer r.returnComparison(dir)
-	g := &gitRunner{repo: r, dir: dir, token: req.Token, shared: true}
+	g := &gitRunner{repo: r, dir: dir, via: req.remote(), shared: true}
 	answer := StageAnswer{Method: MethodVersion, Commits: make([]string, 0, len(req.Members))}
 	tip := req.Base
 	for _, member := range req.Members {
@@ -233,6 +246,10 @@ func (h *handler) deleteStagingRefs(w http.ResponseWriter, request *http.Request
 		http.Error(w, fmt.Sprintf("a delete request carries at most %d refs", maxQuestions), http.StatusBadRequest)
 		return
 	}
+	if req.Proxy, err = parseProxy(req.Proxy); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	for i, ref := range req.Refs {
 		if req.Refs[i], err = parseStagingRef(ref); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -259,33 +276,43 @@ func (h *handler) deleteStagingRefs(w http.ResponseWriter, request *http.Request
 	respond(w, struct{}{})
 }
 
+// deleteStagingRefs deletes each of req's refs the origin holds. It reads them first, which needs
+// no clone, and the push that deletes them runs in the clone, made where it has none in the object
+// format of the ids the origin answered (createFor): a push names its refs in its repository's
+// format, and a request to delete names no commit.
 func (r *repository) deleteStagingRefs(ctx context.Context, req DeleteRefsRequest) error {
-	if err := r.prepare(ctx, req.Token, nil); err != nil {
+	if err := r.makeDirs(); err != nil {
 		return err
 	}
-	r.objects.RLock()
-	defer r.objects.RUnlock()
-	g := &gitRunner{repo: r, dir: r.dir, token: req.Token}
+	read := &gitRunner{repo: r, dir: r.home, via: req.remote()}
 	names := make([]string, len(req.Refs))
 	for i, ref := range req.Refs {
 		names[i] = "refs/heads/" + ref
 	}
-	refs, err := g.remoteStagingRefs(ctx, names)
+	refs, err := read.remoteStagingRefs(ctx, names)
 	if err != nil {
 		return err
 	}
 	args := []string{"push", "--", "origin"}
+	commit := ""
 	for _, ref := range names {
-		if refs[ref] != "" {
+		if sha := refs[ref]; sha != "" {
 			args = append(args, ":"+ref)
+			commit = cmp.Or(commit, sha)
 		}
 	}
 	if len(args) == 3 {
 		return nil
 	}
+	if err := r.createFor(ctx, commit); err != nil {
+		return err
+	}
+	r.objects.RLock()
+	defer r.objects.RUnlock()
+	g := &gitRunner{repo: r, dir: r.dir, via: req.remote()}
 	if _, err := g.run(ctx, nil, args...); err != nil {
 		// Another worker may have completed the same delete while this request was in flight.
-		remaining, readErr := g.remoteStagingRefs(ctx, names)
+		remaining, readErr := read.remoteStagingRefs(ctx, names)
 		if readErr != nil || len(remaining) != 0 {
 			return err
 		}

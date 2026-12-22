@@ -189,9 +189,11 @@ func TestAReadOfTheParentThatFailsRefusesNothing(t *testing.T) {
 		words             []string
 		capture           string
 		boundAt           string
+		format            string
 		fetches           bool
 		setup             func(t *testing.T, p *parentReadProbe, result *setupResult)
 	}{
+		{name: "the clone of a fork with a public parent is SHA-256", consequence: parentReadAsAtMain, words: []string{"sha256"}, format: "sha256"},
 		{
 			name: "no token for the lookup", consequence: parentReadAsAtMain, words: []string{"token"},
 			setup: func(t *testing.T, p *parentReadProbe, result *setupResult) {
@@ -320,7 +322,11 @@ func TestAReadOfTheParentThatFailsRefusesNothing(t *testing.T) {
 			if row.consequence == parentReadRemoved && os.Geteuid() == 0 {
 				t.Skip("root can remove entries from an unwritable scratch directory")
 			}
-			p := newParentReadProbe(t, "sha1")
+			format := row.format
+			if format == "" {
+				format = "sha1"
+			}
+			p := newParentReadProbe(t, format)
 			if row.capture != "" {
 				p.stubCurl(t, readForkCapture(t, row.capture), "")
 			}
@@ -334,6 +340,9 @@ func TestAReadOfTheParentThatFailsRefusesNothing(t *testing.T) {
 				err = p.pushWithStalledParentRead(t, row.boundAt)
 			} else {
 				err = p.guard().Push(bound(t), p.req)
+			}
+			if format == "sha256" && (len(p.calls(t, "curl")) == 0 || len(p.parentGitCalls(t, "ls-remote")) != 0) {
+				t.Error("the SHA-256 clone did not look its public parent up, or read the parent after the lookup")
 			}
 			if setup.tokenRead != "" {
 				if _, err := os.Stat(setup.tokenRead); err != nil {
@@ -389,6 +398,32 @@ func TestADestinationWithNoPublicParentReadsAsAtMain(t *testing.T) {
 			for _, dir := range []string{p.tmp, p.processTmp} {
 				if left := scratchDirs(t, dir); len(left) != 0 {
 					t.Errorf("scratch directories left = %v, want none", left)
+				}
+			}
+		})
+	}
+}
+
+// A push from a SHA-256 clone to a destination with no public parent writes no failure of a parent
+// read: there is no parent to read, so the clone's object format, which only a fork's parent read
+// needs to be SHA-1, is never asked, and the push reads as at main.
+func TestAPushFromASHA256CloneWithNoParentWritesNoParentFailure(t *testing.T) {
+	t.Parallel()
+	for _, capture := range []string{"not-a-fork.http", "fork-of-a-private-parent.http", "fork-of-an-internal-parent.http"} {
+		t.Run(capture, func(t *testing.T) {
+			p := newParentReadProbe(t, "sha256")
+			if capture == "not-a-fork.http" {
+				p.req.URL = forkLibraryURL
+			}
+			p.stubCurl(t, readForkCapture(t, capture), "")
+			p.wantParentReadOutcome(t, p.guard().Push(bound(t), p.req), parentReadAsAtMain)
+			if p.stderr.Len() != 0 {
+				t.Errorf("stderr = %q, want nothing", p.stderr.String())
+			}
+			for _, call := range p.calls(t, "git") {
+				if slices.Contains(call.Argv, "init") || slices.Contains(call.Argv, "fetch") ||
+					(slices.Contains(call.Argv, "ls-remote") && !slices.Contains(call.Argv, p.req.URL)) {
+					t.Errorf("unexpected Git call with no public parent: %q", call.Argv)
 				}
 			}
 		})
@@ -573,6 +608,44 @@ func TestTheParentIsReadWithNoCredential(t *testing.T) {
 			wantAnonymousParentCall(t, p.oneParentGitCall(t, verb), verb, home)
 			wantReport(t, err)
 		})
+	}
+}
+
+// TestTheParentIsReadAtTheOriginOfTheGuardsReadsWithNoCredential checks that the parent's ls-remote
+// and the fetch of the tip the clone lacks ask the parent at Options.LsRemoteOrigin, as the
+// visibility read does, so a test that names an origin no network serves reaches no github.com
+// through a fork's parent either. The origin here serves the parent as acme/sample-project.git, so
+// the parent's history still counts as held and the push of a clean line passes.
+func TestTheParentIsReadAtTheOriginOfTheGuardsReadsWithNoCredential(t *testing.T) {
+	t.Parallel()
+	h := newForkHarness(t)
+	h.commit(t, h.clone, "parent-base.md", "the parent's push base names "+leakguardtest.RulesHost+"\n")
+	h.publishParentMain(t)
+	h.commit(t, h.clone, "push.md", "a clean line\n")
+	origin := t.TempDir()
+	if err := os.Mkdir(filepath.Join(origin, "acme"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(h.parent, filepath.Join(origin, "acme", "sample-project.git")); err != nil {
+		t.Fatal(err)
+	}
+	opts := h.options(t)
+	opts.LsRemoteOrigin = forkFileURL(origin)
+	wantReport(t, New(opts).Push(bound(t), h.request()))
+	parent := opts.LsRemoteOrigin + "/acme/sample-project.git"
+	asked := map[string]int{}
+	for _, call := range h.calls(t, "git") {
+		if slices.ContainsFunc(call.Argv, func(arg string) bool { return strings.Contains(arg, forkParentURL) }) {
+			t.Errorf("a git call named the parent at github.com: %q", call.Argv)
+		}
+		for _, verb := range []string{"ls-remote", "fetch"} {
+			if slices.Contains(call.Argv, verb) && (slices.Contains(call.Argv, parent) || slices.Contains(call.Argv, "remote.parent.url="+parent)) {
+				asked[verb]++
+			}
+		}
+	}
+	if asked["ls-remote"] != 1 || asked["fetch"] != 1 {
+		t.Errorf("the parent was read at %s by %d ls-remote and %d fetch calls, want one of each", parent, asked["ls-remote"], asked["fetch"])
 	}
 }
 
@@ -804,27 +877,6 @@ func TestTheLookupCarriesTheTokenTheGuardsCurlReadCarries(t *testing.T) {
 		}
 	}
 	wantReport(t, err)
-}
-
-// A push to a fork reads its public parent in the clone's object format: SHA-1, or SHA-256, whose
-// ids are 64 hex digits. The parent's tip the clone lacks is fetched into a scratch repository of
-// that format, so the lines the parent already holds (P1, P2) count as held and nothing is refused.
-func TestAPushToAForkReadsItsParentInEitherObjectFormat(t *testing.T) {
-	t.Parallel()
-	for _, format := range []string{"sha1", "sha256"} {
-		t.Run(format, func(t *testing.T) {
-			t.Parallel()
-			p := newParentReadProbe(t, format)
-			err := p.guard().Push(bound(t), p.req)
-			if got := len(p.parentGitCalls(t, "fetch")); got != 1 {
-				t.Errorf("got %d fetches of the parent's tip the clone lacks, want one", got)
-			}
-			if line := strings.TrimSpace(p.stderr.String()); line != "" {
-				t.Errorf("the push wrote %q, want no warning of a failed parent read", line)
-			}
-			wantReport(t, err)
-		})
-	}
 }
 
 // TestEachPushReadsGitHubsAnswerAgain checks that the visibility cache does not keep a parent

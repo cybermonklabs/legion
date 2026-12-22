@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/steprecord"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
 )
@@ -38,7 +37,9 @@ func (ProjectControllerPublish) OutboxKind() OutboxKind { return OutboxKindProje
 // the issue's Dispatch row (PUT /api/v1/issues/{key}/design-gates) so Dispatch's write advice and
 // its CLI can name the document a step holds without reading the daemon's record. Issue is the
 // issue key, and Gates the steps it records a document for, empty for an issue whose gates record
-// none, which is the set that clears what Dispatch holds.
+// none, which is the set that clears what Dispatch holds. Open is the evaluated gate of the
+// issue's tree (TreeGate.Open over its root's rows), which the merge bot reads as the gate's
+// verdict, or nil when the root is not recorded or an older daemon queued the payload.
 //
 // The row belongs to its issue, unlike the gated_steps_publish beside it, so it waits on that
 // issue's board lane among the issue's other Dispatch writes. The write replaces the issue's
@@ -46,6 +47,7 @@ func (ProjectControllerPublish) OutboxKind() OutboxKind { return OutboxKindProje
 type DesignGatesPublish struct {
 	Issue string               `json:"issue"`
 	Gates []DesignGateDocument `json:"gates"`
+	Open  *bool                `json:"open"`
 }
 
 // DesignGateDocument is one step of a publication, the document that step's gate recorded, and
@@ -106,14 +108,16 @@ func (StateChange) OutboxKind() OutboxKind { return OutboxKindStateChange }
 // StateField names one field of an issue that a state change can move (stateevent.Field).
 type StateField = stateevent.Field
 
-// The six fields Dispatch observes of an issue, named as the state route serves them.
+// The six fields Dispatch observes of an issue, named as the state route serves them, and the
+// design gate's answer at one step, which the lane carries beside them (stateevent.FieldDesignGate).
 const (
-	StateFieldPhase     = stateevent.FieldPhase
-	StateFieldTree      = stateevent.FieldTree
-	StateFieldSlot      = stateevent.FieldSlot
-	StateFieldWaitingOn = stateevent.FieldWaitingOn
-	StateFieldClaim     = stateevent.FieldClaim
-	StateFieldStepRole  = stateevent.FieldStepRole
+	StateFieldPhase      = stateevent.FieldPhase
+	StateFieldTree       = stateevent.FieldTree
+	StateFieldSlot       = stateevent.FieldSlot
+	StateFieldWaitingOn  = stateevent.FieldWaitingOn
+	StateFieldClaim      = stateevent.FieldClaim
+	StateFieldStepRole   = stateevent.FieldStepRole
+	StateFieldDesignGate = stateevent.FieldDesignGate
 )
 
 // StateFieldChange is one field a write moved (stateevent.FieldChange).
@@ -267,7 +271,7 @@ type PlanDocument struct {
 // the tasks it needs, each by its id (record.PlanTask.Needs, as register_plan resolved them), [] for
 // a task that needs none. Needs is nil in a row the release before wrote, which carried no needs:
 // the write then carries no member, and Dispatch reads the plan's needs as not recorded. The
-// release before decodes strictly (DisallowUnknownFields), so the way back in docs/kubernetes.md,
+// release before decodes strictly (DisallowUnknownFields), so the way back in docs/rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.md,
 // "Rolling back the release that records each task's needs", takes `needs` off each queued row
 // before that release boots.
 //

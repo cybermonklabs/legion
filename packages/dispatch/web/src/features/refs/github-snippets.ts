@@ -31,6 +31,7 @@
  * after one minute.
  */
 import type { GitHubAccountStatus, GitHubSnippetLines } from "@legion/contracts";
+import { COMMIT_ID } from "@legion/contracts/commit-id";
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 import type { LinkPreviewDrawer } from "@legion/proof-editor";
 
@@ -61,8 +62,8 @@ export interface GitHubLineLink {
 
 /** A line anchor: `#L10` or `#L10-L20`, each a line number counted from 1. */
 const LINE_ANCHOR = /^#L([1-9][0-9]{0,8})(?:-L([1-9][0-9]{0,8}))?$/;
-/** A whole commit id, which names its commit for good. */
-const COMMIT = /^[0-9a-fA-F]{40}$/;
+/** A whole commit id, which names its commit for good, in either case as a link may write it. */
+const COMMIT = new RegExp(COMMIT_ID.source, "i");
 /** The one query a line link may carry, GitHub's own, which shows a file's source rather than its
  *  rendering, built as `URL` writes a query so that it compares with `url.search` as it stands. */
 const PLAIN_SOURCE_QUERY = `?${new URLSearchParams({ plain: "1" })}`;

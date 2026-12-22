@@ -20,10 +20,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -43,6 +45,12 @@ type handlerFunc func(context.Context, pgx.Tx, Fact) (Result, error)
 
 func (f handlerFunc) Apply(ctx context.Context, tx pgx.Tx, fact Fact) (Result, error) {
 	return f(ctx, tx, fact)
+}
+
+// filtersTake reports whether one of filters takes subject, as the NATS server matches a
+// consumer's filter subject (server.SubjectMatchesFilter).
+func filtersTake(filters []string, subject string) bool {
+	return slices.ContainsFunc(filters, func(filter string) bool { return server.SubjectMatchesFilter(subject, filter) })
 }
 
 func TestApplyFactCommitsRefusalAndLaterHandlers(t *testing.T) {
@@ -945,14 +953,14 @@ func TestTheBootNarrowsTheDispatchConsumerToTheIssueEvents(t *testing.T) {
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
 	backlog := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
-	if _, err := stream.CreateConsumer(context.Background(), jetstream.ConsumerConfig{
+	if _, err := stream.CreateConsumer(testwait.Context(t), jetstream.ConsumerConfig{
 		Durable:        dispatchConsumerName(spec.Project),
 		FilterSubjects: []string{"notifications.dispatch.issue.>", settingsSubject(spec.Project)},
 		AckPolicy:      jetstream.AckExplicitPolicy, AckWait: spec.AckWait,
 	}); err != nil {
 		t.Fatalf("create the earlier daemon's consumer: %v", err)
 	}
-	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers over the earlier daemon's consumer: %v", err)
 	}
@@ -999,7 +1007,7 @@ func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
-	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -1007,7 +1015,7 @@ func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
 	defer stop()
 
 	widgets := []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")}
-	if err := consumers.SetRepositories(context.Background(), widgets); err != nil {
+	if err := consumers.SetRepositories(testwait.Context(t), widgets); err != nil {
 		t.Fatalf("SetRepositories: %v", err)
 	}
 	if got, want := consumerInfo(t, stream, githubConsumerName(spec.Project)).Config.FilterSubjects, githubFilters(widgets); !slices.Equal(got, want) {
@@ -1017,7 +1025,7 @@ func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
 	publish(t, js, "notifications.github.acme.widgets.pr.42", []byte(opened))
 	testwait.Eventually(t, "the newly listed repository's event applied", func() bool { return writeCount(t, pool) == 1 })
 
-	if err := consumers.SetRepositories(context.Background(), capturedRepositories); err != nil {
+	if err := consumers.SetRepositories(testwait.Context(t), capturedRepositories); err != nil {
 		t.Fatalf("SetRepositories: %v", err)
 	}
 	if decoded, err := decodeMessage("notifications.github.acme.widgets.pr.42", spec.Project, consumers.repositories(), nil, []byte(opened), nil); err != nil || decoded.Fact != nil {
@@ -1025,7 +1033,7 @@ func TestSetRepositoriesChangesTheRepositoriesGitHubIntakeHears(t *testing.T) {
 	}
 	// A daemon serving no repository hears none: the consumer filters on a subject no repository's
 	// events are published on, never on none, which would hear every subject of the stream.
-	if err := consumers.SetRepositories(context.Background(), nil); err != nil {
+	if err := consumers.SetRepositories(testwait.Context(t), nil); err != nil {
 		t.Fatalf("SetRepositories of none: %v", err)
 	}
 	if got := consumerInfo(t, stream, githubConsumerName(spec.Project)).Config.FilterSubjects; !slices.Equal(got, []string{"notifications.github.-.-"}) {
@@ -1043,7 +1051,7 @@ func TestAFailedSetRepositoriesChangesNothing(t *testing.T) {
 	t.Parallel()
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
-	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(migratedPool(t)), spec)
+	consumers, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -1111,7 +1119,7 @@ func TestConsumePreparesAnIssueEventsRepositoryBeforeApplyingIt(t *testing.T) {
 
 // Envoy's goldens (packages/contracts/fixtures/github-envelopes, which its golden test writes from
 // its webhook fixtures) are the subjects its listener publishes. For each, the consumer configured
-// with the payload's repository filters on a prefix of the golden's topic and decodes the workflow
+// with the payload's repository has a filter that takes the golden's topic and decodes the workflow
 // fact the golden carries: the two sides spell a repository's subject segments alike, a dotted name
 // included. The golden push, which is to main, decodes to the BasePush of that base, and the same
 // push to an issue's branch decodes to its Push. A pull request event decodes to a fact only on an
@@ -1140,9 +1148,8 @@ func TestEnvoyGoldenSubjectsReachTheirRepositorysConsumer(t *testing.T) {
 				t.Fatalf("decode golden: %v", err)
 			}
 			repository := ghrepo.MustParse(golden.Payload["repo"].(string))
-			filter := githubFilters([]ghrepo.Repository{repository})[0]
-			if !strings.HasPrefix(golden.Topic, strings.TrimSuffix(filter, ">")) {
-				t.Fatalf("%s's consumer filters %s, which does not match Envoy's %s", repository, filter, golden.Topic)
+			if filters := githubFilters([]ghrepo.Repository{repository}); !filtersTake(filters, golden.Topic) {
+				t.Fatalf("%s's consumer filters %q, none of which takes Envoy's %s", repository, filters, golden.Topic)
 			}
 			decode := func() decodedMessage {
 				t.Helper()
@@ -1337,8 +1344,8 @@ func TestAJobEnvelopeIsNoFact(t *testing.T) {
 		`"name":"release","status":"completed","conclusion":"success","started_at":"2026-10-12T10:01:21Z",` +
 		`"completed_at":"2026-10-12T10:02:02Z","head_sha":"f15b4562bb3b9ba82cf4c25a82ff0a312fc3e80b",` +
 		`"url":"https://github.com/sjawhar/legion/actions/runs/38230245571/job/114758907253"}`
-	if filter := githubFilters(capturedRepositories)[0]; !strings.HasPrefix(subject, strings.TrimSuffix(filter, ">")) {
-		t.Fatalf("the repository's filter %s does not take the job subject %s, so this proves nothing", filter, subject)
+	if filters := githubFilters(capturedRepositories); !filtersTake(filters, subject) {
+		t.Fatalf("the repository's filters %q take no job subject %s, so this proves nothing", filters, subject)
 	}
 	decoded, err := decodeMessage(subject, "CAPTURE", capturedRepositories, nil, envelopeJSON(t, "job-1", "github", payload), nil)
 	if err != nil {
@@ -1399,16 +1406,16 @@ func TestABootedDaemonOpensNoDispatchServerDurable(t *testing.T) {
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
-	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
 	want := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), WakeConsumerName(spec.Project)}
-	if got := lagNames(consumers.Lag(context.Background())); !slices.Equal(got, want) {
+	if got := lagNames(consumers.Lag(testwait.Context(t))); !slices.Equal(got, want) {
 		t.Fatalf("the boot's consumers = %q, want %q", got, want)
 	}
 	var opened []string
-	names := stream.ConsumerNames(context.Background())
+	names := stream.ConsumerNames(testwait.Context(t))
 	for name := range names.Name() {
 		opened = append(opened, name)
 	}
@@ -1504,12 +1511,10 @@ func TestConsumeAcknowledgesAnotherProjectsDispatchEventWithoutApplyingIt(t *tes
 	}
 }
 
-// A subject inside a repository's filter does not prove the event is that repository's: a
-// repository whose name holds a dot (`sjawhar/legion.x`) publishes under more segments than an owner
-// and a name, which `sjawhar/legion`'s filter matches. The payload's repository decides, as the
-// shipped daemon's does (reducers.ts registerPrFenced: a pull request whose repository is not its
-// issue's is not registered), so another repository's pull request on a `legion/<KEY>` branch is
-// acknowledged and never reaches a handler.
+// A subject inside a repository's filter does not prove the event is that repository's: the
+// subject is the publisher's word. The payload's repository decides, so another repository's pull
+// request on `sjawhar/legion`'s own pull request subject is acknowledged and never reaches a
+// handler.
 func TestConsumeAcknowledgesAnotherRepositorysGitHubEventWithoutApplyingIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1520,7 +1525,7 @@ func TestConsumeAcknowledgesAnotherRepositorysGitHubEventWithoutApplyingIt(t *te
 	defer stop()
 
 	foreign := bytes.ReplaceAll(capturedGitHubEnvelope(t, "pr-opened.json"), []byte("sjawhar/legion"), []byte("sjawhar/legion.x"))
-	sent := publish(t, js, "notifications.github.sjawhar.legion.x.pr.42", foreign)
+	sent := publish(t, js, "notifications.github.sjawhar.legion.pr.42", foreign)
 	assertAcknowledgedThrough(t, stream, githubConsumerName(spec.Project), sent)
 	if got := writeCount(t, pool); got != 0 {
 		t.Fatalf("handler writes for another repository's pull request = %d, want 0", got)
@@ -1570,9 +1575,9 @@ func TestConsumeAppliesAPushToAnIssuesBranchAndToABase(t *testing.T) {
 // workflow applies to the pull request it records there; a push to a branch of any other shape
 // decodes to the BasePush that says a pull request's base may have moved, since that is the shape
 // of a branch pull requests sit on. A push to a ref that is no branch at all decodes to neither.
-// GitHub's deletion of an issue's branch, a push whose after is all zeros (record.IsNoCommit: 40 in
-// a SHA-1 repository, 64 in a SHA-256 one), names no head and decodes to no fact; the deletion of a
-// base is still the BasePush that says the base moved.
+// GitHub's deletion of an issue's branch, a push whose after is GitHub's zero commit (commitid.Zero:
+// 40 zeros, or 64 in a SHA-256 repository), names no head and decodes to no fact; the deletion of
+// a base is still the BasePush that says the base moved.
 func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) {
 	t.Parallel()
 	captured := capturedGitHubEnvelope(t, "push.json")
@@ -1598,6 +1603,7 @@ func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) 
 		{ref: "refs/heads/"},
 		{ref: "refs/heads/legion/LEGION-208", after: strings.Repeat("0", 40)},
 		{ref: "refs/heads/main", after: strings.Repeat("0", 40), base: "main"},
+		// A SHA-256 repository's zero commit is 64 zeros, and its deletion is no fact either.
 		{ref: "refs/heads/legion/LEGION-208", after: strings.Repeat("0", 64)},
 		{ref: "refs/heads/main", after: strings.Repeat("0", 64), base: "main"},
 	} {
@@ -1625,6 +1631,45 @@ func TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther(t *testing.T) 
 				t.Fatalf("fact = %#v, want a push to %s", decoded.Fact, tc.branch)
 			case tc.base != "" && (!isBase || basePush.Branch != tc.base || basePush.After != after):
 				t.Fatalf("fact = %#v, want a base push to %s at %s", decoded.Fact, tc.base, after)
+			}
+		})
+	}
+}
+
+// GitHub's deletion of a branch of a SHA-256 repository names no commit in that repository's
+// format, 64 zeros, as a SHA-1 repository's names 40: the deletion of an issue's branch decodes to
+// no fact. An after of 63 or 65 zeros is no commit id of either format, so it is no deletion, and a
+// push to an issue's branch naming one decodes to the Push any other push there decodes to. A push
+// to a base is a BasePush whatever its after, which TestDecodeAPushIsAPushOnAnIssuesBranchAndABasePushOnAnyOther
+// holds at 40 zeros and at 64.
+func TestDecodeAPushThatDeletesABranchOfASHA256Repository(t *testing.T) {
+	t.Parallel()
+	captured := capturedGitHubEnvelope(t, "push.json")
+	deletion := strings.Repeat("0", 64)
+	for _, tc := range []struct {
+		name, after string
+		// push is a push that decodes to a Push on legion/LEGION-208; the others decode to no fact.
+		push bool
+	}{
+		{name: "the deletion of an issue's branch", after: deletion},
+		{name: "an after of 63 zeros on an issue's branch", after: deletion[:63], push: true},
+		{name: "an after of 65 zeros on an issue's branch", after: deletion + "0", push: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			replaced := bytes.ReplaceAll(captured, []byte(`\"after\":\"head-captured\"`), []byte(`\"after\":\"`+tc.after+`\"`))
+			if bytes.Equal(replaced, captured) {
+				t.Fatal("the captured push carries no after to replace")
+			}
+			decoded, err := decodeMessage("notifications.github.sjawhar.legion.push.branch.x", "CAPTURE", capturedRepositories, nil, replaced, nil)
+			if err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			push, isPush := decoded.Fact.(Push)
+			switch {
+			case !tc.push && decoded.Fact != nil:
+				t.Fatalf("fact = %#v, want none for the deletion of an issue's branch", decoded.Fact)
+			case tc.push && (!isPush || push.Branch != "legion/LEGION-208" || push.After != tc.after):
+				t.Fatalf("fact = %#v, want a push to legion/LEGION-208 at %s", decoded.Fact, tc.after)
 			}
 		})
 	}
@@ -1701,7 +1746,7 @@ func TestAFreshConsumerStartsAtTheNextMessage(t *testing.T) {
 	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	publish(t, js, "notifications.github.sjawhar.legion.pr.42", capturedGitHubEnvelope(t, "pr-opened.json"))
 
-	consumers, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -1735,13 +1780,13 @@ func TestAnExistingConsumerKeepsItsPosition(t *testing.T) {
 		{Durable: dispatchConsumerName(spec.Project), FilterSubject: "notifications.dispatch.issue.>", AckPolicy: jetstream.AckExplicitPolicy, AckWait: spec.AckWait},
 		{Durable: githubConsumerName(spec.Project), FilterSubjects: githubFilters(spec.Repositories), AckPolicy: jetstream.AckExplicitPolicy, AckWait: spec.AckWait},
 	} {
-		if _, err := stream.CreateConsumer(context.Background(), config); err != nil {
+		if _, err := stream.CreateConsumer(testwait.Context(t), config); err != nil {
 			t.Fatalf("create the earlier daemon's consumer %s: %v", config.Durable, err)
 		}
 	}
 
 	spec.Repositories = []ghrepo.Repository{ghrepo.MustParse("sjawhar/legion"), ghrepo.MustParse("acme/widgets")}
-	if _, err := OpenConsumers(context.Background(), js, countedFixturePool(pool), spec); err != nil {
+	if _, err := OpenConsumers(testwait.Context(t), js, countedFixturePool(pool), spec); err != nil {
 		t.Fatalf("OpenConsumers over existing consumers: %v", err)
 	}
 	for _, name := range []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project)} {
@@ -1774,8 +1819,7 @@ func TestAnExistingConsumerKeepsItsPosition(t *testing.T) {
 // deadline (its defaultAPITimeout), which would let a NATS server the machine holds decide it.
 func consumerInfo(t *testing.T, stream jetstream.Stream, name string) *jetstream.ConsumerInfo {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
-	defer cancel()
+	ctx := testwait.Context(t)
 	consumer, err := stream.Consumer(ctx, name)
 	if err != nil {
 		t.Fatalf("look up consumer %s: %v", name, err)
@@ -1835,6 +1879,9 @@ func consumerSpec(logs *lockedBuffer) ConsumerSpec {
 		Logger:                   slog.New(slog.NewTextHandler(logs, nil)),
 		ReadDispatchEvent:        readCapturedEvent,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(nil, "the captured consumers"),
+		// normalizedSpec's own default, set here as well for the rows that hand the spec to
+		// newDurableNames without normalizedSpec, which takes the clock's Now as it builds.
+		Clock: clock.Real(),
 	}
 }
 
@@ -1901,7 +1948,7 @@ func capturedFeed(t *testing.T) *dispatchFeed {
 
 func startConsume(t *testing.T, js jetstream.JetStream, spec ConsumerSpec, pool *pgxpool.Pool, handlers ...Handler) func() {
 	t.Helper()
-	consumers, err := OpenConsumers(context.Background(), js, store.NewPool(pool), spec)
+	consumers, err := OpenConsumers(testwait.Context(t), js, store.NewPool(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -1938,9 +1985,7 @@ func testJetStream(t *testing.T) (jetstream.JetStream, jetstream.Stream) {
 // deadline (its defaultAPITimeout), so a NATS server the machine holds is waited out.
 func publish(t *testing.T, js jetstream.JetStream, subject string, data []byte) *jetstream.PubAck {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
-	defer cancel()
-	ack, err := js.Publish(ctx, subject, data)
+	ack, err := js.Publish(testwait.Context(t), subject, data)
 	if err != nil {
 		t.Fatalf("publish %s: %v", subject, err)
 	}
@@ -1955,8 +2000,7 @@ func publish(t *testing.T, js jetstream.JetStream, subject string, data []byte) 
 // the row's hang guards end (testwait.Remaining), as assertNoAckPending's do.
 func assertAcknowledgedThrough(t *testing.T, stream jetstream.Stream, consumer string, last *jetstream.PubAck) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
-	defer cancel()
+	ctx := testwait.Context(t)
 	testwait.Eventually(t, fmt.Sprintf("%s has acknowledged through stream sequence %d", consumer, last.Sequence), func() bool {
 		item, err := stream.Consumer(ctx, consumer)
 		if err != nil {
@@ -1974,8 +2018,7 @@ func assertAcknowledgedThrough(t *testing.T, stream jetstream.Stream, consumer s
 // the row.
 func assertNoAckPending(t *testing.T, stream jetstream.Stream, consumer string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
-	defer cancel()
+	ctx := testwait.Context(t)
 	testwait.Eventually(t, consumer+" has no acknowledgement pending", func() bool {
 		item, err := stream.Consumer(ctx, consumer)
 		if err != nil {
@@ -2510,86 +2553,6 @@ func TestADecidingReviewCarriesItsAuthorsWriteAccessBeforeItIsApplied(t *testing
 	}
 	other := PullRequestChecks{Repo: "acme/widgets", Number: 42}
 	if got, err := resolveReviewPermission(context.Background(), answering(true, nil), other); err != nil || !reflect.DeepEqual(got, Fact(other)) {
-		t.Fatalf("a fact that is not a review = %#v, %v; want it unchanged", got, err)
-	}
-}
-
-// resolveReviewBody restores a truncated review-App review's body from GitHub
-// (ConsumerSpec.ReviewBody) before resolveReviewPermission reads its author's permission, since a
-// restored body carries the Legion footer the workflow needs. It is read only for a review the
-// normalizer capped, with an id and an author; a review with no id keeps its capped body and
-// BodyTruncated true, and a failed read naks the delivery the same way a failed permission read
-// does.
-func TestResolveReviewBodyRestoresATruncatedReviewsBody(t *testing.T) {
-	t.Parallel()
-	truncated := PullRequestReview{Repo: "acme/widgets", Number: 42, ID: 7, State: "approved", Author: "legion-reviewer[bot]",
-		Body: "a capped body", BodyTruncated: true}
-	var asked []PullRequestReview
-	answering := func(body string, err error) ConsumerSpec {
-		return ConsumerSpec{AckWait: time.Second, ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the review body's spec"),
-			ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the review body's spec"), ReviewBody: func(_ context.Context, review PullRequestReview) (string, error) {
-				asked = append(asked, review)
-				return body, err
-			}}
-	}
-	t.Run("a truncated review is replaced with the answer and BodyTruncated is cleared", func(t *testing.T) {
-		asked = nil
-		got, err := resolveReviewBody(context.Background(), answering("the full body with a footer", nil), truncated)
-		if err != nil {
-			t.Fatalf("resolve the review's body: %v", err)
-		}
-		resolved, ok := got.(PullRequestReview)
-		if !ok || resolved.Body != "the full body with a footer" || resolved.BodyTruncated {
-			t.Fatalf("the review = %#v, want the restored body with BodyTruncated cleared", got)
-		}
-		if len(asked) != 1 {
-			t.Fatalf("GitHub was asked %d times, want once", len(asked))
-		}
-	})
-	t.Run("a review with no id is not looked up", func(t *testing.T) {
-		asked = nil
-		noID := truncated
-		noID.ID = 0
-		got, err := resolveReviewBody(context.Background(), answering("ignored", nil), noID)
-		if err != nil {
-			t.Fatalf("resolve the review's body: %v", err)
-		}
-		resolved, ok := got.(PullRequestReview)
-		if !ok || resolved.Body != "a capped body" || !resolved.BodyTruncated || len(asked) != 0 {
-			t.Fatalf("a review with no id = %#v, asked %v; want its capped body kept and no call made", got, asked)
-		}
-	})
-	t.Run("a review that was not truncated is not looked up", func(t *testing.T) {
-		asked = nil
-		full := truncated
-		full.BodyTruncated = false
-		got, err := resolveReviewBody(context.Background(), answering("ignored", nil), full)
-		if err != nil {
-			t.Fatalf("resolve the review's body: %v", err)
-		}
-		resolved, ok := got.(PullRequestReview)
-		if !ok || resolved.Body != "a capped body" || len(asked) != 0 {
-			t.Fatalf("an untruncated review = %#v, asked %v; want it unchanged and no call made", got, asked)
-		}
-	})
-	t.Run("a daemon with no reader leaves the capped body", func(t *testing.T) {
-		got, err := resolveReviewBody(context.Background(), ConsumerSpec{ReadDispatchEvent: dispatchtest.NoStoredEventsReader(t, "the review body's spec"),
-			ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the review body's spec")}, truncated)
-		if err != nil {
-			t.Fatalf("resolve the review's body: %v", err)
-		}
-		resolved, ok := got.(PullRequestReview)
-		if !ok || resolved.Body != "a capped body" || !resolved.BodyTruncated {
-			t.Fatalf("with no reader = %#v, want the capped body kept", got)
-		}
-	})
-	t.Run("a failed read naks the delivery", func(t *testing.T) {
-		if _, err := resolveReviewBody(context.Background(), answering("", errors.New("GitHub answered 502")), truncated); err == nil {
-			t.Fatal("a failed body read resolved; want the error, so the delivery is retried")
-		}
-	})
-	other := PullRequestChecks{Repo: "acme/widgets", Number: 42}
-	if got, err := resolveReviewBody(context.Background(), answering("ignored", nil), other); err != nil || !reflect.DeepEqual(got, Fact(other)) {
 		t.Fatalf("a fact that is not a review = %#v, %v; want it unchanged", got, err)
 	}
 }

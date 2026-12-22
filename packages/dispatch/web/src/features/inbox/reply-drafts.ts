@@ -63,6 +63,13 @@ export function clearReplyDraft(askId: string, sent: string): boolean {
   return true;
 }
 
+/** What the reader has typed into the ask's reply box and not sent, read without subscribing to
+ *  it, as `answerDraft` reads an answer: the Inbox asks at the commit that drops the ask's thread
+ *  row (`threadReplyWritten`), not at every keystroke in the column. */
+export function replyDraft(askId: string): string {
+  return store.read(askId).text;
+}
+
 /**
  * The ask's draft and the setter of its text, for a thread drawn while the ask takes a reply as a
  * settled ask (`settled`, `takesReply`) or while it is open; the component re-renders whenever

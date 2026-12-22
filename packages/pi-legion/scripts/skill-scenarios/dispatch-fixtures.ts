@@ -21,12 +21,7 @@ import {
   openDispatchBlocks,
   type ParsedText,
 } from "./dispatch-blocks";
-import {
-  DOCUMENT_TEXT_GLUE,
-  type ParserBuildForms,
-  SOURCE_FILES,
-  selectParserBuild,
-} from "./dispatch-blocks-glue";
+import { type ParserBuildForms, SOURCE_FILES, selectParserBuild } from "./dispatch-blocks-glue";
 import { artifactSlug } from "./dispatch-model";
 import type { CapturedRead } from "./owner-cases-contracts";
 import type { ParserBuildCheck } from "./parser-build";
@@ -49,14 +44,8 @@ let repository: DispatchBlocks | undefined;
  * reads or writes blocks answers them with, under the case's schema, and which a test hands a
  * process it starts as SKILL_SCENARIOS_DISPATCH_BLOCKS (owner-cases-run.ts): that variable's build
  * where the test's own process has it, else the build //packages/pi-legion:repository_parsers made
- * of this checkout where the run names it (prebuiltRepository), else dispatch-blocks.go built from
- * this repository's packages/envoy at this repository's commit, in place of the commit a case's
- * parser is built at.
- * A build stays in KEPT_PARSERS (keptDispatchBlocks), so parallel workers and later runs share it.
- * An uncommitted change of packages/envoy or SOURCE_FILES adds a digest to the build's key,
- * including untracked files, so a dirty checkout never opens the committed tree's build or
- * another dirty tree's build. The binary still names the repository's actual commit, where Bazel's
- * names none (served-checkout.ts REPOSITORY_BUILD). */
+ * of this checkout where the run names it (prebuiltRepository), else this checkout's own build
+ * (checkoutParser), in place of the commit a case's parser is built at. */
 export function repositoryParser(): DispatchBlocks {
   if (repository !== undefined) return repository;
   const given = process.env.SKILL_SCENARIOS_DISPATCH_BLOCKS;
@@ -69,35 +58,31 @@ export function repositoryParser(): DispatchBlocks {
     repository = openDispatchBlocks(prebuilt.parser);
     return repository;
   }
-  const { commit, key } = parserCheckoutKey(ENVOY_MODULE, SOURCE_FILES);
-  repository = keptDispatchBlocks(KEPT_PARSERS, key, (binary) =>
-    buildDispatchBlocks(ENVOY_MODULE, commit, binary)
-  );
+  repository = checkoutParser(KEPT_PARSERS, buildDispatchBlocks);
   return repository;
 }
 
+/** dispatch-blocks.go built by `build` from this repository's packages/envoy at this repository's
+ * commit and kept in `kept` (keptDispatchBlocks), so parallel workers and later runs share it:
+ * repositoryParser's build where the run names none. An uncommitted change of packages/envoy or
+ * SOURCE_FILES adds a digest to the build's key, including untracked files, so a dirty checkout
+ * never opens the committed tree's build or another dirty tree's build. The binary still names the
+ * repository's actual commit, where Bazel's names none (served-checkout.ts REPOSITORY_BUILD). */
+export function checkoutParser(
+  kept: string,
+  build: (module: string, commit: string, binary: string) => unknown
+): DispatchBlocks {
+  const { commit, key } = parserCheckoutKey(ENVOY_MODULE, SOURCE_FILES);
+  return keptDispatchBlocks(kept, key, (binary) => build(ENVOY_MODULE, commit, binary));
+}
+
 /** This checkout's builds that served-parsers.ts made ahead of the run (repositoryBuilds), where
- *  the run names them (SKILL_SCENARIOS_REPOSITORY_PARSERS: //packages/pi-legion:bun_test_replay
- *  names //packages/pi-legion:repository_parsers, read through `prebuiltProgram`). Undefined
- *  where the run names none. */
+ *  the run names them (SKILL_SCENARIOS_REPOSITORY_PARSERS: //packages/pi-legion:bun_test and
+ *  :bun_test_replay name //packages/pi-legion:repository_parsers, read through `prebuiltProgram`).
+ *  Undefined where the run names none. */
 function prebuiltRepository(): RepositoryBuilds | undefined {
   const given = prebuiltProgram("SKILL_SCENARIOS_REPOSITORY_PARSERS");
   return given === undefined ? undefined : repositoryBuilds(given);
-}
-
-/** The tests' parser (repositoryParser) built with the document-text glue's undeclared form, so a
- *  markdown upload's refusal comes from the upload handler rather than documentTextRefusal: the
- *  build repository_parsers made where the run names it, else one built in `directory` from this
- *  repository's packages/envoy with the forms repositoryParser's commit selects. */
-export function undeclaredDocumentTextParser(directory: string): DispatchBlocks {
-  const prebuilt = prebuiltRepository();
-  if (prebuilt !== undefined) return openDispatchBlocks(prebuilt.undeclaredDocumentText);
-  const { commit } = repositoryParser();
-  const selection = selectParserBuild(ENVOY_MODULE, commit);
-  return buildDispatchBlocks(ENVOY_MODULE, commit, path.join(directory, "dispatch-blocks"), {
-    ...selection,
-    forms: { ...selection.forms, documentTextGlue: DOCUMENT_TEXT_GLUE.forms.undeclared.source },
-  });
 }
 
 /** The captured-ask tests' oracle of this checkout in its `nodes` form (ask-oracle.ts): the build
@@ -305,26 +290,6 @@ export function storedTextFor(
     markdown: stored.markdown,
     planTasks: planTasks(stored.blocks),
   };
-}
-
-let nestingParser: DispatchParser | undefined;
-
-/** A fixture text stored by the real test parser under its embedded block schema with
- *  `plan_task`'s content widened to `block+`, as a schema that lets a task hold any block, a
- *  container or another task among them, would declare it. Every schema Dispatch served a case
- *  declares `paragraph+` (pmdoc/schema/blocks.json), so storedText refuses such a text. */
-export function storedNestingText(markdown: string): ParsedText {
-  if (nestingParser === undefined) {
-    const build = repositoryParser();
-    const schema: { types: { name: string; content: string }[] } = JSON.parse(
-      build.embeddedSchema()
-    );
-    for (const type of schema.types) if (type.name === "plan_task") type.content = "block+";
-    nestingParser = build.under(caseBlockSchema(schema).staged);
-  }
-  const parsed = nestingParser.seed(markdown);
-  if (isRefusal(parsed)) throw new Error(`fixture text refused: ${parsed.body.error}`);
-  return parsed;
 }
 
 /** The path `dispatch plans --project <project>` sends: the plans read of a project. */

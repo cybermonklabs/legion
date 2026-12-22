@@ -294,10 +294,11 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		return fmt.Errorf("%s: the spent-proof bucket %s: %w", EnvBrokerURL, bus.DPoPProofBucket, err)
 	}
 	verifier, err := ciphertoken.New(ciphertoken.Options{
-		BrokerURL: b.config.BrokerURL,
-		Account:   b.config.account(),
-		Origins:   b.config.origins(),
-		Replay:    spentProofs{kv: kv},
+		BrokerURL:        b.config.BrokerURL,
+		Account:          b.config.account(),
+		Origins:          b.config.origins(),
+		Replay:           spentProofs{kv: kv},
+		ServesDelegation: true,
 		// The listener trusts a forwarding header for this only from a forwarding proxy
 		// (forwardingProxies: ENVOY_TRUSTED_PROXY_RANGES, and Google's front ends at the edge),
 		// which apiAuth's readForwardedCaller reads: a bucket keyed on a header any caller writes
@@ -393,7 +394,7 @@ func listenerSourceAddress(r *http.Request) string {
 // 'iat' plus ciphertoken.ProofLifespan plus that skew, so a proof recorded now can be presented
 // again for at most two skews and a lifespan from this moment, whatever its 'iat'. The extra
 // minute covers the skew between the listener that recorded it and the one that reads it, as the
-// margin on Dispatch's own record of the same thing does (store.jtiRetentionMargin).
+// margin on Dispatch's own record of the same thing does (dpopreplay.jtiRetentionMargin).
 //
 // It is the bucket's TTL rather than a per-key one because every key means the same thing and
 // lives the same span: nothing reads a record back, so a key whose window has passed says

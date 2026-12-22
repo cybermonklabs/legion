@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 )
@@ -126,8 +128,7 @@ func (g *GitRepo) TryCommit(branch string, files map[string]string, message stri
 	if err != nil {
 		return "", fmt.Errorf("make a commit on %s: %w", branch, err)
 	}
-	// An empty old value is update-ref's "the ref must not exist yet", in either object format.
-	if _, err := g.git("update-ref", "refs/heads/"+branch, commit, old); err != nil {
+	if _, err := g.git("update-ref", "refs/heads/"+branch, commit, orZero(old, commit)); err != nil {
 		return "", fmt.Errorf("move %s to its new commit: %w", branch, err)
 	}
 	return commit, nil
@@ -210,7 +211,7 @@ func (g *GitRepo) PullRequests() []PullRequest {
 //
 // Each branch and commit a request names is checked as the handler reads it, before any git runs:
 // a branch must be a name the fake takes (branchPattern, lockOrHead), and the commit of a create a
-// full commit id (commitPattern). A read, merge or compare naming anything else is 404, as GitHub
+// full commit id (commitid.Valid). A read, merge or compare naming anything else is 404, as GitHub
 // answers a name it lacks, and a create is 422 "Invalid request.", as the fake answers a body it
 // cannot read. Every name reaches git after --end-of-options, and a merge's commit message on
 // git's standard input, so git reads none of a request's text as an option.
@@ -255,7 +256,7 @@ func (g *GitRepo) Handler(w http.ResponseWriter, r *http.Request) bool {
 // as GitHub lists it, and every entry below it where recursive asks; a sha that is no full object
 // id, or one the repository holds no tree for, is 404.
 func (g *GitRepo) readTree(w http.ResponseWriter, sha string, recursive bool) {
-	if !commitPattern.MatchString(sha) {
+	if !commitid.Valid(sha) {
 		g.refuse(w, http.StatusNotFound, "Not Found")
 		return
 	}
@@ -285,7 +286,7 @@ func (g *GitRepo) readTree(w http.ResponseWriter, sha string, recursive bool) {
 // readBlob answers the blob sha names in its own bytes, which git's output carries untrimmed; a
 // sha that is no full object id, or one the repository holds no blob of, is 404.
 func (g *GitRepo) readBlob(w http.ResponseWriter, sha string) {
-	if !commitPattern.MatchString(sha) {
+	if !commitid.Valid(sha) {
 		g.refuse(w, http.StatusNotFound, "Not Found")
 		return
 	}
@@ -333,7 +334,7 @@ func (g *GitRepo) createRef(w http.ResponseWriter, r *http.Request) {
 	err := json.NewDecoder(r.Body).Decode(&create)
 	branch, heads := strings.CutPrefix(create.Ref, "refs/heads/")
 	sha := create.SHA
-	if err != nil || !heads || !branchPattern.MatchString(branch) || lockOrHead(branch) || !commitPattern.MatchString(sha) {
+	if err != nil || !heads || !branchPattern.MatchString(branch) || lockOrHead(branch) || !commitid.Valid(sha) {
 		g.refuse(w, http.StatusUnprocessableEntity, "Invalid request.")
 		return
 	}
@@ -348,7 +349,7 @@ func (g *GitRepo) createRef(w http.ResponseWriter, r *http.Request) {
 		g.refuse(w, http.StatusUnprocessableEntity, "Object does not exist")
 		return
 	}
-	if _, err := g.git("update-ref", "--end-of-options", ref, sha, ""); err != nil {
+	if _, err := g.git("update-ref", "--end-of-options", ref, sha, orZero("", sha)); err != nil {
 		g.failed(w, "create "+ref, err)
 		return
 	}
@@ -450,8 +451,8 @@ func (g *GitRepo) merge(w http.ResponseWriter, r *http.Request) {
 // compare answers the compare of the two commits basehead names, base...head.
 func (g *GitRepo) compare(w http.ResponseWriter, basehead string) {
 	baseName, headName, ok := strings.Cut(basehead, "...")
-	// A base or head that is no name the fake takes, a branch's or a commit id's (whose 40 hex
-	// digits are a branch name too), is one the repository lacks.
+	// A base or head that is no name the fake takes, a branch's or a commit id's (whose hex digits
+	// are a branch name too), is one the repository lacks.
 	if !ok || !branchPattern.MatchString(baseName) || lockOrHead(baseName) || !branchPattern.MatchString(headName) || lockOrHead(headName) {
 		g.refuse(w, http.StatusNotFound, "Not Found")
 		return
@@ -749,10 +750,10 @@ func (g *GitRepo) customPull(w http.ResponseWriter, reason string) {
 	})
 }
 
-// commitOf is the commit name names, a branch first and else a full commit id (commitPattern), or
+// commitOf is the commit name names, a branch first and else a full commit id (commitid.Valid), or
 // "" where the repository has neither.
 func (g *GitRepo) commitOf(name string) (string, error) {
-	if commit, err := g.head(name); err != nil || commit != "" || !commitPattern.MatchString(name) {
+	if commit, err := g.head(name); err != nil || commit != "" || !commitid.Valid(name) {
 		return commit, err
 	}
 	return g.verify(name)
@@ -834,6 +835,15 @@ func refAnswer(ref, sha string) map[string]any {
 	return map[string]any{"ref": ref, "object": map[string]string{"sha": sha, "type": "commit"}}
 }
 
+// orZero is old, the value a ref must hold for update-ref to move it, or git's id of no object,
+// as long as id, the new commit id, where the ref must not exist yet.
+func orZero(old, id string) string {
+	if old == "" {
+		return strings.Repeat("0", len(id))
+	}
+	return old
+}
+
 // firstLine is the first line of out.
 func firstLine(out string) string {
 	line, _, _ := strings.Cut(out, "\n")
@@ -848,10 +858,6 @@ func firstLine(out string) string {
 // refuses the request, before the name reaches git. git still refuses two kinds of name it
 // matches: HEAD, and a name with a component that ends with `.lock` (lockOrHead).
 var branchPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)*(?:/[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)*$`)
-
-// commitPattern matches a full commit id as GitHub writes one: 40 lower-case hex digits in a
-// repository whose objects it names in SHA-1, 64 in one it names in SHA-256.
-var commitPattern = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 
 // lockOrHead says whether name, which branchPattern matches, is still no branch name git takes:
 // HEAD, or a name one of whose components ends with `.lock`.

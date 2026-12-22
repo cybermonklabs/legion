@@ -104,7 +104,6 @@ test("vite.config.ts keeps the decoder alias and prosemirror-model's dedupe", ()
   const decoder = aliasEntries(viteConfig.resolve?.alias).find(
     ([key]) => key === "decode-named-character-reference"
   );
-  expect(decoder?.[0]).toBe("decode-named-character-reference");
   // The replacement is the file the parse worker's decoder resolves to, and it is a file.
   expect(existsSync(decoder?.[1] ?? "")).toBe(true);
   expect(viteConfig.resolve?.dedupe).toContain("prosemirror-model");

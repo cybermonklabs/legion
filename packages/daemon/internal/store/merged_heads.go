@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // mergedHeadsSQL is MergedHeads' one statement, over the issue's row ($2) of the project whose
@@ -29,8 +31,8 @@ import (
 //   - the final head (head_sha) of each of the issue's pull requests that merged, of any task, read
 //     by pull_requests_issue (issue).
 //
-// Only a value of a commit id's shape is a head, so a null, an empty value and anything else a row
-// holds there answer none. Each head is answered once, in byte order.
+// Only a value of a commit id's form ($3, commitid.Pattern) is a head, so a null, an empty value
+// and anything else a row holds there answer none. Each head is answered once, in byte order.
 const mergedHeadsSQL = `with held as materialized (
 		select c.token, c.tree from claims c where c.issue = $2 and c.project = $1)
 	select heads.head from issues i
@@ -46,7 +48,7 @@ const mergedHeadsSQL = `with held as materialized (
 		union all
 		select p.head_sha from pull_requests p where p.issue = i.key and p.state = 'merged'
 	) heads (head)
-	where i.key = $2 and lower(i.project) = $1 and heads.head ~ '^([0-9a-f]{40}|[0-9a-f]{64})$'
+	where i.key = $2 and lower(i.project) = $1 and heads.head ~ $3
 	group by heads.head
 	order by heads.head collate "C"`
 
@@ -66,7 +68,7 @@ const mergedHeadsSQL = `with held as materialized (
 func (s *Store) MergedHeads(ctx context.Context, project, issue string) ([]string, error) {
 	what := "read the merged heads of " + issue
 	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) ([]string, error) {
-		rows, err := tx.Query(ctx, mergedHeadsSQL, project, issue)
+		rows, err := tx.Query(ctx, mergedHeadsSQL, project, issue, commitid.Pattern)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)
 		}

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -32,20 +33,23 @@ type parentHistory struct {
 // or a tree that Git sends when asked for its id, regardless of the filter.
 // A pushed commit reached only by a missing tag is still read by the rules.
 // The walk can use tips already in the clone even if the fetch fails. The caller owns scratch removal.
+// The clone's object format is asked only once the lookup has found a public parent: the parent's
+// read and its scratch repository are SHA-1's, and a clone of any format with no public parent,
+// whose push reads nothing of one, writes no failure of the read.
 func (g *Guard) readParent(ctx context.Context, req PushRequest, slug string) (p parentHistory) {
 	p.consequence = "only the destination's tips count as held"
+	url, err := g.publicParentURL(ctx, slug)
+	if err != nil || url == "" {
+		p.readErr = err
+		return p
+	}
 	format, err := g.git(ctx, req.Dir, "rev-parse", "--show-object-format")
 	if err != nil {
 		p.readErr = fmt.Errorf("git rev-parse of the clone's object format: %w", err)
 		return p
 	}
-	if format = strings.TrimSpace(format); format != "sha1" && format != "sha256" {
-		p.readErr = fmt.Errorf("git rev-parse reports the clone's object format as %q, not sha1 or sha256", format)
-		return p
-	}
-	url, err := g.publicParentURL(ctx, slug)
-	if err != nil || url == "" {
-		p.readErr = err
+	if format = strings.TrimSpace(format); format != commitid.SHA1.Name() {
+		p.readErr = fmt.Errorf("git rev-parse reports the clone's object format as %q, not %s", format, commitid.SHA1.Name())
 		return p
 	}
 	out, err := g.parentAdvertisement(ctx, url)
@@ -69,7 +73,7 @@ func (g *Guard) readParent(ctx context.Context, req PushRequest, slug string) (p
 	}
 
 	p.consequence = "only the parent tips the clone has count as held"
-	p.scratch, err = g.parentScratch(ctx, url, format)
+	p.scratch, err = g.parentScratch(ctx, url)
 	if err != nil {
 		p.readErr = err
 		return p
@@ -92,7 +96,9 @@ func (g *Guard) readParent(ctx context.Context, req PushRequest, slug string) (p
 }
 
 // publicParentURL asks GitHub afresh about the destination, using the guard's ordinary REST
-// credential. A non-fork or a parent GitHub explicitly calls non-public has no URL to read.
+// credential. A non-fork or a parent GitHub explicitly calls non-public has no URL to read. The
+// URL is at the origin of the guard's reads with no credential (lsRemoteOrigin), github.com
+// outside a test.
 func (g *Guard) publicParentURL(ctx context.Context, slug string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, ownBound(g.heldReadBound, &heldReadBound))
 	defer cancel()
@@ -122,7 +128,7 @@ func (g *Guard) publicParentURL(ctx context.Context, slug string) (string, error
 	if answer.Parent.Visibility != Public {
 		return "", fmt.Errorf(`the fork lookup returned "parent" visibility %q, not public, private or internal`, answer.Parent.Visibility)
 	}
-	return githubOrigin + "/" + parent.String() + ".git", nil
+	return g.lsRemoteOrigin() + "/" + parent.String() + ".git", nil
 }
 
 // parentAdvertisement lists the direct parent's public branches and tags with no credential.
@@ -134,11 +140,10 @@ func (g *Guard) parentAdvertisement(ctx context.Context, url string) (string, er
 }
 
 // parentScratch makes a bare partial clone with no alternate, so Git cannot copy the push's
-// clone objects into it during fetch, naming its objects in format, the clone's object format,
-// since Git fetches into no repository of another format than its remote's. A path is returned
-// even if its setup failed. It is made in the TMPDIR of Env, else in this process's temporary
-// directory (Guard.processTempDir in this package's tests).
-func (g *Guard) parentScratch(ctx context.Context, url, format string) (string, error) {
+// clone objects into it during fetch. A path is returned even if its setup failed. It is made in
+// the TMPDIR of Env, else in this process's temporary directory (Guard.processTempDir in this
+// package's tests).
+func (g *Guard) parentScratch(ctx context.Context, url string) (string, error) {
 	base := value(g.base(), "TMPDIR")
 	if base == "" {
 		base = cmp.Or(g.processTempDir, os.TempDir())
@@ -153,7 +158,7 @@ func (g *Guard) parentScratch(ctx context.Context, url, format string) (string, 
 	}
 	gitDir := "--git-dir=" + scratch
 	if _, err := g.runParentGit(ctx, url, "git init of the scratch repository", nil, gitDir,
-		"init", "--bare", "--quiet", "--object-format="+format); err != nil {
+		"init", "--bare", "--quiet", "--object-format="+commitid.SHA1.Name()); err != nil {
 		return scratch, err
 	}
 	config, err := os.OpenFile(filepath.Join(scratch, "config"), os.O_APPEND|os.O_WRONLY, 0)
@@ -229,20 +234,20 @@ func (g *Guard) parentObjects(scratch string) []string {
 
 // parentWarning names the effect of a failed parent read without turning it into a refusal.
 func (g *Guard) parentWarning(ctx context.Context, req PushRequest, consequence string, err error) {
-	g.parentLine(ctx, req, "the fork parent of "+RepoFromURL(req.URL)+" was not read, so "+consequence, err)
+	g.noteLine(ctx, req, "the fork parent of "+RepoFromURL(req.URL)+" was not read, so "+consequence, err)
 }
 
 // removeParentScratch removes only the directory made for this push, even after cancellation.
 // A failed removal changes no push result.
 func (g *Guard) removeParentScratch(ctx context.Context, req PushRequest, scratch string) {
 	if err := rolefile.RemoveTree(scratch); err != nil {
-		g.parentLine(ctx, req, "the scratch repository "+shownText(scratch)+" could not be removed", err)
+		g.noteLine(ctx, req, "the scratch repository "+shownText(scratch)+" could not be removed", err)
 	}
 }
 
-// parentLine writes a bounded, credential-free diagnostic rather than a guard answer. Once the
-// push's caller cancels the context, the guard writes neither read nor removal diagnostics.
-func (g *Guard) parentLine(ctx context.Context, req PushRequest, message string, why error) {
+// noteLine writes a bounded, credential-free diagnostic rather than a guard answer. Once the
+// push's caller cancels the context, the guard writes none.
+func (g *Guard) noteLine(ctx context.Context, req PushRequest, message string, why error) {
 	if ctx.Err() != nil {
 		return
 	}

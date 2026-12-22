@@ -13,9 +13,10 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 // reviewStagingRoot is where a review read makes its own Git directory: the configuration and
@@ -79,14 +80,15 @@ func (e *reviewObjectError) Unwrap() error { return e.err }
 // reviewObjectStore reads the workspace's shared object store through Git metadata of its own,
 // with every Git command started by run. Every object it hands a caller has bytes Git hashed to the
 // object's ID; Git's hash detects a SHA-1 collision attack, which a hash computed here would not.
-// Its metadata names objects in format, the object format of the commit ids the read was asked
-// for (reviewObjectFormat), so Git hashes each object as the repository named it.
+// format is the read's object format (reviewFormat): its metadata's, and that of every ID it takes,
+// whether given or read from a tree or a commit's header.
 type reviewObjectStore struct {
 	run      Runner
 	metadata string // the read's own bare Git directory, under a trusted staging root
+	shallow  string
 	objects  string // the workspace's shared object directory
 	repo     ghrepo.Repository
-	format   string // sha1 or sha256
+	format   commitid.Format
 
 	verified    map[string]bool
 	commits     map[string][]string // verified commit parent headers, bounded by readObjects
@@ -95,27 +97,22 @@ type reviewObjectStore struct {
 	entries     int
 }
 
-// reviewObjectFormat is the object format the commit ids a review names are in (objectFormatOf),
-// or "" where any of them is no whole commit id or they are not all of one format: the read hashes
-// every object it hands back in that format, so an id of the other names nothing it can verify.
-func reviewObjectFormat(ids ...string) string {
-	format := ""
-	for _, id := range ids {
-		of := objectFormatOf(id)
-		if of == "" || format != "" && of != format {
-			return ""
-		}
-		format = of
+// reviewFormat is the object format of a review read of head, the head the daemon recorded at the
+// launch: the format head is a full commit id of (commitid.FormatOf), never the one the
+// workspace's configuration names, which a role can rewrite (reviewObjectStore.env). base must be
+// a full commit id of the same format.
+func reviewFormat(base, head string) (commitid.Format, error) {
+	format, ok := commitid.FormatOf(head)
+	if based, baseOK := commitid.FormatOf(base); !ok || !baseOK || based != format {
+		return commitid.Format{}, fmt.Errorf("review needs full base and head commit IDs of one object format, got %q and %q", base, head)
 	}
-	return format
+	return format, nil
 }
 
-// idBytes is the length of an object id of the store's format in a tree entry's binary form.
-func (store *reviewObjectStore) idBytes() int {
-	if store.format == "sha256" {
-		return 32
-	}
-	return 20
+// isID is whether oid is a full object ID of the read's format.
+func (store *reviewObjectStore) isID(oid string) bool {
+	format, ok := commitid.FormatOf(oid)
+	return ok && format == store.format
 }
 
 // reviewReaderRunner runs the reader's Git with none of the reviewer's environment: the variables
@@ -131,8 +128,8 @@ func reviewReaderRunner(start procgroup.Starter, git string) (Runner, error) {
 
 // openReviewRead is the store a review read of the workspace dir reads through: Git is the
 // executable git, each command started with start (reviewReaderRunner), over the shared object
-// store of dir, its objects named in format (openReviewObjectStore).
-func openReviewRead(ctx context.Context, start procgroup.Starter, git, dir, format string) (*reviewObjectStore, error) {
+// store of dir (openReviewObjectStore), in format.
+func openReviewRead(ctx context.Context, start procgroup.Starter, git, dir string, format commitid.Format) (*reviewObjectStore, error) {
 	run, err := reviewReaderRunner(start, git)
 	if err != nil {
 		return nil, err
@@ -140,9 +137,9 @@ func openReviewRead(ctx context.Context, start procgroup.Starter, git, dir, form
 	return openReviewObjectStore(ctx, run, dir, format)
 }
 
-// openReviewObjectStore is a store over the shared object store of the workspace dir, whose Git
-// metadata is made beneath the fixed trusted review staging root, naming objects in format.
-func openReviewObjectStore(ctx context.Context, run Runner, dir, format string) (*reviewObjectStore, error) {
+// openReviewObjectStore is a store in format over the shared object store of the workspace dir,
+// whose Git metadata is made beneath the fixed trusted review staging root.
+func openReviewObjectStore(ctx context.Context, run Runner, dir string, format commitid.Format) (*reviewObjectStore, error) {
 	workspace, err := layoutWorkspace(dir)
 	if err != nil {
 		return nil, err
@@ -169,21 +166,21 @@ func openReviewObjectStore(ctx context.Context, run Runner, dir, format string) 
 	return store, nil
 }
 
-// newReviewStore makes the read's own bare Git directory under root, naming objects in format,
-// sha1 or sha256, with Git started by run.
-func newReviewStore(ctx context.Context, run Runner, root, format string) (*reviewObjectStore, error) {
+// newReviewStore makes the read's own bare Git directory under root, in format, with Git started
+// by run.
+func newReviewStore(ctx context.Context, run Runner, root string, format commitid.Format) (*reviewObjectStore, error) {
 	if run == nil {
 		return nil, errors.New("review needs a Git runner")
-	}
-	if format != "sha1" && format != "sha256" {
-		return nil, fmt.Errorf("review needs the object format sha1 or sha256, got %q", format)
 	}
 	metadata, err := newReviewStaging(root)
 	if err != nil {
 		return nil, err
 	}
-	store := &reviewObjectStore{run: run, metadata: metadata, format: format, verified: make(map[string]bool), commits: make(map[string][]string)}
-	if _, err := store.gitOK(ctx, store.own(), "", "init", "--quiet", "--bare", "--template=", "--object-format="+format, metadata); err != nil {
+	store := &reviewObjectStore{
+		run: run, metadata: metadata, shallow: filepath.Join(metadata, "shallow"), format: format,
+		verified: make(map[string]bool), commits: make(map[string][]string),
+	}
+	if _, err := store.gitOK(ctx, store.own(), "", "init", "--quiet", "--bare", "--template=", "--object-format="+format.Name(), metadata); err != nil {
 		store.close()
 		return nil, fmt.Errorf("initialize review Git metadata: %w", err)
 	}
@@ -225,19 +222,17 @@ func (store *reviewObjectStore) own() string {
 	return filepath.Join(store.metadata, "objects")
 }
 
-// env is the Git environment of each command the store runs, over whatever the runner's own
-// environment holds: no system, global or workspace configuration or attributes, the read's own
-// Git directory as both its own and its common directory, and objects from objects alone. So the
-// shallow file, the info/grafts and the replace refs Git would take a commit's parents from are
-// the read's own, of which it makes none, and Git takes no replace ref and fetches no missing
-// object from a promisor either. reviewGit says which files of objects Git is kept from reading,
-// and which it still reads.
+// A review takes no parent edges from a clone's shallow file, grafts or replace refs, and does not
+// ask the clone's promisor for any missing object. Only a fetch may use the read's own shallow file.
+// Git reads in the recorded head's object format, never the one the workspace's configuration
+// names, which a role can rewrite.
 func (store *reviewObjectStore) env(objects string) []string {
 	return []string{
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_ATTR_NOSYSTEM=1",
 		"HOME=" + store.metadata, "XDG_CONFIG_HOME=" + store.metadata,
 		"GIT_DIR=" + store.metadata, "GIT_COMMON_DIR=" + store.metadata,
-		"GIT_CEILING_DIRECTORIES=" + store.metadata, "GIT_DEFAULT_HASH=" + store.format,
+		"GIT_SHALLOW_FILE=" + store.shallow,
+		"GIT_CEILING_DIRECTORIES=" + store.metadata, "GIT_DEFAULT_HASH=" + store.format.Name(),
 		"GIT_OBJECT_DIRECTORY=" + objects, "GIT_ALTERNATE_OBJECT_DIRECTORIES=",
 		"GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1",
 	}
@@ -303,7 +298,7 @@ func (store *reviewObjectStore) readEach(ctx context.Context, kind string, oids 
 		return nil
 	}
 	for _, oid := range oids {
-		if !reviewround.IsHead(oid) {
+		if !store.isID(oid) {
 			return fmt.Errorf("invalid review %s object ID %q", kind, oid)
 		}
 	}

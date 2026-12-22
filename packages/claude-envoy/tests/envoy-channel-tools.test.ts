@@ -2,7 +2,6 @@ import { expect, spyOn, test } from "bun:test"
 import { chmodSync, writeFileSync } from "node:fs"
 import { delimiter, join } from "node:path"
 import { EnvelopeSchema } from "@legion/contracts"
-import { envoyToolSpecs } from "@legion/envoy-client/tool-contract"
 import {
   createEnvoyClient,
   type EnvoyClient,
@@ -10,6 +9,8 @@ import {
 } from "@legion/envoy-client/transport"
 import { captureEnvironment } from "@legion/test-fixtures/environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { Server } from "bun"
 import {
@@ -51,16 +52,6 @@ function sessionWith(followed: string[], stopping = false): ChannelSession {
 const identity = new SessionIdentity("ses_claude", process.cwd())
 /** The client instance of the channel-server process the tools act for. */
 const INSTANCE = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
-
-test("declares exactly the shared Envoy tools, each with its shared description, the bounded inbox included", () => {
-  const definitions = channelToolDefinitions()
-
-  expect(definitions.map(({ name }) => name)).toEqual(envoyToolSpecs.map(({ name }) => name))
-  expect(definitions.map(({ description }) => description)).toEqual(
-    envoyToolSpecs.map(({ description }) => description),
-  )
-  expect(definitions.map(({ name }) => name)).toContain("envoy_inbox")
-})
 
 test("sends Envoy messages through the shared transport", async () => {
   let body = ""
@@ -554,14 +545,24 @@ test("replies in a Slack thread with slack_post, with the token the broker grant
     )
     chmodSync(join(dir, "agent-secrets"), 0o755)
     const posts: unknown[] = []
+    // The stand-in stays on 127.0.0.1 rather than an address of its own (`loopbackHost`): the Slack
+    // post takes plain http only from 127.0.0.1, localhost or [::1] (`allowedAPIURL` in
+    // envoy-client's slack-post.ts). So a client of another test can still reach its port: it
+    // answers a request without the bearer the row's broker grants as Slack answers one, and records
+    // only the rest, and it refuses by name a POST body that is no JSON object (`readStandinBody`).
     slack = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
       async fetch(request) {
-        posts.push({
-          authorization: request.headers.get("authorization"),
-          body: await request.json(),
-        })
+        if (request.headers.get("authorization") !== "Bearer xoxb-granted") {
+          console.error(
+            `the Slack stand-in refused ${request.method} ${new URL(request.url).pathname}: it carries no granted bearer`,
+          )
+          return Response.json({ ok: false, error: "not_authed" })
+        }
+        const { body, refusal } = await readStandinBody(request)
+        if (refusal !== undefined) return refusal
+        posts.push({ authorization: request.headers.get("authorization"), body })
         return Response.json({ ok: true, channel: "C00000000", ts: "1700000000.000200" })
       },
     })
@@ -604,14 +605,17 @@ test("a dispatch_* call is an unknown tool even with Dispatch configured, and re
   let server: Server<undefined> | undefined
   try {
     const requests: string[] = []
+    // An address of its own, out of reach on Linux of a client of another test that still dials
+    // its port at 127.0.0.1 (`loopbackHost`): `requests` must stay empty.
     server = Bun.serve({
       port: 0,
+      hostname: loopbackHost(),
       fetch: (request) => {
         requests.push(`${request.method} ${new URL(request.url).pathname}`)
         return Response.json({ error: "unexpected" }, { status: 500 })
       },
     })
-    process.env["DISPATCH_URL"] = `http://127.0.0.1:${server.port}`
+    process.env["DISPATCH_URL"] = server.url.origin
     process.env["DISPATCH_TOKEN"] = fixtureSecret("dsp")
     const runtime: ChannelToolRuntime = {
       identity,

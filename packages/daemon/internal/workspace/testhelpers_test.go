@@ -4,8 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -74,14 +72,11 @@ func fetchRequest(t *testing.T) FetchRequest {
 	}
 }
 
-// isSharedCloneStep is one of the shared clone's size-following steps, each given what remains of
-// one CloneTimeout (cloneSteps): the tmux runtime's `git clone`, `jj git init --colocate`, and a jj
-// command on the clone's temporary sibling.
+// isSharedCloneStep is whether argv is one of the shared clone's steps, which share its one
+// CloneTimeout: its read of the remote's format, a listing that names no git directory, and its
+// size-following `jj git clone` and `jj git init --colocate`.
 func isSharedCloneStep(argv []string) bool {
-	if isClone(argv) || commandWith(argv, "jj", "git", "init", "--colocate") {
-		return true
-	}
-	return len(argv) > 0 && argv[0] == "jj" && slices.ContainsFunc(argv, func(arg string) bool { return strings.Contains(arg, cloneSuffix) })
+	return commandWith(argv, "git", "ls-remote", "--symref") || commandWith(argv, "jj", "git", "clone") || commandWith(argv, "jj", "git", "init", "--colocate")
 }
 
 var literalRootCases = []struct{ name, root, sibling string }{

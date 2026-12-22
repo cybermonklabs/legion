@@ -17,12 +17,13 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 const treeParentLimit = 12
@@ -370,7 +371,7 @@ func (q *treeWaitQuery) pullWait(link *treePull, issue *treeIssue, out *treeWait
 	}
 	if !q.github("pull_request", prURL, endpoint+"/pulls/"+strconv.Itoa(link.number), &pr, func() bool {
 		return pr.Number == link.number && strings.EqualFold(pr.URL, prURL) && pr.Merged != nil &&
-			(pr.State == "open" || pr.State == "closed") && reviewround.IsHead(pr.Head.SHA)
+			(pr.State == "open" || pr.State == "closed") && commitid.Valid(pr.Head.SHA)
 	}, false) {
 		out.Wait.Reason = "the selected pull request could not be verified"
 		return

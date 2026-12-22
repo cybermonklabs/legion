@@ -1510,6 +1510,7 @@ func TestSignedPackFetchMatchesTar(t *testing.T) {
 	}
 	fill := func(what string) filled {
 		work := filepath.Join(t.TempDir(), "widgets")
+		git(t, filepath.Dir(work), "init", "--quiet", work)
 		gitDir := filepath.Join(work, ".git")
 		r.run.mu.Lock()
 		before := len(r.run.argv)
@@ -1517,10 +1518,6 @@ func TestSignedPackFetchMatchesTar(t *testing.T) {
 		report, err := workspace.StreamCache(testwait.Context(t), r.run, workspace.CacheStream{
 			Repo: ghrepo.MustParse("acme/widgets"), URL: r.url, Token: testCacheToken,
 			Log: func(line string) { t.Logf("the fill %s logged: %s", what, line) }, Clock: clock.Real(),
-			Init: func(_ context.Context, format string) error {
-				git(t, filepath.Dir(work), "init", "--quiet", "--object-format="+format, work)
-				return nil
-			},
 		}, gitDir)
 		if err != nil {
 			t.Fatalf("the fill %s: %v", what, err)

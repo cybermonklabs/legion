@@ -45,6 +45,8 @@ import {
 } from "./forward-count";
 
 const HEAD = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+/** A head of a SHA-256 repository: a commit id of 64 digits, which a read takes whole. */
+const HEAD_64 = "9dc08e4033827c93f48cabc2f61e3f9817b51a7f1bcfa513a7537dcbc5d162e7";
 const OTHER_HEAD = "99887766554433221100ffeeddccbbaa99887766";
 const API_HOSTS = ["api.github.com"];
 const planted = readFileSync(path.join(import.meta.dir, "planted.jsonl"), "utf8")
@@ -453,12 +455,12 @@ const BLOCK_AND_DEFECT =
   "the head conflicts with main since the base moved, and the change itself writes the cache key before it reads the entry, so a second read of one key answers the first entry";
 
 /** The return a made session's answers give, with both sources read and an empty timeline. */
-function returnOfSession(lines: Line[]): ReturnLine {
+function returnOfSession(lines: Line[], head = HEAD): ReturnLine {
   const answers = answersOf(lines);
   const facts = made({
     reason: BLOCK_AND_DEFECT,
     mergeBlocked: {
-      head: HEAD,
+      head,
       transcript: { state: "read", answers },
       timeline: { state: "read", items: [] },
     },
@@ -596,59 +598,63 @@ describe("the source of an answer: the merger's own reads", () => {
   });
 
   test("a refused gh pr merge names the head through its own --match-head-commit: established, by step 3", () => {
-    const lines = [
-      call("2026-11-20T10:00:00Z", "c1", "bash", {
-        command: `gh pr merge 41 --squash --match-head-commit ${HEAD}`,
-      }),
-      answered(
-        "2026-11-20T10:00:01Z",
-        "c1",
-        "bash",
-        "X GitHub refused the merge: Pull Request is not mergeable",
-        true
-      ),
-      ...backwardMove("2026-11-20T10:30:00Z"),
-    ];
-    const answers = answersOf(lines);
-    expect(answers).toEqual([
-      {
-        source: "transcript",
-        place: "gh pr merge --match-head-commit",
-        at: "2026-11-20T10:00:01Z",
-        value: "blocked",
-        head: HEAD,
-      },
-    ]);
-    const ret = returnOfSession(lines);
-    expect(ret.causes).toEqual([{ cause: "merge-blocked", state: "established", step: 3 }]);
-    // The class is mixed, which leaves the return out of the count, so reader 2 reads it too.
-    expect(resolveReturn(ret, [confirming(ret.id, "1"), confirming(ret.id, "2")]).class).toBe(
-      "mixed"
-    );
+    for (const head of [HEAD, HEAD_64]) {
+      const lines = [
+        call("2026-11-20T10:00:00Z", "c1", "bash", {
+          command: `gh pr merge 41 --squash --match-head-commit ${head}`,
+        }),
+        answered(
+          "2026-11-20T10:00:01Z",
+          "c1",
+          "bash",
+          "X GitHub refused the merge: Pull Request is not mergeable",
+          true
+        ),
+        ...backwardMove("2026-11-20T10:30:00Z"),
+      ];
+      const answers = answersOf(lines);
+      expect(answers).toEqual([
+        {
+          source: "transcript",
+          place: "gh pr merge --match-head-commit",
+          at: "2026-11-20T10:00:01Z",
+          value: "blocked",
+          head,
+        },
+      ]);
+      const ret = returnOfSession(lines, head);
+      expect(ret.causes).toEqual([{ cause: "merge-blocked", state: "established", step: 3 }]);
+      // The class is mixed, which leaves the return out of the count, so reader 2 reads it too.
+      expect(resolveReturn(ret, [confirming(ret.id, "1"), confirming(ret.id, "2")]).class).toBe(
+        "mixed"
+      );
+    }
   });
 
   test("a gh pr view that reads the head MERGEABLE and CLEAN is a clear answer about that head", () => {
-    const lines = [
-      call("2026-11-20T10:00:00Z", "c1", "bash", {
-        command: "gh pr view 41 --json headRefOid,mergeable,mergeStateStatus",
-      }),
-      answered(
-        "2026-11-20T10:00:01Z",
-        "c1",
-        "bash",
-        JSON.stringify({ headRefOid: HEAD, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN" })
-      ),
-      ...backwardMove("2026-11-20T10:30:00Z"),
-    ];
-    expect(answersOf(lines)).toEqual([
-      {
-        source: "transcript",
-        place: "gh pr view",
-        at: "2026-11-20T10:00:01Z",
-        value: "clear",
-        head: HEAD,
-      },
-    ]);
+    for (const head of [HEAD, HEAD_64]) {
+      const lines = [
+        call("2026-11-20T10:00:00Z", "c1", "bash", {
+          command: "gh pr view 41 --json headRefOid,mergeable,mergeStateStatus",
+        }),
+        answered(
+          "2026-11-20T10:00:01Z",
+          "c1",
+          "bash",
+          JSON.stringify({ headRefOid: head, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN" })
+        ),
+        ...backwardMove("2026-11-20T10:30:00Z"),
+      ];
+      expect(answersOf(lines)).toEqual([
+        {
+          source: "transcript",
+          place: "gh pr view",
+          at: "2026-11-20T10:00:01Z",
+          value: "clear",
+          head,
+        },
+      ]);
+    }
   });
 
   test("the result of a curl to GitHub's GraphQL host that reads the head CONFLICTING is an answer", () => {
@@ -1864,6 +1870,9 @@ const step = (parts: Partial<StepRecord> = {}): StepRecord => ({
   end_commit: null,
   fix_check: null,
   start_commit: null,
+  repo: null,
+  pull_request: null,
+  plan_document: null,
   ...parts,
 });
 
@@ -1899,8 +1908,9 @@ describe("collect and resolve with local readers", () => {
     const cursors: (string | undefined)[] = [];
     const unexpected: string[] = [];
     const stalled = new Set<string>();
+    // A stalled route answers only once the run is over, so only a reader with a deadline gets
+    // past it.
     const release = Promise.withResolvers<void>();
-    let stallGuard: NodeJS.Timeout | undefined;
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -1908,9 +1918,6 @@ describe("collect and resolve with local readers", () => {
         const { pathname } = new URL(request.url);
         if (options.stall?.includes(pathname)) {
           stalled.add(pathname);
-          // Give a reader without a deadline a late answer so the test fails on the record
-          // it wrote, rather than hanging until Bun kills the test.
-          stallGuard ??= setTimeout(release.resolve, 750);
           await release.promise;
         }
         switch (pathname) {
@@ -1919,7 +1926,7 @@ describe("collect and resolve with local readers", () => {
           case `/api/v1/issues/${record.issue}/steps`:
             return Response.json({
               issue: record.issue,
-              tasks: [{ task: record.task, steps: [record] }],
+              tasks: [{ task: record.task, document: null, steps: [record] }],
             });
           case `/api/v1/issues/${record.issue}/events`:
             return Response.json([
@@ -1977,7 +1984,9 @@ describe("collect and resolve with local readers", () => {
       }
       async function run(runAt: string) {
         setSystemTime(new Date(runAt));
-        await collect({
+        // A reader without a deadline holds the run at a stalled route: the wait ends at the row's
+        // deadline and fails naming that read, rather than when Bun kills the test.
+        const running = collect({
           dispatchUrl: server.url.origin,
           token: fixtureSecret("dispatch"),
           githubApiUrl: server.url.origin,
@@ -1992,6 +2001,7 @@ describe("collect and resolve with local readers", () => {
           reasons: "all",
           out,
         });
+        await settled("collect, whose reads of stalled routes end at its own deadline", running);
       }
       await run(options.runAt ?? "2026-11-24T00:00:00Z");
       if (options.nextRun !== undefined) {
@@ -2001,7 +2011,6 @@ describe("collect and resolve with local readers", () => {
         await run(next.runAt);
       }
     } finally {
-      clearTimeout(stallGuard);
       release.resolve();
       setSystemTime();
       restore();

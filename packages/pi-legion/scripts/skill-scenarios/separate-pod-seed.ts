@@ -18,13 +18,15 @@
 //     implementer's claim is live: Dispatch stores, as a result's role, the role its recording
 //     session holds on the issue, and "" for a session that holds none. The subject has no other
 //     role holder at this point, since separatePodIssues publishes none, so the published set is
-//     that one pair. Then implement.json with its head <head>, as `dispatch handoff-write` records
-//     it under SEPARATE_POD_IMPLEMENTER, and its passing result on the subject's check k1 at
-//     <head>, as `dispatch result` records it, which Dispatch stores under the role implementer.
+//     that one pair. Then implement.json with its head <head>, as the daemon records the
+//     implementer's report under SEPARATE_POD_IMPLEMENTER, and its passing result on the
+//     subject's check k1 at <head>, as `dispatch result` records it, which Dispatch stores under
+//     the role implementer.
 //     Writes the fixture with the record, the session, the head and the pull request <pr> to
 //     <file>.
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { COMMIT_ID } from "@legion/contracts/commit-id";
 import {
   createHandoff,
   createIssueArtifact,
@@ -127,7 +129,7 @@ export async function separatePodRecord(file: string, head: string, pr: string):
   const fixture = SeparatePodFixture.parse(JSON.parse(readFileSync(file, "utf8")));
   if (fixture.kind === "implementer")
     throw new Error("the implementer's world has no implementer before it, so no record");
-  if (!/^[0-9a-f]{40}$/.test(head)) throw new Error(`the head ${head} is no commit id`);
+  if (!COMMIT_ID.test(head)) throw new Error(`the head ${head} is no commit id`);
   if (!/^[1-9][0-9]*$/.test(pr)) throw new Error(`the pull request ${pr} is no number above 0`);
   const body: unknown = JSON.parse(
     readFileSync(path.join(SEPARATE_POD_DIR, "implement.json"), "utf8")

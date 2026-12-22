@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
@@ -156,19 +158,26 @@ func cacheEntryRefusal(name string, dir bool) string {
 var serverInfoLeftover = regexp.MustCompile(`^(?:info/refs|objects/info/packs)_[A-Za-z0-9]{6}$`)
 
 // cacheConfigKeys are the configuration a repository cache may hold: what `git init --bare` and
-// cacheConfiguration write, and remote.origin.url, which the `git clone --bare` of an earlier
-// release's cache wrote, so that a volume such a cache filled is narrowed in place rather than
-// filled afresh. Every fetch names its URL and refspec on the command line and passes --no-tags, so
-// no persistent remote, refspec or tag option belongs here.
+// cacheConfiguration write, with each object format Legion works (commitid.Formats), the one GitHub
+// lists the repository in being the one the first fill takes, and remote.origin.url, which the
+// `git clone --bare` of an earlier release's cache wrote, so that a volume such a cache filled is
+// narrowed in place rather than filled afresh. Every fetch names its URL and refspec on the command
+// line and passes --no-tags, so no persistent remote, refspec or tag option belongs here.
 var cacheConfigKeys = map[string][]string{
 	"core.repositoryformatversion": {"0", "1"},
 	"core.filemode":                {"true", "false"},
 	"core.bare":                    {"true"},
-	"extensions.objectformat":      {"sha1", "sha256"},
-	"gc.auto":                      {"0"},
-	"maintenance.auto":             {"false"},
-	"fetch.unpacklimit":            {"1"},
-	"remote.origin.url":            nil,
+	"extensions.objectformat": func() []string {
+		var names []string
+		for format := range commitid.Formats() {
+			names = append(names, format.Name())
+		}
+		return names
+	}(),
+	"gc.auto":           {"0"},
+	"maintenance.auto":  {"false"},
+	"fetch.unpacklimit": {"1"},
+	"remote.origin.url": nil,
 }
 
 // cacheConfigHeader and cacheConfigPair are the only lines git writes in a configuration file: a

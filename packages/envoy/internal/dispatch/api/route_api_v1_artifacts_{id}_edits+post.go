@@ -24,9 +24,8 @@ var _ = declareRoute(routeDecl{
 			pmdoc.MaxDocumentElements) +
 		fmt.Sprintf("It refuses an edit if the Markdown that GET .../text returns would exceed %d MiB ", pmdoc.MaxDocumentBytes>>20) +
 		"and be longer than before. It also refuses an increase in rendered Markdown weight if the result " +
-		routeDescriptionNumbers.Sprintf("exceeds %d weighted elements. A live state that ygo cannot decode as one update is refused. Each ",
-			pmdoc.MaxDocumentElements) +
-		"refusal returns 413 CAP_EXCEEDED, puts the reason in error and writes nothing.",
+		routeDescriptionNumbers.Sprintf("exceeds %d weighted elements. ", pmdoc.MaxDocumentElements) +
+		editDecodeCapDescription + ". Each refusal returns 413 CAP_EXCEEDED, puts the reason in error and writes nothing.",
 	Handler:    (*server).editArtifact,
 	Successor:  successorIs(http.MethodPost, "/artifacts/{id}/edits"),
 	WriteClass: scopeProject,

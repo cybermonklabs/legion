@@ -122,9 +122,11 @@ func pauseBeforeRetry(ctx context.Context) bool {
 // forward did, and the kept lane's drain moves its cursor past the copy (walkKeptRole), where the
 // role lane hands the wait over and reports it later. The outcome is the stream's acknowledgement
 // that it stored the forward, nothing more: the holder answers no receipt and reads the stored
-// copy from its session consumer (startRoleForward).
-func (cfg listenerDeliveryHandlerConfig) forwardAndWait(subject string, item contracts.Envelope, msgID string, window time.Duration, keep bus.Keep) (bus.StoredAck, error) {
-	wait, err := cfg.forwardRole(subject, item, msgID, window, keep)
+// copy from its session consumer (startRoleForward). The forward carries ctx's values, the kept
+// lane's mark of a call made under the role's guard among them (bus.WithLockHeld), and none of its
+// cancellation or deadline: window bounds it.
+func (cfg listenerDeliveryHandlerConfig) forwardAndWait(ctx context.Context, subject string, item contracts.Envelope, msgID string, window time.Duration, keep bus.Keep) (bus.StoredAck, error) {
+	wait, err := cfg.forwardRole(ctx, subject, item, msgID, window, keep)
 	if err != nil {
 		return bus.StoredAck{}, err
 	}
@@ -370,16 +372,19 @@ const (
 )
 
 // keepTellsNobody reports whether a copy this send kept would expire with no word to anyone: the
-// send asks to be kept, asks for no keep time, and its copy is bus.KeptCopyUnanswered, naming
-// no source session and delivering no Dispatch post. The walk that drops a copy at the end of
-// its keep window sends its dead letter to the copy's source session and to nobody else, and
-// tells Dispatch of a copy of its delivery of a post with an expiry notice (judgeKeptRoleCopy),
-// which Dispatch settles that delivery's attempt by. A copy kept for a time Dispatch chose is
-// owed a notice too, naming the original dedupe key and keep time. With the compatibility
-// setting off, a send that would tell nobody is refused rather than kept when its role has no
-// live holder and nothing is handed off (noHolder). Its sender learns at once that nothing waits
-// for the role. Dispatch's delivery of a post and a send that asks for a keep time can be kept
-// without a source session, since Dispatch hears of the copy's end.
+// send asks to be kept and its copy is bus.KeptCopyUnanswered, naming no source session,
+// delivering no Dispatch post and asking for no keep time under Dispatch's source. The walk that
+// drops a copy at the end of its keep window sends its dead letter to the copy's source session and
+// to nobody else, and tells Dispatch of a copy of its delivery of a post with an expiry notice
+// (judgeKeptRoleCopy), which Dispatch settles that delivery's attempt by. A copy kept for a time
+// Dispatch chose is owed a notice too, naming the original dedupe key and keep time. A Legion
+// daemon's publish that asks for a keep time names its own session as its source, so its copy is
+// owed a dead letter to that session; one that names no source session tells nobody, and is
+// refused as any such send is. With the compatibility setting off, a send that would tell nobody is
+// refused rather than kept when its role has no live holder and nothing is handed off (noHolder).
+// Its sender learns at once that nothing waits for the role. Dispatch's delivery of a post and
+// Dispatch's send that asks for a keep time can be kept without a source session, since Dispatch
+// hears of the copy's end.
 func (s *roleSend) keepTellsNobody() bool {
 	return s.keep && bus.ClassifyKeptCopyFor(s.item, s.retention.For) == bus.KeptCopyUnanswered
 }
@@ -970,7 +975,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 			// captures agent subjects, keeps one copy of it per message and recipient however
 			// many attempts this send makes.
 			attempt, msgID := past.forward(forwarded, send.holder, subject)
-			ack, err := d.delivery.forwardAndWait(subject, attempt, msgID, window, past.keep)
+			ack, err := d.delivery.forwardAndWait(ctx, subject, attempt, msgID, window, past.keep)
 			if err == nil {
 				send.record.charge.stored()
 				if send.answeredLateForward(ctx, resolvedAt, attempt, ack) {

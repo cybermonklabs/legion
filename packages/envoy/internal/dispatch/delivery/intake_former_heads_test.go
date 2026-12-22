@@ -1,9 +1,5 @@
 package delivery
 
-//ci:reads packages/contracts/fixtures/github-envelopes/pull-request-opened.json TestCapturePullRequestEnvelopeFixtures reads it through capturedEnvelope (os.ReadFile of ../../../../contracts/fixtures/github-envelopes) and delivers its payload
-//ci:reads packages/contracts/fixtures/github-envelopes/pull-request-synchronize.json TestCapturePullRequestEnvelopeFixtures reads it through capturedEnvelope (os.ReadFile of ../../../../contracts/fixtures/github-envelopes) and delivers its payload
-//ci:reads packages/contracts/fixtures/github-envelopes/pull-request-closed-merged.json TestCapturePullRequestEnvelopeFixtures reads it through capturedEnvelope (os.ReadFile of ../../../../contracts/fixtures/github-envelopes) and delivers its payload
-
 import (
 	"context"
 	"encoding/json"
@@ -442,6 +438,28 @@ func TestASynchronizeEnvelopeRecordsItsBeforeAsAFormerHead(t *testing.T) {
 			t.Fatalf("#%d keeps the former heads %v, want %v", number, got, want)
 		}
 	})
+}
+
+// A push to a pull request of a SHA-256 repository names its before and its head by 64 digits: the
+// `synchronize` envelope moves the row to its head, keeps its before as head_before_sha and records
+// it as a former head, as a SHA-1 repository's 40-digit push does (case 4 above).
+func TestASynchronizeAtASHA256HeadKeepsItsBefore(t *testing.T) {
+	t.Parallel()
+	const (
+		before = "4a6c0d2b9e8f71356b0a2c4e6f8d1a3b5c7e9f0a2b4c6d8e0f1a3b5c7d9e1f23"
+		head   = "5b7d1e3c0f9a82467c1b3d5f7a9e2b4c6d8f0a1b3c5d7e9f1a2b4c6d8e0f2a34"
+		number = 120
+	)
+	rig := newFormerHeadsRig(t, 420)
+	rig.deliver(deliveryRepo, number, opened(before, formerHeadsAt(0)))
+	rig.deliver(deliveryRepo, number, pushed(before, head, formerHeadsAt(10)))
+	row := rig.lifetime(deliveryRepo, number)
+	if row.state != "open" || row.head != head || row.headBefore == nil || *row.headBefore != before {
+		t.Fatalf("#%d = %s at %s with head_before_sha %v, want open at %s with head_before_sha %s", number, row.state, row.head, row.headBefore, head, before)
+	}
+	if got, want := rig.formerHeads(deliveryRepo, number), []string{formerAt(before, formerHeadsAt(10))}; !slices.Equal(got, want) {
+		t.Fatalf("#%d keeps the former heads %v, want %v", number, got, want)
+	}
 }
 
 // formerHeadsFixtures is the directory of the envelopes the listener's normalizer makes of a

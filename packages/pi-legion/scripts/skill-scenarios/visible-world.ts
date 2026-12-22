@@ -75,6 +75,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { COMMIT_ID_FORMATS, COMMIT_ID_HEX } from "@legion/contracts/commit-id";
 import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
 import { runFields } from "./run-names";
 
@@ -913,16 +914,20 @@ function copyAnchoredFile(discovered: FoundFile, dest: string, budget: GitCopyBu
   }
 }
 
+/** A pack's data or index file, named for the pack's checksum in the repository's object format. */
+const PACK_FILE = new RegExp(String.raw`^pack-${COMMIT_ID_HEX}\.(?:pack|idx)$`);
+/** A loose object's file: its id less the two digits its directory takes. */
+const LOOSE_OBJECT = new RegExp(
+  `^(?:${COMMIT_ID_FORMATS.map(({ hexLength }) => `[0-9a-f]{${hexLength - 2}}`).join("|")})$`
+);
+
 /** Git needs only loose objects and pack data/index pairs, never auxiliary object metadata. */
 function gitObjectEntry(relative: readonly string[]): "directory" | "file" | undefined {
   const [directory, name] = relative;
   if (relative.length === 1)
     return directory === "pack" || /^[0-9a-f]{2}$/.test(directory ?? "") ? "directory" : undefined;
   if (relative.length !== 2) return undefined;
-  const allowed =
-    directory === "pack"
-      ? /^pack-(?:[0-9a-f]{40}|[0-9a-f]{64})\.(?:pack|idx)$/.test(name ?? "")
-      : /^(?:[0-9a-f]{38}|[0-9a-f]{62})$/.test(name ?? "");
+  const allowed = directory === "pack" ? PACK_FILE.test(name ?? "") : LOOSE_OBJECT.test(name ?? "");
   return allowed ? "file" : undefined;
 }
 

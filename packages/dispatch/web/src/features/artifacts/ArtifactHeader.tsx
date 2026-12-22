@@ -8,7 +8,6 @@ import { MultiSelect } from "../../components/MultiSelect";
 import { useAddressNavigate } from "../../lib/page-address";
 import { highlightRing, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
-  borderDefault,
   card,
   dangerText,
   inputClasses,
@@ -36,30 +35,9 @@ import {
   RemoveDocument,
   removalIsOffered,
 } from "./DocumentWayBack";
-
-export function artifactVersionUrl(
-  artifactID: string,
-  version: number,
-  // Links only: the server answers no-cache there, and a document as its Markdown file;
-  // pictures keep the year-long cache.
-  options: { download?: boolean } = {}
-): string {
-  const url = `/api/v1/artifacts/${encodeURIComponent(artifactID)}/versions/${version}`;
-  return options.download === true ? `${url}?download=true` : url;
-}
-
-export function formatArtifactBytes(bytes: number | undefined): string {
-  if (bytes === undefined) {
-    return "Size unavailable";
-  }
-  if (bytes < 1024) {
-    return `${bytes} B`;
-  }
-  if (bytes < 1024 * 1024) {
-    return `${(bytes / 1024).toFixed(1)} KB`;
-  }
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
+import { FileView } from "./FileView";
+import { formatArtifactBytes } from "./file-words";
+import { artifactVersionUrl } from "./version-address";
 
 export function versionLabel(version: Version): string {
   // A version's summary, as its writer gave it: the reading list's `artifact-version-summary`.
@@ -75,6 +53,7 @@ export function ArtifactHeader({
   artifact,
   children,
   highlight,
+  nameTiming,
   isClosed = false,
   onShowDiffChange,
   showDiff = false,
@@ -85,6 +64,9 @@ export function ArtifactHeader({
   artifact: Artifact;
   children: ReactNode;
   highlight: boolean;
+  /** The Element Timing mark of the artifact's name, where it is the page's first screen: on a
+   *  document's page whose document holds no words. */
+  nameTiming?: string | undefined;
   isClosed?: boolean;
   onShowDiffChange?(next: boolean): void;
   showDiff?: boolean;
@@ -178,7 +160,12 @@ export function ArtifactHeader({
               button (44 px, 32 px from `md`) is taller than one `text-lg` line (28 px), so a
               negative margin of half the difference centres its icon on that first line. */}
           <div className="flex min-w-0 items-start gap-1">
-            <h2 className={`min-w-0 break-words text-lg font-semibold ${textPrimaryOnSurface}`}>
+            <h2
+              className={`min-w-0 break-words text-lg font-semibold ${textPrimaryOnSurface}`}
+              {...{ elementtiming: nameTiming }}
+              // Drawn anew once marked: Element Timing reports only a mark present at the paint.
+              key={nameTiming === undefined ? "unmarked" : "marked"}
+            >
               {artifact.name}
             </h2>
             <CopyRefButton className="-my-2 md:-my-0.5" route={documentRoute(artifact, version)} />
@@ -320,11 +307,16 @@ export function ArtifactHeader({
 
 export function ArtifactBlobView({
   artifact,
+  elementTiming,
   version,
 }: {
   artifact: Artifact;
+  /** The Element Timing mark of what the view draws first: the image, the download link of a
+   *  file, or the line that says there is no such version. */
+  elementTiming?: string;
   version: number | undefined;
 }): ReactNode {
+  const timing = { elementtiming: elementTiming };
   const latest = versionsNewestFirst(artifact.versions)[0];
   const selected =
     version === undefined
@@ -333,9 +325,11 @@ export function ArtifactBlobView({
 
   if (selected === undefined) {
     return version === undefined ? (
-      <p className={`text-sm ${textMutedOnCanvas}`}>No versions have been uploaded.</p>
+      <p className={`text-sm ${textMutedOnCanvas}`} {...timing}>
+        No versions have been uploaded.
+      </p>
     ) : (
-      <p className={`text-sm ${dangerText}`}>
+      <p className={`text-sm ${dangerText}`} {...timing}>
         Version {version} is not available for this artifact.
       </p>
     );
@@ -343,13 +337,7 @@ export function ArtifactBlobView({
 
   return (
     <section aria-label={`${artifact.name} version ${selected.number}`} className="space-y-3">
-      {artifact.kind === "image" ? (
-        <img
-          alt={`${artifact.name} version ${selected.number}`}
-          className={`h-auto w-full rounded-lg border ${borderDefault}`}
-          src={artifactVersionUrl(artifact.id, selected.number)}
-        />
-      ) : null}
+      <FileView artifact={artifact} elementTiming={elementTiming} version={selected} />
       <dl className="grid grid-cols-2 gap-3 text-sm">
         <div>
           <dt className={textMutedOnCanvas}>Version</dt>
@@ -369,6 +357,7 @@ export function ArtifactBlobView({
         className={`inline-flex min-h-11 items-center font-medium underline ${linkText} ${linkHoverText}`}
         download=""
         href={artifactVersionUrl(artifact.id, selected.number, { download: true })}
+        {...(artifact.kind === "image" ? {} : timing)}
       >
         Download version {selected.number}
       </a>

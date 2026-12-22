@@ -8,8 +8,8 @@ import {
   tokenAgent,
   zodSchemaApi,
 } from "@legion/contracts";
+import { COMMIT_ID } from "@legion/contracts/commit-id";
 import {
-  LEGION_HEAD,
   LEGION_PHASES,
   LegionGateRegisterRequest,
   type LegionGrant,
@@ -120,6 +120,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "escalate",
     "sign_off",
     "report_defect",
+    "submit_review",
     "withdraw_defect",
     "close_root",
     "rerun_child",
@@ -140,6 +141,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "declare_wait",
     "read_build",
     "report_defect",
+    "submit_review",
   ],
   controller: [
     "read_build",
@@ -380,7 +382,7 @@ const SUMMARY_LEGEND =
   "admission cap; slots: the daemon's slots line, what each slot in use is spent on (working, " +
   "stopped, person, issue, idle, each with its oldest time), the started work that waits without " +
   "a slot, and how many holders rank below the first issue that waits for one in the line's own " +
-  "order, which puts priority first; " +
+  "order, Dispatch's delivery rank: one board order across projects; " +
   "p0 holders <count> [bound <n|none> [set <n|none> by <who> at <time>: <reason>]], " +
   "the P0 issues holding a slot outside the cap and the P0 bound in force, with the value set " +
   "while the daemon runs that stands; active/waiting/trees/blocked/held, trees <root>... naming the root of every " +
@@ -679,6 +681,19 @@ function toolSchema(pi: PiApi): unknown {
     plan_reason: phaseOp.plan_reason,
     return_to: phaseOp.return_to,
     failed_tasks: phaseOp.failed_tasks,
+    report: phaseOp.report,
+    event: phaseOp.event,
+    body: phaseOp.body,
+    comments: phaseOp.comments,
+    // submit_review's pull request is an object naming repo and number, assign_review's a number.
+    // Oh My Pi's pi.zod builds no union of the two, so the field takes any value here and each
+    // operation holds it to its own form: the phase ops' parse, and assign_review's check below.
+    pull_request: z
+      .unknown()
+      .describe(
+        "submit_review's pull request where it is not your task's own: an object of repo, as owner/name, and number, a whole number of 1 or more. assign_review's pull request: its number in repo. head is its full lower-case head commit id"
+      )
+      .optional(),
     round: phaseOp.round,
     defect: phaseOp.defect,
     head: phaseOp.head,
@@ -751,18 +766,11 @@ function toolSchema(pi: PiApi): unknown {
         "confirm_pod_release's reference to the person's answer, such as dispatch://<KEY>/ask/<id>"
       )
       .optional(),
-    // assign_review's repository and pull request, each required and checked before its grant is
-    // minted, beside `head`, the phase ops' own field.
+    // assign_review's repository, required and checked before its grant is minted.
     repo: z
       .string()
       .describe(
         "assign_review's repository: the reviewer's issue's own repository, as owner/name, which holds the pull request"
-      )
-      .optional(),
-    pull_request: z
-      .number()
-      .describe(
-        "assign_review's pull request: its number in repo. head is its full lower-case head commit, 40 hex characters, or 64 in a SHA-256 repository"
       )
       .optional(),
   });
@@ -1035,6 +1043,7 @@ export function createLegionTool(deps: {
       after:
         PHASE_OP_SENTENCES.requestBackwardMove +
         PHASE_OP_SENTENCES.reportDefect +
+        PHASE_OP_SENTENCES.submitReview +
         "withdraw_defect (issue, defect, reason) is the owning architect's: it takes back a defect of an issue you own, by the id " +
         "report_defect answered, saying why. The daemon refuses it from any other caller (DEFECT_WITHDRAW_NOT_OWNER), for a defect it " +
         "does not hold (DEFECT_NOT_FOUND), for a check's own defect (DEFECT_IS_A_CHECK), for one a merged change carries " +
@@ -1184,11 +1193,6 @@ export function createLegionTool(deps: {
         "and records nothing where that write is refused or not made: 409 SIGNOFF_CHILD_OPEN, 409 ISSUE_CHANGED, " +
         "500 RECORD_UNAVAILABLE, or a 502 that carries DISPATCH_FAILED or Dispatch's own code. " +
         "Do what the refusal's own message says. " +
-        "release_children and rerun_child are refused for a child whose ancestor is in retro or merging " +
-        "(CHILD_UNDER_ACCEPTED_PARENT, naming the ancestor), since the head that ancestor's last step passed cannot carry work released " +
-        "under it now. Unless the ancestor's pull request has merged, ask the merger, which works its phase merging, " +
-        "to take it back with request_backward_move. An ancestor in retro, or held before it, waits for its merger. " +
-        "Or, where the ancestor is not the tree's root, call the same operation again once it has closed. " +
         "A release_children that names a child of another Dispatch project is refused whole and writes nothing " +
         "(ISSUE_OF_ANOTHER_PROJECT, naming both projects): release the rest without it. " +
         "The daemon writes each child's status at its own reading of that child, and a release whose child moved in Dispatch " +
@@ -1206,12 +1210,13 @@ export function createLegionTool(deps: {
         "An answer to a rerun_child can also say that the write may have landed: a 409 ISSUE_CHANGED or a 502. " +
         "Then read the child again before you decide again. " +
         "assign_review (issue, repo, pull_request, head) records the pull request the reviewer of an issue of your tree " +
-        "reviews: pull request pull_request of repo, the issue's own repository, at head, its full lower-case head commit " +
-        "as GitHub answers it (40 hex characters, or 64 in a SHA-256 repository). Record it before you ask that reviewer for the review. While the issue's own pull " +
+        "reviews: pull request pull_request of repo, the issue's own repository, at head, its full lower-case " +
+        "head commit id as GitHub answers it. Record it before you ask that reviewer for the review. While the issue's own pull " +
         "request is not open, its reviewer launches on that pull request at that head, and a reviewer that runs at another " +
         "head is started again at this one when its turn ends or before the daemon hands it a task. Nothing updates an " +
-        "assignment: after each push to that pull request, assign_review its new head again; a launch at a head GitHub no " +
-        "longer answers waits up to 3 hours 5 minutes for that assignment and then fails under cause assigned_head_moved, " +
+        "assignment: when a push lands before that reviewer submits its review, assign_review the new head; an approval " +
+        "GitHub still counts needs no new assignment after a push. A launch at a head GitHub no longer answers waits up to " +
+        "3 hours 5 minutes for that assignment and then fails under cause assigned_head_moved, " +
         "and your notice of that failure names the head GitHub answers. An assign_review the daemon records also retries " +
         "the issue's reviewer where its claim failed under that cause, and no reviewer that failed for another cause; " +
         "while the daemon stops, it records the assignment and answers DAEMON_STOPPING instead of that retry: assign it " +
@@ -1415,7 +1420,7 @@ export function createLegionTool(deps: {
         "legion.yaml's admission_p0_bound says, and clear_p0_bound (reason) returns to legion.yaml's; neither takes an " +
         "issue. Change the bound only on a person's word, and cite it in reason. " +
         "Each is in force from the change's own admission pass on, with no restart: a lower bound stops nothing that " +
-        "runs, and at the bound a P0 issue waits first in the line. The answer is the bound in force, legion.yaml's and the " +
+        "runs, and at the bound a P0 issue waits in delivery-rank order. The answer is the bound in force, legion.yaml's and the " +
         "value set that stands; read_state's summary gives the same on its p0 holders line. The daemon refuses a set that " +
         "names neither bound nor unbounded, both, or a bound below 1 or above 2147483647 (INVALID_P0_BOUND), and a change with no reason " +
         "(P0_BOUND_REASON_REQUIRED). " +
@@ -1833,9 +1838,9 @@ export function createLegionTool(deps: {
               );
             }
             const head = requiredString(parameters, operation, "head");
-            if (!LEGION_HEAD.test(head)) {
+            if (!COMMIT_ID.test(head)) {
               throw new Error(
-                `${operation}'s head is the pull request's full head commit: 40 lower-case hex characters, or 64 in a SHA-256 repository`
+                `${operation}'s head is the pull request's full lower-case head commit id`
               );
             }
             await client.reviewAssign({

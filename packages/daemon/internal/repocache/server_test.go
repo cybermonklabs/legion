@@ -23,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
+
 	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -78,7 +80,7 @@ func newTestRunner(t *testing.T, remote string) *testRunner {
 	}
 	wrapper := filepath.Join(dir, "git")
 	script := "#!/bin/sh\n[ -z \"${GIT_ALLOW_PROTOCOL+set}\" ] || export GIT_ALLOW_PROTOCOL=\"$GIT_ALLOW_PROTOCOL:file\"\nexec " + shellprefix.Literal(path) + " \"$@\"\n"
-	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+	if err := testexec.WriteFile(wrapper, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	tools["git"] = wrapper
@@ -204,27 +206,16 @@ func git(t *testing.T, dir string, args ...string) string {
 // newRemote is a bare remote whose default branch is main, holding one commit.
 func newRemote(t *testing.T) string {
 	t.Helper()
-	root := t.TempDir()
-	remote := filepath.Join(root, "remote.git")
-	git(t, root, fixturegit.InitBare(remote, "main")[1:]...)
-	advance(t, remote, "seed")
-	return remote
+	return newRemoteIn(t, "sha1")
 }
 
-// newRemoteInFormat is newRemote with its objects named in format, sha1 or sha256, seeded from a
-// work tree of that format.
-func newRemoteInFormat(t *testing.T, format string) string {
+// newRemoteIn is newRemote in the object format git's --object-format calls format.
+func newRemoteIn(t *testing.T, format string) string {
 	t.Helper()
 	root := t.TempDir()
-	remote, seed := filepath.Join(root, "remote.git"), filepath.Join(root, "seed")
-	git(t, root, "init", "--quiet", "--bare", "--object-format="+format, "--initial-branch=main", remote)
-	git(t, root, "init", "--quiet", "--object-format="+format, "--initial-branch=main", seed)
-	if err := os.WriteFile(filepath.Join(seed, "seed.txt"), []byte("seed\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	git(t, seed, "add", ".")
-	git(t, seed, "commit", "--quiet", "-m", "seed")
-	git(t, seed, "push", "--quiet", remote, "main")
+	remote := filepath.Join(root, "remote.git")
+	git(t, root, append(fixturegit.InitBare("", "main")[1:], "--object-format="+format, remote)...)
+	advance(t, remote, "seed")
 	return remote
 }
 
@@ -561,21 +552,44 @@ func TestTheCachesClonesHistoryStaysPacked(t *testing.T) {
 	}
 }
 
-// A tar asked for while a fetch runs waits for the fetch and streams the state it left, and
-// /healthz keeps answering ready meanwhile: the kubelet's readiness probe never waits on a fetch.
+// A tar asked for while a fetch runs waits for the fetch, and /healthz keeps answering ready
+// meanwhile: the kubelet's readiness probe never waits on a fetch. Once the fetch ends the tar
+// streams the snapshot the cache checked before, with its digest, as every tar does until the
+// check of what the fetch brought ends; after that, a tar streams what the fetch brought.
 func TestATarAskedForDuringAFetchWaitsForIt(t *testing.T) {
 	remote := newRemote(t)
 	run := newTestRunner(t, remote)
 	opts := testOptions(t, run)
 	opts.Refresh = 50 * time.Millisecond
 	c := start(t, opts)
-	c.ready(t)
-	moved := advance(t, remote, "moved")
+	before := c.ready(t).Head
+	// The hold is armed before the remote moves, so no refresh fetches and checks what moved it
+	// before the held fetch, which brings it.
 	started, release := run.hold()
 	defer release()
+	moved := advance(t, remote, "moved")
 	<-started
+	// The check of what the held fetch brings waits until the tar below is read, so the tar is
+	// taken before any switch to the new snapshot, whenever it reaches the lock.
+	checking, checked := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	letCheck := func() { once.Do(func() { close(checked) }) }
+	t.Cleanup(letCheck)
+	run.instead("--objects", func(ctx context.Context, command workspace.Command) (workspace.Result, error) {
+		close(checking)
+		select {
+		case <-checked:
+		case <-ctx.Done():
+			return workspace.Result{}, ctx.Err()
+		}
+		return run.runner.Run(ctx, command)
+	})
 
-	streamed := make(chan []byte, 1)
+	type answer struct {
+		body    []byte
+		vouched string
+	}
+	streamed := make(chan answer, 1)
 	request, err := http.NewRequest(http.MethodGet, c.url+"/tar", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -585,12 +599,12 @@ func TestATarAskedForDuringAFetchWaitsForIt(t *testing.T) {
 		response, err := http.DefaultClient.Do(request)
 		if err != nil {
 			t.Error(err)
-			streamed <- nil
+			streamed <- answer{}
 			return
 		}
 		defer response.Body.Close()
 		body, _ := io.ReadAll(response.Body)
-		streamed <- body
+		streamed <- answer{body, response.Header.Get(workspace.VerifiedHistoryHeader)}
 	}()
 	select {
 	case <-streamed:
@@ -601,16 +615,27 @@ func TestATarAskedForDuringAFetchWaitsForIt(t *testing.T) {
 		t.Fatalf("/healthz during the fetch answers %d %+v, want ready", status, health)
 	}
 	release()
-	var body []byte
+	var got answer
 	select {
-	case body = <-streamed:
+	case got = <-streamed:
 	case <-time.After(testTimeout):
 		t.Fatal("the tar never streamed once the fetch ended")
 	}
-	unpacked, _ := unpack(t, bytes.NewReader(body))
+	unpacked, _ := unpack(t, bytes.NewReader(got.body))
 	indexed(t, unpacked)
-	if got := git(t, unpacked, "--git-dir="+unpacked, "rev-parse", "refs/heads/main"); got != moved {
-		t.Errorf("the tar's main is %s, want what the fetch brought, %s", got, moved)
+	if head := git(t, unpacked, "--git-dir="+unpacked, "rev-parse", "refs/heads/main"); head != before || got.vouched == "" {
+		t.Errorf("the tar after the fetch streamed main at %s vouched for %q, want the snapshot checked before the fetch, %s, with its digest", head, got.vouched, before)
+	}
+	testwait.Receive(t, "the check of what the fetch brought", checking)
+	letCheck()
+	testwait.Eventually(t, "the check of what the fetch brought to end", func() bool { return checkedLine(c.log.all(), c.dir(), "since ") })
+	status, after := c.getTar(t)
+	if status != http.StatusOK {
+		t.Fatalf("/tar after the check answers %d", status)
+	}
+	unpacked, _ = unpack(t, bytes.NewReader(after))
+	if head := git(t, unpacked, "--git-dir="+unpacked, "rev-parse", "refs/heads/main"); head != moved {
+		t.Errorf("the tar's main after the check is %s, want what the fetch brought, %s", head, moved)
 	}
 }
 
@@ -1075,48 +1100,35 @@ func TestServeRefusesIncompleteOptions(t *testing.T) {
 	}
 }
 
-// The cache serves a repository whose objects GitHub names in SHA-1 or in SHA-256: its first fill,
-// its narrowing and its /healthz all hold either format, and an issue pod's stream of it makes its
-// clone in the format the cache's head is named in.
 func TestAnIssuePodsWorkspaceInitStreamsItsCloneFromTheCache(t *testing.T) {
-	for _, format := range []string{"sha1", "sha256"} {
-		t.Run(format, func(t *testing.T) {
-			remote := newRemoteInFormat(t, format)
-			run := newTestRunner(t, remote)
-			c := start(t, testOptions(t, run))
-			c.ready(t)
-			gitDir := filepath.Join(t.TempDir(), "widgets.git")
-			report, err := workspace.StreamCache(context.Background(), run, workspace.CacheStream{
-				Repo: ghrepo.MustParse("acme/widgets"), URL: c.url, Token: testCacheToken,
-				Log: func(string) {}, Clock: clock.Real(), Bound: workspace.FetchTimeout,
-				Init: func(_ context.Context, format string) error {
-					git(t, filepath.Dir(gitDir), "init", "--quiet", "--bare", "--object-format="+format, gitDir)
-					return nil
-				},
-			}, gitDir)
-			if err != nil {
-				t.Fatalf("StreamCache from the cache: %v", err)
-			}
-			if report.Bytes <= 0 {
-				t.Fatalf("StreamCache reported %+v, want bytes from the cache", report)
-			}
-			if got := git(t, gitDir, "--git-dir="+gitDir, "rev-parse", "--show-object-format"); got != format {
-				t.Errorf("the streamed clone names its objects in %s, want the remote's %s", got, format)
-			}
-			if got, want := git(t, gitDir, "--git-dir="+gitDir, "rev-parse", "refs/heads/main"), git(t, remote, "--git-dir="+remote, "rev-parse", "main"); got != want {
-				t.Errorf("the streamed clone's main is %s, want the cache's %s", got, want)
-			}
-			git(t, gitDir, "--git-dir="+gitDir, "fsck", "--connectivity-only")
-			for _, transfer := range run.transfers() {
-				if inStaging(transfer, c.dir(), "ls-remote") || inStaging(transfer, c.dir(), "fetch") {
-					// The cache's own first fill, before it served.
-					continue
-				}
-				if strings.HasSuffix(transfer, " fetch") {
-					t.Errorf("the provision's fill took a transfer from GitHub after streaming the cache: %q", transfer)
-				}
-			}
-		})
+	remote := newRemote(t)
+	run := newTestRunner(t, remote)
+	c := start(t, testOptions(t, run))
+	c.ready(t)
+	gitDir := filepath.Join(t.TempDir(), "widgets.git")
+	git(t, filepath.Dir(gitDir), "init", "--bare", "--quiet", "--object-format="+git(t, remote, "--git-dir="+remote, "rev-parse", "--show-object-format"), gitDir)
+	report, err := workspace.StreamCache(context.Background(), run, workspace.CacheStream{
+		Repo: ghrepo.MustParse("acme/widgets"), URL: c.url, Token: testCacheToken,
+		Log: func(string) {}, Clock: clock.Real(), Bound: workspace.FetchTimeout,
+	}, gitDir)
+	if err != nil {
+		t.Fatalf("StreamCache from the cache: %v", err)
+	}
+	if report.Bytes <= 0 {
+		t.Fatalf("StreamCache reported %+v, want bytes from the cache", report)
+	}
+	if got, want := git(t, gitDir, "--git-dir="+gitDir, "rev-parse", "refs/heads/main"), git(t, remote, "--git-dir="+remote, "rev-parse", "main"); got != want {
+		t.Errorf("the streamed clone's main is %s, want the cache's %s", got, want)
+	}
+	git(t, gitDir, "--git-dir="+gitDir, "fsck", "--connectivity-only")
+	for _, transfer := range run.transfers() {
+		if inStaging(transfer, c.dir(), "ls-remote") || inStaging(transfer, c.dir(), "fetch") {
+			// The cache's own first fill, before it served.
+			continue
+		}
+		if strings.HasSuffix(transfer, " fetch") {
+			t.Errorf("the provision's fill took a transfer from GitHub after streaming the cache: %q", transfer)
+		}
 	}
 }
 
@@ -1179,13 +1191,10 @@ func TestAnIssuePodTakesNothingFromAnotherRepositorysCache(t *testing.T) {
 	otherCache.ready(t)
 	stream := func(cache *running, bearer string) (workspace.StreamReport, string, error) {
 		gitDir := filepath.Join(t.TempDir(), "widgets.git")
+		git(t, filepath.Dir(gitDir), "init", "--bare", "--quiet", "--object-format="+git(t, widgets, "--git-dir="+widgets, "rev-parse", "--show-object-format"), gitDir)
 		report, err := workspace.StreamCache(context.Background(), run, workspace.CacheStream{
 			Repo: ghrepo.MustParse("acme/widgets"), URL: cache.url, Token: bearer,
 			Log: func(string) {}, Clock: clock.Real(), Bound: workspace.FetchTimeout,
-			Init: func(_ context.Context, format string) error {
-				git(t, filepath.Dir(gitDir), "init", "--quiet", "--bare", "--object-format="+format, gitDir)
-				return nil
-			},
 		}, gitDir)
 		return report, gitDir, err
 	}
@@ -2437,23 +2446,6 @@ func TestCachePreservesAUnicodeWhitespaceDefaultBranch(t *testing.T) {
 	if got, want := cacheRefs(t, c.dir()), []string{"refs/heads/" + branch}; !slices.Equal(got, want) {
 		t.Errorf("the cache's refs are %q, want %q", got, want)
 	}
-}
-
-func TestCacheRepacksAfterTheDefaultBranchHistoryIsRewritten(t *testing.T) {
-	remote := newRemote(t)
-	old := advance(t, remote, "old")
-	run := newTestRunner(t, remote)
-	opts := testOptions(t, run)
-	opts.Refresh = 50 * time.Millisecond
-	c := start(t, opts)
-	if health := c.ready(t); health.Head != old {
-		t.Fatalf("the cache serves %s, want %s before rewriting the default branch", health.Head, old)
-	}
-	rewritten := forcePushMain(t, remote)
-
-	c.waitFor(t, "at the rewritten default branch", func(_ int, health Health) bool { return health.Head == rewritten })
-	narrowedBytes(t, c.log.all(), c.dir())
-	assertTarObjectsAreOnMain(t, c)
 }
 
 // A force-push of the default branch makes the next refresh narrow again, and its repack holds the

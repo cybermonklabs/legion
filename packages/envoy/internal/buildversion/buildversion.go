@@ -11,8 +11,9 @@
 package buildversion
 
 import (
-	"regexp"
 	"runtime/debug"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // tag is the release tag, stamped only by the release_build job of
@@ -31,16 +32,13 @@ var tag string
 // Every other build leaves it empty.
 var commit string
 
-// fullCommit is a whole commit id, the only form a connection name carries.
-var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
-
 // ConnectionBuild is the build a NATS connection of this binary names after its name:
 // legion@<commit>, the stamped commit, or else the commit Go recorded when it built from a checkout
 // with no change (vcs.revision, vcs.modified false); "" for any other build, a test binary and a
 // build from a changed checkout among them, which names no build rather than a commit it does not
 // hold.
 func ConnectionBuild() string {
-	if fullCommit.MatchString(commit) {
+	if commitid.Valid(commit) {
 		return "legion@" + commit
 	}
 	info, ok := debug.ReadBuildInfo()
@@ -56,7 +54,7 @@ func ConnectionBuild() string {
 			modified = s.Value
 		}
 	}
-	if modified != "false" || !fullCommit.MatchString(revision) {
+	if modified != "false" || !commitid.Valid(revision) {
 		return ""
 	}
 	return "legion@" + revision

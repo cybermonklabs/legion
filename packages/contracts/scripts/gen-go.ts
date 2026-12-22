@@ -11,6 +11,13 @@ import {
   AGENT_STREAM_SUBJECT_PREFIX,
 } from "../src/agent-stream";
 import {
+  COMMIT_ID,
+  COMMIT_ID_FORMATS,
+  COMMIT_ID_HEX,
+  COMMIT_ID_PREFIX_HEX,
+  COMMIT_ID_RULE_WORDS,
+} from "../src/commit-id";
+import {
   BROKER_REQUEST_REASON_MAX,
   CHECK_CI_CASES_ENDED,
   CHECK_CI_CASES_NOT_ENDED,
@@ -28,6 +35,7 @@ import {
   DISPATCH_AS_OF_SEARCH_NOT_FILLED,
   DISPATCH_AS_OF_TOKEN_NOT_SERVED,
   DISPATCH_ASKS_HEADER,
+  DISPATCH_DELEGATION_ONLY_TOKEN,
   DISPATCH_DOCUMENT_RETIRED_HEADER,
   DISPATCH_DOCUMENT_RETIRED_VALUE,
   DISPATCH_EVENT_TYPES,
@@ -189,13 +197,16 @@ import {
   GOING_ERROR_ANSWER_FAILED,
   GOING_ERROR_ANSWER_WITHDRAWN,
   GOING_ERROR_NO_MODEL_CONFIGURED,
+  GOING_ERROR_SERVER_BUSY,
   GOING_EVENT_CHANGED,
   GOING_EVENT_CUT,
   GOING_EVENT_END,
   GOING_EVENT_ERROR,
   GOING_EVENT_ITEM,
   GOING_EVENT_NONE,
+  GOING_EVENT_REPLACE,
   GOING_EVENT_TEXT,
+  GOING_EVENT_WAIT,
   GOING_HIT_RUNE_MAX,
   GOING_MODEL_CALL_MAX,
   GOING_REQUEST_RUNE_MAX,
@@ -203,7 +214,6 @@ import {
   GOING_RUN_HEADER,
   GOING_RUN_MS,
   GOING_SEARCH_MAX,
-  GOING_SEARCH_TOOL,
   GOING_WORDS_MAX,
 } from "../src/going";
 import {
@@ -633,39 +643,43 @@ const (
 // The names of the frames one answer's stream carries: text as the answer arrives, item for each
 // thing the answer cites, cut when the answer reached its word cap, changed when the server did
 // not pass the answer on as the model wrote it, none when the model produced no answer text at
-// all, and end and error, the two that end a stream. A text frame carries plain text, every
-// ASCII punctuation byte of it backslash-escaped, which closes markdown's own constructs, so a
-// renderer makes no link, image, tag or code span of any of it; an escape closes none of GFM's
-// literal autolinks, so a word a renderer would link on its own is dropped from the answer
-// rather than sent; and an item frame is where the links of an answer live, each carrying a
-// cited item's own href.
+// all, replace when the server's check refused an answer that had begun to stream or the model
+// began its answer again, which voids every text, item, cut, changed and none frame before it,
+// wait while a model call of the run waits out a 429 the model service answered, with the moment
+// the wait ends, and with none once it ended, and end and error, the two that end a stream. A text
+// frame carries plain text, every ASCII punctuation byte of it backslash-escaped, which closes
+// markdown's own constructs, so a renderer makes no link, image, tag or code span of any of it; an
+// escape closes none of GFM's literal autolinks, so a word a renderer would link on its own is
+// dropped from the answer rather than sent; and an item frame is where the links of an answer
+// live, each carrying a cited item's own href.
 // Generated from GOING_EVENT_TEXT, GOING_EVENT_ITEM, GOING_EVENT_CUT,
-// GOING_EVENT_CHANGED, GOING_EVENT_NONE, GOING_EVENT_END and GOING_EVENT_ERROR in
-// packages/contracts so the frames the server writes and the frames the page reads cannot drift
-// apart.
+// GOING_EVENT_CHANGED, GOING_EVENT_NONE, GOING_EVENT_REPLACE, GOING_EVENT_WAIT, GOING_EVENT_END
+// and GOING_EVENT_ERROR in packages/contracts so the frames the server writes and the frames the
+// page reads cannot drift apart.
 const GoingEventText = ${JSON.stringify(GOING_EVENT_TEXT)}
 const GoingEventItem = ${JSON.stringify(GOING_EVENT_ITEM)}
 const GoingEventCut = ${JSON.stringify(GOING_EVENT_CUT)}
 const GoingEventChanged = ${JSON.stringify(GOING_EVENT_CHANGED)}
 const GoingEventNone = ${JSON.stringify(GOING_EVENT_NONE)}
+const GoingEventReplace = ${JSON.stringify(GOING_EVENT_REPLACE)}
+const GoingEventWait = ${JSON.stringify(GOING_EVENT_WAIT)}
 const GoingEventEnd = ${JSON.stringify(GOING_EVENT_END)}
 const GoingEventError = ${JSON.stringify(GOING_EVENT_ERROR)}
 
-// The codes an error frame carries: the run reached its window without an answer, the deployment
-// has no text model configured, the model service refused or failed, and a post the run was
-// given was deleted after it. Generated from GOING_ERROR_ANSWER_DID_NOT_ARRIVE,
-// GOING_ERROR_NO_MODEL_CONFIGURED, GOING_ERROR_ANSWER_FAILED and GOING_ERROR_ANSWER_WITHDRAWN in
+// The codes an error frame carries: the run's window ended while a model call waited on its reply,
+// the deployment has no text model configured, the model service refused or failed, a post the
+// run was given was deleted after it, and the run ended with no model call waiting on its reply,
+// Dispatch too busy to finish its answer: its window ended so, or the quota's pacer, or a 429 the
+// model service answered that agentloop did not or could not wait out, left the call no time.
+// Generated from GOING_ERROR_ANSWER_DID_NOT_ARRIVE, GOING_ERROR_NO_MODEL_CONFIGURED,
+// GOING_ERROR_ANSWER_FAILED, GOING_ERROR_ANSWER_WITHDRAWN and GOING_ERROR_SERVER_BUSY in
 // packages/contracts so the code the server writes and the wording the page keys on it cannot
 // drift apart.
 const GoingErrorAnswerDidNotArrive = ${JSON.stringify(GOING_ERROR_ANSWER_DID_NOT_ARRIVE)}
 const GoingErrorNoModelConfigured = ${JSON.stringify(GOING_ERROR_NO_MODEL_CONFIGURED)}
 const GoingErrorAnswerFailed = ${JSON.stringify(GOING_ERROR_ANSWER_FAILED)}
 const GoingErrorAnswerWithdrawn = ${JSON.stringify(GOING_ERROR_ANSWER_WITHDRAWN)}
-
-// GoingSearchTool is the name of the one tool the model is given, another search of Dispatch.
-// Generated from GOING_SEARCH_TOOL in packages/contracts so the name the server declares and the
-// name the page explains cannot drift apart.
-const GoingSearchTool = ${JSON.stringify(GOING_SEARCH_TOOL)}
+const GoingErrorServerBusy = ${JSON.stringify(GOING_ERROR_SERVER_BUSY)}
 
 // GoingAnswerWordMax is the most words an answer carries, past which the stream cuts it and says
 // so. Generated from GOING_ANSWER_WORD_MAX in packages/contracts so the server's cut and the
@@ -693,9 +707,11 @@ const GoingModelCallMax = ${GOING_MODEL_CALL_MAX}
 // apart.
 const GoingWordsMax = ${GOING_WORDS_MAX}
 
-// GoingRunWindow is how long one run may take, measured from the POST that started it. Generated
-// from GOING_RUN_MS in packages/contracts so the server's window and the page's account of it
-// cannot drift apart.
+// GoingRunWindow is how long one run may take, measured from the POST that started it: its end
+// ends a run ANSWER_DID_NOT_ARRIVE where a model call waits on its reply, and SERVER_BUSY where
+// none does: the run waits on the pacer, a read runs out of time, or the window is spent before
+// the next model call. Generated from GOING_RUN_MS in packages/contracts so the server's window
+// and the page's account of it cannot drift apart.
 const GoingRunWindow = ${GOING_RUN_MS} * time.Millisecond
 
 // GoingRequestTTL is how long a run is readable, from its POST, by its going_requests row's
@@ -1317,12 +1333,17 @@ const DispatchReadOnlyToken = ${JSON.stringify(DISPATCH_READ_ONLY_TOKEN)}
 // client's reading of it cannot drift apart.
 const DispatchApproveOnlyToken = ${JSON.stringify(DISPATCH_APPROVE_ONLY_TOKEN)}
 
+// DispatchDelegationOnlyToken is the code of a 403 when a delegated session token requests an
+// operation, body or project outside its delegation policy. Generated from
+// DISPATCH_DELEGATION_ONLY_TOKEN so the server and its clients share the refusal code.
+const DispatchDelegationOnlyToken = ${JSON.stringify(DISPATCH_DELEGATION_ONLY_TOKEN)}
+
 // DispatchAsOfTokenNotServed is the code of the 403 for a request by a read-only token that
-// carries a cut (as_of) to GET /ws/live or to a read that holds no past answer, except
-// GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route that answers
-// as_of answers as of the cut, the two identity reads name the cut, and caller-introspection
-// routes (currently GET /api/v2/openapi) answer with no cut. No /api/v2 route answers as_of.
-// The refused route ran nothing rather than answer with the present.
+// carries a cut (as_of) to GET /ws/live, to GET /ws/doc/{room} or to a read that holds no past
+// answer, except GET /api/v1/whoami, GET /api/v2/me and the caller-introspection routes. A route
+// that answers as_of answers as of the cut, the two identity reads name the cut, and
+// caller-introspection routes (currently GET /api/v2/openapi) answer with no cut. No /api/v2 route
+// answers as_of. The refused route ran nothing rather than answer with the present.
 // Generated from DISPATCH_AS_OF_TOKEN_NOT_SERVED in packages/contracts so the server's refusal and
 // every client's reading of it cannot drift apart.
 const DispatchAsOfTokenNotServed = ${JSON.stringify(DISPATCH_AS_OF_TOKEN_NOT_SERVED)}
@@ -1689,9 +1710,10 @@ function envelopeObjects(schema: Schema) {
 }
 
 // The daemon is a Go module of its own, which cannot import envoy's internal contracts, so the
-// key names and codes its Dispatch client reads a keyed write's answer by are written into its
-// dispatch package as well (packages/daemon/internal/dispatch/keyed_generated.go), from the same
-// constants, so the daemon's reading of Dispatch's keyed layer cannot drift from the server's.
+// key names and codes its Dispatch client reads a keyed write's answer by, and the cap of the
+// handoff body its completion route holds a report to, are written into its dispatch package as
+// well (packages/daemon/internal/dispatch/keyed_generated.go), from the same constants, so the
+// daemon's reading of Dispatch's keyed layer and its handoff cap cannot drift from the server's.
 function renderDaemonKeyed() {
   return `// Code generated by scripts/gen-go.ts from packages/contracts. DO NOT EDIT.
 
@@ -1721,6 +1743,79 @@ const IdempotencyKeyCommitted = ${JSON.stringify(IDEMPOTENCY_KEY_COMMITTED)}
 // under the request's key, so it is Dispatch's verdict on the request and no answer to retry
 // under its key. Generated from CHECK_STATES_UNSETTLED in packages/contracts.
 const CheckStatesUnsettled = ${JSON.stringify(CHECK_STATES_UNSETTLED)}
+// DispatchHandoffBodyMax is the longest handoff body, in UTF-8 bytes, that Dispatch takes: the
+// most a completion's report may hold. Generated from DISPATCH_HANDOFF_BODY_MAX in
+// packages/contracts.
+const DispatchHandoffBodyMax = ${DISPATCH_HANDOFF_BODY_MAX}
+`;
+}
+
+// Go code of three modules reads the commit-id form: the Envoy module, the daemon and tools/. The
+// other two cannot import envoy's internal packages, so the form is written into a public package
+// of the Envoy module (packages/envoy/commitid/commitid_generated.go), whose hand-written API
+// (commitid.go) reads the table of formats.
+function renderCommitID() {
+  const rows = COMMIT_ID_FORMATS.map(
+    ({ name, hexLength, emptyTree }) =>
+      `\t{name: ${JSON.stringify(name)}, hexLength: ${hexLength}, emptyTree: ${JSON.stringify(emptyTree)}},`
+  ).join("\n");
+  return `// Code generated by scripts/gen-go.ts from packages/contracts. DO NOT EDIT.
+
+package commitid
+
+// Hex is a commit id of any format inside a longer text, in lower-case hex. Its alternatives run
+// longest first, so an unanchored match takes all of a longer id. Generated from COMMIT_ID_HEX in
+// packages/contracts.
+const Hex = ${JSON.stringify(COMMIT_ID_HEX)}
+
+// Pattern is a whole commit id of any format, in lower-case hex: what Valid takes. A Postgres
+// check that spells the form writes it out, held to it by its store's test. Generated from
+// COMMIT_ID.
+const Pattern = ${JSON.stringify(COMMIT_ID.source)}
+
+// PrefixHex is a commit id or a prefix of one: 7 digits, Git's shortest abbreviation, up to the
+// longest format's. Generated from COMMIT_ID_PREFIX_HEX.
+const PrefixHex = ${JSON.stringify(COMMIT_ID_PREFIX_HEX)}
+
+// Words is the form as a person reads it, the one spelling every refusal and route description
+// names. Generated from COMMIT_ID_RULE_WORDS.
+const Words = ${JSON.stringify(COMMIT_ID_RULE_WORDS)}
+
+// formats is each object format Legion works, longest first. Generated from COMMIT_ID_FORMATS.
+var formats = []Format{
+${rows}
+}
+`;
+}
+
+// The daemon's pure workflow core has an exact Lean copy, where its theorems are proved
+// (packages/daemon/internal/core/lean), and Lean imports no Go: the copy's test of a commit id
+// reads the hex lengths written here (packages/daemon/internal/core/lean/Cores/CommitId.lean), so
+// the copy takes the formats commitid.Valid and commitid.Zero take.
+function renderCommitIDLean() {
+  const lengths = COMMIT_ID_FORMATS.map(({ hexLength }) => hexLength).join(", ");
+  return `-- Code generated by scripts/gen-go.ts from packages/contracts. DO NOT EDIT.
+
+/-!
+# The commit-id form: the copy of \`packages/envoy/commitid\`'s \`Valid\` and \`Zero\`
+-/
+
+namespace CommitId
+
+/-- The hex length of a commit id of each object format Legion works, longest first. Generated from
+COMMIT_ID_FORMATS. -/
+def hexLengths : List Nat := [${lengths}]
+
+/-- \`commitid.Valid\`: a whole commit id of one of those formats, in lower-case hex. -/
+def valid (commit : String) : Bool :=
+  hexLengths.contains commit.toList.length &&
+    commit.toList.all fun c => ('0' ≤ c && c ≤ '9') || ('a' ≤ c && c ≤ 'f')
+
+/-- \`commitid.Zero\`: the id of no commit, every digit 0, in one of those formats. -/
+def isZero (commit : String) : Bool :=
+  valid commit && commit.toList.all (· == '0')
+
+end CommitId
 `;
 }
 
@@ -2109,7 +2204,17 @@ const outputs = [
     rendered: renderDaemonKeyed(),
     language: "go",
   },
-] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];
+  {
+    path: resolve(import.meta.dir, "../../envoy/commitid/commitid_generated.go"),
+    rendered: renderCommitID(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../daemon/internal/core/lean/Cores/CommitId.lean"),
+    rendered: renderCommitIDLean(),
+    language: "lean",
+  },
+] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" | "lean" }[];
 
 // Removed tools and the old aggregate must not survive a regeneration.
 const toolDirectory = resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec");

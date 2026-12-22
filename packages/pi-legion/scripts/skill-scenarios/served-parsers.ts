@@ -12,9 +12,10 @@
 // fetching and building at test time.
 import { copyFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
 import path from "node:path";
+import { COMMIT_ID } from "@legion/contracts/commit-id";
 import { buildAskOracle } from "./ask-oracle";
 import { buildDispatchBlocks } from "./dispatch-blocks";
-import { DOCUMENT_TEXT_GLUE, selectParserBuild } from "./dispatch-blocks-glue";
+import { selectParserBuild } from "./dispatch-blocks-glue";
 import { REPOSITORY_BUILD, repositoryBuilds, servedBuilds } from "./served-checkout";
 
 /** The packages of a checkout's envoy module whose Go sources the glues read (selectParserBuild
@@ -30,17 +31,12 @@ if (out === undefined || served.length === 0) {
 }
 
 /** This checkout's builds under `output` (repositoryBuilds) from `module`, its envoy module: the
- *  tests' parser, the same with the document-text glue's undeclared form, and the oracle in its
- *  `nodes` form. */
+ *  tests' parser and the oracle in its `nodes` form. */
 function buildRepository(output: string, module: string): void {
   const builds = repositoryBuilds(output);
   mkdirSync(path.dirname(builds.parser), { recursive: true });
   const selection = selectParserBuild(module, REPOSITORY_BUILD);
   buildDispatchBlocks(module, REPOSITORY_BUILD, builds.parser, selection);
-  buildDispatchBlocks(module, REPOSITORY_BUILD, builds.undeclaredDocumentText, {
-    ...selection,
-    forms: { ...selection.forms, documentTextGlue: DOCUMENT_TEXT_GLUE.forms.undeclared.source },
-  });
   buildAskOracle(module, builds.askOracleNodes, "nodes");
   console.log("served-parsers.ts: built this checkout");
 }
@@ -50,7 +46,7 @@ for (const pair of served) {
   const repository = commit === "repository";
   if (
     commit === undefined ||
-    (!repository && !/^[0-9a-f]{40}$/.test(commit)) ||
+    (!repository && !COMMIT_ID.test(commit)) ||
     !source ||
     rest.length > 0
   ) {

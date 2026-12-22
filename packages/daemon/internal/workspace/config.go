@@ -4,6 +4,7 @@ package workspace
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -51,22 +52,20 @@ const (
 )
 
 // CloneTimeout is the one bound ensureRepoClone gives the shared clone's size-following steps
-// (cloneSteps): on the tmux runtime its `git clone` from GitHub and the Jujutsu setup after it
-// (cloneFromGitHub); in a Kubernetes issue pod its `git init`, and then afresh, once the fill's
-// transfers are done, the Jujutsu setup after them: `jj git init --colocate`, the sparse clear and
-// abandon, and default bookmark tracking.
+// (cloneSteps): on the tmux runtime its whole `jj git clone` from GitHub; in a Kubernetes issue pod
+// its `git init`, and then afresh, once the fill's transfers are done, the Jujutsu setup after
+// them: `jj git init --colocate`, the sparse clear and abandon, and default bookmark tracking.
 // FetchBudget separately bounds the cache wait and data transfers between those steps.
 const CloneTimeout = 30 * time.Minute
 
 // CheckoutTimeout is the bound of a command that writes a whole working copy — every file of the
 // repository's tree into a workspace that holds none — which is the issue's checkout (`jj sparse
 // reset`, Provision) and a task's (ProvisionTask), so the next such command takes this constant
-// rather than one of its own. The tmux runtime's first write of its shared clone (cloneFromGitHub's
-// `jj new`) is one of the shared clone's steps instead, under CloneTimeout. One write of the
-// largest repository a project then worked in, a private proofs repository of 282,134 files and
-// 11.56 GiB, took 548.8 s and 554.9 s in an issue pod: this is 6.5 times that measured run, and
-// three times it at the worst rate measured over a 60-second window of it (10.0 MiB/s, which
-// writes the 11.56 GiB in 19.7 minutes).
+// rather than one of its own. One write of the largest repository a project then worked in,
+// a private proofs repository of 282,134 files and 11.56 GiB, took 548.8 s and 554.9 s
+// in an issue pod: this is 6.5 times that measured run, and three times it at the worst rate
+// measured over a 60-second window of it (10.0 MiB/s, which writes the 11.56 GiB in 19.7
+// minutes).
 const CheckoutTimeout = time.Hour
 
 // Command is one process the provisioner runs, each bounded independently of every other: most
@@ -292,9 +291,10 @@ type execRunner struct {
 	tools map[string]string
 	// environ is the environment each child's is built from (Run), or nil for this process's own
 	// (os.Environ, read at each command).
-	environ []string
+	environ      []string
+	podGitConfig bool
 	// enter, when set, is given each child's process attributes once its process group is set
-	// (procgroup.ConfigureOn), so the child starts in the namespaces it names (NewRunnerEntering).
+	// (procgroup.ConfigureOn), so the child starts in the namespaces it names.
 	enter func(*syscall.SysProcAttr)
 	// graceNow is the clock each command's stop reads its grace from (procgroup.ConfigureOn), or
 	// nil for the wall clock. Only a test sets it, to hold the grace.
@@ -309,18 +309,21 @@ func NewRunner(start procgroup.Starter, timeout time.Duration, tools map[string]
 	return execRunner{start: start, timeout: timeout, tools: tools}
 }
 
-// NewRunnerIn is NewRunner whose children's environments are built from environ instead of this
-// process's: the environment `legion workspace-init` was handed, which a test of the command run
-// inside its test process hands it without changing that process's own.
+// NewRunnerIn lets a host caller choose the child's environment without handing provisioning
+// any of its ambient Git configuration.
 func NewRunnerIn(start procgroup.Starter, environ []string, timeout time.Duration, tools map[string]string) Runner {
 	return execRunner{start: start, timeout: timeout, tools: tools, environ: slices.Clone(environ)}
 }
 
-// NewRunnerEntering is NewRunner whose every child starts in the namespaces enter writes into its
-// process attributes. Role launch uses it to prepare the review commits as the role's
-// unprivileged user, without permission to change role-init's mounts.
-func NewRunnerEntering(start procgroup.Starter, timeout time.Duration, tools map[string]string, enter func(*syscall.SysProcAttr)) Runner {
-	return execRunner{start: start, timeout: timeout, tools: tools, enter: enter}
+// NewPodRunner keeps numbered Git pairs supplied by the operator to a Kubernetes container.
+func NewPodRunner(start procgroup.Starter, environ []string, timeout time.Duration, tools map[string]string) Runner {
+	return execRunner{start: start, timeout: timeout, tools: tools, environ: slices.Clone(environ), podGitConfig: true}
+}
+
+// NewPodRunnerEntering prepares review commits as the role's unprivileged user without
+// permission to change the launcher mounts.
+func NewPodRunnerEntering(start procgroup.Starter, timeout time.Duration, tools map[string]string, enter func(*syscall.SysProcAttr)) Runner {
+	return execRunner{start: start, timeout: timeout, tools: tools, enter: enter, podGitConfig: true}
 }
 
 func (r execRunner) Timeout() time.Duration {
@@ -376,19 +379,19 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	}
 	child := exec.CommandContext(bounded, executable, args...)
 	child.Dir = command.Dir
-	// Provisioning's children take their git configuration from the caller's intent, never from
-	// the process that happens to start them: the GIT_CONFIG_* block the environment carries goes
-	// before transportEnvironment and the command's own entries are merged in, so pinGitConfig
-	// counts the command's own pairs alone (withoutGitConfigPairs). A Legion pod hands every
-	// process such a block, a role's GitHub credential helper among them, which no clone or fetch
-	// provisioning starts may read. The environment those entries are taken from is the one the
-	// runner was made with (NewRunnerIn), or this process's own.
 	environ := r.environ
 	if environ == nil {
 		environ = os.Environ()
 	}
-	base := withoutGitConfigPairs(runtime.WithoutNATSSeeds(environ))
-	env, err := pinGitConfig(without(merge(merge(base, transportEnvironment), command.Env), "GIT_CONFIG_PARAMETERS"))
+	base := merge(runtime.WithoutNATSSeeds(environ), transportEnvironment)
+	if !r.podGitConfig {
+		base = slices.DeleteFunc(base, isGitConfigPair)
+	}
+	env, err := mergeGitConfigEnvironment(base, command.Env)
+	if err != nil {
+		return Result{}, err
+	}
+	env, err = pinGitConfig(without(env, "GIT_CONFIG_PARAMETERS"))
 	if err != nil {
 		return Result{}, err
 	}
@@ -473,7 +476,7 @@ type guardedWorkspace struct {
 // one, and without it a jj command lacking -R walks up to an ancestor holding a `.jj`
 // (cli_util.rs, find_workspace_dir). RunCheckedIn names its workspace with -R, under which jj
 // never walks up; the refusal names the missing `.jj` before jj runs at all. A missing `.jj` with
-// no clone (a command that opens the clone itself with -R, or `jj git init --colocate`, which opens none) is
+// no clone (a command that opens the clone itself with -R, or `jj git clone`, which opens none) is
 // left for jj.
 //
 // This holds against a tree-written path present before the command begins. A write in the instant
@@ -511,7 +514,7 @@ func guardWorkspace(root, clone string, requireJJ bool) (guardedWorkspace, error
 
 // disarmLegacyConfig removes each legacy configuration file jj would migrate. guardWorkspace has
 // already held jjDir and repo to a real workspace and the shared clone, respectively. An empty
-// jjDir is a command that opens no workspace yet (jj git init --colocate): it is an invariant that disarming
+// jjDir is a command that opens no workspace yet (jj git clone): it is an invariant that disarming
 // only operates on a path the guard actually resolved, never a relative path that falls through to
 // the daemon's current working directory.
 func disarmLegacyConfig(jjDir, repo string) error {
@@ -722,8 +725,8 @@ func describeEntry(info fs.FileInfo, err error) string {
 // jjWorkspaceRoot is the workspace a jj command acts on: the value of its last -R (or
 // --repository) flag, and nothing else. Command.Dir is purely the working directory the child
 // runs in, so a command that names no -R names no workspace here. Provisioning names a directory
-// for its rootless command too — `jj git init --colocate`, which takes no -R — and reading that
-// directory as a workspace root would send it through
+// for its two rootless commands too — `jj git clone` and `jj git init --colocate`, neither of
+// which takes a -R — and reading that directory as a workspace root would send them through
 // guardWorkspace into refuseSymlinkedLayout, which walks layoutDepth ancestors and would there
 // Lstat the state directory itself, the one directory deliberately left unchecked because an
 // operator may reach it through a symlink.
@@ -764,17 +767,140 @@ func without(environment []string, key string) []string {
 	return slices.DeleteFunc(environment, func(entry string) bool { return environmentKey(entry) == key })
 }
 
-// withoutGitConfigPairs is environment with no GIT_CONFIG_COUNT and none of the
-// GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> pairs it counts. The whole block goes, rather than the
-// count alone, because either half left behind misleads pinGitConfig: an inherited count with no
-// matching keys has git read pairs that are not there and numbers the pins past them, and
-// inherited keys with no count are the pairs the pins are then numbered over. A command that
-// needs a pair names it in Command.Env, which is merged in after this.
-func withoutGitConfigPairs(environment []string) []string {
-	return slices.DeleteFunc(environment, func(entry string) bool {
-		key := environmentKey(entry)
-		return key == "GIT_CONFIG_COUNT" || strings.HasPrefix(key, "GIT_CONFIG_KEY_") || strings.HasPrefix(key, "GIT_CONFIG_VALUE_")
+const PodGitIncludesEnv = "LEGION_POD_GIT_INCLUDES"
+
+// RoleGitEnvironment records which includes came from the container, where the launcher can
+// still distinguish them from Git settings a role adds.
+func RoleGitEnvironment(container, launch []string) ([]string, error) {
+	count, err := gitConfigCount(container)
+	if err != nil {
+		return nil, err
+	}
+	pairs, err := readGitConfigPairs(container, count)
+	if err != nil {
+		return nil, err
+	}
+	env, err := mergeGitConfigEnvironment(container, launch)
+	if err != nil {
+		return nil, err
+	}
+	env = without(env, PodGitIncludesEnv)
+	var includes []string
+	for _, pair := range pairs {
+		if strings.EqualFold(pair[0], "include.path") {
+			includes = append(includes, pair[1])
+		}
+	}
+	if len(includes) != 0 {
+		marker, err := json.Marshal(includes)
+		if err != nil {
+			return nil, err
+		}
+		env = append(env, PodGitIncludesEnv+"="+string(marker))
+	}
+	return env, nil
+}
+
+// GitPushEnvironment keeps pushes out of the operator's fetch route. Removing the original
+// include, rather than adding a competing rewrite, preserves explicit push URLs and user
+// rewrites even when the operator switches the route on or off during the role's lifetime.
+// It takes ownership of env.
+func GitPushEnvironment(env []string) ([]string, error) {
+	var marker string
+	for _, entry := range env {
+		if value, ok := strings.CutPrefix(entry, PodGitIncludesEnv+"="); ok {
+			marker = value
+		}
+	}
+	if marker == "" {
+		return env, nil
+	}
+	var includes []string
+	if err := json.Unmarshal([]byte(marker), &includes); err != nil {
+		return nil, errors.New("invalid pod Git include list")
+	}
+	count, err := gitConfigCount(env)
+	if err != nil {
+		return nil, err
+	}
+	pairs, err := readGitConfigPairs(env, count)
+	if err != nil {
+		return nil, err
+	}
+	pairs = slices.DeleteFunc(pairs, func(pair [2]string) bool {
+		return strings.EqualFold(pair[0], "include.path") && slices.Contains(includes, pair[1])
 	})
+	base := slices.DeleteFunc(env, func(entry string) bool {
+		return isGitConfigPair(entry) || strings.HasPrefix(entry, PodGitIncludesEnv+"=")
+	})
+	return appendGitConfig(base, 0, pairs), nil
+}
+
+func mergeGitConfigEnvironment(base, command []string) ([]string, error) {
+	count, err := gitConfigCount(command)
+	if err != nil {
+		return nil, err
+	}
+	if count == 0 {
+		if slices.ContainsFunc(command, isGitConfigPair) {
+			command = slices.DeleteFunc(slices.Clone(command), isGitConfigPair)
+		}
+		return merge(base, command), nil
+	}
+	inheritedCount, err := gitConfigCount(base)
+	if err != nil {
+		return nil, err
+	}
+	own, err := readGitConfigPairs(command, count)
+	if err != nil {
+		return nil, err
+	}
+	inherited, err := readGitConfigPairs(base, inheritedCount)
+	if err != nil {
+		return nil, err
+	}
+	// The credential reset must clear helpers from config files without clearing any helpers
+	// installed by the pod's command-scope configuration for other hosts.
+	pairs := make([][2]string, 0, inheritedCount+count)
+	if own[0] == [2]string{"credential.helper", ""} {
+		pairs = append(pairs, own[0])
+		own = own[1:]
+	}
+	pairs = append(pairs, inherited...)
+	pairs = append(pairs, own...)
+	env := slices.DeleteFunc(merge(base, command), isGitConfigPair)
+	return appendGitConfig(env, 0, pairs), nil
+}
+
+func isGitConfigPair(entry string) bool {
+	return strings.HasPrefix(entry, "GIT_CONFIG_COUNT=") || strings.HasPrefix(entry, "GIT_CONFIG_KEY_") || strings.HasPrefix(entry, "GIT_CONFIG_VALUE_")
+}
+
+func readGitConfigPairs(environment []string, count int) ([][2]string, error) {
+	if count == 0 {
+		return nil, nil
+	}
+	if count > len(environment)/2 {
+		return nil, errors.New("GIT_CONFIG_COUNT names more pairs than the environment holds")
+	}
+	values := make(map[string]string, 2*count)
+	for _, entry := range environment {
+		if isGitConfigPair(entry) {
+			key, value, _ := strings.Cut(entry, "=")
+			values[key] = value
+		}
+	}
+	pairs := make([][2]string, count)
+	for i := range pairs {
+		index := strconv.Itoa(i)
+		key, hasKey := values["GIT_CONFIG_KEY_"+index]
+		value, hasValue := values["GIT_CONFIG_VALUE_"+index]
+		if !hasKey || !hasValue {
+			return nil, fmt.Errorf("git configuration pair %d is incomplete", i)
+		}
+		pairs[i] = [2]string{key, value}
+	}
+	return pairs, nil
 }
 
 // pinGitConfig appends pinnedGitConfig after the GIT_CONFIG_COUNT/GIT_CONFIG_KEY_n/
@@ -782,22 +908,35 @@ func withoutGitConfigPairs(environment []string) []string {
 // entry. They travel in the environment rather than as -c flags because jj, not this code, starts
 // the git that clones and fetches.
 func pinGitConfig(environment []string) ([]string, error) {
+	count, err := gitConfigCount(environment)
+	if err != nil {
+		return nil, err
+	}
+	return appendGitConfig(environment, count, pinnedGitConfig), nil
+}
+
+func gitConfigCount(environment []string) (int, error) {
 	count := 0
 	for _, entry := range environment {
 		if value, ok := strings.CutPrefix(entry, "GIT_CONFIG_COUNT="); ok {
 			parsed, err := strconv.Atoi(value)
-			if err != nil || parsed < 0 {
-				return nil, fmt.Errorf("GIT_CONFIG_COUNT is %q, not a count of configuration pairs", value)
+			if err != nil || parsed < 0 || parsed > len(environment)/2 {
+				return 0, errors.New("GIT_CONFIG_COUNT does not name a valid number of configuration pairs")
 			}
 			count = parsed
 		}
 	}
-	pins := []string{"GIT_CONFIG_COUNT=" + strconv.Itoa(count+len(pinnedGitConfig))}
-	for offset, pair := range pinnedGitConfig {
+	return count, nil
+}
+
+func appendGitConfig(environment []string, count int, pairs [][2]string) []string {
+	overrides := make([]string, 1, 1+2*len(pairs))
+	overrides[0] = "GIT_CONFIG_COUNT=" + strconv.Itoa(count+len(pairs))
+	for offset, pair := range pairs {
 		index := strconv.Itoa(count + offset)
-		pins = append(pins, "GIT_CONFIG_KEY_"+index+"="+pair[0], "GIT_CONFIG_VALUE_"+index+"="+pair[1])
+		overrides = append(overrides, "GIT_CONFIG_KEY_"+index+"="+pair[0], "GIT_CONFIG_VALUE_"+index+"="+pair[1])
 	}
-	return merge(environment, pins), nil
+	return merge(environment, overrides)
 }
 
 func environmentKey(entry string) string {
@@ -1004,7 +1143,7 @@ func ensureFetchConfiguration(ctx context.Context, run Runner, cloneDir string, 
 		if source.issue.fetched {
 			return nil
 		}
-		bytes, refs, defaults, err := fetchIssuePod(ctx, run, cloneDir, source, false)
+		bytes, refs, defaults, err := fetchIssuePod(ctx, run, cloneDir, source, false, 0)
 		if err != nil {
 			return err
 		}
@@ -1140,6 +1279,18 @@ func configureCloneReads(ctx context.Context, run Runner, cloneDir string) error
 // from starting automatic maintenance in an issue pod's shared clone. The launcher packs its refs.
 func configureIssueCloneMaintenance(ctx context.Context, run Runner, cloneDir string) error {
 	return replaceCloneConfig(ctx, run, cloneDir, noAutoMaintenance)
+}
+
+// UseWatchman makes watchman jj's file monitor for every workspace of an issue pod's shared clone
+// (`fsmonitor.backend`, in the repository's configuration, which jj keeps in the config home every
+// role's own is copied from), so a role's jj reads which files changed from the watchman the pod's
+// launcher runs rather than the metadata of every file of the tree. It is the last jj command of the
+// pod's provision: provisioning has no watchman to ask, and a jj of its own told the setting would
+// start one or fail to. A role's jj that finds no watchman at the socket it is told walks the tree,
+// as it does without the setting.
+func UseWatchman(ctx context.Context, run Runner, cloneDir string) error {
+	_, err := runCheckedOnClone(ctx, run, cloneDir, "config", "set", "--repo", "fsmonitor.backend", "watchman")
+	return err
 }
 
 // replaceCloneConfig sets each of pairs in the shared clone's own configuration, in order, with

@@ -1,7 +1,6 @@
 package record
 
 import (
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -166,14 +165,6 @@ type ClassifiedPush struct {
 	// Sender is the login of the account that pushed (the webhook's sender), empty from a listener
 	// that predates the field. A synchronize names its move's push by it (classify.pushOf).
 	Sender string `json:"sender,omitempty"`
-}
-
-// IsNoCommit is whether sha is the commit GitHub names for a ref that does not exist: a push
-// webhook's `after` when the push deleted the branch, and its `before` when the push created it.
-// It is all zeros, 40 of them in a repository whose objects GitHub names in SHA-1 and 64 in one it
-// names in SHA-256.
-func IsNoCommit(sha string) bool {
-	return (len(sha) == 40 || len(sha) == 64) && strings.Trim(sha, "0") == ""
 }
 
 // HeadRun is a pull request's head run (PullRequest.Run): Anchor, the judgement before the run's

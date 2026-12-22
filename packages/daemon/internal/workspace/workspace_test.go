@@ -195,16 +195,16 @@ func (r *recordingRunner) Run(ctx context.Context, command Command) (Result, err
 	if r.othersBound > 0 && !isCheckout(actual.Argv) {
 		actual.Timeout = r.othersBound
 	}
-	// The tmux runtime's clone reaches the fixture remote through its rewritten remote argument,
-	// whatever repository it names, and its origin then names the remote's path.
+	// A Jujutsu clone reaches the fixture remote directly through the runner's rewritten argument.
 	if isClone(actual.Argv) {
 		actual.Argv[len(actual.Argv)-2] = r.remote
 	}
-	// A fetch into the repository cache's bare clone or an issue pod's clone, and its read of
-	// GitHub's HEAD, name GitHub in their argv, too.
+	// A fetch into the repository cache's bare clone or an issue pod's clone, and a read of
+	// GitHub's HEAD, which each clone makes before it is made, name GitHub in their argv, too: the
+	// fixture remote stands for each acme repository, as it does for a Jujutsu clone.
 	if len(actual.Argv) > 2 && actual.Argv[0] == "git" && (slices.Contains(actual.Argv, "fetch") || slices.Contains(actual.Argv, "ls-remote")) {
 		for i, arg := range actual.Argv {
-			if arg == "https://github.com/acme/widgets" {
+			if strings.HasPrefix(arg, "https://github.com/acme/") {
 				actual.Argv[i] = "file://" + r.remote
 			}
 		}
@@ -226,9 +226,9 @@ func (r *recordingRunner) Calls() []Command {
 	return append([]Command(nil), r.commands...)
 }
 
-// isClone is the tmux runtime's clone from GitHub (cloneFromGitHub).
+// isClone is whether argv is the shared clone's `jj git clone [<options>] <remote> <destination>`.
 func isClone(argv []string) bool {
-	return len(argv) > 2 && argv[0] == "git" && argv[1] == "clone"
+	return len(argv) >= 5 && argv[0] == "jj" && argv[1] == "git" && argv[2] == "clone"
 }
 
 // testTools are the git and jj the tests' runner starts, resolved from PATH as boot resolves them.
@@ -393,8 +393,8 @@ func TestProvisionStartsAtADefaultBranchWithASlash(t *testing.T) {
 	if parent, head := commitOf(t, working.Dir, "@-"), commitOf(t, working.Clone, "release/v7.1@origin"); parent != head {
 		t.Errorf("the workspace's @- is %s, want release/v7.1's %s", parent, head)
 	}
-	if bookmark, at := commitOf(t, working.Clone, working.Bookmark), commitOf(t, working.Dir, "@"); bookmark != at {
-		t.Errorf("the issue's bookmark is on %s, want the fresh working copy %s", bookmark, at)
+	if bookmark := commitOf(t, working.Clone, "present("+jjString(working.Bookmark)+")"); bookmark != "" {
+		t.Errorf("the issue's bookmark is on %s, want no bookmark while origin has no issue branch", bookmark)
 	}
 	for _, call := range run.Calls() {
 		for _, arg := range call.Argv {
@@ -440,7 +440,6 @@ func TestProvisionStartsAtADefaultBranchWhoseNameJJWouldParse(t *testing.T) {
 			}
 
 			first := provision("first provisioning")
-			runSetup(t, first.Clone, "jj", "bookmark", "delete", "exact:"+jjString(first.Bookmark), "--ignore-working-copy", "-R", first.Clone)
 			runSetup(t, first.Clone, "jj", "workspace", "forget", filepath.Base(first.Dir), "--ignore-working-copy", "-R", first.Clone)
 			if err := os.RemoveAll(first.Dir); err != nil {
 				t.Fatal(err)
@@ -495,9 +494,9 @@ func TestProvisionRefusesARequestWithNoOneWayToTheRepository(t *testing.T) {
 	}
 }
 
-// The tmux runtime's `jj git init --colocate` names neither a workspace root nor a clone yet. Its
-// empty guarded root must leave the process working directory alone: specifically, no legacy disarm
-// may turn config.toml into a relative path and remove the caller's file while the clone succeeds.
+// jj git clone names neither a workspace root nor a clone yet. Its empty guarded root must leave
+// the process working directory alone: specifically, no legacy disarm may turn config.toml into a
+// relative path and remove the caller's file while the clone still succeeds.
 func TestEnsureRepoCloneDoesNotDisarmTheCallersWorkingDirectory(t *testing.T) {
 	// Not parallel: changes the process working directory with t.Chdir.
 	run := newLocalRunner(t)
@@ -513,7 +512,7 @@ func TestEnsureRepoCloneDoesNotDisarmTheCallersWorkingDirectory(t *testing.T) {
 		t.Fatalf("ensureRepoClone: %v", err)
 	}
 	if _, err := os.Stat(config); err != nil {
-		t.Errorf("the clone removed %s from its caller's working directory: %v", config, err)
+		t.Errorf("jj git clone removed %s from its caller's working directory: %v", config, err)
 	}
 	if _, err := os.Stat(filepath.Join(clone, ".jj")); err != nil {
 		t.Errorf("ensureRepoClone did not complete %s: %v", clone, err)
@@ -724,23 +723,30 @@ func TestProvisionClonesThroughTemporarySiblingWithCredentialReset(t *testing.T)
 		t.Fatalf("provision: %v", err)
 	}
 
-	clone := findCall(t, run.Calls(), "git", "clone")
-	if got, want := clone.Argv[len(clone.Argv)-2], "https://github.com/acme/widgets"; got != want {
+	clone := findCall(t, run.Calls(), "jj", "git", "clone")
+	if got, want := clone.Argv[3], "https://github.com/acme/widgets"; got != want {
 		t.Errorf("clone remote = %q, want %q", got, want)
 	}
-	target := clone.Argv[len(clone.Argv)-1]
-	if target == filepath.Join(req.StateDir, "repos", "github.com", "acme", "widgets") {
-		t.Errorf("clone landed at final path %q instead of a temporary sibling", target)
+	if clone.Argv[4] == filepath.Join(req.StateDir, "repos", "github.com", "acme", "widgets") {
+		t.Errorf("clone landed at final path %q instead of a temporary sibling", clone.Argv[4])
 	}
-	if !strings.HasPrefix(target, filepath.Join(req.StateDir, "repos", "github.com", "acme", "widgets")+".clone-") {
-		t.Errorf("clone target = %q, want temporary sibling", target)
-	}
-	if !slices.Contains(clone.Argv, "--template=") {
-		t.Errorf("the clone %q copies git's templates, whose hooks jj's clone never wrote", clone.Argv)
+	if !strings.HasPrefix(clone.Argv[4], filepath.Join(req.StateDir, "repos", "github.com", "acme", "widgets")+".clone-") {
+		t.Errorf("clone target = %q, want temporary sibling", clone.Argv[4])
 	}
 	assertCredentialedEnvironmentBounded(t, clone, clone.Timeout)
 	if clone.Timeout > CloneTimeout || clone.Timeout < CloneTimeout-time.Minute {
 		t.Errorf("the clone was given %s, want what remained of one %s CloneTimeout from its start", clone.Timeout, CloneTimeout)
+	}
+	// The read of the remote's format before the clone runs in the clone's still-empty temporary
+	// sibling, under the clone's credential and what remained of its CloneTimeout, with discovery
+	// stopped at the clone's parent.
+	read := findCall(t, run.Calls(), "git", "ls-remote", "--symref")
+	if read.Dir != clone.Argv[4] || commandEnv(read, "GIT_CEILING_DIRECTORIES") != filepath.Dir(clone.Argv[4]) {
+		t.Errorf("the format read ran in %s under GIT_CEILING_DIRECTORIES=%q, want the clone's temporary sibling %s under its parent", read.Dir, commandEnv(read, "GIT_CEILING_DIRECTORIES"), clone.Argv[4])
+	}
+	assertCredentialedEnvironmentBounded(t, read, read.Timeout)
+	if read.Timeout > CloneTimeout || read.Timeout < CloneTimeout-time.Minute {
+		t.Errorf("the format read was given %s, want what remained of one %s CloneTimeout", read.Timeout, CloneTimeout)
 	}
 	fetch := findCall(t, run.Calls(), "jj", "git", "fetch")
 	assertCredentialedEnvironment(t, fetch)
@@ -762,8 +768,43 @@ func TestProvisionClonesThroughTemporarySiblingWithCredentialReset(t *testing.T)
 			t.Errorf("provisioning token file remains after clone: %v", err)
 		}
 	}
-	if resolved := strings.TrimSpace(runSetup(t, workspace.Dir, "jj", "log", "-r", workspace.Bookmark, "--no-graph", "-T", "commit_id")); resolved == "" {
-		t.Error("missing bookmark was not created on the fresh workspace")
+	if bookmark := commitOf(t, workspace.Dir, "present("+jjString(workspace.Bookmark)+")"); bookmark != "" {
+		t.Errorf("the new workspace has an issue bookmark at %s before origin has that branch", bookmark)
+	}
+}
+
+// The read of the remote's listing that gives the shared clone its object format runs before the
+// clone's git directory exists, and finds no repository at or above the directory it runs in: a
+// repository planted beside the clone, whose configuration sends every file:// URL, the tests'
+// GitHub, nowhere, is not read, and the clone is made, on the tmux runtime's path and an issue
+// pod's alike.
+func TestTheFormatReadOfACloneDiscoversNoRepositoryAboveIt(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"tmux", "issue pod"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			run := newLocalRunner(t)
+			req := provisionRequest(t)
+			if path == "issue pod" {
+				req.Source = ForIssuePod(staticToken(testInstallationToken), t.TempDir(), "", "", newTestClock(), 0, procgroup.NoReaper, req.Log)
+			}
+			located, err := Location(req.StateDir, req.Repo, req.Issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			beside := filepath.Dir(located.Clone)
+			if err := os.MkdirAll(beside, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			runSetup(t, beside, "git", "init", "--quiet", beside)
+			runSetup(t, beside, "git", "config", "url.file:///nowhere/.insteadOf", "file://")
+			if out, err := (fixturegit.Runner{TB: t, Env: setupEnvironment()}).Try(beside, "git", "ls-remote", "--symref", "file://"+run.remote, "HEAD"); err == nil {
+				t.Fatalf("control: a listing run beside the clone read %q, want the planted repository's configuration to send it nowhere", out)
+			}
+			if _, err := Provision(context.Background(), run, req); err != nil {
+				t.Fatalf("Provision with a repository planted beside the clone: %v", err)
+			}
+		})
 	}
 }
 
@@ -833,6 +874,7 @@ func TestProvisionKeepsWorkspaceWhenFetchDeletesMergedBookmark(t *testing.T) {
 		t.Fatalf("write worker change: %v", err)
 	}
 	runSetup(t, workspace.Dir, "jj", "status")
+	runSetup(t, workspace.Dir, "jj", "bookmark", "create", workspace.Bookmark, "-r", "@")
 	commit := strings.TrimSpace(runSetup(t, workspace.Dir, "jj", "log", "-r", workspace.Bookmark, "--no-graph", "-T", "commit_id"))
 	runSetup(t, clone, "jj", "git", "push", "--remote", "origin", "--bookmark", workspace.Bookmark, "--allow-empty-description")
 	runSetup(t, req.StateDir, "git", "--git-dir="+run.remote, "branch", "-D", workspace.Bookmark)
@@ -1441,48 +1483,41 @@ func TestProvisionRestoresCleanlyAfterAKillBetweenTheWrites(t *testing.T) {
 
 // A workspace whose working copy has no real parent commit yet -- its @- is the root commit, which
 // has no git tree -- restores with jj's own unborn ref and an empty index instead of failing at
-// `git read-tree HEAD` ("failed to unpack tree object HEAD"). jj names the root by all zeros of
-// the repository's id length: 40 in a SHA-1 repository, 64 in a SHA-256 one.
+// `git read-tree HEAD` ("failed to unpack tree object HEAD").
 func TestProvisionRestoresAWorkspaceWithNoRealParentCommit(t *testing.T) {
 	t.Parallel()
-	for _, format := range []string{"sha1", "sha256"} {
-		t.Run(format, func(t *testing.T) {
-			t.Parallel()
-			clone := t.TempDir()
-			runSetup(t, clone, "git", "init", "--quiet", "--object-format="+format, ".")
-			runSetup(t, clone, fixturegit.JJInit(".", true)...)
-			other := filepath.Join(t.TempDir(), "other")
-			runSetup(t, clone, "jj", "workspace", "add", other, "-R", clone)
-			admin := gitWorktreeAdmin(t, other)
-			if err := os.RemoveAll(admin); err != nil {
-				t.Fatal(err)
-			}
+	clone := t.TempDir()
+	runSetup(t, clone, fixturegit.JJInit(".", true)...)
+	other := filepath.Join(t.TempDir(), "other")
+	runSetup(t, clone, "jj", "workspace", "add", other, "-R", clone)
+	admin := gitWorktreeAdmin(t, other)
+	if err := os.RemoveAll(admin); err != nil {
+		t.Fatal(err)
+	}
 
-			run := NewRunner(procgroup.NoReaper, testTimeout, testTools(t))
-			var logged []string
-			err := restoreGitWorktree(context.Background(), run, Workspace{Dir: other, Clone: clone}, func(line string) {
-				logged = append(logged, line)
-			})
-			if err != nil {
-				t.Fatalf("restore a workspace with no real parent commit: %v", err)
-			}
-			if got := strings.TrimSpace(runSetup(t, other, "git", "rev-parse", "--show-toplevel")); got != other {
-				t.Errorf("git in the restored workspace answers %q, want %q", got, other)
-			}
-			headContent, err := os.ReadFile(filepath.Join(admin, "HEAD"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.TrimSpace(string(headContent)) != rootHeadRef {
-				t.Errorf("HEAD = %q, want %q", headContent, rootHeadRef)
-			}
-			if got := strings.TrimSpace(runSetup(t, other, "git", "status", "--porcelain")); got != "" {
-				t.Errorf("git status in the restored workspace = %q, want empty", got)
-			}
-			if !slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, "fresh, with no real commit yet") }) {
-				t.Errorf("provisioning logged no restoration: %q", logged)
-			}
-		})
+	run := NewRunner(procgroup.NoReaper, testTimeout, testTools(t))
+	var logged []string
+	err := restoreGitWorktree(context.Background(), run, Workspace{Dir: other, Clone: clone}, func(line string) {
+		logged = append(logged, line)
+	})
+	if err != nil {
+		t.Fatalf("restore a workspace with no real parent commit: %v", err)
+	}
+	if got := strings.TrimSpace(runSetup(t, other, "git", "rev-parse", "--show-toplevel")); got != other {
+		t.Errorf("git in the restored workspace answers %q, want %q", got, other)
+	}
+	headContent, err := os.ReadFile(filepath.Join(admin, "HEAD"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(headContent)) != rootHeadRef {
+		t.Errorf("HEAD = %q, want %q", headContent, rootHeadRef)
+	}
+	if got := strings.TrimSpace(runSetup(t, other, "git", "status", "--porcelain")); got != "" {
+		t.Errorf("git status in the restored workspace = %q, want empty", got)
+	}
+	if !slices.ContainsFunc(logged, func(line string) bool { return strings.Contains(line, "fresh, with no real commit yet") }) {
+		t.Errorf("provisioning logged no restoration: %q", logged)
 	}
 }
 

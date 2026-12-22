@@ -8,6 +8,8 @@ import (
 	"io"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // fileLines hands emit the paths and the lines one commit of at most one parent adds, or one tree
@@ -27,7 +29,7 @@ import (
 // order and the file's own, but for the entries held back (below).
 //
 // The files are read as blobs through one cat-file --batch (blobBatch), which applies no
-// attribute. The guard reads no attribute and no config of its own: a file whose first 8000 bytes
+// attribute. The read reads no attribute and no config of its own: a file whose first 8000 bytes
 // hold a zero byte is binary or text as git's own diff decides (Guard.binaries), and every other
 // file is text. A binary file adds no line and holds none, passed over unkept, whatever its size.
 // git is asked once the listing is read, for the commit's held files, then for the parent's files
@@ -193,6 +195,12 @@ func blobMode(mode string) (blob, ok bool) {
 	bits, err := strconv.ParseUint(mode, 8, 32)
 	kind := bits & 0o170000
 	return kind == 0o100000 || kind == 0o120000, err == nil
+}
+
+// linkMode is whether mode, a mode of diff-tree's raw listing, is a symbolic link's (0o120000).
+func linkMode(mode string) bool {
+	bits, err := strconv.ParseUint(mode, 8, 32)
+	return err == nil && bits&0o170000 == 0o120000
 }
 
 // rawShape is the failure of a listing of the files of commit, a commit, a tree or a merge (kind),
@@ -422,12 +430,11 @@ func (r *fileReader) heldLines() error {
 	return nil
 }
 
-// emptyTree is the tree that holds nothing, in the hash commit's id is of (64 hex digits: SHA-256).
+// emptyTree is the tree that holds nothing, in the object format commit's id is of
+// (commitid.FormatOf); "" for an id of no format, which git refuses.
 func emptyTree(commit string) string {
-	if len(commit) == 64 {
-		return "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
-	}
-	return "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+	format, _ := commitid.FormatOf(commit)
+	return format.EmptyTree()
 }
 
 // binaries is which of paths git's own diff calls binary in to, commit or its parent, against the

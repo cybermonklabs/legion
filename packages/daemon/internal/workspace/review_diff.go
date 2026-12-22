@@ -7,8 +7,9 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 // ReviewDiff is a verified diff of the recorded head and the commit it starts from.
@@ -33,21 +34,14 @@ func (d ReviewDiff) Decision() string {
 // of head, else against the verified merge base of base and head. No previous head, one the shared
 // store does not hold, or one verified not to be an ancestor gives the full diff and says why
 // (ReviewDiff.Full). A previous head whose object or ancestry cannot be read refuses the read. Each
-// Git starts with start (reviewReaderRunner).
+// Git starts with start (reviewReaderRunner), in head's object format (reviewFormat).
 func ReadReviewPullDiff(ctx context.Context, start procgroup.Starter, git, dir, base, head, previous string) (ReviewDiff, error) {
-	if !reviewround.IsHead(base) || !reviewround.IsHead(head) {
-		return ReviewDiff{}, fmt.Errorf("review needs full base and head commit IDs, got %q and %q", base, head)
+	format, err := reviewFormat(base, head)
+	if err != nil {
+		return ReviewDiff{}, err
 	}
-	if previous != "" && !reviewround.IsHead(previous) {
-		return ReviewDiff{}, fmt.Errorf("review needs a full previous commit ID, got %q", previous)
-	}
-	ids := []string{base, head}
-	if previous != "" {
-		ids = append(ids, previous)
-	}
-	format := reviewObjectFormat(ids...)
-	if format == "" {
-		return ReviewDiff{}, fmt.Errorf("review needs commit IDs of one object format, got %q", ids)
+	if previousFormat, ok := commitid.FormatOf(previous); previous != "" && (!ok || previousFormat != format) {
+		return ReviewDiff{}, fmt.Errorf("review needs a full previous commit ID of the head's object format, got %q", previous)
 	}
 	store, err := openReviewRead(ctx, start, git, dir, format)
 	if err != nil {
@@ -210,7 +204,7 @@ func (store *reviewObjectStore) parseTree(oid string, tree []byte) (map[string]r
 		if store.entries++; store.entries > reviewLimits.treeEntries {
 			return nil, reviewTooLarge("the tree entries this read parses", int64(reviewLimits.treeEntries), "entries")
 		}
-		name, mode, objectID, rest, err := nextReviewEntry(tree, store.idBytes())
+		name, mode, objectID, rest, err := nextReviewEntry(store.format, tree)
 		if err != nil {
 			return nil, fmt.Errorf("review tree %s: %w", oid, err)
 		}

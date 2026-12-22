@@ -470,6 +470,10 @@ func TestExcludeCodegraphDirectoryAppendsToAnOrdinaryFile(t *testing.T) {
 func TestGitHeadInViewReturnsErrorOnUnexpectedFormAndFalseOnlyWhenAbsent(t *testing.T) {
 	t.Parallel()
 	commit := strings.Repeat("a", 40)
+	const sha256Head = "99410e9f41375078ef1d462c3ed99040bd3dbb9cd40940597a2907b9c0c3d361"
+	resolvedView := func(id string) string {
+		return "View {\n    git_heads: {\n        WorkspaceNameBuf(\n            \"widgets-42.d\",\n        ): Resolved(\n            Some(\n                CommitId(\n                    \"" + id + "\",\n                ),\n            ),\n        ),\n    },\n}\n"
+	}
 	for _, tc := range []struct {
 		name    string
 		view    string
@@ -481,15 +485,15 @@ func TestGitHeadInViewReturnsErrorOnUnexpectedFormAndFalseOnlyWhenAbsent(t *test
 		{
 			name:   "resolved commit for workspace",
 			ws:     "widgets-42.d",
-			view:   "View {\n    git_heads: {\n        WorkspaceNameBuf(\n            \"widgets-42.d\",\n        ): Resolved(\n            Some(\n                CommitId(\n                    \"" + commit + "\",\n                ),\n            ),\n        ),\n    },\n}\n",
+			view:   resolvedView(commit),
 			want:   commit,
 			wantOK: true,
 		},
 		{
-			name:   "resolved commit of a SHA-256 repository for workspace",
+			name:   "resolved SHA-256 commit for workspace",
 			ws:     "widgets-42.d",
-			view:   "View {\n    git_heads: {\n        WorkspaceNameBuf(\n            \"widgets-42.d\",\n        ): Resolved(\n            Some(\n                CommitId(\n                    \"" + strings.Repeat("b", 64) + "\",\n                ),\n            ),\n        ),\n    },\n}\n",
-			want:   strings.Repeat("b", 64),
+			view:   resolvedView(sha256Head),
+			want:   sha256Head,
 			wantOK: true,
 		},
 		{

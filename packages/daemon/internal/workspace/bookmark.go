@@ -12,13 +12,16 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 var (
 	registeredWorkspace = regexp.MustCompile(`(?i)already (?:registered|exists)`)
-	objectID            = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+	// operationID is a jj operation id as `jj evolog` answers one: lowercase hexadecimal digits.
+	operationID = regexp.MustCompile(`^[0-9a-f]+$`)
 )
 
 // createWorkspace ports workspace.ts's createWorkspace. It resolves a bookmark before deleting a
@@ -72,10 +75,10 @@ var (
 //     branches with it. A task's working copy is offered the first two alone: it has no default
 //     branch to start at, and a deletion on GitHub would delete the task's commits, after which
 //     its next provisioning is refused as a branch neither the clone nor origin has.
-//   - No row at all is an issue whose branch GitHub does not have, such as a merged branch GitHub
-//     deleted. The workspace starts at the repository's default branch (workspace.DefaultBranch),
-//     resolved to one commit first (baseCommit), with the bookmark created on it. A task's working
-//     copy names no default branch (ProvisionTask), and with no row is refused by name.
+//   - If the issue has no bookmark locally or on origin, start from the default branch without
+//     creating a local issue bookmark. Once origin has the issue branch, jj can track it without
+//     reconciling a separate local target. A task's working copy has no default branch and refuses
+//     to start without its branch.
 func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log func(string)) error {
 	cloneDir := workspace.Clone
 	workspaceName := filepath.Base(workspace.Dir)
@@ -129,14 +132,11 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 				remote, revision, listed(now.added), workspace.Dir)
 		}
 	}
-	fromBase := revision == ""
-	// A task's working copy (ProvisionTask, Workspace.TaskCopy) has no default branch: it starts
-	// at the task's branch, which GitHub has from the task's start, and nowhere else.
-	if fromBase && workspace.TaskCopy {
-		return fmt.Errorf("Branch %s is neither in the shared clone %s nor on its origin; workspace %s was not created. A task's working copy starts at the task's branch, which the daemon makes on GitHub when the task starts",
-			workspace.Bookmark, cloneDir, workspace.Dir)
-	}
-	if fromBase {
+	if revision == "" {
+		if workspace.TaskCopy {
+			return fmt.Errorf("Branch %s is neither in the shared clone %s nor on its origin; workspace %s was not created. A task's working copy starts at the task's branch, which the daemon makes on GitHub when the task starts",
+				workspace.Bookmark, cloneDir, workspace.Dir)
+		}
 		if revision, err = baseCommit(ctx, run, workspace); err != nil {
 			return err
 		}
@@ -166,14 +166,13 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 	// `jj workspace add` is the one jj command on an existing shared clone not built by onClone: it
 	// refuses --ignore-working-copy (on 0.44 and 0.45, after registering the workspace and creating
 	// its directory), so the add snapshots the clone's own working copy. The jj commands that make a
-	// clone are not onClone's either (cloneSteps): `jj git init --colocate`, which opens no
-	// repository yet, the clear and the abandon that leave an issue pod's directly filled clone
-	// with no working tree, which must act on the working copy (issuePodClone), and the tmux
-	// runtime's `jj new` on the default branch, which writes its clone's working copy
-	// (cloneFromGitHub). Every other command provisioning and removal run on the clone is
-	// onClone's, and so is every command a refusal prints (wayOut). The add registers the
-	// workspace with no files (--sparse-patterns empty), so it is quick under the store lock;
-	// Provision writes the working copy after letting the lock go (checkout).
+	// clone are not onClone's either (cloneSteps): `jj git clone` and `jj git init --colocate`, which
+	// open no repository yet, and the clear and the abandon that leave an issue pod's directly filled
+	// clone with no working tree, which must act on the working copy (issuePodClone). Every other
+	// command provisioning and removal run on the clone is onClone's, and so is every command a
+	// refusal prints (wayOut). The add registers the workspace with no files (--sparse-patterns
+	// empty), so it is quick under the store lock; Provision writes the working copy after letting
+	// the lock go (checkout).
 	add := []string{
 		"jj", "workspace", "add", workspace.Dir, "--name", workspaceName, "--revision", byCommitID(revision), "--sparse-patterns", "empty", "-R", cloneDir,
 	}
@@ -206,14 +205,7 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 	// Recorded next, the moment closest to the add: a provisioning that stops before or after this
 	// leaves the workspace marked, and the workspace the next one adds again records its own
 	// creation (Created).
-	if err := RecordCreated(workspace.Dir, time.Now()); err != nil {
-		return err
-	}
-	if !fromBase {
-		return nil
-	}
-	_, err = RunCheckedIn(ctx, run, workspace, []string{"jj", "bookmark", "set", jjString(workspace.Bookmark), "-r", "@"})
-	return err
+	return RecordCreated(workspace.Dir, time.Now())
 }
 
 // undescribedMove is what the local bookmark's move added beyond what it removed
@@ -230,7 +222,7 @@ func undescribedMove(ctx context.Context, run Runner, workspace Workspace, local
 	var commits []string
 	for _, line := range nonEmptyLines(result.Stdout) {
 		id, described, ok := strings.Cut(line, "|")
-		if !ok || !objectID.MatchString(id) || described != "0" && described != "1" {
+		if !ok || !commitid.Valid(id) || described != "0" && described != "1" {
 			return nil, fmt.Errorf("Bookmark %s's move %s printed %q, not a commit id and 0 or 1; workspace %s was not created", workspace.Bookmark, revset, line, workspace.Dir)
 		}
 		if described == "1" {
@@ -425,7 +417,7 @@ func parseBookmarkRow(line string) (string, bookmarkRow, bool) {
 	}
 	row := bookmarkRow{present: flags[0], conflict: flags[1], tracked: flags[2], added: commitList(fields[4]), removed: commitList(fields[5])}
 	for _, id := range slices.Concat(row.added, row.removed) {
-		if !objectID.MatchString(id) {
+		if !commitid.Valid(id) {
 			return "", bookmarkRow{}, false
 		}
 	}

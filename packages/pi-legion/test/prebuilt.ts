@@ -3,13 +3,14 @@ import * as path from "node:path";
 
 /** The variables a row reads a build of its own by (packages/pi-legion/BUILD.bazel
  *  _ROW_PROGRAMS), and so the only names it reads one by: a misspelt name reads as unset, and the
- *  row builds its own again with no failure to show it. //packages/pi-legion:bun_test sets the
- *  first three; :bun_test_replay sets SKILL_SCENARIOS_SERVED_PARSERS and
+ *  row builds its own again with no failure to show it. //packages/pi-legion:bun_test sets all but
+ *  SKILL_SCENARIOS_SERVED_PARSERS; :bun_test_replay sets SKILL_SCENARIOS_SERVED_PARSERS and
  *  SKILL_SCENARIOS_REPOSITORY_PARSERS. */
 type PrebuiltVariable =
   | "LEGION_TEST_DISPATCH_SERVER"
   | "LEGION_TEST_LEGION"
   | "SKILL_SCENARIOS_DAEMON_PANE"
+  | "SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM"
   | "SKILL_SCENARIOS_REPOSITORY_PARSERS"
   | "SKILL_SCENARIOS_SERVED_PARSERS";
 

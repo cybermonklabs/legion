@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"container/list"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,6 +18,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // maintainEvery is how many fetches, comparisons and forward-merge answers a repository runs
@@ -114,7 +118,11 @@ var keepFetchedRefs = 1024
 // scratch, so simultaneous questions cannot move each other's change, priority and landed names,
 // which also label conflict markers. maintaining is set while a pass runs, and maintenance counts
 // the running passes; maintainAt is the work count MaintainAfter placed the next pass at, 0 for
-// none. statsMu guards gitStats, passes and baseMoves, what the repository did for Stats.
+// none. statsMu guards gitStats, passes and baseMoves, what the repository did for Stats. format
+// is the clone's object format, which every comparison repository takes too: zero until the first
+// fetch reads it from a clone made before or takes it from the commit that makes the clone
+// (create). create writes it under fetch, before any comparison reads it, and under objects too
+// where it replaces an empty clone for a commit of the other format.
 type repository struct {
 	fetch            sync.Mutex
 	objects          sync.RWMutex
@@ -122,6 +130,8 @@ type repository struct {
 	maintainAt       atomic.Int64
 	maintaining      atomic.Bool
 	maintenance      sync.WaitGroup
+	name             string
+	format           commitid.Format
 	dir              string
 	scratch          string
 	home             string
@@ -134,7 +144,7 @@ type repository struct {
 	befores          *memoCache[beforeKey, beforeEntry]
 	renames          *memoCache[renameKey, map[string]string]
 	unlabelledHashes *memoCache[string, [32]byte]
-	conflictMerges   *memoCache[string, remergeVerdict]
+	conflictMerges   *memoCache[string, bool]
 	changeDiffs      *memoCache[changeDiffKey, *diffSummary]
 	protMeta         *memoCache[beforeKey, *protSummary]
 	shortCircuits    atomic.Int64
@@ -145,23 +155,21 @@ type repository struct {
 	baseMoves        []BaseMove
 }
 
-// remergeVerdict distinguishes a conflict from an edit to a merge whose parents merge cleanly.
-// Both are conflict merges in the worker's original answer; only the former carries an approval.
-type remergeVerdict uint8
-
-const (
-	remergeClean remergeVerdict = iota
-	remergeConflict
-	remergeEdited
-)
-
 // A gitRunner runs git in dir. A shared runner's dir is a comparison repository, whose objects
-// are the clone's.
+// are the clone's. via is how its remote calls reach the origin.
 type gitRunner struct {
-	repo       *repository
-	dir, token string
-	shared     bool
-	unchanged  bool
+	repo      *repository
+	dir       string
+	via       remote
+	shared    bool
+	unchanged bool
+}
+
+// remote is how one request's git reaches the origin: the token its Basic credential carries, and
+// the proxy it goes through, nil for none.
+type remote struct {
+	token string
+	proxy *Proxy
 }
 
 type memoEntry[K comparable, V any] struct {
@@ -347,6 +355,7 @@ func (h *handler) repository(repo string) (*repository, error) {
 	// loose-object directories among them, is built from dir.
 	dir := filepath.Join(h.gitDir, rel)
 	r := &repository{
+		name:             repo,
 		dir:              dir,
 		scratch:          filepath.Join(h.gitDir, ".comparisons"),
 		home:             filepath.Join(h.gitDir, ".home"),
@@ -357,7 +366,7 @@ func (h *handler) repository(repo string) (*repository, error) {
 		befores:          newMemoCache[beforeKey, beforeEntry](beforeCacheSize),
 		renames:          newMemoCache[renameKey, map[string]string](renameCacheSize),
 		unlabelledHashes: newMemoCache[string, [32]byte](blobHashCacheSize),
-		conflictMerges:   newMemoCache[string, remergeVerdict](conflictMergeCacheSize),
+		conflictMerges:   newMemoCache[string, bool](conflictMergeCacheSize),
 		changeDiffs:      newMemoCache[changeDiffKey, *diffSummary](landingCacheSize),
 		protMeta:         newMemoCache[beforeKey, *protSummary](beforeCacheSize),
 		gitStats:         make(map[string]GitCommandStats),
@@ -370,9 +379,9 @@ func (h *handler) repository(repo string) (*repository, error) {
 // the clone lacks, with its history and no file contents. Where that fetch fails, it fetches each
 // group's commits on their own, so a commit the origin no longer serves fails only the groups that
 // name it. It answers one error per group, nil where the clone holds the group's commits.
-func (r *repository) prepareAll(ctx context.Context, token string, groups [][]string) []error {
+func (r *repository) prepareAll(ctx context.Context, via remote, groups [][]string) []error {
 	errs := make([]error, len(groups))
-	err := r.prepare(ctx, token, slices.Concat(groups...))
+	err := r.prepare(ctx, via, slices.Concat(groups...))
 	if err == nil {
 		return errs
 	}
@@ -381,14 +390,14 @@ func (r *repository) prepareAll(ctx context.Context, token string, groups [][]st
 		return errs
 	}
 	for i, group := range groups {
-		errs[i] = r.prepare(ctx, token, group)
+		errs[i] = r.prepare(ctx, via, group)
 	}
 	return errs
 }
 
 // prepare makes the clone on first use and fetches, in one fetch, each of shas the clone lacks.
-func (r *repository) prepare(ctx context.Context, token string, shas []string) error {
-	fetched, err := r.fetchMissing(ctx, token, shas)
+func (r *repository) prepare(ctx context.Context, via remote, shas []string) error {
+	fetched, err := r.fetchMissing(ctx, via, shas)
 	if fetched {
 		r.worked(ctx)
 	}
@@ -406,10 +415,13 @@ func (r *repository) recordHaveCommit(sha string) {
 	r.haveCommits[sha] = true
 }
 
-func (r *repository) fetchMissing(ctx context.Context, token string, shas []string) (bool, error) {
+func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string) (bool, error) {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
-	if err := r.create(ctx); err != nil {
+	if err := r.create(ctx, firstCommit(shas)); err != nil {
+		return false, err
+	}
+	if err := r.holdsFormatOf(shas); err != nil {
 		return false, err
 	}
 	var unknown []string
@@ -428,7 +440,7 @@ func (r *repository) fetchMissing(ctx context.Context, token string, shas []stri
 		return false, nil
 	}
 
-	g := gitRunner{repo: r, dir: r.dir, token: token}
+	g := gitRunner{repo: r, dir: r.dir, via: via}
 	stamp := fmt.Sprintf("%s%020d/", fetchedRefs, time.Now().UnixNano())
 	var stdin bytes.Buffer
 	stdin.Grow(len(unknown) * 50)
@@ -487,21 +499,104 @@ func (r *repository) fetchMissing(ctx context.Context, token string, shas []stri
 	return true, err
 }
 
-// create makes the clone when it has none. It initialises a repository beside the clone and
-// renames it into place, so a setup that stops part of the way leaves no clone; a directory with
-// no HEAD is no clone and is replaced, and what the repository kept of it, its known commits, its
-// kept results and its base, goes with it. The clone's remote lives in no file: every git call
-// names it (execute).
-func (r *repository) create(ctx context.Context) error {
+// firstCommit is the first commit shas names, "" for none.
+func firstCommit(shas []string) string {
+	for _, sha := range shas {
+		if sha != "" {
+			return sha
+		}
+	}
+	return ""
+}
+
+// makeDirs makes the worker's own directories and the clone's parent.
+func (r *repository) makeDirs() error {
 	for _, dir := range []string{r.home, r.scratch, filepath.Dir(r.dir)} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("prepare the worker's git directories: %w", err)
 		}
 	}
+	return nil
+}
+
+// createFor makes the clone, where it has none, in the object format of commit (create), and
+// refuses a commit of another format than the clone's (holdsFormatOf). It takes fetch, as a fetch
+// does.
+func (r *repository) createFor(ctx context.Context, commit string) error {
+	r.fetch.Lock()
+	defer r.fetch.Unlock()
+	if err := r.create(ctx, commit); err != nil {
+		return err
+	}
+	return r.holdsFormatOf([]string{commit})
+}
+
+// holdsFormatOf refuses, naming both formats, a commit id of shas in another object format than
+// the clone's: git can neither fetch it into the clone nor push it from there. A value that is no
+// commit id, which parseCommit keeps from every request, is git's to refuse.
+func (r *repository) holdsFormatOf(shas []string) error {
+	for _, sha := range shas {
+		if format, ok := commitid.FormatOf(sha); ok && format != r.format {
+			return fmt.Errorf("%s is a %s commit id, and the clone of %s holds %s commits", sha, format.Name(), r.name, r.format.Name())
+		}
+	}
+	return nil
+}
+
+// create makes the clone when it has none. It initialises a repository beside the clone and
+// renames it into place, so a setup that stops part of the way leaves no clone; a directory with
+// no HEAD is no clone and is replaced, and what the repository kept of it, its known commits, its
+// kept results and its base, goes with it. The clone's remote lives in no file: every git call
+// names it (execute). The clone's object format is that of commit, the first commit the request
+// that makes the clone names, which a caller has held to commitid.Pattern; with no commit, it is
+// the one r holds, read from a clone made before where r holds none. With no format known and no
+// commit, it makes no clone and answers an error. Callers hold fetch.
+//
+// An empty clone of another format than commit's, which a request whose commits the origin lacks
+// made, is replaced too, since git fetches into no repository of another format: under the objects
+// lock, which callers take after fetch as moveBase does, so no question reads it, and with the
+// pooled comparison repositories, made in its format. A clone that holds objects is kept, and the
+// commit is refused (holdsFormatOf): a request of the wrong format must not wipe the clone's
+// commits and kept results.
+func (r *repository) create(ctx context.Context, commit string) error {
+	if err := r.makeDirs(); err != nil {
+		return err
+	}
 	if _, err := os.Stat(filepath.Join(r.dir, "HEAD")); err == nil {
-		return nil
+		if r.format == (commitid.Format{}) {
+			out, err := (&gitRunner{repo: r, dir: r.dir}).local(ctx, "rev-parse", "--show-object-format")
+			if err != nil {
+				return fmt.Errorf("read the object format of the clone of %s: %w", r.name, err)
+			}
+			format, ok := commitid.FormatNamed(strings.TrimSpace(string(out)))
+			if !ok {
+				return fmt.Errorf("the clone of %s is in the object format %q, which no commit id of commitid names", r.name, strings.TrimSpace(string(out)))
+			}
+			r.format = format
+		}
+		if named, ok := commitid.FormatOf(commit); !ok || named == r.format {
+			return nil
+		}
+		if held, err := r.holdsObjects(ctx); err != nil || held {
+			return err
+		}
+		r.objects.Lock()
+		defer r.objects.Unlock()
+		r.compMu.Lock()
+		for _, dir := range r.compPool {
+			_ = os.RemoveAll(dir)
+		}
+		r.compPool = nil
+		r.compMu.Unlock()
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	format, ok := commitid.FormatOf(commit)
+	if !ok {
+		format = r.format
+	}
+	if format == (commitid.Format{}) {
+		return fmt.Errorf("no commit names the object format of a clone of %s", r.name)
 	}
 	clear(r.haveCommits)
 	r.landings.clear()
@@ -520,7 +615,7 @@ func (r *repository) create(ctx context.Context) error {
 		return err
 	}
 	g := gitRunner{repo: r, dir: made}
-	if err := g.initBare(ctx); err != nil {
+	if err := g.initBare(ctx, format); err != nil {
 		_ = os.RemoveAll(made)
 		return err
 	}
@@ -528,7 +623,22 @@ func (r *repository) create(ctx context.Context) error {
 		_ = os.RemoveAll(made)
 		return err
 	}
+	r.format = format
 	return nil
+}
+
+// holdsObjects answers whether the clone holds an object, loose or packed (git count-objects).
+func (r *repository) holdsObjects(ctx context.Context) (bool, error) {
+	out, err := (&gitRunner{repo: r, dir: r.dir}).local(ctx, "count-objects", "-v")
+	if err != nil {
+		return false, fmt.Errorf("count the clone's objects: %w", err)
+	}
+	for line := range strings.SplitSeq(string(out), "\n") {
+		if name, value, ok := strings.Cut(line, ": "); ok && (name == "count" || name == "in-pack") && value != "0" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // worked counts one fetch, comparison or forward-merge answer, and starts a maintenance pass after
@@ -743,7 +853,7 @@ func (r *repository) borrowComparison(ctx context.Context) (string, error) {
 		return "", err
 	}
 	g := gitRunner{repo: r, dir: dir}
-	if err := g.initBare(ctx); err != nil {
+	if err := g.initBare(ctx, r.format); err != nil {
 		_ = os.RemoveAll(dir)
 		return "", err
 	}
@@ -772,7 +882,7 @@ func (r *repository) landOne(ctx context.Context, token string, key landingKey) 
 		return
 	}
 	defer r.returnComparison(dir)
-	g := &gitRunner{repo: r, dir: dir, token: token, shared: true}
+	g := &gitRunner{repo: r, dir: dir, via: remote{token: token}, shared: true}
 	_, _ = r.land(ctx, g, key.base, key.below, key.head)
 }
 
@@ -792,7 +902,7 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 		return results
 	}
 	defer r.returnComparison(dir)
-	g := &gitRunner{repo: r, dir: dir, token: token, shared: true}
+	g := &gitRunner{repo: r, dir: dir, via: remote{token: token}, shared: true}
 
 	toCheck := make([]pendingStep, 0, len(questions))
 	for i, q := range questions {
@@ -954,18 +1064,22 @@ func (r *repository) judgeUnchanged(ctx context.Context, token, base string, q Q
 		return "", nil, err
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	g := &gitRunner{repo: r, dir: dir, token: token, shared: true, unchanged: true}
-	if err := g.initBare(ctx); err != nil {
+	g := &gitRunner{repo: r, dir: dir, via: remote{token: token}, shared: true, unchanged: true}
+	if err := g.initBare(ctx, r.format); err != nil {
 		return "", nil, err
 	}
 	return g.judge(ctx, base, q)
 }
 
-// forwardMergeOnly returns both carry rules as a ForwardMergeAnswer for pair: only clean base
-// merges, and base merges that may also resolve conflicts. From must be an ancestor, and every
-// added commit that base lacks must have exactly two parents, at least one of which base holds,
-// in either order.
-// A clean re-merge must write the recorded tree; a conflict counts only for the second rule.
+// forwardMergeOnly returns both carry rules as a ForwardMergeAnswer for pair. Both require From
+// to be an ancestor of To and every added commit that base lacks to be a merge of the base: a
+// commit of exactly two parents, at least one of which base holds, in either order.
+// BaseMergesOnly holds whatever tree each merge of the base records: a clean merge, a conflict's
+// resolution, or a merge that adds an edit. ForwardMergeOnly holds only where each such merge's
+// parents also merge again cleanly to the tree it records. A commit beside a base commit its other
+// parent already holds brings no base commit in (addsBaseAncestry): it counts only where it
+// records that other parent's tree, so it hides no edit, as git merge --no-ff with the base first
+// or jj new main@origin @ makes it before the base moves.
 // It also lists every conflict merge among From..To that base lacks, even when From is not an
 // ancestor or another new commit prevents carry: a merge of the base that has more than two
 // parents or cannot be re-merged cleanly to its recorded tree.
@@ -974,11 +1088,11 @@ func (r *repository) judgeUnchanged(ctx context.Context, token, base string, q Q
 // base, and the memo keeps each re-merge's verdict by merge SHA. Moving the recorded base
 // invalidates neither, so forwardAll need not enterBase. A re-merge whose context ends answers
 // that error (execute), which the memo does not keep, so the next request re-merges it again.
-func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, pair ForwardMergePair) (ForwardMergeAnswer, error) {
+func (r *repository) forwardMergeOnly(ctx context.Context, via remote, base string, pair ForwardMergePair) (ForwardMergeAnswer, error) {
 	defer r.worked(ctx)
 	r.objects.RLock()
 	defer r.objects.RUnlock()
-	g := gitRunner{repo: r, dir: r.dir, token: token}
+	g := gitRunner{repo: r, dir: r.dir, via: via}
 	baseOnly, err := g.isAncestor(ctx, pair.From, pair.To)
 	if err != nil {
 		return ForwardMergeAnswer{}, err
@@ -1031,37 +1145,59 @@ func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, p
 			merges = append(merges, commit[0])
 			continue
 		}
-		verdict, err := r.conflictMerges.get(ctx, commit[0], func() (remergeVerdict, error) {
+		conflict, err := r.conflictMerges.get(ctx, commit[0], func() (bool, error) {
 			if pause := remergePause; pause != nil {
 				pause(commit[0])
 			}
 			out, err := g.run(ctx, nil, "merge-tree", "--write-tree", "--", commit[2], commit[3])
 			if exitOne(err) {
-				return remergeConflict, nil
+				return true, nil
 			}
 			if err != nil {
-				return remergeClean, fmt.Errorf("merge the parents of %s again: %w", commit[0], err)
+				return false, fmt.Errorf("merge the parents of %s again: %w", commit[0], err)
 			}
 			tree := strings.TrimSpace(string(out))
 			if !shaRule.MatchString(tree) {
-				return remergeClean, fmt.Errorf("git merge-tree returned no tree for the parents of %s", commit[0])
+				return false, fmt.Errorf("git merge-tree returned no tree for the parents of %s", commit[0])
 			}
-			if tree != commit[1] {
-				return remergeEdited, nil
-			}
-			return remergeClean, nil
+			return tree != commit[1], nil
 		})
 		if err != nil {
 			return ForwardMergeAnswer{}, err
 		}
-		if verdict != remergeClean {
+		if conflict {
 			merges = append(merges, commit[0])
-		}
-		if verdict == remergeEdited {
-			baseOnly = false
+			// Merging a parent the other holds never conflicts, so a conflict merge beside such a
+			// parent records another tree than the other parent's: an edit no base commit brought.
+			if baseOnly {
+				adds, err := g.addsBaseAncestry(ctx, added, commit[2], commit[3])
+				if err != nil {
+					return ForwardMergeAnswer{}, err
+				}
+				baseOnly = adds
+			}
 		}
 	}
 	return ForwardMergeAnswer{Pair: pair, ForwardMergeOnly: baseOnly && len(merges) == 0, BaseMergesOnly: baseOnly, ConflictMerges: merges}, nil
+}
+
+// addsBaseAncestry answers whether a commit of the parents first and second brings base commits
+// in: whether a parent the base holds, one that added lacks, is not an ancestor of the other
+// parent.
+func (g *gitRunner) addsBaseAncestry(ctx context.Context, added map[string]bool, first, second string) (bool, error) {
+	for _, parents := range [][2]string{{first, second}, {second, first}} {
+		if added[parents[0]] {
+			continue
+		}
+		held, err := g.isAncestor(ctx, parents[0], parents[1])
+		if err != nil {
+			return false, err
+		}
+		if !held {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // maintain rolls the clone's small promisor packs into one, keeps keepFetchedRefs fetched refs,
@@ -1362,9 +1498,21 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 		env = append(env, "GIT_OBJECT_DIRECTORY="+filepath.Join(g.repo.dir, "objects"))
 	}
 	var auth string
-	if withRemote && g.token != "" {
-		auth = base64.StdEncoding.EncodeToString([]byte("x-access-token:" + g.token))
+	if withRemote && g.via.token != "" {
+		auth = base64.StdEncoding.EncodeToString([]byte("x-access-token:" + g.via.token))
 		env = append(env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Basic "+auth)
+	}
+	var proxyPassword string
+	if withRemote && g.via.proxy != nil {
+		// The token is a placeholder only the proxy can swap, so git reaches the origin through it
+		// alone, trusting the one authority the proxy's certificate chains to, and sends the
+		// proxy's password before the proxy asks for it.
+		authority, err := g.repo.proxyAuthority(g.via.proxy.CA)
+		if err != nil {
+			return nil, err
+		}
+		env = append(env, "HTTPS_PROXY="+g.via.proxy.URL, "GIT_SSL_CAINFO="+authority, "GIT_HTTP_PROXY_AUTHMETHOD=basic")
+		proxyPassword = g.via.proxy.password()
 	}
 	cmd.Env = env
 	if stdin != nil {
@@ -1381,9 +1529,10 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 			return stdout.Bytes(), ctx.Err()
 		}
 		message := strings.TrimSpace(stderr.String())
-		if auth != "" {
-			message = strings.ReplaceAll(message, g.token, "[redacted]")
-			message = strings.ReplaceAll(message, auth, "[redacted]")
+		for _, secret := range []string{g.via.token, auth, proxyPassword} {
+			if secret != "" {
+				message = strings.ReplaceAll(message, secret, "[redacted]")
+			}
 		}
 		if len(message) > 2048 {
 			message = message[:2048]
@@ -1417,9 +1566,10 @@ func (g *gitRunner) isAncestor(ctx context.Context, ancestor, commit string) (bo
 	return false, err
 }
 
-// initBare makes the runner's directory an empty bare repository.
-func (g *gitRunner) initBare(ctx context.Context) error {
-	_, err := g.local(ctx, "init", "--bare", "--quiet", "--template=", "--", g.dir)
+// initBare makes the runner's directory an empty bare repository of the object format format: a
+// comparison repository reads the clone's object store, so it takes the clone's format.
+func (g *gitRunner) initBare(ctx context.Context, format commitid.Format) error {
+	_, err := g.local(ctx, "init", "--bare", "--quiet", "--template=", "--object-format="+format.Name(), "--", g.dir)
 	return err
 }
 
@@ -1440,4 +1590,29 @@ func (e *gitError) Unwrap() error { return e.cause }
 func exitOne(err error) bool {
 	var exit *exec.ExitError
 	return errors.As(err, &exit) && exit.ExitCode() == 1
+}
+
+// proxyAuthority is the file GIT_SSL_CAINFO names for ca, a request's proxy authority: one file
+// per certificate under the worker's git home, which every git call reads its configuration from
+// and the clones cannot meet, written whole under a name of its own before it takes its name.
+func (r *repository) proxyAuthority(ca string) (string, error) {
+	sum := sha256.Sum256([]byte(ca))
+	path := filepath.Join(r.home, "proxy-authority-"+hex.EncodeToString(sum[:16])+".pem")
+	if _, err := os.Stat(path); err == nil {
+		return path, nil
+	}
+	temp, err := os.CreateTemp(r.home, ".proxy-authority-*")
+	if err != nil {
+		return "", fmt.Errorf("write the proxy's authority: %w", err)
+	}
+	_, err = temp.WriteString(ca)
+	err = errors.Join(err, temp.Close())
+	if err == nil {
+		err = os.Rename(temp.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(temp.Name())
+		return "", fmt.Errorf("write the proxy's authority: %w", err)
+	}
+	return path, nil
 }

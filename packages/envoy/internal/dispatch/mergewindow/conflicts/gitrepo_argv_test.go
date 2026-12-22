@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -74,7 +75,7 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 			r := argvClone(t)
 			// The batch probe fails, so each commit is probed on its own.
 			git.plant(t, plantedAnswer{pattern: "--batch-check=%(objecttype)", code: 1})
-			_, _ = r.fetchMissing(t.Context(), "", []string{planted})
+			_, _ = r.fetchMissing(t.Context(), remote{}, []string{planted})
 			afterMarker(t, git.calls(t), "cat-file", planted)
 		}},
 		{"gitrepo.go/fetchMissing/fetch", func(t *testing.T) {
@@ -82,7 +83,7 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 			r := argvClone(t)
 			// The batch probe answers the planted commit missing, so its refspec is fetched.
 			git.plant(t)
-			_, _ = r.fetchMissing(t.Context(), "", []string{planted})
+			_, _ = r.fetchMissing(t.Context(), remote{}, []string{planted})
 			afterMarker(t, git.calls(t), "fetch", planted)
 		}},
 		{"gitrepo.go/precedes/merge-base --is-ancestor", func(t *testing.T) {
@@ -97,7 +98,7 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 			// From reads as an ancestor of To, so the rev-list of the range runs, at an option-like
 			// base.
 			git.plant(t, plantedAnswer{pattern: "merge-base\x1f--is-ancestor"})
-			_, _ = r.forwardMergeOnly(t.Context(), "", planted2, ForwardMergePair{From: planted, To: other})
+			_, _ = r.forwardMergeOnly(t.Context(), remote{}, planted2, ForwardMergePair{From: planted, To: other})
 			afterMarker(t, git.calls(t), "rev-list", planted, planted2)
 		}},
 		{"gitrepo.go/forwardMergeOnly/rev-list of what To adds", func(t *testing.T) {
@@ -109,7 +110,7 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 				plantedAnswer{pattern: "merge-base\x1f--is-ancestor"},
 				plantedAnswer{pattern: "rev-list\x1f--no-commit-header", stdout: other + " " + sha + " " + sha + " " + other + "\n"},
 			)
-			_, _ = r.forwardMergeOnly(t.Context(), "", planted2, ForwardMergePair{From: sha, To: planted})
+			_, _ = r.forwardMergeOnly(t.Context(), remote{}, planted2, ForwardMergePair{From: sha, To: planted})
 			// The range's rev-list carries To and the base too, and has a row of its own.
 			calls := slices.DeleteFunc(git.calls(t), func(args []string) bool { return slices.Contains(args, "--no-commit-header") })
 			afterMarker(t, calls, "rev-list", planted, planted2)
@@ -125,7 +126,7 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 				plantedAnswer{pattern: "rev-list\x1f--no-commit-header", stdout: other + " " + sha + " " + planted + " " + planted2 + "\n"},
 				plantedAnswer{pattern: "rev-list"},
 			)
-			_, _ = r.forwardMergeOnly(t.Context(), "", sha, ForwardMergePair{From: sha, To: other})
+			_, _ = r.forwardMergeOnly(t.Context(), remote{}, sha, ForwardMergePair{From: sha, To: other})
 			afterMarker(t, git.calls(t), "merge-tree", planted, planted2)
 		}},
 		{"gitrepo.go/writeRollUp/pack-objects", func(t *testing.T) {
@@ -158,7 +159,7 @@ func TestGitArgvGuardsEveryOutsideValue(t *testing.T) {
 				t.Fatal(err)
 			}
 			git.plant(t)
-			_ = (&gitRunner{repo: r, dir: planted}).initBare(t.Context())
+			_ = (&gitRunner{repo: r, dir: planted}).initBare(t.Context(), r.format)
 			afterMarker(t, git.calls(t), "init", planted)
 		}},
 		{"method.go/merge/update-ref", func(t *testing.T) {
@@ -345,15 +346,15 @@ func (g *standInGit) plant(t *testing.T, answers ...plantedAnswer) {
 	t.Helper()
 	script := "#!/bin/sh\n" +
 		"line=$(printf '%s\\037' \"$@\")\n" +
-		"printf '%s\\n' \"$line\" >> " + shellQuote(t, g.log) + "\n"
+		"printf '%s\\n' \"$line\" >> " + shellword.Word(g.log) + "\n"
 	if len(answers) > 0 {
 		script += "case \"$line\" in\n"
 		for _, a := range answers {
-			script += "*" + shellQuote(t, a.pattern) + "*) printf '%s' " + shellQuote(t, a.stdout) + "; exit " + strconv.Itoa(a.code) + " ;;\n"
+			script += "*" + shellword.Word(a.pattern) + "*) printf '%s' " + shellword.Word(a.stdout) + "; exit " + strconv.Itoa(a.code) + " ;;\n"
 		}
 		script += "esac\n"
 	}
-	script += "exec " + shellQuote(t, g.real) + " \"$@\"\n"
+	script += "exec " + shellword.Word(g.real) + " \"$@\"\n"
 	written := g.script + ".new"
 	if err := testexec.WriteFile(written, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -400,15 +401,6 @@ func (g *standInGit) refusedBeforeGit(t *testing.T, requests ...refusal) {
 	if calls := g.calls(t); len(calls) != 0 {
 		t.Errorf("the requests to refuse ran git %d times, want none: %q", len(calls), shown(calls))
 	}
-}
-
-// shellQuote single-quotes value for the stand-in's script, refusing a value that holds a '.
-func shellQuote(t *testing.T, value string) string {
-	t.Helper()
-	if strings.Contains(value, "'") {
-		t.Fatalf("%q holds a ', which the stand-in git does not quote", value)
-	}
-	return "'" + value + "'"
 }
 
 // afterMarker requires that a call of subcommand carries each of values, and that every call that
@@ -465,14 +457,15 @@ func shown(calls [][]string) [][]string {
 	return out
 }
 
-// argvClone answers the repository o/r of a worker whose origin is unreadable, its clone made.
+// argvClone answers the repository o/r of a worker whose origin is unreadable, its clone made in
+// the format of a SHA-1 commit id.
 func argvClone(t *testing.T) *repository {
 	t.Helper()
 	r, err := newHandler(t.TempDir(), "file:///unreadable", 1, false).repository("o/r")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.fetchMissing(t.Context(), "", nil); err != nil {
+	if err := r.createFor(t.Context(), strings.Repeat("a", 40)); err != nil {
 		t.Fatal(err)
 	}
 	return r

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -17,30 +16,38 @@ func TestTreeWaits(t *testing.T) {
 	t.Parallel()
 	binary := buildLegion(t)
 	const note = "dispatch://EX-2/comment/ace2045a-ae93-4318-ae9a-e76a567631a1"
-	const sha1Head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	// heads is the pull request's head of each row that names one of its own: a head of a SHA-256
+	// repository, and a head one digit short of that format or one past it, which names no commit.
+	heads := map[string]string{
+		"required-sha256":   strings.Repeat("a", 64),
+		"head-of-63-digits": strings.Repeat("a", 63),
+		"head-of-65-digits": strings.Repeat("a", 65),
+	}
 	for _, row := range []struct {
 		name, deps, mergeable, apps, status, want, evidence, pr string
-		// head is the pull request's head, sha1Head where it is empty; a SHA-256 repository's is
-		// 64 hex digits.
-		head string
 	}{
-		{"blocked", `["EX-3"]`, "true", "41", "queued", "recorded_prerequisites_open", "dispatch://EX-3", "", ""},
-		{"conflict", `[]`, "false", "41", "queued", "confirmed_merge_conflict", "https://github.com/example/project/pull/7", "https://github.com/example/project/pull/7", ""},
-		{"conflict in a SHA-256 repository", `[]`, "false", "41", "queued", "confirmed_merge_conflict", "https://github.com/example/project/pull/7", "https://github.com/example/project/pull/7", strings.Repeat("a", 64)},
-		{"required", `[]`, "true", "41", "queued", "required_check_pending", "https://github.com/example/project/actions/runs/5/job/6", "https://github.com/example/project/pull/7", ""},
-		{"required in a SHA-256 repository", `[]`, "true", "41", "queued", "required_check_pending", "https://github.com/example/project/actions/runs/5/job/6", "https://github.com/example/project/pull/7", strings.Repeat("a", 64)},
-		{"waiting", `[]`, "true", "41", "waiting", "required_check_pending", "", "https://github.com/example/project/pull/7", ""},
-		{"requested", `[]`, "true", "41", "requested", "required_check_pending", "", "https://github.com/example/project/pull/7", ""},
-		{"wrong-app", `[]`, "true", "42", "queued", "unknown", "", "https://github.com/example/project/pull/7", ""},
-		{"unread-prerequisite", `["EX-4"]`, "false", "41", "queued", "unknown", "", "https://github.com/example/project/pull/7", ""},
-		{"ambiguous", `[]`, "true", "41", "queued", "unknown", "", "https://github.com/example/project/pull/7", ""},
-		{"no-selection", `[]`, "true", "41", "queued", "unknown", "", "", ""},
-		{"unrelated-pr", `[]`, "false", "41", "queued", "unknown", "https://github.com/example/project/pull/9", "https://github.com/example/project/pull/9", ""},
-		{"explicit-issue-link", `[]`, "false", "41", "queued", "confirmed_merge_conflict", "https://github.com/example/project/pull/10", "https://github.com/example/project/pull/10", ""},
+		{"blocked", `["EX-3"]`, "true", "41", "queued", "recorded_prerequisites_open", "dispatch://EX-3", ""},
+		{"conflict", `[]`, "false", "41", "queued", "confirmed_merge_conflict", "https://github.com/example/project/pull/7", "https://github.com/example/project/pull/7"},
+		{"required", `[]`, "true", "41", "queued", "required_check_pending", "https://github.com/example/project/actions/runs/5/job/6", "https://github.com/example/project/pull/7"},
+		{"required-sha256", `[]`, "true", "41", "queued", "required_check_pending", "https://github.com/example/project/actions/runs/5/job/6", "https://github.com/example/project/pull/7"},
+		{"head-of-63-digits", `[]`, "true", "41", "queued", "unknown", "", "https://github.com/example/project/pull/7"},
+		{"head-of-65-digits", `[]`, "true", "41", "queued", "unknown", "", "https://github.com/example/project/pull/7"},
+		{"waiting", `[]`, "true", "41", "waiting", "required_check_pending", "", "https://github.com/example/project/pull/7"},
+		{"requested", `[]`, "true", "41", "requested", "required_check_pending", "", "https://github.com/example/project/pull/7"},
+		{"wrong-app", `[]`, "true", "42", "queued", "unknown", "", "https://github.com/example/project/pull/7"},
+		{"unread-prerequisite", `["EX-4"]`, "false", "41", "queued", "unknown", "", "https://github.com/example/project/pull/7"},
+		{"ambiguous", `[]`, "true", "41", "queued", "unknown", "", "https://github.com/example/project/pull/7"},
+		{"no-selection", `[]`, "true", "41", "queued", "unknown", "", ""},
+		{"unrelated-pr", `[]`, "false", "41", "queued", "unknown", "https://github.com/example/project/pull/9", "https://github.com/example/project/pull/9"},
+		{"explicit-issue-link", `[]`, "false", "41", "queued", "confirmed_merge_conflict", "https://github.com/example/project/pull/10", "https://github.com/example/project/pull/10"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			head := cmp.Or(row.head, sha1Head)
 			dir := t.TempDir()
+			head := head
+			if own, ok := heads[row.name]; ok {
+				head = own
+			}
 			extra := ""
 			total := "1"
 			if row.name == "ambiguous" {

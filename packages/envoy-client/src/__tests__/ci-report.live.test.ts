@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import {
@@ -66,10 +67,9 @@ const SPEC_FOUR = join(FIXTURES, "spec-four-checks");
 /** The four checks of SPEC_FOUR, in the order the step calls them: the order of their ids. */
 const FOUR = ["probe-a-passes", "probe-b-passes", "probe-c-passes", "probe-d-passes"] as const;
 /** The guard of each row that gates its calls: Bun's kill of the row (`test`'s third argument)
- *  and the deadline of its waits (`useRowGuard`). The row-deadline preload, which the command of
- *  //packages/envoy-client:bun_test_ci_report loads, counts that deadline from the row's start, so
- *  it ends the wait for the stack's log lines before Bun's kill; with no preload it counts from the
- *  wait's start, and the kill can come first. */
+ *  and the deadline of its waits (`useRowGuard`). The row-deadline preload, which the package's
+ *  bunfig.toml loads for //packages/envoy-client:bun_test_ci_report, counts that deadline from the
+ *  row's start, so it ends the wait for the stack's log lines before Bun's kill. */
 const GATED_ROW_GUARD_MS = 180_000;
 
 /** The branch every run below is a push of: two segments, which the result entry's pattern
@@ -208,6 +208,7 @@ describe.skipIf(!dispatchStackEnabled)(
             HOME: cliState,
             DISPATCH_STATE_DIR: cliState,
             ...running().jobEnv(run),
+            ...bunCacheOff,
           },
           stdout: "pipe",
           stderr: "pipe",

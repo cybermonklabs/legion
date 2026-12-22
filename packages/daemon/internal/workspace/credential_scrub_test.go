@@ -38,7 +38,7 @@ func (r echoesTheToken) Run(_ context.Context, command Command) (Result, error) 
 
 // What a run under the one-shot credential returns carries no token, whether the run exited or a
 // signal ended it: the shared clone's fetch (ensureFetchConfiguration) and its clone from GitHub
-// (ensureRepoClone's `git clone`) scrub their stderr, as Fetch's transfers do, before an error
+// (ensureRepoClone's `jj git clone`) scrub their stderr, as Fetch's transfers do, before an error
 // is made from it, through commandFailure for an exit and through runFailure for a signal's death.
 func TestARunUnderTheProvisioningCredentialReturnsItsTokenScrubbed(t *testing.T) {
 	t.Parallel()

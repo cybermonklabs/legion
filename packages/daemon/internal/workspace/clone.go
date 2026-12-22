@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/programfile"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -37,17 +38,8 @@ func init() {
 
 const provisioningTokenFileEnv = "LEGION_PROVISIONING_TOKEN_FILE"
 
-// provisioningHelper is the one-shot credential: a git credential helper that answers `get` with
-// the token. git asks it for https://github.com alone (the helper is
-// credential.https://github.com.helper, set after a reset of every helper configured before it),
-// so a remote rewritten to another scheme, host, or port gets nothing, and no askpass is asked in
-// its place. A credentialed fetch of an issue's clone reads that clone's own configuration, which
-// the issue's agents write: the tmux runtime's shared clone, and a Kubernetes issue pod's clone,
-// which workspace-init fills on the issue's volume. So there the scope is defence, not a boundary
-// (config.go). One example of what it leaves open: an http.proxy the tree wrote with
-// http.sslVerify off still sees the token on its way to github.com. It is an example, not the whole
-// list. The repository cache's Fetch reads a configuration that holds only keys it writes itself
-// (cacheConfigKeys).
+// The helper stays scoped to GitHub even when an operator's route asks Git to send the
+// credential elsewhere. The scope does not fence the clone's other settings, such as a proxy.
 const provisioningHelper = `#!/bin/sh
 [ "$1" = get ] || exit 0
 printf 'username=x-access-token\npassword=%s\n' "$(cat "$LEGION_PROVISIONING_TOKEN_FILE")"
@@ -83,16 +75,8 @@ func (r remote) scrub(text string) string {
 	return strings.ReplaceAll(text, r.token, "***")
 }
 
-// newProvisioningCredential ports workspace.ts's createProvisioningCredential, the one-shot
-// credential. The Go daemon keeps the token in a 0600 file under parent, so the processes it is
-// handed to receive only a file pointer and never a secret environment value. GIT_ASKPASS is set
-// empty, which git reads as no askpass at all — neither core.askPass nor SSH_ASKPASS — and terminal
-// prompts are off. parent is the operator's root, not a role's: the tmux daemon's state directory
-// (FromGitHub), or a pod's TMPDIR (ForIssuePod in workspace-init's provision, Fetch in the
-// repository cache), either of which may be reached through a symlink. It is resolved once here, so
-// the credential directory is made, and removed (rolefile.RemoveTree, which refuses a parent that is
-// a link), under the directory the operator's link names, and no link below it is followed. The
-// helper is a program git runs by its path, so programfile.Write writes it.
+// The token stays out of the environment; parent is an operator-owned directory, possibly
+// reached through a symlink that must be resolved before cleanup can safely remove its child.
 func newProvisioningCredential(parent, token string) (remote, error) {
 	if token == "" {
 		return remote{}, errors.New("workspace provisioning token is required")
@@ -125,16 +109,16 @@ func newProvisioningCredential(parent, token string) (remote, error) {
 	return remote{
 		dir:   directory,
 		token: token,
-		env: []string{
+		env: appendGitConfig([]string{
 			"GIT_ASKPASS=",
 			"GIT_TERMINAL_PROMPT=0",
 			provisioningTokenFileEnv + "=" + tokenFile,
-			"GIT_CONFIG_COUNT=2",
-			"GIT_CONFIG_KEY_0=credential.helper",
-			"GIT_CONFIG_VALUE_0=",
-			"GIT_CONFIG_KEY_1=credential.https://github.com.helper",
-			"GIT_CONFIG_VALUE_1=!" + shellprefix.Literal(helper),
-		},
+		}, 0, [][2]string{
+			{"credential.helper", ""},
+			// A pod role's GitHub helper must not substitute a different lease.
+			{"credential.https://github.com.helper", ""},
+			{"credential.https://github.com.helper", "!" + shellprefix.Literal(helper)},
+		}),
 	}, nil
 }
 
@@ -326,9 +310,9 @@ func CacheEntry(name string, dir bool) bool {
 	return false
 }
 
-// packFile is the name git gives a pack and the index it reads it through: the pack's SHA-1 or
-// SHA-256 id.
-var packFile = regexp.MustCompile(`^pack-([0-9a-f]{40}|[0-9a-f]{64})\.(pack|idx)$`)
+// packFile is the name git gives a pack and the index it reads it through: the pack's id, in the
+// repository's object format.
+var packFile = regexp.MustCompile(`^pack-(` + commitid.Hex + `)\.(pack|idx)$`)
 
 // GitHubURL is the repository's GitHub remote.
 func GitHubURL(repository ghrepo.Repository) string {
@@ -338,10 +322,11 @@ func GitHubURL(repository ghrepo.Repository) string {
 // ensureRepoClone makes a clone in a temporary sibling, verifies its Jujutsu repository, then
 // renames it into place. A Kubernetes issue pod initializes a Git repository, optionally unpacks
 // the repository cache into its .git directory, and fetches the default and issue refs from GitHub.
-// The tmux runtime clones the repository from GitHub (cloneFromGitHub). The size-following steps
-// share one CloneTimeout, counted on clock from the first's start, each given what remains of it
-// (cloneSteps), not the runner's slow-command budget; an issue pod's fill starts it afresh once its
-// transfers are done (issuePodClone).
+// The tmux runtime runs `jj git clone` from GitHub. Either makes the clone in the object format
+// the remote's listing gives (remoteListing.Format), which no setting names. The size-following
+// steps share one CloneTimeout, counted on clock from the first's start, each given what remains
+// of it (cloneSteps), not the runner's slow-command budget; an issue pod's fill starts it afresh
+// once its transfers are done (issuePodClone).
 func ensureRepoClone(ctx context.Context, run Runner, clock Clock, cloneDir, remote string, source remote) error {
 	jjDir := filepath.Join(cloneDir, ".jj")
 	exists, err := pathExists(cloneDir)
@@ -380,17 +365,25 @@ func ensureRepoClone(ctx context.Context, run Runner, clock Clock, cloneDir, rem
 		_ = rolefile.RemoveTree(temporary)
 	}()
 
-	// Every step runs in the clone's parent, the directory os.MkdirAll made above: it is there
-	// before the first step starts, and it outlives them all, where temporary is filled by the
-	// steps themselves and then renamed or removed.
+	// Every step but the read of the remote's format runs in the clone's parent, the directory
+	// os.MkdirAll made above: it is there before the first step starts, and it outlives them all,
+	// where temporary is filled by the steps themselves and then renamed or removed. The read runs
+	// in temporary while it is still empty: the tmux runtime's here (cloneSteps.listRemote), an
+	// issue pod's in issuePodClone.
 	bound := programbound.Of(&CloneBound)
 	steps := cloneSteps{clock: clock, deadline: clock.Now().Add(bound), bound: bound, dir: filepath.Dir(cloneDir), credential: source}
 	if source.issue != nil {
 		if err := issuePodClone(ctx, run, steps, temporary, source); err != nil {
 			return err
 		}
-	} else if err := cloneFromGitHub(ctx, run, steps, temporary, remote, source); err != nil {
-		return err
+	} else {
+		listing, err := steps.listRemote(ctx, run, temporary, remote)
+		if err != nil {
+			return err
+		}
+		if err := steps.run(ctx, run, slices.Concat([]string{"jj", "git", "clone"}, listing.objectHashArgs(), []string{remote, temporary}), source.env); err != nil {
+			return err
+		}
 	}
 	complete, err := pathExists(filepath.Join(temporary, ".jj"))
 	if err != nil {
@@ -411,92 +404,41 @@ func ensureRepoClone(ctx context.Context, run Runner, clock Clock, cloneDir, rem
 	return nil
 }
 
-// cloneFromGitHub is the tmux runtime's clone of url into temporary: `git clone`, which makes the
-// repository in the object format GitHub names its objects in, SHA-1 or SHA-256, where `jj git
-// clone` makes a SHA-1 repository whatever the remote's and so fails on a SHA-256 one ("mismatched
-// algorithms: client sha1; server sha256", jj 0.46). It copies no template, so the clone holds no
-// hook, as jj's did not, and it checks nothing out: a git checkout applies the repository's
-// .gitattributes (eol, ident, working-tree-encoding) and the host's filter drivers (git-lfs among
-// them), which `jj git clone` never did. HEAD names jj's unborn ref (rootHeadRef) before `jj git
-// init --colocate`, so jj starts at the root with no file, as an issue pod's clone does
-// (issuePodClone); the default branch, read from HEAD as a whole ref, since git's short name of it
-// is `heads/<name>` where a tag has its name, then tracks its remote bookmark, and `jj new` on it
-// has jj write the working copy, as `jj git clone` did. That command snapshots a working copy,
-// which onClone never does; like issuePodClone's sparse set and abandon, it runs on a clone no
-// agent has touched yet.
-func cloneFromGitHub(ctx context.Context, run Runner, steps cloneSteps, temporary, url string, source remote) error {
-	if err := steps.run(ctx, run, []string{"git", "clone", "--quiet", "--no-checkout", "--template=", url, temporary}, source.env); err != nil {
-		return err
-	}
-	gitDir := filepath.Join(temporary, ".git")
-	head, err := CacheGit(ctx, run, gitDir, "symbolic-ref", "HEAD")
-	if err != nil {
-		return err
-	}
-	branch, ok := strings.CutPrefix(strings.TrimSpace(head.Stdout), "refs/heads/")
-	if !ok || branch == "" {
-		return fmt.Errorf("the clone of %s names %q as its HEAD, not a branch", url, strings.TrimSpace(head.Stdout))
-	}
-	if err := colocateUnborn(ctx, run, steps, temporary, gitDir); err != nil {
-		return err
-	}
-	track, err := onClone(temporary, "bookmark", "track", originRow(branch))
-	if err != nil {
-		return err
-	}
-	if err := steps.runIn(ctx, run, temporary, track, nil); err != nil {
-		return err
-	}
-	return steps.runIn(ctx, run, temporary, []string{"jj", "new", originRow(branch), "--color=never", "-R", temporary}, nil)
-}
-
-// colocateUnborn makes the clone at temporary a colocated jj repository whose working copy holds
-// no file: HEAD names jj's unborn ref (rootHeadRef) before `jj git init --colocate`, so jj imports
-// no populated HEAD. An issue pod's clone would otherwise record a deletion of every tracked path,
-// which its sparse clear and abandon undo (issuePodClone), and the tmux runtime's would hold the
-// files git never wrote (cloneFromGitHub).
-func colocateUnborn(ctx context.Context, run Runner, steps cloneSteps, temporary, gitDir string) error {
-	if _, err := CacheGit(ctx, run, gitDir, "symbolic-ref", "HEAD", strings.TrimPrefix(rootHeadRef, "ref: ")); err != nil {
-		return err
-	}
-	return steps.run(ctx, run, []string{"jj", "git", "init", "--colocate", temporary}, nil)
-}
-
-// issuePodClone fills the pod's only repository, which it makes in the object format of the
-// history it is filled with, since git fetches into no repository of another format: the format
-// the cache's head is named in, once the cache is ready (StreamCache), or, where no cache is named,
-// the one GitHub's HEAD is named in (gitHubObjectFormat). The cache's refs, which come with its
-// packs from its bucket or its /tar (StreamCache), serve solely for Git's pack negotiation; the
-// GitHub fetch and the cleanup below establish every ref the clone keeps. The log says which of the
-// cache's sources filled the clone (logCacheSource), then its summary line. It begins each of the
-// fill's steps on the issue pod's step clock where the step starts: the cache's in StreamCache,
-// GitHub's in fetchIssuePod, and the clone's jj here (jj-init, jj-clone-working-copy, jj-track,
-// which goes on to the clone's rename into place in ensureRepoClone).
+// issuePodClone fills the pod's only repository, which it makes in the object format GitHub's
+// listing gives before anything fills it. It reads that listing as fetchIssuePod reads its own
+// (issuePodFetch, remoteRefs), as a transfer from GitHub: a transient failure is run again after
+// fetchBackoff's waits, each attempt on the provisioning token as it stands then, and a failure of
+// GitHub's is outside the issue's volume (ErrOutsideVolume). The read and the GitHub delta after
+// the cache share the one FetchTimeout FetchBudget gives the delta: the delta runs in what the read
+// left of it (fetchIssuePod's spent), so the fill's transfers stay within FetchBudget. The listing
+// is read for the format alone, and fetchIssuePod reads GitHub's HEAD again once the cache's wait,
+// which can take CacheWaitTimeout, is over. The cache's refs, which come with its packs from its
+// bucket or its /tar (StreamCache), serve solely for Git's pack negotiation; the GitHub fetch and
+// the cleanup below establish every ref the clone keeps. The log says which of the cache's sources
+// filled the clone (logCacheSource), then its summary line. It begins each of the fill's steps on
+// the issue pod's step clock where the step starts: the cache's in StreamCache, GitHub's in
+// fetchIssuePod, and the clone's jj here (jj-init, jj-clone-working-copy, jj-track, which goes on
+// to the clone's rename into place in ensureRepoClone).
 func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary string, source remote) error {
 	issue := source.issue
 	gitDir := filepath.Join(temporary, ".git")
-	// A wait on the cache can outlast the clone's bound, so the init gets that bound from its start.
-	makeClone := func(ctx context.Context, format string) error {
-		bounded := steps
-		bounded.deadline = steps.clock.Now().Add(steps.bound)
-		return bounded.run(ctx, run, []string{"git", "init", "--quiet", "--object-format=" + format, temporary}, source.env)
+	request, held := issuePodFetch(source)
+	began := issue.clock.Now()
+	// temporary is not yet a repository: git lists a remote from it as from none.
+	listing, err := remoteRefs(ctx, run, request, temporary, held, began.Add(request.bound()))
+	if err != nil {
+		return err
+	}
+	read := issue.clock.Now().Sub(began)
+	if err := steps.run(ctx, run, slices.Concat([]string{"git", "init", "--quiet"}, listing.objectFormatArgs(), []string{temporary}), source.env); err != nil {
+		return err
 	}
 
 	var stream StreamReport
-	if issue.cacheURL == "" {
-		format, err := gitHubObjectFormat(ctx, run, temporary, source)
-		if err != nil {
-			return err
-		}
-		if err := makeClone(ctx, format); err != nil {
-			return err
-		}
-	} else {
-		var err error
+	if issue.cacheURL != "" {
 		stream, err = StreamCache(ctx, run, CacheStream{
 			Repo: issue.repository, URL: issue.cacheURL, Token: issue.cacheToken,
 			Log: issue.log, Clock: issue.clock, Bound: issue.bound, Steps: source.steps(), Start: issue.start,
-			Init: makeClone,
 		}, gitDir)
 		logCacheSource(issue.log, stream)
 		if err != nil {
@@ -504,7 +446,7 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 		}
 	}
 
-	bytes, refs, defaults, err := fetchIssuePod(ctx, run, temporary, source, true)
+	bytes, refs, defaults, err := fetchIssuePod(ctx, run, temporary, source, true, read)
 	if err != nil {
 		return err
 	}
@@ -514,8 +456,11 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 	steps.deadline = steps.clock.Now().Add(steps.bound)
 	// The clone has no files. Importing its populated HEAD before clearing the sparse patterns
 	// makes jj record a deletion of every tracked path, only for the abandon below to undo it.
-	// Keep HEAD unborn until the clone excludes every path from its working copy (colocateUnborn).
-	if err := colocateUnborn(ctx, run, steps, temporary, gitDir); err != nil {
+	// Keep HEAD unborn until the clone excludes every path from its working copy.
+	if _, err := CacheGit(ctx, run, gitDir, "symbolic-ref", "HEAD", strings.TrimPrefix(rootHeadRef, "ref: ")); err != nil {
+		return err
+	}
+	if err := steps.run(ctx, run, []string{"jj", "git", "init", "--colocate", temporary}, nil); err != nil {
 		return err
 	}
 	source.steps().Begin("jj-clone-working-copy")
@@ -559,8 +504,12 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 // SHA-256 the fill computed of it, which matched the manifest's, for a reader to compare with the
 // bucket's own listing; or `source=/tar reason=<why the bucket was not used>`, `/packs is not
 // served` for a cache with no bucket or of a release before it. A reason is one line, and names no
-// signed address, query, token or ref's contents (StreamReport.TarReason). A report that chose no
-// source says nothing.
+// signed address, query, token or ref's contents (StreamReport.TarReason). A fill that took the
+// history /tar vouched for adds `history=<digest> checked whole by the repository cache`, the
+// digest it held its clone to (StreamReport.VouchedHistory), since no `git fsck` ran in the pod;
+// one whose clone held another history than the one vouched for adds `history=<vouched> vouched
+// for, the clone holds <digest, or why it could not read it>: git fsck checked it`
+// (StreamReport.VouchMissed). A report that chose no source says nothing.
 func logCacheSource(log func(string), stream StreamReport) {
 	switch stream.Source {
 	case SourceBucket:
@@ -570,20 +519,13 @@ func logCacheSource(log func(string), stream StreamReport) {
 		}
 	case SourceTar:
 		log("source=/tar reason=" + strings.Join(strings.Fields(stream.TarReason), " "))
+		switch {
+		case stream.VouchedHistory != "":
+			log("history=" + stream.VouchedHistory + " checked whole by the repository cache")
+		case stream.VouchMissed != "":
+			log("history=" + strings.Join(strings.Fields(stream.VouchMissed), " ") + ": git fsck checked it")
+		}
 	}
-}
-
-// gitHubObjectFormat is the object format GitHub names the issue's repository's objects in, read
-// from the commit its HEAD names (remoteRefs) under the fill's credential, retries and a bound of
-// its own, in dir, which holds no repository yet.
-func gitHubObjectFormat(ctx context.Context, run Runner, dir string, source remote) (string, error) {
-	issue := source.issue
-	request := FetchRequest{Repo: issue.repository, Origin: source.origin, Log: issue.log, Clock: issue.clock, Bound: issue.bound}
-	listing, err := remoteRefs(ctx, run, request, dir, newFetchCredential(source, issue.token), issue.clock.Now().Add(request.bound()))
-	if err != nil {
-		return "", err
-	}
-	return listing.objectFormat(request.Repo)
 }
 
 // fetchIssuePod configures origin's persistent narrow refspecs and fetches them without tags.
@@ -591,14 +533,15 @@ func gitHubObjectFormat(ctx context.Context, run Runner, dir string, source remo
 // answers how many bytes the fetch added to the clone's objects, how many of origin's refs it
 // moved (movedRemoteRefs), and the default branches it brought (issuePodDefaults), the one the
 // clone's HEAD names first. Its steps are github-delta, GitHub's HEAD, origin's configuration and
-// the fetch, and ref-pruning, the local branches, the refs a fresh clone drops and origin/HEAD.
-func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remote, fresh bool) (int64, int, []string, error) {
+// the fetch, and ref-pruning, the local branches, the refs a fresh clone drops and origin/HEAD. Its
+// transfers share the request's bound less spent, what the fresh clone's read of its format took
+// of it (issuePodClone).
+func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remote, fresh bool, spent time.Duration) (int64, int, []string, error) {
 	issue := source.issue
 	source.steps().Begin("github-delta")
 	gitDir := filepath.Join(cloneDir, ".git")
-	request := FetchRequest{Repo: issue.repository, Origin: source.origin, Log: issue.log, Clock: issue.clock, Bound: issue.bound}
-	held := newFetchCredential(source, issue.token)
-	deadline := issue.clock.Now().Add(request.bound())
+	request, held := issuePodFetch(source)
+	deadline := issue.clock.Now().Add(request.bound() - spent)
 	defaults, err := issuePodDefaults(ctx, run, request, gitDir, issue.defaultRef, held, deadline)
 	if err != nil {
 		return 0, 0, nil, err
@@ -653,6 +596,15 @@ func fetchIssuePod(ctx context.Context, run Runner, cloneDir string, source remo
 	return after - before, movedRemoteRefs(refsBefore, refsAfter), defaults, nil
 }
 
+// issuePodFetch is the fetch an issue pod's fill runs its transfers from GitHub as: its request and
+// the one-shot credential, renewed from the provisioning token before each attempt
+// (fetchCredential.renew).
+func issuePodFetch(source remote) (FetchRequest, *fetchCredential) {
+	issue := source.issue
+	request := FetchRequest{Repo: issue.repository, Origin: source.origin, Log: issue.log, Clock: issue.clock, Bound: issue.bound}
+	return request, newFetchCredential(source, issue.token)
+}
+
 // movedRemoteRefs is how many of origin's remote-tracking refs a fetch made, moved or deleted:
 // the count the fill's log line reports.
 func movedRemoteRefs(before, after map[string]string) int {
@@ -678,7 +630,7 @@ func issuePodDefaults(ctx context.Context, run Runner, request FetchRequest, git
 	if err != nil {
 		return nil, err
 	}
-	head, branches := listing.head, listing.refs
+	head, branches := listing.Head, listing.Refs
 	if head != "" && branches[head] == "" {
 		return nil, fmt.Errorf("GitHub's HEAD of %s names %q, not a branch", request.Repo, head)
 	}
@@ -795,7 +747,7 @@ func refCount(n int) string {
 // cloneSteps is the one CloneTimeout the shared clone's size-following steps share, ending at
 // deadline by clock: ProvisionBound budgets one CloneTimeout for workspace-init's clone. bound is
 // that bound as the clone read it (CloneBound), which a step with nothing left names. dir is
-// where a step runs that opens no repository (`git clone`, `jj git init --colocate`): the
+// where a step runs that opens no repository (`jj git clone`, `jj git init --colocate`): the
 // directory the shared clone is made beside, since a jj that opens no workspace would otherwise
 // search upwards from whatever directory the daemon or a test happens to run in and write the
 // repository it finds there. A step that does open a repository names its own directory instead,
@@ -819,14 +771,40 @@ func (s cloneSteps) run(ctx context.Context, run Runner, argv, env []string) err
 // shared CloneTimeout, checked as RunChecked checks its commands; a step with nothing left fails,
 // naming the bound, without running.
 func (s cloneSteps) runIn(ctx context.Context, run Runner, dir string, argv, env []string) error {
+	_, err := s.output(ctx, run, dir, argv, env)
+	return err
+}
+
+// output is runIn answering what the step printed.
+func (s cloneSteps) output(ctx context.Context, run Runner, dir string, argv, env []string) (Result, error) {
 	left, err := remaining(s.clock, s.deadline, "shared clone's", s.bound, strings.Join(argv, " "))
 	if err != nil {
-		return err
+		return Result{}, err
 	}
 	result, err := runCommandTimeout(ctx, run, argv, env, dir, left)
 	result.Stderr = s.credential.scrub(result.Stderr)
-	_, err = checkedResult(argv, result, err)
-	return err
+	return checkedResult(argv, result, err)
+}
+
+// listRemote is the listing of the repository at url's HEAD (`git ls-remote --symref <url> HEAD`,
+// parseRemoteListing), whose format the tmux runtime's clone is made in: run as one of the clone's
+// steps under the clone's credential and isolatedGit, reading no configuration but its command
+// line's. It names no git directory, since the clone's does not exist yet, so git looks for a
+// repository from where it runs and would read that one's configuration. It runs in empty, the
+// temporary sibling the clone is about to fill, which holds nothing yet, with
+// GIT_CEILING_DIRECTORIES naming that sibling's parent, so the search ends at empty, and no
+// repository at or above the clone's parent, a directory a role can write, is read.
+func (s cloneSteps) listRemote(ctx context.Context, run Runner, empty, url string) (remoteListing, error) {
+	env := merge(merge(s.credential.env, isolatedGitConfig), []string{"GIT_CEILING_DIRECTORIES=" + filepath.Dir(empty)})
+	listed, err := s.output(ctx, run, empty, slices.Concat(isolatedGit, []string{"ls-remote", "--symref", url, "HEAD"}), env)
+	if err != nil {
+		return remoteListing{}, err
+	}
+	listing, err := parseRemoteListing(listed.Stdout)
+	if err != nil {
+		return remoteListing{}, fmt.Errorf("read the object format of %s: %w", url, err)
+	}
+	return listing, nil
 }
 
 func pathExists(path string) (bool, error) {

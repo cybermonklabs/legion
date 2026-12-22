@@ -22,8 +22,8 @@ import (
 // provision below one.
 //
 // jj searches upward from the directory it runs in for the closest `.jj` and opens that
-// repository; it has no ceiling option, and the provisioning command that creates a repository,
-// `jj git init --colocate`, opens no workspace and so can take no
+// repository; it has no ceiling option, and the two provisioning commands that create a
+// repository — `jj git clone` and `jj git init --colocate` — open no workspace and so can take no
 // -R. A Legion issue pod runs these tests from inside $LEGION_WORKSPACE, a jj workspace of the
 // pod's real shared clone, so when a provisioning child inherited the test process's working
 // directory, jj opened and wrote that clone (dispatch://INFRA-623). The decoy below stands in for
@@ -260,14 +260,17 @@ func TestTheRunnerRefusesACommandWithNoAbsoluteWorkingDirectory(t *testing.T) {
 }
 
 // The workspace a jj command opens is the one its -R names, and nothing else: Command.Dir is
-// purely the working directory, so the command that creates a repository of its own opens no
-// workspace however the caller names its directory.
+// purely the working directory, so the two commands that create a repository of their own open no
+// workspace however the caller names their directory.
 func TestJJWorkspaceRootIsTheRepositoryFlagAlone(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		command Command
 		want    string
 	}{
+		"jj git clone opens no workspace": {
+			command: Command{Argv: []string{"jj", "git", "clone", "https://github.com/acme/widgets", "/state/repos/github.com/acme/widgets"}, Dir: "/state/repos/github.com"},
+		},
 		"jj git init --colocate opens no workspace": {
 			command: Command{Argv: []string{"jj", "git", "init", "--colocate", "/state/repos/github.com/acme/temporary"}, Dir: "/state/repos/github.com"},
 		},

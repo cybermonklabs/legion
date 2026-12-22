@@ -185,6 +185,44 @@ func TestTypedInputsKeepBashParity(t *testing.T) {
 	}
 }
 
+// A SHA-256 repository's queue branch ends in a 64-digit parent and its replacement's title names
+// a 64-digit head. A parent longer than the longest id names no queue branch, and a head that is
+// no full id names no replacement.
+func TestAQueueBranchAndAReplacementOfA64DigitIDAreRead(t *testing.T) {
+	created := time.Date(2026, 12, 5, 18, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name           string
+		parent, titled int
+		want           []int64
+	}{
+		{"a 64-digit parent and head", 64, 64, []int64{1, 2}},
+		{"a 65-digit parent", 65, 64, nil},
+		{"a replacement title of a 63-digit head", 64, 63, []int64{1}},
+		{"a replacement title of a 65-digit head", 64, 65, []int64{1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			branch := "gh-readonly-queue/main/pr-42-" + strings.Repeat("b", tc.parent)
+			head := strings.Repeat("a", 64)
+			original := mergegroupcancel.Run{ID: 1, HeadBranch: branch, HeadSha: head, Status: "waiting", CreatedAt: created}
+			replacement := mergegroupcancel.Run{
+				ID: 2, HeadBranch: branch, HeadSha: head, Status: "pending", CreatedAt: created.Add(time.Second),
+				Event: "workflow_dispatch", Actor: "github-actions[bot]",
+				DisplayTitle: "CI replacement: run 1, work envoy-go_5, attempt 2, head " + strings.Repeat("a", tc.titled),
+			}
+			asking := mergegroupcancel.Run{ID: 10, HeadBranch: branch, HeadSha: head, Status: "in_progress", CreatedAt: created.Add(time.Minute)}
+			got := mergegroupcancel.DecideStarted(mergegroupcancel.Asking{ID: asking.ID, HeadBranch: branch},
+				[]mergegroupcancel.Run{asking, replacement, original})
+			var ids []int64
+			for _, verdict := range got.Cancels {
+				ids = append(ids, verdict.Run.ID)
+			}
+			if !slices.Equal(ids, tc.want) {
+				t.Fatalf("cancels = %v, want %v", ids, tc.want)
+			}
+		})
+	}
+}
+
 func TestTypedTimesUseWholeSecondsAndTextActOrder(t *testing.T) {
 	branch := "gh-readonly-queue/main/pr-42-abcdef0"
 	created := time.Date(2026, 12, 5, 18, 0, 0, 0, time.UTC)

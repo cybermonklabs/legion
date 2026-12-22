@@ -88,9 +88,13 @@ type listenerDeliveryHandlerConfig struct {
 	edge *edgeGrant
 	// forwardRole publishes a role-lane envelope to the holder's agent subject under msgID, its
 	// Nats-Msg-Id when not empty, and returns the wait for its outcome; main.go wires
-	// startRoleForward(client, clock.Real()). The forward counts as delivered once the stream acknowledges
-	// storing it, which is what its wait returns the acknowledgement for: the sequence of the copy
-	// the stream holds under msgID, and Duplicate where an earlier forward stored it. The wait's
+	// startRoleForward(client, clock.Real()). The forward carries the values of its ctx, none of its
+	// cancellation or deadline: a kept lane's walk marks it as made under the role's guard
+	// (bus.WithLockHeld), so a forward the walk makes while the connection is down sends nothing
+	// and answers bus.ErrRequestLostWithConnection at once, unsent (bus.RequestUnsent). The forward
+	// counts as delivered once the stream acknowledges storing it, which is what its wait returns
+	// the acknowledgement for: the sequence of the copy the stream holds under msgID, and
+	// Duplicate where an earlier forward stored it. The wait's
 	// error wraps errEarlierAttemptInProcess (earlierAttemptInProcess) when the stream refused a
 	// send of the forward as still in process under an earlier forward under msgID and timeout
 	// ended, or a later send failed, before an answer named that forward's copy: a forward under
@@ -143,7 +147,8 @@ type listenerDeliveryHandlerConfig struct {
 	// (envoy_role_kept_expired_total, keptRoleDroppedReport), whether or not a session held the
 	// role, under two labels: kept_by, listener, dispatch_outbox for a copy Dispatch's outbox
 	// kept (bus.KeptCopyOutbox), or dispatch_keep_for for a copy Dispatch asked the listener to
-	// keep (bus.KeptCopyDispatchKept); and stale, true for a copy no walk had claimed whose
+	// keep (bus.KeptCopyDispatchKept), a copy a Legion daemon asked a keep time for counting as
+	// the listener's; and stale, true for a copy no walk had claimed whose
 	// window ended more than an hour before the walk that dropped it (roleKeepStaleAfter).
 	// A listener copy dropped with stale false is one whose sender is sent a dead letter when
 	// its publish named one. A copy Dispatch answers for gets an expiry notice even when
@@ -360,7 +365,7 @@ func wireRoleForwarder(cfg listenerDeliveryHandlerConfig) listenerDeliveryHandle
 
 // holdsConsumerGrant is cfg.consumerGrant's answer (passRecords). A configuration without one is
 // refused, since no answer a listener makes up for itself is the one main.go wires.
-func (cfg listenerDeliveryHandlerConfig) holdsConsumerGrant(ctx context.Context) bool {
+func (cfg listenerDeliveryHandlerConfig) holdsConsumerGrant(ctx context.Context) (bool, error) {
 	if cfg.consumerGrant == nil {
 		panic("listener configuration without its consumer-grant answer (consumerGrant)")
 	}
@@ -375,7 +380,7 @@ func (cfg listenerDeliveryHandlerConfig) holdsConsumerGrant(ctx context.Context)
 // A later set replaces the answer for every copy; a test rig uses that to put its own session
 // delivery's answer over the harness's.
 type consumerGrantAnswer struct {
-	answer atomic.Pointer[func(context.Context) bool]
+	answer atomic.Pointer[func(context.Context) (bool, error)]
 	// refused says whether the user's refusal of those calls is known (setRefused): main.go
 	// sets the session delivery's refusal episode (sessionDelivery.grantRefused), so a no that
 	// a read with no answer gave can be told from the server's refusal.
@@ -383,7 +388,7 @@ type consumerGrantAnswer struct {
 }
 
 // set makes holds the answer.
-func (a *consumerGrantAnswer) set(holds func(context.Context) bool) { a.answer.Store(&holds) }
+func (a *consumerGrantAnswer) set(holds func(context.Context) (bool, error)) { a.answer.Store(&holds) }
 
 // setRefused makes refused what knownRefused reads.
 func (a *consumerGrantAnswer) setRefused(refused func() bool) { a.refused.Store(&refused) }
@@ -391,7 +396,7 @@ func (a *consumerGrantAnswer) setRefused(refused func() bool) { a.refused.Store(
 // holds is the answer. One asked before any is set is refused: a listener that answered no would
 // run no takeover pass anywhere and say nothing, and one that answered yes would run passes its
 // user may be refused, so a lost set in main.go fails at the first claim or sweep that asks.
-func (a *consumerGrantAnswer) holds(ctx context.Context) bool {
+func (a *consumerGrantAnswer) holds(ctx context.Context) (bool, error) {
 	holds := a.answer.Load()
 	if holds == nil {
 		panic("listener consumer-grant answer asked before main.go set it (consumerGrantAnswer.set)")
@@ -617,8 +622,10 @@ func deliveryExceptionEnvelope(item contracts.Envelope, reason, recipientSession
 // copy reaches a session's consumer whenever that session comes back. No message on an agent
 // subject raises one: the session's own consumer delivers it (agentSubjectDelivery).
 //
-// It runs inside a delivery handler, which has no request deadline of its own, so it keeps the
-// publish's own bound and carries the original payload whatever its size.
+// It keeps the publish's own bound, which waits for a connection that is down, and carries the
+// original payload whatever its size: it runs inside a delivery handler, which has no request
+// deadline of its own, or in a report of the kept lane's walk, which runs off the role's keep guard
+// so that wait is not made with the guard held (keptCopyVerdict.publishes, keptRoleGuard.owe).
 func publishDeliveryException(client *bus.Client, item contracts.Envelope, reason, recipientSession string) error {
 	exception, err := deliveryExceptionEnvelope(item, reason, recipientSession, 0)
 	if err != nil {
@@ -676,7 +683,11 @@ type deliveryOutcome struct {
 // applyDeliveryOutcome performs the bookkeeping every delivery attempt
 // shares — metrics, duration, logging, exception publication, and
 // attempt/dedupe cache updates — and reports whether the attempt should be
-// retried (NAKed).
+// retried (NAKed). The exception's publish waits for a connection that is down
+// within its own bound (publishDeliveryException), so a caller that holds a
+// lock would hold it across that wait: the kept lane's walk, which holds the
+// role's keep guard, runs a report that publishes off that guard
+// (keptCopyVerdict.publishes, keptRoleGuard.owe).
 func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, outcome deliveryOutcome) bool {
 	if outcome.recordAttempt {
 		cfg.attemptCache.Record(item.DedupeKey, outcome.sessionID)

@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  `report_defect` and `handoff_complete` take a head of 64 lower-case hex digits, the full commit id
-  of a repository whose objects GitHub names in SHA-256, beside the 40 of a SHA-1 repository.
-time: 2026-12-17T22:09:41Z
-custom:
-    Issue: INFRA-3570

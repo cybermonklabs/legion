@@ -6,19 +6,18 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchbody"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 // DefectReportRequest is report_defect's body (`POST /legion/v1/defects/report`, the
 // defect-calls entry): the role's grant, the issue whose change holds the defect, the defect
-// with its evidence, the head of the pull request the role saw it at, as 40 lowercase hex (64 in a
-// repository whose objects GitHub names in SHA-256), and optionally the block id of the check it
-// is about.
+// with its evidence, the head of the pull request the role saw it at, as a whole commit id
+// (commitid.Valid), and optionally the block id of the check it is about.
 type DefectReportRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`
@@ -74,7 +73,8 @@ func defectCheckInvalid(check string) string {
 // The route refuses what it can judge from the body alone, before anything is recorded: a blank
 // defect (DEFECT_TEXT_REQUIRED), one Dispatch would refuse in a message, by the rule a backward
 // move's reason is held to (DEFECT_TEXT_TOO_LONG, DEFECT_TEXT_DECISION_BLOCK), a head that is no
-// full commit id (DEFECT_HEAD_REQUIRED), and a check that is no block id (DEFECT_CHECK_INVALID).
+// whole commit id of either format (commitid.Valid, DEFECT_HEAD_REQUIRED), and a check that is no
+// block id (DEFECT_CHECK_INVALID).
 // The controller reports nothing, and a phase worker reports only on its own issue
 // (DEFECT_CALLER_NOT_ALLOWED). Who may report and when is judged under the fact lock
 // (DEFECT_BEFORE_LAST_STEP, DEFECT_CALLER_NOT_ALLOWED, DEFECT_ISSUE_CLOSED, TREE_LINGERING).
@@ -102,9 +102,9 @@ func (s *server) reportDefect(w http.ResponseWriter, r *http.Request) {
 			"the defect makes a message Dispatch refuses: %s; nothing was recorded, so report it again shorter", over))
 		return
 	}
-	if !reviewround.IsHead(req.Head) {
+	if !commitid.Valid(req.Head) {
 		s.writeFailure(w, r, http.StatusBadRequest, "DEFECT_HEAD_REQUIRED",
-			"head is required: the 40 lowercase hex of the pull request's head where you saw the defect, or its 64 in a SHA-256 repository; nothing was recorded")
+			"head is required: the whole commit id of the pull request's head where you saw the defect, "+commitid.Words+"; nothing was recorded")
 		return
 	}
 	if why := defectCheckInvalid(req.Check); why != "" {

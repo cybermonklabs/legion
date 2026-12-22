@@ -18,8 +18,9 @@ const reviewAssignmentsVersion = 20261213104702
 // one claim failed under `assigned_head_moved` makes each of those plugins refuse the whole state
 // body. So the way back (migrations.WayBack) writes `launch_refused`, the word this release serves
 // such a caller in its place (api's failureCauseStandIn), over that word, and leaves every other
-// cause as it stands; it also drops the table and the migration's version row. The negative control
-// is the way back without that statement: the claim keeps the word.
+// cause as it stands; it also drops the table and the migration's version row. A rollback runs the
+// way back of 20261222010532_commit_id_formats first, which replaced the table's head check. The
+// negative control is the way back without that statement: the claim keeps the word.
 func TestTheReviewAssignmentsWayBackLeavesNoCauseTheReleaseBeforeRefuses(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -36,8 +37,10 @@ func TestTheReviewAssignmentsWayBackLeavesNoCauseTheReleaseBeforeRefuses(t *test
 	failed("legion-LEGION-209-implementer", supervise.CauseDied)
 	failed("legion-LEGION-209-tester", supervise.CauseLaunchRefused)
 
-	if _, err := store.Pool().Exec(ctx, wayBackOf(t, reviewAssignmentsVersion, "the release that records review assignments")); err != nil {
-		t.Fatalf("run the way back: %v", err)
+	for _, version := range []int{commitIDFormatsVersion, reviewAssignmentsVersion} {
+		if _, err := store.Pool().Exec(ctx, wayBackOf(t, version, "the release before")); err != nil {
+			t.Fatalf("run the way back of %d: %v", version, err)
+		}
 	}
 	const causes = `select token || ' ' || failure_cause from claims order by token`
 	if got, want := rowsAsText(t, store, causes), []string{

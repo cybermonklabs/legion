@@ -3,6 +3,7 @@
 A running issue pod holds the issue's own working copy and, beside it, one working copy for each task that has a branch of its own.
 Each can hold work that its branch on GitHub lacks: commits no role pushed, and edits not yet in a commit.
 To keep that work when the pod must go (step 2 of [Rolling back the upgrade](../rollbacks/sections/rolling-back-the-upgrade.md#rolling-back-the-upgrade)), copy the clone's objects and each working copy's files out of the pod with `tar`, rebuild each copy's work in a throwaway container, and push each resulting bundle to that copy's branch from a clone of your own.
+No command saves every issue pod's work at once: before a project moves, use this procedure for each pod.
 Run no `git` or `jj` in the pod, and bring no credential into it, for two reasons.
 
 - **The shell can read every role's credentials.**
@@ -64,21 +65,30 @@ refuse() { echo "refused: $*" >&2; exit 1; }
 bad=$(tar -tvf "$git" | awk '$1 !~ /^[-d]/'); test -z "$bad" || refuse "$git holds $bad"
 bad=$(tar -tvf "$tree" | awk '$1 !~ /^[-dl]/'); test -z "$bad" || refuse "$tree holds $bad"
 cd "$(mktemp -d)"
-id=
-for g in $(tar -tf "$git" | grep '^worktrees/[^/]*/gitdir$'); do
-  case $(tar -xOf "$git" "$g") in "$ws/.git" | */"${ws#/legion/}/.git") id=${g%/gitdir} ;; esac
+id= packed_refs=
+for g in $(tar -tf "$git" | grep -Ex 'worktrees/[^/]*/gitdir|packed-refs'); do
+  if test "$g" = packed-refs; then
+    packed_refs=$g
+  else
+    case $(tar -xOf "$git" "$g") in "$ws/.git" | */"${ws#/legion/}/.git") id=${g%/gitdir} ;; esac
+  fi
 done
 test -n "$id" || refuse "no worktree record names $ws"
 base=$(tar -xOf "$git" "$id/HEAD")
-echo "$base" | grep -Eqx '[0-9a-f]{40}|[0-9a-f]{64}' || refuse "$id/HEAD is not a commit id"
-# The id's length is the clone's object format, which both repositories below take.
-fmt=sha1; test ${#base} -eq 64 && fmt=sha256
-git init -q --bare --object-format="$fmt" pod.git
-tar -C pod.git --exclude=objects/info -xf "$git" objects refs \
-  $(tar -tf "$git" | grep -x packed-refs || true)
-git -C pod.git update-ref refs/rescue-base "$base"
+case "$base" in '' | *[!0-9a-f]*) refuse "$id/HEAD is not a commit id" ;; esac
+# Ask Git for the ID width of each format without reading configuration from the pod.
+pod_git=
+for fmt in sha1 sha256; do
+  candidate=pod-$fmt.git
+  git init -q --bare --object-format="$fmt" "$candidate"
+  example=$(git -C "$candidate" hash-object --stdin </dev/null)
+  if test "${#base}" -eq "${#example}"; then pod_git=$candidate; break; fi
+done
+test -n "$pod_git" || refuse "$id/HEAD is not a commit id"
+tar -C "$pod_git" --exclude=objects/info -xf "$git" objects refs ${packed_refs:+"$packed_refs"}
+git -C "$pod_git" update-ref refs/rescue-base "$base"
 git init -q --object-format="$fmt" work && cd work
-git fetch -q ../pod.git 'refs/jj/*:refs/jj/*' 'refs/heads/*:refs/rescue/*' \
+git fetch -q "../$pod_git" 'refs/jj/*:refs/jj/*' 'refs/heads/*:refs/rescue/*' \
   'refs/remotes/origin/*:refs/remotes/origin/*' refs/rescue-base:refs/rescue-base
 git symbolic-ref HEAD "refs/heads/rescue-$K" && git reset -q "$base"
 tar -xf "$tree"

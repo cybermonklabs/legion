@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-    A head of 64 lower-case hex digits, the full commit id of a repository whose objects GitHub names in SHA-256, is a head: `assign_review` and `report_defect` take it, and `handoff_complete` reports the head a handoff record names in that form. Each refused it as no full commit. Each refusal of another head now says the head is 40 hex characters, or 64 in a SHA-256 repository.
-time: 2026-12-17T22:09:41Z
-custom:
-    Issue: INFRA-3570

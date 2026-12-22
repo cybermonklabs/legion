@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // Run is one listed ci.yaml run. CreatedAt is its GitHub creation time, not its
@@ -71,12 +73,12 @@ type Decision struct {
 }
 
 var (
-	queueBranch = regexp.MustCompile(`^gh-readonly-queue/(.+)/pr-([0-9]+)-[0-9a-f]{7,40}$`)
+	queueBranch = regexp.MustCompile(`^gh-readonly-queue/(.+)/pr-([0-9]+)-` + commitid.PrefixHex + `$`)
 	// jq's started parser also accepts a shorter parent and a final newline.
 	groupBranch = regexp.MustCompile(`^gh-readonly-queue/(.+)/pr-([0-9]+)-[0-9a-f]+\n?$`)
 	// Go's non-multiline $ is end-of-text, so a final newline is rejected as
 	// jq's \z rejects it.
-	replacementTitle = regexp.MustCompile(`^CI replacement: run ([0-9]+), work [a-z0-9_-]+, attempt [12], head ([0-9a-f]{40})$`)
+	replacementTitle = regexp.MustCompile(`^CI replacement: run ([0-9]+), work [a-z0-9_-]+, attempt [12], head (` + commitid.Hex + `)$`)
 )
 
 // DecideStarted cancels unfinished groups of the asking pull request created

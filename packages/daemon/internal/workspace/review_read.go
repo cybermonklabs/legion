@@ -9,21 +9,23 @@ import (
 	"io/fs"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 // ReadReviewFile returns the verified blob at name in commit, the recorded review head or its base
 // tip, read from the shared object store of the workspace dir with the Git executable git, each Git
-// started with start (reviewReaderRunner).
+// started with start (reviewReaderRunner), in commit's object format.
 func ReadReviewFile(ctx context.Context, start procgroup.Starter, git, dir, commit, name string) ([]byte, error) {
-	if !reviewround.IsHead(commit) {
+	format, ok := commitid.FormatOf(commit)
+	if !ok {
 		return nil, fmt.Errorf("review requires a full recorded commit ID, got %q", commit)
 	}
 	if name == "." || !fs.ValidPath(name) || strings.ContainsRune(name, 0) {
 		return nil, fmt.Errorf("invalid review file path %q: name a file by its slash-separated path from the repository root, with no empty, \".\" or \"..\" element", name)
 	}
-	store, err := openReviewRead(ctx, start, git, dir, objectFormatOf(commit))
+	store, err := openReviewRead(ctx, start, git, dir, format)
 	if err != nil {
 		return nil, err
 	}
@@ -39,7 +41,7 @@ func ReadReviewFile(ctx context.Context, start procgroup.Starter, git, dir, comm
 			return nil, err
 		}
 		part, rest, more := strings.Cut(name, "/")
-		mode, oid, err := reviewTreeEntry(data, part, store.idBytes())
+		mode, oid, err := reviewTreeEntry(format, data, part)
 		if err != nil {
 			return nil, fmt.Errorf("review path component %q in tree %s: %w", part, tree, err)
 		}
@@ -62,12 +64,14 @@ func ReadReviewFile(ctx context.Context, start procgroup.Starter, git, dir, comm
 // review-read file` takes back as it is (Git still quotes one that holds a control character, `"`
 // or `\`). Each tree is verified into the read's own object store (importTree), and Git lists them
 // from there, its output stopped at reviewLimits.patchBytes. It reads the shared object store of
-// the workspace dir with the Git executable git, each Git started with start (reviewReaderRunner).
+// the workspace dir with the Git executable git, each Git started with start (reviewReaderRunner),
+// in commit's object format.
 func ReadReviewPaths(ctx context.Context, start procgroup.Starter, git, dir, commit string) ([]byte, error) {
-	if !reviewround.IsHead(commit) {
+	format, ok := commitid.FormatOf(commit)
+	if !ok {
 		return nil, fmt.Errorf("review requires a full recorded commit ID, got %q", commit)
 	}
-	store, err := openReviewRead(ctx, start, git, dir, objectFormatOf(commit))
+	store, err := openReviewRead(ctx, start, git, dir, format)
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +125,7 @@ func (store *reviewObjectStore) rootTree(ctx context.Context, head string) (stri
 	}
 	line, _, _ := bytes.Cut(commit, []byte{'\n'})
 	root, ok := bytes.CutPrefix(line, []byte("tree "))
-	if !ok || !reviewround.IsHead(string(root)) {
+	if !ok || !store.isID(string(root)) {
 		return "", fmt.Errorf("review commit %s has no valid root tree", head)
 	}
 	return string(root), nil
@@ -144,9 +148,10 @@ func isReviewFileMode(mode string) bool {
 	return false
 }
 
-// nextReviewEntry is the first entry of the Git tree tree, whose object ids are idBytes long in
-// their binary form (20 for sha1, 32 for sha256), and the entries after it.
-func nextReviewEntry(tree []byte, idBytes int) (path, mode, oid, rest []byte, err error) {
+// nextReviewEntry is the first entry of tree, a tree object of format, and the entries after it:
+// `<mode> <path>\0` and the entry's object ID, as many bytes as an ID of format holds.
+func nextReviewEntry(format commitid.Format, tree []byte) (path, mode, oid, rest []byte, err error) {
+	idBytes := format.Size()
 	header, rest, ok := bytes.Cut(tree, []byte{0})
 	if !ok || len(rest) < idBytes {
 		return nil, nil, nil, nil, fmt.Errorf("truncated Git tree entry")
@@ -158,9 +163,9 @@ func nextReviewEntry(tree []byte, idBytes int) (path, mode, oid, rest []byte, er
 	return path, mode, rest[:idBytes], rest[idBytes:], nil
 }
 
-func reviewTreeEntry(tree []byte, name string, idBytes int) (mode, oid string, err error) {
+func reviewTreeEntry(format commitid.Format, tree []byte, name string) (mode, oid string, err error) {
 	for len(tree) > 0 {
-		path, mode, oid, rest, err := nextReviewEntry(tree, idBytes)
+		path, mode, oid, rest, err := nextReviewEntry(format, tree)
 		if err != nil {
 			return "", "", err
 		}
