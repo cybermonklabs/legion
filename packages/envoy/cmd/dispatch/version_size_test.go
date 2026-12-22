@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -40,17 +41,25 @@ var (
 // statements, too costly to ask a hundred times a second beside the server the test measures.
 const versionSizePoll = 200 * time.Millisecond
 
+// versionWritesSettle is how long the rows-written counters of versionOtherRelations must stand
+// unchanged before a measure reads them. A backend of the server flushes its counters to the
+// cumulative statistics once it has been idle for PGSTAT_IDLE_INTERVAL, 10 s (Postgres's
+// src/include/pgstat.h), and pg_stat_force_next_flush() reaches only the backend that calls it.
+const versionWritesSettle = 11 * time.Second
+
 // TestHundredSmallEditsAddATenthOfTheVersionTextBytes measures what small edits of a large
 // document add to the storage of version text and to each other table a version writes. It starts
 // this commit's server, makes an issue whose primary document holds VERSION_SIZE_BYTES (default
 // 1,000,000) bytes of generated prose, and uploads VERSION_SIZE_EDITS (default 100) versions of it,
 // each naming its base and replacing one six-letter word with another. After the seed and after
 // each upload it waits until every deferred writer has processed the newest version and vacuums
-// each measured relation, so a measure reads the space a version keeps and not the dead rows a
-// writer left behind. It logs one `version size:` line for each relation and each column sum before
-// the uploads and after them, and the bytes the uploads added: the version text storage, the
-// vectors, and each other relation. The pass condition compares the bytes added at this commit
-// with those added at the merge base, from a run of this file at each.
+// each measured relation. Each measure first runs VACUUM FULL on each measured relation, so a size
+// counts the rows a relation holds and their indexes, not the free space the order of the writes
+// left. It logs one `version size:` line for each relation and each column sum before the uploads
+// and after them, and what the uploads added: the bytes of the version text storage, the vectors
+// and each other relation, and the rows inserted, updated and deleted in each other relation,
+// which VACUUM FULL would otherwise hide. The pass condition compares what the uploads added at
+// this commit with what they added at the merge base, from a run of this file at each.
 //
 // Its subtests assert that a save of unchanged text stores no second body, and that a run of
 // VERSION_SIZE_RUN (default 300) versions of equal text stores one body, whose middle version reads
@@ -326,17 +335,33 @@ func (r *versionSizeRig) settle(t *testing.T, artifactID string, number int) {
 }
 
 // versionSizes is one measure: pg_total_relation_size of each measured relation, the sum over its
-// partitions for a partitioned one, and the sums of pg_column_size over artifact_versions' search
-// and markdown and over artifact_version_forms' delta.
+// partitions for a partitioned one, the sums of pg_column_size over artifact_versions' search and
+// markdown and over artifact_version_forms' delta, and the rows written to each of
+// versionOtherRelations since the statistics began.
 type versionSizes struct {
 	relations                map[string]int64
 	vectors, markdown, delta int64
+	writes                   map[string]versionWrites
+}
+
+// versionWrites is the rows inserted, updated and deleted in one relation, its partitions summed,
+// as pg_stat_user_tables counts them.
+type versionWrites struct {
+	inserted, updated, deleted int64
 }
 
 func (r *versionSizeRig) measure(t *testing.T, when string) versionSizes {
 	t.Helper()
 	ctx := t.Context()
-	sizes := versionSizes{relations: map[string]int64{}}
+	if _, err := r.database.Pool.Exec(ctx, "vacuum full "+strings.Join(r.relations, ", ")); err != nil {
+		t.Fatalf("vacuum full %s: %v", strings.Join(r.relations, ", "), err)
+	}
+	sizes := versionSizes{relations: map[string]int64{}, writes: r.writes(t)}
+	for _, relation := range versionOtherRelations {
+		if w, ok := sizes.writes[relation]; ok {
+			t.Logf("version size: %s %s rows inserted %d, updated %d, deleted %d (pg_stat_user_tables)", when, relation, w.inserted, w.updated, w.deleted)
+		}
+	}
 	for _, relation := range r.relations {
 		// pg_partition_tree lists no row for a table that is not partitioned, and a partitioned
 		// table's own size is none of its partitions'.
@@ -366,6 +391,42 @@ func (r *versionSizeRig) measure(t *testing.T, when string) versionSizes {
 	return sizes
 }
 
+// writes reads the rows written to each of versionOtherRelations that exists, once the counters
+// have stood unchanged for versionWritesSettle: the server's backends flush them on their own.
+func (r *versionSizeRig) writes(t *testing.T) map[string]versionWrites {
+	t.Helper()
+	ctx := t.Context()
+	read := func() map[string]versionWrites {
+		if _, err := r.database.Pool.Exec(ctx, `select pg_stat_force_next_flush()`); err != nil {
+			t.Fatalf("flush the test connection's statistics: %v", err)
+		}
+		counts := map[string]versionWrites{}
+		for _, relation := range versionOtherRelations {
+			if !r.exists[relation] {
+				continue
+			}
+			var w versionWrites
+			if err := r.database.Pool.QueryRow(ctx, `
+				with measured (relation) as (select to_regclass('public.' || $1))
+				select coalesce(sum(s.n_tup_ins), 0)::bigint, coalesce(sum(s.n_tup_upd), 0)::bigint, coalesce(sum(s.n_tup_del), 0)::bigint
+				  from pg_stat_user_tables s
+				 where s.relid in (select tree.relid from measured, pg_partition_tree(measured.relation) tree
+				                   union select relation from measured)`, relation).Scan(&w.inserted, &w.updated, &w.deleted); err != nil {
+				t.Fatalf("read the rows written to %s: %v", relation, err)
+			}
+			counts[relation] = w
+		}
+		return counts
+	}
+	last, since := read(), time.Now()
+	return testwait.UntilPolling(t, time.Second, "the rows-written counters of "+strings.Join(versionOtherRelations, ", ")+" to stand", func() (map[string]versionWrites, bool) {
+		if counts := read(); !maps.Equal(counts, last) {
+			last, since = counts, time.Now()
+		}
+		return last, time.Since(since) >= versionWritesSettle
+	})
+}
+
 // compare logs what the uploads added between the two measures: the version text storage
 // (versionTextRelations less the vectors), the vectors, and each of versionOtherRelations.
 func (r *versionSizeRig) compare(t *testing.T, before, after versionSizes) {
@@ -385,6 +446,9 @@ func (r *versionSizeRig) compare(t *testing.T, before, after versionSizes) {
 	for _, relation := range versionOtherRelations {
 		if r.exists[relation] {
 			t.Logf("version size: added %s %d bytes", relation, added(relation))
+			b, a := before.writes[relation], after.writes[relation]
+			t.Logf("version size: wrote %s rows: inserted %d, updated %d, deleted %d", relation,
+				a.inserted-b.inserted, a.updated-b.updated, a.deleted-b.deleted)
 		}
 	}
 }
