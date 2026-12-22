@@ -16,6 +16,7 @@ permissions:
 jobs:
   ci:
     runs-on: ubuntu-24.04
+    cache-mode: none
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -124,6 +125,10 @@ jobs:
             mv -- "$BEP_DIR/build.json" "$BEP_DIR/bep.json"
           fi
           [[ -f "$BEP_DIR/bep.json" ]] || exit 0
+          TESTLOGS=$(bazel info --config=ci bazel-testlogs \
+            "--build_metadata=COMMIT_SHA=$TESTED_SHA" \
+            --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion)
+          export TESTLOGS
           python3 - <<'PY'
           import json
           import os
@@ -131,7 +136,7 @@ jobs:
           from pathlib import Path
 
           dest = Path(os.environ['BEP_DIR'])
-          testlogs = Path('bazel-testlogs').resolve()
+          testlogs = Path(os.environ['TESTLOGS']).resolve()
           failed = set()
           with (dest / 'bep.json').open() as events:
               for line in events:
