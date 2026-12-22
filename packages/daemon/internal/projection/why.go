@@ -257,18 +257,16 @@ func claimStoppedReason(issue record.Issue, stopped supervise.Claim) string {
 // final head of the merge the change's branch starts from (api.WhyWaiting), and "" otherwise. The
 // condition is the one under which every start of the issue's roles carries the start at the
 // branch and no place has given a head: the issue stands on a next change (record.OnNextChange)
-// whose start at the branch has not run at its generation (record.Issue.BranchStartedGeneration),
 // whose start merge names a merge (record.Issue.NextChangeStart, record.Merge.Merged), with a base
 // to start from, which is when workflow's nextChangeStartAt names the branch; and that merge names
 // no head (record.Issue.NextChangeStart.Head). A change whose start merge names no merge, the run
 // it left having merged nothing in the issue's own repository, starts its roles at no branch and
 // waits for nothing. The outbox's startMergedHead reads the same field, and writes any head GitHub
 // answers onto it (record.Store.FillNextChangeStartHead), so the record names the head from then
-// on and `why` reads `waiting` only while no place has given one; the mark that the start at the
-// branch ran at the issue's generation ends the sentence as well.
+// on and `why` reads `waiting` only while no place has given one.
 func nextChangeStartWaitReason(issue record.Issue) string {
 	start := issue.NextChangeStart
-	if !record.OnNextChange(issue) || issue.BranchStartedGeneration >= issue.Generation || !start.Merged() ||
+	if !record.OnNextChange(issue) || !start.Merged() ||
 		(start.Base == "" && issue.DefaultBranch == "") || start.Head != "" {
 		return ""
 	}
