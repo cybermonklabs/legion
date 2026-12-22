@@ -431,19 +431,25 @@ func TestAStoppedSendersRecordStaysTwoRefillTimes(t *testing.T) {
 // A budget write whose acknowledgement is lost cannot store twice: catch-up writes a reservation
 // conditional on the key's last sequence, and resends it under the same sequence once the first
 // attempt goes unacknowledged, so whichever of the two reaches the stream second is refused, and
-// the record holds one write. The replica's proxy holds the first attempt back. In one row it holds
-// the resend too and releases both in the order sent, so the first lands, its acknowledgement
-// coming after catch-up stopped waiting for it, and the resend is refused. In the other only the
-// first is held, so the resend lands, and the first, released after the answer, is refused. The
+// the attempt stored at 1 is the reservation the answer names. The replica's proxy holds the first
+// attempt back. In one row it holds the resend too and releases both in the order sent, so the
+// first lands at 1, its acknowledgement coming after catch-up stopped waiting for it, and the
+// resend is refused; the read after that refusal finds the entry the first attempt stored and
+// reuses it as it reuses any entry it finds, only once a write conditional on 1 commits with the
+// entry still in it, so the record ends at 2. In the other only the first is held, so the resend
+// lands at 1 and is the record, and the first, released after the answer, is refused. The
 // operator's subscriptions see each attempt and the stream's answer to the second, which no caller
 // waits for, so the test reads the record once that refusal has come.
 func TestALostBudgetWriteAcknowledgementStoresOneWrite(t *testing.T) {
 	for _, row := range []struct {
 		name        string
 		resendFirst bool
+		// at is the sequence the record ends at, and condition the last sequence its write names.
+		at        uint64
+		condition string
 	}{
-		{"the first attempt lands and the resend is refused", false},
-		{"the resend lands and the first attempt is refused after it", true},
+		{"the first attempt lands and the resend is refused", false, 2, "1"},
+		{"the resend lands and the first attempt is refused after it", true, 1, "0"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := newBudgetRig(t, 60, 2)
@@ -547,10 +553,15 @@ func TestALostBudgetWriteAcknowledgementStoresOneWrite(t *testing.T) {
 			if refused.Error == nil || (refused.Error.ErrorCode != jetstream.JSErrCodeStreamWrongLastSequence && refused.Error.ErrorCode != jetstream.JSErrCodeStreamWrongLastSequenceConstant) {
 				t.Errorf("the stream answered the attempt that reached it second %+v at %d, want it refused as a write after the sequence it names", refused.Error, refused.Sequence)
 			}
+			atOne, err := listenerwire.DecodeCatchup[listenerwire.CatchupBudgetRecord](first.Data)
+			if err != nil || len(atOne.Entries) != 1 || atOne.Entries[0].Instance != answer.Result.Instance {
+				t.Errorf("the attempt stored at 1 holds %s (%v), want the one entry of the answered instance %s", first.Data, err, answer.Result.Instance)
+			}
 			msg, record, _ := r.written(senderA)
 			want := []listenerwire.CatchupBudgetEntry{{KeyDigest: keyOf(t, senderA, request.PublicationID), Instance: answer.Result.Instance}}
-			if msg.Sequence != 1 || record.Balance != 1 || len(record.Entries) != 1 || record.Entries[0].KeyDigest != want[0].KeyDigest || record.Entries[0].Instance != want[0].Instance || record.Entries[0].OpenMadeMicros == nil {
-				t.Errorf("the record is at %d with the balance %d and the entries %+v, want one write, at 1, with the balance 1 and the answered reservation open", msg.Sequence, record.Balance, record.Entries)
+			condition := msg.Header.Get(jetstream.ExpectedLastSubjSeqHeader)
+			if msg.Sequence != row.at || condition != row.condition || record.Balance != 1 || len(record.Entries) != 1 || record.Entries[0].KeyDigest != want[0].KeyDigest || record.Entries[0].Instance != want[0].Instance || record.Entries[0].OpenMadeMicros == nil {
+				t.Errorf("the record is at %d, written conditional on %q, with the balance %d and the entries %+v, want it at %d, conditional on %s, with the balance 1 and the answered reservation open", msg.Sequence, condition, record.Balance, record.Entries, row.at, row.condition)
 			}
 		})
 	}

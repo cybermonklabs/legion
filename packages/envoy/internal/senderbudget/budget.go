@@ -187,9 +187,9 @@ type Reservation struct {
 // write that loses to another reads the record again and decides on it. So does a write
 // conditional on a record that expired after it was read, which the stream refuses as it refuses
 // one that lost: the read after it finds no record and writes conditional on 0. A write whose
-// acknowledgement did not come is resolved by reading the record: one that holds the publication
-// under the instance this reservation drew is reserved under it with no further write. ctx bounds
-// every read and write.
+// acknowledgement did not come is resolved by reading the record: an entry the read finds for the
+// publication, the one that write stored among them, is reused as any found entry is, only once a
+// write on that read is stored. ctx bounds every read and write.
 func (b *Budget) Reserve(ctx context.Context, sender, publicationID, source string) (Reservation, error) {
 	if b.limit.PerMinute == 0 || sender == "" || source != AgentSource {
 		return Reservation{}, nil
@@ -198,7 +198,6 @@ func (b *Budget) Reserve(ctx context.Context, sender, publicationID, source stri
 	if err != nil {
 		return Reservation{}, fmt.Errorf("senderbudget: %w", err)
 	}
-	instance := id.New()
 	for {
 		now := b.now().Truncate(time.Microsecond)
 		r, last, empty, err := b.read(ctx, sender, now)
@@ -209,19 +208,17 @@ func (b *Budget) Reserve(ctx context.Context, sender, publicationID, source stri
 			b.afterRead(ctx, sender, last)
 		}
 		b.advance(&r, now)
-		reserved := instance
+		var reserved string
 		if i := slices.IndexFunc(r.entries, func(e entry) bool { return e.key == key }); i >= 0 {
 			reserved = r.entries[i].instance
-			if reserved == instance {
-				// No settle can name an instance not yet answered, so no refund can have removed
-				// the entry this reservation's own unconfirmed write stored.
-				return Reservation{Counted: true, Instance: instance}, nil
-			}
 		} else if r.balance < 1 {
 			return Reservation{Limited: true, RetryAfter: b.retryAfter(r, now)}, nil
 		} else {
+			// Drawn for each new entry: an earlier attempt's unconfirmed write may have landed, and
+			// a duplicate may have reused its entry and had that instance refunded.
+			reserved = id.New()
 			r.balance--
-			r.entries = append(r.entries, entry{key: key, instance: instance, made: now, open: true})
+			r.entries = append(r.entries, entry{key: key, instance: reserved, made: now, open: true})
 		}
 		written, err := b.write(ctx, sender, r, last, empty)
 		if err != nil {

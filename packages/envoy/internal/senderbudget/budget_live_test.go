@@ -931,6 +931,60 @@ func TestADuplicateReusesItsReservationOnlyAfterARewriteCommits(t *testing.T) {
 	}
 }
 
+// A reservation whose own write's acknowledgement was lost reuses the entry it then reads only
+// after a rewrite on that read commits, as any duplicate does, since a duplicate that read the
+// entry can have learned its instance and had it refunded: at one message a minute and a burst of
+// 1, reservation A of X writes the record through a proxy that withholds the stream's
+// acknowledgement, so the write lands at 1 unconfirmed and A reads the record again. Between that
+// read and A's decision, B, a duplicate of X on a budget of its own, reuses the entry A's write
+// stored, and a test writer settles the instance B answered as refused. A's rewrite on its read is
+// then refused, and A charges X anew: it answers an instance other than the refunded one, the
+// record holds X's entry open under the answered instance alone, and a third publication's
+// reservation is refused.
+func TestAReservationWhoseOwnEntryADuplicateRefundedIsChargedAnew(t *testing.T) {
+	r := newBudgetRig(t, 0, 0)
+	limit := senderbudget.Limit{PerMinute: 1, Burst: 1}
+	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
+	conn, err := testnats.AwaitConnectSeed(t, proxy.URL(), "", r.cluster.Operator.Options(t)...)
+	if err != nil {
+		t.Fatalf("connect the operator through the proxy: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	through := &bus.Client{Conn: conn}
+	budget, err := senderbudget.New(through, bus.JetStreamAPI{Requests: through.APIRequester()}, limit, r.clock.now)
+	if err != nil {
+		t.Fatalf("make the budget of %+v through the proxy: %v", limit, err)
+	}
+	duplicate := r.budget(limit)
+	lost := proxy.WithholdPublishAck(budgetStream, 1)
+	t.Cleanup(lost.Release)
+	x := id.New()
+	refunded := ""
+	senderbudget.SetAfterRead(budget, func(_ context.Context, _ string, last uint64) {
+		if last != 1 || refunded != "" {
+			return
+		}
+		refunded = counted(t, duplicate, senderA, x)
+		if !settled(t, duplicate, senderA, x, refunded, listenerwire.CatchupSettleRefused) {
+			t.Fatalf("the test writer's settle of the duplicate's instance %s as refused answered no refund", refunded)
+		}
+	})
+	instance := counted(t, budget, senderA, x)
+	if refunded == "" {
+		t.Fatalf("the reservation never read the record its unconfirmed write stored at 1")
+	}
+	if instance == refunded {
+		t.Errorf("the reservation answered the instance %s, which its duplicate reused and a settle refunded, want a new one", refunded)
+	}
+	want := []held{{key: keyOf(t, senderA, x), instance: instance, open: true}}
+	if balance, entries := r.balance(senderA); balance != 0 || !slices.Equal(entries, want) {
+		t.Errorf("after the reservation the record holds the balance %d and the entries %+v, want 0 and %+v", balance, entries, want)
+	}
+	if reservation := reserved(t, duplicate, senderA, id.New()); !reservation.Limited {
+		t.Errorf("a third publication's reservation answered %+v, want it limited", reservation)
+	}
+}
+
 // A settle whose instance the record does not hold open refunds nothing and writes nothing: at one
 // message a minute and a burst of 2, the settle as refused of an open reservation's publication
 // under another instance, and of a publication never reserved, each answer no refund and leave
