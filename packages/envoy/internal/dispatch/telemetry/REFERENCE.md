@@ -71,6 +71,20 @@ Each migration the store has applied, written by Dispatch's migration runner.
 | `applied_checksum` | `String` | The SHA-256 of the text the runner applied. |
 | `applied_at` | `DateTime64(3, 'UTC')` | When the runner recorded it. |
 
+### events.code_repositories
+
+The repository list for code-survival measurements.
+A deployment loads the whole list with one version; the job reads only the highest version through the deployment's `events.code_repository_list` view.
+The table can name private projects and repositories, so `legion_dispatch_reader` alone reads it: `legion_reader` cannot, and no `_public` view of it exists.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `version` | `UInt32` | The version of the complete list. |
+| `project` | `LowCardinality(String)` | The project that lists the repository. |
+| `repository` | `String` | The repository's current `owner/name` on GitHub. |
+| `former_names` | `Array(String)` | Earlier `owner/name` values to match in stored GitHub messages. |
+| `start_at` | `DateTime64(3, 'UTC')` | Measure pull requests merged after this time. |
+
 ### events.bus
 
 Each message the reader inserted, as it arrived: a message the bus delivered twice is two rows. Every table the migration makes sets `replicated_deduplication_window = 0`, so no Replicated block dedup drops a delivery; the typed tables count each event once by their keys. `events.legion_schema_versions`, which the runner makes, keeps the block dedup on purpose: its rows are the runner's record, one insert of each version under its key, read with `FINAL`, so no count rests on how many of its inserts were kept.
@@ -843,7 +857,7 @@ The holds: one row for each program and `hold_id` of the messages' `holds_set`, 
 
 ## Each issue's timeline
 
-Migration `20261222010854_issue_timeline` makes the views below: each issue's life, its stage visits, the waits between them, its open time cut into the segments of its work, its events in order, and the figures of one project's issue types over a window.
+Migration `20261222030000_issue_timeline` makes the views below: each issue's life, its stage visits, the waits between them, its open time cut into the segments of its work, its events in order, and the figures of one project's issue types over a window.
 
 The per-issue views (`issue_lives`, `issue_state_spans`, `issue_pull_requests`, `person_waits`, `stage_visits`, `issue_intervals`, `issue_events`) are plain views, live at each read.
 Name the issues in the query's `WHERE`, by `project` and `issue_key` (`WHERE project = 'ACME' AND issue_key = 'ACME-12'`, or `issue_key LIKE 'ACME-%'`): ClickHouse moves that filter into each table the view reads, which it then reads by its sort key.
