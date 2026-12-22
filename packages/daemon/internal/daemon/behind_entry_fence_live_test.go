@@ -29,12 +29,10 @@
 //
 // The forward entry of step 2 is raised on the path the daemon has for it: the tester asks for the
 // work back with its own backward move to implementing and ends its turn, and the implementer
-// pushes a head of its own and completes, which hands testing out again. The tester's first turn
-// cannot still be running then, because the daemon sends no role a task that adopts the issue's
-// working copy while another role of the issue is in a turn (supervise's sendPending), so the
-// implementer's task waits for that turn to end; the tester's completions come instead from a
-// turn of its own, begun while the implementer works and so before the new entry's task could
-// reach it. Neither a CI red nor a conflict with the base serves here, since neither moves an
+// pushes a head of its own and completes, which hands testing out again. The tester's
+// completions come from a turn of its own, begun while the implementer works and so before the
+// new entry's task could reach it. Neither a CI red nor a conflict with the base serves here,
+// since neither moves an
 // issue: the daemon judges no check, so the proof publishes no settlement, and for a head that
 // conflicts with its base the daemon makes no move at all: the issue keeps its phase, and no merge
 // forward is asked during the tester's or the reviewer's round. The move back into testing is the
@@ -218,9 +216,7 @@ func (r *behindEntryFenceLive) testerWorksItsEntry() {
 }
 
 // Step 2. The tester asks for the work back with its own backward move to implementing, from the
-// turn it is in, and ends that turn: the daemon sends no role a task that adopts the issue's
-// working copy while another role of the issue is in a turn (supervise's sendPending), so the
-// implementer's task waits for it. The implementer is prompted, and while it works the tester
+// turn it is in, and ends that turn. The implementer is prompted, and while it works the tester
 // begins a turn of its own, as an agent that goes on working does, before any task of a later
 // entry has reached it. The implementer pushes a head of its own and completes there, which moves
 // the issue forward into testing and raises the tester's second entry, at the head the implementer
@@ -237,7 +233,7 @@ func (r *behindEntryFenceLive) testingIsEnteredAgain() {
 	r.test.endTurn()
 	r.note("the tester's turn on entry %d's task ended", r.served)
 	fix := r.imp.takeTask("Phase: implementing")
-	r.note("read back: the implementer was prompted its implementing task once the tester's turn ended (%s)", firstLine(fix.Message))
+	r.note("read back: the implementer was prompted its implementing task (%s)", firstLine(fix.Message))
 	r.test.startTurn("")
 	r.note("the tester began a turn of its own while the implementer works")
 	r.push(behindFenceFirstHead, behindFenceSecondHead, "fix the fault the tests showed")
