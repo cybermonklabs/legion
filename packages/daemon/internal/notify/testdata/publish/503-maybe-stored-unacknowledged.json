@@ -1,8 +1,8 @@
 {
   "answer": "503-maybe-stored-unacknowledged",
-  "listener": "6003f0605f51a849acda42670bdeb608aff39fd0",
-  "base": "6003f0605f51a849acda42670bdeb608aff39fd0",
-  "command": "capture.sh 6003f0605f51a849acda42670bdeb608aff39fd0 503-maybe-stored-unacknowledged",
+  "listener": "e5375e6a912fe64418c26a4eb388bb0b069423e1",
+  "base": "e5375e6a912fe64418c26a4eb388bb0b069423e1",
+  "command": "capture.sh e5375e6a912fe64418c26a4eb388bb0b069423e1 503-maybe-stored-unacknowledged",
   "run": "job/<capture-job>",
   "request": {
     "method": "POST",
@@ -25,10 +25,10 @@
   "response": {
     "status": 503,
     "headers": {
-      "Content-Length": "201",
+      "Content-Length": "467",
       "Content-Type": "application/json",
       "Retry-After": "1"
     },
-    "body": "{\"code\":\"maybe_stored\",\"error\":\"envoy: the message bus did not answer: the stream did not acknowledge the publish, so it may hold the message: bus: the stream did not acknowledge storing the forward\"}\n"
+    "body": "{\"code\":\"maybe_stored\",\"error\":\"envoy: the message bus did not answer: the stream did not acknowledge the publish, so it may hold the message: role legion-acme-acme-9001-architect: event c614dd585ba072c8349645fb5e5d1293 may be stored for its holder ses_capture_holder: a forward went out within 4s and the stream did not acknowledge it: the stream did not acknowledge the publish, so it may hold the message: bus: the stream did not acknowledge storing the forward\"}\n"
   }
 }

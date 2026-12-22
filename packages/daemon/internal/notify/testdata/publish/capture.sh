@@ -19,7 +19,7 @@
 #
 #   capture.sh 1917c68c619e8ead89046ff83011df4e392d5810
 #   capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout
-#   capture.sh 6003f0605f51a849acda42670bdeb608aff39fd0 503-maybe-stored-unacknowledged
+#   capture.sh e5375e6a912fe64418c26a4eb388bb0b069423e1 503-maybe-stored-unacknowledged
 #
 # It is heavy work: it compiles the listener and runs up to five NATS servers and two listeners at
 # once, so it runs in a build Job or a CI step, never in an issue pod. It needs go, git, curl,

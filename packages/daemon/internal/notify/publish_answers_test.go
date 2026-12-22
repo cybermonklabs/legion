@@ -47,7 +47,7 @@ const capturedListenerRevisionVariable = "LEGION_TEST_PUBLISH_LISTENER_REVISION"
 // holder's receipt and which Publish still reads (the 504 with ReasonReceiptTimeout).
 const (
 	capturedListener               = "1917c68c619e8ead89046ff83011df4e392d5810"
-	capturedUnacknowledgedListener = "6003f0605f51a849acda42670bdeb608aff39fd0"
+	capturedUnacknowledgedListener = "e5375e6a912fe64418c26a4eb388bb0b069423e1"
 	capturedReceiptListener        = "d05a4bb416e691aafc56df0016894fd367116e2a"
 )
 

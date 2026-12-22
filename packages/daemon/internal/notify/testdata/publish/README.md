@@ -7,7 +7,7 @@ publish request, saved beside the request that drew it. The requests carry
 
 The fixtures come from live listeners: every answer the listener at
 `1917c68c619e8ead89046ff83011df4e392d5810` gives that request, the `503` `maybe_stored` of a later
-listener at `6003f0605f51a849acda42670bdeb608aff39fd0` to a send whose window ends after a
+listener at `e5375e6a912fe64418c26a4eb388bb0b069423e1` to a send whose window ends after a
 forward the stream left unanswered, which the first listener answers with the `504`, and the
 `receipt_timeout` 504 of the older listener at `d05a4bb416e691aafc56df0016894fd367116e2a`, which
 waited for its holder's
@@ -92,7 +92,7 @@ own issue, so its own role: `ACME-9001` is the role a live holder holds.
 | `500-claim-unreadable` | `nats kv put envoy_roles <role> '{}'`: a claim that names no holder. |
 | `503-bus-unanswered` | The NATS server stopped under the listener after `/v1` opened. |
 | `503-maybe-stored-in-process` | Three NATS servers. The listener is connected to `n1` alone; its stream is held in three copies led by `n1`, and each of its buckets in one copy on `n1` (a bucket elsewhere is raised to three copies, led by `n1`, and lowered to one, which keeps the leader), since a bucket's direct get may be answered by any copy. `n2` and `n3` are stopped (`SIGSTOP`) for the send: the first forward waits out its 2 s with no answer, and the next is refused as in process under the same `Nats-Msg-Id` until the 4 s window ends. |
-| `503-maybe-stored-unacknowledged` | The listener at `6003f0605f51a849acda42670bdeb608aff39fd0`, its stream set to acknowledge no publish (`no_ack`, through the JetStream API) for the send: the stream stores each forward to the live holder and sends no answer, so each forward waits out its 2 s unanswered until the 4 s window ends. `no_ack` is set back after it. |
+| `503-maybe-stored-unacknowledged` | The listener at `e5375e6a912fe64418c26a4eb388bb0b069423e1`, its stream set to acknowledge no publish (`no_ack`, through the JetStream API) for the send: the stream stores each forward to the live holder and sends no answer, so each forward waits out its 2 s unanswered until the 4 s window ends. `no_ack` is set back after it. |
 | `503-stored-copy-unreadable` | A publish stored for the holder, its stored message removed (`nats stream rmm`), and the same key again: the listener's record of that forward names the removed copy. |
 | `503-stored-copy-unreadable-maybe-stored` | A publish stored for holder B and its stored message removed, the role then claimed by holder A, and the listener started again, which keeps no record of the forward to B. The stream is filled to its `ENVOY_STREAM_MAX_BYTES`, and the same key sent: each forward to A fails with no refusal, the stream being full. A second into the send, B's claim record is written back with `nats kv put` (the listener's own claim route refuses a takeover while the stream is full, since it first stores a takeover record there), and the forward to B meets the stream's duplicate verdict, which names the removed copy. |
 | `504-delivery-failed` | A stream at its `ENVOY_STREAM_MAX_BYTES` (1 MiB), filled with `nats pub`: every forward is refused as full until the 4 s window ends. |
@@ -128,7 +128,7 @@ Give each command a separate `CAPTURE_WORK` beneath it so the native logs are co
 ```sh
 export CAPTURE_RUN='job/<capture-job>' CAPTURE_OUT=/path/to/collected/publish-capture
 CAPTURE_WORK="$CAPTURE_OUT/confirming" packages/daemon/internal/notify/testdata/publish/capture.sh 1917c68c619e8ead89046ff83011df4e392d5810
-CAPTURE_WORK="$CAPTURE_OUT/unacknowledged" packages/daemon/internal/notify/testdata/publish/capture.sh 6003f0605f51a849acda42670bdeb608aff39fd0 503-maybe-stored-unacknowledged
+CAPTURE_WORK="$CAPTURE_OUT/unacknowledged" packages/daemon/internal/notify/testdata/publish/capture.sh e5375e6a912fe64418c26a4eb388bb0b069423e1 503-maybe-stored-unacknowledged
 CAPTURE_WORK="$CAPTURE_OUT/receipt" packages/daemon/internal/notify/testdata/publish/capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout
 cp "$CAPTURE_OUT"/*.json "$CAPTURE_OUT"/*.request.json.gz packages/daemon/internal/notify/testdata/publish/
 ```
@@ -139,7 +139,7 @@ but `503-maybe-stored-unacknowledged` and `504-receipt-timeout`. It builds
 `packages/envoy/cmd/listener` at that commit in a worktree of its own, and in the same worktree
 that commit's `fixturebuckets` where its tree holds one (below), `nats-server` at the version that
 commit's `packages/envoy/go.mod` requires (v2.15.1 for the listeners at `1917c68c` and `d05a4bb4`,
-v2.15.4 for the one at `6003f060`), and, at the checkout's own commit, the capture program and the
+v2.15.4 for the one at `e5375e6a`), and, at the checkout's own commit, the capture program and the
 notify package's test binary (`go test -c`); it fetches natscli v0.5.2, the `natscli` row of
 `.github/ci-tools.yaml`, with
 `.github/scripts/fetch-ci-tool.sh`. Every listener and NATS server it starts listens on loopback
@@ -168,7 +168,7 @@ failed provisioning stops the run with that output, in which the command names t
 host and port alone. A commit whose tree holds no `fixturebuckets`, such as the listeners at
 `1917c68c` and `d05a4bb4`, built a listener that creates its own buckets: the script builds no such
 command for it and starts its listeners on bare servers, as when their fixtures were captured; the
-listener at `6003f060` holds one. It never builds the command
+listener at `e5375e6a` holds one. It never builds the command
 from the checkout for another commit's listener. A commit whose `fixturebuckets` cannot read
 `FIXTUREBUCKETS_URL`, and answers with its usage (`usage: fixturebuckets -url ...`) where the
 variable is set, stops the run at its first provisioning with a message that says so, its output
