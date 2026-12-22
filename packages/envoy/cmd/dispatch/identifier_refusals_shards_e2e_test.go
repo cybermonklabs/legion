@@ -3,16 +3,21 @@
 package main
 
 import (
+	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -263,6 +268,9 @@ type identifierShardRecord struct {
 	// WrapperVerdict is "pass" only where the wrapper's own checks of the run passed: the wrapper
 	// writes it after the test, and a record without it is a failed shard.
 	WrapperVerdict string `json:"wrapper_verdict,omitempty"`
+	// DifferenceInventorySummarySHA256 is the digest of the summary.json the run's difference
+	// inventory wrote, so the union takes no other run's inventory at the same commits for it.
+	DifferenceInventorySummarySHA256 string `json:"difference_inventory_summary_sha256,omitempty"`
 }
 
 // identifierManifestFields flattens the wrapper's manifest.json into one value per dotted path. A
@@ -370,6 +378,14 @@ func writeIdentifierShardRecord(t *testing.T, in identifierRefusalsInputs, inven
 		rec.StaticFailures = rule.staticFailures()
 		rec.Required = rule.required
 		rec.Routes = rule.routes
+	}
+	if inv, _ := identifierInventoryGlobal(); inv != nil {
+		raw, err := os.ReadFile(filepath.Join(inv.dir, idRefInventorySummaryFile))
+		if err != nil {
+			t.Errorf("shard record: difference inventory summary: %v", err)
+			return
+		}
+		rec.DifferenceInventorySummarySHA256 = sha256HexString(string(raw))
 	}
 	rec.RequiredSHA256 = identifierShardUnitsSHA256(rec.Required)
 	pRows := map[string]string{}
@@ -520,6 +536,265 @@ func identifierShardEvidenceLeaks(records []identifierShardRecordFile) (report, 
 		}
 	}
 	return report, problems
+}
+
+// identifierShardInventoryDir is the directory beside a shard's record where the wrapper copies the
+// run's difference inventory.
+const identifierShardInventoryDir = "difference-inventory"
+
+type identifierShardInventory struct {
+	summary       identifierInventorySummary
+	summarySHA256 string
+	differences   []identifierDifferenceRecord
+	comparisons   []identifierComparisonRecord
+	cases         []identifierInventoryCaseRecord
+}
+
+// readIdentifierShardInventory reads the difference inventory in dir: its summary, and each JSONL
+// file whole, which must be the file the summary names by its digest, so a copy cut short, grown or
+// changed after the run wrote its summary is no inventory of that run.
+func readIdentifierShardInventory(dir string) (identifierShardInventory, error) {
+	var inv identifierShardInventory
+	raw, err := os.ReadFile(filepath.Join(dir, idRefInventorySummaryFile))
+	if err != nil {
+		return inv, err
+	}
+	inv.summarySHA256 = sha256HexString(string(raw))
+	if err := json.Unmarshal(raw, &inv.summary); err != nil {
+		return inv, fmt.Errorf("decode %s: %w", idRefInventorySummaryFile, err)
+	}
+	if err := readIdentifierInventoryRecords(dir, idRefInventoryDifferencesFile, inv.summary.Files, &inv.differences); err != nil {
+		return inv, err
+	}
+	if err := readIdentifierInventoryRecords(dir, idRefInventoryComparisonsFile, inv.summary.Files, &inv.comparisons); err != nil {
+		return inv, err
+	}
+	err = readIdentifierInventoryRecords(dir, idRefInventoryCasesFile, inv.summary.Files, &inv.cases)
+	return inv, err
+}
+
+func readIdentifierInventoryRecords[T any](dir, name string, digests map[string]string, out *[]T) error {
+	f, err := os.Open(filepath.Join(dir, name))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	sum := sha256.New()
+	dec := json.NewDecoder(io.TeeReader(f, sum))
+	for n := 1; ; n++ {
+		var rec T
+		err := dec.Decode(&rec)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("%s record %d: %w", name, n, err)
+		}
+		*out = append(*out, rec)
+	}
+	if got := hex.EncodeToString(sum.Sum(nil)); got != digests[name] {
+		return fmt.Errorf("%s has sha256 %s, and %s names %q", name, got, idRefInventorySummaryFile, digests[name])
+	}
+	return nil
+}
+
+// identifierCollectFailingReasons are the not-compared reasons of a case record whose case fails
+// outside collect mode, each with where it fails. Every other reason the inventory records names a
+// case that passes in either mode: no-w-to-b-comparison-in-case, unreachable-entry, no-b-in-mode,
+// w-route-absent, shadowed-by-entry and unreachable-for-credential name a comparison the case makes
+// no attempt at by design; w-to-b-comparisons-compared-no-area leaves each difference its
+// comparisons found to differences.jsonl; ran-only-in-warning-build is recorded in collect mode
+// alone, and outside it no check reads those forms.
+var identifierCollectFailingReasons = map[string]string{
+	"w-answer-not-observed":                    "compareWarningAnswer fails the case, since its comparison with W's stored answer cannot run",
+	"did-not-run":                              "inventory/every-entry-ran fails each required form that did not run",
+	"not-built-at-head":                        "inventory/every-entry-ran fails each static finding",
+	idRefInventoryFailedBeforeComparisonReason: "the case failed",
+	"skipped":                                  "the wrapper fails a run with a skipped case",
+}
+
+// identifierShardInventories is the union's gate on a collect census. In collect mode each
+// comparison with W's stored answer (refusal-build, reads, reply-controls,
+// keyed/legacy-refusal-replay, keyed/w-created-replays) records its W-to-B differences in
+// differences.jsonl and counts its W-to-H differences in cases.jsonl in place of failing its case,
+// and a refusal-build form with no W answer is recorded as not compared, so the shard passes with
+// them; an R4 case's W-to-B differences are recorded too, and still fail it. Once any record's
+// manifest names a difference inventory, every shard must keep its whole inventory beside its
+// record (readIdentifierShardInventory), whose summary.json is the one its record names by digest
+// and whose run is the record's mode, H commit, tested main and W commit: a shard that recorded
+// nothing must not pass for one that found no difference. Each group of W-to-B difference records
+// fails the union, and so does each case family's W-to-H count and each case recorded for a reason
+// in identifierCollectFailingReasons. A difference a rule explained is no record, only a compat
+// binding of its comparison that names the rule's entry. coverage counts the records read and, for
+// each list entry, the comparisons whose bindings name it; it is "", and the gate adds no problem,
+// for a census with no inventory.
+func identifierShardInventories(records []identifierShardRecordFile) (coverage string, report, problems []string) {
+	named := func(r identifierShardRecord) bool {
+		v := r.Manifest["difference_inventory"]
+		return v != "" && v != "null"
+	}
+	var ordered []identifierShardRecordFile
+	var collecting []string
+	for _, s := range identifierShards {
+		for _, f := range records {
+			if f.record.Shard == s {
+				ordered = append(ordered, f)
+				if named(f.record) {
+					collecting = append(collecting, s)
+				}
+			}
+		}
+	}
+	if len(collecting) == 0 {
+		return "", nil, nil
+	}
+
+	// A W-to-B group is keyed as the inventory's own difference groups are (groupLocked); a W-to-H
+	// group by its cases' family alone.
+	type groupKey struct {
+		family, comparator, area, kind, location, detail string
+		left, right                                      identifierInventorySideShape
+	}
+	type group struct {
+		count                 int
+		cases                 map[string]bool
+		firstCase, firstShard string
+	}
+	add := func(groups map[groupKey]*group, k groupKey, n int, caseID, shard string) {
+		g := groups[k]
+		if g == nil {
+			g = &group{cases: map[string]bool{}, firstCase: caseID, firstShard: shard}
+			groups[k] = g
+		}
+		g.count += n
+		g.cases[caseID] = true
+	}
+	wToB, wToH := map[groupKey]*group{}, map[groupKey]*group{}
+	modes := []identifierComparisonMode{compareWToB, compareWToH}
+	explained := map[string]*[2]int{}
+	for _, e := range identifierWToBList {
+		explained[e.ID] = &[2]int{}
+	}
+	var comparisons, differences, unlisted [2]int
+	var notCompared []string
+	read := 0
+	for _, f := range ordered {
+		r := f.record
+		if !named(r) {
+			problems = append(problems, fmt.Sprintf("shard %s (%s) ran without the difference inventory, and shards %s ran with it: the union reads every shard's inventory", r.Shard, f.path, strings.Join(collecting, ", ")))
+			continue
+		}
+		dir := filepath.Join(filepath.Dir(f.path), identifierShardInventoryDir)
+		inv, err := readIdentifierShardInventory(dir)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("shard %s keeps no whole difference inventory in %s: %v; a shard whose inventory the union cannot read could hide a difference", r.Shard, dir, err))
+			continue
+		}
+		head := r.Manifest["roles.H_or_P.commit"]
+		if head == "null" {
+			head = ""
+		}
+		another := false
+		if r.DifferenceInventorySummarySHA256 != inv.summarySHA256 {
+			problems = append(problems, fmt.Sprintf("shard %s's record names difference inventory summary sha256 %q, and %s in %s has %s: it is another run's inventory", r.Shard, r.DifferenceInventorySummarySHA256, idRefInventorySummaryFile, dir, inv.summarySHA256))
+			another = true
+		}
+		for _, c := range []struct{ field, want string }{{"mode", r.Mode}, {"head_commit", head}, {"base_commit", r.TestedMain}, {"warning_commit", r.WarningCommit}} {
+			if got := inv.summary.Run[c.field]; got != c.want {
+				problems = append(problems, fmt.Sprintf("shard %s's difference inventory in %s was recorded for %s %q, and the shard's run had %q: it is another run's inventory", r.Shard, dir, c.field, got, c.want))
+				another = true
+			}
+		}
+		if another {
+			continue
+		}
+		read++
+		ownComparisons, ownDifferences := comparisons, differences
+		for _, c := range inv.comparisons {
+			i := slices.Index(modes, c.Mode)
+			if i < 0 || c.Control {
+				continue
+			}
+			comparisons[i]++
+			seen, outside := map[string]bool{}, false
+			for _, b := range c.Bindings {
+				if b.Kind != "compat" && b.Kind != "compat-pattern" {
+					continue
+				}
+				entry, _, _ := strings.Cut(b.Source, ":")
+				entry, _, _ = strings.Cut(entry, " ")
+				if explained[entry] == nil {
+					outside = true
+				} else if !seen[entry] {
+					seen[entry] = true
+					explained[entry][i]++
+				}
+			}
+			if outside {
+				unlisted[i]++
+			}
+		}
+		for _, d := range inv.differences {
+			if d.Mode != compareWToB {
+				continue
+			}
+			differences[0]++
+			add(wToB, groupKey{
+				comparator: d.Comparator, area: d.Area, kind: d.Kind, location: d.LocationGroup, detail: d.Detail,
+				left:  identifierInventorySideShape{Role: d.Left.Role, Observed: d.Left.Observed, Present: d.Left.Present, Type: d.Left.Type, Class: d.Left.Class},
+				right: identifierInventorySideShape{Role: d.Right.Role, Observed: d.Right.Observed, Present: d.Right.Present, Type: d.Right.Type, Class: d.Right.Class},
+			}, 1, d.CaseID, r.Shard)
+		}
+		for _, c := range inv.cases {
+			family := identifierInventoryFamily(c.CaseID)
+			if m := c.Modes[compareWToH]; m != nil && m.Differences > 0 {
+				differences[1] += m.Differences
+				add(wToH, groupKey{family: family}, m.Differences, c.CaseID, r.Shard)
+			}
+			if why, fails := identifierCollectFailingReasons[c.Reason]; fails && c.Status == "not-compared" {
+				notCompared = append(notCompared, fmt.Sprintf("case %s (family %s, shard %s) was recorded not compared for %s (%s), and outside collect mode %s", c.CaseID, family, r.Shard, c.Reason, c.Detail, why))
+			}
+		}
+		report = append(report, fmt.Sprintf("shard %s: read its difference inventory in %s: %d W-to-B comparisons with %d unexplained difference records, %d W-to-H comparisons with %d unexplained differences",
+			r.Shard, dir, comparisons[0]-ownComparisons[0], differences[0]-ownDifferences[0], comparisons[1]-ownComparisons[1], differences[1]-ownDifferences[1]))
+	}
+
+	sorted := func(groups map[groupKey]*group) []groupKey {
+		return slices.SortedFunc(maps.Keys(groups), func(a, b groupKey) int {
+			if c := groups[b].count - groups[a].count; c != 0 {
+				return c
+			}
+			return strings.Compare(fmt.Sprint(a), fmt.Sprint(b))
+		})
+	}
+	shape := func(s identifierInventorySideShape) string {
+		observed, present := "unobserved", "absent"
+		if s.Observed {
+			observed = "observed"
+		}
+		if s.Present {
+			present = "present"
+		}
+		return fmt.Sprintf("%s=%s/%s,%s,%s", cmp.Or(s.Role, "-"), cmp.Or(s.Class, "-"), cmp.Or(s.Type, "-"), observed, present)
+	}
+	for _, k := range sorted(wToB) {
+		g := wToB[k]
+		problems = append(problems, fmt.Sprintf("unexplained W-to-B difference group: %d records in %d cases, area=%s location_group=%s kind=%s detail=%q comparator=%s %s %s; first case %s (shard %s); no rule of %s explains it",
+			g.count, len(g.cases), k.area, k.location, k.kind, k.detail, k.comparator, shape(k.left), shape(k.right), g.firstCase, g.firstShard, wToBCompatibilityListVersion))
+	}
+	for _, k := range sorted(wToH) {
+		g := wToH[k]
+		problems = append(problems, fmt.Sprintf("unexplained W-to-H differences of family %s: %d in %d cases (the inventory counts them by case and records none by area or location); first case %s (shard %s); no rule of %s explains them",
+			k.family, g.count, len(g.cases), g.firstCase, g.firstShard, wToBCompatibilityListVersion))
+	}
+	problems = append(problems, notCompared...)
+	entries := make([]string, 0, len(identifierWToBList))
+	for _, e := range identifierWToBList {
+		entries = append(entries, fmt.Sprintf("%s=%d/%d", e.ID, explained[e.ID][0], explained[e.ID][1]))
+	}
+	coverage = fmt.Sprintf("difference inventories of %d shards: %d W-to-B comparisons with %d unexplained difference records, %d W-to-H comparisons with %d unexplained differences; W-to-B/W-to-H comparisons whose bindings name each list entry: %s; with a compat binding of no list entry: %d/%d",
+		read, comparisons[0], differences[0], comparisons[1], differences[1], strings.Join(entries, " "), unlisted[0], unlisted[1])
+	return coverage, report, problems
 }
 
 // identifierShardUnion is the union check: exactly one passed record per shard and no other; one
@@ -710,10 +985,35 @@ func identifierShardUnitKeys(units []identifierShardUnit) []string {
 	return keys
 }
 
+// identifierShardUnionCheck is the union over the shard records under dirs at head: its report
+// lines and problems (identifierShardUnion, identifierShardEvidenceLeaks and
+// identifierShardInventories), the inventories' coverage, and, where there is no problem, its
+// verdict line, which ends with that coverage in a collect census. The wrapper's PASS line takes the
+// coverage from the verdict line at the head the union runs at.
+func identifierShardUnionCheck(dirs []string, head string) (report, problems []string, coverage, verdict string) {
+	records, problems := loadIdentifierShardRecords(dirs)
+	unionReport, unionProblems := identifierShardUnion(records, head)
+	evidenceReport, evidenceProblems := identifierShardEvidenceLeaks(records)
+	coverage, inventoryReport, inventoryProblems := identifierShardInventories(records)
+	report = slices.Concat(unionReport, evidenceReport, inventoryReport)
+	problems = slices.Concat(problems, unionProblems, evidenceProblems, inventoryProblems)
+	if len(problems) != 0 {
+		return report, problems, coverage, ""
+	}
+	verdict = fmt.Sprintf("every one of %d shards passed at head %s, each unit inventory/every-entry-ran requires ran in exactly one of them, and no shard's public evidence holds a protected token", len(records), head)
+	if coverage != "" {
+		verdict += "; no shard recorded a W-to-B or W-to-H difference no list rule explains, or a case not compared for a reason that fails it outside collect mode; " + coverage
+	}
+	return report, problems, coverage, verdict
+}
+
 // TestIdentifierRefusalsShardUnion runs no stack: the wrapper's IDENTIFIER_REFUSALS_UNION mode
 // gives it the directories that hold every shard's record and the commit it runs at. It also scans
 // every shard's public evidence for every shard's protected tokens (identifierShardEvidenceLeaks),
-// which only the union can do: a shard's go-test.log and record are whole only after its run.
+// which only the union can do: a shard's go-test.log and record are whole only after its run. In a
+// collect census it fails on every difference the shards recorded in place of failing on it, and
+// on every case recorded not compared for a reason that fails it outside collect mode
+// (identifierShardInventories); its verdict line counts what it read.
 func TestIdentifierRefusalsShardUnion(t *testing.T) {
 	dirs := filepath.SplitList(os.Getenv(idRefUnionDirsEnv))
 	head := strings.TrimSpace(os.Getenv(idRefUnionHeadEnv))
@@ -723,19 +1023,20 @@ func TestIdentifierRefusalsShardUnion(t *testing.T) {
 	if !idRefFullCommitRe.MatchString(head) {
 		t.Fatalf("%s=%q must be the full commit the union runs at", idRefUnionHeadEnv, head)
 	}
-	records, problems := loadIdentifierShardRecords(dirs)
-	report, unionProblems := identifierShardUnion(records, head)
-	evidenceReport, evidenceProblems := identifierShardEvidenceLeaks(records)
-	for _, line := range append(report, evidenceReport...) {
+	report, problems, coverage, verdict := identifierShardUnionCheck(dirs, head)
+	for _, line := range report {
 		t.Log(line)
 	}
-	problems = append(append(problems, unionProblems...), evidenceProblems...)
 	for _, p := range problems {
 		t.Error(p)
 	}
-	if len(problems) == 0 {
-		t.Logf("every one of %d shards passed at head %s, each unit inventory/every-entry-ran requires ran in exactly one of them, and no shard's public evidence holds a protected token", len(records), head)
+	if len(problems) != 0 {
+		if coverage != "" {
+			t.Log(coverage)
+		}
+		return
 	}
+	t.Log(verdict)
 }
 
 // TestIdentifierRefusalsShardAssignment holds the shard rules to the registry and inventory this
@@ -1034,7 +1335,13 @@ func identifierShardMixedEntriesHold(t *testing.T) {
 // writes itself: a whole passing set, whose shards differ in what each Job stamps, then the set
 // with one fault each. It drives the union's evidence scan over shard directories it writes: one
 // shard's public log holding a token only another shard protected, and a shard that keeps no
-// token file. It runs no stack.
+// token file. It drives the union's inventory gate over a collect census it writes: inventories
+// whose differences list rules explained and whose cases are not compared for reasons that pass
+// outside collect mode, which pass, are counted by entry and pass the union's own test, then one
+// fault each: W-to-B records differing in one key field each, W-to-H counts of two families, a case
+// not compared for each reason that fails outside collect mode, and a shard whose inventory is
+// missing, cut, grown, changed, undecodable, of another run or not recorded at all. It runs no
+// stack.
 func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 	const (
 		head       = "1111111111111111111111111111111111111111"
@@ -1276,6 +1583,343 @@ func TestIdentifierRefusalsShardUnionNamesEachFault(t *testing.T) {
 			return strings.Contains(p, "shard r01-post") && strings.Contains(p, "keeps no readable "+identifierProtectedTokensName)
 		}) {
 			t.Errorf("a shard keeping no token file passed the evidence scan; problems: %v", problems)
+		}
+	})
+
+	t.Run("difference inventories", func(t *testing.T) {
+		const explainedCase = "TestIdentifierRefusalsLive/refusal-build/r01-post-api-v1-things-title/lf"
+		// inventory is one shard's difference inventory as its run writes it, beside its record unless
+		// keep is false. before changes its JSONL files before the summary takes their digests, after
+		// once it has; recordedSummary, where set, is the summary the record names by digest in place
+		// of the one written.
+		type inventory struct {
+			keep            bool
+			run             map[string]string
+			differences     []identifierDifferenceRecord
+			comparisons     []identifierComparisonRecord
+			cases           []identifierInventoryCaseRecord
+			before, after   func(files map[string][]byte)
+			recordedSummary string
+		}
+		// write writes inv into dir and answers the digest of the summary.json it wrote.
+		write := func(t *testing.T, dir string, inv inventory) string {
+			files := map[string][]byte{idRefInventoryDifferencesFile: nil, idRefInventoryComparisonsFile: nil, idRefInventoryCasesFile: nil}
+			add := func(name string, v any) {
+				line, err := json.Marshal(v)
+				if err != nil {
+					t.Fatal(err)
+				}
+				files[name] = append(append(files[name], line...), '\n')
+			}
+			for _, d := range inv.differences {
+				add(idRefInventoryDifferencesFile, d)
+			}
+			for _, c := range inv.comparisons {
+				add(idRefInventoryComparisonsFile, c)
+			}
+			for _, c := range inv.cases {
+				add(idRefInventoryCasesFile, c)
+			}
+			if inv.before != nil {
+				inv.before(files)
+			}
+			sum := identifierInventorySummary{Record: "summary", CompatList: wToBCompatibilityListVersion, Run: inv.run, Files: map[string]string{}}
+			for name, data := range files {
+				sum.Files[name] = sha256HexString(string(data))
+			}
+			raw, err := json.Marshal(sum)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if inv.after != nil {
+				inv.after(files)
+			}
+			files[idRefInventorySummaryFile] = raw
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for name, data := range files {
+				if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return sha256HexString(string(raw))
+		}
+		// passingReasons are the not-compared reasons whose cases pass outside collect mode too.
+		passingReasons := []string{idRefInventoryNoWToBReason, idRefInventoryNoAreaReason, "unreachable-entry", "no-b-in-mode", "ran-only-in-warning-build", "w-route-absent", "shadowed-by-entry", "unreachable-for-credential"}
+		// census writes under root a collect census's records, each with an empty protected-token
+		// file, and each shard's inventory in its own directory: a W-to-B comparison two WB-1 bindings
+		// explained, a W-to-H comparison a WB-12a pattern explained, a comparator control, a B-to-H
+		// notification record and a case of each of passingReasons, then edit's changes.
+		census := func(t *testing.T, root string, edit func(r *identifierShardRecord, inv *inventory)) []identifierShardRecordFile {
+			var out []identifierShardRecordFile
+			for _, f := range records(nil) {
+				r := f.record
+				r.Manifest["difference_inventory"] = "/work/evidence/" + identifierShardInventoryDir
+				inv := inventory{
+					keep: true,
+					run:  map[string]string{"mode": r.Mode, "head_commit": r.Manifest["roles.H_or_P.commit"], "base_commit": r.TestedMain, "warning_commit": r.WarningCommit, "non_proof_dev_selector": ""},
+					comparisons: []identifierComparisonRecord{
+						{Record: "comparison", CaseID: explainedCase, Mode: compareWToB, Comparison: 1, Comparator: "answers", Bindings: []identifierInventoryBinding{
+							{Kind: "compat", Source: "WB-1", Path: "$.write_recipients"}, {Kind: "compat", Source: "WB-1:stored", Path: "write_recipients"}, {Kind: "id", Source: "things.id", Path: "$.id"},
+						}},
+						{Record: "comparison", CaseID: explainedCase, Mode: compareWToH, Comparison: 1, Comparator: "answers", Bindings: []identifierInventoryBinding{
+							{Kind: "compat-pattern", Source: "WB-12a kept-role", Path: "$.write_recipients"},
+						}},
+						{Record: "comparison", CaseID: explainedCase, Mode: compareWToB, Comparison: 1, Control: true, Comparator: "r4-observations", Bindings: []identifierInventoryBinding{{Kind: "compat", Source: "WB-2", Path: "$"}}},
+						{Record: "comparison", CaseID: explainedCase, Mode: compareBToH, Comparison: 1, Comparator: "answers"},
+					},
+					differences: []identifierDifferenceRecord{{
+						Record: "difference", Mode: compareBToH, CaseID: explainedCase, Comparison: 1, Comparator: "answers", Area: "effect", Kind: "effect-call",
+						Location: "effect:nats-calls-left[1]", LocationGroup: "effect:nats-calls-left[*]", Detail: "call pairs with no call of the other side",
+						Left: identifierInventorySide{Role: "B", Observed: true, Present: true, Type: "object", Class: idRefInventoryClassStructure}, Right: identifierInventorySide{Role: "H", Observed: true},
+					}},
+					cases: []identifierInventoryCaseRecord{{
+						Record: "case", CaseID: explainedCase, Status: "compared", Comparisons: 1, ComparedAreas: []string{"body", "headers", "status"},
+						Modes: map[identifierComparisonMode]*identifierInventoryModeRecord{compareWToH: {Comparisons: 1}, compareBToH: {Comparisons: 1, Differences: 1}},
+					}},
+				}
+				for _, reason := range passingReasons {
+					inv.cases = append(inv.cases, identifierInventoryCaseRecord{Record: "case", CaseID: "TestIdentifierRefusalsLive/refusal-build/" + reason, Status: "not-compared", Reason: reason})
+				}
+				if edit != nil {
+					edit(&r, &inv)
+				}
+				dir := filepath.Join(root, r.Shard)
+				if inv.keep {
+					r.DifferenceInventorySummarySHA256 = write(t, filepath.Join(dir, identifierShardInventoryDir), inv)
+					if inv.recordedSummary != "" {
+						r.DifferenceInventorySummarySHA256 = sha256HexString(inv.recordedSummary)
+					}
+				}
+				data, err := json.Marshal(r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, identifierShardRecordName), append(data, '\n'), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, identifierProtectedTokensName), []byte("[]\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				out = append(out, identifierShardRecordFile{path: filepath.Join(dir, identifierShardRecordName), record: r})
+			}
+			return out
+		}
+		status := func(caseID string) identifierDifferenceRecord {
+			side := func(role, literal string) identifierInventorySide {
+				return identifierInventorySide{Role: role, Observed: true, Present: true, Type: "number", Class: idRefInventoryClassLiteral, Literal: json.RawMessage(literal)}
+			}
+			return identifierDifferenceRecord{
+				Record: "difference", Mode: compareWToB, CompatList: wToBCompatibilityListVersion, CaseID: caseID, Comparison: 1, Comparator: "answers",
+				Area: "status", Kind: "status", Location: "status", LocationGroup: "status", Detail: "status mismatch", Left: side("W", "201"), Right: side("B", "200"),
+			}
+		}
+		wToHCase := func(caseID string, differences int) identifierInventoryCaseRecord {
+			return identifierInventoryCaseRecord{Record: "case", CaseID: caseID, Status: "compared", Comparisons: 1,
+				Modes: map[identifierComparisonMode]*identifierInventoryModeRecord{compareWToH: {Comparisons: 1, Differences: differences}}}
+		}
+		const (
+			putCase   = "TestIdentifierRefusalsLive/refusal-build/r02-put-api-v1-asks-id-owner/crlf"
+			rowCase   = "TestIdentifierRefusalsLive/refusal-build/r03-post-api-v1-things-name/crlf"
+			headCase  = "TestIdentifierRefusalsLive/refusal-build/r02-head-api-v1-things-q-session/ordinary"
+			readsCase = "TestIdentifierRefusalsLive/reads/r02-get-api-v1-inbox-q-session-person-token/lf/clean"
+			formCase  = "TestIdentifierRefusalsLive/refusal-build/r02-delete-api-v2-things-key/lf"
+		)
+		n := len(identifierShards)
+		named := func(problems []string, want ...string) bool {
+			return slices.ContainsFunc(problems, func(p string) bool {
+				return !slices.ContainsFunc(want, func(w string) bool { return !strings.Contains(p, w) })
+			})
+		}
+		lines := func(problems []string, prefix string) []string {
+			return slices.DeleteFunc(slices.Clone(problems), func(p string) bool { return !strings.HasPrefix(p, prefix) })
+		}
+
+		coverage, report, problems := identifierShardInventories(census(t, t.TempDir(), nil))
+		if len(problems) != 0 {
+			t.Fatalf("a census whose inventories hold rule-explained differences and cases not compared for reasons that pass outside collect mode fails the union: %v", problems)
+		}
+		for _, want := range []string{
+			fmt.Sprintf("difference inventories of %d shards: %d W-to-B comparisons with 0 unexplained difference records, %d W-to-H comparisons with 0 unexplained differences;", n, n, n),
+			fmt.Sprintf(": WB-1=%d/0 WB-2=0/0 ", n),
+			fmt.Sprintf(" WB-12a=0/%d ", n),
+			"with a compat binding of no list entry: 0/0",
+		} {
+			if !strings.Contains(coverage, want) {
+				t.Errorf("the coverage line holds no %q: %s", want, coverage)
+			}
+		}
+		if len(report) != n {
+			t.Errorf("the gate reports %d shards' inventories, want %d: %v", len(report), n, report)
+		}
+		if coverage, report, problems := identifierShardInventories(records(nil)); coverage != "" || len(report) != 0 || len(problems) != 0 {
+			t.Errorf("a census with no inventory changes the union: coverage %q, report %v, problems %v", coverage, report, problems)
+		}
+
+		t.Run("the union over a whole collect census", func(t *testing.T) {
+			root := t.TempDir()
+			census(t, root, nil)
+			_, problems, _, verdict := identifierShardUnionCheck([]string{root}, head)
+			if len(problems) != 0 {
+				t.Fatalf("the union over a whole collect census fails: %v", problems)
+			}
+			want := fmt.Sprintf("every one of %d shards passed at head %s, each unit inventory/every-entry-ran requires ran in exactly one of them, and no shard's public evidence holds a protected token; no shard recorded a W-to-B or W-to-H difference no list rule explains, or a case not compared for a reason that fails it outside collect mode; difference inventories of %d shards: %d W-to-B comparisons with 0 unexplained difference records, %d W-to-H comparisons with 0 unexplained differences; W-to-B/W-to-H comparisons whose bindings name each list entry: WB-1=%d/0 WB-2=0/0 ", n, head, n, n, n, n)
+			if !strings.HasPrefix(verdict, want) || !strings.Contains(verdict, fmt.Sprintf(" WB-12a=0/%d ", n)) {
+				t.Errorf("the union's verdict line does not end with the inventories' coverage, want it to start %q and hold WB-12a=0/%d: %s", want, n, verdict)
+			}
+		})
+
+		t.Run("every W-to-B group", func(t *testing.T) {
+			variants := map[string]func(d *identifierDifferenceRecord){
+				"comparator":     func(d *identifierDifferenceRecord) { d.Comparator = "r4-observations" },
+				"area":           func(d *identifierDifferenceRecord) { d.Area = "header" },
+				"kind":           func(d *identifierDifferenceRecord) { d.Kind = "status-class" },
+				"location group": func(d *identifierDifferenceRecord) { d.LocationGroup = "paired-get:status" },
+				"detail":         func(d *identifierDifferenceRecord) { d.Detail = "status class mismatch" },
+				"left role":      func(d *identifierDifferenceRecord) { d.Left.Role = "P" },
+				"left observed":  func(d *identifierDifferenceRecord) { d.Left.Observed = false },
+				"left present":   func(d *identifierDifferenceRecord) { d.Left.Present = false },
+				"left type":      func(d *identifierDifferenceRecord) { d.Left.Type = "string" },
+				"left class":     func(d *identifierDifferenceRecord) { d.Left.Class = idRefInventoryClassText },
+				"right role":     func(d *identifierDifferenceRecord) { d.Right.Role = "H" },
+				"right observed": func(d *identifierDifferenceRecord) { d.Right.Observed = false },
+				"right present":  func(d *identifierDifferenceRecord) { d.Right.Present = false },
+				"right type":     func(d *identifierDifferenceRecord) { d.Right.Type = "string" },
+				"right class":    func(d *identifierDifferenceRecord) { d.Right.Class = idRefInventoryClassText },
+			}
+			_, _, problems := identifierShardInventories(census(t, t.TempDir(), func(r *identifierShardRecord, inv *inventory) {
+				if r.Shard != "r02-put-1" {
+					return
+				}
+				inv.differences = append(inv.differences, status(putCase))
+				for name, vary := range variants {
+					d := status(putCase + "/" + name)
+					vary(&d)
+					inv.differences = append(inv.differences, d)
+				}
+			}))
+			if got := lines(problems, "unexplained W-to-B difference group: "); len(got) != len(variants)+1 {
+				t.Errorf("%d records, each differing from the first in one key field, make %d group lines, want %d: %v", len(variants)+1, len(got), len(variants)+1, got)
+			}
+			for _, name := range append(slices.Sorted(maps.Keys(variants)), "") {
+				caseID := strings.TrimSuffix(putCase+"/"+name, "/")
+				if !named(problems, "unexplained W-to-B difference group: 1 records in 1 cases, ", "; first case "+caseID+" (shard r02-put-1);") {
+					t.Errorf("no group line of its own names the record that differs in %q; problems: %v", cmp.Or(name, "nothing"), problems)
+				}
+			}
+			if !named(problems, "B=literal/number,unobserved,present; first case "+putCase+"/right observed ") {
+				t.Errorf("the group whose right side is unobserved does not say so; problems: %v", problems)
+			}
+		})
+
+		t.Run("every W-to-H family", func(t *testing.T) {
+			_, _, problems := identifierShardInventories(census(t, t.TempDir(), func(r *identifierShardRecord, inv *inventory) {
+				switch r.Shard {
+				case "r02-head":
+					inv.cases = append(inv.cases, wToHCase(headCase, 2))
+				case "r02-put-1":
+					inv.cases = append(inv.cases, wToHCase(putCase, 1))
+				case "reads-get":
+					inv.cases = append(inv.cases, wToHCase(readsCase, 3))
+				}
+			}))
+			if got := lines(problems, "unexplained W-to-H differences of family "); len(got) != 2 {
+				t.Errorf("W-to-H differences of two families make %d family lines, want 2: %v", len(got), got)
+			}
+			for _, want := range [][]string{
+				{"unexplained W-to-H differences of family refusal-build: 3 in 2 cases (the inventory counts them by case and records none by area or location); first case " + headCase + " (shard r02-head); no rule of " + wToBCompatibilityListVersion + " explains them"},
+				{"unexplained W-to-H differences of family reads: 3 in 1 cases", "first case " + readsCase + " (shard reads-get)"},
+			} {
+				if !named(problems, want...) {
+					t.Errorf("no problem names %q; problems: %v", want, problems)
+				}
+			}
+		})
+
+		type fault struct {
+			name string
+			edit func(r *identifierShardRecord, inv *inventory)
+			want []string
+		}
+		in := func(shard string, edit func(r *identifierShardRecord, inv *inventory)) func(r *identifierShardRecord, inv *inventory) {
+			return func(r *identifierShardRecord, inv *inventory) {
+				if r.Shard == shard {
+					edit(r, inv)
+				}
+			}
+		}
+		faults := []fault{
+			{name: "one unexplained W-to-B record", edit: in("r02-put-1", func(_ *identifierShardRecord, inv *inventory) {
+				inv.differences = append(inv.differences, status(putCase))
+			}), want: []string{`unexplained W-to-B difference group: 1 records in 1 cases, area=status location_group=status kind=status detail="status mismatch" comparator=answers W=literal/number,observed,present B=literal/number,observed,present; first case ` + putCase + ` (shard r02-put-1); no rule of ` + wToBCompatibilityListVersion + ` explains it`}},
+			{name: "one group in two shards", edit: func(r *identifierShardRecord, inv *inventory) {
+				switch r.Shard {
+				case "r03-on-1":
+					inv.differences = append(inv.differences, status(rowCase))
+				case "r02-put-1":
+					inv.differences = append(inv.differences, status(putCase))
+				}
+			}, want: []string{"unexplained W-to-B difference group: 2 records in 2 cases, area=status location_group=status", "first case " + putCase + " (shard r02-put-1)"}},
+			{name: "a shard that kept no inventory", edit: in("keyed", func(_ *identifierShardRecord, inv *inventory) { inv.keep = false }),
+				want: []string{"shard keyed keeps no whole difference inventory in ", idRefInventorySummaryFile, "a shard whose inventory the union cannot read could hide a difference"}},
+			{name: "a shard run without the inventory", edit: in("r02-get", func(r *identifierShardRecord, inv *inventory) {
+				r.Manifest["difference_inventory"] = "null"
+				inv.keep = false
+			}), want: []string{"shard r02-get (", "ran without the difference inventory, and shards r01-post-1, "}},
+			{name: "another run's inventory at the same commits", edit: in("r02-post-2", func(_ *identifierShardRecord, inv *inventory) {
+				inv.recordedSummary = `{"record":"summary","w_to_b_comparisons":2}` + "\n"
+			}), want: []string{"shard r02-post-2's record names difference inventory summary sha256 " + strconv.Quote(sha256HexString(`{"record":"summary","w_to_b_comparisons":2}`+"\n")) + ", and " + idRefInventorySummaryFile + " in ", "it is another run's inventory"}},
+		}
+		for _, c := range []struct{ field, value, had string }{
+			{"mode", idRefModeWarningOnly, idRefModeComplete},
+			{"head_commit", "7777777777777777777777777777777777777777", fmt.Sprintf("c0ffee%034d", slices.Index(identifierShards, "r4-native-1"))},
+			{"base_commit", otherMain, testedMain},
+			{"warning_commit", "9999999999999999999999999999999999999999", "3333333333333333333333333333333333333333"},
+		} {
+			faults = append(faults, fault{name: "an inventory of another " + c.field, edit: in("r4-native-1", func(_ *identifierShardRecord, inv *inventory) {
+				inv.run[c.field] = c.value
+			}), want: []string{"shard r4-native-1's difference inventory in ", fmt.Sprintf("was recorded for %s %q, and the shard's run had %q", c.field, c.value, c.had)}})
+		}
+		for _, file := range []string{idRefInventoryDifferencesFile, idRefInventoryComparisonsFile, idRefInventoryCasesFile} {
+			for _, change := range []struct {
+				name   string
+				change func(data []byte) []byte
+			}{
+				{"grew", func(data []byte) []byte { return append(data, `{"record":"difference","mode":"w-to-b"}`+"\n"...) }},
+				{"was cut", func(data []byte) []byte {
+					return data[:bytes.LastIndexByte(data[:len(data)-1], '\n')+1]
+				}},
+				{"changed", func(data []byte) []byte {
+					return bytes.Replace(data, []byte("TestIdentifierRefusalsLive"), []byte("TestIdentifierRefusalsLivf"), 1)
+				}},
+			} {
+				faults = append(faults, fault{name: file + " " + change.name + " after its summary", edit: in("after-w", func(_ *identifierShardRecord, inv *inventory) {
+					inv.after = func(files map[string][]byte) { files[file] = change.change(files[file]) }
+				}), want: []string{"shard after-w keeps no whole difference inventory in ", file + " has sha256 "}})
+			}
+			faults = append(faults, fault{name: "an undecodable record of " + file, edit: in("main-control", func(_ *identifierShardRecord, inv *inventory) {
+				inv.before = func(files map[string][]byte) { files[file] = append(files[file], `{"record":`+"\n"...) }
+			}), want: []string{"shard main-control keeps no whole difference inventory in ", file + " record "}})
+		}
+		faults = append(faults, fault{name: "no " + idRefInventoryDifferencesFile, edit: in("mixed-build-2", func(_ *identifierShardRecord, inv *inventory) {
+			inv.after = func(files map[string][]byte) { delete(files, idRefInventoryDifferencesFile) }
+		}), want: []string{"shard mixed-build-2 keeps no whole difference inventory in ", identifierShardInventoryDir + "/" + idRefInventoryDifferencesFile + ": no such file"}})
+		for _, reason := range slices.Sorted(maps.Keys(identifierCollectFailingReasons)) {
+			faults = append(faults, fault{name: "a case not compared for " + reason, edit: in("r02-delete-patch-3", func(_ *identifierShardRecord, inv *inventory) {
+				inv.cases = append(inv.cases, identifierInventoryCaseRecord{Record: "case", CaseID: formCase, Status: "not-compared", Reason: reason, Detail: "the census's own detail"})
+			}), want: []string{fmt.Sprintf("case %s (family refusal-build, shard r02-delete-patch-3) was recorded not compared for %s (the census's own detail), and outside collect mode %s", formCase, reason, identifierCollectFailingReasons[reason])}})
+		}
+		for _, c := range faults {
+			t.Run(c.name, func(t *testing.T) {
+				_, _, problems := identifierShardInventories(census(t, t.TempDir(), c.edit))
+				if !named(problems, c.want...) {
+					t.Errorf("no problem names %q; problems: %v", c.want, problems)
+				}
+			})
 		}
 	})
 }
