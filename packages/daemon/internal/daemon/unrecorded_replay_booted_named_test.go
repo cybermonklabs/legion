@@ -48,9 +48,9 @@ func replayNamedSubtests(t *testing.T) {
 	// and a newer live synchronize stored after them, held at the start of its apply. The apply hook
 	// releases it once the recorder's handlers have recorded the pull request, inside the recorder's
 	// transaction, before it applies its kept facts and commits, and waits until the live
-	// synchronize waits on the pull request's identity lock (the row's facts skip the fact lock
-	// throughout the transaction, so pg_locks shows that wait). The kept facts apply before the
-	// live synchronize, and the final record holds its head.
+	// synchronize waits on the pull request's identity lock (the row's facts take no project barrier
+	// anywhere in their transaction, testpg.TransactUnserialized, so pg_locks shows that wait). The
+	// kept facts apply before the live synchronize, and the final record holds its head.
 	//
 	// A replay of the kept facts in a transaction of its own after the recorder commits takes the
 	// identity lock behind the live synchronize, which waits on it from before the commit, and so
