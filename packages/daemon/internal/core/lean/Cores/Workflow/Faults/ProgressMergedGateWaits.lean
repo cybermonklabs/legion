@@ -274,11 +274,10 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
     let (word, _) := handoffOf stands
     let clause := behindClause (word != "") r.commit s.pullRequest.head entry.movedBack
     if clause != "" then
-      let (step, _) := stepAt t entry.place
       let owed : Owe := { (default : Owe) with
-        claim := r.claim, role := entry.role, task := entry.task, place := entry.place, phase := step.phase,
-        entry := entry.entry, movedBack := entry.movedBack }
-      if runsFreeAt s.tasks entry.task entry.place then
+        claim := r.claim, role := entry.role, task := entry.task, place := entry.place,
+        phase := entryStepPhase s.tasks entry, entry := entry.entry, movedBack := entry.movedBack }
+      if freeTaskAt s.tasks entry.task entry.place then
         if owes s.owed r.claim entry then
           st := (emit st { (default : Effect) with kind := EffectOweEntry, owe := { owed with resent := true } }).2
         else

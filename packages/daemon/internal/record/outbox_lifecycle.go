@@ -484,6 +484,9 @@ type CheckWakeDue struct {
 	OpenedAt time.Time `json:"openedAt,omitzero"`
 	WakeAt   time.Time `json:"wakeAt,omitzero"`
 	Reason   string    `json:"reason"`
+	// RecheckHold tests whether the role can start before opening another look. It has
+	// no WakeAt because it does not reserve a look. The rollback removes these rows.
+	RecheckHold bool `json:"recheckHold,omitempty"`
 }
 
 func (CheckWakeDue) OutboxKind() OutboxKind { return OutboxKindCheckWake }
