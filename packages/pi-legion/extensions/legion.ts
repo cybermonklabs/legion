@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config";
-import { DispatchClient } from "@legion/envoy-client/dispatch-http";
+import { DispatchClient, type DispatchClientOptions } from "@legion/envoy-client/dispatch-http";
 import { sessionDirectory as dispatchSessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { writeSessionTitle } from "@legion/envoy-client/dispatch-session-state";
 import { messageFor } from "@legion/envoy-client/errors";
@@ -16,8 +16,10 @@ import {
   createFailureLogGate,
   createLegionDaemonClient,
   type LegionDaemonClient,
+  withBound,
 } from "@legion/pi-shared/daemon-client";
 import { currentSessionID } from "@legion/pi-shared/dispatch-session-id";
+import { readGoalContext } from "@legion/pi-shared/goal-context";
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record";
 import { matchInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
 import {
@@ -88,6 +90,7 @@ import {
   rereadRecords,
 } from "../src/controller-open-records";
 import { createControllerSession } from "../src/controller-session";
+import { createGoalContextHook, GOAL_CONTEXT_DEADLINE_MS } from "../src/goal-context-hook";
 import { ompHostStop } from "../src/host-stop";
 import { createModelFallback } from "../src/model-fallback";
 import { RepositorySkills } from "../src/repository-skills";
@@ -497,14 +500,16 @@ export default function legionExtension(pi: PiApi): void {
   };
 
   let daemonClient: LegionDaemonClient | undefined;
-  const roleDaemon = (): LegionDaemonClient => {
-    // This build's own contract, as the claim's registration states it. The daemon serves each
-    // answer in the shape the contract the caller states describes.
-    daemonClient ??= createLegionDaemonClient(
-      requiredEnvironment(process.env, "LEGION_DAEMON_URL"),
-      { pluginContract: PLUGIN_CONTRACT }
-    );
-    return daemonClient;
+  const roleDaemon = (signal?: AbortSignal): LegionDaemonClient => {
+    if (signal === undefined && daemonClient !== undefined) return daemonClient;
+    const client = createLegionDaemonClient(requiredEnvironment(process.env, "LEGION_DAEMON_URL"), {
+      pluginContract: PLUGIN_CONTRACT,
+      ...(signal === undefined
+        ? {}
+        : { fetch: ((input, init) => fetch(input, { ...init, signal })) as typeof fetch }),
+    });
+    if (signal === undefined) daemonClient = client;
+    return client;
   };
 
   // Reports every turn this pane's claim ends to the daemon, refused or not (`src/turn-outcome.ts`).
@@ -549,7 +554,7 @@ export default function legionExtension(pi: PiApi): void {
   /** A Dispatch client of the session's own Dispatch, as pi-envoy's session reads it (Oh My Pi's
    *  rule, in the same process), or undefined where the session has none. */
   const sessionDispatchClient = async (
-    options: { readonly deadlineMs?: number; readonly retryNoRoute?: boolean } = {}
+    options: Pick<DispatchClientOptions, "deadlineMs" | "retryNoRoute" | "signal"> = {}
   ): Promise<DispatchClient | undefined> => {
     const config = activeDispatchSettings(
       (
@@ -1008,19 +1013,22 @@ export default function legionExtension(pi: PiApi): void {
     // Whatever this session had open is not this watch's business any more.
     stallWatch?.sessionChanged();
   });
+  const rereadGoalContext = createGoalContextHook();
+
   // The recreated-workspace notice: the recovery kept the saved copy in the process's live
   // context, so once it is sent again every later request of this process would carry it twice:
   // the first copy, where the history put it, is the one each request keeps.
   //
-  // The controller's job and its open records go into the first request of its main loop after
-  // each compaction and each restart (`src/controller-open-records.ts`), last.
+  // Both re-reads go after other context changes; the controller's recorded copies keep their
+  // provider cache anchors, while the goal context belongs only to the request that reads it.
   pi.on("context", async (event, context) => {
     const messages =
       resentNoticeId === undefined
         ? undefined
         : withoutRepeatedWorkspaceRecreatedNotice(event.messages, resentNoticeId);
-    const reread = await rereadControllerRecords(messages ?? event.messages, context);
-    const sent = reread ?? messages;
+    const controller = await rereadControllerRecords(messages ?? event.messages, context);
+    const goal = await rereadArchitectGoal(controller ?? messages ?? event.messages, context);
+    const sent = goal ?? controller ?? messages;
     return sent === undefined ? undefined : { messages: sent };
   });
 
@@ -1067,6 +1075,37 @@ export default function legionExtension(pi: PiApi): void {
       },
       rereadMemory(sessionID)
     );
+  };
+
+  const rereadArchitectGoal = async (
+    messages: readonly unknown[],
+    context: SessionContext
+  ): Promise<unknown[] | undefined> => {
+    if (subagentEvent(context)) return undefined;
+    const sessionID = context.sessionManager.getSessionId();
+    const claim = claimSession.capability(sessionID);
+    if (claim?.role !== "architect" || claim.issue !== claim.tree) return undefined;
+    const branch = context.sessionManager.getBranch?.() ?? [];
+    const result = await rereadGoalContext({
+      sessionID,
+      messages,
+      branch,
+      compacting: await hostCompacting(sessionID),
+      read: () =>
+        withBound(async (signal) => {
+          const { claimToken, secret, tree: root } = claim;
+          const state = await roleDaemon(signal).state({ claimToken, secret });
+          if (state.issues[root]?.goal === undefined) return { kind: "closed" };
+          const dispatch = await sessionDispatchClient({
+            deadlineMs: GOAL_CONTEXT_DEADLINE_MS,
+            retryNoRoute: false,
+            signal,
+          });
+          if (dispatch === undefined) throw new Error("this session has no Dispatch configuration");
+          return await readGoalContext({ root, state, dispatch, now: Date.now });
+        }, GOAL_CONTEXT_DEADLINE_MS),
+    });
+    return context.sessionManager.getSessionId() === sessionID ? result : undefined;
   };
 
   // A reply the provider's stream ended, which the host's agent loop awaits this handler for
@@ -1399,7 +1438,7 @@ export default function legionExtension(pi: PiApi): void {
         handoffReport: paneHandoffReport(process.env),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
         // The file pi-envoy's session reads: Oh My Pi's rule, in the same process.
-        dispatch: () => sessionDispatchClient(),
+        dispatch: sessionDispatchClient,
       })
     );
   };

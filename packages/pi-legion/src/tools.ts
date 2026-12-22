@@ -16,7 +16,7 @@ import {
   type LegionState,
 } from "@legion/contracts/legion-api";
 import { resolveIssueDocumentId } from "@legion/envoy-client/dispatch-execute";
-import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
+import type { DispatchClient, DispatchClientOptions } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   type DaemonRestartRetry,
@@ -24,7 +24,9 @@ import {
   type LegionDaemonClient,
   retryWhileDaemonRestarts,
   type StateReader,
+  withBound,
 } from "@legion/pi-shared/daemon-client";
+import { omittedRecords } from "@legion/pi-shared/goal-context";
 import {
   type ClaimCapability,
   executePhaseOp,
@@ -41,6 +43,7 @@ import {
 import type { PiApi, RegisteredTool, SessionContext, ToolResult } from "@legion/pi-shared/pi-types";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
 import pkg from "../package.json";
+import { GOAL_CONTEXT_DEADLINE_MS } from "./goal-context-hook";
 
 /** This plugin's own build, which `read_build` answers with: the manifest of the module this
  * process loaded, never a path on the image. A relaunch installs the plugin pair fresh under
@@ -119,6 +122,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "ready_for_update",
     "declare_wait",
     "read_build",
+    "read_goal_context",
   ],
   "phase-worker": [
     "request_backward_move",
@@ -164,6 +168,7 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   assign_review: ["issue", "repo", "pull_request", "head"],
   read_build: [],
   read_state: ["issue", "issues", "phase", "settings"],
+  read_goal_context: ["part", "after"],
   set_status: ["issue", "status", "sequence"],
   replace_pod: ["issue"],
   confirm_pod_release: ["issue", "pod_uid", "reason", "confirmed_by", "source"],
@@ -177,6 +182,7 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
 };
 
 const ISSUE_STATUSES = ["todo", "backlog", "icebox"] as const;
+const GOAL_CONTEXT_PARTS = ["tasks", "headlines", "unlinked"] as const;
 
 const jsonSuccess = (details: Readonly<Record<string, unknown>>): ToolResult =>
   toolSuccess(JSON.stringify(details), details);
@@ -628,6 +634,16 @@ function toolSchema(pi: PiApi): unknown {
       .optional(),
     phase: z.enum([...LEGION_PHASES]).optional(),
     settings: z.boolean().optional(),
+    part: z
+      .enum(GOAL_CONTEXT_PARTS)
+      .describe("Which omitted goal context records to read")
+      .optional(),
+    after: z
+      .string()
+      .describe(
+        "read_goal_context: copy the cursor from the goal context's omission line, if it names one"
+      )
+      .optional(),
     // A claim's role, one of Legion's six or a role of the deployment (the deployment roles'
     // contract entry): the role grammar of Dispatch's step record. The operation's own check
     // (`isStepRole`) also refuses the controller, whose claim holds no issue.
@@ -792,7 +808,7 @@ async function planDocumentId(
 
 export function createLegionTool(deps: {
   readonly pi: PiApi;
-  readonly daemon: () => LegionDaemonClient;
+  readonly daemon: (signal?: AbortSignal) => LegionDaemonClient;
   readonly session: (context: SessionContext) => LegionToolSession;
   /** Mints the controller's grant, authenticated by its registration's secret. */
   readonly controllerGrant: (sessionId: string) => Promise<LegionGrant>;
@@ -807,8 +823,9 @@ export function createLegionTool(deps: {
    * record says the claim serves a retro of no phase (`completionRetroReport`) asks it nothing. */
   readonly handoffReport: PhaseOpRuntime["handoffReport"];
   readonly branchHead: PhaseOpRuntime["branchHead"];
-  /** The pane's Dispatch, used to resolve a plan document named by slug or filename. */
-  readonly dispatch: () => Promise<DispatchClient | undefined>;
+  readonly dispatch: (
+    options?: Pick<DispatchClientOptions, "deadlineMs" | "retryNoRoute" | "signal">
+  ) => Promise<DispatchClient | undefined>;
   /** The clock `handoff_complete` and `sign_off` wait out a daemon restart on; a test's own. */
   readonly restartClock?: Pick<DaemonRestartRetry, "now" | "sleep">;
 }): RegisteredTool {
@@ -841,6 +858,8 @@ export function createLegionTool(deps: {
         "long (DEFECT_REASON_TOO_LONG) or one that holds a decision block (DEFECT_REASON_DECISION_BLOCK); it refuses both calls for a key " +
         "that is no issue key (INVALID_ISSUE) and for an issue it has not recorded (ISSUE_NOT_FOUND). " +
         PHASE_OP_SENTENCES.readBuild +
+        "read_goal_context (part, after) reads the goal context's omitted task lines, requirement headlines, or unlinked requirements. " +
+        "The root architect can read the omitted records by naming part and copying after if the goal context gives a cursor. " +
         "retry_or_escalate decides a task the daemon holds after its worker failed (issue, decision, and task where two or more " +
         "tasks of the issue are held, TASK_REQUIRED where it names none): retry puts the task back in the phase it was held from " +
         "and starts that phase's worker again, escalate leaves it held for the controller, and an optional reason says why you " +
@@ -1266,6 +1285,41 @@ export function createLegionTool(deps: {
           return jsonSuccess(answer);
         }
         assertOperationInput(parameters, operation);
+        if (operation === "read_goal_context") {
+          if (
+            active.kind !== "architect" ||
+            active.issue !== active.tree ||
+            context.agent?.kind === "sub"
+          ) {
+            throw new Error("read_goal_context is available only to the registered root architect");
+          }
+          const { part } = parameters;
+          if (part !== "tasks" && part !== "headlines" && part !== "unlinked") {
+            throw new Error("read_goal_context requires part: tasks, headlines, or unlinked");
+          }
+          const after =
+            parameters.after === undefined
+              ? undefined
+              : requiredString(parameters, operation, "after");
+          const { claimToken, secret, tree: root } = active;
+          const lines = await withBound(async (deadline) => {
+            const reading = signal === undefined ? deadline : AbortSignal.any([signal, deadline]);
+            const state = await daemon(reading).state({ claimToken, secret });
+            if (state.issues[root]?.goal === undefined) throw new Error(`${root} has no open goal`);
+            const board = await dispatch({
+              deadlineMs: GOAL_CONTEXT_DEADLINE_MS,
+              retryNoRoute: false,
+              signal: reading,
+            });
+            if (board === undefined) throw new Error("this session has no Dispatch configuration");
+            return await omittedRecords(
+              { root, state, dispatch: board, now: Date.now },
+              part,
+              after
+            );
+          }, GOAL_CONTEXT_DEADLINE_MS);
+          return toolSuccess(lines.join("\n"), { lines });
+        }
         const client = daemon();
         if (active.kind === "controller") {
           // A controller session holds no claim, so it cannot reach `executePhaseOp`, which

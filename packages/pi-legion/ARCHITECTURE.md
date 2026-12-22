@@ -40,6 +40,10 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 - The entry tells the phase reminder that a turn started only at `agent_start`, since Oh My Pi emits `message_start` also when it stores a message without starting a run.
   Inbound messages and news start the reminder's count again when their `message_start` arrives, and the session's stop or a closed run's `agent_end` settles the reminder.
 
+- The first main-loop request after a compaction, a restart or a hand-off reads the open goal of the root architect.
+  It does not replay the goal on an ordinary wake.
+  The context gives the architect the `read_goal_context` operation for any task or requirement lines that do not fit.
+
 ## Build and deploy
 
 `scripts/pi-plugin-prepack.sh`, shared with pi-envoy, bundles the entry into `dist/legion.js` with pi-shared, contracts and envoy-client inlined, and stages the Legion skills the role rows name; the tarball also carries the pinned community skill packages whole.

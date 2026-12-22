@@ -41,6 +41,7 @@ const reviewList = z.array(
     version: versionNumber,
     state: z.enum(["approved", "changes_requested"]),
     kind: z.string().optional(),
+    actor: z.object({ kind: z.string(), id: z.string() }),
   })
 );
 const issueSpec = z.object({ primary_artifact_id: z.string().min(1) });
@@ -92,7 +93,12 @@ async function approvedSpec(input: GoalContextInput, path: string) {
   const decided = new Set<number>();
   let version = 0;
   for (const review of reviews) {
-    if ((review.kind !== undefined && review.kind !== "person") || decided.has(review.version))
+    if (
+      review.actor.kind !== "user" ||
+      review.actor.id === "" ||
+      (review.kind !== undefined && review.kind !== "person") ||
+      decided.has(review.version)
+    )
       continue;
     decided.add(review.version);
     if (review.state === "approved") version = Math.max(version, review.version);

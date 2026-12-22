@@ -594,6 +594,6 @@ export function rereadRecords(
       },
     },
     memory,
-    { entry: REREAD_ENTRY, marker: REREAD_MARKER, keep: "all" }
+    { entry: REREAD_ENTRY, marker: REREAD_MARKER }
   );
 }
