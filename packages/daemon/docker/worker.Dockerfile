@@ -921,19 +921,23 @@ RUN mkdir -p /out \
 # the history this context leaves out; it is linked in as api.contractOrder, from which the daemon
 # numbers each entry by its rank, and the build refuses without it too: an unstamped `legion`
 # numbers its entries by id instead, and the stamp of a commit of no entry is `v1:`, never an empty
-# value. The same stage builds agent-secrets in packages/envoy and legion-carry in tools, both
-# static, under the same go.work.
+# value. LEGION_GO_TAGS is the build tags of `legion`, empty here: only a staging candidate's own
+# branch, which never merges, sets its default, to legion_stagefault, which links the staging fault
+# seam (packages/daemon/internal/stagefault; scripts/e2e/docs/plugin-resend-staging.md). The same
+# stage builds agent-secrets in packages/envoy and legion-carry in tools, both static, under the same
+# go.work.
 FROM go-source AS go
 # Declared here, after the dependency layers, so a new commit re-runs only the compile.
 ARG LEGION_REVISION
 ARG LEGION_CONTRACT_ORDER
 ARG PI_LEGION_VERSION
 ARG PI_ENVOY_VERSION
+ARG LEGION_GO_TAGS=
 RUN test -n "$LEGION_REVISION" \
     && test -n "$LEGION_CONTRACT_ORDER" \
     && ldflags="-X main.revision=${LEGION_REVISION} -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=${LEGION_CONTRACT_ORDER}" \
     && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then ldflags="$ldflags -X main.piLegionVersion=${PI_LEGION_VERSION} -X main.piEnvoyVersion=${PI_ENVOY_VERSION}"; fi \
-    && CGO_ENABLED=0 go build -ldflags "$ldflags" -o /out/legion ./cmd/legion \
+    && CGO_ENABLED=0 go build -tags "$LEGION_GO_TAGS" -ldflags "$ldflags" -o /out/legion ./cmd/legion \
     && CGO_ENABLED=0 go -C /src/packages/envoy build -o /out/agent-secrets ./cmd/cipher \
     && CGO_ENABLED=0 go -C /src/tools build -o /out/legion-carry ./moves/cmd/legion-carry
 

@@ -237,7 +237,14 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 // the error once, or returns it, and decides nothing on it — no call refused, no relaunch posted,
 // no registration charged, no count made — and asks again at its next call or pass
 // (staleForTheLane, supervise.RelaunchReplacesStalePlugin, supervise's staleRegistration).
+//
+// In a staging candidate build, a claim whose plugin pair the fault seam pins is one no install
+// moves too (stagedNoInstall, stagefault_on.go): it stays on its older plugin, as an agent an
+// earlier release launched would, until a daemon with no seam takes it.
 func noPluginInstall(ctx context.Context, cfg config.Config, backends roleBackend, c supervise.Claim) (bool, error) {
+	if stagedNoInstall(c) {
+		return true, nil
+	}
 	if cfg.Runtime.Name != "kubernetes" {
 		return false, nil
 	}

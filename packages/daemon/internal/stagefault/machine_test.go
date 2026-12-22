@@ -184,15 +184,16 @@ func TestOnlyThePinnedClaimsLaunchInstallsTheOlderPair(t *testing.T) {
 				t.Fatalf("%d spawns, want the claim's one launch", len(spawns))
 			}
 			spec := spawns[0].Spec
+			profile, set := spec.Env[stagefault.OMPProfileVariable]
 			if tc.want == nil {
-				if spec.Plugins != nil || spec.InPlaceOfResume {
-					t.Errorf("%s's launch installs %+v (in place of a resume: %t), want nothing", tc.name, spec.Plugins, spec.InPlaceOfResume)
+				if spec.Plugins != nil || spec.InPlaceOfResume || set {
+					t.Errorf("%s's launch installs %+v (in place of a resume: %t, OMP profile %q), want nothing", tc.name, spec.Plugins, spec.InPlaceOfResume, profile)
 				}
 				return
 			}
-			if spec.Plugins == nil || *spec.Plugins != *tc.want || !spec.InPlaceOfResume {
-				t.Errorf("%s's launch installs %+v (in place of a resume: %t), want %+v installed into its fresh agent",
-					tc.name, spec.Plugins, spec.InPlaceOfResume, *tc.want)
+			if spec.Plugins == nil || *spec.Plugins != *tc.want || !spec.InPlaceOfResume || profile != "legion-older" {
+				t.Errorf("%s's launch installs %+v (in place of a resume: %t, OMP profile %q), want %+v installed into its fresh agent and the profile legion-older",
+					tc.name, spec.Plugins, spec.InPlaceOfResume, profile, *tc.want)
 			}
 		})
 	}

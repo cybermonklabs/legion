@@ -248,7 +248,8 @@ func TestTheSeamReadsTheFileAtEachDecision(t *testing.T) {
 	}
 }
 
-const pinC = `{"plugin_pins": [{"issue": "STAGE-41", "plan_task": "t-old", "pi_legion": "27.31.0", "pi_envoy": "19.4.0", "contract": 230}]}`
+const pinC = `{"plugin_pins": [{"issue": "STAGE-41", "plan_task": "t-old", "pi_legion": "27.31.0", "pi_envoy": "19.4.0", "contract": 230,
+	"omp_profile": "legion-older"}]}`
 
 // listing is a launch builder that answers the linked pair of a stale-plugin relaunch for every
 // claim, as the daemon's builder does for a claim on another contract.
@@ -277,12 +278,18 @@ func TestThePinReplacesThePluginPairOfItsOwnClaimAlone(t *testing.T) {
 	if want := (runtime.PluginInstall{PiLegion: "27.31.0", PiEnvoy: "19.4.0", Contract: 230}); spec.Plugins == nil || *spec.Plugins != want || !spec.InPlaceOfResume {
 		t.Errorf("C's launch installs %+v (in place of a resume: %t), want %+v installed into its fresh agent", spec.Plugins, spec.InPlaceOfResume, want)
 	}
+	if got := spec.Env[stagefault.OMPProfileVariable]; got != "legion-older" {
+		t.Errorf("C's pane runs under the OMP profile %q, want the pin's, legion-older", got)
+	}
 	spec, err = specs.SpawnSpec(context.Background(), other)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := (runtime.PluginInstall{PiLegion: "28.0.0", PiEnvoy: "20.0.0", Contract: 231}); spec.Plugins == nil || *spec.Plugins != want || spec.InPlaceOfResume {
 		t.Errorf("B's launch installs %+v (in place of a resume: %t), want the builder's own %+v", spec.Plugins, spec.InPlaceOfResume, want)
+	}
+	if got, set := spec.Env[stagefault.OMPProfileVariable]; set {
+		t.Errorf("B's pane runs under the OMP profile %q, want the daemon's own", got)
 	}
 	if !seam.Pinned(old) || seam.Pinned(other) {
 		t.Errorf("pinned: C %t, B %t, want C alone", seam.Pinned(old), seam.Pinned(other))

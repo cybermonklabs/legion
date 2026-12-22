@@ -371,11 +371,16 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	// The launch's one resolution of a claim's role (resolveClaimRole), the stall backstop and a
 	// role's harness (roleBackends) read the plan through planRole alike.
 	backends := roleBackends(cfg.BackendFor, planRole)
+	// A staging candidate build passes the claims' connections and launches through its fault seam
+	// (stagefault_on.go); every other build hands them on unchanged.
+	conns, specs := stagedSupervision(listener,
+		launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
+		sup, log)
 	sup.deps = supervise.Deps{
 		Runtime:                   rt,
-		Conns:                     listener,
+		Conns:                     conns,
 		Store:                     pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
-		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
+		Specs:                     specs,
 		Identity:                  adoptIdentity(p.identity, p.repository),
 		IssueInTurn:               sup.claimInTurn,
 		TakeAdoption:              sup.takeAdoption,

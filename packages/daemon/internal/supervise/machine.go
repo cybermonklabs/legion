@@ -6421,7 +6421,9 @@ func (m *Machine) resumeByID(ctx context.Context, token string, spec runtime.Spa
 // mark equal to the generation. A launch that follows a forget whose resume the runtime refused
 // for a pod that cannot show its Oh My Pi takes --resume-in-cwd (SessionLossResumeDirectoryUnknown)
 // carries runtime.SpawnSpec.InPlaceOfResume, so its Spawn keeps the plugin pair the builder gives
-// it for that cause (start).
+// it for that cause (start). A builder that sets InPlaceOfResume itself keeps it too: the daemon's
+// own never does, and a staging candidate's fault seam does for the launch whose pair it pins
+// (internal/stagefault).
 func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (runtime.SpawnSpec, error) {
 	building := m.claim
 	building.SessionLost = m.lostCause
@@ -6436,7 +6438,7 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	spec.Generation, spec.BootToken = m.claim.Generation, token
 	spec.ResumeSessionFile, spec.ResumeSessionID = "", ""
 	spec.ResumeSession, spec.ResumeByAgent = "", false
-	spec.InPlaceOfResume = m.lostCause == SessionLossResumeDirectoryUnknown
+	spec.InPlaceOfResume = spec.InPlaceOfResume || m.lostCause == SessionLossResumeDirectoryUnknown
 	// The profile this try runs if it starts a process, kept off the claim until it does
 	// (startedProfile): a try that starts nothing leaves the claim naming the last launch that did.
 	m.tryOn(spec.RoleProfile())
