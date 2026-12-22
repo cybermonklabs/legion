@@ -359,15 +359,15 @@ func TestStepClocksChargeTheRightIntervals(t *testing.T) {
 			r := newRig(t, m)
 			r.startAll()
 			c := r.dial()
-			fast := r.steps(c, r.session(c), "e2e-clock-baseline", "clock-baseline", 2).first
-			slow := r.steps(c, r.session(c), "e2e-clock-delayed", "clock-delayed", 2).first
-			modelDelay := slow.Answered.Sub(slow.Received) - fast.Answered.Sub(fast.Received)
-			toolDelay := slow.ToolRun - fast.ToolRun
-			if modelDelay < 45*time.Millisecond || toolDelay < 75*time.Millisecond {
-				t.Fatalf("did not observe both injected waits: model %s, tool %s", modelDelay, toolDelay)
+			stats := r.steps(c, r.session(c), "e2e-clock-delayed", "clock-delayed", 2)
+			slow := stats.first
+			modelDelay, toolDelay := stats.firstModelDelay, slow.ToolRun
+			if modelDelay < 50*time.Millisecond || modelDelay > slow.Answered.Sub(slow.Received) || toolDelay < 80*time.Millisecond {
+				t.Fatalf("did not observe both injected waits: model %s (request %s), tool %s",
+					modelDelay, slow.Answered.Sub(slow.Received), toolDelay)
 			}
 
-			// Hold process launch, scheduling and database commit time constant between samples.
+			// Remove one interval at a time from the same step, holding the other costs fixed.
 			noModel := slow
 			noModel.Received = noModel.Received.Add(modelDelay)
 			baseline := noModel
@@ -525,10 +525,11 @@ var stageNames = [5]string{"answer→model_reply", "model_reply→tool_planned",
 type stage struct{ p50, p99 time.Duration }
 
 type stepStats struct {
-	steps          int
-	harness, total stage
-	stages         [5]stage
-	first          stepreport.Sample
+	steps           int
+	harness, total  stage
+	stages          [5]stage
+	first           stepreport.Sample
+	firstModelDelay time.Duration
 	// The first and last tenth show how the driver's cost changes as the request window grows.
 	driverFirst, driverLast time.Duration
 	bytesPerStep            int64
@@ -622,9 +623,10 @@ func (r *rig) steps(c *client, sid uuid.UUID, prompt, rule string, want int) ste
 	tenth := max(1, n/10)
 	stats := stepStats{
 		steps: n, first: first,
-		harness:     stage{p50: percentile(harness, 50), p99: percentile(harness, 99)},
-		total:       stage{p50: percentile(total, 50), p99: percentile(total, 99)},
-		driverFirst: percentile(driver[:tenth], 50), driverLast: percentile(driver[n-tenth:], 50),
+		harness:         stage{p50: percentile(harness, 50), p99: percentile(harness, 99)},
+		firstModelDelay: reqs[0].Delay,
+		total:           stage{p50: percentile(total, 50), p99: percentile(total, 99)},
+		driverFirst:     percentile(driver[:tenth], 50), driverLast: percentile(driver[n-tenth:], 50),
 		bytesPerStep: read / int64(want),
 	}
 	for i, durations := range samples {

@@ -325,13 +325,6 @@ rules:
         repeat: 49
       - text: e2e-short-steps done
 
-  - name: clock-baseline
-    match: e2e-clock-baseline
-    steps:
-      - calls:
-          - name: bash
-            input: {command: "sleep 0"}
-      - text: clock baseline done
   - name: clock-delayed
     match: e2e-clock-delayed
     steps:

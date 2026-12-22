@@ -105,9 +105,12 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		requestFault = req.contextFault(m.scenario.ContextWindows[req.Model])
 	}
 	tooManyBytes := m.scenario.RequestBytes[req.Model] > 0 && len(body) > m.scenario.RequestBytes[req.Model]
+	var delay time.Duration
 	if a.Do.DelayMS > 0 {
+		start := time.Now()
 		select {
 		case <-time.After(time.Duration(a.Do.DelayMS) * time.Millisecond):
+			delay = time.Since(start)
 		case <-r.Context().Done():
 			return
 		}
@@ -131,6 +134,7 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	m.rec.add(entry{
 		Received: received, Answered: time.Now(), Path: r.URL.Path, Model: req.Model, Stream: req.Stream,
 		Prompt: prompt, Step: step, Rule: a.Rule, Fail: a.Do.Fail, Calls: callNames(a.Do), Request: body,
+		Delay: delay,
 	})
 }
 
@@ -150,6 +154,7 @@ type entry struct {
 	N        int             `json:"n"`
 	Received time.Time       `json:"received"`
 	Answered time.Time       `json:"answered"`
+	Delay    time.Duration   `json:"delay_ns,omitempty"`
 	Path     string          `json:"path"`
 	Model    string          `json:"model"`
 	Stream   bool            `json:"stream"`

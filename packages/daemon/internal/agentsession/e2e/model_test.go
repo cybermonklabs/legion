@@ -77,6 +77,7 @@ type modelRequest struct {
 	N        int             `json:"n"`
 	Received time.Time       `json:"received"`
 	Answered time.Time       `json:"answered"`
+	Delay    time.Duration   `json:"delay_ns"`
 	Model    string          `json:"model"`
 	Prompt   string          `json:"prompt"`
 	Step     int             `json:"step"`
