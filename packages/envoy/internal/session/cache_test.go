@@ -277,21 +277,17 @@ func pollSessionList(t *testing.T, r *SessionRegistry, want int) []ListEntry {
 
 func TestSessionWatch_BootstrapPopulatesExistingKeys(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := givenUpClient(t)
 	// Pre-populate via a first registry, then open a second to simulate a
-	// listener restart against existing KV state.
-	reg1, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
-	if err != nil {
-		t.Fatalf("first open: %v", err)
-	}
+	// listener restart against existing KV state. Both read one held clock, so the second judges
+	// ses_boot live at the moment the first wrote it, however long the machine takes between them.
+	clock := &heldClock{now: time.Now()}
+	reg1 := givenUpRegistry(t, client, WithSessionClock(clock.Now))
 	if err := reg1.Put("ses_boot", SessionEntry{Port: 7, MachineID: "m1"}); err != nil {
 		t.Fatalf("put: %v", err)
 	}
 
-	reg2, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
-	if err != nil {
-		t.Fatalf("second open: %v", err)
-	}
+	reg2 := givenUpRegistry(t, client, WithSessionClock(clock.Now))
 	// A scan the idle timer ended releases readiness too (kvwatch.Watcher.WaitReady), so the row
 	// waits for a read that completed before it reads what the bucket already held.
 	waitFollowing(t, reg2)

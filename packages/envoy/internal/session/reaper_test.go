@@ -63,8 +63,8 @@ func reapPass(t *testing.T, r *SessionRegistry, reaper SessionReaper) int {
 // reapingRegistry opens a registry on the registry fixture (givenUpRegistry), whose bucket has no
 // maximum age, so what the reaper deletes is decided by a record's own age against the live window
 // and gone horizon set here, and never by the bucket's backstop having dropped it first. That is
-// the deployed shape this change exists for: ENVOY_SESSION_MAX_AGE past the gone horizon, so a
-// stalled session's record stands long enough to be read as unresponsive.
+// the deployed shape: ENVOY_SESSION_MAX_AGE past the gone horizon, so a stalled session's record
+// stands long enough to be read as unresponsive.
 //
 // now is the registry's clock. A row that judges a record's state some steps after writing it
 // holds that clock (heldClock), so the state is the age the row set by its advances and not that
@@ -106,13 +106,9 @@ func requireNoReaperWarning(t *testing.T, logs *logtest.Buffer, warning string) 
 // so this pins the ordering the pass depends on and not a single conditional delete.
 func TestAReaperPassDeletesARecordPastTheHorizonAndKeepsOneRegisteredSince(t *testing.T) {
 	t.Parallel()
-	// The deletes go through the bucket's jetstream handle, which under a context with no deadline
-	// waits the client's request wait (bus.WithRequestWait), and the reads through the registry's
-	// legacy handle (WithSessionRequestWait): both wait until the test's shared give-up, not their
-	// 10 s defaults.
-	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
+	client := givenUpClient(t)
 	clock := &heldClock{now: time.Now()}
-	r := reapingRegistry(t, client, clock.Now, WithSessionRequestWait(untilGiveUp(t)))
+	r := reapingRegistry(t, client, clock.Now)
 	for _, id := range []string{"ses_gone", "ses_back"} {
 		if err := r.Put(id, SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 			t.Fatalf("register %s: %v", id, err)
@@ -156,14 +152,10 @@ func TestAReaperPassDeletesARecordPastTheHorizonAndKeepsOneRegisteredSince(t *te
 // depends on its record standing, and nothing but the horizon takes it away.
 func TestAReaperPassKeepsAnUnresponsiveRecordAndCountsTheGoneOne(t *testing.T) {
 	t.Parallel()
-	// The pass's delete goes through the bucket's jetstream handle, which under a context with no
-	// deadline waits the client's request wait (bus.WithRequestWait), and its status read and the
-	// read after it through the registry's legacy handle (WithSessionRequestWait): both wait until
-	// the test's shared give-up, not their 10 s defaults.
-	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
+	client := givenUpClient(t)
 	clock := &heldClock{now: time.Now()}
 	var logs logtest.Buffer
-	r := reapingRegistry(t, client, clock.Now, WithSessionRequestWait(untilGiveUp(t)), WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	r := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	if err := r.Put("ses_gone", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 		t.Fatalf("register ses_gone: %v", err)
 	}
@@ -201,14 +193,10 @@ func TestAReaperPassKeepsAnUnresponsiveRecordAndCountsTheGoneOne(t *testing.T) {
 // it, and so are a live and an unresponsive session, whose records this pass never deletes.
 func TestAReaperPassDeletesTheConsumerOfEveryRecordItDeleted(t *testing.T) {
 	t.Parallel()
-	// The pass's deletes go through the bucket's jetstream handle, which under a context with no
-	// deadline waits the client's request wait (bus.WithRequestWait), and its status read through
-	// the registry's legacy handle (WithSessionRequestWait): both wait until the test's shared
-	// give-up, not their 10 s defaults.
-	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
+	client := givenUpClient(t)
 	clock := &heldClock{now: time.Now()}
 	var logs logtest.Buffer
-	r := reapingRegistry(t, client, clock.Now, WithSessionRequestWait(untilGiveUp(t)), WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	r := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	for _, id := range []string{"ses_gone", "ses_back"} {
 		if err := r.Put(id, SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 			t.Fatalf("register %s: %v", id, err)
@@ -263,14 +251,10 @@ func TestAReaperPassDeletesTheConsumerOfEveryRecordItDeleted(t *testing.T) {
 // (cmd/listener sessionDelivery.deleteConsumer).
 func TestAReaperPassAsksForTheConsumerOfEveryRecordItReaped(t *testing.T) {
 	t.Parallel()
-	// The pass's deletes go through the bucket's jetstream handle, which under a context with no
-	// deadline waits the client's request wait (bus.WithRequestWait), and its status read and the
-	// reads after it through the registry's legacy handle (WithSessionRequestWait): both wait until
-	// the test's shared give-up, not their 10 s defaults.
-	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
+	client := givenUpClient(t)
 	clock := &heldClock{now: time.Now()}
 	var logs logtest.Buffer
-	r := reapingRegistry(t, client, clock.Now, WithSessionRequestWait(untilGiveUp(t)), WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	r := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	for _, id := range []string{"ses_one", "ses_two"} {
 		if err := r.Put(id, SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 			t.Fatalf("register %s: %v", id, err)
@@ -354,16 +338,10 @@ func TestAReapedSessionsStoredCountStartsAtItsLastRegistration(t *testing.T) {
 	t.Parallel()
 	for _, c := range storedCountCases {
 		t.Run(c.name, func(t *testing.T) {
-			// The stamp reads, the pass's stream state read and its delete take the client's
-			// request wait (bus.WithRequestWait): neither testwait.Context under -timeout 0 nor a
-			// reapPass context has a deadline, and the delete goes through the bucket's jetstream
-			// handle. The pass's status read takes the registry's legacy handle's
-			// (WithSessionRequestWait). Both wait until the test's shared give-up, not their 10 s
-			// defaults.
-			client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
+			client := givenUpClient(t)
 			clock := &heldClock{now: time.Now()}
 			var logs logtest.Buffer
-			r := reapingRegistry(t, client, clock.Now, WithSessionRequestWait(untilGiveUp(t)), WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+			r := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 			const sessionID = "ses_counted"
 			subject := contracts.LegacyAgentSubject(sessionID)
 			publish := func(eventID string) {
@@ -429,10 +407,7 @@ func TestAReaperStoredWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			// The setup's read of the first stored message and the pass's delete, which goes through
-			// the bucket's jetstream handle, wait until the test's shared give-up (bus.WithRequestWait),
-			// not the client's 10 s: under -timeout 0 their contexts have no deadline.
-			client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
+			client := givenUpClient(t)
 			// Publish the project-form message first (seq 1) and the legacy-form message second
 			// (seq 2). storedAfterLastSeen walks the legacy form first; reading seq 2 finishes
 			// that form in two STREAM.MSG.GET requests (seek and count) with count 1, so the
@@ -457,15 +432,14 @@ func TestAReaperStoredWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 				}
 			}
 			// Stamp the registration just before the first message's server timestamp so both
-			// forms count without sleeping on wall time.
+			// forms count.
 			first, err := client.NextStoredMessage(testwait.Context(t), projectSubject, 1)
 			if err != nil {
 				t.Fatalf("read the first stored message's timestamp: %v", err)
 			}
 			stateClock := &heldClock{now: first.Time.Add(-time.Millisecond)}
 			var logs logtest.Buffer
-			// The pass's status read waits until the test's shared give-up, not the registry's 10 s.
-			r := reapingRegistry(t, client, stateClock.Now, WithSessionRequestWait(untilGiveUp(t)), WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+			r := reapingRegistry(t, client, stateClock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 			if err := r.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
 				t.Fatalf("register %s: %v", sessionID, err)
 			}
@@ -474,10 +448,10 @@ func TestAReaperStoredWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 
 			relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET."+bus.Stream)
 			t.Cleanup(relay.Drop)
-			// The stream state reads, the row's own and the pass's, wait until the test's shared
-			// give-up (bus.WithRequestWait), not the reader's 10 s. The stored-message reads the pass
-			// makes keep the budget's own deadline, which the fake clock shows them.
-			reader, err := bus.Connect([]string{relay.URL()}, bus.WithRequestWait(untilGiveUp(t)))
+			// The stored-message reads the pass makes carry the budget's own deadline, which the
+			// fake clock shows them, so no bound of the reader's ends them; the reader's bounds,
+			// the client fixture's, hold the stream state reads, the row's own and the pass's.
+			reader, err := bus.Connect([]string{relay.URL()}, givenUpOptions(t)...)
 			if err != nil {
 				t.Fatalf("connect the stored-message reader through the relay: %v", err)
 			}
@@ -615,15 +589,13 @@ func TestAReaperStoredWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 // epoch under its read - is judged a second time, against the record the bucket holds, before
 // anything is deleted. A session that registered since keeps its record, and a key the bucket no
 // longer holds is no delete at all: neither is counted or logged as a session this pass took the
-// record of. Deleting whatever that read answered took away the live registration of a session
-// that had just come back, which is the one thing this whole change exists to stop.
+// record of. A delete of whatever that read answered would take away the live registration of a
+// session that had just come back.
 func TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := givenUpClient(t)
 	clock := &heldClock{now: time.Now()}
-	// The judging reads and the read after them wait until the test's shared give-up, not the
-	// registry's 10 s.
-	r := reapingRegistry(t, client, clock.Now, WithSessionRequestWait(untilGiveUp(t)))
+	r := reapingRegistry(t, client, clock.Now)
 	if err := r.Put("ses_back", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
 		t.Fatalf("register ses_back: %v", err)
 	}
@@ -666,20 +638,18 @@ func TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain(t *testing.T) {
 
 // The count reaches the messages stored after the last registration however many the stream holds
 // on that subject from before it: the walk steps over those in doubling strides rather than
-// reading them one by one. Reading forward from the stream's first sequence spent the whole read
-// cap on messages from before the registration and reported nothing stored for a session that had
-// messages waiting - the worst case being the busiest session, which is the one an operator most
-// wants the number for.
+// reading them one by one. A walk that read forward from the stream's first sequence would spend
+// the whole read cap on messages from before the registration and report nothing stored for a
+// session that had messages waiting - the worst case being the busiest session, which is the one
+// an operator most wants the number for.
 func TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap(t *testing.T) {
 	t.Parallel()
 	for _, c := range storedCountCases {
 		t.Run(c.name, func(t *testing.T) {
-			// The client's request wait and the registry's are those of
-			// TestAReapedSessionsStoredCountStartsAtItsLastRegistration, for the same reads.
-			client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
+			client := givenUpClient(t)
 			clock := &heldClock{now: time.Now()}
 			var logs logtest.Buffer
-			r := reapingRegistry(t, client, clock.Now, WithSessionRequestWait(untilGiveUp(t)), WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+			r := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 			const sessionID = "ses_busy"
 			subject := contracts.LegacyAgentSubject(sessionID)
 			publish := func(eventID string) {
@@ -730,20 +700,14 @@ func TestAReapedSessionsStoredCountIsReachedPastMoreOldMessagesThanTheCap(t *tes
 // session as dead.
 func TestAPassAdoptsAMaximumAgeAnotherProcessSet(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	// The pass's status read waits until the test's shared give-up, not the registry's 10 s: a
-	// status read that ended there leaves the minute in place.
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute), WithSessionRequestWait(untilGiveUp(t)))
-	if err != nil {
-		t.Fatalf("open session registry: %v", err)
-	}
-	t.Cleanup(r.StopWatch)
+	client := givenUpClient(t)
+	r := givenUpRegistry(t, client, WithSessionTTL(time.Minute))
 	waitFollowing(t, r)
 	if got := r.TTL(); got != time.Minute {
 		t.Fatalf("the registry opened on a %s maximum age, want the minute the bucket was created with", got)
 	}
 
-	js, err := client.Conn.JetStream()
+	js, err := jetStreamUntilGiveUp(t, client.Conn)
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

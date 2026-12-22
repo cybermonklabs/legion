@@ -47,17 +47,13 @@ func awaitSessionChange(t *testing.T, changes <-chan sessionChange, want func(se
 
 func TestOnChangeReportsWritesDeletesAndAnotherListenersWrites(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := givenUpClient(t)
 	// No TTL: nothing expires, so a change is reported live however long the machine takes to
-	// deliver it.
-	writer, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0))
-	if err != nil {
-		t.Fatalf("open the writing registry: %v", err)
-	}
-	follower, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0))
-	if err != nil {
-		t.Fatalf("open the following registry: %v", err)
-	}
+	// deliver it. Both registries read one held clock, so the follower judges the writer's write
+	// live at the moment it was written.
+	clock := &heldClock{now: time.Now()}
+	writer := givenUpRegistry(t, client, WithSessionClock(clock.Now))
+	follower := givenUpRegistry(t, client, WithSessionClock(clock.Now))
 	cacheReady(t, follower)
 	changes, stop := watchSessionChanges(t, follower)
 
@@ -452,7 +448,7 @@ func TestOnDeleteReportsADeliveredDeleteThisRegistryDidNotMake(t *testing.T) {
 	} {
 		t.Run("this registry's own delete, "+row.name+", with its marker delivered in flight and after", func(t *testing.T) {
 			t.Parallel()
-			client := setupNATS(t)
+			client := givenUpClient(t)
 			now := &heldClock{now: time.Now()}
 			r := reapingRegistry(t, client, now.Now)
 			const sessionID = "ses_stopped_here"

@@ -20,8 +20,9 @@ func openReplicatedRegistry(t *testing.T) (*testnats.Cluster, *SessionRegistry) 
 	cluster := testnats.StartCluster(t, 3)
 	conn := bustest.Connect(t, cluster.Servers[0].URL())
 	t.Cleanup(conn.Close)
-	// No row here judges an age: a TTL would let a registration a row deletes expire first.
-	reg, err := OpenSessionRegistry(t.Context(), conn, WithSessionReplicas(3), WithSessionTTL(0))
+	// No row here judges an age: the registry fixture has no TTL, which would let a registration a
+	// row deletes expire first.
+	reg, err := OpenSessionRegistry(t.Context(), conn, append(givenUpRegistryOptions(t), WithSessionReplicas(3))...)
 	if err != nil {
 		t.Fatalf("OpenSessionRegistry: %v", err)
 	}
@@ -35,8 +36,7 @@ func openReplicatedRegistry(t *testing.T) (*testnats.Cluster, *SessionRegistry) 
 // still being replicated, on a bucket of three copies, is read as the lost compare-and-swap it is,
 // as one that loses to a write already stored is: the bucket answers it 10164, which
 // nats.ErrKeyExists does not match. DeleteIf runs its read and its delete once more and deletes the
-// entry, and the gone-session reaper keeps the registration and reports no error. Before, both
-// answered the loss as a failure of the bucket.
+// entry, and the gone-session reaper keeps the registration and reports no error.
 func TestASessionDeleteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 	t.Parallel()
 	cluster, reg := openReplicatedRegistry(t)

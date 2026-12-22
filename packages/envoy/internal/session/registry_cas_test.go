@@ -17,14 +17,9 @@ func podRegistries(t *testing.T) (a, b *SessionRegistry) {
 	t.Helper()
 	open := func(name string) *SessionRegistry {
 		t.Helper()
-		client := setupNATS(t)
-		// No row here judges an age: a TTL would let a record a row needs expire while a slow
-		// machine runs it.
-		reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0))
-		if err != nil {
-			t.Fatalf("open pod %s's session registry: %v", name, err)
-		}
-		t.Cleanup(reg.StopWatch)
+		// No row here judges an age: the registry fixture has no TTL, which would let a record a
+		// row needs expire while a slow machine runs it.
+		reg := givenUpRegistry(t, givenUpClient(t))
 		if err := reg.WaitForCacheReady(testwait.Context(t)); err != nil {
 			t.Fatalf("warm pod %s's session cache: %v", name, err)
 		}

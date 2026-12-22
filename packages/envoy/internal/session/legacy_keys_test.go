@@ -19,7 +19,7 @@ import (
 // one deletes it whether or not this build can read its key.
 func TestASessionRegistryOverKeysAnEarlierListenerStoredServesAndDeletesThem(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
+	client := givenUpClient(t)
 	// No TTL on the bucket or the registry: nothing expires, so the reads below find what the
 	// earlier listener stored however long the machine takes before them.
 	raw := agelessSessionBucket(t, client)
@@ -34,11 +34,7 @@ func TestASessionRegistryOverKeysAnEarlierListenerStoredServesAndDeletesThem(t *
 		}
 	}
 
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0))
-	if err != nil {
-		t.Fatalf("open over the earlier listener's keys: %v", err)
-	}
-	t.Cleanup(reg.StopWatch)
+	reg := givenUpRegistry(t, client)
 	// The keys were stored before the registry opened, and a scan the idle timer ended releases
 	// readiness too (kvwatch.Watcher.WaitReady): wait for a read that completed.
 	waitFollowing(t, reg)
