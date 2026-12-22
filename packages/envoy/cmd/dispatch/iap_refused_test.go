@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -39,12 +40,17 @@ func TestDispatchRefusesToStartUnderIAP(t *testing.T) {
 	}
 	staleAudience := maps.Clone(domainSignIn)
 	staleAudience["DISPATCH_IAP_AUDIENCE"] = "/projects/123456789012/global/backendServices/9876543210"
+	const wantIAPRefusal = "DISPATCH_IDENTITY=iap is not supported: Dispatch does not run behind Identity-Aware Proxy. " +
+		"Under IAP it keeps no Google refresh token, so it cannot see Google refuse a person's sign-in, " +
+		"and that person's personal tokens and broker credentials would keep working. " +
+		"Use DISPATCH_IDENTITY=cookie with DISPATCH_SIGNIN_DOMAIN. INFRA-7005 removes the staging IAP entrance."
+
+	ran := map[string]bool{}
 	for _, row := range []struct {
-		name string
-		env  map[string]string
-		// refusal holds the words the boot refusal must carry, and notRefusal words it must not;
-		// a row with no refusal starts and serves.
-		refusal, notRefusal []string
+		name        string
+		env         map[string]string
+		refusal     string
+		refusalHead string
 	}{
 		{
 			name: "the IAP door's settings",
@@ -53,17 +59,17 @@ func TestDispatchRefusesToStartUnderIAP(t *testing.T) {
 				"DISPATCH_IAP_AUDIENCE":  "/projects/123456789012/global/backendServices/9876543210",
 				"DISPATCH_SIGNIN_DOMAIN": "example.com",
 			},
-			refusal:    []string{"DISPATCH_IDENTITY=iap is not supported", "Identity-Aware Proxy", "cannot see Google refuse a person's sign-in", "INFRA-7005"},
-			notRefusal: []string{"is no longer read and must be unset"},
+			refusal: wantIAPRefusal,
 		},
 		{
-			name:    "the stale audience with cookie sign-in",
-			env:     staleAudience,
-			refusal: []string{"DISPATCH_IAP_AUDIENCE", "is no longer read and must be unset"},
+			name:        "the stale audience with cookie sign-in",
+			env:         staleAudience,
+			refusalHead: "DISPATCH_IAP_AUDIENCE is no longer read and must be unset",
 		},
 		{name: "the cookie domain sign-in", env: domainSignIn},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			ran[row.name] = true
 			// What a deployment renders: no header identity, which the harness sets by default, and
 			// DISPATCH_IDENTITY only where the row names it.
 			without := []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"}
@@ -72,23 +78,28 @@ func TestDispatchRefusesToStartUnderIAP(t *testing.T) {
 			}
 			database := storetest.Open(t)
 			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: row.env, Without: without})
-			if row.refusal == nil {
+			if row.refusal == "" && row.refusalHead == "" {
 				process.waitHealthy(t)
 				requireDomainSignInStarts(t, process, issuer)
 				return
 			}
-			refusal := processBootRefusal(t, process, "dispatch: resolve boot config")
-			for _, words := range row.refusal {
-				if !strings.Contains(refusal, words) {
-					t.Errorf("the boot refusal does not say %q:\n%s", words, refusal)
-				}
+			line := processBootRefusal(t, process, "dispatch: resolve boot config")
+			refusal, ok := horizontest.Field(line, "error")
+			if !ok {
+				t.Fatalf("the boot log has no error field: %s", line)
 			}
-			for _, words := range row.notRefusal {
-				if strings.Contains(refusal, words) {
-					t.Errorf("the boot refusal says %q, another refusal than this row's:\n%s", words, refusal)
-				}
+			if row.refusal != "" && refusal != row.refusal {
+				t.Errorf("boot refusal = %q; want the full R9 refusal %q", refusal, row.refusal)
+			}
+			if row.refusalHead != "" && !strings.HasPrefix(refusal, row.refusalHead) {
+				t.Errorf("boot refusal = %q; want it to start with %q", refusal, row.refusalHead)
 			}
 		})
+	}
+	for _, name := range []string{"the IAP door's settings", "the stale audience with cookie sign-in", "the cookie domain sign-in"} {
+		if !ran[name] {
+			t.Errorf("required startup row did not run: %s", name)
+		}
 	}
 }
 
