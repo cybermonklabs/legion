@@ -309,6 +309,13 @@ func TestACopiedRoleMessageCarriesEveryFieldAmongManyKeys(t *testing.T) {
 		Supersedes:        "evt-superseded",
 		Urgency:           "high",
 		ExpectsReply:      contracts.ExpectsReplyRequired,
+		GithubEvent:       "issue_comment",
+		GithubBody:        `{"action":"created","comment":{"body":"every field"}}`,
+		GithubBodyOmitted: &contracts.EnvelopeGithubBodyOmitted{
+			BodyOmitted: "every field", BodyBytes: 2 << 20, Event: "issue_comment", Action: "created", Delivery: "d-every-field",
+			Repository: "acme/widgets", ObjectID: "1", ObjectName: "refs/heads/main", Number: "7", HeadSha: "ec26c3e57ca3a959ca5aad62de7213c562f8c821",
+			Before: "6113728f27ae82c7b1a177c8d03f9e96e0adf246", Pusher: "octocat", Sender: "octocat", HeadSubject: "every field",
+		},
 	}
 	fields := reflect.ValueOf(want)
 	for i := range fields.NumField() {

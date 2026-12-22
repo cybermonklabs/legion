@@ -97,7 +97,8 @@ legion config check --config legion.yaml
 | `projects.<KEY>.experiments.memory names plan: the memory experiment never sets how an issue is done, since a draw of it is the tree's memory group, so take plan out of its variants and set it on an experiment of its own` | A draw of the experiment named `memory` is the tree's memory group and never says how an issue is done: take `plan` out of its arms, and declare an experiment of your own name, `unit: issue`, whose arms name `plan`. |
 | `projects.<KEY>.experiments must be a mapping of an experiment's name to its block` (or `projects.<KEY>.experiments.<NAME> must be a mapping`, `projects.<KEY>.experiments.<NAME>.variants must be a sequence of variant blocks`, or `projects.<KEY>.experiments.<NAME>.variants[<n>] names no name: a draw records the variant it drew by name`) | The shape: `experiments` is a mapping of a name to a block, a block is a mapping, its `variants` is a sequence of mappings, and each arm names a `name`. |
 | `projects.<KEY>.experiments key "…" must match ^[a-z0-9-]{1,32}$: an experiment's name is recorded with every draw it makes` (or `projects.<KEY>.experiments.<NAME>.variants[<n>] name "…" must match ^[a-z0-9-]{1,32}$: a draw records the variant it drew by name`, `projects.<KEY>.experiments.<NAME>.variants names <name> twice`, `projects.<KEY>.experiments[<n>] names the experiment projects.<KEY>.experiments[<m>] names: …`, or `projects.<KEY>.experiments.<NAME>.variants[<n>] names the variant projects.<KEY>.experiments.<NAME>.variants[<m>] names: …`) | An experiment's name and an arm's name are 1 to 32 characters of `a-z`, `0-9` and `-`, and each is named once, because every draw records both. A valid name can still contain a run of 8 or more hex digits, or a run of 10 or more letters or digits that contains a digit or spans at least 16 bytes, ignoring case. Refusals use its position from 0, `experiments[<n>]` or `variants[<n>]`, in place of `<NAME>` or `<ARM>` in this table. |
-| `projects.<KEY>.experiments.<NAME>.mode must be off, on, or random (got "…")` | The mode is one of three words: `off` (the default, and what a block that names no mode gets), `on`, or `random`. |
+| `projects.<KEY>.experiments.<NAME>.mode must be off, on, random, or hash (got "…")` | Set `mode` to `off` (the default), `on`, `random`, or `hash`. |
+| `projects.<KEY>.experiments.<NAME>: mode hash requires unit: issue` | Set `unit: issue` so each issue key has its own hash assignment. |
 | `projects.<KEY>.experiments.<NAME>.unit must be tree or issue (got "…")` | The unit is `tree`, the default, which draws once for a whole tree and gives every issue of it the same arm, or `issue`, which draws for each issue on its own. |
 | `… at line <n> has no key's shape (…): it must be …` | The key takes one of the few words the message lists after `it must be`: a `mode` or a `unit`, an arm's `plan`, a backend of `worker_backends`, a hook's `on`, a role's `github_app`, `production_check` or `runtime.tmux.take_over`. The word at that line is none of them, and it has no key's shape (lower-case letters, digits and `_`, from a letter, 40 at most, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits). Such a word can be a token pasted where the word goes, so the message names the key and its line, never the word: open the file at that line and write one of the words the message lists. A word of a key's shape is named as written instead, in the key's own refusal, such as `… must be off, on, or random (got "…")`. |
 | `projects.<KEY>.experiments.<NAME>.roles names "…", which is not a Legion issue role (…)` (or `projects.<KEY>.experiments.<NAME>.roles names no role: …`, `projects.<KEY>.experiments.<NAME>.roles names <role> twice`, `projects.<KEY>.experiments.<NAME>.roles entry <n> is outside the role grammar: …`, or `projects.<KEY>.experiments.<NAME>.roles must be a sequence of Legion issue roles, …`) | `roles` lists the issue roles whose launches load the experiment's arms, each once: `architect`, `planner`, `implementer`, `tester`, `reviewer` or `merger`. The controller runs in no experiment. For every issue role, each role of `roles` included, leave the key out. |
@@ -1603,6 +1604,14 @@ operator's, which lifts the controller's too (`legion claims list` shows the hol
 workflow start is queued for it: that start waits for the same resume. One whose `suspendedBy` is
 `unknown` is listed only while no start is queued for it, since the next phase start or
 re-admission resumes it as before.
+
+## A pull request merged but its task still waits
+
+The daemon may miss GitHub's close delivery.
+A report from the merger or a push to the pull request's base branch makes the daemon read GitHub and record the merge.
+If neither arrives, the controller's existing tick lists overdue merge tasks in `stalledMerges`, including a recorded-open pull request that holds the merge.
+The controller asks the merger to check that pull request on GitHub.
+The list comes from the daemon's record, so a listed pull request is not proof that it is still open on GitHub.
 
 ## A worker that stopped taking turns
 
@@ -3116,9 +3125,19 @@ tells nothing: that completion decides the issue.
     request, held on a workflow run waiting for approval or not, and a head whose record a
     listener of a release before #6376 wrote, until a webhook of a listener that marks records
     marks it. Dispatch's CI reconcile reads such a head itself, while its pull request is open at
-    that commit. Beside a listener that marks records it reads it 10 minutes after its first read
-    and then on a wait that doubles up to 6 hours, and writes `ci reconcile reads a head again
-    later: its record carries nothing on by itself` with `retry_in` at each read. Beside a listener
+    that commit. Beside a listener that marks records it does so only while its read shows that a
+    check run or suite names the head's pull request in no webhook of the repository (one that
+    lists pull requests but not the head's with the repository read as its base, whatever its head
+    branch, or one that lists none and is in no `refs/pull/<number>/head` suite, as for a fork's
+    pull request whose CI has started), GitHub answered commit statuses alone where its token holds
+    Commit statuses, the head's CI still runs, a commit status is pending, its status listing
+    failed or a verify stop holds it; otherwise it stamps the head, also where GitHub answered
+    nothing at all, a fork's head included, and writes `ci reconcile stamped a head from its read`
+    with `answer` and `expires`, the time it reads the head again. A fork's CI that starts
+    after such a stamp with no push reaches the record at that time. A head it does read itself it
+    reads 10 minutes after its first read and then on a wait that doubles up to 6 hours, and writes
+    `ci reconcile reads a head again later: its record carries nothing on by itself` with
+    `retry_in` at each read. Beside a listener
     of the release before, which marks no record, it reads every open head again in turn, stamped
     or not, those it has not read first, the newest event first, and then those it read longest
     ago, and its pass line reads `listener_marks=false`; so a head it stamped beside a listener

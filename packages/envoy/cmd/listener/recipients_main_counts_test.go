@@ -17,13 +17,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// update lets the recipient-count and role-dead-letter fixture tests write what they computed.
-// Their commands name the test with -run, so each writes its own fixture:
+// update has the fixture test named by -run write what it computed rather than compare it.
 // TestRecipientCountsEqualMainsOverOneThousandPublishes writes testdata/recipient-counts-at-main.json
-// at the baseline described in testdata/README.md; TestWriteTheRoleDeadLetterFixture writes
-// packages/contracts/fixtures/role-notices/session.json from this tree, then compares it, and its
-// failure message gives its command.
-var update = flag.Bool("update", false, "write the fixture of the test -run names: recipient counts at the baseline described in testdata/README.md, or role dead letters from this tree")
+// at the baseline commit testdata/README.md names, with the files it names copied in.
+// TestTheTooLargeNoticeFixtureIsTheBuildersOwn writes packages/contracts/fixtures/relay-too-large-notice.json
+// and TestWriteTheRoleDeadLetterFixture writes packages/contracts/fixtures/role-notices/session.json,
+// each at this tree, as its test's command says.
+var update = flag.Bool("update", false, "write the fixture of the test -run names instead of comparing with it: testdata/recipient-counts-at-main.json at its documented baseline, or packages/contracts/fixtures/relay-too-large-notice.json or packages/contracts/fixtures/role-notices/session.json at this tree")
 
 // recipientCountsAtMain holds the recipient counts the listener's main branch answered, at the
 // commit testdata/README.md names, for the publishes of recipientCountCases.

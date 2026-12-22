@@ -3858,20 +3858,26 @@ describe("an envelope that carries the role field", () => {
     expect(EnvelopeSchema.parse(withRole)).toEqual(withRole);
   });
 
-  // Commit 9d258a95ea added `role` to `EnvelopeSchema`, and `source_dedupe_key` came after it, so
-  // the schema without those two keys is the one every build released before `role` parses with,
-  // and the one a send's and a publish's answer extend there (`EnvelopeResponseSchema`,
-  // `PublishResponseSchema`). `z.object` strips a key it does not name, and `.extend` keeps that.
-  test("released builds (EnvelopeSchema before role): role and source_dedupe_key are dropped, and every other field reads as before", () => {
-    const released = EnvelopeSchema.omit({ role: true, source_dedupe_key: true });
+  // The builds released before `role` also predate the source dedupe key and GitHub body fields.
+  // Their `z.object` strips each key it does not name, including in send and publish answers.
+  test("released builds (EnvelopeSchema before role) drop later keys and read every earlier key", () => {
+    const released = EnvelopeSchema.omit({
+      role: true,
+      source_dedupe_key: true,
+      github_event: true,
+      github_body: true,
+      github_body_omitted: true,
+    });
     const read = released.parse(withRole);
-    const { source_dedupe_key, ...withoutEither } = withoutRole;
+    const { source_dedupe_key, github_event, github_body, github_body_omitted, ...earlier } =
+      withoutRole;
 
-    expect(source_dedupe_key).toBeDefined();
+    expect([source_dedupe_key, github_event, github_body, github_body_omitted]).not.toContain(
+      undefined
+    );
     expect("role" in read).toBe(false);
-    expect("source_dedupe_key" in read).toBe(false);
     expect(read).toEqual(released.parse(withoutRole));
-    expect(read).toEqual(withoutEither);
+    expect(read).toEqual(earlier);
   });
 
   /** What a send's answer adds to the envelope it echoes (`sendResponse`, `cmd/listener/api.go`). */

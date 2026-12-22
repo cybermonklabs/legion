@@ -412,11 +412,13 @@ func (n Notice) letter(eventID, dedupeKey string) contracts.Envelope {
 const NewKeyAdvice = "If you send the message again with the same key, Envoy can answer as it answered the first send, " +
 	"and possibly no session gets the message. To send the message again, send it as a new message with a new key."
 
-// KeyedEventID is the event id of an envelope several listeners publish under one message id, key:
-// the first 32 hex characters of key's SHA-256, the length of an id.New. The listener's dead letter
-// of a kept copy (ListenerDeadLetter) and its sweep's repeated wake report are each named so, and
-// the stream keeps the first copy that reaches it, so the lines of every listener that sent one
-// name the event id the stream holds.
+// KeyedEventID is the event id drawn from key alone: the first 32 hex characters of key's SHA-256,
+// the length of an id.New, so every envelope built from one key carries one event id. The
+// listener's dead letter of a kept copy (ListenerDeadLetter) and its sweep's repeated wake report,
+// which several listeners publish under one message id, key, are each named so, and the stream
+// keeps the first copy that reaches it, so the lines of every listener that sent one name the
+// event id the stream holds. The listener's too-large notice is named so too, from its stream and
+// sequence.
 func KeyedEventID(key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:16])
