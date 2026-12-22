@@ -458,6 +458,7 @@ theorem Kept.ciTell {st : Stepping} {place : Int64} {t : Task} {why : String} (h
 theorem Kept.ciOwner {st : Stepping} {t : Task} {head check detail : String} (h : Kept a st) :
     Kept a (ciOwner st t head check detail) := by
   unfold Workflow.ciOwner
+  dsimp only
   split <;> exact h
 
 theorem Kept.wakeCIAttester {st : Stepping} {ti : Nat} {t : Task} {place : Int64} {why : String} (h : Kept a st) :
@@ -522,17 +523,17 @@ theorem Kept.deferCIPass {st next : Stepping} {ti : Nat} {c : Handoff} {w : Step
 
 theorem Kept.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Kept a st) :
     Kept a (moveOn st ti c n w) := by
-  unfold Workflow.moveOn Workflow.moveOnCI
+  rw [SettleFrame.moveOn_cases]
   let W := if w.result == "" then { w with result := ResultPassed } else w
-  have hW : (if w.result == "" then { w with result := ResultPassed } else w) = W := rfl
-  dsimp only
-  rw [hW]
-  cases he : deferCITransition st ti 0 c W
-  · simp only [he]
-    split
-    · exact Kept.settleTaskCI (Kept.parkCIPass h)
-    · exact Kept.moveOnPrimary h
-  · simpa only [he] using Kept.deferCIPass h he
+  change Kept a (match moveOnCI st ti c n W with | some q => q | none => moveOnPrimary st ti c n W)
+  cases he : deferCITransition st ti 0 c W with
+  | some q => simpa only [moveOnCI, he] using Kept.deferCIPass h he
+  | none =>
+    by_cases hp : parksCIPass st.s (st.s.tasks.getD ti default) = true
+    · simp only [moveOnCI, he, hp, ↓reduceIte]
+      exact Kept.settleTaskCI (Kept.parkCIPass h)
+    · simp only [moveOnCI, he, hp, ↓reduceIte]
+      exact Kept.moveOnPrimary h
 
 theorem Kept.settlePass {st : Stepping} (h : Kept a st) : Kept a (settlePass st) := by
   kept_unfold [Workflow.settlePass]

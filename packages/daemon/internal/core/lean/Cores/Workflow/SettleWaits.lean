@@ -246,7 +246,7 @@ theorem moveOnPrimary_wait_gate (x : Stepping) (j : Nat) (c : Handoff) (n : Noti
     · intro hrun _
       have hl3 : j < (forgetRunningAgent st2 T.id).s.tasks.length := by
         rw [Rows.forgetRunningAgent_tasks]; exact hl1
-      simp only [Rows.ite_s_tasks, Rows.emit_tasks, ite_self, Rows.tellEnded_tasks] at hrun
+      try simp only [Rows.ite_s_tasks, Rows.emit_tasks, ite_self, Rows.tellEnded_tasks] at hrun
       dsimp only at hrun
       rw [putTask_getD hl3] at hrun
       dsimp only at hrun
@@ -263,7 +263,7 @@ theorem moveOnPrimary_wait_gate (x : Stepping) (j : Nat) (c : Handoff) (n : Noti
       have hti : (taskIndex q.s.tasks U.id).1 = j := by
         rw [← hu, taskIndex_nodup hN2 hl2]
       have hE := enter_wait q U false c "" n j hti hl2 hu
-      simp only [Rows.ite_s_tasks, Rows.emit_tasks, ite_self] at hwa
+      try simp only [Rows.ite_s_tasks, Rows.emit_tasks, ite_self] at hwa
       rcases hE with hE | hE
       · rw [hE, hw1] at hwa
         exact absurd hwa (by decide)
@@ -298,12 +298,15 @@ private theorem returnAfterCI_no_attestation_wait (x : Stepping) (j : Nat) (t : 
   have hl : j < q.s.tasks.length := by simpa [q, putTask] using hj
   have hqN : (q.s.tasks.map (·.id)).Nodup := by
     dsimp only [q]
-    simpa only [putTask, map_id_set hid] using hN
+    rw [putTask, map_id_set (x := T) hid]
+    exact hN
   have hq : q.s.tasks.getD j default = T := putTask_getD hj
   have hti : (taskIndex q.s.tasks T.id).1 = j := by rw [← hq, taskIndex_nodup hqN hl]
   have h := enter_wait q T true default reason default j hti hl hq
   change ((enter q T true default reason default).s.tasks.getD j default).wait ≠ WaitAttestation
-  rcases h with h | h <;> rw [h] <;> decide
+  rcases h with h | h
+  · rw [h]; change ("" : String) ≠ WaitAttestation; decide
+  · rw [h]; decide
 
 private theorem resumedCI_wait_place (x : Stepping) (j : Nat) (c : Handoff)
     (hj : j < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup)
@@ -315,7 +318,8 @@ private theorem resumedCI_wait_place (x : Stepping) (j : Nat) (c : Handoff)
   have hl : j < q.s.tasks.length := by simpa [q, putTask] using hj
   have hqN : (q.s.tasks.map (·.id)).Nodup := by
     dsimp only [q]
-    simpa only [putTask, map_id_set (rfl : (x.s.tasks.getD j default).id = T.id)] using hN
+    rw [putTask, map_id_set (x := T) rfl]
+    exact hN
   have hheld := moveOnPrimary_wait_gate q j c default default hl hqN hr hw
   have hq := passAttested_at q j hl
   change ((moveOnPrimary q j c default default).s.tasks.getD j default).«at» = _
@@ -326,11 +330,13 @@ private theorem resumedCI_wait_place (x : Stepping) (j : Nat) (c : Handoff)
     | mk held st =>
       simp only [hp, Prod.fst] at hheld
       subst held
-      rfl
+      simp only [Prod.fst, Prod.snd, ↓reduceIte, show (default : StepRecord).role = "" by rfl,
+        bne_self_eq_false, Bool.and_false, Bool.false_eq_true]
   rw [hm, hq]
   change ((putTask x.s.tasks j T).getD j default).«at» = _
   rw [putTask_getD hj]
 
+set_option maxHeartbeats 800000 in
 private theorem afterFix_wait_place (x : Stepping) (j : Nat) (f : CIFix)
     (hj : j < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup)
     (hf : (x.s.tasks.getD j default).ciFix = some f)
@@ -363,7 +369,8 @@ private theorem afterFix_wait_place (x : Stepping) (j : Nat) (f : CIFix)
       have hl : j < q.s.tasks.length := by simpa [q, putTask] using hj
       have hNq : (q.s.tasks.map (·.id)).Nodup := by
         dsimp only [q]
-        simpa only [putTask, map_id_set hid.symm] using hN
+        rw [putTask, map_id_set (x := U) hid.symm]
+        exact hN
       refine ⟨fun hr hw => ⟨(resumedCI_wait_place q j f.stepReport hl hNq hr hw).trans (by rw [hq, hat]), he⟩, ?_⟩
       rw [hq, hwait]
       decide
@@ -417,11 +424,11 @@ private theorem moveOn_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice)
       let Q := if W.entry > 0 then (emit q { (default : Effect) with kind := EffectEndStep, step := W }).2 else q
       have htasks : Q.s.tasks = putTask x.s.tasks j U := by
         dsimp only [Q]
-        split <;> exact Rows.forgetRunningAgent_tasks _ _
+        split <;> exact Rows.forgetRunningAgent_tasks _ T.id
       have hQ : Q.s.tasks.getD j default = U := by rw [htasks, putTask_getD hj]
       have hQl : j < Q.s.tasks.length := by rw [htasks]; simpa [putTask] using hj
       have hQN : (Q.s.tasks.map (·.id)).Nodup := by
-        rw [htasks, putTask, map_id_set (rfl : (x.s.tasks.getD j default).id = U.id)]
+        rw [htasks, putTask, map_id_set (x := U) rfl]
         exact hN
       rw [deferCIPass_eq x j c W f hf] at he
       dsimp only at he
@@ -429,8 +436,9 @@ private theorem moveOn_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice)
       · contradiction
       · have he' : afterCIFix Q j = y := Option.some.inj he
         rw [← he'] at hr hw ⊢
-        exact ((afterFix_wait_place Q j F hQl hQN (by rw [hQ]; rfl) (by rw [hQ]; rfl) hr hw).1).trans
-          (by rw [hQ])
+        have hF : (Q.s.tasks.getD j default).ciFix = some F := by rw [hQ]
+        have hW : (Q.s.tasks.getD j default).wait = WaitCI := by rw [hQ]
+        exact (afterFix_wait_place Q j F hQl hQN hF hW hr hw).1.trans (by rw [hQ])
 
 /-- A rejoin preserves the task, emits its join and waits for it, or writes only the verifying wait on a holdable
 task while a task verifies. -/

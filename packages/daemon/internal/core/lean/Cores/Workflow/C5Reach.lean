@@ -612,15 +612,21 @@ theorem waits_moveOnPrimary {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice
 
 private theorem waits_returnAfterCI {st : Stepping} {ti : Nat} {t : Task} {target : Int64} {reason : String}
     (h : Waits s src st.s.tasks) : Waits s src (returnAfterCI st ti t target reason).s.tasks := by
-  apply waits_enter <;> dsimp only [returnAfterCI, enterCI, putTask]
-  · exact h.set (WaitOK.of_wait (by decide))
-  · exact WaitOK.of_wait (by decide)
+  let T := { t with «at» := target, wait := "", state := TaskRunning, pass := t.pass + 1 }
+  let q := { st with s.tasks := putTask st.s.tasks ti T }
+  change Waits s src (enter q T true default reason default).s.tasks
+  have hw : T.wait ≠ WaitAttestation := by change ("" : String) ≠ WaitAttestation; decide
+  exact waits_enter (h.set (WaitOK.of_wait hw)) (WaitOK.of_wait hw)
 
 private theorem waits_resumeCIPass {st : Stepping} {ti : Nat} {c : Handoff}
     (h : Waits s src st.s.tasks) (hs : SrcAt s src st ti) : Waits s src (resumeCIPass st ti c).s.tasks := by
-  unfold resumeCIPass
-  exact waits_moveOnPrimary (h.set (WaitOK.of_wait (by decide))) (hs.put rfl ⟨rfl, rfl⟩)
+  let T := { st.s.tasks.getD ti default with wait := "" }
+  let q := { st with s.tasks := putTask st.s.tasks ti T }
+  change Waits s src (moveOnPrimary q ti c default default).s.tasks
+  have hw : T.wait ≠ WaitAttestation := by change ("" : String) ≠ WaitAttestation; decide
+  exact waits_moveOnPrimary (h.set (WaitOK.of_wait hw)) (hs.put rfl ⟨rfl, rfl⟩)
 
+set_option maxHeartbeats 800000 in
 private theorem waits_afterCIFix {st : Stepping} {ti : Nat}
     (h : Waits s src st.s.tasks) (hs : SrcAt s src st ti)
     (hw : (st.s.tasks.getD ti default).wait ≠ WaitAttestation) :
@@ -634,6 +640,7 @@ private theorem waits_afterCIFix {st : Stepping} {ti : Nat}
     | exact waits_resumeCIPass (h.set (WaitOK.of_wait hw)) (hs.put rfl ⟨rfl, rfl⟩)
     | exact h.set (WaitOK.of_wait hw)
 
+set_option maxHeartbeats 800000 in
 private theorem waits_deferCI {st next : Stepping} {ti : Nat} {target : Int64} {c : Handoff} {w : StepRecord}
     (h : Waits s src st.s.tasks) (hs : SrcAt s src st ti) (he : deferCITransition st ti target c w = some next) :
     Waits s src next.s.tasks := by
@@ -652,7 +659,8 @@ private theorem waits_deferCI {st next : Stepping} {ti : Nat} {target : Int64} {
       by_cases hlt : ti < st.s.tasks.length
       · rw [putTask, SettleFrame.getD_set_self hlt, hw]; decide
       · rw [putTask, List.set_eq_of_length_le (Nat.le_of_not_gt hlt)]
-        simp [List.getD_eq_getElem?_getD, Nat.le_of_not_gt hlt, WaitAttestation]
+        rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hlt), Option.getD_none]
+        decide
     split <;> exact waits_afterCIFix hq hsrc hWait
   unfold deferCITransition at he
   simp only [Id.run_bind, Id.run_pure, Rows.id_run, Rows.id_bind, Rows.id_pure] at he
