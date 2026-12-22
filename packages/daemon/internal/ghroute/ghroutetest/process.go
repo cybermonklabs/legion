@@ -36,8 +36,8 @@ func RecordedHelper(pidFile, seconds string) (pid int, running bool) {
 // HoldsStandIn is the end of a stand-in script that holds its work: it records its pid in pidFile,
 // written whole by a rename, and becomes `sleep <seconds>` under that pid, with a command line
 // HelperRunning tells from a pid the kernel has reused. Each row gives its stand-in a sleep of its
-// own, of about a day: longer than any test binary's deadline, so that the rows' waits, which the
-// deadline alone bounds, never see the stand-in end by itself and read that as the stop. Each
+// own, of about a day: longer than any test binary's deadline, so that the rows' waits, which all
+// end by the deadline, never see the stand-in end by itself and read that as the stop. Each
 // path is one literal shell word (shellprefix.Literal), whatever the temporary directory holds.
 func HoldsStandIn(pidFile, seconds string) string {
 	return "echo $$ >" + shellprefix.Literal(pidFile+".new") + "\nmv " + shellprefix.Literal(pidFile+".new") + " " + shellprefix.Literal(pidFile) + "\nexec sleep " + seconds + "\n"

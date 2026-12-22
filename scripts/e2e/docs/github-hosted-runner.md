@@ -183,6 +183,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `MESSAGE_REFUSED_RIG_EVIDENCE_DIR`
 
+- `MISSED_TURN_END_EVIDENCE_DIR`
+
 - `NATS_CALLOUT_SESSIONS_EVIDENCE_DIR`
 
 - `OWNER_STEPS_CLIENT_EVIDENCE_DIR`

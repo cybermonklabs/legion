@@ -63,7 +63,6 @@ go_test(
         "legacy_topics_test.go",
         "list_matching_twenty_thousand_test.go",
         "loops_test.go",
-        "match_bench_test.go",
         "read_test.go",
         "reaper_context_test.go",
         "reaper_test.go",
