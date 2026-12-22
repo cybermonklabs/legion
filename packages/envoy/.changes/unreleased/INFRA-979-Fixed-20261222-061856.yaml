@@ -5,7 +5,7 @@ body: |-
   at the issue's next move of its phase to `done`. A step's `closed` that an older daemon wrote no
   longer stays open for good, and the issue's design-gate wait in `events.issue_intervals` ends
   there too. A wait on a gate of no step has the ref `gate`, with no step after it, and an empty
-  detail. Migration `20261222061856_design_gate_stepless`, which Dispatch applies at boot, makes
+  detail. Migration `20261222123147_design_gate_stepless`, which Dispatch applies at boot, makes
   both views again.
 time: 2026-12-22T06:18:56Z
 custom:

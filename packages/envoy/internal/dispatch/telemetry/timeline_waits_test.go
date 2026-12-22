@@ -111,7 +111,7 @@ func TestAHandOffThatWaitsKeepsItsVisitOpenWithItsWaits(t *testing.T) {
 	}{
 		{"reads no hand-off's wait", []string{"actor_id, ''), waits_for),", "actor_id, ''), CAST([] AS Array(String))),"}},
 		{"makes each hand-off that joins no visit a visit of its own", []string{
-			"arrayCount(g -> g.session = h.session AND g.stage = h.stage AND empty(g.waits), arraySlice(loose, 1, n - 1))", "n"}},
+			"n = 1 OR x.session != p.session OR x.stage != p.stage OR empty(p.waits)", "1"}},
 	} {
 		restore := changedView(t, store, "stage_visits", control.replacements...)
 		if got := visits(); got == wantVisits {
