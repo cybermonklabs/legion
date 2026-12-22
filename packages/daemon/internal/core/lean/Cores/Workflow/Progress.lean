@@ -139,17 +139,10 @@ close's `AgentAvailable` leaves this (`agentAvailable_blocked`, `ProgressHeldBlo
 def HeldBlocked (s : State) : Prop :=
   ∀ t ∈ s.tasks, t.state = TaskRunning → t.wait = WaitAgent → ∀ i, HeldStart s t i → Blocked s i
 
-/-- **A group whose first member waits for its agent** (INFRA-3570 joins, the one named proof exception of guarantee 1;
-CHECK 2026-12-21 04:30Z): `t` stands at a group of joined steps (`memberStanding`: it runs, waits for nothing, and its
-place is its group's first member), and the start of its member at `t`'s own place is held in the agent queue
-(`HeldStart`; Go's `waitMember`, `core/workflow/group.go:228-243`), whoever holds the agent. `t` waits for nothing, so
-`IdleCarried` finds no owed start or open run at `t.«at»`, and `NextMove`, which reads `t`'s own place, sees none of
-its other members' runs. The proof splits on the group's branches where the core enters, hands off or settles a
-group, and those branches are `sorry`s under `PROOF EXCEPTION (INFRA-3570 joins): t-progress-groups` (`README.md`
-lists them); INFRA-6532's plan task t-progress-groups proves the family on a branch stacked on this one, with a
-`NextMove` and a `Carried` that read a group's members. `ProgressHeldChain.lean`'s `GH` reaches this state, gives a
-task outside it its move, and records the state a `Carried` widened to admit it reaches with no `NextMove` (`GH.cycle`):
-why the widening alone was dropped. -/
+/-- A task whose group head waits for its agent while the task itself waits for nothing.
+The head can have neither an owed start nor an open run even while another member runs.
+`IdleCarried` and `NextMove` read the head alone; the `GH` witnesses in `ProgressHeldChain.lean` show why the
+progress proof needs the other members. -/
 def GroupHeadWaits (s : State) (t : Task) : Prop :=
   memberStanding t t.«at» = true ∧ ∃ i, HeldStart s t i
 
@@ -780,6 +773,42 @@ def EventKeeps (stepFn : State → Event → State × List Effect) (kind : Event
 def NoJoinedLines (s : State) : Prop :=
   ∀ t ∈ s.tasks, ∀ lineStep ∈ t.line, lineStep.together = false
 
+/-- A plan has no joined steps and no stored member report markers. -/
+def JoinFree (s : State) : Prop :=
+  NoJoinedLines s ∧ ∀ t ∈ s.tasks, t.groupTaken = []
+
+theorem JoinFree.untaken {s : State} (h : JoinFree s) {t : Task} (ht : t ∈ s.tasks) (p : Int64) :
+    tookReport t p = false := by
+  simp [tookReport, h.2 t ht]
+
+theorem JoinFree.sameTasks {a b : State} (h : JoinFree a) (he : b.tasks = a.tasks) : JoinFree b := by
+  unfold JoinFree NoJoinedLines at h ⊢
+  rw [he]
+  exact h
+
+theorem JoinFree.marker_getD {s : State} (h : JoinFree s) (i : Nat) :
+    (s.tasks.getD i default).groupTaken = [] := by
+  by_cases hi : i < s.tasks.length
+  · exact h.2 _ (Rows.getD_mem hi)
+  · rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hi), Option.getD_none]
+    rfl
+
+theorem JoinFree.putTask {s : State} {i : Nat} {t : Task} (h : JoinFree s)
+    (hline : ∀ p ∈ t.line, p.together = false) (htaken : t.groupTaken = []) :
+    JoinFree { s with tasks := putTask s.tasks i t } := by
+  refine ⟨fun u hu => ?_, fun u hu => ?_⟩
+  · rcases List.mem_or_eq_of_mem_set hu with hu | rfl
+    · exact h.1 u hu
+    · exact hline
+  · rcases List.mem_or_eq_of_mem_set hu with hu | rfl
+    · exact h.2 u hu
+    · exact htaken
+
+/-- `EventKeeps` where the plan and its stored report markers are join-free. -/
+def EventKeepsJoinFree (stepFn : State → Event → State × List Effect) (kind : EventKind) : Prop :=
+  ∀ (e : Event) (s : State) (P : List (String × Int64)), e.kind = kind → JoinFree s →
+    InvAt P s → EventOK s e → IdsPositive (stepFn s e).2 → InvAt (pendAfter P e) (stepFn s e).1
+
 /-- `EventKeeps` on states whose tasks have no joined steps. -/
 def EventKeepsNoJoins (stepFn : State → Event → State × List Effect) (kind : EventKind) : Prop :=
   ∀ (e : Event) (s : State) (P : List (String × Int64)), e.kind = kind → NoJoinedLines s →
@@ -800,6 +829,15 @@ theorem NoJoinedLines.of_getD {a b : State} (h : NoJoinedLines a)
   have hj := h.getD i
   rw [← hl i] at hj
   simpa only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some] using hj
+
+theorem JoinFree.of_getD {a b : State} (h : JoinFree a)
+    (hf : ∀ i, (b.tasks.getD i default).line = (a.tasks.getD i default).line ∧
+      (b.tasks.getD i default).groupTaken = (a.tasks.getD i default).groupTaken) : JoinFree b := by
+  refine ⟨h.1.of_getD (fun i => (hf i).1), ?_⟩
+  intro t ht
+  obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp ht
+  have he := (hf i).2.trans (h.marker_getD i)
+  simpa only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some] using he
 
 theorem NoJoinedLines.of_map {a b : State} (h : NoJoinedLines a)
     (hl : b.tasks.map Task.line = a.tasks.map Task.line) : NoJoinedLines b := by
