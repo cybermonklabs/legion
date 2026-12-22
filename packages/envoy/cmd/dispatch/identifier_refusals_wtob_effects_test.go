@@ -2556,8 +2556,8 @@ func (r *wtobFxRefusedWrite) topicSubjects() map[string]int {
 // listener takes out the write's listener calls: one interests read per topic subject of each of
 // its events, and for a removal its read of the removed session's interests
 // (api/subscribers.go:621 at B) and, where B went on to remove, having recorded the removal's
-// request, its unsubscribe (:650-665); a removal the interest no longer holds completes without one
-// (finishPendingRemoval, :574-593).
+// request, its unsubscribe (:663-679); a removal the interest no longer holds completes without one
+// (finishPendingRemoval, :588-607).
 func (r *wtobFxRefusedWrite) listener() error {
 	budget := r.topicSubjects()
 	removed := r.kind == wtobFxRemoval && wtobFxSucceeded(r.c.B) && r.hasType("subscription.remove_requested")
