@@ -932,25 +932,33 @@ const sendSessionReadTimeout = 1 * time.Second
 // connection probe shares this second with the stamp (connectionProbeTimeout).
 const senderStampReadTimeout = 1 * time.Second
 
-// refuseTooLargeToPublish answers an envelope past the server's max payload with 413, naming its
-// size and that bound, with no Retry-After. Both message routes call it after local validation and
-// authorization and before any bus request or sender charge, so such a message costs no bus
-// request and none of its sender's count. The bus client's cached limit only picks the envelopes
-// to confirm (bus.Client.TooLargeToPublish): a 413 needs an answered read of the connection's
-// advertised limit, which ctx, the route's deadline, bounds. A deadline already spent still gets
-// the answer of a free lock, since that read waits up to bus.ConnLockWait however soon ctx ends.
-// A stale cache, or a read that does not answer while a reconnect or a write holds nats.go's lock,
-// gives no 413: the route goes on to its usual answers. The size check before each send (bus
-// checkEnvelopePayload, answered through writeNATSError) still refuses such an envelope, and bytes
-// added later by the sender stamp and a keep's headers. byKey is whether the route will publish the
-// envelope under the message id of its own dedupe key (a request that names its key), which the
-// check then measures (bus.Client.TooLargeToPublishByKey).
-func refuseTooLargeToPublish(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, item contracts.Envelope, byKey bool) bool {
+// refuseTooLargeToPublish answers a message whose publish on its own topic the bus would refuse
+// for its size: its effective physical publish, and on a stored topic its largest relay frame
+// (bus.Client.TooLargeToPublish). It reports whether it answered.
+// The answer is the bus refusal's own (refuseBusUnavailable: 413 naming the size and the
+// bound, no Retry-After, recorded too_large), since NATS takes a message only whole and the same
+// message is refused however often it is sent. The bound is the one every send of the bus client
+// is held to (bus.Client.PayloadLimit): the connection's own max payload, read within
+// bus.ConnLockWait whatever is left of the route's deadline, or the last one that connection
+// reported where the read does not answer; only a client that knows no max payload yet refuses
+// nothing here. The bus refuses such a message at its own publish too, before that reads the
+// route's deadline (bus.Client.checkSend); this check guards what the route does before the
+// publish. Both routes ask it once the request's own fields are checked (after Validate, and on
+// the publish route roleLaneProjectError's 400) and before any bus request and the sender limit's
+// take, so such a message costs no read of a session or of the deployed stream's subjects, no
+// connection probe, no wake report, no role resolution, forward or keep, and nothing of its
+// sender's count: it is the 413 before the 429 a sender at its limit gets and before the 404 an
+// unknown target gets. A message that passes the bound only with what is added after this - the
+// sender stamp, or a role forward's own dedupe key and header - is refused by the bus at that
+// send instead, before it reads the route's deadline (bus.Client.checkSend). byKey is whether the
+// route will publish the envelope under the message id of its own dedupe key (a request that names
+// its key), which the check then measures (bus.Client.TooLargeToPublishByKey).
+func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *requestRecord, item contracts.Envelope, byKey bool) bool {
 	check := d.client.TooLargeToPublish
 	if byKey {
 		check = d.client.TooLargeToPublishByKey
 	}
-	err := check(ctx, item)
+	err := check(item)
 	if err == nil {
 		return false
 	}
@@ -1029,22 +1037,15 @@ func refuseTooLargeToPublish(ctx context.Context, w http.ResponseWriter, d *list
 // stoppedDeliveryModeVerdict for one with only a record) is the 403 naming it. Every one of those
 // answers is written through record, so this route's one line per request is written with it.
 //
-// Before any of them, a message whose envelope is past the server's max payload is the 413
-// refuseTooLargeToPublish writes, and then a message of an agent session whose count under the
-// operator's sender limit is empty is the 429 refuseSenderRateLimited writes, each with no bus
-// request, wake report or stored message (senderLimit.admit). A counted message costs its sender
-// one where the wake is reported, and the stream's answer to its publish, or to its hand-off's,
-// marks the rest by the rule the topic publish shares (senderCharge.published): a copy the stream
-// stored or may have stored costs one, a copy it already held costs nothing, also after the wake,
-// and a publish that sent nothing costs only the wake, if one was reported.
+// A sender at its limit gets 429 (senderLimit.admit). A counted message costs one where a
+// wake is reported; the publish or hand-off's acknowledgement settles the rest
+// (senderCharge.published). A stored or possibly stored copy costs one, an existing copy nothing,
+// and a publish that sent nothing costs only a wake already reported.
 //
-// Before that count is read, a send under a source one publisher alone writes is refused, with
-// nothing read, reported or stored. Source dispatch is taken only from Dispatch's own verified
-// principal, by the rule a role mark follows (dispatchFieldRefusal), so a listener that names no
-// Dispatch principal takes it from no caller: any other caller's is the 403 naming source. Source
-// github is the 400 naming source from every caller (publisherSourceRefusal). Each is refused once
-// the envelope is built, so this route's line records the refused source, and after the role
-// mark's refusal and the edge's sender rule (edgeSenderRefusal), which answer first.
+// Source and principal refusals precede both size disclosure and the sender count. Source
+// dispatch is taken only from Dispatch's verified principal (dispatchFieldRefusal), and source
+// github is refused from every caller (publisherSourceRefusal). The role-mark and edge-sender
+// checks answer first.
 //
 // A send carrying role, the role a Dispatch send for a route to a role is sent for, is taken only
 // from Dispatch's own verified principal (refuseRoleMark): any other caller carrying it is the
@@ -1087,12 +1088,42 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		record.lane = targetSession
 		record.role = request.Role
 		record.source, record.sourceSession = body.Source, body.SourceSession
+		sourceSession := strings.TrimSpace(body.SourceSession)
+		aliasSource := isTaskSubagentAddress(sourceSession)
+		aliasTarget := isTaskSubagentAddress(targetSession)
+		aliasSend := aliasSource || aliasTarget
 		if caller, ok := brokerCaller(r); ok && caller.Delegated &&
-			(body.SourceSession == "" || body.SourceSession != caller.Session || targetSession == "" || request.Role != "") {
+			(body.SourceSession == "" || body.SourceSession != caller.Session || targetSession == "" || request.Role != "" || aliasSend) {
 			record.refuseWith(w, http.StatusForbidden, outcomeCapabilityRefused, delegationOnlyRefusal())
 			return
 		}
-		if refusal := sessionNotBound(r, logger, strings.TrimSpace(body.SourceSession)); refusal != "" {
+		senderSession := sourceSession
+		recipientSession := targetSession
+		if aliasSend {
+			if (body.Source != "" && body.Source != "agent") || request.Role != "" || request.KeepFor != "" ||
+				(body.Handoff != nil && *body.Handoff) {
+				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "task subagent addresses are only for plain direct agent messages")
+				return
+			}
+			if aliasSource {
+				var ok bool
+				senderSession, ok = contracts.TaskSubagentOwner(sourceSession)
+				if !ok {
+					record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "invalid task subagent address", "source_session")
+					return
+				}
+				body.SourceSession = sourceSession
+			}
+			if aliasTarget {
+				var ok bool
+				recipientSession, ok = contracts.TaskSubagentOwner(targetSession)
+				if !ok {
+					record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "invalid task subagent address", "target_session")
+					return
+				}
+			}
+		}
+		if refusal := sessionNotBound(r, logger, senderSession); refusal != "" {
 			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
 			return
 		}
@@ -1105,7 +1136,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		// At the edge a send is the session's own: source agent and the token's session
 		// (edgeSenderRefusal).
-		if refusal := edgeSenderRefusal(r, strings.TrimSpace(body.Source), strings.TrimSpace(body.SourceSession)); refusal != nil {
+		if refusal := edgeSenderRefusal(r, strings.TrimSpace(body.Source), senderSession); refusal != nil {
 			record.refuseWith(w, refusal.status, outcomeCapabilityRefused, refusal.body)
 			return
 		}
@@ -1129,6 +1160,12 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 			return
 		}
+		if aliasSend {
+			if mode, err := payloadDeliveryMode(item.Payload); mode != "" || err != nil {
+				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "task subagent addresses cannot carry a targeted delivery mode", "payload")
+				return
+			}
+		}
 		// Source dispatch and source github are their publishers' own (publisherLanes): a session
 		// reads a message under either as that publisher's. Dispatch's sends carry dispatch, which
 		// is taken from its verified principal alone, as its role mark is; no send carries another
@@ -1146,15 +1183,51 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
-		if refuseTooLargeToPublish(ctx, w, d, record, item, body.IdempotencyKey != "") {
-			return
+		if item.Role == "" {
+			if refuseTooLargeToPublish(w, d, record, item, body.IdempotencyKey != "") {
+				return
+			}
+		} else {
+			// A marked send may be kept or handed off instead of stored for this target. Check
+			// its physical payload now, but leave relay room to the actual session publish.
+			// connected_only cannot take either alternative, so its intended stored header is
+			// known even when the target is stopped: the message id of its own dedupe key for a
+			// send that names its idempotency_key (bus.PublishAckByKeyWithinKeptFor).
+			msgID := ""
+			if request.ConnectedOnly {
+				msgID = bus.StoredMsgID(item)
+				if body.IdempotencyKey != "" {
+					msgID = bus.ForwardMsgID(item.DedupeKey, item.Topic)
+				}
+			}
+			if err := d.client.TooLargeToStore(item, msgID); err != nil {
+				record.refuseBusUnavailable(w, err)
+				return
+			}
 		}
-		charge, admitted := d.senderLimit.admit(w, r, record, item)
+		chargeItem := item
+		if aliasSource {
+			chargeItem.SourceSession = senderSession
+		}
+		charge, admitted := d.senderLimit.admit(w, r, record, chargeItem)
 		if !admitted {
 			return
 		}
 		defer charge.settle()
 		sender := senderOf(r, item)
+		if aliasSource {
+			registered, err := taskSubagentRegistered(ctx, d.registry, senderSession, sourceSession)
+			if err != nil {
+				record.refuseBusUnavailable(w, err)
+				return
+			}
+			if !registered {
+				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "the parent has not registered this task subagent address", "source_session")
+				return
+			}
+			// The token proved the parent; that proof covers this alias for its own receipt alone.
+			sender.tokenSession = sourceSession
+		}
 		keep := bus.KeepFor(keepFor, item.DedupeKey)
 		if item.Role != "" {
 			holder, err := readRoleClaimHolder(ctx, *d.delivery, item.Role)
@@ -1175,7 +1248,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// entry within the gone horizon is not gone to this route while the known-session store
 		// holds its record, which it answers from memory: only a session neither store knows is
 		// the 404 a sender routes around the pane on.
-		target, recipientState, err := liveSessionEntry(ctx, d.clk(), d.sessions, targetSession, sendRequestBound(sendSessionReadTimeout), notGone, d.sessions.Refresh)
+		target, recipientState, err := liveSessionEntry(ctx, d.clk(), d.sessions, recipientSession, sendRequestBound(sendSessionReadTimeout), notGone, d.sessions.Refresh)
 		// At the edge a target is one only while the token that registered it lists one of the
 		// sender's projects and the stream's leader confirms that record is a writer's
 		// (edgeScope.showsConfirmed). Any other target, and one no entry stands for, whose record
@@ -1183,12 +1256,27 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// reported or anything is stored: the sender learns nothing of another project's session. A
 		// confirmation read that did not answer is this route's bus-unavailable 503, as every other
 		// read that did not answer is, never that 404.
-		if hidden, confErr := edgeScopeOf(r, nil).hidesConfirmed(ctx, d.sessions, targetSession, target, err); confErr != nil {
+		if hidden, confErr := edgeScopeOf(r, nil).hidesConfirmed(ctx, d.sessions, recipientSession, target, err); confErr != nil {
 			record.refuseBusUnavailable(w, confErr)
 			return
 		} else if hidden {
 			record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
 			return
+		}
+		if aliasTarget && errors.Is(err, nats.ErrKeyNotFound) {
+			record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
+			return
+		}
+		if aliasTarget && err == nil {
+			registered, interestErr := taskSubagentRegistered(ctx, d.registry, recipientSession, targetSession)
+			if interestErr != nil {
+				record.refuseBusUnavailable(w, interestErr)
+				return
+			}
+			if !registered {
+				record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
+				return
+			}
 		}
 		if keep.For > 0 && !sessionIsLive(recipientState) && (err == nil || errors.Is(err, nats.ErrKeyNotFound)) {
 			result, live := resolveMarkedKeepSend(ctx, w, d, record, charge, &item, sender, request, targetSession, keep)
@@ -1302,11 +1390,15 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		probed := hasEntry && target.Delivery == session.DeliveryConsumer
 		connected := make(chan bool, 1)
 		if probed {
-			go func() { connected <- probeSessionConnection(ctx, d.clk(), d.client, targetSession, logger) }()
+			go func() { connected <- probeSessionConnection(ctx, d.clk(), d.client, recipientSession, logger) }()
 		} else {
-			connected <- hasEntry
+			connected <- hasEntry && !aliasTarget
 		}
-		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
+		stampSession := item.SourceSession
+		if aliasSource {
+			stampSession = senderSession
+		}
+		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession)
 		state, lastSeen := sessionStateConnected, target.UpdatedAt
 		if !hasEntry {
 			lastSeen = stoppedLastSeen(d.sessions, targetSession, target, known)
@@ -1314,10 +1406,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		switch {
 		case !<-connected:
 			state = sessionStateStopped
-		case probed && len(target.Capabilities) == 0:
+		case probed && !aliasTarget && len(target.Capabilities) == 0:
 			state = sessionStateNoReceiver
 		}
-		if request.ConnectedOnly && state == sessionStateStopped {
+		if (request.ConnectedOnly || aliasTarget) && state == sessionStateStopped {
 			wake()
 			record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 			return
@@ -1764,6 +1856,10 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
 			return
 		}
+		if isTaskSubagentAddress(strings.TrimSpace(request.SourceSession)) {
+			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "task subagent addresses are only for plain direct agent messages", "source_session")
+			return
+		}
 		lane, isRole := strings.CutPrefix(request.Topic, contracts.RoleTopicPrefix)
 		keepRole := ""
 		if isRole {
@@ -1917,17 +2013,16 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
-		// The early size check, the judgement of the topic below, the transport's, the sender
-		// stamp's read and the publish take this deadline from the caller's own context, so this
-		// route too answers a bus it cannot reach rather than spend the caller's attempt; a role
-		// send takes its own. It is armed before the size check, so that check's read of the
-		// connection's limit waits on nats.go's lock until the route's deadline, or until
-		// bus.ConnLockWait after the read starts when that comes later.
+		// The judgement of the topic below, the transport's, the sender stamp's read and the
+		// publish take this deadline from the caller's own context, so this route too answers a
+		// bus it cannot reach rather than spend the caller's attempt; a role send takes its own.
+		// The size check takes none: its read of the connection's limit waits at most
+		// bus.ConnLockWait, whatever is left of this deadline (refuseTooLargeToPublish).
 		budget, cancelBudget := d.clk().WithDeadline(r.Context(), arrived.Add(listenerSendRequestBudget))
 		defer cancelBudget()
 		ctx, cancel := clock.WithShownDeadline(budget)
 		defer cancel()
-		if refuseTooLargeToPublish(ctx, w, d, record, item, request.IdempotencyKey != "") {
+		if refuseTooLargeToPublish(w, d, record, item, request.IdempotencyKey != "") {
 			return
 		}
 		// Every topic that would deliver to no session is refused by name: a session reads
@@ -2009,7 +2104,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			logger.Info("listener publish entering bus call", slog.String("topic", item.Topic))
 		}
 		// A publish that names its idempotency_key is stored once under it whatever the key's form,
-		// as a send is. An explicit dedupe_key keeps the event id's message id (envelopeMsgID): the
+		// as a send is. An explicit dedupe_key keeps the event id's message id (bus.StoredMsgID): the
 		// daemon's state message names its outbox row there, a sequence of its own store, which a
 		// replaced store counts again from 1 on the same topic, so a stored-once rule would drop that
 		// store's new message as the old one's repeat.
@@ -2463,6 +2558,11 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
 		if sessionID == "" {
 			writeJSONError(w, http.StatusBadRequest, "session_id is required", "session_id")
+			return
+		}
+		if isTaskSubagentAddress(sessionID) {
+			// Dispatch queues for a missing session, but an alias has no stopped delivery path.
+			writeJSONError(w, http.StatusForbidden, "task subagent addresses have no session registry entry", "session_id")
 			return
 		}
 		query := r.URL.Query()
@@ -4495,7 +4595,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				warnings = append(warnings, warning)
 			}
 		}
-		return listenerwire.SubscribeResponse{Interest: item.Wire(), Warnings: warnings, Delivery: delivery.answer}, uncaptured
+		return listenerwire.SubscribeResponse{Interest: item.Wire(), Warnings: warnings, Delivery: delivery.answer, SubagentDirect: true}, uncaptured
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		// Every refusal below is written through refusals, naming its cause, so each is counted
@@ -4512,6 +4612,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		body.SessionID = strings.TrimSpace(body.SessionID)
 		if body.SessionID == "" {
 			refusals.writeError(w, r, refusedSessionIDMissing, http.StatusBadRequest, "session_id is required", "session_id")
+			return
+		}
+		if isTaskSubagentAddress(body.SessionID) {
+			writeJSONError(w, http.StatusBadRequest, "session_id uses the reserved task subagent prefix", "session_id")
 			return
 		}
 		if refusal := sessionNotBound(r, logger, body.SessionID); refusal != "" {

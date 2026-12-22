@@ -46,7 +46,7 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   It refuses the filesystem root and any candidate whose path or real path holds `?` or `\`, verifies it by making and removing a probe directory, and returns its real path.
   `{ outsideRepository: true }` omits the package cache and also refuses any root whose real path is inside the repository, including a symlink into it.
   A directory a Bun process watches with `fs.watch` goes there too:
-  Bun 1.4.4's `fs.watch` reads a `\` as a separator and fails with `ENOENT` on any path holding one, whether given as `.`, an absolute path, a `Buffer` or a file URL (`packages/pi-envoy/scripts/role-takeover/claude-client.test.ts` puts its MCP peer's state directory there).
+  Bun 1.4.4's `fs.watch` reads a `\` as a separator and fails with `ENOENT` on any path holding one, whether given as `.`, an absolute path, a `Buffer` or a file URL.
   Move only those paths to this root.
   Keep the other paths, such as `HOME`, `TMPDIR` and configuration files, under the suite's ordinary base so a dirty `TMPDIR` still exercises quoting.
 

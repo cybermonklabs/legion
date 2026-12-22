@@ -51,8 +51,8 @@ func streamFirst(t *testing.T, rig *outcomeRig) (string, uint64) {
 	return id, first
 }
 
-// ackFloorOf is the stream sequence sessionID's consumer has everything acknowledged through.
-func ackFloorOf(t *testing.T, rig *outcomeRig, sessionID string) uint64 {
+// ackFloorStreamOf is the stream sequence sessionID's consumer has everything acknowledged through.
+func ackFloorStreamOf(t *testing.T, rig *outcomeRig, sessionID string) uint64 {
 	t.Helper()
 	info, err := rig.consumers.Info(testwait.Context(t), sessionID)
 	if err != nil {
@@ -76,9 +76,9 @@ func purgedSession(t *testing.T, rig *outcomeRig, sessionID string) []uint64 {
 	if err := rig.harness.client.JS().PurgeStream(bus.Stream, natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatalf("purge the stream: %v", err)
 	}
-	if _, first := streamFirst(t, rig); ackFloorOf(t, rig, sessionID)+1 != first || gone[2]+1 != first {
+	if _, first := streamFirst(t, rig); ackFloorStreamOf(t, rig, sessionID)+1 != first || gone[2]+1 != first {
 		t.Fatalf("UNKNOWN: after the purge the consumer of %s has its floor at %d and the stream's first sequence is %d, want the floor its first sequence less 1, past %v",
-			sessionID, ackFloorOf(t, rig, sessionID), first, gone)
+			sessionID, ackFloorStreamOf(t, rig, sessionID), first, gone)
 	}
 	return gone
 }
@@ -101,9 +101,9 @@ func deletedSession(t *testing.T, rig *outcomeRig, sessionID string) []uint64 {
 			t.Fatalf("delete the stored message at %d: %v", seq, err)
 		}
 	}
-	if _, first := streamFirst(t, rig); first != stored[2] || ackFloorOf(t, rig, sessionID) >= stored[0] {
+	if _, first := streamFirst(t, rig); first != stored[2] || ackFloorStreamOf(t, rig, sessionID) >= stored[0] {
 		t.Fatalf("UNKNOWN: after the deletes the stream's first sequence is %d and the consumer of %s has its floor at %d, want %d and below %d",
-			first, sessionID, ackFloorOf(t, rig, sessionID), stored[2], stored[0])
+			first, sessionID, ackFloorStreamOf(t, rig, sessionID), stored[2], stored[0])
 	}
 	return stored
 }
@@ -126,8 +126,8 @@ func requireAnswerGap(t *testing.T, answer subscribeAnswer, want bool) {
 // requireFrameGap fails the row unless frame carries Envoy-Gap as want says.
 func requireFrameGap(t *testing.T, frame relayedFrame, want bool) {
 	t.Helper()
-	if got := frame.msg.Header.Get(relayHeaderGap) == "true"; got != want {
-		t.Fatalf("the frame of stream sequence %d carries Envoy-Gap %q, want a gap %t", frame.seq, frame.msg.Header.Get(relayHeaderGap), want)
+	if got := frame.msg.Header.Get(bus.RelayHeaderGap) == "true"; got != want {
+		t.Fatalf("the frame of stream sequence %d carries Envoy-Gap %q, want a gap %t", frame.seq, frame.msg.Header.Get(bus.RelayHeaderGap), want)
 	}
 }
 
@@ -308,7 +308,7 @@ func TestAPurgeHidesARemovalFromASessionWithNoResumePoint(t *testing.T) {
 	if err := rig.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: stored[2]}); err != nil {
 		t.Fatalf("purge the stream below %d: %v", stored[2], err)
 	}
-	if floor := ackFloorOf(t, rig, sessionID); floor+1 != stored[2] {
+	if floor := ackFloorStreamOf(t, rig, sessionID); floor+1 != stored[2] {
 		t.Fatalf("UNKNOWN: after the purge the consumer of %s has its floor at %d, want %d", sessionID, floor, stored[2]-1)
 	}
 	sent := seriesValue(t, rig.met, outcomeSeries(outcomeSent))
@@ -631,8 +631,8 @@ func TestTheEdgeRepositoryGapIsAGapNotice(t *testing.T) {
 	frames := standIn.receive(t, 1)
 	requireFrames(t, frames, marker)
 	requireFrameGap(t, frames[0], true)
-	if reason := frames[0].msg.Header.Get(relayHeaderGapReason); reason != relayGapRepositoryWithheld {
-		t.Fatalf("the marker frame carries Envoy-Gap-Reason %q, want %s", reason, relayGapRepositoryWithheld)
+	if reason := frames[0].msg.Header.Get(bus.RelayHeaderGapReason); reason != bus.RelayGapRepositoryWithheld.Name() {
+		t.Fatalf("the marker frame carries Envoy-Gap-Reason %q, want %s", reason, bus.RelayGapRepositoryWithheld.Name())
 	}
 	awaitCounts(t, met, outcomeCounts{outcomeSeries(outcomeSent): sent + 1})
 	requireCounts(t, met, outcomeCounts{gapSeries: 1})
@@ -855,8 +855,8 @@ func TestAProbeTellsARepositoryMarkItHasNotCarriedOnce(t *testing.T) {
 		rig.noteMark(t, mark)
 		resend := rig.probe(t, 2)
 		requireFrameGap(t, resend, true)
-		if reason := resend.msg.Header.Get(relayHeaderGapReason); reason != relayGapRepositoryWithheld {
-			t.Fatalf("the probe's resend carries Envoy-Gap-Reason %q, want %s", reason, relayGapRepositoryWithheld)
+		if reason := resend.msg.Header.Get(bus.RelayHeaderGapReason); reason != bus.RelayGapRepositoryWithheld.Name() {
+			t.Fatalf("the probe's resend carries Envoy-Gap-Reason %q, want %s", reason, bus.RelayGapRepositoryWithheld.Name())
 		}
 		requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
 		rig.awaitMarkCleared(t)
@@ -919,9 +919,9 @@ func TestAProbeResendLeavesAnAnswersGapPairingToTheNextFrame(t *testing.T) {
 			t.Fatalf("delete the stored message at %d: %v", seq, err)
 		}
 	}
-	if _, first := streamFirst(t, rig); first != pausedSeq || ackFloorOf(t, rig, sessionID) != ackedSeq {
+	if _, first := streamFirst(t, rig); first != pausedSeq || ackFloorStreamOf(t, rig, sessionID) != ackedSeq {
 		t.Fatalf("UNKNOWN: after the deletes the stream's first sequence is %d and the consumer of %s has its floor at %d, want %d and %d",
-			first, sessionID, ackFloorOf(t, rig, sessionID), pausedSeq, ackedSeq)
+			first, sessionID, ackFloorStreamOf(t, rig, sessionID), pausedSeq, ackedSeq)
 	}
 	requireAnswerGap(t, rig.subscribe(t, resumeAt(t, rig, sessionID, ackedSeq)), true)
 	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})

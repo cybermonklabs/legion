@@ -118,10 +118,13 @@ type relayPositions struct {
 
 // relayReceipt is all a forgotten token needs to count a late reply. It retains neither the
 // frame's payload-bearing acker nor its run; release still owns the complete forgotten frames.
+// notice marks the token of a frame's too-large notice (relayFrame.noticeReply), whose answer is a
+// refusal of the message, never a receipt or a completion (onReply).
 type relayReceipt struct {
 	sessionID string
 	relay     *relayRecord
 	identity  *relayIdentity
+	notice    bool
 }
 
 // relayConsumerFloor is what a registration's consumer call read of a session consumer it found
@@ -677,9 +680,10 @@ func (m *sessionRelays) refuse(run *relayRun, streamID string, msg bus.SessionMe
 	}
 }
 
-// forgottenLocked keeps token, the reply token of frame, which a forget dropped, so a
-// reply to it still counts once in its relay's record: for a message the record has not settled,
-// and only the newest relayForgottenTokensKept of its copies.
+// forgottenLocked keeps token, the reply token of frame, which a forget dropped, and the token of
+// the frame's too-large notice where one went out, so a reply to either still counts once in its
+// relay's record: for a message the record has not settled, and only the newest
+// relayForgottenTokensKept of its tokens.
 func (m *sessionRelays) forgottenLocked(token string, frame *relayFrame) {
 	identity := frame.identity
 	if frame.relay == nil || frame.relay.ended || identity == nil || identity.settled {
@@ -690,6 +694,10 @@ func (m *sessionRelays) forgottenLocked(token string, frame *relayFrame) {
 	}
 	m.forgotten[token] = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: identity}
 	identity.forgotten = append(identity.forgotten, token)
+	if notice := frame.noticeToken(); notice != "" {
+		m.forgotten[notice] = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: identity, notice: true}
+		identity.forgotten = append(identity.forgotten, notice)
+	}
 	if drop := len(identity.forgotten) - relayForgottenTokensKept; drop > 0 {
 		for _, old := range identity.forgotten[:drop] {
 			delete(m.forgotten, old)

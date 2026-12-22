@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The scripts Install writes run at once while the process forks beside the install: an agent runs
@@ -31,6 +32,8 @@ func TestTheScriptsInstallWritesRunWhileTheProcessForks(t *testing.T) {
 	root := t.TempDir()
 	names := []string{"jj", "git", "gh", "legion"}
 	const installs = 150
+	// One bound for every run: each script execs true at once, so the 600 runs take seconds.
+	ctx := testwait.Context(t)
 	testexec.RunsBeside(t, len(names)*installs, func(i int) error {
 		if i%len(names) == 0 {
 			if err := Install(root, legion, "", paneuser.Modes{}); err != nil {
@@ -38,7 +41,7 @@ func TestTheScriptsInstallWritesRunWhileTheProcessForks(t *testing.T) {
 			}
 		}
 		name := names[i%len(names)]
-		if err := exec.Command(filepath.Join(LauncherDir(root), name)).Run(); err != nil {
+		if err := exec.CommandContext(ctx, filepath.Join(LauncherDir(root), name)).Run(); err != nil {
 			return fmt.Errorf("run the installed %s: %w", name, err)
 		}
 		return nil

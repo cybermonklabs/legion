@@ -31,32 +31,9 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// The headers of a relay frame, the core message the listener publishes on a session's relay
-// subject (bus.DeliverSubject) for each message of its consumer. The frame's data is the stored
-// message's bytes, unchanged.
+// The headers of a listener's answer on a relay frame's receipt subject, not of a relay frame
+// (bus.RelayFrameHeader).
 const (
-	// relayHeaderSubject is the subject the stream stored the message on.
-	relayHeaderSubject = "Envoy-Subject"
-	// relayHeaderStreamSeq is the message's stream sequence, in decimal.
-	relayHeaderStreamSeq = "Envoy-Stream-Seq"
-	// relayHeaderStreamID is the stream's identity (bus.StreamIDMetadataKey).
-	relayHeaderStreamID = "Envoy-Stream-Id"
-	// relayHeaderDelivered is how many times the consumer has delivered the message, 1 the first.
-	relayHeaderDelivered = "Envoy-Delivered"
-	// relayHeaderStoredAt is when the stream stored the message, RFC 3339 with nanoseconds, UTC.
-	relayHeaderStoredAt = "Envoy-Stored-At"
-	// relayHeaderGap is "true" on the first frame after a restart of the consumer that started below
-	// the stream's first sequence: messages the session had not taken are gone. An edge listener
-	// sets it too on the first frame after GitHub events it withheld while it could read no fresh
-	// repository answer for the session's projects, and names that gap in relayHeaderGapReason.
-	relayHeaderGap = "Envoy-Gap"
-	// relayHeaderGapReason names a gap that is not the stream's own loss, beside relayHeaderGap:
-	// relayGapRepositoryWithheld for the edge's withheld GitHub events (sessionRelays.edgeWithholds).
-	// A gap mark with no reason is the stream's retention gap.
-	relayHeaderGapReason = "Envoy-Gap-Reason"
-	// relayGapRepositoryWithheld is relayHeaderGapReason's value for a gap of GitHub events the
-	// edge withheld because no fresh repository answer could say they were the session's.
-	relayGapRepositoryWithheld = "repository_withheld"
 	// relayHeaderAnswer marks a reply on a frame's receipt subject that a listener wrote itself
 	// rather than the session: relayAnswerWithheld, the edge's relay socket answering a frame it
 	// withholds (relaySocket.withhold), with the verdict's reason in relayHeaderAnswerReason. The
@@ -310,9 +287,8 @@ const (
 	// wait while it is still this listener's. A run whose pull itself failed (pullEnded) keeps
 	// that pull and its frames, as one whose pull ended with relayReconnected does
 	// (relayRun.lost), and a restart that failed keeps those of a pull that ended before it. A
-	// relayRetry because the stream's identity was unread, a frame could not be published, or a
-	// message too large to relay could not be acknowledged forgets the frames and stops the pull
-	// (relayNATS).
+	// relayRetry because the stream's identity was unread or a frame could not be published
+	// forgets the frames and stops the pull (relayNATS).
 	relayRetry
 	// relayReconnected: the pull's request was lost with its connection
 	// (bus.ErrSessionPullReconnected), or a request of the restart before it was - its read of the
@@ -581,12 +557,12 @@ type sessionRelays struct {
 	// restarts holds a token for each relay restarting its consumer, relayRestartLimit at most.
 	restarts chan struct{}
 
-	// framesMu guards frames, each relay's outstanding and unanswered frames, refusedLoggedAt
-	// and refusedHeld: when onReply last wrote its line for a reply naming another session than
-	// its frame's, and how many such replies it has held back since (relayRefusedReplyLogEvery);
-	// refusals (relayRefused); and each relay's identity record (delivery_identity.go): records,
-	// forgotten, the relays' totals openReceipts and awaitingReceipts, and each run's relay and
-	// returned (relayRun.returned).
+	// framesMu guards frames, noticeFrames, each relay's outstanding and unanswered frames,
+	// refusedLoggedAt and refusedHeld: when onReply last wrote its line for a reply naming another
+	// session than its frame's, and how many such replies it has held back since
+	// (relayRefusedReplyLogEvery); refusals (relayRefused); and each relay's identity record
+	// (delivery_identity.go): records, forgotten, the relays' totals openReceipts and
+	// awaitingReceipts, and each run's relay and returned (relayRun.returned).
 	framesMu sync.Mutex
 	// frames maps the token of every frame awaiting done or nak to it: the random last token of
 	// its reply subject, 128 random bits (publishFrame, bus.SessionReplySubject), so a session that
@@ -596,7 +572,14 @@ type sessionRelays struct {
 	// session user or of a host user reads every session's relay subject, frames' reply subjects
 	// with them, and may publish to each, so neither the token nor onReply's check of the session
 	// the subject names stops it.
-	frames          map[string]*relayFrame
+	frames map[string]*relayFrame
+	// noticeFrames maps the token of each frame's notice reply subject (relayFrame.noticeReply) to
+	// the token the frame is awaited under in frames: an answer under a notice token is the
+	// session's answer to that frame's notice, which settles the frame as an answer to the frame
+	// does and owes no receipt (settleOwedReceipt). A frame is reached only through frames, so a
+	// notice token of a frame frames no longer holds settles nothing; every step that drops a
+	// frame's token from frames drops its notice token here too.
+	noticeFrames    map[string]string
 	refusedLoggedAt time.Time
 	refusedHeld     int
 	// records is every relay's identity record the finisher has not ended (relayRecord).
@@ -637,10 +620,6 @@ type sessionRelays struct {
 	// runStarts numbers the runs start makes (relayRun.startID). Only the loop reads or writes it.
 	runStarts uint64
 
-	// passed is the stored messages each relay acknowledged without a frame because the frame was
-	// too large to relay (passTooLarge), which each get one WARN (relayPassedSet).
-	passed relayPassedSet
-
 	// gaps is each session's gap mark between a registration's answer and the session's next
 	// frame (gapNotices), which counts each gap notice once; the registrations reach it through
 	// the delivery (sessionDelivery.gaps), publishFrame tells it of each frame, and a pass that
@@ -659,70 +638,6 @@ type sessionRelays struct {
 	// settleProbeBeforeRewind), with the cause that decided the run's end (relayRun.decideEnd),
 	// before relay returns it to the finisher (runExited). Nothing outside a test sets it.
 	afterProbeLost func(sessionID string, why relayCancelReason)
-}
-
-// relayPassedSet is the stored messages the relays acknowledged without a frame, because the frame
-// was too large to relay (sessionRelays.passTooLarge), by session, then by stream and sequence.
-// The WARN for such a message is written once per listener process, also when a restart at the
-// ack floor hands it back: the relay acknowledges it out of order, so while an earlier frame is
-// unanswered it is above the floor, and a restart there delivers it again. The session is the
-// first key because one stored message on a followed topic reaches the consumer of each session
-// that follows it, and each such session gets its own WARN.
-//
-// Each start of a session's relay drops the entries its consumer can no longer hand back
-// (prune): those at or below the ack floor the start read, and those of another stream. So the
-// set holds, for each session, only the messages above the floor its relay last started from,
-// and the ones passed since. A session whose relay never starts here again keeps its few
-// entries. Such messages are rare: only a stored message within the frame's few hundred header
-// bytes of the server's max payload is one.
-type relayPassedSet struct {
-	mu        sync.Mutex
-	bySession map[string]map[relayPassed]struct{}
-}
-
-// relayPassed names, within one session's entries of relayPassedSet, a stored message a relay
-// acknowledged without a frame: the stream's identity and the message's stream sequence.
-type relayPassed struct {
-	streamID string
-	seq      uint64
-}
-
-// first records that sessionID's relay passed the message at seq on the stream streamID, and
-// reports whether it was not recorded yet, which is when the caller writes the WARN.
-func (s *relayPassedSet) first(sessionID, streamID string, seq uint64) bool {
-	key := relayPassed{streamID: streamID, seq: seq}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	passed, ok := s.bySession[sessionID]
-	if !ok {
-		if s.bySession == nil {
-			s.bySession = map[string]map[relayPassed]struct{}{}
-		}
-		passed = map[relayPassed]struct{}{}
-		s.bySession[sessionID] = passed
-	}
-	if _, logged := passed[key]; logged {
-		return false
-	}
-	passed[key] = struct{}{}
-	return true
-}
-
-// prune drops sessionID's entries that its consumer, started at start, can no longer hand back:
-// those of another stream than start.StreamID, and those at or below start.AckFloor, which the
-// consumer has every message acknowledged through.
-func (s *relayPassedSet) prune(sessionID string, start bus.SessionConsumerStart) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	passed := s.bySession[sessionID]
-	for key := range passed {
-		if key.streamID != start.StreamID || key.seq <= start.AckFloor {
-			delete(passed, key)
-		}
-	}
-	if len(passed) == 0 {
-		delete(s.bySession, sessionID)
-	}
 }
 
 // relayRefusal names, within one session's entries of sessionRelays.refusals, a stored message the
@@ -756,13 +671,13 @@ type relayRefused struct {
 
 // The ends a refused message's line names when the relay ends the message itself (endRefusal):
 // a role message copied to its role's kept lane and acknowledged (takeOverFrame), an edge frame
-// acknowledged undelivered (acknowledgeWithheld), a frame too large to relay, acknowledged
-// (passTooLarge); and the end of a message whose entry a refusal past the cap dropped
-// (makeRefusalRoom), whose measurement is cut short there.
+// acknowledged undelivered (acknowledgeWithheld); and the end of a message whose entry a refusal
+// past the cap dropped (makeRefusalRoom), whose measurement is cut short there. A frame too large
+// to relay is no such end: the session gets a notice in its place, and its answer to that notice
+// settles the message (publishTooLargeNotice), as any other answer does.
 const (
 	relayRefusalEndKeptLane     = "role_kept_lane"
 	relayRefusalEndEdgeWithheld = "edge_withheld"
-	relayRefusalEndTooLarge     = "too_large"
 	relayRefusalEndEvicted      = "evicted"
 )
 
@@ -914,7 +829,7 @@ func (m *sessionRelays) takeOwnedRefusalsLocked(run *relayRun) map[relayRefusal]
 
 // endRefusal ends the refused message of sessionID at seq on the stream streamID, which the relay
 // ended itself rather than send the session a frame of it, and writes its line with end naming how
-// (relayRefusalEndKeptLane, relayRefusalEndEdgeWithheld, relayRefusalEndTooLarge), unless the
+// (relayRefusalEndKeptLane, relayRefusalEndEdgeWithheld), unless the
 // session never naked it: no answer of the session's can end it now. It runs on the relay's own
 // goroutine, which writes its other lines too.
 func (m *sessionRelays) endRefusal(sessionID, streamID string, seq uint64, end string) {
@@ -1466,13 +1381,12 @@ type relayFrame struct {
 	// wake (relayRun.waitPause).
 	sentMark uint64
 	// delivered is the message's delivery count, 1 the first, as the consumer reported it to the
-	// pull that published the frame (bus.SessionMessage.Delivered, relayHeaderDelivered). The
+	// pull that published the frame (bus.SessionMessage.Delivered, bus.RelayHeaderDelivered). The
 	// count is the message's and not the reply's, so the frame carries it from publishFrame to
 	// the nak onReply sends (relayNakDelayFor).
 	delivered uint64
 	// answered is set once the session sent any reply word for the frame (a refusal's class or
-	// summary is none), or once NATS refused the frame as too large to relay (publishFrame), under
-	// framesMu.
+	// summary is none), under framesMu.
 	answered bool
 	// summaryHeard is set, under framesMu, once onReply has logged a refusal summary sent on the
 	// frame's reply subject, so a frame has one summary logged whatever is sent after it.
@@ -1486,7 +1400,7 @@ type relayFrame struct {
 	reply, subject string
 	storedAt       time.Time
 	gap            bool
-	gapReason      string
+	gapReason      bus.RelayGapReason
 	// probed marks a frame retained across a pause (rememberProbe), under framesMu:
 	// onReply never calls its acker directly; settleProbeBeforeRewind fences Ack and honors
 	// nakUntil before the full rewind.
@@ -1494,6 +1408,12 @@ type relayFrame struct {
 	probeReply   string
 	probeReceipt bool
 	nakUntil     time.Time
+	// noticeReply is the reply subject the frame's notices go under, a token of its own that maps
+	// to the frame's token (sessionRelays.noticeFrames), "" until the bus first refuses the frame
+	// for its size (sendFrame). A session's answer under it is to a notice, under reply to the
+	// whole frame, so the relay can tell which form a done settles, though a probe may send either
+	// form under the frame's one token.
+	noticeReply string
 	// A frame that owes no receipt needs no envelope decode at publish.
 	receipt bus.KeptReceipt
 	item    contracts.Envelope
@@ -1563,6 +1483,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		relays:            map[string]*relayRun{},
 		restarts:          make(chan struct{}, relayRestartLimit),
 		frames:            map[string]*relayFrame{},
+		noticeFrames:      map[string]string{},
 	}
 	m.reMark = m.reMarkWithheldGap
 	if err := delivery.consumers.SubscribeReplies(inbox+".>", m.onReply); err != nil {
@@ -2795,6 +2716,7 @@ func (m *sessionRelays) rememberProbe(run *relayRun, sent uint64) bool {
 	for token, held := range run.outstanding {
 		if held != frame {
 			delete(m.frames, token)
+			delete(m.noticeFrames, held.noticeToken())
 			delete(run.outstanding, token)
 			m.forgottenLocked(token, held)
 			if dropped == nil {
@@ -2834,6 +2756,7 @@ func (m *sessionRelays) retireProbe(run *relayRun) (*relayFrame, string, time.Ti
 	dropped := run.outstanding
 	for token, held := range dropped {
 		delete(m.frames, token)
+		delete(m.noticeFrames, held.noticeToken())
 		m.forgottenLocked(token, held)
 	}
 	run.outstanding = nil
@@ -2980,6 +2903,7 @@ func (m *sessionRelays) reserveProbeTakeover(run *relayRun, frame *relayFrame) b
 	dropped := run.outstanding
 	for token, held := range dropped {
 		delete(m.frames, token)
+		delete(m.noticeFrames, held.noticeToken())
 		m.forgottenLocked(token, held)
 	}
 	run.outstanding = nil
@@ -3105,7 +3029,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	notice := owed != "" && owed != frame.gapMark
 	if owed != "" {
 		if !frame.gap {
-			frame.gap, frame.gapReason = true, relayGapRepositoryWithheld
+			frame.gap, frame.gapReason = true, bus.RelayGapRepositoryWithheld
 		}
 		frame.gapMark = owed
 	}
@@ -3157,11 +3081,11 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 // that connection holding nothing (pullEnded).
 //
 // A frame NATS refuses as past the server's max payload (bus.ErrTooLarge) is refused again at
-// every send: the frame adds its headers to a stored message that fits the limit alone. The
-// relay acknowledges that message, logs one WARN and goes on to the next message, which carries
-// the Envoy-Gap header, and the Envoy-Gap-Reason header, the refused frame carried, if any
-// (passTooLarge). A restart at the ack floor would only meet the same refusal and hold back every
-// later message of the session. Any other failed publish restarts at the ack floor.
+// every send: the frame adds its headers to a stored message that fits the limit alone. The relay
+// sends the session a notice in the frame's place, under the frame's headers and reply subject,
+// and goes on to the next message, and the session's answer to the notice settles the message
+// (publishFrame). A notice that cannot be built or published fails the frame, and that failure
+// restarts at the ack floor, as any other failed publish does.
 func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutcome {
 	sessionID := run.sessionID
 	// An edge listener relays a session only on the projects of the token it admitted the
@@ -3272,9 +3196,9 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		m.logger.Warn("session relay could not read the stream's identity; retrying", slog.String("session_id", sessionID), slog.String("error", bus.ErrNoStreamID.Error()))
 		return relayRetry
 	}
-	// gapReason names the gap the next frame marks, "" for the stream's retention gap
-	// (relayHeaderGapReason). owed is the mark the next frame carries for GitHub events withheld
-	// with no frame sent after them, which the frame clears once it is published
+	// gapReason names the gap the next frame marks, bus.RelayGapRetention for the stream's
+	// retention gap (bus.RelayHeaderGapReason). owed is the mark the next frame carries for GitHub
+	// events withheld with no frame sent after them, which the frame clears once it is published
 	// (repositoryGapSent), "" for none: the events are acknowledged, so the stream's start says
 	// nothing of them. It is the mark this run noted for an event it withheld, and before each
 	// frame that owes none, the mark this listener's copy of the session's entry carries
@@ -3283,10 +3207,9 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	// while it moves, which rides the first frame after the copy shows it. carried is the last
 	// mark a frame of this run carried, which the run does not take from the copy again: the copy
 	// can trail the clear, and the session would be sent the same gap notice twice.
-	streamID, gap, gapReason, owed, carried := start.StreamID, start.Gap, "", "", ""
-	// The start read the consumer's ack floor, so the passed and refused messages the consumer
-	// cannot hand back any more leave their sets here (relayPassedSet.prune, pruneRefusals).
-	m.passed.prune(sessionID, start)
+	streamID, gap, gapReason, owed, carried := start.StreamID, start.Gap, bus.RelayGapRetention, "", ""
+	// The start read the consumer's ack floor, so the refused messages the consumer cannot hand
+	// back any more leave their set here (pruneRefusals).
 	m.pruneRefusals(run, start)
 	for {
 		next := ctx
@@ -3337,7 +3260,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 				continue
 			}
 			if !gap {
-				gapReason = relayGapRepositoryWithheld
+				gapReason = bus.RelayGapRepositoryWithheld
 			}
 			gap, owed = true, mark
 			// The relay's refusal of the message, counted once in its relay under the verdict's
@@ -3364,22 +3287,12 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			if mark := m.owedRepositoryGap(sessionID); mark != "" && mark != carried {
 				owed = mark
 				if !gap {
-					gap, gapReason = true, relayGapRepositoryWithheld
+					gap, gapReason = true, bus.RelayGapRepositoryWithheld
 				}
 			}
 		}
 		m.endGiveBacks(sessionID, verdict)
 		if err := m.publishFrame(ctx, run, msg, streamID, gap, gapReason, owed); err != nil {
-			// A frame too large to relay is passed even when the run is ending, so its message is
-			// acknowledged and not left unsettled.
-			if errors.Is(err, bus.ErrTooLarge) {
-				if !m.passTooLarge(run, msg, streamID, err) {
-					return relayRetry
-				}
-				// No frame went out, so the gap, if any, goes on the next one, with its reason
-				// and the repository gap mark it owes.
-				continue
-			}
 			if ctx.Err() != nil {
 				return relayEnded
 			}
@@ -3394,7 +3307,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			m.repositoryGapSent(ctx, sessionID, owed)
 			carried = owed
 		}
-		gap, gapReason, owed = false, "", ""
+		gap, gapReason, owed = false, bus.RelayGapRetention, ""
 	}
 }
 
@@ -3699,11 +3612,30 @@ func (m *sessionRelays) pullEnded(run *relayRun, err error) relayOutcome {
 // framePublished), and tells the session's gap mark of the frame, which counts the gap it carries
 // once with the registration answer that told the same gap (gapNotices.frameSent).
 //
-// A frame NATS refuses as past the server's max payload (bus.ErrTooLarge) never went out, so no
-// reply can name it: it is dropped from the frames the relay awaits and marked answered, so the
-// receipt wait passes over it (receiptDeadline), and the error is returned for the caller to
-// acknowledge the message (passTooLarge).
-func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason, owed string) error {
+// A frame the bus refuses for its size - the stored message and the relay's headers past the
+// server's max payload, which SessionConsumers.Publish answers as a *bus.MessageTooLargeError,
+// from its own check or from nats.go's refusal (Client.refused) - goes out as a notice in its
+// place (publishTooLargeNotice), under the same headers and a reply subject that maps to the
+// frame (noticeReply), so the session's answer to the notice settles the message as its answer to
+// the frame would have, with no receipt the frame owes (settleOwedReceipt): done acknowledges it,
+// and nak has the server deliver it again, and so the notice again. Such a
+// message never reaches the session whole, however often it is sent, and a failed publish of it
+// would restart the relay at the ack floor, where it would come first again, so no later message
+// of the session would ever be sent. A message the listener's own checks accept is held to the
+// frame's room when it is stored (bus.RelayFrameHeaderBytes); the writes that keep the stream's
+// bound alone, which RelayFrameHeaderBytes names, can still store one that meets this, and so can
+// an older build, or a max payload the server has since lowered. The notice that went out is the
+// copy sent and the relay's refusal of the message under too_large (sendFrame); the session's
+// answers to it count no receipt or completion (onReply).
+//
+// The acknowledgement waits for the notice rather than preceding it. The frame stays awaited under
+// its token while the notice goes out, and the notice carries a reply subject whose token maps to
+// the frame (noticeReply), so the session's answer to the notice is the answer onReply settles the
+// message by. An acknowledgement before the notice would leave, if the notice's publish failed, a
+// message acknowledged and no notice: the session never told of a message it never receives,
+// which is the fault the notice exists to end. And a frame whose token were dropped at the
+// refusal would leave the session's answer to the notice nothing to settle.
+func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason bus.RelayGapReason, owed string) error {
 	reply := bus.SessionReplySubject(m.inbox, run.sessionID)
 	token := reply[strings.LastIndexByte(reply, '.')+1:]
 	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, gapMark: owed,
@@ -3724,87 +3656,76 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	m.frameRecordedLocked(frame, msg)
 	m.framesMu.Unlock()
 	err := m.sendFrame(ctx, run, msg, streamID, gap, gapReason, reply)
-	switch {
-	case err == nil:
-		m.gaps.frameSent(run.sessionID, gap)
-		m.framePublished(frame)
-	case errors.Is(err, bus.ErrTooLarge):
-		m.framesMu.Lock()
-		frame.answered = true
-		delete(m.frames, token)
-		delete(run.outstanding, token)
-		m.framesMu.Unlock()
+	if err != nil {
 		m.framePublishFailed(frame)
-	default:
-		m.framePublishFailed(frame)
+		return err
 	}
-	return err
+	m.gaps.frameSent(run.sessionID, gap)
+	m.framePublished(frame)
+	return nil
 }
 
-// sendFrame is the shared wire path for a pulled frame and its revalidated pause probes.
-func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason, reply string) error {
-	header := nats.Header{}
-	header.Set(relayHeaderSubject, msg.Subject)
-	header.Set(relayHeaderStreamSeq, strconv.FormatUint(msg.StreamSeq, 10))
-	header.Set(relayHeaderStreamID, streamID)
-	header.Set(relayHeaderDelivered, strconv.FormatUint(msg.Delivered, 10))
-	header.Set(relayHeaderStoredAt, msg.StoredAt.UTC().Format(time.RFC3339Nano))
-	if gap {
-		header.Set(relayHeaderGap, "true")
-		if gapReason != "" {
-			header.Set(relayHeaderGapReason, gapReason)
-		}
-	}
-	return m.delivery.consumers.Publish(ctx, &nats.Msg{
+// sendFrame is the shared wire path for a pulled frame and its revalidated pause probes. A frame
+// the bus refuses for its size goes out as msg's notice in its place, under the frame's headers
+// and the frame's notice reply subject (noticeReply, publishTooLargeNotice), so a probe of such a
+// message sends its notice again, as its first send did (publishFrame), and a probe that fits sends
+// the whole frame under reply. The frame keeps the receipt it owes its sender either way: onReply
+// sends it only for a done under reply, the whole frame's, since a notice stands for a message the
+// session never receives (settleOwedReceipt).
+func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason bus.RelayGapReason, reply string) error {
+	out := &nats.Msg{
 		Subject: bus.DeliverSubject(run.sessionID),
 		Reply:   reply,
-		Header:  header,
+		Header:  bus.RelayFrameHeader(msg.Subject, msg.StreamSeq, streamID, msg.Delivered, msg.StoredAt, gap, gapReason),
 		Data:    msg.Data,
-	})
+	}
+	err := m.delivery.consumers.Publish(ctx, out)
+	var tooLarge *bus.MessageTooLargeError
+	if !errors.As(err, &tooLarge) {
+		return err
+	}
+	out.Reply = m.noticeReply(run, reply)
+	if err := m.publishTooLargeNotice(ctx, run.sessionID, out, msg, streamID, tooLarge); err != nil {
+		return err
+	}
+	// The notice that went out is the relay's own refusal of the message under too_large, counted
+	// once for the message whether or not the session answers it (onReply).
+	m.refuse(run, streamID, msg, refusalTooLarge, false)
+	return nil
 }
 
-// passTooLarge acknowledges msg, whose frame NATS refused as past the server's max payload
-// (refusal, bus.ErrTooLarge), so the relay goes on to the session's next message. It writes one
-// WARN for the message and the session in this listener process (sessionRelays.passed). The
-// session does not receive the message, and nothing tells it: no delivery_failed notice is
-// published. The WARN names the event by the stored message's event_id field alone, and by an
-// empty event_id when that field does not decode. A refusal of the message the relay holds ends
-// with the acknowledgement, its line naming too_large (endRefusal); streamID is the stream msg was
-// pulled from.
-//
-// The message is the relay's refusal under too_large, counted once in its relay, and settled once
-// the acknowledgement went out (refuse).
-//
-// It reports false when the acknowledgement could not be sent, which it logs: the caller then
-// restarts at the ack floor, which hands the message back, and the next pass writes the WARN.
-func (m *sessionRelays) passTooLarge(run *relayRun, msg bus.SessionMessage, streamID string, refusal error) bool {
-	if err := msg.Ack(); err != nil {
-		m.refuse(run, streamID, msg, refusalTooLarge, false)
-		m.logger.Warn("session relay could not acknowledge a message too large to relay; restarting at the ack floor",
-			slog.String("session_id", run.sessionID),
-			slog.Uint64("stream_seq", msg.StreamSeq),
-			slog.String("error", err.Error()))
-		return false
+// noticeReply is the reply subject the notice of the frame awaited under reply goes under: one
+// subject per frame, made at its first notice (relayFrame.noticeReply), whose token maps to the
+// token the frame is awaited under (noticeFrames). A frame no longer awaited keeps reply, whose
+// answer settles nothing. The notice's size is unchanged by it: a reply subject is no part of the
+// bytes the max payload holds (bus.MessageBytes).
+func (m *sessionRelays) noticeReply(run *relayRun, reply string) string {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	token := replyToken(reply)
+	frame := m.frames[token]
+	if frame == nil {
+		return reply
 	}
-	m.refuse(run, streamID, msg, refusalTooLarge, true)
-	m.endRefusal(run.sessionID, streamID, msg.StreamSeq, relayRefusalEndTooLarge)
-	if !m.passed.first(run.sessionID, streamID, msg.StreamSeq) {
-		return true
+	if frame.noticeReply == "" {
+		frame.noticeReply = bus.SessionReplySubject(m.inbox, run.sessionID)
+		m.noticeFrames[frame.noticeToken()] = token
 	}
-	var stored struct {
-		EventID string `json:"event_id"`
+	return frame.noticeReply
+}
+
+// replyToken is the last token of a reply subject, the one a frame or its notice is looked up by
+// (frames, noticeFrames).
+func replyToken(reply string) string {
+	return reply[strings.LastIndexByte(reply, '.')+1:]
+}
+
+// noticeToken is the token of the frame's notice reply subject, "" while it has none.
+func (f *relayFrame) noticeToken() string {
+	if f.noticeReply == "" {
+		return ""
 	}
-	if json.Unmarshal(msg.Data, &stored) != nil {
-		stored.EventID = ""
-	}
-	m.logger.Warn("session relay acknowledged a message too large to relay; the session does not receive it",
-		slog.String("session_id", run.sessionID),
-		slog.String("event_id", stored.EventID),
-		slog.String("subject", msg.Subject),
-		slog.Uint64("stream_seq", msg.StreamSeq),
-		slog.Int("size", len(msg.Data)),
-		slog.String("error", refusal.Error()))
-	return true
+	return replyToken(f.noticeReply)
 }
 
 // receiptDeadline is when the oldest frame of run the session has not answered reaches the
@@ -3845,9 +3766,10 @@ func (m *sessionRelays) receiptDeadline(run *relayRun) (time.Time, uint64, bool)
 func (m *sessionRelays) forget(run *relayRun, cause relayForgetCause) map[string]*relayFrame {
 	m.framesMu.Lock()
 	dropped := run.outstanding
-	for token, frame := range dropped {
+	for token, held := range dropped {
 		delete(m.frames, token)
-		m.forgottenLocked(token, frame)
+		delete(m.noticeFrames, held.noticeToken())
+		m.forgottenLocked(token, held)
 	}
 	run.outstanding = nil
 	run.unanswered = nil
@@ -3981,11 +3903,17 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		}
 	}
 	m.framesMu.Lock()
-	frame := m.frames[token]
+	// awaited is the token the frame is awaited under in frames: the reply's own, or for an answer
+	// to the frame's notice the one its notice token maps to (relayFrame.noticeReply).
+	awaited, notice := token, false
+	if frameToken, ok := m.noticeFrames[token]; ok {
+		awaited, notice = frameToken, true
+	}
+	frame := m.frames[awaited]
 	live := frame != nil
 	var receipt relayReceipt
 	if live {
-		receipt = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: frame.identity}
+		receipt = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: frame.identity, notice: notice}
 	} else {
 		var known bool
 		if receipt, known = m.forgotten[token]; !known {
@@ -4041,6 +3969,13 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		return
 	}
 	withheld, reason := relayAnswerOf(msg)
+	// An answer to a too-large notice stands for a message the session never received whole: it
+	// counts no receipt or completion, its done settling the message under the refusal its notice's
+	// publish counted (sendFrame), while its nak, which has the message sent again, counts as the
+	// session's nak.
+	if receipt.notice && reply != bus.RelayReplyNak {
+		withheld, reason = true, refusalTooLarge
+	}
 	m.replyCountedLocked(receipt.relay, receipt.identity, reply, withheld, reason)
 	if !live {
 		m.framesMu.Unlock()
@@ -4071,16 +4006,20 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 			takenLine = false
 		}
 		// A done for a frame an edge's relay socket withheld from its session acknowledges the
-		// frame with no receipt: the session never received it (relayHeaderWithheld).
-		owesReceipt = frame.receipt.ID != "" && msg.Header.Get(relayHeaderWithheld) != "true"
+		// frame with no receipt: the session never received it (relayHeaderWithheld). Nor does a
+		// done for the frame's notice, which stands for a message the session never receives;
+		// a done for the whole frame owes it, whatever notice was sent under the frame before
+		// or after (noticeReply).
+		owesReceipt = !notice && frame.receipt.ID != "" && msg.Header.Get(relayHeaderWithheld) != "true"
 		if owesReceipt && !frame.probed {
 			// Counted here for the same reason: a stop waits for the receipt's send.
 			m.lines.Add()
 		}
 	}
 	if reply == bus.RelayReplyDone || reply == bus.RelayReplyNak {
-		delete(m.frames, token)
-		delete(frame.run.outstanding, token)
+		delete(m.frames, awaited)
+		delete(frame.run.outstanding, awaited)
+		delete(m.noticeFrames, frame.noticeToken())
 	}
 	frame.run.answered.Store(true)
 	// A retained probe's acker is answered only by settleProbeBeforeRewind (relayFrame.probed):
