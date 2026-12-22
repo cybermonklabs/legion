@@ -27,9 +27,9 @@ import (
 // stay for the next unit. After each unit it waits as long as the unit took, so it holds at most
 // half of one connection, as the comment lists' warm-up does. It stores nothing while the storage
 // identity is empty or the triggers are not this build's, says so once, and then runs a unit only
-// after keptCountRetry. Every transaction it opens, its idle poll's among them, begins with
-// keptCountBegin, so none outlasts the 5 s every transaction of the server keeps: a unit its
-// bounds end rolls back, its work is left for a later unit, and the worker runs that unit after
+// after keptCountRetry. Every transaction it opens, its idle poll's among them, runs under
+// keptCountBounds, so none outlasts the 5 s every transaction of the server keeps: a unit one of
+// them ends rolls back, its work is left for a later unit, and the worker runs that unit after
 // keptCountRetry.
 type KeptCounts struct {
 	Pool *store.Pool
@@ -76,19 +76,19 @@ const (
 	keptCountTransactionBound = 4500 * time.Millisecond
 )
 
-// keptCountBegin is the begin of each of the worker's transactions: REPEATABLE READ, ended at
-// keptCountTransactionBound whatever holds it, a statement or its client stalled between two, each
-// statement ended at keptCountStatementBound, and marked as the worker's. Every statement after
-// BEGIN is a SET, which takes no snapshot, so the transaction's snapshot, taken by its first
-// statement that reads, stands only once every bound is armed: a SELECT of set_config would take
-// it at its own parse, before its calls run. It is one message with no arguments, which pgx sends
-// as one simple query. transaction_timeout is set to 0 first: PostgreSQL leaves running the timer
-// a session default armed at the begin when a positive value replaces it, and arms one anew only
-// from 0.
-var keptCountBegin = `begin isolation level repeatable read; set local transaction_timeout = 0; ` +
-	`set local transaction_timeout = ` + strconv.FormatInt(keptCountTransactionBound.Milliseconds(), 10) + `; ` +
-	`set local statement_timeout = ` + strconv.FormatInt(keptCountStatementBound.Milliseconds(), 10) + `; ` +
-	`set local dispatch.backlink_counts_worker = on`
+// keptCountBounds is the first statement of each of the worker's transactions: it ends the
+// transaction at keptCountTransactionBound ($1, in milliseconds), whatever holds it, a statement or
+// its client stalled between two, and each later statement at keptCountStatementBound ($2).
+// transaction_timeout is set to 0 first: PostgreSQL leaves running the timer a session default
+// armed at the begin when a positive value replaces it, and arms one anew only from 0.
+const keptCountBounds = `select set_config('transaction_timeout', '0', true), set_config('transaction_timeout', $1, true),
+	set_config('statement_timeout', $2, true)`
+
+// keptCountBoundArguments are keptCountBounds' arguments.
+var keptCountBoundArguments = []any{
+	strconv.FormatInt(keptCountTransactionBound.Milliseconds(), 10),
+	strconv.FormatInt(keptCountStatementBound.Milliseconds(), 10),
+}
 
 // errUnstored is a unit that found the storage identity empty, a marking trigger or a guard
 // missing or not in mode A, or the triggers and functions not this build's (keptCountManifest):
@@ -164,24 +164,16 @@ func (w *KeptCounts) wait(ctx context.Context, clk clock.Clock) {
 		if clk.Sleep(ctx, after) != nil {
 			return
 		}
-		if owed, err := w.owed(ctx); err != nil || owed {
+		var owed bool
+		// The bounds and the read go in one batch, one implicit transaction, so the bounds hold the
+		// read and cost no round trip of their own.
+		batch := &pgx.Batch{}
+		batch.Queue(keptCountBounds, keptCountBoundArguments...)
+		batch.Queue(keptCountOwedSQL).QueryRow(func(row pgx.Row) error { return row.Scan(&owed) })
+		if err := w.Pool.SendBatch(ctx, batch).Close(); err != nil || owed {
 			return
 		}
 	}
-}
-
-// owed reads, in one of the worker's transactions, whether a pending row or a mark stands
-// (keptCountOwedSQL), so keptCountBegin's bounds are in force before PostgreSQL parses the read,
-// which waits for the lock of each table it names.
-func (w *KeptCounts) owed(ctx context.Context) (bool, error) {
-	tx, err := w.begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var owed bool
-	err = tx.QueryRow(ctx, keptCountOwedSQL).Scan(&owed)
-	return owed, err
 }
 
 // keptCountOwedSQL reads whether a pending row or a mark stands: the first row of each table by its
@@ -227,10 +219,18 @@ func (w *KeptCounts) clock() clock.Clock {
 	return w.Clock
 }
 
-// begin opens one of the worker's transactions (keptCountBegin), as the worker that may change the
-// count's own tables.
+// begin opens one of the worker's transactions under keptCountBounds, as the worker that may change
+// the count's own tables.
 func (w *KeptCounts) begin(ctx context.Context) (pgx.Tx, error) {
-	return w.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: keptCountBegin})
+	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, keptCountBounds+`, set_config('dispatch.backlink_counts_worker', 'on', true)`, keptCountBoundArguments...); err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, err
+	}
+	return tx, nil
 }
 
 // expand turns up to keptCountFillList pending rows into marks of the asks each reaches in the
@@ -484,21 +484,13 @@ func keptAskCountAs(ctx context.Context, q store.Queryer, statement, ask string,
 // of an arm names as its source, at the ask or at a part of it, whatever else the arm asks of the
 // row. Each arm gates a row on its one source's visibility, so the count of a reader is the first
 // part plus what that reader's author key adds and what its credential key adds.
-//
-// The graph_tuples arm says to_kind <> 'value', always true of a target, since that proves the
-// predicate of graph_tuples_as_of_in, the one index on the target whose predicate the arm can
-// prove: the planner proves no partial index's predicate from the targets' kinds, and without it
-// scans the whole table. Its test of from_kind is in byte order, written on the literal, so that no
-// index keys it, as currentRelationsFrom's is: under statistics that read block tuples as rare a
-// plan could otherwise key graph_tuples_as_of_out on the kind and read every block tuple.
 var keptCountKeysSQL = func() string {
 	sources := []string{
 		`select case r.from_kind when 'lens_block' then 'block' else r.from_kind end,
 			case r.from_kind when 'artifact' then (select a.ref_key from artifacts a where a.id::text = r.from_id) else r.from_id end
 			from targets t join refs r on r.to_kind = t.to_kind and r.to_id = t.to_id`,
 		`select 'block', b.from_node from targets t join block_refs b on b.to_kind = t.to_kind and b.to_id = t.to_id`,
-		`select 'block', g.from_id from targets t join graph_tuples g on g.to_kind = t.to_kind and g.to_id = t.to_id
-			and g.from_kind = 'block' collate "C" and g.to_kind <> 'value'`,
+		`select 'block', g.from_id from targets t join graph_tuples g on g.to_kind = t.to_kind and g.to_id = t.to_id and g.from_kind = 'block'`,
 	}
 	for _, kind := range itemKinds {
 		tables, _ := kind.tables()
