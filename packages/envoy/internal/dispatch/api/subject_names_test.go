@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -65,7 +66,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 			t.Fatalf("with the comment recorded under %s: agents known %d %s, answers %d %s, want 200 each",
 				form, known.Code, known.Body.String(), answers.Code, answers.Body.String())
 		}
-		var listed model.SessionAnswersResponse
+		var listed displaymodel.SessionAnswersResponse
 		if err := json.Unmarshal(answers.Body.Bytes(), &listed); err != nil {
 			t.Fatalf("decode the answers: %v", err)
 		}
