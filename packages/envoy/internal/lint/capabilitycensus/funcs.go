@@ -296,11 +296,12 @@ func (r *reader) paramFuncs(n *node, param int, seen map[any]bool) funcs {
 // of the program runs writes (its function's parameter), is a test seam: one Census.Seams names
 // calls nothing, and one it does not name is reported (funcs.seams). A key Census.Seams names that
 // a non-test file writes anything else, or that a setter a call of the program runs writes, is
-// reported too (seamStored, seamSetters). A key no non-test file of the closure writes that
-// Census.DepsFields names, a field main wires in, calls nothing too (mainMet), and one of those a
-// non-test file of the closure writes is reported (mainStored). It is unread where a write stores
-// any other value, takes the key's address or writes its element type through another slice, and
-// where a function written there is one the census does not hold.
+// reported too (seamStored, seamSetters). A key Census.DepsFields names, a field main wires in,
+// calls nothing where no non-test file of the closure writes it, and otherwise holds what the
+// closure writes there (mainMet either way): main's own writes are pinned (Census.MainHashes), so
+// a closure write of a value the census cannot follow still reports. It is unread where a write
+// stores any other value, takes the key's address or writes its element type through another
+// slice, and where a function written there is one the census does not hold.
 func (r *reader) storedFuncs(key string, hold bool, seen map[any]bool) funcs {
 	if seen[storedKey(key)] {
 		return funcs{}
@@ -315,11 +316,11 @@ func (r *reader) storedFuncs(key string, hold bool, seen map[any]bool) funcs {
 	_, wired := r.mainWired[name]
 	wired = wired && !strings.HasPrefix(name, r.pass.Pkg.Name()+"."+depsType+".")
 	fns, params, open, written := r.prog.StoredIn(key)
-	switch {
-	case wired && written:
-		r.mainStored[name] = true
-	case wired:
+	if wired {
 		r.mainMet[name] = true
+	}
+	switch {
+	case wired && !written:
 		return funcs{inert: true}
 	case !written && seam:
 		return funcs{inert: true}

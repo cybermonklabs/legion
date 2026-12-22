@@ -171,10 +171,11 @@ type Census struct {
 	// DepsFields are the func-typed fields whose functions main wires in, by the census's name: a
 	// field of package api's Deps that only the copy from DepsInput stores
 	// ("api.Deps.ResolveWriteDestinations"), and an exported field of another package of api's
-	// closure that no non-test file of the closure stores ("ciphertoken.Options.Address"), each with
-	// what the write does with the field's error and results, checked against main's implementation:
-	// a call through one calls nothing on the walks of the rules (unread.go), and a field of that
-	// shape the table does not name reports.
+	// closure ("ciphertoken.Options.Address"), each with what the write does with the field's error
+	// and results, checked against main's implementation: a call through one runs what the closure's
+	// non-test files store there, and nothing where they store nothing, on the walks of the rules
+	// (storedFuncs); main's stores are pinned (MainHashes), the server's pass reports no write of
+	// main's there, and a field of that shape the table does not name reports.
 	DepsFields map[string]string
 	// MainHashes pins, for each entry of DepsFields, main's functions that store the field
 	// (cmd/dispatch; for a Deps field, DepsInput's field of its name), by the hash of their text
@@ -461,6 +462,10 @@ var Stops = Census{
 // depsFields are the func-typed fields whose functions main wires in (Census.DepsFields), each
 // with what the write does with its error and its results, as main's implementation reads.
 var depsFields = map[string]string{
+	"agentloop.Endpoint.Token": "main sets it in modelGroup.agentloopModel (cmd/dispatch/writing_settings.go) to the stand-in model's " +
+		"constant token, an Entra token source's Token (embed.NewEntraTokenSource) or a literal that reads the anthropic group's key file; " +
+		"agentloop reads it for each HTTP attempt (modelTransport.readToken, transport.go) and fails that attempt on its error, so it refuses " +
+		"nothing of a write the capability check judges",
 	"api.Deps.LiveSocketAge": "main leaves it nil (cmd/dispatch), so a socket draws its age from randomLiveSocketAge; only tests set a " +
 		"fixed age; it answers a duration and no error, and refuses nothing",
 	"api.Deps.ResolveWriteDestinations": "main wires outbox.SelectWriteDestinations (cmd/dispatch/startup_application.go), one read of " +
@@ -474,9 +479,11 @@ var depsFields = map[string]string{
 }
 
 // mainHashes pins main's functions that store each field of depsFields (Census.MainHashes):
-// startupState.buildAppContext (ResolveWriteDestinations), brokerTokenVerifier (Address),
-// startupState.startOutbox (Listen) and startupState.configureWakes (Dial).
+// modelGroup.agentloopModel (Token), startupState.buildAppContext (ResolveWriteDestinations),
+// brokerTokenVerifier (Address), startupState.startOutbox (Listen) and startupState.configureWakes
+// (Dial).
 var mainHashes = map[string]string{
+	"agentloop.Endpoint.Token":          "44f52ba613be4d5a",
 	"api.Deps.LiveSocketAge":            "",
 	"api.Deps.ResolveWriteDestinations": "95230fd8e068638b",
 	"ciphertoken.Options.Address":       "eecc7d8556da72d2",
@@ -1143,6 +1150,15 @@ var thirdParty = withThirdPartyLists(map[string]ThirdPartyRead{
 		Reason: "it answers the authorization, device and token endpoints the provider holds (oidc.go)"},
 	"github.com/coreos/go-oidc/v3/oidc.NewVerifier": {Module: oidcModule, Version: oidcVersion,
 		Reason: "it answers a verifier of the issuer, key set and config it is handed (verify.go), reading and storing nothing"},
+	"github.com/grafana/ai-sdk/providers/azure.NewAnthropic": {Module: grafanaAzureModule, Version: grafanaAzureVersion,
+		Reason: "it checks its model and deployment names, builds the foundry config's request options, reads ANTHROPIC_CUSTOM_HEADERS and " +
+			"answers a model of them (anthropic.go), calling and sending nothing until the model is used"},
+	"github.com/grafana/ai-sdk/providers/anthropic.WithRequestOptions": {Module: grafanaAnthropicModule, Version: grafanaAnthropicVersion,
+		Reason: "it answers an option that appends the request options it is handed to the model it is applied to (options.go)"},
+	"github.com/anthropics/anthropic-sdk-go/option.WithHTTPClient": {Module: anthropicModule, Version: anthropicVersion,
+		Reason: "it answers an option that sets the request config's HTTP client to the one it is handed (requestoption.go)"},
+	"github.com/anthropics/anthropic-sdk-go/option.WithMaxRetries": {Module: anthropicModule, Version: anthropicVersion,
+		Reason: "it answers an option that sets the request config's retry count (requestoption.go)"},
 	"github.com/go-jose/go-jose/v4.ParseSignedCompact": {Module: joseModule, Version: joseVersion,
 		Reason: "it splits and decodes the compact serialization of a JWS it is handed into the JSONWebSignature it answers (jws.go), storing nothing"},
 	"github.com/go-jose/go-jose/v4.JSONWebSignature.Verify": {Module: joseModule, Version: joseVersion,
@@ -1174,6 +1190,13 @@ const (
 	ygoVersion      = "v1.55.1-legion.26"
 	joseModule      = "github.com/go-jose/go-jose/v4"
 	joseVersion     = "v4.1.6"
+
+	grafanaAzureModule      = "github.com/grafana/ai-sdk/providers/azure"
+	grafanaAzureVersion     = "v0.1.0-alpha.1"
+	grafanaAnthropicModule  = "github.com/grafana/ai-sdk/providers/anthropic"
+	grafanaAnthropicVersion = "v0.1.0-alpha.3"
+	anthropicModule         = "github.com/anthropics/anthropic-sdk-go"
+	anthropicVersion        = "v1.84.0"
 )
 
 // goldmarkChanges are goldmark's methods and functions, by their package within the module, that
