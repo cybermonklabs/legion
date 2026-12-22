@@ -94,10 +94,14 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 	// A token can keep the run alive, but only the person who approved it can
 	// renew the sign-in that permits the write. Do that outside the write lock.
 	if err := a.s.renewGoingApproval(ctx, request.Run, request.Row.Plan, admitted.actor.ID, &request.Row.Row); err != nil {
-		if errors.Is(err, identity.ErrSignInUnavailable) {
+		switch {
+		case errors.Is(err, identity.ErrSignInUnavailable):
 			return none, goingAgentRefusal(agentwire.CodeSignInUnavailable, "the server could not confirm the reviewer's sign-in")
+		case goingApprovalDenied(err):
+			return denied("the reviewer's sign-in is no longer current")
+		default:
+			return none, goingAgentRefusal(agentwire.CodeCallFailed, "the server could not check the approved row")
 		}
-		return denied("the reviewer's sign-in is no longer current")
 	}
 	guard, err := a.s.serializeGoingWrites(ctx, request.Run)
 	if err != nil {
@@ -266,20 +270,29 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 			return l.Answer, nil
 		}
 	}
-	if answer.Status == http.StatusConflict && goingAnswerCode(answer) == apicode.IssueChanged.Name() {
+	code := goingAnswerCode(answer)
+	documentConflict := row.Class == goingtools.DocumentEdit &&
+		(code == apicode.PreconditionFailed.Name() || code == apicode.EditLostToConcurrentChange.Name())
+	if answer.Status == http.StatusConflict && (code == apicode.IssueChanged.Name() || documentConflict) {
 		reader, err := a.s.goingPlanReader(ctx, guard, caller.actor)
-		if err == nil {
-			before, err = reader.Observe(ctx, row.Change())
-		}
 		if err != nil {
 			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 		}
-		return none, a.refreshGoingRow(ctx, request, *plan, row.Number, before)
+		fresh, err := reader.Observe(ctx, row.Change())
+		var refused goingplan.Refusal
+		switch {
+		case err == nil && (!documentConflict || !goingplan.SameBefore(row.Observation, fresh)):
+			return none, a.refreshGoingRow(ctx, request, *plan, row.Number, fresh)
+		case err != nil && (!documentConflict || !errors.As(err, &refused)):
+			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
+		}
+		// A document precondition can also refuse an edit whose target or
+		// precondition is no longer usable. There is no new proposal to show.
 	}
 	if answer.Status < 400 || answer.Status >= 500 || answer.Cut {
 		return none, goingAgentRefusal(agentwire.CodeCallFailed, "the canonical route did not record the row's outcome")
 	}
-	landing.Answer = agentwire.CallAnswer{Status: answer.Status, Body: goingRowRefusal(goingAnswerCode(answer), "the write route refused the approved change"), ContentType: "application/json"}
+	landing.Answer = agentwire.CallAnswer{Status: answer.Status, Body: goingRowRefusal(code, "the write route refused the approved change"), ContentType: "application/json"}
 	if err := a.finishGoingCall(ctx, request, landing, "failed"); err != nil {
 		return none, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
@@ -373,6 +386,13 @@ func (s *server) confirmGoingApproval(ctx context.Context, q queryer, run string
 		return err
 	}
 	return s.confirmGoingSignInOn(ctx, q, approval)
+}
+
+func goingApprovalDenied(err error) bool {
+	var ended goingGrantEnded
+	var refused goingplan.Refusal
+	return errors.As(err, &ended) || errors.As(err, &refused) ||
+		errors.Is(err, errGoingMutation) || errors.Is(err, pgx.ErrNoRows)
 }
 
 func (s *server) renewGoingApproval(ctx context.Context, run string, plan int, login string, row *int) error {

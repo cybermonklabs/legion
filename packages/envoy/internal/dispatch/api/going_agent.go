@@ -308,7 +308,10 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 			}
 			if goingWriteTool(tool) {
 				saved, err := a.savedGoingWrite(ctx, run.ID, step.Number)
-				if err != nil || !saved {
+				if err != nil {
+					return nil, a.finishRefusedClaim(ctx, run, goingAgentRefusal(agentwire.CodeCallFailed, "the server could not check saved write evidence"))
+				}
+				if !saved {
 					return nil, a.finishRefusedClaim(ctx, run, goingAgentRefusal(agentwire.CodeCallRefused, "saved write evidence has no committed row"))
 				}
 				step.Body, step.Note = nil, "Processed an approved change"
@@ -348,10 +351,16 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 	}
 	rows, err := a.pendingGoingRows(ctx, caller, run.ID)
 	if err != nil {
-		if errors.Is(err, identity.ErrSignInUnavailable) {
-			return nil, a.finishRefusedClaim(ctx, run, goingAgentRefusal(agentwire.CodeSignInUnavailable, "the server could not confirm the reviewer's sign-in"))
+		var refusal *agentwire.Error
+		switch {
+		case errors.Is(err, identity.ErrSignInUnavailable):
+			refusal = goingAgentRefusal(agentwire.CodeSignInUnavailable, "the server could not confirm the reviewer's sign-in")
+		case goingApprovalDenied(err):
+			refusal = goingAgentRefusal(agentwire.CodeCallRefused, "the approved plan is no longer available to its owner")
+		default:
+			refusal = goingAgentRefusal(agentwire.CodeCallFailed, "the server could not check the approved plan")
 		}
-		return nil, a.finishRefusedClaim(ctx, run, goingAgentRefusal(agentwire.CodeCallRefused, "the approved plan is no longer available to its owner"))
+		return nil, a.finishRefusedClaim(ctx, run, refusal)
 	}
 	if _, refusal := a.authorizeCall(ctx, authority); refusal != nil {
 		return nil, a.finishRefusedClaim(ctx, run, refusal)
