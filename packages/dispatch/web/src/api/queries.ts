@@ -394,7 +394,7 @@ export const agentConversationsKey = (sessionId: string) =>
 export const agentConversationQuery = (sessionId: string, rootId: string) =>
   queryOptions({
     queryKey: [...agentConversationsKey(sessionId), rootId],
-    queryFn: () => api.listAgentMessages(sessionId, undefined, rootId),
+    queryFn: ({ signal }) => api.listAgentMessages(sessionId, undefined, rootId, signal),
   });
 
 /** A broadcast with each recipient's message, its delivery attempts and the replies, for where each

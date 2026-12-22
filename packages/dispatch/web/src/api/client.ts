@@ -1966,8 +1966,8 @@ export class DispatchApiClient {
     return this.post("/api/v1/issues", {}, input, bounds);
   }
 
-  getIssue(key: string) {
-    return this.read("/api/v1/issues/{key}", { key });
+  getIssue(key: string, signal?: AbortSignal) {
+    return this.read("/api/v1/issues/{key}", { key }, undefined, { signal });
   }
 
   /** `GET /api/v1/issues/{key}/map`: the map of the issue's tree, two levels of cards in lanes
@@ -2239,8 +2239,8 @@ export class DispatchApiClient {
     return this.read("/api/v1/definitions/{id}", { id });
   }
 
-  getAsk(id: string, press?: NamedPress) {
-    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.ask, { id }, undefined, press);
+  getAsk(id: string, press?: NamedPress, signal?: AbortSignal) {
+    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.ask, { id }, undefined, press, signal);
   }
 
   /** `GET /api/v1/me/answers`: the signed-in person's answers and ask replies, newest first,
@@ -2450,12 +2450,18 @@ export class DispatchApiClient {
    *  another root shows: the read keeps the root's row where that window holds it, and rejects
    *  where it does not (`notOfferedYetError`), since a window's omission says nothing of the
    *  conversation. */
-  async listAgentMessages(sessionID: string, press?: NamedPress, root?: string) {
+  async listAgentMessages(
+    sessionID: string,
+    press?: NamedPress,
+    root?: string,
+    signal?: AbortSignal
+  ) {
     const answer = await this.#inboxRead(
       DISPATCH_TIMING_GET_ROUTES.live,
       { session_id: sessionID },
       root === undefined ? undefined : { root },
-      press
+      press,
+      signal
     );
     if (root === undefined || answer.every((read) => read.message.id === root)) return answer;
     const held = answer.filter((read) => read.message.id === root);
@@ -2493,8 +2499,14 @@ export class DispatchApiClient {
     return this.post("/api/v1/messages/{id}/deliveries", { id }, { delivery }, bounds);
   }
 
-  getMessage(key: string, id: string, press?: NamedPress) {
-    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.issueMessage, { id, key }, undefined, press);
+  getMessage(key: string, id: string, press?: NamedPress, signal?: AbortSignal) {
+    return this.#inboxRead(
+      DISPATCH_TIMING_GET_ROUTES.issueMessage,
+      { id, key },
+      undefined,
+      press,
+      signal
+    );
   }
 
   /** `GET /api/v1/messages/{id}`: the whole conversation a message belongs to, read by any

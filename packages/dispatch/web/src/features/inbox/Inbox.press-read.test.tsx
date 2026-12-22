@@ -19,6 +19,7 @@ import { elementPaint, elementTimingObserver, spyOnRum } from "../../__tests__/f
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api, createApiClient } from "../../api/client";
+import { askThreadQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import { fetchOrder } from "../../api/query-refresh";
 import type {
@@ -39,13 +40,14 @@ import { getAskThread } from "../ask-body/ask-writes";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReadTogether, useFirstWaveMounted } from "../refs/reference-reads-together";
 import { commentQuery, messageQuery, useReferenceQuery } from "../refs/reference-target";
-import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
+import { agentRow, plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { answeredAsk, thread as askRead } from "./ask-card-fixture";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { decisionReadinessQuery } from "./decision-readiness";
 import { answerEntry, answersPage, dismissedAskThread } from "./done-fixture";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 import {
+  holdThreadsRead,
   inboxIssue,
   mockIssueReads,
   movableReadingPaneWidth,
@@ -164,7 +166,12 @@ const cases = [
 type ReadCase = (typeof cases)[number];
 
 function serve(row: MyReplyRow, asks: InboxRow[] = []) {
-  const rows = [replyRow("not-opened"), row, replyRow("also-not-opened")];
+  return serveRows([replyRow("not-opened"), row, replyRow("also-not-opened")], asks);
+}
+
+/** The Inbox's reads, with `rows` in its thread read and `asks` open. Answers the spy of the
+ *  registry's read. */
+function serveRows(rows: readonly MyReplyRow[], asks: InboxRow[] = []) {
   const states = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const mocks = [
     spyOn(api, "getInbox").mockResolvedValue(asks),
@@ -172,7 +179,7 @@ function serve(row: MyReplyRow, asks: InboxRow[] = []) {
       as_of: "2026-10-12T02:00:00Z",
       limit: 0,
       offset: 0,
-      rows,
+      rows: [...rows],
       total: rows.length,
     }),
     spyOn(api, "listAgents").mockResolvedValue([]),
@@ -317,8 +324,14 @@ for (const width of [1440, 1024, 390]) {
         press(shortRow(id));
         const timing = visit.lastPress();
         expect(read.sent.map((request) => request.beforeCommit)).toEqual([true]);
-        const signal = row.method === "getComment" ? [expect.any(AbortSignal)] : [];
-        expect(read.reads[row.method]).toHaveBeenCalledWith(...row.args, timing, ...signal);
+        // An Agent conversation's list read names no root before its signal.
+        const noRoot = row.method === "listAgentMessages" ? [undefined] : [];
+        expect(read.reads[row.method]).toHaveBeenCalledWith(
+          ...row.args,
+          timing,
+          ...noRoot,
+          expect.any(AbortSignal)
+        );
         expect(read.sent[0]?.headers.get(DISPATCH_TIMING_HEADER)).toBe("1");
         expect(timing?.requestStartedAt).toBeDefined();
         await waitFor(() => expect(selectedIds()).toEqual([id]));
@@ -515,7 +528,7 @@ for (const done of [
       const timing = visit.lastPress();
       if (timing?.name !== "dispatch.inbox.open") throw new Error("The open was not timed");
       expect(read.sent.map((request) => request.beforeCommit)).toEqual([true]);
-      expect(read.reads.getAsk).toHaveBeenCalledWith(root, timing);
+      expect(read.reads.getAsk).toHaveBeenCalledWith(root, timing, expect.any(AbortSignal));
       expect(read.sent[0]?.headers.get(DISPATCH_TIMING_HEADER)).toBe("1");
       expect(timing.requestOut).toBe(DISPATCH_TIMING_GET_ROUTES.ask);
       expect(namesReplier()).toHaveLength(done.dismissed.length);
@@ -1289,8 +1302,11 @@ for (const gathered of gatheredCases) {
       const timing = visit.lastPress();
       if (timing?.name !== "dispatch.inbox.open") throw new Error("The open was not timed");
       expect(read.sent.map((request) => request.beforeCommit)).toEqual([true]);
-      const signal = gathered.method === "getComment" ? [expect.any(AbortSignal)] : [];
-      expect(read.reads[gathered.method]).toHaveBeenCalledWith(...gathered.args, timing, ...signal);
+      expect(read.reads[gathered.method]).toHaveBeenCalledWith(
+        ...gathered.args,
+        timing,
+        expect.any(AbortSignal)
+      );
       expect(read.sent[0]?.headers.get(DISPATCH_TIMING_HEADER)).toBe("1");
       expect(timing?.requestOut).toBe(gathered.route);
       await read.answer(gathered.drawn);
@@ -1337,7 +1353,7 @@ test("a pressed Done row whose ask's read waits in a document's held reads sends
     const timing = visit.lastPress();
     if (timing?.name !== "dispatch.inbox.open") throw new Error("The open was not timed");
     expect(read.sent.map((request) => request.beforeCommit)).toEqual([true]);
-    expect(read.reads.getAsk).toHaveBeenCalledWith(root, timing);
+    expect(read.reads.getAsk).toHaveBeenCalledWith(root, timing, expect.any(AbortSignal));
     expect(timing.requestOut).toBe(DISPATCH_TIMING_GET_ROUTES.ask);
     await read.answer(doneCard);
     expect(page.sent()).toEqual([]);
@@ -1935,11 +1951,69 @@ for (const failure of ["lead", "nonlead"] as const) {
   });
 }
 
-/** A j the reader pressed: a trusted key, which starts a timed open (`beginNamedPress`). */
-function stepDown(): void {
-  const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "j" });
+/** A j or a k the reader pressed: a trusted key, which starts a timed open (`beginNamedPress`). */
+function readerStep(key: "j" | "k"): void {
+  const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key });
   Object.defineProperty(event, "isTrusted", { value: true });
   document.body.dispatchEvent(event);
+}
+
+/** Holds each task the page posts (`scheduler.postTask`) until the row runs it: beside the list a
+ *  key switches the pane in such a task (`PaneSelection.paneId`). `land` runs the newest, which
+ *  lands the pane of the row the keys selected last, and drops the rest. */
+function holdPostedTasks(): { land: () => void } {
+  const saved = Object.getOwnPropertyDescriptor(window, "scheduler");
+  const posted: (() => void)[] = [];
+  Object.defineProperty(window, "scheduler", {
+    configurable: true,
+    value: {
+      postTask: (run: () => void) => {
+        posted.push(run);
+        return Promise.resolve();
+      },
+    },
+  });
+  restores.push(() => {
+    if (saved === undefined) {
+      Reflect.deleteProperty(window, "scheduler");
+    } else {
+      Object.defineProperty(window, "scheduler", saved);
+    }
+  });
+  return {
+    land: () =>
+      act(() => {
+        const landing = posted.at(-1);
+        posted.length = 0;
+        landing?.();
+      }),
+  };
+}
+
+/** Reports the paint of the reading column's result of `threadId` through `paint`, as the
+ *  browser's element timing reports it, once the column has drawn the result's tagged holders,
+ *  each in view. */
+async function paintResult(
+  threadId: string,
+  paint: (entries: readonly Partial<ElementPaint>[]) => void
+): Promise<void> {
+  const targets = await waitFor(() => {
+    const drawn = [
+      ...document.querySelectorAll<HTMLElement>(
+        `[elementtiming^="inbox-open:"][elementtiming*=":${threadId}:"]`
+      ),
+    ];
+    expect(drawn.length).toBeGreaterThan(0);
+    return drawn;
+  });
+  screen.getByTestId("inbox-pane-scroller").getBoundingClientRect = () =>
+    new DOMRect(0, 0, 400, 600);
+  for (const target of targets) {
+    target.getBoundingClientRect = () => new DOMRect(0, 0, 200, 20);
+    const body = target.closest<HTMLElement>("[data-inbox-open-body]");
+    if (body !== null) body.getBoundingClientRect = () => new DOMRect(0, 0, 200, 20);
+  }
+  paint(targets.map((target) => elementPaint(target, performance.now())));
 }
 
 // A burst of j beside the list moves the highlight at each key and switches the pane only for the
@@ -1958,23 +2032,13 @@ test("a column j burst ends one open, at the settled row's paint, and none for t
     replies: [],
   }));
   restores.push(() => reads.mockRestore());
-  const savedScheduler = Object.getOwnPropertyDescriptor(window, "scheduler");
-  const posted: (() => void)[] = [];
-  Object.defineProperty(window, "scheduler", {
-    configurable: true,
-    value: {
-      postTask: (run: () => void) => {
-        posted.push(run);
-        return Promise.resolve();
-      },
-    },
-  });
+  const tasks = holdPostedTasks();
   const { unmount, queryClient } = renderInbox("/?item=reply:also-not-opened", { main: true });
   try {
     await screen.findByText("The words of also-not-opened.");
     for (const expected of ["reply:not-opened", `reply:${root}`]) {
       act(() => {
-        flushSync(stepDown);
+        flushSync(() => readerStep("j"));
       });
       expect(selectedIds()).toEqual([expected]);
     }
@@ -1984,30 +2048,10 @@ test("a column j burst ends one open, at the settled row's paint, and none for t
     expect(visit.begin).toHaveBeenCalledTimes(2);
     expect(stepped).toBeDefined();
     expect(settled).toBeDefined();
-    act(() => {
-      const landing = posted.at(-1);
-      posted.length = 0;
-      landing?.();
-    });
+    tasks.land();
     await screen.findByText(`The words of ${root}.`);
     expect(screen.queryByText("The words of not-opened.")).toBeNull();
-    const targets = await waitFor(() => {
-      const drawn = [
-        ...document.querySelectorAll<HTMLElement>(
-          `[elementtiming^="inbox-open:"][elementtiming*=":${root}:"]`
-        ),
-      ];
-      expect(drawn.length).toBeGreaterThan(0);
-      return drawn;
-    });
-    screen.getByTestId("inbox-pane-scroller").getBoundingClientRect = () =>
-      new DOMRect(0, 0, 400, 600);
-    for (const target of targets) {
-      target.getBoundingClientRect = () => new DOMRect(0, 0, 200, 20);
-      const body = target.closest<HTMLElement>("[data-inbox-open-body]");
-      if (body !== null) body.getBoundingClientRect = () => new DOMRect(0, 0, 200, 20);
-    }
-    visit.paint(targets.map((target) => elementPaint(target, performance.now())));
+    await paintResult(root, visit.paint);
     expect(visit.mark).toHaveBeenCalledTimes(1);
     expect(visit.mark).toHaveBeenCalledWith(
       "dispatch.inbox.open",
@@ -2018,10 +2062,399 @@ test("a column j burst ends one open, at the settled row's paint, and none for t
   } finally {
     unmount();
     queryClient.clear();
-    if (savedScheduler === undefined) {
-      Reflect.deleteProperty(window, "scheduler");
-    } else {
-      Object.defineProperty(window, "scheduler", savedScheduler);
+  }
+});
+
+// Beside the list, a j while the column has picked no row (its asks drawn, its thread read still
+// out) selects the first row, and the pane of that row draws only when the key's posted task lands
+// it (`PaneSelection.paneId`), so the key's commit holds no pane at all. The open stays the
+// selected row's until its pane draws, and ends at that pane's paint.
+//
+// Control: the open dropped wherever no pane is drawn (useInboxOpenTiming's
+// `paneRef.current === null` alone, without `drawnId === selectedId`) ends it in the key's commit,
+// and the row finds no mark.
+test("a column j that picks the first row while no pane is drawn ends its open at that row's paint", async () => {
+  restores.push(movableReadingPaneWidth(1440).restore);
+  const asks = [
+    inboxIssue("ask-a", "CORE-1", "Which approach?"),
+    inboxIssue("ask-b", "CORE-2", "Which format?"),
+  ];
+  const threads = holdThreadsRead();
+  const mocks = [
+    spyOn(api, "getInbox").mockResolvedValue(asks),
+    mockAskReads(asks),
+    spyOn(api, "listAgents").mockResolvedValue([]),
+    spyOn(api, "listAgentStates").mockImplementation(statesOf([])),
+    mockIssueReads(),
+  ];
+  restores.push(threads.restore, ...mocks.map((mock) => () => mock.mockRestore()));
+  const visit = timedVisit();
+  const tasks = holdPostedTasks();
+  const { unmount, queryClient } = renderInbox("/", { main: true });
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
+    expect(selectedIds()).toEqual([]);
+    act(() => {
+      flushSync(() => readerStep("j"));
+    });
+    expect(selectedIds()).toEqual(["ask-a"]);
+    expect(screen.queryByTestId("inbox-pane")).toBeNull();
+    expect(visit.begin).toHaveBeenCalledTimes(1);
+    const opened = visit.lastPress();
+    expect(opened).toBeDefined();
+    tasks.land();
+    await paintResult("ask-a", visit.paint);
+    expect(visit.mark).toHaveBeenCalledTimes(1);
+    expect(visit.mark).toHaveBeenCalledWith(
+      "dispatch.inbox.open",
+      expect.objectContaining({ render_source: "element" })
+    );
+    expect(opened?.marked).toBe(true);
+  } finally {
+    unmount();
+    queryClient.clear();
+  }
+});
+
+/** A thread's read held until the row answers it: the thread it reads, the press it was sent for,
+ *  and the signal that aborts its request. */
+interface HeldRead {
+  readonly answer: () => void;
+  readonly id: string;
+  readonly press: timings.NamedPress | undefined;
+  readonly signal: AbortSignal | undefined;
+}
+
+/** A read of thread `id`, held in `held` until the row answers it with `answer`. */
+function holdRead<T>(
+  held: HeldRead[],
+  id: string,
+  press: timings.NamedPress | undefined,
+  signal: AbortSignal | undefined,
+  answer: T
+): Promise<T> {
+  const read = Promise.withResolvers<T>();
+  held.push({ answer: () => read.resolve(answer), id, press, signal });
+  return read.promise;
+}
+
+/** What the column draws of thread `id` once its read answers. */
+const wordsOf = (id: string) => `The words of ${id}.`;
+
+/** Each kind of row whose own read the key that selects it sends: its row of thread `id`, that
+ *  row's ID in the list, and the spy holding each read of its thread (`holdRead`). */
+const steppedKinds = [
+  {
+    hold: (held: HeldRead[]) =>
+      spyOn(api, "getComment").mockImplementation((id, press, signal) =>
+        holdRead(held, id, press, signal, {
+          comment: { ...comment, body: wordsOf(id), id },
+          replies: [],
+        })
+      ),
+    kind: "comment thread",
+    listed: (id: string) => `reply:${id}`,
+    row: (id: string): MyReplyRow => replyRow(id),
+  },
+  {
+    hold: (held: HeldRead[]) =>
+      spyOn(api, "getMessage").mockImplementation((_key, id, press, signal) =>
+        holdRead(held, id, press, signal, {
+          message: { ...message, body: wordsOf(id), id },
+          replies: [],
+        })
+      ),
+    kind: "issue message",
+    listed: (id: string) => `reply:${id}`,
+    row: (id: string): MyReplyRow => replyRow(id, { kind: "message" }),
+  },
+  {
+    hold: (held: HeldRead[]) =>
+      spyOn(api, "getAsk").mockImplementation((id, press, signal) =>
+        holdRead(
+          held,
+          id,
+          press,
+          signal,
+          askRead(answeredAsk({ id, options: [], question: wordsOf(id) }))
+        )
+      ),
+    kind: "question's thread",
+    listed: (id: string) => `reply:${id}`,
+    row: (id: string): MyReplyRow => replyRow(id, { ask_type: "question", kind: "ask" }),
+  },
+  {
+    // A read by the conversation's root, which the thread makes only where the list's answer
+    // leaves that root out, answers at once.
+    hold: (held: HeldRead[]) =>
+      spyOn(api, "listAgentMessages").mockImplementation((session, press, root, signal) => {
+        const answer = [
+          {
+            message: {
+              ...message,
+              body: wordsOf(session),
+              id: session,
+              issue_key: null,
+              target: `session:${session}`,
+            },
+            replies: [],
+            unread: false,
+          },
+        ];
+        return root === undefined
+          ? holdRead(held, session, press, signal, answer)
+          : Promise.resolve(answer);
+      }),
+    kind: "Agent conversation",
+    listed: (id: string) => `agent:${id}`,
+    row: (id: string): MyReplyRow =>
+      agentRow(id, {
+        ref: `/agents/${id}/live`,
+        session: { id, name: `Session ${id}` },
+        unread_reply_ids: [],
+      }),
+  },
+];
+
+// A j burst beside the list sends each row's own read at the key that selects it, and draws the
+// pane only of the row it settles on. Nothing observes the read of a row the burst steps past, so
+// the key that leaves that row cancels its read, which aborts its request (`cancelLeftRowRead`);
+// the read of the row the burst starts from goes on, since its pane, still drawn, observes it.
+// The settled row's read answers, and its open ends at its paint. A k back to a stepped-past row
+// finds its read cancelled, sends it again, timed for the return, and that open ends at its own
+// paint.
+//
+// Control: startOpen cancelling no read of the row it leaves leaves both stepped-past requests
+// unaborted, and the row fails on their signals. cancelLeftRowRead cancelling a read a view
+// observes aborts the start row's read under its drawn pane, and the row fails on that signal.
+for (const stepped of steppedKinds) {
+  test(`a column j burst over ${stepped.kind}s aborts the reads of the rows it steps past, and a k back to one reads it again and ends at its paint`, async () => {
+    restores.push(movableReadingPaneWidth(1440).restore);
+    const ids = ["thread-1", "thread-2", "thread-3", "thread-4"];
+    serveRows(ids.map((id) => stepped.row(id)));
+    const visit = timedVisit();
+    const held: HeldRead[] = [];
+    const reads = stepped.hold(held);
+    restores.push(() => reads.mockRestore());
+    const answer = async (id: string) => {
+      const newest = held.filter((read) => read.id === id).at(-1);
+      await act(async () => newest?.answer());
+      await screen.findAllByText(wordsOf(id));
+    };
+    const aborted = (id: string) =>
+      held.filter((read) => read.id === id).map((read) => read.signal?.aborted);
+    const tasks = holdPostedTasks();
+    const { unmount, queryClient } = renderInbox(`/?item=${stepped.listed("thread-1")}`, {
+      main: true,
+    });
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(ids.map((id) => stepped.listed(id))));
+      await waitFor(() => expect(aborted("thread-1")).toEqual([false]));
+      for (const id of ["thread-2", "thread-3", "thread-4"]) {
+        act(() => {
+          flushSync(() => readerStep("j"));
+        });
+        expect(selectedIds()).toEqual([stepped.listed(id)]);
+      }
+      expect(visit.begin).toHaveBeenCalledTimes(3);
+      const landed = visit.lastPress();
+      expect(ids.map((id) => aborted(id))).toEqual([[false], [true], [true], [false]]);
+      tasks.land();
+      await answer("thread-4");
+      await paintResult("thread-4", visit.paint);
+      expect(visit.mark).toHaveBeenCalledTimes(1);
+      expect(landed?.marked).toBe(true);
+
+      act(() => {
+        flushSync(() => readerStep("k"));
+      });
+      expect(selectedIds()).toEqual([stepped.listed("thread-3")]);
+      expect(visit.begin).toHaveBeenCalledTimes(4);
+      const returned = visit.lastPress();
+      expect(aborted("thread-3")).toEqual([true, false]);
+      expect(held.filter((read) => read.id === "thread-3").at(-1)?.press).toBe(returned);
+      tasks.land();
+      await answer("thread-3");
+      await paintResult("thread-3", visit.paint);
+      expect(visit.mark).toHaveBeenCalledTimes(2);
+      expect(visit.mark).toHaveBeenLastCalledWith(
+        "dispatch.inbox.open",
+        expect.objectContaining({ render_source: "element" })
+      );
+      expect(returned?.marked).toBe(true);
+    } finally {
+      unmount();
+      queryClient.clear();
     }
+  });
+}
+
+// A decision question comes with its facts in its row, so the key that selects it sends its
+// document's issue read and its block's readiness read, the open's own (`startInboxRowRead`). A
+// j past it before its pane draws aborts both, and a k back sends both again, the readiness read
+// timed for the return.
+//
+// Control: startOpen cancelling no read of the row it leaves leaves both requests unaborted, and
+// the row fails on their signals.
+test("a column j past a decision question aborts its issue and readiness reads, and a k back sends both again, timed for the return", async () => {
+  restores.push(movableReadingPaneWidth(1440).restore);
+  const asks = [
+    inboxIssue("ask-a", "CORE-1", "Which approach?"),
+    issueAsk({
+      block_artifact: { id: "artifact-8", primary: true, slug: "spec" },
+      block_id: "ship_it",
+      id: "ask-b",
+      issue: { assignee: "alice", key: "CORE-8", title: "Ship it" },
+      issue_key: "CORE-8",
+    }),
+    inboxIssue("ask-c", "CORE-3", "Which release?"),
+  ];
+  serveRows([], asks);
+  const issues = api.getIssue as Mock<typeof api.getIssue>;
+  issues.mockImplementation((key) =>
+    key === "CORE-8"
+      ? new Promise(() => {})
+      : Promise.resolve({ closed_at: null } as unknown as IssueDetails)
+  );
+  const readiness = spyOn(api, "blockReadiness").mockImplementation(() => new Promise(() => {}));
+  const artifact = spyOn(api, "getArtifact").mockImplementation(() => new Promise(() => {}));
+  restores.push(
+    () => readiness.mockRestore(),
+    () => artifact.mockRestore()
+  );
+  const sent = () => ({
+    issue: issues.mock.calls
+      .filter(([key]) => key === "CORE-8")
+      .map(([, signal]) => signal?.aborted),
+    readiness: readiness.mock.calls.map((args) => args[4]?.aborted),
+  });
+  const visit = timedVisit();
+  holdPostedTasks();
+  const { unmount, queryClient } = renderInbox("/?item=ask-a", { main: true });
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
+    act(() => {
+      flushSync(() => readerStep("j"));
+    });
+    expect(selectedIds()).toEqual(["ask-b"]);
+    expect(sent()).toEqual({ issue: [false], readiness: [false] });
+    expect(readiness.mock.calls[0]?.[5]).toBe(visit.lastPress());
+    act(() => {
+      flushSync(() => readerStep("j"));
+    });
+    expect(selectedIds()).toEqual(["ask-c"]);
+    expect(sent()).toEqual({ issue: [true], readiness: [true] });
+    act(() => {
+      flushSync(() => readerStep("k"));
+    });
+    expect(selectedIds()).toEqual(["ask-b"]);
+    expect(sent()).toEqual({ issue: [true, false], readiness: [true, false] });
+    expect(readiness.mock.calls[1]?.[5]).toBe(visit.lastPress());
+  } finally {
+    unmount();
+    queryClient.clear();
+  }
+});
+
+// A decision block's Reply row reads its ask at the key that selects it, and an answer that comes
+// while the row is still selected sends its document's issue and readiness reads
+// (`startInboxRowRead`). A j past the row before its pane draws aborts both, found from the ask's
+// cached answer.
+//
+// Control: startOpen cancelling no read of the row it leaves leaves both requests unaborted, and
+// the row fails on their signals.
+test("a column j past a decision's Reply row whose ask answered while it was selected aborts the issue and readiness reads that answer sent", async () => {
+  restores.push(movableReadingPaneWidth(1440).restore);
+  const decision = serveDecision(() =>
+    serveRows([replyRow("a-first"), decisionRow, replyRow("z-last")])
+  );
+  const issues = api.getIssue as Mock<typeof api.getIssue>;
+  issues.mockImplementation((key) =>
+    key === "CORE-7"
+      ? new Promise(() => {})
+      : Promise.resolve({ closed_at: null } as unknown as IssueDetails)
+  );
+  const comments = spyOn(api, "getComment").mockImplementation(async (id) => ({
+    comment: { ...comment, body: wordsOf(id), id },
+    replies: [],
+  }));
+  restores.push(() => comments.mockRestore());
+  const sent = () => ({
+    issue: issues.mock.calls
+      .filter(([key]) => key === "CORE-7")
+      .map(([, signal]) => signal?.aborted),
+    readiness: decision.reads.readiness.mock.calls.map((args) => args[4]?.aborted),
+  });
+  timedVisit();
+  holdPostedTasks();
+  const { unmount, queryClient } = renderInbox("/?item=reply:a-first", { main: true });
+  try {
+    const id = `reply:${decisionRoot}`;
+    await waitFor(() => expect(rowIds()).toEqual(["reply:a-first", id, "reply:z-last"]));
+    await screen.findByText(wordsOf("a-first"));
+    act(() => {
+      flushSync(() => readerStep("j"));
+    });
+    expect(selectedIds()).toEqual([id]);
+    await decision.answer();
+    expect(sent()).toEqual({ issue: [false], readiness: [false] });
+    act(() => {
+      flushSync(() => readerStep("j"));
+    });
+    expect(selectedIds()).toEqual(["reply:z-last"]);
+    expect(sent()).toEqual({ issue: [true], readiness: [true] });
+  } finally {
+    unmount();
+    queryClient.clear();
+  }
+});
+
+// A view of a row's thread can send that thread's read with no signal, an ask card's own thread
+// read (`askThreadQuery`) among them, and leave it out with no view observing it. A press on that
+// row joins that read rather than send its own, and the key that leaves the row cancels only a
+// read a press sent (`cancelLeftRowRead`), so this one answers into the cache.
+//
+// Control: cancelLeftRowRead cancelling any read out under the row's key, whoever sent it, puts
+// the query back as it stood before that read, and the answer that then comes is dropped.
+test("a column j past a row whose read another view sent with no signal leaves that read to answer into the cache", async () => {
+  restores.push(movableReadingPaneWidth(1440).restore);
+  const ids = ["thread-1", "thread-2", "thread-3"];
+  serveRows(ids.map((id) => replyRow(id, { ask_type: "question", kind: "ask" })));
+  const held: HeldRead[] = [];
+  const reads = spyOn(api, "getAsk").mockImplementation((id, press, signal) =>
+    holdRead(
+      held,
+      id,
+      press,
+      signal,
+      askRead(answeredAsk({ id, options: [], question: wordsOf(id) }))
+    )
+  );
+  restores.push(() => reads.mockRestore());
+  const elsewhere = askThreadQuery("thread-2");
+  timedVisit();
+  holdPostedTasks();
+  const { unmount, queryClient } = renderInbox("/?item=reply:thread-1", { main: true });
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(ids.map((id) => `reply:${id}`)));
+    act(() => {
+      void queryClient.prefetchQuery(elsewhere);
+    });
+    const sentElsewhere = () => held.filter((read) => read.id === "thread-2");
+    expect(sentElsewhere().map((read) => read.signal)).toEqual([undefined]);
+    for (const id of ["thread-2", "thread-3"]) {
+      act(() => {
+        flushSync(() => readerStep("j"));
+      });
+      expect(selectedIds()).toEqual([`reply:${id}`]);
+    }
+    expect(sentElsewhere()).toHaveLength(1);
+    expect(queryClient.getQueryState(elsewhere.queryKey)?.fetchStatus).toBe("fetching");
+    await act(async () => sentElsewhere()[0]?.answer());
+    expect(queryClient.getQueryData(elsewhere.queryKey)?.ask.id).toBe("thread-2");
+  } finally {
+    unmount();
+    queryClient.clear();
   }
 });

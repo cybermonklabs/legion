@@ -187,7 +187,12 @@ import { GROUP_PAGE, groupItems } from "./InboxGroups";
 import { useInboxOpenTiming } from "./inbox-open-timing";
 import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
-import { cancelGatheredRowRead, dropStaleRowRead, startInboxRowRead } from "./inbox-row-reads";
+import {
+  cancelGatheredRowRead,
+  cancelLeftRowRead,
+  dropStaleRowRead,
+  startInboxRowRead,
+} from "./inbox-row-reads";
 import { matchesInboxSearch } from "./inbox-search";
 import {
   type AnsweredAsk,
@@ -2315,6 +2320,8 @@ function InboxBody({
     paneSelection.paneId
   );
   const startOpen = (id: string, event: Event | undefined) => {
+    const left = paneSelection.selectedNow.current;
+    if (left !== undefined && left !== id) cancelLeftRowRead(queryClient, byId.get(left));
     const shown = id === paneSelection.id || id === paneSelection.paneId;
     if (!shown) {
       dropStaleRowRead(queryClient, byId.get(id));

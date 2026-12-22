@@ -5,7 +5,13 @@ import {
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
-import { QueryClient, QueryClientProvider, type QueryKey, useQuery } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  type QueryKey,
+  QueryObserver,
+  useQuery,
+} from "@tanstack/react-query";
 import { act, render, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode, use } from "react";
 
@@ -13,6 +19,7 @@ import { appQueryClient } from "../__tests__/app-query-client";
 import { settle } from "../__tests__/fake-clock";
 import { elementPaint, mockFirstScreen } from "../__tests__/first-screen-timing";
 import { api, createApiClient } from "../api/client";
+import { askThreadQuery } from "../api/queries";
 import {
   InboxOpenContext,
   type InboxOpenTiming,
@@ -41,7 +48,8 @@ function heldClock(now: Mock<() => number>): (at: number) => void {
  *  open it times. */
 function inboxOpens(client: QueryClient, pane: HTMLElement) {
   const hook = renderHook(
-    ({ selected }: { selected?: string }) => useInboxOpenTiming(selected, { current: pane }),
+    ({ selected }: { selected?: string }) =>
+      useInboxOpenTiming(selected, { current: pane }, selected),
     {
       initialProps: {},
       wrapper: ({ children }: { children: ReactNode }) =>
@@ -445,7 +453,8 @@ interface InboxOpenPage {
  *  of `answers`. `cached` fills the page's cache before the press. `to` moves the held clock
  *  inside `act` and lets the read and the pane go on as far as they can. `refresh(queryKey)` asks
  *  for that query again, as an invalidation does (`invalidateQueries`). `reselect(at)` selects the
- *  row `row-2` at `at`, which takes the pane away, and presses `row-1` again at once. */
+ *  row `row-2` at `at`, which takes the pane away, and presses `row-1` again at once, while another
+ *  view of the ask `row-1` observes its read. */
 async function withInboxOpen(
   Pane: () => ReactNode,
   answers: readonly ReadAnswer[],
@@ -507,11 +516,19 @@ async function withInboxOpen(
           await settle();
         }),
       reselect: async (at) => {
+        // The pane's leave alone would abort the row's read (its request takes the query's
+        // signal); another view still observing it keeps it out across the reselect, so the
+        // press again finds it out, as the rows that reselect need.
+        let stop = () => {};
+        act(() => {
+          stop = new QueryObserver(client, askThreadQuery("row-1")).subscribe(() => {});
+        });
         act(() => to(at));
         opens.open("row-2", at);
         view.rerender(readingPane(undefined));
         view.rerender(readingPane(opens.open("row-1", at)));
         await act(settle);
+        act(stop);
       },
       runFrame: screen.runFrame,
       to: (at) =>
