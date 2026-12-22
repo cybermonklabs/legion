@@ -1,7 +1,7 @@
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
@@ -399,7 +399,31 @@ def _prepare(args, output, gateway, third):
     write_json(output / 'run-inputs.json', inputs, replace=True)
 
 
-def _finish(args, output, reader, third_version, audit_version, auditor, jev, compare=None, compare_model=None):
+def _staged_comparison(path, model):
+    rows = list(read_rows(path))
+    compare = replay_probabilities(rows, model)
+    digest = sha256()
+    for row in sorted(rows, key=lambda record: record['key']):
+        if row.get('context_limit'):
+            outcome = {'context_limit': True}
+        elif 'unread_reason' in row:
+            outcome = {'unread_reason': row['unread_reason']}
+        elif 'error' in row:
+            outcome = {'error': row['error']}
+        else:
+            outcome = {'probabilities': row['probabilities']}
+        digest.update(json.dumps([row['key'], outcome], sort_keys=True, separators=(',', ':')).encode())
+        digest.update(b'\n')
+    return compare, digest.hexdigest()
+
+
+def _classifier_unread_counts(results):
+    reasons = Counter(r['error'] for r in results if r['status'] == 'classifier_unread')
+    return {'classifier_unread_malformed_response': reasons['malformed_response'],
+            'classifier_unread_model_refusal': reasons['model refusal']}
+
+
+def _finish(args, output, reader, third_version, audit_version, auditor, jev, compare=None, comparison=None):
     records = list(episode_index(output).values())
     data = json.loads((output / 'codebook.json').read_text())
     book = Codebook(data['version'], tuple(Kind(**kind) for kind in data['kinds']))
@@ -408,10 +432,8 @@ def _finish(args, output, reader, third_version, audit_version, auditor, jev, co
         raise SourceError('staged run does not match the requested data window')
     classifier_path = output / 'classifier.json'
     classifier_config = {'classifier': args.classifier, 'adjudicator': os.environ['ANALYSIS_ADJUDICATOR_MODEL']}
-    if args.comparison_results:
-        with args.comparison_results.open('rb') as stream:
-            classifier_config['comparison_sha256'] = file_digest(stream, 'sha256').hexdigest()
-        classifier_config['comparison_model'] = compare_model
+    if comparison:
+        classifier_config.update(comparison)
     if classifier_path.exists():
         if json.loads(classifier_path.read_text()) != classifier_config:
             raise SourceError('cannot resume a diagnosis using another classifier or adjudicator')
@@ -424,8 +446,8 @@ def _finish(args, output, reader, third_version, audit_version, auditor, jev, co
     audit_purpose = 'independent held-out audit'
     built_models = {r['served_model'] for r in read_rows(calls_path) if r['purpose'] != audit_purpose}
     built_models.update(r['classifier_model'] for r in results if r['status'] == 'classified')
-    if compare_model is not None:
-        built_models.add(compare_model)
+    if comparison:
+        built_models.add(comparison['comparison_model'])
     held_out = set(json.loads((output / 'held-out.json').read_text()))
     audit_path = output / 'audit.jsonl'
     audit_route = os.environ['ANALYSIS_AUDIT_MODEL']
@@ -475,7 +497,7 @@ def _finish(args, output, reader, third_version, audit_version, auditor, jev, co
                   'page_labels_owner': len(owned),
                   'classification_unknown': sum(r['status'] == 'classification_unknown' for r in results),
                   'classifier_yes_disputed_by_reader': sum(len(r.get('disputed', ())) for r in results),
-                  'classifier_unread_malformed_response': sum(r['status'] == 'classifier_unread' for r in results),
+                  **_classifier_unread_counts(results),
                   'episode_model_context_limit': sum(r['status'] == 'episode_model_context_limit' for r in results),
                   'audit_unknown': AUDIT_SIZE - _audit(results, checks)[1]}
     inputs['wall_seconds'] = (datetime.now(timezone.utc) - instant(inputs['started_at'])).total_seconds()
@@ -552,13 +574,14 @@ def _run(args):
     compare_model = (OPUS if args.classifier == 'jev' else JEV) if args.comparison_results else None
     if audit_version in {OPUS, SOL, third_version, compare_model}:
         raise ValueError('the audit reader must not have built the labels')
-    compare = None
+    compare = comparison = None
     if args.comparison_results:
-        compare = replay_probabilities(read_rows(args.comparison_results), compare_model)
+        compare, comparison_sha256 = _staged_comparison(args.comparison_results, compare_model)
+        comparison = {'comparison_sha256': comparison_sha256, 'comparison_model': compare_model}
     if args.classifier == 'gateway-opus':
         jev = gateway_opus_classifier(gateway)
     elif args.phase == 'finish':
         filename, model = ('opus-results.jsonl', OPUS) if args.classifier == 'staged-opus' else ('jev-results.jsonl', JEV)
         jev = replay_probabilities(read_rows(output / filename), model)
-    _finish(args, output, third, third_version, audit_version, auditor, jev, compare=compare, compare_model=compare_model)
+    _finish(args, output, third, third_version, audit_version, auditor, jev, compare=compare, comparison=comparison)
     return 0

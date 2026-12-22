@@ -236,6 +236,35 @@ class ReportTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'audit reader must not have built'):
                     _run(args)
 
+    def test_comparison_provenance_uses_keyed_outcomes_not_file_order(self):
+        from report import _staged_comparison
+        from classify import jev_key
+        questions = {'fixture': {}}
+        a, b = ({'key': jev_key(state, questions), 'model': 'fixture', 'probabilities': {'fixture': p}}
+                for state, p in ((1, .7), (2, .2)))
+        with TemporaryDirectory() as d:
+            path = Path(d) / 'comparison.jsonl'
+            write_rows(path, [a, b])
+            replay, digest = _staged_comparison(path, 'fixture')
+            self.assertEqual(replay(1, questions), ('fixture', {'fixture': .7}))
+            write_rows(path, [b, {**a, 'latency_s': 42}], replace=True)
+            _, same = _staged_comparison(path, 'fixture')
+            self.assertEqual(same, digest)
+            write_rows(path, [b, {**a, 'probabilities': {'fixture': .4}}], replace=True)
+            _, changed = _staged_comparison(path, 'fixture')
+            self.assertNotEqual(changed, digest)
+
+    def test_refused_classifier_has_its_own_exclusion_count(self):
+        from report import _classifier_unread_counts
+        result = _classifier_unread_counts([
+            {'status': 'classifier_unread', 'error': 'malformed_response'},
+            {'status': 'classifier_unread', 'error': 'model refusal'},
+            {'status': 'classifier_unread', 'error': 'model refusal'},
+            {'status': 'classification_unknown', 'error': 'model refusal'},
+        ])
+        self.assertEqual(result, {'classifier_unread_malformed_response': 1,
+                                  'classifier_unread_model_refusal': 2})
+
     def test_episode_outputs_leave_no_recognized_credentials(self):
         from kinds import episode_state
         from report import write_cases
