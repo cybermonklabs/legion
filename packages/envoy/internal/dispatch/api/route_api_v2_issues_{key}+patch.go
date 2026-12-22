@@ -59,10 +59,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"and refused as blocked_by. Equal decoded lists with different whitespace or escape bytes select "+
 			"needs. Invalid selected needs is 400 NEEDS_INPUT. A null under either name is taken as absent: "+
 			"a null needs leaves blocked_by to decide, and with both null or absent the list stays as it is. "+
-			"With include_children, unlink_children or dry_run true, "+
+			"With include_children, unlink_children, include_parent or dry_run true, "+
 			"send status and optionally expected_sequence and actor; an option sent as "+
-			"false asks for nothing and is taken as absent. include_parent, a boolean that clients of earlier "+
-			"releases send, is taken and ignored: the body is the same body without it. The server checks "+
+			"false asks for nothing and is taken as absent. Legacy include_parent true keeps the "+
+			"resuming status-change form across server builds but does not add an ancestor move. The server checks "+
 			"the plan, then changes each affected issue in a separate transaction, keeping the sequence fence and "+
 			"the progress of a keyed attempt. A dry run returns the plan without writing. "+
 			"A refusal of the status change carries the changes that committed before it, but one "+

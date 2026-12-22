@@ -125,6 +125,7 @@ step_test(
         "//tools/moves/internal/gitx:context_files",
         "//tools/moves/internal/manifest:context_files",
         "//tools/moves/internal/refuse:context_files",
+        "//tools/moves/internal/registryinputs:context_files",
         "//tools/moves/internal/transform:context_files",
         "//tools/moves/internal/tsbridge:context_files",
         "//tools/moves/internal/vcs:context_files",
