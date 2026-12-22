@@ -138,20 +138,25 @@ def evidenceOf (evidence : List Attestation) (task attester : String) (position 
       return (a, true)
   return (default, false)
 
-/-- The plan attests and this is an attesting step before its own task's last implementation. -/
-def earlyAttesting (s : State) (t : Task) (place : Int64) : Bool :=
-  s.attests && implements t && isStepPlace t place && (stepAt t place).1.attests &&
-    decide (place < lastImplementation t)
+/-- An attesting step before the last implementation place supplied by the caller. -/
+def attestsBefore (s : State) (t : Task) (place last : Int64) : Bool :=
+  s.attests && decide (place < last) && isStepPlace t place && (stepAt t place).1.attests
 
-/-- Running at its passed head, or evidence from an earlier such run, makes the early step attest. -/
-def earlyAttests (s : State) (t : Task) (place : Int64) : Bool :=
-  earlyAttesting s t place &&
+def earlyAttesting (s : State) (t : Task) (place : Int64) : Bool :=
+  attestsBefore s t place (lastImplementation t)
+
+/-- Only the early steps can attest when no later step attests after the implementation. -/
+def onlyEarlyAttesters (t : Task) (last : Int64) : Bool :=
+  !(t.line.drop last.toNatClampNeg).any (·.attests)
+
+def earlyAttests (s : State) (t : Task) (place last : Int64) : Bool :=
+  attestsBefore s t place last && onlyEarlyAttesters t last &&
     ((evidenceOf s.evidence t.id t.id place).2 || t.«at» == place && t.passedHead != "")
 
 /-- The reason a step runs again after the task's last step passes. -/
 def rerunWords (head : String) : String :=
   "This step failed before the task's implementation. The task's last step has passed since: " ++
-    s!"check the task again at its passed head {head}. A pass records your attestation of it; a fail sends the work back " ++
+    s!"check the task again at its passed head {head}. A pass lets the task go on from its last step; a fail sends the work back " ++
     "to the task's last implementation step."
 
 def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
@@ -160,7 +165,8 @@ def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
     let (step, ok) := stepAt t place
     if !ok || !step.attests then []
     else if implements t then
-      if place < lastImplementation t ∧ earlyAttests s t place = false then [] else [t.id]
+      let last := lastImplementation t
+      if place < last ∧ earlyAttests s t place last = false then [] else [t.id]
     else implementationInputs s.tasks t
 
 def putInput (inputs : List Input) («in» : Input) : List Input :=

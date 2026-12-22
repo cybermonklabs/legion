@@ -4597,7 +4597,7 @@ func earlyRerunCases() []stepCase {
 						t.Fatalf("last step passed: task %+v; want running at 1, pass 0, head h2", a)
 					}
 					reason := "This step failed before the task's implementation. The task's last step has passed since: " +
-						"check the task again at its passed head h2. A pass records your attestation of it; a fail sends the work back " +
+						"check the task again at its passed head h2. A pass lets the task go on from its last step; a fail sends the work back " +
 						"to the task's last implementation step."
 					if !slices.ContainsFunc(effects[last-1], func(e workflow.Effect) bool {
 						return e.Kind == workflow.EffectOweTask && e.Owe.Role == first.Role && e.Owe.Place == 1 &&
@@ -4616,17 +4616,49 @@ func earlyRerunCases() []stepCase {
 						}
 						return
 					}
-					if a.At != last || a.Pass != 0 || (a.State != workflow.TaskDone && a.State != workflow.TaskPassed) ||
-						!slices.ContainsFunc(end.Evidence, func(e workflow.Attestation) bool {
-							return e.Task == "a" && e.Attester == "a" && e.Position == 1 &&
-								e.Verdict == workflow.VerdictPass && e.SourceHead == "h2" && e.ReadHead == "h2"
-						}) {
-						t.Fatalf("passed rerun: task %+v evidence %+v; want finished at %d and passing evidence at h2", a, end.Evidence, last)
+					if a.At != last || a.Pass != 0 || (a.State != workflow.TaskDone && a.State != workflow.TaskPassed) {
+						t.Fatalf("passed rerun: task %+v; want finished at %d without a return", a, last)
+					}
+					earlySelfEvidence := slices.ContainsFunc(end.Evidence, func(e workflow.Attestation) bool {
+						return e.Task == "a" && e.Attester == "a" && e.Position == 1 &&
+							e.Verdict == workflow.VerdictPass && e.SourceHead == "h2" && e.ReadHead == "h2"
+					})
+					if want := last == 2; earlySelfEvidence != want {
+						t.Fatalf("passed rerun: early self evidence=%t want %t; got %+v", earlySelfEvidence, want, end.Evidence)
 					}
 				},
 			})
 		}
 	}
+	pr := workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2"}
+	passed := caseAt(0, false)
+	passed.Attests, passed.RunningAgentsKnown, passed.PullRequest = true, true, pr
+	passed.Tasks = []workflow.Task{{
+		ID: "a", At: 2, State: workflow.TaskPassed, PullState: workflow.PullRequestOpen,
+		PullHead: "h2", PassedHead: "h2", JoinedHead: "h2", Line: []workflow.LineStep{test, impl},
+	}}
+	passed.Rows = []workflow.Row{
+		{Task: "a", Place: 1, Role: workflow.Tester, Completed: 1, Verdict: workflow.VerdictFail},
+		{Task: "a", Place: 2, Role: workflow.Implementer, Completed: 2, Commit: "h2"},
+	}
+	passed.Runs, passed.Applied = nil, nil
+	cases = append(cases, stepCase{
+		name: "matching_pull_request_restarts_passed_task_as_running", start: passed,
+		events: []workflow.Event{workflow.NewPullRequest(200, workflow.PullRequestEvent{Task: "a", PullRequest: pr, Own: true})},
+		check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+			t.Helper()
+			a := states[0].Tasks[0]
+			if a.At != 1 || a.State != workflow.TaskRunning || a.Pass != 0 {
+				t.Fatalf("matching pull request: task %+v; want running at 1 without a return", a)
+			}
+			if !slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
+				return e.Kind == workflow.EffectOweTask && e.Owe.Place == 1 && !e.Owe.MovedBack &&
+					e.Owe.Reason == workflow.RerunWords("h2")
+			}) {
+				t.Fatalf("matching pull request did not owe the early tester: %+v", effects[0])
+			}
+		},
+	})
 	for _, backlog := range []bool{false, true} {
 		start := caseAt(3, false)
 		start.OutOfWorkflow = backlog

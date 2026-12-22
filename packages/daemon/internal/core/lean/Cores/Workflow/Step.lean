@@ -298,9 +298,10 @@ def rerunning (s : State) (t : Task) : Bool :=
 
 /-- The first early step that failed or left evidence other than a pass at the current head. -/
 def rerunOwed (s : State) (t : Task) : Int64 := Id.run do
-  for i in [1:(lastImplementation t).toNatClampNeg] do
+  let last := lastImplementation t
+  for i in [1:last.toNatClampNeg] do
     let place := Int64.ofNat i
-    if !earlyAttesting s t place then
+    if !attestsBefore s t place last then
       continue
     if failedEarly s t place then
       return place
@@ -309,7 +310,7 @@ def rerunOwed (s : State) (t : Task) : Int64 := Id.run do
       return place
   return 0
 
-/-- Run the next owed early step at the passed head, or put a finished rerun back at the last step. -/
+/-- Run the next owed early step as a running task, or put a finished rerun back at the last step. -/
 def rerunEarly (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice)
     (worked : StepRecord) : Bool × Stepping := Id.run do
   let mut st := st
@@ -329,7 +330,7 @@ def rerunEarly (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice)
       st := { st with s.tasks := putTask st.s.tasks ti t }
     return (false, st)
   st := mootOwed st (fun o => o.task == t.id && o.place == t.«at») Core.NoLongerWanted
-  t := { t with «at» := owed, wait := "" }
+  t := { t with «at» := owed, wait := "", state := TaskRunning }
   st := { st with s.tasks := putTask st.s.tasks ti t }
   st := enter st t false carried (rerunWords t.passedHead) ended
   return (true, (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2)
