@@ -225,8 +225,7 @@ func (store *reviewObjectStore) env(objects string) []string {
 // Git still reads the loose objects, each pack and its index, and objects/info/alternates, which
 // names more object directories it reads the same way; no setting of Git's passes over them. None
 // of them decides what the reader answers: every object the reader uses is one Git hashed to its
-// ID (verifyChunk), and Git's listing of commits orders the ancestry walk but adds none of its
-// edges (walk). Its capacity is its length, so an append to it copies.
+// ID (verifyChunk). The slice's capacity is its length, so an append to it copies.
 var reviewGit = slices.Clip(append(slices.Clone(isolatedGit), "-c", "core.commitGraph=false", "-c", "core.multiPackIndex=false"))
 
 // gitRun runs one Git command through the store's runner, reading objects from objects, and
