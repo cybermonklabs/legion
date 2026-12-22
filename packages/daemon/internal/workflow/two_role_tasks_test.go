@@ -325,8 +325,7 @@ func (s *planReadCount) Plan(ctx context.Context, tx pgx.Tx, issue string, gener
 // (`tester:g`, needing a), k (`tester:k`, needing a) and z (`implementer:z tester:zt`, needing g
 // and k, the task that merges), version 2 adds f (`implementer:f tester:f`, needing g, which z now
 // needs in place of g and k), changes g's steps to `tester:g reviewer:gr` and removes k, none of
-// which has started: z's own tester attests it, so the change of z's needs is no change of a task
-// no step attests (plan.UnattestedSince), and Legion takes it, f and g wait, g with its two steps,
+// which has started: Legion takes it, f and g wait, g with its two steps,
 // and k is gone, never started.
 // Version 3 changes the steps of the running a and is refused with the one reason that names a, and
 // a keeps the steps it started with: its review approved, a is done at step 2, its last. g, whose
