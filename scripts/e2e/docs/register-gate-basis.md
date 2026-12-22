@@ -90,12 +90,15 @@ The negative control is the tool of the commit the branch starts from, whose `re
 It runs as the same script, with `REGISTER_GATE_BASIS_TOOL_ROOT` at a copy of that commit holding this checkout's driver file:
 
 ```sh
-base=$(mktemp -d "$TMPDIR/k8-base.XXXXXX")
-git archive "$(jj log --no-graph -r 'fork_point(@ | main@origin)' -T commit_id)" | tar -x -C "$base"
-cp packages/pi-legion/test/register-gate-basis-driver.ts "$base/packages/pi-legion/test/"
-(cd "$base" && bun install)
+(
+base_commit=$(jj log --no-graph -r 'fork_point(@ | exactly(remote_bookmarks(exact:"main", exact:"origin"), 1))' -T commit_id) || exit
+base=$(mktemp -d "$TMPDIR/k8-base.XXXXXX") &&
+git archive "$base_commit" | tar -x -C "$base" &&
+cp packages/pi-legion/test/register-gate-basis-driver.ts "$base/packages/pi-legion/test/" &&
+(cd "$base" && bun install) &&
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   REGISTER_GATE_BASIS_TOOL_ROOT="$base" bash scripts/e2e/register-gate-basis.sh     # → "register gate basis e2e: FAIL at proof after <n>s", exit 1
+)
 ```
 
 Dispatch, the daemon and the world are this checkout's in both runs, and only the tool differs.
