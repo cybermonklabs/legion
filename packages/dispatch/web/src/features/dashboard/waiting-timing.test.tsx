@@ -233,9 +233,11 @@ test("a passive header stops using an invalidated waiting count without fetching
   serve(store);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const drawCount = (passive: boolean) => (
-    <AppProviders client={client}>
-      <HeaderCount passive={passive} />
-    </AppProviders>
+    <MemoryRouter>
+      <AppProviders client={client}>
+        <HeaderCount passive={passive} />
+      </AppProviders>
+    </MemoryRouter>
   );
   const view = render(drawCount(false));
   try {
