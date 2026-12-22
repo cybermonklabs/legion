@@ -193,7 +193,7 @@ func (t *typedTx) Query(ctx context.Context, s Statement) (Rows, error) {
 		if s.take.each || scope != nil {
 			wait := scope.Wait(s.take.key.Label())
 			rows, err := t.raw.Query(ctx, s.sql, s.args...)
-			return connless(observeLockRows(rows, err, s, wait)), err
+			return connless(observeLockRows(rows, err, s, lockResultWait{single: wait})), err
 		}
 	}
 	rows, err := t.raw.Query(ctx, s.sql, s.args...)
@@ -208,7 +208,7 @@ func (t *typedTx) QueryRow(ctx context.Context, s Statement) Row {
 		scope := scopeFor(ctx, t.raw)
 		if s.take.each || scope != nil {
 			wait := scope.Wait(s.take.key.Label())
-			return &lockRow{row: t.raw.QueryRow(ctx, s.sql, s.args...), wait: wait, statement: s}
+			return &lockRow{row: t.raw.QueryRow(ctx, s.sql, s.args...), wait: lockResultWait{single: wait}, statement: s}
 		}
 	}
 	return t.raw.QueryRow(ctx, s.sql, s.args...)
@@ -218,13 +218,29 @@ func (t *typedTx) SendBatch(ctx context.Context, b *Batch) BatchResults {
 	if err := t.admit(b.Kind(), b.err, "a batch that holds a write"); err != nil {
 		return errBatch{err: err}
 	}
-	results := t.raw.SendBatch(ctx, &b.queued)
-	if len(b.locks) != 0 {
-		if scope := scopeFor(ctx, t.raw); b.projectsIssue || scope != nil {
-			results = &lockBatchResults{BatchResults: results, scope: scope, locks: b.locks}
+	var waits batchWaits
+	if scope := t.raw.locks; len(b.locks) != 0 && scope != nil && !t.raw.ended && !t.raw.Conn().PgConn().IsBusy() {
+		for i, queued := range b.locks {
+			waits.start(scope, queued.statement, i, len(b.locks))
 		}
 	}
-	return typedResults{results}
+	results := t.raw.SendBatch(ctx, &b.queued)
+	// An early send failure leaves no results in flight. Let pgx return its
+	// error on read or Close as usual, but do not leave the waits live.
+	if waits != nil && !t.raw.Conn().PgConn().IsBusy() {
+		waits.discard()
+		waits = nil
+	}
+	if waits == nil && !b.projectsIssue {
+		return typedResults{results}
+	}
+	observed := &lockBatchResults{BatchResults: results, locks: b.locks, waits: waits}
+	if waits != nil {
+		t.raw.lockBatch.discard()
+		observed.owner = t.raw
+		t.raw.lockBatch = observed
+	}
+	return typedResults{observed}
 }
 
 func (t *typedTx) CopyFrom(ctx context.Context, table Identifier, columns []string, src CopyFromSource) (int64, error) {

@@ -92,6 +92,7 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/daemon/internal/fault",
+        "//packages/daemon/internal/lockobserve",
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg/commitfixture",

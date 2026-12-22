@@ -2,12 +2,19 @@ package pg
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/legion/daemon/internal/lockobserve"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type testLockObserver struct {
@@ -22,6 +29,244 @@ func (o *testLockObserver) LockWaited(label string, _ time.Duration, took bool) 
 }
 
 func (o *testLockObserver) LockHeld(label string, _ time.Duration) { o.holds = append(o.holds, label) }
+
+type liveTestLockObserver struct {
+	testLockObserver
+	pending atomic.Int32
+}
+
+func (o *liveTestLockObserver) LockWaitStarted(label string, _ time.Time) func(time.Time, lockobserve.Outcome) {
+	o.pending.Add(1)
+	return func(_ time.Time, outcome lockobserve.Outcome) {
+		o.LockWaited(label, 0, outcome == lockobserve.Taken)
+		o.pending.Add(-1)
+	}
+}
+
+type lockBatchSend struct {
+	pid     uint32
+	pending int32
+}
+
+type lockBatchProbe struct {
+	roundTrips
+	observer *liveTestLockObserver
+	sent     chan lockBatchSend
+	readGate <-chan struct{}
+	firstSQL string
+}
+
+func (p *lockBatchProbe) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, query := range data.Batch.QueuedQueries {
+		if query.SQL == takeGiveUp {
+			p.sent <- lockBatchSend{pid: conn.PgConn().PID(), pending: p.observer.pending.Load()}
+			break
+		}
+	}
+	return ctx
+}
+
+func (p *lockBatchProbe) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	// Stop the client before it reads the lock's result. PostgreSQL has already
+	// received the batch and can reach the lock while the client is here.
+	if data.SQL == p.firstSQL {
+		select {
+		case <-p.readGate:
+		case <-ctx.Done():
+		}
+	}
+}
+
+func TestLockWaitsStartAtBatchSend(t *testing.T) {
+	for _, opening := range []bool{false, true} {
+		name, firstSQL := "TypedBatch", "select 1"
+		if opening {
+			name, firstSQL = "WithFirst", "begin isolation level read committed"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := Track(testwait.Context(t), ClassAPI)
+			dsn := testdb.Database(t, "lock_wait_at_send")
+			db := observerOf(t, dsn)
+			holder, err := observerOf(t, dsn).Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = holder.Rollback(ctx) }()
+			const keyArg = "batch-wait-at-send"
+			if err := TakeLock(ctx, holder, KeyIntakeGiveUpNotice, keyArg); err != nil {
+				t.Fatal(err)
+			}
+			holderPID := holder.Conn().PgConn().PID()
+
+			observer := &liveTestLockObserver{}
+			readGate := make(chan struct{})
+			resumeRead := sync.OnceFunc(func() { close(readGate) })
+			defer resumeRead()
+			probe := &lockBatchProbe{observer: observer, sent: make(chan lockBatchSend, 1), readGate: readGate, firstSQL: firstSQL}
+			pool, err := Open(ctx, dsn, WithLockObserver(observer), WithTracer(probe))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(pool.Close)
+			done := make(chan error, 1)
+			go func() {
+				lock := Lock(KeyIntakeGiveUpNotice, keyArg)
+				if opening {
+					done <- pool.Write(WithFirst(ctx, lock), func(ctx context.Context, _ Tx) error {
+						if tags := Opened(ctx); len(tags) != 1 || tags[0].RowsAffected() != 1 {
+							return fmt.Errorf("declared lock tags = %v, want one returned row", tags)
+						}
+						return nil
+					})
+					return
+				}
+				done <- pool.Write(ctx, func(ctx context.Context, tx Tx) error {
+					var batch Batch
+					batch.Queue(Read("select 1"))
+					batch.Queue(lock)
+					return tx.SendBatch(ctx, &batch).Close()
+				})
+			}()
+
+			var sent lockBatchSend
+			select {
+			case sent = <-probe.sent:
+			case err := <-done:
+				t.Fatalf("transaction exited before sending the lock batch: %v", err)
+			case <-ctx.Done():
+				t.Fatalf("waiting for the lock batch to be sent: %v", ctx.Err())
+			}
+			testwait.Eventually(t, "the batch's PostgreSQL backend to wait for the holder", func() bool {
+				var blocked bool
+				if err := db.QueryRow(ctx, "select $2::int = any(pg_blocking_pids($1::int))", int32(sent.pid), int32(holderPID)).Scan(&blocked); err != nil {
+					t.Fatal(err)
+				}
+				return blocked
+			})
+			if sent.pending != 1 {
+				t.Errorf("pending lock waits when pgx entered SendBatch = %d, want 1", sent.pending)
+			}
+			if pending := observer.pending.Load(); pending != 1 {
+				t.Errorf("pending lock waits while PostgreSQL is blocked and the lock result is unread = %d, want 1", pending)
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			resumeRead()
+			if err := testwait.Receive(t, "the waiting transaction to finish", done); err != nil {
+				t.Fatal(err)
+			}
+			if pending := observer.pending.Load(); pending != 0 || !slices.Equal(observer.takes, []string{"give_up_notice"}) || !slices.Equal(observer.holds, observer.takes) {
+				t.Fatalf("after commit: pending = %d, takes = %v, holds = %v; want no pending and one take and hold", pending, observer.takes, observer.holds)
+			}
+		})
+	}
+}
+
+func TestBatchLockWaitsStopOnErrorOrAbandonment(t *testing.T) {
+	ctx := Track(testwait.Context(t), ClassAPI)
+	dsn := testdb.Database(t, "batch_lock_wait_cleanup")
+	observer := &liveTestLockObserver{}
+	pool, err := Open(ctx, dsn, WithLockObserver(observer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	lock := Lock(KeyIntakeGiveUpNotice, "batch-lock-wait-cleanup")
+	divideByZero := Write("select 1 / $1::integer", 0)
+
+	t.Run("FailedSend", func(t *testing.T) {
+		err := pool.Write(ctx, func(ctx context.Context, tx Tx) error {
+			var batch Batch
+			batch.Queue(Write("select ("))
+			batch.Queue(lock)
+			results := tx.SendBatch(ctx, &batch)
+			if pending := observer.pending.Load(); pending != 0 {
+				t.Errorf("pending lock waits after pgx failed to prepare the batch = %d, want 0", pending)
+			}
+			return results.Close()
+		})
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "42601" {
+			t.Errorf("batch error = %v, want PostgreSQL syntax error", err)
+		}
+	})
+
+	t.Run("AbortedPipeline", func(t *testing.T) {
+		err := pool.Write(ctx, func(ctx context.Context, tx Tx) error {
+			var batch Batch
+			batch.Queue(divideByZero)
+			batch.Queue(lock)
+			results := tx.SendBatch(ctx, &batch)
+			defer func() { _ = results.Close() }()
+			if pending := observer.pending.Load(); pending != 1 {
+				t.Errorf("pending lock waits before reading the failing statement = %d, want 1", pending)
+			}
+			_, err := results.Exec()
+			if pending := observer.pending.Load(); pending != 0 {
+				t.Errorf("pending lock waits after the first result failed, before Close = %d, want 0", pending)
+			}
+			return err
+		})
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "22012" {
+			t.Errorf("batch error = %v, want PostgreSQL division by zero", err)
+		}
+	})
+
+	t.Run("FailedWithFirst", func(t *testing.T) {
+		err := pool.Write(WithFirst(ctx, divideByZero, lock), func(context.Context, Tx) error {
+			t.Error("write callback ran after the opening batch failed")
+			return nil
+		})
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "22012" {
+			t.Errorf("opening error = %v, want PostgreSQL division by zero", err)
+		}
+		if pending := observer.pending.Load(); pending != 0 {
+			t.Errorf("pending lock waits after the opening batch failed = %d, want 0", pending)
+		}
+	})
+
+	t.Run("AbandonedResults", func(t *testing.T) {
+		abandoned := errors.New("abandon the batch on rollback")
+		err := pool.Write(ctx, func(ctx context.Context, tx Tx) error {
+			var batch Batch
+			batch.Queue(lock)
+			_ = tx.SendBatch(ctx, &batch)
+			if pending := observer.pending.Load(); pending != 1 {
+				t.Errorf("pending lock waits after sending the unread batch = %d, want 1", pending)
+			}
+			return abandoned
+		})
+		if !errors.Is(err, abandoned) {
+			t.Errorf("transaction error = %v, want the write callback's error", err)
+		}
+		if pending := observer.pending.Load(); pending != 0 {
+			t.Errorf("pending lock waits after rollback = %d, want 0", pending)
+		}
+	})
+
+	t.Run("ClosedWithUnscannedRow", func(t *testing.T) {
+		err := pool.Write(ctx, func(ctx context.Context, tx Tx) error {
+			var batch Batch
+			batch.Queue(lock)
+			results := tx.SendBatch(ctx, &batch)
+			_ = results.QueryRow()
+			if pending := observer.pending.Load(); pending != 1 {
+				t.Errorf("pending lock waits after getting an unscanned Row = %d, want 1", pending)
+			}
+			err := results.Close()
+			if pending := observer.pending.Load(); pending != 0 {
+				t.Errorf("pending lock waits after closing with an unscanned Row = %d, want 0", pending)
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+}
 
 func TestTypedBatchCloseRecordsItsUnreadLockResult(t *testing.T) {
 	ctx := Track(t.Context(), ClassAPI)

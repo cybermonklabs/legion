@@ -103,7 +103,7 @@ func (take registryTake) finishEach(wait lockobserve.Wait, rows pgx.Rows, err er
 		wait.Finish(nil, lockobserve.Failed)
 		return pgconn.CommandTag{}, err
 	}
-	wrapped := lockRows{Rows: rows, wait: wait, statement: Statement{take: take}}
+	wrapped := lockRows{Rows: rows, wait: lockResultWait{single: wait}, statement: Statement{take: take}}
 	wrapped.Close()
 	return rows.CommandTag(), rows.Err()
 }
@@ -126,43 +126,128 @@ type queuedLock struct {
 	statement Statement
 }
 
-// lockBatchResults reads the original results in order. Close, which pgx also
-// uses to consume unread results, must not skip a registered lock's result.
-type lockBatchResults struct {
-	pgx.BatchResults
-	scope *lockobserve.Scope
-	locks []queuedLock
-	index int
+// batchWaits holds live observations in result order, without changing the queued SQL
+// or the reusable Batch. A batch with no new observed locks needs no wait storage.
+type batchWaits []lockobserve.Wait
+
+func (w *batchWaits) start(scope *lockobserve.Scope, s Statement, index, count int) {
+	var wait lockobserve.Wait
+	if s.take.each {
+		wait = scope.Wait(s.take.key.Label())
+	} else {
+		wait = scope.WaitFirst(s.take.key.Label(), s.take.identity(s.args))
+	}
+	if wait.Active() {
+		if *w == nil {
+			*w = make(batchWaits, count)
+		}
+		(*w)[index] = wait
+	}
 }
 
-func (b *lockBatchResults) nextLock() (Statement, lockobserve.Wait) {
+func (w batchWaits) take(index int) lockobserve.Wait {
+	if len(w) == 0 {
+		return lockobserve.Wait{}
+	}
+	wait := w[index]
+	w[index] = lockobserve.Wait{}
+	return wait
+}
+
+func (w batchWaits) discard() {
+	for i := range w {
+		w.take(i).Finish(nil, lockobserve.Ignored)
+	}
+}
+
+// lockBatchResults reads the original results in order, including unread locks on Close.
+// It retains observations handed to Row or Rows so Close and transaction end can discard them.
+type lockBatchResults struct {
+	pgx.BatchResults
+	locks []queuedLock
+	waits batchWaits
+	owner *storeTx
+	index int
+	next  int
+}
+
+func (b *lockBatchResults) discard() {
+	if b != nil && b.owner != nil {
+		b.waits.discard()
+		b.owner.lockBatch = nil
+		b.owner = nil
+	}
+}
+
+func (b *lockBatchResults) discardUnreadResult() {
+	if b.owner != nil && b.next != 0 {
+		b.waits.take(b.next-1).Finish(nil, lockobserve.Ignored)
+	}
+}
+
+// lockResultWait uses the batch's slot when a batch owns the wait, and its own
+// slot for an individual statement. Failing a result discards the unread tail.
+type lockResultWait struct {
+	single lockobserve.Wait
+	batch  *lockBatchResults
+	slot   int
+}
+
+func (w *lockResultWait) entry() *lockobserve.Wait {
+	if w.batch != nil && w.slot >= 0 {
+		return &w.batch.waits[w.slot]
+	}
+	return &w.single
+}
+
+func (w *lockResultWait) take() lockobserve.Wait {
+	entry := w.entry()
+	wait := *entry
+	*entry = lockobserve.Wait{}
+	return wait
+}
+
+func (w *lockResultWait) abort(err error) {
+	if err != nil {
+		w.batch.discard()
+	}
+}
+
+func (b *lockBatchResults) nextLock() (Statement, lockResultWait) {
+	b.discardUnreadResult()
+	var wait lockResultWait
+	if b.owner != nil {
+		wait.batch, wait.slot = b, -1
+	}
 	index := b.index
 	b.index++
-	if len(b.locks) == 0 || b.locks[0].position != index {
-		return Statement{}, lockobserve.Wait{}
+	if b.next == len(b.locks) || b.locks[b.next].position != index {
+		return Statement{}, wait
 	}
-	s := b.locks[0].statement
-	b.locks = b.locks[1:]
-	return s, b.scope.Wait(s.take.key.Label())
+	wait.slot = b.next
+	s := b.locks[b.next].statement
+	b.next++
+	return s, wait
 }
 
 func (b *lockBatchResults) Exec() (pgconn.CommandTag, error) {
 	s, wait := b.nextLock()
-	if s.take.each && wait.Active() {
+	if s.take.each && wait.entry().Active() {
 		rows, err := b.BatchResults.Query()
-		return s.take.finishEach(wait, rows, err)
+		tag, err := s.take.finishEach(wait.take(), rows, err)
+		wait.abort(err)
+		return tag, err
 	}
 	tag, err := b.BatchResults.Exec()
-	if s.take.key != (Key{}) {
-		s.take.finish(wait, s.args, tag, err)
-	}
+	s.take.finish(wait.take(), s.args, tag, err)
+	wait.abort(err)
 	return tag, err
 }
 
 func (b *lockBatchResults) Query() (pgx.Rows, error) {
 	s, wait := b.nextLock()
 	rows, err := b.BatchResults.Query()
-	if s.take.key != (Key{}) {
+	if wait.batch != nil || s.take.each {
 		rows = observeLockRows(rows, err, s, wait)
 	}
 	return rows, err
@@ -171,19 +256,20 @@ func (b *lockBatchResults) Query() (pgx.Rows, error) {
 func (b *lockBatchResults) QueryRow() pgx.Row {
 	s, wait := b.nextLock()
 	row := b.BatchResults.QueryRow()
-	if s.take.key != (Key{}) {
+	if wait.batch != nil || s.take.each {
 		return &lockRow{row: row, wait: wait, statement: s}
 	}
 	return row
 }
 
 func (b *lockBatchResults) Close() error {
-	if b.scope == nil {
-		return b.BatchResults.Close()
-	}
-	for len(b.locks) != 0 {
-		if _, err := b.Exec(); err != nil {
-			return errors.Join(err, b.BatchResults.Close())
+	b.discardUnreadResult()
+	defer b.discard()
+	if b.waits != nil {
+		for b.next < len(b.locks) {
+			if _, err := b.Exec(); err != nil {
+				return errors.Join(err, b.BatchResults.Close())
+			}
 		}
 	}
 	return b.BatchResults.Close()
@@ -191,7 +277,7 @@ func (b *lockBatchResults) Close() error {
 
 type lockRow struct {
 	row       pgx.Row
-	wait      lockobserve.Wait
+	wait      lockResultWait
 	statement Statement
 }
 
@@ -199,29 +285,25 @@ func (r *lockRow) Scan(dest ...any) error {
 	var issue string
 	if r.statement.take.each {
 		var target any
-		if r.wait.Active() {
+		if r.wait.entry().Active() {
 			target = &issue
 		}
 		dest = lockScanArgs(dest, target)
 	}
 	err := r.row.Scan(dest...)
-	r.finish(issue, err)
-	return err
-}
-
-func (r *lockRow) finish(issue string, err error) {
-	if !r.wait.Active() {
-		return
-	}
+	wait := r.wait.take()
 	switch {
 	case err == nil:
-		r.wait.Finish(r.statement.lockRowIdentity(issue), lockobserve.Taken)
+		if wait.Active() {
+			wait.Finish(r.statement.lockRowIdentity(issue), lockobserve.Taken)
+		}
 	case errors.Is(err, pgx.ErrNoRows):
-		r.wait.Finish(nil, lockobserve.Ignored)
+		wait.Finish(nil, lockobserve.Ignored)
 	default:
-		r.wait.Finish(nil, lockobserve.Failed)
+		wait.Finish(nil, lockobserve.Failed)
+		r.wait.abort(err)
 	}
-	r.wait = lockobserve.Wait{}
+	return err
 }
 
 func (s Statement) lockRowIdentity(issue string) any {
@@ -242,48 +324,51 @@ func lockScanArgs(dest []any, identity any) []any {
 
 type lockRows struct {
 	pgx.Rows
-	wait      lockobserve.Wait
+	wait      lockResultWait
 	statement Statement
-	done      bool
 }
 
-func observeLockRows(rows pgx.Rows, err error, s Statement, wait lockobserve.Wait) pgx.Rows {
+func observeLockRows(rows pgx.Rows, err error, s Statement, wait lockResultWait) pgx.Rows {
 	if err != nil {
-		wait.Finish(nil, lockobserve.Failed)
+		wait.take().Finish(nil, lockobserve.Failed)
+		wait.abort(err)
 		return rows
 	}
 	return &lockRows{Rows: rows, wait: wait, statement: s}
 }
 
 func (r *lockRows) Close() {
-	if !r.done && r.statement.take.each && r.wait.Active() {
+	if r.statement.take.each && r.wait.entry().Active() {
 		r.Next()
 	}
 	r.Rows.Close()
-	if !r.done {
-		r.done = true
-		r.statement.take.finish(r.wait, r.statement.args, r.Rows.CommandTag(), r.Rows.Err())
-	}
+	r.finish()
+}
+
+func (r *lockRows) finish() {
+	err := r.Rows.Err()
+	r.statement.take.finish(r.wait.take(), r.statement.args, r.Rows.CommandTag(), err)
+	r.wait.abort(err)
 }
 
 func (r *lockRows) Next() bool {
 	ok := r.Rows.Next()
-	if r.done || !r.wait.Active() {
-		return ok
-	}
-	r.done = true
 	if !ok {
-		r.statement.take.finish(r.wait, r.statement.args, r.Rows.CommandTag(), r.Rows.Err())
+		r.finish()
 		return false
+	}
+	if !r.wait.entry().Active() {
+		return true
 	}
 	var issue string
 	if r.statement.take.each {
 		if err := r.Rows.Scan(nil, &issue); err != nil {
-			r.wait.Finish(nil, lockobserve.Failed)
+			r.wait.take().Finish(nil, lockobserve.Failed)
+			r.wait.abort(err)
 			return false
 		}
 	}
-	r.wait.Finish(r.statement.lockRowIdentity(issue), lockobserve.Taken)
+	r.wait.take().Finish(r.statement.lockRowIdentity(issue), lockobserve.Taken)
 	return true
 }
 
@@ -297,14 +382,17 @@ func (r *lockRows) RawValues() [][]byte {
 
 func (r *lockRows) Values() ([]any, error) {
 	values, err := r.Rows.Values()
+	r.wait.abort(err)
 	return lockColumns(values, r.statement.take.each), err
 }
 
 func (r *lockRows) Scan(dest ...any) error {
 	if r.statement.take.each {
-		return r.Rows.Scan(lockScanArgs(dest, nil)...)
+		dest = lockScanArgs(dest, nil)
 	}
-	return r.Rows.Scan(dest...)
+	err := r.Rows.Scan(dest...)
+	r.wait.abort(err)
+	return err
 }
 
 func lockColumns[T any](columns []T, projected bool) []T {

@@ -50,14 +50,23 @@ func (p *Pool) beginOn(ctx context.Context, conn *pgxpool.Conn, options pgx.TxOp
 	}
 	batch.Queue(currentXid)
 	storableBatch(&batch)
-	// The driver can wait for a response inside SendBatch, before readOpening
-	// can read the individual tags. Start the leader clock before sending.
+	// SendBatch can wait before readOpening can read any result. Start the
+	// leader and declared lock clocks before sending the opening batch.
 	var leaderWait lockobserve.Wait
 	if project != "" {
 		leaderWait = locks.Wait(KeyLeader.Label())
 	}
+	var firstWaits batchWaits
+	if locks != nil {
+		for i, s := range first {
+			if s.take.key != (Key{}) {
+				firstWaits.start(locks, s, i, len(first))
+			}
+		}
+	}
 	results := conn.SendBatch(ctx, &batch)
-	read := readOpening(results, project, first, locks, leaderWait)
+	read := readOpening(results, project, first, firstWaits, leaderWait)
+	firstWaits.discard()
 	ended := results.Close()
 	tx := results.Tx()
 	// A later statement can fail after the gate has already shown that this pool lost leadership.
@@ -89,14 +98,14 @@ type opening struct {
 
 // readOpening reads an opening batch's results in the order beginOn queued them, and stops at the
 // first that failed.
-func readOpening(results pgx.BatchResults, project string, first []Statement, locks *lockobserve.Scope, leaderWait lockobserve.Wait) (read opening) {
+func readOpening(results pgx.BatchResults, project string, first []Statement, waits batchWaits, leaderWait lockobserve.Wait) (read opening) {
 	if _, read.err = results.Exec(); read.err != nil {
 		leaderWait.Finish(nil, lockobserve.Failed)
 		return read
 	}
 	if project != "" {
 		tag, err := results.Exec()
-		if locks != nil {
+		if leaderWait.Active() {
 			(registryTake{key: KeyLeader, shared: true}).finish(leaderWait, []any{project}, tag, err)
 		}
 		if read.err = err; err != nil {
@@ -115,8 +124,7 @@ func readOpening(results pgx.BatchResults, project string, first []Statement, lo
 		read.opened = make([]CommandTag, len(first))
 		for i := range read.opened {
 			s := first[i]
-			if locks != nil && s.take.key != (Key{}) {
-				observed := locks.Wait(s.take.key.Label())
+			if observed := waits.take(i); observed.Active() {
 				if s.take.each {
 					rows, err := results.Query()
 					read.opened[i], read.err = s.take.finishEach(observed, rows, err)

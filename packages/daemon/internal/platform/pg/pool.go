@@ -502,6 +502,8 @@ type storeTx struct {
 	wrote        bool
 	writeTracker *bool
 	locks        *lockobserve.Scope
+	lockBatch    *lockBatchResults
+	ended        bool
 	nested       bool
 	lockMark     int
 }
@@ -533,6 +535,7 @@ func (t *storeTx) release() {
 func (t *storeTx) Commit(ctx context.Context) error {
 	defer t.release()
 	err := t.Tx.Commit(ctx)
+	t.endBatch()
 	if !t.nested {
 		t.locks.EndFrom(0)
 	}
@@ -542,12 +545,19 @@ func (t *storeTx) Commit(ctx context.Context) error {
 func (t *storeTx) Rollback(ctx context.Context) error {
 	defer t.release()
 	err := t.Tx.Rollback(ctx)
+	t.endBatch()
 	if !t.nested {
 		t.locks.EndFrom(0)
 	} else if err == nil {
 		t.locks.EndFrom(t.lockMark)
 	}
 	return err
+}
+
+// endBatch discards unused observations without consuming results on the caller's behalf.
+func (t *storeTx) endBatch() {
+	t.ended = true
+	t.lockBatch.discard()
 }
 
 func (t *storeTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
