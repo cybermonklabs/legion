@@ -264,7 +264,8 @@ func TestTheScopeWalkInTheDatabaseIsTheScopeOfTheWholeProject(t *testing.T) {
 //
 // Control: the same statements with legion_current_tree_above dropped, in a rolled-back
 // transaction, read the project's `tree` rows to find the issues each scope issue holds, and fail
-// the bound.
+// the bound. The drop reads `if exists`: on a database without the owable indexes
+// (storetest.WithoutOwableIndexesEnv) no legion_current_tree_above stands.
 func TestTheScopeWalkReadsTheTreesThroughTheirIndexes(t *testing.T) {
 	const unrelated = 400
 	database := scopeHistory(t, unrelated)
@@ -325,7 +326,7 @@ func TestTheScopeWalkReadsTheTreesThroughTheirIndexes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("begin the control's transaction: %v", err)
 		}
-		if _, err := tx.Exec(ctx, `drop index legion_current_tree_above`); err != nil {
+		if _, err := tx.Exec(ctx, `drop index if exists legion_current_tree_above`); err != nil {
 			t.Fatalf("drop legion_current_tree_above for the control: %v", err)
 		}
 		control := explaintest.AnalyzedPlanUnder(t, ctx, tx, statement.sql, []string{"set local enable_seqscan = off"}, args...)
@@ -347,7 +348,8 @@ func TestTheScopeWalkReadsTheTreesThroughTheirIndexes(t *testing.T) {
 //
 // Control, first, on the history before the write: the same write in a rolled-back transaction,
 // with a B-tree of the project and the tree's text in place of the hash index, fails, as the
-// intake's write would.
+// intake's write would. Its drop of the hash index reads `if exists`, as the scope walk's control's
+// does.
 func TestTheIntakeRecordsAReportedTreeOfAnyLength(t *testing.T) {
 	database := scopeHistory(t, 0)
 	ctx := t.Context()
@@ -359,7 +361,7 @@ func TestTheIntakeRecordsAReportedTreeOfAnyLength(t *testing.T) {
 			t.Fatalf("begin the control's transaction: %v", err)
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
-		if _, err := tx.Exec(ctx, `drop index legion_current_tree_above`); err != nil {
+		if _, err := tx.Exec(ctx, `drop index if exists legion_current_tree_above`); err != nil {
 			t.Fatalf("drop legion_current_tree_above for the control: %v", err)
 		}
 		if _, err := tx.Exec(ctx, `create index legion_current_tree_above on legion_current (project, (value #>> '{}')) where field = 'tree'`); err != nil {
