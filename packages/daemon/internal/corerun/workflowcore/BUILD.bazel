@@ -12,6 +12,7 @@ go_library(
         "line.go",
         "load.go",
         "owed.go",
+        "qualified.go",
         "report.go",
         "save.go",
         "settle_inputs.go",

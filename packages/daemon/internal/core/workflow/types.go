@@ -118,6 +118,37 @@ type State struct {
 	// LostWorkers are the points the core keeps of the lost workers of the issue's generation
 	// (workerLostJudge), in the order the core kept them.
 	LostWorkers []LostWorker
+	// Qualified is each task of another issue's selected plan that a task of this issue needs
+	// (Task.Qualified), as that issue's own state reads it, read in the same transaction. A need with
+	// no entry names a task its plan no longer holds.
+	Qualified []QualifiedTask `json:",omitempty"`
+}
+
+// TaskRef names a task of another issue's selected plan: its origin issue and the block of its
+// occurrence there (record.PlanTask.BlockID), which a recreated task with the same id does not
+// share. Task is its id, for words and as its input's key (Key).
+type TaskRef struct {
+	Issue string
+	Block string
+	Task  string
+}
+
+// Key is the key of the input a qualified need joins (Input.Key): a task id holds no "/", so it
+// names no task of the issue's own plan.
+func (r TaskRef) Key() string {
+	return r.Issue + "/" + r.Task
+}
+
+// QualifiedTask is a task of another issue's selected plan that a task of this issue needs: Task as
+// its issue reads it, Attests its issue's State.Attests, SameRepository whether its issue's
+// repository is this issue's, so its work joins, and MainRevision the commit on main that holds its
+// work, its own pull request's merge, "" where none does.
+type QualifiedTask struct {
+	Ref            TaskRef
+	Task           Task
+	Attests        bool
+	SameRepository bool
+	MainRevision   string
 }
 
 // RoleEntry is the highest entry the record holds for Role: over its runs of every generation and
@@ -236,6 +267,8 @@ type Task struct {
 	WaitingForNeeds       bool   `json:",omitzero"`
 	RecordLeft            bool   `json:",omitzero"`
 	FirstStepAvailability string `json:",omitzero"`
+	// Qualified is the tasks of other issues' selected plans the task needs, in its block's order.
+	Qualified []TaskRef `json:",omitempty"`
 }
 
 type LineStep struct {

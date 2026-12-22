@@ -121,7 +121,7 @@ func TestARejoinedAcceptanceWaitsForAFreshSignOff(t *testing.T) {
 	joined := with(rejoined, func(s *State) {
 		s.Tasks[1].Wait, s.Tasks[1].JoinedHead, s.Tasks[1].JoinedInputs = "", "a2", []Input{{Key: "a", Head: "a2"}}
 	})
-	if !joinedCurrent(joined.Tasks, joined.Tasks[1]) {
+	if !joinedCurrent(joined, joined.Tasks[1]) {
 		t.Fatalf("c's join is not current once it ended: this case proves nothing")
 	}
 	settled, effects := Step(joined, NewSettle(300))

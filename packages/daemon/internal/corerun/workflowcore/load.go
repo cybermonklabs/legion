@@ -146,6 +146,9 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err := mergeContract(s.Tasks); err != nil {
 		return workflow.State{}, fmt.Errorf("load the workflow state of %s: the contract on the tasks that merge: %w", subject, err)
 	}
+	if s.Qualified, err = c.qualified(ctx, tx, *issue, s.Tasks); err != nil {
+		return workflow.State{}, err
+	}
 	running, err := c.store.RunningSteps(ctx, tx, *issue, record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold})
 	if err != nil {
 		return workflow.State{}, err
@@ -371,6 +374,9 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	t.OwnersRetro = record.OwnersRetro(l.steps)
 	t.Needs = slices.Clone(l.task.Needs)
 	t.WaitingForNeeds, t.RecordLeft = l.task.State == record.TaskWaiting, l.task.State == record.TaskLeft
+	for _, ref := range l.task.Qualified {
+		t.Qualified = append(t.Qualified, workflow.TaskRef{Issue: ref.Issue, Block: ref.Block, Task: ref.Task})
+	}
 	t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
 	t.JoinedInputs, t.ReadCompared, t.ReadComparedKnown = LoadedRead(l.task.JoinedInputs, l.task.Task)
 	t.EndedUnmerged = l.task.EndedUnmerged

@@ -136,7 +136,7 @@ func TestAFailureRevokesADoneInputNotOnMain(t *testing.T) {
 		t.Fatalf("a's repair asks no join of c's tester at attempt 2: %+v", effects)
 	}
 	joined := []Input{{Key: "a", Head: "a2"}, {Key: "b", Head: "b1"}}
-	if heads, ready := joinInputs(got.Tasks, taskIn(t, got, "c")); !ready || !slices.Equal(heads, joined) {
+	if heads, ready := joinInputs(got, taskIn(t, got, "c")); !ready || !slices.Equal(heads, joined) {
 		t.Fatalf("c's join takes %v (ready %t), want %v", heads, ready, joined)
 	}
 

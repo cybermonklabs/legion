@@ -302,7 +302,7 @@ func TestASignOffThatLeavesAStaleJoinRejoinsTheTaskInTheSameStep(t *testing.T) {
 			t.Fatalf("%s: u's report: refused %q, u passed %v at %q; want u passed at j0\n%s", c.name, signOffRefusal(effects),
 				stepsPassed(s.Tasks[0]), s.Tasks[0].PassedHead, encoded(effects))
 		}
-		if !joinedCurrent(s.Tasks, s.Tasks[1]) {
+		if !joinedCurrent(s, s.Tasks[1]) {
 			t.Fatalf("%s: after u passed at j0, t's join is not current; the route needs it current through its joined head", c.name)
 		}
 		s, effects = Step(s, NewSignOff(300, "t"))
@@ -310,11 +310,11 @@ func TestASignOffThatLeavesAStaleJoinRejoinsTheTaskInTheSameStep(t *testing.T) {
 			t.Fatalf("%s: the sign-off was refused %q", c.name, signOffRefusal(effects))
 		}
 		after := s.Tasks[1]
-		stale := after.State == TaskPassed && !joinedCurrent(s.Tasks, after)
+		stale := after.State == TaskPassed && !joinedCurrent(s, after)
 		rejoined := after.Wait == WaitJoin && after.JoinAttempt == 2
 		if stale || rejoined != c.rejoins {
 			t.Fatalf("%s: after the sign-off t is %s at %d, waiting %q, join attempt %d, joined head %q, join current %v; want rejoined %v and never passed with a stale join\n%s",
-				c.name, after.State, after.At, after.Wait, after.JoinAttempt, after.JoinedHead, joinedCurrent(s.Tasks, after), c.rejoins, encoded(effects))
+				c.name, after.State, after.At, after.Wait, after.JoinAttempt, after.JoinedHead, joinedCurrent(s, after), c.rejoins, encoded(effects))
 		}
 	}
 }
@@ -361,11 +361,11 @@ func TestASettleRejoinsATaskThatNeedsTheTaskTheSignOffPassMoved(t *testing.T) {
 		if !stepsPassed(a) || a.PassedHead != "h2" {
 			t.Fatalf("%s: the settle left a %s at %d, passed at %q; want the sign-off pass to pass it at h2\n%s", c.name, a.State, a.At, a.PassedHead, encoded(effects))
 		}
-		stale := b.State == TaskPassed && !joinedCurrent(s.Tasks, b)
+		stale := b.State == TaskPassed && !joinedCurrent(s, b)
 		rejoined := b.Wait == WaitJoin && b.JoinAttempt == 2
 		if stale || rejoined != c.rejoins {
 			t.Fatalf("%s: after the settle b is %s at %d, waiting %q, join attempt %d, join current %v; want rejoined %v and never passed with a stale join\n%s",
-				c.name, b.State, b.At, b.Wait, b.JoinAttempt, joinedCurrent(s.Tasks, b), c.rejoins, encoded(effects))
+				c.name, b.State, b.At, b.Wait, b.JoinAttempt, joinedCurrent(s, b), c.rejoins, encoded(effects))
 		}
 	}
 }
@@ -386,7 +386,7 @@ func TestAnAgentAvailableJoinsNoStaleTaskAgain(t *testing.T) {
 			{ID: "b", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer}}, At: 1, State: TaskPassed, Needs: []string{"a"},
 				PassedHead: "h1", JoinedHead: "h1", JoinedInputs: []Input{{Key: "a", Head: "h1"}}, JoinAttempt: 1},
 		}}
-	if joinedCurrent(s.Tasks, s.Tasks[1]) {
+	if joinedCurrent(s, s.Tasks[1]) {
 		t.Fatalf("b's join is current before the event; the state is not the one the targeted re-settle left")
 	}
 	got, effects := Step(s, NewAgentAvailable(310, s.Generation))

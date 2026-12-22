@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -79,6 +80,8 @@ type factRuns struct {
 	endedRuns     map[string]bool
 	carried       map[string][]record.Defect
 	slotStarts    []string
+	woke          map[string]bool
+	woken         []string
 }
 
 // afterStart is a part of a move of issue that reads the start the move made (afterStarts).
@@ -179,7 +182,7 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	lingered := map[string]bool{}
 	for {
 		var own []string
-		for _, key := range slices.Concat(record.IssuesWritten(ctx), runs.named(), runs.handedOffIssues()) {
+		for _, key := range slices.Concat(record.IssuesWritten(ctx), runs.named(), runs.handedOffIssues(), runs.woken) {
 			if !settled[key] && !slices.Contains(own, key) {
 				own = append(own, key)
 			}
@@ -210,7 +213,42 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 				return err
 			}
 		}
+		for _, key := range own {
+			if err := e.wakeNeeders(ctx, tx, runs, key, settled); err != nil {
+				return err
+			}
+		}
 	}
+}
+
+// wakeNeeders selects, in each other issue with a task that needs a task of issue and is not done
+// (record.Store.QualifiedNeeders), the tasks the settle of issue made ready (ReadyQualified), and
+// has this fact settle that issue again: its own steps never see another issue's move, and a task
+// there can wait for that move to finish or merge (the core's inputsDone). Each issue wakes each
+// needer once in one fact, so needs both ways between two issues settle a bounded number of times.
+func (e *Engine) wakeNeeders(ctx context.Context, tx pgx.Tx, runs *factRuns, issue string, settled map[string]bool) error {
+	needers, err := e.store.QualifiedNeeders(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	for _, needer := range needers {
+		woke := issue + " " + needer.Issue
+		if needer.Issue == issue || runs.woke[woke] {
+			continue
+		}
+		if runs.woke == nil {
+			runs.woke = map[string]bool{}
+		}
+		runs.woke[woke] = true
+		r := coreworkflow.Ready{Generation: int64(needer.Generation), Source: coreworkflow.ReadyQualified,
+			Cause: fmt.Sprintf("task %s of %s moved, which a task of %s needs", needer.Need.Task, issue, needer.Issue)}
+		if err := pastTheSinksHold(e.coreEvents.Ready(ctx, tx, needer.Issue, r)); err != nil {
+			return err
+		}
+		delete(settled, needer.Issue)
+		runs.woken = append(runs.woken, needer.Issue)
+	}
+	return nil
 }
 
 // closedUnread says whether the fact closed the linger of a tree whose runs the settle has not read

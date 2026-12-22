@@ -391,11 +391,11 @@ func joinIds(tasks []Task, t Task) []string {
 
 // joinInputs is the heads t's join takes, its direct needs' and its implementation inputs' passed
 // heads (joinIds) and the joined work of a direct need beyond its pass, and whether each has passed
-// at a recorded head.
-func joinInputs(tasks []Task, t Task) ([]Input, bool) {
+// at a recorded head; and the work of each qualified need of t in t's repository (qualifiedInputs).
+func joinInputs(s State, t Task) ([]Input, bool) {
 	var inputs []Input
-	for _, id := range joinIds(tasks, t) {
-		need, ok := taskOf(tasks, id)
+	for _, id := range joinIds(s.Tasks, t) {
+		need, ok := taskOf(s.Tasks, id)
 		if !ok || !stepsPassed(need) || need.PassedHead == "" {
 			return nil, false
 		}
@@ -403,6 +403,33 @@ func joinInputs(tasks []Task, t Task) ([]Input, bool) {
 		if slices.Contains(t.Needs, id) && need.JoinedHead != "" && need.JoinedHead != need.PassedHead {
 			inputs = putInput(inputs, Input{Key: "work:" + id, Head: need.JoinedHead})
 		}
+	}
+	return qualifiedInputs(s, t, inputs)
+}
+
+// qualifiedInputs adds to inputs the work of each qualified need of t whose issue shares t's
+// repository, under its ref's key: the commit on main that holds it where it merges by itself, else
+// its passed head. Another repository's work joins no branch of t's: its revision is supplied apart
+// (R29), so it is no input here.
+func qualifiedInputs(s State, t Task, inputs []Input) ([]Input, bool) {
+	for _, ref := range t.Qualified {
+		need, ok := qualifiedOf(s, ref)
+		if !ok {
+			return nil, false
+		}
+		if !need.SameRepository {
+			continue
+		}
+		head := need.Task.PassedHead
+		if Merges(need.Task) {
+			head = need.MainRevision
+		} else if !stepsPassed(need.Task) {
+			return nil, false
+		}
+		if head == "" {
+			return nil, false
+		}
+		inputs = putInput(inputs, Input{Key: ref.Key(), Head: head})
 	}
 	return inputs, true
 }
@@ -425,7 +452,7 @@ func completionInputs(s State, t Task, place int64) ([]Input, bool) {
 		}
 	} else {
 		var ready bool
-		if inputs, ready = joinInputs(s.Tasks, t); !ready {
+		if inputs, ready = joinInputs(s, t); !ready {
 			return nil, false
 		}
 	}
@@ -904,7 +931,7 @@ func (st *stepping) mergeAttested(ti int) bool {
 	if onMain(t) {
 		return true
 	}
-	return passedHeadCurrent(st.s, t) && inputsDone(st.s.Tasks, t) && joinedCurrent(st.s.Tasks, t) &&
+	return passedHeadCurrent(st.s, t) && inputsDone(st.s, t) && joinedCurrent(st.s, t) &&
 		taskAttested(st.s, t.ID) && attesterCovered(st.s, t) && containsAttestationHeads(st.s, t)
 }
 
@@ -1159,10 +1186,10 @@ func (st *stepping) settlePass() {
 	settled := st.s
 	for _, t := range settled.Tasks {
 		ti, _ := taskIndex(st.s.Tasks, t.ID)
-		_, ready := joinInputs(settled.Tasks, t)
+		_, ready := joinInputs(settled, t)
 		if !implements(t) && ready && t.At != 0 &&
 			(t.State == TaskPassed || t.State == TaskRunning && t.Wait == "" && !t.JoinBlocked) &&
-			!joinedCurrent(settled.Tasks, t) {
+			!joinedCurrent(settled, t) {
 			st.rejoinAttester(ti, false)
 			continue
 		}
@@ -1184,7 +1211,7 @@ func (st *stepping) settlePass() {
 		// this join: the task is joined again, whatever a person decided, unless its reviewer's own
 		// approval decides it, and a person's approval the row holds stays held for the new join's
 		// report (rejoinedRow).
-		if !implements(t) && (rejected || unreported(row) || !joinedCurrent(settled.Tasks, t)) {
+		if !implements(t) && (rejected || unreported(row) || !joinedCurrent(settled, t)) {
 			st.rejoinAttester(ti, false)
 			continue
 		}
@@ -1253,7 +1280,7 @@ func (st *stepping) finishAttested() {
 				continue
 			}
 			st.queueAttestationRead(round, t)
-			if !inputsDone(round.Tasks, t) || !joinedCurrent(round.Tasks, t) || !taskAttested(round, t.ID) ||
+			if !inputsDone(round, t) || !joinedCurrent(round, t) || !taskAttested(round, t.ID) ||
 				!attesterCovered(round, t) || !containsAttestationHeads(round, t) || !passedHeadCurrent(round, t) {
 				continue
 			}
@@ -1297,7 +1324,7 @@ func verifyingWaits(tasks []Task) int {
 // its place; where the current generation holds none, no read is asked (unreadable). Main's
 // queueAttestationRead, workflow/attestation.go:1003-1027 at cybermonklabs/legion#9982's 22fa0ba1.
 func (st *stepping) queueAttestationRead(s State, t Task) {
-	if !inputsDone(s.Tasks, t) || readStands(s, t) {
+	if !inputsDone(s, t) || readStands(s, t) {
 		return
 	}
 	run, ok := latestRunAt(s.Runs, t.ID, t.At)
@@ -1394,9 +1421,17 @@ func firstAttesting(t Task) int64 {
 	return 1
 }
 
-func inputsDone(tasks []Task, t Task) bool {
+// inputsDone says whether each need of t is done (inputDone), a qualified need's task as its own
+// issue reads it among them: a task that started from another issue's pass finishes only once that
+// work is done there.
+func inputsDone(s State, t Task) bool {
 	for _, id := range t.Needs {
-		if need, ok := taskOf(tasks, id); !ok || !inputDone(need) {
+		if need, ok := taskOf(s.Tasks, id); !ok || !inputDone(need) {
+			return false
+		}
+	}
+	for _, ref := range t.Qualified {
+		if need, ok := qualifiedOf(s, ref); !ok || !inputDone(need.Task) {
 			return false
 		}
 	}
@@ -1404,8 +1439,8 @@ func inputsDone(tasks []Task, t Task) bool {
 }
 
 // joinedCurrent says whether t's join holds each head its join takes now.
-func joinedCurrent(tasks []Task, t Task) bool {
-	inputs, ready := joinInputs(tasks, t)
+func joinedCurrent(s State, t Task) bool {
+	inputs, ready := joinInputs(s, t)
 	if !ready {
 		return false
 	}
@@ -1518,7 +1553,7 @@ func neededAttestationHeads(s State, t Task) []Input {
 // while an input is running (main's record.StoredPlan.ReadInputs, record/attestations.go:166-176 at
 // 22fa0ba1).
 func readInputs(s State, t Task) ([]Input, bool) {
-	inputs, ready := joinInputs(s.Tasks, t)
+	inputs, ready := joinInputs(s, t)
 	if !ready {
 		return nil, false
 	}
@@ -1569,8 +1604,8 @@ func lackingInputs(s State, t Task) []Input {
 // returns t to its last implementation step (returnLacking), unless it stands as on main (LEGION's
 // decision of 2026-12-16 22:36Z, INFRA-3570; main's workflow/attestation.go:216-229 at 22fa0ba1).
 func readLacksInput(s State, t Task) bool {
-	return implements(t) && inputsDone(s.Tasks, t) && readStands(s, t) &&
-		(!joinedCurrent(s.Tasks, t) || !containsAttestationHeads(s, t))
+	return implements(t) && inputsDone(s, t) && readStands(s, t) &&
+		(!joinedCurrent(s, t) || !containsAttestationHeads(s, t))
 }
 
 // unreadable says whether the read of t's head is due but can never be asked: its needs are done and
@@ -1587,7 +1622,7 @@ func readLacksInput(s State, t Task) bool {
 func unreadable(s State, t Task) bool {
 	_, ready := readInputs(s, t)
 	_, ran := latestRunAt(s.Runs, t.ID, t.At)
-	return inputsDone(s.Tasks, t) && ready && !readStands(s, t) && !ran
+	return inputsDone(s, t) && ready && !readStands(s, t) && !ran
 }
 
 // reads says whether task from reads the head of task to: from is to, or needs it directly or

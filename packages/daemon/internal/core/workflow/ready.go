@@ -39,6 +39,9 @@ const (
 	ReadyCompletion ReadySource = "completion"
 	// ReadyRestart is an explicit restart that left a stopped task waiting at no act for its needs.
 	ReadyRestart ReadySource = "restart"
+	// ReadyQualified is a move of a task of another issue that a task of this issue needs
+	// (Task.Qualified), settled by that issue's fact: this issue's own steps never see it.
+	ReadyQualified ReadySource = "qualified"
 )
 
 // ReadyOrigin is how a first start came to be asked.
@@ -150,7 +153,38 @@ func NeedsDone(s State, t Task) bool {
 			return false
 		}
 	}
+	return qualifiedNeedsDone(s, t)
+}
+
+// qualifiedNeedsDone says whether each qualified need of t (Task.Qualified) lets t start. A need
+// the loader gave no task for (State.Qualified), or whose task left its plan, lets no task start.
+// No step of t attests work of another issue, since a need names no attestation (R24), so the
+// milestone is needLets' for a task that does not attest: the merge on main of a need that merges
+// by itself, else its pass.
+func qualifiedNeedsDone(s State, t Task) bool {
+	for _, ref := range t.Qualified {
+		need, ok := qualifiedOf(s, ref)
+		if !ok || need.Task.RecordLeft || !qualifiedLets(need) {
+			return false
+		}
+	}
 	return true
+}
+
+func qualifiedLets(need QualifiedTask) bool {
+	if Merges(need.Task) {
+		return needOnMain(need.Task)
+	}
+	return isDone(need.Task) || need.Attests && need.Task.State == TaskPassed
+}
+
+func qualifiedOf(s State, ref TaskRef) (QualifiedTask, bool) {
+	for _, need := range s.Qualified {
+		if need.Ref == ref {
+			return need, true
+		}
+	}
+	return QualifiedTask{}, false
 }
 
 func needLets(s State, t, need Task) bool {
@@ -196,18 +230,18 @@ func readyTasks(s State) []Task {
 
 // RestartWaits says whether the explicit restart of task, a stopped task of s (or the task a version
 // gave in its place), leaves it waiting at no act instead of starting it at its first step: it needs
-// a task. The ready selection starts it once its needs let it (readyTasks), at the same fact's
-// selection where they already do. A task s does not hold waits.
+// a task, of its own plan or another's. The ready selection starts it once its needs let it
+// (readyTasks), at the same fact's selection where they already do. A task s does not hold waits.
 func RestartWaits(s State, task string) bool {
 	t, ok := taskOf(s.Tasks, task)
-	return !ok || len(t.Needs) > 0
+	return !ok || len(t.Needs) > 0 || len(t.Qualified) > 0
 }
 
 // readyHeld says whether no first start may begin for source: while a task of the issue verifies,
 // a task started would run at the generation whose work ended; and a move past a task's last step
 // starts nothing on an issue that left the workflow at done.
 func readyHeld(s State, source ReadySource) bool {
-	return aTaskVerifies(s.Tasks) || s.OwnState == ownStateDone && (source == ReadyPass || source == ReadyCompletion)
+	return aTaskVerifies(s.Tasks) || s.OwnState == ownStateDone && (source == ReadyPass || source == ReadyCompletion || source == ReadyQualified)
 }
 
 // ready selects the tasks r's trigger made ready, on the state of r's generation.
