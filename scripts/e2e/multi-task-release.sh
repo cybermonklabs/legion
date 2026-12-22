@@ -661,8 +661,9 @@ pull() {
 
 # ---- the scenario's checks -----------------------------------------------------------------------
 # jq_time defines t, a timestamp's seconds, for an RFC 3339 time in UTC with or without a fraction,
-# as Dispatch and GitHub write them.
-jq_time='def t: capture("^(?<s>[0-9T:-]+)(?<f>\\.[0-9]+)?Z$") | ((.s + "Z") | fromdateiso8601) + ((.f // "0") | tonumber);'
+# as Dispatch and GitHub write them. Any other string stops jq with an error, so a window bounded
+# by a time it cannot read fails its check rather than select nothing and pass.
+jq_time='def t: (capture("^(?<s>[0-9T:-]+)(?<f>\\.[0-9]+)?Z$") // error("not a time this proof reads: \(.)")) | ((.s + "Z") | fromdateiso8601) + ((.f // "0") | tonumber);'
 
 # scenario NAME [NEED…] -- FUNCTION runs one scenario check: FUNCTION in a subshell of its own under
 # `set -e`, so its fail ends it alone, and prints `ok NAME` or the fail's line. A check one of whose

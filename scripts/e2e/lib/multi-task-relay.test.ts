@@ -8,7 +8,8 @@ import { scriptFunctions } from "./script-functions";
 // a stand-in gh, which answers the run's pull request list with an ETag and the pull request whole
 // from files a row writes, and a stand-in listener, which answers each delivery with the next
 // status of a row's list and records what it got. The stand-in gh also tells the listener of each
-// read of the list, so a row waits on the relay's own polls, never on a guessed duration.
+// read of the list, whether it answered 304, and each single read of the pull request, so a row
+// waits on the relay's own reads, never on a guessed duration.
 const script = join(import.meta.dir, "..", "multi-task-release.sh");
 const relay = ["relay_sign", "relay_post", "github_relay"].map(scriptFunctions(script)).join("\n");
 const dir = temporaryDirectory("multi-task-relay-test");
@@ -57,10 +58,12 @@ function listed(at: State): Record<string, unknown> {
 }
 
 // run serves the listener, answering `statuses` in turn (200 once they run out), and returns its
-// records; show(), which makes gh answer the pull request in a new state under a new ETag;
+// records: the deliveries (`got`), the list reads answered 304 (`unchanged()`) and the single reads
+// (`reads()`); show(), which makes gh answer the pull request in a new state under a new ETag;
 // showList() and showDetail(), which change only the list (under a new ETag) or only the single
 // read; touch(), which gives the list a new ETag with the pull request as it was; start(), which
-// starts the relay; and when(), which resolves once a condition on the records holds.
+// starts the relay; when(), which resolves once a condition on the records holds; and settled(),
+// which waits for two more reads of the list.
 function run(statuses: number[]) {
   const row = join(dir, `row-${crypto.randomUUID()}`);
   const bin = join(row, "bin");
@@ -123,10 +126,12 @@ function run(statuses: number[]) {
 case "$*" in
 *"pulls?"*)
   etag=$(cat "${pulls}/etag")
-  case "$*" in *"If-None-Match: $etag repos/"*)
-    curl -s -o /dev/null -X POST "http://127.0.0.1:${listener.port}/list?unchanged=1"
-    printf 'HTTP/2.0 304 Not Modified\\r\\n\\r\\n'; exit 1 ;;
-  esac
+  for arg; do
+    [ "$arg" != "If-None-Match: $etag" ] || {
+      curl -s -o /dev/null -X POST "http://127.0.0.1:${listener.port}/list?unchanged=1"
+      printf 'HTTP/2.0 304 Not Modified\\r\\n\\r\\n'; exit 1
+    }
+  done
   curl -s -o /dev/null -X POST "http://127.0.0.1:${listener.port}/list"
   printf 'HTTP/2.0 200 OK\\r\\nEtag: %s\\r\\n\\r\\n' "$etag"
   jq -c '[.]' "${pulls}/list.json" ;;
@@ -318,6 +323,8 @@ for (const [field, broken] of [
     // The relay has read the broken answer, and the poll that read it has ended.
     await r.when(() => r.reads() > read);
     await r.settled();
+    // Nothing went out for the broken answer.
+    expect(r.got).toHaveLength(1);
     r.showDetail({ state: "closed", merged: false, head: "c3" });
     await r.when(() => r.got.length >= 2);
     await r.settled();
