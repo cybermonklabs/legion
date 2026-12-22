@@ -79,6 +79,8 @@ const name = process.env.STANDIN_NAME ?? "unknown";
 const webDist = process.env.DISPATCH_E2E_SERVER_WEB_DIST ?? null;
 const settleDelay = process.env.DISPATCH_TEST_SETTLE_DELAY ?? null;
 const createStaged = process.env.DISPATCH_TEST_CREATE_STAGED ?? null;
+const declarationPeriod = process.env.DISPATCH_TEST_DECLARATION_PERIOD ?? null;
+const processHeartbeat = process.env.DISPATCH_TEST_PROCESS_HEARTBEAT ?? null;
 const healthGate = process.env.STANDIN_HEALTH_GATE ?? "";
 const healthChecked = process.env.STANDIN_HEALTH_CHECKED ?? "";
 const termSeen = process.env.STANDIN_TERM_SEEN ?? "";
@@ -105,7 +107,9 @@ const server = http.createServer((req, res) => {
     return;
   }
   res.writeHead(200, { "Content-Type": "application/json" });
-  res.end(JSON.stringify({ createStaged, name, pid: process.pid, port, settleDelay, webDist }));
+  res.end(
+    JSON.stringify({ createStaged, declarationPeriod, name, pid: process.pid, port, processHeartbeat, settleDelay, webDist })
+  );
 });
 
 let stopping = false;
@@ -166,6 +170,12 @@ interface StandInInfo {
   readonly settleDelay: string | null;
   /** The `DISPATCH_TEST_CREATE_STAGED` the stand-in was started with, as run-server.sh reads it. */
   readonly createStaged: string | null;
+  /** The `DISPATCH_TEST_DECLARATION_PERIOD` the stand-in was started with, as run-server.sh reads
+   *  it. */
+  readonly declarationPeriod: string | null;
+  /** The `DISPATCH_TEST_PROCESS_HEARTBEAT` the stand-in was started with, as run-server.sh reads
+   *  it. */
+  readonly processHeartbeat: string | null;
 }
 
 async function infoFrom(proxyPort: string, target: DispatchProcess): Promise<StandInInfo> {
@@ -531,6 +541,52 @@ test(
 );
 
 test(
+  "start runs a process on a declaration period and a heartbeat of its own, and restore puts back the run's",
+  async () => {
+    const stack = await bootControlStack({ b: { DISPATCH_TEST_PROCESS_HEARTBEAT: "5s" } });
+    const proxyPort = stack.env.DISPATCH_E2E_PORT;
+    const initialA = await infoFrom(proxyPort, "a");
+    const initialB = await infoFrom(proxyPort, "b");
+    expect(initialA.declarationPeriod).toBeNull();
+    expect(initialA.processHeartbeat).toBeNull();
+    expect(initialB.processHeartbeat).toBe("5s");
+
+    for (const target of ["a", "b"] as const) {
+      await startProcess(target, { declarationPeriod: "60s", processHeartbeat: "1s" });
+    }
+    const overriddenA = await infoFrom(proxyPort, "a");
+    const overriddenB = await infoFrom(proxyPort, "b");
+    expect(overriddenA.pid).not.toBe(initialA.pid);
+    expect(overriddenB.pid).not.toBe(initialB.pid);
+    for (const overridden of [overriddenA, overriddenB]) {
+      expect(overridden.declarationPeriod).toBe("60s");
+      expect(overridden.processHeartbeat).toBe("1s");
+    }
+
+    // The same start again finds A already on both and leaves it running; one that names a
+    // period alone is another set of overrides, and starts it again without the heartbeat's.
+    await startProcess("a", { declarationPeriod: "60s", processHeartbeat: "1s" });
+    expect((await infoFrom(proxyPort, "a")).pid).toBe(overriddenA.pid);
+    await startProcess("a", { declarationPeriod: "60s" });
+    const periodOnlyA = await infoFrom(proxyPort, "a");
+    expect(periodOnlyA.pid).not.toBe(overriddenA.pid);
+    expect(periodOnlyA.declarationPeriod).toBe("60s");
+    expect(periodOnlyA.processHeartbeat).toBeNull();
+
+    await restoreProcesses();
+    const restoredA = await infoFrom(proxyPort, "a");
+    const restoredB = await infoFrom(proxyPort, "b");
+    expect(restoredA.pid).not.toBe(periodOnlyA.pid);
+    expect(restoredB.pid).not.toBe(overriddenB.pid);
+    expect(restoredA.declarationPeriod).toBeNull();
+    expect(restoredA.processHeartbeat).toBeNull();
+    expect(restoredB.declarationPeriod).toBeNull();
+    expect(restoredB.processHeartbeat).toBe("5s");
+  },
+  rowLimit("short")
+);
+
+test(
   "the run's teardown stops a process started again",
   async () => {
     const stack = await bootControlStack();
@@ -622,6 +678,20 @@ test(
       expect(await badCreateStaged.text()).toBe(
         `POST /start/a field createStaged must be true or false, not ${JSON.stringify(createStaged)}.`
       );
+    }
+
+    for (const field of ["declarationPeriod", "processHeartbeat"]) {
+      for (const value of ["", "0s", "-1s", "60", "1 s", 60, null]) {
+        const badDuration = await fetch(`${controlUrl}/start/a`, {
+          body: JSON.stringify({ [field]: value }),
+          headers: { "Content-Type": "application/json" },
+          method: "POST",
+        });
+        expect(badDuration.status).toBe(400);
+        expect(await badDuration.text()).toBe(
+          `POST /start/a field ${field} must be a positive Go duration such as "${field === "declarationPeriod" ? "60s" : "1s"}", not ${JSON.stringify(value)}.`
+        );
+      }
     }
 
     // With no control port (reuse mode or one-process mode), helpers refuse with a sentence saying why.

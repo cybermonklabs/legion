@@ -31,6 +31,9 @@ const tables = [
   "legion_observations",
   "legion_reads",
   "legion_settings",
+  // Each Legion daemon's latest declared contract (migration 20261221193100), which no foreign key
+  // reaches: a declaration a row left would hold or allow the creation of the next row's lists.
+  "legion_daemon_declarations",
   "delivery_settings",
   "delivery_changes",
   // The change log's outbox (migration 20261117100001), whose pending rows a drain moves into

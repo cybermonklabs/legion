@@ -1412,8 +1412,11 @@ step_test(
         ["e2e/**/*.multiprocess.e2e.ts"],
         exclude = [
             "e2e/concurrent-witness.multiprocess.e2e.ts",
+            "e2e/creation-hold-daemons.multiprocess.e2e.ts",
+            "e2e/creation-hold-rollback.multiprocess.e2e.ts",
             "e2e/github-account-link.multiprocess.e2e.ts",
             "e2e/github-snippet-cache.multiprocess.e2e.ts",
+            "e2e/typed-block-lists.creation.multiprocess.e2e.ts",
         ],
     ),
     directory = "packages/dispatch",
@@ -1529,6 +1532,46 @@ step_test(
     ],
 )
 
+# Job test-x86_64: its browser target, which pairs this build's page with a server of the previous
+# release (e2e/creation-hold-rollback-run.sh): creation-hold-rollback.multiprocess and
+# typed-block-lists.creation.multiprocess, with Dispatch B running the previous build's
+# envoy-dispatch beside a `web` link to this build's dist, so both processes serve this build's
+# page. The previous build is the directory DISPATCH_PREVIOUS_BUILD names where the caller built it,
+# else one it prepares under its own $TEST_TMPDIR, as :e2e_cross_build_previous does.
+# e2e/playwright.config.ts runs both files only in a run that names a binary B, so :e2e_multiprocess
+# leaves them out. It writes under a directory of its own beneath e2e/test-results (--output).
+step_test(
+    name = "e2e_creation_hold_rollback_previous",
+    timeout = "long",
+    command = [_RUN_IDENTITY] + _BUILT + ["e2e/creation-hold-rollback-run.sh"],
+    data = _BUILT_DATA + [
+        _RUN_IDENTITY_DATA,
+        ":e2e_harness_data",
+        "//packages/envoy/scripts:dispatch_build_prepare",
+    ] + [
+        "e2e/creation-hold-rollback.multiprocess.e2e.ts",
+        "e2e/typed-block-lists.creation.multiprocess.e2e.ts",
+    ],
+    deadline = 1800,
+    directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY + [
+        "DISPATCH_BUILD_CACHE",
+        "DISPATCH_E2E_PG_CONNECTIONS",
+        "DISPATCH_E2E_PG_IMAGE",
+        "LEGION_BASE_SHA",
+        "HOME",
+        "TWO_BUILDS_PREVIOUS",
+    ],
+    tags = [
+        "exclusive",
+        "leg-prepare:dispatch-host",
+        "no-sandbox",
+        "release-comparison",
+        "requires-network",
+        "x86_64",
+    ],
+)
+
 # Job test-x86_64: the multiprocess-witness rows, which main's dispatch-browser workflow ran as its
 # own job (the full lane; e2e/multiprocess-witness-run.sh): the two-process witness file's rows
 # outside witness mode (e2e/concurrent-witness.multiprocess.e2e.ts), with both processes serving
@@ -1572,6 +1615,46 @@ bun_script_test(
     tags = [
         "cpu:16",
         "exclusive-if-local",
+        "x86_64",
+    ],
+    tools = _HOST_BROWSER_TOOLS,
+)
+
+# Job test-x86_64: case 8 of the check c-rolling-deploy, the creation hold's daemon rows
+# (e2e/creation-hold-daemons-run.sh), on two processes of this build serving this tree's web app,
+# as a host browser target (_HOST_BROWSER_BEFORE, _HOST_BROWSER_TOOLS), so its stack's Postgres
+# starts from the declared tree. e2e/playwright.config.ts runs the file only in a run that names it
+# (DISPATCH_E2E_CREATION_HOLD_DAEMONS=1), so :e2e_multiprocess leaves it out. Its traces go to the
+# target's undeclared outputs (--output). "eternal", not "long": two of its rows each wait out more
+# than two 60 s declaration periods, and every row starts both processes again, so the file passes
+# Bazel's 900 s, which places it off pull-request runs.
+bun_script_test(
+    name = "e2e_creation_hold_daemons",
+    timeout = "eternal",
+    before = _HOST_BROWSER_BEFORE,
+    command = [
+        "../../.github/scripts/dispatch-browser-run-identity.sh",
+        "../../.github/scripts/dispatch-browser-built-inputs.sh",
+        "--web-dist",
+        "$(rlocationpath :web_dist)",
+        "--binaries",
+        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+        "--",
+        "e2e/creation-hold-daemons-run.sh",
+    ],
+    data = _BUILT_DATA + [
+        _RUN_IDENTITY_DATA,
+        "e2e/creation-hold-daemons.multiprocess.e2e.ts",
+        ":e2e_harness_data",
+    ],
+    directory = "packages/dispatch",
+    env_inherit = _CI_IDENTITY + [
+        "LANG",
+        "LC_ALL",
+    ],
+    overlay = API_GENERATED,
+    tags = [
+        "exclusive",
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,

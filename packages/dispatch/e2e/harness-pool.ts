@@ -257,12 +257,30 @@ function sendControl(res: ServerResponse, status: number, message?: string): voi
 const maxSettleDelayMs = 9_223_372_036_854;
 
 /** The fields a `POST /start/{a|b}` body may name, each a `StartProcessOptions` field. */
-const startBodyFields = ["webDist", "binary", "settleDelayMs", "createStaged"];
+const startBodyFields = [
+  "webDist",
+  "binary",
+  "settleDelayMs",
+  "createStaged",
+  "declarationPeriod",
+  "processHeartbeat",
+];
+
+/** A Go duration of one or more whole or decimal numbers each followed by its unit, as
+ *  `time.ParseDuration` reads one with no sign. */
+const goDuration = /^(?:\d+(?:\.\d+)?(?:ns|us|µs|ms|s|m|h))+$/u;
+
+/** Whether `value` is a Go duration above zero: the server refuses to start on any other
+ *  declaration period or heartbeat, so a bad one is refused before the process is stopped for it. */
+function isPositiveGoDuration(value: unknown): value is string {
+  return typeof value === "string" && goDuration.test(value) && /[1-9]/u.test(value);
+}
 
 /** Parses the optional JSON body of `POST /start/{a|b}`: either empty or an object of
- *  `{"webDist": "<abs>", "binary": "<abs>", "settleDelayMs": <ms>, "createStaged": <boolean>}`,
- *  each field optional, the settle delay a whole number of milliseconds from 1 to
- *  `maxSettleDelayMs`. Returns the refusal sentence on invalid input. */
+ *  `{"webDist": "<abs>", "binary": "<abs>", "settleDelayMs": <ms>, "createStaged": <boolean>,
+ *  "declarationPeriod": "<duration>", "processHeartbeat": "<duration>"}`, each field optional, the
+ *  settle delay a whole number of milliseconds from 1 to `maxSettleDelayMs` and each duration a
+ *  positive Go duration. Returns the refusal sentence on invalid input. */
 function parseStartBody(
   pathname: string,
   raw: string
@@ -284,7 +302,8 @@ function parseStartBody(
       refusal: `POST ${pathname} body has unexpected field(s): ${unexpected.join(", ")}.`,
     };
   }
-  const { binary, createStaged, settleDelayMs, webDist } = record;
+  const { binary, createStaged, declarationPeriod, processHeartbeat, settleDelayMs, webDist } =
+    record;
   if (webDist !== undefined && (typeof webDist !== "string" || !isAbsolute(webDist))) {
     return {
       refusal: `POST ${pathname} field webDist must be an absolute path, not ${JSON.stringify(webDist)}.`,
@@ -313,7 +332,24 @@ function parseStartBody(
       refusal: `POST ${pathname} field createStaged must be true or false, not ${JSON.stringify(createStaged)}.`,
     };
   }
-  return { binary, settleDelayMs, webDist, ...(createStaged === true ? { createStaged } : {}) };
+  if (declarationPeriod !== undefined && !isPositiveGoDuration(declarationPeriod)) {
+    return {
+      refusal: `POST ${pathname} field declarationPeriod must be a positive Go duration such as "60s", not ${JSON.stringify(declarationPeriod)}.`,
+    };
+  }
+  if (processHeartbeat !== undefined && !isPositiveGoDuration(processHeartbeat)) {
+    return {
+      refusal: `POST ${pathname} field processHeartbeat must be a positive Go duration such as "1s", not ${JSON.stringify(processHeartbeat)}.`,
+    };
+  }
+  return {
+    binary,
+    settleDelayMs,
+    webDist,
+    ...(createStaged === true ? { createStaged } : {}),
+    ...(declarationPeriod === undefined ? {} : { declarationPeriod }),
+    ...(processHeartbeat === undefined ? {} : { processHeartbeat }),
+  };
 }
 
 /** Runs one HTTP control server on `127.0.0.1:0` in this runner process for a two-process stack,

@@ -36,6 +36,8 @@ type Population = {
  *  projects for such a target are the `--project=` names of that runner, and a target the index
  *  holds that is missing here fails the test rather than going unchecked. */
 const stepRunners: Record<string, string> = {
+  "//packages/dispatch:e2e_creation_hold_daemons": "script:e2e:multiprocess:run",
+  "//packages/dispatch:e2e_creation_hold_rollback_previous": "script:e2e:multiprocess:run",
   "//packages/dispatch:e2e_cross_build_previous": "script:e2e:multiprocess:run",
   "//packages/dispatch:e2e_embedder": "script:e2e:embedder:run",
   "//packages/dispatch:e2e_multiprocess": "script:e2e:multiprocess:run",
@@ -67,6 +69,18 @@ const gatedSpecs: readonly {
     admits: ["DISPATCH_E2E_SIGNIN=oidc"],
     gate: 'testMatch: harnessSignIn === "oidc" ? [signInSpecs, verifiedGithubSpecs]',
     matches: (spec) => verifiedGithubSpecs.test(`/${spec}`),
+  },
+  {
+    admits: ["DISPATCH_E2E_BINARY_B="],
+    gate: "...(binaryB === undefined ? [previousReleaseServerSpecs] : [])",
+    matches: (spec) =>
+      spec === "e2e/creation-hold-rollback.multiprocess.e2e.ts" ||
+      spec === "e2e/typed-block-lists.creation.multiprocess.e2e.ts",
+  },
+  {
+    admits: ["DISPATCH_E2E_CREATION_HOLD_DAEMONS=1"],
+    gate: 'process.env.DISPATCH_E2E_CREATION_HOLD_DAEMONS === "1"',
+    matches: (spec) => spec === "e2e/creation-hold-daemons.multiprocess.e2e.ts",
   },
 ];
 

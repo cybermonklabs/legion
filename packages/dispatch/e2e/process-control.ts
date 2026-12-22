@@ -45,6 +45,17 @@ export interface StartProcessOptions {
    *  nothing a reader is told: the schema both processes serve and every page's admission stay as
    *  they are. */
   readonly createStaged?: boolean;
+  /** The period, a positive Go duration such as `"60s"`, that the process's creation hold judges a
+   *  Legion daemon's declaration by in place of the daemons' own five minutes (run-server.sh's
+   *  `DISPATCH_TEST_DECLARATION_PERIOD`), until `restoreProcesses` (or another `startProcess`)
+   *  puts it back: a declaration no request renewed for two such periods counts as lapsed. */
+  readonly declarationPeriod?: string;
+  /** How often, a positive Go duration such as `"1s"`, the process stamps its row in the registry
+   *  of live processes in place of the run's own (run-server.sh's
+   *  `DISPATCH_TEST_PROCESS_HEARTBEAT`, five seconds unless the run sets it), until
+   *  `restoreProcesses` (or another `startProcess`) puts it back. Its schema-admission re-check runs
+   *  once a live window, three beats. */
+  readonly processHeartbeat?: string;
 }
 
 /** Reads `DISPATCH_E2E_CONTROL_PORT` from this worker's stack record through `harnessPort`, which
@@ -147,8 +158,8 @@ function registeredInstance(target: DispatchProcess): string {
 }
 
 /** Starts one Dispatch process (`a` or `b`) of this worker's stack again on its kept port, with an
- *  optional web dist, binary, settle delay or staged-creation override, and resolves once
- *  `/healthz` answers 200 and the proxy routes to it again. */
+ *  optional web dist, binary, settle delay, staged-creation, declaration-period or heartbeat
+ *  override, and resolves once `/healthz` answers 200 and the proxy routes to it again. */
 export async function startProcess(
   target: DispatchProcess,
   options?: StartProcessOptions
@@ -158,6 +169,12 @@ export async function startProcess(
     ...(options?.binary === undefined ? {} : { binary: options.binary }),
     ...(options?.settleDelayMs === undefined ? {} : { settleDelayMs: options.settleDelayMs }),
     ...(options?.createStaged === true ? { createStaged: true } : {}),
+    ...(options?.declarationPeriod === undefined
+      ? {}
+      : { declarationPeriod: options.declarationPeriod }),
+    ...(options?.processHeartbeat === undefined
+      ? {}
+      : { processHeartbeat: options.processHeartbeat }),
   };
   await postControl(`/start/${target}`, Object.keys(body).length === 0 ? undefined : body);
 }

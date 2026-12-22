@@ -496,10 +496,22 @@ fi
 # (processes.HeartbeatInterval), and the live window, which paces the schema-admission re-check
 # (docs.Service.RunSchemaAdmission), stays three beats of it (cmd/dispatch/startup_preflight.go).
 # The concurrent-edit witness's targets set it (packages/dispatch/BUILD.bazel), since each of their
-# rows waits for one re-check to run (e2e/witness/recheck.ts).
+# rows waits for one re-check to run (e2e/witness/recheck.ts), and so does the harness for a
+# process a row starts with `processHeartbeat` (e2e/process-control.ts).
 process_heartbeat_env=()
 if [ -n "${DISPATCH_TEST_PROCESS_HEARTBEAT:-}" ]; then
   process_heartbeat_env=(DISPATCH_TEST_PROCESS_HEARTBEAT="$DISPATCH_TEST_PROCESS_HEARTBEAT")
+fi
+
+# The period the server's creation hold judges a Legion daemon's declaration by
+# (creationhold.SetLeasePeriodForTest), read before the sweep below and passed under the same
+# DISPATCH_TEST_HOOKS=1. Unset is the daemons' own five minutes (creationhold.DeclarationPeriod),
+# which every run keeps but the rows of e2e/creation-hold-daemons.multiprocess.e2e.ts: the harness
+# sets it for a process a row starts with `declarationPeriod` (e2e/process-control.ts), so a row
+# sees a declaration lapse after two shortened periods, which no row could wait ten minutes for.
+declaration_period_env=()
+if [ -n "${DISPATCH_TEST_DECLARATION_PERIOD:-}" ]; then
+  declaration_period_env=(DISPATCH_TEST_DECLARATION_PERIOD="$DISPATCH_TEST_DECLARATION_PERIOD")
 fi
 
 # Whether the server creates every element its block schema stages for the next version, read
@@ -702,6 +714,7 @@ exec "${listen[@]}" env \
   "${port_env[@]}" \
   "${delivery_reconcile_env[@]}" \
   "${process_heartbeat_env[@]}" \
+  "${declaration_period_env[@]}" \
   "${create_staged_env[@]}" \
   "${parent_status_rule_env[@]}" \
   "${served_origins_env[@]}" \

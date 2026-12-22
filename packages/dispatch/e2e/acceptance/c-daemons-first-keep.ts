@@ -286,7 +286,7 @@ function projectsOf(): Projects {
   return new Projects(visibleOf(required("VISIBLE_PROJECTS")), key);
 }
 
-function stackOf(): Stack {
+function loggingStack(): Stack {
   return {
     project: required("LOGGING_PROJECT"),
     cluster: required("LOGGING_CLUSTER"),
@@ -317,7 +317,7 @@ function checkInputs(): void {
     throw new Unreadable(`EVIDENCE_PATH is ${evidence}, not a gs:// folder ending in /`);
   }
   if (mode === "route") return;
-  stackOf();
+  loggingStack();
   timeIn("FROM");
   for (const name of ["MERGE_SHA", "CONTRACT_MERGE_SHA"]) {
     const value = required(name);
@@ -743,7 +743,7 @@ function registryOf(work: string): string[] {
 function commitsToCompare(work: string): string[] {
   const projects = projectsOf();
   const merge = new Set<string>(registryOf(work));
-  const lines = keptLines(readJson(join(work, "entries.json")), stackOf(), projects).records;
+  const lines = keptLines(readJson(join(work, "entries.json")), loggingStack(), projects).records;
   for (const record of lines) {
     if ("revision" in record) merge.add(record.revision);
   }
@@ -797,7 +797,7 @@ function deploysOf(work: string, at: string, projects: Projects): DeployRecord[]
 function keepLook(work: string, out: string): string[] {
   const projects = projectsOf();
   const at = timeIn("READ_AT");
-  const lines = keptLines(readJson(join(work, "entries.json")), stackOf(), projects);
+  const lines = keptLines(readJson(join(work, "entries.json")), loggingStack(), projects);
   const look: LookRecord = {
     kind: "look",
     from: timeIn("FROM"),

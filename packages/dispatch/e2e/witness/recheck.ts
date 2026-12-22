@@ -1,6 +1,7 @@
 /** The witness's wait for one schema-admission re-check: each server process runs the re-check on
  *  its own ticker, every live window of its registry (`docs.Service.RunSchemaAdmission`), and counts
- *  each pass and the writable document sockets it closed (`GET /api/v1/artifacts/_test/schema-rechecks`,
+ *  each pass and the document sockets it closed, the writable ones the fleet no longer admits and
+ *  each one whose word on creation changed (`GET /api/v1/artifacts/_test/schema-rechecks`,
  *  `surfaces.ts`). The wait reads each process's count, then polls until every count has passed that
  *  reading, within three live windows; a server whose re-check never runs fails it there. Where the
  *  passes closed sockets, it then waits until every close reached its socket and each writer page

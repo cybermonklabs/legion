@@ -64,6 +64,20 @@ const namesBuildB = binaryB !== undefined || Boolean(process.env.DISPATCH_E2E_WE
 const twoProcessWitnessSpecs = /\/concurrent-witness\.multiprocess\.e2e\.ts$/;
 const namesTwoProcessWitness =
   process.env.DISPATCH_E2E_TWO_PROCESS_WITNESS === "1" || process.env.DISPATCH_E2E_WITNESS === "1";
+// The files that pair this build's page with a server of the previous release
+// (e2e/creation-hold-rollback.multiprocess.e2e.ts, e2e/typed-block-lists.creation.multiprocess.e2e.ts):
+// they run only in a run that names a binary B, as e2e/creation-hold-rollback-run.sh gives B the
+// previous release's envoy-dispatch with this build's dist. A dist B alone (`namesBuildB`) is the
+// previous release's page on this build's server, which these rows never test
+// (e2e/README.md, "The Playwright configuration").
+const previousReleaseServerSpecs =
+  /\/(creation-hold-rollback|typed-block-lists\.creation)\.multiprocess\.e2e\.ts$/;
+// The creation hold's daemon rows (e2e/creation-hold-daemons.multiprocess.e2e.ts), two of which
+// each wait out more than two declaration periods: the file runs only in a run that names it,
+// `DISPATCH_E2E_CREATION_HOLD_DAEMONS=1`, which //packages/dispatch:e2e_creation_hold_daemons
+// sets, so the multiprocess shards, which name no file, do not wait on it.
+const creationHoldDaemonSpecs = /\/creation-hold-daemons\.multiprocess\.e2e\.ts$/;
+const namesCreationHoldDaemons = process.env.DISPATCH_E2E_CREATION_HOLD_DAEMONS === "1";
 if (harnessProcessCount === 2 && process.env.PLAYWRIGHT_BASE_URL) {
   throw new Error(
     "DISPATCH_E2E_PROCESSES=2 runs against two Dispatch servers of this run's own behind the " +
@@ -151,6 +165,8 @@ const multiprocessProjects = [
             verifiedGithubSpecs,
             ...(namesBuildB ? [] : [twoBuildsSpecs]),
             ...(namesTwoProcessWitness ? [] : [twoProcessWitnessSpecs]),
+            ...(binaryB === undefined ? [previousReleaseServerSpecs] : []),
+            ...(namesCreationHoldDaemons ? [] : [creationHoldDaemonSpecs]),
           ],
     use: { ...devices["Desktop Chrome"] },
     retries: 0,
