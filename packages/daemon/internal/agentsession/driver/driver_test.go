@@ -2391,16 +2391,32 @@ func TestCompiledInToolExecutionErrorsDoNotCountAsRefusals(t *testing.T) {
 }
 
 func TestRefusedLoopSurvivesDriverTakeover(t *testing.T) {
+	t.Run("tail", func(t *testing.T) { testRefusedLoopTakeover(t, false) })
+	t.Run("checkpoint", func(t *testing.T) { testRefusedLoopTakeover(t, true) })
+}
+
+func testRefusedLoopTakeover(t *testing.T, checkpoint bool) {
+	t.Helper()
 	r := newRig(t, rigOptions{lease: time.Minute})
-	r.agent("coder", "You code.")
-	const args = `{"agent":"coder","task":"inspect files","tools":["bash"]}`
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [shake]\n---\nYou code.\n")
+	// A large refusal leaves output for shake to remove even when a driver checks
+	// whether the resulting request is smaller.
+	args := fmt.Sprintf(`{"agent":"coder","task":"inspect files","tools":[%q]}`, strings.Repeat("unavailable", 200))
+	interrupted := int32(3)
+	if checkpoint {
+		interrupted++
+	}
 	beforeThird := make(chan struct{})
 	var requests atomic.Int32
 	r.model.script = func(ctx context.Context, _ request) (agentloop.CallResult, error) {
-		switch requests.Add(1) {
-		case 1, 2, 4:
+		n := requests.Add(1)
+		switch {
+		case n <= 2 || n == interrupted+1:
 			return calls(toolCall{"child", "task", args}), nil
-		case 3:
+		case checkpoint && n == 3:
+			// The real context-window backstop writes a checkpoint before retrying this step.
+			return agentloop.CallResult{Fault: agentloop.FaultLength, FinishRaw: "model_context_window_exceeded"}, nil
+		case n == interrupted:
 			close(beforeThird)
 			<-ctx.Done()
 			return agentloop.CallResult{}, ctx.Err()
@@ -2408,10 +2424,10 @@ func TestRefusedLoopSurvivesDriverTakeover(t *testing.T) {
 			return say("unexpected request after the third refusal"), nil
 		}
 	}
-	_, stopFirst := r.start("first", nil)
+	_, stopFirst := r.start("first", func(c *Config) { c.ShakeMinBytes = 1 })
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"task"}, Depth: 1})
 	r.send(sid, "refusals", "request a child with an unavailable tool")
-	testwait.Receive(t, "the first driver's third request", beforeThird)
+	testwait.Receive(t, "the first driver's interruptible model request", beforeThird)
 	first := r.head(sid)
 	if first.LeaseOwner != "first" || first.OpenTurn != 1 {
 		t.Fatalf("first lease belongs to %q with turn %d open, want first with turn 1 open", first.LeaseOwner, first.OpenTurn)
@@ -2434,7 +2450,15 @@ func TestRefusedLoopSurvivesDriverTakeover(t *testing.T) {
 		t.Fatal("no checkpoint to resume")
 	}
 	cp := decode[event.Checkpoint](t, *snap.Checkpoint)
-	if cp.CoversToSeq >= before[0].Seq {
+	if checkpoint {
+		if cp.Method != event.MethodShake || cp.CoversToSeq < before[1].Seq || cp.Turn == nil || cp.Turn.Refusal.Count != 2 {
+			t.Fatalf("checkpoint method %s covers through %d with turn %+v; want shake covering both refusals with a streak of two",
+				cp.Method, cp.CoversToSeq, cp.Turn)
+		}
+		if slices.ContainsFunc(snap.Tail, kind(event.KindToolResult)) {
+			t.Fatal("a refusal is still in the replay tail; the checkpoint must supply both refusals")
+		}
+	} else if cp.CoversToSeq >= before[0].Seq {
 		t.Fatalf("checkpoint covers through %d, want both refusals in the tail starting at %d", cp.CoversToSeq, before[0].Seq)
 	}
 	_, stopSecond := r.start("second", nil)
@@ -2461,8 +2485,8 @@ func TestRefusedLoopSurvivesDriverTakeover(t *testing.T) {
 			t.Fatalf("result %d = %+v at epoch %d, want a refusal at epoch %d", results, b, ev.Epoch, wantEpoch)
 		}
 	}
-	if results != 3 || requests.Load() != 4 {
-		t.Fatalf("got %d refusals and %d model requests, want 3 refusals and 4 requests including the interrupted request", results, requests.Load())
+	if n := requests.Load(); results != 3 || n != interrupted+1 {
+		t.Fatalf("got %d refusals and %d model requests; want 3 refusals and %d requests including the interrupted request", results, n, interrupted+1)
 	}
 }
 
