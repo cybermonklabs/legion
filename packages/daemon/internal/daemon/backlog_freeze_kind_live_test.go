@@ -120,6 +120,16 @@ func TestBacklogFreezeInIssuePod(t *testing.T) {
 	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": burstableLiveRepository.String()}, nil)
 	issue := firstMessageIssue(t, r, "Backlog freeze proof", false)
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
+	// The tree the move stops is this one issue, a root: Dispatch's boot repair before #9762 moves
+	// an unstarted ancestor out of backlog into in_progress, so a tree with one above the issue
+	// tests that repair, not the freeze, on a base without #9762.
+	var root struct {
+		Parent *string `json:"parent"`
+	}
+	dispatchCall(t, r.scratch.base, http.MethodGet, "/api/v1/issues/"+issue, nil, &root)
+	if root.Parent != nil && *root.Parent != "" {
+		t.Fatalf("issue %s has parent %s; the proof's backlog tree must be a single root issue", issue, *root.Parent)
+	}
 	marker := "FREEZE-" + strings.ToUpper(randomSuffix(t))
 	r.note("run %s: issue %s of project %s on scratch Dispatch %s, marker %s", run, issue, r.cfg.Project, r.scratch.base, marker)
 
@@ -347,7 +357,10 @@ func freezeWriterCommand(file, writer, role string) string {
 
 // seedFreezePod seeds issue as seedFirstMessagePod does, with task as the implementer's pending
 // task: in implementing, admitted to a slot of its own, its lifecycle open, and its implementer's
-// claim mid-launch, which the boot launches.
+// claim mid-launch, which the boot launches. The claim is the rig's own unfinished launch
+// (rig.admitLaunching), so it carries whatever a launch the boot takes up must name in the tree
+// under test: a tree whose launch gate refuses a launch that names no origin gets the automatic
+// origin from it, and an older tree, whose claim has no such field, gets a claim without it.
 func seedFreezePod(t *testing.T, r *rig, issue, task string) {
 	t.Helper()
 	ctx := context.Background()
@@ -365,11 +378,7 @@ func seedFreezePod(t *testing.T, r *rig, issue, task string) {
 	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, issue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
-	token := r.token(issue, claim.RoleImplementer)
-	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{Token: token, Project: r.project, Tree: issue, Issue: issue, Role: claim.RoleImplementer,
-		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("freeze-proof-" + randomSuffix(t)), ServingGeneration: 1}); err != nil {
-		t.Fatal(err)
-	}
+	token := r.admitLaunching(issue, claim.RoleImplementer)
 	if err := r.st.PutDelivery(ctx, token, supervise.Delivery{ID: "freeze-proof-" + randomSuffix(t), Task: task, Generation: 1,
 		Phase: phase.Implementing, QueuedAt: time.Now()}); err != nil {
 		t.Fatal(err)
