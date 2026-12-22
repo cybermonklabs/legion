@@ -91,6 +91,33 @@ func TestAResultPlaceholderIsAnsweredFromItsGrant(t *testing.T) {
 	}
 }
 
+func TestCompactResultPasswordOpensOnlyItsExactGrant(t *testing.T) {
+	t.Parallel()
+	m, _, _, _ := newPlaceholderFixture(t, proxyrules.Rules{})
+	withResultGrants(m, &mintedTokens{})
+	held, grant := resultGrant(t, m, "97", time.Now().Add(15*time.Minute))
+	tail := strings.TrimPrefix(held, "agent-secrets-placeholder-result-")
+	password := "airlock-" + tail + "-r-"
+
+	// Model a grant issued by a newer replica. Only the compact password is
+	// stored as its authentication key.
+	tag, err := m.Store.Pool.Exec(t.Context(), `update result_grants set placeholder_sha256=$1 where id=$2`,
+		placeholder.Hash(password), grant.ID)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("store the compact password hash: %v, %v", tag, err)
+	}
+	conn, err := m.AirlockConnection(t.Context(), password)
+	if err != nil || conn.GrantID != "result:"+grant.ID || conn.SessionID != grant.Session || conn.CheckRunID != "97" ||
+		!conn.Minted || conn.Names[oauthwire.AirlockResultsName].Slots[SlotValue] != held {
+		t.Fatal("compact password did not open its exact grant with the original application placeholder")
+	}
+	for _, wrong := range []string{held, strings.TrimSuffix(password, "-r-") + "-a-", password + "A"} {
+		if _, err := m.AirlockConnection(t.Context(), wrong); !errors.Is(err, ErrGrantNotLive) {
+			t.Fatalf("an unissued OAuth proxy credential was not refused: %v", err)
+		}
+	}
+}
+
 // TestAResultGrantOfAnotherEntryIsNotLive: a broker pod serves a result grant only under the
 // results entry the grant was made under. A grant of another entry is answered ErrGrantNotLive,
 // saying it was made under another dpop block or private destination, by the proxy's read of the

@@ -380,11 +380,11 @@ type githubConditionalTransport struct {
 	grant      string
 }
 
-// githubGraphQLPath is whether path is GitHub's GraphQL endpoint, /graphql, or a path under it. A
+// underGitHubGraphQL is whether path is GitHub's GraphQL endpoint, /graphql, or a path under it. A
 // call there is no REST call: the conditional cache stores none of its answers and sends none of
 // its validators (githubConditionalTransport), and none of its calls is a repeat
 // (githubCalls.count).
-func githubGraphQLPath(path string) bool {
+func underGitHubGraphQL(path string) bool {
 	return path == "/graphql" || strings.HasPrefix(path, "/graphql/")
 }
 
@@ -392,7 +392,7 @@ func (t *githubConditionalTransport) RoundTrip(r *http.Request) (*http.Response,
 	// Presence, not just a nonempty value, makes a validator the caller's own.
 	_, ownETag := r.Header["If-None-Match"]
 	_, ownModified := r.Header["If-Modified-Since"]
-	if ownETag || ownModified || r.URL.Path == "/rate_limit" || githubGraphQLPath(r.URL.Path) {
+	if ownETag || ownModified || r.URL.Path == "/rate_limit" || underGitHubGraphQL(r.URL.Path) {
 		return t.base.RoundTrip(r)
 	}
 	credentials := githubCredentials(r.Header)
