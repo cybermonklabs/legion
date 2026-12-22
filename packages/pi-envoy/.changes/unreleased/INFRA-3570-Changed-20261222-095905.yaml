@@ -1,0 +1,10 @@
+kind: Changed
+body: >-
+  The `using-dispatch` skill says that only a credential holding `person` or `issue-create` creates
+  a Dispatch issue, and that `dispatch whoami` lists a credential's scopes. Every Legion role but
+  the controller holds neither, so it asks its project's controller to create the issue; another
+  session without either asks the person it works for. The `dispatch-writing-specs` skill sends
+  the new issue for a person's later request through that rule.
+time: 2026-12-22T09:59:05Z
+custom:
+    Issue: INFRA-3570

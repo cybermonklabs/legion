@@ -18,8 +18,10 @@ Each needed answer, approval or action from a person has an open ask.
    If Dispatch could not search for related items, do not run the search it suggests now.
    If Dispatch cannot complete the search, its result is unknown, not empty.
    Continue without it. Do not retry or reword it now.
-2. **Reuse the issue that covers the work.** Create an issue only when none covers the deliverable.
-   If you ruled out related issues, link the nearest one from the new issue.
+2. **Reuse the issue that covers the work.** A new issue is only for a deliverable that no issue covers.
+   If you ruled out related issues, link the nearest one from the new issue, or name it when you ask for the issue.
+   Only a credential that holds `person` or `issue-create` creates an issue; `dispatch whoami` lists your credential's scopes.
+   Every Legion role but the controller holds neither, so it asks its project's controller to create the issue, and says why; another session without either asks the person it works for.
 3. **Fold duplicates into the issue with the spec.** Copy what only the duplicate holds, then close it with a link to the kept issue.
    If someone else holds the duplicate's claim or a workflow manages it, report the duplication on that issue instead of closing it.
 
@@ -50,7 +52,8 @@ A phase handoff does not change the issue's plan.
 Attach architectural work to its components with `--components-json`.
 Attach the root issue before splitting the work.
 Follow the issue's workflow for claims and status changes.
-Treat a person's later request that changes the deliverable as a change to its spec. Create a separate issue only for work the person must see or decide on its own.
+Treat a person's later request that changes the deliverable as a change to its spec.
+A separate issue is only for work the person must see or decide on its own, and is created or asked for as step 2 of section 1 says.
 Answer a status question with progress toward the goal, work left and each blocker's cause, not an unsolicited replan. If you repeat a line from your last update, say its cause or what changed.
 Keep results on the issue that owns the work.
 Use `dispatch result` for the requested check, not for completed prerequisites.

@@ -54,7 +54,7 @@ Argue that each proposed child should not exist before keeping it.
 - **A finite approved outcome.**
   Give each delivery a finish line.
   Add no recurring duty to a running delivery.
-  A person's request after approval that changes what the issue must deliver is a changed requirement of this spec; record it as a new issue only when it is work that a person must see or decide on its own.
+  A person's request after approval that changes what the issue must deliver is a changed requirement of this spec; it goes to a new issue only when it is work that a person must see or decide on its own, created or asked for as `skill://using-dispatch` says.
   Resolve circular release conditions with a recorded decision.
   A condition based on a person's decision needs that person's decision to change.
 
