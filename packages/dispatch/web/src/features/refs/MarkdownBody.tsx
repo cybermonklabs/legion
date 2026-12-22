@@ -1,6 +1,6 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { type ReactNode, useCallback, useRef, useState } from "react";
+import { type ReactNode, useCallback, useContext, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
@@ -20,6 +20,7 @@ import {
   type SliceYield,
 } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 import { useHoldReadsTogether, useReadsTogether } from "./reference-reads-together";
 import { RecordIssue } from "./role-holders";
 import { buildDispatchReference, buildReferencePath } from "./routes";
@@ -539,6 +540,18 @@ function PaintedBody({
   const asEditor = variant === "editor";
   // An inline body's words are timed by the part around it, which builds its own text box.
   const inboxOpenTiming = inline ? undefined : scopedTiming;
+  const reading = useTextReferences(
+    resolveReferences ? referenceText : "",
+    resolveReferences ? source : undefined,
+    { wholeText },
+    knownIssueKeys
+  );
+  const held = useContext(ReferenceReadsHeld);
+  const startedHeld = useRef(held).current;
+  const { keys, prefixes, questions } = reading.written.needs;
+  // Answers to these reads can change which anchors a previously held body draws.
+  const retainBlocks =
+    preservePaintedNodes || (startedHeld && (keys.length > 0 || prefixes.length > 0 || questions));
   const markFirstBlock = useCallback(
     (element: HTMLElement) => {
       if (elementTiming !== undefined) markFirstTextBlock(element, elementTiming);
@@ -549,15 +562,9 @@ function PaintedBody({
   const sliceOptions =
     inline || asEditor
       ? {}
-      : preservePaintedNodes
+      : retainBlocks
         ? { buildInSlices: buildBlockInSlices, preservePaintedNodes: true as const }
         : { buildInSlices: buildBlockInSlices, paintInSlices: replaceBlockInSlices };
-  const reading = useTextReferences(
-    resolveReferences ? referenceText : "",
-    resolveReferences ? source : undefined,
-    { wholeText },
-    knownIssueKeys
-  );
   const references = resolveReferences ? reading : undefined;
   // A link's title is read by the `RefLink` its portal mounts, so on a page that gathers its
   // reads the page's reads wait until this body has drawn the links of its current references -

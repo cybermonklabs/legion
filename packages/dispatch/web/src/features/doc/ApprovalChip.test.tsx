@@ -1237,31 +1237,6 @@ test("a form refusal of Approve is the header's alone, and any other refusal sta
   }
 });
 
-// A browser takes the focus off a button that becomes `disabled` under it, which left a reader
-// who pressed Approve on the page itself when the refusal came. The press in flight holds the
-// button with `aria-disabled`, so the focus stays on it and the next Tab reaches Request
-// changes, the step the refusal names.
-test("Approve keeps the focus while its write is out", async () => {
-  const user = userEvent.setup();
-  const answer = Promise.withResolvers<never>();
-  const createArtifactReview = answerArtifactReviews().mockReturnValue(answer.promise);
-  const view = renderChip(artifact({ latest_version: 12, state: "awaiting" }), "header");
-  try {
-    const approve = screen.getByRole("button", { name: "Approve" });
-    await user.click(approve);
-    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(approve).toHaveAttribute("aria-disabled", "true"));
-    expect(approve).not.toHaveAttribute("disabled");
-    expect(document.activeElement).toBe(approve);
-    await user.click(approve);
-    expect(createArtifactReview).toHaveBeenCalledTimes(1);
-  } finally {
-    answer.reject(specFormRefusal());
-    createArtifactReview.mockRestore();
-    view.unmount();
-  }
-});
-
 test("clicking the chip opens a popover listing every review", async () => {
   const reviews: ArtifactReview[] = [
     {

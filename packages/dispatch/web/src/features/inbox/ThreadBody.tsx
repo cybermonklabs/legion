@@ -88,6 +88,7 @@ import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
 import { heldSends } from "../conversation/held-sends";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
+import { HeldUntilNear, useNearCards } from "../conversation/near-cards";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { placeInView } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
@@ -103,6 +104,7 @@ import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildAgentLivePath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
+import { ReadTogether } from "../refs/reference-reads-together";
 import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
@@ -130,6 +132,7 @@ import {
 } from "./inbox-row-reads";
 import { threadDocument, threadOwner } from "./list-row";
 import { holdTheOpeningTurn } from "./opening-turn";
+import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { replyDraft } from "./reply-drafts";
 import { ThreadOn } from "./ThreadOn";
 
@@ -213,6 +216,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
           taskComments={WHOLE_TEXT}
           deleted={turn.deleted}
           markdown={turn.body}
+          preservePaintedNodes
           source={textSourceOf(turn.kind, turn.id, turn.issue)}
           surface="inbox-thread-turn"
           tree={turn.tree}
@@ -240,6 +244,8 @@ function ThreadEarlierReplies({
   turnView: (turn: ThreadTurn) => ReactNode;
 }): ReactNode {
   const [drawn, setDrawn] = useState<number | null>(null);
+  const [list, setList] = useState<HTMLDivElement | null>(null);
+  const cards = useNearCards(list, "data-inbox-reply", PANE_SCROLLER_SELECTOR);
   const total = folded.length;
   useEffect(() => {
     if (drawn === null || drawn >= total) return;
@@ -258,9 +264,15 @@ function ThreadEarlierReplies({
       }}
       open={drawn !== null}
       replies={(id) => (
-        <div aria-busy={(drawn ?? 0) < total} className="space-y-2" id={id}>
-          {folded.slice(0, drawn ?? 0).map(turnView)}
-        </div>
+        <ReadTogether interactive waiting={false}>
+          <div aria-busy={(drawn ?? 0) < total} className="space-y-2" id={id} ref={setList}>
+            {folded.slice(0, drawn ?? 0).map((turn) => (
+              <HeldUntilNear cards={cards} id={turn.id} key={turn.id}>
+                {turnView(turn)}
+              </HeldUntilNear>
+            ))}
+          </div>
+        </ReadTogether>
       )}
     />
   );
@@ -367,7 +379,11 @@ function ThreadTurns({
     later
   );
   const turnView = (turn: ThreadTurn): ReactNode => (
-    <div key={turn.id} ref={turn.id === firstUnreadId ? firstUnread : undefined}>
+    <div
+      data-inbox-reply={turn.id}
+      key={turn.id}
+      ref={turn.id === firstUnreadId ? firstUnread : undefined}
+    >
       <div ref={turn.id === newestId ? markNewest : undefined}>
         <ThreadTurnView
           first={turn.id === firstUnreadId}
@@ -383,7 +399,7 @@ function ThreadTurns({
   const fold = (
     <ThreadEarlierReplies
       folded={folded}
-      key="earlier-replies"
+      key={`earlier-replies:${threadId}`}
       onOpen={finish}
       turnView={turnView}
     />
