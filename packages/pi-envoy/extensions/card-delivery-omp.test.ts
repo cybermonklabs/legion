@@ -4,6 +4,8 @@ import { rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import {
   DISPATCH_AS_OF_HEADER,
+  type Envelope,
+  EnvelopeSchema,
   LISTENER_CALL_ATTEMPTS,
   LISTENER_CALL_TIMEOUT_MS,
   SHELL_INPUT_CAPABILITY,
@@ -28,11 +30,13 @@ import {
   sendRelayFrame,
   serveStandin,
   spawnRpc,
+  toolResultsIn,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled, timeLeft, until as waitUntil } from "@legion/test-fixtures/wait";
+import { decode } from "@toon-format/toon";
 import { connect, createInbox, headers, type NatsConnection, StringCodec } from "nats";
 import { z } from "zod";
 import {
@@ -278,6 +282,8 @@ interface CardSession {
   /** Publishes a card and resolves once the session's subscription has taken its frame. */
   card(label: string): Promise<string>;
   topicCard(topic: string, label: string): Promise<void>;
+  readonly agentSends: readonly Envelope[];
+  agentFrame(envelope: Envelope): Promise<void>;
   /** Publishes a person's Send, `message` or one minted from `label`, in `mode` (a Send, `steer`,
    *  by default), stored by the listener at `storedAt` (now by default), and resolves with its body
    *  once the session asked Dispatch to accept it. The accept answers the body and the mode. */
@@ -390,6 +396,8 @@ async function startSession(
     readonly silentCommand?: boolean;
     readonly heldCommand?: boolean;
     readonly answerNonToolCalls?: boolean;
+    readonly subagentDirect?: boolean;
+    readonly watchAgentParking?: boolean;
   } = {}
 ): Promise<CardSession> {
   const {
@@ -424,6 +432,8 @@ async function startSession(
   let lastServed: Served | undefined;
   /** The body and mode each published Send's message id carries, which the accept answers with. */
   const sends = new Map<string, { readonly body: string; readonly mode: "aside" | "steer" }>();
+  const agentSends: Envelope[] = [];
+  const registrationsByTopic = new Map<string, Set<string>>();
   const { requests, base } = serveStandin(cleanup, async (url, body, request) => {
     if (url.pathname === "/anthropic/v1/messages") {
       if (options.answerNonToolCalls && (!Array.isArray(body.tools) || body.tools.length === 0)) {
@@ -498,6 +508,26 @@ async function startSession(
     if (/^\/api\/v1\/messages\/[^/]+\/reply$/.test(url.pathname)) {
       return Response.json({}, { status: 201 });
     }
+    if (url.pathname === "/v1/messages/send") {
+      const recipient = z.string().min(1).parse(body.target_session);
+      const eventID = randomUUID();
+      const envelope = EnvelopeSchema.parse({
+        event_id: eventID,
+        source: "agent",
+        source_event_id: eventID,
+        source_session: body.source_session,
+        topic: `notifications.agent.${recipient}`,
+        dedupe_key: `agent.${recipient}.${eventID}`,
+        issued_at: Date.now(),
+        payload_summary: body.message,
+        payload: body.message,
+        trace_id: eventID,
+        in_reply_to: body.in_reply_to,
+        expects_reply: body.expects_reply,
+      });
+      agentSends.push(envelope);
+      return Response.json({ ...envelope, recipient });
+    }
     // The Envoy listener: registration and any read answer with an interest. A held startup
     // holds every registration until the row releases it, and notes each attempt the client gives
     // up: the second ends the client's registration call, so `session_start` returns.
@@ -518,14 +548,23 @@ async function startSession(
         });
         await startupHold.promise;
       }
+      const topics = z.array(z.string()).parse(body.topics ?? []);
+      registrationsByTopic.set(id, new Set(topics));
       // Every registration the listener accepts is answered the consumer it gave the session,
       // and one it can give none is refused (INFRA-771): a session receives only what its own
       // consumer holds, and the plugin fails a registration answered no delivery.
       return Response.json({
         ...interest,
-        topics: [],
+        topics,
+        ...(options.subagentDirect ? { subagent_direct: true } : {}),
         ...deliveryFor(url.pathname, body, id),
       });
+    }
+    if (url.pathname === "/v1/interests/unsubscribe") {
+      const registeredTopics = registrationsByTopic.get(id);
+      for (const topic of z.array(z.string()).parse(body.topics ?? []))
+        registeredTopics?.delete(topic);
+      return Response.json({ ...interest, topics: [...(registeredTopics ?? [])] });
     }
     return Response.json({ ...interest, topics: [] });
   });
@@ -563,6 +602,24 @@ async function startSession(
       const files = heldFiles(root);
       await writeFile(command, heldCommandExtension(files.started, files.ran, files.hold));
       loaded.push(command);
+    }
+    if (options.watchAgentParking) {
+      const watcher = path.join(root, "park-watcher.ts");
+      await writeFile(
+        watcher,
+        `
+import { AgentRegistry } from "@oh-my-pi/pi-coding-agent";
+export default function (pi) {
+  pi.on("session_shutdown", async (_event, ctx) => {
+    const file = ctx.sessionManager.getSessionFile();
+    if (file === undefined) return;
+    const ref = AgentRegistry.global().list().find((agent) => agent.sessionFile === file);
+    if (ref?.status === "parked") await Bun.write(${JSON.stringify(path.join(root, "parked-agent"))}, ref.id);
+  });
+}
+`
+      );
+      loaded.push(watcher);
     }
     return loaded;
   };
@@ -725,6 +782,19 @@ async function startSession(
         }),
         undefined,
         topic
+      );
+    },
+    agentSends,
+    async agentFrame(envelope) {
+      const recipient = currentSid();
+      if (!registrationsByTopic.get(recipient)?.has(envelope.topic)) {
+        throw new Error(`consumer ${recipient} is not registered for ${envelope.topic}`);
+      }
+      await relayFrame(
+        `the session ${recipient} to take agent message ${envelope.event_id}`,
+        JSON.stringify(envelope),
+        undefined,
+        envelope.topic
       );
     },
     async send(label, message = personMessage("SEND", label), sendOptions = {}) {
@@ -979,6 +1049,135 @@ test.skipIf(skip)(
     expect(await session.cardEntries()).not.toContainEqual(expect.stringContaining(update));
   }
 );
+
+for (const scenario of ["active", "parked", "legacy listener"] as const) {
+  test.skipIf(skip)(`task subagent direct reply: ${scenario}`, async () => {
+    const supported = scenario !== "legacy listener";
+    const parked = scenario === "parked";
+    const session = await startSession({
+      answerNonToolCalls: true,
+      subagentDirect: supported,
+      watchAgentParking: parked,
+      ...(parked ? { config: ["task:", "  agentIdleTtlMs: 100"] } : {}),
+    });
+    const peer = await startSession();
+    const assignment = "Ask the peer a question.";
+    const parentPrompt = "Start the worker that asks a peer.";
+    const question = `Can the fixture proceed? ${randomUUID()}`;
+    const answer = `The fixture can proceed. ${randomUUID()}`;
+    const childTurn = (turn: Turn) =>
+      conversation(turn.request).includes(assignment) &&
+      !conversation(turn.request).includes(parentPrompt);
+    const tool = (name: string, args: Record<string, unknown> = {}) =>
+      call("write", { path: `xd://${name}`, content: JSON.stringify(args) });
+
+    // Oh My Pi does not create a transcript file until the first assistant turn.
+    await peer.command({ type: "prompt", message: "Wait for an Envoy question." });
+    const waiting = await peer.nextTurn("the peer's first model request");
+    waiting.reply([text("Ready.")]);
+    await peer.settled();
+
+    await session.command({ type: "prompt", message: parentPrompt });
+    const first = await session.nextTurn("the parent's first model request");
+    first.reply([
+      call("task", {
+        i: "Starting reply worker",
+        context: "The worker has its own conversation.",
+        tasks: [{ name: "Worker", task: assignment, solutionSpace: "Ask the peer with Envoy." }],
+      }),
+    ]);
+    const child = await session.nextTurn(
+      "the worker starts with the write tool",
+      (turn) => childTurn(turn) && JSON.stringify(turn.request.body.tools ?? []).includes('"write"')
+    );
+    child.reply([tool("envoy_whoami")]);
+    const identified = await session.nextTurn("the worker reads its Envoy address", childTurn);
+    const whoami = toolResultsIn(identified.request).at(-1);
+    if (whoami === undefined || whoami.is_error) {
+      throw new Error(newestMessage(identified.request.body));
+    }
+    const identity = z.object({ session_id: z.string().min(1) }).parse(JSON.parse(whoami.text));
+    identified.reply([
+      tool("envoy_send", { session_id: peer.sid, message: question, expects_reply: "required" }),
+    ]);
+    const sent = await session.nextTurn("the worker reads the send confirmation", childTurn);
+    const outbound = session.agentSends.find((event) => event.payload === question);
+    if (outbound === undefined) throw new Error(newestMessage(sent.request.body));
+    expect(outbound.source_session).toBe(identity.session_id);
+    expect(outbound.expects_reply).toBe("required");
+    expect(
+      new Set(
+        session.requests
+          .filter(({ path }) => path === "/v1/interests/subscribe")
+          .map(({ body }) => body.session_id)
+      )
+    ).toEqual(new Set([session.sid]));
+    if (!supported) {
+      expect(identity.session_id).toBe(session.sid);
+      sent.reply([text("I sent the question.")]);
+      const parent = await session.nextTurn(
+        "the parent sees the legacy task result",
+        (turn) => !childTurn(turn)
+      );
+      parent.reply([text("Done.")]);
+      return;
+    }
+    expect(identity.session_id).not.toBe(session.sid);
+
+    await peer.agentFrame(outbound);
+    const received = await peer.nextTurn("the peer reads the question");
+    expect(conversation(received.request)).toContain(question);
+    const questionCard = (await peer.cardEntries()).find((line) => line.includes(question));
+    if (questionCard === undefined) throw new Error("the peer did not persist the question");
+    const { content } = z.object({ content: z.string() }).parse(JSON.parse(questionCard));
+    const { envoy } = z
+      .object({
+        envoy: z.object({
+          reply_with: z.object({
+            tool: z.literal("envoy_send"),
+            args: z.object({ session_id: z.string(), in_reply_to: z.string() }),
+          }),
+        }),
+      })
+      .parse(decode(content));
+    if (parked) {
+      sent.reply([text("I sent the question and will wait for the reply.")]);
+      await session.until("Oh My Pi to park the waiting worker", async () =>
+        (await Bun.file(path.join(session.root, "parked-agent")).exists()) ? true : undefined
+      );
+    }
+    received.reply([tool(envoy.reply_with.tool, { ...envoy.reply_with.args, message: answer })]);
+    const answered = await peer.nextTurn("the peer reads the reply confirmation");
+    const inbound = peer.agentSends.find((event) => event.payload === answer);
+    if (inbound === undefined) throw new Error(newestMessage(answered.request.body));
+    expect(inbound.in_reply_to).toBe(outbound.event_id);
+    expect(inbound.topic).not.toBe(`notifications.agent.${session.sid}`);
+    expect(inbound.topic).toBe(`notifications.agent.${outbound.source_session}`);
+    answered.reply([text("I sent the reply.")]);
+
+    await session.agentFrame(inbound);
+    if (!parked) sent.reply([text("I sent the question.")]);
+    const delivered = await session.nextTurn("the worker reads the reply", childTurn);
+    expect(conversation(delivered.request)).toContain(answer);
+    delivered.reply([text("I received the reply.")]);
+
+    const parent = await session.nextTurn(
+      "the parent sees the task result",
+      (turn) => !childTurn(turn)
+    );
+    expect(conversation(parent.request)).not.toContain(answer);
+    parent.reply([tool("envoy_inbox")]);
+    const inbox = await session.nextTurn(
+      "the parent reads its Envoy inbox",
+      (turn) => !childTurn(turn)
+    );
+    const parentInbox = toolResultsIn(inbox.request).at(-1);
+    expect(parentInbox?.is_error).toBe(false);
+    expect(z.array(z.unknown()).parse(JSON.parse(parentInbox?.text ?? "null"))).toEqual([]);
+    inbox.reply([text("Done.")]);
+    expect(await session.cardEntries()).not.toContainEqual(expect.stringContaining(answer));
+  });
+}
 
 // A card queued while a turn runs used to be a steer, and the host drains its steering queue one
 // message per step, first in first out: five cards ahead of a person's Send held the Send back

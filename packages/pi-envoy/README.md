@@ -401,9 +401,12 @@ The parent's listener registration carries those topics, but a matching event re
 subagent's conversation, not the parent's unless the parent also follows it.
 The subagent's subscriptions end when its session shuts down.
 
-The subagent opens no relay subject and has no Envoy identity of its own.
-Its reply address is its parent's session (`src/envoy-session.ts`); when the extension cannot
-find its parent, it has no reply address.
+On a listener with direct subagent support, `envoy_whoami` and `envoy_send` register the subagent's private address on the parent's relay.
+The reply hint names the subagent, and direct replies do not appear in the parent's `envoy_inbox`.
+The parent can revive a parked subagent to deliver a reply.
+When the listener does not support direct subagent addresses, the tools continue to use the parent's address.
+
+`envoy_publish` still uses the parent's session as the source when it can find the parent.
 The listener forwards a role message to no holder that is the message's own source, so a
 subagent's `envoy_publish` to a role its parent holds reaches no session.
 The subagent reaches its parent with a `write` to the parent's `agent://` address.

@@ -24994,6 +24994,85 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test.each(["supported", "old", "rejected"] as const)(
+    "a task subagent advertises a shared direct address only after listener acceptance (%s)",
+    async (mode) => {
+      const fixture = transcriptFixture();
+      const broker = stubBroker(`shared-direct-address-${mode}`);
+      delete process.env.ENVOY_TOKEN;
+      const posted = recordingMessages();
+      const standIn = rowFetch();
+      const registrations: { session_id: string; topics: string[] }[] = [];
+      const senders: string[] = [];
+      const alias = "subagent~c2VzX3BhcmVudA~ses_child";
+      const directTopic = `notifications.agent.${alias}`;
+      globalThis.fetch = standInFetch(async (input, init) => {
+        const url = new URL(input.toString());
+        const trade = await broker.trade(url, init);
+        if (trade !== undefined) return trade;
+        if (url.pathname === "/v1/messages/send") {
+          senders.push(broker.signedAs(new Headers(init?.headers).get("Authorization")));
+        }
+        const result = await standIn(input, init);
+        if (url.pathname !== "/v1/interests/subscribe") return result;
+        registrations.push(JSON.parse(init?.body?.toString() ?? "{}"));
+        if (mode === "old") return result;
+        const answer = await result.json();
+        return response({
+          ...answer,
+          subagent_direct: true,
+          topics:
+            mode === "rejected"
+              ? answer.topics.filter((topic: string) => topic !== directTopic)
+              : answer.topics,
+        });
+      });
+      try {
+        const host = await subagentProcess(
+          "shared-direct-address",
+          "ses_parent",
+          fixture.transcript
+        );
+        const child = await host.boot(
+          "ses_child",
+          fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+        );
+        try {
+          const id = mode === "supported" ? alias : "ses_parent";
+          const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
+          expect(
+            (await whoami?.execute("identity", {}, undefined, undefined, child.context))?.details
+          ).toMatchObject({ sessionID: id });
+          const send = child.tools.find((tool) => tool.name === "envoy_send");
+          await send?.execute(
+            "send",
+            { session_id: "ses_peer", message: "work?", expects_reply: "required" },
+            undefined,
+            undefined,
+            child.context
+          );
+          expect(posted).toMatchObject([
+            { path: "/v1/messages/send", body: { source_session: id } },
+          ]);
+          expect(senders).toEqual(["ses_parent"]);
+          expect([...new Set(registrations.map((entry) => entry.session_id))]).toEqual([
+            "ses_parent",
+          ]);
+          expect(registrations.some((entry) => entry.topics.includes(directTopic))).toBe(
+            mode !== "old"
+          );
+          expect(natsState.controls.has(`notifications.envoy.deliver.${alias}`)).toBe(false);
+        } finally {
+          await child.handlers.get("session_shutdown")?.({}, child.context);
+          await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+        }
+      } finally {
+        broker.stop();
+        fixture.remove();
+      }
+    }
+  );
+
   test("a task subagent's sends name the parent as their source session", async () => {
     const fixture = transcriptFixture();
     try {

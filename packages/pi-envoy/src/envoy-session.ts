@@ -1,12 +1,13 @@
 import path from "node:path";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
+import type { RenderInboundResult } from "@legion/envoy-client/delivery";
 import type { SubscribeResult } from "@legion/envoy-client/transport";
 import type { AgentRef } from "@oh-my-pi/pi-coding-agent";
 
 export interface SubagentTopicTarget {
   readonly topics: Map<string, number>;
   readonly open: () => boolean;
-  readonly deliver: (frame: ConsumerFrame) => void | Promise<void>;
+  readonly deliver: (frame: ConsumerFrame, direct?: RenderInboundResult) => void | Promise<void>;
 }
 
 export interface SubagentTopicRelay {
@@ -19,6 +20,9 @@ export interface SubagentTopicRelay {
     readonly already: string[];
     readonly refused: string[];
   }>;
+  directAddress(target: SubagentTopicTarget, childID: string): Promise<string | undefined>;
+  attachDirect(target: SubagentTopicTarget, childID: string): void;
+  detachDirect(target: SubagentTopicTarget, childID: string): Promise<void>;
   unsubscribe(target: SubagentTopicTarget, topics: readonly string[]): Promise<string[]>;
 }
 
@@ -28,16 +32,8 @@ interface EnvoySessionRecord {
 }
 
 /**
- * The Envoy session each top-level session of this process registered, keyed by its transcript
- * path, so an extension instance with no identity of its own can find the one that spawned it.
- *
- * A `task` subagent loads its own instance of `extensions/envoy.ts` inside the parent's process,
- * and that instance registers nothing: its `session_start` returns early, so its module
- * `sessionID` stays empty (a registered subagent left an untitled row heartbeating for the life
- * of the parent process). The address a reply to such a subagent can reach is therefore its
- * parent's registered session. The record lives on `globalThis` under a process-wide symbol,
- * beside the bootstrapped-session record in `subagent-session.ts`, because each instance has a
- * closure of its own.
+ * A task subagent borrows the top-level session's relay. Extension instances have separate
+ * closures even when they share a process, so the owning relay is recorded here once.
  *
  * It is a map, not one slot: an ACP host runs several top-level sessions in one process, each
  * `kind: "main"`, and a single slot would hand a subagent whichever of them last started or
