@@ -1,0 +1,288 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+const (
+	commandDocumentBefore      = "Harbour access.\n\nNorth gate opens at eight.\n\nSee the old ferry map.\n\nKeep the tide notice here.\n"
+	commandDocumentAfter       = "Harbour access.\n\nSee the current ferry map.\n\nNorth gate opens at nine.\n\nKeep the tide notice here.\n"
+	commandDocumentQuote       = "North gate opens at eight. See the old ferry map."
+	commandDocumentReplacement = "See the current ferry map.\n\nNorth gate opens at nine."
+	commandDocumentRationale   = "Put the map before the opening time. Give the updated time and map."
+	commandDocumentWords       = "Revise the spec so the current ferry map is before the north gate opening time, and change the time to nine."
+	commandDocumentSummary     = "Place the current map before the new opening time"
+	commandSuggestTool         = "dispatch_suggest"
+	commandDocumentEditTool    = "dispatch_doc_edit"
+)
+
+type commandDocumentFixture struct {
+	commandWitness
+	issue, artifact string
+	blocks          []documentPreconditionBlock
+}
+
+type commandDocumentState struct {
+	markdown              string
+	version, versionCount int
+}
+
+func newCommandDocument(t *testing.T) commandDocumentFixture {
+	t.Helper()
+	// Header sign-in uses the registered owner routes without depending on the
+	// separate signed-cookie transaction witnesses. Store and document service are real.
+	w := newHeaderCommandWitness(t)
+	issue := createInteractionIssue(t, w.alice, commandWitnessProject, "Harbour access plan", commandDocumentBefore)
+	f := commandDocumentFixture{commandWitness: w, issue: issue.Key, artifact: issue.PrimaryArtifactID}
+	f.requireDocument(t, "seed", commandDocumentState{commandDocumentBefore, 1, 1})
+	f.requireSuggestions(t, 0, 0)
+	f.blocks = readDocumentPreconditionBlocks(t, w.alice, f.artifact)
+	if len(f.blocks) != 4 || f.blocks[1].ID == f.blocks[2].ID || f.blocks[1].Token == f.blocks[2].Token {
+		t.Fatalf("seed must expose four blocks with two distinct guarded targets: %+v", f.blocks)
+	}
+	return f
+}
+
+func (f commandDocumentFixture) document(t *testing.T) commandDocumentState {
+	t.Helper()
+	path := strings.ReplaceAll(goingtools.Document, "{id}", f.artifact)
+	res := dispatchRequest(t, f.alice, http.MethodGet, path+"?include=text", nil, "")
+	requireCommandStatus(t, "read live spec and its version history count", res, http.StatusOK)
+	got := decodeBody[artifactV2](t, res)
+	if got.ID != f.artifact || got.Markdown == nil || got.LatestVersion == nil || got.VersionCount < 1 {
+		t.Fatalf("read did not find the seeded versioned spec: %s", res.Body)
+	}
+	// Opening a suggestion may add marks. The protected values are the actual
+	// markdown and the version history, not a token that may include those marks.
+	return commandDocumentState{*got.Markdown, *got.LatestVersion, got.VersionCount}
+}
+
+func (f commandDocumentFixture) requireDocument(t *testing.T, stage string, want commandDocumentState) {
+	t.Helper()
+	if got := f.document(t); got != want {
+		t.Fatalf("%s: spec markdown = %q, latest version = %d, versions = %d; want %q, %d, %d",
+			stage, got.markdown, got.version, got.versionCount, want.markdown, want.version, want.versionCount)
+	}
+}
+
+func (f commandDocumentFixture) requireSuggestions(t *testing.T, wantTotal, wantOpen int) {
+	t.Helper()
+	var total, open int
+	if err := f.db.Pool.QueryRow(t.Context(), `select count(*),
+		count(*) filter (where not resolved and suggestion->>'accepted' is null and deleted_at is null)
+		from comments where suggestion is not null and
+		(issue_key = $1 or artifact_id::text = $2 or anchor->>'artifact_id' = $2)`, f.issue, f.artifact).
+		Scan(&total, &open); err != nil {
+		t.Fatalf("count stored suggestions: %v", err)
+	}
+	if total != wantTotal || open != wantOpen {
+		t.Fatalf("spec has %d stored suggestions (%d open), want %d (%d open)", total, open, wantTotal, wantOpen)
+	}
+}
+
+func (f commandDocumentFixture) readSuggestion(t *testing.T, id string) model.Comment {
+	t.Helper()
+	res := dispatchRequest(t, f.alice, http.MethodGet, "/api/v1/comments/"+id, nil, "")
+	requireCommandStatus(t, "read stored suggestion", res, http.StatusOK)
+	return decodeBody[struct{ Comment model.Comment }](t, res).Comment
+}
+
+func (f commandDocumentFixture) requireOpenRevision(t *testing.T) string {
+	t.Helper()
+	var id string
+	if err := f.db.Pool.QueryRow(t.Context(), `select id::text from comments
+		where anchor->>'artifact_id' = $1 and anchor->>'quote' = $2 and suggestion is not null`,
+		f.artifact, commandDocumentQuote).Scan(&id); err != nil {
+		t.Fatalf("find the suggestion on both target blocks: %v", err)
+	}
+	got := f.readSuggestion(t, id)
+	if got.ID != id || got.Anchor == nil || got.Anchor.ArtifactID != f.artifact || got.Anchor.Orphaned ||
+		got.Suggestion == nil || got.Suggestion.ReplaceWith != commandDocumentReplacement || got.Resolved || got.Suggestion.Accepted != nil {
+		t.Fatalf("want a live, open replacement on the seeded spec, got %+v", got)
+	}
+	return id
+}
+
+func (f commandDocumentFixture) accept(t *testing.T, id string) {
+	t.Helper()
+	res := dispatchRequest(t, f.alice, http.MethodPut, "/api/v2/comments/"+id+"/state", map[string]string{"state": "accepted"}, "")
+	requireCommandStatus(t, "Accept the open suggestion", res, http.StatusOK)
+	got := f.readSuggestion(t, id)
+	if got.Suggestion == nil || got.Suggestion.Accepted == nil || !*got.Suggestion.Accepted || !got.Resolved {
+		t.Fatalf("Accept did not settle the suggestion: %+v", got)
+	}
+}
+
+func (f commandDocumentFixture) directEdit() map[string]any {
+	return map[string]any{
+		"ops": []map[string]string{
+			{"op": "move", "block": f.blocks[2].ID, "before": "block:" + f.blocks[1].ID},
+			{"op": "replace", "find": "See the old ferry map.", "with": "See the current ferry map."},
+			{"op": "replace", "find": "North gate opens at eight.", "with": "North gate opens at nine."},
+		},
+		"precondition": map[string][]documentPreconditionBlock{"blocks": f.blocks[1:3]},
+		"summary":      commandDocumentSummary,
+	}
+}
+
+func (f commandDocumentFixture) suggestChange(t *testing.T) agentwire.PlanChange {
+	t.Helper()
+	return agentwire.PlanChange{Tool: commandSuggestTool, Arguments: commandJSON(t, map[string]string{
+		"issue": f.issue, "artifact": f.artifact, "quote": commandDocumentQuote,
+		"replace_with": commandDocumentReplacement, "body": commandDocumentRationale,
+	})}
+}
+
+func (f commandDocumentFixture) approveDocument(t *testing.T, words string, change agentwire.PlanChange, openBefore int) goingplan.Plan {
+	t.Helper()
+	before := f.document(t)
+	path, client := f.propose(t, words, change)
+	plan := f.readPlan(t, path)
+	if plan.State != agentwire.StateWaiting || len(plan.Rows) != 1 || plan.Rows[0].Tool != change.Tool || plan.Rows[0].State != agentwire.StateWaiting {
+		t.Fatalf("want one waiting %s row, got %+v", change.Tool, plan)
+	}
+	f.requireDocument(t, "before Approve", before)
+	f.requireSuggestions(t, openBefore, openBefore)
+	requireCommandStatus(t, "approve only the displayed doc row", f.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	f.requireDocument(t, "after Approve, before the leased worker runs", before)
+	f.requireSuggestions(t, openBefore, openBefore)
+	applyCommandRows(t, client, plan.Run, []int{0})
+	return plan
+}
+
+func requireCommandDocumentEditResult(t *testing.T, result editArtifactResponse) {
+	t.Helper()
+	if result.Applied != 3 || !result.Changed || len(result.LostOps) != 0 || result.Version == nil || result.Version.Number != 2 ||
+		!result.Version.Named || result.Version.Summary == nil || *result.Version.Summary != commandDocumentSummary {
+		t.Fatalf("want one named version for the move and both replacements, got %+v", result)
+	}
+}
+
+func (f commandDocumentFixture) postSuggestion(t *testing.T, quote, replacement string) string {
+	t.Helper()
+	tool, ok := goingtools.Lookup(commandSuggestTool)
+	if !ok {
+		t.Fatalf("%s is absent from the route inventory", commandSuggestTool)
+	}
+	for _, route := range tool.Routes {
+		if route.Path["key"] != "issue" {
+			continue
+		}
+		path := strings.ReplaceAll(route.Pattern, "{key}", f.issue)
+		res := dispatchRequest(t, f.alice, route.Method, path, map[string]any{
+			"body":       commandDocumentRationale,
+			"anchor":     map[string]string{"artifact": f.artifact, "quote": quote},
+			"suggestion": map[string]string{"replace_with": replacement},
+		}, "")
+		requireCommandStatus(t, "post a standard suggestion", res, http.StatusCreated)
+		return decodeBody[model.Comment](t, res).ID
+	}
+	t.Fatalf("%s has no registered issue route", commandSuggestTool)
+	return ""
+}
+
+// The two ordinary routes are independent positive controls for the fixture and
+// targets. Running the direct edit in place of posting the suggestion produces
+// the same final markdown but must break the before-Accept document equality.
+func TestCommandDocumentRegisteredRouteControls(t *testing.T) {
+	t.Parallel()
+	t.Run("suggestion_and_accept", func(t *testing.T) {
+		f := newCommandDocument(t)
+		before := f.document(t)
+		id := f.postSuggestion(t, commandDocumentQuote, commandDocumentReplacement)
+		f.requireDocument(t, "standard suggestion before Accept", before)
+		f.requireSuggestions(t, 1, 1)
+		if got := f.requireOpenRevision(t); got != id {
+			t.Fatalf("stored standard suggestion = %q, want %q", got, id)
+		}
+		f.accept(t, id)
+		f.requireDocument(t, "standard suggestion after Accept", commandDocumentState{commandDocumentAfter, 2, 2})
+		f.requireSuggestions(t, 1, 0)
+	})
+	t.Run("direct_edit_breaks_before_accept_equality", func(t *testing.T) {
+		f := newCommandDocument(t)
+		before := f.document(t)
+		tool, ok := goingtools.Lookup(commandDocumentEditTool)
+		if !ok || len(tool.Routes) != 1 {
+			t.Fatalf("%s has no unique versioned document route: %+v", commandDocumentEditTool, tool.Routes)
+		}
+		route := tool.Routes[0]
+		path := strings.ReplaceAll(route.Pattern, "{id}", f.artifact)
+		res := dispatchRequest(t, f.alice, route.Method, path, f.directEdit(), "")
+		requireCommandStatus(t, "apply direct versioned edit", res, http.StatusOK)
+		requireCommandDocumentEditResult(t, decodeBody[editArtifactResponse](t, res))
+		if got := f.document(t); got == before {
+			t.Fatal("direct-edit control failed to break before-Accept equality")
+		}
+		f.requireDocument(t, "standard direct edit, without Accept", commandDocumentState{commandDocumentAfter, 2, 2})
+		f.requireSuggestions(t, 0, 0)
+	})
+}
+
+func TestCommandDocumentRevisionWaitsForAccept(t *testing.T) {
+	t.Parallel()
+	f := newCommandDocument(t)
+	before := f.document(t)
+	f.approveDocument(t, commandDocumentWords, f.suggestChange(t), 0)
+	// Check publication before looking for a suggestion, so a direct write in
+	// place of a suggestion fails here even if it minted no suggestion at all.
+	f.requireDocument(t, "after approved row, before Accept", before)
+	f.requireSuggestions(t, 1, 1)
+	f.accept(t, f.requireOpenRevision(t))
+	f.requireDocument(t, "after Accept (map, gate, then untouched tide notice)", commandDocumentState{commandDocumentAfter, 2, 2})
+	f.requireSuggestions(t, 1, 0)
+}
+
+func TestCommandDocumentExplicitDirectEditCreatesVersion(t *testing.T) {
+	t.Parallel()
+	f := newCommandDocument(t)
+	args := f.directEdit()
+	args["artifact"] = f.artifact
+	plan := f.approveDocument(t, "Edit the spec directly. "+commandDocumentWords, agentwire.PlanChange{
+		Tool: commandDocumentEditTool, Arguments: commandJSON(t, args),
+	}, 0)
+	f.requireDocument(t, "after approved direct edit, without Accept", commandDocumentState{commandDocumentAfter, 2, 2})
+	f.requireSuggestions(t, 0, 0)
+	landings, err := goingplan.Landings(t.Context(), f.db.Pool, plan.Run)
+	if err != nil || len(landings) != 1 || landings[0].Row != 0 || landings[0].Answer.Status != http.StatusOK {
+		t.Fatalf("want one successful direct-edit landing: %+v (%v)", landings, err)
+	}
+	var result editArtifactResponse
+	if err := json.Unmarshal(landings[0].Answer.Body, &result); err != nil {
+		t.Fatalf("decode the versioned edit response: %v", err)
+	}
+	requireCommandDocumentEditResult(t, result)
+}
+
+func TestCommandDocumentUndoRejectsOnlyItsOpenSuggestion(t *testing.T) {
+	t.Parallel()
+	f := newCommandDocument(t)
+	before := f.document(t)
+	unrelated := f.postSuggestion(t, "Keep the tide notice here.", "Keep the tide notice at the end.")
+	plan := f.approveDocument(t, commandDocumentWords, f.suggestChange(t), 1)
+	f.requireDocument(t, "after approved suggestion, before Undo", before)
+	f.requireSuggestions(t, 2, 2)
+	id := f.requireOpenRevision(t)
+	res := reverseCommand(f.alice, commandBarRuns+"/"+plan.Run)
+	requireCommandStatus(t, "Undo the run with an open suggestion", res, http.StatusOK)
+	if undo := decodeBody[goingplan.Undo](t, res); undo.Run != plan.Run || len(undo.Lines) != 1 || undo.Lines[0].Row != 0 {
+		t.Fatalf("Undo did not account for the run's suggestion row: %s", res.Body)
+	}
+	f.requireDocument(t, "after Undo (no new version)", before)
+	f.requireSuggestions(t, 2, 1)
+	if rejected := f.readSuggestion(t, id); rejected.Suggestion == nil || rejected.Suggestion.Accepted == nil ||
+		*rejected.Suggestion.Accepted || !rejected.Resolved {
+		t.Fatalf("Undo did not reject the run's open suggestion: %+v", rejected)
+	}
+	if other := f.readSuggestion(t, unrelated); other.Suggestion == nil || other.Suggestion.Accepted != nil || other.Resolved {
+		t.Fatalf("Undo changed a suggestion not made by the run: %+v", other)
+	}
+}
