@@ -2,6 +2,9 @@ load("//bazel:controls.bzl", "go_control_run_test", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")  # keep
 
+# gazelle:build_tags harnesslive
+# gazelle:exclude smoke_live_test.go
+
 # The long tests, each a part of its own with a deadline of its own.
 # keep
 STEP_TESTS = [
