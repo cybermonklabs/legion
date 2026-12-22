@@ -1128,9 +1128,10 @@ begin rig
 chmod 0600 "$work"/*token "$work"/*-header "$work/postgres-password"
 # Every binary of the deployment is the release's. A caller's GOWORK names another tree's
 # workspace, so each go command of the release's tree finds that tree's own. Dispatch is built
-# with the testhooks tag, the tag the repository's Bazel builds of a Dispatch server for a test
-# carry (packages/envoy/cmd/dispatch/BUILD.bazel's _SERVER_TAG); in a release where no file's build
-# constraint names the tag, it changes no file Go compiles.
+# with the testhooks tag, the tag of the Bazel server builds that tests start (_SERVER_TAG in
+# packages/envoy/cmd/dispatch/BUILD.bazel, which dispatch_test_plain and the stamped dispatch_test_*
+# targets build with); in a release where no file's build constraint names the tag, it changes no
+# file Go compiles.
 (cd "$release/packages/daemon" && env -u GOWORK go build -o "$work/legion" ./cmd/legion) >>"$evidence/logs/build.log" 2>&1 ||
   fail "the release's legion did not build; see $evidence/logs/build.log"
 (cd "$release/packages/envoy" && env -u GOWORK go build -o "$work/envoy-listener" ./cmd/listener &&
