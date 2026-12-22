@@ -846,10 +846,15 @@ func (e *Engine) readAgent(ctx context.Context, tx pgx.Tx, agent claim.Token) St
 // over the pull request's head then: a push that landed after the review read X leaves the
 // review's step ending at X. Every other end takes the commit the completion reported, and where
 // that names none endRun reads the head of the pull request the ending run names (runHead).
+//
+// A fail that goes on to a later step of its task returns nowhere (R24: a step that attests its own
+// task with no step of the type implementation before it, engine_transition.go's goesOn), as the
+// workflow core's returnWork ends it: only a move to the step's own place or one before it, or out
+// of a place that is no step, is a return.
 func endOfTransition(w Walk, trigger TriggerKind, from phase.Phase, to stepSite, handoff record.PhaseRow) StepEnd {
 	result, returns := endOf(trigger)
 	end := StepEnd{Result: result}
-	if into, ok := placeOnWalk(w, to); returns && ok {
+	if into, ok := placeOnWalk(w, to); returns && ok && !goesOnFrom(w.Place, into.place) {
 		end.ReturnedTo = new(into.place.Place)
 	}
 	if handoff.Role == w.endingRole(from) {
@@ -860,6 +865,12 @@ func endOfTransition(w Walk, trigger TriggerKind, from phase.Phase, to stepSite,
 		end.PullRequest = handoff.Decision.PullRequestAt(reviewed)
 	}
 	return end
+}
+
+// goesOnFrom says whether a fail's move from the step place from into into goes on: both are step
+// places and into is after from.
+func goesOnFrom(from record.TaskPlace, into record.StepPlace) bool {
+	return from.Kind == record.PlaceStep && into.Kind == record.PlaceStep && into.Place > from.Position
 }
 
 // reviewedCommitOf is the commit a review decision that ends a step read: the head the decision on

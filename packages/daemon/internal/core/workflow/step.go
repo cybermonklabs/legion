@@ -316,8 +316,11 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 // reason for its task, telling the owner the step it left finished (ended), and ends that step's run
 // failed, returning to that place (worked). A task that attests inputs returns the inputs its
 // failure failed instead (returnAttested), its run ending failed, returning nowhere, where it was not
-// already waiting for attestation. That comes before returnPlace. The core counts no review round:
-// the record's counts are the engine's.
+// already waiting for attestation. That comes before returnPlace. A step that attests its own task
+// with no step of the type implementation before it returns nothing either (goesOn): the task goes
+// on to its next place, entered with the fail's report and reason, no pass counted, and the failed
+// run ends failed, returning nowhere. The core counts no review round: the record's counts are the
+// engine's.
 //
 // returnPlace always names a place, t.At or one before it, since a fail is a report of a step its
 // task stands at; returnWork keeps target != 0 as a precondition it does not reach. A return to
@@ -334,6 +337,16 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 		return
 	}
 	t := st.s.Tasks[ti]
+	if goesOn(st.s, t, returnTo) {
+		st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At }, core.NoLongerWanted)
+		t.Wait = ""
+		t.At++
+		st.s.Tasks = putTask(st.s.Tasks, ti, t)
+		st.enter(t, false, carried, reason, ended)
+		worked.Result = ResultFailed
+		st.emit(Effect{Kind: EffectEndStep, Step: worked})
+		return
+	}
 	target := returnPlace(t, returnTo)
 	if target == 0 {
 		return
@@ -352,10 +365,20 @@ func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason s
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 }
 
+// goesOn says whether a fail of t's step at its place that names no step goes on rather than
+// running again (R7, R24): the plan attests (State.Attests), t implements, its step attests
+// (LineStep.Attests: a testing or review step that is not the owner's acceptance), and no step of
+// the type implementation stands before it (returnTarget 0), so the implementation is after it and
+// the step's next place is a step place.
+func goesOn(s State, t Task, returnTo int64) bool {
+	return s.Attests && returnTo == 0 && implements(t) && isStepPlace(t, t.At) && t.Line[t.At-1].Attests && returnTarget(t) == 0
+}
+
 // returnPlace is the place a fail of t's step at its place returns the work to: returnTo, where the
 // report names a step; else the first step before it of the type implementation (returnTarget);
 // else, where none stands before it, the step itself, which runs again. A failed fix with no step of
-// that type before it so returns to itself, as does a failed first step of a task.
+// that type before it so returns to itself, as does a failed first step of a task that attests no
+// task of its own (goesOn).
 func returnPlace(t Task, returnTo int64) int64 {
 	if returnTo > 0 {
 		return returnTo
