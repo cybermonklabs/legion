@@ -27,10 +27,11 @@ func mergedGateM(inputs []Input, pull string, intoBase bool) Task {
 		PullRepo: "o/r", PullNumber: 7, Line: ownHeadMergeLine(), ReadCompared: ownHeadCarried, ReadComparedKnown: true}
 }
 
-// mergedGateShut: m at the merge's gate with no read of h, its own pull request in state pull, while o,
-// which implements, runs and keeps the gate shut.
+// mergedGateShut: m has no read of h. Its direct need a is done, but a's prerequisite o runs
+// again and keeps the merge gate shut.
 func mergedGateShut(pull string) State {
 	s := mergedGateAt(nil, pull, false, mergedGatePull(pull, false))
+	s.Tasks[0].Needs = []string{"o"}
 	s.Tasks = append(s.Tasks, Task{ID: "o", Line: ownHeadReadStep, At: 1, State: TaskRunning})
 	return s
 }
