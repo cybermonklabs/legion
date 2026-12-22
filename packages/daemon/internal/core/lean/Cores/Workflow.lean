@@ -129,6 +129,8 @@ import Cores.Workflow.Faults.AttestNamesOnly
 import Cores.Workflow.CaseRules
 import Cores.Workflow.PullRequestRules
 import Cores.Workflow.Faults.PullRequestIgnored
+import Cores.Workflow.PullRequestOwn
+import Cores.Workflow.Faults.PullRequestTrustsOwn
 import Cores.Workflow.Faults.PullRequestOwnRow
 import Cores.Workflow.Faults.LateReviewAnyTask
 import Cores.Workflow.GateRules
