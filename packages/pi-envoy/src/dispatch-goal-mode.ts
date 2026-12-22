@@ -1,3 +1,4 @@
+import type { LocalGoalEnd } from "@legion/pi-shared/goal-context";
 import type { GoalModeRequest, SessionGoalModes } from "@legion/pi-shared/pi-types";
 
 type Transition = boolean | "busy";
@@ -12,15 +13,9 @@ export interface GoalHost {
   retry(): Promise<void>;
 }
 
-interface LocalEnd {
-  readonly session_id: string;
-  readonly host_goal_id: string;
-  readonly kind: "complete" | "drop";
-}
-
 interface Dependencies {
   openGoal(host: GoalHost, id: string): Promise<{ id: string; objective: string } | undefined>;
-  report(host: GoalHost, id: string, end: LocalEnd): Promise<void>;
+  report(host: GoalHost, id: string, end: LocalGoalEnd): Promise<void>;
   warn(error: unknown): void;
 }
 
@@ -101,7 +96,7 @@ export class DispatchGoalMode {
 
   async #reportOwedEnds(host: GoalHost): Promise<void> {
     if (!host.current()) return;
-    const owed = new Map<string, LocalEnd>();
+    const owed = new Map<string, LocalGoalEnd>();
     for (const entry of host.entries()) {
       const end = goalRecord(entry, LOCAL_END, host.sessionId);
       if (end !== undefined) {
@@ -233,7 +228,7 @@ export class DispatchGoalMode {
     if (this.#dropping?.sessionId === host.sessionId && this.#dropping.native === goal.id) return;
     const held = binding(host, goal.id);
     if (held === undefined || suppressed(host, held.id)) return;
-    const end: LocalEnd = {
+    const end: LocalGoalEnd = {
       session_id: host.sessionId,
       host_goal_id: goal.id,
       kind: goal.status === "complete" ? "complete" : "drop",

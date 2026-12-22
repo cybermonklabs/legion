@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/google/uuid"
 )
@@ -24,8 +23,7 @@ func acceptedGoalWakeInputs(cfg Config) (map[string]struct{}, error) {
 	if cfg.Seed {
 		return accepted, nil
 	}
-	id, err := uuid.Parse(cfg.SessionID)
-	if err != nil || !strings.EqualFold(id.String(), cfg.SessionID) {
+	if len(cfg.SessionID) != 36 || uuid.Validate(cfg.SessionID) != nil {
 		return accepted, nil
 	}
 	config := envValue(cfg.Env, "CLAUDE_CONFIG_DIR")

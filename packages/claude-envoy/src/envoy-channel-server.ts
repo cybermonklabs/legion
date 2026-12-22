@@ -107,7 +107,7 @@ import {
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
-import { type GoalContext, goalDelivery } from "@legion/pi-shared/goal-context"
+import type { GoalContext } from "@legion/pi-shared/goal-context"
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
@@ -1317,7 +1317,7 @@ export function createChannelDelivery(input: {
         checkRecipient()
         const shown =
           write === undefined ? await readWhole(rendered, raw, subject, recipient) : rendered
-        const goal = goalDelivery(shown)
+        const goal = shown.goalDelivery
         const wakeId =
           input.readGoalContext === undefined
             ? undefined
@@ -1325,7 +1325,6 @@ export function createChannelDelivery(input: {
         let content = shown.content
         if (goal !== undefined) {
           const issue = input.architectIssue?.(recipient)
-          // An architect acts on a Dispatch wake, not on a goal lifecycle announcement.
           if (issue !== undefined && goal.type !== "goal.wake") return "passed over"
           if (goal.type === "goal.wake" && input.readGoalContext !== undefined) {
             checkRecipient()

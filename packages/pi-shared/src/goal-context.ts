@@ -2,12 +2,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DISPATCH_KEY_PATTERN } from "@legion/contracts";
+import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import {
   DispatchGoalHolderSchema,
   DispatchGoalObjectiveSchema,
-  type RenderInboundResult,
 } from "@legion/envoy-client/delivery";
-import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
+import type { DispatchClient, GoalLocalEndInput } from "@legion/envoy-client/dispatch-http";
 import { sessionStateRoot, writeAtomically } from "@legion/envoy-client/dispatch-session-directory";
 import { messageFor } from "@legion/envoy-client/errors";
 import { z } from "zod";
@@ -194,21 +194,15 @@ export async function readSessionGoals(
   }
 }
 
+export type LocalGoalEnd = Readonly<Required<GoalLocalEndInput>>;
+
 export async function reportLocalGoalEnd(
   client: DispatchClient | undefined,
   goalId: string,
-  body: {
-    readonly session_id: string;
-    readonly kind: "complete" | "drop";
-    readonly host_goal_id: string;
-  }
+  body: LocalGoalEnd
 ): Promise<void> {
   if (client === undefined) throw new Error("This session has no Dispatch configuration");
   await client.recordGoalLocalEnd(goalId, body);
-}
-
-export function goalDelivery(rendered: RenderInboundResult): RenderInboundResult["goalDelivery"] {
-  return rendered.goalDelivery;
 }
 
 interface GoalScope {
@@ -221,7 +215,7 @@ interface GoalScope {
 const CACHE_FILE = /^\d{20}\.\d{3}-[a-f0-9-]{36}\.json$/;
 
 function goalCache({ server, sessionId, issue, cacheDir }: GoalScope) {
-  const key = JSON.stringify([server.replace(/\/+$/, ""), sessionId, issue ?? ""]);
+  const key = JSON.stringify([withoutTrailingSlashes(server), sessionId, issue ?? ""]);
   const directory = join(
     cacheDir ?? join(sessionStateRoot(process.env), "goal-context"),
     createHash("sha256").update(key).digest("hex")

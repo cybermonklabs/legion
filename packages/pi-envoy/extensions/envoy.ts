@@ -227,7 +227,6 @@ import {
 import {
   GOAL_CONTEXT_DEADLINE_MS,
   goalContext,
-  goalDelivery,
   readSessionGoals,
   reportLocalGoalEnd,
 } from "@legion/pi-shared/goal-context";
@@ -3359,7 +3358,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // open then, the one that took it: nobody addressed a session to hold such a frame to, and
     // the conversation the host wrote it into is the one whose transcript now records it
     // (`writtenCardIdentity`, in `../src/missed-messages`).
-    const goal = goalDelivery(rendered);
+    const goal = rendered.goalDelivery;
     const cardSession = (): string =>
       rendered.delivery !== undefined || goal !== undefined ? session : hostSessionID();
     const envelope = rendered.envelope;
