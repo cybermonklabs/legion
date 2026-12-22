@@ -1034,7 +1034,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	if e.followedChangeMerge(*issue, pr) {
+	if stoppedChild(*issue) && e.followedChangeMerge(*issue, pr) {
 		return intake.Result{}, e.clearEarlierPullRequest(ctx, tx, *issue, *pr, "the merge its next change follows")
 	}
 	base, err := e.OtherIssueBase(ctx, tx, issue.DefaultBranch, pr)
@@ -1194,7 +1194,7 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if !outcome.moved && !outcome.waitsForBoot && len(outcome.holds) == 0 && !s.awaitsMerge() {
+	if !outcome.moved && !outcome.waitsForBoot && len(outcome.holds) == 0 && (outcome.stays != "" || !s.awaitsMerge()) {
 		var reason string
 		if outcome.stays != "" {
 			reason = fmt.Sprintf("pull request %s merged. %s remains held because %s.", prName(pr.Repo, pr.Number), issue.Key, outcome.stays)
@@ -2200,13 +2200,17 @@ func (e *Engine) takeRecordedMerge(ctx context.Context, tx pgx.Tx, issue record.
 		return mergeTakeOutcome{}, err
 	}
 	if e.followedChangeMerge(issue, pr) {
+		if !stopped {
+			// Keep the predecessor as history, but never take it as this change's merge.
+			return mergeTakeOutcome{}, nil
+		}
 		// An old release could retain a replay as the current own merge. Remove that
 		// row so it cannot outrank this change's own pull request.
 		if err := e.dropEarlierPullRequest(ctx, tx, issue.Key, *pr); err != nil {
 			return mergeTakeOutcome{}, err
 		}
 		pr, err = e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
-		if err != nil || !record.IssueMerged(pr) {
+		if err != nil || !e.ownMergeTakes(issue, pr) {
 			return mergeTakeOutcome{}, err
 		}
 	}
