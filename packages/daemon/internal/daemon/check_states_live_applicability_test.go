@@ -422,6 +422,7 @@ func (r *statesProof) appRequireGroup(p *statesApplicablePull, before map[string
 }
 
 func (r *statesProof) appNamed() {
+	r.checkStandInPullLifecycle()
 	issue := r.issues["named"][0]
 	a, b := r.appPair(issue)
 	defer r.appClose(b, false)
