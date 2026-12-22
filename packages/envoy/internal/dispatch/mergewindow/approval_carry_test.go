@@ -153,3 +153,53 @@ func TestVerifiedReviewCompletesCarryDespiteAnotherUnreadPair(t *testing.T) {
 		t.Errorf("worker requests = %d, want one: the second pass does not need the unread pair", got)
 	}
 }
+
+// A pull request on a known trunk other than the default branch holds nothing there while
+// whether its older approval carries to its head is unread: #1 targets release and has the head
+// and approval of #3, which targets main, so the unread carry of #3 is #1's too.
+func TestAnUnreadCarryOnAnotherTrunkHoldsNothingOnTheDefaultBranch(t *testing.T) {
+	t.Parallel()
+	pull := func(number int, head, branch, base, rank, approved string) PullRequest {
+		place := deliveryrank.Base{Board: rank}
+		return PullRequest{
+			Number: number, Head: head, HeadRef: branch, BaseRef: base, FactsHead: head, ChecksHead: head,
+			Rank:      DeliveryRank{Known: true, HasIssue: true, Ranked: deliveryrank.Ranked{Own: place, Effective: place}},
+			Approvals: []Approval{{Reviewer: "alice", Commit: approved}}, StackKnown: true,
+		}
+	}
+	for _, row := range []struct {
+		name  string
+		known bool
+		want  VerdictKind
+	}{
+		{"known trunk", true, Free},
+		{"unknown trunk", false, NotJudged},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			other := pull(1, "shared", "fix", "release", "10", "older")
+			other.StackKnown = row.known
+			subject := pull(2, "subject", "two", "main", "30", "subject")
+			twin := pull(3, "shared", "fix", "main", "50", "older")
+			s := Snapshot{Repo: "o/r", DefaultBranch: "main", BaseSHA: "base", PullRequests: []PullRequest{other, subject, twin}}
+			s.approvalCarry = map[conflicts.ForwardMergePair]rankEligibility{{From: "older", To: "shared"}: rankCarryUnread}
+			w := newWindow(s)
+			answers := Answers{}
+			for _, q := range w.needed() {
+				answers[ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{Question: q, Verdict: conflicts.VerdictConflict}
+			}
+			for _, head := range w.evaluate(answers).Heads {
+				if head.Head != "subject" {
+					continue
+				}
+				if len(head.PullRequests) != 1 || head.PullRequests[0].Kind != row.want {
+					t.Fatalf("#2's verdict = %+v, want %v", head.PullRequests, row.want)
+				}
+				if row.want == NotJudged && !strings.Contains(head.Title, "#1") {
+					t.Fatalf("#2's check does not name #1: %q", head.Title)
+				}
+				return
+			}
+			t.Fatal("no verdict for #2")
+		})
+	}
+}

@@ -888,7 +888,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let endsRetro := current && stands == Retro
 
   let before := reviewRound s t row «at»
-  row := { row with reviews := reviewHistory s t row r.role }
+  row := { row with reviews := reviewHistory s t row }
   st := spend st r
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
@@ -941,7 +941,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
     if stands == StepPhase then
-      st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
+      st := { st with s.rows := putRow st.s.rows (reviewedHead row entry r) }
     if r.verdict == VerdictPass then
       st := moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
@@ -1376,7 +1376,8 @@ def keepLost (st : Stepping) : Option LostWorker → Stepping
 
 /-- Go's `restartOut`: what a retry's or a lost worker's decision does. A start held again is held as a hand-off of a
 busy agent's start holds it (`awaitAgent`): the task's owes at its place and role withdrawn, its running agent
-forgotten, and the start waiting for its agent (`waitAgent`), whose earlier wait it ends. A lost worker's re-owe and
+forgotten, and the start waiting for its agent (`waitAgent`), whose earlier wait it ends. A retry held for open
+children also forgets the running agent: the task no longer reserves it while it waits. A lost worker's re-owe and
 stop keep its point first. -/
 def restartOut (s : State) («at» : Core.Time) : Restart → State × List Effect
   | .refused status code words => refuse { s, effects := [], «at» } status code words
@@ -1410,7 +1411,8 @@ def restartOut (s : State) («at» : Core.Time) : Restart → State × List Effe
   | .awaitChildren ti reason =>
     let t := s.tasks.getD ti default
     let step := (stepAt t t.«at»).1
-    let st := Workflow.awaitChildren { s, effects := [], «at» } ti t false default
+    let st := forgetRunningAgent { s, effects := [], «at» } t.id
+    let st := Workflow.awaitChildren st ti t false default
       { (default : Notice) with phase := step.phase, role := step.role, why := reason } reason
     (st.s, st.effects)
 
