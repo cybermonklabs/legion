@@ -161,16 +161,20 @@ echo "the real gh's viewer"`
   // The airlock's agent-secrets records, one JSON line a run, its arguments and what it gives the
   // command after `--`: the placeholder `agent-secrets-placeholder-<profile>` in the variable of the
   // profile its first argument names, the proxy's address in HTTPS_PROXY, and in GIT_SSL_CAINFO a
-  // certificate bundle of the run's own, a file it writes; then it runs that command, by exec, as
-  // the real client does. Its arguments reach jq NUL-delimited on stdin, since jq reads an
-  // argument after `--args` that begins with `-` as an option of its own.
+  // certificate bundle of the run's own, a file it writes in a directory named, as the real
+  // client names it, for the run's grant and a hash (`<grant id>.<hash>`), the grant a UUID of the
+  // run's pid; then it runs that command, by exec, as the real client does. Its arguments reach jq
+  // NUL-delimited on stdin, since jq reads an argument after `--args` that begins with `-` as an
+  // option of its own.
   standIn(
     join(airlockBin, "agent-secrets"),
     `name=$1
-bundle=$(mktemp "$RECORDS/airlock-bundle.XXXXXX")
+grant=$(printf '00000000-0000-4000-8000-%012d' "$$")
+bundle=$RECORDS/airlock-grants/$grant.0123456789abcdef/ca-bundle.pem
+mkdir -p "\${bundle%/*}"
 printf 'the stand-in airlock bundle of run %s of %s\\n' "$$" "$name" >"$bundle"
-printf '%s\\0' "$@" | jq -cRs --arg name "$name" --arg placeholder "agent-secrets-placeholder-$name" --arg proxy ${airlockProxy} --arg bundle "$bundle" \\
-  '{argv: split("\\u0000")[:-1], env: {($name): $placeholder, HTTPS_PROXY: $proxy, GIT_SSL_CAINFO: $bundle}}' >>"$RECORDS/airlock"
+printf '%s\\0' "$@" | jq -cRs --arg name "$name" --arg placeholder "agent-secrets-placeholder-$name" --arg proxy ${airlockProxy} --arg bundle "$bundle" --arg grant "$grant" \\
+  '{argv: split("\\u0000")[:-1], grant: $grant, env: {($name): $placeholder, HTTPS_PROXY: $proxy, GIT_SSL_CAINFO: $bundle}}' >>"$RECORDS/airlock"
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
 shift
 export "$name=agent-secrets-placeholder-$name" HTTPS_PROXY=${airlockProxy} GIT_SSL_CAINFO="$bundle"
@@ -238,9 +242,11 @@ function records(r: Run, name: string): string[] {
   return existsSync(file) ? readFileSync(file, "utf8").trimEnd().split("\n") : [];
 }
 
-// One run of the airlock's agent-secrets: its arguments, and what it gave the command it ran.
+// One run of the airlock's agent-secrets: its arguments, the grant its bundle's directory names,
+// and what it gave the command it ran.
 interface AirlockRun {
   argv: string[];
+  grant: string;
   env: Record<string, string>;
 }
 // airlockRuns(file) is each run the airlock's agent-secrets recorded in FILE, in order; none when it
@@ -251,6 +257,14 @@ function airlockRuns(file: string): AirlockRun[] {
     .trimEnd()
     .split("\n")
     .map((line) => JSON.parse(line) as AirlockRun);
+}
+// ttlSeconds(ttl) is a --ttl of agent-secrets in seconds: whole hours, minutes and seconds, as Go
+// writes a duration.
+function ttlSeconds(ttl: string): number {
+  const parts = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/.exec(ttl);
+  expect(parts !== null && ttl !== "").toBe(true);
+  const [, h = "0", m = "0", s = "0"] = parts ?? [];
+  return Number(h) * 3600 + Number(m) * 60 + Number(s);
 }
 
 // The parts of the legion.yaml a row's write_legion_config wrote that the route's rows read.
@@ -605,13 +619,6 @@ pg_url=postgres://stand-in@127.0.0.1:5 model_base_url=\${MODEL_BASE_URL-}`;
           runs: airlockRuns(join(kept, "airlock")),
         };
       };
-      // A --ttl of agent-secrets, in seconds: whole hours, minutes and seconds, as Go writes them.
-      const seconds = (ttl: string) => {
-        const parts = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?$/.exec(ttl);
-        expect(parts !== null && ttl !== "").toBe(true);
-        const [, h = "0", m = "0", s = "0"] = parts ?? [];
-        return Number(h) * 3600 + Number(m) * 60 + Number(s);
-      };
       // The broker hands a run back the session's live grant of the same profile, target and
       // lifetime, with that grant's own end. Five half hours in a row, at the first and last second
       // of each, the first of them a multiple of four.
@@ -632,7 +639,7 @@ pg_url=postgres://stand-in@127.0.0.1:5 model_base_url=\${MODEL_BASE_URL-}`;
             expect(minted.runs).toHaveLength(1);
             const argv = minted.runs[0]?.argv ?? [];
             expect(argv.slice(0, 4)).toEqual([profile, "--target", smoke, "--ttl"]);
-            const lifetime = seconds(argv[4] ?? "");
+            const lifetime = ttlSeconds(argv[4] ?? "");
             if (clock === half * 1800) lifetimes.push(lifetime);
             // The whole half hour asks one lifetime, so it is handed one grant.
             expect(lifetime).toBe(lifetimes[lifetimes.length - 1] ?? Number.NaN);
@@ -647,8 +654,8 @@ pg_url=postgres://stand-in@127.0.0.1:5 model_base_url=\${MODEL_BASE_URL-}`;
             expect(typeof id === "number" && Number.isInteger(id) && id > 0).toBe(true);
             const expires = Date.parse(installation?.expires_at ?? "") / 1000;
             // A grant this run can be handed was made in this half hour with this lifetime, so the
-            // lease ends before the earliest such grant does...
-            expect(expires).toBeLessThan(half * 1800 + lifetime);
+            // lease ends a minute or more before the earliest such grant does...
+            expect(expires).toBeLessThanOrEqual(half * 1800 + lifetime - 60);
             // ...and over 20 minutes after the clock, so the daemon keeps it (internal/appauth,
             // refreshWindow) rather than run the command at each use.
             expect(expires - clock).toBeGreaterThan(20 * 60);
@@ -665,6 +672,53 @@ pg_url=postgres://stand-in@127.0.0.1:5 model_base_url=\${MODEL_BASE_URL-}`;
       expect(other.code).toBe(0);
       expect(JSON.parse(other.out)).toEqual({ installations: {} });
       expect(other.runs).toEqual([]);
+    },
+    slow
+  );
+
+  test(
+    "on the proxy route, start_daemon runs the daemon inside an agent-secrets GITHUB_WRITE run narrowed to the smoke repository whose lifetime, one of eight just under six hours by the hour, no other run of that hour asks, and writes the grant its bundle's directory names",
+    () => {
+      // start_kept runs the daemon's command as given, after its name, its keeper, its descriptor's
+      // variable and `--`; the daemon is a stand-in that exits at once.
+      const daemonRun = `${withApps}
+${configInputs}
+state=$work/state realbin=$work/realbin omp_home=$work/omp-home profile=stand-in daemon_pid= app_key_unsets=()
+keep_port() { :; }
+write_legion_config() { :; }
+await_start() { :; }
+start_kept() { shift 4; "$@"; }
+printf '#!/bin/sh\\nexit 0\\n' >"$work/legion"
+chmod +x "$work/legion"
+start_daemon
+fact grant "$(cat "$work/airlock-grant")"`;
+      const first = Math.floor(Date.now() / 3_600_000 / 8) * 8;
+      const lifetimes: number[] = [];
+      for (let hour = first; hour <= first + 8; hour++) {
+        const r = run(daemonRun, [clockBin, airlockBin, hostBin], { CLOCK: String(hour * 3600 + 1799) });
+        expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+        expect(r.code).toBe(0);
+        const runs = airlockRuns(join(r.run, "records", "airlock")).filter((each) =>
+          each.argv.includes("start")
+        );
+        expect(runs).toHaveLength(1);
+        const argv = runs[0]?.argv ?? [];
+        expect(argv.slice(0, 4)).toEqual(["GITHUB_WRITE", "--target", smoke, "--ttl"]);
+        lifetimes.push(ttlSeconds(argv[4] ?? ""));
+        // The grant id is the bundle directory's name up to its last dot.
+        expect(r.facts.get("grant")).toBe(runs[0]?.grant ?? "");
+      }
+      // Eight hours ask eight lifetimes under six hours, the ninth the first's again once every
+      // grant of the first hour has ended, and none is one the lib's other proxy runs ask: the
+      // token command's 3540 to 3543 s, the proof of the Apps' hour and the proof human's two.
+      expect(new Set(lifetimes.slice(0, 8)).size).toBe(8);
+      expect(lifetimes[8]).toBe(lifetimes[0] ?? Number.NaN);
+      for (const lifetime of lifetimes) {
+        expect(lifetime).toBeLessThan(21_600);
+        expect(lifetime).toBeGreaterThan(5 * 3600 + 3540);
+        expect([3540, 3541, 3542, 3543, 3600, 7200]).not.toContain(lifetime);
+      }
+      expect(first * 3600 + 3599 + (lifetimes[0] ?? Number.NaN)).toBeLessThan((first + 8) * 3600);
     },
     slow
   );

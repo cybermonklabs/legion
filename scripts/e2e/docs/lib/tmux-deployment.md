@@ -46,8 +46,9 @@ Each item below names a function, then what it does.
 - `start_daemon [VAR=VALUE…]`, `airlock_grant_end`
 
   the Go daemon built at `$work/legion`, under the proof's `legion.yaml`, on a port held until it serves, each `VAR=VALUE` a setting of the proof's own added to its environment, as the Claude Code proof adds its Claude Code launch;
-  on the proxy route it runs inside one 6h `agent-secrets GITHUB_WRITE --target <repo>` run, whose proxy every GitHub call of the daemon's and its panes' goes through, and that run writes its grant to `$work/airlock-grant`, from the directory agent-secrets names the run's certificate bundle for (`<grant id>.<hash>`);
-  the broker can hand that run an earlier run's live grant of the same profile, target and lifetime, with that grant's end, so `airlock_grant_end` prints the grant's end from the session's live grants (`agent-secrets self --json`), or fails naming why, and a proof ends its daemon and panes before that end
+  on the proxy route it runs inside one `agent-secrets GITHUB_WRITE --target <repo>` run, whose proxy every GitHub call of the daemon's and its panes' goes through, and that run writes its grant to `$work/airlock-grant`, from the directory agent-secrets names the run's certificate bundle for (`<grant id>.<hash>`);
+  the broker hands a run the session's live grant of the same profile, target and lifetime, with that grant's own end, so the run asks one of eight lifetimes from 21592 to 21599 seconds by the hour it starts in (hours since the epoch, modulo 8), and the grant it holds was made that hour, with at least 4 h 59 min left;
+  `airlock_grant_end` prints that grant's end from the session's live grants (`agent-secrets self --json`), or fails naming why, and the multi-task proof's airlock guard ends its daemon and panes before it
 
 - `claim_session_file`, `claim_session_text`, `workspace_jj`
 

@@ -295,9 +295,12 @@ agent_descendant() {
 # `reopened`. A delivery's `pull_request` and `repository` are GitHub's objects as its API answered
 # them, and its sender is GitHub's `merged_by` of a merged pull request and its `user` otherwise.
 # Each delivery is a line of $evidence/github-deliveries.log with the listener's answer; a read that
-# fails is a line of $evidence/github-relay-errors.log, and the next poll reads again. It runs in
-# the background for the whole run, with errexit and the ERR trap off, so a command of it that fails
-# ends neither it nor the run and prints no check's FAIL line.
+# fails is a line of $evidence/github-relay-errors.log. A change whose read fails or whose delivery
+# the listener does not answer 2xx is not marked seen, and the list's ETag is kept only once every
+# change it showed was delivered, so the next poll reads the list whole again and sends that change
+# again: a lost merge event would hold its issue in merging for good. It runs in the background for
+# the whole run, with errexit and the ERR trap off, so a command of it that fails ends neither it
+# nor the run and prints no check's FAIL line.
 relay_sign() {
   python3 -c 'import hashlib, hmac, sys
 key = open(sys.argv[1], "rb").read().strip()
@@ -317,9 +320,10 @@ relay_post() {
   printf '%s %s pull_request %s #%s head %s merged %s: listener answered %s\n' "$(date -u +%FT%TZ)" "$delivery" "$action" \
     "$(jq -r .number "$pull")" "$(jq -r .head.sha "$pull")" "$(jq -r '.merged // false' "$pull")" "$status" >>"$evidence/github-deliveries.log"
   rm -f "$body"
+  [[ $status == 2[0-9][0-9] ]]
 }
 github_relay() {
-  local dir=$work/github-relay etag='' answer number state head seen action
+  local dir=$work/github-relay etag='' answer listed delivered number state head seen action
   set +e
   trap - ERR
   mkdir -p "$dir"
@@ -328,13 +332,20 @@ github_relay() {
   while :; do
     answer=$(timeout 60 gh api -i ${etag:+-H "If-None-Match: $etag"} "repos/$repo/pulls?state=all&sort=updated&direction=desc&per_page=50" 2>>"$evidence/github-relay-errors.log") || answer=
     if [[ $answer == HTTP/*" 200 "* ]]; then
-      etag=$(sed -n 's/^[Ee][Tt]ag: *//p' <<<"$answer" | tr -d '\r' | head -n 1)
+      listed=$(sed -n 's/^[Ee][Tt]ag: *//p' <<<"$answer" | tr -d '\r' | head -n 1)
+      delivered=1
       sed '1,/^\r\{0,1\}$/d' <<<"$answer" |
-        jq -r --arg prefix "legion/$project-" '.[] | select(.head.ref | startswith($prefix)) | [.number, .state, .head.sha] | @tsv' >"$dir/now.tsv" || : >"$dir/now.tsv"
+        jq -r --arg prefix "legion/$project-" '.[] | select(.head.ref | startswith($prefix)) | [.number, .state, .head.sha] | @tsv' >"$dir/now.tsv" || {
+        : >"$dir/now.tsv"
+        delivered=
+      }
       while IFS=$'\t' read -r number state head; do
         seen=$(awk -F '\t' -v n="$number" '$1 == n' "$dir/seen.tsv")
         [ "$seen" != "$number"$'\t'"$state"$'\t'"$head" ] || continue
-        timeout 60 gh api "repos/$repo/pulls/$number" >"$dir/pull.json" 2>>"$evidence/github-relay-errors.log" || continue
+        timeout 60 gh api "repos/$repo/pulls/$number" >"$dir/pull.json" 2>>"$evidence/github-relay-errors.log" || {
+          delivered=
+          continue
+        }
         if [ -z "$seen" ]; then
           action=opened
           [ "$state" = open ] || action=closed
@@ -344,10 +355,14 @@ github_relay() {
         else
           action=synchronize
         fi
-        relay_post "$action" "$dir/pull.json" "$(cut -f3 <<<"$seen")"
+        relay_post "$action" "$dir/pull.json" "$(cut -f3 <<<"$seen")" || {
+          delivered=
+          continue
+        }
         awk -F '\t' -v n="$number" '$1 != n' "$dir/seen.tsv" >"$dir/seen.next" && mv "$dir/seen.next" "$dir/seen.tsv"
         printf '%s\t%s\t%s\n' "$number" "$state" "$head" >>"$dir/seen.tsv"
       done <"$dir/now.tsv"
+      [ -z "$delivered" ] || etag=$listed
     fi
     sleep 30
   done
@@ -358,10 +373,12 @@ github_relay() {
 # airlock run, which ends when the broker says (airlock_grant_end, lib/tmux-deployment.sh); past
 # it the airlock refuses each of their calls, and the broker counts every refusal against the
 # session. airlock_guard END ends the daemon and its tmux server five minutes before END, or at the
-# first airlock refusal the daemon logs, whichever comes first, and writes why to the file a
-# production guard aborts the run's next wait with (lib/rig.sh's until_true), so no process of the
-# run calls GitHub through a grant that has ended. It polls every 10 s in the background, with
-# errexit and the ERR trap off, as github_relay does.
+# first `placeholder after the swap` refusal in the daemon's log, whichever comes first, and writes
+# why to the file a production guard aborts the run's next wait with (lib/rig.sh's until_true), so
+# the run ends before its grant does and stops on the first refused call of the daemon's. A refusal
+# only a pane meets is not in that log, and a pane process outside tmux's process groups lasts until
+# the cleanup's sweep. It polls every 10 s in the background, with errexit and the ERR trap off, as
+# github_relay does.
 airlock_guard() {
   local end=$1 why refusal
   set +e
@@ -402,7 +419,7 @@ Work as your role says, with these facts of this deployment:
   A child's work starts the moment it leaves backlog, on the default steps unless it already holds a plan, so its parent's architect gives each child its plan while the child stands in backlog, and the child's own architect registers none.
   The architect that registers an issue's plan writes those blocks into that issue's \`plan.md\` word for word, without the fence, with each \`<this issue's key>\` replaced by the issue's key, and registers that version.
   It adds, drops or changes no task, step or attribute.
-  If Legion or Dispatch refuses the plan, the architect posts a comment on the issue that begins with the words \`Plan refused:\` followed by the refusal's reasons, changes nothing, and does nothing more on that issue.
+  If Legion or Dispatch refuses the plan, the architect posts a comment on the issue whose plan was refused that begins with the words \`Plan refused:\` followed by the refusal's reasons, changes nothing, and does nothing more on that issue; a parent's architect whose child's plan was refused goes on with its own issue's work.
 
 - An issue's work changes only files under \`multi-task/<the issue's key>/\` of the repository.
   Each task's work is the file its text names, and a tester or a reviewer judges that and nothing else.
@@ -519,8 +536,9 @@ hand_to_legion() {
 # directory: the daemon's state route (`legion state --json`, daemon_state in lib/workflow.sh),
 # the scratch Dispatch's JSON API as the agents' bearer reads it (dispatch_get), and GitHub's API as
 # the proof human reads it. The daemon's state has no step times and no plan version; Dispatch's
-# steps route has both (each run's started_at, ended_at, session, result, start_commit, end_commit
-# and pull request, and each task's plan document).
+# steps route has both (each run's started_at, ended_at, session, result, start_commit and
+# end_commit, and each task's plan document), and names no pull request, which the daemon's record
+# of the issue holds (task_pull).
 
 # record KEY prints the daemon's record of KEY, `null` where it holds none.
 record() { daemon_state | jq -c --arg key "$1" '.issues[$key]'; }

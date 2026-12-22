@@ -343,15 +343,15 @@ app_proxy_reason() {
 # In token mode the id only counts rate use and finds a stale lease, so a fixed 1 serves, and the
 # App's JWT route to the real one answers 401 through the proxy.
 # The broker hands a nested run back the live grant of the session's last run of the same profile,
-# target and lifetime, with that grant's own end, so the run's placeholder can be almost as old as
-# the lifetime: a release that said "now + 50 minutes" let the daemon hold a lease past its grant,
-# and every GitHub call of the daemon's and its panes' was refused until the daemon renewed it. So
-# the lifetime is one of four, a little under an hour, by the half hour the run falls in: a grant
-# the run is handed was made in this half hour, since one of the same lifetime made four half hours
-# before has ended, and none of the lib's hour-long proxy runs shares it. The release's expires_at
-# is a minute before the earliest end of such a grant, half an hour start plus lifetime, at least
-# 28 minutes ahead, so the daemon, which renews a lease once fewer than 20 minutes remain on it,
-# keeps each lease until the next half hour and renews it there, while its grant still holds.
+# target and lifetime, with that grant's own end, so a run's placeholder can be almost as old as
+# the lifetime, and the airlock refuses every call of a lease that outlives its grant until the
+# daemon renews it. So the lifetime is one of four, a little under an hour, by the half hour the
+# run falls in: a grant the run is handed was made in this half hour, since one of the same
+# lifetime made four half hours before has ended, and none of the lib's hour-long proxy runs shares
+# it. The release's expires_at is a minute before the earliest end of such a grant, the half hour's
+# start plus the lifetime, both read on the box's clock, so at least 28 minutes ahead, and the
+# daemon, which keeps a lease until fewer than 20 minutes remain on it, keeps each lease past this
+# half hour and renews it at a later use, before its grant ends.
 # A placeholder of a run nested inside the daemon's own proxy run works through that outer run's
 # proxy, also once the nested run has ended, so the daemon runs inside one (the caller's start of
 # it). jq prints the release and reads the placeholder from its own environment, so the placeholder

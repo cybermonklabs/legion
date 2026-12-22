@@ -325,14 +325,17 @@ start_dispatch() {
 # environment the daemon and every process it starts inherit, its token commands' nested runs and
 # its panes among them. agent-secrets execs its command in its own process, as env and the sh after
 # it do, so the pid start_kept records is the daemon's, and the kept socket's descriptor reaches
-# it. A placeholder stops working when its run's grant ends, so the run is 6h long, and a proof must
-# end its daemon and panes before the grant does (airlock_grant_end says when). The sh copies the
-# run's bundle to airlock_bundle, the fixed path legion.yaml's pane_env names, right before it execs
-# the daemon, since the bundle's path is known only inside the run, after legion.yaml is written,
-# and writes the run's grant to $work/airlock-grant: agent-secrets names the directory of a run's
-# bundle for its grant (<grant id>.<hash>), the one place a run learns which grant it holds, which
-# can be an earlier run's of the same profile, target and lifetime, with that grant's end. The
-# listener and Dispatch run outside any such run.
+# it. A placeholder stops working when its run's grant ends. The broker hands a run the session's
+# live grant of the same profile, target and lifetime, with that grant's own end, so the run asks
+# one of eight lifetimes just under six hours, by the hour it starts in: a grant of the same lifetime
+# made eight hours before has ended, and the lib's other runs ask other lifetimes, so the grant the
+# run holds was made this hour and has at least 4 h 59 min left. airlock_grant_end says when it
+# ends, which the multi-task proof's guard ends its daemon and panes before. The sh copies the run's
+# bundle to airlock_bundle, the fixed path legion.yaml's pane_env names, right before it execs the
+# daemon, since the bundle's path is known only inside the run, after legion.yaml is written, and
+# writes the run's grant to $work/airlock-grant: agent-secrets names the directory of a run's bundle
+# for its grant (<grant id>.<hash>, the hash after the last dot), the one place a run learns which
+# grant it holds. The listener and Dispatch run outside any such run.
 start_daemon() {
   # The broker's trade environment is the daemon's alone: env sets it right before legion start,
   # inside the proxy run below, so neither agent-secrets run sees the fake broker.
@@ -341,10 +344,10 @@ start_daemon() {
   write_legion_config
   if [ "$github_route" = proxy ]; then
     # shellcheck disable=SC2016 # the expansions are the sh's own, inside the proxy run
-    daemon=(agent-secrets "$app_proxy_write_profile" --target "$repo" --ttl 6h
+    daemon=(agent-secrets "$app_proxy_write_profile" --target "$repo" --ttl "$((21599 - $(date +%s) / 3600 % 8))s"
       --reason "${role_issue:+$role_issue: }$deployment_label runs its Legion daemon as the implement App on $repo through the airlock proxy" --
       sh -c '[ -n "${GIT_SSL_CAINFO-}" ] || { echo "the airlock run gave the daemon no GIT_SSL_CAINFO to copy to $1" >&2; exit 1; }
-grant=${GIT_SSL_CAINFO%/*} && grant=${grant##*/} && printf "%s\n" "${grant%%.*}" >"$2" &&
+grant=${GIT_SSL_CAINFO%/*} && grant=${grant##*/} && printf "%s\n" "${grant%.*}" >"$2" &&
 cp -- "$GIT_SSL_CAINFO" "$1" && shift 2 && exec "$@"' sh "$airlock_bundle" "$work/airlock-grant" "${daemon[@]}")
   fi
   # HOME, OMP_PROFILE, PATH and the caller's settings are the daemon's alone, set by its env, not
