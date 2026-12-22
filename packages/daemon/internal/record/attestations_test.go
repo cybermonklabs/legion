@@ -174,6 +174,21 @@ func TestTheBootQueuesTheAttestationsOfOpenRuns(t *testing.T) {
 		if got := queuedKeys(tx); later != 1 || !slices.Equal(got, want) {
 			t.Fatalf("a later boot, once the row had gone, queued %d rows, %v, want %v again", later, got, want)
 		}
+		_, err = tx.Exec(ctx, `delete from outbox where kind = $1`, string(OutboxKindAttestationRecord))
+		must(t, err)
+		const malformed = `{"generation":"future","task":"a","attester":"c","place":1}`
+		var unreadableID int64
+		must(t, tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, lane, attempts, next_at, last_error)
+			values ($1, $2, $3, 'record', 0, now(), '') returning id`, string(OutboxKindAttestationRecord), open.Key, malformed).Scan(&unreadableID))
+		repaired, err := records.QueueOpenAttestations(ctx, tx, open.Project)
+		if err != nil || repaired != 1 {
+			t.Fatalf("boot beside an unreadable attestation queued %d rows, %v; want one readable publication", repaired, err)
+		}
+		var kept bool
+		must(t, tx.QueryRow(ctx, `select payload = $2 and attempts = 0 and lease_until is null from outbox where id = $1`, unreadableID, malformed).Scan(&kept))
+		if !kept {
+			t.Fatalf("boot changed unreadable attestation row %d", unreadableID)
+		}
 	})
 }
 

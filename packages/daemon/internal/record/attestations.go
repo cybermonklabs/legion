@@ -428,8 +428,8 @@ func (s *Postgres) QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project
 		from task_attestations a join issues i on i.key = a.issue and i.generation = a.generation
 		where i.project = $1 and i.phase <> 'done'
 			and not exists (select 1 from outbox o where o.kind = $2 and o.issue = a.issue
-				and (o.payload->>'generation')::bigint = a.generation and o.payload->>'task' = a.task
-				and o.payload->>'attester' = a.attester and (o.payload->>'place')::int = a.position)
+				and o.payload->'generation' = to_jsonb(a.generation) and o.payload->>'task' = a.task
+				and o.payload->>'attester' = a.attester and o.payload->'place' = to_jsonb(a.position))
 		order by a.issue, a.generation, a.task, a.attester, a.position`, project, string(OutboxKindAttestationRecord))
 	if err != nil {
 		return 0, fmt.Errorf("read the attestations of %s's open runs: %w", project, err)
