@@ -8,6 +8,7 @@
 //
 // A script whose URL can carry a credential, a password or a token, gives it in FIXTUREBUCKETS_URL:
 // every user of the machine reads a process's arguments, and only its owner its environment.
+// Set FIXTUREBUCKETS_NKEY_SEED_FILE to provision a fixture server that requires an NKey.
 //
 // It is a test fixture, not a product: it refuses a server that is not on this machine's loopback,
 // and nothing deployed runs it. The operator creates a deployment's buckets with `envoy-infra
@@ -65,7 +66,16 @@ func run(args []string, stdout io.Writer) error {
 	if !local {
 		return fmt.Errorf("the URL names no server on this machine's loopback that fixturebuckets can read (127.0.0.1, localhost or ::1): a fixture provisions only its own server")
 	}
-	conn, err := nats.Connect(*url, nats.Name("fixturebuckets"))
+	options := []nats.Option{nats.Name("fixturebuckets")}
+	const seedFile = "FIXTUREBUCKETS_NKEY_SEED_FILE"
+	if file := os.Getenv(seedFile); file != "" {
+		option, err := nats.NkeyOptionFromSeed(file)
+		if err != nil {
+			return fmt.Errorf("%s must name a readable NATS user seed file", seedFile)
+		}
+		options = append(options, option)
+	}
+	conn, err := nats.Connect(*url, options...)
 	if err != nil {
 		return err
 	}
