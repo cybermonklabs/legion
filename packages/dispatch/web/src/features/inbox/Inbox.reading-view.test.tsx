@@ -2016,7 +2016,9 @@ test.each(["closed", "open"] as const)(
 
       // Once the standalone picker is closed, Escape goes straight back to the row.
       await user.keyboard("{Escape}");
-      await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
+      await waitFor(() =>
+        expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument()
+      );
       expect(address()).toBe("/");
       expect(shortRow("ask-b")).toHaveFocus();
     } finally {
