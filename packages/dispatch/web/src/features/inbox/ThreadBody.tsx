@@ -56,6 +56,7 @@ import type {
   OpenAskOwner,
   UserAgentStateInput,
 } from "../../api/types";
+import { afterComponents } from "../../components/after-components";
 import { InboxOpenTextBox } from "../../components/InboxOpenTextBox";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
@@ -173,7 +174,7 @@ function ThreadQuote({ thread }: { thread: MyReplyRow }): ReactNode {
   );
 }
 
-function ThreadTurnView({
+const ThreadTurnView = memo(function ThreadTurnView({
   first,
   threadOn,
   turn,
@@ -221,6 +222,48 @@ function ThreadTurnView({
       {turn.note}
     </div>
   );
+});
+
+/** A long fold need not mount every Markdown body in the click's task. The button changes
+ *  immediately, and each frame lets the reader see and use the thread while the fold fills. */
+const EARLIER_REPLIES_PER_FRAME = 16;
+
+function ThreadEarlierReplies({
+  folded,
+  onOpen,
+  turnView,
+}: {
+  folded: readonly ThreadTurn[];
+  /** Called as the fold opens, before its first group mounts: the thread's staged replies are
+   *  drawn first, so the fold opens over the whole thread (`useStagedReplies`). */
+  onOpen: () => void;
+  turnView: (turn: ThreadTurn) => ReactNode;
+}): ReactNode {
+  const [drawn, setDrawn] = useState<number | null>(null);
+  const total = folded.length;
+  useEffect(() => {
+    if (drawn === null || drawn >= total) return;
+    return afterComponents(() => {
+      setDrawn((current) =>
+        current === drawn ? Math.min(drawn + EARLIER_REPLIES_PER_FRAME, total) : current
+      );
+    });
+  }, [drawn, total]);
+  return (
+    <EarlierReplies
+      count={total}
+      onToggle={() => {
+        if (drawn === null) onOpen();
+        setDrawn((current) => (current === null ? 0 : null));
+      }}
+      open={drawn !== null}
+      replies={(id) => (
+        <div aria-busy={(drawn ?? 0) < total} className="space-y-2" id={id}>
+          {folded.slice(0, drawn ?? 0).map(turnView)}
+        </div>
+      )}
+    />
+  );
 }
 
 /**
@@ -267,7 +310,6 @@ function ThreadTurns({
   unread: ReadonlySet<string>;
 }): ReactNode {
   const [order] = useThreadOrder();
-  const [showEarlier, setShowEarlier] = useState(false);
   const firstUnread = useRef<HTMLDivElement>(null);
   const { composerFirst, folded, shown } = threadLayout({
     collapse: true,
@@ -339,18 +381,11 @@ function ThreadTurns({
   // The fold and what it holds are one block, drawn furthest from the newest message: under the
   // root in Oldest first, at the foot of the thread in Newest first (`thread-layout.ts`).
   const fold = (
-    <EarlierReplies
-      count={folded.length}
-      onToggle={() => {
-        finish();
-        setShowEarlier(!showEarlier);
-      }}
-      open={showEarlier}
-      replies={(id) => (
-        <div className="space-y-2" id={id}>
-          {folded.map(turnView)}
-        </div>
-      )}
+    <ThreadEarlierReplies
+      folded={folded}
+      key="earlier-replies"
+      onOpen={finish}
+      turnView={turnView}
     />
   );
   return (
@@ -583,6 +618,10 @@ function CommentThreadBody({
   const issueKey = owner?.kind === "issue" ? owner.issueKey : undefined;
   const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
   useInboxOpenResult(timing.open, comments.data, thread.thread_id);
+  const replies = useMemo(
+    () => (comments.data?.replies ?? []).map(commentTurn),
+    [comments.data?.replies]
+  );
   // A document owner waits on this thread's content before it builds its document, but for a read
   // still out past the open's target, which has nothing drawn for the build to delay; a read given
   // up is content it will never have.
@@ -601,8 +640,6 @@ function CommentThreadBody({
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
   const root = comments.data.comment;
-  const replies = (comments.data.replies ?? []).map(commentTurn);
-  const rootTurn = commentTurn(root);
   return (
     <QuotableReplyThread
       composer={
@@ -644,7 +681,7 @@ function CommentThreadBody({
       markNewest={markNewest}
       openAtFirstUnread={openAtFirstUnread}
       replies={replies}
-      root={rootTurn}
+      root={commentTurn(root)}
       sending={sending}
       thread={thread}
     />

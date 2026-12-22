@@ -10,7 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/agents/{session_id}/messages",
 	Auth:        authAny,
-	Description: "A session's targeted conversations, newest activity first: the newest fifty plus every unread one. With root, only that conversation, outside the window too; a root outside this session's conversations answers an empty list.",
+	Description: "A session's conversations, newest activity first: the newest fifty plus every unread one. Issue messages are listed only when the caller may read the issue's project. With root, only that conversation, outside the window too, under the same rule; a root outside this session's conversations, or on an issue whose project the caller may not read, answers an empty list.",
 	Handler:     (*server).listAgentMessages,
 	Successor:   successorIs(http.MethodGet, "/agents/{session_id}/messages"),
 	OAuthScopes: routeScopeSet{model.ScopePerson},

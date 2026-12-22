@@ -796,8 +796,8 @@ func TestOSSVFindConsumersSubscribesOnlyItsOwnInbox(t *testing.T) {
 
 // topologyPublish is the publish list of the topology service's grant for the stores of
 // topology.Declared(), spelled here from each row: JetStream's account info; then, for each store,
-// the info, create and update of its stream by the stream's exact name, a bucket's stream being
-// KV_<bucket>; and, after each store, for each of its declared consumers, the durable's info and
+// the info, create and update by the exact stream name, using KV_ and OBJ_ for buckets;
+// and, after each store, for each declared consumer, the durable's info and
 // create by its exact name, and the create with a filter token after the name, the subject nats.go
 // v1.55.0 sends the create of a consumer of one filter subject on (jsm.go, the create subject with
 // the filter subject).
@@ -807,12 +807,14 @@ func topologyPublish(t *testing.T) []string {
 	for _, store := range topology.Declared() {
 		var stream string
 		switch {
-		case store.Stream != nil && store.Bucket == nil:
+		case store.Stream != nil && store.Bucket == nil && store.Object == nil:
 			stream = store.Stream.Name
-		case store.Bucket != nil && store.Stream == nil:
+		case store.Bucket != nil && store.Stream == nil && store.Object == nil:
 			stream = "KV_" + store.Bucket.Bucket
+		case store.Object != nil && store.Stream == nil && store.Bucket == nil:
+			stream = "OBJ_" + store.Object.Bucket
 		default:
-			require.FailNow(t, "a row of topology.Declared() sets both or neither of Stream and Bucket", "%+v", store)
+			require.FailNow(t, "a declared row must set exactly one kind", "%+v", store)
 		}
 		require.NotEmpty(t, stream, "a row of topology.Declared() names no stream: %+v", store)
 		publish = append(publish, "$JS.API.STREAM.INFO."+stream, "$JS.API.STREAM.CREATE."+stream, "$JS.API.STREAM.UPDATE."+stream)
@@ -848,6 +850,9 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 	require.Equal(t, topologyPublish(t), grant.Publish, "Topology() publish")
 	require.Contains(t, grant.Publish, "$JS.API.STREAM.UPDATE.KV_envoy_listener", "the walk of the table reached no bucket")
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.dispatch-ci-revisions.>", "the walk of the table reached no consumer")
+	require.Contains(t, grant.Publish, "$JS.API.STREAM.CREATE.OBJ_envoy_intake_bodies")
+	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-github.>")
+	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack.>")
 	require.Equal(t, []string{"_INBOX_envoy._topology.>"}, grant.Subscribe, "Topology() subscribe")
 	require.Empty(t, grant.PublishDeny, "Topology() publish deny")
 	require.Empty(t, grant.SubscribeDeny, "Topology() subscribe deny")
@@ -868,6 +873,9 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 		"$JS.API.STREAM.PURGE.*",
 		"$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.other",
 		"$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.other.>",
+		"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.other",
+		"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.other.>",
+		"$JS.API.CONSUMER.CREATE.OBJ_envoy_intake_bodies.>",
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>",
 		"$JS.API.CONSUMER.DELETE.>",
 		"$JS.API.CONSUMER.MSG.NEXT.>",

@@ -229,6 +229,8 @@ function refreshAfter(
     } else {
       void readAfterOwnEdit(client, comments, request.edit.id);
     }
+    // A thread is read by its root too (the Inbox's thread), so a reply refreshes that read, sent
+    // from there or from anywhere else: a comment thread's, or an issue message conversation's.
     if (request.replyTo !== null) {
       keys.push(
         request.replyTo.parentKind === "message" && owner.kind === "issue"

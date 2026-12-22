@@ -13,8 +13,7 @@ import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
-import { installInboxApiMocks } from "./inbox-fixture";
-import { mockMissingCommentReads } from "./inbox-page-fixture";
+import { installInboxApiMocks, mockCommentThreadReads } from "./inbox-fixture";
 import { ThreadPane } from "./ThreadPane";
 import { ThreadTitle } from "./ThreadTitle";
 
@@ -40,10 +39,11 @@ let getComment: Mock<typeof api.getComment>;
 
 beforeEach(() => {
   getArtifact = spyOn(api, "getArtifact").mockRejectedValue(new Error("no document is read"));
+  // The thread's own body reads its issue and the root comment.
   getIssue = spyOn(api, "getIssue").mockResolvedValue({
     closed_at: null,
   } as unknown as IssueDetails);
-  getComment = mockMissingCommentReads();
+  getComment = mockCommentThreadReads([]);
 });
 
 afterEach(() => {

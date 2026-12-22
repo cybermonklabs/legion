@@ -46,6 +46,7 @@ import {
   installInboxApiMocks,
   issueAsk,
   mockAskReads,
+  mockCommentThreadReads,
   secretRequest,
   selectWords,
 } from "./inbox-fixture";
@@ -55,7 +56,6 @@ import {
   holdThreadsRead,
   inboxIssue,
   mockIssueReads,
-  mockMissingCommentReads,
   movableReadingPaneWidth,
   narrowIssueOf,
   renderInbox,
@@ -548,9 +548,8 @@ function rootComment(id: string, issueKey: string): Comment {
 
 /** Serves three threads, the ones the bar's Dismiss cases list, with every Dismiss write held
  *  until `restore`, so no read the landed press asks for draws the dismissed thread again. Where
- *  `roots` says so, the issue's comments hold each thread's root, so an opened thread draws its
- *  reply box in the view's scroller, the next stop after the scroller itself; else they hold none,
- *  and the view draws no control after its scroller. */
+ *  `roots` says so, each thread's root exists, so an opened thread draws its reply box in the
+ *  view's scroller, the next stop after the scroller itself. Otherwise its root is missing. */
 function serveThreads(roots = false): { restore: () => Promise<void> } {
   const threads = ["c1", "c2", "c3"].map((id) => replyRow(id));
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
@@ -562,10 +561,11 @@ function serveThreads(roots = false): { restore: () => Promise<void> } {
     total: threads.length,
   });
   const getIssue = mockIssueReads();
-  const getComment = spyOn(api, "getComment").mockImplementation(async (id) => {
-    if (!roots) throw new ApiError(404, { code: "NOT_FOUND", error: "no comment seeded" });
-    return { comment: rootComment(id, "CORE-1"), replies: [] };
-  });
+  const getComment = mockCommentThreadReads(
+    roots
+      ? threads.map((thread) => ({ comment: rootComment(thread.thread_id, "CORE-1"), replies: [] }))
+      : []
+  );
   const settle = Promise.withResolvers<{ dismissed: number }>();
   answerInboxDismisses().mockReturnValue(settle.promise);
   return {
@@ -1132,7 +1132,7 @@ function serveHeldDismiss() {
     read(page.state === "inbox" ? inbox : [])
   );
   const getIssue = mockIssueReads();
-  const getComment = mockMissingCommentReads();
+  const getComment = mockCommentThreadReads([]);
   const answer = Promise.withResolvers<{ dismissed: number }>();
   answerInboxDismisses().mockImplementation(async (body) => {
     const taken = await answer.promise;
@@ -2656,7 +2656,7 @@ test("below 1280 px a reload onto a thread row whose read lands after the asks' 
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
-  const getComment = mockMissingCommentReads();
+  const getComment = mockCommentThreadReads([]);
   const threads = holdThreadsRead();
   // The history a reload keeps: the entry the open pushed over the list's own names the thread.
   const { unmount } = renderInbox([
@@ -3475,7 +3475,7 @@ function serveOpenedRows(): () => void {
       rows: [replyRow("c1"), plannerAgentRow()],
       total: 2,
     }),
-    mockMissingCommentReads(),
+    mockCommentThreadReads([]),
     // An Agent row's pane reads its session's messages and the live sessions.
     spyOn(api, "listAgentMessages").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([]),

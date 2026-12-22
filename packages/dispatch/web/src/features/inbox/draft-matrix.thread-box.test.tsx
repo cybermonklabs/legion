@@ -88,6 +88,7 @@ import type {
   Agent,
   Artifact,
   Comment,
+  CommentRead,
   IssueDetails,
   Message,
   MessageRead,
@@ -99,7 +100,7 @@ import type { CreateEditor } from "../doc/editor";
 import { specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow } from "../threads/replies-fixture";
-import { installInboxApiMocks } from "./inbox-fixture";
+import { installInboxApiMocks, mockCommentThreadReads } from "./inbox-fixture";
 import { threadSendKey } from "./ThreadBody";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -138,6 +139,11 @@ function rootComment(id: string, issueKey: string): Comment {
     turn: null,
   };
 }
+
+const commentThreads: readonly CommentRead[] = [
+  { comment: rootComment("comment-1", "CORE-1"), replies: [] },
+  { comment: rootComment("comment-9", "CORE-2"), replies: [] },
+];
 
 function commentRow(overrides: Partial<MyReplyThreadRow>): MyReplyThreadRow {
   return {
@@ -292,14 +298,9 @@ interface Column {
 /** A query client signed in as the reader, holding the two comment threads' roots. */
 function commentsClient(): QueryClient {
   const client = signedInAsReader(newQueryClient());
-  client.setQueryData(["comment", "comment-1"], {
-    comment: rootComment("comment-1", "CORE-1"),
-    replies: [],
-  });
-  client.setQueryData(["comment", "comment-9"], {
-    comment: rootComment("comment-9", "CORE-2"),
-    replies: [],
-  });
+  for (const thread of commentThreads) {
+    client.setQueryData(["comment", thread.comment.id], thread);
+  }
   return client;
 }
 
@@ -334,12 +335,8 @@ async function openColumn(
     }),
     // The column reads one field of the issue: whether it is closed.
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
-    // A newer answer is fetched by invalidating every read, the comments too, which a box drawn
-    // after it reads again.
-    spyOn(api, "getComment").mockImplementation(async (id) => ({
-      comment: rootComment(id, id === "comment-1" ? "CORE-1" : "CORE-2"),
-      replies: [],
-    })),
+    // The tests invalidate the cache after writes, so the thread read must answer again.
+    mockCommentThreadReads(commentThreads),
     spyOn(api, "listAgents").mockResolvedValue([planner]),
     spyOn(api, "listAgentStates").mockImplementation(statesOf([planner])),
   ];

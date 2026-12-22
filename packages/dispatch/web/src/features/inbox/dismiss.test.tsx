@@ -40,8 +40,7 @@ import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { AS_OF, renderInbox, seedInbox, threadsRead } from "./dismiss-fixture";
 import { answerEntry, answersPage, dismissedAskThread } from "./done-fixture";
-import { issueAsk } from "./inbox-fixture";
-import { mockMissingCommentReads } from "./inbox-page-fixture";
+import { issueAsk, mockCommentThreadReads } from "./inbox-fixture";
 import { type InboxListRow, rowId } from "./list-row";
 import {
   dismissesThread,
@@ -86,7 +85,7 @@ function seeded(
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
     },
   });
-  restores.push(mockMissingCommentReads());
+  restores.push(mockCommentThreadReads([]));
   return seedInbox(client, rows, asks, restores, answers);
 }
 

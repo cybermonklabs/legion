@@ -1,4 +1,5 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { focusLost, scrollToNearest } from "../../components/focus-place";
 import type { LandingTarget } from "../../components/SelectionBar";
@@ -173,13 +174,16 @@ export interface PaneSelection {
    *  history entry `open` pushed where the entry says it did, else to the address with no
    *  `?item=`. The list then hands the focus to the row the reader left, scrolled into view. */
   close: () => void;
-  /** The row the column or the reading view is showing, by its `rowId`, or undefined while it
-   *  shows none. */
+  /** The row selected by the reader, whether or not its pane has drawn. */
   id: string | undefined;
-  /** Minted anew at every change of `id`, pressed or not, so a result selected again (A, then B,
-   *  then A) has its text holders built again, tagged for this selection
-   *  (`InboxOpenGenerationContext`). */
+  /** The row the column or reading view has committed to drawing. */
+  paneId: string | undefined;
+  /** Minted anew at every change of `paneId`, so a result drawn again (A, then B, then A) has its
+   *  text holders built again, tagged for this open (`InboxOpenGenerationContext`), and a key that
+   *  only moves the highlight builds nothing in the pane still drawn. */
   generation: string;
+  /** Selects the row now; the address follows the reading pane. */
+  selectByKey: (id: string) => void;
   /** The reader's own pick of a row, by a click or Enter: from the column's width it is
    *  `select`; below it, it opens the row's reading view in place of the list as a new history
    *  entry, so the browser's Back returns to the list as the view's own Inbox control does. */
@@ -194,7 +198,7 @@ export interface PaneSelection {
   /** Returns the destination's `rowId` in display order: `1` moves down and `-1` moves up.
    *  If the selected row is gone, step from its last place. If that place is unknown, choose
    *  the first row when moving down or the last when moving up. No destination returns undefined. */
-  neighbour: (delta: 1 | -1) => string | undefined;
+  neighbour: (delta: 1 | -1, from?: string) => string | undefined;
   /** The selected row's own element, or null while the list holds none. */
   selectedRow: () => HTMLElement | null;
   /**
@@ -284,7 +288,14 @@ export function usePaneSelection({
   const go = useAddressNavigate();
   const historyEntry = useHistoryEntry();
   const entry = inboxEntryState(historyEntry.state);
-  const [selectedId, setSelectedId] = useState<string | undefined>(undefined);
+  const [picked, setPicked] = useState<{ id: string | undefined; entry?: string }>({
+    id: undefined,
+  });
+  const stepOnEntry = picked.entry === historyEntry.key;
+  const abandonedStep = picked.entry !== undefined && !stepOnEntry;
+  const selectedId = abandonedStep ? filter.item : picked.id;
+  const setSelectedId = (id: string | undefined) =>
+    setPicked((current) => (current.entry === undefined && current.id === id ? current : { id }));
   const selectedNow = useRef<string | undefined>(undefined);
   selectedNow.current = selectedId;
   /** The `?item=` this list has already answered: without it, writing the selection to the
@@ -339,6 +350,14 @@ export function usePaneSelection({
     revealNext.current = true;
     setSelectedId(id);
     selectedNow.current = id;
+    writeAddress(id, mode);
+  };
+  const selectByKey = (id: string) => {
+    revealNext.current = true;
+    selectedNow.current = id;
+    setPicked({ entry: historyEntry.key, id });
+  };
+  const writeAddress = (id: string | undefined, mode: SelectMode = "replace") => {
     shownItem.current = id;
     const written: InboxEntryState =
       mode === "push"
@@ -384,9 +403,9 @@ export function usePaneSelection({
     }
   };
 
-  const neighbour = (delta: 1 | -1): string | undefined => {
+  const neighbour = (delta: 1 | -1, from = selectedId): string | undefined => {
     const visible = presented.current;
-    const at = visible.findIndex((placed) => rowId(placed.row) === selectedId);
+    const at = visible.findIndex((placed) => rowId(placed.row) === from);
     if (at !== -1) {
       const next = visible[at + delta];
       return next === undefined ? undefined : rowId(next.row);
@@ -424,10 +443,45 @@ export function usePaneSelection({
    *  the selection. Below it, a row the column picked by itself is no row the reader opened:
    *  nothing is drawn for it, not even for the one commit before `settleReadingView` clears it. */
   const openId = columns || entry.inboxDefaultPick !== true ? selectedId : undefined;
-  const [generation, setGeneration] = useState(() => ({ count: 0, id: openId }));
-  if (generation.id !== openId) {
-    setGeneration({ count: generation.count + 1, id: openId });
+  const shownPane = useRef<string | undefined>(undefined);
+  const paneId = columns && stepOnEntry ? shownPane.current : openId;
+  const [generation, setGeneration] = useState(() => ({ count: 0, id: paneId }));
+  if (generation.id !== paneId) {
+    setGeneration({ count: generation.count + 1, id: paneId });
   }
+  useLayoutEffect(() => {
+    shownPane.current = paneId;
+  }, [paneId]);
+  useLayoutEffect(() => {
+    if (!columns || !stepOnEntry || selectedId === paneId) return;
+    // The highlight already committed. Land its pane without waiting behind background renders.
+    const promote = () => {
+      flushSync(() => {
+        setPicked((current) => (current === picked ? { id: current.id } : current));
+      });
+    };
+    const scheduler = (
+      window as Window & {
+        scheduler?: {
+          postTask(
+            task: () => void,
+            options: { priority: "user-blocking"; signal: AbortSignal }
+          ): Promise<void>;
+        };
+      }
+    ).scheduler;
+    if (scheduler === undefined) {
+      const timer = window.setTimeout(promote, 0);
+      return () => window.clearTimeout(timer);
+    }
+    const cancellation = new AbortController();
+    void scheduler
+      .postTask(promote, { priority: "user-blocking", signal: cancellation.signal })
+      .catch((error: unknown) => {
+        if (!cancellation.signal.aborted) reportError(error);
+      });
+    return () => cancellation.abort();
+  }, [columns, paneId, picked, selectedId, stepOnEntry]);
   /** Whether the bar's hand-off acts on the row shown rather than on the row holding the focus:
    *  beside the column, and below it while a reading view is open. */
   const onShownRow = (): boolean => pane && (columns || openId !== undefined);
@@ -676,7 +730,7 @@ export function usePaneSelection({
    */
   const paneRow = (listed: InboxListRow | undefined): InboxListRow | undefined => {
     const subject = paneSubject.current;
-    if (!pane || openId === undefined) {
+    if (!pane || paneId === undefined) {
       paneSubject.current = undefined;
       return undefined;
     }
@@ -684,20 +738,20 @@ export function usePaneSelection({
       paneSubject.current = { kept: false, keptForWriting: false, row: listed, writing: false };
       return listed;
     }
-    if (subject === undefined || rowId(subject.row) !== openId) {
+    if (subject === undefined || rowId(subject.row) !== paneId) {
       paneSubject.current = undefined;
       return undefined;
     }
     const writing =
-      !ownSendLanded(openId) &&
+      !ownSendLanded(paneId) &&
       (subject.writing ||
-        (subject.row.kind === "ask" && answerDraft(openId) !== "") ||
+        (subject.row.kind === "ask" && answerDraft(paneId) !== "") ||
         ((subject.row.kind === "thread" || subject.row.kind === "answered") &&
-          !leftByReader(openId) &&
+          !leftByReader(paneId) &&
           replyUnderWay(subject.row)));
-    const keptForWriting = writing || (!leftByReader(openId) && changeUnderWay(subject.row));
+    const keptForWriting = writing || (!leftByReader(paneId) && changeUnderWay(subject.row));
     const kept = ownSendHeld(subject.row) || keptForWriting;
-    const row = candidates.find((candidate) => rowId(candidate) === openId) ?? subject.row;
+    const row = candidates.find((candidate) => rowId(candidate) === paneId) ?? subject.row;
     paneSubject.current = kept ? { kept: true, keptForWriting, row, writing } : undefined;
     return kept ? row : undefined;
   };
@@ -723,7 +777,7 @@ export function usePaneSelection({
         };
       }
     }
-    return paneRow(visible.find(({ row }) => rowId(row) === selectedId)?.row);
+    return paneRow(visible.find(({ row }) => rowId(row) === paneId)?.row);
   };
 
   /** Where the selection goes once the row it is on has left the bands: where a press of the
@@ -794,7 +848,9 @@ export function usePaneSelection({
       return;
     }
     if (shown(visible, selectedId)) {
-      if (selectedId !== filter.item) select(selectedId);
+      if (selectedId !== filter.item && (!stepOnEntry || paneId === selectedId)) {
+        writeAddress(selectedId);
+      }
       return;
     }
     // A row kept for the reader's writing or send keeps its selection too.
@@ -888,6 +944,8 @@ export function usePaneSelection({
   // whatever in the column held the focus; the next row's column is then drawn in the same task,
   // and the Inbox hands the focus to the new column's own focus stop in that commit (`Inbox.tsx`).
   useLayoutEffect(() => {
+    // Returning to this entry later must read its address, not resurrect an unfinished step.
+    if (abandonedStep) setSelectedId(selectedId);
     if (!pane || !rowsReady) {
       return;
     }
@@ -920,16 +978,16 @@ export function usePaneSelection({
     revealNext.current = true;
     const handed = selectedByHandOff.current;
     selectedByHandOff.current = undefined;
-    if (!columns || selectedId === undefined || selectedId === handed) {
+    if (!columns || paneId === undefined || paneId === handed) {
       return;
     }
     if (reveal) {
-      const row = selectedRow();
+      const row = rowElement(paneId);
       if (row !== null) {
         scrollToNearest(row);
       } else {
         let cancelled = false;
-        const abandon = drawUndrawnRow(selectedId, (drawn) => {
+        const abandon = drawUndrawnRow(paneId, (drawn) => {
           queueMicrotask(() => {
             if (!cancelled && drawn.isConnected) scrollToNearest(drawn);
           });
@@ -940,7 +998,7 @@ export function usePaneSelection({
         };
       }
     }
-  }, [columns, drawUndrawnRow, selectedId, selectedRow]);
+  }, [columns, drawUndrawnRow, paneId, rowElement]);
 
   // Below the column's width, the commit that closes a row's reading view brings the list back
   // at that row: it takes the focus, so the keys walk on from it, and is scrolled to the middle
@@ -978,6 +1036,7 @@ export function usePaneSelection({
     dismissFromBar,
     generation: String(generation.count),
     id: openId,
+    paneId,
     neighbour,
     nextAfterSelected,
     open: (id) => select(id, columns ? "replace" : "push"),
@@ -985,6 +1044,7 @@ export function usePaneSelection({
     keptForWriting: () => paneSubject.current?.keptForWriting === true,
     // Below the column's width, nothing selected is the way back to the list.
     select: (id) => (id === undefined && !columns ? leaveView() : select(id)),
+    selectByKey,
     selectedNow,
     selectedRow,
     settleBarSnooze,

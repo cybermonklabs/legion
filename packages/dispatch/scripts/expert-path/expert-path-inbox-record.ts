@@ -323,7 +323,7 @@ export function readInboxRecord(
   for (const line of lowerBoundLines(report)) {
     const prefix = `${line.split(":")[0]}:`;
     const stated = lines.filter((each) => each.startsWith(prefix));
-    // A format 6 record can lack the line: its verdict lines carry the decision.
+    // A format 7 record can lack the line: its verdict lines carry the decision.
     if (stated.length > 1 || (stated.length === 1 && stated[0] !== line))
       fail("Inbox open lower bounds and view changes disagree with their joint event evidence.");
   }
