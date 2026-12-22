@@ -24290,6 +24290,114 @@ describe("envoy OMP extension", () => {
     return { boot, heartbeats, parent, parentFile };
   }
 
+  test("task subagent topics reach only their subscribers and close on unsubscribe and shutdown", async () => {
+    const fixture = transcriptFixture();
+    const removed: string[] = [];
+    globalThis.fetch = standInFetch(async (input, init) => {
+      if (new URL(input.toString()).pathname === "/v1/interests/unsubscribe") {
+        removed.push(...JSON.parse(init?.body?.toString() ?? "{}").topics);
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    const host = await subagentProcess("subagent-topics", "ses_parent", fixture.transcript);
+    const child = await host.boot(
+      "ses_child",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+    );
+    try {
+      const childOnly = "notifications.team.child";
+      const shared = "notifications.team.shared";
+      const currentName = "notifications.github.acme.current.pr.42.checks";
+      const formerName = "notifications.github.acme.former.pr.42.checks";
+      const tool = async (target: typeof child, name: string, topics: string[]) => {
+        const action = target.tools.find((entry) => entry.name === `envoy_${name}`);
+        if (action === undefined) throw new Error(`tool not registered: ${name}`);
+        const result = await action.execute("", { topics }, undefined, undefined, target.context);
+        expect(result.details.registrationError).toBeUndefined();
+        expect(result.isError).toBeFalsy();
+      };
+      const publish = async (subject: string, label: string, seq: number, forParent = false) => {
+        const relay = natsState.controls.get("notifications.envoy.deliver.ses_parent");
+        if (relay === undefined) throw new Error("parent has no relay");
+        const ack = `_INBOX.${label}.${seq}`;
+        relay.push(
+          JSON.stringify({
+            event_id: label,
+            source: "github",
+            source_event_id: label,
+            topic: subject,
+            dedupe_key: `github.${label}`,
+            issued_at: 1,
+            payload_summary: label,
+            trace_id: `trace-${label}`,
+          }),
+          ack,
+          {
+            [RelayHeader.subject]: subject,
+            [RelayHeader.streamSeq]: String(seq),
+            [RelayHeader.streamID]: TEST_STREAM_ID,
+            [RelayHeader.delivered]: "1",
+            [RelayHeader.storedAt]: new Date().toISOString(),
+          }
+        );
+        if (forParent) {
+          const delivery = await until(`${label} handed to parent`, () =>
+            host.parent.deliveries.find(({ content }) => content.includes(label))
+          );
+          const { options: _options, ...record } = delivery;
+          await host.parent.handlers.get("message_end")?.(
+            { message: { role: "custom", ...record } },
+            host.parent.context
+          );
+        }
+        await until(`${label} settled`, () =>
+          natsState.published.some(
+            ({ subject: reply, data }) => reply === ack && new TextDecoder().decode(data) === "done"
+          )
+        );
+      };
+      await tool(host.parent, "subscribe", [shared, currentName]);
+      await tool(child, "subscribe", [childOnly, `${shared}.>`, formerName]);
+      expect(natsState.controls.has(childOnly)).toBe(true);
+      await publish(childOnly, "child-only-delivery", 1);
+      await publish(shared, "shared-delivery", 2, true);
+      expect(child.messages.join("\n")).toContain("child-only-delivery");
+      expect(child.messages.join("\n")).toContain("shared-delivery");
+      expect(host.parent.messages.join("\n")).not.toContain("child-only-delivery");
+      expect(host.parent.messages.join("\n")).toContain("shared-delivery");
+
+      // A GitHub repository rename publishes copies of its event under both names.
+      // Each conversation gets just the one that matches its own subscription.
+      await publish(currentName, "renamed-repo-check", 3, true);
+      await publish(formerName, "renamed-repo-check", 4);
+      await publish(formerName, "renamed-repo-check", 5);
+      expect(
+        child.messages.filter((message) => message.includes("renamed-repo-check"))
+      ).toHaveLength(1);
+      expect(
+        host.parent.messages.filter((message) => message.includes("renamed-repo-check"))
+      ).toHaveLength(1);
+
+      await tool(child, "unsubscribe", [`${shared}.>`]);
+      expect(removed).toContain(`${shared}.>`);
+      expect(removed).not.toContain(shared);
+      await publish(shared, "parent-only-delivery", 6, true);
+      expect(child.messages.join("\n")).not.toContain("parent-only-delivery");
+      expect(host.parent.messages.join("\n")).toContain("parent-only-delivery");
+      expect(natsState.controls.has(shared)).toBe(true);
+
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      expect(removed).toContain(childOnly);
+      await publish(childOnly, "late-child-delivery", 7);
+      expect(child.messages.join("\n")).not.toContain("late-child-delivery");
+      expect(host.parent.messages.join("\n")).not.toContain("late-child-delivery");
+    } finally {
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      fixture.remove();
+    }
+  });
+
   test("a task subagent's sends name the parent as their source session", async () => {
     const fixture = transcriptFixture();
     try {

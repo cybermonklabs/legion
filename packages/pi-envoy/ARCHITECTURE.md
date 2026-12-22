@@ -29,8 +29,10 @@ claude-envoy is the same design for Claude Code.
 
 - A `task` subagent registers no session, since it would heartbeat a row for the life of its parent's process.
   Its reply address is its parent's, found among the sessions each top-level instance publishes (`src/envoy-session.ts`), and never an unrelated session's.
+  The parent registers the union of its own and its subagents' topics on its relay and uses each frame's stored subject to route it to the conversations that follow it.
+  Subagent interests are not restored as the parent's on resume.
 
-- A Legion controller is told every event delivered to it; a person's Dispatch message is first checked against Dispatch's stored copy.
+- A Legion controller is told every event delivered to its conversation; a person's Dispatch message is first checked against Dispatch's stored copy.
 
 - The bundle loads on our pinned fork and on upstream Oh My Pi, each of which refuses a whole extension for one statically imported name its module lacks, and upstream also for a dynamically imported `@oh-my-pi/pi-tui/` subpath it does not serve.
   So the message renderer returns rows drawn at a width, the one form both hosts take, and imports nothing from `@oh-my-pi/pi-tui` statically; the pack check (`scripts/pack-check.sh`) holds the packed bundle to what upstream serves (`scripts/host-exports.json`), and the `*-omp` suites load the extension in the fork `.omp-pin` names.

@@ -277,7 +277,8 @@ export interface TaskHandle {
   readonly unregisterTopics: (
     sessionID: string,
     topics: readonly string[],
-    warnings: { readonly failed: string; readonly busUnanswered: string }
+    warnings: { readonly failed: string; readonly busUnanswered: string },
+    exactTopics?: boolean
   ) => Promise<boolean>;
 
   // — the inbound connection —

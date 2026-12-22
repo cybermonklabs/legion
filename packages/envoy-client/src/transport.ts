@@ -668,6 +668,8 @@ export function newClientInstanceID(): string {
 export type UnsubscribeInput = {
   readonly sessionID: string;
   readonly topics: readonly string[];
+  /** The caller already expanded the topics and removed entries another subscriber still uses. */
+  readonly exactTopics?: boolean;
   /**
    * The client instance handing these interests back: the same id its registration carries
    * ({@link SubscribeInput.clientInstanceID}). The listener frees only the role claims that
@@ -1638,7 +1640,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       "/v1/interests/unsubscribe",
       {
         session_id: input.sessionID,
-        topics: expandSubscriptionTopics(input.topics),
+        topics: input.exactTopics ? input.topics : expandSubscriptionTopics(input.topics),
         // The process handing the interests back, omitted when the caller names none so an
         // older listener sees an unchanged body. The listener frees the role claims naming
         // this process and no others, and forces none.
