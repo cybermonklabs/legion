@@ -2818,6 +2818,11 @@
       "test": "TestLean_ReportRuleSettle_settlesRule_iff"
     },
     {
+      "name": "Workflow.settleMovesTo_iff",
+      "module": "Cores.Workflow.ReportRuleSettle",
+      "test": "TestLean_ReportRuleSettle_settleMovesTo_iff"
+    },
+    {
       "name": "Workflow.SettleDetermined.settle_moves_determines",
       "module": "Cores.Workflow.SettleDetermined",
       "test": "TestLean_SettleDetermined_settle_moves_determines"
@@ -7686,6 +7691,11 @@
       "name": "Workflow.ProgressReport.settle_preserves",
       "module": "Cores.Workflow.ProgressAttestPass",
       "test": "TestLean_ProgressReport_settle_preserves"
+    },
+    {
+      "name": "Workflow.ProgressReport.settle_keeps_of",
+      "module": "Cores.Workflow.ProgressAttestPass",
+      "test": "TestLean_ProgressReport_settle_keeps_of"
     },
     {
       "name": "Workflow.ProgressReport.settleAttestations_keeps_of",
