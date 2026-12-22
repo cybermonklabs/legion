@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"slices"
@@ -634,12 +635,12 @@ func (c *apiClient) goalBazelEvidence(ctx context.Context, repo string, run work
 	if found.WorkflowRun.ID != run.ID || run.HeadSHA == "" || found.WorkflowRun.HeadSHA != run.HeadSHA {
 		return nil, fmt.Errorf("artifact %s belongs to run %d at head %q, not run %d at head %q", found.Name, found.WorkflowRun.ID, found.WorkflowRun.HeadSHA, run.ID, run.HeadSHA)
 	}
-	reader, err := c.bazelBEP(ctx, repo, *found)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = reader.Close() }()
-	file, err := mergebot.FailedTargetsFromBEP(reader)
+	var file *mergebot.FailedTargetsFile
+	err = c.visitBazelBEP(ctx, repo, *found, func(reader io.Reader) error {
+		var err error
+		file, err = mergebot.FailedTargetsFromBEP(reader)
+		return err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("%s/%s: %w", found.Name, mergebot.BazelBEPFile, err)
 	}

@@ -8,7 +8,6 @@ go_library(
         "flaky_record.go",
         "flaky_record_decode.go",
         "land_writes.go",
-        "main_bep.go",
         "open_pull_requests.go",
         "reads.go",
         "removal_event.go",

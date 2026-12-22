@@ -35,6 +35,8 @@ Both help forms accept `-h` and exit successfully without reading an API.
   Missing, incomplete or replaced evidence gives UNKNOWN. Each Bazel invocation must name
   a remote cache and enable `--remote_upload_local_results`. Disabled cache reads or test-result
   reuse fail the check. The record keeps only the cache endpoint's scheme and host.
+  The checker downloads each archive to a temporary file that it unlinks at once, and reads
+  only the evidence entry. An archive over 2 GiB is UNKNOWN.
   Without `--sha`, it finds the staging whose push names the run.
 - `required-set` checks that ruleset 12331919 is active and that it matches the jobs in
   `.github/workflows/ci.yaml` on `main`.

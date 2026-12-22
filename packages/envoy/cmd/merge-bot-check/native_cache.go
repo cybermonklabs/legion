@@ -116,53 +116,63 @@ func openBEPEntry(a artifact, file *zip.File, limit uint64) (io.ReadCloser, erro
 	return reader, nil
 }
 
-func (c *apiClient) bazelBEP(ctx context.Context, repo string, a artifact) (io.ReadCloser, error) {
-	archive, err := c.artifactArchive(ctx, repo, a)
+func readBEPEntry(a artifact, file *zip.File, limit uint64, read func(io.Reader) error) error {
+	reader, err := openBEPEntry(a, file, limit)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var bep *zip.File
-	for _, file := range archive.File {
-		if file.Name != mergebot.BazelBEPFile {
-			continue
+	defer func() { _ = reader.Close() }()
+	return read(reader)
+}
+
+func (c *apiClient) visitBazelBEP(ctx context.Context, repo string, a artifact, read func(io.Reader) error) error {
+	return c.artifactArchive(ctx, repo, a, func(archive *zip.Reader) error {
+		var bep *zip.File
+		for _, file := range archive.File {
+			if file.Name != mergebot.BazelBEPFile {
+				continue
+			}
+			if bep != nil {
+				return fmt.Errorf("artifact %s has duplicate %s", a.Name, file.Name)
+			}
+			bep = file
 		}
-		if bep != nil {
-			return nil, fmt.Errorf("artifact %s has duplicate %s", a.Name, file.Name)
+		if bep == nil {
+			return fmt.Errorf("artifact %s lacks %s", a.Name, mergebot.BazelBEPFile)
 		}
-		bep = file
-	}
-	if bep == nil {
-		return nil, fmt.Errorf("artifact %s lacks %s", a.Name, mergebot.BazelBEPFile)
-	}
-	return openBEPEntry(a, bep, mergebot.BazelBEPMaxBytes)
+		return readBEPEntry(a, bep, mergebot.BazelBEPMaxBytes, read)
+	})
 }
 
 func (c *apiClient) cacheEvidence(ctx context.Context, repo string, a artifact) (stagingCache, error) {
 	evidence := stagingCache{Identity: cacheIdentity{RunID: a.WorkflowRun.ID, HeadSHA: a.WorkflowRun.HeadSHA}}
-	var reader io.ReadCloser
+	read := func(r io.Reader) error {
+		invocation, err := decodeCacheInvocation(r)
+		if err == nil {
+			evidence.Invocations = []cacheInvocation{invocation}
+		}
+		return err
+	}
 	var err error
 	if a.Name == mergebot.BazelBEPArtifact {
-		reader, err = c.bazelBEP(ctx, repo, a)
+		err = c.visitBazelBEP(ctx, repo, a, read)
 	} else {
-		reader, evidence.EmptyPart, err = c.legBEP(ctx, repo, a)
+		err = c.artifactArchive(ctx, repo, a, func(archive *zip.Reader) error {
+			bep, empty, err := legBEP(archive, a)
+			evidence.EmptyPart = empty
+			if err != nil || empty {
+				return err
+			}
+			return readBEPEntry(a, bep, inputLimit, read)
+		})
 	}
-	if err != nil || reader == nil {
-		return evidence, err
-	}
-	defer func() { _ = reader.Close() }()
-	invocation, err := decodeCacheInvocation(reader)
 	if err != nil {
 		return evidence, fmt.Errorf("artifact %s: %w", a.Name, err)
 	}
-	evidence.Invocations = []cacheInvocation{invocation}
 	return evidence, nil
 }
 
-func (c *apiClient) legBEP(ctx context.Context, repo string, a artifact) (io.ReadCloser, bool, error) {
-	archive, err := c.artifactArchive(ctx, repo, a)
-	if err != nil {
-		return nil, false, err
-	}
+func legBEP(archive *zip.Reader, a artifact) (*zip.File, bool, error) {
 	var bep *zip.File
 	empty := false
 	for _, file := range archive.File {
@@ -184,8 +194,7 @@ func (c *apiClient) legBEP(ctx context.Context, repo string, a artifact) (io.Rea
 	case empty:
 		return nil, false, fmt.Errorf("artifact %s holds both ordinary/bep.json and empty-part", a.Name)
 	}
-	reader, err := openBEPEntry(a, bep, inputLimit)
-	return reader, false, err
+	return bep, false, nil
 }
 
 func checkNativeCache(name string, invocations []cacheInvocation, out *result) {
