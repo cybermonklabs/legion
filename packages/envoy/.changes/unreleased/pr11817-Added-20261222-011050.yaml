@@ -2,6 +2,7 @@ kind: Added
 body: |-
   Legion's daemon can transfer management of an existing Dispatch workflow, with or without moving its parent. Dispatch requires the current architects' acknowledgement, leaves running role holders in place, and records the transfer even when the parent stays the same. The previous architect loses the right to move the work or set its unstarted children to todo.
   A takeover retains the issue's resolved repository when it moves under a parent with a different repository.
+  A later parent move follows the new parent's authority, and resending a recorded takeover after its request key expires does not transfer the work again.
 time: 2026-12-22T01:10:50Z
 custom:
   Issue: pr11817

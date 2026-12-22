@@ -15,7 +15,8 @@ func TestIssueManagersMigrationLeavesExistingIssuesUnmanaged(t *testing.T) {
 	if _, err := st.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('MGR', 'Management', 'alice@example.test');
 		insert into issues (key, project_key, number, title, created_by, rank)
-		values ('MGR-1', 'MGR', 1, 'Original issue', '{"kind":"user","id":"alice"}', 'U');
+		values ('MGR-1', 'MGR', 1, 'Original issue', '{"kind":"user","id":"alice"}', 'U'),
+		       ('MGR-3', 'MGR', 3, 'A different parent', '{"kind":"user","id":"alice"}', 'V');
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -36,5 +37,20 @@ func TestIssueManagersMigrationLeavesExistingIssuesUnmanaged(t *testing.T) {
 	}
 	if _, err := st.Pool.Exec(ctx, insert, "MGR-1", operation); err != nil {
 		t.Fatalf("record a manager for an existing issue: %v", err)
+	}
+	for _, parent := range []*string{new("MGR-3"), nil} {
+		if _, err := st.Pool.Exec(ctx, `update issues set parent_key = $2 where key = $1`, "MGR-1", parent); err != nil {
+			t.Fatal(err)
+		}
+		var got *string
+		var revision int
+		var recordedOperation string
+		if err := st.Pool.QueryRow(ctx, `select authority_parent, revision, operation::text from issue_managers
+			where issue_key = $1`, "MGR-1").Scan(&got, &revision, &recordedOperation); err != nil {
+			t.Fatal(err)
+		}
+		if (got == nil) != (parent == nil) || (parent != nil && *got != *parent) || revision != 1 || recordedOperation != operation {
+			t.Fatalf("a parent write changed the wrong management fields: parent=%v revision=%d operation=%s", got, revision, recordedOperation)
+		}
 	}
 }

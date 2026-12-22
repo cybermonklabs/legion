@@ -223,7 +223,7 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 				path = strings.ReplaceAll(path, "{kind}", arm)
 			}
 			probe := func(failing bool) *http.Request {
-				if !failing && isIssueTakeInRoute(route) {
+				if !failing && isIssueTransferRoute(route) {
 					return daemon.presenting(t, route.Method, path, daemonToken, map[string]any{})
 				}
 				request := httptest.NewRequest(route.Method, path, strings.NewReader(routeProbeBody(route)))
@@ -250,7 +250,7 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 				t.Run("control", func(t *testing.T) {
 					want := int32(1)
 					switch {
-					case len(route.OAuthScopes) > 0 || isIssueTakeInRoute(route):
+					case len(route.OAuthScopes) > 0 || isIssueTransferRoute(route):
 						want = 0
 					case documentPathOf(route) != projectPathNone:
 						want = 0

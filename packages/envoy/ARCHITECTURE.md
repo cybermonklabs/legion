@@ -44,6 +44,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A Legion takeover transfers Dispatch status and move authority through a separate authority chain so a workflow can keep its parent link and running workers.
   It locks both chains before deciding the transfer, and commits the management revisions and receipt with any parent move.
+  Its own route prevents a server without takeover support from applying it as a take-in.
+  A later parent move updates the authority link in the same transaction without discarding the takeover's revision.
 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 

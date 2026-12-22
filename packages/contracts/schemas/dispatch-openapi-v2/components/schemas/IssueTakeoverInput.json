@@ -1,0 +1,48 @@
+{
+  "properties": {
+    "acknowledged": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "block_id": {
+      "type": "string"
+    },
+    "expected_revision": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "include_children": {
+      "type": "boolean"
+    },
+    "operation": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "parent": {
+      "anyOf": [
+        {
+          "description": "an issue key, such as CORE-123",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "session": {
+      "type": "string"
+    },
+    "tree": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "tree",
+    "session",
+    "operation",
+    "expected_revision"
+  ],
+  "type": "object"
+}

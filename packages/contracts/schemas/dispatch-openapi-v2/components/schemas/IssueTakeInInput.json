@@ -1,11 +1,5 @@
 {
   "properties": {
-    "acknowledged": {
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
-    },
     "block_id": {
       "type": "string"
     },
@@ -20,20 +14,8 @@
         }
       ]
     },
-    "expected_revision": {
-      "minimum": 0,
-      "type": "integer"
-    },
     "include_children": {
       "type": "boolean"
-    },
-    "kind": {
-      "default": "take_in",
-      "enum": [
-        "take_in",
-        "takeover"
-      ],
-      "type": "string"
     },
     "operation": {
       "format": "uuid",
@@ -58,6 +40,7 @@
     }
   },
   "required": [
+    "parent",
     "expected_parent",
     "tree",
     "session",
