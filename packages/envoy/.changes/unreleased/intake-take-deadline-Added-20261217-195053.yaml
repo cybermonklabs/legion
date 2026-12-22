@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `DISPATCH_TEST_INTAKE_TAKE_DEADLINE` ends each try of a test process's delivery and Legion state
+  intakes to take their durables at an RFC 3339 moment, or never with `none`: the read and take of
+  the durable's hold, instead of 5 seconds after the try's start, and the step a take-over runs
+  before it changes the durable, instead of 3 seconds after its start. It is test-only: it needs
+  `DISPATCH_TEST_HOOKS=1`, and a deployment never sets it, so a deployment keeps those bounds. The
+  step before a take-over now runs its bound on the hold's clock, the real clock in a deployment.
+time: 2026-12-17T19:50:53Z
+custom:
+    Issue: intake-take-deadline
