@@ -12,10 +12,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type undeliveredEvent struct {
@@ -312,7 +312,7 @@ func undeliveredMessage(window undeliveredWindow) string {
 	units := 0
 	for _, note := range window.notes {
 		line := undeliveredNoteLine(note)
-		size := itemblocks.Units16(line)
+		size := text.Units16(line)
 		if last := len(lists) - 1; last < 0 || len(lists[last]) == undeliveredMessageListItems || units+size > undeliveredMessageListUnits {
 			lists, units = append(lists, nil), 0
 		}
@@ -345,7 +345,7 @@ func undeliveredMessage(window undeliveredWindow) string {
 func undeliveredNoteLine(note undeliveredNote) string {
 	var line strings.Builder
 	fmt.Fprintf(&line, "- event %d (%s)", note.eventID, note.eventType)
-	long := itemblocks.Units16(note.itemRef) > undeliveredReferenceUnits
+	long := text.Units16(note.itemRef) > undeliveredReferenceUnits
 	switch {
 	case long && note.documentID != "":
 		fmt.Fprintf(&line, ", on the document with id %s (its reference is %d characters long, too long to write here)",
