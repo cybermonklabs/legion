@@ -54,6 +54,8 @@
  *     `write` and `hostHandoffComplete` for a slash Send, which has no native row. `commandRuns`
  *     counts each queue call of the slash Send's text, since Codex runs a queued line as typed
  *     input; a card of the Send is counted and answered at once, and handed to no queue.
+ *   - The events Codex's orders take are its driver's declaration in the shared table
+ *     (`ORDER_DRIVERS`), which holds no `unsaved-write`, so this driver has no `unsavedWrite`.
  *
  * Every timer the host arms runs on Bun's fake clock, which no order moves.
  */

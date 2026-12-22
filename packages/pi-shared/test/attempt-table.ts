@@ -1621,7 +1621,8 @@ export const SOURCE_ATTEMPT_CELLS: readonly AttemptCell[] = sourceRows.map(
 );
 
 /**
- * Occurrence bounds for one attempt, not impossibility claims. Outside-bound
+ * Occurrence bounds every host's orders share, not impossibility claims; each host's driver
+ * declares the bounds of the events an order repeats (`ORDER_DRIVERS`). Outside-bound
  * schedules remain covered by the hosts' separate pair/repetition tests.
  * Settlement is a deterministic continuation, not another enumerated order.
  * The person's one retry opens a second attempt of the same message to the same session, as an
@@ -1638,14 +1639,11 @@ export const SOURCE_ATTEMPT_CELLS: readonly AttemptCell[] = sourceRows.map(
  */
 export const ORDER_BOUNDS = {
   initialFrames: 1,
-  redeliveriesPerGeneration: [1, 1],
-  recoveryPassesPerGeneration: [1, 2],
   stops: 1,
   restarts: 1,
   nativeWriteGates: 1,
   commandStarts: 1,
   commandResults: 1,
-  handoffCompletionsPerGeneration: [1, 1],
   commitsPerRequest: 1,
   answersPerRequest: 1,
   relayAckDelivery: "held-at-broker-through-prefix",
@@ -1656,6 +1654,7 @@ export const ORDER_BOUNDS = {
   retryRequests: "answered-at-arrival",
   agentReplies: 1,
 } as const;
+/** Every event of an order. Each host's orders take only the events its driver declares. */
 export const ORDER_EVENTS = [
   "frame",
   "redeliver",
@@ -1677,6 +1676,118 @@ export const ORDER_EVENTS = [
   "agent-reply",
 ] as const satisfies readonly AttemptEvent[];
 export type OrderEvent = (typeof ORDER_EVENTS)[number];
+/**
+ * What one host's order driver drives: the events the enumeration offers its orders, and the
+ * bounds of the events an order repeats (`nextOrderSteps`). Each driver lists its own events, so
+ * an event or a bound one driver gains leaves every other host's orders as they are, while the
+ * transitions stay one reference model for every host. An event a driver lists whose host has no
+ * entry point for it, as Codex's Stop, stays a causal exclusion (`IMPOSSIBLE_ORDERS`), which
+ * counts each step it refuses.
+ */
+export interface OrderDriver<Mode extends AttemptHandoffMode = AttemptHandoffMode> {
+  readonly events: readonly OrderEvent[];
+  readonly redeliveriesPerGeneration: readonly [number, number];
+  readonly recoveryPassesPerGeneration: readonly [number, number];
+  readonly handoffCompletionsPerGeneration: readonly [number, number];
+  /**
+   * The modes whose orders take `unsaved-write`: a write the process's death interrupts before
+   * the plugin saves it, the generation's restart and its native write together. A mode takes it
+   * only where the restored process reads the write back from the host's own transcript, by the
+   * Send's own row, before any Stop. A bound, not an impossibility claim. A mode its driver does
+   * not list takes none, so a new mode takes none until its driver adds it here.
+   */
+  readonly unsavedWriteModes: readonly Mode[];
+}
+export const ORDER_DRIVERS = {
+  claude: {
+    events: [
+      "frame",
+      "redeliver",
+      "pass",
+      "restart",
+      "stop",
+      "stop-answer",
+      "write",
+      "unsaved-write",
+      "handoff-complete",
+      "command-start",
+      "command-result",
+      "accept",
+      "answer",
+      "recover",
+      "reply",
+      "reply-answer",
+      "retry",
+      "agent-reply",
+    ],
+    redeliveriesPerGeneration: [1, 1],
+    recoveryPassesPerGeneration: [1, 2],
+    handoffCompletionsPerGeneration: [1, 1],
+    // The guarded bridge writes the Send's row under the attempt's exact UUID
+    // (`inboxAttemptUUID`), which proves that attempt's write alone. A terminal prompt's row
+    // carries Claude Code's own uuid and no tag, so nothing restored reads that write back from
+    // the transcript, only from the turn file's link of a row held before the mod's answer, which
+    // a death before its save loses too (`restartAttempt`).
+    unsavedWriteModes: ["bridge"],
+  },
+  codex: {
+    events: [
+      "frame",
+      "redeliver",
+      "pass",
+      "restart",
+      "stop",
+      "stop-answer",
+      "write",
+      "handoff-complete",
+      "command-start",
+      "command-result",
+      "accept",
+      "answer",
+      "recover",
+      "reply",
+      "reply-answer",
+      "retry",
+      "agent-reply",
+    ],
+    redeliveriesPerGeneration: [1, 1],
+    recoveryPassesPerGeneration: [1, 2],
+    handoffCompletionsPerGeneration: [1, 1],
+    // Codex reads its marked row back by a rule of its own (`hostWrote`,
+    // `packages/claude-envoy/src/codex/`), not by the Send's own row before any Stop, so its
+    // events hold no `unsaved-write` either.
+    unsavedWriteModes: [],
+  },
+  pi: {
+    events: [
+      "frame",
+      "redeliver",
+      "pass",
+      "restart",
+      "stop",
+      "stop-answer",
+      "write",
+      "unsaved-write",
+      "handoff-complete",
+      "command-start",
+      "command-result",
+      "accept",
+      "answer",
+      "recover",
+      "reply",
+      "reply-answer",
+      "retry",
+      "agent-reply",
+    ],
+    redeliveriesPerGeneration: [1, 1],
+    recoveryPassesPerGeneration: [1, 2],
+    handoffCompletionsPerGeneration: [1, 1],
+    // Oh My Pi tags the message with its message id.
+    unsavedWriteModes: ["not-applicable"],
+  },
+} as const satisfies {
+  readonly [Host in AttemptHost]: OrderDriver<(typeof HOST_HANDOFF_MODES)[Host][number]>;
+};
 export type OrderGeneration = 0 | 1;
 export type OrderRequestRoute = "accept" | "recover" | "written" | "reply";
 /** A request identity names its sender and route ordinal, never the current process. */
@@ -2549,40 +2660,34 @@ export interface OrderChoices {
   readonly steps: readonly OrderStep[];
   readonly excluded: readonly RejectedStep[];
 }
-/** All in-bound next controls. Bounds are separate from causal exclusions. */
+/**
+ * All in-bound next controls: the events the variant's host driver declares, within its bounds
+ * (`ORDER_DRIVERS`). Bounds are separate from causal exclusions.
+ */
 export function nextOrderSteps(state: OrderModelState, variant: OrderVariant): OrderChoices {
   if (!state.framed)
     return { steps: [{ event: "frame", generation: 0, occurrence: 1 }], excluded: [] };
+  const driver: OrderDriver = ORDER_DRIVERS[variant.host];
   const generation = state.generation;
   const candidates: OrderStep[] = [];
   if (generation === 0) candidates.push({ event: "restart", generation, occurrence: 1 });
   if (
-    state.redeliveries[generation] < ORDER_BOUNDS.redeliveriesPerGeneration[generation] &&
+    state.redeliveries[generation] < driver.redeliveriesPerGeneration[generation] &&
     !state.relayAckCommitted
   )
     candidates.push({ event: "redeliver", generation, occurrence: 1 });
-  if (state.passes[generation] < ORDER_BOUNDS.recoveryPassesPerGeneration[generation])
+  if (state.passes[generation] < driver.recoveryPassesPerGeneration[generation])
     candidates.push({ event: "pass", generation, occurrence: state.passes[generation] + 1 });
   for (const event of ["stop", "write", "command-start", "command-result"] as const) {
     if ((state.used & gateBits[event]) === 0) candidates.push({ event, generation, occurrence: 1 });
   }
-  // A write the process's death interrupts before the plugin saves it is the generation's restart
-  // and its native write together. It is enumerated where the restored process reads the write
-  // back from the host's own transcript, by the Send's own row, before any Stop: Claude Code's
-  // guarded bridge writes that row under the attempt's exact UUID (`inboxAttemptUUID`), which
-  // proves that attempt's write alone, and Oh My Pi tags the message with its message id. A bound,
-  // not an impossibility claim: a Claude Code terminal prompt's row carries Claude Code's own uuid
-  // and no tag, so nothing restored reads that write back from the transcript, only from the turn
-  // file's link of a row held before the mod's answer, which a death before its save loses too
-  // (`restartAttempt`), and Codex reads its marked row by a rule of its own (`hostWrote`,
-  // `packages/claude-envoy/src/codex/`).
   if (
     generation === 0 &&
     (state.used & gateBits.write) === 0 &&
-    (variant.host === "pi" || (variant.host === "claude" && variant.mode === "bridge"))
+    driver.unsavedWriteModes.includes(variant.mode)
   )
     candidates.push({ event: "unsaved-write", generation, occurrence: 1 });
-  if (state.handoffs[generation] < 1)
+  if (state.handoffs[generation] < driver.handoffCompletionsPerGeneration[generation])
     candidates.push({ event: "handoff-complete", generation, occurrence: 1 });
   if (state.stopAnswerPending && state.stopGeneration === generation)
     candidates.push({ event: "stop-answer", generation, occurrence: 1 });
@@ -2618,6 +2723,7 @@ export function nextOrderSteps(state: OrderModelState, variant: OrderVariant): O
   const steps: OrderStep[] = [];
   const excluded: RejectedStep[] = [];
   for (const step of candidates) {
+    if (!driver.events.includes(step.event)) continue;
     const rule = IMPOSSIBLE_ORDERS.find(
       (rule) =>
         rule.hosts.includes(variant.host) &&
