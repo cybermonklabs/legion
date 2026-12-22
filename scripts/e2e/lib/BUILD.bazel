@@ -14,6 +14,7 @@ load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 # the committed entries, so the copy holds it (API_GENERATED).
 bun_test(
     name = "bun_test",
+    size = "medium",
     timeout = "moderate",
     srcs = glob(
         ["**/*.test.ts"],
@@ -26,6 +27,9 @@ bun_test(
     bun_args = [
         "--path-ignore-patterns=scripts/e2e/lib/unread-proc.test.ts",
         "--path-ignore-patterns=scripts/e2e/lib/worker-tar.test.ts",
+        # Bun starts files without a measurement first. To refresh the schedule, run the same
+        # Bun command with --update-timings. The estimates do not select or skip any file.
+        "--timings=scripts/e2e/lib/bun-test-timings.json",
     ],
     data = glob(
         ["**"],
@@ -36,10 +40,13 @@ bun_test(
         # Tests of shfmt fetch failure and daemon-go-job's NATS release fetch serve fixtures
         # from file:// URLs; they run the real fetch helper without reaching the network.
         "//.github/scripts:fetch_ci_tool",
+        "//.github/scripts:go_build_tags.py",
+        "//.github/scripts:go_name_lists.py",
         # daemon-go-job.test.ts reads the Postgres service's command, ci.yaml's service and
         # //bazel/postgres:server_pg_stat's arguments, and its fixture checkout copies the last.
         "//.github/scripts:postgres-service-settings.sh",
         "//:.github/workflows/ci.yaml",
+        "//bazel:bazel_patterns.py",
         "//bazel/postgres:all_files",
         "//docs/site:reads_scripts_e2e_lib",
         "//packages/contracts:api_documents",
@@ -240,6 +247,16 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
+filegroup(
+    name = "callout_helpers",
+    srcs = [
+        "codex-host.sh",
+        "held-port.py",
+        "host-tools.sh",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
 # These helpers must be in the Envoy script harnesses' runfiles: dev-stack.sh and
 # card-questions.sh use held-port.py, dev-stack.sh and project-secrets-check.sh source host-tools.sh,
 # and card-questions.sh sources port-file.sh.
@@ -272,6 +289,14 @@ filegroup(
     visibility = ["//scripts/search-measure:__pkg__"],
 )
 
+exports_files(
+    [
+        "go-tests-passed.sh",
+        "print-log.sh",
+    ],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
 # Files the tests of other packages read, each named in the data of that test.
 exports_files(
     [
@@ -287,7 +312,11 @@ exports_files(
 )
 
 exports_files(
-    ["daemon-go-job-run.sh"],
+    [
+        "daemon-go-job-envoy.py",
+        "daemon-go-job-run.sh",
+        "daemon-go-skip-report.jq",
+    ],
     visibility = ["//.github/scripts:__pkg__"],
 )
 
