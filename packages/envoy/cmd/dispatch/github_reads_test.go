@@ -187,7 +187,10 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	if answer.status != http.StatusOK || !answer.OK {
 		t.Fatalf("/healthz with every GitHub read failed = %d %s, want 200 with ok true", answer.status, answer.body)
 	}
-	lines := process.logLines(`"msg":"dispatch architecture: scheduled source"`, `"repo":"acme/arch"`)
+	lines := testwait.Until(t, "Dispatch to log the scheduled architecture source as JSON", func() ([]string, bool) {
+		lines := process.logLines(`"msg":"dispatch architecture: scheduled source"`, `"repo":"acme/arch"`)
+		return lines, slices.ContainsFunc(lines, func(line string) bool { return json.Valid([]byte(line)) })
+	})
 	var scheduled struct {
 		PassAt   time.Time `json:"pass_at"`
 		Project  string    `json:"project"`
