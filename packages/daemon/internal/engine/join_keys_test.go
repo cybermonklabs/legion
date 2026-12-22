@@ -126,3 +126,41 @@ func TestNestedJoinedTaskUsesOriginalHeldKeys(t *testing.T) {
 		t.Fatalf("nested join on an originally held key: %v; want its write committed", err)
 	}
 }
+
+// Leaving the transaction for a worker does not release the enclosing task's keys.
+func TestAWorkerSubmitInsideAJoinedTaskIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"direct", "joined"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			st := storeRig(t, "")
+			e := newEngine(t, engine.Config{Pool: st.PG()})
+			key := engine.Tree("A")
+			var nested error
+			fromWorker := func(ctx context.Context) {
+				bounded, cancel := context.WithTimeout(pg.ForConcurrentWorker(ctx), 2*time.Second)
+				defer cancel()
+				_, nested = e.Submit(bounded, task("from a worker", func(context.Context) error { return nil }, key))
+			}
+			_, err := e.Submit(context.Background(), engine.Task{Name: "outer", Keys: []engine.Key{key}, Root: engine.RootOf(key),
+				Open: engine.Write(st.PG(), func(ctx context.Context, _ pg.Tx, _ engine.Turn) (engine.Outcome, error) {
+					if name == "direct" {
+						fromWorker(ctx)
+						return engine.Outcome{}, nil
+					}
+					_, err := e.Submit(ctx, engine.Task{Name: "joined", Keys: []engine.Key{key}, Root: engine.RootOf(key),
+						Open: engine.Write(st.PG(), func(ctx context.Context, _ pg.Tx, _ engine.Turn) (engine.Outcome, error) {
+							fromWorker(ctx)
+							return engine.Outcome{}, nil
+						})})
+					return engine.Outcome{}, err
+				})})
+			if err != nil {
+				t.Fatalf("the outer task: %v", err)
+			}
+			if !errors.Is(nested, engine.ErrSelfWait) {
+				t.Fatalf("worker Submit on the held key returned %v, want ErrSelfWait", nested)
+			}
+		})
+	}
+}

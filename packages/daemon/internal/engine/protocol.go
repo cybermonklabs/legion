@@ -37,15 +37,17 @@ const maxBeforeNextHooks = 64
 type taskScope struct {
 	// engine is the engine that runs the task: nil under Alone.
 	engine *Engine
-	// run is the task's place in the scheduler: nil for a task that joined a transaction or runs
-	// under Alone, which holds no key of its own.
-	run     *run
-	name    string
-	keys    []Key
-	held    []Key
-	fact    *FactMark
-	route   func(ctx context.Context, tx pg.Tx) ([]Key, error)
-	message int64
+	// run is the task's slot in the scheduler, nil for a join or a task run by Alone.
+	run *run
+	// outermost is the queued task whose commit releases the keys this task runs under.
+	// It is this scope for a queued task and nil for a standalone Alone task.
+	outermost *taskScope
+	name      string
+	keys      []Key
+	held      []Key
+	fact      *FactMark
+	route     func(ctx context.Context, tx pg.Tx) ([]Key, error)
+	message   int64
 
 	mu              sync.Mutex
 	bodyRan         bool
@@ -65,7 +67,16 @@ func scopeOf(ctx context.Context) *taskScope {
 }
 
 func newScope(e *Engine, r *run, t *Task, keys []Key) *taskScope {
-	return &taskScope{engine: e, run: r, name: t.Name, keys: keys, held: keys, fact: t.Fact, route: t.Route, message: t.message}
+	s := &taskScope{engine: e, run: r, name: t.Name, keys: keys, held: keys, fact: t.Fact, route: t.Route, message: t.message}
+	if r != nil {
+		s.outermost = s
+	}
+	return s
+}
+
+// holdsKeys reports whether the queued task whose keys this scope uses still holds them.
+func (s *taskScope) holdsKeys() bool {
+	return s != nil && s.outermost != nil && !s.outermost.engine.isReleased(s.outermost.run)
 }
 
 func (s *taskScope) result(err error) (Done, error) {
@@ -95,6 +106,7 @@ func runJoined(ctx context.Context, e *Engine, t *Task, keys []Key) (Done, error
 	}
 	scope := newScope(e, nil, t, keys)
 	scope.held = outer.held
+	scope.outermost = outer.outermost
 	return scope.result(t.Open(withScope(ctx, scope)))
 }
 
@@ -121,7 +133,7 @@ func (a alone) Submit(ctx context.Context, t Task) (Done, error) {
 		if pg.CommitScoped(ctx) {
 			done, err = runJoined(ctx, nil, &t, keys)
 		} else {
-			scope := &taskScope{name: t.Name, keys: keys, held: keys, fact: t.Fact, route: t.Route}
+			scope := newScope(nil, nil, &t, keys)
 			done, err = scope.result(t.Open(withScope(pg.InClass(ctx, pg.ClassFacts), scope)))
 		}
 		var moved *RerouteError
@@ -264,15 +276,18 @@ func Write(p *pg.Pool, fn func(ctx context.Context, tx pg.Tx, turn Turn) (Outcom
 	}
 }
 
-// OnCommitBeforeNext registers fn before the task's key-release hook. The transaction layer
-// discards it if its savepoint rolls back. A joined task uses an ordinary commit hook, as it
-// holds no key of its own. A commit whose outcome is unknown can run fn late; fn must be safe to
+// OnCommitBeforeNext registers fn before the queued task's key-release hook, including for joins.
+// The transaction layer discards it if its savepoint rolls back. With no queued task it is an
+// ordinary commit hook. A commit whose outcome is unknown can run fn late; fn must be safe to
 // run late and must not wait or perform I/O.
 func OnCommitBeforeNext(ctx context.Context, fn func()) {
 	s := scopeOf(ctx)
-	if s != nil && s.run != nil {
+	if s != nil {
+		s = s.outermost
+	}
+	if s != nil {
 		s.mu.Lock()
-		registered := s.bodyRan && !s.engine.isReleased(s.run)
+		registered := s.bodyRan && s.holdsKeys()
 		if registered {
 			if s.beforeNextCount >= maxBeforeNextHooks {
 				s.mu.Unlock()

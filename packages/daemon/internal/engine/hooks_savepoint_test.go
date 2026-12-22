@@ -7,9 +7,11 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/engine"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A joined task whose savepoint rolls back must not retain a before-next hook in the outer task.
@@ -94,12 +96,37 @@ func TestBeforeNextHooksFollowSavepointRollback(t *testing.T) {
 func TestBeforeNextHookOfCommittedJoinedTaskRunsAfterOuterCommit(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, "")
-	e := newEngine(t, engine.Config{Pool: st.PG()})
+	e := newEngine(t, engine.Config{Pool: st.PG(), Workers: 2})
 	key := engine.Tree("A")
 	var ran atomic.Bool
-	_, err := e.Submit(context.Background(), engine.Task{Name: "outer", Keys: []engine.Key{key}, Root: engine.TreeRoot("A"),
-		Open: engine.Write(st.PG(), func(ctx context.Context, _ pg.Tx, _ engine.Turn) (engine.Outcome, error) {
-			_, innerErr := e.Submit(ctx, engine.Task{Name: "inner", Keys: []engine.Key{key}, Root: engine.TreeRoot("A"),
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	nextOpened := make(chan bool, 1)
+	nextDone := make(chan error, 1)
+	var sawHook bool
+	_, err := e.Submit(ctx, engine.Task{Name: "outer", Keys: []engine.Key{key}, Root: engine.TreeRoot("A"),
+		Open: engine.Write(st.PG(), func(txCtx context.Context, _ pg.Tx, _ engine.Turn) (engine.Outcome, error) {
+			go func() {
+				_, err := e.Submit(ctx, task("next", func(context.Context) error {
+					nextOpened <- ran.Load()
+					return nil
+				}, key))
+				nextDone <- err
+			}()
+			testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "the next task waits on the key", func() bool {
+				return e.Series().QueuedTasks == 2
+			})
+			// Hold the ordinary hook list until the scheduler admits the next task.
+			pg.OnCommit(txCtx, func() {
+				timer := time.NewTimer(5 * time.Second)
+				defer timer.Stop()
+				select {
+				case sawHook = <-nextOpened:
+				case <-timer.C:
+					t.Error("the queued task did not open after release")
+				}
+			})
+			_, innerErr := e.Submit(txCtx, engine.Task{Name: "inner", Keys: []engine.Key{key}, Root: engine.TreeRoot("A"),
 				Open: engine.Write(st.PG(), func(ctx context.Context, _ pg.Tx, _ engine.Turn) (engine.Outcome, error) {
 					engine.OnCommitBeforeNext(ctx, func() { ran.Store(true) })
 					return engine.Outcome{}, nil
@@ -114,6 +141,12 @@ func TestBeforeNextHookOfCommittedJoinedTaskRunsAfterOuterCommit(t *testing.T) {
 		})})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the next task's result", nextDone); err != nil {
+		t.Fatal(err)
+	}
+	if !sawHook {
+		t.Error("the next task opened before the joined task's before-next hook ran")
 	}
 	if !ran.Load() {
 		t.Fatal("the committed joined task's hook did not run")

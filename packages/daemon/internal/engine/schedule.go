@@ -172,7 +172,7 @@ func (e *Engine) submit(ctx context.Context, t Task) (Done, error) {
 	if pg.CommitScoped(ctx) {
 		return runJoined(ctx, e, &t, keys)
 	}
-	if outer := scopeOf(ctx); outer != nil && outer.engine != nil && outer.run != nil && !outer.engine.isReleased(outer.run) {
+	if outer := scopeOf(ctx); outer.holdsKeys() {
 		return Done{}, fmt.Errorf("%w: %q inside %q on %v", ErrSelfWait, t.Name, outer.name, keys)
 	}
 	select {
