@@ -234,10 +234,11 @@ type Task struct {
 	DepartingPull MergeEntryPull
 	// TakenMerge is the task's witness that its work is on main (onMain), and not a record that its
 	// merge step ran: the pull request whose merge the task took at its merge, or its own pull request
-	// whose merge to main GitHub made earlier, observed while the task stood outside its merge place
-	// (earlyOwnMerge) or ending its held completion as work on main (applyOnMain). It names no head
-	// and never lets the task take another merge; the first witness stays, since the record keeps one
-	// per task (keepWitness).
+	// whose merge to main GitHub made before the take: observed while the task stood outside its merge
+	// place (earlyOwnMerge), ending its held completion as work on main (applyOnMain), or selected for
+	// a take a link of the issue's set holds (tell_close_holds), which still comes once the hold
+	// clears. It names no head and never lets the task take another merge; the first witness stays,
+	// since the record keeps one per task (keepWitness).
 	TakenMerge PullRequestKey
 	// MergeNoticePhase is the phase the event task stood at before the implementing gate, as the
 	// record holds it (the engine's TaskScope.at()). Only the words of the early merge notice read it.

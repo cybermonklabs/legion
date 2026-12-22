@@ -218,7 +218,7 @@ func onMainByOwnPullRequest(t Task) bool {
 
 // takenOwnMerge says whether t holds a witness that its work is on main (TakenMerge names a pull
 // request, by a repository and a positive number): the merge it took, or the merge to main of its own
-// pull request observed before its merge (keepWitness). It is S5's witness that the task's work is on
+// pull request before its take (keepWitness). It is S5's witness that the task's work is on
 // main after its branch ranks another row (INFRA-3570).
 func takenOwnMerge(t Task) bool {
 	return t.TakenMerge.Repo != "" && t.TakenMerge.Number > 0

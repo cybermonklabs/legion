@@ -64,7 +64,9 @@ func openRunAt(s State, task string, place int64, role string) (OpenRun, bool) {
 
 // standAtMerge decides, for the task at ti standing at its merge step, the merge its run selected:
 // takeStanding where takesMergeAtMove; else, where CloseHeld holds the close of a selected merge to
-// main, tell_close_holds has the runner tell the owner what holds it.
+// main, tell_close_holds has the runner tell the owner what holds it, and the task keeps that merge
+// as its witness that its work is on main (keepWitness) without taking it, so no move back returns
+// it while the hold stands (R7, R12); the take still comes once the hold clears.
 func (st *stepping) standAtMerge(ti int, step LineStep) {
 	t := st.s.Tasks[ti]
 	merge := selectedPull(t)
@@ -73,6 +75,7 @@ func (st *stepping) standAtMerge(ti int, step LineStep) {
 		st.takeStanding(ti, step)
 	case st.s.CloseHeld && merge.mergedToMain():
 		st.emit(Effect{Kind: EffectTellCloseHolds, Merge: merge.Key})
+		st.keepWitness(ti, merge.Key)
 	}
 }
 
