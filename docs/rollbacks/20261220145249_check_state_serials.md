@@ -1,4 +1,4 @@
-20261220145249_check_state_serials, 20261220145250_phase_verdict_gone and 20261220145251_phase_return_to make the release whose testing move follows Dispatch's check states.
+20261220145249_check_state_serials, 20261220145250_phase_verdict_gone, 20261220145251_phase_return_to and 20261222042725_task_attestation_pending make the release whose testing move follows Dispatch's check states.
 
 ## Rolling back the release whose testing move follows Dispatch's check states
 
@@ -21,8 +21,10 @@ If the rest reads but its state word is unknown, the daemon neither applies the 
 The catch-up reads the event again at each boot, so deploy a daemon that reads a new state word before the Dispatch that publishes it.
 
 **At the rollback**, stop every daemon of the database.
-Run the ways back in the headers of the three migrations, newest first, in their place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs), before the earlier image starts.
-The way back of `20261220145250_phase_verdict_gone` reopens each completed tester whose own task still runs at that tester's step, or whose issue without plan rows stands in `testing`, so the earlier release prompts that tester again; every other row keeps its handoff.
+Run the ways back in the headers of the four migrations, newest first, in their place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs), before the earlier image starts.
+The way back of `20261222042725_task_attestation_pending` deletes each pending attestation: the evidence of a tester's report on an attesting step that the check states have not decided yet, which the earlier release cannot read.
+Those reports are the ones the way back of `20261220145250_phase_verdict_gone` reopens, so each of their testers tests again under the earlier release, and its completion attests anew.
+The way back of `20261220145250_phase_verdict_gone` reopens each completed tester whose own task still runs at that tester's step or is held there, or whose issue without plan rows stands in `testing`, so the earlier release prompts that tester again, a held one once its hold is released; every other row keeps its handoff.
 A tester whose task waits at that step for its attestation or for a verifying is left as it is: the check states decided its report, and the task's gate opens only for a completed row.
 The way back also raises the entry of each reopened tester's open run above every entry the issue's tester holds, so the earlier release sends that tester its start again, and its retest at the same head with the same verdict takes a completion key that was never spent instead of being answered `HANDOFF_ALREADY_RECORDED`.
 It takes the testing move's keys off each queued notice and gives a deployment step's `step_verdict` back as that release's `verdict`.

@@ -244,6 +244,8 @@ func (p *StoredPlan) ReadStands(task PlanTask, evidence []Attestation) bool {
 
 // Attestation is the independent evidence of one step about one implementation input. "read"
 // is a reviewer's completed read, not an approval. Only the round's approval changes it to pass.
+// "" is pending: the evidence of a tester's report whose test record carries a check states
+// serial, which the states decide; no reader counts it as pass or fail.
 // A new entry or join attempt supersedes that step's earlier report, not another input's report.
 type Attestation struct {
 	Issue      string
@@ -334,8 +336,11 @@ func (s *Postgres) SetJoinedHeads(ctx context.Context, tx pgx.Tx, issue string, 
 	return nil
 }
 
+// PutAttestation writes one attestation into task_attestations, replacing the row of its key only
+// with an attempt and entry not below the row's. The decision of a pending row is written at the
+// same attempt and entry, so it replaces that row.
 func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation) error {
-	if a.SourceHead == "" || a.ReadHead == "" || a.Position < 1 || (a.Verdict != "pass" && a.Verdict != "fail" && a.Verdict != "read") {
+	if a.SourceHead == "" || a.ReadHead == "" || a.Position < 1 || (a.Verdict != "pass" && a.Verdict != "fail" && a.Verdict != "read" && a.Verdict != "") {
 		return fmt.Errorf("record attestation of task %s by %s: missing head, step or verdict", a.Task, a.Attester)
 	}
 	_, err := tx.Exec(ctx, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report)
