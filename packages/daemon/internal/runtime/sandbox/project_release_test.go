@@ -407,7 +407,7 @@ func TestAProjectReleaseDeletionOfTheControllerIsAnIntendedEnd(t *testing.T) {
 	g := newRig(t, []k8sruntime.Object{
 		cacheObject(t, cacheRepo, "uid-cache", modeRunning, ""),
 		sandboxObject(t, probeSandboxName, "uid-probe", modeRunning, map[string]string{labelProject: testProject, labelProbe: "image"}),
-	}, withWaitsToTheDeadline())
+	})
 	g.spawn(controllerSpec(t))
 	g.eventually("the pods of the controller, the repository cache and the image probe", func() bool {
 		return g.pod(controller) != nil && g.pod(cache) != nil && g.pod(probeSandboxName) != nil

@@ -422,6 +422,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		record.OutboxKindCloseWaitPublish:         {{"the write of an issue's close wait onto its document", record.CloseWaitPublish{}, false}},
 		record.OutboxKindStepRecord:               {{"a step record's write", record.StepRecord{}, false}},
 		record.OutboxKindPlanRecord:               {{"a plan record's write", record.PlanRecord{}, false}},
+		record.OutboxKindAttestationRecord:        {{"a verdict written to Dispatch", record.AttestationRecord{}, false}},
 		record.OutboxKindIssueSuspend:             {{"a closed issue's pod deleted", record.IssueSuspend{}, false}},
 		record.OutboxKindLingerClose:              {{"a linger's close", record.LingerClose{}, false}},
 		record.OutboxKindWorkspaceRemove:          {{"a workspace's removal", record.WorkspaceRemove{}, false}},
