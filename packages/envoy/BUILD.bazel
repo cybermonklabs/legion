@@ -605,13 +605,6 @@ tree_files(
     visibility = ["//packages/envoy/testwait:__pkg__"],
 )
 
-# keep
-sh_binary(
-    name = "gofmt_command",
-    srcs = ["//bazel/go:gofmt-check.sh"],
-    visibility = ["//packages/envoy:__subpackages__"],
-)
-
 # Every Bazel package in the Envoy directory, including infra, checks its Go files independently.
 # keep
 test_suite(

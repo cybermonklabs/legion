@@ -220,6 +220,8 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   A Go test that type-checks source needs no go command for the types of what that source imports: it names a `go_export_data` instead (below).
 
 - `gofmt` declares `//bazel/tools:gofmt`, built from the source of the SDK `go.work` selects (`bazel/go/sdk_command.bzl`), which a formatting check runs in place of the runner's gofmt.
+  Formatting tests for Envoy, the daemon, tools, `scripts/e2e/lib` and the Pi Legion skill scenarios read one Bazel package's Go files, including `_test.go` and Go fixtures that are not in a separate Bazel package.
+  For example, `bazel test //tools/bazelci/bep:gofmt_test` checks the build event protocol package without reading the other tools packages.
 
 - `playwright_chromium` declares Playwright's Chromium for the Playwright of `bun.lock`, as `playwright install chromium` lays it out: Chrome for Testing, which `chromium.executablePath()` names, its headless shell, which Playwright launches for a headless page, and ffmpeg, which records a page's video, each at the revision that Playwright names.
   The module extension in `bazel/chromium.bzl` pins both Chromium archives and ffmpeg by SHA-256.

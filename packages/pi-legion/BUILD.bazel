@@ -639,21 +639,6 @@ exports_files(
     visibility = ["//packages/envoy/internal/textcheck:__pkg__"],
 )
 
-# Job test-arm64: the gofmt check of the skill-scenario rig's standalone Go files, which belong to
-# no module (daemon-pane.go and its testdata test run through an overlay in packages/daemon,
-# dispatch-blocks*.go through one in packages/envoy, and label-features.go with go run): gofmt -l
-# over the files of data, every *.go file under scripts/skill-scenarios, one a change adds in a
-# subdirectory too, failing when it lists one (.github/scripts/gofmt-check.sh). In the sandbox,
-# where the directory holds those files alone, so gofmt's walk of it reads exactly them; //:go_work
-# holds go.work's Go version, which is the gofmt's on PATH.
-# keep
-harness_test(
-    name = "gofmt_skill_scenarios",
-    src = "//.github/scripts:gofmt-check.sh",
-    args = ["packages/pi-legion/scripts/skill-scenarios"],
-    data = glob(["scripts/skill-scenarios/**/*.go"]) + ["//:go_work"],
-)
-
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
