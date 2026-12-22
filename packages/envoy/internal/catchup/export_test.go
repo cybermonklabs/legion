@@ -114,6 +114,8 @@ type Hooks struct {
 	PassApplied func(identity string, seq uint64)
 	// PassReading is called by the replica's follower of the pass records before each of its reads.
 	PassReading func(ctx context.Context)
+	// ClientDialed is handed each client the replica dials, before the replica uses it.
+	ClientDialed func(client *bus.Client)
 }
 
 // SetHooks gives cfg the hooks h, which the service New makes of cfg calls, and a count of its
@@ -159,6 +161,7 @@ func SetHooks(cfg *Config, h Hooks) {
 		flushHeld:           h.FlushHeld,
 		passApplied:         h.PassApplied,
 		passReading:         h.PassReading,
+		clientDialed:        h.ClientDialed,
 		pinnedURLs:          slices.Clone(h.PinnedURLs),
 		answerURLs:          slices.Clone(h.AnswerURLs),
 		owedObserving:       new(atomic.Int64),

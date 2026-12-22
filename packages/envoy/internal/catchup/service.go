@@ -537,6 +537,7 @@ func (s *Service) connectPresenting(urls []string, name string, identity Identit
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s as %s: %w", NATSTokenFileSetting, identity, err)
 	}
+	s.hooks.dialed(client)
 	return client, reader.last, nil
 }
 

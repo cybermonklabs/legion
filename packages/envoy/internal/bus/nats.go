@@ -886,6 +886,9 @@ type Client struct {
 	// readerReads, when set, answers each Reader.Next of a reader opened on the client in the place
 	// of its consumer (AnswerReaderReadsForTest). It is nil outside tests.
 	readerReads atomic.Pointer[ReaderReadAnswer]
+	// conditionalSends, when set, keeps the client's reads and hands each conditional write it sends
+	// to a test's record (RecordConditionalSendsForTest). It is nil outside tests.
+	conditionalSends atomic.Pointer[sendRecorder]
 	// closedHook, when not nil, runs at the start of onClosed, before the recovery a close starts.
 	// It is nil outside tests: a test sets it (WithClosedHook, export_test.go) to hold the work a
 	// close sets off, so a caller that returned before that work ran is caught reading too early.

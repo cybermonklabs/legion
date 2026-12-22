@@ -120,6 +120,9 @@ func (c *Client) PublishBatch(ctx context.Context, stream string, msgs []BatchMe
 		if err := ctx.Err(); err != nil {
 			return nil, false, err
 		}
+		if recorder := c.conditionalSends.Load(); recorder != nil {
+			recorder.sent(stream, msg, c.ownClock().Now(), conn)
+		}
 		reply, _, err := Bounded(ctx, nil, func() (*nats.Msg, error) {
 			return conn.RequestMsgWithContext(ctx, msg)
 		})

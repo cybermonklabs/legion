@@ -138,8 +138,8 @@ func (c *Client) MessageAt(ctx context.Context, stream string, seq uint64) (Subj
 // client's connection, and answers the message the stream stores. subjects are the subject or
 // filter the request names, none for a read by sequence alone (MessageAt): one a read cannot filter
 // on (CheckFilterSubject), an empty one included, is refused before anything is sent, and so is a
-// stream name that would not stay one token of the request's subject (checkName). A test's answer
-// (AnswerStreamReadsForTest) answers the read in the leader's place.
+// stream name that would not stay one token of the request's subject (checkName). A recording
+// client keeps what the read answered (RecordConditionalSendsForTest).
 func (c *Client) streamMessageGet(ctx context.Context, read StreamRead, request any, subjects ...string) (SubjectMessage, error) {
 	for _, subject := range subjects {
 		if err := CheckFilterSubject(subject); err != nil {
@@ -149,6 +149,15 @@ func (c *Client) streamMessageGet(ctx context.Context, read StreamRead, request 
 	if err := checkName("stream", read.Stream); err != nil {
 		return SubjectMessage{}, err
 	}
+	if recorder := c.conditionalSends.Load(); recorder != nil {
+		return recorder.streamRead(c, read, func() (SubjectMessage, error) { return c.answerStreamRead(ctx, read, request) })
+	}
+	return c.answerStreamRead(ctx, read, request)
+}
+
+// answerStreamRead answers read, whose stream message get is request: from read.Stream's leader, or
+// from a test's answer in the leader's place (AnswerStreamReadsForTest).
+func (c *Client) answerStreamRead(ctx context.Context, read StreamRead, request any) (SubjectMessage, error) {
 	if answer := c.streamReads.Load(); answer != nil {
 		return (*answer)(read, func() (SubjectMessage, error) { return c.leaderMessageGet(ctx, read.Stream, request) })
 	}
@@ -393,6 +402,9 @@ func (c *Client) storeOnce(ctx context.Context, stream string, msg *nats.Msg, na
 	defer cancel()
 	if err := c.connectionReady(ctx, conn); err != nil {
 		return StoredAck{}, named(err)
+	}
+	if recorder := c.conditionalSends.Load(); recorder != nil {
+		recorder.sent(stream, msg, c.ownClock().Now(), conn)
 	}
 	live := ctx.Err() == nil
 	reply, _, err := Bounded(ctx, nil, func() (*nats.Msg, error) {
