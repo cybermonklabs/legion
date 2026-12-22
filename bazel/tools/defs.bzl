@@ -57,6 +57,10 @@ TOOLS = {
     # Docker Compose 2.12.2, the oldest release the deploy scripts support, as a plugin binary a
     # test hands docker itself.
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
+    # The gh the worker image ships, pinned by its Dockerfile's ARG GH_TOOL and ARG GH_SHA256
+    # (.github/ci-tools.yaml's gh row), which the stand-in GitHub's tests and the answer proof run:
+    # on PATH and in LEGION_TEST_GH, the variable those tests read it from (testbin.GH).
+    "gh": struct(path = ["//bazel/tools:gh"], files = {"LEGION_TEST_GH": "//bazel/tools:gh"}),
     "go": struct(
         path = ["//bazel/tools:go"],
         files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
@@ -261,7 +265,7 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
     deadline_test too: the servers start before with-tools.sh runs, and the deadline bounds their
     startup and cleanup. env_inherit names none of the variables the tools set: Bazel gives an
     inherited variable the client's value over env when the client sets it, so a tool variable a
-    target inherits from its base (daemon_test's LEGION_TEST_OMP) would name the client's host path
+    target inherits from its base (LEGION_TEST_OMP, for one) would name the client's host path
     where with-tools.sh reads a runfile.
 
     images, the oci_load targets (bazel/images) of a requires-docker test, which with-tools.sh runs
@@ -357,11 +361,15 @@ def tool_step_test(name, command, tools, directory = ".", data = [], tags = [], 
 
 def _go_sdk_tool_impl(ctx):
     sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
-    files = depset([sdk.go, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers])
+    if getattr(sdk, "test_srcs", None) == None:
+        fail("go_sdk_tool: the Go SDK names no test_srcs, the files of its src/ that srcs leaves out (patches/rules_go-sdk-test-srcs.patch)")
+    files = depset([sdk.go, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.test_srcs, sdk.libs, sdk.headers])
     return [DefaultInfo(files = depset([sdk.go]), runfiles = ctx.runfiles(transitive_files = files))]
 
 go_sdk_tool = rule(
     implementation = _go_sdk_tool_impl,
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "The go command and complete SDK selected by go.work, as test runfiles.",
+    doc = "The go command and complete SDK selected by go.work, as test runfiles: every file of " +
+          "the SDK's src/ outside testdata, the _test.go files that go opens in each package it " +
+          "loads among them.",
 )

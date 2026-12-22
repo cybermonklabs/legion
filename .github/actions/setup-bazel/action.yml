@@ -401,9 +401,6 @@ runs:
         fi
         ran=$(date +%s%N)
         "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" runner >> "$GITHUB_ENV"
-        # Only tests that inherit the kernel release add it to their cache keys.
-        kernel_release=$(uname -r)
-        printf 'LEGION_TEST_KERNEL_RELEASE=%s\n' "$kernel_release" >> "$GITHUB_ENV"
         echo "setup-bazel: runtime-inputs runner took $(( ($(date +%s%N) - ran) / 1000000 )) ms; built and run in $(( ($(date +%s%N) - started) / 1000000 )) ms"
 
     - name: Report whether the job actually uses the remote cache

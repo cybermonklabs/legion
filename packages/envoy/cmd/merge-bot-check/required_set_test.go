@@ -200,9 +200,7 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"lacks-ci-ok", "cutover", withoutCheck("ci-ok"), 1, "ruleset lacks required check ci-ok"},
 		{"ci-ok-other-app", "cutover", checkFrom("ci-ok", new(legionAppID)), 1, "ruleset accepts ci-ok from App 5341240, not App 15368"},
 		{"ci-ok-any-app", "cutover", checkFrom("ci-ok", nil), 1, "ruleset accepts ci-ok from any App, not only App 15368"},
-		{"lacks-private-names", "cutover", withoutCheck("private-names"), 1, "ruleset lacks required check private-names"},
-		{"private-names-other-app", "cutover", checkFrom("private-names", new(legionAppID)), 1, "ruleset accepts private-names from App 5341240, not App 15368"},
-		{"private-names-any-app", "cutover", checkFrom("private-names", nil), 1, "ruleset accepts private-names from any App, not only App 15368"},
+		{"cutover-extra-private-names", "cutover", withCheck("private-names", githubActionsAppID), 1, "ruleset has extra required check private-names"},
 		{"ruleset-merge-queue", "cutover", func(r *requiredSetRecord) {
 			r.Ruleset.Rules = appendJSON(r.Ruleset.Rules, `{"type":"merge_queue","parameters":{"max_entries_to_build":5,"max_entries_to_merge":10,"grouping_strategy":"HEADGREEN","merge_method":"SQUASH","min_entries_to_merge":1,"min_entries_to_merge_wait_minutes":0,"check_response_timeout_minutes":180}}`)
 			*r.MainRules = append(*r.MainRules, branchRule{Type: "merge_queue", RulesetID: cutoverRulesetID})

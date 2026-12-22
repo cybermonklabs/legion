@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -22,12 +23,19 @@ const (
 	ciWorkflowPath           = ".github/workflows/ci.yaml"
 )
 
-var cutoverChecks = map[string]int64{
-	"ci-ok":               githubActionsAppID,
-	"pr-title":            githubActionsAppID,
-	"private-names":       githubActionsAppID,
-	"merge-bot":           legionAppID,
-	"Legion verification": legionAppID,
+// cutoverCheck is the App that must post one of the cutover's checks, and whether the ruleset must
+// require that check now. Legion verification is not required until INFRA-4192 makes it required.
+type cutoverCheck struct {
+	app      int64
+	required bool
+}
+
+// cutoverChecks is every check the ruleset may require; any other required check fails.
+var cutoverChecks = map[string]cutoverCheck{
+	"ci-ok":               {app: githubActionsAppID, required: true},
+	"pr-title":            {app: githubActionsAppID, required: true},
+	"merge-bot":           {app: legionAppID, required: true},
+	"Legion verification": {app: legionAppID},
 }
 
 func collectRequiredSet(ctx context.Context, c *apiClient, o options, r *requiredSetRecord) error {
@@ -264,19 +272,22 @@ func checkMainProtection(out *result, protection *branchProtection) {
 
 func checkCutoverSet(out *result, source string, checks []requiredCheck) {
 	for _, check := range checks {
-		app, known := cutoverChecks[check.Context]
+		want, known := cutoverChecks[check.Context]
 		switch {
 		case !known:
 			out.fail("%s has extra required check %s", source, check.Context)
 		case check.IntegrationID == nil:
-			out.fail("%s accepts %s from any App, not only App %d", source, check.Context, app)
-		case *check.IntegrationID != app:
-			out.fail("%s accepts %s from App %d, not App %d", source, check.Context, *check.IntegrationID, app)
+			out.fail("%s accepts %s from any App, not only App %d", source, check.Context, want.app)
+		case *check.IntegrationID != want.app:
+			out.fail("%s accepts %s from App %d, not App %d", source, check.Context, *check.IntegrationID, want.app)
 		}
 	}
-	for _, want := range []string{"ci-ok", "pr-title", "private-names", "merge-bot"} {
-		if !slices.ContainsFunc(checks, func(check requiredCheck) bool { return check.Context == want }) {
-			out.fail("%s lacks required check %s", source, want)
+	for _, name := range slices.Sorted(maps.Keys(cutoverChecks)) {
+		if !cutoverChecks[name].required {
+			continue
+		}
+		if !slices.ContainsFunc(checks, func(check requiredCheck) bool { return check.Context == name }) {
+			out.fail("%s lacks required check %s", source, name)
 		}
 	}
 }
