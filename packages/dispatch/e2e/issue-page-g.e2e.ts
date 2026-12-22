@@ -7,7 +7,6 @@ import type { APIResponse, Locator, Page, Route } from "@playwright/test";
 import type { Actor, IssueCoverage, IssueDecisions, ReferenceTargets } from "../web/src/api/types";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { chipWords } from "../web/src/features/issue-page/node-row-chip";
-import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import {
   CONTROL_LABELS,
   GLYPH_TOKENS,
@@ -15,6 +14,7 @@ import {
   NODE_STATE_WORDS,
   NODE_TYPE_NAMES,
 } from "../web/src/features/issue-page/page-words";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { buildDispatchReference } from "../web/src/features/refs/routes";
 import { wordsOf } from "../web/src/features/refs/tree-fragment";
@@ -58,7 +58,7 @@ import {
 import { answerTo } from "./keyed-writes";
 import { expectIssueReference } from "./reference-surfaces";
 import { expect, test } from "./test";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectNothingLater, watchApiRequests, watchLoad } from "./traffic";
 import { assertPageFits } from "./unclipped";
 
 // What this file's init script keeps on the page's window.
@@ -125,18 +125,20 @@ async function writerFramesPass(page: Page): Promise<void> {
 
 // c-row-layout: every row at both widths, read off the page's own layout (R1, R4, R5, R8).
 // SLOW(>=2s): a seeded issue of every kind of node, loaded at two widths with each load waited
-// out to a 1.5 s quiet window, the 1440 px load read row by row as well, and a picture opened.
+// out until the page has nothing left to do, the 1440 px load read row by row as well, and a
+// picture opened.
 test("a node draws its kind at the right of its row and every node starts at one left edge @phone", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
   await phase(browser, seedRows, async (page, seeded) => {
-    // Each width is a load waited out to its quiet window, then read whole.
+    // Each width is a load waited out until the page has nothing left to do, then read whole.
+    // The load's requests are read below for a row's read of its own, which a timer of the page
+    // could start once the load's reads have answered, so the wait runs the page's timers.
     const readAt = async (size: typeof DESKTOP | typeof PHONE) => {
       await page.setViewportSize(size);
-      const settling = watchApiRequests(page);
-      await openIssue(page, seeded.key);
-      await expectLoadSettled(settling);
+      const settling = await watchLoad(page);
+      await expectNothingLater(page, settling, () => openIssue(page, seeded.key));
       const where = `the conversation at ${size.width} px`;
       if (size.width === PHONE.width) {
         // The outline's load puts the focus on the first question that waits on the reader, in

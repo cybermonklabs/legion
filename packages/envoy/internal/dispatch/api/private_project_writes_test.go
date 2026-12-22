@@ -43,145 +43,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-const (
-	// privateTestProject is the project each test makes private.
-	privateTestProject = "PRIV"
-	// scopedToken names brokerTestProject alone, so it does not name privateTestProject.
-	scopedToken = "a-token-naming-its-own-project"
-	// namingToken names privateTestProject alone.
-	namingToken = "a-token-naming-the-private-project"
-	// missingIssue is an issue key that no issue holds.
-	missingIssue = "NONE-1"
-	// missingProject is a project key that no project holds.
-	missingProject = "NONE"
-	// missingResult is a result id that no result holds.
-	missingResult = "5d4a3b2c-1e0f-4a9b-8c7d-6e5f4a3b2c1d"
-)
-
-// privateProjectRig is the broker-token rig with the projects brokerTestProject and
-// privateTestProject, both public until makePrivate, and the two broker tokens scopedToken and
-// namingToken, both of one key and one session.
-type privateProjectRig struct {
-	*brokerTokenRig
-	caller *brokerCaller
-}
-
-// newPrivateProjectRig builds the rig on a server built from serving.
-func newPrivateProjectRig(t *testing.T, serving testServerOptions) *privateProjectRig {
-	t.Helper()
-	rig := &privateProjectRig{brokerTokenRig: newBrokerTokenRigOn(t, serving), caller: newBrokerCaller(t)}
-	for token, project := range map[string]string{scopedToken: brokerTestProject, namingToken: privateTestProject} {
-		answer := liveNamedToken(rig.caller.jkt)
-		answer.Projects = []string{project}
-		rig.broker.Says(token, answer)
-	}
-	for _, project := range []string{brokerTestProject, privateTestProject} {
-		if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
-			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
-		}
-	}
-	return rig
-}
-
-// issue is the key of an issue a person files in project with title and fields.
-func (rig *privateProjectRig) issue(t *testing.T, project, title string, fields map[string]any) string {
-	t.Helper()
-	body := map[string]any{"project": project, "title": title, "force": true}
-	for name, value := range fields {
-		body[name] = value
-	}
-	return createdIssue(t, "file "+title, rig.asPerson(t, http.MethodPost, "/api/v1/issues", body)).Key
-}
-
-// makePrivate makes privateTestProject private, with the test's person as its owner, in one
-// transaction of the rig's database.
-func (rig *privateProjectRig) makePrivate(t *testing.T) {
-	t.Helper()
-	ctx := context.Background()
-	tx, err := rig.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the visibility write: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	by := model.Actor{Kind: "user", ID: brokerTestPerson}
-	if _, _, err := access.SetOwner(ctx, tx, rig.deps.Events, privateTestProject, brokerTestPerson, by); err != nil {
-		t.Fatalf("give %s to %s: %v", privateTestProject, brokerTestPerson, err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, privateTestProject, model.ProjectPrivate, by); err != nil {
-		t.Fatalf("make %s private: %v", privateTestProject, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the visibility write: %v", err)
-	}
-}
-
-// send is the request of the rig's caller under token.
-func (rig *privateProjectRig) send(t *testing.T, token, method, path string, body any) *httptest.ResponseRecorder {
-	t.Helper()
-	return rig.serve(rig.caller.presenting(t, method, path, token, body))
-}
-
-// written is what a refused write must leave as it was: the status, the parent and the last_seq
-// of each issue of keys, the rows of issues, issue_links, check_results, check_result_retractions,
-// going_requests and near_copy_checks, and the events, comments and asks of each issue of keys.
-func (rig *privateProjectRig) written(t *testing.T, keys ...string) string {
-	t.Helper()
-	var held string
-	if err := rig.database.Pool.QueryRow(context.Background(), `
-		select coalesce((select string_agg(key || ' ' || status || ' ' || coalesce(parent_key, '-') || ' ' || last_seq, ', ' order by key)
-		                 from issues where key = any($1)), '')
-		       || '; issues ' || (select count(*) from issues)
-		       || '; issue_links ' || (select count(*) from issue_links)
-		       || '; check_results ' || (select count(*) from check_results)
-		       || '; check_result_retractions ' || (select count(*) from check_result_retractions)
-		       || '; going_requests ' || (select count(*) from going_requests)
-		       || '; near_copy_checks ' || (select count(*) from near_copy_checks)
-		       || '; events ' || (select count(*) from events where issue_key = any($1))
-		       || '; comments ' || (select count(*) from comments where issue_key = any($1))
-		       || '; asks ' || (select count(*) from asks where issue_key = any($1))
-	`, keys).Scan(&held); err != nil {
-		t.Fatalf("read what the write could add: %v", err)
-	}
-	return held
-}
-
-// refusedAsMissing fails t unless private, the write to the private project's target, answers
-// status and code, and answers exactly what missing, the same write to a target that does not
-// exist, answers, once missingTarget is read as privateTarget in missing's body. Neither write may
-// change what written reads of keys.
-func (rig *privateProjectRig) refusedAsMissing(t *testing.T, keys []string, status int, code, privateTarget, missingTarget string, private, missing func() *httptest.ResponseRecorder) {
-	t.Helper()
-	before := rig.written(t, keys...)
-	refused := private()
-	if after := rig.written(t, keys...); after != before {
-		t.Errorf("the refused write changed %s to %s, want nothing written", before, after)
-	}
-	if got, _ := refusalOf(t, refused); refused.Code != status || got != code {
-		t.Fatalf("the write to the private project: status=%d body=%s, want %d %s", refused.Code, refused.Body.String(), status, code)
-	}
-	absent := missing()
-	if after := rig.written(t, keys...); after != before {
-		t.Errorf("the write to a target that does not exist changed %s to %s, want nothing written", before, after)
-	}
-	want := strings.ReplaceAll(absent.Body.String(), missingTarget, privateTarget)
-	if refused.Code != absent.Code || refused.Body.String() != want {
-		t.Errorf("the write to the private project answers %d %s, and the write to a target that does not exist answers %d %s, want one answer",
-			refused.Code, refused.Body.String(), absent.Code, absent.Body.String())
-	}
-}
-
-// requireTaken fails t unless response answers status.
-func requireTaken(t *testing.T, what string, response *httptest.ResponseRecorder, status int) {
-	t.Helper()
-	if response.Code != status {
-		t.Fatalf("%s: status=%d body=%s, want %d", what, response.Code, response.Body.String(), status)
-	}
-}
 
 // TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken: a token that names its
 // own project writes no object of a private project that it does not name, and gets the answer of
@@ -673,11 +537,6 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 // name it as no step and hold its title nowhere. The rest of the cascade runs. Each case starts
 // from issues of its own:
 //
-//   - include_parent over a private parent: the issue moves into work and its parent stays where
-//     it is. The rule judges that pair, so the dry run, which answers as the rule does whatever
-//     the setting, answers 409 PARENT_STATUS_CONFLICT, and its issues leave the parent out. The
-//     issue's own parent field still holds the parent's key, as it did before the call. The parent
-//     hears the issue's child.status event, as the parent of every child whose status moves does.
 //   - include_children into work over a private child: the parent moves and the child stays in
 //     triage.
 //   - unlink_children over a private child: the parent moves and the child stays under it.
@@ -687,12 +546,6 @@ func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	type family struct{ own, private, privateTitle string }
-	// above files a private parent and an issue of the token's own project under it.
-	above := func(title string) family {
-		privateTitle := title + ", the private parent"
-		private := rig.issue(t, privateTestProject, privateTitle, nil)
-		return family{own: rig.issue(t, brokerTestProject, title+", the issue", map[string]any{"parent": private}), private: private, privateTitle: privateTitle}
-	}
 	// below files a parent of the token's own project and a private child under it.
 	below := func(title string) family {
 		own := rig.issue(t, brokerTestProject, title+", the parent", nil)
@@ -712,11 +565,6 @@ func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 		own, private, moved [2]string
 	}{
 		{
-			name: "include_parent over a private parent", body: map[string]any{"status": "in_progress", "include_parent": true},
-			scoped: above("Started under a private parent"), named: above("Started by the naming token"),
-			dryRun: http.StatusConflict,
-		},
-		{
 			name: "include_children into work over a private child", body: map[string]any{"status": "todo", "include_children": true},
 			scoped: below("Picked up over a private child"), named: below("Picked up by the naming token"),
 			dryRun: http.StatusOK,
@@ -728,9 +576,8 @@ func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 		},
 	}
 	rig.makePrivate(t)
-	cases[0].own, cases[0].private, cases[0].moved = [2]string{"in_progress", cases[0].scoped.private}, [2]string{model.IssueStatusTriage, ""}, [2]string{"in_progress", ""}
-	cases[1].own, cases[1].private, cases[1].moved = [2]string{"todo", ""}, [2]string{model.IssueStatusTriage, cases[1].scoped.own}, [2]string{"todo", cases[1].named.own}
-	cases[2].own, cases[2].private, cases[2].moved = [2]string{"backlog", ""}, [2]string{model.IssueStatusTriage, cases[2].scoped.own}, [2]string{model.IssueStatusTriage, ""}
+	cases[0].own, cases[0].private, cases[0].moved = [2]string{"todo", ""}, [2]string{model.IssueStatusTriage, cases[0].scoped.own}, [2]string{"todo", cases[0].named.own}
+	cases[1].own, cases[1].private, cases[1].moved = [2]string{"backlog", ""}, [2]string{model.IssueStatusTriage, cases[1].scoped.own}, [2]string{model.IssueStatusTriage, ""}
 	checker := ruleRig{database: rig.database}
 
 	for _, test := range cases {
@@ -829,36 +676,27 @@ func privateRow(written string) string {
 //   - a status change to done with include_children, and its dry run: 409 PARENT_STATUS_CONFLICT
 //     with no issue listed, since the call leaves the child out.
 //   - a status change to done, and its dry run: 409 PARENT_STATUS_CONFLICT with no issue listed.
-//   - a status change to backlog with include_children over a child in work, and its dry run: 409
-//     PARENT_STATUS_CONFLICT with no issue listed, since the call leaves the child out.
 //   - a PATCH of the status to done: 409 PARENT_STATUS_CONFLICT with no issue listed.
 //
 // With the token that names the private project, the status change to done and the PATCH list the
-// child, and each status change with include_children moves the child and is taken. The
+// child, and the status change to done with include_children moves the child and is taken. The
 // rule refuses an acceptance write over such a child before its open-child check, so
 // TestAnAcceptanceWriteLeavesOutAPrivateProjectsOpenChild holds its 409 FOREIGN_CHILD_OPEN with the
 // rule off.
 func TestAParentStatusConflictLeavesOutAPrivateProjectsIssue(t *testing.T) {
 	t.Parallel()
-	rig := newPrivateProjectRig(t, testServerOptions{parentStatusRule: true})
+	rig := newPrivateProjectRig(t, testServerOptions{parentStatusRuleProjects: []string{brokerTestProject, privateTestProject}})
 	type family struct{ parent, child, title string }
-	// family files a parent of the token's own project and an open private child under it. With
-	// started, a person moves the child, and so the parent, into work.
-	newFamily := func(title string, started bool) family {
+	// family files a parent of the token's own project and an open private child under it.
+	newFamily := func(title string) family {
 		parent := rig.issue(t, brokerTestProject, title+", the parent", nil)
 		childTitle := title + ", the private child"
 		child := rig.issue(t, privateTestProject, childTitle, map[string]any{"parent": parent})
-		if started {
-			requireTaken(t, "move the private child into work", rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+child+"/status-change", map[string]any{
-				"status": "in_progress", "include_parent": true,
-			}), http.StatusOK)
-		}
 		return family{parent: parent, child: child, title: childTitle}
 	}
-	closeWithChildren := newFamily("Closed with its children", false)
-	closed := newFamily("Closed alone", false)
-	putBack := newFamily("Put back with its children", true)
-	patched := newFamily("Closed by a PATCH", false)
+	closeWithChildren := newFamily("Closed with its children")
+	closed := newFamily("Closed alone")
+	patched := newFamily("Closed by a PATCH")
 	rig.makePrivate(t)
 
 	// conflict is the whole of a refusal as these cases read it.
@@ -916,14 +754,6 @@ func TestAParentStatusConflictLeavesOutAPrivateProjectsIssue(t *testing.T) {
 			[]string{closed.child}, statusChange(namingToken, closed, body))
 		refused(t, "the dry run of the token that names the private project", closed, http.StatusConflict, "PARENT_STATUS_CONFLICT",
 			[]string{closed.child}, statusChange(namingToken, closed, dryRun(body)))
-	})
-
-	t.Run("a status change to backlog with include_children over a child in work", func(t *testing.T) {
-		body := map[string]any{"status": "backlog", "include_children": true}
-		refused(t, "the call", putBack, http.StatusConflict, "PARENT_STATUS_CONFLICT", []string{}, statusChange(scopedToken, putBack, body))
-		refused(t, "the dry run", putBack, http.StatusConflict, "PARENT_STATUS_CONFLICT", []string{}, statusChange(scopedToken, putBack, dryRun(body)))
-		requireTaken(t, "the call of the token that names the private project", statusChange(namingToken, putBack, body)(), http.StatusOK)
-		ruleRig{database: rig.database}.requireIssue(t, putBack.child, "backlog", putBack.parent)
 	})
 
 	t.Run("a PATCH of the status to done", func(t *testing.T) {

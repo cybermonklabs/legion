@@ -806,6 +806,7 @@ func TestAcceptingAndAMergeGitHubMadeGetAStart(t *testing.T) {
 			t.Fatalf("the merge's start = %+v, want a merge with no agent", start)
 		}
 		assertEnd(t, end, "merge", 0, 1, "passed", nil)
+		assertMadeMergePullRequest(t, start, end)
 		// The end writes again the moment its start wrote, never the merger's entry of an earlier
 		// merge (stepClock less 48 hours), since no merger started for this one.
 		if end.ID != start.ID || end.Agent != "" || end.StartedAt == nil || !end.StartedAt.Equal(*start.StartedAt) {
@@ -818,6 +819,19 @@ func TestAcceptingAndAMergeGitHubMadeGetAStart(t *testing.T) {
 			t.Fatalf("step_starts holds %d runs of LEGION-208's merge, want none: no merger ran it", runs)
 		}
 	})
+}
+
+func assertMadeMergePullRequest(t *testing.T, start, end record.StepRecord) {
+	t.Helper()
+	if start.StepPullRequest != nil {
+		t.Errorf("the synthetic merge's start names %v, want no pull request", *start.StepPullRequest)
+	}
+	if want := (record.StepPullRequest{Repo: "sjawhar/legion", Number: 42}); end.StepPullRequest == nil || *end.StepPullRequest != want {
+		t.Errorf("the synthetic merge's end names %q, want sjawhar/legion#42", pullRequestOfWrite(&end))
+	}
+	if got := commitOf(end.EndCommit); got != "head" {
+		t.Errorf("the synthetic merge ends at %q, want the pull request's head", got)
+	}
 }
 
 // The acceptance of a child is its own architect's, the owner of its acceptance by rule
@@ -1002,6 +1016,7 @@ func TestAnUpgradedMergeNamesOnlyAMergerOfItsOwnVisit(t *testing.T) {
 					t.Fatalf("the merge's start = %+v, want a merge with no agent", start)
 				}
 				assertEnd(t, end, "merge", 0, 1, "passed", nil)
+				assertMadeMergePullRequest(t, start, end)
 				if end.Agent != "" || end.Role != "merger" || end.StartedAt == nil || !end.StartedAt.Equal(*start.StartedAt) {
 					t.Fatalf("the merge's end = %+v, want no agent and the start's moment %v: the merger's entry %s is an earlier visit's",
 						end, start.StartedAt, tc.entry)

@@ -9,10 +9,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -40,7 +38,7 @@ func holdsSegments(pattern, part string) bool {
 // does not read now answers as a document that does not exist, and on a route that names it by its
 // id exactly so - the status, every byte of the body and every header - by construction. Such a
 // route, whose handler reads the document by the id its path names (readsDocumentByID), reaches its
-// handler for a hidden document too, marked with that document's id (markDocumentHidden), and the
+// handler for a hidden document too, marked with that document's id (markedByID), and the
 // handler's read of the document by its id answers the marked id as an id no document has
 // (loadArtifactRowByID): so every refusal the handler makes before that read, of the credential,
 // the body or the input, is the one a missing id gets, and the 404 is the missing id's own. Every
@@ -69,23 +67,15 @@ func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) ht
 
 // hiddenDocumentAnswer is what route answers a request withinSeenDocument finds naming a document
 // of a project its caller does not read: for a route whose handler reads the document by its id
-// (readsDocumentByID), the handler, with the request marked (markDocumentHidden); for every other
-// route, the answer of documents that do not exist (missingDocumentAnswer). A path {id} the mark
-// cannot read as an id, which no resolver finds a document under today, is given the route's answer
-// of documents that do not exist too, its own 404 in its own words, rather than the handler, so the
-// check fails closed: a mark that named no id would hide nothing from the handler's read by id.
+// (readsDocumentByID), the handler, with the request marked, or where the mark cannot read the
+// path's {id}, the answer of documents that do not exist, so the check fails closed (markedByID);
+// for every other route, the answer of documents that do not exist (missingDocumentAnswer).
 func (s *server) hiddenDocumentAnswer(route apiRoute, of projectPath, handler http.HandlerFunc) http.HandlerFunc {
 	missing := s.missingDocumentAnswer(route, of)
 	if !readsDocumentByID(route, of) {
 		return missing
 	}
-	return func(w http.ResponseWriter, r *http.Request) {
-		if marked, ok := markDocumentHidden(r); ok {
-			handler(w, marked)
-			return
-		}
-		missing(w, r)
-	}
+	return markedByID(handler, missing)
 }
 
 // readsDocumentByID is whether route's handler reads the document its path names, of, by the id
@@ -95,30 +85,6 @@ func (s *server) hiddenDocumentAnswer(route apiRoute, of projectPath, handler ht
 // (idRoute.Reason) is read by no such read.
 func readsDocumentByID(route apiRoute, of projectPath) bool {
 	return of == projectPathMarkedDocument || of == projectPathArtifact && route.IDs != nil && route.IDs.Kind == "artifact"
-}
-
-// hiddenDocumentKey is the request-context key of the document a request's path names by its id
-// whose project the request's caller does not read (withinSeenDocument), in canonical form.
-type hiddenDocumentKey struct{}
-
-// markDocumentHidden is r marked with the document its path's {id} names, which resolved to a
-// project its caller does not read, so it is read in canonical form (postgresUUID), as the
-// handler's read by id parses it, and false, with r as it was, for an {id} postgresUUID does not
-// read as a uuid.
-func markDocumentHidden(r *http.Request) (*http.Request, bool) {
-	id, ok := postgresUUID(r.PathValue("id"))
-	if !ok {
-		return r, false
-	}
-	return r.WithContext(context.WithValue(r.Context(), hiddenDocumentKey{}, id)), true
-}
-
-// hidesDocument answers whether ctx carries the mark markDocumentHidden puts on id, a document id
-// in canonical form: whether the request it belongs to names that document and its caller does not
-// read the document's project.
-func hidesDocument(ctx context.Context, id string) bool {
-	hidden, marked := ctx.Value(hiddenDocumentKey{}).(string)
-	return marked && hidden == id
 }
 
 // missingDocumentAnswer writes what route answers documents that do not exist, from the caller's
@@ -171,49 +137,46 @@ func (s *server) missingDocumentAnswer(route apiRoute, of projectPath) http.Hand
 	}
 }
 
+// documentSocket is the document service as the document socket's chain hands it a socket
+// (documentSocketHandler): ServeHTTP, which takes the caller the chain decided
+// (docs.WithSocketCaller), and the refusal of a room whose project that caller does not read.
 type documentSocket interface {
 	ServeHTTP(http.ResponseWriter, *http.Request)
-	ServeSignedIn(http.ResponseWriter, *http.Request, string)
 	RefuseHiddenDocument(http.ResponseWriter)
-	RefuseSignIn(http.ResponseWriter, error)
 }
 
 // seenDocumentSocket holds the document socket to the rule withinSeenDocument holds the document
-// routes to, for the person at the browser: the socket admits a browser's sign-in alone
-// (docs.Service.ServeHTTP), so this reads the sign-in alone (Identity.Login), names that person on
-// the request's access-log line as the service does, and asks whether that person reads the room's
-// document (roomReadBy). A room the person reads is handed to the service with the login this read
-// (docs.Service.ServeSignedIn), which reads the sign-in no second time; one the person does not
-// read is refused as the service refuses a room no document has (docs.Service.RefuseHiddenDocument),
-// so the access log names the same caller for both refusals. A sign-in that does not resolve, or
-// that the API has no Identity to read, is refused here as the service refuses one
-// (docs.Service.RefuseSignIn), so the service opens no socket the check did not judge. A room the
-// service refuses by its spelling (no id as Dispatch writes it) goes on to the service, which
-// refuses it before it reads anything.
+// routes to, for the credential that admitted the socket: the person a sign-in names, read as that
+// person's browser, or a broker-issued token's caller as the upgrade decided it, with the token's
+// credential and its list (documentSocketReaderKey, which the credential rule and the token's
+// caller (decideDocumentSocketCaller) put on the request beside the caller they hand the
+// service). It asks whether that credential reads the room's document (roomReadBy). A room it
+// reads is handed to the service, which takes the caller handed on the request and reads no
+// credential of its own; one it does not read is refused as the service refuses a room no
+// document has (docs.Service.RefuseHiddenDocument), so the access log names the same caller for
+// both refusals. A room the service refuses by its spelling (no id as Dispatch writes it) goes on
+// to the service, which refuses it before it reads anything. A request that reaches this with no
+// credential judged, which the mounted chain never sends, is refused as a credential the socket
+// does not admit, so the service opens no socket the check did not judge.
 func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !canonicalUUID(r.PathValue("room")) {
-			socket.ServeHTTP(w, r)
+		reader, judged := r.Context().Value(documentSocketReaderKey{}).(model.Actor)
+		if !judged {
+			writeError(w, r, apicode.DocSocketCredentialRefused, docSocketCredentialRefusal)
 			return
 		}
-		login, err := "", identity.ErrNoIdentity
-		if s.deps.Identity != nil {
-			login, err = s.deps.Identity.Login(r)
-		}
-		if err != nil {
-			socket.RefuseSignIn(w, err)
+		if canonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader) {
+			socket.RefuseHiddenDocument(w)
 			return
 		}
-		accesslog.Note(r.Context(), accesslog.KindUser, login)
-		if s.roomReadBy(r, login) {
-			socket.ServeSignedIn(w, r, login)
-			return
-		}
-		socket.RefuseHiddenDocument(w)
+		socket.ServeHTTP(w, r)
 	}
 }
 
-func (s *server) roomReadBy(r *http.Request, login string) bool {
+// roomReadBy is whether reader, a document socket's credential as seenDocumentSocket reads it,
+// reads the project of the document r's room names (callerReads). A document of no project reads
+// to everyone. A read that fails is logged and answered no, so the socket stays shut.
+func (s *server) roomReadBy(r *http.Request, reader model.Actor) bool {
 	room := r.PathValue("room")
 	project, _, err := artifactProject(r.Context(), s.deps.Store.Pool, room)
 	if err == nil && project == "" {
@@ -221,7 +184,7 @@ func (s *server) roomReadBy(r *http.Request, login string) bool {
 	}
 	if err == nil {
 		var reads bool
-		if reads, err = s.callerReads(r.Context(), model.BrowserActor(login), project); err == nil {
+		if reads, err = s.callerReads(r.Context(), reader, project); err == nil {
 			return reads
 		}
 	}
@@ -253,6 +216,20 @@ func (s *server) callerReadsIssue(ctx context.Context, caller model.Actor, key s
 	return s.callerReads(ctx, caller, project)
 }
 
+// unreadAsMissing is err, or pgx.ErrNoRows, the answer of a row that is not there, where err is nil
+// and caller does not read project now (callerReads): for a read that found the row of an object of
+// project, which an object of no project ("") is read by everyone.
+func (s *server) unreadAsMissing(ctx context.Context, caller model.Actor, project string, err error) error {
+	if err != nil || project == "" {
+		return err
+	}
+	reads, err := s.callerReads(ctx, caller, project)
+	if err == nil && !reads {
+		return pgx.ErrNoRows
+	}
+	return err
+}
+
 func documentAddressOf(ref text.Ref) (string, bool) {
 	switch {
 	case ref.Kind == "artifact":
@@ -265,13 +242,15 @@ func documentAddressOf(ref text.Ref) (string, bool) {
 	return "", false
 }
 
+// The statements hiddenFromCaller reads the projects of a request's documents by: by their address
+// or by their id.
 const (
 	documentProjectsByAddress = `select ref_key, project_key from public.artifacts where ref_key = any($1::text[]) and project_key is not null`
 	documentProjectsByID      = `select id::text, project_key from public.artifacts where id = any($1::uuid[]) and project_key is not null`
 )
 
 // hiddenDocumentRefs is, at the index of each of references, whether it names a document, or a
-// block of one, that documentsHiddenFrom answers hidden from the caller ctx carries; nil where none
+// block of one, that hiddenFromCaller answers hidden from the caller ctx carries; nil where none
 // is.
 func (s *server) hiddenDocumentRefs(ctx context.Context, references []text.Ref) ([]bool, error) {
 	addresses := make([]string, 0, len(references))
@@ -280,7 +259,7 @@ func (s *server) hiddenDocumentRefs(ctx context.Context, references []text.Ref) 
 			addresses = append(addresses, address)
 		}
 	}
-	hiddenAt, err := s.documentsHiddenFrom(ctx, documentProjectsByAddress, addresses)
+	hiddenAt, err := s.hiddenFromCaller(ctx, documentProjectsByAddress, addresses)
 	if err != nil || len(hiddenAt) == 0 {
 		return nil, err
 	}
@@ -292,20 +271,20 @@ func (s *server) hiddenDocumentRefs(ctx context.Context, references []text.Ref) 
 	return hidden, nil
 }
 
-// documentsHiddenFrom is the documents of keys, read by statement (documentProjectsByAddress or
+// hiddenFromCaller is the documents of keys, read by statement (documentProjectsByAddress or
 // documentProjectsByID), that belong to a project the caller does not read now (viewerReads), its
 // projects the ones ctx carries (requestViewer). A key no document holds and a document of no
 // project, a file of an agent's conversation, are not hidden. The documents are read in one
-// statement, as they stand now (asof.WithoutCut), since nothing moves a document between projects,
-// and the caller's projects are read only where one of them belongs to a project.
-func (s *server) documentsHiddenFrom(ctx context.Context, statement string, keys []string) (map[string]bool, error) {
+// statement, as they stand now (asof.WithoutCut), since nothing moves one between projects, and the
+// caller's projects are read only where one of them belongs to a project.
+func (s *server) hiddenFromCaller(ctx context.Context, statement string, keys []string) (map[string]bool, error) {
 	if len(keys) == 0 {
 		return nil, nil
 	}
 	ctx = asof.WithoutCut(ctx)
 	rows, err := s.deps.Store.Pool.Query(ctx, statement, keys)
 	if err != nil {
-		return nil, fmt.Errorf("read the projects of the documents a request names: %w", err)
+		return nil, fmt.Errorf("read the projects of the objects a request names: %w", err)
 	}
 	projects, err := pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ Key, Project string }])
 	if err != nil || len(projects) == 0 {
@@ -316,9 +295,9 @@ func (s *server) documentsHiddenFrom(ctx context.Context, statement string, keys
 		return nil, err
 	}
 	hidden := map[string]bool{}
-	for _, document := range projects {
-		if !viewerReads(reads, document.Project) {
-			hidden[document.Key] = true
+	for _, object := range projects {
+		if !viewerReads(reads, object.Project) {
+			hidden[object.Key] = true
 		}
 	}
 	return hidden, nil
