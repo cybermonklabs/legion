@@ -30,6 +30,10 @@ const CILaneEnvVar = "ENVOY_CI_LANE"
 // (GitHubWebhook.CICopies).
 const CICopiesEnvVar = "ENVOY_GITHUB_CI_COPIES"
 
+// BodiesEnvVar turns on GitHub's body on each non-CI envelope the GitHub route publishes
+// (GitHubWebhook.Bodies).
+const BodiesEnvVar = "ENVOY_GITHUB_BODIES"
+
 // WebhookConfig holds parsed configuration for enabled webhook providers.
 // Nil pointer = provider not enabled.
 type WebhookConfig struct {
@@ -88,6 +92,11 @@ type GitHubWebhook struct {
 	// envelopes; any other value refuses the start. It is turned on only once every durable consumer
 	// that covers the copies has a running reader, since a durable nobody reads holds them.
 	CICopies bool
+	// Bodies is BodiesEnvVar set to "on": each envelope of a non-CI kind the route publishes carries
+	// GitHub's event and its body as GitHub sent it (github_event, github_body), or the marker of a
+	// body too large for one message (github_body_omitted), beside its capped payload (WithBodies).
+	// Unset or blank, the envelopes carry neither; any other value refuses the start.
+	Bodies bool
 }
 
 // SlackWebhook holds Slack-specific webhook configuration.
@@ -197,6 +206,10 @@ func loadGitHub(cfg *WebhookConfig) error {
 	if err != nil {
 		return err
 	}
+	bodies, err := onOrUnset(BodiesEnvVar)
+	if err != nil {
+		return err
+	}
 	cfg.GitHub = &GitHubWebhook{
 		Secret:            strings.TrimSpace(os.Getenv("ENVOY_GITHUB_WEBHOOK_SECRET")),
 		MentionTrigger:    trigger,
@@ -206,6 +219,7 @@ func loadGitHub(cfg *WebhookConfig) error {
 		RepositoryRenames: renames,
 		CILane:            ciLane,
 		CICopies:          ciCopies,
+		Bodies:            bodies,
 	}
 	return nil
 }
