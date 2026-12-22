@@ -532,12 +532,16 @@ type synchronizationIdentityKey struct{}
 type synchronizationIdentity struct{ source, eventID string }
 
 func withSynchronizationIdentity(ctx context.Context, fact Fact, source, eventID string) context.Context {
-	switch fact.(type) {
+	switch f := fact.(type) {
 	case PullRequestSynchronized, PullRequestLinkReadDone:
-		return context.WithValue(ctx, synchronizationIdentityKey{}, synchronizationIdentity{source, eventID})
+	case DaemonBooted:
+		if f.Links == nil || len(f.Links.Reads) == 0 {
+			return ctx
+		}
 	default:
 		return ctx
 	}
+	return context.WithValue(ctx, synchronizationIdentityKey{}, synchronizationIdentity{source, eventID})
 }
 
 // SynchronizationIdentity gives the intake source and event ID of a pull request head observation.

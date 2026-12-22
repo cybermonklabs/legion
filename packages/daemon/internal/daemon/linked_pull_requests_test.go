@@ -1239,6 +1239,147 @@ func TestAVerifyingIssuesCloseReadWhileTheBootReadsItsLinksWaitsForTheRead(t *te
 	}
 }
 
+func TestABootLinkReadReleasesAHeldCompletionAtTheSameGitHubSecond(t *testing.T) {
+	t.Parallel()
+	const issue, repo, branch = "CAPTURE-1", "acme/widgets", "legion/CAPTURE-1"
+	const sideBranch, prior, commit = "fix/other", "code", replayMovedHead
+	at := captureHeadUpdated.Add(time.Second)
+	for _, tc := range []struct {
+		name  string
+		delay time.Duration
+	}{
+		{name: "new_second_control", delay: time.Second},
+		{name: "same_second"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			pool := isolatedOutboxPool(t)
+			implementer := captureClaim(t, issue, claim.RoleImplementer)
+			seedCapture(t, pool, phase.Implementing, "in_progress", record.PhaseRow{Issue: issue, Role: claim.RoleImplementer, Claim: implementer})
+			side := linkedPullRow(issue, repo, 87, sideBranch, prior)
+			side.HeadUpdatedAt = captureHeadUpdated
+			seedLinks(t, pool, issue, []record.PullRequestLink{{Issue: issue, Repo: repo, Number: 86}, {Issue: issue, Repo: repo, Number: 87}}, side)
+			github := newLinkedGitHub(t,
+				linkedPull{repo: repo, number: 86, branch: branch, base: "main", head: commit, state: "open", updatedAt: at},
+				linkedPull{repo: repo, number: 87, branch: sideBranch, base: "main", head: commit, state: "open", updatedAt: at})
+			rig := newLinkedRig(t, pool, github)
+			rig.dispatch.mu.Lock()
+			rig.dispatch.links[issue] = []string{"https://github.com/acme/widgets/pull/86", "https://github.com/Acme/Widgets/pull/86", "https://github.com/acme/widgets/pull/87"}
+			rig.dispatch.mu.Unlock()
+
+			readBoot := func(id int64, ownAt time.Time) intake.DaemonBooted {
+				t.Helper()
+				links := rig.w.readLinksAtBoot(ctx)
+				if links == nil || len(links.Reads) != 2 {
+					t.Fatalf("boot %d read %+v; want #86 and #87 once each", id, links)
+				}
+				for i, read := range links.Reads {
+					wantAt := at
+					if i == 0 {
+						wantAt = ownAt
+					}
+					if read.Issue != issue || read.Repo != repo || read.Number != 86+i || read.State != record.PullRequestOpen ||
+						read.HeadSHA != commit || !read.UpdatedAt.Equal(wantAt) {
+						t.Fatalf("boot %d read %d = %+v; want %s#%d open at %s with clock %s", id, i, read, repo, 86+i, commit, wantAt)
+					}
+				}
+				return intake.DaemonBooted{Boot: id, Links: links}
+			}
+			applyBoot := func(boot intake.DaemonBooted, duplicate bool) {
+				t.Helper()
+				source, id := rig.w.bootFact(boot.Boot)
+				result, err := intake.ApplyFact(ctx, pool, source, id, boot, rig.w.handlers...)
+				if err != nil || result.Refusal != nil || result.Duplicate != duplicate {
+					t.Fatalf("apply %s = %+v, %v; want no error or refusal and duplicate=%t", id, result, err, duplicate)
+				}
+			}
+			assertPull := func(when string, number int, wantHead string, wantAt time.Time) {
+				t.Helper()
+				pr := linkedRow(t, pool, repo, number)
+				if pr == nil || pr.Issue != issue || !pr.Linked || pr.State != record.PullRequestOpen || pr.HeadSHA != wantHead || !pr.HeadUpdatedAt.Equal(wantAt) {
+					t.Fatalf("%s: %s#%d = %+v; want %s's linked open row at %s with clock %s", when, repo, number, pr, issue, wantHead, wantAt)
+				}
+			}
+			observations := func(at time.Time) int {
+				t.Helper()
+				var count int
+				if err := pool.QueryRow(ctx, `select count(*) from core_events where core = 'workflow' and subject = $1 and source_at = $2`,
+					issue, at.UnixMilli()).Scan(&count); err != nil {
+					t.Fatalf("read workflow observations at %s: %v", at, err)
+				}
+				return count
+			}
+			testerStarts := func() (count int, task string) {
+				t.Helper()
+				if err := pool.QueryRow(ctx, `select count(*), coalesce(max(payload->>'task'), '') from outbox
+					where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = 'tester' and payload->>'phase' = 'testing'`,
+					issue).Scan(&count, &task); err != nil {
+					t.Fatalf("read queued tester starts: %v", err)
+				}
+				return count, task
+			}
+
+			assertPull("before the first boot", 86, prior, captureHeadUpdated)
+			assertPull("before the first boot", 87, prior, captureHeadUpdated)
+			first := readBoot(1, at)
+			before := observations(at)
+			applyBoot(first, false)
+			assertPull("after the first boot", 86, commit, at)
+			assertPull("after the first boot", 87, commit, at)
+			// Both observations need their own key even though they name the same issue, head and time.
+			if got := observations(at) - before; got != 2 {
+				t.Fatalf("first boot spent %d workflow keys at %s; want one each for #86 and #87", got, at)
+			}
+
+			reset := intake.PullRequestSynchronized{Repo: repo, Number: 86, Branch: branch, Base: "main", Before: commit, HeadSHA: prior, Sender: "author", UpdatedAt: at}
+			if result, err := intake.ApplyFact(ctx, pool, "github", "webhook-back-to-prior", reset, rig.w.handlers...); err != nil || result.Refusal != nil || result.Duplicate {
+				t.Fatalf("apply the same-second webhook returning #86 to %s = %+v, %v", prior, result, err)
+			}
+			assertPull("after the webhook", 86, prior, at)
+
+			handoff := intake.HandoffComplete{Issue: issue, Role: claim.RoleImplementer, Claim: implementer, Generation: 1, Commit: commit,
+				Summary: "implemented", HandoffRecord: "implement-1", HandoffVersion: 1, GitHubUnread: true}
+			if result, err := complete(t, ctx, pool, "implementer-completed", handoff, rig.w.handlers...); err != nil || result.Refusal != nil || result.Duplicate {
+				t.Fatalf("complete implementation at %s = %+v, %v; want the completion accepted and held", commit, result, err)
+			}
+			var held string
+			if err := pool.QueryRow(ctx, `select handoff_commit from phases where issue = $1 and role = 'implementer' and handoff_record = $2`,
+				issue, handoff.HandoffRecord).Scan(&held); err != nil || held != commit {
+				t.Fatalf("stored implementer completion = %q, %v; want %s", held, err, commit)
+			}
+			before = observations(at)
+			applyBoot(first, true)
+			assertPull("after the duplicate boot", 86, prior, at)
+			if got := observations(at); got != before {
+				t.Fatalf("duplicate boot changed the number of core observations from %d to %d", before, got)
+			}
+			if got := linkedIssue(t, pool, issue).Phase; got != phase.Implementing {
+				t.Fatalf("before the distinct boot, %s is in %s; want implementing with its completion held", issue, got)
+			}
+			if count, _ := testerStarts(); count != 0 {
+				t.Fatalf("before the distinct boot, %s already has %d tester starts; want none", issue, count)
+			}
+
+			readAt := at.Add(tc.delay)
+			github.mu.Lock()
+			github.pulls[0].updatedAt = readAt
+			github.mu.Unlock()
+			before = observations(readAt)
+			applyBoot(readBoot(2, readAt), false)
+			assertPull("after the distinct boot", 86, commit, readAt)
+			if got := linkedIssue(t, pool, issue).Phase; got != phase.Testing {
+				t.Errorf("distinct boot recorded #86 at %s but left %s in %s; want testing", commit, issue, got)
+			}
+			if count, task := testerStarts(); count != 1 || !strings.Contains(task, "Handoff commit: "+commit+".") {
+				t.Errorf("distinct boot queued %d tester starts with task %q; want one at %s", count, task, commit)
+			}
+			if got := observations(readAt) - before; got != 1 {
+				t.Errorf("distinct boot spent %d new workflow keys at %s; want one for #86", got, readAt)
+			}
+		})
+	}
+}
+
 // seedWebhookIssue records an implementing run with the same links in the store and Dispatch,
 // and no pull request rows. seedCapture is not this baseline: it records the task's own #86.
 func (r *linkedRig) seedWebhookIssue(t *testing.T, numbers ...int) {

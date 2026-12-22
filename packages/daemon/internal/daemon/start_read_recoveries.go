@@ -26,6 +26,7 @@ type pullRequestRead struct {
 	updatedAt time.Time
 	recovered []recoveredFact
 	computing bool
+	headErr   error // the read saw a head the record did not take
 }
 
 // recoveredFact is one fact of a pull request that GitHub answered and its record did not hold:

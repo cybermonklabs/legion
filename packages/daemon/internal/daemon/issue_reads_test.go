@@ -17,10 +17,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // A webhook GitHub never delivers leaves the record at a head GitHub has moved past, and every
@@ -162,6 +166,252 @@ func TestAHandoffCompletionReadsThatIssuesPullRequestAlone(t *testing.T) {
 	}
 	if other == nil || other.HeadSHA != "code" {
 		t.Fatalf("CAPTURE-2's record is %+v, want it still at code", other)
+	}
+}
+
+func TestAHeldHandoffRetriesItsPullRequestRead(t *testing.T) {
+	t.Parallel()
+	const (
+		issue  = "CAPTURE-1"
+		task   = "default"
+		repo   = "acme/widgets"
+		branch = "legion/CAPTURE-1"
+		parent = "1111111111111111111111111111111111111111"
+		head   = "2222222222222222222222222222222222222222"
+		report = "implement-on-head"
+		number = 86
+	)
+	for _, tc := range []struct {
+		name       string
+		unread     bool
+		firstWorks bool
+		persistent bool
+	}{
+		{name: "recovers_after_both_reads_fail"},
+		{name: "original_list_was_unread", unread: true},
+		{name: "first_handoff_read_succeeds", firstWorks: true},
+		{name: "persistent_failure_backs_off", persistent: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			captureOnMain(phase.Implementing, "in_progress")(t, pool)
+			token, err := claim.NewToken("capture", issue, claim.RoleImplementer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			updated := captureHeadUpdated.Add(time.Second)
+			answer := currentAnswer
+			answer.head = head
+			body := answer.json(number, issue, updated)
+			allowLateRead := make(chan struct{})
+			var detailReads, failedFollows, recoveredFollows atomic.Int32
+			var recovered atomic.Bool
+			github := githubtest.Serve(t, githubtest.Spec{Token: "outbox-token", Handle: func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/acme/widgets/pulls":
+					if r.Method != http.MethodGet || r.URL.Query().Get("head") != "acme:"+branch || r.URL.Query().Get("state") != "open" {
+						githubtest.Unexpected(t, w, r)
+						return
+					}
+					if tc.unread {
+						http.Error(w, `{"message":"Bad Gateway"}`, http.StatusBadGateway)
+						return
+					}
+					fmt.Fprint(w, "["+body+"]")
+				case "/repos/acme/widgets/pulls/86":
+					if detailReads.Add(1) == 2 {
+						select {
+						case <-allowLateRead:
+						case <-r.Context().Done():
+							return
+						}
+					}
+					fmt.Fprint(w, body)
+				case "/repos/acme/widgets/activity":
+					if r.Method != http.MethodGet || r.URL.Query().Get("ref") != "refs/heads/"+branch {
+						githubtest.Unexpected(t, w, r)
+						return
+					}
+					if !recovered.Load() {
+						// Only a rate limit (or cancellation) makes lostPushes fail the head
+						// follow. An ordinary 5xx still lets it synthesize the synchronize.
+						w.Header().Set("Retry-After", "1")
+						failedFollows.Add(1)
+						http.Error(w, `{"message":"You have exceeded a secondary rate limit."}`, http.StatusTooManyRequests)
+						return
+					}
+					recoveredFollows.Add(1)
+					fmt.Fprintf(w, `[{"activity_type":"push","ref":%q,"before":%q,"after":%q,"timestamp":%q,"actor":{"login":"worker","type":"User"}}]`,
+						"refs/heads/"+branch, parent, head, updated.Format(time.RFC3339))
+				default:
+					githubtest.Unexpected(t, w, r)
+				}
+			}})
+			w := readRuntime(pool, github.URL, quietLogger())
+			clock := clocktest.New(time.Now().UTC())
+			w.mergeStateClock = clock
+			w.handedOff = newWakeSetBy(compareTaskReads)
+			ctx, cancel := context.WithCancel(t.Context())
+			var workers sync.WaitGroup
+			workers.Go(func() { w.readMergeStates(ctx) })
+			workers.Go(func() { w.readHandedOff(ctx) })
+			defer func() {
+				cancel()
+				workers.Wait()
+			}()
+
+			read := func() issueRecords {
+				t.Helper()
+				got, err := issueRecord(ctx, pool, w.records, issue, task)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.issue == nil || got.plan == nil || got.task != task {
+					t.Fatalf("no stored task %s of %s: %+v", task, issue, got)
+				}
+				return got
+			}
+			implementation, _ := read().plan.TaskOf(task)
+			standing := func(got issueRecords) phase.Phase {
+				row, _ := got.plan.TaskOf(task)
+				merging, _ := got.plan.MergingTask()
+				at, _ := record.StandingOfTask(*got.issue, row, record.Line(got.plan.Steps[task], task == merging))
+				return at
+			}
+			assertHead := func(want string) {
+				t.Helper()
+				if pr := read().pullRequest(); pr == nil || pr.Number != number || pr.HeadSHA != want || !pr.HeadUpdatedAt.Equal(updated) {
+					t.Fatalf("task %s pull request = %+v; want #%d at %s, updated at %s", task, pr, number, want, updated)
+				}
+			}
+			assertHeld := func() {
+				t.Helper()
+				assertHead(parent)
+				if got := read(); got.issue.Phase != phase.Implementing || standing(got) != phase.Implementing {
+					t.Fatalf("issue/task = %s/%s; want the completion still held in implementing", got.issue.Phase, standing(got))
+				}
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					rows, err := w.records.Phases(ctx, tx, issue)
+					if err != nil {
+						return err
+					}
+					row, _ := record.StepRowOf(rows, claim.RoleImplementer, task, implementation.Place.Position)
+					if row.HandoffRecord != report || row.HandoffCommit != head {
+						return fmt.Errorf("implementation report is %q at %q; want %q at %q", row.HandoffRecord, row.HandoffCommit, report, head)
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			waitForLadder := func(why string, reads, failures int32) {
+				t.Helper()
+				want := [4]int{int(reads), int(failures), 0, 0}
+				got := testwait.Until(t, why+" (detail reads, failed follows, running, waiting)", func() ([4]int, bool) {
+					running, waiting := ladders(w)
+					got := [4]int{int(detailReads.Load()), int(failedFollows.Load()), running, waiting}
+					return got, got == want || got[0] > want[0] || got[1] > want[1]
+				})
+				if got != want {
+					t.Fatalf("%s: detail reads, failed follows, running and waiting = %v, want %v", why, got, want)
+				}
+			}
+
+			applyFact(t, pool, "github", "synchronize-head", intake.PullRequestSynchronized{
+				Repo: repo, Number: number, Branch: branch, Base: "main", Before: parent, HeadSHA: head, Sender: "worker", UpdatedAt: updated,
+			}, w.handlers...)
+			assertHead(head)
+			waitForLadder("the first synchronize's ladder to finish at the reported head", 1, 0)
+			// This fixture crosses the real list and completion transaction, but not the API
+			// route's report write to Dispatch: it applies the facts the route sends to intake.
+			pulls, err := w.openPullRequestsOn(ctx, repo, branch)
+			if tc.unread {
+				if !githubAnswered(err, http.StatusBadGateway) {
+					t.Fatalf("the report's list read got %v; want GitHub's 502", err)
+				}
+			} else if err != nil || len(pulls) != 1 || pulls[0].Number != number || pulls[0].Head.SHA != head {
+				t.Fatalf("the report's list read got %+v, %v; want #%d at %s", pulls, err, number, head)
+			}
+			clock.Advance(time.Second)
+			applyFact(t, pool, "github", "late-synchronize-parent", intake.PullRequestSynchronized{
+				Repo: repo, Number: number, Branch: branch, Base: "main", Before: "code", HeadSHA: parent, Sender: "worker", UpdatedAt: updated,
+			}, w.handlers...)
+			assertHead(parent)
+			result, err := complete(t, ctx, pool, "report-complete", intake.HandoffComplete{
+				Issue: issue, Task: task, Generation: 1, Role: claim.RoleImplementer, Claim: token,
+				Commit: head, Summary: "implemented", HandoffRecord: report, HandoffVersion: 1, GitHubUnread: true,
+			}, w.handlers...)
+			if err != nil || result.Refusal != nil || result.Duplicate {
+				t.Fatalf("apply the report at %s = %+v, %v; want accepted", head, result, err)
+			}
+			assertHeld()
+
+			close(allowLateRead)
+			waitForLadder("the late synchronize's independent ladder to fail its head follow and stop on clean", 2, 1)
+			assertHeld()
+			if tc.firstWorks {
+				recovered.Store(true)
+			}
+			w.handoffCompleted(issue, task)
+			if !tc.firstWorks {
+				testwait.Eventually(t, "the first post-handoff read to fail its own head follow", func() bool {
+					return failedFollows.Load() >= 2
+				})
+				assertHeld()
+				if !tc.persistent {
+					recovered.Store(true)
+				}
+				waitForRetry := func(failures int32) time.Time {
+					t.Helper()
+					testwait.WithinPolling(t, issueRead, testwait.Poll, "the held completion to arm a retry after both readers failed", func() bool {
+						return len(clock.Armed()) > 0 || detailReads.Load() > failures+1
+					})
+					armed := clock.Armed()
+					if got := failedFollows.Load(); got != failures || len(armed) != 1 || detailReads.Load() != failures+1 {
+						t.Fatalf("%d detail reads, %d failed follows and armed deadlines %v; want %d detail reads, %d failures and one future retry",
+							detailReads.Load(), got, armed, failures+1, failures)
+					}
+					if wait := armed[0].Sub(clock.Now()); wait <= 0 || wait > workflow.ReadAgainMost {
+						t.Fatalf("held read retry waits %s; want positive backoff up to %s", wait, workflow.ReadAgainMost)
+					}
+					return armed[0]
+				}
+				due := waitForRetry(2)
+				if tc.persistent {
+					for failures := int32(2); failures < 5; failures++ {
+						wait := due.Sub(clock.Now())
+						clock.Set(due.Add(-time.Nanosecond))
+						if got := detailReads.Load(); got != failures+1 {
+							t.Fatalf("GitHub was read before its retry deadline: %d detail reads, want %d", got, failures+1)
+						}
+						clock.Set(due)
+						testwait.Eventually(t, "another activity failure after the retry deadline", func() bool {
+							return failedFollows.Load() > failures
+						})
+						due = waitForRetry(failures + 1)
+						if next := due.Sub(clock.Now()); next <= wait && wait < workflow.ReadAgainMost {
+							t.Fatalf("after another failure the retry waits %s, want longer than %s up to the cap", next, wait)
+						}
+						assertHeld()
+					}
+					return
+				}
+				clock.Set(due)
+			}
+			testwait.Until(t, "GitHub recovery to release the same completion at its reported head", func() ([3]string, bool) {
+				got := read()
+				pr := got.numbered(repo, number)
+				state := [3]string{string(got.issue.Phase), string(standing(got)), "(missing pull request)"}
+				if pr != nil {
+					state[2] = pr.HeadSHA
+				}
+				return state, state == [3]string{string(phase.Testing), string(phase.Testing), head}
+			})
+			if got := recoveredFollows.Load(); got != 1 {
+				t.Fatalf("GitHub answered %d recovered activity reads; want the successful post-handoff follow alone", got)
+			}
+		})
 	}
 }
 

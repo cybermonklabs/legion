@@ -82,12 +82,12 @@ func pullRequestEventKey(kind string, pr record.PullRequest, at time.Time) strin
 	return fmt.Sprintf("pull_request:%s:%s#%d:%s:%s", kind, pr.Repo, pr.Number, pr.HeadSHA, at.UTC().Format(time.RFC3339Nano))
 }
 
-// Synchronize can reach the same head twice in one GitHub second. Key the observation by its
-// intake identity, not GitHub's clock, so the later delivery can release a completion held since
-// the first. Intake still deduplicates a redelivery of the same observation.
+// Synchronize can reach the same head twice in one GitHub second. Key it by intake
+// identity so the later observation can release a completion held since the first.
+// One boot fact can observe more than one pull request.
 func synchronizeEventKey(ctx context.Context, pr record.PullRequest, at time.Time) string {
 	if source, eventID, ok := intake.SynchronizationIdentity(ctx); ok {
-		return fmt.Sprintf("pull_request:synchronize-fact:%q:%q", source, eventID)
+		return fmt.Sprintf("pull_request:synchronize-fact:%q:%q:%q:%d", source, eventID, pr.Repo, pr.Number)
 	}
 	return pullRequestEventKey("synchronize", pr, at)
 }
