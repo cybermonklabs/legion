@@ -30,7 +30,7 @@ import {
   seedAgentThread,
   seedCommentThread,
   seedMessageThread,
-  seedTwelve,
+  seedThirteen,
   THREAD_SESSION,
 } from "./inbox-threads";
 import { openField } from "./inbox-view";
@@ -126,10 +126,10 @@ repliesList(
 );
 
 // ---------------------------------------------------------------------------
-// A2: one list of twelve rows, and the Type filter over it.
+// A2: one list of thirteen rows, and the Type filter over it.
 // ---------------------------------------------------------------------------
 
-const test = stubbed(seedTwelve);
+const test = stubbed(seedThirteen);
 
 test("the Type filter counts and narrows the one list of asks, approvals, replies and agent messages", async ({
   page,
@@ -137,18 +137,18 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
 }) => {
   await page.goto("/");
   const rows = page.locator("[data-inbox-row]");
-  await expect(rows).toHaveCount(12);
+  await expect(rows).toHaveCount(scene.listed);
 
   // Every thread row is unread: a bold title and a dot of its own.
   const unread = page.locator("[data-inbox-row] [aria-label='Unread']");
-  await expect(unread).toHaveCount(7);
+  await expect(unread).toHaveCount(8);
   const threadTitle = page
     .locator(`[data-inbox-row="${replyRowId(scene.askThread)}"] a[data-inbox-owner]`)
     .first();
   await expect(threadTitle).toHaveClass(/font-semibold/);
 
-  // The Send the session took as a turn of its live conversation is no row of the Inbox.
-  await expect(page.locator(`[data-inbox-row="${agentRowId(scene.accepted)}"]`)).toHaveCount(0);
+  // A Send the session took as a turn also has an Agent row.
+  await expect(page.locator(`[data-inbox-row="${agentRowId(scene.accepted)}"]`)).toHaveCount(1);
 
   // The Type field counts every type under the other four filters: the two question shapes add
   // to the three asks and the answered question's thread, and the other threads are counted as
@@ -164,7 +164,7 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
   expect(await counted("Approval")).toBe(2);
   expect(await counted("Comment")).toBe(2);
   expect(await counted("Message")).toBe(1);
-  expect(await counted("Agent message")).toBe(3);
+  expect(await counted("Agent message")).toBe(4);
 
   // The search box narrows the values the popover lists.
   const search = page.getByRole("combobox", { name: "Search type" });
@@ -181,7 +181,7 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
     ["approval", "Approval", 2],
     ["comment", "Comment", 2],
     ["message", "Message", 1],
-    ["agent", "Agent message", 3],
+    ["agent", "Agent message", 4],
   ] as const) {
     await options.getByRole("option", { name: new RegExp(`^${name}, `) }).click();
     await expect(rows).toHaveCount(count);

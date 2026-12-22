@@ -41,6 +41,15 @@ func StartClusterOnMemoryFilesystem(t testing.TB, n int) *Cluster {
 	return cluster
 }
 
+// StartClusterWithCalloutOnMemoryFilesystem is StartClusterWithCallout with its file stores under
+// /dev/shm, subject to the same filesystem check as StartClusterOnMemoryFilesystem.
+func (l FileStoreLimit) StartClusterWithCalloutOnMemoryFilesystem(t testing.TB, n int, keys CalloutKeys, static ...StaticUser) *Cluster {
+	t.Helper()
+	l.require(t)
+	requireMemoryFilesystem(t, memoryRoot)
+	return l.startClusterWithCallout(t, memoryRoot, n, keys, static...)
+}
+
 // requireMemoryFilesystem fails t, naming path and what it found there, unless path is on a
 // memory filesystem, tmpfs or ramfs (memoryFilesystem).
 func requireMemoryFilesystem(t testing.TB, path string) {

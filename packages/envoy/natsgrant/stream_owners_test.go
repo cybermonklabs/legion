@@ -41,8 +41,7 @@ func streamOwners() map[string]bool {
 // give one a republish into the CI lane. Every other row of grantTable holds none of those calls:
 // Host above all, the grant of the user every session on a host shares, and the edge listener's,
 // the daemon's, a session's and the readers'. A row that gains such a call, or an owner that
-// loses its last, fails here naming it. testnats's own test holds the reader
-// (TestStreamConfigurationsCountsEachEntryThatMayConfigureAStream).
+// loses its last, fails here naming it.
 func TestOnlyAStreamsOwnersMayCreateUpdateOrRestoreIt(t *testing.T) {
 	owners, grants := streamOwners(), grantTable(t)
 	for name := range owners {
@@ -264,6 +263,80 @@ func startProbeHub(t *testing.T, grants map[string]natsgrant.Permissions) probeH
 	_, err = js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Storage: natsgo.MemoryStorage})
 	require.NoError(t, err, "make the interest bucket")
 	return hub
+}
+
+func TestCaptureReadOnTheBroker(t *testing.T) {
+	t.Parallel()
+	const (
+		stream     = "ENVOY_NOTIFICATIONS"
+		durable    = "clickhouse-notifications"
+		other      = "another-reader"
+		ci         = "ENVOY_CI_EVENTS"
+		info       = "$JS.API.STREAM.INFO." + stream
+		messageGet = "$JS.API.STREAM.MSG.GET."
+		notice     = contracts.AgentTopicPrefix + "capture-read"
+		body       = "stored notification"
+	)
+	hub := startProbeHub(t, map[string]natsgrant.Permissions{
+		"baseline": natsgrant.ConsumerAge(),
+		"capture":  natsgrant.CaptureRead(),
+	})
+	for _, name := range []string{durable, other} {
+		_, err := hub.js.AddConsumer(stream, &natsgo.ConsumerConfig{Durable: name})
+		require.NoError(t, err)
+	}
+	stored, err := hub.js.Publish(notice, []byte(body))
+	require.NoError(t, err)
+	require.Equal(t, stream, stored.Stream)
+	require.NotZero(t, stored.Sequence)
+	ciStored, err := hub.js.Publish(laneProbe, []byte("stored CI event"))
+	require.NoError(t, err)
+	require.Equal(t, ci, ciStored.Stream)
+	require.NotZero(t, ciStored.Sequence)
+
+	baseline, baselineErrors := streamNamesConnection(t, hub.server.URL(), hub.seeds["baseline"], "baseline",
+		natsgo.CustomInboxPrefix(natsgrant.ConsumerAgeInbox))
+	baselineJS, err := baseline.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	// The baseline proves the CI message is readable over the wire, while its stream info
+	// publish is refused by name.
+	ciMsg, err := baselineJS.GetMsg(ci, ciStored.Sequence)
+	require.NoError(t, err)
+	require.Equal(t, "stored CI event", string(ciMsg.Data))
+	intakePublishRefused(t, baseline, baselineErrors, info, nil)
+	_, err = hub.js.ConsumerInfo(stream, other)
+	require.NoError(t, err)
+
+	capture, captureErrors := streamNamesConnection(t, hub.server.URL(), hub.seeds["capture"], "capture",
+		natsgo.CustomInboxPrefix(natsgrant.CaptureReadInbox))
+	js, err := capture.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	streamInfo, err := js.StreamInfo(stream)
+	require.NoError(t, err)
+	require.Equal(t, stream, streamInfo.Config.Name)
+	consumerInfo, err := js.ConsumerInfo(stream, durable)
+	require.NoError(t, err)
+	require.Equal(t, durable, consumerInfo.Name)
+	msg, err := js.GetMsg(stream, stored.Sequence)
+	require.NoError(t, err)
+	require.Equal(t, stored.Sequence, msg.Sequence)
+	require.Equal(t, notice, msg.Subject)
+	require.Equal(t, body, string(msg.Data))
+
+	for _, subject := range []string{
+		"$JS.API.STREAM.INFO." + ci,
+		"$JS.API.CONSUMER.INFO." + stream + "." + other,
+		"$JS.API.CONSUMER.MSG.NEXT." + stream + "." + durable,
+		"$JS.API.CONSUMER.CREATE." + stream + ".new-reader",
+		"$JS.API.STREAM.UPDATE." + stream,
+		"$JS.ACK." + stream + "." + durable + ".1.1.1.1.0",
+		notice,
+	} {
+		intakePublishRefused(t, capture, captureErrors, subject, nil)
+	}
+	intakePublishRefused(t, capture, captureErrors, messageGet+ci, map[string]uint64{"seq": ciStored.Sequence})
+	requireSubscribeRefused(t, "capture", capture, captureErrors, "_INBOX_envoy._consumer_age.probe", hub.admin)
+	requireSubscribeRefused(t, "capture", capture, captureErrors, "_INBOX.capture-read", hub.admin)
 }
 
 // subscribe is an exact subscription of the administrator's to subject, in place on the server

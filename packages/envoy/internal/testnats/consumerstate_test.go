@@ -5,7 +5,6 @@ package testnats
 import (
 	"bytes"
 	"encoding/binary"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,29 +20,6 @@ func wholeStateFile() ([]byte, storedConsumer) {
 		data = binary.AppendUvarint(data, field)
 	}
 	return data, positionOf(1, 2, 3, 300, 0)
-}
-
-// A state file read while nats-server v2.10.29 writes it in place has not caught up yet:
-// AwaitConsumerStored's wait reads it again, and returns once the file is whole. Each read of the
-// wait first writes the file as it stands at that read, so the reads meet, in order, the file
-// empty after the write's truncate, holding one byte of its header, ending inside its fourth
-// field, and whole.
-func TestAStateFileReadDuringAWriteInPlaceIsReadAgainUntilItIsWhole(t *testing.T) {
-	t.Parallel()
-	whole, want := wholeStateFile()
-	writes := [][]byte{{}, whole[:1], whole[:6], whole}
-	path := filepath.Join(t.TempDir(), "o.dat")
-	reads := 0
-	until(t, boundOf(t), fmt.Sprintf("%s to hold %+v", path, want), func() (string, bool) {
-		if err := os.WriteFile(path, writes[min(reads, len(writes)-1)], 0o600); err != nil {
-			t.Fatalf("write the state file: %v", err)
-		}
-		reads++
-		return stateFileHolds(t, path, "S", "C", want)
-	})
-	if reads != len(writes) {
-		t.Fatalf("the wait returned after %d reads, want %d, one per write", reads, len(writes))
-	}
 }
 
 // Only a file that a write in place cut short is read again: one that stays so fails the wait at

@@ -9,12 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-type PersonOrderPlacement struct {
-	Head string
-	Next bool
-	Link string
-}
-
 // Input is one pass of the merge window that judged a repository, as the bot reads it. It holds
 // every fact the group is decided from, so Build reads no database and no GitHub and asks no
 // clock: the caller, which runs inside the window's lease right after the window evaluates
@@ -38,7 +32,6 @@ type Input struct {
 	Evaluation   mergewindow.Evaluation
 	Results      map[int]IssueResults
 	Size         int
-	PersonOrders map[int]PersonOrderPlacement
 	Excluded     map[int][]string // number -> excluded heads
 	StacksProven bool
 }
@@ -68,8 +61,8 @@ type Input struct {
 // (mergewindow, lend); a layer below it that is not ready, or not on the list, makes it and each
 // layer between them wait (LeftOutWaitsForLayer, the layer below in Behind). In land mode, until
 // the repository's stack route is proven (StacksProven), every layer of a GitHub stack, its bottom
-// included, is left out (LeftOutStackNotProven) whatever its other facts, and the other pull
-// requests go as before; stage and print take stacks whatever StacksProven says.
+// included, is left out (LeftOutStackNotProven) with its own readiness recorded. The other pull
+// requests go as before. Stage and print take stacks whatever StacksProven says.
 //
 // A land-mode group built while its snapshot's rules are not cut over (rulesetCutOver) says so
 // (WaitsRulesetNotCutOver) and holds the members it would hold otherwise: its staging runs, and
@@ -88,14 +81,7 @@ func Build(in Input) Group {
 	for _, p := range in.Snapshot.PullRequests {
 		prs[p.Number] = p
 	}
-	admissions := in.Evaluation.Admissions
-	if in.Mode == ModeLand {
-		admissions = liftedAdmissions(in.Evaluation, heldAdmissions(in.Evaluation, in.PersonOrders), in.PersonOrders, prs)
-	}
-	ordered := Order(admissions, in.Snapshot.PullRequests)
-	if in.Mode == ModeLand {
-		ordered = placePersonOrders(in, ordered, prs)
-	}
+	ordered := Order(in.Evaluation.Admissions, in.Snapshot.PullRequests)
 	admitted := make(map[int]mergewindow.Admission, len(ordered))
 	for _, a := range ordered {
 		admitted[a.Number] = a
@@ -130,30 +116,30 @@ func Build(in Input) Group {
 			decided[number] = true
 			return false
 		}
-		if in.Mode == ModeLand && !in.StacksProven && (pr.Stack != nil || len(trunk.Run) > 1 || len(uppers[number]) > 0) {
-			left(number, LeftOut{Reason: LeftOutStackNotProven})
-			return false
+		readiness := Ready(pr, admission, in.Results[number], in.Snapshot.RequiredChecks, in.Snapshot.Rules.CheckApps, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)
+		switch run := trunk.Run; {
+		case !readiness.Ready:
+		case slices.Contains(in.Excluded[number], pr.Head):
+			readiness = Readiness{Reason: LeftOutLeftStaging}
+		case !trunk.Known || run == nil || len(run) > 1 && len(uppers[run[len(run)-2]]) > 1:
+			readiness = notRead(LeftOutFactStack)
 		}
-		if in.Mode == ModeLand {
-			if order, ok := in.PersonOrders[number]; ok && order.Head == pr.Head && liftsHold(in.Evaluation, admission, order) {
-				admission.Kind = mergewindow.Free
-			}
-		}
-		readiness := Ready(pr, admission, in.Results[number], in.Snapshot.RequiredChecks, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)
-		if !readiness.Ready {
+		stackNotProven := in.Mode == ModeLand && !in.StacksProven && (pr.Stack != nil || len(trunk.Run) > 1 || len(uppers[number]) > 0)
+		if !readiness.Ready || stackNotProven {
 			out := LeftOut{Reason: readiness.Reason, Check: readiness.Check, Fact: readiness.Fact}
 			if out.Reason == LeftOutWaitsForLayer {
 				out.Behind = lowers[number]
 			}
+			if stackNotProven {
+				out.Reason = LeftOutStackNotProven
+				out.OwnReadiness = string(readiness.Reason)
+				if readiness.Ready {
+					out.OwnReadiness = OwnReadinessReady
+				} else if readiness.Reason == LeftOutCIOKNotPassed {
+					out.Check = CIOKCheck
+				}
+			}
 			left(number, out)
-			return false
-		}
-		if slices.Contains(in.Excluded[number], pr.Head) {
-			left(number, LeftOut{Reason: LeftOutLeftStaging})
-			return false
-		}
-		if run := trunk.Run; !trunk.Known || run == nil || len(run) > 1 && len(uppers[run[len(run)-2]]) > 1 {
-			left(number, LeftOut{Reason: LeftOutFactNotRead, Fact: LeftOutFactStack})
 			return false
 		}
 		ready[number] = true
@@ -169,7 +155,7 @@ func Build(in Input) Group {
 			closed = k > limit
 			for _, number := range unit {
 				decided[number] = true
-				group.Members = append(group.Members, memberOf(in, prs[number], trunks[number].Run))
+				group.Members = append(group.Members, memberOf(prs[number], trunks[number].Run))
 			}
 			return
 		}
@@ -209,24 +195,10 @@ func Build(in Input) Group {
 	return group
 }
 
-// memberOf is pr as a member of the group, on the layer below it in its run, with the person's
-// order land mode follows at its head.
-func memberOf(in Input, pr mergewindow.PullRequest, run []int) Member {
+func memberOf(pr mergewindow.PullRequest, run []int) Member {
 	m := Member{Number: pr.Number, Head: pr.Head, Rank: pr.Rank}
 	if len(run) > 1 {
 		m.Lower = run[len(run)-2]
-	}
-	if order, ok := in.PersonOrders[pr.Number]; ok && order.Head == pr.Head && in.Mode == ModeLand {
-		m.OrderLink = order.Link
-		for _, h := range in.Evaluation.Heads {
-			for _, v := range h.PullRequests {
-				if v.Number == pr.Number {
-					for _, holder := range v.Holders {
-						m.OrderHolders = append(m.OrderHolders, holder.Number)
-					}
-				}
-			}
-		}
 	}
 	return m
 }

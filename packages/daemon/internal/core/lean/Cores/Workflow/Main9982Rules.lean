@@ -149,11 +149,14 @@ theorem unready_not_returned {s : State} {t : Task} (hr : (readInputs s t).2 = f
   have hl : readLacksInput s t = false := by
     unfold readLacksInput
     simp [hs]
+  have hm : passMoved s t = false := by
+    unfold passMoved
+    simp [hs]
   constructor
   · unfold returnsLacking
-    simp [hl, hu]
+    simp [hl, hu, hm]
   · unfold rejoinsUnread
-    simp [hu]
+    simp [hu, hm]
 
 /-- The copy's settle waits for a task's join. -/
 theorem unread_waits_for_join : WaitsWhileJoinUnready returnLacking := by
@@ -172,24 +175,24 @@ theorem lackingInputs_mem (s : State) (t : Task) (i : Input) :
 
 /-- Main's rule over what a return carries to the start (`workflow/attestation.go:787-808` at 22fa0ba1): where the
 task's read lacks inputs, its joined head and each input it lacks (`lackingInputs`), which the start names for its
-implementer to merge; else no read can serve it, and the start says so: its passed head and that its step has no run in
-this generation. -/
+implementer to merge; else, where its pass did not go stale (`passMoved`), no read can serve it, and the start
+says so: its passed head and that its step has no run in this generation. -/
 def NamesLacking (why : State → Task → Task → FailedInput) : Prop :=
   ∀ s t u,
     (readLacksInput s t = true →
       (why s t u).lacking = lackingInputs s t ∧ (why s t u).unread = false ∧ (why s t u).head = u.joinedHead) ∧
-    (readLacksInput s t = false →
+    (readLacksInput s t = false → passMoved s t = false →
       (why s t u).unread = true ∧ (why s t u).lacking = [] ∧ (why s t u).head = u.passedHead)
 
 /-- The copy's return names what its head lacks. -/
 theorem start_names_lacking : NamesLacking lackingWhy := by
   intro s t u
-  refine ⟨fun h => ?_, fun h => ?_⟩
+  refine ⟨fun h => ?_, fun h hm => ?_⟩
   · unfold lackingWhy
     simp only [h, ↓reduceIte]
     refine ⟨?_, ?_, ?_⟩ <;> first | trivial | rfl
   · unfold lackingWhy
-    simp only [h, Bool.false_eq_true, ↓reduceIte]
+    simp only [h, hm, Bool.false_eq_true, ↓reduceIte]
     refine ⟨?_, ?_, ?_⟩ <;> first | trivial | rfl
 
 /-! ## Row 7b: no read at a merged gate -/
@@ -210,14 +213,14 @@ theorem merged_gate_asks_no_read : AsksNoMergedRead mergeAttested := by
 /-! ## Row 12: nobody is told that merged work failed -/
 
 /-- Main's rule over a revoke `ret` (`workflow/attestation.go:427-436` at 22fa0ba1, `returnable`): where a failure of
-the task at `ti`, which implements nothing, names failed inputs, the revoke is: the task waits for attestation
-(`waitAttestation`), the tasks that need a failed input whose work is not on main are told its failed head
+the task at `ti`, which implements nothing, names failed inputs and no task verifies, the revoke is: the task waits for
+attestation (`waitAttestation`), the tasks that need a failed input whose work is not on main are told its failed head
 (`failedTells` over those inputs), and each failed input returns in turn (`returnInputTrace`). An input whose work is on
-main is told to nobody. -/
+main is told to nobody. While a task verifies the inputs are held, not returned (`returnAttested_held_trace`). -/
 def TellsOffMain (ret : Stepping → Nat → Handoff → Bool × Stepping) : Prop :=
   ∀ st ti c, st.s.attests = true → implements (st.s.tasks.getD ti default) = false →
     attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [] →
-    failedFor st ti ≠ [] →
+    failedFor st ti ≠ [] → aTaskVerifies st.s.tasks = false →
     let t := st.s.tasks.getD ti default
     let W := waitAttestation st ti
     (ret st ti c).2 =
@@ -225,8 +228,8 @@ def TellsOffMain (ret : Stepping → Nat → Handoff → Bool × Stepping) : Pro
         (rowAt st.s.rows t.id t.«at» (stepAt t t.«at»).1.role) c (failedFor st ti)).2
 
 /-- The copy's revoke tells no one that merged work failed. -/
-theorem revoke_tells_off_main : TellsOffMain returnAttested := fun st ti c ha himp hin hf =>
-  returnAttested_input_trace st ti c ha himp hin hf
+theorem revoke_tells_off_main : TellsOffMain returnAttested := fun st ti c ha himp hin hf hv =>
+  returnAttested_input_trace st ti c ha himp hin hf hv
 
 /-- The tells of a revoke each name a failed input whose work is not on main (the effect-level reading of
 `revoke_tells_off_main`, from `input_tells_prefix`). -/

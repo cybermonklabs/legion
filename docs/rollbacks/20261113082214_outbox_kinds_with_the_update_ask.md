@@ -8,7 +8,7 @@ The commit it merged as, `c82087d74996`, is release `legion-v19.16.0`, so every 
 Each of those releases names both columns in its claim read (`claimSelect` in `packages/daemon/internal/store/claims.go`) and in its `PutClaim` insert and on-conflict update.
 So after this migration drops the columns, a release from `legion-v19.16.0` on fails every claim read and every claim write until the columns are back.
 That is every launch, turn and sweep that daemon makes.
-Run the way back in the header of `20261113110610_drop_claim_update_answer_marks.up.sql` with the daemon stopped, in its place among [the ways back of the rollback](../kubernetes.md#the-ways-back-a-rollback-runs), before you pin that image.
+Run the way back in the header of `20261113110610_drop_claim_update_answer_marks.up.sql` with the daemon stopped, in its place among [the ways back of the rollback](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), before you pin that image.
 
 Nothing else of #2792 must come back.
 Every claim row takes the default, `false`, in both columns.
@@ -37,7 +37,7 @@ A claim that has answered keeps its mark, and the earlier release asks no claim 
 A rollback to a release that writes the mark when it queues its ask (any release before migration `20261117200337`) asks once more each role whose ask of an open round is still queued at the rollback: that release reads such a claim as unasked and queues its own ask beside the row, so the role can read the ask twice.
 
 **Every daemon sharing the database moves together.**
-Several projects' daemons can share one database ([Daemon-launched controller](../kubernetes.md#daemon-launched-controller), step 3), and `claims` is one table for all of them, with the project in a column of each row (`store/migrations/0002_claims.up.sql`).
+Several projects' daemons can share one database ([Daemon-launched controller](../kubernetes/daemon-launched-controller.md#daemon-launched-controller), step 3), and `claims` is one table for all of them, with the project in a column of each row (`store/migrations/0002_claims.up.sql`).
 This migration's two `drop column` statements and its reset act on every project's claims, not only on the claims of the project whose daemon ran it.
 So once one daemon has run this migration, a daemon of the same database that is still on the earlier release fails every claim read and every claim write, and the reset starts again the open pod rounds of every project.
 The way back in the migration's header acts on every project's claims in the same way.

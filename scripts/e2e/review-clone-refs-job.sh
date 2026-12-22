@@ -43,7 +43,7 @@
 #
 #   --image <ref>@sha256:<64 hex>   required: the worker image, by digest, never by tag: its go
 #                                   builds the harness and each --build, its git and jj build the
-#                                   state, and each --build runs in it (docs/kubernetes.md, "Pin by
+#                                   state, and each --build runs in it (docs/kubernetes/pin-by-digest-never-by-tag.md, "Pin by
 #                                   digest, never by tag").
 #   --harness <commit>              required: the full commit of this repository reviewclonereplay
 #                                   is built at, fetched from GitHub at depth one.
@@ -92,7 +92,7 @@
 #
 # This script is synchronous and runs for as long as the Job does, half an hour or more with two
 # builds, and its clean-up is a trap, so a role that runs it from its own bash tool runs it
-# detached (docs/kubernetes.md, "Running a workload in the cluster from a role"). Run it with
+# detached (docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md, "Running a workload in the cluster from a role"). Run it with
 # `--dry-run` first:
 #
 #   log=$(mktemp "${TMPDIR:-/tmp}/review-clone-refs.XXXXXX")
@@ -215,7 +215,7 @@ yaml_quote() {
 }
 
 # A digest and nothing else. A tag is mutable, and a run on an image nobody can name again proves
-# nothing (docs/kubernetes.md, "Pin by digest").
+# nothing (docs/kubernetes/pin-by-digest-never-by-tag.md, "Pin by digest").
 digest_shape='^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}$'
 commit_shape='^[0-9a-f]{40}$'
 [ -n "$image" ] || refuse "no --image: name the worker image, by digest"
@@ -493,7 +493,7 @@ YAML
 }
 
 # ---------------------------------------------------------------------------------------------
-# The manifest. Every field below is one of the rules of docs/kubernetes.md, "Running a workload
+# The manifest. Every field below is one of the rules of docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md, "Running a workload
 # in the cluster from a role", or one the namespace's admission requires; the comments say which.
 # ---------------------------------------------------------------------------------------------
 render_manifest() { # render_manifest <file>: the Job of the run $run

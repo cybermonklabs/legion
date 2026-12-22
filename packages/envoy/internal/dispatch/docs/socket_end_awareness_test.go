@@ -11,7 +11,6 @@ import (
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -20,8 +19,9 @@ import (
 // removes it. A live announcement before the revoke proves the same stream reaches that reader.
 // The close and a subsequent document answer put the reader's FIFO awareness history past the
 // revoked page's input; final awareness state alone could hide an announcement behind its removal.
+//
+//nolint:paralleltest // pmdoc.UseStagedBlockForTest replaces the process-wide block manifest.
 func TestARevokedPagesAwarenessNeverReachesTheRoomAfterItsEnd(t *testing.T) {
-	// Not parallel: pmdoc.UseStagedBlockForTest replaces the process-wide block manifest.
 	restore, err := pmdoc.UseStagedBlockForTest("future", false)
 	if err != nil {
 		t.Fatalf("stage the future block as not creatable: %v", err)
@@ -47,7 +47,7 @@ func TestARevokedPagesAwarenessNeverReachesTheRoomAfterItsEnd(t *testing.T) {
 	}
 	requireAwareness(t, bob, holdsAwareness(beforeClient, map[string]any{"user": map[string]any{"name": beforeMark}}), "alice's pre-revoke awareness reaching bob")
 
-	fleetProcess(t, service, version+1, version, store.OwnerLockProtocol, 0)
+	fleetProcess(t, service, version+1, version, 0)
 	fleet, err := readSchemaFleet(context.Background(), service.store.Pool)
 	if err != nil {
 		t.Fatalf("read the newer fleet: %v", err)
