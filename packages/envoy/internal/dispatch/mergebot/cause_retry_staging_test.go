@@ -73,6 +73,9 @@ func TestMergeBotNeverLandsOnAStoredRetry(t *testing.T) {
 				}
 			}
 			r.g.jobs[200] = greenStagingJobs()
+			r.g.runs = []mergebot.StagingRun{{
+				Branch: ref, GroupRun: mergebot.GroupRun{ID: 200, Attempt: 1, Completed: true, Conclusion: "success"},
+			}}
 			r.step(t)
 			got := r.first(t)
 			want := mergebot.StagingRetryUnproven
