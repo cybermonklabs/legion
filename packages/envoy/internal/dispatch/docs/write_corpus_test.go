@@ -137,7 +137,7 @@ func seedWriteCorpusDocument(t *testing.T, service *Service, slug, markdown stri
 	if _, err := tx.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown, authors)
 		values ($1, 1, $2, $3)
-	`, artifactID, canonical, authors); err != nil {
+	`, artifactID, canonical.Markdown, authors); err != nil {
 		t.Fatalf("write the document's first version: %v", err)
 	}
 	ledger.WroteVersion(artifactID, model.Version{Number: 1, Authors: authors})
@@ -483,9 +483,8 @@ func runWriteCorpus(t *testing.T, service *Service, specName, markdown string, o
 	return line
 }
 
+//nolint:paralleltest // it sets pmdoc's block ID generator, which every parse in the process draws from (pmdoc.SetBlockIDGenerator in runWriteCorpus).
 func TestWriteCorpus(t *testing.T) {
-	// Not parallel: it sets pmdoc's block ID generator, which every parse in the process draws from
-	// (pmdoc.SetBlockIDGenerator in runWriteCorpus).
 	dir := os.Getenv("DISPATCH_TOKEN_CORPUS")
 	if dir == "" {
 		t.Skip("DISPATCH_TOKEN_CORPUS unset; set it to a directory of markdown specs to dump the writes on them")

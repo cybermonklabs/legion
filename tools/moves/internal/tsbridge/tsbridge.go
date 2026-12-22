@@ -196,6 +196,13 @@ var errStopped = errors.New("tsbridge: the bridge was stopped")
 // contextKey keys the bridge With puts in a context.
 type contextKey struct{}
 
+type typescriptKey struct{}
+
+// WithTypeScript uses a declared typescript.js instead of installing it at run time.
+func WithTypeScript(ctx context.Context, path string) context.Context {
+	return context.WithValue(ctx, typescriptKey{}, path)
+}
+
 // shared is the bridge of a context made by With: started by the first Acquire under it. It has
 // started once bridge or err is set, since start gives one of them and never neither.
 type shared struct {
@@ -268,25 +275,29 @@ func start(ctx context.Context) (*Bridge, error) {
 			Next:    "install Bun (https://bun.sh) and " + refuse.Retry(ctx),
 		}
 	}
-	modules, err := install(ctx, bun)
-	if err != nil {
-		return nil, err
+	tsPath, _ := ctx.Value(typescriptKey{}).(string)
+	if tsPath == "" {
+		modules, err := install(ctx, bun)
+		if err != nil {
+			return nil, err
+		}
+		tsPath = typescriptJS(modules)
 	}
 	dir, err := os.MkdirTemp("", "legion-carry-ts-")
 	if err != nil {
 		return nil, err
 	}
-	b, err := launch(bun, dir, modules)
+	b, err := launch(bun, dir, tsPath)
 	if err != nil {
 		return nil, errors.Join(err, os.RemoveAll(dir))
 	}
 	return b, nil
 }
 
-// launch writes bridge.ts into dir and runs it there, loading the TypeScript installed in
-// modules. The directory's path is resolved through any symbolic link first: Bun resolves a
-// specifier to its real path, which must lie under the skeletons' roots.
-func launch(bun, dir, modules string) (*Bridge, error) {
+// launch writes bridge.ts into dir and runs it there with the named TypeScript module.
+// The directory's path is resolved first: Bun resolves a specifier to its real path, which
+// must lie under the skeletons' roots.
+func launch(bun, dir, tsPath string) (*Bridge, error) {
 	dir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return nil, err
@@ -299,7 +310,7 @@ func launch(bun, dir, modules string) (*Bridge, error) {
 	if err := os.WriteFile(scriptPath, script, 0o644); err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(bun, "--no-install", scriptPath, typescriptJS(modules))
+	cmd := exec.Command(bun, "--no-install", scriptPath, tsPath)
 	cmd.Dir = dir
 	b := &Bridge{dir: dir, cmd: cmd, stderr: &tail{}}
 	cmd.Stderr = b.stderr
