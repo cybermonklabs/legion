@@ -27,13 +27,33 @@ namespace Workflow.SignOffRest
 
 open SettleFrame
 
+private theorem passAttested_default_of_oob (st : Stepping) (j : Nat) (hj : st.s.tasks.length ≤ j) :
+    (passAttested st j).2.s.tasks.getD j default = (default : Task) ∧
+      st.s.tasks.getD j default = (default : Task) := by
+  have hj' : (passAttested st j).2.s.tasks.length ≤ j := by
+    rw [(passAttested_frame st j).1.1.length]
+    exact hj
+  exact ⟨by simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none hj', Option.getD_none],
+    by simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none hj, Option.getD_none]⟩
+
 /-- A move the gate holds writes the task's wait and heads alone: it keeps its place. -/
 theorem moveOn_held_at {x : Stepping} {j : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
     (hp : (passAttested x j).1 = true) :
     ((moveOn x j c n w).s.tasks.getD j default).«at» = ((passAttested x j).2.s.tasks.getD j default).«at» := by
+  by_cases hg : x.group = none
+  case neg =>
+    cases ht : x.group with
+    | none => exact (hg ht).elim
+    | some g =>
+      rw [moveOn_group _ _ _ _ _ ht]
+      by_cases hj : j < x.s.tasks.length
+      · exact (C5Reach.passAttested_at x j hj).symm
+      · obtain ⟨h1, h2⟩ := passAttested_default_of_oob x j (Nat.le_of_not_lt hj)
+        change (x.s.tasks.getD j default).«at» = _
+        rw [h1, h2]
   unfold moveOn
-  dsimp only [Id.run, pure, bind]
-  generalize hq : passAttested x j = q at hp
+  simp only [hg, Id.run, pure, bind]
+  generalize hq : passAttested x j = q at hp ⊢
   obtain ⟨held, st1⟩ := q
   dsimp only at hp ⊢
   subst hp
@@ -46,9 +66,20 @@ theorem moveOn_held_at {x : Stepping} {j : Nat} {c : Handoff} {n : Notice} {w : 
 theorem moveOn_held_line {x : Stepping} {j : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
     (hp : (passAttested x j).1 = true) :
     ((moveOn x j c n w).s.tasks.getD j default).line = ((passAttested x j).2.s.tasks.getD j default).line := by
+  by_cases hg : x.group = none
+  case neg =>
+    cases ht : x.group with
+    | none => exact (hg ht).elim
+    | some g =>
+      rw [moveOn_group _ _ _ _ _ ht]
+      by_cases hj : j < x.s.tasks.length
+      · exact (C5Reach.passAttested_line x j hj).symm
+      · obtain ⟨h1, h2⟩ := passAttested_default_of_oob x j (Nat.le_of_not_lt hj)
+        change (x.s.tasks.getD j default).line = _
+        rw [h1, h2]
   unfold moveOn
-  dsimp only [Id.run, pure, bind]
-  generalize hq : passAttested x j = q at hp
+  simp only [hg, Id.run, pure, bind]
+  generalize hq : passAttested x j = q at hp ⊢
   obtain ⟨held, st1⟩ := q
   dsimp only at hp ⊢
   subst hp
@@ -204,14 +235,17 @@ theorem settleAttestations_of (K : Stepping → Prop)
       exact settlePass_of K hFin hRej hMove hAcc _ hSN (settleSignOffs_signed K hSign x hx.1 hx.2))
     st ⟨hN, h⟩).2
 
-/-- A move on leaves its task running and waiting for its attestation only at the place it stood at: only where the
-merge's gate held it (`WaitsFrame.moveOn_wait`), and a gate that holds keeps the place. -/
+/-- A move on leaves its task running with an attestation wait at the same place. An ordinary move does so at a
+held gate; under a member take it keeps the original task (`moveOn_group`). -/
 theorem moveOn_waits_at {x : Stepping} {j : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
     (hj : j < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup)
     (hrun : ((moveOn x j c n w).s.tasks.getD j default).state = TaskRunning)
     (hw : ((moveOn x j c n w).s.tasks.getD j default).wait = WaitAttestation) :
-    ((moveOn x j c n w).s.tasks.getD j default).«at» = (x.s.tasks.getD j default).«at» :=
-  (moveOn_held_at (WaitsFrame.moveOn_wait hj hN hrun hw)).trans (C5Reach.passAttested_at x j hj)
+    ((moveOn x j c n w).s.tasks.getD j default).«at» = (x.s.tasks.getD j default).«at» := by
+  cases hg : x.group with
+  | none => exact (moveOn_held_at (WaitsFrame.moveOn_wait hj hN hg hrun hw)).trans (C5Reach.passAttested_at x j hj)
+  | some g =>
+    rw [moveOn_group _ _ _ _ _ hg]
 
 /-- The pass moves no task that runs waiting for its join: it moves only a task signed off, which waits for nothing,
 and a move writes only its own task but for tasks it makes done from passed. -/
@@ -222,12 +256,7 @@ theorem settleSignOffs_joinWaits (P : Nat → Prop) (x : Stepping) (hN : (x.s.ta
   settleSignOffs_signed (fun b => ∀ i, P i → (b.s.tasks.getD i default).state = TaskRunning ∧
       (b.s.tasks.getD i default).wait = WaitJoin)
     (fun b ti t hb hlt hNb hcur hs i hi => by
-      have hwt : t.wait = "" := by
-        unfold signedOff at hs
-        generalize stepAt t t.«at» = q at hs
-        obtain ⟨step, ok⟩ := q
-        simp only [Bool.and_eq_true, beq_iff_eq] at hs
-        exact hs.1.1.2
+      have hwt : t.wait = "" := (atAcceptance_of_signedOff hs).2.1
       have hik : i ≠ ti := by
         rintro rfl
         have h2 := (hb i hi).2
