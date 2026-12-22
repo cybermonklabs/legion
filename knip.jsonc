@@ -5,7 +5,6 @@
   "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
   // The areas whose census class (.gitattributes) no JavaScript tool reads.
   "ignore": [
-    "packages/proof-editor/copies/**",
     "docs/research/**",
     "**/testdata/**",
     "**/fixtures/**",
