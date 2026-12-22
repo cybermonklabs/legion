@@ -459,7 +459,12 @@ func TestDefectsReachTheIssueWhileItsEarlyMergeRetroAndAnotherTaskRun(t *testing
 	r.retroOf(retro, retroStep)
 	merger.endTurn()
 	b, _ := taskStepOf(starts["b"].prompt)
-	r.finishEarlyMergeTask(starts["b"].agent, b, nil)
+	bMerge := r.finishEarlyMergeTask(starts["b"].agent, b, nil)
+	// Force a fresh read at B's merge before giving Y its news. This still
+	// reports the same failed check, not a new reason for a change.
+	beforeRead := time.Now()
+	r.recordEarlyMergeResult(d, "fail", bMerge)
+	d.awaitCloseRead(r.key, "B's merge while Y waits", beforeRead, namesMerge(earlyMergeHoldCheck, bMerge))
 	if issue := d.issueRow(r.key); issue.Generation != 1 || issue.NextChange != 0 || issue.Phase == phase.Verifying {
 		t.Fatalf("B's merge started verification or another change while Y waits and W needs Y: %+v", issue)
 	}
