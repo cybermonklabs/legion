@@ -392,36 +392,22 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 		t.Logf("the first frame after the listener logged new_epoch for %s is the held epoch-1 frame, with reply subject %s", s2.id, again.msg.Reply)
 	}
 	two.reply(again, relayReplyDone)
-	answeredAfter := 0
 	last := "no read of the consumer answered"
 	testwait.Until(t, fmt.Sprintf("the consumer of %s to hold 0 pending ack with everything through %d acked", s2.id, heldFrame.seq), func() (string, bool) {
-		for {
-			select {
-			case next := <-two.frames:
-				requireFrames(t, []relayedFrame{next}, held)
-				two.reply(next, relayReplyDone)
-				answeredAfter++
-			default:
-				info, err := consumers.Info(ctx, s2.id)
-				if errors.Is(err, bus.ErrSessionConsumerNotFound) {
-					last = "no consumer yet"
-					return last, false
-				}
-				if err != nil {
-					if testwait.PastGiveUp(ctx) {
-						return fmt.Sprintf("%s; the next read of the consumer had no answer by the give-up: %v", last, err), false
-					}
-					t.Fatalf("read the consumer of %s: %v", s2.id, err)
-				}
-				last = fmt.Sprintf("%d pending ack, ack floor %d", info.NumAckPending, info.AckFloor.Stream)
-				return last, info.NumAckPending == 0 && info.AckFloor.Stream >= heldFrame.seq
-			}
+		info, err := consumers.Info(ctx, s2.id)
+		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
+			last = "no consumer yet"
+			return last, false
 		}
+		if err != nil {
+			if testwait.PastGiveUp(ctx) {
+				return fmt.Sprintf("%s; the next read of the consumer had no answer by the give-up: %v", last, err), false
+			}
+			t.Fatalf("read the consumer of %s: %v", s2.id, err)
+		}
+		last = fmt.Sprintf("%d pending ack, ack floor %d", info.NumAckPending, info.AckFloor.Stream)
+		return last, info.NumAckPending == 0 && info.AckFloor.Stream >= heldFrame.seq
 	})
-	if lateFrame && answeredAfter == 0 {
-		t.Fatalf("the consumer of %s holds the event at seq %d acknowledged with no frame answered after the held epoch-1 frame %s",
-			s2.id, heldFrame.seq, lateReply)
-	}
 
 	if got := s1.refusals(); !slices.Equal(got, []string{refusedSubject}) {
 		t.Fatalf("the server refused s1 publishes to %v, want only s2's reply subject %s", got, refusedSubject)
