@@ -850,11 +850,13 @@ func (e *Engine) readAgent(ctx context.Context, tx pgx.Tx, agent claim.Token) St
 // A fail that goes on to a later step of its task returns nowhere (R24: a step that attests its own
 // task with no step of the type implementation before it, engine_transition.go's goesOn), as the
 // workflow core's returnWork ends it: only a move to the step's own place or one before it, or out
-// of a place that is no step, is a return.
-func endOfTransition(w Walk, trigger TriggerKind, from phase.Phase, to stepSite, handoff record.PhaseRow) StepEnd {
+// of a place that is no step, is a return. forward is the one fail that returns the work to a later
+// step: the fail of a run again of a step that failed before its task's implementation, which
+// returns it to the task's last implementation step (R24, TaskScope.returnsForward).
+func endOfTransition(w Walk, trigger TriggerKind, from phase.Phase, to stepSite, handoff record.PhaseRow, forward bool) StepEnd {
 	result, returns := endOf(trigger)
 	end := StepEnd{Result: result}
-	if into, ok := placeOnWalk(w, to); returns && ok && !goesOnFrom(w.Place, into.place) {
+	if into, ok := placeOnWalk(w, to); returns && ok && (forward || !goesOnFrom(w.Place, into.place)) {
 		end.ReturnedTo = new(into.place.Place)
 	}
 	if handoff.Role == w.endingRole(from) {

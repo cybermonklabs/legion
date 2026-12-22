@@ -238,9 +238,13 @@ When its last check closes, the issue's ordinary close removes any remaining pod
   it closes the issue with that reason. You can also close the issue yourself from the dashboard.
 
 The daemon sets back a status that an agent session of the tree writes on a running issue, with
-one exception. The architect that owns a child can write `done`, `backlog`, `icebox` or `triage`
-on that child, and the daemon takes that write as it takes a person's move: the child leaves the
-workflow. Its `done` on a child whose pull request merged is set back: such a child closes by its
+one exception. The architect that owns a child can write `done` or `triage` on that child, and the
+daemon takes that write as it takes a person's move: the child leaves the workflow. `backlog` and
+`icebox` are a person's or the controller's stop: Dispatch refuses both from the architect, and only
+a person or the controller moves a child out of either. To restart a child that has started, the
+architect asks the controller with `escalate`, naming the child and why it must run again: the
+controller moves the child to `icebox`, and its `todo` then runs the child again. The architect's
+`done` on a child whose pull request merged is set back: such a child closes by its
 checks. The root's architect owns every issue of its tree, and a child's architect owns the issues
 under its own issue. Every other status that a session of the tree writes is set back: a status
 that moves the workflow, `todo`, any status on the root, any status that a phase worker writes, and
@@ -262,7 +266,7 @@ the status of the phase the issue stands in, at each boot and then every
 | --- | --- | --- |
 | `triage` | whoever files the issue | New. A person's `legion` label is queued by the daemon: the issue moves to `todo` itself. A label a session set goes to the controller, which decides whether to admit it now or leave it to you, and parks it only when a person asked for that or its work is done, folded into another issue or no longer needed. |
 | `icebox` | a person or the controller | Parked for the long term. Legion does not run it. |
-| `backlog` | a person, the controller, or the architect that owns a child | Should not run now: a person asked for that, for example while it waits on a decision or a deploy. A root also goes here when its work is done, folded into another issue or no longer needed. The architect that owns a child writes `backlog` on it only when a person asked for that, or as the first step of a restart (`backlog`, then `rerun_child`), and it closes a child whose work is done, folded or no longer needed with `done`. Legion does not run it. |
+| `backlog` | a person or the controller | Should not run now: a person asked for that, for example while it waits on a decision or a deploy. A root also goes here when its work is done, folded into another issue or no longer needed. Dispatch stops the issue and every issue under it: Legion runs nothing of them while it stands, keeps their runs, and a later `todo` from a person or the controller runs the same work again. Dispatch refuses `backlog` from an architect, a worker or a session outside the project. |
 | `todo` | a person, the controller, or the daemon for a person's handover | Ready. A labelled root is admitted when a slot is free and waits in line until then. A child in `todo` waits in the same line for a slot of its own, and shows `todo` only until its first phase: the move into its first step sets it to `in_progress`. |
 | `in_progress` | the daemon | Admitted: the architect is writing the spec or waiting for your approval, or the planner, the implementer or a role the deployment defines is working its step. Work sent back by a failed test, a review or the fail of such a role's step returns here. A head that conflicts with its base keeps the status it has: until every step of the task has run the implementer merges the base forward, and then the merger does when it merges, while the issue stays in its phase. |
 | `testing` | the daemon | The implementer opened the pull request and finished; the tester is checking the change. After the merge the issue shows `testing` again while it stands in `verifying`, until its checks pass: its document `close-wait.md` names what its close waits for. |

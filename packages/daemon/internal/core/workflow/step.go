@@ -396,10 +396,17 @@ func goesOn(s State, t Task, returnTo, target int64) bool {
 }
 
 // earlyAttesting says whether the step at place p of t attests t's own task before its last step of
-// the type implementation (R24): the plan attests, t implements, and the step is a step place that
-// attests (LineStep.Attests) standing before that step.
+// the type implementation (R24): attestsBefore with that step's place.
 func earlyAttesting(s State, t Task, p int64) bool {
-	return s.Attests && implements(t) && isStepPlace(t, p) && t.Line[p-1].Attests && p < lastImplementation(t)
+	return attestsBefore(s, t, p, lastImplementation(t))
+}
+
+// attestsBefore is earlyAttesting with last, the place of t's last step of the type implementation,
+// read once by a caller that asks it of several places: the plan attests, and the step at p is a
+// step place that attests (LineStep.Attests) standing before last. A place before last implies that
+// t implements.
+func attestsBefore(s State, t Task, p, last int64) bool {
+	return s.Attests && p < last && isStepPlace(t, p) && t.Line[p-1].Attests
 }
 
 // failedEarly says whether the early attesting step at place p of t last failed: its row holds a
@@ -427,8 +434,9 @@ func rerunning(s State, t Task) bool {
 // rerunOwed is the first early attesting step of t that owes a run again at t's passed head (R24):
 // it last failed, or it attests t and its evidence of t is no pass at that head; 0 where none does.
 func rerunOwed(s State, t Task) int64 {
-	for p := int64(1); p < lastImplementation(t); p++ {
-		if !earlyAttesting(s, t, p) {
+	last := lastImplementation(t)
+	for p := int64(1); p < last; p++ {
+		if !attestsBefore(s, t, p, last) {
 			continue
 		}
 		if failedEarly(s, t, p) {
@@ -445,11 +453,13 @@ func rerunOwed(s State, t Task) int64 {
 // (R24: "It runs again once the last step of the task passed"), and answers whether it moved the
 // task. Where the task's last step passed, the head of that pass is recorded first
 // (recordPassHead), since the run again checks the task at its passed head; where a run again
-// passed, the next such step owed is run. Either enters the step owed (rerunOwed) not moved back,
-// counting no return, with the report of the pass and rerunWords, after mooting what is owed at the
-// place the task leaves, and ends the passed run. A run again that passes with none owed after it
-// puts the task back at its last step and answers false, so moveOn's own move takes the task past
-// that step as its pass did, through the merge's gate where the task merges.
+// passed, the next such step owed is run. Either enters the step owed (rerunOwed) running, not moved
+// back, counting no return, with the report of the pass and RerunWords, after mooting what is owed
+// at the place the task leaves, and ends the passed run: a task never stands passed while it owes
+// such a step, whatever state the pass found it in (a pull request event reads a passed
+// implementation as standing at its step). A run again that passes with none owed after it puts
+// the task back at its last step and answers false, so moveOn's own move takes the task past that
+// step as its pass did, through the merge's gate where the task merges.
 func (st *stepping) rerunEarly(ti int, carried Handoff, ended Notice, worked StepRecord) bool {
 	t := st.s.Tasks[ti]
 	last := stepCount(t)
@@ -471,9 +481,9 @@ func (st *stepping) rerunEarly(ti int, carried Handoff, ended Notice, worked Ste
 		return false
 	}
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At }, core.NoLongerWanted)
-	t.At, t.Wait = owed, ""
+	t.At, t.Wait, t.State = owed, "", TaskRunning
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
-	st.enter(t, false, carried, rerunWords(t.PassedHead), ended)
+	st.enter(t, false, carried, RerunWords(t.PassedHead), ended)
 	st.emit(Effect{Kind: EffectEndStep, Step: worked})
 	return true
 }

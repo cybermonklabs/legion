@@ -395,3 +395,25 @@ func TestACloseOfTaskPullRequestsWaitsForTheIssuesReturnFromBacklog(t *testing.T
 		t.Errorf("after the return, the comments on #1 = %q, want one", got)
 	}
 }
+
+// A person's done of the issue while an issue above it stands in backlog takes it out of the
+// workflow (the engine's ObserveBacklog keeps a done's own transition and writes no ancestor bit),
+// and Dispatch tells no done issue when that ancestor returns, so its record may keep the bit for
+// good. A close of its task pull requests queued before that done runs all the same: a backlog stops
+// only an issue in the workflow (backlogWait). The fault it catches is a wait that reads the bit of
+// an issue out of the workflow (agents-b-red-p1f-done-under-backlog.patch), which waits for ever.
+func TestACloseOfTaskPullRequestsOfAnIssueClosedUnderABackloggedAncestorRuns(t *testing.T) {
+	t.Parallel()
+	rig := newTaskBranchRig(t, plannedTask{id: "a"})
+	closing := &closingGitHub{}
+	rig.pullRequestsOnGitHub(t, closing, rig.branch(t, "a"))
+	row := mustOutboxRow(t, taskBranchIssue.Key, record.TaskPullRequestsClose{Generation: taskBranchIssue.Generation,
+		Numbers: []int{1}, Comment: "Merged in #2."}, time.Now())
+	standIssue(t, rig.pool, taskBranchIssue.Key, `status = 'done', dispatch_status = 'done', ancestor_in_backlog = true, backlog_at = null, backlog_stopped = false`)
+	if err := rig.runner.execute(context.Background(), row); err != nil {
+		t.Fatalf("the close of %s, done while an issue above it stood in backlog, answered %v, want #1 closed: a backlog stops no issue out of the workflow", taskBranchIssue.Key, err)
+	}
+	if state := rig.pullRequestStates()[1]; state != "closed" {
+		t.Errorf("#1 on GitHub stands %s, want closed", state)
+	}
+}

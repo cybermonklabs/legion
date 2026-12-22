@@ -253,10 +253,13 @@ func TestAttestationInputsFollowNonImplementingChainsAndExcludeAcceptance(t *tes
 // input: the task's own passed head is recorded only at that implementation step, so its completion
 // is taken with the task's joined inputs alone. The steps after it attest the task's own work. In
 // `critic implementer reviewer`, a plan the validator takes, the critic's completion is ready while
-// the task has no passed head, and the reviewer's waits for it. The fault: the critic attested its
-// own task, whose passed head is empty, so every completion of it was refused
+// the task has no passed head, and the reviewer's waits for it. The critic's run again once the
+// task's last step passed (R24), with a at step 1 and its passed head recorded, attests nothing
+// either: the reviewer after the implementer alone attests a (EarlyAttestersOnly). The faults: the
+// critic attested its own task, whose passed head is empty, so every completion of it was refused
 // ATTESTATION_INPUT_RUNNING and the task stalled at its first step (its control: AttestedInputs
-// answering the task itself for every attesting step of an implementing task).
+// answering the task itself for every attesting step of an implementing task); and the critic's run
+// again attested the task at its passed head (agents-b-red-r24-early-attests-record.patch).
 func TestAStepBeforeTheLastImplementationStepAttestsNothing(t *testing.T) {
 	t.Parallel()
 	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{{Task: "a"}}, Steps: map[string][]PlanStep{
@@ -266,6 +269,11 @@ func TestAStepBeforeTheLastImplementationStepAttestsNothing(t *testing.T) {
 	if got := p.AttestedInputs("a", 1); len(got) != 0 {
 		t.Fatalf("the critic before the implementer attests %v, want nothing", got)
 	}
+	again := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 1}, PassedHead: "h2"}},
+		Steps: p.Steps}
+	if got := again.AttestedInputs("a", 1); len(got) != 0 {
+		t.Fatalf("the critic's run again at a's passed head h2 attests %v, want nothing: the reviewer after the implementer alone attests a", got)
+	}
 	if _, ready := p.CompletionInputs("a", 1); !ready {
 		t.Fatal("the critic's completion before the implementer is not ready, want it ready with the task's joined inputs")
 	}
@@ -274,6 +282,29 @@ func TestAStepBeforeTheLastImplementationStepAttestsNothing(t *testing.T) {
 	}
 	if _, ready := p.CompletionInputs("a", 3); ready {
 		t.Fatal("the reviewer's completion is ready with no passed head of a, want it to wait for the implementation's pass")
+	}
+}
+
+// A task with no attesting step after its last implementation step keeps its attesting step before
+// that step as its attester (R24's fallback, EarlyAttestersOnly): in `tester implementer` the
+// tester's run again, with a at step 1 and its passed head h2 recorded, attests a, as the workflow
+// core's earlyAttests says, while its ordinary run, before any passed head, attests nothing. The
+// fault: an early step's run again that never attests (agents-b-red-r24-no-fallback.patch), under
+// which no step of a attests a and the gate waits for nothing.
+func TestAStepBeforeTheImplementationAttestsItsRunAgainWhereNoLaterStepAttests(t *testing.T) {
+	t.Parallel()
+	steps := map[string][]PlanStep{"a": {{Position: 1, Role: "tester", Type: "testing"}, {Position: 2, Role: "implementer", Type: "implementation"}}}
+	first := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 1}}}, Steps: steps}
+	if got := first.AttestedInputs("a", 1); len(got) != 0 {
+		t.Fatalf("the tester before the implementer, a with no passed head, attests %v, want nothing", got)
+	}
+	again := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 1}, PassedHead: "h2"}},
+		Steps: steps}
+	if !again.EarlyAttestersOnly("a") {
+		t.Fatal("task a of `tester implementer` has an attester after its implementer, want none")
+	}
+	if got := again.AttestedInputs("a", 1); !reflect.DeepEqual(got, []string{"a"}) {
+		t.Fatalf("the tester's run again at a's passed head h2 attests %v, want [a]: no step after the implementer attests a", got)
 	}
 }
 
