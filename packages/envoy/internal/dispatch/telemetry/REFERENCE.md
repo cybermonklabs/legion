@@ -1795,7 +1795,7 @@ The facts of each Dispatch event of an issue that the timeline's views read, one
 | `created_at` | `Nullable(DateTime64(3, 'UTC'))` | Its filing, in a whole event. |
 | `closed_at` | `Nullable(DateTime64(3, 'UTC'))` | Its close, in a whole event. |
 | `record_id` | `String` | The comment's id (`comment.created`, `comment.deleted`), the hand-off's (`handoff.recorded`) or the ask's (`ask.*`). |
-| `body` | `String` | A `comment.created`'s body: whole for a `Stage started:`, `Stage ended:` or `Return <n>:` comment, else its first line, at most 200 characters. |
+| `body` | `String` | A `comment.created`'s body: whole for a `Stage started:`, `Stage ended:`, `Return <n>:` or `Affected at merge <commit>:` comment, else its first line, at most 200 characters. A row stored before `20261222055928_issue_facts_repair_bodies` keeps an `Affected at merge` comment's first line alone until an agent fills the table again with the timeline migration's statements on this page. |
 | `phase` | `LowCardinality(String)` | A hand-off's phase. |
 | `ask_kind` | `LowCardinality(String)` | An ask's kind. |
 | `ask_state` | `LowCardinality(String)` | An ask's state; empty where the event carries none. |
