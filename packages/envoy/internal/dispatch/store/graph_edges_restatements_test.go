@@ -21,7 +21,7 @@ const (
 	storeClassRestatement     = "20261126050002_graph_edges_asks_and_store_class"
 	storeClassLastRestatement = "20261126050007_graph_edges_store_class_last"
 	probeRestatement          = "20261218043224_graph_edges_block_ref_probe_by_source"
-	kindsRestatement          = "20261221151402_component_depends_kind"
+	kindsRestatement          = "20261221220300_component_depends_kind"
 )
 
 // The ids of the rows writeEveryGraphEdgesArm writes that the tests read back.
