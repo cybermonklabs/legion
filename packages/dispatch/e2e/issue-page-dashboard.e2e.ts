@@ -73,7 +73,7 @@ import {
 } from "../web/src/features/issue-page/page-words";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { PAGE_COLORS } from "../web/src/theme/classes";
-import { getComment, getIssue } from "./api";
+import { getComment, getIssue, snoozeAsk } from "./api";
 import {
   ASK_TODAY,
   type DashboardSeed,
@@ -674,6 +674,56 @@ test("a thread item's link opens the thread", async ({ browser }) => {
       ).toHaveAttribute("data-thread-record", thread.id);
     }
   });
+});
+
+// SLOW(>=2s): the Dashboard seed, a cold read, and two writes that refresh the open list.
+test("Dashboard reads a saved Snooze from the open Ask list and refreshes it after writes", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const until = new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString();
+  await phase(
+    browser,
+    async () => {
+      const seed = await seeded();
+      await snoozeAsk(seed.asks.byOption.id, until, { login: READER });
+      return seed;
+    },
+    async (page, seed) => {
+      const ask = seed.asks.byOption.id;
+      const reads = await watchLoad(page);
+      await gotoIssue(page, presetPath(seed.key, "dashboard"));
+      const waiting = waitingOf(issuePage(page));
+      await drawEveryItem(waiting, seed);
+      const item = itemOf(waiting, { id: ask, kind: "question" });
+      const unsnooze = item.getByRole("button", { name: /^Un-snooze / });
+      await expectNothingLater(page, reads, () => expect(unsnooze).toBeVisible());
+      const listPath = `/api/v1/issues/${seed.key}/asks`;
+      expect(
+        reads.requests.filter(
+          ({ method, path }) => method === "GET" && path === `${listPath}?state=open`
+        )
+      ).toHaveLength(1);
+      expect(
+        reads.requests.filter(({ method, path }) => {
+          if (method !== "GET") return false;
+          const url = new URL(path, "http://dashboard");
+          return (
+            url.pathname === `/api/v1/asks/${ask}` ||
+            (url.pathname === listPath && url.searchParams.has("thread"))
+          );
+        })
+      ).toEqual([]);
+
+      await unsnooze.click();
+      await expect(item.getByRole("button", { name: /^Snooze / })).toBeEnabled();
+      await expect(unsnooze).toHaveCount(0);
+
+      // A different client writing the same person's mark updates the still-open card.
+      await snoozeAsk(ask, until, { login: READER });
+      await expect(unsnooze).toBeVisible();
+    }
+  );
 });
 
 // SLOW(>=2s): the whole Dashboard seed before one load of Dashboard, every item drawn, and Details

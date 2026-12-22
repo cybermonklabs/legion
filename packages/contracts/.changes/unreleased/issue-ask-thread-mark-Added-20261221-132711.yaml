@@ -1,9 +1,9 @@
 kind: Added
 body: |-
-  `IssueAskRow` and `AskThreadRow` can carry `mark` on live issue ask reads with
-  `thread=1` and the person scope. The mark's `snoozed_until` is null when the
-  caller has no snooze. Bare lists, historical reads, and reads without the person
-  scope omit the mark.
+  Live issue ask reads with `thread=1` and unpaged `state=open` reads carry
+  the caller's `mark` with the person scope. The mark's `snoozed_until`
+  is null when the caller has no snooze. Historical reads and reads without
+  the person scope omit the mark.
 time: 2026-12-21T13:27:11Z
 custom:
     Issue: INFRA-6758

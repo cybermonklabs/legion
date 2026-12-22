@@ -8,7 +8,14 @@ import {
 import { type ReactNode, useRef, useState } from "react";
 
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
-import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
+import type {
+  Artifact,
+  Ask,
+  AskApproval,
+  AskApprovalDocument,
+  InboxRow,
+  IssueDetails,
+} from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
@@ -92,7 +99,8 @@ interface RequestDocument {
  */
 export function useRequestDocuments(
   approval: AskApproval | undefined,
-  enabled: boolean
+  enabled: boolean,
+  artifacts?: readonly Artifact[] | null
 ): readonly RequestDocument[] {
   const documents = approvalDocuments(approval);
   const reads = useQueries({
@@ -103,9 +111,11 @@ export function useRequestDocuments(
   });
   return documents.map((document, index): RequestDocument => {
     const read = reads[index];
-    if (read?.isError) return { document, state: "failed" };
-    if (read?.data === undefined) return { document, state: "pending" };
-    const approval = read.data.approval;
+    const artifact = artifacts?.find(({ id }) => id === document.artifact_id);
+    if (artifact === undefined && read?.isError) return { document, state: "failed" };
+    const available = artifact ?? read?.data;
+    if (available === undefined) return { document, state: "pending" };
+    const approval = available.approval;
     return {
       document,
       state:
@@ -249,15 +259,31 @@ function ApprovalState({
   );
 }
 
-/** Reads the request's documents once under their shared artifact keys for a card host. */
-export function useApprovalCardState(ask: Pick<Ask, "approval" | "kind" | "state"> | undefined): {
+/** Use the issue's full projections on Dashboard. Missing documents stay unread here:
+ *  the existing document link opens the document and Show diff reads its two versions.
+ *  Other hosts keep their own artifact reads. */
+export function useApprovalCardState(
+  ask: Pick<Ask, "approval" | "kind" | "state"> | undefined,
+  issue?: Pick<IssueDetails, "artifacts">
+): {
   approvalAwaits: boolean;
   approvalState: ReactNode;
 } {
   const approval = ask?.kind === "approval" ? ask.approval : undefined;
   const id = approvalDocuments(approval)[0]?.artifact_id;
-  const artifact = useQuery({ ...artifactQueryOptions(id ?? ""), enabled: id !== undefined }).data;
-  const documents = useRequestDocuments(approval, artifact !== undefined);
+  const lead = useQuery({
+    ...artifactQueryOptions(id ?? ""),
+    enabled: id !== undefined && issue === undefined,
+  });
+  const artifact =
+    id === undefined
+      ? undefined
+      : (issue?.artifacts?.find((document) => document.id === id) ?? lead.data);
+  const documents = useRequestDocuments(
+    approval,
+    issue === undefined && artifact !== undefined,
+    issue?.artifacts
+  );
   return {
     approvalAwaits: !requestDocumentsApproved(documents),
     approvalState:

@@ -88,6 +88,8 @@ export interface AskCardProps {
   /** An approval reading owns its question, exchange, document and review controls. */
   documentReading?: { content: ReactNode };
   questionTestId?: string;
+  /** False for a host that draws the ask from its row, without a reply thread. */
+  readThread?: boolean;
   /** The thread read's seam for tests; defaults to the real API. */
   getAskThread?: (id: string) => Promise<AskRead>;
   /** Data the Inbox response already hydrated for the first card render. */
@@ -151,6 +153,7 @@ export function AskCard({
   documentLoading = false,
   documentReading,
   questionTestId,
+  readThread = true,
   getAskThread: getThread = getAskThread,
   initialThread,
   initialThreadUpdatedAt,
@@ -172,7 +175,9 @@ export function AskCard({
   // keeps the thread it holds, which the refresh marks stale, and reads it once it comes near.
   // The card reports its thread where it stands, so that refresh reads the threads of the cards
   // the reader sees before every other read it owes.
-  const [nearScreen, nearRef] = useQueriesOnScreen([askThreadQuery(ask.id).queryKey]);
+  const [nearScreen, nearRef] = useQueriesOnScreen(
+    readThread ? [askThreadQuery(ask.id).queryKey] : []
+  );
   const readsHeld = useContext(ReferenceReadsHeld);
   const form = useAskAnswerForm({
     ask,
@@ -182,7 +187,8 @@ export function AskCard({
     initiallyChanging: mode === "change",
     onAnswered,
     onChangeEnd,
-    readThread: nearScreen && !readsHeld && documentReading === undefined && !documentLoading,
+    readThread:
+      readThread && nearScreen && !readsHeld && documentReading === undefined && !documentLoading,
     takeInitialChangeFocus,
   });
   const { completed, displayedAsk, edits, questionReads, threadQuery } = form;
@@ -384,7 +390,7 @@ export function AskCard({
       rewrite={rewriteAsk}
       snoozedUntil={isSnoozed({ snoozed_until: snoozedUntil }) ? snoozedUntil : null}
       statusLine={head.statusLine}
-      thread={completed === null ? threadNode : undefined}
+      thread={readThread && completed === null ? threadNode : undefined}
       time={head.time}
       who={head.who}
     />
@@ -403,10 +409,10 @@ export function AskCard({
       {questionReads}
       {body}
       {readNotice}
-      {completed === null && displayedAsk.rewrite?.state !== "rewritten" ? (
+      {readThread && completed === null && displayedAsk.rewrite?.state !== "rewritten" ? (
         <AskEditHistory ask={displayedAsk} edits={edits} renderText={renderText} />
       ) : null}
-      {completed !== null ? threadNode : null}
+      {readThread && completed !== null ? threadNode : null}
       {referencedByNode}
     </>
   );

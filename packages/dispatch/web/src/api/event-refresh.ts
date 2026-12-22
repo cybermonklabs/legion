@@ -38,6 +38,7 @@ import type {
   GraphEdge,
   GraphReferences,
   InboxRow,
+  IssueAskRow,
   IssueDetails,
   IssueReferenceSummary,
   IssueReferencesAnswer,
@@ -1749,9 +1750,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "user_state.updated") {
     // A pin, a read mark, a dismissal or a snooze in another tab or device of this viewer: the
     // state's own read always (its `seq` moved), the pinned list only for a pin. Of these the Inbox
-    // reads only a snooze, its row's `snoozed_until`, from which its Snoozed band, its banner and the
-    // Needs-you badge are all counted: every Inbox read, since the event names no ask (every
-    // signed-in feed carries it). An event without `changed` predates snooze events.
+    // reads only a snooze, from which its Snoozed band, its banner and the Needs-you badge are
+    // counted. The Dashboard's open issue asks also carry the viewer's mark. The event names
+    // no ask, so it refreshes each of those marked lists in its project.
     if (!isViewer(payloadString(event, "login"), viewer)) {
       return [];
     }
@@ -1768,6 +1769,19 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
           if (read?.mark === undefined || read.ask.state !== "open") return false;
           const project = threadAskProject(read.ask);
           return event.project === undefined || project === undefined || project === event.project;
+        },
+      });
+      targets.push({
+        queryKey: ["asks"],
+        when: (data, { queryKey }) => {
+          const key = queryKey[1];
+          return (
+            typeof key === "string" &&
+            queryKey.length === 3 &&
+            queryKey[2] === "open" &&
+            (event.project === undefined || issueProject(key) === event.project) &&
+            (data as IssueAskRow[] | undefined)?.some((row) => row.mark !== undefined) === true
+          );
         },
       });
     }
