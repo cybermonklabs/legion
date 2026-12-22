@@ -65,6 +65,8 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
         ENVOY_GITHUB_WEBHOOK_SECRET: webhookSecret,
         ENVOY_REVIEWER_APP_ID: "1",
         ENVOY_GITHUB_CI_COPIES: "on",
+        // The listener's raw CI copy and receipt both carry a broker expiry.
+        ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL: "true",
       },
     });
   });
@@ -175,7 +177,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
     }
   });
 
-  test("a session following the repository and CI receives both copies of one delivery", async () => {
+  test("a session following the repository and CI receives both copies and the receipt", async () => {
     if (stack === undefined) throw new Error("the Envoy stack did not start");
     const session = "ses_ci_copy_reader";
     const own = legacyAgentSubject(session);
@@ -211,7 +213,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
               source: envelope.source_event_id,
             });
             frame.done();
-            if (delivered.length === 2) arrived.resolve();
+            if (delivered.length === 3) arrived.resolve();
           },
           gap: (notice) => failures.push(notice.message),
           log: (message, error) => failures.push(`${message}: ${String(error)}`),
@@ -269,11 +271,17 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
         },
         body,
       });
-      expect(response.status).toBe(200);
-      await settled("both representations of the delivery", arrived.promise);
+      if (response.status !== 200) {
+        const log = await Bun.file(`${stackDirectory}/listener.log`).text();
+        throw new Error(
+          `workflow webhook returned HTTP ${response.status}: ${await response.text()}\n${log}`
+        );
+      }
+      await settled("both representations of the delivery and its receipt", arrived.promise);
       expect(delivered.map((item) => [item.key, item.source])).toEqual([
         [`github.${guid}`, guid],
         [`github-ci.${guid}`, guid],
+        [`ci-receipt.${guid}`, guid],
       ]);
       expect(failures).toEqual([]);
     } finally {
