@@ -7,6 +7,7 @@ go_library(
         "repository_role.go",
     ],
     embedsrcs = [
+        "roles/architect-operations.md",
         "roles/architect-root.md",
         "roles/architect.md",
         "roles/implementer.md",

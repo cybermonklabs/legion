@@ -58,6 +58,12 @@ control_mutation() {
       mutation_mark='// the negative control: replace keeps no pod part'
       mutation_count=1
       ;;
+    replace-drops-the-architect-operations-part)
+      mutation_file=packages/daemon/internal/prompts/prompts.go
+      mutation_sed='s#^\treturn slices.Concat(\[\]string{architectOperationsPart}, replacedParts())$#\treturn replacedParts() // the negative control: replace keeps no architect operations part#'
+      mutation_mark='// the negative control: replace keeps no architect operations part'
+      mutation_count=1
+      ;;
     overlay-differs)
       mutation_file=packages/daemon/internal/prompts/repository_role.go
       mutation_sed='s#{"overlay": Overlay, "replace": Replace}$#{"overlay": Replace, "replace": Replace} // the negative control: overlay reads as replace#'

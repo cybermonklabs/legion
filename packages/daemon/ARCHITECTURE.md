@@ -221,6 +221,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - A role's text is whole files: its own file under `internal/prompts/roles`, joined whole with the parts it shares, `pod.md` and `common.md`, or for the controller `common.md` and the part of how it was launched; the daemon reads no heading in them.
   A repository's `.legion/roles/<role>.md` overlays the role prompt, or under `mode: replace` takes the place of the role's own parts (for an architect, `architect.md` and its root or child part) and keeps the shared parts; `role_prompt_files` is retired and changes nothing.
+  Both architects keep `architect-operations.md` before the pod and common parts, even under `mode: replace`.
   A role's text can be replaced, so what the daemon reads from a role's work travels in its task or a refusal, never only in its role text: the reviewer's round rules, and a merger's completion before a merge.
   A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails; the controller reads its repository's skills at the same commit as its role files.
   A launch reads its role file at the commit the daemon holds for the default branch, learned from a head read that names the commit the newest push heard to the branch left it at, or comes an hour after that push, and then from each push that follows that commit.

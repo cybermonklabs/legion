@@ -26,10 +26,10 @@ type composeRow struct {
 
 // composeRows are the texts Compose makes: each role's own parts, then the parts of a role in an
 // issue, the pod part and the common part. An architect, an owner, opens with the architect's part,
-// then the part for its place in the tree.
+// then the part for its place in the tree and the architect operations.
 var composeRows = []composeRow{
-	{"architect of a root", claim.RoleArchitect, true, []string{"architect.md", "architect-root.md", "pod.md", "common.md"}},
-	{"architect of a child", claim.RoleArchitect, false, []string{"architect.md", "architect-child.md", "pod.md", "common.md"}},
+	{"architect of a root", claim.RoleArchitect, true, []string{"architect.md", "architect-root.md", "architect-operations.md", "pod.md", "common.md"}},
+	{"architect of a child", claim.RoleArchitect, false, []string{"architect.md", "architect-child.md", "architect-operations.md", "pod.md", "common.md"}},
 	{"planner", claim.RolePlanner, false, []string{"planner.md", "pod.md", "common.md"}},
 	{"implementer", claim.RoleImplementer, false, []string{"implementer.md", "pod.md", "common.md"}},
 	{"tester", claim.RoleTester, false, []string{"tester.md", "pod.md", "common.md"}},
@@ -44,14 +44,14 @@ type subOwnerRow struct {
 }
 
 // subOwnerRows are the texts ComposeSubOwner makes: the task role's own parts, then the architect's
-// part, which every owner joins, then the sub-owner's own part, then the pod part and the common
-// part. No sub-owner joins the architect's part for a place in the tree.
+// part and operations, then the sub-owner's own part, then the pod part and the common part.
+// No sub-owner joins the architect's part for a place in the tree.
 var subOwnerRows = []subOwnerRow{
-	{claim.RoleArchitect, []string{"architect.md", "sub-owner.md", "pod.md", "common.md"}},
-	{claim.RolePlanner, []string{"planner.md", "architect.md", "sub-owner.md", "pod.md", "common.md"}},
-	{claim.RoleImplementer, []string{"implementer.md", "architect.md", "sub-owner.md", "pod.md", "common.md"}},
-	{claim.RoleTester, []string{"tester.md", "architect.md", "sub-owner.md", "pod.md", "common.md"}},
-	{claim.RoleReviewer, []string{"reviewer.md", "architect.md", "sub-owner.md", "pod.md", "common.md"}},
+	{claim.RoleArchitect, []string{"architect.md", "architect-operations.md", "sub-owner.md", "pod.md", "common.md"}},
+	{claim.RolePlanner, []string{"planner.md", "architect.md", "architect-operations.md", "sub-owner.md", "pod.md", "common.md"}},
+	{claim.RoleImplementer, []string{"implementer.md", "architect.md", "architect-operations.md", "sub-owner.md", "pod.md", "common.md"}},
+	{claim.RoleTester, []string{"tester.md", "architect.md", "architect-operations.md", "sub-owner.md", "pod.md", "common.md"}},
+	{claim.RoleReviewer, []string{"reviewer.md", "architect.md", "architect-operations.md", "sub-owner.md", "pod.md", "common.md"}},
 }
 
 // controllerRows are the texts ControllerPromptPaths gives for each launch: the controller's role
@@ -172,10 +172,26 @@ func TestEachRolesTextIsItsOwnPartsThenThePodAndCommonParts(t *testing.T) {
 	}
 }
 
+func TestAnArchitectsReplacedTextKeepsItsOperationsPart(t *testing.T) {
+	t.Parallel()
+	composer, source := syntheticComposer(t)
+	for _, row := range []struct {
+		role  claim.Role
+		parts []string
+	}{
+		{claim.RoleArchitect, []string{"architect-operations.md", "pod.md", "common.md"}},
+		{claim.RolePlanner, []string{"pod.md", "common.md"}},
+	} {
+		t.Run(string(row.role), func(t *testing.T) {
+			parts, err := composer.ComposeReplaced(row.role)
+			checkJoins(t, source, parts.RolePromptPaths, err, row.parts)
+		})
+	}
+}
+
 // The text of the sub-owner of a task is the parts its row of subOwnerRows names, each whole: its
-// task role's own parts, then the architect's part whatever that role, then the sub-owner's part,
-// then the pod part and the common part. Every role subOwnerRoles names has a row, so a sub-owner's
-// role added there with no row fails by its name.
+// task role's own parts, then the architect's part and operations, then the sub-owner's part,
+// the pod part and the common part. A role added to subOwnerRoles with no row fails by its name.
 func TestASubOwnersTextIsItsTaskRolesPartsThenTheArchitectsPartThenItsOwn(t *testing.T) {
 	t.Parallel()
 	composer, source := syntheticComposer(t)

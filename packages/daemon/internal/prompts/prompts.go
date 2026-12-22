@@ -33,7 +33,8 @@ const (
 	// podPart is every role's that works in an issue: every role but the controller.
 	podPart = "pod.md"
 	// architectPart is both architects', and the sub-owner's after its task's role.
-	architectPart = "architect.md"
+	architectPart           = "architect.md"
+	architectOperationsPart = "architect-operations.md"
 	// subOwnerPart is the sub-owner's own, last.
 	subOwnerPart = "sub-owner.md"
 	// controllerPart is the controller's own, before the part of how it was launched.
@@ -215,7 +216,7 @@ func syncPrompt(path string, body []byte) error {
 // builds its parts with the functions this one calls, so every path a method returns names a file
 // written here.
 func (c *Composer) assemblePrompts(source map[string][]byte) error {
-	every := [][]string{replacedParts()}
+	every := [][]string{replacedParts(), architectReplacedParts()}
 	for _, role := range ComposedRoles() {
 		every = append(every, composeParts(role, false))
 		if role == claim.RoleArchitect {
@@ -314,9 +315,9 @@ func (c *Composer) Part(name string) string {
 var compositions = map[claim.Role]func(isRoot bool) []string{
 	claim.RoleArchitect: func(isRoot bool) []string {
 		if isRoot {
-			return []string{architectPart, "architect-root.md"}
+			return []string{architectPart, "architect-root.md", architectOperationsPart}
 		}
-		return []string{architectPart, "architect-child.md"}
+		return []string{architectPart, "architect-child.md", architectOperationsPart}
 	},
 	claim.RolePlanner:     ownPart(claim.RolePlanner),
 	claim.RoleImplementer: ownPart(claim.RoleImplementer),
@@ -326,9 +327,7 @@ var compositions = map[claim.Role]func(isRoot bool) []string{
 }
 
 // issueParts are the parts every role in an issue joins after its own: pod guidance, then shared
-// guidance. They hold the role's task rules, its handoff and its `legion` operations, so they are
-// what a launch keeps of Legion's text where its repository's role file replaces the role's own
-// parts (ComposeReplaced).
+// guidance.
 var issueParts = []string{podPart, commonPart}
 
 func ownPart(role claim.Role) func(bool) []string {
@@ -355,15 +354,17 @@ func (c *Composer) Compose(role claim.Role, isRoot bool) (Parts, error) {
 }
 
 // ComposeReplaced is Compose for a launch whose repository's role file says `mode: replace`
-// (RepositoryRole): the file takes the place of the role's own parts, an architect's both, and the
-// launch keeps the parts of every role in an issue (issueParts), which tell the role its task, its
-// handoff and its `legion` operations.
+// (RepositoryRole): the launch keeps the shared issue parts and, for an architect, the
+// operations part. The repository file replaces the role's other parts.
 func (c *Composer) ComposeReplaced(role claim.Role) (Parts, error) {
 	if c == nil {
 		return Parts{}, fmt.Errorf("compose role prompt: nil composer")
 	}
 	if _, ok := compositions[role]; !ok {
 		return Parts{}, fmt.Errorf("compose role prompt: unsupported role %q", role)
+	}
+	if role == claim.RoleArchitect {
+		return c.composed(architectReplacedParts()), nil
 	}
 	return c.composed(replacedParts()), nil
 }
@@ -377,6 +378,10 @@ func composeParts(role claim.Role, isRoot bool) []string {
 // replace-drops-the-shared-parts control rewrites (scripts/e2e/lib/role-profile-controls.sh).
 func replacedParts() []string {
 	return issueParts
+}
+
+func architectReplacedParts() []string {
+	return slices.Concat([]string{architectOperationsPart}, replacedParts())
 }
 
 // subOwnerRoles are the roles the `owner` of a task can name for its sub-owner, each a role of
@@ -407,7 +412,7 @@ func subOwnerParts(role claim.Role) []string {
 	if role != claim.RoleArchitect {
 		parts = ownPart(role)(false)
 	}
-	return slices.Concat(parts, []string{architectPart, subOwnerPart}, issueParts)
+	return slices.Concat(parts, []string{architectPart, architectOperationsPart, subOwnerPart}, issueParts)
 }
 
 // ComposeStep puts a deployment-defined role's prompt, or a plan role's prompt from the issue's

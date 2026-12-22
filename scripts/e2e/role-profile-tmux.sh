@@ -36,7 +36,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 test_name=TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive
 
-controls='hidden-skill skill-without-reference legion-role-file-omitted wrong-composition unread-role-file role-file-first guidance-in-generic-prompt precedence-reversed replace-keeps-role-text replace-drops-the-shared-parts overlay-differs unread-controller-skills unfiltered-community-skills'
+controls='hidden-skill skill-without-reference legion-role-file-omitted wrong-composition unread-role-file role-file-first guidance-in-generic-prompt precedence-reversed replace-keeps-role-text replace-drops-the-shared-parts replace-drops-the-architect-operations-part overlay-differs unread-controller-skills unfiltered-community-skills'
 control=''
 expected_failure=''
 while [ $# -gt 0 ]; do
@@ -60,7 +60,9 @@ case $control in
   unread-role-file | role-file-first) expected_failure=rebuilt-each-role-holds-its-repository-role-file ;;
   guidance-in-generic-prompt) expected_failure=repository-layer-generic-has-no-fixture-guidance ;;
   precedence-reversed) expected_failure=rebuilt-each-repository-role-file-follows-the-precedence-line ;;
-  replace-keeps-role-text | replace-drops-the-shared-parts) expected_failure=rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text ;;
+  replace-keeps-role-text | replace-drops-the-shared-parts | replace-drops-the-architect-operations-part)
+    expected_failure=rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text
+    ;;
   overlay-differs) expected_failure=rebuilt-overlay-each-launch-is-the-launch-with-no-front-matter ;;
   unread-controller-skills | skill-without-reference)
     expected_failure=rebuilt-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference
@@ -256,6 +258,12 @@ else
   [ "$status" -ne 0 ] || fail "the negative control $control passed; it must fail $expected_failure"
   grep -q "^FAIL $expected_failure: " "$evidence/proof.log" ||
     fail "the negative control $control did not fail $expected_failure; the checks that failed: ${failed:-none}"
+  if [ "$control" = replace-drops-the-architect-operations-part ]; then
+    [ "$failed" = "$expected_failure " ] ||
+      fail "the negative control $control also failed another check: $failed"
+    grep -Fq 'ok a-session-with-pi-legion-removed-offers-no-canonical-agent ' "$evidence/proof.log" ||
+      fail "the negative control $control did not reach the last check"
+  fi
   if [ "$control" = guidance-in-generic-prompt ]; then
     grep -q '^ok repository-layer-overlay-keeps-fixture ' "$evidence/proof.log" &&
       jq -e '.overlayFixturePresent and .noFilesOccurrences == 1 and .overlayOutsideFixtureOccurrences == 1' \

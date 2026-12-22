@@ -454,13 +454,14 @@ func (l *roleProfileLeg) replaces(w *roleProfileClaim) bool {
 	return held && l.spec.copy == roleProfileCopyReplace
 }
 
-// roleProfileSharedParts are the parts of Legion's role text role shares, which tell it its task
-// rules, its handoff and its `legion` operations, in the order a composition joins them: what a
-// launch keeps of Legion's role text under its file's `mode: replace` (R14). The controller the
-// run launches is the daemon's, so its part of how it runs is the headless one.
+// roleProfileSharedParts lists what replace must keep, independently of the composer's choice.
+// Both architects keep their operations part. The controller in this proof runs headlessly.
 func roleProfileSharedParts(role claim.Role) []string {
 	if role == claim.RoleController {
 		return []string{"common.md", "controller-headless.md"}
+	}
+	if role == claim.RoleArchitect {
+		return []string{"architect-operations.md", "pod.md", "common.md"}
 	}
 	return []string{"pod.md", "common.md"}
 }
@@ -482,22 +483,27 @@ func replacedText(composer *prompts.Composer, role claim.Role) (string, error) {
 	return strings.Join(texts, "\n\n") + "\n", nil
 }
 
-// launchPaths is the role text w's launch composes: its role's composition and its backend's part
-// (rolePaths), and where its file says `mode: replace` the parts its role shares in place of that
-// composition (replacedText), written to legs/<leg>/<launch>-replaced.md.
+// launchPaths gets the composition for the prompt placement checks. replaceHoldsItsFile checks the
+// choice of kept parts independently, so a dropped part fails that check and not placement.
 func (l *roleProfileLeg) launchPaths(w *roleProfileClaim) []string {
 	t := l.run.t
 	paths := l.rolePaths(w, l.expected)
 	if !l.replaces(w) {
 		return paths
 	}
-	kept, err := replacedText(l.expected, w.role)
-	if err != nil {
-		t.Fatalf("the %s's shared parts: %v", w.role, err)
+	var replaced []string
+	var err error
+	if w.role == claim.RoleController {
+		replaced, err = l.expected.ControllerReplacedPromptPaths(true)
+	} else {
+		var parts prompts.Parts
+		parts, err = l.expected.ComposeReplaced(w.role)
+		replaced = parts.RolePromptPaths
 	}
-	file := filepath.Join(l.dir, w.slug+"-replaced.md")
-	writeProofFile(t, file, kept)
-	return append([]string{file}, paths[1:]...)
+	if err != nil {
+		t.Fatalf("compose the %s's replacement: %v", w.role, err)
+	}
+	return append(replaced, paths[1:]...)
 }
 
 // checkRepositoryRoles verifies each role file, without front matter, between Legion's role
@@ -619,14 +625,22 @@ func (r *roleProfileRun) replaceHoldsItsFile(c *roleProfileCheck, replace, plain
 			continue
 		}
 		system := first.req.systemText()
-		whole := w.sent(replace.composed(replace.rolePaths(w, replace.expected)))
-		kept := w.sent(replace.composed(replace.launchPaths(w)))
+		ordinary := replace.rolePaths(w, replace.expected)
+		whole := w.sent(replace.composed(ordinary))
+		text, err := replacedText(replace.expected, w.role)
+		if err != nil {
+			r.t.Fatalf("read the %s's kept prompt parts: %v", w.role, err)
+		}
+		if len(ordinary) > 1 {
+			text += replace.composed(ordinary[1:])
+		}
+		kept := w.sent(strings.TrimRight(text, "\n"))
 		switch {
 		case strings.Contains(system, whole):
 			c.failFor(w, "%s's first request holds Legion's whole %s text, which its file's `mode: replace` takes the place of", w.token, w.role)
 			continue
-		case !strings.Contains(system, kept):
-			c.failFor(w, "%s's first request holds not the parts of Legion's %s text its role shares, which tell the role its task rules, its handoff and its `legion` operations: %s",
+		case w.contribution == nil || !strings.HasPrefix(w.contribution.text, kept+"\n\n"+w.contribution.repository):
+			c.failFor(w, "%s's first request does not have exactly the kept %s prompt parts before its repository role file: %s",
 				w.token, w.role, promptShown(kept))
 			continue
 		case !strings.Contains(system, r.repoRoleMarker(w.role)):
