@@ -312,6 +312,7 @@ so an organization owner sets that package public after that first push.
 
 Run `event-jobs code-survival` from the Envoy image with a writable work volume.
 The job clones each repository in `events.code_repository_list`, replays the default branch's first-parent Git patches with rename detection, and removes the clone after the run.
+It reads each commit's patch a line at a time and keeps none of its text, so its memory does not grow with a commit's patch size; of a line longer than 64 KiB it reads the first 64 KiB, which is enough to tell what the line is.
 It records lines added and still present 30 days after each pull request's merge commit, and which later pull requests removed those lines.
 Binary content holds no line: a commit that replaces a text file with binary content removes the text's lines.
 Git's patch of a binary change holds no line, so the lines of text that replaces binary content are not counted; the lines later commits add to it are.
@@ -320,8 +321,9 @@ It stores counts and issue keys, not patches, titles or bodies.
 When a force-push removes a measured merge from the first-parent chain, the job marks the pull request gone; if the merge returns, the job measures it again.
 
 The job reads pull request facts from `events.github_pull_messages`.
-For older commits with no stored message, it reads GitHub's pull request list.
-For a missing message at or after the oldest stored one, it asks GitHub about the commit and saves the answer in `events.code_commit_pulls`, including when the commit merged no pull request.
+For older commits with no stored message, those before the oldest stored message, it reads GitHub's pull request list twice, one whole read after the other, and asks GitHub about none of those commits one by one: a pull request reopened during a read can move another past a page boundary so that read skips it, and the other read names it unless a second reopen moves it again; a commit neither read names merged no pull request.
+For a missing message at or after the oldest stored one, it asks GitHub about the commit.
+It saves each answer in `events.code_commit_pulls`, including when the commit merged no pull request, in batches of at most 500 answers to per-commit questions (50,000 rows in all) while it asks, so a run that fails or is cut off keeps all but its last batch and the next run asks only about the rest.
 The job also fetches a body marked truncated when it needs it.
 The deployment installs the job's views and result tables before the first run.
 The job checks the columns it uses at startup.
@@ -340,8 +342,14 @@ So no run's rows share a stamp with an earlier run's, whether the clock went bac
 | `EVENT_JOBS_CLICKHOUSE_URL` | ClickHouse's HTTP or HTTPS endpoint, by a name that resolves to every replica's address, such as the store's headless Service. |
 | `EVENT_JOBS_CLICKHOUSE_USER` | The job's scoped ClickHouse login. |
 | `EVENT_JOBS_CLICKHOUSE_PASSWORD` | That login's password. |
-| `GITHUB_TOKEN` | A read-only GitHub installation token with contents and pull request access to the listed repositories. |
+| `GITHUB_TOKEN_FILE` or `GITHUB_TOKEN` | A read-only GitHub installation token with contents and pull request access to the listed repositories. `GITHUB_TOKEN_FILE` names a file that holds it, either the minter's one-line JSON object with a `token` field or the token alone; the job reads the file again before each repository's clone and at each GitHub request, a request sent again after a wait included, so a run that outlives one token uses the next one the minter writes. A file whose JSON object has no `token` fails that repository with an error naming the file. Where `GITHUB_TOKEN_FILE` is unset, the job uses `GITHUB_TOKEN`'s value for the whole run. The job logs neither the token nor the file's content. |
 | `EVENT_JOBS_WORK_DIR` | Writable directory with space for the largest listed repository. |
+
+The token's GitHub rate limit is shared: every token minted from one GitHub App installation spends the installation's one hourly budget, which Dispatch and agents use too.
+The job leaves `EVENT_JOBS_GITHUB_RESERVE` calls of it (default 5000; 0 leaves none) to those other users.
+It reads `X-RateLimit-Remaining` and `X-RateLimit-Reset` from each GitHub answer, and while the last count is under the reserve, each GitHub read first waits until a second past the reset, at most an hour.
+It logs each wait once, with the count, the reserve and the reset time.
+A value that is not a whole number of 0 or more stops the job before it starts.
 
 An isolated test can set `GITHUB_API_URL` and `CODE_SURVIVAL_GIT_BASE` to its own endpoints instead of `https://api.github.com` and `https://github.com`.
 
