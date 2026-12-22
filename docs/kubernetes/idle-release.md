@@ -26,6 +26,9 @@ One more reason holds a pod that is otherwise idle: its workspace holds work tha
 For the no-reader case, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
 A project's pause holds a pod too, under `paused` or `pause_held` ([Pausing a project](pausing-a-project.md#pausing-a-project)).
 An open look of the production check of an issue in `verifying` holds its pod until the look's report or its bound, under `check_look_open`, unless a pause holds the pod first.
+Both idle release rules keep a merged issue's pod while the issue is in `verifying`, even after its last role stops.
+The hold is `verifying` when no earlier hold applies.
+The issue's normal close or withdrawal still cleans up the pod.
 
 The daemon releases a pod for a second reason: no claim of the issue is live at all, which leaves a pod no claim owns.
 A claim is live while it is not `failed`, not `retired` and not `suspended`, so an issue whose claims have all stopped holds a pod in which no role can take a turn
@@ -50,11 +53,13 @@ where the last read that could read the workspace found a commit or a change tha
 A start of a claim of the issue, or a turn of one, after that read ends the hold, in whichever pod it ran, since the role can have pushed the work; the release then has the launcher read the disk before it deletes anything, and a read that finds the same work keeps the pod again.
 A start inside the idle period therefore finds the workspace as the stopped roles left it, in the pod that is still there, unless that pod was built before the starting role ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), and a start after the release provisions the workspace afresh from the issue's pushed branch, except on a kept volume, where it finds the workspace as the stopped roles left it.
 
-Of the reasons that hold such a pod past the idle period, the daemon writes five to its hold records, each under a name of its own:
+The daemon records these reasons for keeping an unowned pod past the idle period:
 a claim of the issue still records a process (`unowned_claim_process`), a suspension that holds — the operator's or the controller's — is over a claim (`unowned_operator_suspended`, a name that says the operator's alone and stands for both), a task, notice, message or start waits for delivery to a role of the issue (`unowned_delivery_waiting`), a decline or the launcher's read says the disk holds unpushed work (`unowned_unpushed_work`), and the launcher could not read the disk (`unowned_workspace_unread`).
 For the `unowned_workspace_no_reader` hold, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
-A start that waits for its pod holds the pod by none of the five, so such a pod is released after its idle period and the role starts in the next pod, built with every role.
-A project's pause adds a sixth, `unowned_pause_held`, for a pod a pause holds while that pod is still needed, which [Pausing a project](pausing-a-project.md#pausing-a-project) defines, or while an update round is open over the pod (`UnownedPodRelease`, `internal/workflow/idle.go`).
+The daemon also records `paused` and `verifying` for unowned pods.
+A start that waits for its pod is not itself a hold.
+Without another reason to keep the pod, the daemon releases it after the idle period and the role starts in a new pod.
+A project's pause also records `unowned_pause_held` while that pod is still needed, which [Pausing a project](pausing-a-project.md#pausing-a-project) defines, or while an update round is open over the pod (`UnownedPodRelease`, `internal/workflow/idle.go`).
 A held pod whose claim is live or queued is answered `unowned_claim_live` first, which writes no record, and one whose claim records a process is recorded under `unowned_claim_process`.
 The daemon records a pod that is not held, and that this rule would release while the project is paused, under `paused` ([Pausing a project](pausing-a-project.md#pausing-a-project)).
 Once nothing keeps a held pod under `unowned_pause_held`, the rule decides it as any other pod no claim owns, with one more step in the read.
@@ -100,7 +105,7 @@ A member of a lingering tree that stands in verifying is the one exception to th
 So in a tree inside its linger, the close of the member's last open check queues its Sandbox's suspension where no retro of it is still open (`checkClosed`, `internal/workflow/check.go`), and the report or the bound of the member's retro closes its agent's claim and queues the suspension where no check of it is still open (`finishRetroAfterClose`, `internal/workflow/retro.go`).
 No pass lists such a member once its claims have all stopped, and without those suspensions a pod a look woke after the linger began stood with nobody in it until the linger ended.
 An open look of the issue's production check holds the pod as `tree_not_live` too, until the look's report or its bound.
-Between looks, an open check leaves the pod to the ordinary idle release.
+Between looks, an open check on a done issue or lingering tree leaves the pod to the ordinary idle release, except while the issue is in `verifying`.
 Where only that open check makes the pod the release's, the release keeps the pod while the operator or the controller holds a suspension over any claim of it (`unowned_operator_suspended`), as this pass keeps it.
 The close of the issue's last open check keeps its own cleanup: it closes the checking claim, unless a retro after the close uses that role, and queues the Sandbox suspension (`checkClosed`, `internal/workflow/check.go`).
 
