@@ -7,6 +7,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPatch, Pattern: "/me/marks/{kind}/{id}", Auth: authAny, Versions: onlyV2,
+		Sight: sightUntilPrivate,
 		Description: "Write the caller's mark of one kind on one object, the fields the body names under that kind's " +
 			"rules, and answer the mark. The body's fields are the path's kind's: " + markWriteText + " " +
 			"Needs the person scope, which a project-scoped session's token does " +
