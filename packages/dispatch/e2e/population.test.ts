@@ -261,7 +261,11 @@ test("each target's projects are the ones its runner selects", () => {
     const lane = target.tags.find((tag) => tag.startsWith("e2e-lane:"))?.slice("e2e-lane:".length);
     const project = target.tags.find((tag) => tag.startsWith("e2e-project:"));
     let expected: string[];
-    if (lane !== undefined) expected = suiteProjects(suiteScript, lane, target.stack);
+    // The layout lane's project is explicit in its Bazel target's command.
+    if (lane === "layout") {
+      expected = ["chromium-layout"];
+      if (target.stack !== "real") faults.push(`${target.label} must run a real stack`);
+    } else if (lane !== undefined) expected = suiteProjects(suiteScript, lane, target.stack);
     else if (project !== undefined) expected = [project.slice("e2e-project:".length)];
     else {
       const block = buildBlock(buildFile, target.label.split(":")[1] ?? "");
