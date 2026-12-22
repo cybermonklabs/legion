@@ -105,7 +105,7 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": 10, "path": mergebotgithub.MainRecordWorkflow,
 				"head_branch": "main", "head_repository": map[string]any{"full_name": repo}, "status": "completed", "conclusion": "success"})
 		case "/repos/" + repo + "/actions/artifacts/1/zip":
-			w.Header().Set("Location", "http://"+r.Host+"/retry-record")
+			w.Header().Set("Location", githubtest.URL(r, "/retry-record"))
 			w.WriteHeader(http.StatusFound)
 		case "/retry-record":
 			_, _ = w.Write(zipped)
@@ -131,7 +131,7 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []any{map[string]any{"id": 2, "name": mergebot.FailedTargetsArtifactPrefix + "501",
 				"size_in_bytes": len(failedZip), "digest": fmt.Sprintf("sha256:%x", sha256.Sum256(failedZip)), "workflow_run": map[string]any{"id": 99}}}})
 		case "/repos/" + repo + "/actions/artifacts/2/zip":
-			w.Header().Set("Location", "http://"+r.Host+"/failed-targets")
+			w.Header().Set("Location", githubtest.URL(r, "/failed-targets"))
 			w.WriteHeader(http.StatusFound)
 		case "/failed-targets":
 			_, _ = w.Write(failedZip)
