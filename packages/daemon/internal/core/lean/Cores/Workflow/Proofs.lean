@@ -9335,10 +9335,10 @@ theorem stays_attest {notices : State → List Effect} (hv : Valid s r) (ha : s.
 
 /-- A reviewer's completion on an attesting plan whose round answers nothing: the step leaves `Y`, rule 17's taken state
 with its task's round cleared (`reviewBase`) but for the evidence, then the round it asks (`openRound`, which records
-the round effect's id as the task's round, `RoundOn`). -/
+the round open's id as the task's round, `RoundOn`). -/
 theorem stays_attest_round {Y : Stepping} (hv : Valid s r) (ha : s.attests = true) (hV : Case.stands s r = Reviewing)
     (hY : EvidenceOnly (reviewBase s t r) Y)
-    (h : afterTaken s t r = readStep s t r (rateStep s t r (openRound Y (Case.index s r) (worked s t r)))) :
+    (h : afterTaken s t r = readStep s t r (rateStep s t r (openRound Y (Case.index s r)))) :
     StaysAttest s t r (reportPre s t r) (roundOf s t r) := by
   have hc : Case.current s r = true := hv.2
   obtain ⟨k1, k2, -, k4, k5, k6⟩ := takenSt_frame (t := t) hc ha
@@ -9350,19 +9350,20 @@ theorem stays_attest_round {Y : Stepping} (hv : Valid s r) (ha : s.attests = tru
     rw [hYs, reviewBase_s]
   have hN : NoTaskMoves s.tasks Y.s.tasks := by rw [hYt]; exact NoTaskMoves.round k6 _ _
   have hYo : Y.s.owed = owedLeft s r := by rw [hYs, reviewBase_s]; exact k2
-  have hRL : roundList Y (Case.index s r) (worked s t r) = roundOf s t r Y.s := roundList_of hN hYo hV
+  have hRL : roundList Y (Case.index s r) = roundOfK s r Y.s (roundIdOf Y (Case.index s r)) := roundList_of hN hYo hV
   have hY0 : (Y.s.tasks.getD (Case.index s r) default).round = 0 := by rw [hYt, getD_putTask_self hlt']
-  have h0 := endsNoRound_openRound (s := s) (r := r) (X := Y) (w := worked s t r) (fun _ _ => hY0)
-  have hk0 : roundOf s t r Y.s = [] → roundIdOf Y (Case.index s r) (worked s t r) = 0 := fun he => by
+  have h0 := endsNoRound_openRound (s := s) (r := r) (X := Y) (fun _ _ => hY0)
+  have hk0 : roundOfK s r Y.s (roundIdOf Y (Case.index s r)) = [] → roundIdOf Y (Case.index s r) = 0 := fun he => by
+    have hl : roundList Y (Case.index s r) = [] := hRL.trans he
     unfold roundIdOf
-    rw [hRL, if_pos he]
+    rw [if_pos hl]
     exact hY0
   rw [openRound_emitAll] at h
   rw [hRL] at h h0
-  generalize roundIdOf Y (Case.index s r) (worked s t r) = k at h h0 hk0
-  obtain ⟨⟨L1, h1⟩, -, -⟩ := emitAll_eq Y (roundOf s t r Y.s)
-  obtain ⟨l1, e1, m1⟩ := emitAll_app Y (roundOf s t r Y.s)
-  generalize emitAll Y (roundOf s t r Y.s) = Z at h h0 h1 e1
+  generalize roundIdOf Y (Case.index s r) = k at h h0 hk0
+  obtain ⟨⟨L1, h1⟩, -, -⟩ := emitAll_eq Y (roundOfK s r Y.s k)
+  obtain ⟨l1, e1, m1⟩ := emitAll_app Y (roundOfK s r Y.s k)
+  generalize emitAll Y (roundOfK s r Y.s k) = Z at h h0 h1 e1
   obtain ⟨⟨L, hL⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) (withRound Z (Case.index s r) k) h0
   obtain ⟨l, hl1, hl2⟩ := tail_app (s := s) (t := t) (r := r) (withRound Z (Case.index s r) k) h0
   have hS : Settles (afterTaken s t r) (reportPre s t r) := by rw [reportPre_afterTaken hv.1]; rfl
@@ -9376,11 +9377,13 @@ theorem stays_attest_round {Y : Stepping} (hv : Valid s r) (ha : s.attests = tru
       (putTask Z.s.tasks (Case.index s r) { Z.s.tasks.getD (Case.index s r) default with round := k })
     rw [hZt]
     exact NoTaskMoves.round hN _ _
-  have hro : roundOf s t r (afterTaken s t r).s = roundOf s t r Y.s := by
+  have hZlt : Case.index s r < Z.s.tasks.length := by
+    rw [hZt, hYt]; simpa [putTask] using hlt'
+  have hro : roundOf s t r (afterTaken s t r).s = roundOfK s r Y.s k := by
     rw [h, hL, roundOf_last]
     show roundOf s t r { Z.s with tasks := (putTask Z.s.tasks (Case.index s r)
       { Z.s.tasks.getD (Case.index s r) default with round := k }) } = _
-    rw [roundOf_round, h1, roundOf_last]
+    rw [roundOf_round _ _ hZlt, h1, roundOfK_last]
   refine ⟨afterTaken s t r, hS, ⟨⟨L, Y.s.evidence, ?_⟩, ?_⟩, ?_, ?_, ?_, hNT, ?_,
     fun hN' => settleFacts_of hS (nodup_of_noTaskMoves hNT hN')⟩
   · rw [hpre, h1, hYs, reviewBase_s, hx]
@@ -9406,7 +9409,7 @@ the step leaves `X`, rule 17's taken state with its task's round cleared (`revie
 the round it asks (`openRound`, `RoundOn`). -/
 theorem stays_told_attest_round {X : Stepping} (hv : Valid s r) (ha : s.attests = true)
     (hV : Case.stands s r = Reviewing) (hX : TellsOnly (reviewBase s t r) X)
-    (h : afterTaken s t r = readStep s t r (rateStep s t r (openRound X (Case.index s r) (worked s t r)))) :
+    (h : afterTaken s t r = readStep s t r (rateStep s t r (openRound X (Case.index s r)))) :
     StaysToldAttest s t r (reportPre s t r) := by
   have hc : Case.current s r = true := hv.2
   obtain ⟨k1, k2, -, k4, k5, k6⟩ := takenSt_frame (t := t) hc ha
@@ -9418,19 +9421,20 @@ theorem stays_told_attest_round {X : Stepping} (hv : Valid s r) (ha : s.attests 
     rw [hXs, reviewBase_s]
   have hN : NoTaskMoves s.tasks X.s.tasks := by rw [hXt]; exact NoTaskMoves.round k6 _ _
   have hXo : X.s.owed = owedLeft s r := by rw [hXs, reviewBase_s]; exact k2
-  have hRL : roundList X (Case.index s r) (worked s t r) = roundOf s t r X.s := roundList_of hN hXo hV
+  have hRL : roundList X (Case.index s r) = roundOfK s r X.s (roundIdOf X (Case.index s r)) := roundList_of hN hXo hV
   have hX0 : (X.s.tasks.getD (Case.index s r) default).round = 0 := by rw [hXt, getD_putTask_self hlt']
-  have h0 := endsNoRound_openRound (s := s) (r := r) (X := X) (w := worked s t r) (fun _ _ => hX0)
-  have hk0 : roundOf s t r X.s = [] → roundIdOf X (Case.index s r) (worked s t r) = 0 := fun he => by
+  have h0 := endsNoRound_openRound (s := s) (r := r) (X := X) (fun _ _ => hX0)
+  have hk0 : roundOfK s r X.s (roundIdOf X (Case.index s r)) = [] → roundIdOf X (Case.index s r) = 0 := fun he => by
+    have hl : roundList X (Case.index s r) = [] := hRL.trans he
     unfold roundIdOf
-    rw [hRL, if_pos he]
+    rw [if_pos hl]
     exact hX0
   rw [openRound_emitAll] at h
   rw [hRL] at h h0
-  generalize roundIdOf X (Case.index s r) (worked s t r) = k at h h0 hk0
-  obtain ⟨⟨L1, h1⟩, -, -⟩ := emitAll_eq X (roundOf s t r X.s)
-  obtain ⟨l1, e1, m1⟩ := emitAll_app X (roundOf s t r X.s)
-  generalize emitAll X (roundOf s t r X.s) = Z at h h0 h1 e1
+  generalize roundIdOf X (Case.index s r) = k at h h0 hk0
+  obtain ⟨⟨L1, h1⟩, -, -⟩ := emitAll_eq X (roundOfK s r X.s k)
+  obtain ⟨l1, e1, m1⟩ := emitAll_app X (roundOfK s r X.s k)
+  generalize emitAll X (roundOfK s r X.s k) = Z at h h0 h1 e1
   obtain ⟨⟨L, hL⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) (withRound Z (Case.index s r) k) h0
   obtain ⟨l, hl1, hl2⟩ := tail_app (s := s) (t := t) (r := r) (withRound Z (Case.index s r) k) h0
   have hS : Settles (afterTaken s t r) (reportPre s t r) := by rw [reportPre_afterTaken hv.1]; rfl
@@ -9444,11 +9448,13 @@ theorem stays_told_attest_round {X : Stepping} (hv : Valid s r) (ha : s.attests 
       (putTask Z.s.tasks (Case.index s r) { Z.s.tasks.getD (Case.index s r) default with round := k })
     rw [hZt]
     exact NoTaskMoves.round hN _ _
-  have hro : roundOf s t r (afterTaken s t r).s = roundOf s t r X.s := by
+  have hZlt : Case.index s r < Z.s.tasks.length := by
+    rw [hZt, hXt]; simpa [putTask] using hlt'
+  have hro : roundOf s t r (afterTaken s t r).s = roundOfK s r X.s k := by
     rw [h, hL, roundOf_last]
     show roundOf s t r { Z.s with tasks := (putTask Z.s.tasks (Case.index s r)
       { Z.s.tasks.getD (Case.index s r) default with round := k }) } = _
-    rw [roundOf_round, h1, roundOf_last]
+    rw [roundOf_round _ _ hZlt, h1, roundOfK_last]
   refine ⟨afterTaken s t r, hS, ⟨⟨L, ev, told, ?_⟩, ?_⟩, ?_, ?_, ?_, hNT, ⟨msgs, ?_, hm⟩,
     fun hN' => settleFacts_of hS (nodup_of_noTaskMoves hNT hN')⟩
   · rw [hpre, h1, hXs, reviewBase_s, hx]
@@ -9664,7 +9670,7 @@ theorem clause_stuck_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
         tellStuckMergeState (reviewBase s t r) (reviewTask s t r) (completedRow s t r) (attestingRound s t r)
           byCompletion
       else stuckRound (reviewBase s t r) (reviewTask s t r) (completedRow s t r) (attestingRound s t r) byCompletion)
-        (Case.index s r) (worked s t r))) := hm
+        (Case.index s r))) := hm
   generalize (if (attestingRound s t r).cause = .stuckMergeState then
         tellStuckMergeState (reviewBase s t r) (reviewTask s t r) (completedRow s t r) (attestingRound s t r)
           byCompletion
@@ -9681,19 +9687,20 @@ theorem clause_stuck_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
     rw [f1, reviewBase_s]
   have hN : NoTaskMoves s.tasks Y.s.tasks := by rw [hYt]; exact NoTaskMoves.round k6 _ _
   have hYo : Y.s.owed = owedLeft s r := by rw [f3, reviewBase_s]; exact k2
-  have hRL : roundList Y (Case.index s r) (worked s t r) = roundOf s t r Y.s := roundList_of hN hYo hR
+  have hRL : roundList Y (Case.index s r) = roundOfK s r Y.s (roundIdOf Y (Case.index s r)) := roundList_of hN hYo hR
   have hY0 : (Y.s.tasks.getD (Case.index s r) default).round = 0 := by rw [hYt, getD_putTask_self hlt']
-  have h0 := endsNoRound_openRound (s := s) (r := r) (X := Y) (w := worked s t r) (fun _ _ => hY0)
-  have hk0 : roundOf s t r Y.s = [] → roundIdOf Y (Case.index s r) (worked s t r) = 0 := fun he => by
+  have h0 := endsNoRound_openRound (s := s) (r := r) (X := Y) (fun _ _ => hY0)
+  have hk0 : roundOfK s r Y.s (roundIdOf Y (Case.index s r)) = [] → roundIdOf Y (Case.index s r) = 0 := fun he => by
+    have hl : roundList Y (Case.index s r) = [] := hRL.trans he
     unfold roundIdOf
-    rw [hRL, if_pos he]
+    rw [if_pos hl]
     exact hY0
   rw [openRound_emitAll] at hm
   rw [hRL] at hm h0
-  generalize roundIdOf Y (Case.index s r) (worked s t r) = k at hm h0 hk0
-  obtain ⟨⟨L1, h1⟩, -, -⟩ := emitAll_eq Y (roundOf s t r Y.s)
-  obtain ⟨l1, e1, m1⟩ := emitAll_app Y (roundOf s t r Y.s)
-  generalize emitAll Y (roundOf s t r Y.s) = Z at hm h0 h1 e1
+  generalize roundIdOf Y (Case.index s r) = k at hm h0 hk0
+  obtain ⟨⟨L1, h1⟩, -, -⟩ := emitAll_eq Y (roundOfK s r Y.s k)
+  obtain ⟨l1, e1, m1⟩ := emitAll_app Y (roundOfK s r Y.s k)
+  generalize emitAll Y (roundOfK s r Y.s k) = Z at hm h0 h1 e1
   obtain ⟨⟨L, hL⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) (withRound Z (Case.index s r) k) h0
   obtain ⟨l2, e2, m2⟩ := tail_app (s := s) (t := t) (r := r) (withRound Z (Case.index s r) k) h0
   have hS' : Settles (afterTaken s t r) (reportPre s t r) := by rw [reportPre_afterTaken hv.1]; rfl
@@ -9707,11 +9714,13 @@ theorem clause_stuck_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
       (putTask Z.s.tasks (Case.index s r) { Z.s.tasks.getD (Case.index s r) default with round := k })
     rw [hZt]
     exact NoTaskMoves.round hN _ _
-  have hro : roundOf s t r (afterTaken s t r).s = roundOf s t r Y.s := by
+  have hZlt : Case.index s r < Z.s.tasks.length := by
+    rw [hZt, hYt]; simpa [putTask] using hlt'
+  have hro : roundOf s t r (afterTaken s t r).s = roundOfK s r Y.s k := by
     rw [hm, hL, roundOf_last]
     show roundOf s t r { Z.s with tasks := (putTask Z.s.tasks (Case.index s r)
       { Z.s.tasks.getD (Case.index s r) default with round := k }) } = _
-    rw [roundOf_round, h1, roundOf_last]
+    rw [roundOf_round _ _ hZlt, h1, roundOfK_last]
   refine ⟨afterTaken s t r, hS', ⟨⟨L, ev, rows, linked, ?_, hrows, hlinked⟩, ?_⟩, ?_, ?_, ?_, hNT,
     ⟨l, ?_, fun f hf => ?_, hsilence, fun hT => ?_⟩, fun hN' => settleFacts_of hS' (nodup_of_noTaskMoves hNT hN')⟩
   · rw [hpre, h1, hYs, reviewBase_s, hE]
@@ -9779,7 +9788,7 @@ theorem clause_defer_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
           (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t) byCompletion
       else stuckRound (reviewBase s t r) (reviewTask s t r) (completedRow s t r)
         (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t) byCompletion)
-        (Case.index s r) (worked s t r))) := hm
+        (Case.index s r))) := hm
   have hnm : (reviewRound (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).cause ≠ .stuckMergeState := by
     rw [hcause]; decide
   simp only [hnm, ↓reduceIte] at hm

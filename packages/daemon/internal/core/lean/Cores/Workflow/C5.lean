@@ -3001,9 +3001,9 @@ theorem Ok.rerunStart {st : Stepping} {view : Task} {step : LineStep} {claim rea
   · exact Ok.enterReady h ht hstep hent
 
 /-- S3: the first stale step of the task at `ti` runs again at its own place, an entry of the event
-(`C5Frames.RerunEntry`); every task is kept. -/
-theorem Ok.oweRerun {st : Stepping} {ti : Nat} {why : String} (h : Ok s e A st) (hev : RerunEvent s e) :
-    Ok s e A (oweRerun st ti why) := by
+(`C5Frames.RerunEntry`); every task is kept. Since 08819779 it reads why from the task (`Task.rerunWhy`). -/
+theorem Ok.oweRerun {st : Stepping} {ti : Nat} (h : Ok s e A st) (hev : RerunEvent s e) :
+    Ok s e A (oweRerun st ti) := by
   have hlink := C5Frames.linked_getD h.lines ti
   unfold Workflow.oweRerun
   dsimp only
@@ -4162,10 +4162,20 @@ theorem startApproval_attests (st : Stepping) (d : ReviewDecision) (rv : Review)
   repeat' split
   all_goals rfl
 
+/-- Since 08819779 a reset's rerun writes the task at `ti` alone, keeping its key (`Rows.rerunAgain_frame`). -/
+theorem rerunAgain_ids (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) :
+    (rerunAgain st ti why stale newCommit).s.tasks.map (·.id) = st.s.tasks.map (·.id) :=
+  (Rows.rerunAgain_frame st ti why stale newCommit).ids
+
 theorem resetApproval_ids (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) :
     (resetApproval st ti why stale newCommit).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
-  rcases Rows.resetApproval_tasks st ti why stale newCommit with hr | hr <;> rw [hr]
-  exact C5Reach.ids_put rfl (by first | rfl | simp only [C5Reach.ids])
+  unfold resetApproval
+  split
+  · rfl
+  · dsimp only
+    split
+    · exact rerunAgain_ids _ _ _ _ _
+    · rfl
 
 /-- Since c2101c3a `resetOn`'s arm for an approval that reads no first keeps why the approval last reset, or else
 writes the event's reason (a write of the pull request alone), then runs the stale steps again. -/
@@ -4177,8 +4187,7 @@ theorem resetOn_ids (st : Stepping) (ti : Nat) (o : OwnEvent) :
     split
     · exact resetApproval_ids _ _ _ _ _
     · split
-      · rw [Rows.rerunAgain_tasks]
-        exact C5Reach.ids_put rfl (by first | rfl | (split <;> rfl) | simp only [C5Reach.ids])
+      · split <;> exact rerunAgain_ids _ _ _ _ _
       · rfl
   · rfl
 
@@ -4192,8 +4201,7 @@ theorem carryLegacyApproval_ids (st : Stepping) (ti : Nat) (from_ : String) :
   · rfl
   · split
     · rfl
-    · rw [Rows.rerunAgain_tasks]
-      exact C5Reach.ids_put rfl (by first | rfl | simp only [C5Reach.ids])
+    · exact rerunAgain_ids _ _ _ _ _
 
 /-- `x` keeps the task ids of `st`. -/
 def IdsOf (st x : Stepping) : Prop := x.s.tasks.map (·.id) = st.s.tasks.map (·.id)
@@ -4291,7 +4299,35 @@ theorem Ok.supersedeReruns {st : Stepping} {t : Task} (h : Ok s e A st) (hev : e
   · rw [ht] at hp
     exact absurd hp List.not_mem_nil
 
-/-- R13 v117: a reset runs the stale steps again (`rerunAgain`): it withdraws the reruns' unrun starts, joins the stale
+/-- 08819779: the bind of the merge of the task at `ti` to its own open pull request (`bindMergePull`, Go
+`core/workflow/approval.go:286-294`) writes the task's merge binding alone. -/
+theorem Ok.bindMergePull {st : Stepping} {ti : Nat} (h : Ok s e A st) : Ok s e A (bindMergePull st ti) := by
+  unfold Workflow.bindMergePull
+  dsimp only
+  split
+  · exact h
+  · exact ok_write h (C5Frames.lines_putTask h.lines
+      (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl)) fun hp => hp
+
+/-- 08819779: the join of the stale steps (`bindReruns`, Go `core/workflow/approval.go:267-284`): the withdrawal of
+the reruns' unrun starts (`hsup`), the task written with its joined reruns (`Rows.rerunsJoined`, `hlink`), and the
+first owed again (`oweRerun`). -/
+theorem Ok.bindReruns {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (hev : e.kind = EventPullRequest)
+    (hsup : Ok s e A (supersedeReruns st (st.s.tasks.getD ti default)))
+    (hlink : C5Frames.Linked s (Rows.rerunsJoined (st.s.tasks.getD ti default) why stale) (RoundAllow s e)) :
+    Ok s e A (bindReruns st ti why stale newCommit) := by
+  have hX : Ok s e A { supersedeReruns st (st.s.tasks.getD ti default) with
+      s.tasks := putTask (supersedeReruns st (st.s.tasks.getD ti default)).s.tasks ti
+        (Rows.rerunsJoined (st.s.tasks.getD ti default) why stale) } :=
+    ok_write hsup (C5Frames.lines_putTask hsup.lines hlink) fun hp => hp
+  unfold Workflow.bindReruns
+  dsimp only
+  simp only [Rows.bindReruns_task]
+  exact ok_ite (Ok.oweRerun hX (Or.inr (Or.inl hev))) hX
+
+/-- R13 v117: a reset runs the stale steps again (`rerunAgain`): since 08819779 it binds the task's merge to its own
+open pull request where it is bound to none (`bindMergePull`), withdraws the reruns' unrun starts, joins the stale
 steps to the task's reruns, runs the first again where its delivered run does not stand (`C5Frames.RerunEntry`), and
 tells the merger. Each step it joins is a stale step of the input task or, since c2101c3a, a place the event enters
 that task at (`RoundAllow`: `carryLegacyApproval`'s rerun of the reviewer's step). -/
@@ -4300,12 +4336,12 @@ theorem Ok.rerunAgainR {st : Stepping} {ti : Nat} {why : String} {stale : List I
     (hin : ∀ p ∈ stale, C5Frames.StaleIn s (st.s.tasks.getD ti default).id p ∨
       RoundAllow s e (st.s.tasks.getD ti default).id p) :
     Ok s e A (rerunAgain st ti why stale newCommit) := by
-  have hlink : C5Frames.Linked s { st.s.tasks.getD ti default with
-      reruns := joinReruns (st.s.tasks.getD ti default) stale } (RoundAllow s e) :=
-    C5Frames.linked_reruns_allowed (C5Frames.linked_getD h.lines ti) rfl rfl
-      (fun p hp => (joinReruns_mem hp).imp id (hin p))
-  have hsup : Ok s e A (Workflow.supersedeReruns st (st.s.tasks.getD ti default)) := by
-    refine Ok.supersedeReruns h hev ?_
+  have hB : Ok s e A (bindMergePull st ti) := Ok.bindMergePull h
+  have hBt := Rows.boundTasks_getD st.s.tasks ti
+  rw [← Rows.bindMergePull_tasks] at hBt
+  have hid : ((bindMergePull st ti).s.tasks.getD ti default).id = (st.s.tasks.getD ti default).id := by
+    rcases hBt with hb | hb <;> rw [hb] <;> rfl
+  have hmem : st.s.tasks.getD ti default ∈ s.tasks ∨ (st.s.tasks.getD ti default).reruns = [] := by
     by_cases hti : ti < st.s.tasks.length
     · left
       rw [← htasks]
@@ -4315,16 +4351,18 @@ theorem Ok.rerunAgainR {st : Stepping} {ti : Nat} {why : String} {stale : List I
       have hge : st.s.tasks.length ≤ ti := Nat.le_of_not_lt hti
       simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none hge, Option.getD_none]
       rfl
+  have hsup : Ok s e A (supersedeReruns (bindMergePull st ti) ((bindMergePull st ti).s.tasks.getD ti default)) := by
+    rcases hBt with hb | hb <;> rw [hb]
+    · exact Ok.supersedeReruns hB hev hmem
+    · rw [Rows.supersedeReruns_congr (bindMergePull st ti) (u := boundToOwn (st.s.tasks.getD ti default))
+        (t := st.s.tasks.getD ti default) rfl rfl rfl rfl]
+      exact Ok.supersedeReruns hB hev hmem
+  have hlink : C5Frames.Linked s (Rows.rerunsJoined ((bindMergePull st ti).s.tasks.getD ti default) why stale)
+      (RoundAllow s e) :=
+    C5Frames.linked_reruns_allowed (C5Frames.linked_getD hB.lines ti) rfl rfl
+      (fun p hp => (joinReruns_mem hp).imp id (fun hs => by rw [hid]; exact hin p hs))
   unfold Workflow.rerunAgain
-  dsimp only
-  generalize Workflow.supersedeReruns st (st.s.tasks.getD ti default) = S at hsup
-  repeat' ok_step
-  all_goals first
-    | exact hsup
-    | exact hlink
-    | exact hev
-    | exact Or.inr rfl
-    | exact Or.inr (Or.inl hev)
+  exact Ok.tellMerger (Ok.bindReruns hev hsup hlink)
 
 /-- R13 v117: a reset runs the stale steps again (`rerunAgain`), each a stale step of the input task read on the
 stepping, whose tasks are still the input's (`rerunAgainR`). -/

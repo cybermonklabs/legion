@@ -108,6 +108,18 @@ theorem linesOk_self (s : State) : LinesOk (s.tasks.map (·.line)) s.tasks := by
   intro t ht
   exact Or.inl (List.mem_map_of_mem ht)
 
+/-- A line of the tasks of a stepping the step reached first is a line of the step's input, or the empty line: what
+stands on those tasks' lines stands on the input's (`pullRequestStep`'s reset of a replacement, then its event). -/
+theorem lineOk_trans {L : List (List LineStep)} {a : List Task} {l : List LineStep} (h1 : LinesOk L a)
+    (h2 : LineOk (a.map (·.line)) l) : LineOk L l := by
+  rcases h2 with h | h
+  · obtain ⟨u, hu, hl⟩ := List.mem_map.mp h
+    exact hl ▸ h1 u hu
+  · exact Or.inr h
+
+theorem linesOk_trans {L : List (List LineStep)} {a b : List Task} (h1 : LinesOk L a)
+    (h2 : LinesOk (a.map (·.line)) b) : LinesOk L b := fun t ht => lineOk_trans h1 (h2 t ht)
+
 /-- A task written back on a line of `lines` keeps every task on one. -/
 theorem linesOk_putTask {L : List (List LineStep)} {tasks : List Task} {i : Nat} {v : Task} (h : LinesOk L tasks)
     (hv : LineOk L v.line) : LinesOk L (putTask tasks i v) := by

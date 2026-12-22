@@ -381,6 +381,51 @@ theorem merges_only_on_yes_old_false : ¬ MergesOnlyOnYesOld step := fun h => by
   rw [hx.2.2] at e
   cases e
 
+/-! ### The replacement's reset, which 08819779 put before every pull-request event
+
+PENDING the owner's answer on the third disjunct of (3a) and of the base change: `pullRequestStep` runs
+`resetForReplacement` first, whatever the event's cause (Go `core/workflow/approval.go:752-772` at 08819779), so a
+task whose merge stood on a pull request a replacement replaced has its approval cleared by an event that carries no
+new work and moves no head. The witnesses below show the two old texts false on that task; the restated forms are
+`MergeOfMainKeeps` and `BaseChangeKeeps` with "or the event's task holds a replacement at its merge, and the approval
+then reads no". -/
+
+/-- Task `a` at its merge (place 3 of `Witnesses/Round.line`), the approval reading yes, its own pull request
+`acme/app#7` the replacement of `acme/app#5`, which its merge stood on. -/
+def replaced : State :=
+  { atMerge (approval true) with
+    tasks := [{ task "a" line 3 with pullRepo := "acme/app", pullNumber := 7, pullState := PullRequestOpen,
+                pullHead := "h2", mergePull := 5, mergePullHead := "h1" }] }
+
+/-- A reopen of the replacement at the head it stands at: no new work, no head move. -/
+def reopenedSame : Event :=
+  NewPullRequest 300 { task := "a", pullRequest := { pull "h2" MergeStateClean with base := "main" }, tells := false,
+                       cause := "reopened" }
+
+/-- (3a) PENDING: the old text is false of the copy at 08819779: the replacement's reset clears the approval of an
+event that carries no new work. -/
+theorem merge_of_main_keeps_replaced_false : ¬ MergeOfMainKeepsOld step := fun h => by
+  have e := h replaced reopenedSame rfl (by decide) rfl
+  have f : (step replaced reopenedSame).1.pullRequest.approval ≠ replaced.pullRequest.approval := by
+    decide +kernel
+  exact f e
+
+/-- The base change's old text, false on the same task: the head stands and the approval still clears. -/
+theorem base_change_keeps_replaced_false :
+    ¬ ∀ s e, e.kind = EventPullRequest → e.pullRequest.cause ≠ CauseReview →
+      e.pullRequest.pullRequest.head = s.pullRequest.head →
+      (step s e).1.pullRequest.approval = s.pullRequest.approval := fun h => by
+  have e := h replaced reopenedSame rfl (by decide) rfl
+  have f : (step replaced reopenedSame).1.pullRequest.approval ≠ replaced.pullRequest.approval := by
+    decide +kernel
+  exact f e
+
+/-- The control on that state: the copy's reset clears the approval and names why. -/
+theorem control_replaced_here :
+    (step replaced reopenedSame).1.pullRequest.approval = { yes := false, head := "" } ∧
+      (step replaced reopenedSame).1.pullRequest.resetWhy = replacedWhy (replaced.tasks.getD 0 default) := by
+  decide +kernel
+
 /-- A person's approval of `head` on the reviewer's row. -/
 def approvedAt (head : String) : ReviewDecision :=
   { (default : ReviewDecision) with state := DecisionApproved, head, person := true }
@@ -467,5 +512,21 @@ info: 'Workflow.Faults.ApprovalBool.reset_reads_no_expiry_old_false' depends on 
  Quot.sound]
 -/
 #guard_msgs in #print axioms reset_reads_no_expiry_old_false
+/--
+info: 'Workflow.Faults.ApprovalBool.merge_of_main_keeps_replaced_false' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms merge_of_main_keeps_replaced_false
+/--
+info: 'Workflow.Faults.ApprovalBool.base_change_keeps_replaced_false' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms base_change_keeps_replaced_false
+/--
+info: 'Workflow.Faults.ApprovalBool.control_replaced_here' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms control_replaced_here
 
 end Workflow.Faults.ApprovalBool

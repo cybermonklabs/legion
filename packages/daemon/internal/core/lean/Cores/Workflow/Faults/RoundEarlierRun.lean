@@ -104,7 +104,12 @@ def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State �
 
 /-- The copy's `step`, with each widened pull request event through the planted `roundEvent`. -/
 def step (s : State) (e : Event) : State × List Effect :=
-  if e.kind == EventPullRequest && e.pullRequest.cause != "" then roundEvent s e.«at» e.pullRequest
+  if e.kind == EventPullRequest && e.pullRequest.cause != "" then
+    let selected := taskIndex s.tasks e.pullRequest.task
+    let st : Stepping := { s, effects := [], «at» := e.«at» }
+    let st := if selected.2 then resetForReplacement st selected.1 else st
+    let out := roundEvent st.s e.«at» e.pullRequest
+    (out.1, st.effects ++ out.2)
   else Workflow.step s e
 
 /-- Task `a` at its review, the review step's run entry 2, GitHub's merge state of its pull request clean. -/

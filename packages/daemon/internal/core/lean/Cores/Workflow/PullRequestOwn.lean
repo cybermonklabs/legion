@@ -50,12 +50,12 @@ def settled (st : Stepping) (ti : Nat) (by_ : String) : State × List Effect :=
   let st := if onMain t && stepsPassed t then st else roundAfter st ti by_
   (st.s, st.effects)
 
-/-- The expiry of a deferred merge-state read at `at` for the task `t` (Go `roundEvent`, `core/workflow/approval.go:610-616`
-at c2101c3a): the owner is told why `t`'s round is stuck (`tellDeferredReviewExpired`), on the row of its review step,
-and nothing else changes. -/
-def expired (s : State) («at» : Core.Time) (t : Task) : State × List Effect :=
-  let st := tellDeferredReviewExpired { s, effects := [], «at» } t (rowAt s.rows t.id (rolePlace t Reviewer) Reviewer)
-    «at»
+/-- The expiry at `at` of the deferred merge-state read `t`'s reviewer's row holds on `pr` (Go `deferredReviewExpired`,
+`core/workflow/review.go:461-480` at 08819779; `roundEvent`, `approval.go:718-722`): where the tree does not linger and
+the row holds that wait (`deferredFor`), the expiry ends it (`withoutDeferred`, a write of that row alone), wherever the
+task stands, and tells the owner why the round stands stuck where it does (`tellStuck`); else nothing changes. -/
+def expired (s : State) («at» : Core.Time) (t : Task) (pr : PullRequest) : State × List Effect :=
+  let st := deferredReviewExpired { s, effects := [], «at» } t pr «at»
   (st.s, st.effects)
 
 /-- A pull request event of a pull request that is not the task's own (`¬ PullRequestRules.Own`) changes nothing but
@@ -67,15 +67,18 @@ what S3's decided rules make of it:
   state's one write is `Linked` (`linkedAfter`, N5), and then the round settles (`settled`, R27), except for a passed
   task whose work is on main (S1's guard);
 - a review (`cause = review`): the round's review cause (`roundEvent`, whose `reviewOn` LEGION's Q5 decides);
-- the expiry of a deferred merge-state read (`cause = deferred_review_expired`, S3's Go c2101c3a): where the task is
-  found, the tree does not linger and the task's round stands, the owner is told why the round is stuck (`expired`);
-  else nothing changes.
+- the expiry of a deferred merge-state read (`cause = deferred_review_expired`): where the task is found, the expiry of
+  the wait its reviewer's row holds on the event's pull request (`expired`: the row's wait ends and the owner is told
+  why a stuck round stands stuck, no task moves); else nothing changes.
 Restated from S3's, whose forward cause (`cause = forward`, the comparison's answer) is gone with the comparison
 (INFRA-3570 spec v117, R13; the owner's answer to D7): every word but `review` is now a change, a stronger statement.
 Restated for Go 8b3e3a2f (old form: the change clause's condition without `roundSkips`). Restated for S3's Go c2101c3a
 (old form: the change clause without its premise `cause ≠ CauseDeferredReviewExpired`, and no expiry clause): c2101c3a
 makes the old form false, since the expiry tells the owner and settles no round (`Faults/ExpiryActsAsChange.lean`
-plants the expiry read as a change). -/
+plants the expiry read as a change). Restated for Go 08819779 (old form of the expiry clause: where the tree does not
+linger and the task's round stands, the owner told on the row as it is, `tellDeferredReviewExpired`, and the row kept):
+08819779 makes that form false, since the expiry ends the row's wait wherever the task stands
+(`Faults/ExpiryKeepsWait.lean` plants the kept wait). -/
 def OwnOnly (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventPullRequest → ¬ Own s e.pullRequest →
     (e.pullRequest.cause = "" → stepFn s e = (s, [])) ∧
@@ -90,9 +93,8 @@ def OwnOnly (stepFn : State → Event → State × List Effect) : Prop :=
     (e.pullRequest.cause = CauseDeferredReviewExpired →
       stepFn s e =
         if !(taskIndex s.tasks e.pullRequest.task).2 then (s, [])
-        else if (!s.lingers && roundStands (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default)) = true then
-          expired s e.«at» (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default)
-        else (s, []))
+        else expired s e.«at» (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default)
+          e.pullRequest.pullRequest)
 
 /-- `changeOn` on a pull request that is not the task's own writes only `Linked` (N5). -/
 theorem changeOn_foreign (st : Stepping) (ti : Nat) (p : PullRequestEvent)
@@ -149,11 +151,7 @@ theorem own_only : OwnOnly step := fun s e hk hn => by
       cases found
       · rfl
       · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-        by_cases hg : (!s.lingers && roundStands (s.tasks.getD ti default)) = true
-        · rw [if_pos hg, if_pos hg]
-          rfl
-        · rw [if_neg hg, if_neg hg]
-          rfl
+        rfl
 
 /-- An implementing gate's own pull request event (no `cause`) that changes anything, the state or the effects, is of
 the task's own pull request. -/

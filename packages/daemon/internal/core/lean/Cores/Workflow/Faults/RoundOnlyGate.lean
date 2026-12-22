@@ -53,7 +53,12 @@ def roundEventOld (s : State) («at» : Core.Time) (p : PullRequestEvent) : Stat
 
 /-- The copy's `step`, with each widened pull request event through the planted `roundEventOld`. -/
 def stepOld (s : State) (e : Event) : State × List Effect :=
-  if e.kind == EventPullRequest && e.pullRequest.cause != "" then roundEventOld s e.«at» e.pullRequest
+  if e.kind == EventPullRequest && e.pullRequest.cause != "" then
+    let selected := taskIndex s.tasks e.pullRequest.task
+    let st : Stepping := { s, effects := [], «at» := e.«at» }
+    let st := if selected.2 then resetForReplacement st selected.1 else st
+    let out := roundEventOld st.s e.«at» e.pullRequest
+    (out.1, st.effects ++ out.2)
   else Workflow.step s e
 
 /-- Task `a` held at implementing (2) with its implementer's completion at `h2`, its own pull request o/r#42 open at

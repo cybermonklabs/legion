@@ -111,7 +111,12 @@ def roundEventWith (after : Stepping → Nat → String → Stepping) (s : State
 
 /-- The copy's `step`, with each widened pull request event through a planted `roundAfter`. -/
 def stepWith (after : Stepping → Nat → String → Stepping) (s : State) (e : Event) : State × List Effect :=
-  if e.kind == EventPullRequest && e.pullRequest.cause != "" then roundEventWith after s e.«at» e.pullRequest
+  if e.kind == EventPullRequest && e.pullRequest.cause != "" then
+    let selected := taskIndex s.tasks e.pullRequest.task
+    let st : Stepping := { s, effects := [], «at» := e.«at» }
+    let st := if selected.2 then resetForReplacement st selected.1 else st
+    let out := roundEventWith after st.s e.«at» e.pullRequest
+    (out.1, st.effects ++ out.2)
   else Workflow.step s e
 
 /-- The copy's `step` through the planted `roundAfter`. -/

@@ -371,21 +371,30 @@ theorem tellMerger_tasks (st : Stepping) (ti : Nat) : (tellMerger st ti).s.tasks
   repeat' split
   all_goals rfl
 
-/-- S3: the rerun of a stale step keeps every task as it stood. -/
-theorem oweRerun_tasks (st : Stepping) (ti : Nat) (why : String) : (oweRerun st ti why).s.tasks = st.s.tasks := by
+/-- S3: the rerun of a stale step keeps every task as it stood. Since 08819779 it reads why from the task
+(`Task.rerunWhy`), so it takes no reason. -/
+theorem oweRerun_tasks (st : Stepping) (ti : Nat) : (oweRerun st ti).s.tasks = st.s.tasks := by
   unfold oweRerun
   dsimp only
   split
   · rfl
   · split <;> rfl
 
-/-- S3: what follows an entry writes no task. -/
-theorem afterEntry_tasks (st : Stepping) (t : Task) (step : LineStep) :
-    (afterEntry st t step).s.tasks = st.s.tasks := by
+/-- What follows an entry writes at most the task it entered, keeping its key: since a0b5c07f (Go commit 250e434d) an
+entry of a merge whose approval reset before any was given resets it (`rerunAgain`). Old form `afterEntry_tasks`:
+`(afterEntry st t step).s.tasks = st.s.tasks`, false since a0b5c07f for that reset. -/
+theorem afterEntry_frame (st : Stepping) (t : Task) (step : LineStep) :
+    Frame (taskIndex st.s.tasks t.id).1 st.s.tasks (afterEntry st t step).s.tasks := by
   unfold afterEntry
+  dsimp only
   split
-  · rw [tellMerger_tasks, oweRerun_tasks]
-  · rfl
+  · exact Frame.refl _ _
+  · split
+    · split
+      · exact Frame.refl _ _
+      · exact rerunAgain_frame _ _ _ _ _
+    · rw [tellMerger_tasks, oweRerun_tasks]
+      exact Frame.refl _ _
 
 /-- S3: the withdrawal of a reset's unrun rerun starts writes no task. -/
 theorem supersedeReruns_tasks (st : Stepping) (t : Task) : (supersedeReruns st t).s.tasks = st.s.tasks := by
@@ -398,22 +407,100 @@ theorem supersedeReruns_tasks (st : Stepping) (t : Task) : (supersedeReruns st t
   repeat' split
   all_goals first | exact (mootOwed_tasks _ _ _).trans hp | exact hp
 
-/-- S3: a reset's rerun writes the reruns of the task at `ti` alone. -/
+/-- The tasks `bindMergePull` (Go `core/workflow/approval.go:286-294` at 08819779) leaves, read on the tasks alone: the
+task at `ti`, standing at its merge and bound to no pull request, bound to its own open one (`boundToOwn`). -/
+def boundTasks (l : List Task) (ti : Nat) : List Task :=
+  let t := l.getD ti default
+  if (t.mergePull != 0 || t.pullNumber == 0 || t.pullState != PullRequestOpen || standing t != Merging) = true then l
+  else putTask l ti (boundToOwn t)
+
+theorem bindMergePull_tasks (st : Stepping) (ti : Nat) : (bindMergePull st ti).s.tasks = boundTasks st.s.tasks ti := by
+  unfold bindMergePull boundTasks
+  dsimp only
+  split <;> rfl
+
+/-- The task at `ti` after the bind: as it was, or bound to its own pull request. -/
+theorem boundTasks_getD (l : List Task) (ti : Nat) :
+    (boundTasks l ti).getD ti default = l.getD ti default ∨
+      (boundTasks l ti).getD ti default = boundToOwn (l.getD ti default) := by
+  unfold boundTasks
+  dsimp only
+  split
+  · exact Or.inl rfl
+  · unfold putTask
+    rcases Nat.lt_or_ge ti l.length with hi | hi
+    · right
+      rw [List.getD_eq_getElem?_getD, List.getElem?_set_self hi, Option.getD_some]
+    · left
+      rw [List.set_eq_of_length_le hi]
+
+theorem boundTasks_frame (l : List Task) (ti : Nat) : Frame ti l (boundTasks l ti) := by
+  unfold boundTasks
+  dsimp only
+  split
+  · exact Frame.refl _ _
+  · exact Frame.put rfl
+
+/-- The task `bindReruns` writes (Go `core/workflow/approval.go:267-284` at 08819779): `t` with `stale` joined to its
+reruns, owed for `why`, or none and no reason where the join is empty (`withoutReruns`). -/
+def rerunsJoined (t : Task) (why : String) (stale : List Int64) : Task :=
+  { t with reruns := joinReruns t stale, rerunWhy := if (joinReruns t stale).isEmpty then "" else why }
+
+/-- `bindReruns`' own form of the task it writes is `rerunsJoined`. -/
+theorem bindReruns_task (t : Task) (why : String) (stale : List Int64) :
+    (if (joinReruns t stale).isEmpty = true then withoutReruns t
+      else { withoutReruns t with reruns := joinReruns t stale, rerunWhy := why }) = rerunsJoined t why stale := by
+  unfold rerunsJoined withoutReruns
+  split
+  · rename_i hj
+    (rw [List.isEmpty_iff.mp hj]) <;> rfl
+  · rfl
+
+/-- The withdrawal of a reset's unrun rerun starts reads of the task only its id, its reruns, its place and its line. -/
+theorem supersedeReruns_congr (st : Stepping) {t u : Task} (h1 : u.id = t.id) (h2 : u.reruns = t.reruns)
+    (h3 : u.«at» = t.«at») (h4 : u.line = t.line) : supersedeReruns st u = supersedeReruns st t := by
+  have hs : ∀ p, stepAt u p = stepAt t p := fun p => by unfold stepAt; rw [h4]
+  unfold supersedeReruns
+  simp only [h1, h2, h3, hs]
+
+/-- 08819779: the join of the stale steps writes the task at `ti` alone (`rerunsJoined`). -/
+theorem bindReruns_tasks (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) :
+    (bindReruns st ti why stale newCommit).s.tasks =
+      putTask st.s.tasks ti (rerunsJoined (st.s.tasks.getD ti default) why stale) := by
+  unfold bindReruns
+  dsimp only
+  rw [ite_s_tasks, oweRerun_tasks, ite_self]
+  show putTask (supersedeReruns st _).s.tasks ti _ = _
+  rw [supersedeReruns_tasks]
+  all_goals
+    congr 1
+    exact bindReruns_task _ _ _
+
+/-- S3: a reset's rerun writes the task at `ti` alone: since 08819779 its merge bound to its own pull request where it
+was bound to none (`bindMergePull`), then its reruns joined with the stale steps, owed for `why` (`bindReruns`). Old
+form, before 08819779: `= putTask st.s.tasks ti { st.s.tasks.getD ti default with reruns := joinReruns
+(st.s.tasks.getD ti default) stale }`; 08819779 makes it false, since the reset writes the task's merge binding and its
+reruns' reason too (`Faults/ResetBindsNoMerge.lean`, `old_rerunAgain_tasks_false`). -/
 theorem rerunAgain_tasks (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) :
     (rerunAgain st ti why stale newCommit).s.tasks =
-      putTask st.s.tasks ti { st.s.tasks.getD ti default with
-        reruns := joinReruns (st.s.tasks.getD ti default) stale } := by
+      putTask (boundTasks st.s.tasks ti) ti (rerunsJoined ((boundTasks st.s.tasks ti).getD ti default) why stale) := by
   unfold rerunAgain
-  simp only [tellMerger_tasks, ite_s_tasks, oweRerun_tasks, ite_self]
-  exact congrArg (putTask · ti _) (supersedeReruns_tasks _ _)
+  rw [tellMerger_tasks, bindReruns_tasks, bindMergePull_tasks]
 
-/-- S3: a reset writes the reruns of the task at `ti` alone, where the approval read yes and the task stood at its merge
-(Go 095e77b9); anywhere else it writes no task. -/
+/-- A reset's rerun keeps every task but the one at `ti`, and that one's id, place, count of returns and line. -/
+theorem rerunAgain_frame (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) :
+    Frame ti st.s.tasks (rerunAgain st ti why stale newCommit).s.tasks := by
+  rw [rerunAgain_tasks]
+  exact (boundTasks_frame st.s.tasks ti).trans (Frame.put rfl)
+
+/-- S3: a reset writes the task at `ti` alone, where the approval read yes and the task stood at its merge (Go
+095e77b9); anywhere else it writes no task. Old form, before 08819779: the second disjunct `= putTask st.s.tasks ti {
+st.s.tasks.getD ti default with reruns := joinReruns (st.s.tasks.getD ti default) stale }`; false since 08819779 for
+the reason `rerunAgain_tasks` gives (`Faults/ResetBindsNoMerge.lean`). -/
 theorem resetApproval_tasks (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool) :
     (resetApproval st ti why stale newCommit).s.tasks = st.s.tasks ∨
       (resetApproval st ti why stale newCommit).s.tasks =
-        putTask st.s.tasks ti { st.s.tasks.getD ti default with
-          reruns := joinReruns (st.s.tasks.getD ti default) stale } := by
+        putTask (boundTasks st.s.tasks ti) ti (rerunsJoined ((boundTasks st.s.tasks ti).getD ti default) why stale) := by
   unfold resetApproval
   split
   · exact Or.inl rfl
@@ -452,8 +539,8 @@ theorem resetApproval_off {st : Stepping} {ti : Nat} {why : String} {stale : Lis
 /-- S3: what follows an entry at a step that is no merge changes nothing. -/
 theorem afterEntry_of_ne (st : Stepping) (t : Task) (step : LineStep) (h : step.phase ≠ Merging) :
     afterEntry st t step = st := by
-  have h' : (step.phase == Merging) = false := by simpa using h
-  simp only [afterEntry, h', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+  have h' : (step.phase != Merging) = true := by simpa using h
+  simp only [afterEntry, h', ↓reduceIte]
 
 /-- `holdsStart` writes at most the task at its id's index, keeping its key. -/
 theorem holdsStart_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
@@ -487,9 +574,27 @@ theorem takeMerge_tasks (st : Stepping) (t : Task) (step : LineStep) (claim : St
 
 /-! ### A stale step's pass at the merge (`rerunPassed`), by its three exits (CoreDeletions-2's bc1627a4) -/
 
-/-- The task a stale step's pass at the merge writes at `ti`: its reruns but the first. -/
+/-- The task a stale step's pass at the merge writes at `ti`: its reruns but the first, and, where none is left, no
+reason for them (since 08819779, `withoutReruns`; `Faults/RerunWhyKept.lean`). Old form: `{ st.s.tasks.getD ti default
+with reruns := (st.s.tasks.getD ti default).reruns.drop 1 }`, false at the last rerun's pass
+(`Faults/RerunWhyKept.lean`, `old_rerunPassed_tasks_false`). -/
 def passedRerun (st : Stepping) (ti : Nat) : Task :=
-  { st.s.tasks.getD ti default with reruns := (st.s.tasks.getD ti default).reruns.drop 1 }
+  { st.s.tasks.getD ti default with
+    reruns := (st.s.tasks.getD ti default).reruns.drop 1
+    rerunWhy := if ((st.s.tasks.getD ti default).reruns.drop 1).isEmpty then ""
+      else (st.s.tasks.getD ti default).rerunWhy }
+
+/-- `rerunPassed`'s own form of the task it writes is `passedRerun`. -/
+theorem passedRerun_task (st : Stepping) (ti : Nat) :
+    (if ((st.s.tasks.getD ti default).reruns.drop 1).isEmpty = true then
+        withoutReruns { st.s.tasks.getD ti default with reruns := (st.s.tasks.getD ti default).reruns.drop 1 }
+      else { st.s.tasks.getD ti default with reruns := (st.s.tasks.getD ti default).reruns.drop 1 }) =
+      passedRerun st ti := by
+  unfold passedRerun withoutReruns
+  split
+  · rename_i hj
+    (rw [List.isEmpty_iff.mp hj]) <;> rfl
+  · rfl
 
 /-- The stepping a stale step's pass leaves before its last line: the task written (`passedRerun`), its running agent
 forgotten, its run ended passed. -/
@@ -498,7 +603,7 @@ def rerunEnded (st : Stepping) (ti : Nat) (w : StepRecord) : Stepping :=
     { (default : Effect) with kind := EffectEndStep, step := { w with result := ResultPassed } }).2
 
 /-- The pass takes the merge already made (bc1627a4): the task's place is a step of its line and `takesMergeNow` (its own
-pull request merged to main, no close held, no rerun left). -/
+pull request merged to main, no close held, no rerun left, since 08819779 no replacement at the merge). -/
 def rerunTakes (st : Stepping) (ti : Nat) (w : StepRecord) : Bool :=
   (stepAt (passedRerun st ti) (passedRerun st ti).«at»).2 && takesMergeNow (rerunEnded st ti w).s (passedRerun st ti)
 
@@ -508,9 +613,10 @@ theorem rerunPassed_eq (st : Stepping) (ti : Nat) (place : Int64) (w : StepRecor
       else if rerunTakes st ti w = true then
         takeMerge (rerunEnded st ti w) (passedRerun st ti) (stepAt (passedRerun st ti) (passedRerun st ti).«at»).1
           (claimOf (rerunEnded st ti w).s (passedRerun st ti) (passedRerun st ti).«at») default
-      else tellMerger (oweRerun (rerunEnded st ti w) ti (rerunEnded st ti w).s.pullRequest.resetWhy) ti := by
-  unfold rerunPassed rerunTakes rerunEnded passedRerun
-  rfl
+      else tellMerger (oweRerun (rerunEnded st ti w) ti) ti := by
+  unfold rerunPassed rerunTakes rerunEnded
+  dsimp only
+  (rw [passedRerun_task]) <;> rfl
 
 theorem rerunEnded_tasks (st : Stepping) (ti : Nat) (w : StepRecord) :
     (rerunEnded st ti w).s.tasks = putTask st.s.tasks ti (passedRerun st ti) := by
@@ -521,13 +627,13 @@ theorem rerunTakes_reruns {st : Stepping} {ti : Nat} {w : StepRecord} (h : rerun
     (passedRerun st ti).reruns = [] := by
   unfold rerunTakes takesMergeNow at h
   simp only [Bool.and_eq_true, List.isEmpty_iff] at h
-  exact h.2.2
+  exact h.2.1.2
 
 theorem rerunTakes_onMain {st : Stepping} {ti : Nat} {w : StepRecord} (h : rerunTakes st ti w = true) :
     onMainByOwnPullRequest (passedRerun st ti) = true := by
   unfold rerunTakes takesMergeNow takesMergeAtMove at h
   simp only [Bool.and_eq_true] at h
-  exact h.2.1.1
+  exact h.2.1.1.1
 
 /-- A stale step that passes is the first of the reruns of a task of the list. -/
 theorem rerunPassed_lt {st : Stepping} {ti : Nat} {place : Int64}
@@ -581,9 +687,13 @@ theorem reruns_take {st : Stepping} {ti : Nat} {w : StepRecord} (h : rerunTakes 
 
 /-! ### The start of the carried reruns (`oweCarriedReruns`, ee7c1f79) -/
 
-/-- What every start of a stale step at the merge keeps (`oweRerun`), the settle's pass of the carried reruns keeps. -/
+/-- What every start of a stale step at the merge keeps (`oweRerun`), and, since 08819779, every reset of a replacement
+at the merge (`resetForReplacement`), the settle's pass of the carried reruns keeps. Old form: the one step premise
+`∀ x ti why, P x → P (oweRerun x ti why)`; 08819779's `oweCarriedRerun` resets a replacement first
+(`Faults/SettleKeepsReplaced.lean`). -/
 theorem oweCarriedReruns_induct {P : Stepping → Prop} (st : Stepping) (h : P st)
-    (hstep : ∀ x ti why, P x → P (oweRerun x ti why)) : P (oweCarriedReruns st) := by
+    (hstep : ∀ x ti, P x → P (oweRerun x ti)) (hreset : ∀ x ti, P x → P (resetForReplacement x ti)) :
+    P (oweCarriedReruns st) := by
   unfold oweCarriedReruns
   generalize List.range st.s.tasks.length = l
   induction l generalizing st with
@@ -593,35 +703,68 @@ theorem oweCarriedReruns_induct {P : Stepping → Prop} (st : Stepping) (h : P s
     unfold oweCarriedRerun
     dsimp only
     split
-    · exact h
+    · exact hreset _ _ h
     · split
       · exact h
-      · exact hstep _ _ _ h
+      · split
+        · exact h
+        · exact hstep _ _ h
 
-theorem oweCarriedReruns_tasks (st : Stepping) : (oweCarriedReruns st).s.tasks = st.s.tasks :=
-  oweCarriedReruns_induct (P := fun x => x.s.tasks = st.s.tasks) st rfl
-    (fun x ti why hx => (oweRerun_tasks x ti why).trans hx)
+/-- 08819779: the reset of a replacement at the merge writes the task at `ti` alone, keeping its key. -/
+theorem resetForReplacement_frame (st : Stepping) (ti : Nat) :
+    Frame ti st.s.tasks (resetForReplacement st ti).s.tasks := by
+  unfold resetForReplacement
+  dsimp only
+  split
+  · exact Frame.refl _ _
+  · rw [tellMerger_tasks, bindReruns_tasks]
+    refine Frame.trans (b := putTask st.s.tasks ti (boundToOwn (st.s.tasks.getD ti default))) (Frame.put rfl) ?_
+    repeat' split
+    all_goals exact Frame.put rfl
 
-/-- Where no task stands at its merge with reruns, the start of the carried reruns changes nothing. -/
+/-- The settle's pass of the carried reruns keeps every task's id. Old form: `(oweCarriedReruns st).s.tasks =
+st.s.tasks`; false since 08819779, whose pass resets a replacement at the merge, a write of its task
+(`Faults/SettleKeepsReplaced.lean`). -/
+theorem oweCarriedReruns_ids (st : Stepping) :
+    (oweCarriedReruns st).s.tasks.map (·.id) = st.s.tasks.map (·.id) :=
+  oweCarriedReruns_induct (P := fun x => x.s.tasks.map (·.id) = st.s.tasks.map (·.id)) st rfl
+    (fun x ti hx => by rw [oweRerun_tasks]; exact hx)
+    (fun x ti hx => (resetForReplacement_frame x ti).ids.trans hx)
+
+/-- Where no task stands at its merge with reruns or a replacement, the start of the carried reruns changes nothing.
+Old form: the premise `∀ t ∈ st.s.tasks, t.reruns = [] ∨ standing t ≠ Merging`; since 08819779 the pass also resets a
+task with no reruns whose merge a replacement took (`resetForReplacement`, `Faults/SettleKeepsReplaced.lean`), so the
+premise also reads that no such task stands at its merge. -/
 theorem oweCarriedReruns_of_none (st : Stepping)
-    (h : ∀ t ∈ st.s.tasks, t.reruns = [] ∨ standing t ≠ Merging) : oweCarriedReruns st = st := by
-  have hg : ∀ ti, (st.s.tasks.getD ti default).reruns = [] ∨ standing (st.s.tasks.getD ti default) ≠ Merging := by
+    (h : ∀ t ∈ st.s.tasks, (t.reruns = [] ∧ replacedAtMerge t = false) ∨ standing t ≠ Merging) :
+    oweCarriedReruns st = st := by
+  have hg : ∀ ti, ((st.s.tasks.getD ti default).reruns = [] ∧
+      replacedAtMerge (st.s.tasks.getD ti default) = false) ∨ standing (st.s.tasks.getD ti default) ≠ Merging := by
     intro ti
     by_cases hti : ti < st.s.tasks.length
     · exact h _ (by rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hti]; exact List.getElem_mem hti)
     · left
       rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega)]
-      rfl
+      exact ⟨rfl, rfl⟩
   have hstep : ∀ ti, oweCarriedRerun st ti = st := by
     intro ti
+    have hrep : replacedAtMerge (st.s.tasks.getD ti default) = false := by
+      rcases hg ti with ⟨-, hrep⟩ | hs
+      · exact hrep
+      · unfold replacedAtMerge
+        simp [hs]
+    have hrs : resetsForReplacement st ti = false := by
+      unfold resetsForReplacement
+      simp [hrep]
     unfold oweCarriedRerun
     dsimp only
-    rcases hg ti with hr | hs
+    rw [if_neg (by simp [hrs])]
+    rcases hg ti with ⟨hr, -⟩ | hs
     · rw [hr]
       rfl
     · split
       · rfl
-      · rw [if_pos (by rw [Bool.or_eq_true, bne_iff_ne]; exact Or.inl hs)]
+      · rw [if_pos (by simp [hs])]
   unfold oweCarriedReruns
   generalize List.range st.s.tasks.length = l
   induction l with

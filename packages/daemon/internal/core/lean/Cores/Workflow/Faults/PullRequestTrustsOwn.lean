@@ -20,7 +20,8 @@ namespace Workflow.Faults.PullRequestTrustsOwn
 
 open PullRequestRules PullRequestOwn
 
-/-- Today's `pullRequestEvent` on an event the engine flagged own: the copy's, with no gate of its own. -/
+/-- Today's `pullRequestEvent` (merged: `Step.lean:1203-1250`, the row of the step the task stands at, `stepRow`, main's
+86d67ff9) on an event the engine flagged own: the copy's, with no gate of its own. -/
 def trustedPullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
   st := { st with s.pullRequest := gatePull s.pullRequest p }
@@ -33,7 +34,7 @@ def trustedPullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEve
   let t := s.tasks.getD ti default
   if stepsPassed t then
     return (st.s, [])
-  let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
+  let row := stepRow s t
   if row.commit == "" && row.record == "" then
     return (st.s, [])
   let pr := p.pullRequest
@@ -41,18 +42,18 @@ def trustedPullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEve
     if !s.lingers then
       if onMain t || mergedToMain pr then
         let (word, _) := handoffOf Implementing
-        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1
+        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
         st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session,
                                        head := row.commit, verdict := row.verdict, summary := row.summary,
                                        body := row.report } ended worked (mainHead t pr)
       else
         st := endHold st ti (settledPullRequestWords t.id row.commit pr)
-          (endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1).2
+          (endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2
   else if row.commit == pr.head then
     if !s.lingers && appliesImplementation pr then
       let (word, _) := handoffOf Implementing
       st := { st with s.movedAt := «at» }
-      let (entry, _) := entryRun s.runs t.id row.place Implementer
+      let (entry, _) := entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role
       let (ended, worked) := endingOf s t Implementing row entry
       st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
                            verdict := row.verdict, summary := row.summary, body := row.report } ended worked

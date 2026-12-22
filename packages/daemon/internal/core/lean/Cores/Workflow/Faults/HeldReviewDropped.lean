@@ -110,7 +110,12 @@ def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State �
 
 /-- The copy's `step`, with each widened pull request event through the planted `roundEvent`. -/
 def step (s : State) (e : Event) : State × List Effect :=
-  if e.kind == EventPullRequest && e.pullRequest.cause != "" then roundEvent s e.«at» e.pullRequest
+  if e.kind == EventPullRequest && e.pullRequest.cause != "" then
+    let selected := taskIndex s.tasks e.pullRequest.task
+    let st : Stepping := { s, effects := [], «at» := e.«at» }
+    let st := if selected.2 then resetForReplacement st selected.1 else st
+    let out := roundEvent st.s e.«at» e.pullRequest
+    (out.1, st.effects ++ out.2)
   else Workflow.step s e
 
 /-- The fault fires: the person's request for changes at the hold records nothing on the reviewer's row, and the retry
