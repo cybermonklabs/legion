@@ -260,6 +260,8 @@ function ViewField({
   readonly section: DisplayMenuSection;
 }): ReactNode {
   const container = useContext(InboxPanelContainer);
+  const triggerId = useId();
+  const returnToTrigger = useRef(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const selected = useRef<HTMLElement>(null);
   const current = section.options.find((option) => option.value === section.value);
@@ -267,20 +269,23 @@ function ViewField({
     <Menu
       modal={false}
       onOpenChange={(next, details) => {
-        if (!next && details.reason === "escape-key")
-          trigger.current?.focus({ preventScroll: true });
+        returnToTrigger.current =
+          !next && (details.reason === "escape-key" || details.reason === "item-press");
         onOpenChange(next);
       }}
       onOpenChangeComplete={(open) => {
         if (open) selected.current?.focus();
       }}
       open={active}
+      restoreFocusTo={() => (returnToTrigger.current ? trigger.current : false)}
+      triggerId={triggerId}
     >
       <MenuTrigger
         aria-description={current?.label}
         aria-haspopup={false}
         aria-label={label}
         className={FIELD_BUTTON}
+        id={triggerId}
         onKeyDown={(event) => {
           if (!active && opensField(event)) onOpenChange(true);
         }}
@@ -299,13 +304,7 @@ function ViewField({
         container={container}
         role="group"
       >
-        <MenuRadioGroup
-          onValueChange={(value) => {
-            trigger.current?.focus({ preventScroll: true });
-            section.onChange(value);
-          }}
-          value={section.value}
-        >
+        <MenuRadioGroup onValueChange={section.onChange} value={section.value}>
           {section.options.map((option) => {
             const checked = option.value === section.value;
             return (
