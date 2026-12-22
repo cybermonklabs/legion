@@ -205,6 +205,8 @@ type Service struct {
 	// unreadable counts each subject a guard read or a reader of catch-up found listed by its
 	// stream's leader with no last message it could read (guardAPI, countUnreadable).
 	unreadable *metrics.Counter
+	// readFences counts each read fence by its cause and its outcome (readFence).
+	readFences *metrics.Counter
 	// refused and deadLettered count the permanent refusals libraries reported and the dead-letter
 	// records stored, and owed is what each live context owed at its last tail check, which the
 	// oldest-owed gauge reads: the series of observed delivery (ObservedSeries).
@@ -328,6 +330,12 @@ func New(cfg Config) (*Service, error) {
 	s.refused = s.registry.NewCounter(RefusedSeries, "Permanent refusals of a message that libraries reported and catch-up accepted: each dead-letter request answered its record, a refusal sent again among them.")
 	s.deadLettered = s.registry.NewCounter(DeadLetteredSeries, "Dead-letter records catch-up stored durably, each once however many requests found it stored.")
 	s.unreadable = bus.RegisterUnreadableSubjects(s.registry)
+	s.readFences = s.registry.NewCounter(ReadFencesSeries, "Read fences, each one write that proves a head current before its reader acts on it, by cause (stored_read, unknown, dispatch_removal) and outcome: acknowledged, refused by a newer head, or unanswered.")
+	for _, cause := range readFenceCauses {
+		for _, outcome := range readFenceOutcomes {
+			s.readFences.Declare([2]string{"cause", string(cause)}, [2]string{"outcome", outcome})
+		}
+	}
 	s.registry.NewGaugeFunc(OldestOwedSeries, "Age in seconds, by catch-up's clock, of the oldest data item a live context still owes: the largest over the contexts this replica's tail checks read in the last heartbeat period, 0 when none of them owes one.", func() int64 {
 		return s.owed.oldest(s.now())
 	})

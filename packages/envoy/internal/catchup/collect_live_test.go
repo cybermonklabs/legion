@@ -921,6 +921,7 @@ func TestCollectionACommitPreparedBeforeItsRecordRetriesOnTheNewHead(t *testing.
 				}
 			} else {
 				collected, before := headRevision(t, r, c), r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+				fences := publishesOn(t, r, fenceSubject(t, c.sid))
 				close(release)
 				raw := collectionReply(t, done)
 				// The collection moved the head the acknowledgement bound, so the resumed attempt
@@ -931,7 +932,7 @@ func TestCollectionACommitPreparedBeforeItsRecordRetriesOnTheNewHead(t *testing.
 					t.Fatalf("resumed registration = %q, %v; want the unknown challenge of the head the collection left", raw, err)
 				}
 				bindsHead(t, r, c, "the resumed registration's challenge", challenge)
-				committedNothing(t, r, c, "the resumed registration", collected, before)
+				fencedNothing(t, r, c, "the resumed registration", collected, before, fences, 1)
 				if row.parts {
 					registeredInParts(t, r, c, authority, topic, challenge.Challenge)
 				} else {
@@ -991,13 +992,14 @@ func registeredInParts(t *testing.T, r *rig, c *contextClient, authority [][]byt
 		t.Fatalf("the first part request over the head with no value left %+v, want a creation record", created)
 	}
 	before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	fences := publishesOn(t, r, fenceSubject(t, c.sid))
 	raw := manifest(second, missing)
 	later, err := native.DecodeContextChallenge(raw)
 	if err != nil || later.Change != second || later.Challenge.Reason != native.ContextChallengeUnknown || later.Challenge.Revision != created.Revision {
 		t.Fatalf("the manifest acknowledging the head with no value = %q, %v; want the unknown challenge of the creation record at %d", raw, err, created.Revision)
 	}
 	bindsHead(t, r, c, "the manifest acknowledging the head with no value", later)
-	committedNothing(t, r, c, "the manifest acknowledging the head with no value", created.Revision, before)
+	fencedNothing(t, r, c, "the manifest acknowledging the head with no value", created.Revision, before, fences, 1)
 	third := newChangeID()
 	stage(third)
 	raw = manifest(third, later.Challenge)
@@ -1116,6 +1118,8 @@ func TestCollectionReclaimsAThousandFollowCyclesAndStagedRegistrations(t *testin
 		digest, _ := native.TopicDigest("notifications.test.collect.registration.124")
 		key, _ := native.ContextTopicKeySubject(c.sid, c.ctx, digest)
 		wanted[key] = true
+		// A session that holds a head keeps its read-fence key, which its contexts' challenges stored.
+		wanted[fenceSubject(t, c.sid)] = true
 	}
 	bucketHoldsOnly(t, r, time.Second, wanted)
 }
@@ -1883,7 +1887,9 @@ func TestCollectionHeadDeleteKeepsAKeyStoredAfterItsRevisionRead(t *testing.T) {
 }
 
 // A head key deletion whose acknowledgement is lost is resolved by reading the head key back: the
-// collector finds the marker it stored and writes nothing more.
+// collector finds the marker it stored and writes nothing more but the delete of the session's
+// read-fence key, which goes with the session's last head and which the registration's challenge
+// stored.
 func TestCollectionHeadDeleteWhoseAcknowledgementIsLostIsReadBack(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}
@@ -1932,8 +1938,9 @@ func TestCollectionHeadDeleteWhoseAcknowledgementIsLostIsReadBack(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after.LastSequence != headMarker {
-		t.Fatalf("the collector wrote again after its unacknowledged head deletion: last sequence %d, want %d", after.LastSequence, headMarker)
+	fence := collectionDeleted(t, r, fenceKeyOf(t, c.sid), "72h")
+	if after.LastSequence != headMarker+1 || fence.Sequence != headMarker+1 {
+		t.Fatalf("the collector wrote again after its unacknowledged head deletion: last sequence %d and the read-fence key's delete at %d, want both %d", after.LastSequence, fence.Sequence, headMarker+1)
 	}
 }
 
@@ -2123,19 +2130,20 @@ func headerBlockBytes(header map[string][]string) int {
 	return size
 }
 
-// The fenced stores of a topic text and an authority part each carry the head key's subject and its
-// revision as their expectation, no expectation of the bucket stream's last sequence and no
-// Envoy-Context-Head: read back from the stores, each header block, its revision at 20 digits, stays
-// within R7's 256 bytes and the expectation's line of at most 2,048 bytes, also at the session-id
-// bound of 1,905 bytes. A staged part names its head key's subject in Envoy-Context-Head, and its
-// block stays within the same bound at the session-id bound. The head key's TTL deletion marker
-// expects its own key at the collection record's revision alone, and its block stays within the 256
-// bytes of an unsourced record, as does the block of each other value catch-up stores, every number
-// in it at 20 digits: a registration's confirmation, a follow's and a retirement's head, a creation
-// record, a staged part at this rig's session id and a fallback sync. The marker's sourced record in
-// ENVOY_NOTIFICATIONS carries no condition, since a source strips every Nats-Expected- header, and
-// its header block and stored size, also at the native session-id bound and a 20-digit revision,
-// stay within the sourced header's 4,608 bytes and the 91,250 bytes a head write is charged at most.
+// The fenced stores of a topic text, an authority part and a read fence each carry the head key's
+// subject and its revision as their expectation, no expectation of the bucket stream's last sequence
+// and no Envoy-Context-Head: read back from the stores, each header block, its revision at 20
+// digits, stays within R7's 256 bytes and the expectation's line of at most 2,048 bytes, also at the
+// session-id bound of 1,905 bytes. A staged part names its head key's subject in
+// Envoy-Context-Head, and its block stays within the same bound at the session-id bound. The head
+// key's TTL deletion marker expects its own key at the collection record's revision alone, and its
+// block stays within the 256 bytes of an unsourced record, as does the block of each other value
+// catch-up stores, every number in it at 20 digits: a registration's confirmation, a follow's and a
+// retirement's head, a creation record, a staged part at this rig's session id and a fallback sync.
+// The marker's sourced record in ENVOY_NOTIFICATIONS carries no condition, since a source strips
+// every Nats-Expected- header, and its header block and stored size, also at the native session-id
+// bound and a 20-digit revision, stay within the sourced header's 4,608 bytes and the 91,250 bytes a
+// head write is charged at most.
 func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 	const (
 		unsourcedHeaderMax = 256
@@ -2162,6 +2170,13 @@ func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 	longTextKey, _ := native.ContextTopicKey(long.sid, long.ctx, digest)
 	longAuthorityKey, _ := native.ContextAuthorityKey(long.sid, long.ctx, 0)
 	longText, longAuthority := collectionPresent(t, r, longTextKey), collectionPresent(t, r, longAuthorityKey)
+	fenced := func(c *contextClient) bus.SubjectMessage {
+		if _, err := catchup.ReadFenceForTest(testwait.Context(t), a.service, c.sid, c.ctx, "unknown"); err != nil {
+			t.Fatalf("the read fence of %s: %v", c.ctx, err)
+		}
+		return collectionPresent(t, r, fenceKeyOf(t, c.sid))
+	}
+	fence, longFence := fenced(c), fenced(long)
 	longParts, err := listenerwire.EncodeCatchupAuthorityParts(long.sid, long.scope, false, long.projects)
 	if err != nil {
 		t.Fatal(err)
@@ -2210,6 +2225,8 @@ func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 		{"the authority part", authorityPart, headSubject},
 		{"the text at the session-id bound", longText, longHead},
 		{"the authority part at the session-id bound", longAuthority, longHead},
+		{"the read fence", fence, headSubject},
+		{"the read fence at the session-id bound", longFence, longHead},
 	} {
 		if at := requireFencedOn(t, row.name, row.msg, row.head, 1); at >= row.msg.Sequence {
 			t.Errorf("%s at %d expects the head at %d, not one before it", row.name, row.msg.Sequence, at)

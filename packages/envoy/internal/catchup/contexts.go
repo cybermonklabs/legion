@@ -76,7 +76,8 @@ func (s *Service) operationWait() time.Duration {
 // retry. A pair the resolver gave from its third or fourth row is written first on conn (settle),
 // and the read acts on the class it wrote; a write that another came before reads the head again.
 // A context with no registration in force is refused as its class says: retired naming the
-// retirement record's sequence, or unknown.
+// retirement record's sequence, or unknown once the read fence over the head it classified is
+// acknowledged; a fence a newer head refused classifies again.
 func (s *Service) inForce(ctx context.Context, conn *bus.Client, sid, cid string) (classification, error) {
 	for {
 		c, err := s.classify(ctx, conn, sid, cid, "")
@@ -89,6 +90,11 @@ func (s *Service) inForce(ctx context.Context, conn *bus.Client, sid, cid string
 				"session", sid, "context", cid, "cause", c.class.Resolution.Cause, "error", c.failure)
 			return classification{}, refusedWith(listenerwire.CatchupRefusalUnavailable)
 		case ClassUnknown:
+			if err := s.readFence(ctx, conn, c.head, readFenceUnknown); errors.Is(err, errHeadMoved) {
+				continue
+			} else if err != nil {
+				return classification{}, err
+			}
 			return classification{}, refusedWith(listenerwire.CatchupRefusalUnknown)
 		case ClassRetired:
 			return classification{}, retired(c.class.Pair.Seq)
@@ -172,8 +178,9 @@ func birthPair(change string, reg listenerwire.CatchupHeadRegistration) (native.
 
 // foundPair is the pair the resolver gives reg against the evidence of h's context (resolve, with
 // no landing wait and no sync), for a found change whose own record repeats reg, never reg's birth
-// pair. A registration the resolver gives unknown is refused unknown, naming no position; one it
-// gives unavailable answers unavailable with its retry.
+// pair. A registration the resolver gives unknown is refused unknown, naming no position, which a
+// reader answers only after its read fence (fencedUnknown); one it gives unavailable answers
+// unavailable with its retry.
 func (s *Service) foundPair(ctx context.Context, conn *bus.Client, h head, reg listenerwire.CatchupHeadRegistration) (native.ContextRetirementPair, error) {
 	resolution, err := s.resolve(ctx, conn, h, reg, reg.Identity)
 	if err != nil {
@@ -211,12 +218,19 @@ func (e *challengedError) Error() string {
 }
 
 // withheld is the answer of change, a registration that commits nothing under c's class: its
-// challenge for an unknown or retired class, unavailable with its retry otherwise.
-func (s *Service) withheld(c classification, change string) error {
+// challenge for an unknown or retired class, the unknown one after the read fence over c's head,
+// whose refusal (errHeadMoved) sends the reader to classify again, and unavailable with its retry
+// otherwise.
+func (s *Service) withheld(ctx context.Context, conn *bus.Client, c classification, change string) error {
 	if c.class.Kind == ClassUnavailable {
 		s.logger.Warn("catch-up answers a context change unavailable: it could not classify the context",
 			"session", c.head.sid, "context", c.head.cid, "change", change, "cause", c.class.Resolution.Cause, "error", c.failure)
 		return refusedWith(listenerwire.CatchupRefusalUnavailable)
+	}
+	if c.class.Kind == ClassUnknown {
+		if err := s.readFence(ctx, conn, c.head, unknownCause(ctx)); err != nil {
+			return err
+		}
 	}
 	challenge, err := c.challenge(change)
 	if err != nil {
@@ -413,22 +427,31 @@ func (s *Service) register(ctx context.Context, sid, cid string, request listene
 		case found && c.class.Kind == ClassRegistered:
 			resolved := c.class.Pair
 			if reg.ID != h.value.Registration.ID {
-				if resolved, err = s.foundPair(ctx, conn, h, reg); err != nil {
+				resolved, err = s.foundPair(ctx, conn, h, reg)
+				if err = s.fencedUnknown(ctx, conn, h, err); errors.Is(err, errHeadMoved) {
+					continue
+				} else if err != nil {
 					return listenerwire.CatchupRegisterResult{}, err
 				}
 			}
 			return s.registrationResult(ctx, conn, sid, cid, request.Change, resolved, reg)
 		case found:
-			return listenerwire.CatchupRegisterResult{}, s.withheld(c, request.Change)
+			if err := s.withheld(ctx, conn, c, request.Change); !errors.Is(err, errHeadMoved) {
+				return listenerwire.CatchupRegisterResult{}, err
+			}
+			continue
 		case c.class.Kind == ClassUnknown || c.class.Kind == ClassRetired:
 			if replacing, err = c.accepts(request.Acknowledges); err != nil {
 				return listenerwire.CatchupRegisterResult{}, err
 			}
 			if !replacing {
-				return listenerwire.CatchupRegisterResult{}, s.withheld(c, request.Change)
+				if err := s.withheld(ctx, conn, c, request.Change); !errors.Is(err, errHeadMoved) {
+					return listenerwire.CatchupRegisterResult{}, err
+				}
+				continue
 			}
 		case c.class.Kind != ClassRegistered:
-			return listenerwire.CatchupRegisterResult{}, s.withheld(c, request.Change)
+			return listenerwire.CatchupRegisterResult{}, s.withheld(ctx, conn, c, request.Change)
 		}
 		if replacing {
 			if err := s.registrationEvidenceUnchanged(ctx, conn, c); err != nil {
@@ -996,12 +1019,13 @@ type step2 struct {
 // changeStep2 decides step 2 of change, a follow, an unfollow or a session's own retirement
 // (retirement) of context cid of session sid, on conn, from one read of the head key. A session's
 // own retirement over a registered head that carries lost commits on that head
-// (retirementOverLost). Any other head that holds no registration decides as unregistered does,
-// with no write and no sync. Otherwise the registration in force resolves first, classified from
-// that read (classifyHead): a change found committed answers from that change (committedChange); a
-// registered class writes the confirmation or witness record it asks before the change writes, and
-// commits on the head it classified; unknown is refused unknown with no position and writes nothing
-// but the landing wait's sync; unavailable answers unavailable with its retry.
+// (retirementOverLost). Any other head that holds no registration decides as unregistered does.
+// Otherwise the registration in force resolves first, classified from that read (classifyHead): a
+// change found committed answers from that change (committedChange); a registered class writes the
+// confirmation or witness record it asks before the change writes, and commits on the head it
+// classified; unknown is refused unknown with no position and writes nothing but the landing
+// wait's sync and the read fence over the head it classified; unavailable answers unavailable with
+// its retry. A read fence that a newer head refused decides again (again).
 func (s *Service) changeStep2(ctx context.Context, conn *bus.Client, sid, cid, change string, retirement bool) (step2, error) {
 	at := s.now()
 	h, err := s.readHead(ctx, conn, sid, cid)
@@ -1013,6 +1037,9 @@ func (s *Service) changeStep2(ctx context.Context, conn *bus.Client, sid, cid, c
 	}
 	if !h.registered() {
 		commit, err := s.unregistered(ctx, conn, h, change, retirement)
+		if errors.Is(err, errHeadMoved) {
+			return step2{again: true}, nil
+		}
 		return step2{commit: commit, answered: true}, err
 	}
 	c, stale, err := s.classifyHead(ctx, conn, h, at, landingStep2)
@@ -1023,13 +1050,21 @@ func (s *Service) changeStep2(ctx context.Context, conn *bus.Client, sid, cid, c
 	if c.class.Kind == ClassRegistered {
 		resolved = &c.class.Pair
 	}
-	if commit, found, err := s.committedChange(ctx, conn, c.head, change, resolved); err != nil || found {
+	commit, found, err := s.committedChange(ctx, conn, c.head, change, resolved)
+	if err = s.fencedUnknown(ctx, conn, c.head, err); errors.Is(err, errHeadMoved) {
+		return step2{again: true}, nil
+	} else if err != nil || found {
 		return step2{commit: commit, answered: true}, err
 	}
-	if retirement && c.class.Kind == ClassUnknown {
+	if c.class.Kind == ClassUnknown {
 		// A retirement answers retired only over a registration resolved to a pair by the
 		// resolver's first four rows, so a session's own retirement over one that resolves unknown
 		// is refused unknown and confirms nothing.
+		if err := s.readFence(ctx, conn, c.head, unknownCause(ctx)); errors.Is(err, errHeadMoved) {
+			return step2{again: true}, nil
+		} else if err != nil {
+			return step2{}, err
+		}
 		return step2{answered: true}, refusedWith(listenerwire.CatchupRefusalUnknown)
 	}
 	switch c.class.Kind {
@@ -1041,10 +1076,8 @@ func (s *Service) changeStep2(ctx context.Context, conn *bus.Client, sid, cid, c
 			return step2{}, err
 		}
 		return step2{again: true}, nil
-	case ClassUnknown:
-		return step2{answered: true}, refusedWith(listenerwire.CatchupRefusalUnknown)
 	}
-	return step2{answered: true}, s.withheld(c, change)
+	return step2{answered: true}, s.withheld(ctx, conn, c, change)
 }
 
 // retirementOverLost is step 2 of change, a session's own retirement of h's context, whose head
@@ -1057,7 +1090,10 @@ func (s *Service) retirementOverLost(ctx context.Context, conn *bus.Client, h he
 	if err != nil || landed.stale {
 		return step2{again: landed.stale}, err
 	}
-	if commit, found, err := s.committedChange(ctx, conn, h, change, nil); err != nil || found {
+	commit, found, err := s.committedChange(ctx, conn, h, change, nil)
+	if err = s.fencedUnknown(ctx, conn, h, err); errors.Is(err, errHeadMoved) {
+		return step2{again: true}, nil
+	} else if err != nil || found {
 		return step2{commit: commit, answered: true}, err
 	}
 	return step2{c: classification{head: h, landed: landed, class: Class{Kind: ClassUnknown, Row: 2}}}, nil
@@ -1091,10 +1127,12 @@ func (s *Service) changeTopics(ctx context.Context, sid, cid string, kind listen
 		return native.ContextCommitAnswer{}, err
 	}
 	if !h.registered() {
-		return s.unregistered(ctx, conn, h, change, false)
-	}
-	if kind == listenerwire.CatchupChangeFollow && len(followsAfter(kind, h.value.Follows, digests)) <= listenerwire.CatchupTopicsMax {
-		if err := s.storeTexts(ctx, conn, sid, cid, topics, h.revision); err != nil && !errors.Is(err, errHeadMoved) {
+		commit, err := s.unregistered(ctx, conn, h, change, false)
+		if !errors.Is(err, errHeadMoved) {
+			return commit, err
+		}
+	} else if kind == listenerwire.CatchupChangeFollow && len(followsAfter(kind, h.value.Follows, digests)) <= listenerwire.CatchupTopicsMax {
+		if err := s.answerNoLiveHead(ctx, conn, s.storeTexts(ctx, conn, sid, cid, topics, h.revision)); err != nil && !errors.Is(err, errHeadMoved) {
 			return native.ContextCommitAnswer{}, err
 		}
 	}
@@ -1121,7 +1159,7 @@ func (s *Service) changeTopics(ctx context.Context, sid, cid string, kind listen
 		} else {
 			err = s.refreshTexts(ctx, conn, sid, cid, digests, h.revision)
 		}
-		if errors.Is(err, errHeadMoved) {
+		if err = s.answerNoLiveHead(ctx, conn, err); errors.Is(err, errHeadMoved) {
 			continue
 		}
 		if err != nil {
@@ -1149,11 +1187,12 @@ func followsAfter(kind listenerwire.CatchupContextChangeKind, before, digests []
 // commitChange writes value, the commit of a change on h, as class, on conn, the attempt's pinned
 // connection, and answers its commit answer once its record has landed: under resolved, the
 // registration's resolved pair, or, where step 2 resolved none, under the pair the resolver gives the
-// registration the commit repeats (foundAnswer), whose unknown or unavailable is the answer. done is
-// false when the caller decides again: another write came first, the write's answer was lost, or a
-// later value landed over it, in each of which the next step 2 finds the change where it committed.
-// A write whose connection has ended sent nothing, and ends the attempt with its error, as does an
-// ordinary write the full bucket refused (fullBucket).
+// registration the commit repeats (foundAnswer), whose unknown, once its read fence over the commit
+// is acknowledged (fencedUnknown), or unavailable is the answer. done is false when the caller
+// decides again: another write came first, the write's answer was lost, a later value landed over
+// it, or a newer head refused that fence, in each of which the next step 2 finds the change where it
+// committed. A write whose connection has ended sent nothing, and ends the attempt with its error,
+// as does an ordinary write the full bucket refused (fullBucket).
 func (s *Service) commitChange(ctx context.Context, conn *bus.Client, h head, value listenerwire.CatchupContextHead, class writeClass, resolved *native.ContextRetirementPair) (native.ContextCommitAnswer, bool, error) {
 	_, subject, err := headSubjects(h.sid, h.cid)
 	if err != nil {
@@ -1180,6 +1219,9 @@ func (s *Service) commitChange(ctx context.Context, conn *bus.Client, h head, va
 	}
 	if resolved == nil {
 		commit, err := s.foundAnswer(ctx, conn, committed, value.Change.ID, landed.seq, value.Registration)
+		if err = s.fencedUnknown(ctx, conn, committed, err); errors.Is(err, errHeadMoved) {
+			return native.ContextCommitAnswer{}, false, nil
+		}
 		return commit, true, err
 	}
 	return commitAnswer(value.Change.ID, landed.seq, *resolved, value.Registration.Watermark), true, nil
@@ -1209,12 +1251,14 @@ func (s *Service) committedChange(ctx context.Context, conn *bus.Client, h head,
 }
 
 // unregistered decides a change of h's context, whose head holds no registration in force, with no
-// write and no sync: a change whose own record the head subject holds (ownRecordOf) has landed and
-// is answered at once; one found only in h's newest change has committed and is answered once h
-// has landed. A session's own retirement (retirement) that meets a retirement with no lost member
-// is answered that retirement's commit answer once it has landed. Each answer names the pair the
-// resolver gives the registration the change repeats (foundAnswer), or its unknown or unavailable.
-// Every other change is refused, unknown or retired (head.unregisteredRefusal), naming no position.
+// write and no sync but the read fence an unknown answer needs: a change whose own record the head
+// subject holds (ownRecordOf) has landed and is answered at once; one found only in h's newest
+// change has committed and is answered once h has landed. A session's own retirement (retirement)
+// that meets a retirement with no lost member is answered that retirement's commit answer once it
+// has landed. Each answer names the pair the resolver gives the registration the change repeats
+// (foundAnswer), or its unknown or unavailable. Every other change is refused, unknown or retired
+// (unregisteredAnswer), naming no position. A read fence that a newer head refused is errHeadMoved,
+// and the caller reads the head again.
 // The lookup takes the head subject as its leader holds it: every change before h landed before h
 // was written, so a subject that holds no message holds none of them, and needs no sync to prove
 // it where no source progress is known to check that end against (errNoProgressAnchor), as once
@@ -1232,11 +1276,12 @@ func (s *Service) unregistered(ctx context.Context, conn *bus.Client, h head, ch
 		return native.ContextCommitAnswer{}, err
 	}
 	if found {
-		return s.foundAnswer(ctx, conn, h, change, record.seq, record.value.Registration)
+		commit, err := s.foundAnswer(ctx, conn, h, change, record.seq, record.value.Registration)
+		return commit, s.fencedUnknown(ctx, conn, h, err)
 	}
 	inForce := retirement && h.retiredHead()
 	if h.change() != change && !inForce {
-		return native.ContextCommitAnswer{}, h.unregisteredRefusal()
+		return native.ContextCommitAnswer{}, s.unregisteredAnswer(ctx, conn, h)
 	}
 	landed, err := s.awaitLanding(ctx, conn, h, landingStep2)
 	if err != nil {
@@ -1250,9 +1295,35 @@ func (s *Service) unregistered(ctx context.Context, conn *bus.Client, h head, ch
 		return native.ContextCommitAnswer{}, err
 	}
 	if position == 0 {
-		return native.ContextCommitAnswer{}, h.unregisteredRefusal()
+		return native.ContextCommitAnswer{}, s.unregisteredAnswer(ctx, conn, h)
 	}
-	return s.foundAnswer(ctx, conn, h, change, position, h.value.Registration)
+	commit, err := s.foundAnswer(ctx, conn, h, change, position, h.value.Registration)
+	return commit, s.fencedUnknown(ctx, conn, h, err)
+}
+
+// unregisteredAnswer is h.unregisteredRefusal for a reader that answers it: an unknown refusal
+// only after the read fence over h, whose refusal is errHeadMoved.
+func (s *Service) unregisteredAnswer(ctx context.Context, conn *bus.Client, h head) error {
+	if !h.retiredHead() {
+		if err := s.readFence(ctx, conn, h, unknownCause(ctx)); err != nil {
+			return err
+		}
+	}
+	return h.unregisteredRefusal()
+}
+
+// fencedUnknown is err once the read fence over h is acknowledged where err is the unknown refusal
+// that the resolver gave a found change's registration (foundPair), which a reader answers from h;
+// the fence's own error where it is not, errHeadMoved for a newer head; and err as it is otherwise.
+func (s *Service) fencedUnknown(ctx context.Context, conn *bus.Client, h head, err error) error {
+	var refused *refusedError
+	if !errors.As(err, &refused) || refused.refusal.Code != listenerwire.CatchupRefusalUnknown {
+		return err
+	}
+	if fenced := s.readFence(ctx, conn, h, unknownCause(ctx)); fenced != nil {
+		return fenced
+	}
+	return err
 }
 
 // retire commits change, the session's own retirement of context cid of session sid, and answers

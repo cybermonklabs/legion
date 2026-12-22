@@ -271,6 +271,11 @@ func (c collector) scan(ctx context.Context) (*collectionPass, error) {
 		if _, generation := listenerwire.ParseCatchupGenerationKey(key); generation || key == native.ContextSyncKey {
 			continue
 		}
+		// A session's read-fence key names no head; deleteReadFence removes it with the session's
+		// last head.
+		if token, _, _ := strings.Cut(key, "."); token == native.ContextReadFenceKeyToken {
+			continue
+		}
 		h, ckey, ok := headKeyOf(msg.Subject)
 		if !ok {
 			ckey, _, _ = strings.Cut(key, ".")
@@ -1083,6 +1088,8 @@ func (p *collectionPass) sourcedThrough(ctx context.Context, revision uint64) (u
 // write of any other key between those reads and the marker refuses nothing. A key that holds a
 // value or a moved head keeps the head key for a later pass. A refused marker starts again from new
 // reads, never from the earlier ones; an unacknowledged one is resolved by reading the head key.
+// Once the head key holds a marker, the session's read-fence key goes where no other head of the
+// session holds a value (deleteReadFence).
 func (p *collectionPass) removeHead(ctx context.Context, a *collection) error {
 	s := p.c.s
 	a.state = collectionDone
@@ -1116,17 +1123,62 @@ func (p *collectionPass) removeHead(ctx context.Context, a *collection) error {
 		switch {
 		case err == nil:
 			s.logger.Info("catch-up collected a context's head key", "session", a.sid, "context", a.cid)
-			return nil
+			return p.deleteReadFence(ctx, conn, a.sid)
 		case errors.Is(err, bus.ErrWrongLastSequence):
 			continue
 		case !errors.Is(err, bus.ErrUnacknowledged):
 			return fmt.Errorf("delete the head key %s at %d: %w", key, a.recorded.revision, err)
 		}
 		h, err = s.readHead(ctx, conn, a.sid, a.cid)
-		if err != nil || h.revision != a.recorded.revision {
+		switch {
+		case err != nil:
 			return err
+		case h.marker:
+			return p.deleteReadFence(ctx, conn, a.sid)
+		case h.revision != a.recorded.revision:
+			return nil
 		}
 	}
+}
+
+// deleteReadFence deletes session sid's read-fence key (native.ContextReadFenceKey) once the
+// session holds no head: it lists the session's head keys at the leader and reads each one's last
+// message, and only while none holds a value or a creation record does it read the fence key and
+// delete it, conditional on its revision (deleteKey). A listed head key whose read answers "no
+// message" keeps the fence key, since the read proves no absence.
+func (p *collectionPass) deleteReadFence(ctx context.Context, conn *bus.Client, sid string) error {
+	key, err := native.ContextReadFenceKey(sid)
+	if err != nil {
+		return err
+	}
+	heads, err := conn.StreamStatus(ctx, contextRecordsStream, keyPrefix()+native.ContextHeadKeyToken+"."+sid+".*")
+	if err != nil {
+		return fmt.Errorf("read the head keys of %s: %w", sid, err)
+	}
+	for subject := range heads.Subjects {
+		msg, err := conn.LastBySubject(ctx, contextRecordsStream, subject)
+		if errors.Is(err, bus.ErrNoMessage) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read the head key %s: %w", subject, err)
+		}
+		if !markerMessage(msg) {
+			return nil
+		}
+	}
+	subject := keyPrefix() + key
+	msg, err := conn.LastBySubject(ctx, contextRecordsStream, subject)
+	switch {
+	case errors.Is(err, bus.ErrNoMessage):
+		return nil
+	case err != nil:
+		return fmt.Errorf("read the read-fence key %s: %w", key, err)
+	case markerMessage(msg):
+		return nil
+	}
+	_, err = p.deleteKey(ctx, conn, collectedKey{key: key, subject: subject, revision: msg.Sequence})
+	return err
 }
 
 // emptyPrefix reads at the leader of the bucket's stream every key under the context's <ckey>

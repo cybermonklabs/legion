@@ -210,6 +210,7 @@ var catchupCodecs = map[string]func() catchupCodec{
 	"CatchupDispatchFollowsAnswer":     codecOf[listenerwire.CatchupDispatchFollowsAnswer],
 	"CatchupVisibilityConfirmation":    codecOf[listenerwire.CatchupVisibilityConfirmation],
 	"CatchupWitness":                   codecOf[listenerwire.CatchupWitness],
+	"CatchupSlotRecord":                codecOf[listenerwire.CatchupSlotRecord],
 }
 
 // Catch-up's marker on the key served is the one field served_at: with nine fraction digits it
@@ -1602,6 +1603,68 @@ func TestTheLargestBudgetRecordEncodesWithinItsStatedBytes(t *testing.T) {
 	}
 	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupBudgetRecord](padded(room + 1)); err == nil {
 		t.Errorf("a budget record one byte past CatchupBudgetRecordMaxBytes decodes")
+	}
+}
+
+// R2 states the slot record's largest legal case at a context cap of 64: 64 entries of at most 160
+// bytes each with the 63 commas between them and a latch of at most 96 bytes, 16 + 64 × 160 + 63 +
+// 1 + 9 + 96 + 1 = 10,426 bytes. With the real encoder the longest entry and the longest latch stay
+// within their bounds, 64 longest entries with the longest latch encode in at most 10,426 bytes,
+// and a record of 65 entries is refused by the encoder and, written out, by the decoder.
+func TestTheSlotRecordsLargestCaseIsAtMost10426Bytes(t *testing.T) {
+	t.Parallel()
+	const slots, stated = 64, 10426
+	if listenerwire.CatchupSlotsMax != slots || listenerwire.CatchupSlotRecordMaxBytes != stated {
+		t.Errorf("CatchupSlotsMax, CatchupSlotRecordMaxBytes = %d, %d; want R2's %d, %d", listenerwire.CatchupSlotsMax, listenerwire.CatchupSlotRecordMaxBytes, slots, stated)
+	}
+	if sum := len(`{"v":1,"slots":[`) + slots*listenerwire.CatchupSlotEntryMaxBytes + slots - 1 + len(`]`) + len(`,"latch":`) + listenerwire.CatchupSlotLatchMaxBytes + len(`}`); sum != stated {
+		t.Errorf("%d entries of %d bytes and a latch of %d sum to %d bytes, want %d", slots, listenerwire.CatchupSlotEntryMaxBytes, listenerwire.CatchupSlotLatchMaxBytes, sum, stated)
+	}
+	entry := func(i int) listenerwire.CatchupSlot {
+		return listenerwire.CatchupSlot{Context: fmt.Sprintf("%064x", i), Change: strings.Repeat("f", 32)}
+	}
+	latch := &listenerwire.CatchupSlotLatch{Transfer: strings.Repeat("f", 32), Place: maximalSeq}
+	empty := encodedSize(t, listenerwire.CatchupSlotRecord{Slots: []listenerwire.CatchupSlot{}})
+	if size := encodedSize(t, listenerwire.CatchupSlotRecord{Slots: []listenerwire.CatchupSlot{entry(0)}}) - empty; size > listenerwire.CatchupSlotEntryMaxBytes {
+		t.Errorf("the longest entry encodes to %d bytes, past CatchupSlotEntryMaxBytes = %d", size, listenerwire.CatchupSlotEntryMaxBytes)
+	}
+	if size := encodedSize(t, listenerwire.CatchupSlotRecord{Slots: []listenerwire.CatchupSlot{}, Latch: latch}) - empty - len(`,"latch":`); size > listenerwire.CatchupSlotLatchMaxBytes {
+		t.Errorf("the longest latch encodes to %d bytes, past CatchupSlotLatchMaxBytes = %d", size, listenerwire.CatchupSlotLatchMaxBytes)
+	}
+	record := listenerwire.CatchupSlotRecord{Slots: make([]listenerwire.CatchupSlot, slots), Latch: latch}
+	for i := range record.Slots {
+		record.Slots[i] = entry(i)
+	}
+	raw, err := listenerwire.EncodeCatchup(record)
+	if err != nil {
+		t.Fatalf("EncodeCatchup(the largest slot record): %v", err)
+	}
+	t.Logf("the largest slot record holds %d entries and encodes to %d bytes", len(record.Slots), len(raw))
+	if len(raw) > stated {
+		t.Errorf("the largest slot record encodes to %d bytes, past %d", len(raw), stated)
+	}
+	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupSlotRecord](raw); err != nil {
+		t.Errorf("DecodeCatchup(the largest slot record): %v", err)
+	}
+	padded := func(spaces int) []byte {
+		return []byte(strings.Replace(string(raw), `,"slots"`, ","+strings.Repeat(" ", spaces)+`"slots"`, 1))
+	}
+	room := stated - len(raw)
+	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupSlotRecord](padded(room)); err != nil {
+		t.Errorf("the largest slot record padded to %d bytes is refused: %v", stated, err)
+	}
+	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupSlotRecord](padded(room + 1)); err == nil {
+		t.Errorf("a slot record one byte past %d decodes", stated)
+	}
+	over := record
+	over.Slots = append(slices.Clone(record.Slots), entry(slots))
+	if raw, err := listenerwire.EncodeCatchup(over); err == nil {
+		t.Errorf("a slot record of %d entries encodes to %d bytes, want a refusal", len(over.Slots), len(raw))
+	}
+	extra := fmt.Sprintf(`,{"ctx":%q,"change":%q}`, entry(slots).Context, entry(slots).Change)
+	written := strings.Replace(string(raw), `],"latch"`, extra+`],"latch"`, 1)
+	if _, err := listenerwire.DecodeCatchup[listenerwire.CatchupSlotRecord]([]byte(written)); !errors.Is(err, listenerwire.ErrCatchupListPastBound) {
+		t.Errorf("a slot record of %d entries in %d bytes decodes with %v, want a refusal of its list past its bound", slots+1, len(written), err)
 	}
 }
 

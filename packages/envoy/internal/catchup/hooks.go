@@ -84,9 +84,10 @@ type hooks struct {
 	// the last sourced revision, with the subject and the revision the wait is for, so a test makes
 	// the wait read once a record has landed.
 	landingReading func(ctx context.Context, subject string, revision uint64)
-	// evidenceStatus replaces each filtered stream-status answer that closes an evidence scan or
-	// proves that a mailbox read's filter holds nothing to read, so a test supplies a stale or
-	// incomplete subject index independently of the message-get answers.
+	// evidenceStatus replaces each filtered stream-status answer that closes an evidence scan,
+	// proves that a mailbox read's filter holds nothing to read, or decides whether a key read's
+	// "no message" is unlisted (readKey), so a test supplies a stale or incomplete subject index
+	// independently of the message-get answers.
 	evidenceStatus func(context.Context, string, bus.StreamStatus) (bus.StreamStatus, error)
 	// evidenceFirstRecord replaces the server-stored time of the record that an evidence read's
 	// message get of ENVOY_NOTIFICATIONS's first sequence seq found, nil for none, so a test supplies

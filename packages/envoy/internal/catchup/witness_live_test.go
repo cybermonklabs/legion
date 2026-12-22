@@ -120,13 +120,18 @@ func TestTheFirstReaderAfterARestoreWritesTheWitnessOfTheFourthRow(t *testing.T)
 			a := r.start("a", 0, replicaConfig{})
 			if row.state != nil {
 				revision, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+				fences := publishesOn(t, r, fenceSubject(t, c.sid))
 				result, refusal := c.followAs(newChangeID(), betaTopic)
 				contextRefusedAs(t, "the follow of the "+row.name+" head", row.refuse, result, refusal)
 				challenge := challenged(t, "the registration again of the "+row.name+" head", c.registerWith(c.registerRequest()))
 				if challenge.Challenge.Reason != row.refuse {
 					t.Errorf("the registration again of the %s head was challenged %+v, want reason %s", row.name, challenge.Challenge, row.refuse)
 				}
-				committedNothing(t, r, c, "the readers of the "+row.name+" head", revision, before)
+				want := 0
+				if row.refuse == native.ContextRefusalUnknown {
+					want = 2
+				}
+				fencedNothing(t, r, c, "the readers of the "+row.name+" head", revision, before, fences, want)
 				return
 			}
 			follow, refusal := c.followAs(newChangeID(), betaTopic)
@@ -450,7 +455,8 @@ func TestAFoundChangeAfterARestoreThatExcludesItsBirthPairAnswersTheResolversPai
 
 // A change found over a head that holds no registration answers what the resolver gives the
 // registration its own record repeats, never that registration's birth pair: unknown is refused
-// unknown with no position, and unavailable answers unavailable with its retry; neither writes.
+// unknown with no position once the read fence over the head is acknowledged, and unavailable
+// answers unavailable with its retry; neither writes anything else.
 // Each row writes, test-written, a registration of c confirmed at its own record, a follow over it
 // and a retirement. In the unknown row the confirmation names an identity of ENVOY_NOTIFICATIONS
 // that the recorded restores do not reach, and every record before the follow's has expired. In the
@@ -500,12 +506,17 @@ func TestAFoundChangeOverAHeadWithNoRegistrationAnswersTheResolversClass(t *test
 			r.writer.Landed(c.sid, c.ctx, revision)
 			r.start("a", 0, replicaConfig{})
 			before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+			fences := publishesOn(t, r, fenceSubject(t, c.sid))
 			result, refusal := c.followAs(follow, betaTopic)
 			refused := contextRefusedAs(t, "the follow's retry over the retired head", row.word, result, refusal)
 			if !unknown && refused.RetryAfterMs != listenerwire.CatchupUnavailableRetryAfterMs {
 				t.Errorf("the unavailable answer carries retry_after_ms %d, want %d", refused.RetryAfterMs, listenerwire.CatchupUnavailableRetryAfterMs)
 			}
-			committedNothing(t, r, c, "the follow's retry over the retired head", revision, before)
+			want := 0
+			if unknown {
+				want = 1
+			}
+			fencedNothing(t, r, c, "the follow's retry over the retired head", revision, before, fences, want)
 		})
 	}
 }

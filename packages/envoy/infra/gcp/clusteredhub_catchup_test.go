@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // clusteredCatchupName is the catch-up service's name under clusteredArgs, <name>-catchup: its
@@ -234,19 +233,20 @@ func TestACatchupSeedInAnyPlainInputIsRefusedByPath(t *testing.T) {
 	t.Logf("%d plain and %d optional string input(s) read", plain, optional)
 }
 
-func TestTheCatchupContextCapFitsTheSharedMailboxHeaderBound(t *testing.T) {
+// A context cap of 64, the most envoy-catchup takes, renders as the program's setting.
+func TestTheCatchupContextCapIsTwoToSixtyFour(t *testing.T) {
 	t.Parallel()
 	args := clusteredArgs()
-	withCatchup(args).ContextCap = native.SessionContextsMaxIDs
+	withCatchup(args).ContextCap = 64
 	m := runClusteredHub(t, args)
 	container := podContainer(t, deploymentPodTemplate(t, m, clusteredCatchupName), "catchup")
-	require.Equal(t, fmt.Sprint(native.SessionContextsMaxIDs), containerEnv(t, container)["ENVOY_CATCHUP_CONTEXT_CAP"])
+	require.Equal(t, "64", containerEnv(t, container)["ENVOY_CATCHUP_CONTEXT_CAP"])
 }
 
 // Every other catch-up input outside its rule is refused, naming it: an image not pinned by
 // digest, a natsAudience holding whitespace, which the broker's own trimmed audience never equals,
-// a context cap below two, a duration envoy-catchup would refuse, a page bound below one byte, and
-// the sender limit core holds the listener's to.
+// a context cap below two or above 64, a duration envoy-catchup would refuse, a page bound below
+// one byte, and the sender limit core holds the listener's to.
 func TestACatchupSettingOutsideItsRuleIsRefusedByName(t *testing.T) {
 	t.Parallel()
 	type A = gcp.ClusteredNatsHubArgs
@@ -258,8 +258,8 @@ func TestACatchupSettingOutsideItsRuleIsRefusedByName(t *testing.T) {
 			[]string{"holds whitespace or a control character"}},
 		{"a context cap of one", func(a *A) { withCatchup(a).ContextCap = 1 }, "catchup.contextCap", []string{"catchup.contextCap 1 must be at least 2"}},
 		{"no context cap", func(a *A) { withCatchup(a).ContextCap = 0 }, "catchup.contextCap", []string{"catchup.contextCap 0 must be at least 2"}},
-		{"a context cap above the shared header bound", func(a *A) { withCatchup(a).ContextCap = native.SessionContextsMaxIDs + 1 }, "catchup.contextCap",
-			[]string{fmt.Sprintf("catchup.contextCap %d must be at most %d", native.SessionContextsMaxIDs+1, native.SessionContextsMaxIDs)}},
+		{"a context cap of 65", func(a *A) { withCatchup(a).ContextCap = 65 }, "catchup.contextCap",
+			[]string{"catchup.contextCap 65 must be at most 64"}},
 		{"a read bound below a second", func(a *A) { withCatchup(a).ReadBound = str("500ms") }, "catchup.readBound",
 			[]string{`catchup.readBound "500ms"`, "at least 1s"}},
 		{"a queue age below a second", func(a *A) { withCatchup(a).MaxQueueAge = str("0s") }, "catchup.maxQueueAge", []string{`catchup.maxQueueAge "0s"`}},

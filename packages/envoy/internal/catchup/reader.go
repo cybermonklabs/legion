@@ -121,6 +121,9 @@ func (s *Service) readKey(ctx context.Context, conn *bus.Client, stream, subject
 	msg, err := conn.LastBySubject(ctx, stream, subject)
 	if errors.Is(err, bus.ErrNoMessage) {
 		status, statusErr := conn.StreamStatus(ctx, stream, subject)
+		if answer := s.hooks.evidenceStatus; statusErr == nil && answer != nil {
+			status, statusErr = answer(ctx, subject, status)
+		}
 		if statusErr != nil {
 			return bus.SubjectMessage{}, keyFound, fmt.Errorf("read the index of %s in %s after its read answered no message: %w", subject, stream, statusErr)
 		}

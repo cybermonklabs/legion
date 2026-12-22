@@ -644,8 +644,10 @@ func TestDispatchsRemovalActsOnlyOnARepliedRequestUnderItsOwnPrefix(t *testing.T
 // Dispatch's removal changes nothing in a context in a recovery state, whose follow is not in force:
 // a head key deleted, a creation record, a lost head, a retirement and a registration that the
 // resolver gives unknown, each over a head that followed T1. The removal of T1 answers no context
-// changed and no seq, and the bucket's last sequence does not move. With one more registered context
-// that follows T1, the retry answers that one context.
+// changed and no seq, and the bucket stores nothing but one read fence over each head whose unknown
+// the removal's unfollow met, the lost head's and the unknown registration's (R7), each counted
+// under the cause dispatch_removal and none under unknown. With one more registered context that
+// follows T1, the retry answers that one context.
 func TestDispatchsRemovalChangesNoContextInARecoveryState(t *testing.T) {
 	r := newRig(t, rigConfig{dispatchIdentities: []string{dispatchIdentity}})
 	unknown := r.contextOf(1, rigSession, 0)
@@ -671,11 +673,19 @@ func TestDispatchsRemovalChangesNoContextInARecoveryState(t *testing.T) {
 	}
 
 	last := d.bucketLast()
+	fences := publishesOn(t, r, fenceSubject(t, rigSession))
+	removals, unknowns := fenceCounts(t, d.a.service, "dispatch_removal"), fenceCounts(t, d.a.service, "unknown")
 	request := removal(rigSession, newChangeID(), alphaTopic)
 	removedFrom(t, "the removal over contexts in recovery states", request, d.remove(request), 0, 0)
-	if after := d.bucketLast(); after != last {
-		t.Errorf("the removal over contexts in recovery states moved the bucket's last sequence from %d to %d", last, after)
+	if after := d.bucketLast(); after != last+2 {
+		t.Errorf("the removal over contexts in recovery states moved the bucket's last sequence from %d to %d, want its two read fences", last, after)
 	}
+	onlyLandingSyncs(t, r, "the removal over contexts in recovery states", last, fenceSubject(t, rigSession))
+	if got := fences(); got != 2 {
+		t.Errorf("the removal over contexts in recovery states wrote %d read fences, want 2", got)
+	}
+	requireFenceCounts(t, d.a.service, "dispatch_removal", removals, map[string]int64{"acknowledged": 2})
+	requireFenceCounts(t, d.a.service, "unknown", unknowns, nil)
 
 	registered := r.contextOf(1, rigSession, 5)
 	registered.registered(alphaTopic)

@@ -119,7 +119,7 @@ func TestStartupRefusesEachMalformedSettingByName(t *testing.T) {
 		row{catchup.ContextCapSetting + " unset", func(environ map[string]string) { delete(environ, catchup.ContextCapSetting) }, []string{catchup.ContextCapSetting}},
 		row{catchup.ContextCapSetting + "=0", set(catchup.ContextCapSetting, "0"), []string{catchup.ContextCapSetting}},
 		row{catchup.ContextCapSetting + "=1", set(catchup.ContextCapSetting, "1"), []string{catchup.ContextCapSetting}},
-		row{catchup.ContextCapSetting + " above the header bound", set(catchup.ContextCapSetting, strconv.Itoa(native.SessionContextsMaxIDs+1)), []string{catchup.ContextCapSetting}},
+		row{catchup.ContextCapSetting + "=65", set(catchup.ContextCapSetting, "65"), []string{catchup.ContextCapSetting}},
 		row{bus.SenderMessagesPerMinuteEnvVar + "=60001", set(bus.SenderMessagesPerMinuteEnvVar, strconv.Itoa(bus.MaxSenderMessagesPerMinute+1)), []string{bus.SenderMessagesPerMinuteEnvVar}},
 		row{bus.SenderMessageBurstEnvVar + "=2001", func(environ map[string]string) {
 			environ[bus.SenderMessagesPerMinuteEnvVar] = "60"

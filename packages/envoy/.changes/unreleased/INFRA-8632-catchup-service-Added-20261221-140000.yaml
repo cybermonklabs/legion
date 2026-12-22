@@ -5,9 +5,9 @@ body: |-
   answers a session context's catch-up verbs, a Legion daemon's trusted read, Dispatch's removal of
   a follow and the operator's replay, with `/healthz`, `/readyz` and `/metrics` on its health port.
   It bounds a context change's landing wait by `ENVOY_CATCHUP_LANDING_WAIT`, and refuses an
-  `ENVOY_CATCHUP_CONTEXT_CAP` outside 2 to `native.SessionContextsMaxIDs`, the shared
-  mailbox-header limit, naming the setting, in its environment reader and in hand-built settings
-  alike. It refuses to start unless the provisioned
+  `ENVOY_CATCHUP_CONTEXT_CAP` outside 2 to 64, the cap at which the slot record's largest case is
+  asserted, naming the setting, in its environment reader and in hand-built settings alike. It
+  refuses to start unless the provisioned
   `catchup-retirements` durable is pulled with explicit acknowledgement, filters only
   `notifications.envoy.retire.*`, and has MaxAckPending 1, AckWait 30 seconds and unlimited
   MaxDeliver (-1); its startup checks never create or change the durable. The program binds no

@@ -273,8 +273,8 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	// The catch-up service connects with a projected token of its own ServiceAccount for
 	// natsAudience, an audience and no secret, and holds no seed, so no property is a secret; the
 	// image, the replicas, the audience and the context cap are required, and the hub's resolver
-	// holds the replicas to at least two and the cap from two to native.SessionContextsMaxIDs.
-	// Dispatch's health address is an optional string.
+	// holds the replicas to at least two and the cap from two to 64. Dispatch's health address is
+	// an optional string.
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubCatchup", hub.InputProperties["catchup"].Ref)
 	catchup := s.Types["envoy-infra:gcp:ClusteredHubCatchup"]
 	require.ElementsMatch(t, []string{

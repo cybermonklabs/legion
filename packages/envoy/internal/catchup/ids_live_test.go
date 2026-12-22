@@ -198,6 +198,7 @@ func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 	t.Run("a witness record", witnessRecordStoresWithNoMsgId)
 	t.Run("the generation key", generationKeyStoresWithNoMsgId)
 	t.Run("the sync record and the fallback sync", fallbackSyncStoresWithNoMsgId)
+	t.Run("the read fence", readFenceStoresWithNoMsgId)
 }
 
 // headWritesAreUpdates fails t unless each of writes, the messages of one head key in the order the
@@ -416,6 +417,35 @@ func fallbackSyncStoresWithNoMsgId(t *testing.T) {
 		t.Fatalf("the pass stored no fallback sync: h.sync is at %d, as before it", synced.Sequence)
 	}
 	storedWithNoMsgID(t, r, "the fallback sync", synced, before.Sequence)
+}
+
+// readFenceStoresWithNoMsgId is the read fence's row of
+// TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId: with a message stored first under each id a
+// derived-id writer would give the fence, its key, its key's subject and its head key's subject, a
+// read fence stores with no Nats-Msg-Id, on the condition that the head key's subject is at the
+// revision it read, and the same value sent with one is refused before publication.
+func readFenceStoresWithNoMsgId(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	key := fenceKeyOf(t, c.sid)
+	direct := contracts.AgentSubject(catchuptest.CopyProject, rigSession)
+	for _, id := range []string{key, "$KV." + native.ContextRecordsBucket + "." + key, catchuptest.HeadKey(t, c.sid, c.ctx)} {
+		c.sendUnderID(direct, id)
+	}
+	current := r.writer.Head(c.sid, c.ctx).Revision
+	if _, err := catchup.ReadFenceForTest(testnats.Context(t), a.service, c.sid, c.ctx, "unknown"); err != nil {
+		t.Fatalf("the read fence: %v", err)
+	}
+	fence := requireFenceOver(t, r, c, current)
+	withID := bus.SubjectWrite{Subject: fence.Subject, Header: map[string][]string{jetstream.MsgIDHeader: {newChangeID()}}, Data: fence.Data}
+	if _, err := (&bus.Client{Conn: r.operator}).PublishIfLastSubjectSequence(testnats.Context(t), catchuptest.ContextRecordsStream, withID, "", fence.Sequence); !errors.Is(err, bus.ErrPublishCarriesMsgID) {
+		t.Errorf("the read fence sent with a Nats-Msg-Id was answered %v, want ErrPublishCarriesMsgID", err)
+	}
+	if after := collectionPresent(t, r, key); after.Sequence != fence.Sequence {
+		t.Errorf("the read fence sent with a Nats-Msg-Id moved its key from %d to %d", fence.Sequence, after.Sequence)
+	}
 }
 
 // derivedLetterIDs are the Nats-Msg-Id values a writer that derives a dead letter's id from what

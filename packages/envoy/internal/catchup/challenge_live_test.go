@@ -129,7 +129,8 @@ func retiredOverUnresolved(t *testing.T, r *rig, c *contextClient) {
 // a registration sent without acknowledges against each state that is no registration in force is
 // answered native.ContextChallenge, listenerwire/native's challenge answer, which decodes through
 // native.DecodeContextChallenge within its maxima and binds the state as read, and the bucket's
-// last sequence moves by the landing wait's sync alone.
+// last sequence moves by the landing wait's sync and, for an unknown challenge, one read fence over
+// the head it answered from (R7).
 // Its rows: no head key, a creation record, a lost head, a retirement, which answers retired with
 // the retirement record's pair, a registration that resolves unknown, and (25g)'s three states, a
 // retirement, whose own record the stream still holds, over a registration that resolves unknown, a
@@ -195,6 +196,7 @@ func TestAChallengeCarriesItsBindingAndWritesNothingButTheLandingSync(t *testing
 				clock.advance(73 * time.Hour)
 				what := "the tail check of " + row.name
 				before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+				fences := publishesOn(t, r, fenceSubject(t, c.sid))
 				answer := c.tailCheck()
 				if row.name == "(25g) a retirement whose own record has left ENVOY_NOTIFICATIONS" {
 					tailUnavailable(t, what+" before its replica's sync lands", answer)
@@ -209,12 +211,16 @@ func TestAChallengeCarriesItsBindingAndWritesNothingButTheLandingSync(t *testing
 				} else {
 					bindsHead(t, r, c, what, *answer.Challenge)
 				}
-				onlyLandingSyncs(t, r, what, before)
+				onlyLandingSyncs(t, r, what, before, fenceSubject(t, c.sid))
+				if got := fences(); got != 1 {
+					t.Errorf("%s wrote %d read fences, want 1", what, got)
+				}
 			}
 			head := r.writer.Head(c.sid, c.ctx)
 			text := collectionTopic(t, c.ctx, alphaTopic)
 			textBefore, textHeld := collectionKey(t, r, text)
 			before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+			fences := publishesOn(t, r, fenceSubject(t, c.sid))
 			request := c.registerRequest(alphaTopic)
 			from := clock.now()
 			answer := c.registerWith(request)
@@ -224,7 +230,14 @@ func TestAChallengeCarriesItsBindingAndWritesNothingButTheLandingSync(t *testing
 			if !challenge.GenerationSeen.IsZero() {
 				t.Errorf("the challenge carries generation_seen %s, want none while the generation key does not exist", challenge.GenerationSeen)
 			}
-			onlyLandingSyncs(t, r, "the challenged registration", before)
+			onlyLandingSyncs(t, r, "the challenged registration", before, fenceSubject(t, c.sid))
+			wantFences := 0
+			if want.reason == native.ContextChallengeUnknown {
+				wantFences = 1
+			}
+			if got := fences(); got != wantFences {
+				t.Errorf("the challenged registration of %s wrote %d read fences, want %d", row.name, got, wantFences)
+			}
 			if after := r.writer.Head(c.sid, c.ctx); after.Revision != head.Revision {
 				t.Errorf("the challenge moved the head from %d to %d", head.Revision, after.Revision)
 			}
@@ -280,6 +293,7 @@ func TestAChallengeCarriesTheGenerationKeysStoredTimeAsGenerationSeen(t *testing
 			r.start("a", 0, replicaConfig{now: func() time.Time { return time.Now().Add(row.ahead) }})
 			c := r.contextOf(1, rigSession, 0)
 			before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+			fences := publishesOn(t, r, fenceSubject(t, c.sid))
 			request := c.registerRequest(alphaTopic)
 			from := time.Now()
 			challenge := challenged(t, "the registration of a new context", c.registerWith(request))
@@ -288,7 +302,10 @@ func TestAChallengeCarriesTheGenerationKeysStoredTimeAsGenerationSeen(t *testing
 			if !challenge.GenerationSeen.Equal(want) {
 				t.Errorf("the challenge carries generation_seen %s, want %s", challenge.GenerationSeen, want)
 			}
-			onlyLandingSyncs(t, r, "the challenged registration", before)
+			onlyLandingSyncs(t, r, "the challenged registration", before, fenceSubject(t, c.sid))
+			if got := fences(); got != 1 {
+				t.Errorf("the challenged registration wrote %d read fences, want the one its unknown answer waits for", got)
+			}
 		})
 	}
 }

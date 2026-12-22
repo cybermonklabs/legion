@@ -150,12 +150,13 @@ func TestAPartRequestWritesTheCreationRecordAndItsManifestTakesTheChallenge(t *t
 		t.Fatalf("the first part request left the head %+v, want the creation record alone", created)
 	}
 	before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	fences := publishesOn(t, r, fenceSubject(t, c.sid))
 	reply := askContext[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, manifestBody(t, change, native.ContextChangeRegistration, uint64(len(parts)), alphaTopic, betaTopic))
 	challenge := challenged(t, "the manifest over the creation record", reply)
 	if challenge.Change != change || challenge.Challenge.Reason != native.ContextChallengeUnknown || challenge.Challenge.Revision != created.Revision || challenge.Challenge.State != headState(t, r, c) {
 		t.Errorf("the manifest was answered %+v, want the unknown challenge of the creation record at %d", challenge, created.Revision)
 	}
-	committedNothing(t, r, c, "the manifest over the creation record", created.Revision, before)
+	fencedNothing(t, r, c, "the manifest over the creation record", created.Revision, before, fences, 1)
 
 	acknowledged := newChangeID()
 	stageRegistration(c, acknowledged, parts)

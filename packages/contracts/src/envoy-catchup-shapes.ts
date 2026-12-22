@@ -23,6 +23,8 @@ import {
   CATCHUP_RECOVERY_ID_MAX_BYTES,
   CATCHUP_SENDER_BURST_MAX,
   CATCHUP_SERVED_MARKER_MAX_BYTES,
+  CATCHUP_SLOT_RECORD_MAX_BYTES,
+  CATCHUP_SLOTS_MAX,
   type CatchupVerb,
 } from "./envoy-catchup";
 import { PREDECESSOR_MAIL_FIELD, PROGRESS_REPORT_FIELD } from "./envoy-native-catchup";
@@ -40,7 +42,7 @@ import {
  * `packages/envoy/listenerwire/catchup_generated.go`, which `listenerwire/catchup.go` decodes and
  * encodes by. A body or record is one JSON object whose fields are written in table order.
  *
- * Eight kinds of shape keep the compatibility rules of the native decoders and recovery reader:
+ * Nine kinds of shape keep the compatibility rules of the native decoders and recovery reader:
  * - `body`, a request, an answer and the objects in them: a decoder ignores a field it does not
  *   know, as `decodeRoleReceiptAnswer` and `decodeCatchupGap` do, so a field a later service adds
  *   is optional and a client already deployed still reads the answer;
@@ -57,14 +59,16 @@ import {
  * - `budget_record`, a sender's budget record, whose own fields are bounded at
  *   CATCHUP_BUDGET_RECORD_FIELDS_MAX_BYTES, which leaves no room for `protocol`: the record rule,
  *   with the version `v` (CATCHUP_BUDGET_RECORD_VERSION) first in place of `protocol`;
+ * - `slot_record`, a session's slot record, the value of its slot key `s.<sid>`: the record rule,
+ *   with the version `v` (CATCHUP_SLOT_RECORD_VERSION) first in place of `protocol`;
  * - `confirmation_record`, catch-up's confirmation record: the record rule, with its form
  *   (CATCHUP_CONFIRMATION_RECORD_FORM) first in place of `protocol`. A decoder reads the form
  *   before any other check, its byte bound included, and refuses any other form as an unknown form
  *   (`CatchupUnknownFormError`) apart from every other refusal, so that a replica tells a record of
  *   a later form, which may be longer, from one of its own form that does not decode;
- * - `record_part`, an object inside a record, a context value or a budget record: no protocol of
- *   its own, and the refusal of a field it does not know, which it keeps where a body carries it
- *   too (a head's activation member, CatchupHeadTransfer, in a registration's answer).
+ * - `record_part`, an object inside a record, a context value, a budget record or a slot record: no
+ *   protocol of its own, and the refusal of a field it does not know, which it keeps where a body
+ *   carries it too (a head's activation member, CatchupHeadTransfer, in a registration's answer).
  * - `recovery_record`, the existing unversioned stream-metadata record: a decoder ignores unknown
  *   fields, except that epoch and sync_completed belong only to the context bucket's shape.
  * - `native`, a piece of the session protocol that the native contracts declare
@@ -182,6 +186,7 @@ export interface CatchupShape {
     | "record"
     | "context_value"
     | "budget_record"
+    | "slot_record"
     | "confirmation_record"
     | "record_part"
     | "recovery_record"
@@ -2062,6 +2067,59 @@ export const CATCHUP_SHAPES = {
       },
     ],
   },
+  CatchupSlot: {
+    kind: "record_part",
+    doc: "One context of the session that may hold a slot, with the change id of the registration whose commit wrote this entry: one that took the slot and one that replaced the registration of a context already listed alike.",
+    fields: [
+      { name: "ctx", go: "Context", type: { of: "context" }, doc: "The context." },
+      {
+        name: "change",
+        go: "Change",
+        type: { of: "random_id" },
+        doc: "The change id of the registration whose commit wrote this entry.",
+      },
+    ],
+  },
+  CatchupSlotLatch: {
+    kind: "record_part",
+    doc: "The session's activation latch: the newest transfer the session activated, by its transfer id and the Cipher transition's place (TransitionIdentity.Place). Only a later activation replaces it.",
+    fields: [
+      { name: "transfer", go: "Transfer", type: { of: "random_id" }, doc: "The transfer id." },
+      {
+        name: "place",
+        go: "Place",
+        type: seq(),
+        doc: "The transfer's transition place: a transfer at or below it is ordinary for the session's registrations, and one above it a later move.",
+      },
+    ],
+  },
+  CatchupSlotRecord: {
+    kind: "slot_record",
+    maxBytes: CATCHUP_SLOT_RECORD_MAX_BYTES,
+    doc: "A session's slot record, the value of its slot key s.<sid> of envoy_context_records, which admission's count of the session's contexts rests on: each context of the session that may hold a slot, and, apart from those entries, the session's activation latch. Every registration's commit and every activation writes it in one atomic batch with the head. Its encoding is at most CatchupSlotRecordMaxBytes.",
+    fields: [
+      {
+        name: "slots",
+        go: "Slots",
+        type: {
+          of: "list",
+          item: { of: "object", shape: "CatchupSlot" },
+          minItems: 0,
+          maxItems: CATCHUP_SLOTS_MAX,
+          unique: true,
+          by: "ctx",
+        },
+        doc: "The entries, each context once, at most CatchupSlotsMax.",
+      },
+      {
+        name: "latch",
+        go: "Latch",
+        type: { of: "object", shape: "CatchupSlotLatch" },
+        optional: true,
+        doc: "The session's activation latch, absent until the session first activates a transfer.",
+      },
+    ],
+  },
   CatchupPredecessorProgress: {
     kind: "record",
     maxBytes: CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES,
@@ -2373,5 +2431,6 @@ export const CATCHUP_WIRE_TYPES = [
   "CatchupDispatchFollowsAnswer",
   "CatchupVisibilityConfirmation",
   "CatchupWitness",
+  "CatchupSlotRecord",
 ] as const satisfies readonly CatchupShapeName[];
 export type CatchupWireTypeName = (typeof CATCHUP_WIRE_TYPES)[number];

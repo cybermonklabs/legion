@@ -30,11 +30,32 @@ const contextHeadHeader = "Envoy-Context-Head"
 // it stored nothing, and a registration stores its creation record again before it stores the key.
 var errNoLiveHead = errors.New("the context's head key holds no value")
 
+// noLiveHeadError is errNoLiveHead for h, the head the refused store read, so that a reader that
+// answers the refusal fences that head first (answerNoLiveHead).
+type noLiveHeadError struct{ h head }
+
+func (e *noLiveHeadError) Error() string        { return errNoLiveHead.Error() }
+func (e *noLiveHeadError) Is(target error) bool { return target == errNoLiveHead }
+
+// answerNoLiveHead is err, a store's refusal that a reader answers, once the read fence over the
+// head the store read is acknowledged where err is a noLiveHeadError; the fence's own error where it
+// is not, errHeadMoved for a newer head, after which the reader reads the head again.
+func (s *Service) answerNoLiveHead(ctx context.Context, conn *bus.Client, err error) error {
+	var none *noLiveHeadError
+	if !errors.As(err, &none) {
+		return err
+	}
+	if fenced := s.readFence(ctx, conn, none.h, unknownCause(ctx)); fenced != nil {
+		return fenced
+	}
+	return err
+}
+
 // storeFenced stores key, a topic text, authority part or staged part of context cid of session sid,
 // under the context's head at headRevision, the revision the caller's step read, or where that is 0
 // the revision its own first read finds. It reads the head key at the leader, which must hold a
-// value or a creation record, else it stores nothing and is errNoLiveHead beside the refusal of a
-// context with no head, and must hold that revision, else it stores nothing and is errHeadMoved.
+// value or a creation record, else it stores nothing and is a noLiveHeadError beside the refusal of
+// a context with no head, and must hold that revision, else it stores nothing and is errHeadMoved.
 // It then reads the key: one that holds no value takes value, and nothing where value is nil; one
 // that holds a value no older than age is left as it is, and an older one is stored again with its
 // own bytes, so its age starts again and its revision moves, which refuses a delete the collector
@@ -58,7 +79,7 @@ func (s *Service) storeFenced(ctx context.Context, conn *bus.Client, sid, cid, k
 			return err
 		}
 		if h.revision == 0 || h.marker {
-			return fmt.Errorf("store the key %s: %w: %w", key, errNoLiveHead, h.unregisteredRefusal())
+			return fmt.Errorf("store the key %s: %w: %w", key, &noLiveHeadError{h: h}, h.unregisteredRefusal())
 		}
 		if headRevision == 0 {
 			headRevision = h.revision
@@ -106,11 +127,18 @@ func (s *Service) storeFenced(ctx context.Context, conn *bus.Client, sid, cid, k
 // ensureChangeKey is ensureKey for a part request of context cid of session sid, under the head its
 // first read finds: a registration whose head key a collector deleted stores its creation record
 // again (prepareRegistrationHead) and then the key, and any other change is refused as a context
-// with no head key is.
+// with no head key is, once the read fence over the head it read is acknowledged
+// (answerNoLiveHead); a fence a newer head refused starts again from the head's read.
 func (s *Service) ensureChangeKey(ctx context.Context, conn *bus.Client, sid, cid string, registration bool, key string, value []byte) error {
 	for {
 		err := s.ensureKey(ctx, conn, sid, cid, key, value, 0)
-		if !registration || !errors.Is(err, errNoLiveHead) {
+		if !errors.Is(err, errNoLiveHead) {
+			return err
+		}
+		if !registration {
+			if err = s.answerNoLiveHead(ctx, conn, err); errors.Is(err, errHeadMoved) {
+				continue
+			}
 			return err
 		}
 		if err := s.prepareRegistrationHead(ctx, sid, cid); err != nil {

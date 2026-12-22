@@ -357,3 +357,53 @@ func TestAKeyWriteToAFullBucketIsErrBucketFull(t *testing.T) {
 		t.Errorf("the write into the full %s = %v, want ErrStreamFull alone", Stream, err)
 	}
 }
+
+// PutKeyIfSubjectEmpty stores a key, whatever the key holds, only while the subject it names holds
+// no message: one publish carrying Nats-Expected-Last-Subject-Sequence 0 and that subject, with no
+// Nats-Msg-Id. A write of another subject refuses nothing; any message on the named subject, a value
+// or a delete marker, refuses it with ErrWrongLastSequence and it stores nothing.
+func TestPutKeyIfSubjectEmptyStoresOnlyWhileTheSubjectHoldsNothing(t *testing.T) {
+	t.Parallel()
+	const bucket = "keys_subject_empty"
+	client, js := keyBucket(t, bucket)
+	ctx := testwait.Context(t)
+	stream, head, fence := "KV_"+bucket, "$KV."+bucket+".h.a", "$KV."+bucket+".r.a"
+	if _, err := client.UpdateKey(ctx, bucket, "h.b", []byte("another head"), 0); err != nil {
+		t.Fatalf("the write of h.b: %v", err)
+	}
+	stored, err := client.PutKeyIfSubjectEmpty(ctx, bucket, "r.a", nil, head)
+	if err != nil {
+		t.Fatalf("the store while %s holds nothing: %v", head, err)
+	}
+	again, err := client.PutKeyIfSubjectEmpty(ctx, bucket, "r.a", nil, head)
+	if err != nil || again <= stored {
+		t.Fatalf("the store again over the key's own value = %d, %v; want a revision past %d", again, err, stored)
+	}
+	held, err := client.LastBySubject(ctx, stream, fence)
+	if err != nil || held.Sequence != again || len(held.Data) != 0 {
+		t.Fatalf("the key holds %+v, %v; want an empty value at %d", held, err, again)
+	}
+	if got := held.Header[jetstream.ExpectedLastSubjSeqHeader]; len(got) != 1 || got[0] != "0" {
+		t.Errorf("the stored value carries %s %q, want 0", jetstream.ExpectedLastSubjSeqHeader, got)
+	}
+	if got := held.Header[jetstream.ExpectedLastSubjSeqSubjHeader]; len(got) != 1 || got[0] != head {
+		t.Errorf("the stored value carries %s %q, want %s", jetstream.ExpectedLastSubjSeqSubjHeader, got, head)
+	}
+	if ids, ok := held.Header[jetstream.MsgIDHeader]; ok {
+		t.Errorf("the stored value carries %s %q, want none", jetstream.MsgIDHeader, ids)
+	}
+
+	if _, err := client.UpdateKey(ctx, bucket, "h.a", []byte("head"), 0); err != nil {
+		t.Fatalf("the head's creation: %v", err)
+	}
+	if _, err := client.PutKeyIfSubjectEmpty(ctx, bucket, "r.a", nil, head); !errors.Is(err, ErrWrongLastSequence) {
+		t.Fatalf("the store while %s holds a value = %v, want ErrWrongLastSequence", head, err)
+	}
+	storeMessage(t, js, head, map[string][]string{"KV-Operation": {"DEL"}}, "")
+	if _, err := client.PutKeyIfSubjectEmpty(ctx, bucket, "r.a", nil, head); !errors.Is(err, ErrWrongLastSequence) {
+		t.Fatalf("the store while %s holds a delete marker = %v, want ErrWrongLastSequence", head, err)
+	}
+	if held, err := client.LastBySubject(ctx, stream, fence); err != nil || held.Sequence != again {
+		t.Fatalf("the key holds %+v, %v; want its value at %d: a refused store stores nothing", held, err, again)
+	}
+}

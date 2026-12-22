@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The rows of envoy-catchup's settings table (packages/envoy/internal/catchup/settings.go,
@@ -102,7 +101,7 @@ type ClusteredHubCatchupArgs struct {
 	// without authCallout, whose auth service alone admits a token, and holding whitespace or a
 	// control character anywhere, since the broker trims its own audience.
 	NatsAudience string `pulumi:"natsAudience"`
-	// The cap must be at least 2 and fit native.SessionContextsMaxIDs in the mailbox header.
+	// The cap must be from 2 to listenerwire.CatchupSlotsMax, as envoy-catchup requires.
 	ContextCap int `pulumi:"contextCap"`
 	// D, Q and R, each a Go duration such as 5m: ENVOY_CATCHUP_READ_BOUND,
 	// ENVOY_CATCHUP_MAX_QUEUE_AGE and ENVOY_CATCHUP_RESPONSE_THRESHOLD (each at least 1s). R is the
@@ -177,7 +176,7 @@ func catchupSeedFields(c *ClusteredHubCatchupArgs) []struct{ path, value string 
 // newClusteredHubCatchup resolves the catch-up service: nil without catchup. It refuses, each a
 // core.InputError naming the input, an image not pinned by digest, fewer than two replicas, no
 // natsAudience, one without authCallout or one checkNatsAudience refuses, a context cap below two
-// or above native.SessionContextsMaxIDs, a duration that is not a Go duration at or above its row's
+// or above listenerwire.CatchupSlotsMax, a duration that is not a Go duration at or above its row's
 // minimum, a page bound below one byte, the sender limit core.CheckSenderLimit refuses, and a
 // dispatchHealthUrl that is not an absolute http or https URL with a host and no user. The rule
 // across rows, Q + 2S + D + 1 minute below R, is the program's to hold when it starts: it reads its
@@ -214,9 +213,9 @@ func newClusteredHubCatchup(args *ClusteredNatsHubArgs, s clusteredHubSettings) 
 		return nil, core.InputErrorf("catchup.contextCap", "catchup.contextCap %d must be at least %d: %s, the most contexts one session holds at once, which envoy-catchup requires",
 			c.ContextCap, clusteredHubCatchupMinContextCap, catchupContextCapSetting)
 	}
-	if c.ContextCap > native.SessionContextsMaxIDs {
-		return nil, core.InputErrorf("catchup.contextCap", "catchup.contextCap %d must be at most %d: the shared mailbox context-header bound",
-			c.ContextCap, native.SessionContextsMaxIDs)
+	if c.ContextCap > listenerwire.CatchupSlotsMax {
+		return nil, core.InputErrorf("catchup.contextCap", "catchup.contextCap %d must be at most %d: %s, the cap at which the slot record's largest case is asserted, which envoy-catchup requires",
+			c.ContextCap, listenerwire.CatchupSlotsMax, catchupContextCapSetting)
 	}
 	env := []string{
 		catchupNATSURLsSetting + "=" + s.serviceURL,

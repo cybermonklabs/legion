@@ -83,8 +83,9 @@ func anchorStatusRefused(t *testing.T, what string, stale func(bus.StreamStatus)
 	committedNothing(t, r, c, "the stale filtered index", revision, before)
 	armed.Store(false)
 	const current = "the tail check under the current filtered index"
+	fences := publishesOn(t, r, fenceSubject(t, c.sid))
 	tailChallenge(t, current, native.ContextChallengeUnknown, c.tailCheck())
-	committedNothing(t, r, c, current, revision, before)
+	fencedNothing(t, r, c, current, revision, before, fences, 1)
 	if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Registration.ContextRetirementPair != nil || h.Value.Registration.Witness != nil {
 		t.Fatalf("%s left %+v, want the registration unconfirmed and with no witness", current, h)
 	}

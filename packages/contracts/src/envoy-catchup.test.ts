@@ -42,6 +42,10 @@ import {
   CATCHUP_SENDER_BURST_MAX,
   CATCHUP_SERVED_MARKER_MAX_BYTES,
   CATCHUP_SESSION_EXPORTS,
+  CATCHUP_SLOT_ENTRY_MAX_BYTES,
+  CATCHUP_SLOT_LATCH_MAX_BYTES,
+  CATCHUP_SLOT_RECORD_MAX_BYTES,
+  CATCHUP_SLOTS_MAX,
   CATCHUP_TAIL_REGISTRATION_MAX_BYTES,
   CATCHUP_VERBS,
   catchupBudgetKeyDigest,
@@ -71,6 +75,8 @@ import {
   type CatchupPassRecord,
   type CatchupRefusal,
   type CatchupRepositoryAuthorityRecord,
+  type CatchupSlot,
+  type CatchupSlotRecord,
   CatchupUnknownFormError,
   decodeCatchup,
   decodeCatchupAuthorityParts,
@@ -1421,6 +1427,63 @@ test("the largest budget record encodes within v51's sizes, and one past a bound
     decodeCatchup("CatchupBudgetRecord", largest)
   );
   expect(() => decodeCatchup("CatchupBudgetRecord", padded(room + 1))).toThrow();
+});
+
+// R2 states the slot record's largest legal case at a context cap of 64: 64 entries of at most 160
+// bytes each with the 63 commas between them and a latch of at most 96 bytes, 16 + 64 × 160 + 63 +
+// 1 + 9 + 96 + 1 = 10,426 bytes. With the real encoder the longest entry and the longest latch stay
+// within their bounds, 64 longest entries with the longest latch encode in at most 10,426 bytes,
+// and a record of 65 entries is refused by the encoder and, written out, by the decoder.
+test("the slot record's largest case encodes in at most 10,426 bytes, and 65 entries are refused", () => {
+  const slots = 64;
+  const stated = 10426;
+  expect({ max: CATCHUP_SLOTS_MAX, bytes: CATCHUP_SLOT_RECORD_MAX_BYTES }).toEqual({
+    max: slots,
+    bytes: stated,
+  });
+  expect(
+    '{"v":1,"slots":['.length +
+      slots * CATCHUP_SLOT_ENTRY_MAX_BYTES +
+      slots -
+      1 +
+      "]".length +
+      ',"latch":'.length +
+      CATCHUP_SLOT_LATCH_MAX_BYTES +
+      "}".length
+  ).toBe(stated);
+  const entry = (n: number): CatchupSlot => ({
+    ctx: n.toString(16).padStart(64, "0"),
+    change: "f".repeat(32),
+  });
+  const latch = { transfer: "f".repeat(32), place: JSON_SEQUENCE_MAX };
+  const empty: CatchupSlotRecord = { slots: [] };
+  const emptyBytes = encodeCatchup("CatchupSlotRecord", empty).length;
+  expect(
+    encodeCatchup("CatchupSlotRecord", { slots: [entry(0)] }).length - emptyBytes
+  ).toBeLessThanOrEqual(CATCHUP_SLOT_ENTRY_MAX_BYTES);
+  expect(
+    encodeCatchup("CatchupSlotRecord", { ...empty, latch }).length -
+      emptyBytes -
+      ',"latch":'.length
+  ).toBeLessThanOrEqual(CATCHUP_SLOT_LATCH_MAX_BYTES);
+  const entries = Array.from({ length: slots }, (_, n) => entry(n));
+  const largest = encodeCatchup("CatchupSlotRecord", { slots: entries, latch });
+  expect(largest.length).toBeLessThanOrEqual(stated);
+  expect(decodeCatchup("CatchupSlotRecord", largest)).toEqual({ slots: entries, latch });
+  const padded = (spaces: number) => largest.replace(',"slots"', `,${" ".repeat(spaces)}"slots"`);
+  const room = stated - largest.length;
+  expect(decodeCatchup("CatchupSlotRecord", padded(room))).toEqual({ slots: entries, latch });
+  expect(() => decodeCatchup("CatchupSlotRecord", padded(room + 1))).toThrow();
+  expect(() =>
+    encodeCatchup("CatchupSlotRecord", { slots: [...entries, entry(slots)], latch })
+  ).toThrow();
+  const extra = entry(slots);
+  const written = largest.replace(
+    '],"latch"',
+    `,{"ctx":"${extra.ctx}","change":"${extra.change}"}],"latch"`
+  );
+  expect(written.length).toBeLessThanOrEqual(stated);
+  expect(() => decodeCatchup("CatchupSlotRecord", written)).toThrow();
 });
 
 /** The text Go's json.Marshal writes for value: JSON.stringify's, but with each of `<`, `>`, `&`,
