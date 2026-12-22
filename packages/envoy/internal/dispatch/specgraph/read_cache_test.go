@@ -57,6 +57,9 @@ func TestAWriteIntoTheProblemsOfAReadReachesNoLaterRead(t *testing.T) {
 	if len(problems) < 2 {
 		t.Fatalf("read of %s returned %d diagnostics, want at least two", name, len(problems))
 	}
+	if len(c.reads) != 1 {
+		t.Fatalf("the cache kept %d reads after the first, want 1: the next read would not be the kept one", len(c.reads))
+	}
 	want := slices.Clone(problems)
 	problems[0] = Problem{Detail: "changed by a caller"}
 	_, again := readLayout(&c, files)
