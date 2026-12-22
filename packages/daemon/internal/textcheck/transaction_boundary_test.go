@@ -1,6 +1,7 @@
 package textcheck
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -11,9 +12,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/testcheckout"
 	"golang.org/x/tools/go/packages"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The transaction boundary of the daemon: every transaction, every connection taken from a pool
@@ -105,10 +109,12 @@ var excludedPackages = map[string]string{
 }
 
 // linkedPackages lists the module's packages that the binary links: `go list -deps ./cmd/legion`,
-// run in dir, kept to the module's own import paths.
-func linkedPackages(dir string) ([]string, error) {
-	list := exec.Command("go", "list", "-deps", "-f", "{{.ImportPath}}", "./cmd/legion")
+// run in dir, kept to the module's own import paths. go is killed when ctx ends, and Wait then
+// gives a child that still holds go's output a second before it closes the pipe.
+func linkedPackages(ctx context.Context, dir string) ([]string, error) {
+	list := exec.CommandContext(ctx, "go", "list", "-deps", "-f", "{{.ImportPath}}", "./cmd/legion")
 	list.Dir = dir
+	list.WaitDelay = time.Second
 	out, err := list.Output()
 	if err != nil {
 		return nil, fmt.Errorf("go list -deps ./cmd/legion: %w", err)
@@ -125,9 +131,10 @@ func linkedPackages(dir string) ([]string, error) {
 // boundaryLines is the transaction-boundary guard over the module at dir. It reads
 // linkedPackages first, and on its own, then loads exactly those patterns and compares the two. It
 // returns the guard's result lines, or an error that starts with UNKNOWN when that list is empty
-// or the load falls short of it. It returns that error before it walks any call.
-func boundaryLines(dir string) ([]string, error) {
-	expected, err := linkedPackages(dir)
+// or the load falls short of it. It returns that error before it walks any call. The list and the
+// load each end within a span of testwait's (testwait.Context).
+func boundaryLines(t *testing.T, dir string) ([]string, error) {
+	expected, err := linkedPackages(testwait.Context(t), dir)
 	if err != nil {
 		return nil, fmt.Errorf("UNKNOWN: %w", err)
 	}
@@ -135,8 +142,12 @@ func boundaryLines(dir string) ([]string, error) {
 		return nil, errors.New("UNKNOWN: go list named no package of the module")
 	}
 	cfg := &packages.Config{
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
-		Dir:  dir,
+		// The load runs its go list under this context. It type-checks the whole of ./cmd/legion,
+		// past 300 s on 2 busy CPUs (the textcheck_go_list_test target in BUILD.bazel, which takes
+		// a long timeout for it): longer than testwait.DefaultSpan.
+		Context: testwait.Context(t, testwait.Span(15*time.Minute)),
+		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
+		Dir:     dir,
 	}
 	loaded, err := packages.Load(cfg, expected...)
 	errored := 0
@@ -674,7 +685,7 @@ func moduleDir(t *testing.T) string {
 }
 
 func TestNoTransactionOrStatementBypassesTheBoundary(t *testing.T) {
-	lines, err := boundaryLines(moduleDir(t))
+	lines, err := boundaryLines(t, moduleDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
