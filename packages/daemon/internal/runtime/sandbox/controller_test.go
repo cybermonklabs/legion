@@ -850,6 +850,7 @@ func TestTheOrphanSweepKeepsAKnownControllersSandboxAndDeletesAnUnknownOnes(t *t
 }
 
 func TestReconcileOrphansRetiresProjectRulesFromTheHeldControllerTemplate(t *testing.T) {
+	t.Parallel()
 	const configMap = "example-config"
 
 	r, err := configure(testOptions())
