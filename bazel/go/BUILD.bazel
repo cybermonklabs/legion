@@ -40,6 +40,7 @@ alias(
         ":race": ":vet_analyzers",
         "//conditions:default": ":vet_and_code_rules",
     }),
+    tags = ["manual"],
     visibility = ["//visibility:public"],
 )
 

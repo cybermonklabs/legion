@@ -20,6 +20,7 @@ single_version_override(
         "//patches:rules_go-nogo-read-file.patch",
         "//patches:rules_go-nogo-xtest-path.patch",
         "//patches:rules_go-nogo-cgo-line-paths.patch",
+        "//patches:rules_go-tool-gc-goopts.patch",
     ],
     version = "0.65.0",
 )
