@@ -108,6 +108,7 @@ var stagingSetupSteps = [...]string{
 	"Set up Bazel for the graph checks",
 	"Run actions/cache/restore",
 	"Make the module cache writable for the go-envoy-test restore",
+	"Make the module cache writable for the go-envoy-race restore",
 	"Make the module cache writable for the go-envoy-infra restore",
 	"Point the darwin vet at its build cache",
 	"Fetch HEAD's and main's history, without their files",

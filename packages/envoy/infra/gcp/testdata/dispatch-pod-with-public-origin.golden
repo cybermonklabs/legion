@@ -91,6 +91,10 @@
             "value": "0.0.0.0"
           },
           {
+            "name": "DISPATCH_NATIVE_REMOVAL_STEP",
+            "value": "off"
+          },
+          {
             "name": "NATS_URLS",
             "value": "nats://envoy-hub.envoy.svc.cluster.local:4222"
           },
