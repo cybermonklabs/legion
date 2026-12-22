@@ -39,8 +39,8 @@ func TestV1IssueListAppliesProjectSightBeforePaging(t *testing.T) {
 				t.Errorf("owner control lacks the private title: %s", alice.Body.String())
 			}
 		} else {
-			owner := decodeBody[model.IssueSummaryPage](t, alice)
-			other := decodeBody[model.IssueSummaryPage](t, bob)
+			owner := decodeBody[displaymodel.IssueSummaryPage](t, alice)
+			other := decodeBody[displaymodel.IssueSummaryPage](t, bob)
 			if owner.Total != 2 || other.Total != 1 {
 				t.Errorf("%s counted owner=%d nonmember=%d, want 2 and 1", path, owner.Total, other.Total)
 			}
