@@ -108,8 +108,8 @@ func (o ReviewOrder) After(other ReviewOrder) bool {
 	return o.ID > other.ID
 }
 
-// StackedCheckWait is a close whose check waits for Base to merge after After, and the branch of
-// the pull request of Issue that holds the wait, the row SetStackedCheckWait writes.
+// A wait lives on the merged pull request, not on its issue. Base can differ from the pull
+// request's base because a merge can move the wait to another branch.
 type StackedCheckWait struct {
 	Issue  string
 	Branch string

@@ -124,16 +124,8 @@ import (
 // Closing the check does not write Dispatch status, close the issue, or suspend the pod.
 // The leave decides those as it does for an issue with no check.
 //
-// Last, once every write above is made, the leave drops in tx each read of the
-// issue that waits to run and that nothing will use (dropUnreadRows): the read of its checks where
-// neither a judge nor an open production check's look reads it (ChecksReadUsed), the read of an
-// ancestor's approval request where no step of it waits on that request any more, which a root's
-// own leave ends (leaveBases), and the stacked carry read where the leave spends the issue's
-// stacked waits (leaveSpendsStackedWaits). Left queued, such a read would run, and fail and retry
-// while its route fails, with nobody to use what it read. A row a lane runs now is left to its
-// executor, which asks the same question before its call. A later return of the issue to done asks
-// the stacked carry read again for each wait it records or keeps (carryIfAlreadyMerged,
-// askStandingCarryReads).
+// A queued read with no reader can still fail and retry. A lane that already holds the read
+// checks for its reader before calling out.
 func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
 	if err := e.leaveSteps(ctx, tx, issue, status, by); err != nil {
 		return err
@@ -430,21 +422,13 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return e.openChecksIfMerged(ctx, tx, issue, merges, paths, lingers)
 }
 
-// leaveSpendsStackedWaits says whether a leave at status ends the issue's stacked check waits: a
-// close at done keeps them, since its production check still waits for the merge that carries its
-// change.
+// The production check of a close at done still needs the merge that carries its change.
 func leaveSpendsStackedWaits(status string) bool { return status != record.DoneStatus }
 
-// dropUnreadRows deletes the rows of key that wait to run and whose read nothing will use, reading
-// the issue as the leave at status left it: each read of its checks where nothing reads them
-// (ChecksReadUsed), each stacked carry read where the leave spent the waits it reads
-// (leaveSpendsStackedWaits), and each read of an ancestor's approval request no step waits on
-// (dropUnwaitedBasisSeeds). The stacked carry read goes by the leave's status, not the record's:
-// admission records the status Dispatch shows only after the engine, so a close at done still holds
-// its earlier status here, and the read that close queued (openChecksIfMerged) is the one its check
-// waits for. Only a row no live lease holds is deleted (record.Store.OutboxWaiting), since a
-// deleted row's call already on the wire would go on, and its lane would log the row as one another
-// lane finished: such a row ends at its own run.
+// Admission records the observed status after the workflow. A close at done still holds its
+// earlier status here, but its production check already needs the carry read it queued.
+// Deleting a leased row would not stop a call already on the wire; its lane would log it as
+// a row another lane finished.
 func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key, status string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -469,9 +453,8 @@ func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key, status stri
 	return e.dropUnwaitedBasisSeeds(ctx, tx, key)
 }
 
-// dropWaitingRows stops where the store refuses a delete, since the next read would answer the same
-// row again. Each line names the leave's status beside the record's, which admission writes only
-// after the engine.
+// After a refused delete, the next read would return the same row. The record's and the
+// leave's statuses can differ because admission records the observation after the workflow.
 func (e *Engine) dropWaitingRows(ctx context.Context, tx pgx.Tx, issue record.Issue, status string, kind record.OutboxKind, line string) error {
 	for {
 		row, found, err := e.store.OutboxWaiting(ctx, tx, issue.Key, kind)
@@ -883,10 +866,11 @@ func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record
 		case path.waitFor != "" && e.checkRole() != "":
 			e.logOnCommit(ctx, "workflow: production check waits for a later merge to carry the change past other issues' branches",
 				"issue", issue.Key, "pullRequest", pr.Number, "base", path.waitFor, "defaultBranch", issue.DefaultBranch)
-			if err := e.store.SetStackedCheckWait(ctx, tx, issue.Key, pr.Branch, path.waitFor, path.after); err != nil {
+			wait := record.StackedCheckWait{Issue: issue.Key, Branch: pr.Branch, Base: path.waitFor, After: path.after}
+			if err := e.store.SetStackedCheckWait(ctx, tx, wait.Issue, wait.Branch, wait.Base, wait.After); err != nil {
 				return err
 			}
-			if err := e.carryIfAlreadyMerged(ctx, tx, issue, record.StackedCheckWait{Issue: issue.Key, Branch: pr.Branch, After: path.after}, path.waitFor); err != nil {
+			if err := e.carryIfAlreadyMerged(ctx, tx, issue, wait); err != nil {
 				return err
 			}
 		case path.carrier != nil:

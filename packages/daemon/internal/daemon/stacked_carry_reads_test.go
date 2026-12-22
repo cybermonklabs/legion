@@ -56,8 +56,7 @@ func (c *carriedReads) applied() []intake.StackedCarryReadDone {
 //
 // The fault it catches is a read that decides the carry without GitHub's compare, one that gives
 // up on a failed read without telling the engine, which would leave the wait for good, or one that
-// asks GitHub's compare for an issue whose waits a leave spent: the fake GitHub counts each compare
-// it is asked.
+// asks GitHub's compare for an issue whose waits a leave spent, even if the answer gets discarded.
 func TestAStackedCarryReadAppliesGitHubsCompareOfTheWaitingMerge(t *testing.T) {
 	t.Parallel()
 	const branch = "legion/LEGION-208.b"
@@ -69,17 +68,17 @@ func TestAStackedCarryReadAppliesGitHubsCompareOfTheWaitingMerge(t *testing.T) {
 		// head makes the head of the pull request that may carry the wait, after the waiting commit.
 		head func(t *testing.T, rig *taskBranchRig) string
 		// unknown names a waiting commit the repository does not hold.
-		unknown bool
-		// at and atStatus are where the record holds the issue, "" for each the issue closed at done.
-		at       phase.Phase
-		atStatus string
-		status   string
+		unknown     bool
+		at          phase.Phase
+		atStatus    string
+		wantCompare bool
+		status      string
 	}{
-		{name: "held", head: onBranch, status: "ahead"},
-		{name: "not_held", status: "diverged", head: func(t *testing.T, rig *taskBranchRig) string {
+		{name: "held", head: onBranch, at: phase.Done, atStatus: record.DoneStatus, wantCompare: true, status: "ahead"},
+		{name: "not_held", at: phase.Done, atStatus: record.DoneStatus, wantCompare: true, status: "diverged", head: func(t *testing.T, rig *taskBranchRig) string {
 			return rig.github.Commit(t, "main", map[string]string{"main.txt": "main\n"}, "main moves on")
 		}},
-		{name: "unknown_commit", head: onBranch, unknown: true},
+		{name: "unknown_commit", head: onBranch, unknown: true, at: phase.Done, atStatus: record.DoneStatus, wantCompare: true},
 		{name: "not_done", head: onBranch, at: phase.Merging, atStatus: "retro"},
 		{name: "left_at_backlog", head: onBranch, at: phase.Done, atStatus: "backlog"},
 	} {
@@ -101,11 +100,7 @@ func TestAStackedCarryReadAppliesGitHubsCompareOfTheWaitingMerge(t *testing.T) {
 				githubAPI: api, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now,
 				mergeStateWait: func() time.Duration { return 0 }, handlers: []intake.Handler{reads}}
 			child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
-				Tree: "LEGION-208", Title: "child", Phase: phase.Done, Status: record.DoneStatus, Generation: 1, Rank: "B"}
-			done := tc.at == ""
-			if !done {
-				child.Phase, child.Status = tc.at, tc.atStatus
-			}
+				Tree: "LEGION-208", Title: "child", Phase: tc.at, Status: tc.atStatus, Generation: 1, Rank: "B"}
 			putOutboxIssue(t, rig.pool, rig.records, child)
 			waiting := rig.github.Commit(t, branch, map[string]string{"child.txt": "child\n"}, "the child's merge")
 			if tc.unknown {
@@ -132,7 +127,7 @@ func TestAStackedCarryReadAppliesGitHubsCompareOfTheWaitingMerge(t *testing.T) {
 				}
 			}
 			got := reads.applied()
-			if !done {
+			if !tc.wantCompare {
 				if len(got) != 0 || attempts != 0 || compares.Load() != 0 {
 					t.Fatalf("the read of an issue not closed at done applied %+v in %d attempts after %d compares, want nothing in one with no compare",
 						got, attempts+1, compares.Load())

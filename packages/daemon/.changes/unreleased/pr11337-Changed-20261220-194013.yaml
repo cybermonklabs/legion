@@ -15,11 +15,14 @@ body: >-
   or squashed; otherwise, or where the read fails, the wait is spent,
   no check opens, and the child's architect is told in `pr-merged-into-base` that Legion cannot
   confirm the change reached the default branch. A child that leaves the workflow at a status other
-  than done before that read runs has the read dropped, with `workflow: an issue that left the
-  workflow drops the stacked carry read that waits to run; the leave spent its waits`, and a read
-  that runs for it then reads nothing of GitHub. Each return of the child to done asks the read
-  again: a done after the backlog, and a person's triage that keeps the child closed after a todo
-  its read ran under.
+  than done drops its queued read, with `workflow: an issue that left the workflow drops the
+  stacked carry read that waits to run; the leave spent its waits`, and a read that runs for a
+  child not closed as done reads nothing of GitHub. A done after the backlog asks the read again.
+  A person's triage that keeps a closed child closed after a request for new work carries the
+  child's waits again, as its close did: a merge of the waited branch made under the request opens
+  the check, and a read that still waits to run is not asked a second time. A wait that stands on
+  the parent's branch through the parent's own join is carried by that branch's later merge into
+  the default branch also where the child closes, or returns to done, after that merge.
 time: 2026-12-20T19:40:13Z
 custom:
     Issue: pr11337
