@@ -234,20 +234,25 @@ func TestMainLosesAncestryBeforeAnAcceptedReturn(t *testing.T) {
 	t.Parallel()
 	start := held()
 	a := &start.Tasks[0]
-	a.Line = append(a.Line[:2:2], a.Line[5])
 	a.PassedHead, a.PassedHeadOnMain = "h0", true
 	if !onMain(*a) || !implements(*a) {
 		t.Fatal("the probe must start with an implementing task on main")
 	}
-	backward := NewBackward(400, Backward{Task: "a", Role: Merger, To: Implementing,
-		ReturnTo: 2, Reason: "redo", By: cMerger})
+	// Main handles explicit backward requests in the engine, not in Step. Judge the same
+	// send-back through the core's supported return door, a current tester's failure.
+	fail := func(s State) (State, []Effect) {
+		run, _ := entryRun(s.Runs, "a", 3, Tester)
+		report := testerPass()
+		report.Key, report.Entry, report.Verdict, report.ReturnTo = "fail-after-held-completion", run.Entry, VerdictFail, 2
+		return Step(s, NewReport(400, report))
+	}
 	pr := heldPullRequest("h1")
 	pr.State = PullRequestMerged
 	middle, _ := Step(start, pullRequestAt(300, pr, true, true))
 	if a := middle.Tasks[0]; a.At != 3 || onMain(a) {
-		t.Fatalf("hold release left task at %d, on main %v; want its merge, off main", a.At, onMain(a))
+		t.Fatalf("hold release left task at %d, on main %v; want testing, off main", a.At, onMain(a))
 	}
-	back, effects := Step(middle, backward)
+	back, effects := fail(middle)
 	if a := back.Tasks[0]; a.At != 2 || a.Pass != start.Tasks[0].Pass+1 {
 		t.Fatalf("backward left task at %d with %d returns, effects %v", a.At, a.Pass, effectKinds(effects))
 	}
@@ -262,11 +267,14 @@ func TestMainLosesAncestryBeforeAnAcceptedReturn(t *testing.T) {
 	pr.State = PullRequestClosed
 	control, _ := Step(start, pullRequestAt(300, pr, true, true))
 	if a := control.Tasks[0]; a.At != 3 || !onMain(a) {
-		t.Fatalf("control did not reach its merge retaining ancestry: %+v", a)
+		t.Fatalf("control did not reach testing retaining ancestry: %+v", a)
 	}
-	controlBack, _ := Step(control, backward)
+	controlBack, effects := fail(control)
 	if a := controlBack.Tasks[0]; a.At != 3 || a.Pass != start.Tasks[0].Pass {
 		t.Fatalf("control allowed a backward move despite keeping ancestry: %+v", a)
+	}
+	if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != "FAILED_INPUTS_ON_MAIN" {
+		t.Fatalf("retained ancestry did not exercise the on-main refusal: %+v", effects)
 	}
 }
 
