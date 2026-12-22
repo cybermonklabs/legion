@@ -2148,6 +2148,160 @@ func TestAnInputACostLimitLeftUnseenStartsOneNextTurn(t *testing.T) {
 	}
 }
 
+// fenceDriverWrite takes the lease just before a matching write. The actual write still goes
+// to Postgres, which must refuse it under the old epoch.
+type fenceDriverWrite struct {
+	sessionlog.Log
+	t       *testing.T
+	matches func(event.Event) bool
+	taken   chan int64
+}
+
+func (l fenceDriverWrite) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error) {
+	if len(evs) != 1 || !l.matches(evs[0]) {
+		return l.Log.Write(ctx, sid, epoch, evs...)
+	}
+	if err := l.Log.Release(ctx, sid, epoch); err != nil {
+		return nil, err
+	}
+	next, err := l.Log.Acquire(ctx, sid, "held until the first driver stops")
+	if err != nil {
+		return nil, err
+	}
+	seqs, err := l.Log.Write(ctx, sid, epoch, evs...)
+	if !errors.Is(err, sessionlog.ErrFenced) {
+		l.t.Errorf("%s write at epoch %d: got %v, want ErrFenced", evs[0].Kind, epoch, err)
+	}
+	l.taken <- next
+	return seqs, err
+}
+
+func TestResumeRechecksCostLimitAfterFencedCancel(t *testing.T) {
+	t.Parallel()
+	for _, loss := range []string{"reply", "compaction", "before_plan"} {
+		t.Run(loss, func(t *testing.T) {
+			r := newRig(t, rigOptions{lease: time.Minute})
+			const prompt = "You code."
+			r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [soft]\n---\n" + prompt + "\n")
+			unblock := filepath.Join(t.TempDir(), "joined")
+			var callsBeforeFence atomic.Int32
+			r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+				if req.system != prompt {
+					res := say("SUMMARY")
+					if loss == "compaction" {
+						res.Step.Usage.CostUSD = 1
+					}
+					return res, nil
+				}
+				if callsBeforeFence.Add(1) == 1 {
+					res := calls(toolCall{"first", "bash", fmt.Sprintf(`{"command":"until [ -f %s ]; do sleep 0.05; done; printf x"}`, unblock)})
+					res.Step.Usage.CostUSD = 1
+					return res, nil
+				}
+				res := calls(toolCall{"over", "bash", `{"command":"printf ran-after-the-limit"}`})
+				res.Step.Usage.CostUSD = 1
+				return res, nil
+			}
+
+			const limit = 2
+			taken := make(chan int64, 1)
+			_, stop := r.start("first", func(c *Config) {
+				c.CompactAt, c.CostLimit = 1, limit
+				c.Renew, c.Stop = time.Hour, 2*time.Hour
+				c.Log = fenceDriverWrite{Log: r.log, t: t, taken: taken, matches: func(ev event.Event) bool {
+					if loss == "before_plan" {
+						return ev.Kind == event.KindToolPlanned && decode[event.ToolPlanned](t, ev).CallID == "t1s2_over"
+					}
+					return ev.Kind == event.KindCancelApplied
+				}}
+			})
+			sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+			first := r.send(sid, "first", "start the turn")
+			start := r.await(sid, "the first tool to start", kind(event.KindToolStarted))
+			wantInputs := []int64{first}
+			var joined int64
+			if loss == "compaction" {
+				joined = r.send(sid, "joined", "answer this too")
+			}
+			if err := os.WriteFile(unblock, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			takeover := testwait.Receive(t, "the first driver's write to be fenced", taken)
+			stop()
+			head := r.head(sid)
+			if head.OpenTurn != 1 || slices.Contains(kinds(r.events(sid)), event.KindCancelApplied) {
+				t.Fatalf("before resume: open turn %d, log %v; want turn 1 open without a cancellation", head.OpenTurn, kinds(r.events(sid)))
+			}
+			if loss != "compaction" {
+				cp := decode[event.Checkpoint](t, r.await(sid, "a checkpoint with the first reply's spend", func(ev event.Event) bool {
+					return ev.Kind == event.KindCheckpoint && decode[event.Checkpoint](t, ev).Method == event.MethodSoft
+				}))
+				if cp.Turn == nil || cp.Turn.Usage.CostUSD != 1 {
+					t.Fatalf("checkpoint's turn: %+v, want $1 of the $2 limit before the tail", cp.Turn)
+				}
+			}
+			if err := r.log.Release(testwait.Context(t), sid, takeover); err != nil {
+				t.Fatal(err)
+			}
+
+			var ended atomic.Bool
+			var callsBeforeEnd atomic.Int32
+			r.start("second", func(c *Config) {
+				c.CostLimit = limit
+				c.Model = func(context.Context, agentloop.CallRequest) (agentloop.CallResult, error) {
+					if !ended.Load() {
+						callsBeforeEnd.Add(1)
+					}
+					return say("done"), nil
+				}
+				c.Stepped = func(_ uuid.UUID, _ core.State, e core.Event) {
+					if end, ok := e.(core.TurnEnded); ok && end.Turn == 1 {
+						ended.Store(true)
+					}
+				}
+			})
+			end := r.await(sid, "the resumed turn to end", turnEnded(1))
+			evs := r.events(sid)
+			if got := callsBeforeEnd.Load(); got != 0 {
+				t.Errorf("resumed over-limit turn made %d model calls, want none", got)
+			}
+			var cancellations int
+			for _, ev := range evs {
+				switch ev.Kind {
+				case event.KindCancelApplied:
+					cancellations++
+					b := decode[event.CancelApplied](t, ev)
+					if b.Turn != 1 || b.Code != event.CodeCostLimit || ev.Epoch != end.Epoch || ev.Seq >= end.Seq {
+						t.Errorf("unexpected cancellation at seq %d, epoch %d: %+v", ev.Seq, ev.Epoch, b)
+					}
+				case event.KindToolPlanned:
+					if ev.Epoch >= end.Epoch {
+						t.Errorf("resumed over-limit turn planned a tool at seq %d", ev.Seq)
+					}
+				case event.KindToolStarted:
+					if ev.Seq != start.Seq {
+						t.Errorf("resumed over-limit turn started a tool at seq %d", ev.Seq)
+					}
+				}
+			}
+			b := decode[event.TurnEnded](t, end)
+			if cancellations != 1 || end.Epoch <= takeover || b.Code != event.CodeCostLimit || b.Usage.CostUSD != limit ||
+				!slices.Equal(b.InputSeqs, wantInputs) {
+				t.Fatalf("resumed turn ended %s with %d cancellations, epoch %d, $%.2f and inputs %v; want cost_limit, 1 cancellation, epoch >%d, $%d and inputs %v",
+					b.Code, cancellations, end.Epoch, b.Usage.CostUSD, b.InputSeqs, takeover, limit, wantInputs)
+			}
+			if joined != 0 {
+				second := r.await(sid, "the joined input to start a new turn", func(ev event.Event) bool {
+					return ev.Kind == event.KindTurnStarted && decode[event.TurnStarted](t, ev).Turn == 2
+				})
+				if got := decode[event.TurnStarted](t, second).InputSeqs; !slices.Equal(got, []int64{joined}) {
+					t.Fatalf("turn 2 started with inputs %v, want the joined input %d alone", got, joined)
+				}
+			}
+		})
+	}
+}
+
 // A model that gives every call the same id still has each call run once: the driver gives each a
 // session-unique id before it writes the reply. Control: a driver that keeps the model's ids takes
 // turn 2's call for turn 1's, plans nothing, and ends turn 2 with no tool run.

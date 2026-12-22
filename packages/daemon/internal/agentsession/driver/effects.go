@@ -99,17 +99,20 @@ func (s *session) commit(ev event.Event) (int64, error) {
 }
 
 func (s *session) planTool(e core.PlanTool) error {
-	item, ok := s.replyCalls[e.Call]
-	if !ok {
-		return fmt.Errorf("plan call %s: no reply in the window holds it", e.Call)
-	}
-	planned, _ := s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.allowed)
 	for _, c := range s.state.Calls {
-		if c.ID == e.Call {
-			planned.Turn = int(c.Turn)
+		if c.ID != e.Call || c.Status != core.Planning {
+			continue
 		}
+		item, ok := s.replyCalls[e.Call]
+		if !ok {
+			return fmt.Errorf("plan call %s: no reply in the window holds it", e.Call)
+		}
+		planned, _ := s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.allowed)
+		planned.Turn = int(c.Turn)
+		return s.write(event.KindToolPlanned, planned)
 	}
-	return s.write(event.KindToolPlanned, planned)
+	// A cancellation may have closed the call since PlanTool was queued.
+	return nil
 }
 
 // runTool runs a planned call where it was placed: a workspace call through the executor, which

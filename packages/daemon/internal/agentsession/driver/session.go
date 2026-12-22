@@ -268,6 +268,10 @@ func (s *session) resume() error {
 			return err
 		}
 	}
+	if s.turnAtCostLimit() {
+		// Put any missing cost cancellation ahead of recovered tool and model work.
+		s.queue = slices.Insert(s.queue, 0, s.apply(core.LimitReached{Turn: s.state.Turn})...)
+	}
 	if s.head.State == sessionlog.StateEnded {
 		// A holder that died between session_ended and the children's close requests left them
 		// running; the requests are kept once each.
@@ -464,13 +468,10 @@ func (s *session) reconcileOnce(id string, calls []string) (executor.Reconciliat
 	return ex.Reconcile(s.ctx(), executor.Reconcile{Session: s.id, Epoch: s.lease.epoch, Calls: calls})
 }
 
-// apply is the one call of Step: it moves the state and answers the effects. A cost limit takes
-// effect in the core only when it reads the cancel_applied record (LimitReached is no log record,
-// and a replay recomputes it), so from the moment the driver owes a cancel_applied it holds the
-// turn's model calls; the record itself releases the hold. Other stops set the core's state at
-// once, and the hold changes nothing for them. No model call runs when a stop is decided: the
-// loop feeds nothing while one runs, and a cancel or close request read meanwhile stops the call
-// in catchUp.
+// apply steps the core. A cost limit takes effect only when the core reads cancel_applied,
+// so the driver holds model calls from the moment it owes that record until it reads it back.
+// The loop does not feed new events while a model call runs; catchUp aborts the call if it
+// sees a cancel or close request in the meantime.
 func (s *session) apply(e core.Event) []core.Effect {
 	if s.d.cfg.Stepped != nil {
 		s.d.cfg.Stepped(s.id, s.state, e)
@@ -541,19 +542,22 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 	s.facts = s.facts.add(ev, s.planned)
 	switch ce.(type) {
 	case core.Reply, core.Checkpoint:
-		// The limit is judged after each reply and each compaction, on what the log records the
-		// turn spent. A resume does not judge it again: the cancel_applied the limit wrote
-		// replays its end.
-		t := s.facts.turn
-		if act && s.d.cfg.CostLimit > 0 && s.state.Phase == core.Running && s.state.Cancel == core.CancelNone &&
-			int64(t.Turn) == s.state.Turn && t.Usage.CostUSD >= s.d.cfg.CostLimit {
-			s.queue = append(s.queue, s.apply(core.LimitReached{Turn: s.state.Turn})...)
+		if act && s.turnAtCostLimit() {
+			s.step(core.LimitReached{Turn: s.state.Turn})
 		}
 	}
 	if cp, ok := ce.(core.Checkpoint); ok {
 		s.rebase(cp.CoversTo)
 	}
 	return nil
+}
+
+// turnAtCostLimit uses the recorded spend after a live reply or checkpoint, or after the whole
+// tail on resume. By then any recorded cancellation or end of the turn has already applied.
+func (s *session) turnAtCostLimit() bool {
+	t := s.facts.turn
+	return s.d.cfg.CostLimit > 0 && s.state.Phase == core.Running && s.state.Cancel == core.CancelNone &&
+		int64(t.Turn) == s.state.Turn && t.Usage.CostUSD >= s.d.cfg.CostLimit
 }
 
 // liveOwn says whether the loop hands ev to the live sink when it reads it back: an event this
