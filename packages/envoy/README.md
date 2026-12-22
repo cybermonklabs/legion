@@ -321,7 +321,8 @@ For a missing message at or after the oldest stored one, it asks GitHub about th
 The job also fetches a body marked truncated when it needs it.
 The deployment installs the job's views and result tables before the first run.
 The job checks the columns it uses at startup and writes the measured tip after the rows it covers, after every run that writes a row.
-A row counted after the newest kept tip was written by a run that stopped before it kept its tip, so the next run measures every stored pull request again.
+A run stamps its rows and its tip with one time, after every stored row and kept tip of the repository: its clock, or a millisecond after the newest stored one where its clock is not past it.
+So a row stamped after the newest kept tip was written by a run that stopped before it kept its tip, and the next run measures every stored pull request again.
 
 | Required setting | Value |
 | --- | --- |

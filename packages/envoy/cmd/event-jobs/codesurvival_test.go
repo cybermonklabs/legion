@@ -274,6 +274,84 @@ func TestCodeSurvivalMeasuresAgainAfterARunThatKeptNoTip(t *testing.T) {
 	}
 }
 
+// TestCodeSurvivalMeasuresAgainAfterAStoppedRunInTheSameMillisecond runs the stopped run of
+// TestCodeSurvivalMeasuresAgainAfterARunThatKeptNoTip half a millisecond after the run that kept
+// the tip, so the job's clock reads the same millisecond for both. The stopped run's row is stamped
+// a millisecond after the kept tip, and the next run, after the branch went back to the kept tip,
+// measures #1 again.
+func TestCodeSurvivalMeasuresAgainAfterAStoppedRunInTheSameMillisecond(t *testing.T) {
+	r := newSurvivalRemote(t, survivalRepo)
+	r.commit(at(-1), "base", map[string]string{"base.txt": lines("base", 1, 5)})
+	m1 := r.commit(at(1), "first", map[string]string{"f1.txt": lines("f1", 1, 10)})
+	r.push(m1)
+	store := &fakeCodeStore{t: t, listed: []listedRepository{listedAt(survivalT0)}, messages: []fakeBusMessage{
+		{repo: survivalRepo, published: at(1), pull: pullMessage{Number: 1, MergeCommit: m1, HeadRef: "feature/one", Author: "octocat", Title: "One"}},
+	}}
+	github := newFakeGitHub(t, "", [][]map[string]any{{}}, 1, nil)
+	runJob(t, survivalJobAt(t, store, r, github, at(40)))
+	measured := store.view()
+
+	late := r.commit(at(10), "late", map[string]string{"f1.txt": lines("f1", 3, 10)})
+	r.push(late)
+	store.refuse = "code_tips"
+	if err := survivalJobAt(t, store, r, github, at(40).Add(500*time.Microsecond)).run(context.Background()); err == nil {
+		t.Fatal("the run whose tip the store refused succeeded")
+	}
+	if row := store.view().lines[1]; row.LinesSurvived != 8 {
+		t.Fatalf("control: #1 after the refused run = %+v, want its row with 8 lines standing", row)
+	}
+	requireCountedAt(t, store, at(40).Add(time.Millisecond), 1)
+
+	store.refuse = ""
+	r.push(m1)
+	runJob(t, survivalJobAt(t, store, r, github, at(41)))
+	requireView(t, "after the branch went back to the kept tip", store.view(), measured)
+}
+
+// TestCodeSurvivalMeasuresAgainAfterAStoppedRunWhoseClockWentBack keeps a tip on day 60, after
+// #1's row of day 40, and then a run whose clock reads day 50, behind that tip but after #1's row,
+// measures #1 again after a late commit and stops before it keeps its tip. Its rows are stamped a
+// millisecond after the kept tip, and the next run, after the branch went back to the kept tip,
+// measures #1 again.
+func TestCodeSurvivalMeasuresAgainAfterAStoppedRunWhoseClockWentBack(t *testing.T) {
+	r := newSurvivalRemote(t, survivalRepo)
+	r.commit(at(-1), "base", map[string]string{"base.txt": lines("base", 1, 5)})
+	m1 := r.commit(at(1), "first", map[string]string{"f1.txt": lines("f1", 1, 10)})
+	m2 := r.commit(at(20), "second", map[string]string{"f2.txt": lines("f2", 1, 4)})
+	r.push(m2)
+	store := &fakeCodeStore{t: t, listed: []listedRepository{listedAt(survivalT0)}, messages: []fakeBusMessage{
+		{repo: survivalRepo, published: at(1), pull: pullMessage{Number: 1, MergeCommit: m1, HeadRef: "feature/one", Author: "octocat", Title: "One"}},
+		{repo: survivalRepo, published: at(20), pull: pullMessage{Number: 2, MergeCommit: m2, HeadRef: "feature/two", Author: "octocat", Title: "Two"}},
+	}}
+	github := newFakeGitHub(t, "", [][]map[string]any{{}}, 1, nil)
+	// Day 40: #1 alone is due. Day 60: #2 is, and the run keeps the same tip again.
+	runJob(t, survivalJobAt(t, store, r, github, at(40)))
+	runJob(t, survivalJobAt(t, store, r, github, at(60)))
+	requireCountedAt(t, store, at(40), 1)
+	requireCountedAt(t, store, at(60), 2)
+	if tips := store.tipsOf(survivalRepo); !slices.Equal(tips, []string{m2, m2}) {
+		t.Fatalf("control: tips = %v, want [%s %s]", tips, m2, m2)
+	}
+	measured := store.view()
+
+	late := r.commit(at(10), "late", map[string]string{"f1.txt": lines("f1", 3, 10)})
+	r.push(late)
+	store.refuse = "code_tips"
+	if err := survivalJobAt(t, store, r, github, at(50)).run(context.Background()); err == nil {
+		t.Fatal("the run whose tip the store refused succeeded")
+	}
+	if row := store.view().lines[1]; row.LinesSurvived != 8 {
+		t.Fatalf("control: #1 after the refused run = %+v, want its row with 8 lines standing", row)
+	}
+	requireCountedAt(t, store, at(60).Add(time.Millisecond), 1, 2)
+
+	store.refuse = ""
+	r.push(m2)
+	runJob(t, survivalJobAt(t, store, r, github, at(61)))
+	requireView(t, "after the branch went back to the kept tip", store.view(), measured)
+	requireCountedAt(t, store, at(61), 1, 2)
+}
+
 // TestCodeSurvivalMeasuresAgainWhenNoTipIsKept stores rows with no tip, as a run that stopped
 // between its code_lines and code_tips inserts leaves them, and then moves the branch.
 func TestCodeSurvivalMeasuresAgainWhenNoTipIsKept(t *testing.T) {

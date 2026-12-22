@@ -99,8 +99,10 @@ type storedPull struct {
 }
 
 // keptTip is the tip a run read, the start it measured from and when it read them. A run writes it
-// last, after every row it writes, so the stored rows counted at or before ReadMillis hold for that
-// tip under that start, and a row counted after it is a run's that stopped before it kept its tip.
+// last, after every row it writes, and stamps its rows and its tip alike (runStamp), each run of a
+// repository after every earlier one. So the stored rows counted at or before ReadMillis hold for
+// that tip under that start, and a row counted after it is a run's that stopped before it kept its
+// tip.
 type keptTip struct {
 	Tip         string `json:"tip"`
 	StartMillis int64  `json:"start_ms"`
@@ -333,7 +335,7 @@ func (j *codeSurvivalJob) measureRepository(ctx context.Context, repo codeReposi
 	}
 	changed := historyChanged(chain, index, kept, repo.start, stored)
 	candidates, needed := commitsToRead(chain, index, stored, answers, repo.start, now, changed)
-	countedAt := now.Format(millisLayout)
+	countedAt := runStamp(now, kept, stored).Format(millisLayout)
 	facts, asked, err := j.pullFacts(ctx, repo, chain, needed, stored, answers, countedAt)
 	if err != nil {
 		return err
@@ -519,6 +521,22 @@ func pullsToMeasure(chain []codesurvival.Commit, facts map[string]*pull, candida
 		}
 	}
 	return track, measured
+}
+
+// runStamp is the time a run of a repository counts its rows and reads its tip at: now, to the
+// millisecond, where that is after the newest stored row and the kept tip, and else a millisecond
+// after the newer of them, as where the clock went back or an earlier run stamped the same
+// millisecond. So the stamps of a repository's runs only grow, and a run's rows and its tip share
+// one: a row stamped after the kept tip is a later run's, not that tip's.
+func runStamp(now time.Time, kept keptTip, stored []storedPull) time.Time {
+	newest := kept.ReadMillis
+	for _, row := range stored {
+		newest = max(newest, row.CountedMillis)
+	}
+	if now.UnixMilli() > newest {
+		return now.Truncate(time.Millisecond)
+	}
+	return time.UnixMilli(newest + 1).UTC()
 }
 
 // historyChanged reports whether the stored rows may no longer hold for chain and start: they have
