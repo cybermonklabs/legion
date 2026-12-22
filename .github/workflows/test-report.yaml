@@ -110,8 +110,8 @@ jobs:
         if: steps.tailnet.outcome == 'success'
         shell: bash
         run: |
-          if ! suffix=$(tailscale status --json 2>/dev/null | jq -er '.MagicDNSSuffix | strings | select(length > 0)'); then
-            echo 'Tailscale status did not report MagicDNSSuffix.' >&2
+          if ! suffix=$(tailscale status --json 2>/dev/null | jq -er '.CurrentTailnet | select(.MagicDNSEnabled == true) | .MagicDNSSuffix | strings | select(length > 0)'); then
+            echo 'Tailscale status did not report an enabled MagicDNSSuffix.' >&2
             exit 1
           fi
           if [[ ! "$suffix" =~ ^[a-z0-9-]+(\.[a-z0-9-]+)+$ ]]; then
