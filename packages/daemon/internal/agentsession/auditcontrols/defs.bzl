@@ -1,6 +1,8 @@
 """Route rebuilt end-to-end controls nightly and their compile checks through ordinary CI."""
 
 load("//bazel:controls.bzl", "control_inventory_test", "data_control_test", "go_control_run_test", "go_control_test")
+load("//bazel/tools:defs.bzl", "image_attributes")
+load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")
 
 _HARNESS = "//packages/daemon/internal/agentsession/"
 _LEGION = "//packages/daemon/cmd/legion"
@@ -13,14 +15,37 @@ _E2E_ENV = {
     "LEGION_HARNESS_E2E_TOOLWRAP": "$(rlocationpath %s)" % _LEGION_TOOLWRAP,
 }
 
+def _credential_attrs(env, guest, tags = [], **kwargs):
+    # The mutated service wrapper already owns and loads the same declared image.
+    image = image_attributes(CREDENTIAL_IMAGES)
+    return dict(
+        env = env | CREDENTIAL_ENV | {"LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath %s)" % guest},
+        env_inherit = image.env_inherit,
+        services = ["postgres"],
+        tags = tags + ["requires-docker"] + image.tags,
+        **kwargs
+    )
+
 _TESTS = {
     "agentdef": struct(label = _HARNESS + "agentdef:agentdef_test", attrs = {}),
     "driver": struct(label = _HARNESS + "driver:driver_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
     "e2e": struct(label = _HARNESS + "e2e:e2e_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
     "e2e_memory": struct(label = _HARNESS + "e2e:e2e_memory_test", attrs = {"deadline": 2400, "services": ["postgres"], "tags": ["exclusive", "x86_64"], "env": _E2E_ENV}),
     "e2e_steps": struct(label = _HARNESS + "e2e:e2e_steps_test", attrs = {"deadline": 2700, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
-    "e2e_tooluser": struct(label = _HARNESS + "e2e:e2e_tooluser_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["no-sandbox", "x86_64"], "env": _E2E_ENV}),
-    "executor": struct(label = _HARNESS + "executor:executor_test", attrs = {"services": ["postgres"], "tags": ["no-sandbox"], "env": _TOOLWRAP_ENV}),
+    "e2e_tooluser": struct(
+        label = _HARNESS + "e2e:e2e_tooluser_test",
+        attrs = _credential_attrs(
+            _E2E_ENV | {"LEGION_HARNESS_CREDENTIAL_FIXTURES": "$(rlocationpath :testdata/credential-fixtures.json)"},
+            ":e2e_credential_guest",
+            deadline = 900,
+            tags = ["x86_64"],
+        ),
+    ),
+    "executor": struct(
+        label = _HARNESS + "executor:executor_test",
+        attrs = _credential_attrs(_TOOLWRAP_ENV, ":executor_credential_guest"),
+    ),
+    "executor_core": struct(label = _HARNESS + "executor:executor_core_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
     "filetool": struct(label = _HARNESS + "filetool:filetool_test", attrs = {}),
     "gateway": struct(label = _HARNESS + "gateway:gateway_test", attrs = {"services": ["postgres"]}),
     "leancopy": struct(label = "//packages/daemon/internal/core/agentsession/leancopy:leancopy_test", attrs = {}),

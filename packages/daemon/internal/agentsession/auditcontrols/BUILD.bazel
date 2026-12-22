@@ -180,7 +180,7 @@ _CORE = "//packages/daemon/internal/core/agentsession"
         (
             "stop-lost-group-by-remembered-id",
             _HARNESS + "executor",
-            "executor",
+            "executor_core",
             "TestNoStopAfterRecordLoss",
             "a group without a record was stopped",
         ),
