@@ -16,7 +16,9 @@ import {
   libraryPaths,
   programs,
   repoRoot,
+  report,
   repository,
+  rows,
   runDriver,
   runMs,
   stubs,
@@ -131,6 +133,8 @@ interface WholeRun {
     scripts: { path: string; blob: string; hash_of_the_file_that_ran: unknown }[];
     row_selection: string;
     regressions: unknown[] | null;
+    check_run: boolean;
+    not_a_check_run_because: string[];
   };
   manifests: {
     spec: {
@@ -148,13 +152,19 @@ interface WholeRun {
  *  holds, and seals them under the key the manifest gives it; and every Job reads as Complete.
  *  The first create also runs `onCreate` in bash, and a stand-in bun runs `onInstall` in bash
  *  before it installs, each as one working in the checkout could while the driver runs; `args` go
- *  to the driver after the inputs every run takes. */
+ *  to the driver after the inputs every run takes; and every Job that runs the row `failing` fails
+ *  it. */
 function wholeRun(
   repo: string,
   work: string,
   head: string,
   mergeBase: string,
-  options: { onCreate?: string; onInstall?: string; args?: readonly string[] } = {}
+  options: {
+    onCreate?: string;
+    onInstall?: string;
+    args?: readonly string[];
+    failing?: string;
+  } = {}
 ): WholeRun {
   const blobOf = (path: string) => git(repo, "rev-parse", `${head}:${path}`);
   for (const shard of bothSides()) {
@@ -172,6 +182,15 @@ function wholeRun(
           ? { "base-cloned-commit": `${mergeBase}\n`, "base-build-commit": `${mergeBase}\n` }
           : {}),
         "script-hashes": ran.map((path) => `${path} ${blobOf(path)} ${blobOf(path)}\n`).join(""),
+        ...(options.failing === undefined
+          ? {}
+          : {
+              "collect-report.json": JSON.stringify(
+                report(shard.ran, (title) =>
+                  title === options.failing ? "unexpected" : "expected"
+                )
+              ),
+            }),
       },
     });
   }
@@ -396,6 +415,24 @@ test("a run of every row hands each Job no --grep, and passes where no row passe
   expect(result.summary?.regressions).toEqual([]);
 });
 
+test("a run of every row is no check run, and reads as c-ordinary's, though a row of the check's fails on both sides", () => {
+  const repo = moduleScratch("whole-run-all-rows-check");
+  const [mergeBase, head] = driverRepository(repo);
+  const failing = rows(100, 1)[0] as string;
+  const result = wholeRun(repo, moduleScratch("whole-run-all-rows-check-work"), head, mergeBase, {
+    args: ["--rows", "all"],
+    failing,
+  });
+  const reason = "not c-structural's run: --rows all judges each row against the merge base";
+  expect(result.summary?.check_run).toBe(false);
+  expect(result.summary?.not_a_check_run_because).toEqual([reason]);
+  expect(result.summary?.row_selection).toBe("all");
+  expect(result.summary?.regressions).toEqual([]);
+  expect(result.out).toContain(`pass (${reason}; regressions: 0)`);
+  expect(result.out).not.toContain("(a check run)");
+  expect(result.code).toBe(0);
+});
+
 test("the driver refuses a run of every row on one side, which has no merge base's rows to judge against", () => {
   const repo = moduleScratch("driver-all-rows-side");
   const [mergeBase, head] = driverRepository(repo);
@@ -556,4 +593,34 @@ test("a rewrite in place of the production script while its driver runs changes 
   expect(readFileSync(self, "utf8")).toContain("exit 7 # rewritten!");
   expect(result.record.verdict).toBe("pass");
   expect(result.code).toBe(0);
+});
+
+test("c-production refuses a TMPDIR inside its checkout, where its checkout of the serving commit and the driver's worktree would be taken into a commit", () => {
+  const fixture = servingRepository(scratch("production-repository"));
+  const work = scratch("production-tmpdir");
+  const inside = join(fixture.repo, "tmp");
+  mkdirSync(inside);
+  const result = Bun.spawnSync(
+    [
+      "bash",
+      join(fixture.repo, "scripts", "e2e", "structural-witness-production.sh"),
+      ...["--health-url", "https://dispatch.internal.example/healthz", "--merge", fixture.merge],
+      ...["--base", fixture.mergeBase, "--out", join(work, "out")],
+    ],
+    {
+      env: {
+        PATH: `${stubs(work, { curl: "exit 7" })}:${process.env.PATH ?? ""}`,
+        HOME: work,
+        TMPDIR: inside,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: runMs,
+    }
+  );
+  expect(result.stderr.toString()).toContain(
+    `TMPDIR ${inside} is inside the checkout ${fixture.repo}`
+  );
+  expect(result.exitCode).toBe(2);
+  expect(readdirSync(inside)).toEqual([]);
 });

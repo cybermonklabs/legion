@@ -155,7 +155,7 @@ test("a check run's Job that read a cache object unpinned could not run; a conte
   );
   expect(unpinned.code).toBe(2);
   expect(reasonsOf(unpinned, "base-1-1")).toContain(
-    `in a check run the Job used cache objects neither content-checked nor read at their pin: ${object}`
+    `in a run that reads pinned objects alone the Job used cache objects neither content-checked nor read at their pin: ${object}`
   );
   const checked = judge(
     scratch("cache-checked"),
@@ -374,4 +374,74 @@ test("a run of every row lists no row that fails on both sides, and passes", () 
   expect(result.summary.regressions).toEqual([]);
   expect(result.summary.verdict).toBe("pass");
   expect(result.code).toBe(0);
+});
+
+/** `shards` with each base-side title as the merge base's run names it, the row's own title then
+ *  ` [main: <class>]` (witnessTitle in packages/dispatch/e2e/witness/expectations.ts). */
+const withMainClass = (shards: Shard[]): Shard[] =>
+  shards.map((shard) => {
+    if (shard.side !== "base") return shard;
+    const named = (titles: readonly string[]) =>
+      titles.map((title) => `${title} [main: preserved]`);
+    return {
+      ...shard,
+      listed: named(shard.listed),
+      given: named(shard.given),
+      ran: named(shard.ran),
+    };
+  });
+
+test("a run of every row matches the merge base's titles, which name their class, with the head's, and lists a row that fails at the head", () => {
+  const result = judge(
+    scratch("all-rows-titles"),
+    changing(withMainClass(bothSides()), "head-1-1", {
+      files: { "collect-report.json": firstFails },
+    }),
+    { rows: "all" }
+  );
+  expect(result.out).toContain(
+    `  regression: 1 process(es): ${firstTitle} passes at the merge base and is unexpected at the head`
+  );
+  expect(result.summary.regressions).toEqual([
+    { processes: 1, title: firstTitle, head: "unexpected" },
+  ]);
+  expect(result.summary.unmatched).toEqual([]);
+  expect(result.summary.verdict).toBe("fail");
+  expect(result.code).toBe(1);
+});
+
+test("a run of every row could not run where a row of the merge base has no row of its title at the head", () => {
+  const baseRows = [rows(100, 1)[0] as string, "witness K-case-999 a-first"];
+  const result = judge(
+    scratch("all-rows-unmatched"),
+    bothSides().map((shard) =>
+      shard.side === "base" && shard.processes === 1
+        ? { ...shard, listed: baseRows, given: baseRows, ran: baseRows }
+        : shard
+    ),
+    { rows: "all" }
+  );
+  const title = "concurrent-witness.e2e.ts › witness K-case-999 a-first";
+  expect(result.out).toContain(
+    `  unmatched row: 1 process(es): ${title} is expected at the merge base, and the head has no row of that title`
+  );
+  expect(result.summary.unmatched).toEqual([{ processes: 1, title, base: "expected" }]);
+  expect(result.summary.regressions).toEqual([]);
+  expect(result.summary.verdict).toBe("could not run");
+  expect(result.code).toBe(2);
+});
+
+test("a run of every row, though no check run, could not run where a Job read a cache object unpinned", () => {
+  const object = "prefix/bun-cache-0123456789abcdef.tar.zst";
+  const result = judge(
+    scratch("all-rows-cache"),
+    changing(bothSides(), "base-1-1", {
+      files: { "cache-objects": `unpinned ${object} 7 ${"a".repeat(64)}\n` },
+    }),
+    { rows: "all" }
+  );
+  expect(reasonsOf(result, "base-1-1")).toContain(
+    `in a run that reads pinned objects alone the Job used cache objects neither content-checked nor read at their pin: ${object}`
+  );
+  expect(result.code).toBe(2);
 });

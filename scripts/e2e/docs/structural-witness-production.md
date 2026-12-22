@@ -75,6 +75,7 @@ A driver that wrote no `summary.json` proves nothing either, whatever it exited,
 
 It needs `curl`, `jq` and `git` that reaches GitHub.
 It needs the script run unchanged from a checkout of this repository whose file is the serving commit's, and everything the driver needs, whose inputs it passes through, among them `bun` at the serving commit's `.bun-version`, which reaches the npm registry for the driver's install.
+It refuses a `TMPDIR` inside that checkout, as it refuses an `--out` there: its own directory holds its checkout of the serving commit, and the driver makes its worktree and its install under the same `TMPDIR`.
 It starts the driver's Jobs, 18 gVisor Jobs by default, each up to three hours, and nothing of its own.
 Like the driver, it runs for as long as the slowest Job, so a role runs it detached, and stops it by signalling its process group, which the driver's clean-up trap also hears.
 Like the driver, everything in it after its header is one group, which bash reads whole before it runs any of it: bash reads the later commands of a script file only as it reaches them, so without the group a rewrite of the file in place while its driver runs would change the checks it runs after the driver, though its blob was held at its start.
@@ -106,7 +107,7 @@ Like the driver, everything in it after its header is one group, which bash read
 
 - 1: the driver exited 1 in a check run, or its `summary.json` names another commit or other driver bytes.
 
-- 2: the check could not run, and nothing is proved either way: a usage error, `--grep`, `--rows`, `--cache`, `--cache-pin` or a `--sides` other than `head,base`, the file not committed at its checkout's HEAD or changed, a health read that failed or named no commit, a failed fetch, a merge commit or a serving commit not on the default branch, a merge base that is not an ancestor of the merge commit or that holds it, the file not the serving commit's blob, a driver that wrote no `summary.json`, whatever it exited, a `summary.json` that does not say `check_run` true, or the driver's own 2.
+- 2: the check could not run, and nothing is proved either way: a usage error, `--grep`, `--rows`, `--cache`, `--cache-pin` or a `--sides` other than `head,base`, the file not committed at its checkout's HEAD or changed, a `TMPDIR` inside that checkout, a health read that failed or named no commit, a failed fetch, a merge commit or a serving commit not on the default branch, a merge base that is not an ancestor of the merge commit or that holds it, the file not the serving commit's blob, a driver that wrote no `summary.json`, whatever it exited, a `summary.json` that does not say `check_run` true, or the driver's own 2.
 
 - 3: the driver's 3: a Job reached no verdict before its deadline, a step's time budget or its harness's wait to start ran out.
 

@@ -63,27 +63,28 @@ export const checkoutPaths = between(driver, "\ncheckout_paths=(", ")\n")
   .split(/\s+/)
   .filter(Boolean);
 
-/**
- * What each Job's script runs before its first step, as the driver writes it: the libraries its
- * job_libraries names, in its order, then the heredoc IN_JOB_SCRIPT up to its cache code, which
- * defines every step function, with the Job's /work moved to `$SWJ_TEST_W`. The results upload is
- * a no-op.
- */
-const prelude = (() => {
-  const inJob = between(
-    between(driver, "<< 'IN_JOB_SCRIPT' || true\n", "\nIN_JOB_SCRIPT\n"),
-    "",
-    '[ -z "$SWJ_CACHE_BUCKET" ] || mkdir -p "$CACHE"'
-  );
+/** Each Job's script as the driver writes it: the libraries its job_libraries names, in its order,
+ *  then the heredoc IN_JOB_SCRIPT, with the Job's /work moved to `$SWJ_TEST_W`. */
+export const jobScript = (() => {
+  const inJob = between(driver, "<< 'IN_JOB_SCRIPT' || true\n", "\nIN_JOB_SCRIPT\n");
   if (!inJob.includes("\nW=/work\n"))
     throw new Error(`${driverPath}'s in-Job script sets no W=/work`);
   const libraries = libraryPaths.map((path) => readFileSync(join(repoRoot, path), "utf8"));
-  return [
-    ...libraries,
-    inJob.replace("\nW=/work\n", "\nW=$SWJ_TEST_W\n"),
-    "structural_witness_upload() { :; }\n",
-  ].join("\n");
+  return [...libraries, inJob.replace("\nW=/work\n", "\nW=$SWJ_TEST_W\n")].join("\n");
 })();
+
+/**
+ * What each Job's script runs before its first step: `jobScript` up to its cache code, which
+ * defines every step function, outside the group its body is, so that a step can run after it.
+ * The results upload is a no-op.
+ */
+const prelude = [
+  between(jobScript, "", '[ -z "$SWJ_CACHE_BUCKET" ] || mkdir -p "$CACHE"').replace(
+    "\n{\nset -uo pipefail\n",
+    "\nset -uo pipefail\n"
+  ),
+  "structural_witness_upload() { :; }\n",
+].join("\n");
 
 /** The driver's own line that `pattern` matches. */
 export function driverLine(pattern: RegExp): string {
@@ -107,34 +108,36 @@ interface Run {
 /** The key the driver gives the Job that `run` runs as, head-1-1, for its seal. */
 export const sealKey = "5e".repeat(32);
 
-/** `body` after the prelude in a Job's shell over `work`, with `stub` first on PATH, and `env`
- *  over the environment the driver gives the Job of head-1-1. */
-export function run(
+/** The environment the driver gives the Job of head-1-1, over `work`, with `stub` first on PATH. */
+const jobEnv = (work: string, stub: string) => ({
+  PATH: `${stub}:${process.env.PATH ?? ""}`,
+  SWJ_TEST_W: work,
+  SWJ_REPOSITORY_URL: "https://github.com/o/r.git",
+  SWJ_COMMIT: "c".repeat(40),
+  SWJ_BASE: "b".repeat(40),
+  SWJ_SIDE: "head",
+  SWJ_PROCESSES: "1",
+  SWJ_SHARD: "1",
+  SWJ_SHARDS: "1",
+  SWJ_GREP: "",
+  SWJ_BUCKET: "bucket",
+  SWJ_OBJECT: "prefix/run/head-1-1/results.tgz",
+  SWJ_DEADLINE: "10800",
+  SWJ_SEAL_KEY: sealKey,
+  SWJ_CHECKOUT_PATHS: checkoutPaths.join(" "),
+});
+
+/** `argv` as the Job of head-1-1 over `work`, with `stub` first on PATH and `env` over its
+ *  environment. */
+function runAsJob(
   work: string,
   stub: string,
-  body: string,
-  env: Readonly<Record<string, string>> = {}
+  argv: string[],
+  env: Readonly<Record<string, string>>
 ): Run {
   const started = performance.now();
-  const result = Bun.spawnSync(["bash", "-c", `${prelude}\n${body}`], {
-    env: {
-      PATH: `${stub}:${process.env.PATH ?? ""}`,
-      SWJ_TEST_W: work,
-      SWJ_REPOSITORY_URL: "https://github.com/o/r.git",
-      SWJ_COMMIT: "c".repeat(40),
-      SWJ_BASE: "b".repeat(40),
-      SWJ_SIDE: "head",
-      SWJ_PROCESSES: "1",
-      SWJ_SHARD: "1",
-      SWJ_SHARDS: "1",
-      SWJ_GREP: "",
-      SWJ_BUCKET: "bucket",
-      SWJ_OBJECT: "prefix/run/head-1-1/results.tgz",
-      SWJ_DEADLINE: "10800",
-      SWJ_SEAL_KEY: sealKey,
-      SWJ_CHECKOUT_PATHS: checkoutPaths.join(" "),
-      ...env,
-    },
+  const result = Bun.spawnSync(argv, {
+    env: { ...jobEnv(work, stub), ...env },
     stdout: "pipe",
     stderr: "pipe",
     timeout: runMs,
@@ -147,6 +150,24 @@ export function run(
     },
     seconds: (performance.now() - started) / 1000,
   };
+}
+
+/** `body` after the prelude in a Job's shell over `work`, with `stub` first on PATH, and `env`
+ *  over the environment the driver gives the Job of head-1-1. */
+export function run(
+  work: string,
+  stub: string,
+  body: string,
+  env: Readonly<Record<string, string>> = {}
+): Run {
+  return runAsJob(work, stub, ["bash", "-c", `${prelude}\n${body}`], env);
+}
+
+/** `jobScript` whole, as the Job runs it: written to `work`/job.sh and run from that file, as the
+ *  Job of head-1-1 with `stub` first on PATH. */
+export function runJobScript(work: string, stub: string): Run {
+  writeFileSync(join(work, "job.sh"), jobScript);
+  return runAsJob(work, stub, ["bash", join(work, "job.sh")], {});
 }
 
 /** A directory of stand-ins, each `name` a shell script of `text`. */
@@ -219,6 +240,7 @@ interface Verdict {
     comparisons: { processes: number; exit: number | null; reason?: string }[];
     jobs: { part: string; verdict: string; reasons: string[]; results_generation: string | null }[];
     regressions?: { processes: number; title: string; head: string }[] | null;
+    unmatched?: { processes: number; title: string; base: string }[] | null;
   };
 }
 
@@ -355,7 +377,7 @@ function bucketIn(work: string): Bucket {
 export const firstGeneration = 1_734_000_000_000_000;
 
 /** A shell single-quoted word of `text`. */
-const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
+export const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
 
 /** The driver's judging of a run of `shards`, each of which sealed its results, with `grep` where
  *  the run had --grep, `rows` "all" where it had --rows all, `answer` as what compare-controls.ts
@@ -412,8 +434,15 @@ export const judging =
       "bucket=bucket results_prefix=prefix run_id=run queue_wait=10800",
       `grep_rows=${quoted(grep ?? "")}`,
       `grep_given=${grep === undefined ? 0 : 1}`,
-      `check_run=${grep === undefined && sides.length === 2}`,
-      `not_check_run=(${grep === undefined ? "" : quoted(`--grep ${grep} narrowed the rows: a smoke run`)})`,
+      `check_run=${grep === undefined && sides.length === 2 && options.rows === undefined}`,
+      `not_check_run=(${[
+        ...(grep === undefined ? [] : [`--grep ${grep} narrowed the rows: a smoke run`]),
+        ...(options.rows === undefined
+          ? []
+          : ["not c-structural's run: --rows all judges each row against the merge base"]),
+      ]
+        .map(quoted)
+        .join(" ")})`,
       `run_head=${sides.includes("head") ? 1 : 0}`,
       `run_base=${sides.includes("base") ? 1 : 0}`,
       `sides=${sides.join(",")}`,
@@ -422,7 +451,7 @@ export const judging =
       `mkdir -p "$work"`,
       `compare_script=${quoted(compare)}`,
       `job_script_sha256=${scriptSha}`,
-      `cache='' cache_pins_json='{}' cache_read_unpinned=0`,
+      `cache='' cache_pins_json='{}' cache_read_unpinned=${grep === undefined && sides.length === 2 ? 0 : 1}`,
       `repository=o/r driver_path=scripts/e2e/structural-witness-job.sh driver_commit=${commit}`,
       `driver_blob=${blob} driver_hash=${blob} compare_blob=${blob} compare_hash=${blob}`,
       `job_libraries_json='[]' job_files_json='[]' base_from=--base image=example/image@sha256:${"0".repeat(64)}`,

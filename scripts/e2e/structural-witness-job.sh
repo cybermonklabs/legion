@@ -68,9 +68,16 @@
 # lists each row that the merge base's Jobs passed (Playwright's status expected) and the head's did
 # not, prints a line `  regression: <processes> process(es): <title> passes at the merge base and
 # is <status> at the head` for each and then `  regressions: <count>`, records them in summary.json
-# as regressions, and fails the run on any. A row that fails on both sides is no finding. The
-# controls, the row coverage, the comparisons and every other guard hold as in a run of the check's
-# rows. It takes both sides.
+# as regressions, and fails the run on any. A row that fails on both sides is no finding. The two
+# sides' rows match on the title without the ` [main: <class>]` that the merge base's run adds to
+# each; a row of the merge base that matches no row of the head is printed as `  unmatched row:
+# <processes> process(es): <title> is <status> at the merge base, and the head has no row of that
+# title`, then `  unmatched rows: <count>`, recorded in summary.json as unmatched, and makes the
+# run one that could not run. The controls, the row coverage, the comparisons and every other guard
+# hold as in a run of the check's rows, and it reads pinned cache objects alone as a check run does,
+# but it is no check run: it holds no row to its expectation, so c-structural counts none. Its
+# verdict line reads `<verdict> (not c-structural's run: --rows all judges each row against the
+# merge base; regressions: <count>)`. It takes both sides.
 #
 # Every result depends on this file's bytes, so it runs only from a checkout of the commit it
 # builds: it refuses to run, a dry run too, when its checkout's HEAD is not --commit, when the file
@@ -171,7 +178,7 @@
 #   --cache gs://<bucket>/<prefix>  the shared dependency cache the Jobs read and write, with their
 #                                   pods' own Google identity; unset by default, where every Job
 #                                   fetches its dependencies from the network. "The cache" below
-#                                   says what it holds and which of its objects a check run reads.
+#                                   says what it holds and which of its objects each run reads.
 #   --cache-pin <object>=<generation>:<sha256>
 #                                   repeatable, with --cache: a bun-cache-<16 hex>.tar.zst or
 #                                   playwright-chromium-<version>.tar.zst object the Jobs read only
@@ -198,7 +205,8 @@
 #   --sides <side>[,<side>]         head, base or both (default head,base).
 #   --rows all                      runs every row of both witness files, not the check's rows
 #                                   alone, for c-ordinary; the run fails on a row that passes at
-#                                   the merge base and fails at the head ("Every row" below).
+#                                   the merge base and fails at the head, and is no check run
+#                                   ("Every row" below).
 #   --grep <regex>                  narrows the selected rows of a smoke run; the controls run
 #                                   whole. summary.json records it and says that such a run is no
 #                                   check run.
@@ -247,24 +255,24 @@
 # object, so a Job uses a checkout object, in any run, only once its content is checked: it holds
 # the commit, files and directories alone and no file of more than one link, git fsck --full
 # --strict finds every object it holds sound and the commit's tree whole, and the checkout is made
-# from hard links to those objects alone, with no fetch from GitHub. A check run uses a bun-cache
-# or playwright-chromium object only where --cache-pin names it: the Job reads the pinned
-# generation alone and checks its sha256, and reads no unpinned one, so it fetches that dependency
-# from npm or Playwright instead. A run that is no check run reads unpinned objects too, and a Job
-# that used one writes no object from then on. So a pin's sha256 comes only from a Job's or a
-# session's own build from upstream, by its own install or download, never from reading an object
-# already in the cache; the driver cannot tell where a pin came from, so summary.json records every
-# pin. An object over 2 GiB, one that holds no member, or one whose members hold over 6 GiB, by
-# the sizes tar lists or by the bytes tar writes when it extracts them to a pipe that counts them,
-# is rejected before it is unpacked; so is a checkout object whose files hold over 6 GiB or whose
-# objects inflate to over 6 GiB. Each command a cache step runs on an object, its files or bun.lock
-# ends after 300 seconds, and the object is then rejected. The installers still run after a
-# restore, fetching only what it lacks. A cache step that fails to read, write or unpack an object,
-# or rejects one, still passes, and the Job fetches from the network. The prefix should be one
-# whose objects expire, since each commit adds a checkout object; a Job writes an expired object
-# again. Each Job's verdict.json, and summary.json for the run, name every object a Job used,
-# wrote or rejected: its path, its generation and sha256, and whether it was pinned,
-# content-checked, unpinned, written or rejected.
+# from hard links to those objects alone, with no fetch from GitHub. A run of both sides without
+# --grep, a check run or a run of every row, uses a bun-cache or playwright-chromium object only
+# where --cache-pin names it: the Job reads the pinned generation alone and checks its sha256, and
+# reads no unpinned one, so it fetches that dependency from npm or Playwright instead. Any other run
+# reads unpinned objects too, and a Job that used one writes no object from then on. So a pin's
+# sha256 comes only from a Job's or a session's own build from upstream, by its own install or
+# download, never from reading an object already in the cache; the driver cannot tell where a pin
+# came from, so summary.json records every pin. An object over 2 GiB, one that holds no member, or
+# one whose members hold over 6 GiB, by the sizes tar lists or by the bytes tar writes when it
+# extracts them to a pipe that counts them, is rejected before it is unpacked; so is a checkout
+# object whose files hold over 6 GiB or whose objects inflate to over 6 GiB. Each command a cache
+# step runs on an object, its files or bun.lock ends after 300 seconds, and the object is then
+# rejected. The installers still run after a restore, fetching only what it lacks. A cache step
+# that fails to read, write or unpack an object, or rejects one, still passes, and the Job fetches
+# from the network. The prefix should be one whose objects expire, since each commit adds a
+# checkout object; a Job writes an expired object again. Each Job's verdict.json, and summary.json
+# for the run, name every object a Job used, wrote or rejected: its path, its generation and
+# sha256, and whether it was pinned, content-checked, unpinned, written or rejected.
 #
 # What --out holds once the run ends: manifests/<part>.json, each Job's manifest as created;
 # jobs/<part>/, its results.sig and the generation of its results.tgz that the seal names, and
@@ -281,8 +289,9 @@
 # skips it may not make, the controls' verdicts, the rows of each side and process count, each
 # comparison's output and exit status, why a row count or a comparison falls short or a comparison
 # did not run, the row selection (row_selection, all where --rows all) and, where --rows all, each
-# row that passed at the merge base and failed at the head (regressions), the grep, the cache, and
-# the start and end times.
+# row that passed at the merge base and failed at the head (regressions) and each row of the merge
+# base that matches no row of the head (unmatched), the grep, the cache, and the start and end
+# times.
 #
 # Needs: a kubeconfig (--kubeconfig) whose identity may create, read and delete Jobs in the
 # namespace (--namespace); kubectl, jq, git that reaches GitHub, gcloud with read access to the
@@ -304,13 +313,15 @@
 # Exit statuses:
 #
 #   0  every control passed and skipped nothing in every Job, every row passed in every Job (where
-#      --rows all, every row that passed at the merge base passed at the head) and
+#      --rows all, every row that passed at the merge base passed at the head, and every row of the
+#      merge base matched one of the head) and
 #      none skipped but, on the base side, exactly the report rows its listing holds, every Job kept
 #      its witness records, every shard's record is the commit and script this driver named, the
 #      shards together ran every row each file lists, and compare-controls.ts exited 0 for each
-#      process count. summary.json says whether the run is a check run: one with --grep, or with
-#      one side alone, is not, and structural-witness-production.sh refuses both. A check run with
-#      --cache uses content-checked checkout objects and pinned bun and Chromium objects alone.
+#      process count. summary.json says whether the run is a check run: one with --grep, with one
+#      side alone or with --rows all is not, and structural-witness-production.sh refuses each. A
+#      run of both sides without --grep, with --cache, uses content-checked checkout objects and
+#      pinned bun and Chromium objects alone.
 #   1  the Jobs ran and a row, a control or a comparison failed, a control skipped, a row skipped
 #      that its Job may not skip or a report row ran on the base side, or a Job's record names
 #      another commit or script than this driver's, or a file of its checkout that it ran differs
@@ -334,14 +345,16 @@
 #      other than a wait that ran out, a Job whose listing of its rows or of its shard failed, a Job
 #      that could not keep its witness records, a base-side Job that listed no rows, a shard whose
 #      rows finished other than the rows Playwright's listing of its shard gives it, shards whose
-#      listings of their shards do not hold the file's rows, a check run's Job whose record names a
-#      cache object it used neither content-checked nor at its pin, missing results, or results
-#      whose seal is missing or does not verify under the Job's key, or whose sealed generation
-#      could not be read, differs from the sha256 its seal names or holds a member that is neither a
-#      file nor a directory, whatever the Job's deadline: none of a Job's own records can be read
-#      without its seal, so a Job stopped at its deadline before it sealed its results is a 2, not a
-#      3; or shards that together did not run every row or a comparison without every shard's
-#      records, for a cause other than a Job that reached no verdict. Nothing is proved either way.
+#      listings of their shards do not hold the file's rows, a Job of a check run or of a run of
+#      every row whose record names a cache object it used neither content-checked nor at its pin,
+#      missing results, or results whose seal is missing or does not verify under the Job's key, or
+#      whose sealed generation could not be read, differs from the sha256 its seal names or holds a
+#      member that is neither a file nor a directory, whatever the Job's deadline: none of a Job's
+#      own records can be read without its seal, so a Job stopped at its deadline before it sealed
+#      its results is a 2, not a 3; or shards that together did not run every row or a comparison
+#      without every shard's records, for a cause other than a Job that reached no verdict; or,
+#      where --rows all, a row of the merge base that matches no row of the head. Nothing is proved
+#      either way.
 #   3  a Job reached no verdict, as its sealed results say: its controls or its rows had not
 #      finished by its deadline, one of its steps reached its time budget, or the harness of its
 #      controls or rows did not start within its own wait, so their report ran no test and holds
@@ -434,7 +447,8 @@ usage: scripts/e2e/structural-witness-job.sh --commit <40 hex> [--base <40 hex>]
          [--label <key=value>]… [--annotation <key=value>]… [--managed-by <controller>]
          [--runtime-class <name>] [--cpu <quantity>] [--cpu-limit <quantity>]
          [--memory <quantity>] [--deadline <seconds>] [--queue-wait <seconds>]
-         [--shards-one <n>] [--shards-two <n>] [--sides head,base] [--grep <regex>] [--dry-run]
+         [--shards-one <n>] [--shards-two <n>] [--sides head,base] [--rows all] [--grep <regex>]
+         [--dry-run]
 
   --commit         the commit to build and run, this checkout's HEAD; both sides run its witness
                    harness.
@@ -448,7 +462,8 @@ usage: scripts/e2e/structural-witness-job.sh --commit <40 hex> [--base <40 hex>]
   --out            where the results and summary.json go: absent or empty, outside this checkout.
   --cache          gs://<bucket>/<prefix>, the shared dependency cache the Jobs read and write.
   --cache-pin      a bun-cache or playwright-chromium object of the cache, read only at that
-                   generation and only with that sha256; repeatable. A check run reads no other.
+                   generation and only with that sha256; repeatable. A check run, or a run of
+                   every row, reads no other.
   --label          a label on each Job and on its pod template; repeatable.
   --annotation     an annotation on each Job and on its pod template; repeatable.
   --managed-by     spec.managedBy of each Job, as a MultiKueue manager requires.
@@ -463,7 +478,7 @@ usage: scripts/e2e/structural-witness-job.sh --commit <40 hex> [--base <40 hex>]
   --shards-two     Jobs for each side's two-process file (default 6).
   --sides          head, base or head,base (default head,base).
   --rows all       runs every row of both witness files; the run fails on a row that passes at
-                   the merge base and fails at the head.
+                   the merge base and fails at the head, and is no check run.
   --grep           narrows the selected rows of a smoke run, which is no check run.
   --dry-run        render every manifest, validate each with a server-side dry run, create
                    nothing, and exit.
@@ -904,7 +919,10 @@ IFS= read -r -d '' job_script << 'IN_JOB_SCRIPT' || true
 # records the hash of each file of its checkout that it runs, runs the observer and store-gate
 # controls, then its shard of the rows, and uploads its statuses, logs, Playwright reports and
 # witness records to the results object the driver names, after every step; it seals the last of
-# those uploads with results.sig.
+# those uploads with results.sig. The rest of the script is one group, which bash reads whole
+# before it runs any of it, so that a step that rewrote /work/job.sh in place would change none of
+# the steps after it.
+{
 set -uo pipefail
 : "${SWJ_REPOSITORY_URL:?}" "${SWJ_COMMIT:?}" "${SWJ_BASE:?}" "${SWJ_SIDE:?}" "${SWJ_PROCESSES:?}"
 : "${SWJ_SHARD:?}" "${SWJ_SHARDS:?}" "${SWJ_GREP?}" "${SWJ_BUCKET:?}" "${SWJ_OBJECT:?}" "${SWJ_DEADLINE:?}"
@@ -1479,6 +1497,7 @@ if [ "$collect_records" -ne 0 ]; then
   exit 2
 fi
 exit 0
+}
 IN_JOB_SCRIPT
 
 # The Job's command: the launcher writes the text it is handed to /work/job.sh and runs that file,
@@ -1641,11 +1660,17 @@ if [ $((run_head + run_base)) -ne 2 ]; then
   check_run=false
   not_check_run+=("only the $sides side ran, so no control was compared with the other side")
 fi
-# Every build account can replace a cache object, so a check run reads a bun or Chromium object
-# only where --cache-pin names its generation and sha256; each Job checks every checkout object's
-# content, in any run.
+# Every build account can replace a cache object, so a run of both sides with no --grep, a check
+# run or a run of every row, reads a bun or Chromium object only where --cache-pin names its
+# generation and sha256; each Job checks every checkout object's content, in any run.
 cache_read_unpinned=0
 [ "$check_run" = true ] || cache_read_unpinned=1
+# A run of every row holds no row of the check to its expectation, only to the merge base's, so it
+# is c-ordinary's run and none of c-structural's.
+if [ "$row_selection" = all ]; then
+  check_run=false
+  not_check_run+=("not c-structural's run: --rows all judges each row against the merge base")
+fi
 
 echo "== structural-witness-job"
 echo "driver:        $repository $driver_path at $driver_commit (blob $driver_blob, the file that runs hashes to $driver_hash)"
@@ -2196,13 +2221,14 @@ structural_witness_judge_part() {
   fi
   local cache_objects cache_strays
   cache_objects=$(structural_witness_cache_record_of "$dir/cache-objects")
-  # A check run's evidence rests on the bytes its Jobs used, so the record is held to the rule each
-  # Job keeps: no unpinned object read, and each pinned one at its pin.
-  if [ "$check_run" = true ] && [ "$cache_objects" != null ]; then
+  # A run's evidence rests on the bytes its Jobs used, so where it reads pinned objects alone the
+  # record is held to the rule each Job keeps: no unpinned object read, and each pinned one at its
+  # pin.
+  if [ "$cache_read_unpinned" -eq 0 ] && [ "$cache_objects" != null ]; then
     cache_strays=$(structural_witness_cache_strays_of "$cache_objects" "$cache_pins_json")
     if [ -n "$cache_strays" ]; then
       cannot=1
-      reasons+=("in a check run the Job used cache objects neither content-checked nor read at their pin: $cache_strays")
+      reasons+=("in a run that reads pinned objects alone the Job used cache objects neither content-checked nor read at their pin: $cache_strays")
     fi
   fi
   [ "$rows" = null ] || listed_part[$part]=$rows
@@ -2336,15 +2362,24 @@ done
 
 # Where --rows all, every row that passes at the merge base must pass at the head, and a row that
 # fails on both sides is no finding: for each process count, the regressions are the rows the merge
-# base's reports hold as passed (expected) and the head's as any other status.
-# shellcheck disable=SC2016 # $base, $head, $at_head, $processes and $title are jq's own variables
+# base's reports hold as passed (expected) and the head's as any other status. The merge base's run
+# names each row's class after its title, ` [main: <class>]` (witnessTitle in
+# packages/dispatch/e2e/witness/expectations.ts), so the two sides' rows match on the title without
+# it; a row of the merge base that matches no row of the head is unmatched, and the run, which then
+# cannot judge that row, could not run.
+# shellcheck disable=SC2016 # $base, $head, $at_head, $at_base, $processes and $title are jq's own variables
 regressions_filter="$specs_filter"'
-  def statuses($reports): [$reports[] | titles[] | {key: .title, value: .statuses[0]}] | from_entries;
+  def statuses($reports): [$reports[] | titles[]
+    | {key: (.title | sub(" \\[main: [^\\]]*\\]$"; "")), value: {title, status: .statuses[0]}}] | from_entries;
   statuses($head) as $at_head
-  | [statuses($base) | to_entries[] | select(.value == "expected") | .key as $title
-     | select(($at_head[$title] // "expected") != "expected")
-     | {processes: $processes, title: $title, head: $at_head[$title]}]'
+  | statuses($base) as $at_base
+  | {regressions: [$at_base | to_entries[] | select(.value.status == "expected") | .key as $title
+                   | select($at_head[$title] != null and $at_head[$title].status != "expected")
+                   | {processes: $processes, title: $title, head: $at_head[$title].status}],
+     unmatched: [$at_base | to_entries[] | select($at_head[.key] == null)
+                 | {processes: $processes, title: .value.title, base: .value.status}]}'
 regressions='[]'
+unmatched='[]'
 if [ "$row_selection" = all ] && [ "$run_head" -eq 1 ] && [ "$run_base" -eq 1 ]; then
   echo
   echo "== the rows that pass at the merge base and fail at the head"
@@ -2360,11 +2395,15 @@ if [ "$row_selection" = all ] && [ "$run_head" -eq 1 ] && [ "$run_base" -eq 1 ];
     done
     found=$(jq -nc --argjson processes "$processes" --slurpfile head <(cat -- "${head_reports[@]}" /dev/null) \
       --slurpfile base <(cat -- "${base_reports[@]}" /dev/null) "$regressions_filter")
-    regressions=$(jq -c --argjson found "$found" '. + $found' <<< "$regressions")
+    regressions=$(jq -c --argjson found "$found" '. + $found.regressions' <<< "$regressions")
+    unmatched=$(jq -c --argjson found "$found" '. + $found.unmatched' <<< "$unmatched")
   done
   jq -r '.[] | "  regression: \(.processes) process(es): \(.title) passes at the merge base and is \(.head) at the head"' <<< "$regressions"
   echo "  regressions: $(jq length <<< "$regressions")"
+  jq -r '.[] | "  unmatched row: \(.processes) process(es): \(.title) is \(.base) at the merge base, and the head has no row of that title"' <<< "$unmatched"
+  echo "  unmatched rows: $(jq length <<< "$unmatched")"
   [ "$regressions" = '[]' ] || any_fail=1
+  [ "$unmatched" = '[]' ] || any_cannot=1
 fi
 
 # structural_witness_comparison <processes> <exit> <reason> <checked at>: summary.json's record of
@@ -2464,7 +2503,7 @@ jq -n \
   --argjson shards_one "$shards_one" --argjson shards_two "$shards_two" \
   --arg grep "$grep_rows" --argjson grep_given "$grep_given" --argjson check_run "$check_run" \
   --arg check_rows "$check_rows" --arg job_grep "$job_grep" \
-  --arg row_selection "$row_selection" --argjson regressions "$regressions" \
+  --arg row_selection "$row_selection" --argjson regressions "$regressions" --argjson unmatched "$unmatched" \
   --argjson not_check_run "$(printf '%s\n' "${not_check_run[@]}" | jq -Rsc 'split("\n") | map(select(. != ""))')" \
   --arg started_at "$started_at" --arg ended_at "$ended_at" \
   --slurpfile jobs <(for part in "${parts[@]}"; do cat "$out/jobs/$part/verdict.json"; done) \
@@ -2500,6 +2539,7 @@ jq -n \
     check_rows: $check_rows, job_grep: $job_grep,
     row_selection: $row_selection,
     regressions: (if $row_selection == "all" then $regressions else null end),
+    unmatched: (if $row_selection == "all" then $unmatched else null end),
     grep: (if $grep_given == 1 then $grep else null end),
     started_at: $started_at, ended_at: $ended_at,
     jobs: $jobs,
@@ -2515,6 +2555,8 @@ echo "======== the verdict"
 echo "summary: $out/summary.json"
 if [ "$check_run" = true ]; then
   echo "$run_verdict (a check run)"
+elif [ "$row_selection" = all ] && [ "${#not_check_run[@]}" -eq 1 ]; then
+  echo "$run_verdict (${not_check_run[0]}; regressions: $(jq length <<< "$regressions"))"
 else
   echo "$run_verdict (no check run: ${not_check_run[*]})"
 fi

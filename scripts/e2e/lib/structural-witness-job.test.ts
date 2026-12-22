@@ -10,12 +10,15 @@ import {
   bothSides,
   controlKey,
   driver,
+  driverLine,
   git,
   judging,
   programs,
+  quoted,
   repository,
   rows,
   run,
+  runJobScript,
   type Shard,
   sameControl,
   stepLine,
@@ -274,6 +277,32 @@ for (const step of builds) {
     expect(built(work, step)).toBe(true);
   });
 }
+
+test("a step that rewrites the Job's script in place changes none of the steps after it", () => {
+  const work = scratch("job-script-rewrite");
+  const postgres = driverLine(/^structural_witness_step postgres /);
+  // The script's first date runs before its first step and rewrites that step's line, byte for
+  // byte, in /work/job.sh; cp fails the step, and curl the uploads.
+  const stub = stubs(work, {
+    date: [
+      'if [ ! -e "$SWJ_TEST_W/rewrote" ]; then',
+      '  : > "$SWJ_TEST_W/rewrote"',
+      `  old=${quoted(postgres)}`,
+      `  new=${quoted("echo rewritten; exit 7".padEnd(postgres.length, " "))}`,
+      '  text=$(< "$SWJ_TEST_W/job.sh")',
+      `  printf '%s\\n' "\${text/"$old"/"$new"}" > "$SWJ_TEST_W/job.sh"`,
+      "fi",
+      "echo 2026-12-20T00:00:00Z",
+    ].join("\n"),
+    cp: "exit 1",
+    curl: "exit 7",
+  });
+  const result = runJobScript(work, stub);
+  expect(readFileSync(join(work, "job.sh"), "utf8")).toContain("echo rewritten; exit 7");
+  expect(result.out).not.toContain("rewritten");
+  expect(lines(join(work, "out", "statuses"))).toEqual(["postgres=1"]);
+  expect(readFileSync(join(work, "out", "exit-status"), "utf8")).toBe("2\n");
+});
 
 test("the stamp stamps a last line that ends without a newline, as it does the others", () => {
   const work = scratch("stamped-last-line");

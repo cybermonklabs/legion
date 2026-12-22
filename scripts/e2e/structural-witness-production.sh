@@ -68,13 +68,13 @@
 #
 # Needs: the production health URL (--health-url), the pull request's merge commit (--merge) and
 # its merge base (--base); curl, jq and git that reaches GitHub; the script run unchanged from a
-# checkout of this repository whose file is the serving commit's; and everything
-# scripts/e2e/structural-witness-job.sh needs, whose inputs it passes through: a kubeconfig whose
-# identity may create, read and delete Jobs in the namespace, kubectl, gcloud with read access to
-# the results bucket, tar, sha256sum, setsid, timeout, bun at the serving commit's .bun-version for
-# the driver's install, which reaches the npm registry, the image by digest and the deployment's
-# compute class, labels and annotations; it starts the driver's Jobs, 18 gVisor Jobs by default,
-# each up to three hours, and nothing of its own.
+# checkout of this repository whose file is the serving commit's, with TMPDIR outside it; and
+# everything scripts/e2e/structural-witness-job.sh needs, whose inputs it passes through: a
+# kubeconfig whose identity may create, read and delete Jobs in the namespace, kubectl, gcloud with
+# read access to the results bucket, tar, sha256sum, setsid, timeout, bun at the serving commit's
+# .bun-version for the driver's install, which reaches the npm registry, the image by digest and
+# the deployment's compute class, labels and annotations; it starts the driver's Jobs, 18 gVisor
+# Jobs by default, each up to three hours, and nothing of its own.
 #
 # Exit statuses:
 #
@@ -83,10 +83,11 @@
 #      driver passed.
 #   1  the driver exited 1 in a check run, or its summary.json names another commit or driver bytes.
 #   2  the check could not run: a usage error, --grep, --rows, --cache, --cache-pin or a --sides
-#      other than head,base, this file not committed at its checkout's HEAD or changed, a health
-#      read that failed or named no commit, a fetch that failed, a merge commit not on the default
-#      branch, a merge base that is not an ancestor of the merge commit or that holds it, a serving
-#      commit not on the default branch, this file not the serving commit's blob, a driver that
+#      other than head,base, this file not committed at its checkout's HEAD or changed, a TMPDIR
+#      inside the checkout, a health read that failed or named no commit, a fetch that failed, a
+#      merge commit not on the default branch, a merge base that is not an ancestor of the merge
+#      commit or that holds it, a serving commit not on the default branch, this file not the
+#      serving commit's blob, a driver that
 #      wrote no summary.json, whatever it exited, a summary.json that does not say check_run true,
 #      or the driver's own 2. Nothing is proved either way.
 #   3  the driver's 3: a Job reached no verdict before its deadline, a step's time budget or its
@@ -228,7 +229,13 @@ if [ -e "$out" ]; then
   [ -z "$(ls -A -- "$out")" ] || structural_production_refuse "--out $out is not empty; name a directory of this run's own"
 fi
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/structural-witness-production.XXXXXX")
+# This script's own directory holds its checkout of the serving commit, and the driver makes its
+# worktree and install under the same TMPDIR, so it is outside the checkout for the reason --out is.
+work_parent=$(realpath -m -- "${TMPDIR:-/tmp}")
+case "$work_parent/" in
+  "$repo_root"/*) structural_production_refuse "TMPDIR $work_parent is inside the checkout $repo_root, whose jj working copy would take this script's checkout of the serving commit and the driver's worktree into a commit: set TMPDIR outside it" ;;
+esac
+work=$(mktemp -d "$work_parent/structural-witness-production.XXXXXX")
 checkout=$work/checkout
 health_body=$work/health-body
 started_at=$(date -u +%FT%TZ)
