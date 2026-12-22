@@ -52,9 +52,11 @@ cleanup() {
   if docker inspect "$pg" >/dev/null 2>&1; then
     docker rm -f "$pg" >/dev/null || status=1
   fi
-  # The kind volumes and the Go module cache hold root-owned or read-only entries.
+  # The kind volumes and the Go module cache hold root-owned or read-only entries. The container
+  # mounts the volumes' parent, not the volumes themselves: a directory mounted at its own path is
+  # that container's mount point, and removing it there fails with "Device or resource busy".
   if [ -n "$volumes" ] && [ "$volumes" != "$work/storage" ]; then
-    docker run --rm --network none --cpus 1 --memory 256m -v "$volumes:$volumes" "$kind_busybox" rm -rf -- "$volumes" ||
+    docker run --rm --network none --cpus 1 --memory 256m -v "${volumes%/*}:${volumes%/*}" "$kind_busybox" rm -rf -- "$volumes" ||
       { echo "could not remove the run's volumes $volumes" >&2; status=1; }
   fi
   if docker run --rm --network none --user 0:0 -v "$work:$work" "$kind_busybox" \
