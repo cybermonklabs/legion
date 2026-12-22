@@ -66,6 +66,7 @@ type snapshotUser struct {
 	ListenerMachineID string `json:"listenerMachineId,omitempty"`
 	DispatchMachineID string `json:"dispatchMachineId,omitempty"`
 	Daemon            bool   `json:"daemon,omitempty"`
+	ClickHouse        bool   `json:"clickHouse,omitempty"`
 	GitHubWebhook     bool   `json:"githubWebhook,omitempty"`
 	Permissions       *struct {
 		Publish   core.Rules `json:"publish"`
@@ -91,6 +92,7 @@ func (u snapshotUser) kindOf() (core.UserKind, string, bool) {
 		{"listenerMachineId", u.ListenerMachineID, u.ListenerMachineID != ""},
 		{"dispatchMachineId", u.DispatchMachineID, u.DispatchMachineID != ""},
 		{"daemon", "", u.Daemon},
+		{"clickHouse", "", u.ClickHouse},
 		{"permissions", "", u.Permissions != nil},
 	} {
 		if input.set {

@@ -191,6 +191,7 @@ It refuses:
   durables that exist: a listener whose user holds the session consumers' calls (`listener` or a
   `listenerMachineId` user) creates `clickhouse-notifications` at its start, and
   `envoy-infra topology apply`, or the webhook listener before it, creates `clickhouse-ci`.
+  A hub with a layout step (`accountLayout`) refuses such a user ([The account layout](#the-account-layout)).
 - `permissions`: `{publish, subscribe}`, each a `nats:Rules`, an `allow` list and an optional
   `deny` list of subject patterns, for any other client.
 
@@ -1496,6 +1497,7 @@ Unset, the hub renders one account's users with no step tag, and the auth servic
 `first-hold` and `containment` each render that step's accounts block, in place of the users' block, from the step's declaration in `packages/envoy/natslayout`: each account under a comment saying why it stands apart, with its JetStream, its exports and its imports, the hub's static users in the callout's account `CLIENTS`, the `auth_callout` block naming `account: "CLIENTS"`, and after the ping lines the server tag `envoy-layout-<step>`, in one `server_tags` line beside `envoy-private-projects` with `privateProjects`.
 nats-server copies the tag into each authorization request, and the auth service places each client where that server's step places it, so while a hub rolls from one step to the next, each server's connections follow its own step (the broker's settings, "The Envoy hub's NATS auth service").
 A step needs `authCallout`, since it places every client the callout admits.
+A step refuses a `clickHouse` user, naming `accountLayout`, the step and the user's index (`users[<i>]`), never its name: the step would write it into `CLIENTS`, where its subscription of every reply inbox would receive every other client's replies, so at a step the event store's reader connects through the auth service, which places it.
 
 Every store sits in `JETSTREAM` at the first hold, and the containment cut moves each into its store account; `envoy_merge_state` moves into `CISTATE` beside `envoy_ci_state`, and `envoy_consumer_repairs`, the claims of a session consumer's repair, into `STORE` beside `envoy_session_consumers`, where `CLIENTS` imports its key writes and calls but no create of its stream.
 The intake receiver sits in `INTAKE`, an account of its own with no JetStream: the account that holds its stores, `ENVOY_INTAKE_DELIVERIES` and `OBJ_envoy_intake_bodies` as `internal/intake/stores` declares them, `JETSTREAM` at the first hold and `STORE` at the containment cut, exports its GitHub and Slack delivery publishes, its body store's chunks and metadata, and its JetStream API calls to `INTAKE` alone, each under its own name.
@@ -1537,6 +1539,8 @@ A `gcp:NatsHub` has no `accountLayout`: no layout step and no barrier capture ru
   An edge listener rendered as such a user is held too, though its supervisor could stop it: its kind does not tell it apart.
 
 - A `listener`, `machineId`, `listenerMachineId` or `dispatchMachineId` user keeps its grant, since the hold stops those clients another way, and so does a `permissions` user whose allow overlaps neither prefix.
+
+- A `clickHouse` user keeps its grant, `ClickHousePermissions()`, the grant the auth service gives the reader's broker-minted credential in every phase, held included.
 
 The held render writes one comment line after the header, `# envoy-infra held render: each static writer holds its held grant until the release render`, and only a text with that line carries the pod annotation `envoy-infra.sjawhar.dev/held-render`, so applying the held render and applying the release render, `heldRender` unset or `false`, each roll the pods; the release render gives every held grant back.
 The deny digest changes with it only where a held grant adds a deny, as `natsgrant.HeldAPI`'s `$JS.API.>` and `$JS.ACK.>` do.

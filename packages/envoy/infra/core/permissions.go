@@ -116,8 +116,10 @@ func overlapsJetStream(entry string) bool {
 // natsgrant.HeldDaemon, and natsgrant.HeldAPI of the rules of an explicit permissions user whose
 // publish allow overlaps the JetStream API or the acknowledgements (overlapsJetStream, so an allow
 // of > is one). A listener's, a host's and Dispatch's users, which servingHold or their supervisor
-// stops, keep theirs, as does a permissions user that overlaps neither. It is false for a kind the
-// held render does not know, "" among them, whose stop path it cannot tell.
+// stops, keep theirs, as does a permissions user that overlaps neither. A clickHouse user keeps its
+// grant too, natsgrant.ClickHouse, which the auth service gives the same reader's callout
+// credential in every phase, held included. It is false for a kind the held render does not know,
+// "" among them, whose stop path it cannot tell.
 func (u User) heldGrant() (Permissions, bool) {
 	kept := Permissions{Publish: *u.Publish, Subscribe: *u.Subscribe}
 	switch u.Kind {
@@ -133,7 +135,7 @@ func (u User) heldGrant() (Permissions, bool) {
 			Publish: u.Publish.Allow, PublishDeny: u.Publish.Deny,
 			Subscribe: u.Subscribe.Allow, SubscribeDeny: u.Subscribe.Deny,
 		})), true
-	case KindListener, KindListenerHost, KindHost, KindDispatch:
+	case KindListener, KindListenerHost, KindHost, KindDispatch, KindClickHouse:
 		return kept, true
 	}
 	return Permissions{}, false

@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/nats"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // Each user the hub's authorization builds carries its kind, never rendered: one of each kind of
@@ -18,12 +19,14 @@ import (
 // harness read the kind from here, so a user left without one fails this test.
 func TestTheHubSetsEachUsersKind(t *testing.T) {
 	t.Parallel()
+	_, clickHouseKey := testnats.User(t)
 	users := []gcp.NATSUserArgs{
 		{Name: "example-host-a", NKey: keyA, MachineID: pulumi.StringRef("example-host-a")},
 		{Name: "example-listener-a", NKey: keyD, ListenerMachineID: pulumi.StringRef("example-listener-a")},
 		{Name: "example-webhook", NKey: "UCYF4CJJNU55NFRALQXGPOAZRM5R5JBXI6OAZB2BHWJ4QTTB5XHFENDG", ListenerMachineID: pulumi.StringRef("example-webhook"), GitHubWebhook: true},
 		{Name: "example-dispatch", NKey: keyC, DispatchMachineID: pulumi.StringRef("example-dispatch")},
 		{Name: "example-daemon", NKey: "UBHS7ZOUV24G5LDHYM4H4PBRLBEYK62JIFJVBMFBRCY63D3XC45MCRKF", Daemon: true},
+		{Name: "example-clickhouse", NKey: clickHouseKey, ClickHouse: true},
 		{Name: "example-operator", NKey: keyB, Permissions: &gcp.PermissionsArgs{
 			Publish:   nats.RulesArgs{Allow: []string{">"}, Deny: core.RequiredDenySubjects()},
 			Subscribe: nats.RulesArgs{Allow: []string{">"}, Deny: []string{"$SYS.>"}},
@@ -43,6 +46,7 @@ func TestTheHubSetsEachUsersKind(t *testing.T) {
 		{"example-webhook", core.KindListenerHost, "example-webhook", true},
 		{"example-dispatch", core.KindDispatch, "example-dispatch", false},
 		{"example-daemon", core.KindDaemon, "", false},
+		{"example-clickhouse", core.KindClickHouse, "", false},
 		{"example-operator", core.KindPermissions, "", false},
 		{"envoy-hub", core.KindListener, "envoy-hub", false},
 		{"example-sessions", core.KindSession, "", false},

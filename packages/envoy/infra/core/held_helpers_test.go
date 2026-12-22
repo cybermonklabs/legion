@@ -43,3 +43,12 @@ func permissionsUser(t *testing.T, name string, grant natsgrant.Permissions) (co
 		Subscribe: &core.Rules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
 	}, seed
 }
+
+// clickHouseUser is a static clickHouse user named name, the event store's reader under
+// core.ClickHousePermissions(), with a fresh key.
+func clickHouseUser(t *testing.T, name string) core.User {
+	t.Helper()
+	_, key := testnats.User(t)
+	grant := core.ClickHousePermissions()
+	return core.User{Name: name, NKey: key, Publish: &grant.Publish, Subscribe: &grant.Subscribe, HasSeed: true, Kind: core.KindClickHouse}
+}

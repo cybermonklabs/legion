@@ -496,7 +496,8 @@ input:
   though the shared machine-id rule takes it. A listener with `natsAudience` has no user, so a
   dotted `machineId` is taken there, as the auth service takes it.
 - an `accountLayout` that names no step (`accountLayout: natslayout: "<value>" is no layout step;
-  the steps are "first-hold" and "containment"`); a step without `authCallout`; an
+  the steps are "first-hold" and "containment"`); a step without `authCallout`; a step beside a
+  `clickHouse` user, naming the user by its index alone, since no step places a static reader; an
   `accountLayoutEdgeMachines` without `accountLayout`; and a step whose declaration, for these
   edge machines, the layout's verifier refuses with the grants of the hub's static users, or whose
   rendered text the render's own check of its imports refuses, each naming `accountLayout`

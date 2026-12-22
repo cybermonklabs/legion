@@ -93,7 +93,9 @@ func renderedGrants(t *testing.T, a core.Authorization) map[string]natsgrant.Per
 // gets HeldAPI. Row ack-writer: the user whose allow reaches the acknowledgements and no JetStream
 // API request is selected too, and its held grant publishes HeldNoPublish alone and denies both. Row
 // unknown-kind: a user with no kind is refused as an InputError naming heldRender and the user,
-// and renders without Held.
+// and renders without Held. Row clickhouse: a hub with a keyed clickHouse user renders with Held,
+// and the user keeps the event store's reader's grant, the one Cipher answers the reader's callout
+// kind with in every phase.
 func TestTheHeldRenderReplacesOnlyWritersWithNoStopPath(t *testing.T) {
 	t.Parallel()
 	a := heldRenderInput(t)
@@ -150,6 +152,25 @@ func TestTheHeldRenderReplacesOnlyWritersWithNoStopPath(t *testing.T) {
 			require.Equal(t, "heldRender", refused.Input)
 			require.ErrorContains(t, err, `"example-listener"`)
 		}
+	})
+	t.Run("clickhouse", func(t *testing.T) {
+		t.Parallel()
+		a := kindedRenderInput(t)
+		a.Users = append(a.Users, clickHouseUser(t, "example-clickhouse"))
+		reader := natsgrant.Permissions{
+			Publish: []string{
+				"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+				"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+				"$JS.ACK.ENVOY_NOTIFICATIONS.clickhouse-notifications.>",
+				"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci",
+				"$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.clickhouse-ci",
+				"$JS.ACK.ENVOY_CI_EVENTS.clickhouse-ci.>",
+			},
+			Subscribe: []string{"_INBOX.>"},
+		}
+		require.Equal(t, reader, renderedGrants(t, a)["example-clickhouse"], "the reader's grant in the release render")
+		a.Held = true
+		require.Equal(t, reader, renderedGrants(t, a)["example-clickhouse"], "the reader's grant in the held render")
 	})
 }
 

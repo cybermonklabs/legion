@@ -559,8 +559,7 @@ func refuseSeedInSecret(value pulumi.StringInput, hub, input string) pulumi.Stri
 }
 
 // userKind is one way a hub user names its grant. input is the schema input selecting the kind and
-// kind its core.UserKind, "" for clickHouse, which no core.UserKind names, so the held render
-// refuses such a user; id is that input's machine id for a machine kind and nil for daemon,
+// kind its core.UserKind; id is that input's machine id for a machine kind and nil for daemon,
 // clickHouse and permissions; set says whether the user selected it; fixed names the durables a
 // machine kind binds beside its listener-<id> one; and grant builds its permissions from the
 // machine id, or ignores the empty string passed to a non-machine kind.
@@ -577,8 +576,7 @@ type userKind struct {
 // hub's seed scan, shared machine-id check, and duplicate-durable check. A builder kind's grant is
 // core.KindGrant's, the one map from a kind to its grant, so a listenerMachineId user with
 // githubWebhook takes the webhook listener's set, the one listener grant that may publish GitHub's
-// lane; a clickHouse user's grant is core.ClickHousePermissions(), and a permissions user's grant
-// is its own rules.
+// lane; a permissions user's grant is its own rules.
 func userKinds(u NATSUserArgs) [6]userKind {
 	builder := func(input string, kind core.UserKind, id *string, set bool, fixed []string) userKind {
 		return userKind{input: input, kind: kind, id: id, set: set, fixed: fixed, grant: func(machineID string) core.Permissions {
@@ -591,7 +589,7 @@ func userKinds(u NATSUserArgs) [6]userKind {
 		builder("listenerMachineId", core.KindListenerHost, u.ListenerMachineID, u.ListenerMachineID != nil, nil),
 		builder("dispatchMachineId", core.KindDispatch, u.DispatchMachineID, u.DispatchMachineID != nil, core.DispatchDurables()),
 		builder("daemon", core.KindDaemon, nil, u.Daemon, nil),
-		{input: "clickHouse", set: u.ClickHouse, grant: func(string) core.Permissions { return core.ClickHousePermissions() }},
+		builder("clickHouse", core.KindClickHouse, nil, u.ClickHouse, nil),
 		{input: "permissions", kind: core.KindPermissions, set: u.Permissions != nil, grant: func(string) core.Permissions {
 			return core.Permissions{Publish: *u.Permissions.Publish.Core(), Subscribe: *u.Permissions.Subscribe.Core()}
 		}},
@@ -641,18 +639,18 @@ type listenerUser struct {
 // and auth_users holds no key of it, while its durable stays reserved for it all the same. The
 // session user comes last, with the session's set and no seed, as the authorization's noAuthUser.
 // Every user carries the core.UserKind its grant was built from (userKinds, core.KindListener,
-// core.KindSession), which the held render and the snapshot harness read; a clickHouse user's is
-// "". A hub needs users or a listener: with the session user alone, no client could hold more than
-// a session's grant, and no listener could run. core validates the rest when it renders, a seed in
-// a name or a rule entry first. Each machine id, of
-// any kind, passes core's shared machine-id rule and names a listener durable and queue group. An
-// id whose durable repeats another user's, of any kind, or the hub's own listener's, seeded or by
-// token (bus.ListenerDurable turns a space into a hyphen, so "a b" and "a-b" collide) is refused as
-// a core.InputError naming the later input. Every other refusal of its own is a core.InputError
-// too: a user's names users (its githubWebhook, for the refusal below), the seeded listener's nkey
-// is named under the listener's path, and the session user's nkey names sessionUser, as
-// authorizationRefusal names core's refusals of the same users. The hub's own refusals name a user
-// by its index alone: they come before core has read the names, so quoting one could quote a seed.
+// core.KindSession), which the held render, the layout steps and the snapshot harness read. A hub
+// needs users or a listener: with the session user alone, no client could hold more than a
+// session's grant, and no listener could run. core validates the rest when it renders, a seed in a
+// name or a rule entry first. Each machine id, of any kind, passes core's shared machine-id rule
+// and names a listener durable and queue group. An id whose durable repeats another user's, of any
+// kind, or the hub's own listener's, seeded or by token (bus.ListenerDurable turns a space into a
+// hyphen, so "a b" and "a-b" collide) is refused as a core.InputError naming the later input.
+// Every other refusal of its own is a core.InputError too: a user's names users (its githubWebhook,
+// for the refusal below), the seeded listener's nkey is named under the listener's path, and the
+// session user's nkey names sessionUser, as authorizationRefusal names core's refusals of the same
+// users. The hub's own refusals name a user by its index alone: they come before core has read the
+// names, so quoting one could quote a seed.
 // A listener machine id with githubWebhook takes the webhook listener's set (userKinds);
 // githubWebhook beside any other kind is refused as a core.InputError naming it.
 // callout and privateProjects pass to core as they are: core derives auth_users from the users

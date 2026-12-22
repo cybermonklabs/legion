@@ -44,8 +44,8 @@ var hostWithheld = []string{
 
 // snapshotRequests are the reviewed requests a snapshot user of kind runs: a listener's own and a
 // listener's host user run the listener's, a host's those but hostWithheld, the webhook listener's
-// host user the webhook listener's; none for a kind with no reviewed operations, explicit
-// permissions and the session user among them.
+// host user the webhook listener's, a clickHouse user ClickHouse's reader's; none for a kind with
+// no reviewed operations, explicit permissions and the session user among them.
 func snapshotRequests(t *testing.T, kind core.UserKind, githubWebhook bool) []apiRequest {
 	t.Helper()
 	switch {
@@ -62,6 +62,8 @@ func snapshotRequests(t *testing.T, kind core.UserKind, githubWebhook bool) []ap
 		return reviewedRequestsOfKind(t, natsgrant.KindDispatch)
 	case kind == core.KindDaemon:
 		return reviewedRequestsOfKind(t, natsgrant.KindDaemon)
+	case kind == core.KindClickHouse:
+		return reviewedRequestsOfKind(t, natsgrant.KindClickHouse)
 	}
 	return nil
 }

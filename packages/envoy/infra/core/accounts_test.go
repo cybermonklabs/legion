@@ -613,6 +613,39 @@ func TestALayoutNeedsACallout(t *testing.T) {
 	})
 }
 
+// A layout step has no placement for a static clickHouse user: in the callout's account CLIENTS its
+// subscription of every reply inbox would receive every other client's replies, and the event
+// store's reader is a callout kind, which Cipher places. So at each step a hub with a keyed
+// clickHouse user after defaultRenderInput's nine users renders nothing, refused as an InputError
+// naming accountLayout, the step and the user by its input path, users[9], and never by its name.
+// default: with no step the same hub renders, the user's key among the rendered users.
+func TestALayoutRefusesAStaticClickHouseUser(t *testing.T) {
+	t.Parallel()
+	const name = "example-clickhouse"
+	for _, step := range layoutSteps {
+		t.Run(string(step), func(t *testing.T) {
+			t.Parallel()
+			a := stepRenderInput(t, step)
+			a.Users = append(slices.Clone(a.Users), clickHouseUser(t, name))
+			require.NoError(t, a.Validate())
+			text, err := a.Render(hubHeader)
+			require.Empty(t, text, "a refused render wrote a text")
+			requireInputError(t, err, "accountLayout", "users[9]")
+			require.ErrorContains(t, err, `"`+string(step)+`"`)
+			require.NotContains(t, err.Error(), name)
+		})
+	}
+	t.Run("default", func(t *testing.T) {
+		t.Parallel()
+		a := defaultRenderInput(t)
+		reader := clickHouseUser(t, name)
+		a.Users = append(slices.Clone(a.Users), reader)
+		text, err := a.Render(hubHeader)
+		require.NoError(t, err)
+		require.Contains(t, text, `"nkey": "`+reader.NKey+`"`)
+	})
+}
+
 // The step's tag sits in CalloutLines, which the clustered hub's callout annotation hashes, so a
 // change of step changes the pod template and rolls the pods: the annotation differs between no
 // step, the first hold and the containment cut. The deny-render annotation, whose digest holds each

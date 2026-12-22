@@ -33,25 +33,27 @@ type User struct {
 // builders, or a user the component adds itself. Each builder kind's value is that input's name.
 type UserKind string
 
-// The kinds of a hub's users: the five schema inputs of gcp:NatsHub's users, a host's set
+// The kinds of a hub's users: the six schema inputs of gcp:NatsHub's users, a host's set
 // (machineId), a listener's own user (listenerMachineId, the webhook listener's set with
-// githubWebhook), Dispatch's (dispatchMachineId), a daemon's (daemon) and an explicit set
-// (permissions); then the users a component adds itself, its own listener's and the session user.
+// githubWebhook), Dispatch's (dispatchMachineId), a daemon's (daemon), the event store's reader's
+// (clickHouse) and an explicit set (permissions); then the users a component adds itself, its own
+// listener's and the session user.
 const (
 	KindHost         UserKind = "machineId"
 	KindListenerHost UserKind = "listenerMachineId"
 	KindDispatch     UserKind = "dispatchMachineId"
 	KindDaemon       UserKind = "daemon"
+	KindClickHouse   UserKind = "clickHouse"
 	KindPermissions  UserKind = "permissions"
 	KindListener     UserKind = "listener"
 	KindSession      UserKind = "sessionUser"
 )
 
 // UserKindOfInput is the kind the schema input named input selects, and whether input is one of
-// the five that select a user's kind.
+// the six that select a user's kind.
 func UserKindOfInput(input string) (UserKind, bool) {
 	switch kind := UserKind(input); kind {
-	case KindHost, KindListenerHost, KindDispatch, KindDaemon, KindPermissions:
+	case KindHost, KindListenerHost, KindDispatch, KindDaemon, KindClickHouse, KindPermissions:
 		return kind, true
 	}
 	return "", false
@@ -74,6 +76,8 @@ func KindGrant(kind UserKind, machineID string, githubWebhook bool) (Permissions
 		return DispatchPermissions(machineID), true
 	case KindDaemon:
 		return DaemonPermissions(), true
+	case KindClickHouse:
+		return ClickHousePermissions(), true
 	case KindListener:
 		return ListenerPermissions(machineID), true
 	case KindSession:
