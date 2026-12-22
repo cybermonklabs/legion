@@ -47,6 +47,26 @@ export const whoAmIQuery = () =>
     queryFn: () => api.whoAmI(),
   });
 
+/** An Inbox answer is sorted by activity. Compare each row with its previous answer by id,
+ *  not position, so a reply that moves one question doesn't redraw the questions it passed. */
+function shareInboxRows(previous: InboxRow[] | undefined, incoming: InboxRow[]): InboxRow[] {
+  if (previous === undefined || previous === incoming) return incoming;
+  let byId: Map<string, InboxRow> | undefined;
+  let unchanged = previous.length === incoming.length;
+  const rows = incoming.map((row, index) => {
+    const atIndex = previous[index];
+    let before: InboxRow | undefined = atIndex;
+    if (atIndex?.id !== row.id) {
+      byId ??= new Map(previous.map((item) => [item.id, item]));
+      before = byId.get(row.id);
+    }
+    const shared = replaceEqualDeep(before, row);
+    unchanged &&= shared === atIndex;
+    return shared;
+  });
+  return unchanged ? previous : rows;
+}
+
 /** Every ask the viewer can see, as the Inbox lists them. The Inbox page and its drawer read it,
  *  and nothing else does: a surface that counts asks reads a count read under `myAsksKey`. */
 export const inboxQuery = () =>
@@ -64,6 +84,8 @@ export const inboxQuery = () =>
     },
     // Live events and replay gaps refresh a healthy Inbox; returning to the tab is not a change.
     refetchOnWindowFocus: (query) => (query.state.status === "error" ? "always" : false),
+    structuralSharing: (previous, incoming) =>
+      shareInboxRows(previous as InboxRow[] | undefined, incoming as InboxRow[]),
   });
 
 /** The viewer's per-issue read/pin/dismiss state. */

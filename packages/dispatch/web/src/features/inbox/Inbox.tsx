@@ -963,6 +963,9 @@ function AnsweredShortRow({
   );
 }
 
+// A list answer can move one ask without changing the other cards' props.
+const askListRows = new WeakMap<InboxRow, InboxListRow>();
+
 const InboxShortRow = memo(function InboxShortRow({
   age,
   ordinalIndex,
@@ -1966,10 +1969,14 @@ function InboxBody({
     (): InboxListRow[] =>
       done
         ? []
-        : (filter.section === "needs-you" ? waitingOnHuman(fromAgent) : fromAgent).map((ask) => ({
-            ask,
-            kind: "ask",
-          })),
+        : (filter.section === "needs-you" ? waitingOnHuman(fromAgent) : fromAgent).map((ask) => {
+            let row = askListRows.get(ask);
+            if (row === undefined) {
+              row = { ask, kind: "ask" };
+              askListRows.set(ask, row);
+            }
+            return row;
+          }),
     [done, filter.section, fromAgent]
   );
   // The thread side of this list: the Inbox, or Done's dismissed threads and answered asks.
