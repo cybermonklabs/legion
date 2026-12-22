@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -69,7 +70,7 @@ func TestCIFixBriefUsesStructuredJobURL(t *testing.T) {
 				}`, issue, check, job, job, tc.ciFields, diagnosticURL, tc.resultFields)
 			}))
 			t.Cleanup(server.Close)
-			runner := &outbox{dispatch: dispatch.New(server.URL, server.Client().Transport), log: quietLogger()}
+			runner := &outbox{dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport), log: quietLogger()}
 			brief := runner.ciFixBrief(t.Context(), issue, fix)
 			if !strings.Contains(brief, `CI job "go-checks"`) {
 				t.Errorf("brief must name the CI job, got %q", brief)
@@ -115,7 +116,7 @@ func TestCIFixBriefNamesTheJobWhenTheResultReadFails(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	runner := &outbox{dispatch: dispatch.New(server.URL, server.Client().Transport), log: quietLogger()}
+	runner := &outbox{dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport), log: quietLogger()}
 	brief := runner.ciFixBrief(t.Context(), issue, &record.CIFixStart{Repo: "acme/widgets", Head: head, Checks: []string{"c1"}})
 	if !strings.Contains(brief, `CI job "`+job+`"`) || !strings.Contains(brief, head) || strings.Contains(brief, "Job page:") {
 		t.Fatalf("without a results read, want the job from the Verification block and no unverified job page; got %q", brief)
