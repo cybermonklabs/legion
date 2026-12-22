@@ -110,9 +110,9 @@ var cutReadsPerWindow = map[string]float64{"issue": 14.4, "ask": 4.2}
 // every server (loadCutReadsWindows says why). The ask walk reads them by a Bitmap Heap Scan of
 // embeddings_kind_project, about 3.1 blocks a window. The issue walk reads them through
 // embeddings_vector_model, every covered window of the query's model in the table's order, 13,000
-// windows to keep its 1,136: the moved posts' windows, embedded again as comment windows, add
-// pages to embeddings, and on a table this small the planner then prices that ordered scan below
-// the bitmap scan of the project's issue windows, which it priced lower before them. The ask walk
+// windows to keep its 1,136: each moved post's comment-side twin windows sit in embeddings beside
+// its message windows, and with those extra pages on a table this small the planner prices that
+// ordered scan below the bitmap scan of the project's issue windows. The ask walk
 // also tests the reader's sight of each window's item before it reads its distance
 // (searchAsOfPostWindows), through one hashed read of the item kind's nodes that
 // searchAsOfVisibleItem holds: an Index Scan of graph_nodes_hidden, under the walk's Bitmap Heap
