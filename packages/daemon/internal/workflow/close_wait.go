@@ -89,7 +89,7 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 		Defects: defects, OpenChange: record.OnNextChange(issue),
 		NextChangeFollows: issue.NextChangeFollows, NextChangeFollowsRepo: issue.NextChangeFollowsRepo, Told: stored.UnlistedTold,
 	}
-	view := closeView{facts: facts, assessed: assessedOf(issue, checks), members: members, holds: holds}
+	view := closeView{facts: facts, assessed: assessedOf(issue, checks, true), members: members, holds: holds}
 	decoded := facts.DecodeRead()
 	view.answer, view.countedRead = decoded.Answer(), decoded.CountsFor(facts)
 	if answer := view.answer; answer != nil {
@@ -1214,18 +1214,24 @@ func (e *Engine) assessedChecksOf(ctx context.Context, tx pgx.Tx, issue record.I
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(checks, func(c record.ProductionCheck) bool { return c.ReplacedAssessment(issue) }), nil
+	return assessedOf(issue, checks, false), nil
 }
 
-// Keep the original checks for the close judge. Copy only when a corrective merge replaced one.
-func assessedOf(issue record.Issue, checks []record.ProductionCheck) []record.ProductionCheck {
+// Keep the original checks for the close judge, but reuse the slice when the caller owns it.
+func assessedOf(issue record.Issue, checks []record.ProductionCheck, keepOriginal bool) []record.ProductionCheck {
 	for at, check := range checks {
 		if check.ReplacedAssessment(issue) {
-			out := append(make([]record.ProductionCheck, 0, len(checks)-1), checks[:at]...)
+			out := checks[:at]
+			if keepOriginal {
+				out = append(make([]record.ProductionCheck, 0, len(checks)-1), out...)
+			}
 			for _, later := range checks[at+1:] {
 				if !later.ReplacedAssessment(issue) {
 					out = append(out, later)
 				}
+			}
+			if !keepOriginal {
+				clear(checks[len(out):])
 			}
 			return out
 		}
@@ -2008,14 +2014,17 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 	if issue.Phase == phase.Verifying || record.OnNextChange(issue) {
 		return true, nil
 	}
-	return e.ownPullRequestMergedInRun(ctx, tx, issue)
+	return e.ownPullRequestMergedInRun(ctx, tx, issue, "the done or close_root door")
 }
 
-// ownPullRequestMergedInRun reads the current own row, not a merge snapshot that may belong to
-// an earlier generation. The leave and the close both count a merge made in the run or recorded
-// as the task's own (ownMergeOfRun), even if GitHub reports an earlier time. Otherwise only the
-// still-held row named by the merge snapshot counts (heldSnapshotMerge).
-func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
+// ownPullRequestMergedInRun checks the current generation's own row for mergedThisGeneration's
+// close guard and putScopeAt's task completion. A generation clear deletes ended rows except
+// ones whose end was recorded while the issue worked in another repository (record's notOpen);
+// they cannot supply its own merge. A tree clear keeps the own pull request of a member
+// standing at its merge (record.Postgres.keptAtMerge) and keeps that member's generation.
+// ownMergeOfRun counts a merge made in the run or recorded as the task's own. Otherwise only
+// the still-held row named by the merge snapshot counts (heldSnapshotMerge).
+func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue record.Issue, reader string) (bool, error) {
 	row, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil || !record.IssueMerged(row) {
 		return false, err
@@ -2027,7 +2036,7 @@ func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue
 	if ownMergeOfRun(row, issue, run) {
 		return true, nil
 	}
-	return e.heldSnapshotMerge(ctx, issue, e.snapshotRow(issue, row, nil), "the close of the issue") != nil, nil
+	return e.heldSnapshotMerge(ctx, issue, e.snapshotRow(issue, row, nil), reader) != nil, nil
 }
 
 // setBackAndJudge uses a re-assertion because a non-status event can overtake the write.

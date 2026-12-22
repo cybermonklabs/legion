@@ -1097,7 +1097,7 @@ func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at pha
 			issue.OwnState, issue.Running = record.IssueStateNone, nil
 			at, hold, judgeChange = issue.Phase, issue.Hold, true
 		} else {
-			merged, err := e.ownPullRequestMergedInRun(ctx, tx, issue)
+			merged, err := e.ownPullRequestMergedInRun(ctx, tx, issue, "task completion into verifying")
 			if err != nil {
 				return record.Issue{}, err
 			}
