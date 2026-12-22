@@ -450,6 +450,7 @@ func TestFieldOwnerPermitOnlyForPersonOwner(t *testing.T) {
 
 func TestInstallationsSecretIsNotMoved(t *testing.T) {
 	in := renameSource(fixture("ada@example.com"), "INSTALLATION_TOKENS", policy.TypeGitHubInstallations, "not decoded")
+	delete(in.Owners, "INSTALLATION_TOKENS")
 	rows := converted(t, in)
 	if len(rows.Credentials)+len(rows.Profiles) != 0 {
 		t.Fatalf("moved a stored set of installation tokens: %+v", rows)

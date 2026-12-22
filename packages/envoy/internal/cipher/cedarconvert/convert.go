@@ -68,6 +68,11 @@ func CheckOwners(in Inputs) error {
 			problems = append(problems, policy.OwnerProblem{Name: name, Reason: reason})
 		}
 	}
+	for name := range in.Owners {
+		if !policy.ActsAsGitHubApp(in.Sources[name].Type()) {
+			problems = append(problems, policy.OwnerProblem{Name: name, Reason: "owner table key does not name a listed GitHub App"})
+		}
+	}
 	if len(problems) == 0 {
 		return nil
 	}

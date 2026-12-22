@@ -3128,6 +3128,8 @@ Use `records` only without a directory account; the gate then compares the peopl
 An evaluation prints one canonical JSON summary line and copies it to `/dev/termination-log` when the process can open that file for writing.
 The full report goes to `--report`, or to standard output when no file is named.
 It lists cases where more than one App can serve a request; an unchanged ambiguous answer is not a grant change.
+Both the summary and full report count installation tokens minted and revoked.
+If GitHub does not confirm a revocation, the report names the installation and the gate exits 1.
 
 Exit 0 means no blocking difference; exit 1 means a difference or a missed control; exit 2 means invalid arguments or settings; exit 3 means a required input is unknown or an App has no valid owner.
 An unread or empty group is reported as unknown.
@@ -3137,13 +3139,19 @@ The file is one JSON object mapping each App credential name to a person email o
 Keys must be unique.
 Keep any existing person or group owner unchanged in the table.
 The gate compares owners after trimming whitespace and lowercasing the address and `group:` prefix; an email and a group with the same address are still different owners.
-The gate exits 3 and converts nothing if any App is missing from the table or has an invalid owner there, even on an empty database.
+The gate exits 3 and converts nothing if an App is missing from the table, a table entry has an invalid owner, or a table key names no listed App, even on an empty database.
 Do not re-tag the stored credentials for conversion.
 The report lists shared credentials whose approval moves from anyone to the table owner; any other change in credential use blocks conversion.
 The report names each App's owner and whether it came from its tag or from the table.
 An App the legacy broker refused stays refused and receives a credential row with no use permit.
 A gate that reads another policy configuration at the same profile generation, or a lower generation than the committed head, exits 3.
 At a higher generation it reports the changed configuration members and uses its own configuration.
+
+With `BROKER_POLICY_GATE_OWNERS` set, `envoy-broker policy gate github-apps --owners-only` checks the file's JSON syntax without credentials, a database, or directory access. It writes nothing to standard output.
+Add `--listing listing.json` to check the table against saved `agent-secrets secret list --json` output.
+The file is a JSON array of rows with `name`, `type`, and `owner` fields; the command skips rows with a `deleted` timestamp.
+This form prints only the report's `owners` object on success.
+An invalid table file, including a duplicate key, exits 2; an unresolved owner or extra table key is named on standard error and exits 3.
 
 ### The revision fence
 

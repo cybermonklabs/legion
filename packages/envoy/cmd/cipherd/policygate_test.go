@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/groups"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/policygate"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
@@ -43,6 +44,83 @@ func TestPolicyGateUsage(t *testing.T) {
 	}
 	if code, out, errs := runBinary(t, binary, nil, "policy", "gate", "github-apps", "--help"); code != 0 || !strings.Contains(errs, "--controls") {
 		t.Errorf("gate help = %d, stdout %q, stderr %q", code, out, errs)
+	}
+}
+
+func TestPolicyGateOwnersOnly(t *testing.T) {
+	t.Parallel()
+	const listing = `[{"name":"TAG_APP","type":"github-app","owner":" Group:Eng@Example.com ","has_value":true},
+		{"name":"TABLE_APP","type":"github-app-kms","owner":"shared"},
+		{"name":"OTHER","type":"plain","owner":""},
+		{"name":"DELETED_APP","type":"github-app","owner":"","deleted":"2026-01-01T00:00:00Z"}]`
+	for _, tc := range []struct {
+		name, listing, table string
+		code                 int
+		problems             []string
+	}{
+		{"resolved", listing, `{"TAG_APP":"group:eng@example.com","TABLE_APP":"Ada@Example.com"}`, 0, nil},
+		{"unresolved", listing, `{"TAG_APP":"eng@example.com","OTHER":"ada@example.com","TYPO":"ada@example.com","DELETED_APP":"ada@example.com"}`, 3,
+			[]string{"TAG_APP (owner-table-differs)", "TABLE_APP (missing from the owner table)", "OTHER (owner table key", "TYPO (owner table key", "DELETED_APP (owner table key"}},
+		{"refused-owner", listing, `{"TAG_APP":"group:eng@example.com","TABLE_APP":"shared"}`, 3, []string{"TABLE_APP (shared is not an owner)"}},
+		{"duplicate-table-key", listing, `{"TAG_APP":"group:eng@example.com","TAG_APP":"ada@example.com"}`, 2, []string{"BROKER_POLICY_GATE_OWNERS"}},
+		{"malformed-table", listing, `{"TAG_APP":null}`, 2, []string{"BROKER_POLICY_GATE_OWNERS"}},
+		{"not-a-listing", `null`, `{}`, 2, []string{"listing"}},
+		{"syntax-only", "", `{"TAG_APP":"group:eng@example.com"}`, 0, nil},
+		{"syntax-only-duplicate", "", `{"TAG_APP":"group:eng@example.com","TAG_APP":"ada@example.com"}`, 2, []string{"BROKER_POLICY_GATE_OWNERS"}},
+		{"syntax-only-malformed", "", `{"TAG_APP":null}`, 2, []string{"BROKER_POLICY_GATE_OWNERS"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			listingPath, ownerPath := filepath.Join(dir, "listing.json"), filepath.Join(dir, "owners.json")
+			if err := os.WriteFile(listingPath, []byte(tc.listing), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(ownerPath, []byte(tc.table), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var out, stderr bytes.Buffer
+			args := []string{"gate", "github-apps", "--owners-only"}
+			if tc.listing != "" {
+				args = append(args, "--listing", listingPath)
+			}
+			code := runPolicyGate(t.Context(), args, &out, &stderr, func(key string) string {
+				if key != "BROKER_POLICY_GATE_OWNERS" {
+					t.Errorf("offline gate read %s", key)
+					return ""
+				}
+				return ownerPath
+			}, gateDependencies{})
+			if code != tc.code {
+				t.Fatalf("exit %d, want %d; stdout %q, stderr %q", code, tc.code, out.String(), stderr.String())
+			}
+			for _, want := range tc.problems {
+				if !strings.Contains(stderr.String(), want) {
+					t.Errorf("stderr %q did not name %q", stderr.String(), want)
+				}
+			}
+			if tc.name == "resolved" || tc.name == "syntax-only" {
+				binaryCode, binaryOut, binaryErr := runBinary(t, buildBroker(t), []string{"BROKER_POLICY_GATE_OWNERS=" + ownerPath}, append([]string{"policy"}, args...)...)
+				if binaryCode != code || binaryOut != out.String() || binaryErr != stderr.String() {
+					t.Errorf("offline binary: exit %d, stdout %q, stderr %q", binaryCode, binaryOut, binaryErr)
+				}
+			}
+			if code != 0 || tc.listing == "" {
+				if out.Len() != 0 {
+					t.Errorf("unresolved listing emitted owners: %s", out.String())
+				}
+				return
+			}
+			var got map[string]struct{ Owner, Source string }
+			if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]struct{ Owner, Source string }{
+				"TAG_APP": {"group:eng@example.com", "tag"}, "TABLE_APP": {"ada@example.com", "table"},
+			}
+			if !maps.Equal(got, want) || stderr.Len() != 0 {
+				t.Errorf("owners = %v, stderr %q; want %v", got, stderr.String(), want)
+			}
+		})
 	}
 }
 
@@ -562,6 +640,44 @@ func TestPolicyGateRefusalNamesShortenedID(t *testing.T) {
 
 func TestPolicyGateRepositorySamplingUsesMetadataAndRevokes(t *testing.T) {
 	t.Parallel()
+	for _, status := range []int{http.StatusNoContent, http.StatusInternalServerError} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			testPolicyGateRepositoryRevocation(t, status)
+		})
+		t.Run("command/"+http.StatusText(status), func(t *testing.T) {
+			f := policyGateFixture(t)
+			profiles := `{"generation":1,"profiles":[{"name":"WIDGETS_APP","github":{"accounts":["acme"],"permissions":{"metadata":"read","pull_requests":"read"}}}]}`
+			if err := os.WriteFile(f.env["BROKER_PROFILES_FILE"], []byte(profiles), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			app, _, _ := policyGateGitHubStand(t, status)
+			f.deps.github = &app
+			wantCode, wantRevoked := 0, 1
+			if status == http.StatusInternalServerError {
+				wantCode, wantRevoked = 1, 0
+			}
+			reportFile := filepath.Join(t.TempDir(), "report.json")
+			summary := f.run(t, wantCode, "--report", reportFile)
+			var report policygate.Report
+			raw, err := os.ReadFile(reportFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(raw, &report); err != nil {
+				t.Fatal(err)
+			}
+			if report.Tokens.Minted != 1 || report.Tokens.Revoked != wantRevoked || !strings.Contains(summary, fmt.Sprintf(`"minted":1,"revoked":%d`, wantRevoked)) {
+				t.Fatalf("report tokens %+v, summary %s", report.Tokens, summary)
+			}
+			if wantCode == 1 && (len(report.Tokens.Failures) != 1 || !strings.Contains(report.Tokens.Failures[0], "installation 42")) {
+				t.Errorf("report did not name the failed installation: %+v", report.Tokens)
+			}
+		})
+	}
+}
+
+func policyGateGitHubStand(t *testing.T, revokeStatus int) (secrets.GitHubApp, *atomic.Int32, *atomic.Int32) {
+	t.Helper()
 	var listed, revoked atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
@@ -588,16 +704,23 @@ func TestPolicyGateRepositorySamplingUsesMetadataAndRevokes(t *testing.T) {
 			if r.Header.Get("Authorization") == "Bearer fixture-installation" {
 				revoked.Add(1)
 			}
-			w.WriteHeader(http.StatusNoContent)
+			w.WriteHeader(revokeStatus)
 		default:
 			t.Errorf("unexpected GitHub route: %s %s", r.Method, r.URL)
 			w.WriteHeader(http.StatusBadRequest)
 		}
 	}))
 	t.Cleanup(srv.Close)
+	return secrets.GitHubApp{Base: srv.URL, HTTP: srv.Client()}, &listed, &revoked
+}
+
+func testPolicyGateRepositoryRevocation(t *testing.T, revokeStatus int) {
+	t.Helper()
+	app, listed, revoked := policyGateGitHubStand(t, revokeStatus)
 	source := policy.Secret{Name: "WIDGETS_APP", Source: policy.TypeSource(policy.TypeGitHubApp, "fixture")}
-	read := gateRepositoryReader(secrets.GitHubApp{Base: srv.URL, HTTP: srv.Client()}, map[string]policy.Secret{source.Name: source},
-		map[string]string{source.Name: policytest.TypeValue(policy.TypeGitHubApp)})
+	var tokens policygate.Tokens
+	read := gateRepositoryReader(app, map[string]policy.Secret{source.Name: source},
+		map[string]string{source.Name: policytest.TypeValue(policy.TypeGitHubApp)}, &tokens)
 	for range 2 {
 		got, err := read(t.Context(), source.Name, "acme")
 		if err != nil || !slices.Equal(got, []string{"acme/widgets", "acme/tools"}) {
@@ -606,5 +729,20 @@ func TestPolicyGateRepositorySamplingUsesMetadataAndRevokes(t *testing.T) {
 	}
 	if listed.Load() != 1 || revoked.Load() != 1 {
 		t.Fatalf("listing count %d, revocation count %d; want one of each", listed.Load(), revoked.Load())
+	}
+	report := policygate.Report{Tokens: tokens}
+	wantRevoked, wantCode := 1, 0
+	if revokeStatus != http.StatusNoContent {
+		wantRevoked, wantCode = 0, 1
+		if len(tokens.Failures) != 1 || !strings.Contains(tokens.Failures[0], "42") || !strings.Contains(tokens.Failures[0], "WIDGETS_APP") {
+			t.Errorf("failed installation not identified: %v", tokens.Failures)
+		}
+	}
+	if tokens.Minted != 1 || tokens.Revoked != wantRevoked || report.ExitCode() != wantCode {
+		t.Errorf("tokens %+v, exit %d; want 1 minted, %d revoked and exit %d", tokens, report.ExitCode(), wantRevoked, wantCode)
+	}
+	line, err := report.Summary()
+	if err != nil || !bytes.Contains(line, []byte(fmt.Sprintf(`"minted":1,"revoked":%d`, wantRevoked))) {
+		t.Errorf("summary %s, %v; want both token counts", line, err)
 	}
 }

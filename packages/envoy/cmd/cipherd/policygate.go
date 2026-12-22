@@ -41,13 +41,14 @@ import (
 
 // BROKER_POLICY_GATE_OWNERS: required path to the approved owner table for the GitHub App equivalence gate.
 // The JSON object maps each stored GitHub App name to its owner: a person email or group:<email>.
-const policyGateForm = "policy gate github-apps [--controls] [--report <file>]"
+const policyGateForm = "policy gate github-apps [--controls] [--report <file>] | policy gate github-apps --owners-only [--listing <file>]"
 const policyGateTermination = "/dev/termination-log"
 
 type gateDependencies struct {
 	termination string
 	newGroups   func(config.GateInputs) *groups.Reader
 	convert     func(cedarconvert.Inputs) (policyrev.PolicyChange, error)
+	github      *secrets.GitHubApp
 }
 
 func runPolicyGate(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string, deps gateDependencies) int {
@@ -56,6 +57,8 @@ func runPolicyGate(ctx context.Context, args []string, stdout, stderr io.Writer,
 	flags.Usage = func() { fmt.Fprintln(stderr, "broker: usage: envoy-broker "+policyGateForm) }
 	controls := flags.Bool("controls", false, "run the fault controls")
 	reportFile := flags.String("report", "", "write the full report to this file")
+	ownersOnly := flags.Bool("owners-only", false, "check the owner table without connecting to the broker")
+	listingFile := flags.String("listing", "", "check owners against agent-secrets secret list --json output")
 	if len(args) < 2 || args[0] != "gate" || args[1] != "github-apps" {
 		flags.Usage()
 		return 2
@@ -72,13 +75,16 @@ func runPolicyGate(ctx context.Context, args []string, stdout, stderr io.Writer,
 	}
 	emptyFlag := false
 	flags.Visit(func(f *flag.Flag) {
-		if f.Name == "report" && f.Value.String() == "" {
+		if (f.Name == "report" || f.Name == "listing") && f.Value.String() == "" {
 			emptyFlag = true
 		}
 	})
-	if emptyFlag {
+	if emptyFlag || (!*ownersOnly && *listingFile != "") || (*ownersOnly && (*controls || *reportFile != "")) {
 		flags.Usage()
 		return 2
+	}
+	if *ownersOnly {
+		return runGateOwnersOnly(stdout, stderr, getenv, *listingFile)
 	}
 	cfg, err := config.LoadGateInputs(getenv)
 	if err != nil {
@@ -97,6 +103,70 @@ func runPolicyGate(ctx context.Context, args []string, stdout, stderr io.Writer,
 		return 3
 	}
 	return report.ExitCode()
+}
+
+func runGateOwnersOnly(stdout, stderr io.Writer, getenv func(string) string, listingFile string) int {
+	owners, err := config.LoadOwnerTable(getenv)
+	if err != nil {
+		fmt.Fprintf(stderr, "policy gate: %v\n", err)
+		return 2
+	}
+	if listingFile == "" {
+		return 0
+	}
+	data, err := os.ReadFile(listingFile)
+	if err != nil {
+		fmt.Fprintln(stderr, "policy gate: cannot read the listing file")
+		return 3
+	}
+	var rows []struct {
+		Name    string     `json:"name"`
+		Type    *string    `json:"type"`
+		Owner   string     `json:"owner"`
+		Deleted *time.Time `json:"deleted"`
+	}
+	if err := json.Unmarshal(data, &rows); err != nil || rows == nil {
+		fmt.Fprintln(stderr, "policy gate: listing must be a JSON array from agent-secrets secret list --json")
+		return 2
+	}
+	sources := make(map[string]policy.Secret, len(rows))
+	var duplicates []string
+	for _, row := range rows {
+		if row.Name == "" || row.Type == nil {
+			fmt.Fprintln(stderr, "policy gate: listing rows require name and type")
+			return 2
+		}
+		if row.Deleted != nil {
+			continue
+		}
+		if prior, found := sources[row.Name]; found {
+			if policy.ActsAsGitHubApp(prior.Type()) || policy.ActsAsGitHubApp(*row.Type) {
+				duplicates = append(duplicates, row.Name)
+			}
+			continue
+		}
+		sources[row.Name] = policy.Secret{Name: row.Name, Source: policy.TypeSource(*row.Type, row.Name), Owner: row.Owner}
+	}
+	if len(duplicates) != 0 {
+		slices.Sort(duplicates)
+		for _, name := range slices.Compact(duplicates) {
+			fmt.Fprintf(stderr, "policy gate: %s: more than one active listing row\n", name)
+		}
+		return 3
+	}
+	if err := cedarconvert.CheckOwners(cedarconvert.Inputs{Sources: sources, Owners: owners}); err != nil {
+		fmt.Fprintf(stderr, "policy gate: %v\n", err)
+		return 3
+	}
+	resolved := make(map[string]policygate.Owner, len(owners))
+	for name, owner := range owners {
+		resolved[name] = policygate.CredentialOwner(owner, sources[name].Owner)
+	}
+	if err := json.NewEncoder(stdout).Encode(resolved); err != nil {
+		fmt.Fprintf(stderr, "policy gate: write owners: %v\n", err)
+		return 3
+	}
+	return 0
 }
 
 func writePolicyGateReport(stdout io.Writer, reportFile, termination string, report policygate.Report) error {
@@ -206,6 +276,9 @@ func collectPolicyGate(ctx context.Context, cfg config.GateInputs, controls bool
 		return report, err
 	}
 	github := newGitHubApp(config.Config{KMSAppSecrets: cfg.KMSAppSecrets}, nil, newKMS())
+	if deps.github != nil {
+		github = *deps.github
+	}
 	values, served, err := preReadGateApps(ctx, sources, unserved, opened.Store, github)
 	if err != nil {
 		return report, err
@@ -243,8 +316,11 @@ func collectPolicyGate(ctx context.Context, cfg config.GateInputs, controls bool
 		}
 		in.Projects = gateProjectReader(projectAccessClient(cfg.ProjectAccessURL, tokenFile, 0))
 	}
-	in.Repositories = gateRepositoryReader(github, raw.Secrets, values)
+	var tokens policygate.Tokens
+	in.Repositories = gateRepositoryReader(github, raw.Secrets, values, &tokens)
 	report, err = policygate.Run(ctx, in, controls)
+	slices.Sort(tokens.Failures)
+	report.Tokens = tokens
 	report.ConfigurationDifferences = changes
 	return report, err
 }
@@ -495,7 +571,7 @@ func gateProjectReader(access *projectaccess.Client) func(context.Context, polic
 	}
 }
 
-func gateRepositoryReader(github secrets.GitHubApp, sources map[string]policy.Secret, values map[string]string) func(context.Context, string, string) ([]string, error) {
+func gateRepositoryReader(github secrets.GitHubApp, sources map[string]policy.Secret, values map[string]string, tokens *policygate.Tokens) func(context.Context, string, string) ([]string, error) {
 	type lookup struct{ credential, owner string }
 	type sample struct {
 		names []string
@@ -511,7 +587,16 @@ func gateRepositoryReader(github secrets.GitHubApp, sources map[string]policy.Se
 		if !ok {
 			return nil, fmt.Errorf("no GitHub App credential named %s", credential)
 		}
-		names, err := sampleGateRepositories(ctx, github, source, values[credential], owner)
+		app := github
+		app.ObserveInstallationCleanup = func(id int64, err error) {
+			tokens.Minted++
+			if err != nil {
+				tokens.Failures = append(tokens.Failures, fmt.Sprintf("%s: installation %d (%s): %v", credential, id, owner, err))
+				return
+			}
+			tokens.Revoked++
+		}
+		names, err := sampleGateRepositories(ctx, app, source, values[credential], owner)
 		held[key] = sample{names, err}
 		return names, err
 	}
@@ -521,15 +606,20 @@ func sampleGateRepositories(ctx context.Context, github secrets.GitHubApp, sourc
 	kind := source.Type()
 	req := secrets.MintRequest{Name: source.Name, Source: source.Name, Type: kind, Value: value,
 		GitHub: &secrets.GitHubScope{Accounts: []string{owner}, Permissions: map[string]string{githubname.MetadataPermission: "read"}, Value: githubname.ValueToken}}
-	mint, giveBack := github.Mint, github.GiveBack
+	mint := github.Mint
 	if kind == policy.TypeGitHubAppKMS {
-		mint, giveBack = github.MintKMS, github.GiveBackKMS
+		mint = github.MintKMS
 	}
 	got, err := mint(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	defer giveBack(context.WithoutCancel(ctx), source.Name, got.Value, githubname.ValueToken)
+	var installationID int64
+	for _, scope := range got.Scopes {
+		installationID = scope.InstallationID
+		break
+	}
+	defer github.RevokeInstallationToken(ctx, kind, installationID, got.Value)
 	base := cmp.Or(strings.TrimRight(github.Base, "/"), "https://"+githubname.APIHost)
 	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Timeout: 15 * time.Second}
 	if github.HTTP != nil {

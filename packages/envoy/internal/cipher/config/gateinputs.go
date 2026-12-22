@@ -102,7 +102,7 @@ func LoadGateInputs(getenv func(string) string) (GateInputs, error) {
 	if err != nil {
 		return GateInputs{}, err
 	}
-	if in.Owners, err = readGateOwners(getenv(gateOwnersSetting)); err != nil {
+	if in.Owners, err = LoadOwnerTable(getenv); err != nil {
 		return GateInputs{}, err
 	}
 	in.Legacy = legacyGitHubInputs(operations, accounts, in.Configuration)
@@ -114,7 +114,8 @@ func (in GateInputs) StoreOpenConfig(getenv func(string) string) (secretstore.Co
 	return openStoreSettings(getenv, in.Secrets)
 }
 
-func readGateOwners(path string) (map[string]string, error) {
+func LoadOwnerTable(getenv func(string) string) (map[string]string, error) {
+	path := getenv(gateOwnersSetting)
 	if path == "" {
 		return nil, errors.New(gateOwnersSetting + " is required: set the path to the approved owner table")
 	}

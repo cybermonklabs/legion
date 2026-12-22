@@ -70,6 +70,20 @@ type Owner struct {
 	Source string `json:"source"`
 }
 
+func CredentialOwner(owner, tag string) Owner {
+	source := "table"
+	if policy.ConversionOwnerProblem(policy.CanonicalConversionOwner(tag)) == "" {
+		source = "tag"
+	}
+	return Owner{Owner: policy.CanonicalConversionOwner(owner), Source: source}
+}
+
+type Tokens struct {
+	Minted   int      `json:"minted"`
+	Revoked  int      `json:"revoked"`
+	Failures []string `json:"failures,omitempty"`
+}
+
 type Report struct {
 	Revision                 string           `json:"revision,omitempty"`
 	Sources                  map[string]Count `json:"sources"`
@@ -79,6 +93,7 @@ type Report struct {
 	Unserved                 []Case           `json:"unserved"`
 	Multiple                 []Case           `json:"multiple"`
 	Controls                 []ControlResult  `json:"controls"`
+	Tokens                   Tokens           `json:"tokens"`
 	Unknown                  []string         `json:"unknown"`
 	ConfigurationDifferences []string         `json:"configuration_differences,omitempty"`
 	Duration                 time.Duration    `json:"duration_ns"`
@@ -93,7 +108,8 @@ func (r *Report) RejectOwners(problems []policy.OwnerProblem) {
 }
 
 func (r Report) ExitCode() int {
-	if len(r.Differences) != 0 || slices.ContainsFunc(r.Controls, func(c ControlResult) bool { return !c.Caught }) {
+	if len(r.Differences) != 0 || len(r.Tokens.Failures) != 0 || r.Tokens.Revoked < r.Tokens.Minted ||
+		slices.ContainsFunc(r.Controls, func(c ControlResult) bool { return !c.Caught }) {
 		return 1
 	}
 	if len(r.Unknown) != 0 && !r.AllowUnknown {
@@ -114,6 +130,7 @@ func (r Report) Summary() ([]byte, error) {
 		"expected_differences": len(r.ExpectedDifferences), "unserved": len(r.Unserved),
 		"multiple": len(r.Multiple), "controls": len(r.Controls),
 		"controls_caught": caught,
+		"tokens":          r.Tokens,
 		"unknown":         r.Unknown, "configuration_differences": r.ConfigurationDifferences,
 		"duration_ms": r.Duration.Milliseconds(), "exit_code": r.ExitCode(),
 	})
@@ -150,11 +167,7 @@ func Run(ctx context.Context, in Inputs, controls bool) (report Report, err erro
 	report.Sources["policies"] = Count(len(change.Put.Policies))
 	report.Owners = make(map[string]Owner, len(change.Put.Credentials))
 	for _, row := range change.Put.Credentials {
-		source := "table"
-		if legacy := policy.CanonicalConversionOwner(in.Sources[row.Name].Owner); policy.ConversionOwnerProblem(legacy) == "" {
-			source = "tag"
-		}
-		report.Owners[row.Name] = Owner{Owner: row.Attributes.Owner, Source: source}
+		report.Owners[row.Name] = CredentialOwner(row.Attributes.Owner, in.Sources[row.Name].Owner)
 	}
 	if in.Served == nil {
 		served := make(map[string]bool, len(change.Put.Credentials))
