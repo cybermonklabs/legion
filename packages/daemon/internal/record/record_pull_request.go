@@ -373,18 +373,20 @@ type PullRequest struct {
 	// MergedAt is GitHub's merge time, not the time the daemon received the observation.
 	// It is zero when no merge time has been recorded.
 	MergedAt time.Time
-	// MergedIntoIssueBase records whether the merge went into another Legion issue's branch
-	// (workflow's Engine.OtherIssueBase), whether or not that issue had a pull request then.
+	// MergedIntoIssueBase records whether the merge went into a base that holds no merge of the
+	// issue (workflow's Engine.OtherIssueBase): another Legion issue's branch, whether or not that
+	// issue had a pull request then, or any join branch, the issue's own among them.
 	// It is decided when the merge is recorded, not from the base's later state.
 	MergedIntoIssueBase bool
 	// MergedAsOwn records whether the merge was its task's own merge: the pull request was its
 	// task's own pull request when its merge was recorded (workflow's ownOfTask, read over the row
-	// written merged) and did not merge into another issue's branch (IssueMerged), so for the task
-	// that merges it is the issue's merge. Like MergedIntoIssueBase it is decided when the merge is
-	// recorded, not from the rows recorded later: such a row stays its task's own pull request,
-	// whatever base a pull request of its branch that opens or reopens after it targets
-	// (pickOwnRow). It is false on every other row: one not merged, a merge into another issue's
-	// branch, and the merge of another pull request of the branch while the task's own stood open.
+	// written merged) and did not merge into another issue's branch or a join branch
+	// (IssueMerged), so for the task that merges it is the issue's merge. Like MergedIntoIssueBase
+	// it is decided when the merge is recorded, not from the rows recorded later: such a row stays
+	// its task's own pull request, whatever base a pull request of its branch that opens or reopens
+	// after it targets (pickOwnRow). It is false on every other row: one not merged, a merge into
+	// another issue's branch or a join branch, and the merge of another pull request of the branch
+	// while the task's own stood open.
 	// The migration that adds it (20261204192929) sets it on each merge the release before
 	// recorded, but a merge into another issue's branch: that release kept one row of a branch, its
 	// task's pull request, and took each such merge as its task's own.
@@ -439,29 +441,29 @@ const (
 )
 
 // LetsImplementationMove reports whether pr lets an issue's implementation move on
-// (implementationMoveStates), which a merge into another issue's branch never does. It is
-// nil-safe: no pull request recorded lets nothing move.
+// (implementationMoveStates), which a merge into another issue's branch or a join branch never
+// does. It is nil-safe: no pull request recorded lets nothing move.
 func LetsImplementationMove(pr *PullRequest) bool {
 	return pr != nil && slices.Contains(implementationMoveStates, pr.State) && !pr.MergedIntoIssueBase
 }
 
 // IssueMerged reports whether pr records the issue's own merge: merged, and not into another
-// issue's branch (MergedIntoIssueBase), which is no merge of the issue. It is nil-safe: no pull
-// request recorded is no merge. Every reader of a recorded PullRequest that asks whether the
-// issue's work merged asks it. Three readers hold no PullRequest and spell the same rule over
-// their own fields: the merge evidence over a MergeEvidencePullRequest's State and
+// issue's branch or a join branch (MergedIntoIssueBase), which is no merge of the issue. It is
+// nil-safe: no pull request recorded is no merge. Every reader of a recorded PullRequest that asks
+// whether the issue's work merged asks it. Three readers hold no PullRequest and spell the same
+// rule over their own fields: the merge evidence over a MergeEvidencePullRequest's State and
 // MergedIntoIssueBase (mergeEvidenceOf), and the store over the state and merged_into_issue_base
 // columns it scans of a row (Postgres.PutPullRequest, clearPullRequests).
 func IssueMerged(pr *PullRequest) bool {
 	return pr != nil && pr.State == PullRequestMerged && !pr.MergedIntoIssueBase
 }
 
-// MergedIntoIssueBranch reports whether pr records a merge into another Legion issue's branch
-// (MergedIntoIssueBase): merged, but no merge of the issue (IssueMerged). It is nil-safe: no pull
-// request recorded is no such merge. A retro of such an issue sends its findings to the tree's
-// root architect, since the issue never reaches a next change, and the two readers that say so
-// ask it: the task of the retro beside the merge (workflow's handRetroTask) and the report of a
-// start in retro (workflow's startReport).
+// MergedIntoIssueBranch reports whether pr records a merge into another Legion issue's branch or a
+// join branch (MergedIntoIssueBase): merged, but no merge of the issue (IssueMerged). It is
+// nil-safe: no pull request recorded is no such merge. A retro of such an issue sends its findings
+// to the tree's root architect, since the issue never reaches a next change, and the two readers
+// that say so ask it: the task of the retro beside the merge (workflow's handRetroTask) and the
+// report of a start in retro (workflow's startReport).
 func MergedIntoIssueBranch(pr *PullRequest) bool {
 	return pr != nil && pr.State == PullRequestMerged && pr.MergedIntoIssueBase
 }
@@ -469,8 +471,9 @@ func MergedIntoIssueBranch(pr *PullRequest) bool {
 // MergedInMerging is whether the issue stands in merging (at) with pr, its pull request, merged:
 // the fact that finishes merging, by the rule workflow.PhaseFinished applies, since the merger
 // merges and the merge then moves the issue on to verifying (workflow's closeMerged), where its
-// close waits for its checks and for the issues beneath it; a merge into another issue's branch
-// (PullRequest.MergedIntoIssueBase) moves nothing, and still leaves the merger nothing to merge. A
+// close waits for its checks and for the issues beneath it; a merge into another issue's branch or
+// a join branch (PullRequest.MergedIntoIssueBase) moves nothing, and still leaves the merger
+// nothing to merge. A
 // merger in merging owes nothing once it holds (PhaseOwed), and owes the merge while the pull
 // request is not merged. A pull request the record does not hold (nil) is not merged.
 func MergedInMerging(pr *PullRequest, at phase.Phase) bool {

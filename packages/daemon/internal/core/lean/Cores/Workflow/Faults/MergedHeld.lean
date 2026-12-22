@@ -64,9 +64,9 @@ def literalAttestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : R
     return ([], "ATTESTATION_INPUT_RUNNING", inputRunningWords)
   let read := r.read
   let proved := read.head != ""
-  if proved && (read.task != t.id || read.position != t.«at» || read.entry != entry.entry ||
+  if proved && (read.task != t.id || read.position != t.«at» || read.entry != entry.entry || entryStale s.runs entry r ||
       read.attempt != t.joinAttempt || read.head != r.commit || read.inputs != expected) then
-    return ([], "ATTESTATION_STALE_READ", staleReadWords)
+    return ([], "ATTESTATION_STALE_READ", staleReadWords s.runs t entry r expected)
   for «in» in expected do
     if r.commit == "" || !(r.commit == «in».head || t.joinedHead == r.commit && headOf t.joinedInputs «in».key == «in».head ||
         proved) then

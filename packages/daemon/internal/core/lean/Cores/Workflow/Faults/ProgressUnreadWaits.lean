@@ -22,7 +22,7 @@ generation, which carries the plan and no run (`EngineWrite.readmit`, `Witnesses
 
 - `refutes : ¬ FactKeepsProgress stepWith`: from `before`, which keeps `Inv` and `Kept` (no evidence, `kept_empty`),
   the fact leaves `c` open with no next move (`stuck`): passed, no run, so no read can be asked (`unreadable`,
-  `Attest.lean:820-821`), nothing it waits for.
+  `Attest.lean:832-833`), nothing it waits for.
 - `control`: the copy's `step` on the same fact returns `c` to its implementation step, its start owed (M1).
 -/
 
