@@ -27,7 +27,7 @@ import { setModelRules } from "./fake-model-helpers";
 import { drawer } from "./inbox-drawer";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { expect, type Locator, type Page, test } from "./test";
-import { type ApiRequests, expectLoadSettled, watchApiRequests } from "./traffic";
+import { type ApiRequests, expectNothingLater, watchLoad } from "./traffic";
 
 const widths = [1440, 1024, 390] as const;
 const agent = {
@@ -107,27 +107,27 @@ for (const surface of [
     );
     const ids = new Set([seed.askId, another.id]);
     const listPath = `/api/v1/issues/${seed.issueKey}/asks`;
-    const traffic = watchApiRequests(page);
+    const traffic = await watchLoad(page);
     await page.setViewportSize({ width: surface.width, height: 900 });
     const margin = page.getByTestId("margin-sheet");
     // Activity has the same review margin but no ask cards of its own.
     await page.goto(`/issues/${seed.issueKey}/activity`);
     if (surface.width === 1024) {
       const openMargin = margin.getByRole("button", { name: /^Open review panel/ });
-      await expect(openMargin).toBeVisible();
-      await expectLoadSettled(traffic);
+      await expectNothingLater(page, traffic, () => expect(openMargin).toBeVisible());
       const closed = askHostReads(traffic, ids, listPath);
       expect(closed.individual, "the closed review sheet sends no individual ask read").toEqual([]);
       expect(closed.batched, "the closed review sheet sends no batched ask read").toEqual([]);
       await openMargin.press("Enter");
       await expect(margin).toHaveAttribute("data-expanded", "true");
     }
-    for (const id of ids) {
-      const card = margin.locator(`[data-ask-card="${id}"]`);
-      await expect(card).toBeVisible();
-      await card.scrollIntoViewIfNeeded();
-    }
-    await expectLoadSettled(traffic);
+    await expectNothingLater(page, traffic, async () => {
+      for (const id of ids) {
+        const card = margin.locator(`[data-ask-card="${id}"]`);
+        await expect(card).toBeVisible();
+        await card.scrollIntoViewIfNeeded();
+      }
+    });
     const control = askHostReads(traffic, ids, listPath);
     expect(control.individual, "the companion margin batches its ask reads").toEqual([]);
     expect([...control.batched].sort(), "the open margin must exercise both asks").toEqual(
@@ -141,17 +141,18 @@ for (const surface of [
       const composed = surface.width === 1440 && route === "dashboard";
       traffic.reset();
       await page.goto(`/issues/${seed.issueKey}/${route}`);
-      for (const id of ids) {
-        const host = dashboard
-          ? page.getByTestId(`dashboard-item-question-${id}`)
-          : page.locator(`[data-row-ask-card="${id}"]`);
-        const card = host.locator(`[data-ask-card="${id}"]`);
-        await expect(card, route).toBeVisible();
-        await card.scrollIntoViewIfNeeded();
-        await expect(card.getByRole("button", { name: /^Snooze / })).toBeEnabled();
-        if (composed) await expect(margin.locator(`[data-ask-card="${id}"]`)).toBeVisible();
-      }
-      await expectLoadSettled(traffic);
+      await expectNothingLater(page, traffic, async () => {
+        for (const id of ids) {
+          const host = dashboard
+            ? page.getByTestId(`dashboard-item-question-${id}`)
+            : page.locator(`[data-row-ask-card="${id}"]`);
+          const card = host.locator(`[data-ask-card="${id}"]`);
+          await expect(card, route).toBeVisible();
+          await card.scrollIntoViewIfNeeded();
+          await expect(card.getByRole("button", { name: /^Snooze / })).toBeEnabled();
+          if (composed) await expect(margin.locator(`[data-ask-card="${id}"]`)).toBeVisible();
+        }
+      });
       const reads = askHostReads(traffic, ids, listPath);
       expect(reads.individual, route).toEqual([]);
       if (composed) {
