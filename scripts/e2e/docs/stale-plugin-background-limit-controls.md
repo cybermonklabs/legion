@@ -9,7 +9,6 @@
 LEGION_OMP_PATH=/opt/omp/bin/omp \
   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   bash scripts/e2e/stale-plugin-background-limit-controls.sh     # → "stale plugin background limit controls e2e: PASS (m-limit-silent bites m-limit-kill bites m-limit-repeat bites) in <n>s", exit 0
-gh workflow run e2e.yaml --ref <branch> -f script=stale-plugin-background-limit-controls     # the same, on a GitHub-hosted runner, at the branch's head
 ```
 
 The main run of `stale-plugin-background.sh` ends with its limit case: a stale-plugin refresh held past `worker_background_hours` tells the held role's owner once for the hold and once more for a waiting task that no telling named, once it has waited past the limit, and the held work goes on.
@@ -18,7 +17,7 @@ An arm bites when its run fails at the check named for it below and every check 
 A run that passes, that fails at another check, that is void, or that ends before its first check is no control.
 For `m-limit-kill`, the expected first failure must also have a complete limit witness: the driver observed the original child L0 end without its marker before failure and teardown.
 A generation move alone, a child still running, a completed marker or a read error is no control.
-The arms of the rest of the main run are [`stale-plugin-background-controls.sh`](./stale-plugin-background-controls.md#stale-plugin-background-controlssh)'s; these three are a job of their own because the 1.5 times rule below would put that job's limit past a hosted job's 360 minutes with them.
+The arms of the rest of the main run are [`stale-plugin-background-controls.sh`](./stale-plugin-background-controls.md#stale-plugin-background-controlssh)'s; these three are a script of their own, so that each script's run fits a budget under six hours by the 1.5 times rule below.
 The unit tests of the telling hold the other mutants of it, each in the focused test that fails it.
 
 Before the first arm the script selects the same pre-repair baseline as the main script through [`lib/stale-plugin-baseline.sh`](./lib/stale-plugin-baseline.md#libstale-plugin-baselinesh).
@@ -26,8 +25,8 @@ It validates both numeric contracts and both stamps before any build.
 It takes the selected tree into its own directory once and builds the driver once, with `HEAD`'s stamp, and every arm's run takes both: `--old-commit <baseline> --old-tree <dir>` and `STALE_PLUGIN_BACKGROUND_DRIVER`.
 So the old side is built and packed in that one tree, at one path, and every arm after the first finds Go's build cache and `node_modules` there; each arm builds its own fixed side alone.
 
-`.github/e2e-scripts.json` lists it as a hosted proof with the main script's `apt`, `omp`, `bun` and `jj`, and `dispatch_only`: three main runs are no part of the nightly pass.
-Its `timeout_minutes` of 175 is 1.5 times the measured container runtime of a passing run of the command above, rounded up to the next five minutes.
+`.github/e2e-scripts.json` lists it on its `elsewhere` list, with what the main script needs, so `e2e.yaml` runs it nowhere: it runs by hand from a checkout with those tools, or in an external build Job.
+Give a run 175 minutes: 1.5 times the measured container runtime of a passing run of the command above, rounded up to the next five minutes.
 The passing job of run 49702646624, every arm biting at its own check, took 6,898 seconds, and 1.5 times 6,898 seconds is 10,347 seconds, 172.45 minutes, rounded up to 175.
 An arm must fail at its own check, not at a timeout; an arm that runs to the main run's own 80-minute deadline is itself no control.
 

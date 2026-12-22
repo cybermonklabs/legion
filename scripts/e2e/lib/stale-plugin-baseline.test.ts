@@ -154,7 +154,7 @@ function refused(repo: BaselineFixture, why: string, ...old: string[]) {
   expect(result.err).toContain(why);
 }
 
-test("nightly main and its unchanged-contract descendants select the last pre-repair main tree", () => {
+test("main's head and its unchanged-contract descendants select the last pre-repair main tree", () => {
   const repo = repairedMain();
   for (const descendant of [false, true]) {
     if (descendant) {
@@ -167,7 +167,7 @@ test("nightly main and its unchanged-contract descendants select the last pre-re
   }
 });
 
-test("an ordinary same-contract PR uses the same baseline as nightly main", () => {
+test("an ordinary same-contract PR uses the same baseline as main's head", () => {
   const repo = repairedMain();
   repo.git("checkout", "-q", "-b", "feature");
   repo.commit("ordinary feature, unchanged contract");

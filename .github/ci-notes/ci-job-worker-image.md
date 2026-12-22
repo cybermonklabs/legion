@@ -423,8 +423,6 @@ The job `.github/workflows/release.yaml#worker_image_attest` passes `needs.worke
 Hosted proofs that read their checkout's own worker image use ghcr.io/cybermonklabs/legion-worker:sha-<12 hex of HEAD>, which `scripts/e2e/lib/kind-sandbox.sh#kind_sandbox_worker_image` reads by digest.
 Their rows in .github/e2e-scripts.json carry `"head_worker_image": true`.
 The script scan in .github/scripts/select-e2e-proofs.test.sh finds those calls and wrapper scripts, requires the flag on their hosted rows, and checks the real selector's output for every hosted row.
-stale-plugin-no-install-kind.sh first launches its Claude Code worker with the older commit's own daemon and image, then boots HEAD over the same store configured with HEAD's image.
-HEAD must accept the worker's genuine ready and activity calls, deliver an operator task and keep its older pod, so the proof needs HEAD's image digest even though no pod runs it.
 
 No pull request publishes that image now.
 ci.yaml builds the image target and pushes nothing ([its section](#why-the-ci-build-pushes-and-attests-nothing)).
@@ -444,7 +442,6 @@ The nightly runs main's head, passes over every `dispatch_only` row and builds n
 Before it dispatches, the script reads worker-image.yaml's runs with `event=workflow_dispatch` and `head_sha=$SHA`, every page (`--paginate`, `per_page=100`), through `.github/scripts/gh-read.sh#gh_read`.
 Before selecting a reusable run, `.github/scripts/workflow-run-pages.jq` checks that every page gives the same nonnegative integer `total_count`, that the distinct run IDs account for that count, and that no ID occurs twice.
 It refuses a count of 1,000 or more, GitHub's cap for a filtered workflow-run list, even when every returned row has a different ID.
-`.github/scripts/dispatch-worker-image.test.sh` holds that validation to each of those refusals.
 The worker-image script waits on one of the listed runs that completed with success, else on the oldest that is queued or in progress, and dispatches nothing.
 A run of `$SHA` that ended any other way is not reused, since the run whose `build` job the proof waits for must also end in success, and the script dispatches a new build once, as below.
 It prints which case it took, the reused run's id and URL or the dispatched run's, so the e2e log names the build the proof waited on.

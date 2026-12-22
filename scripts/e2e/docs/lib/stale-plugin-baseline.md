@@ -59,5 +59,5 @@ It retains the release downloads, integrity checks, main-only run and published-
 `scripts/e2e/lib/stale-plugin-baseline.test.ts` sources the real helper in scratch Git repositories and runs copies of the actual numeric-contract and stamp scripts.
 Its children use `@legion/test-fixtures`' isolated home, real Git binary and PATH of host programs, without the caller's Git configuration or live workspace environment.
 The cases assert the selected commit, its unrepaired fixture content and the actual stamps, not selector source text.
-They cover nightly main, same-contract PRs, retained pre-repair merge bases, later contracts, a two-parent main introduction, numeric fixture counts, exact overrides and named failure boundaries.
+They cover main's head, same-contract PRs, retained pre-repair merge bases, later contracts, a two-parent main introduction, numeric fixture counts, exact overrides and named failure boundaries.
 No fixture builds a daemon or starts a live proof.

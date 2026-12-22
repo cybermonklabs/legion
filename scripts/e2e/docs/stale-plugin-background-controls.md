@@ -9,7 +9,6 @@
 LEGION_OMP_PATH=/opt/omp/bin/omp \
   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   bash scripts/e2e/stale-plugin-background-controls.sh     # → "stale plugin background controls e2e: PASS (unfixed bites m-sweep bites … d-generation bites) in <n>s", exit 0
-gh workflow run e2e.yaml --ref <branch> -f script=stale-plugin-background-controls     # the same, on a GitHub-hosted runner, at the branch's head
 ```
 
 The main run of `stale-plugin-background.sh` holds that an automatic plugin-contract refresh waits for the background work a worker's process reported, that the project controller keeps its immediate refresh, and that an old plugin is served its re-registration, its ready and its activity reports while its refresh waits.
@@ -27,8 +26,8 @@ It validates both numeric contracts and both stamps before any build.
 It takes the selected tree into its own directory once and builds the driver once, with `HEAD`'s stamp, and every arm's run takes both: `--old-commit <baseline> --old-tree <dir>` and `STALE_PLUGIN_BACKGROUND_DRIVER`.
 So the old side is built and packed in that one tree, at one path, and every arm after the first finds Go's build cache and `node_modules` there; each arm builds its own fixed side alone.
 
-`.github/e2e-scripts.json` lists it as a hosted proof with the main script's `apt`, `omp`, `bun` and `jj`, and `dispatch_only`: ten main runs are no part of the nightly pass.
-Its `timeout_minutes` of 280 is 1.5 times the expected container runtime of a passing run of the command above, rounded up to the next five minutes.
+`.github/e2e-scripts.json` lists it on its `elsewhere` list, with what the main script needs, so `e2e.yaml` runs it nowhere: it runs by hand from a checkout with those tools, or in an external build Job.
+Give a run 280 minutes: 1.5 times the expected container runtime of a passing run of the command above, rounded up to the next five minutes.
 The reference run took 10,409 seconds of container runtime (173 minutes 29 seconds) over ten passing arms, with a script runtime of 10,291 seconds; the budget uses the whole container runtime.
 The reference run seeded no worker L; L, the limit case's role, adds one launch to the old daemon's boot wave of each arm, a minute at one wake a minute, so the expected runtime is 11,009 seconds.
 1.5 times 11,009 seconds is 16,513.5 seconds, 275.2 minutes, rounded up to 280.

@@ -11,12 +11,12 @@
     ".github/actions/install-omp installs and the job names to the script as LEGION_OMP_PATH,",
     "`evidence_variable` the environment variable the script reads for its evidence directory",
     "(empty where it takes none and keeps its work directory instead), and `timeout_minutes` the",
-    "job's limit, with headroom over its measured runs or the script's declared bounds. A hosted",
-    "row may carry `dispatch_only: true`: the nightly passes over it, and only a",
-    "`workflow_dispatch` at a branch runs it, on that branch's head, since what it proves is that",
-    "head alone: it runs the image of its checkout's own commit, which main's head may not have yet,",
-    "or it holds the head's answer to a frozen baseline commit's, which a later intended change of",
-    "that answer would fail (each row's why_hosted says which).",
+    "job's limit, measured from the script's header with headroom. A hosted row may carry",
+    "`dispatch_only: true`: the nightly passes over it, and only a `workflow_dispatch` at a",
+    "branch runs it, on that branch's head, since what it proves is that head alone: it runs the",
+    "image of its checkout's own commit, which main's head may not have yet, or it holds the head's",
+    "answer to a frozen baseline commit's, which a later intended change of that answer would fail",
+    "(each row's why_hosted says which).",
     "Such a row may also carry `head_worker_image: true` when its proof reads the worker image of",
     "its checkout's own commit: e2e.yaml then has worker-image.yaml build that image before the",
     "proof starts."
@@ -593,41 +593,6 @@
       "jj": true
     },
     {
-      "script": "stale-plugin-background.sh",
-      "go_version_file": "packages/daemon/go.mod",
-      "apt": ["tmux"],
-      "bun": true,
-      "omp": true,
-      "evidence_variable": "STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR",
-      "timeout_minutes": 105,
-      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, bun (after bun install), tmux, tar, jq, awk, python3 and sha256sum, as LEGION_OMP_PATH=... LEGION_TEST_PG_DSN=... bash scripts/e2e/stale-plugin-background.sh; install-omp gives it the pinned Oh My Pi, CI's service is the PostgreSQL, the apt row gives it tmux, the script fetches HEAD and main with no blobs and selects a supported lower-contract pre-repair old side through the same helper as the controls before building either side. It keeps a suitable merge base or falls back to the parent of the stale-plugin-drain entry's introduction on main's first-parent history held by HEAD, so nightly main and same-contract PRs retain the proof. Every pane's model is a stand-in of the driver's own, so it needs no secret, no model route and no container. Its 105 minutes are 1.5 times its measured length, rounded up to the next five minutes: the passing job of run 49702638567, with the main run's limit case, took 4,060 seconds, and 1.5 times 4,060 seconds is 6,090 seconds, 101.5 minutes",
-      "jj": true
-    },
-    {
-      "script": "stale-plugin-background-controls.sh",
-      "go_version_file": "packages/daemon/go.mod",
-      "apt": ["tmux"],
-      "bun": true,
-      "omp": true,
-      "evidence_variable": "STALE_PLUGIN_BACKGROUND_CONTROLS_EVIDENCE_DIR",
-      "timeout_minutes": 280,
-      "why_hosted": "The negative controls of stale-plugin-background.sh: it runs that script's main run once for each of its ten arms, so it needs what that script needs and nothing more, as LEGION_OMP_PATH=... LEGION_TEST_PG_DSN=... bash scripts/e2e/stale-plugin-background-controls.sh; install-omp gives it the pinned Oh My Pi, CI's service is the PostgreSQL and the apt row gives it tmux. It fetches HEAD and main with no blobs and uses the main script's shared pre-repair baseline selector, validating numeric contracts and stamps before any build. That selected tree with HEAD's added contract entries is the unfixed arm's fixed side; the same SHA supplies the old tree shared by every arm, and the driver is built once. Its 280 minutes are 1.5 times the expected container runtime, rounded up to the next five minutes: the measured passing container runtime was 10,409 seconds (173 minutes 29 seconds) over all ten arms, the script itself printing PASS in 10,291 seconds, and the main run's worker L, which that run did not seed, adds one launch to each arm's old boot wave, 60 seconds at one wake a minute, so 11,009 seconds, and 1.5 times 11,009 seconds is 16,513.5 seconds, 275.2 minutes. An arm must fail at its own check, not at a timeout. It is dispatch_only because ten main runs are no part of the nightly pass",
-      "jj": true,
-      "dispatch_only": true
-    },
-    {
-      "script": "stale-plugin-background-limit-controls.sh",
-      "go_version_file": "packages/daemon/go.mod",
-      "apt": ["tmux"],
-      "bun": true,
-      "omp": true,
-      "evidence_variable": "STALE_PLUGIN_BACKGROUND_LIMIT_CONTROLS_EVIDENCE_DIR",
-      "timeout_minutes": 175,
-      "why_hosted": "The negative controls of the limit case of stale-plugin-background.sh: it runs that script's main run once for each of its three arms (m-limit-silent, m-limit-kill, m-limit-repeat), so it needs what that script needs and nothing more, as LEGION_OMP_PATH=... LEGION_TEST_PG_DSN=... bash scripts/e2e/stale-plugin-background-limit-controls.sh; install-omp gives it the pinned Oh My Pi, CI's service is the PostgreSQL and the apt row gives it tmux. It fetches HEAD and main with no blobs and uses the main script's shared pre-repair baseline selector, validating numeric contracts and stamps before any build; the selected tree is the old side every arm shares, and the driver is built once. It is a job of its own because its arms would put stale-plugin-background-controls.sh past a hosted job's 360 minutes. Its 175 minutes are 1.5 times its measured container runtime, rounded up to the next five minutes: the passing job of run 49702646624, every arm biting at its own check, took 6,898 seconds, and 1.5 times 6,898 seconds is 10,347 seconds, 172.45 minutes. An arm must fail at its own check, not at a timeout. It is dispatch_only because three main runs are no part of the nightly pass",
-      "jj": true,
-      "dispatch_only": true
-    },
-    {
       "script": "forward-count-control.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -1067,6 +1032,18 @@
     {
       "script": "busy-relaunch-delivery.sh",
       "needs": "the pinned Oh My Pi every pane runs (LEGION_OMP_PATH, an absolute executable, which .github/actions/install-omp installs on a GitHub-hosted runner), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, awk, tar, python3 and bun with this repository's node_modules, and, for its negative control, a commit of this repository's own history to take the base tree from with `git archive` (`--base-commit`), which a shallow CI checkout carries none of"
+    },
+    {
+      "script": "stale-plugin-background.sh",
+      "needs": "the Oh My Pi every pane runs (LEGION_OMP_PATH, an absolute executable), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, bun with this repository's node_modules, tmux, tar, jq, awk, python3 and sha256sum, and the complete history of HEAD and main, which it fetches with no blobs before it selects its old side; with --old-release and --fixed-release, also curl and npm"
+    },
+    {
+      "script": "stale-plugin-background-controls.sh",
+      "needs": "what stale-plugin-background.sh needs, whose main run it makes once for each of its ten arms: the Oh My Pi every pane runs (LEGION_OMP_PATH, an absolute executable), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, bun with this repository's node_modules, tmux, tar, jq, awk, python3 and sha256sum, and the complete history of HEAD and main"
+    },
+    {
+      "script": "stale-plugin-background-limit-controls.sh",
+      "needs": "what stale-plugin-background.sh needs, whose main run it makes once for each of its three arms: the Oh My Pi every pane runs (LEGION_OMP_PATH, an absolute executable), a loopback PostgreSQL (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, bun with this repository's node_modules, tmux, tar, jq, awk, python3 and sha256sum, and the complete history of HEAD and main"
     },
     {
       "script": "check-states.sh",

@@ -56,7 +56,7 @@ Use [the daemon Go build Job](daemon-go-job.md) for private inputs, unpushed com
 The workflow runs one hosted proof per job, against a PostgreSQL service.
 Every script the `hosted` list of `.github/e2e-scripts.json` names runs there, and the `test-x86_64` job of `ci.yaml` also runs `stage1-skeleton.sh`, as the Bazel test `//scripts:stage1_skeleton_test`.
 A proof whose row sets `omp` gets the Oh My Pi `.omp-pin` names, installed by `.github/actions/install-omp` and named to the script as `LEGION_OMP_PATH`:
-`role-prompt-rule.sh`, `late-completion.sh`, `claim-compaction.sh`, `provider-error-retry.sh`, `live-rig-smoke.sh`, `message-refused-rig.sh`, `stale-plugin-background.sh`, `stale-plugin-background-controls.sh`, `stale-plugin-background-limit-controls.sh` and each `first-message-*.sh` proof but `first-message-pod-kind.sh` run their panes on it, each pane answered by a model stand-in of its driver's own, so they need no model route.
+`role-prompt-rule.sh`, `late-completion.sh`, `claim-compaction.sh`, `provider-error-retry.sh`, `live-rig-smoke.sh`, `message-refused-rig.sh` and each `first-message-*.sh` proof but `first-message-pod-kind.sh` run their panes on it, each pane answered by a model stand-in of its driver's own, so they need no model route.
 `shared-review-kind.sh` also uses that pinned build for its reviewer sessions; its real-Oh-My-Pi subtests send Bash and GetState requests directly and make no model requests.
 `plan-guidance.sh` needs that installed build for the startup tool probe that `legion config check` runs.
 None of them needs a secret, and none there may:
@@ -230,12 +230,6 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 - `SHARED_CLONE_EVIDENCE_DIR`
 
 - `SHARED_REVIEW_EVIDENCE_DIR`
-
-- `STALE_PLUGIN_BACKGROUND_CONTROLS_EVIDENCE_DIR`
-
-- `STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR`
-
-- `STALE_PLUGIN_BACKGROUND_LIMIT_CONTROLS_EVIDENCE_DIR`
 
 - `STALE_PLUGIN_NO_INSTALL_EVIDENCE_DIR`
 
