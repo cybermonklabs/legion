@@ -1648,10 +1648,11 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 }
 
 // CarryPlan copies the plan of issue at generation from to generation to: every version with its
-// givers, added-task records, tasks, steps and defined roles. A carried run keeps its places,
-// holds, counts, branches, joins and the start a step waiting for its join keeps; a step's wait for
-// its agent is the workflow core's, of the generation that opened it, and is not carried. The issue
-// retains its own wait for children.
+// givers, added-task records, tasks, steps and defined roles. It moves the plan's sub-workflow
+// bindings (SubWorkflow), since one binding stands for each child, with the plan in force. A
+// carried run keeps its places, holds, counts, branches, joins and the start a step waiting for its
+// join keeps; a step's wait for its agent is the workflow core's, of the generation that opened it,
+// and is not carried. The issue retains its own wait for children.
 // Without carried, tasks wait at no act with cleared runtime state.
 // Runs retain their own start counts, and KeyNames remains the issue's across generations.
 func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error {
@@ -1712,6 +1713,7 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		`insert into plan_roles (issue, generation, role, plan_version, type, model, prompt)
 			select issue, $3, role, plan_version, type, model, prompt
 			from plan_roles where issue = $1 and generation = $2`,
+		`update sub_workflows set generation = $3 where issue = $1 and generation = $2`,
 	}, names...) {
 		if _, err := tx.Exec(ctx, statement, issue, int64(from), int64(to)); err != nil {
 			return fmt.Errorf("%s: %w", describe, err)

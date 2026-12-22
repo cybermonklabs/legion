@@ -417,12 +417,28 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	if err := e.store.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 		return writtenVersion{}, err
 	}
+	if err := e.store.PutSubWorkflows(ctx, tx, fact.Issue, fact.Generation, subWorkflowRows(fact)); err != nil {
+		return writtenVersion{}, err
+	}
 	if err := e.store.PutPlanRoles(ctx, tx, fact.Issue, fact.Generation, fact.Plan.Version, roleRows(fact)); err != nil {
 		return writtenVersion{}, err
 	}
 	e.logOnCommit(ctx, "workflow: an owner's plan is taken", "issue", fact.Issue, "generation", fact.Generation, "version", fact.Plan.Version,
 		"document", fact.Plan.ArtifactID, "given_by", fact.GivenBy, "changed", given.changed, "text_only", given.textOnly)
 	return written, nil
+}
+
+// subWorkflowRows is each sub-workflow fact's version declares: a task that names a sub-owner and
+// the child issue whose workflow it binds (plan.Task.SubWorkflowChild).
+func subWorkflowRows(fact intake.PlanGiven) []record.SubWorkflow {
+	var bindings []record.SubWorkflow
+	for _, task := range fact.Plan.Tasks {
+		if child := task.SubWorkflowChild(); child != "" {
+			bindings = append(bindings, record.SubWorkflow{Child: child, Issue: fact.Issue, Generation: fact.Generation,
+				Task: task.ID, Owner: task.Owner})
+		}
+	}
+	return bindings
 }
 
 // closeRemovedPullRequests deletes the row of the pull request of each task of fact's issue that

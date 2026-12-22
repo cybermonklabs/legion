@@ -644,6 +644,15 @@ func StepsOf(t Task, defaults []Step) []Step {
 	return nil
 }
 
+// SubWorkflowChild is the key of the child issue whose workflow t binds as its sub-workflow: the
+// issue its `issue` names, where t also names a sub-owner, and "" for any other task.
+func (t Task) SubWorkflowChild() string {
+	if t.Owner == "" {
+		return ""
+	}
+	return issueOf(t.IssueRef)
+}
+
 // WriterOf is the writer of task in p, who alone changes it: "" for a task of the top level,
 // which the owner of the issue writes, else its PartOf, the task whose sub-owner writes it. A
 // task p does not hold answers "".
