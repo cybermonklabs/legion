@@ -24,8 +24,8 @@ set -euo pipefail
 
 # The promtool release the rule tests run under, and the SHA-256 of its linux-amd64 archive. The
 # promtool row of .github/ci-tools.yaml, from which Bazel fetches the promtool CI runs, carries the
-# same version and digest, and .github/scripts/check-ci-tools.sh refuses the two apart, so a raise
-# moves these two lines and that row (its version, digest and URLs) in one commit, with the check
+# same version and digest, and this script refuses a promtool of another version, so a raise moves
+# these two lines and that row (its version, digest and URLs) in one commit, with the check
 # module's parser.
 PROMTOOL_VERSION=3.16.0
 PROMTOOL_SHA256=68727009472a2c02e1ff7f062fd5b3e637285bffc8fc2d340c76fb449d6e0f34

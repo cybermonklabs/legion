@@ -138,7 +138,6 @@ _WALK_CHECKS = {
                 ".bazelversion",
                 ".bun-version",
                 "packages/daemon/docker/worker.Dockerfile",
-                "packages/envoy/alerts/test-rules.sh",
                 "packages/envoy/infra/internal/pulumitest/pulumitest.go",
                 "packages/envoy/loadtest/cluster/render-nats.sh",
             ],
@@ -610,6 +609,7 @@ def tree_checks_targets():
         ],
         parent_names = ["bin"],
         paths = [
+            ".github/scripts/ci-log-command",
             "docs/site/media/broker/agent/bashrc",
             "packages/envoy/scripts/airlock/credential-helper",
             "packages/envoy/scripts/scrub-github-fixture",
