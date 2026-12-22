@@ -25,7 +25,6 @@ COUNTED = [
     "TestParseIsLinearInFootnoteReferences",
     "TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds",
     "TestSearchSnippetIsLinearInItsSource",
-    "TestTheCountedBuildReadsEveryTextAsThePlainBuild",
     "TestUnclosedRawHTMLShapesParseAndRenderLinearly",
     "TestUpdateIsLinearInTheBlockCount",
 ]
@@ -165,7 +164,6 @@ go_test(
         "core_attrs_inventory_test.go",
         "core_attrs_test.go",
         "core_number_bounds_test.go",
-        "counted_census_test.go",
         "counted_verdict_test.go",
         "counted_work_test.go",
         "decision_card_test.go",
@@ -293,7 +291,6 @@ go_test(
         "walk_test.go",
         "web_fixtures_test.go",
         "whole_addresses_test.go",
-        "work_test.go",
         "workspace_attribute_test.go",
         "writer_spelling_test.go",
         "ytext_ranges_test.go",

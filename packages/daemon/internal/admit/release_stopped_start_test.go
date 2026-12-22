@@ -156,7 +156,10 @@ func TestAHeldStartOfAKeyedAgentWhosePhaseLeftNamesThatClaim(t *testing.T) {
 	pool := migratedPool(t)
 	const root, key = "LEGION-960", "LEGION-961"
 	capFiller(t, pool, "LEGION-900", "LEGION-901")
-	seedTreeAndMember(t, pool, root, key, phase.Held, 1, false)
+	seedTreeAndMember(t, pool, root, key, phase.Testing, 1, false)
+	member := issue(t, pool, key)
+	member.Phase, member.Hold = phase.Held, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}
+	putIssue(t, pool, member)
 	worker := agentToken(t, key, "worker-a")
 	seedStoredClaim(t, pool, root, key, worker, claim.RoleImplementer, string(supervise.StateSuspended), string(supervise.SuspendedByProjectRelease))
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -191,7 +194,10 @@ func TestAHeldStartThatNamesNoClaimStartsItsRolesOwnClaimBesideAKeyedWorker(t *t
 	pool := migratedPool(t)
 	const root, key = "LEGION-970", "LEGION-971"
 	capFiller(t, pool, "LEGION-900", "LEGION-901")
-	seedTreeAndMember(t, pool, root, key, phase.Held, 1, false)
+	seedTreeAndMember(t, pool, root, key, phase.Testing, 1, false)
+	member := issue(t, pool, key)
+	member.Phase, member.Hold = phase.Held, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}
+	putIssue(t, pool, member)
 	putWorkerClaim(t, pool, root, key, claim.RoleTester, 1, supervise.StateSuspended, supervise.SuspendedByProjectRelease)
 	worker := agentToken(t, key, "worker-a")
 	seedStoredClaim(t, pool, root, key, worker, claim.RoleImplementer, string(supervise.StateSuspended), string(supervise.SuspendedByProjectRelease))

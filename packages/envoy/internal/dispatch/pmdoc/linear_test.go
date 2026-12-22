@@ -763,9 +763,9 @@ var updateReadings = map[string]linearReading{
 
 // alternatingAllowance is how many items a block Update may reach replacing every other block
 // (UpdateWork). It reaches 3 a block at 512 and 4,096 blocks: it lists each child, lists the text of
-// each kept paragraph, and deletes each heading and inserts a paragraph and its text in its place
-// (work_test.go's row U6). ygo's search for each index is no item of Update's; its statements are
-// in the ratio below. A count moves with no load, so 4 leaves one item a block for a change of
+// each kept paragraph, and deletes each heading and inserts a paragraph and its text in its place.
+// ygo's search for each index is no item of Update's; its statements are in the ratio below. A
+// count moves with no load, so 4 leaves one item a block for a change of
 // Update's own work, while a counted listing of the live fragment for each replaced block reaches
 // half the blocks squared.
 const alternatingAllowance = 4
