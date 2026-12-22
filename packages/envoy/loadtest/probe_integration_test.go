@@ -253,9 +253,10 @@ func TestOneForbiddenRowInACountIsOneLeak(t *testing.T) {
 	}
 }
 
-// TestAnAllowedCreateDuringTheWindowIsNoLeak: an allowed write (a public issue and a PROBEA
-// comment) adds no leak on any count query over the count the head already gives, since neither
-// touches the probe-pop population nor PROBEB.
+// TestAnAllowedCreateDuringTheWindowIsNoLeak: an allowed write (a public issue, and a PROBEA
+// comment by probe-a, a member of the private PROBEA, since Dispatch refuses a non-member's write
+// there as missing) adds no leak on any count query over the count the head already gives, since
+// neither touches the probe-pop population nor PROBEB.
 func TestAnAllowedCreateDuringTheWindowIsNoLeak(t *testing.T) {
 	_, srv, pr := newProbeServer(t)
 
@@ -265,7 +266,7 @@ func TestAnAllowedCreateDuringTheWindowIsNoLeak(t *testing.T) {
 
 	postAs(t, srv, "/api/v1/projects", `{"key":"PUB","name":"Public source"}`, "dispatch-copy")
 	postAs(t, srv, "/api/v1/issues", `{"project":"PUB","title":"Allowed public issue","spec":"# Spec\n\nAllowed.\n","force":true}`, "dispatch-copy")
-	postAs(t, srv, "/api/v1/issues/"+probeProjectA+"-1/comments", `{"body":"An allowed comment during the window."}`, "dispatch-copy")
+	postAs(t, srv, "/api/v1/issues/"+probeProjectA+"-1/comments", `{"body":"An allowed comment during the window."}`, probeReaderA)
 
 	after := newTestProbe(t, probeModeOne, srv, pr)
 	after.readFamilies(context.Background())
