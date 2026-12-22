@@ -312,6 +312,7 @@ var closeDoorSites = map[string]string{
 	"putScopeAt: OwnState = record.IssueVerifying":              "n: the last non-merging task finished after another task merged",
 	`transitionReporting: leave("done")`:                        "n: the shared task writer found no merge or open change",
 	"takeMerge: moveTask(row.To, record.TaskDone)":              "n: taken merge enters verifying in a lingering tree",
+	"takeHeldTaskMerge: MoveTask(record.TaskDone)":              "n: a held issue's task merged alone; the issue stays held, its close untaken",
 
 	"moveTask: MoveTask(state)":                                 "stored task move from the engine",
 	"putStanding: PutStanding":                                  "persist the phase selected by the engine",
@@ -325,7 +326,7 @@ var closeDoorSites = map[string]string{
 	// (D16 door 6), the operator's set_status among them, or by the owning architect on a child whose
 	// close does not wait (owningArchitectsMove); and close_root.
 	"dispatchIssue: leave(fact.Status)":                  "b: after the writer and wait checks",
-	"leave: endTaskWithLeave":                            "b: end a child's task",
+	"leaveSteps: endTaskWithLeave":                       "b: end a child's task",
 	"beginLinger: endTaskWithLeave":                      "b: end the root's task",
 	"leaveUnderOperator: endTaskWithLeave":               "b: leave a root of the operator's tree",
 	"endTaskWithLeave: endTasks(phase.Done, status)":     "b: end the tasks on leave",
