@@ -352,20 +352,25 @@ func TestAWorkerReportCannotCompleteItsAcceptance(t *testing.T) {
 	checkAcceptanceReportRefused(t, s, report)
 }
 
+// A worker's report that names another task cannot complete that other task's acceptance: the report
+// is read on its own task, which gives its role no place, so it reaches no row of the other task and
+// the other task's acceptance row is left exactly as it stood. The outcome the acceptance guard gives
+// on the reporting task's own acceptance (TestAWorkerReportCannotCompleteItsAcceptance) is unchanged;
+// this route no longer reaches that guard, because it no longer reaches another task's row.
 func TestAWorkerReportCannotCompleteAnotherTasksAcceptance(t *testing.T) {
 	t.Parallel()
 	for _, recordedPhase := range []Phase{Accepting, Reviewing} {
 		t.Run(string(recordedPhase), func(t *testing.T) {
 			s, report := workerAcceptanceReport()
-			// The prior run's phase can differ from the phase on the current line. Its role
-			// has no place on the reporting task, so the report reads its own task's row at place 0,
-			// never task a's acceptance row (#11518's place-0 rule, row_reads_own_task).
+			// The prior run's phase can differ from the phase on the current line.
 			s.Runs[1].Phase = recordedPhase
 			s.Tasks = append(s.Tasks, Task{ID: "b", At: 1, State: TaskRunning, Line: implementing(cImplB)})
 			report.Task = "b"
 			site, found := ReportSiteOf(s, report)
-			if !found || s.Tasks[site.Task].ID != "b" || site.Place != 0 || site.Row.Task != "b" || site.Row.Place != 0 {
-				t.Fatalf("report site = %+v, found %t; want task b with no role place, reading b's own row at place 0", site, found)
+			if !found || s.Tasks[site.Task].ID != "b" || site.Place != 0 || site.Ran ||
+				site.Row.Task != "b" || site.Row.Place != 0 || site.Row.Completed != 0 {
+				t.Fatalf("report site = %+v, found %t; want task b with no role place, on no run and on b's own empty row at place 0",
+					site, found)
 			}
 			if phase := reportedPhase(s, report, Implementing); phase != recordedPhase {
 				t.Fatalf("report reads phase %q, want the run's recorded %q", phase, recordedPhase)
@@ -373,11 +378,15 @@ func TestAWorkerReportCannotCompleteAnotherTasksAcceptance(t *testing.T) {
 			// Reading b's own row, the report is no report of a's acceptance: it is refused as a
 			// role b does not stand at, and changes no task, row, run or owed start.
 			got, effects := Step(s, NewReport(300, report))
-			if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != "HANDOFF_NOT_CURRENT_PHASE" ||
-				!reflect.DeepEqual(got.Tasks, s.Tasks) || !reflect.DeepEqual(got.Rows, s.Rows) ||
-				!reflect.DeepEqual(got.Runs, s.Runs) || !reflect.DeepEqual(got.Owed, s.Owed) {
-				t.Fatalf("worker report on b left tasks %s and effects %s; want them unchanged and one HANDOFF_NOT_CURRENT_PHASE refusal",
-					encoded(got.Tasks), encoded(effects))
+			t.Logf("the report answered %s", encoded(effects))
+			if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != "HANDOFF_NOT_CURRENT_PHASE" {
+				t.Fatalf("the report answered %s; want one HANDOFF_NOT_CURRENT_PHASE refusal", encoded(effects))
+			}
+			if !reflect.DeepEqual(got.Rows, s.Rows) {
+				t.Errorf("the report left rows %s; want a's acceptance row as it stood, %s", encoded(got.Rows), encoded(s.Rows))
+			}
+			if !reflect.DeepEqual(got.Tasks, s.Tasks) || !reflect.DeepEqual(got.Runs, s.Runs) || !reflect.DeepEqual(got.Owed, s.Owed) {
+				t.Errorf("the report left tasks %s, runs %s and owed %s; want all as they stood", encoded(got.Tasks), encoded(got.Runs), encoded(got.Owed))
 			}
 		})
 	}
