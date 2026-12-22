@@ -9,66 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 )
 
-func TestPermitsOnlyRetainsForbidDiagnostics(t *testing.T) {
-	c := compiledFor(t, appRows(
-		permit("candidate", `permit(principal, action == Action::"use", resource);`),
-		forbid("auto-floor", `forbid(principal, action == Action::"use", resource) unless { context.decision == "judge" || context.decision == "person" };`),
-		forbid("judge-floor", `forbid(principal, action == Action::"use", resource) when { context.decision == "judge" };`),
-	))
-	r := Request{Action: policy.ActionUse, Name: "github.a", Requester: policy.Requester{Holder: "account:example"}, JudgeAsked: true}
-	full := c.Authorize(r)
-	if full.Kind != "person" || !slices.Equal(full.Forbids, []string{"auto-floor", "judge-floor"}) {
-		t.Fatalf("full evaluation: %+v", full)
-	}
-	permits := c.PermitsOnly().Authorize(r)
-	if permits.Kind != "automatic" || !slices.Equal(permits.Policies, []string{"candidate"}) || !slices.Equal(permits.Forbids, []string{"auto-floor"}) {
-		t.Fatalf("candidate evaluation: %+v", permits)
-	}
-	r.Decision = "judge"
-	permits = c.PermitsOnly().Authorize(r)
-	if permits.Kind != "judge" || !slices.Equal(permits.Forbids, []string{"judge-floor"}) {
-		t.Fatalf("exact judge evaluation: %+v", permits)
-	}
-	r.Decision = "automatic"
-	full = c.Authorize(r)
-	if full.Kind != "" || !slices.Equal(full.Forbids, []string{"auto-floor"}) {
-		t.Fatalf("exact automatic evaluation: %+v", full)
-	}
-}
-
-func TestSnapshotEnumeratesGitHubAppIDsAndAccountCoverage(t *testing.T) {
-	rows := appRows()
-	rows.Credentials[1].Attributes.Kind = "other"
-	rows.Credentials = append(rows.Credentials,
-		policyrev.CredentialRow{Name: "github.other", Attributes: policyrev.CredentialAttributes{Kind: "github-app", Accounts: []string{"other"}, AppID: "33"}},
-		policyrev.CredentialRow{Name: "github.installations", Attributes: policyrev.CredentialAttributes{Kind: "github-installations", Accounts: []string{"acme"}, AppID: "99"}},
-	)
-	s, err := NewSnapshot(12, rows)
-	if err != nil {
-		t.Fatal(err)
-	}
-	type entry struct {
-		name string
-		GitHubCredential
-	}
-	for _, tc := range []struct {
-		account string
-		want    []entry
-	}{
-		{"acme", []entry{{"github.a", GitHubCredential{AppID: "123", CoversAccount: true}}, {"github.other", GitHubCredential{AppID: "33"}}}},
-		{"other", []entry{{"github.a", GitHubCredential{AppID: "123"}}, {"github.other", GitHubCredential{AppID: "33", CoversAccount: true}}}},
-		{"", []entry{{"github.a", GitHubCredential{AppID: "123"}}, {"github.other", GitHubCredential{AppID: "33"}}}},
-	} {
-		var found []entry
-		for name, credential := range s.GitHubCredentials(tc.account) {
-			found = append(found, entry{name, credential})
-		}
-		if !slices.Equal(found, tc.want) {
-			t.Errorf("GitHubCredentials(%q) = %+v, want %+v", tc.account, found, tc.want)
-		}
-	}
-}
-
 func TestSnapshotWithholdsEveryNameOfTheCredential(t *testing.T) {
 	rows := appRows()
 	rows.Profiles = append(rows.Profiles, policyrev.ProfileRow{Name: "CI_WRITE", Credential: "github.a"})
@@ -95,24 +35,12 @@ func TestApplicablePolicyErrorNeverPermits(t *testing.T) {
 		forbid("fault", `forbid(principal, action == Action::"use", resource) when { context.lifetime < duration("1s") && (9223372036854775807 + 1) == 0 };`),
 	))
 	r := Request{Action: policy.ActionUse, Name: "github.a", Requester: policy.Requester{Holder: "account:example"}}
-	for _, engine := range []*Compiled{c, c.PermitsOnly()} {
-		a := engine.Authorize(r)
-		if a.Kind != "" || !slices.Equal(a.Errors, []string{"fault"}) {
-			t.Fatalf("invalid evaluation: %+v", a)
-		}
-		r.Lifetime.Seconds = 1
-		checkAnswer(t, engine, r, "automatic", "would-allow")
-		r.Lifetime.Seconds = 0
+	a := c.Authorize(r)
+	if a.Kind != "" || !slices.Equal(a.Errors, []string{"fault"}) {
+		t.Fatalf("invalid evaluation: %+v", a)
 	}
-}
-
-func TestPrincipalPartsDropsTargetButNotPrincipal(t *testing.T) {
-	c := compiledFor(t, appRows(permit("narrowed", `permit(principal,action == Action::"use",resource == Credential::"github.a") when { principal == Person::"bob@example.com" && context.decision == "automatic" && context.target has repository && context.target.repository in GitHubAccount::"acme" };`)))
-	r := Request{Action: policy.ActionUse, Name: "github.a", Requester: policy.Requester{Person: true, Operator: "bob@example.com"}}
-	checkAnswer(t, c, r, "")
-	checkAnswer(t, c.PrincipalParts(), r, "automatic", "narrowed")
-	r.Requester.Operator = "other@example.com"
-	checkAnswer(t, c.PrincipalParts(), r, "")
+	r.Lifetime.Seconds = 1
+	checkAnswer(t, c, r, "automatic", "would-allow")
 }
 
 func TestSnapshotOwnsRowsAndBounds(t *testing.T) {

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"fmt"
-	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -39,11 +38,8 @@ func compile(revision int64, rows policyrev.Rows) (*Compiled, map[types.EntityUI
 		credentials:         make(map[string]policyrev.CredentialRow, len(rows.Credentials)),
 		profiles:            make(map[string]policyrev.ProfileRow, len(rows.Profiles)),
 		policies:            make(cedar.PolicyMap, len(rows.Policies)),
-		permits:             make(cedar.PolicyMap, len(rows.Policies)),
-		principalParts:      make(cedar.PolicyMap, len(rows.Policies)),
-		permissions:         make(map[string]string),
-		selectionViews:      make(map[selectionKey]selectionViews, 2*len(rows.Credentials)+len(rows.Profiles)),
-		selectionIdentities: make(map[types.EntityUID]bool),
+		resourceViews:       make(map[resourceKey]cedar.PolicyMap, len(rows.Credentials)+len(rows.Profiles)),
+		principalIdentities: make(map[types.EntityUID]bool),
 	}
 	for _, row := range rows.Credentials {
 		if _, exists := c.credentials[row.Name]; exists || row.Name == "" {
@@ -51,9 +47,7 @@ func compile(revision int64, rows policyrev.Rows) (*Compiled, map[types.EntityUI
 		}
 		c.credentials[row.Name] = row
 		if row.Attributes.Kind == policy.TypeGitHubApp {
-			for _, action := range []policy.Action{policy.ActionUse, policy.ActionAppOperation} {
-				c.selectionViews[selectionKey{uid("Action", string(action)), uid("Credential", row.Name)}] = newSelectionViews()
-			}
+			c.resourceViews[resourceKey{uid("Action", string(policy.ActionUse)), uid("Credential", row.Name)}] = make(cedar.PolicyMap)
 		}
 	}
 	for _, row := range rows.Profiles {
@@ -65,7 +59,11 @@ func compile(revision int64, rows policyrev.Rows) (*Compiled, map[types.EntityUI
 		}
 		c.profiles[row.Name] = row
 		if c.credentials[row.Credential].Attributes.Kind == policy.TypeGitHubApp {
-			c.selectionViews[selectionKey{uid("Action", string(policy.ActionUse)), uid("Profile", row.Name)}] = newSelectionViews()
+			action := policy.ActionUse
+			if row.BindingAppID != "" {
+				action = policy.ActionAppOperation
+			}
+			c.resourceViews[resourceKey{uid("Action", string(action)), uid("Profile", row.Name)}] = make(cedar.PolicyMap)
 		}
 	}
 	groups := make(map[types.EntityUID]string)
@@ -93,24 +91,16 @@ func compile(revision int64, rows policyrev.Rows) (*Compiled, map[types.EntityUI
 		}
 		c.policies[id] = p.cedar
 		if p.tree().Effect == xast.EffectPermit {
-			c.permits[id] = p.cedar
-			c.principalParts[id] = principalPart(p)
-			if ann.permissions != "" {
-				c.permissions[row.ID] = ann.permissions
-			}
-			c.addBounds(limits, p, ann.bounds)
+			c.addBounds(limits, p, ann)
 		}
-		if c.selectionIdentities != nil && !selectionIdentityNames(p, c.selectionIdentities) {
-			c.selectionIdentities = nil
+		if c.principalIdentities != nil && !principalIdentityNames(p, c.principalIdentities) {
+			c.principalIdentities = nil
 		}
-		for key, views := range c.selectionViews {
+		for key, view := range c.resourceViews {
 			if !scopeCanMatch(p.tree().Action, key.action) || !scopeCanMatch(p.tree().Resource, key.resource) {
 				continue
 			}
-			views.all[id] = p.cedar
-			if p.tree().Effect == xast.EffectPermit {
-				views.permits[id] = p.cedar
-			}
+			view[id] = p.cedar
 		}
 		rememberGroup(scopedEntity(p.tree().Principal))
 		for _, condition := range p.tree().Conditions {
@@ -129,10 +119,6 @@ func compile(revision int64, rows policyrev.Rows) (*Compiled, map[types.EntityUI
 		return cmp.Or(cmp.Compare(a.address, b.address), cmp.Compare(a.uid.ID, b.uid.ID))
 	})
 	return c, limits, nil
-}
-
-func newSelectionViews() selectionViews {
-	return selectionViews{all: make(cedar.PolicyMap), permits: make(cedar.PolicyMap)}
 }
 
 // Exclude only impossible equality scopes. Cedar still evaluates every
@@ -198,28 +184,6 @@ func (s *Snapshot) Digest() string       { return s.digest }
 func (s *Snapshot) Rows() policyrev.Rows { return cloneRows(s.rows) }
 func (s *Snapshot) Groups() []string     { return slices.Clone(s.groups) }
 func (s *Snapshot) Compiled() *Compiled  { return s.compiled }
-
-type GitHubCredential struct {
-	AppID         string
-	CoversAccount bool
-}
-
-func (s *Snapshot) GitHubCredentials(account string) iter.Seq2[string, GitHubCredential] {
-	return func(yield func(string, GitHubCredential) bool) {
-		for i := range s.rows.Credentials {
-			row := &s.rows.Credentials[i]
-			if row.Attributes.Kind != policy.TypeGitHubApp {
-				continue
-			}
-			if !yield(row.Name, GitHubCredential{
-				AppID:         row.Attributes.AppID,
-				CoversAccount: slices.Contains(row.Attributes.Accounts, account),
-			}) {
-				return
-			}
-		}
-	}
-}
 
 func (s *Snapshot) Withholds(r policy.Requester, name string) bool {
 	if len(r.Withheld) == 0 {

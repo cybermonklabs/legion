@@ -51,7 +51,7 @@ func TestEmptySetRefused(t *testing.T) {
 
 func TestIDsOfProductionNames(t *testing.T) {
 	const text = `permit(principal, action == Action::"use", resource);`
-	for _, id := range []string{"converted/LEGION_IMPLEMENT_APP/use/LEGION_IMPLEMENT_APP", "converted/GITHUB_APP_SJAWHAR/app-field", "converted/github.legion/select/github.legion.read"} {
+	for _, id := range []string{"converted/LEGION_IMPLEMENT_APP/use/LEGION_IMPLEMENT_APP", "converted/GITHUB_APP_SJAWHAR/app-field", "converted/github.legion/use/github.legion.read/1"} {
 		if _, err := ParsePolicy(id, text); err != nil {
 			t.Errorf("rejected %q: %v", id, err)
 		}
@@ -93,5 +93,11 @@ func TestAnnotationConditions(t *testing.T) {
 		if err := CheckAnnotations(p); (err == nil) != tc.valid {
 			t.Errorf("CheckAnnotations(%s) = %v; valid=%v", text, err, tc.valid)
 		}
+	}
+}
+
+func TestResourceScopeRejectsEntitySets(t *testing.T) {
+	if _, err := ParsePolicy("test", `forbid(principal, action == Action::"use", resource in [Credential::"github.a"]);`); err == nil {
+		t.Fatal("accepted an entity set in a Cedar resource scope")
 	}
 }

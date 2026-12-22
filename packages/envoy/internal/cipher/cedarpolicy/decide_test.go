@@ -45,36 +45,34 @@ func checkAnswer(t *testing.T, c *Compiled, r Request, kind string, ids ...strin
 	}
 }
 
-func TestIndexedSelectionMatchesUnfilteredAuthorization(t *testing.T) {
+func TestIndexedResourceViewsMatchUnfilteredAuthorization(t *testing.T) {
 	c := compiledFor(t, appRows(
 		permit("app-a", `permit(principal, action == Action::"use", resource == Credential::"github.a");`),
 		permit("app-b", `permit(principal, action == Action::"use", resource == Credential::"github.b");`),
-		permit("app-operation", `permit(principal, action == Action::"app-operation", resource == Credential::"github.a");`),
+		permit("app-operation", `permit(principal, action == Action::"app-operation", resource == Profile::"github.a.read");`),
 		permit("profile-parent", `permit(principal, action == Action::"use", resource in Credential::"github.a");`),
 		forbid("unscoped-floor", `forbid(principal == Person::"bob@example.com", action, resource) unless { context.decision == "person" };`),
 	))
 	unfiltered := *c
-	unfiltered.selectionViews = nil
-	key := selectionKey{uid("Action", "use"), uid("Credential", "github.a")}
-	if got := c.selectionViews[key].all; len(got) == 0 || len(got) == len(c.policies) {
+	unfiltered.resourceViews = nil
+	key := resourceKey{uid("Action", "use"), uid("Profile", "github.a.read")}
+	if got := c.resourceViews[key]; len(got) == 0 || len(got) == len(c.policies) {
 		t.Fatalf("indexed credential did not prune only irrelevant policies: %d of %d", len(got), len(c.policies))
 	}
 	for _, r := range []Request{
 		{Action: policy.ActionUse, Name: "github.a", Requester: policy.Requester{Holder: "workload-a"}},
 		{Action: policy.ActionUse, Name: "github.b", Requester: policy.Requester{Holder: "workload-b"}},
 		{Action: policy.ActionUse, Name: "github.a.read", Requester: policy.Requester{Person: true, Operator: "bob@example.com"}},
-		{Action: policy.ActionAppOperation, Name: "github.a", Requester: policy.Requester{Holder: "workload-a"}},
+		{Action: policy.ActionAppOperation, Name: "github.a.read", Requester: policy.Requester{Holder: "workload-a"}},
 	} {
-		for _, pair := range [][2]*Compiled{{c, &unfiltered}, {c.PermitsOnly(), unfiltered.PermitsOnly()}, {c.PrincipalParts(), unfiltered.PrincipalParts()}} {
-			got, want := pair[0].Authorize(r), pair[1].Authorize(r)
-			if want.Err != nil || !reflect.DeepEqual(got, want) {
-				t.Errorf("%+v with view %d: indexed %+v, unfiltered %+v", r, pair[0].view, got, want)
-			}
+		got, want := c.Authorize(r), unfiltered.Authorize(r)
+		if want.Err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%+v: indexed %+v, unfiltered %+v", r, got, want)
 		}
 	}
 }
 
-func TestSelectionClassesKeepDistinctIdentitiesAndDecisions(t *testing.T) {
+func TestPrincipalClassesKeepDistinctIdentitiesAndDecisions(t *testing.T) {
 	c := compiledFor(t, appRows(
 		permit("named", `permit(principal == Person::"bob@example.com", action == Action::"use", resource == Credential::"github.a");`),
 		permit("workload", `permit(principal, action == Action::"use", resource == Credential::"github.a") when { principal in [Workload::"named"] };`),
@@ -85,8 +83,8 @@ func TestSelectionClassesKeepDistinctIdentitiesAndDecisions(t *testing.T) {
 		{Operator: "bob@example.com", Person: true}, {Operator: "member@example.com", Person: true},
 		{Holder: "named"}, {Holder: "unnamed"},
 	}
-	groups := selectionTestGroups{}
-	reps, classes := c.SelectionPrincipalClasses(principals, groups)
+	groups := principalTestGroups{}
+	reps, classes := c.PrincipalClasses(principals, groups)
 	if len(reps) != 5 || !slices.Equal(classes, []int{0, 0, 1, 2, 3, 4}) {
 		t.Fatalf("policy classes = %v, want only unnamed people combined", classes)
 	}
@@ -101,19 +99,19 @@ func TestSelectionClassesKeepDistinctIdentitiesAndDecisions(t *testing.T) {
 	}
 
 	dynamic := compiledFor(t, appRows(permit("spelling", `permit(principal is Workload, action == Action::"use", resource == Credential::"github.a") when { principal.spelling == "named" };`)))
-	reps, classes = dynamic.SelectionPrincipalClasses([]policy.Requester{{Holder: "named"}, {Holder: "unnamed"}}, nil)
+	reps, classes = dynamic.PrincipalClasses([]policy.Requester{{Holder: "named"}, {Holder: "unnamed"}}, nil)
 	if len(reps) != 2 || classes != nil {
 		t.Fatalf("holder spelling can change the outcome, got %v and %v", reps, classes)
 	}
 }
 
-type selectionTestGroups struct{}
+type principalTestGroups struct{}
 
-func (selectionTestGroups) Membership(group, login string) (bool, bool) {
+func (principalTestGroups) Membership(group, login string) (bool, bool) {
 	return group == "g@example.com" && login == "member@example.com", true
 }
 
-func TestSelectionClassesKeepProjectFacts(t *testing.T) {
+func TestPrincipalClassesKeepProjectFacts(t *testing.T) {
 	c := compiledFor(t, appRows(permit("project", `permit(principal, action == Action::"use", resource == Credential::"github.a") when { principal.projects.contains("EXAMPLE") || principal.listsPrivate };`)))
 	ps := []policy.Requester{
 		{Holder: "same-a", Named: []string{"PUBLIC"}, ProjectStates: map[string]policy.ProjectState{"PUBLIC": policy.ProjectPublic}},
@@ -121,7 +119,7 @@ func TestSelectionClassesKeepProjectFacts(t *testing.T) {
 		{Holder: "named", Projects: []string{"EXAMPLE"}},
 		{Holder: "private", Named: []string{"OTHER"}, ProjectStates: map[string]policy.ProjectState{"OTHER": policy.ProjectPrivate}},
 	}
-	reps, classes := c.SelectionPrincipalClasses(ps, nil)
+	reps, classes := c.PrincipalClasses(ps, nil)
 	if len(reps) != 3 || !slices.Equal(classes, []int{0, 0, 1, 2}) {
 		t.Fatalf("project facts must keep distinct principals separate: %v", classes)
 	}
@@ -136,7 +134,7 @@ func TestSelectionClassesKeepProjectFacts(t *testing.T) {
 	}
 }
 
-func TestSelectionClassesKeepCredentialProjectStates(t *testing.T) {
+func TestPrincipalClassesKeepCredentialProjectStates(t *testing.T) {
 	rows := appRows(permit("public", `permit(principal, action == Action::"use", resource is Credential) when { resource.projectState == "public" };`))
 	rows.Credentials[0].Attributes.Project = "ALPHA"
 	rows.Credentials[1].Attributes.Project = "BETA"
@@ -152,7 +150,7 @@ func TestSelectionClassesKeepCredentialProjectStates(t *testing.T) {
 	for i := range ps {
 		ps[i].Holder = "workload"
 	}
-	reps, classes := c.SelectionPrincipalClasses(ps, nil)
+	reps, classes := c.PrincipalClasses(ps, nil)
 	if len(reps) != 5 || !slices.Equal(classes, []int{0, 0, 1, 2, 3, 4}) {
 		t.Fatalf("classes = %v; want only unresolved and explicit unknown grouped", classes)
 	}
@@ -353,5 +351,50 @@ func TestSnapshotSharedApproval(t *testing.T) {
 	}
 	if err := record.CheckDecider(record.KindAgentSecret, d.Approver, "", "other@example.com", nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDecisionControls(t *testing.T) {
+	const profile = "github.a.read"
+	allowed := permit("allow-alice", `permit (principal == Person::"alice@example.com", action == Action::"use", resource in Credential::"github.a");`)
+	floor := forbid("person-floor", `forbid (principal, action == Action::"use", resource == Profile::"github.a.read") unless { context.decision == "person" };`)
+	req := Request{Action: policy.ActionUse, Name: profile, Requester: policy.Requester{Person: true, Operator: "alice@example.com"}}
+	withPermit := compiledFor(t, appRows(allowed))
+	noPermit := compiledFor(t, appRows())
+	withFloor := compiledFor(t, appRows(allowed, floor))
+	type scenario struct {
+		engine *Compiled
+		kind   string
+	}
+	scenarios := []scenario{{withPermit, "automatic"}, {noPermit, ""}, {withFloor, "person"}}
+	assertion := func(answer Answer, kind string) bool {
+		return answer.Err == nil && len(answer.Errors) == 0 && answer.Kind == kind
+	}
+	for _, tc := range scenarios {
+		if got := tc.engine.Authorize(req); !assertion(got, tc.kind) {
+			t.Fatalf("decision = %+v, want kind %q", got, tc.kind)
+		}
+	}
+	for _, control := range []struct {
+		name  string
+		index int
+		run   func(*Compiled) Answer
+	}{
+		{"refuse-all", 0, func(*Compiled) Answer { return noPermit.Authorize(req) }},
+		{"allow-unmatched", 1, func(engine *Compiled) Answer {
+			a := engine.Authorize(req)
+			if a.Kind == "" && a.Err == nil && len(a.Errors)+len(a.Forbids) == 0 {
+				a.Kind = policy.Automatic
+			}
+			return a
+		}},
+		{"ignore-floor", 2, func(*Compiled) Answer { return withPermit.Authorize(req) }},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			tc := scenarios[control.index]
+			if got := control.run(tc.engine); assertion(got, tc.kind) {
+				t.Fatalf("control escaped the decision check: %+v", got)
+			}
+		})
 	}
 }

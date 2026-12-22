@@ -19,18 +19,13 @@ type bounds struct {
 	uncapped bool
 }
 
-type policyAnnotations struct {
-	bounds
-	permissions string
-}
-
 func CheckAnnotations(p Policy) error { _, err := annotations(p); return err }
 
-func annotations(p Policy) (policyAnnotations, error) {
-	var result policyAnnotations
+func annotations(p Policy) (bounds, error) {
+	var result bounds
 	var judgeText, grantText string
-	invalid := func(key, why string) (policyAnnotations, error) {
-		return policyAnnotations{}, fmt.Errorf("policy %q: @%s %s", p.id, key, why)
+	invalid := func(key, why string) (bounds, error) {
+		return bounds{}, fmt.Errorf("policy %q: @%s %s", p.id, key, why)
 	}
 	for _, a := range p.tree().Annotations {
 		value := string(a.Value)
@@ -166,4 +161,20 @@ func lifetimeCap(n xast.IsNode) string {
 	}
 	value, _ := literal[types.String](fn.Args[0])
 	return string(value)
+}
+
+func decisionCheck(n xast.IsNode) types.String {
+	eq, ok := n.(xast.NodeTypeEquals)
+	if !ok {
+		return ""
+	}
+	if attribute(eq.Left, "context", "decision") {
+		value, _ := literal[types.String](eq.Right)
+		return value
+	}
+	if attribute(eq.Right, "context", "decision") {
+		value, _ := literal[types.String](eq.Left)
+		return value
+	}
+	return ""
 }

@@ -12,12 +12,9 @@ import (
 
 // Return false for expressions that can observe a principal's identity without
 // naming a fixed entity, such as a test on principal.spelling.
-func selectionIdentityNames(p Policy, names map[types.EntityUID]bool) bool {
+func principalIdentityNames(p Policy, names map[types.EntityUID]bool) bool {
 	tree := p.tree()
 	if !scopeCanMatch(tree.Action, uid("Action", string(policy.ActionUse))) {
-		return true
-	}
-	if eq, ok := tree.Resource.(xast.ScopeTypeEq); ok && eq.Entity.Type != "Credential" {
 		return true
 	}
 	if name := scopedEntity(tree.Principal); name.Type != "" {
@@ -79,11 +76,10 @@ func selectionIdentityNames(p Policy, names map[types.EntityUID]bool) bool {
 	return true
 }
 
-// SelectionPrincipalClasses returns representative requesters and, for each input,
-// the index of its representative. Nil indices mean that no cases can be combined.
-// Use only for transport selection; App operations and by-name decisions have other scopes.
-func (c *Compiled) SelectionPrincipalClasses(principals []policy.Requester, groups record.Groups) ([]policy.Requester, []int) {
-	if c.selectionIdentities == nil || len(principals) < 2 {
+// PrincipalClasses groups requesters that use policies cannot distinguish.
+// Nil indices mean that no requesters can be combined.
+func (c *Compiled) PrincipalClasses(principals []policy.Requester, groups record.Groups) ([]policy.Requester, []int) {
+	if c.principalIdentities == nil || len(principals) < 2 {
 		return principals, nil
 	}
 	var projectKeys []string
@@ -116,14 +112,14 @@ func (c *Compiled) SelectionPrincipalClasses(principals []policy.Requester, grou
 		if r.Operator != "" {
 			login := record.CanonicalLogin(r.Operator)
 			key.Fresh, key.Stale = c.memberships(groups, login)
-			if !c.selectionIdentities[uid("Person", login)] {
+			if !c.principalIdentities[uid("Person", login)] {
 				key.Operator = ""
 			}
 		}
-		if r.Person || !c.selectionIdentities[uid("Workload", r.Holder)] {
+		if r.Person || !c.principalIdentities[uid("Workload", r.Holder)] {
 			key.Holder = ""
 		}
-		if !c.selectionIdentities[uid("Service", r.Service)] {
+		if !c.principalIdentities[uid("Service", r.Service)] {
 			key.Service = ""
 		}
 		value, err := json.Marshal(key)

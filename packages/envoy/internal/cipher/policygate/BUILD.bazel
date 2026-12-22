@@ -20,7 +20,6 @@ go_library(
         "//packages/envoy/internal/cipher/cedarpolicy",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/ghreqtype",
-        "//packages/envoy/internal/cipher/ghselect",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policyrev",
@@ -30,6 +29,7 @@ go_library(
         "//packages/envoy/internal/cipher/secrets",
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/wire",
+        "@com_github_sjawhar_envoy//internal/cipher/ghselect",
     ],
 )
 
@@ -50,7 +50,6 @@ go_test(
         "//packages/envoy/internal/cipher/cedarpolicy",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/ghreqtype",
-        "//packages/envoy/internal/cipher/ghselect",
         "//packages/envoy/internal/cipher/groups/groupstest",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
@@ -58,5 +57,6 @@ go_test(
         "//packages/envoy/internal/cipher/proxyrules",
         "//packages/envoy/internal/cipher/secretstore/memory",
         "//packages/envoy/internal/cipher/wire",
+        "@com_github_sjawhar_envoy//internal/cipher/ghselect",
     ],
 )
