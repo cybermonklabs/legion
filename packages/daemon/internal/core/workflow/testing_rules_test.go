@@ -493,7 +493,7 @@ func testingVerdictSequences() []sequence {
 				waited(s, Implementing, failedWords+", while these Dispatch children of LEG-7 were open: LEG-8 (todo)", 200, "LEG-8")
 			}), []Effect{
 				{ID: 1, Kind: EffectAwaitChildren, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 2, Phase: Implementing,
-					MovedBack: true, Report: passHandoff, Reason: failedWords}},
+					MovedBack: true, Report: passHandoff, Reason: failedWords}, Notice: Notice{Why: failedWords}},
 				{ID: 2, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeAwaitingChildren, Task: "a", Place: 2, Role: Architect,
 					Phase: Testing, Summary: "tests pass", Why: awaitingWords("implementing", failedWords, "LEG-8 (todo)", "", "")}},
 				testerEnd(3, 1, ResultFailed, 2),

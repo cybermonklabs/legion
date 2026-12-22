@@ -166,17 +166,18 @@ def released (st : Stepping) (i : Nat) : Stepping :=
 /-- The hold's read of the released start (`Step.lean:761`). -/
 abbrev heldHold (st : Stepping) (i : Nat) : Bool × Stepping :=
   holdsStart (released st i) { heldT st i with wait := "" } (heldW st i).start.movedBack (heldW st i).start.report
-    default
+    default (heldW st i).start.reason
 
 /-- The release where a hold holds the start (`Step.lean:763-765`). -/
 abbrev releaseHeld (st : Stepping) (i : Nat) : Stepping :=
   rememberHeldRetroAgent (heldHold st i).2 { heldT st i with wait := "" }.id
 
-/-- The release where nothing holds it: its entry from the wait (`Step.lean:766-767`). -/
+/-- The release where nothing holds it: its entry from the wait, with the held start's Fresh (`Step.lean:883-885`). -/
 abbrev releaseFree (st : Stepping) (i : Nat) : Stepping :=
   enterReady (heldHold st i).2 ((heldHold st i).2.s.tasks.getD (heldIdx st i) default)
     (stepAt (heldT st i) (heldT st i).«at»).1 (heldW st i).claim (heldW st i).start.movedBack
     (heldW st i).start.report (heldW st i).start.reason default true (heldW st i).start.failed
+    (heldW st i).start.fresh
 
 theorem grows_released (st : Stepping) (i : Nat) : ProgressEntry.Grows st (released st i) :=
   ⟨[st.s.lastEffect + 1], by simp [released, emit, removeAgentWait], Or.inr (by simp [released, emit, removeAgentWait])⟩
@@ -239,7 +240,7 @@ theorem heldHold_task {P : List (String × Int64)} {st : Stepping} {i : Nat} (h 
   have hget : (released st i).s.tasks.getD (heldIdx st i) default = releasedT st i := by
     rw [released_tasks]; exact getD_putTask_self hlt _
   obtain ⟨h1, hF⟩ := fr_holdsStart (released st i) (releasedT st i) (heldW st i).start.movedBack
-    (heldW st i).start.report default h.2.1.2.1 h.2.1.2.2.1 h.2.1.2.2.2.1
+    (heldW st i).start.report default (reason := (heldW st i).start.reason) h.2.1.2.1 h.2.1.2.2.1 h.2.1.2.2.2.1
     (by rw [released_index h hlt, hget])
   refine ⟨h1, hF, ?_, ?_⟩
   · rw [view_getD hF.1.tasks, hget]
@@ -318,9 +319,9 @@ theorem step_workPoint {s : State} {e : Event} (hk : e.kind = EventWorkPoint) :
     step s e = if e.point.kind = "start" then agentAvailable s e.«at» s.generation (some e.point) else (s, []) := by
   by_cases hp : e.point.kind = "start"
   · simp [step, hk, hp, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent,
-      EventSettle, EventSettleStart, EventWorkPoint, EventTesting]
+      EventSettle, EventSettleStart, EventWorkPoint]
   · simp [step, hk, hp, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent,
-      EventSettle, EventSettleStart, EventWorkPoint, EventTesting]
+      EventSettle, EventSettleStart, EventWorkPoint, EventBackward, EventRetry, EventWorkerLost]
 
 /-- The release where nothing holds the start keeps the invariant, for every list of starts still owed. -/
 def ReleasesKeep : Prop :=

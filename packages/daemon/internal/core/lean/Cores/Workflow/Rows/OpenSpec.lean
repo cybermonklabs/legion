@@ -264,8 +264,8 @@ theorem opensIn_takeMerge {issue owner : String} (st : Stepping) (t : Task) (ste
   opens_in
 
 theorem opensIn_awaitChildren {issue owner : String} (st : Stepping) (ti : Nat) (t : Task) (mb : Bool)
-    (c : Handoff) (ended : Notice) (h : OpensIn issue owner st) :
-    OpensIn issue owner (awaitChildren st ti t mb c ended) := by
+    (c : Handoff) (ended : Notice) {reason : String} (h : OpensIn issue owner st) :
+    OpensIn issue owner (awaitChildren st ti t mb c ended reason) := by
   unfold awaitChildren
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
   opens_in
@@ -277,7 +277,8 @@ theorem opensIn_holdRetro {issue owner : String} (st : Stepping) (ti : Nat) (t :
   opens_in
 
 theorem opensIn_holdsStart {issue owner : String} (st : Stepping) (t : Task) (mb : Bool) (c : Handoff)
-    (ended : Notice) (h : OpensIn issue owner st) : OpensIn issue owner (holdsStart st t mb c ended).2 := by
+    (ended : Notice) {reason : String} (h : OpensIn issue owner st) :
+    OpensIn issue owner (holdsStart st t mb c ended reason).2 := by
   unfold holdsStart
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
   repeat' split
@@ -301,10 +302,10 @@ theorem opensIn_enterReady {issue owner : String} (st : Stepping) (t : Task) (st
 by its open as doc.go words it. -/
 theorem opensIn_enter {issue owner : String} (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
     (ended : Notice) (h : OpensIn issue owner st) : OpensIn issue owner (enter st t mb c reason ended) := by
-  have h1 := opensIn_holdsStart (forgetRunningAgent st t.id) t mb c ended (opensIn_forget _ _ h)
+  have h1 := opensIn_holdsStart (forgetRunningAgent st t.id) t mb c ended (reason := reason) (opensIn_forget _ _ h)
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended = p at h1 ⊢
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended reason = p at h1 ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at h1 ⊢
   opens_in

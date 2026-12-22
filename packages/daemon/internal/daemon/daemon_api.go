@@ -57,7 +57,7 @@ func (l *servingLatch) serving() bool { return l.served.Load() }
 // anything waits — the workflow's outbox and the controller keeper would otherwise wait on a
 // machine whose relaunch holds it, and the stop on them — and then drains the API until drainBy,
 // letting the decisions its routes asked for finish, and ends them when the drain does (endDrain).
-func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt time.Time, bootID int64, listener net.Listener, s *supervision, p plan, workflow *workflowRuntime) error {
+func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt time.Time, bootID int64, listener net.Listener, s *supervision, p plan, workflow *workflowRuntime, quota *gitHubQuotaListener) error {
 	// A daemon with no workflow reads the records through the project's scope as one with it does
 	// (projectRecords), with no lane to wake.
 	records := record.Store(projectRecords{Store: record.NewStore(), project: cfg.Project})
@@ -232,6 +232,27 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		}
 		return nil
 	})
+	if quota != nil {
+		address := quota.listener.Addr().String()
+		s.log.Info("github quota metrics listening", "address", address)
+		group.Go(func() error {
+			if err := quota.server.Serve(quota.listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				return fmt.Errorf("serve GitHub quota metrics on %s: %w", address, err)
+			}
+			return nil
+		})
+		group.Go(func() error {
+			<-s.stopping.Done()
+			drain, cancel := context.WithDeadline(context.WithoutCancel(ctx), s.drainBy)
+			defer cancel()
+			err := quota.server.Shutdown(drain)
+			if errors.Is(err, context.DeadlineExceeded) {
+				_ = quota.server.Close()
+				return nil
+			}
+			return err
+		})
+	}
 	// The daemon serves from the moment that goroutine has begun, which is what the latch
 	// records. While the boot runs the API is not served at all, so /readyz gives no answer;
 	// between that goroutine's start and the latch it answers 503, from here 200, and only the

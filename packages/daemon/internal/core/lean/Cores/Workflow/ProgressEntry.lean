@@ -1625,9 +1625,9 @@ theorem Keeps.discharge {P Q : List (String × Int64)} {st : Stepping} (h : Keep
 /-! ## No hold under `NoHolds` -/
 
 /-- Under `NoHolds`, `holdsStart` holds nothing: it at most clears the task's told retro holds. -/
-theorem holdsStart_free (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) (hb : st.s.beneath = [])
-    (hr : st.s.resting = []) (hc : st.s.openChildren = []) :
-    holdsStart st t mb c n =
+theorem holdsStart_free (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) {reason : String}
+    (hb : st.s.beneath = []) (hr : st.s.resting = []) (hc : st.s.openChildren = []) :
+    holdsStart st t mb c n reason =
       (false, if ((heldBefore t).2 && t.retroHeldTold != []) = true then
         { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with retroHeldTold := [] } }
         else st) := by
@@ -1636,11 +1636,11 @@ theorem holdsStart_free (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n 
     ↓reduceIte, Id.run_bind, Id.run_pure]
   cases h1 : (heldBefore t).2 <;> by_cases h2 : t.retroHeldTold = [] <;> simp [h1, h2]
 
-theorem fr_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) (hb : st.s.beneath = [])
-    (hr : st.s.resting = []) (hc : st.s.openChildren = [])
+theorem fr_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) {reason : String}
+    (hb : st.s.beneath = []) (hr : st.s.resting = []) (hc : st.s.openChildren = [])
     (hv : view t = view (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)) :
-    (holdsStart st t mb c n).1 = false ∧ Fr st (holdsStart st t mb c n).2 := by
-  rw [holdsStart_free st t mb c n hb hr hc]
+    (holdsStart st t mb c n reason).1 = false ∧ Fr st (holdsStart st t mb c n reason).2 := by
+  rw [holdsStart_free st t mb c n (reason := reason) hb hr hc]
   refine ⟨rfl, ?_⟩
   dsimp only
   split
@@ -1902,7 +1902,8 @@ theorem grows_oweStep (E : Stepping) (runs : List Run) (linked : List PullReques
 
 /-- `enterReady` from an entry (`fromAgent` false, as `enter` calls it) only adds effects. -/
 theorem grows_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (n : Notice) : Grows st (enterReady st t step claim mb c reason n false default) := by
+    (reason : String) (n : Notice) (fresh : Bool := false) :
+    Grows st (enterReady st t step claim mb c reason n false default fresh) := by
   have hE := grows_entered st t step (st.s.agentWaiters.filter (·.task != t.id))
     (if (enteredRow st.s t step).2 = true then putRow st.s.rows (enteredRow st.s t step).1 else st.s.rows) _ _
     (grows_withdrawals st t.id)
@@ -1929,10 +1930,11 @@ theorem enterReady_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
     (hw : t.wait = "") (hstep : (stepAt t t.«at»).2 = true) {step : LineStep} (hstp : step = (stepAt t t.«at»).1)
     (hP : (t.id, t.«at») ∈ P)
     (hocc : step.phase = Merging → InvAt P st.s → ∀ o ∈ st.s.runningAgents, o.task ≠ t.id)
-    (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (claim : String) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
-    Keeps Q (enterReady st t step claim mb c reason n false default) := by
+    (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (claim : String) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
+    (fresh : Bool := false) :
+    Keeps Q (enterReady st t step claim mb c reason n false default fresh) := by
   rcases h with hb | hI
-  · exact Or.inl (hb.grows (grows_enterReady st t step claim mb c reason n))
+  · exact Or.inl (hb.grows (grows_enterReady st t step claim mb c reason n fresh))
   have h : Keeps P st := Or.inr hI
   have htm : t ∈ st.s.tasks := ht ▸ getD_mem hi
   have hE := keeps_entered h (fun _ => htm) hw hP step _ (Or.inr rfl)
@@ -1947,7 +1949,7 @@ theorem enterReady_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
         (if (step.role == Reviewer) = true then withoutLinkedDecisions st.s.linked else st.s.linked) st.s
         { (default : Owe) with
           claim := claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
-          entry := nextEntryOf st.s step.role, movedBack := mb, report := c, reason := reason }
+          entry := nextEntryOf st.s step.role, movedBack := mb, report := c, reason := reason, fresh := fresh }
       have hR := tellEnded_keeps (rememberRunningAgent_keeps hO t step claim
         ⟨t, htm, rfl, Or.inl ⟨⟨hrun, hw⟩, hstep⟩⟩) n
       split
@@ -1967,10 +1969,11 @@ theorem enterReady_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
 
 /-! ## `enterReady` from a held start -/
 
-/-- `enterReady` from a held start (`fromAgent`, as `agentAvailable` and `awaitAgent` call it) only adds effects. -/
+/-- `enterReady` from a held start (`fromAgent`, as `agentAvailable` and `awaitAgent` call it, with the held start's
+Fresh) only adds effects. -/
 theorem grows_enterReady_agent (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (n : Notice) (failed : FailedInput) :
-    Grows st (enterReady st t step claim mb c reason n true failed) := by
+    (reason : String) (n : Notice) (failed : FailedInput) {fresh : Bool} :
+    Grows st (enterReady st t step claim mb c reason n true failed fresh) := by
   have hE := grows_entered st t step st.s.agentWaiters (agentRows st.s.rows t step) st.effects st.s.lastEffect
     (grows_of_eq rfl rfl)
   cases hT : (step.phase == Merging && takesMergeAtMove st.s t)
@@ -1988,18 +1991,18 @@ theorem grows_enterReady_agent (st : Stepping) (t : Task) (step : LineStep) (cla
   · rw [enterReady_agent_take st t step claim mb c reason n failed hT, takeMerge_eq]
     exact ((hE.trans (grows_mergerTasks _ _ _)).trans (grows_tellEnded _ n)).trans (grows_emit _ _)
 
-/-- `enterReady` from a held start (`fromAgent`: `agentAvailable`, `awaitAgent`) keeps the invariant, as
-`enterReady_keeps`: the task, idle at its step and exempt, is owed its start, or takes the merge into verifying, or
-stands at a merge into another issue's branch; its exemption leaves the list. Where the merge is taken, no occupant
-names the task. -/
+/-- `enterReady` from a held start (`fromAgent`: `agentAvailable`, `awaitAgent`, with the held start's Fresh) keeps
+the invariant, as `enterReady_keeps`: the task, idle at its step and exempt, is owed its start, or takes the merge into
+verifying, or stands at a merge into another issue's branch; its exemption leaves the list. Where the merge is taken,
+no occupant names the task. -/
 theorem enterReady_agent_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {i : Nat}
     (hi : i < st.s.tasks.length) {t : Task} (ht : st.s.tasks.getD i default = t) (hrun : t.state = TaskRunning)
     (hw : t.wait = "") (hstep : (stepAt t t.«at»).2 = true) {step : LineStep} (hstp : step = (stepAt t t.«at»).1)
     (hP : (t.id, t.«at») ∈ P)
     (hocc : step.phase = Merging → InvAt P st.s → ∀ o ∈ st.s.runningAgents, o.task ≠ t.id)
     (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (claim : String) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
-    (failed : FailedInput) :
-    Keeps Q (enterReady st t step claim mb c reason n true failed) := by
+    (failed : FailedInput) {fresh : Bool} :
+    Keeps Q (enterReady st t step claim mb c reason n true failed fresh) := by
   rcases h with hb | hI
   · exact Or.inl (hb.grows (grows_enterReady_agent st t step claim mb c reason n failed))
   have h : Keeps P st := Or.inr hI
@@ -2016,7 +2019,7 @@ theorem enterReady_agent_keeps {P Q : List (String × Int64)} {st : Stepping} (h
         { (default : Owe) with
           claim := claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
           entry := nextEntryOf st.s step.role, movedBack := mb, report := c, reason := reason, failed := failed,
-          fromAgentWait := true }
+          fromAgentWait := true, fresh := fresh }
       have hR := tellEnded_keeps (rememberRunningAgent_keeps hO t step claim
         ⟨t, htm, rfl, Or.inl ⟨⟨hrun, hw⟩, hstep⟩⟩) n
       split
@@ -2047,7 +2050,8 @@ def newWait (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : 
     since := since, episode := st.s.lastEffect + Int64.ofNat (waitMs st t).length + 1, childrenHeld := false,
     start := { (default : Owe) with
       claim := start.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
-      movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed } }
+      movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed,
+      fresh := start.fresh } }
 
 /-- The queue's order of held starts (`waitAgent`'s `put`). -/
 abbrev waitCmp : AgentWaiter → AgentWaiter → Ordering :=

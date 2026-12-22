@@ -1,5 +1,4 @@
 import Cores.Workflow.DoneKeptWalk
-import Cores.Workflow.TestingFrame
 
 /-!
 # 7a(3) over every step and every run: on a plan that does not attest, a task is made done only past its last step
@@ -8,8 +7,7 @@ import Cores.Workflow.TestingFrame
 does not attest, makes a task done only where it stands past its last step (`DoneKept.UnattestedDonePastLast`). Each
 event's output is a stepping the walk (`DoneKeptWalk.lean`) reaches from the input (`PastOut`): before a taken report
 moves its task, rule 17 changes no task's place or state (`C5Reach.Pre.kept`), so the move's return reads its task as
-the input holds it; the testing decision (`decideTesting`, of a report and of the `testing` event) moves on or back only
-a task that runs, which is not done (`testingKeepsPast`). `run_done_as_r7` is 7a(1) and 7a(3) at each step of every run.
+the input holds it. `run_done_as_r7` is 7a(1) and 7a(3) at each step of every run.
 -/
 
 namespace Workflow
@@ -103,6 +101,13 @@ theorem KeepsPast.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before : 
         | exact KeepsPast.openRound h
         | kp_step
 
+/-- A lost worker's point (`keepLost`) writes the lost workers alone. -/
+theorem KeepsPast.keepLost {a x : Stepping} {l : Option LostWorker} (h : KeepsPast a x) :
+    KeepsPast a (keepLost x l) := by
+  obtain ⟨lw, hk⟩ := S6Judge.keepLost_eq x l
+  rw [hk]
+  exact KeepsPast.mk h rfl rfl
+
 namespace DoneKept
 
 /-- Each task's place and state of a stepping whose `Places` are the input's. -/
@@ -124,25 +129,6 @@ theorem pre_past {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hN : 
   exact ⟨⟨hN, hn.2.1, length_of_shape hn.2.2.1, fun i => ⟨getD_shape hn.2.2.1 i, fun hd => Or.inl ((hs i) ▸ hd)⟩⟩,
     hs⟩
 
-/-- Each write of the testing decision of the task at `ti` keeps the walk from any reference: its writes beside the
-move keep the tasks and the plan, and it moves on or back a task whose tester's report stands, which runs
-(`TestingFrame.standingTester_ok`) and so is not done. -/
-theorem testingKeepsPast (a st : Stepping) (ti : Nat) : TestingFrame.Keeps (KeepsPast a) st ti where
-  emit := fun _ _ _ h => KeepsPast.emit h
-  told := fun _ _ h => KeepsPast.mk h rfl rfl
-  bounds := fun _ _ h => KeepsPast.mk h rfl rfl
-  evidence := fun q row entry fails _ h => by
-    obtain ⟨E, hE⟩ := TestingFrame.settleTesterEvidence_eq q ti row entry fails
-    rw [hE]
-    exact KeepsPast.mk h rfl rfl
-  movedAt := fun _ _ h => KeepsPast.mk h rfl rfl
-  moveOn := fun _ _ _ _ _ _ _ h => KeepsPast.moveOn h
-  returnWork := fun q _ _ _ _ _ hq hS _ _ _ h => by
-    have hlt := TestingFrame.standing_lt hS
-    have hrun := (TestingFrame.standingTester_ok hS).2.1
-    rw [← hq] at hlt hrun
-    exact KeepsPast.returnWork h hlt fun hd => absurd (hrun.symm.trans hd) (by decide)
-
 /-- A taken report's stepping before the settle: what rule 17 writes, then at most one move of its own task, which
 stands in the list. -/
 theorem reachAt_past {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hN : (s.tasks.map (·.id)).Nodup)
@@ -156,7 +142,6 @@ theorem reachAt_past {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h
   | settleRound row before at' c n w hp =>
     obtain ⟨hk, hs⟩ := pre_past hN hp
     exact KeepsPast.settleRound hk (by rw [hk.2.2.1]; exact hlt) fun hd => Or.inl ((hs _) ▸ hd)
-  | testing hp => exact TestingFrame.decideTesting_keeps (testingKeepsPast (ref s) _ _) (pre_past hN hp).1 _
   | plain f hq hr ih => exact KeepsPast.emit ih
   | ite _ _ iha ihb =>
     split
@@ -168,10 +153,10 @@ theorem reachAt_past {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h
 theorem pastOut_keeps {s : State} {X : Stepping} (h : KeepsPast (ref s) X) : PastOut s (X.s, X.effects) :=
   pastOut_of h
 
-theorem pastOut_refuse {s : State} {X : Stepping} {status : Int64} {code w : String} (h : KeepsPast (ref s) X) :
-    PastOut s (refuse X status code w) :=
+theorem pastOut_refuse {s : State} {X : Stepping} {status : Int64} {code w : String} {unspent : Bool}
+    (h : KeepsPast (ref s) X) : PastOut s (refuse X status code w unspent) :=
   pastOut_keeps (KeepsPast.emit
-    (f := { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words := w } }) h)
+    (f := { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words := w, unspent } }) h)
 
 theorem pastOut_refuseSpent {s : State} {X : Stepping} {r : Report} {code w : String} (h : KeepsPast (ref s) X) :
     PastOut s (refuseSpent X r code w) :=
@@ -262,13 +247,72 @@ theorem pastOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.ta
   · exact pastOut_keeps (KeepsPast.waitAgent
       (KeepsPast.forgetRunningAgent (KeepsPast.mootOwed (KeepsPast.refl _ hN))) (hE ti hT.1))
 
-/-- The `testing` event: each write of its decisions keeps the walk from the input (`testingKeepsPast`), as do the
-settle of the attestations and the drop of a pending bound. -/
-theorem pastOut_testing (s : State) (at_ : Core.Time) (e : TestingEvent) (hN : (s.tasks.map (·.id)).Nodup) :
-    PastOut s (testingEvent s at_ e) :=
-  TestingFrame.testingEvent_keeps (KeepsPast (ref s)) (PastOut s) s at_ e (KeepsPast.refl _ hN)
-    (fun st ti _ => testingKeepsPast (ref s) st ti) (fun _ h => KeepsPast.settleAttestations h)
-    (fun _ _ h => KeepsPast.mk h rfl rfl) (fun _ h => pastOut_of h)
+/-- A move back of the task at `ti`, which stands in the list and is not done: written at an earlier place, its wait
+cleared and its count raised, in its state, then entered there. -/
+theorem KeepsPast.moveBack {a x : Stepping} {ti : Nat} {target : Int64} {reason : String} {n : Notice}
+    {w : StepRecord} (h : KeepsPast a x) (hti : ti < x.s.tasks.length)
+    (hnd : (x.s.tasks.getD ti default).state ≠ TaskDone) : KeepsPast a (moveBack x ti target reason n w) := by
+  have hT : TaskPast a.s ti { x.s.tasks.getD ti default with
+      wait := "", «at» := target, pass := (x.s.tasks.getD ti default).pass + 1 } :=
+    TaskPast.notDone (h.task ti) rfl hnd
+  have hP : KeepsPast a { x with s.tasks := putTask x.s.tasks ti { x.s.tasks.getD ti default with
+      wait := "", «at» := target, pass := (x.s.tasks.getD ti default).pass + 1 } } :=
+    KeepsPast.put h rfl rfl hT
+  have hE : EnterPast a { x.s.tasks.getD ti default with
+      wait := "", «at» := target, pass := (x.s.tasks.getD ti default).pass + 1 } :=
+    EnterPast.notDone (KeepsPast.fresh_at h hti) rfl hnd
+  unfold Workflow.moveBack
+  exact KeepsPast.emit (KeepsPast.enter hP hE)
+
+/-- A move back makes no task done: its refusal writes none, and its move enters a running task at an earlier place. -/
+theorem pastOut_backward (s : State) (t : Core.Time) (b : Backward) (hN : (s.tasks.map (·.id)).Nodup) :
+    PastOut s (backward s t b) := by
+  have hk : KeepsPast (ref s) { s, effects := [], «at» := t } := KeepsPast.refl _ hN
+  unfold backward
+  split
+  · exact pastOut_refuse hk
+  · rename_i ti target hj
+    have hM := S6Judge.backwardJudge_applied hj
+    have hnd : (s.tasks.getD ti default).state ≠ TaskDone := by rw [hM.running]; decide
+    refine pastOut_keeps ?_
+    unfold applyBackward
+    dsimp only
+    refine kp_ite ?_ (KeepsPast.emit ?_) <;> refine KeepsPast.moveBack ?_ ?_ ?_ <;> split
+    all_goals first
+      | exact KeepsPast.emit (KeepsPast.mk hk rfl rfl)
+      | exact KeepsPast.mk hk rfl rfl
+      | (rw [emit_eq]; exact hM.index)
+      | exact hM.index
+      | (rw [emit_eq]; exact hnd)
+      | exact hnd
+
+/-- What a retry's or a lost worker's decision does makes no task done: a start held again sets only its task's
+wait, a start held for the children writes its task awaiting them, a step entered enters a running task as a move's
+entry does, and an owe, a re-send or the notice of a stop writes no task. -/
+theorem pastOut_restartOut (s : State) (t : Core.Time) (j : Restart) (hN : (s.tasks.map (·.id)).Nodup)
+    (hrh : ∀ ti start since, j = .rehold ti start since → ti < s.tasks.length)
+    (hen : ∀ ti fresh reason, j = .enter ti fresh reason → ti < s.tasks.length) :
+    PastOut s (restartOut s t j) := by
+  have hk : KeepsPast (ref s) { s, effects := [], «at» := t } := KeepsPast.refl _ hN
+  cases j with
+  | refused status code words => exact pastOut_refuse hk
+  | nothing => exact pastOut_same hN []
+  | rehold ti start since =>
+    exact pastOut_keeps (KeepsPast.waitAgent (KeepsPast.forgetRunningAgent (KeepsPast.mootOwed hk))
+      (KeepsPast.fresh_at hk (hrh ti start since rfl)))
+  | reowe o lost =>
+    rw [S6Judge.restartOut_reowe_eq]
+    exact pastOut_keeps (KeepsPast.owe (KeepsPast.keepLost hk))
+  | resend o => exact pastOut_keeps (KeepsPast.emit hk)
+  | enter ti fresh reason =>
+    rw [S6Judge.restartOut_enter_eq]
+    exact pastOut_keeps (KeepsPast.enter hk (KeepsPast.fresh_at hk (hen ti fresh reason rfl)))
+  | stopped o lost limit =>
+    rw [S6Judge.restartOut_stopped_eq]
+    exact pastOut_keeps (KeepsPast.emit (KeepsPast.keepLost hk))
+  | awaitChildren ti reason =>
+    rw [S6Judge.restartOut_awaitChildren_eq]
+    exact pastOut_keeps (KeepsPast.awaitChildren hk (hk.task ti))
 
 /-- Every step of the copy, from a state with distinct task ids, writes a stepping the walk reaches. -/
 theorem step_pastOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) : PastOut s (step s e) := by
@@ -301,10 +345,19 @@ theorem step_pastOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
   by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact pastOut_agentAvailable _ _ _ _ hN
-  by_cases h10 : (e.kind == EventTesting) = true
+  by_cases h10 : (e.kind == EventBackward) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
-    exact pastOut_testing _ _ _ hN
-  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+    exact pastOut_backward _ _ _ hN
+  by_cases h11 : (e.kind == EventRetry) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, Bool.false_eq_true, ↓reduceIte]
+    exact pastOut_restartOut _ _ _ hN (fun _ _ _ hj => (S6Judge.retryJudge_rehold hj).index)
+      (fun _ _ _ hj => (S6Judge.retryJudge_enter hj).index)
+  by_cases h12 : (e.kind == EventWorkerLost) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, Bool.false_eq_true, ↓reduceIte]
+    exact pastOut_restartOut _ _ _ hN
+      (fun _ _ _ hj => by exact absurd hj (S6Judge.workerLostJudge_ne_rehold _ _ _ _ _ _))
+      (fun _ _ _ hj => by exact absurd hj (S6Judge.workerLostJudge_ne_enter _ _ _ _ _ _))
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, h11, h12, Bool.false_eq_true, ↓reduceIte]
     exact pastOut_same hN []
 
 end DoneKept
@@ -325,9 +378,5 @@ theorem run_done_as_r7 : RunDoneAsR7 step := by
 #guard_msgs in #print axioms unattested_done_past_last
 /-- info: 'Workflow.run_done_as_r7' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms run_done_as_r7
-/-- info: 'Workflow.DoneKept.testingKeepsPast' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms DoneKept.testingKeepsPast
-/-- info: 'Workflow.DoneKept.pastOut_testing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms DoneKept.pastOut_testing
 
 end Workflow

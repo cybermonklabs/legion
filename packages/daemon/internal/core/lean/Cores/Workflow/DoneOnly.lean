@@ -11,16 +11,16 @@ This module holds what the statement over every step reads, and the gate's half 
 the task, at the task's passed head and read at a head of the attester's (`attested_of_taskAttested`), as the gate
 reads it (`attesterCovered`, `Attest.lean`: `a.sourceHead != input.passedHead` with `input := taskOf s.tasks id`, and
 `a.readHead == ""`, refuse); guarantee 7a(1) of INFRA-3570's plan and CHECK's assumption DK-6. What an attester reads
-depends only on the tasks' shapes (`shape`), the plan's attests flag, and the evidence (`attested_congr`).
-The walk over every function of the copy is `DoneOnlyWalk.lean`.
+depends only on the tasks' ids, needs and lines (`shape`), the plan's attests, and the evidence (`attested_congr`). The
+walk over every function of the copy is `DoneOnlyWalk.lean`.
 -/
 
 namespace Workflow
 
 namespace DoneOnly
 
-def shape (t : Task) : String × List String × List LineStep × Option (List String) :=
-  (t.id, t.needs, t.line, t.attestationTargets)
+/-- The fields of a task that say what it attests and what attests it: its id, needs and line. -/
+def shape (t : Task) : String × List String × List LineStep := (t.id, t.needs, t.line)
 
 /-- Every attester of `s` that reads `id` at a place of its line, as the gate reads them (`attesterCovered`), holds a
 pass for it there in `s`'s evidence, at `id`'s passed head (the head of the attested task, not the attester's) and read
@@ -62,11 +62,7 @@ theorem getD_taskIndex_of_mem {l : List Task} (hN : (l.map (·.id)).Nodup) {t : 
 /-! ## What an attester reads depends on the shapes alone -/
 
 theorem shape_eq {u v : Task} (h : shape u = shape v) : u.id = v.id ∧ u.needs = v.needs ∧ u.line = v.line := by
-  simp only [shape, Prod.mk.injEq] at h
-  exact ⟨h.1, h.2.1, h.2.2.1⟩
-
-theorem shape_targets {u v : Task} (h : shape u = shape v) : u.attestationTargets = v.attestationTargets :=
-  congrArg (fun v => v.2.2.2) h
+  simpa [shape] using h
 
 theorem ids_of_shape {a b : List Task} (h : a.map shape = b.map shape) : a.map (·.id) = b.map (·.id) := by
   have := congrArg (List.map Prod.fst) h
@@ -118,8 +114,7 @@ theorem visitInputs_shape {a b : List Task} (h : a.map shape = b.map shape) :
 theorem implementationInputs_shape {a b : List Task} (h : a.map shape = b.map shape) {t u : Task}
     (htu : shape t = shape u) : implementationInputs a t = implementationInputs b u := by
   have hneeds : a.map (fun u => u.needs.length) = b.map (fun u => u.needs.length) := by
-    have := congrArg (List.map (fun v : String × List String × List LineStep × Option (List String) =>
-      v.2.1.length)) h
+    have := congrArg (List.map (fun v : String × List String × List LineStep => v.2.1.length)) h
     simpa [List.map_map, Function.comp_def, shape] using this
   have hn := (shape_eq htu).2.1
   have hfuel : needsFuel a t = needsFuel b u := by unfold needsFuel; rw [hneeds, hn]
@@ -142,10 +137,9 @@ theorem lastImplementation_shape {u v : Task} (h : shape u = shape v) : lastImpl
 
 theorem attestedInputs_shape {s s' : State} (ha : s.attests = s'.attests) (h : s.tasks.map shape = s'.tasks.map shape)
     {t u : Task} (htu : shape t = shape u) (p : Int64) : attestedInputs s t p = attestedInputs s' u p := by
-  unfold attestedInputs
+  simp only [attestedInputs_eq]
   rw [ha, stepAt_shape htu, implements_shape htu, lastImplementation_shape htu, (shape_eq htu).1,
-    integrationAttestationTargets_congr (ids_of_shape h) (shape_eq htu).2.1 (shape_targets htu)
-      (fun id => implements_shape (taskOf_shape h id).2)]
+    implementationInputs_shape h htu]
 
 /-- What every attester reads, and the passes it holds at a head, are the same in two states of the same attests,
 shapes and evidence. -/
@@ -335,6 +329,11 @@ theorem growReq_keeps (L req : List String) (g : Bool) : ∀ y ∈ req, y ∈ (g
   · exact List.mem_append_left _ hb
   · exact hb
 
+/-- The ids an attester's steps read, as `attestedPass` reads them: itself where it implements, else its
+implementation inputs. -/
+def readsOf (s : State) (X : Task) : List String :=
+  if implements X then [X.id] else implementationInputs s.tasks X
+
 theorem any_contains_mono {l r1 r2 : List String} (h : l.any (fun id => r1.contains id) = true)
     (hs : ∀ y ∈ r1, y ∈ r2) : l.any (fun id => r2.contains id) = true := by
   simp only [List.any_eq_true, List.contains_iff_mem] at h ⊢
@@ -346,17 +345,17 @@ covered. -/
 theorem attestedPass_covered {s : State} {required : List String} {x : List String × Bool}
     (h : attestedPass s required = some x) :
     ∀ X ∈ s.tasks, X.line.any (fun step => step.attests) = true →
-      (attestationTargets s.tasks X).any (fun id => required.contains id) = true → attesterCovered s X = true := by
+      (readsOf s X).any (fun id => required.contains id) = true → attesterCovered s X = true := by
   unfold attestedPass at h
   simp only [Id.run_bind] at h
   let P : Nat → Option (Option (List String × Bool)) × List String × Bool → Prop := fun n b =>
     b.1 = none ∧ (∀ y ∈ required, y ∈ b.2.1) ∧ ∀ j < n,
       (s.tasks.getD j default).line.any (fun step => step.attests) = true →
-      (attestationTargets s.tasks (s.tasks.getD j default)).any (fun id => required.contains id) = true →
+      (readsOf s (s.tasks.getD j default)).any (fun id => required.contains id) = true →
       attesterCovered s (s.tasks.getD j default) = true
   have hfin : ∀ b : Option (Option (List String × Bool)) × List String × Bool, P s.tasks.length b →
       ∀ X ∈ s.tasks, X.line.any (fun step => step.attests) = true →
-        (attestationTargets s.tasks X).any (fun id => required.contains id) = true → attesterCovered s X = true := by
+        (readsOf s X).any (fun id => required.contains id) = true → attesterCovered s X = true := by
     intro b hb X hX
     obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hX
     have := hb.2.2 j hj
@@ -383,7 +382,7 @@ theorem attestedPass_covered {s : State} {required : List String} {x : List Stri
     subst hb1
     have hP : ∀ (req' : List String) (g : Bool), (∀ y ∈ required, y ∈ req') →
         ((s.tasks.getD n default).line.any (fun step => step.attests) = true →
-          (attestationTargets s.tasks (s.tasks.getD n default)).any (fun id => required.contains id) = true →
+          (readsOf s (s.tasks.getD n default)).any (fun id => required.contains id) = true →
           attesterCovered s (s.tasks.getD n default) = true) → P (n + 1) (none, req', g) := by
       intro req' g hs' hA'
       refine ⟨rfl, hs', fun j hj => ?_⟩
@@ -393,19 +392,37 @@ theorem attestedPass_covered {s : State} {required : List String} {x : List Stri
     dsimp only
     generalize s.tasks.getD n default = A at hP ⊢
     by_cases hat : (A.line.any fun step => step.attests) = true
-    · by_cases hany : ((attestationTargets s.tasks A).any fun id => req.contains id) = true
-      · by_cases hcov : attesterCovered s A = true
-        · refine Or.inl ⟨(none, (growReq (attestationTargets s.tasks A) req grew).1,
-            (growReq (attestationTargets s.tasks A) req grew).2), ?_,
-            hP _ _ (fun y hy => growReq_keeps _ _ _ y (hsub y hy)) (fun _ _ => hcov)⟩
-          simp only [hat, hany, hcov, Bool.not_true, Bool.false_eq_true, ↓reduceIte] <;> rfl
-        · simp only [Bool.not_eq_true] at hcov
-          refine Or.inr ⟨(some none, req, grew), ?_, rfl⟩
-          simp only [hat, hany, hcov, Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
-      · refine Or.inl ⟨(none, req, grew), ?_, hP _ _ hsub (fun _ hr => ?_)⟩
-        · simp only [Bool.not_eq_true] at hany
-          simp only [hat, hany, Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
-        · exact absurd (any_contains_mono hr hsub) hany
+    · by_cases himp : implements A = true
+      · by_cases hany : ([A.id].any fun id => req.contains id) = true
+        · by_cases hcov : attesterCovered s A = true
+          · refine Or.inl ⟨(none, (growReq [A.id] req grew).1, (growReq [A.id] req grew).2), ?_,
+              hP _ _ (fun y hy => growReq_keeps _ _ _ y (hsub y hy)) (fun _ _ => hcov)⟩
+            simp only [hat, himp, hany, hcov, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+            rfl
+          · simp only [Bool.not_eq_true] at hcov
+            refine Or.inr ⟨(some none, req, grew), ?_, rfl⟩
+            simp only [hat, himp, hany, hcov, Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
+        · refine Or.inl ⟨(none, req, grew), ?_, hP _ _ hsub (fun _ hr => ?_)⟩
+          · simp only [Bool.not_eq_true] at hany
+            simp only [hat, himp, hany, Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
+          · simp only [readsOf, himp, ↓reduceIte] at hr
+            exact absurd (any_contains_mono hr hsub) hany
+      · simp only [Bool.not_eq_true] at himp
+        by_cases hany : ((implementationInputs s.tasks A).any fun id => req.contains id) = true
+        · by_cases hcov : attesterCovered s A = true
+          · refine Or.inl ⟨(none, (growReq (implementationInputs s.tasks A) req grew).1,
+              (growReq (implementationInputs s.tasks A) req grew).2), ?_,
+              hP _ _ (fun y hy => growReq_keeps _ _ _ y (hsub y hy)) (fun _ _ => hcov)⟩
+            simp only [hat, himp, hany, hcov, Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
+            rfl
+          · simp only [Bool.not_eq_true] at hcov
+            refine Or.inr ⟨(some none, req, grew), ?_, rfl⟩
+            simp only [hat, himp, hany, hcov, Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
+        · refine Or.inl ⟨(none, req, grew), ?_, hP _ _ hsub (fun _ hr => ?_)⟩
+          · simp only [Bool.not_eq_true] at hany
+            simp only [hat, himp, hany, Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
+          · simp only [readsOf, himp, Bool.false_eq_true, ↓reduceIte] at hr
+            exact absurd (any_contains_mono hr hsub) hany
     · refine Or.inl ⟨(none, req, grew), ?_, hP _ _ hsub (fun h' => absurd h' hat)⟩
       simp only [Bool.not_eq_true] at hat
       simp only [hat, Bool.not_false, ↓reduceIte]
@@ -426,8 +443,8 @@ theorem stepAt_attests {X : Task} {p : Int64} (hok : (stepAt X p).2 = true) (ha 
 
 /-- An id an attester's step reads: the attester has an attesting step, and the id is one `attestedPass` reads. -/
 theorem attests_of_mem {s : State} {X : Task} {p : Int64} {id : String} (h : id ∈ attestedInputs s X p) :
-    X.line.any (fun step => step.attests) = true ∧ id ∈ attestationTargets s.tasks X := by
-  unfold attestedInputs at h
+    X.line.any (fun step => step.attests) = true ∧ id ∈ readsOf s X := by
+  simp only [attestedInputs_eq] at h
   split at h
   · simp at h
   · generalize hst : stepAt X p = st at h
@@ -439,13 +456,14 @@ theorem attests_of_mem {s : State} {X : Task} {p : Int64} {id : String} (h : id 
       simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hc
       have hany := stepAt_attests (X := X) (p := p) (by rw [hst]; exact hc.1) (by rw [hst]; exact hc.2)
       refine ⟨hany, ?_⟩
+      unfold readsOf
       split at h
       · rename_i himp
         split at h
         · simp at h
-        · simpa only [attestationTargets, himp, ↓reduceIte] using h
+        · simpa [himp] using h
       · rename_i himp
-        simpa only [attestationTargets, himp, Bool.false_eq_true, ↓reduceIte] using h
+        simpa [himp] using h
 
 /-- The gate of the settle gives a pass from every attester that reads the task, at the task's passed head and read at
 a head of the attester's (`AttestationComplete` reads `taskAttested`, whose `attesterCovered` refuses an evidence row

@@ -203,6 +203,10 @@ structure LineStep where
   owner : Bool
   agent : String := ""
   claimAgent : String := ""
+  /-- The plan's key of the step (`record.PlanStep.AgentKey`), "" for a step with no key and for a place no plan step
+  works: `owner` on the owner's acceptance. A refusal's list of a task's steps writes it after the step's word, as the
+  plan writes the step (`plan.Step.String`, `stepListWord`). -/
+  key : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.Forward` (`attest.go`): Dispatch's answer to the read of whether only merges of main lead from `from` to
@@ -268,10 +272,14 @@ structure Task where
   pullMergeForward : MergeForward
   pullMergedIntoIssueBase : Bool := false
   agentHeldByChildren : Bool := false
+  /-- The task, held for its children before its retro, was held by a move back out of merging: the hold sets it from
+  its move's `movedBack` (`holdsStart`), each later tell of the same hold reads it (`retroHeldWords`), and the release
+  clears it. The engine keeps it as its mark `retro-held-moved-back` of the run (`workflow/retro_hold.go:100-124`). -/
+  retroHeldMovedBack : Bool := false
   /-- The task's work is on main without its own pull request: its last passed head is an ancestor of the head of the
-  issue's base branch, from the ancestry read the engine makes (LEGION, 2026-12-17 23:45Z and 2026-12-18 00:51Z, R7:
-  "a task whose work is already on main does not return: it merged by itself, or a person merged it outside Legion's
-  merge"). The one fact `onMain` reads beside the task's own pull request. -/
+  issue's base branch, from the ancestry read the engine makes, so a task whose work is already on main does not
+  return: it merged by itself, or a person merged it outside Legion's
+  merge. The one fact `onMain` reads beside the task's own pull request. -/
   passedHeadOnMain : Bool := false
   /-- The inputs the read of the task's own head compared, in key order, where the loader can name them
   (`readComparedKnown`). The engine writes beside a read's answer the key `read:<task>`, the digest of the inputs that
@@ -286,8 +294,8 @@ structure Task where
   /-- Whether `readCompared` names the inputs the read of the task's own head compared (see `readCompared`). -/
   readComparedKnown : Bool := false
   /-- The repository and number of the task's own pull request (the record's row of it, `PullRequestRowOfTask`): the
-  pull request a merge of this task takes, and whose close holds are told (LEGION's decision of 2026-12-18 01:51Z: the
-  move into a merge decides from, and names, the moving task's own pull request, never the event's). -/
+  pull request a merge of this task takes, and whose close holds are told. The
+  move into a merge decides from, and names, the moving task's own pull request, never the event's. -/
   pullRepo : String := ""
   pullNumber : Int64 := 0
   /-- When GitHub last answered a read of the task's own pull request at the head the record holds
@@ -404,6 +412,10 @@ structure Owe where
   failed : FailedInput
   resent : Bool
   fromAgentWait : Bool := false
+  /-- Go's `Fresh`: the start this owe makes retries its claim in a fresh session, as a retry a person or the
+  controller asks for says. A start held for a busy agent keeps it, its release owes it so,
+  and the sessions core reads it when it starts the agent. -/
+  fresh : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.AgentOccupant`: a task of the record's running-step snapshot, the place of the step it runs, and the
@@ -502,6 +514,26 @@ structure TestingWait where
   generation : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.LostWorker`: a point the core keeps of a lost worker: the session of `claim` working the run of `entry`
+of the step at `place` of `task` ended at `at`, the `n`th such point of that claim's run. -/
+structure LostWorker where
+  claim : String
+  task : String
+  place : Int64
+  entry : Int64
+  «at» : Core.Time
+  n : Int64
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `workflow.StepEntry`: one run of a step as the record counts it (`record.StepEntry`): its task, the kind and the
+place of its place, and the count of starts of that place that began it. The zero value is no run. -/
+structure StepEntry where
+  task : String
+  kind : String
+  place : Int64
+  starts : Int64
+  deriving DecidableEq, Repr, Inhabited
+
 structure State where
   issue : String
   tree : String
@@ -544,11 +576,16 @@ structure State where
   /-- The bounds of testing moves' waits that are pending: each report whose move asked its bound and whose bound
   event has not been applied, in the order they were asked. -/
   waitBounds : List TestingWait := []
+  /-- Go's `OpenStep`: the open run of a step of the event's task (`record.Store.OpenStep`), which the architect's
+  move back is fenced on. -/
+  openStep : StepEntry := default
+  /-- Go's `LostWorkers`: the points the core keeps of the lost workers of the issue's generation (`workerLostJudge`),
+  in the order the core kept them. -/
+  lostWorkers : List LostWorker := []
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.EventKind`. The restart (`EventRestart`, `NewRestart`) is gone: the core had no case for it, and #10082
-deletes the boot's replay of it into every subject the runner holds (`restartCore`,
-`internal/daemon/workflow_boot.go:292-311` at 0d2156a2; LEGION, 2026-12-18 23:32Z). -/
+/-- `workflow.EventKind`. The restart (`EventRestart`, `NewRestart`) is gone: the core has no case for it, and the
+daemon replays no such event into the subjects the runner holds. -/
 abbrev EventKind := String
 
 def EventReport : EventKind := "report"
@@ -559,6 +596,9 @@ def EventSettle : EventKind := "settle"
 def EventAwaitAgent : EventKind := "await_agent"
 def EventSettleStart : EventKind := "settle_start"
 def EventTesting : EventKind := "testing"
+def EventBackward : EventKind := "backward"
+def EventRetry : EventKind := "retry"
+def EventWorkerLost : EventKind := "worker_lost"
 
 def CauseState : String := "state"
 def CauseHeadMove : String := "head-move"
@@ -570,7 +610,7 @@ def CauseCIReview : String := "ci-review"
 def CauseCIStepReturn : String := "ci-step-return"
 
 /-- `workflow.StartPlace`: the task and place a start runs again, and, where the start runs a run's own entry once
-more (the engine's `startAgainAt`, a relaunch on another role profile, the rule LEGION accepted at 2026-12-17T02:45Z),
+more (the engine's `startAgainAt`, a relaunch on another role profile),
 `entry` and `role`, that run's entry and role; `entry` 0 and `role` "" for a start of an entry no run of the place
 holds. -/
 structure StartPlace where
@@ -593,8 +633,7 @@ structure AttestationRead where
 /-- `workflow.Report` (`core/workflow/types.go:361-388` at 1b239bf6) but its `Write`: no rule of the core reads it. Go
 sets it in the runner alone (`corerun/workflowcore/report.go:23`: `WriteWritten` where the fact carries a handoff record,
 else `WriteNone`, `types.go:354-358`), and the core's step reads none of it since the refusals of `key_reused` and
-`failed` went (LEGION, 2026-12-18 23:12Z, INFRA-6532 (b)), so the copy holds no field for it (Review10082Quality's N2,
-LEGION 2026-12-19 06:22Z). -/
+`failed` went, so the copy holds no field for it. -/
 structure Report where
   key : String
   claim : String
@@ -646,6 +685,43 @@ structure TestingEvent where
   wait : TestingWait
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.Backward`: a move back (`request_backward_move`) of `task`, asked by the worker of its step in `role`,
+or by the issue's architect from accepting, to the phase `to` (`returnTo`, the place of the step it names, 0 for
+none), with its reason. `by_` is the claim that asked it; `entry` the entry a phase worker's claim serves (Go's
+`PhaseEntry`); `generation` and `run` the generation and the run of accepting the architect's route read. -/
+structure Backward where
+  task : String
+  role : String
+  to : Phase
+  returnTo : Int64
+  reason : String
+  by_ : String
+  entry : Int64
+  generation : Int64
+  run : StepEntry
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `workflow.Retry`: a retry of the worker of `role`'s step (`legion claims retry`, the controller's and the agent
+door's retry), of `task` where it names one, by `claim` where it names one, `fresh` where it asks for a fresh session,
+with its reason. The one restart of a step. -/
+structure Retry where
+  task : String
+  role : String
+  claim : String
+  fresh : Bool
+  reason : String
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `workflow.WorkerLost`: the session of `claim`, working `role`, ended with no running session (a failed claim, and
+later the sessions core's failed to start): a request between cores, no hold. -/
+structure WorkerLost where
+  claim : String
+  role : String
+  /-- Go's `Limit`: the deployment's launch_failure_limit, the number of such ends of one run of a step, whenever each
+  fell, after which the core owes its entry no more (`workerLostJudge`); 0 bounds nothing. -/
+  limit : Int64 := 0
+  deriving DecidableEq, Repr, Inhabited
+
 structure Event where
   kind : EventKind
   «at» : Core.Time
@@ -657,6 +733,9 @@ structure Event where
   agentStart : Owe := default
   starting : StartPlace := default
   testing : TestingEvent := default
+  backward : Backward := default
+  retry : Retry := default
+  workerLost : WorkerLost := default
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.NewReport`. -/
@@ -710,6 +789,21 @@ def NewTesting (at_ : Core.Time) (cause : String) (wait : TestingWait) : Event :
   { kind := EventTesting, «at» := at_, report := default, effect := 0, point := default,
     pullRequest := default, testing := { cause, wait } }
 
+/-- `workflow.NewBackward`. -/
+def NewBackward (at_ : Core.Time) (b : Backward) : Event :=
+  { kind := EventBackward, «at» := at_, report := default, effect := 0, point := default,
+    pullRequest := default, backward := b }
+
+/-- `workflow.NewRetry`. -/
+def NewRetry (at_ : Core.Time) (r : Retry) : Event :=
+  { kind := EventRetry, «at» := at_, report := default, effect := 0, point := default,
+    pullRequest := default, retry := r }
+
+/-- `workflow.NewWorkerLost`. -/
+def NewWorkerLost (at_ : Core.Time) (w : WorkerLost) : Event :=
+  { kind := EventWorkerLost, «at» := at_, report := default, effect := 0, point := default,
+    pullRequest := default, workerLost := w }
+
 /-- `workflow.EffectKind`. -/
 abbrev EffectKind := String
 
@@ -730,7 +824,10 @@ def EffectReadMergeState : EffectKind := "read_merge_state"
 def EffectTakeMerge : EffectKind := "take_merge"
 def EffectTellCloseHolds : EffectKind := "tell_close_holds"
 def EffectAwaitAgent : EffectKind := "await_agent"
-/-- LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570): a reviewer's completion whose review round answers
+/-- A move back out of the retro or the merge carries the open defects of the task's generation (D7), which the start
+of the place it reaches names: the carrier records them before it carries that start. -/
+def EffectCarryDefects : EffectKind := "carry_defects"
+/-- A reviewer's completion whose review round answers
 nothing, its task running at its review and owed to no one; the composed route opens an obligation to tell the reviewer,
 the architect told at its deadline. -/
 def EffectRound : EffectKind := "round"
@@ -746,6 +843,9 @@ structure PullRequestKey where
 def NoticePhaseFinished : String := "phase-finished"
 def NoticePullRequestMissing : String := "pull-request-missing"
 def NoticeReviewStuck : String := "review-stuck"
+/-- Tells the architect that the core owes the entry of a step whose worker's sessions ended at least
+launch_failure_limit times at that run no more (`workerLostJudge`). -/
+def NoticeRestartsStopped : String := "worker-restarts-stopped"
 
 structure Notice where
   to : String
@@ -764,10 +864,15 @@ structure Notice where
   failing : List FailingCheck := []
   deriving DecidableEq, Repr, Inhabited
 
+/-- A refused event's answer: its HTTP status, code and words. -/
 structure Refusal where
   status : Int64
   code : String
   words : String
+  /-- Go's `Unspent`: the request's fact stays unspent, so the same request is judged again: a move back's fences
+  against a record that moved since its requester read it (its generation, its run of accepting) and a phase worker's
+  claim that does not work the step. -/
+  unspent : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 def ResultPassed : String := "passed"
@@ -867,8 +972,8 @@ structure Effect where
   deriving DecidableEq, Repr, Inhabited
 
 def ObligationStep : String := "step"
-/-- Go no longer has `ObligationNotice`: the workflow core lost it with NoStop (`cc1283c4`), and `core/daemon` with
-LEGION's no-stop daemon side (`7f107042`). The copy keeps the word only for `C5.lean:510` (`MootOK.not_notice`). -/
+/-- Go no longer has `ObligationNotice`: the workflow core lost it with NoStop, and `core/daemon` with the no-stop
+daemon side. The copy keeps the word only for `C5.lean:510` (`MootOK.not_notice`). -/
 def ObligationNotice : String := "notice"
 
 end Workflow

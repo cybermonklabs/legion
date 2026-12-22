@@ -1088,16 +1088,6 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	if applied[eventID] {
 		return true, false
 	}
-	const branchHeadChanged = "HANDOFF_BRANCH_HEAD_CHANGED"
-	branchOnly := position.usesTaskBranchCompletion()
-	var whole bool
-	if branchOnly {
-		var allowed bool
-		whole, allowed = s.checkCompletionHeadBackoff(w, r, position, commit, branchHeadChanged)
-		if !allowed {
-			return false, false
-		}
-	}
 	if s.tokens == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "GITHUB_TOKEN_SOURCE_UNAVAILABLE", "GitHub token source is unavailable")
 		return false, false
@@ -1150,7 +1140,12 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		return goesOnUnread(err)
 	}
 	if len(pulls) == 0 {
-		if branchOnly {
+		if position.usesTaskBranchCompletion() {
+			const branchHeadChanged = "HANDOFF_BRANCH_HEAD_CHANGED"
+			whole, allowed := s.checkCompletionHeadBackoff(w, r, position, commit, branchHeadChanged)
+			if !allowed {
+				return false, false
+			}
 			return s.requireTaskCompletionHead(w, r, position, commit, branchHeadChanged, whole), false
 		}
 		// This read is GitHub's own answer on an open pull request, so of the states that let the

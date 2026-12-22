@@ -26,7 +26,7 @@ func TestEveryNameARecordWriteChangesIsAFieldOfItsRecord(t *testing.T) {
 		Model: new("model-a"), SetModel: new("model-a"), Profile: new("rebuilt"), Generation: new(int64(1)),
 		Answers: &[]StepAnswer{{Model: "model-a", Calls: 2}}, StartedAt: new(at), EndedAt: new(at.Add(time.Minute)),
 		Result: new(ResultFailed), ReturnedTo: new(1), Report: new(uuid.NewString()),
-		StartCommit: new(commit), EndCommit: new(commit), FixCheck: new("check-1"),
+		StartCommit: new(commit), EndCommit: new(commit), FixCheck: new("check-1"), FixChecks: []string{"check-1", "check-2"},
 		Experiment:  &StepExperiment{Experiment: "exp", Variant: "a"},
 		PullRequest: &StepPullRequest{Repo: "cybermonklabs/legion", Number: 9599},
 	}

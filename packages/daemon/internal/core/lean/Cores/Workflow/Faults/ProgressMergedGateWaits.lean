@@ -11,8 +11,7 @@ input never gives, and the settle's last pass does not return a task whose work 
 
 The plant puts that gate back as a whole step. The gate (`mergeAttested`, `Attest.lean`) is called by `passAttested`,
 which is called by `moveOn`. The plant copies each caller up to `step`, including `settlePass`, `settleRounds` and
-`settleAttestations`, so it repeats the settle's pass as the core does. It also copies the testing decision and
-testing-event paths, which can move a task or settle attestations. The engine's review handler
+`settleAttestations`, so it repeats the settle's pass as the core does. The engine's review handler
 (`EngineWrite.reviewHandler`, `ReviewHandler.lean`) reads the engine's own gate (`engineMergeAttested`), not the core's.
 `stepGate_copy` proves this step agrees with the core when it uses `mergeAttested`. The plant `stepWith` substitutes
 `todayGate` for that gate and changes nothing else.
@@ -51,7 +50,7 @@ def todayGate (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   return (passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t && taskAttested st.s t.id &&
     attesterCovered st.s t && containsAttestationHeads st.s t, st)
 
-/-- `passAttested` (`Attest.lean`) over the gate `gate`. -/
+/-- `passAttested` (`Attest.lean:932-963`) over the gate `gate`. -/
 def passAttestedGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (ti : Nat) : Bool × Stepping :=
     Id.run do
   let mut st := st
@@ -80,7 +79,7 @@ def passAttestedGate (gate : Stepping → Nat → Bool × Stepping) (st : Steppi
     st := { st with s.tasks := putTask st.s.tasks ti t }
   return (false, st)
 
-/-- `moveOn` (`Step.lean:289-310`) over the gate `gate`. -/
+/-- `moveOn` (`Step.lean:288-309`) over the gate `gate`. -/
 def moveOnGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (ti : Nat) (carried : Handoff)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
@@ -105,7 +104,7 @@ def moveOnGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (t
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
 
-/-- `settleRound` (`Step.lean:482-503`) over the gate `gate`. -/
+/-- `settleRound` (`Step.lean:446-467`) over the gate `gate`. -/
 def settleRoundGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (ti : Nat) (row : Row) (before : Round)
     («at» : Core.Time) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let mut st := st
@@ -129,7 +128,7 @@ def settleRoundGate (gate : Stepping → Nat → Bool × Stepping) (st : Steppin
     return openRound (stuckRound st t row before r) ti worked
   return openRound st ti worked
 
-/-- `settlePass` (`Step.lean:561-611`), the copy's one pass, over the gate `gate`. -/
+/-- `settlePass` (`Step.lean`), the copy's one pass, over the gate `gate`. -/
 def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -168,7 +167,7 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
                                   body := row.report, record := row.record } ended worked
   return st
 
-/-- `settleRounds` (`Step.lean:616-622`) over the gate `gate`. -/
+/-- `settleRounds` (`Step.lean`) over the gate `gate`. -/
 def settleRoundsGate (gate : Stepping → Nat → Bool × Stepping) : Nat → Stepping → Stepping
   | 0, st => st
   | fuel + 1, st =>
@@ -177,11 +176,11 @@ def settleRoundsGate (gate : Stepping → Nat → Bool × Stepping) : Nat → St
         verifyingWaits next.s.tasks == verifyingWaits st.s.tasks then next
     else settleRoundsGate gate fuel next
 
-/-- `settleAttestations` (`Step.lean:628-629`) over the gate `gate`. -/
+/-- `settleAttestations` (`Step.lean`) over the gate `gate`. -/
 def settleAttestationsGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping :=
   settleRoundsGate gate (st.s.tasks.length + 1) st
 
-/-- `applyOnMain` (`Step.lean:681-686`) over the gate `gate`. -/
+/-- `applyOnMain` (`Step.lean:662-667`) over the gate `gate`. -/
 def applyOnMainGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) («at» : Core.Time) (ti : Nat)
     (carried : Handoff) (ended : Notice) (worked : StepRecord) (head : String) : Stepping :=
   let st := moveOnGate gate { st with s.movedAt := «at» } ti carried ended worked
@@ -189,7 +188,7 @@ def applyOnMainGate (gate : Stepping → Nat → Bool × Stepping) (st : Steppin
   let t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
   { st with s.tasks := putTask st.s.tasks ti t }
 
-/-- `pullRequestEvent` (`Step.lean:688-730`) over the gate `gate`. -/
+/-- `pullRequestEvent` (`Step.lean:669-709`) over the gate `gate`. -/
 def pullRequestEventGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at» : Core.Time)
     (p : PullRequestEvent) : State × List Effect := Id.run do
   if !s.ownsPullRequest p.pullRequest then
@@ -228,88 +227,7 @@ def pullRequestEventGate (gate : Stepping → Nat → Bool × Stepping) (s : Sta
     st := tellPullRequestAtAnotherHead st t row.commit pr
   return (st.s, st.effects)
 
-/-- `decideTesting` (`Step.lean:758-796`) over the gate `gate`. -/
-def decideTestingGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (ti : Nat) (cause : String) :
-    Bool × Stepping := Id.run do
-  let t := st.s.tasks.getD ti default
-  let (row, entry, ok) := standingTester st.s t
-  if !ok then
-    return (false, st)
-  let head := row.testedHead
-  if head == "" then
-    if cause == testingCauseReport then
-      return (false, tellTestingBoundOnce st t row entry { waitsFor := WaitsForTestedHead, record := row.record })
-    return (false, st)
-  if t.wait != "" then
-    if cause == testingCauseReport then
-      return (false, askTestingBound st (testingWaitOf t row entry head))
-    return (false, st)
-  let (former, observed) := formerHead t row head
-  let owesRead := former != "" && !observed && !st.s.leavesCI
-  let move := testingMoveOf st.s t row head
-  let mut st := st
-  if owesRead && (cause == testingCauseReport || cause == CauseHeadMove) then
-    st := (emit st { (default : Effect) with kind := EffectReadTestedHead, wait := testingWaitOf t row entry head }).2
-  if move.waitsFor != "" then
-    if cause == testingCauseReport then
-      st := askTestingBound st (testingWaitOf t row entry head)
-    return (false, testingWaits st t row entry cause move)
-  if move.failing.length > 0 then
-    let (failed, main) := failedOnMain st t row
-    if main then
-      return (false, tellTestingOnMain st t row entry move failed)
-  st := settleTesterEvidence st ti row entry (move.failing.length > 0)
-  let (word, _) := handoffOf Testing
-  let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
-                             head := row.commit, verdict := "", summary := row.summary, body := row.report }
-  let (ended, worked) := endingOf st.s (st.s.tasks.getD ti default) Testing row entry
-  st := { st with s.movedAt := st.«at» }
-  if move.failing.length == 0 then
-    return (true, moveOnGate gate st ti carried ended worked)
-  let ended := { ended with why := move.sentence, head := move.head, failing := move.failing }
-  return (true, returnWork st ti (namedReturn st.s.issue (st.s.tasks.getD ti default) row) carried move.sentence ended
-    worked)
-
-/-- `testingEventStep` (`Step.lean:803-817`) over the gate `gate`. -/
-def testingEventStepGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (ti : Nat) (e : TestingEvent) :
-    Bool × Stepping := Id.run do
-  let t := st.s.tasks.getD ti default
-  let (row, entry, ok) := standingTester st.s t
-  if !ok then
-    return (false, st)
-  if e.cause == CauseHeadUnread || e.cause == CauseWaitBound then
-    let w := e.wait
-    if w.task != t.id || w.completed != row.completed || w.record != row.record || w.serial != row.serial then
-      return (false, st)
-  if t.wait != "" then
-    if e.cause == CauseWaitBound then
-      return (false, tellTestingBoundOnce st t row entry
-        { head := row.testedHead, waitsFor := WaitsForTaskWait, recorded := t.wait, bound := true })
-    return (false, st)
-  return decideTestingGate gate st ti e.cause
-
-/-- `testingDecisions` (`Step.lean:822-832`) over the gate `gate`. -/
-def testingDecisionsGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at» : Core.Time) (e : TestingEvent) :
-    Stepping := Id.run do
-  let mut st : Stepping := { s, effects := [], «at» }
-  let mut moved := false
-  for ti in [0:st.s.tasks.length] do
-    let (decided, next) := testingEventStepGate gate st ti e
-    st := next
-    if decided then
-      moved := true
-  if moved then
-    st := settleAttestationsGate gate st
-  return st
-
-/-- `testingEvent` (`Step.lean:836-839`) over the gate `gate`. -/
-def testingEventGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at» : Core.Time) (e : TestingEvent) :
-    State × List Effect :=
-  let st := testingDecisionsGate gate s «at» e
-  let st := if e.cause == CauseWaitBound then { st with s.waitBounds := st.s.waitBounds.filter (· != e.wait) } else st
-  (st.s, st.effects)
-
-/-- `report` (`Step.lean:852-1025`) over the gate `gate`. -/
+/-- `report` (`Step.lean:601-767`) over the gate `gate`. -/
 def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at» : Core.Time) (r : Report) :
     State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
@@ -356,11 +274,10 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
     let (word, _) := handoffOf stands
     let clause := behindClause (word != "") r.commit s.pullRequest.head entry.movedBack
     if clause != "" then
-      let (step, _) := stepAt t entry.place
       let owed : Owe := { (default : Owe) with
-        claim := r.claim, role := entry.role, task := entry.task, place := entry.place, phase := step.phase,
-        entry := entry.entry, movedBack := entry.movedBack }
-      if runsFreeAt s.tasks entry.task entry.place then
+        claim := r.claim, role := entry.role, task := entry.task, place := entry.place,
+        phase := entryStepPhase s.tasks entry, entry := entry.entry, movedBack := entry.movedBack }
+      if freeTaskAt s.tasks entry.task entry.place then
         if owes s.owed r.claim entry then
           st := (emit st { (default : Effect) with kind := EffectOweEntry, owe := { owed with resent := true } }).2
         else
@@ -403,9 +320,6 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
   row := { row with completed := «at», failedTasks := r.failedTasks }
-  let statesRecord := statesDecide r && reported == Testing
-  let (recorded, kept) := testerRecord t r reported row kept
-  row := recorded
   if endsRetro then
     row := { row with rating := r.rating, reason := r.reason }
   let deferred := current && technicalReadOwed s t row
@@ -455,9 +369,7 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
   else if stands == Testing || stands == StepPhase then
     if stands == StepPhase then
       st := { st with s.rows := putRow st.s.rows (reviewedHead s row entry r) }
-    if stands == Testing && statesRecord then
-      st := (decideTestingGate gate st ti testingCauseReport).2
-    else if r.verdict == VerdictPass then
+    if r.verdict == VerdictPass then
       st := moveOnGate gate st ti carried ended worked
     else if r.verdict == VerdictFail then
       st := returnWork st ti r.returnTo carried "" ended worked
@@ -477,7 +389,7 @@ where
     let st := settleAttestationsGate gate st
     (st.s, st.effects)
 
-/-- `settle` (`Step.lean:1279-1282`) over the gate `gate`: the release of the waits for a verifying first, then the
+/-- `settle` (`Step.lean:1675-1678`) over the gate `gate`: the release of the waits for a verifying first, then the
 attestation settle over `gate` and the passes after it. -/
 def settleGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
@@ -485,7 +397,7 @@ def settleGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (at_ :
     none)))
   (st.s, st.effects)
 
-/-- `step` (`Step.lean:1290-1302`) over the gate `gate`. -/
+/-- `step` (`Step.lean:1503-1518`) over the gate `gate`. -/
 def stepGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then reportGate gate s e.«at» e.report
   else if e.kind == EventDelivered then
@@ -497,7 +409,9 @@ def stepGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (e : Eve
   else if e.kind == EventSettle then settleGate gate s e.«at»
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
-  else if e.kind == EventTesting then testingEventGate gate s e.«at» e.testing
+  else if e.kind == EventBackward then backward s e.«at» e.backward
+  else if e.kind == EventRetry then retry s e.«at» e.retry
+  else if e.kind == EventWorkerLost then workerLost s e.«at» e.workerLost
   else (s, [])
 
 /-! Over the copy's gate the copies are the copy's functions: they differ from them in the gate alone. -/
@@ -548,35 +462,15 @@ theorem reportGate_settleStep_copy : reportGate.settleStep mergeAttested = repor
   unfold reportGate.settleStep report.settleStep
   rw [settleAttestationsGate_copy]
 
-theorem decideTestingGate_copy : decideTestingGate mergeAttested = decideTesting := by
-  funext st ti cause
-  unfold decideTestingGate decideTesting
-  rw [moveOnGate_copy]
-
-theorem testingEventStepGate_copy : testingEventStepGate mergeAttested = testingEventStep := by
-  funext st ti e
-  unfold testingEventStepGate testingEventStep
-  rw [decideTestingGate_copy]
-
-theorem testingDecisionsGate_copy : testingDecisionsGate mergeAttested = testingDecisions := by
-  funext s at_ e
-  unfold testingDecisionsGate testingDecisions
-  rw [testingEventStepGate_copy, settleAttestationsGate_copy]
-
-theorem testingEventGate_copy : testingEventGate mergeAttested = testingEvent := by
-  funext s at_ e
-  unfold testingEventGate testingEvent
-  rw [testingDecisionsGate_copy]
-
 theorem reportGate_copy : reportGate mergeAttested = report := by
   funext s at_ r
   unfold reportGate report
-  rw [moveOnGate_copy, settleRoundGate_copy, decideTestingGate_copy, reportGate_settleStep_copy]
+  rw [moveOnGate_copy, settleRoundGate_copy, reportGate_settleStep_copy]
 
 theorem stepGate_copy : stepGate mergeAttested = step := by
   funext s e
   unfold stepGate step settleGate settle
-  rw [reportGate_copy, pullRequestEventGate_copy, settleAttestationsGate_copy, testingEventGate_copy]
+  rw [reportGate_copy, pullRequestEventGate_copy, settleAttestationsGate_copy]
 
 /-- The planted step: the copy's step with the merge's gate `mergeAttested` replaced by `todayGate`. -/
 def stepWith : State → Event → State × List Effect := stepGate todayGate

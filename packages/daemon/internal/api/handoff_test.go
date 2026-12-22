@@ -87,6 +87,7 @@ type handoffGitHub struct {
 	// is merged, and its updated_at. pullFiles is the JSON array GitHub answers for the pull
 	// request's changed files.
 	pullHead       string
+	pullBranch     string
 	mergeableState string
 	pullState      string
 	merged         bool
@@ -105,7 +106,7 @@ func newHandoffGitHub(t *testing.T) *handoffGitHub {
 	g := &handoffGitHub{
 		fail: map[string]int{}, repo: "acme/widgets",
 		pullFiles: `[{"filename":"src/main.go"}]`,
-		pullHead:  headSHA, mergeableState: "clean", pullState: "open", pullUpdatedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC),
+		pullHead:  headSHA, pullBranch: "legion/LEGION-208", mergeableState: "clean", pullState: "open", pullUpdatedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC),
 	}
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
@@ -138,8 +139,8 @@ func newHandoffGitHub(t *testing.T) *handoffGitHub {
 			}
 			if g.pullState == "open" {
 				listed = append(listed, fmt.Sprintf(`{"number":42,"state":"open","html_url":"https://github.com/%s/pull/42","body":"Dispatch: LEGION-208",`+
-					`"head":{"ref":"legion/LEGION-208","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":%q}`,
-					g.repo, g.pullHead, g.repo, g.repo, g.pullUpdatedAt.Format(time.RFC3339)))
+					`"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":%q}`,
+					g.repo, g.pullBranch, g.pullHead, g.repo, g.repo, g.pullUpdatedAt.Format(time.RFC3339)))
 			}
 			_, _ = fmt.Fprintf(w, "[%s]", strings.Join(listed, ","))
 		case "pulls/42/files":

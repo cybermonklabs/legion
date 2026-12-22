@@ -436,8 +436,8 @@ theorem mreach_keeps {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h
     · exact iha
     · exact ihb
 
-theorem mout_refuse {s : State} {t : Core.Time} {X : Stepping} {status : Int64} {code w : String}
-    (h : KeepsMerged { s, effects := [], «at» := t } X) : MOut s (refuse X status code w) := by
+theorem mout_refuse {s : State} {t : Core.Time} {X : Stepping} {status : Int64} {code w : String} {unspent : Bool}
+    (h : KeepsMerged { s, effects := [], «at» := t } X) : MOut s (refuse X status code w unspent) := by
   unfold refuse
   exact mout_keeps (KeepsMerged.emit h)
 

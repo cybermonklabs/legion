@@ -64,6 +64,16 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 			return err
 		}
 	}
+	// Each point of a lost worker the step kept is a mark of its own (lostWorkerKey), which the next
+	// Load reads back (lostWorkers).
+	for _, point := range next.LostWorkers {
+		if slices.Contains(was.LostWorkers, point) {
+			continue
+		}
+		if _, err := c.store.MarkProcessed(ctx, tx, lostWorkerKind, lostWorkerKey(*issue, point)); err != nil {
+			return err
+		}
+	}
 	for _, receipt := range next.Receipts {
 		if slices.Contains(was.Receipts, receipt) {
 			continue
@@ -208,7 +218,8 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				return "", false, err
 			}
 		}
-		if task.Pass > before.Pass && before.At >= 1 && task.At >= 1 && (task.At != before.At || before.CIFix != nil) {
+		// Count each return once, including a return to the same place and phase.
+		if task.Pass > before.Pass && before.At >= 1 && task.At >= 1 {
 			if err := c.flow.RecordPass(ctx, tx, issue, task.ID, l.phases[before.At-1], l.phases[task.At-1],
 				task.State == workflow.TaskAwaitingChildren); err != nil {
 				return "", false, err
@@ -345,17 +356,20 @@ func (c Core) saveWait(ctx context.Context, tx pgx.Tx, issue record.Issue, task 
 }
 
 // saveRetroHeld marks, for the latest run of task's retro, its entry into the hold for its
-// children and each hold of the retro newly told (retro-held-entered, retro-held-told), as the
-// engine's tellRetroHeld marks them.
+// children, a hold entered by a move back out of merging, and each hold of the retro newly told
+// (retro-held-entered, retro-held-moved-back, retro-held-told), as the engine's tellRetroHeld marks
+// them. The move back is marked where the task's RetroHeldMovedBack rises, so a later fact loads it
+// (retroHeldMovedBack) and its tells of a new hold for the run name that move.
 func (c Core) saveRetroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, l line, before, task workflow.Task) error {
 	entered := task.State == workflow.TaskHeldForChildren && before.State != workflow.TaskHeldForChildren
+	movedBack := task.RetroHeldMovedBack && !before.RetroHeldMovedBack
 	var told []string
 	for _, code := range task.RetroHeldTold {
 		if !slices.Contains(before.RetroHeldTold, code) {
 			told = append(told, code)
 		}
 	}
-	if !entered && len(told) == 0 {
+	if !entered && !movedBack && len(told) == 0 {
 		return nil
 	}
 	run, err := c.retroRun(ctx, tx, issue, l)
@@ -364,6 +378,11 @@ func (c Core) saveRetroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	}
 	if entered {
 		if _, err := c.store.MarkProcessed(ctx, tx, "retro-held-entered", run); err != nil {
+			return err
+		}
+	}
+	if movedBack {
+		if _, err := c.store.MarkProcessed(ctx, tx, "retro-held-moved-back", run); err != nil {
 			return err
 		}
 	}

@@ -190,7 +190,7 @@ theorem heldHold_eq {st : Stepping} {i : Nat} (hb : st.s.beneath = []) (hr : st.
       { released st i with s.tasks := st.s.tasks.set (heldIdx st i) { heldT st i with wait := "", retroHeldTold := r } } := by
   obtain ⟨hlt, -, hid⟩ := C5Frames.taskIndex_found hf
   obtain ⟨h1, h2⟩ := holdsStart_free (released st i) { heldT st i with wait := "" } (heldW st i).start.movedBack
-    (heldW st i).start.report default hb hr hc
+    (heldW st i).start.report default (reason := (heldW st i).start.reason) hb hr hc
   refine ⟨h1, ?_⟩
   rcases h2 with h | h
   · exact ⟨(heldT st i).retroHeldTold, by rw [h]; rfl⟩
@@ -259,19 +259,20 @@ pass reads, nor the held starts; the owed starts of other tasks kept; at most th
 steps; and the task verifying where its merge is taken, or the tasks as they were, with the task's own pull request
 already merged into the issue's base or its start owed. -/
 theorem enterReady_agent_spec (H : Stepping) (Y : Task) (step : LineStep) (claim reason : String) (mb : Bool)
-    (c : Handoff) (failed : FailedInput) {k : Nat} (hti : taskIndex H.s.tasks Y.id = (k, true)) :
-    Kept H.s (enterReady H Y step claim mb c reason default true failed).s ∧
-      (enterReady H Y step claim mb c reason default true failed).s.agentWaiters = H.s.agentWaiters ∧
-      (∀ o ∈ H.s.owed, o.task ≠ Y.id → o ∈ (enterReady H Y step claim mb c reason default true failed).s.owed) ∧
-      ((enterReady H Y step claim mb c reason default true failed).s.runningAgents = H.s.runningAgents ∨
-        (enterReady H Y step claim mb c reason default true failed).s.runningAgents =
+    (c : Handoff) (failed : FailedInput) {fresh : Bool} {k : Nat} (hti : taskIndex H.s.tasks Y.id = (k, true)) :
+    Kept H.s (enterReady H Y step claim mb c reason default true failed fresh).s ∧
+      (enterReady H Y step claim mb c reason default true failed fresh).s.agentWaiters = H.s.agentWaiters ∧
+      (∀ o ∈ H.s.owed, o.task ≠ Y.id →
+        o ∈ (enterReady H Y step claim mb c reason default true failed fresh).s.owed) ∧
+      ((enterReady H Y step claim mb c reason default true failed fresh).s.runningAgents = H.s.runningAgents ∨
+        (enterReady H Y step claim mb c reason default true failed fresh).s.runningAgents =
           put H.s.runningAgents (occOf H.s Y step claim) fun a b => compare a.task b.task) ∧
-      (((enterReady H Y step claim mb c reason default true failed).s.tasks =
+      (((enterReady H Y step claim mb c reason default true failed fresh).s.tasks =
           H.s.tasks.set k { Y with state := TaskVerifying } ∧ step.phase = Merging) ∨
-       ((enterReady H Y step claim mb c reason default true failed).s.tasks = H.s.tasks ∧ step.phase = Merging ∧
-          Y.pullState = PullRequestMerged ∧ Y.pullMergedIntoIssueBase = true) ∨
-       ((enterReady H Y step claim mb c reason default true failed).s.tasks = H.s.tasks ∧
-          ∃ o ∈ (enterReady H Y step claim mb c reason default true failed).s.owed, o.task = Y.id ∧
+       ((enterReady H Y step claim mb c reason default true failed fresh).s.tasks = H.s.tasks ∧
+          step.phase = Merging ∧ Y.pullState = PullRequestMerged ∧ Y.pullMergedIntoIssueBase = true) ∨
+       ((enterReady H Y step claim mb c reason default true failed fresh).s.tasks = H.s.tasks ∧
+          ∃ o ∈ (enterReady H Y step claim mb c reason default true failed fresh).s.owed, o.task = Y.id ∧
             o.place = Y.«at»)) := by
   have hne : ∀ o ∈ H.s.owed, o.task ≠ Y.id →
       o ∈ H.s.owed.filter (fun o => !(fun o => o.task == Y.id && o.place == Y.«at» && o.role == step.role) o) := by
@@ -322,7 +323,8 @@ theorem releaseFree_spec {st : Stepping} {i : Nat} (hb : st.s.beneath = []) (hr 
   generalize hY : ({ heldT st i with wait := "", retroHeldTold := r } : Task) = Y at hH
   have hR : releaseFree st i = enterReady { released st i with s.tasks := st.s.tasks.set (heldIdx st i) Y } Y
       (stepAt (heldT st i) (heldT st i).«at»).1 (heldW st i).claim (heldW st i).start.movedBack
-      (heldW st i).start.report (heldW st i).start.reason default true (heldW st i).start.failed := by
+      (heldW st i).start.report (heldW st i).start.reason default true (heldW st i).start.failed
+      (heldW st i).start.fresh := by
     simp only [releaseFree, hH]
     rw [show (st.s.tasks.set (heldIdx st i) Y).getD (heldIdx st i) default = Y from C5Frames.getD_set_self hlt]
   rw [hR]
@@ -342,7 +344,7 @@ theorem releaseFree_spec {st : Stepping} {i : Nat} (hb : st.s.beneath = []) (hr 
   have hti' : taskIndex H.s.tasks Y.id = (heldIdx st i, true) := by rw [hHs]; exact hti
   obtain ⟨hK, hW, hO, hRA, hT⟩ := enterReady_agent_spec H Y (stepAt (heldT st i) (heldT st i).«at»).1
     (heldW st i).claim (heldW st i).start.reason (heldW st i).start.movedBack (heldW st i).start.report
-    (heldW st i).start.failed hti'
+    (heldW st i).start.failed (fresh := (heldW st i).start.fresh) hti'
   have hHK : Kept st.s H.s := by rw [hHs]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   have hHt : H.s.tasks = st.s.tasks.set (heldIdx st i) Y := by rw [hHs]
   have hHo : H.s.owed = st.s.owed := by rw [hHs]

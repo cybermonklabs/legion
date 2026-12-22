@@ -173,7 +173,7 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
       claimOf s (s.tasks.getD ti default) start.place = start.claim → step.phase ≠ Merging →
       ProgressEntry.Keeps (P.filter fun p => !(p.1 == start.task && p.2 == start.place))
         (enterReady { s, effects := [], «at» := at_ } (s.tasks.getD ti default) step start.claim start.movedBack
-          start.report start.reason default true start.failed))
+          start.report start.reason default true start.failed start.fresh))
     (hbusy : ∀ (ti : Nat) (step : LineStep) (since : Core.Time), ti < s.tasks.length →
       (s.tasks.getD ti default).id = start.task → (s.tasks.getD ti default).«at» = start.place →
       (s.tasks.getD ti default).state = TaskRunning → (s.tasks.getD ti default).wait = "" →

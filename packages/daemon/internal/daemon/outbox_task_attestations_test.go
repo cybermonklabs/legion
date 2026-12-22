@@ -31,7 +31,7 @@ import (
 
 func TestAttestingJoinUsesThePassedCommitNotAMovingBranch(t *testing.T) {
 	t.Parallel()
-	r := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "c", needs: []string{"a"}, stepType: stepplan.TypeReview})
+	r := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "c", needs: []string{"a"}, attests: []string{"a"}, stepType: stepplan.TypeReview})
 	old := r.github.Commit(t, r.branch(t, "a"), map[string]string{"a.txt": "passed\n"}, "A's passed implementation")
 	ctx := context.Background()
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -66,7 +66,7 @@ func TestAttestingJoinUsesThePassedCommitNotAMovingBranch(t *testing.T) {
 // B alone, whose branch holds A's first pass and not its second.
 func TestAJoinWhoseHeadLacksAnInputNamesIt(t *testing.T) {
 	t.Parallel()
-	r := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b", needs: []string{"a"}, stepType: stepplan.TypeReview},
+	r := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b", needs: []string{"a"}, attests: []string{"a"}, stepType: stepplan.TypeReview},
 		plannedTask{id: "c", needs: []string{"b"}})
 	first := r.github.Commit(t, r.branch(t, "a"), map[string]string{"a.txt": "first pass\n"}, "A's first pass")
 	git := fixturegit.Isolated(t, t.TempDir())
@@ -104,8 +104,8 @@ func TestAJoinWhoseHeadLacksAnInputNamesIt(t *testing.T) {
 
 func TestAnEarlyDependentWhoseHeadLacksItsInputsAttestationHeadReturnsToItsImplementation(t *testing.T) {
 	t.Parallel()
-	r := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "c", needs: []string{"a"}, stepType: stepplan.TypeReview},
-		plannedTask{id: "d", needs: []string{"a"}}, plannedTask{id: "e", needs: []string{"c", "d"}, stepType: stepplan.TypeReview})
+	r := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "c", needs: []string{"a"}, attests: []string{"a"}, stepType: stepplan.TypeReview},
+		plannedTask{id: "d", needs: []string{"a"}}, plannedTask{id: "e", needs: []string{"c", "d"}, attests: []string{"a", "d"}, stepType: stepplan.TypeReview})
 	git := fixturegit.Isolated(t, t.TempDir())
 	a := r.github.Commit(t, r.branch(t, "a"), map[string]string{"a.txt": "implementation\n"}, "A")
 	git.Run(r.github.Dir(), "git", "branch", r.branch(t, "c"), a)

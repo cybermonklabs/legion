@@ -23,8 +23,8 @@ def Entered (t u : Task) : Prop :=
 theorem Entered.refl (t : Task) : Entered t t := ⟨rfl, Or.inl rfl, Or.inl rfl⟩
 
 theorem enterReady_tasks_eq (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
-    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (hm : step.phase ≠ Merging) :
-    (enterReady st t step claim mb c reason ended fromAgent failed).s.tasks = st.s.tasks := by
+    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) (hm : step.phase ≠ Merging)
+    (fresh : Bool := false) : (enterReady st t step claim mb c reason ended fromAgent failed fresh).s.tasks = st.s.tasks := by
   have hm' : (step.phase == Merging) = false := by simpa using hm
   unfold enterReady
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, hm', Bool.false_and, Bool.false_eq_true,
@@ -49,10 +49,11 @@ theorem enter_fields (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
     unfold retroHoldOf
     simp [hheld]
   have hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default) := by rw [hkk, hget]
-  have hf := holdsStart_frame (forgetRunningAgent st t.id) t mb c ended (by rw [forgetRunningAgent_tasks]; exact hk)
+  have hf := holdsStart_frame (forgetRunningAgent st t.id) t mb c ended (reason := reason)
+    (by rw [forgetRunningAgent_tasks]; exact hk)
   rw [forgetRunningAgent_tasks, hkk] at hf
   -- the task at `k` after the holds
-  have hH : Entered t ((holdsStart (forgetRunningAgent st t.id) t mb c ended).2.s.tasks.getD k default) := by
+  have hH : Entered t ((holdsStart (forgetRunningAgent st t.id) t mb c ended reason).2.s.tasks.getD k default) := by
     unfold holdsStart
     simp only [Id.run_bind, Id.run_pure, id_pure, id_run, hretro, Bool.false_eq_true, ↓reduceIte, hheld,
       Bool.false_and, forgetRunningAgent_tasks, hkk]
@@ -67,7 +68,7 @@ theorem enter_fields (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reaso
     · rw [forgetRunningAgent_tasks, hget]; exact Entered.refl t
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize hp : holdsStart (forgetRunningAgent st t.id) t mb c ended = p at hf hH ⊢
+  generalize hp : holdsStart (forgetRunningAgent st t.id) t mb c ended reason = p at hf hH ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at hf hH ⊢
   have hi : (taskIndex st2.s.tasks t.id).1 = k := by rw [hf.taskIndex t.id, hkk]

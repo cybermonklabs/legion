@@ -406,7 +406,7 @@ theorem await_agent_owes_free_start : AwaitAgentOwesFreeStart step := by
   refine ⟨?_, ?_, ?_, ?_⟩
   · have h := Rows.opens_enterReady_eq { s, effects := [], «at» := e.«at» } (s.tasks.getD n default)
       (stepAt t t.«at»).1 e.agentStart.claim e.agentStart.movedBack e.agentStart.report e.agentStart.reason
-      default true e.agentStart.failed hmerge
+      default true e.agentStart.failed hmerge e.agentStart.fresh
     simp only [Rows.opens, Rows.count] at h
     unfold AwaitAgentRepeat.owes
     rw [← List.countP_eq_length_filter]
@@ -414,7 +414,7 @@ theorem await_agent_owes_free_start : AwaitAgentOwesFreeStart step := by
   · unfold AwaitAgentRepeat.owes
     exact enterReady_agentWaiters _ _ _ _ _ _ _ _ _
   · unfold AwaitAgentRepeat.owes
-    exact Rows.enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ hmerge
+    exact Rows.enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ hmerge e.agentStart.fresh
   · unfold AwaitAgentRepeat.owes
     rw [hgetD, enterReady_agent_owe { s, effects := [], «at» := e.«at» } t (stepAt t t.«at»).1 e.agentStart.claim
       e.agentStart.movedBack e.agentStart.report e.agentStart.reason default e.agentStart.failed

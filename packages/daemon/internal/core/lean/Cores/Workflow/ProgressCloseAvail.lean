@@ -118,13 +118,14 @@ theorem fields_update {x : Stepping} {issue tree owner : String} {mergerOwed : B
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {linked : List PullRequest} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
-    {treeWaits mergeCannotLand leavesCI : Bool} {tested : List TestedStates} {waitBounds : List TestingWait}
-    {effects : List Effect} {at_ : Core.Time} (h : Fields a x) :
+    {treeWaits mergeCannotLand : Bool} {openStep : StepEntry} {lostWorkers : List LostWorker} {effects : List Effect}
+    {at_ : Core.Time}
+    (h : Fields a x) :
     Fields a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, x.s.attests, x.s.evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, x.s.runs, rows, applied, owed, lastEffect, planRoles,
       x.s.outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, x.s.openChildren, x.s.beneath, x.s.resting, linked,
       x.s.closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand,
-      leavesCI, tested, waitBounds⟩,
+      openStep, lostWorkers⟩,
       effects, at_⟩ :=
   h
 
@@ -134,14 +135,14 @@ theorem fields_update_runs {x : Stepping} {issue tree owner : String} {mergerOwe
     {planRoles : List String} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {linked : List PullRequest} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
-    {treeWaits mergeCannotLand leavesCI : Bool} {tested : List TestedStates} {waitBounds : List TestingWait}
-    {effects : List Effect} {at_ : Core.Time} (hr : RunsHeld x.s.runs runs)
-    (h : Fields a x) :
+    {treeWaits mergeCannotLand : Bool} {openStep : StepEntry} {lostWorkers : List LostWorker} {effects : List Effect}
+    {at_ : Core.Time}
+    (hr : RunsHeld x.s.runs runs) (h : Fields a x) :
     Fields a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, x.s.attests, x.s.evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles,
       x.s.outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, x.s.openChildren, x.s.beneath, x.s.resting, linked,
       x.s.closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand,
-      leavesCI, tested, waitBounds⟩,
+      openStep, lostWorkers⟩,
       effects, at_⟩ := by
   obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11⟩ := h
   exact ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11.trans hr⟩
@@ -383,12 +384,12 @@ theorem Fields.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold
   repeat' fields_step
 
 theorem Fields.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Fields a st) : Fields a (awaitChildren st ti t mb c n) := by
+    {reason : String} (h : Fields a st) : Fields a (awaitChildren st ti t mb c n reason) := by
   fields_unfold [Workflow.awaitChildren]
   repeat' fields_step
 
-theorem Fields.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : Fields a st) :
-    Fields a (holdsStart st t mb c n).2 := by
+theorem Fields.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {reason : String}
+    (h : Fields a st) : Fields a (holdsStart st t mb c n reason).2 := by
   show FieldsP a _
   fields_unfold [Workflow.holdsStart]
   repeat' fields_step
@@ -415,8 +416,8 @@ theorem Fields.takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : S
   repeat' fields_step
 
 theorem Fields.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason : String} {mb fromAgent : Bool}
-    {c : Handoff} {n : Notice} {failed : FailedInput} (h : Fields a st) :
-    Fields a (enterReady st t step claim mb c reason n fromAgent failed) := by
+    {c : Handoff} {n : Notice} {failed : FailedInput} {fresh : Bool} (h : Fields a st) :
+    Fields a (enterReady st t step claim mb c reason n fromAgent failed fresh) := by
   fields_unfold [Workflow.enterReady]
   repeat' fields_step
 
@@ -462,11 +463,11 @@ theorem returnLacking_keeps (st : Stepping) :
 
 /-- Where no hold stands, `holdsStart` holds nothing, and at most resets the record of the holds told
 (`ProgressSettle.holdsStart_free`). -/
-theorem holdsStart_free (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) (hb : st.s.beneath = [])
-    (hr : st.s.resting = []) (hc : st.s.openChildren = []) :
-    (holdsStart st t mb c n).1 = false ∧
-      ((holdsStart st t mb c n).2 = st ∨
-        (holdsStart st t mb c n).2 =
+theorem holdsStart_free (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) {reason : String}
+    (hb : st.s.beneath = []) (hr : st.s.resting = []) (hc : st.s.openChildren = []) :
+    (holdsStart st t mb c n reason).1 = false ∧
+      ((holdsStart st t mb c n reason).2 = st ∨
+        (holdsStart st t mb c n reason).2 =
           { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with retroHeldTold := [] } }) := by
   have hrh : retroHoldOf st.s t = (default, false) := by
     unfold retroHoldOf
@@ -508,9 +509,9 @@ set_option backward.split false in
 /-- An entry from a held start (`fromAgent`) writes the task only at a merge the step takes (`takeMerge`): verifying,
 at the index of its id. -/
 theorem enterReady_agent_tasks (st : Stepping) (t : Task) (step : LineStep) (claim reason : String) (mb : Bool)
-    (c : Handoff) (n : Notice) (failed : FailedInput) :
-    (enterReady st t step claim mb c reason n true failed).s.tasks = st.s.tasks ∨
-      (step.phase = Merging ∧ (enterReady st t step claim mb c reason n true failed).s.tasks =
+    (c : Handoff) (n : Notice) (failed : FailedInput) {fresh : Bool} :
+    (enterReady st t step claim mb c reason n true failed fresh).s.tasks = st.s.tasks ∨
+      (step.phase = Merging ∧ (enterReady st t step claim mb c reason n true failed fresh).s.tasks =
         putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with state := TaskVerifying }) := by
   unfold enterReady
   dsimp only [Id.run, pure, bind]
@@ -571,17 +572,18 @@ def released (st : Stepping) (i : Nat) : Stepping :=
 /-- The hold's read of the released start (`Step.lean:801`). -/
 abbrev heldHold (st : Stepping) (i : Nat) : Bool × Stepping :=
   holdsStart (released st i) { heldT st i with wait := "" } (heldW st i).start.movedBack (heldW st i).start.report
-    default
+    default (heldW st i).start.reason
 
 /-- The release where a hold holds the start (`Step.lean:803-805`). -/
 abbrev releaseHeld (st : Stepping) (i : Nat) : Stepping :=
   rememberHeldRetroAgent (heldHold st i).2 { heldT st i with wait := "" }.id
 
-/-- The release where nothing holds it: its entry from the wait (`Step.lean:806-807`). -/
+/-- The release where nothing holds it: its entry from the wait, with the held start's Fresh (`Step.lean:883-885`). -/
 abbrev releaseFree (st : Stepping) (i : Nat) : Stepping :=
   enterReady (heldHold st i).2 ((heldHold st i).2.s.tasks.getD (heldIdx st i) default)
     (stepAt (heldT st i) (heldT st i).«at»).1 (heldW st i).claim (heldW st i).start.movedBack
     (heldW st i).start.report (heldW st i).start.reason default true (heldW st i).start.failed
+    (heldW st i).start.fresh
 
 theorem Fields.released {st : Stepping} {i : Nat} (h : Fields a st) : Fields a (released st i) := by
   unfold Close.released
@@ -625,8 +627,9 @@ theorem rows_takeMerge (Y : Stepping) (t : Task) (step : LineStep) (claim : Stri
 /-- An entry from a held start (`fromAgent`) writes at most the row of its own task: a reviewer's decision no person
 made is cleared (`agentRows`). -/
 theorem rowOf_enterReady_agent (st : Stepping) (t : Task) (step : LineStep) (claim reason : String) (mb : Bool)
-    (c : Handoff) (n : Notice) (failed : FailedInput) {x : String} (hx : t.id ≠ x) (p : Int64) (r : String) :
-    rowOf (enterReady st t step claim mb c reason n true failed).s.rows x p r = rowOf st.s.rows x p r := by
+    (c : Handoff) (n : Notice) (failed : FailedInput) {fresh : Bool} {x : String} (hx : t.id ≠ x) (p : Int64)
+    (r : String) :
+    rowOf (enterReady st t step claim mb c reason n true failed fresh).s.rows x p r = rowOf st.s.rows x p r := by
   have key : ∀ q : Stepping, q.s.rows = agentRows st.s.rows t step → rowOf q.s.rows x p r = rowOf st.s.rows x p r :=
     fun q hq => by rw [hq]; exact rowOf_agentRows _ _ _ hx p r
   have hemit : ∀ (q : Stepping) (e : Effect), (emit q e).2.s.rows = q.s.rows := fun _ _ => rfl
@@ -660,7 +663,7 @@ theorem releaseFree_tasks {st : Stepping} {i : Nat} (hb : st.s.beneath = []) (hr
   have hRids : (released st i).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
     rw [hRt]; exact SettleFrame.map_id_set rfl
   obtain ⟨-, hH⟩ := holdsStart_free (released st i) { heldT st i with wait := "" } (heldW st i).start.movedBack
-    (heldW st i).start.report default hb hr hc
+    (heldW st i).start.report default (reason := (heldW st i).start.reason) hb hr hc
   have hHr : (heldHold st i).2.s.rows = st.s.rows := by
     rcases hH with h | h <;> rw [h] <;> rfl
   obtain ⟨r, hHt⟩ : ∃ r, (heldHold st i).2.s.tasks =
@@ -681,11 +684,12 @@ theorem releaseFree_tasks {st : Stepping} {i : Nat} (hb : st.s.beneath = []) (hr
   have hrows : ∀ x, (heldT st i).id ≠ x → ∀ p r, rowOf (releaseFree st i).s.rows x p r = rowOf st.s.rows x p r := by
     intro x hx p r'
     show rowOf (enterReady (heldHold st i).2 ((heldHold st i).2.s.tasks.getD (heldIdx st i) default) _ _ _ _ _ _
-      true _).s.rows x p r' = _
+      true _ _).s.rows x p r' = _
     rw [rowOf_enterReady_agent _ _ _ _ _ _ _ _ _ (by rw [hHg]; exact hx), hHr]
   rcases enterReady_agent_tasks (heldHold st i).2 ((heldHold st i).2.s.tasks.getD (heldIdx st i) default)
       (stepAt (heldT st i) (heldT st i).«at»).1 (heldW st i).claim (heldW st i).start.reason
-      (heldW st i).start.movedBack (heldW st i).start.report default (heldW st i).start.failed with h | ⟨hph, h⟩
+      (heldW st i).start.movedBack (heldW st i).start.report default (heldW st i).start.failed
+      (fresh := (heldW st i).start.fresh) with h | ⟨hph, h⟩
   · exact ⟨_, h.trans hHt, Or.inl ⟨r, rfl⟩, hrows⟩
   · refine ⟨{ heldT st i with wait := "", retroHeldTold := r, state := TaskVerifying }, h.trans ?_,
       Or.inr ⟨r, rfl, hph⟩, hrows⟩

@@ -3944,7 +3944,9 @@ func TestOutboxSuperviseReturnsProvisioningFailure(t *testing.T) {
 	}
 }
 
-func TestTerminalReplayAfterPersistedFailureHoldsOnceAndEmitsOneWorkerDiedNotice(t *testing.T) {
+// Replaying a persisted claim failure twice applies it once (worker_lost). The issue stays in
+// planning without a hold, the architect gets one worker-died notice, and the controller gets none.
+func TestTerminalReplayAfterPersistedFailureTellsOnceAndHoldsNothing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -3980,7 +3982,7 @@ func TestTerminalReplayAfterPersistedFailureHoldsOnceAndEmitsOneWorkerDiedNotice
 		t.Fatalf("repeat replay persisted failure: %v", err)
 	}
 
-	var held string
+	var stands string
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := records.Issue(context.Background(), tx, issue.Key)
 		if err != nil {
@@ -3989,13 +3991,13 @@ func TestTerminalReplayAfterPersistedFailureHoldsOnceAndEmitsOneWorkerDiedNotice
 		if stored == nil {
 			return errors.New("workflow issue missing")
 		}
-		held = string(stored.Phase)
+		stands = string(stored.Phase)
 		return nil
 	}); err != nil {
-		t.Fatalf("read held workflow issue: %v", err)
+		t.Fatalf("read the workflow issue: %v", err)
 	}
-	if held != string(phase.Held) {
-		t.Fatalf("workflow phase after replay = %s, want held", held)
+	if stands != string(phase.Planning) {
+		t.Fatalf("workflow phase after replay = %s, want planning: a failed claim holds nothing", stands)
 	}
 	rows, err := pool.Query(context.Background(), `select payload->>'kind' || case when kind = $2 then ' (controller)' else '' end
 		from outbox where kind in ($1, $2) order by id`, string(record.OutboxKindNotice), string(record.OutboxKindControllerNotice))
@@ -4014,8 +4016,8 @@ func TestTerminalReplayAfterPersistedFailureHoldsOnceAndEmitsOneWorkerDiedNotice
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate failure notices: %v", err)
 	}
-	if fmt.Sprint(notices) != "[held worker-died]" {
-		t.Fatalf("failure notices = %v, want held and worker-died to the issue, each once, and no copy to the controller (#4065)", notices)
+	if fmt.Sprint(notices) != "[worker-died]" {
+		t.Fatalf("failure notices = %v, want one worker-died to the issue and no copy to the controller (#4065)", notices)
 	}
 }
 
@@ -4274,6 +4276,7 @@ func TestLookHoldsAnswersFromTheCheckRecord(t *testing.T) {
 		name    string
 		noIssue bool
 		noCheck bool
+		role    claim.Role
 		mutate  func(*record.Issue, *record.ProductionCheck)
 		look    supervise.CheckLook
 		lookID  string
@@ -4284,6 +4287,13 @@ func TestLookHoldsAnswersFromTheCheckRecord(t *testing.T) {
 			look:   baseLook,
 			lookID: lookID,
 			want:   true,
+		},
+		{
+			name:   "the claim cannot report this check",
+			role:   claim.RoleReviewer,
+			look:   baseLook,
+			lookID: lookID,
+			want:   false,
 		},
 		{
 			name:    "no recorded issue, and so no production check",
@@ -4407,7 +4417,11 @@ func TestLookHoldsAnswersFromTheCheckRecord(t *testing.T) {
 				putProductionCheck(t, pool, records, check)
 			}
 			holds := (&workflowRuntime{pool: pool, records: records}).lookHolds
-			got, err := holds(context.Background(), baseIssue.Key, tc.look, tc.lookID)
+			role := tc.role
+			if role == "" {
+				role = baseCheck.Role
+			}
+			got, err := holds(context.Background(), baseIssue.Key, role, tc.look, tc.lookID)
 			if err != nil {
 				t.Fatalf("lookHolds: %v", err)
 			}

@@ -26,9 +26,6 @@ import (
 // gives each wait for an agent an earlier release wrote the workflow core's held start at the deploy.
 const legacyWaitConversionStamp = 20261218200127
 
-// The fixture's plan writer names the plan_tasks.attests column.
-const planTaskAttestsMigration = 20261221101726
-
 // missingHeldStarts names each task of s, the state the workflow core's loader gave for key, that
 // runs and waits for its agent with no held start of its own: a waiter of that task at s's
 // generation, at the task's place, of an episode other than 0, whose start obligation of that place
@@ -73,9 +70,10 @@ func waitingTasks(s coreworkflow.State) []string {
 	return waiting
 }
 
-// poolBeforeTheLegacyWaitConversion applies the migrations stamped below legacyWaitConversionStamp,
-// leaving legacy waits with agent_wait_effect = 0. It also applies planTaskAttestsMigration.
-// The pool seeds legacy-mode runs, and the store's Migrate applies the conversion at deploy.
+// poolBeforeTheLegacyWaitConversion leaves legacy waits with agent_wait_effect = 0. It also
+// applies the later schema that the current record code needs to seed those rows. The fixture
+// applies verifying_wait before ci_fixes so the deploy cannot replay it over the wider CI constraint.
+// The store's Migrate applies the legacy wait conversion after the fixture seeds the rows.
 func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -91,8 +89,13 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyWaitConversionStamp && migration.Version != planTaskAttestsMigration {
-			continue
+		if migration.Version >= legacyWaitConversionStamp {
+			_, schema, _ := strings.Cut(migration.Name, "_")
+			switch schema {
+			case "verifying_wait.up.sql", "plan_task_attests.up.sql", "start_fresh.up.sql", "ci_fixes.up.sql":
+			default:
+				continue
+			}
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, migration.SQL); err != nil {

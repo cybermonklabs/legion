@@ -229,6 +229,16 @@ type Store interface {
 	// wait on an issue of another project and a blocker whose row the judgement cannot read
 	// counts as unfinished for ever.
 	DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]DispatchIssueRow, error)
+	// BlockerMergesEnabled says whether the store reads and writes merge evidence and acceptances.
+	BlockerMergesEnabled() bool
+	// PutBlockerMergeReads keeps the newest observation of each blocker for the configured project.
+	PutBlockerMergeReads(ctx context.Context, tx pgx.Tx, reads []BlockerMerge) error
+	// AcceptBlockerMerges records done or merge for each key and returns the keys changed. It
+	// cannot downgrade a final acceptance or replace an acceptance of a newer generation.
+	AcceptBlockerMerges(ctx context.Context, tx pgx.Tx, dependent string, generation uint64, kind string, keys []string) ([]string, error)
+	// ReconcileProvisionalBlockerMerges tracks unread reopens and returns the generation's
+	// provisional acceptances that lapsed or were refuted. It leaves other acceptances alone.
+	ReconcileProvisionalBlockerMerges(ctx context.Context, tx pgx.Tx, dependent string, generation uint64, now time.Time, refuted, unread, done []string) ([]string, error)
 	// DispatchChildren is every mirrored issue, of any Dispatch project, whose parent is one of
 	// parents, grouped by parent and in key order within each group; a parent with no children has
 	// no entry, and no parents reads nothing. A later step reads it to decide whether a parent's
@@ -1069,6 +1079,9 @@ type Store interface {
 	PutRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, token claim.Token, wait RunWait) error
 	EndRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, id, cause, by string, at time.Time) (bool, error)
 	RunOfWait(ctx context.Context, tx pgx.Tx, issue, id string) (Run, bool, error)
+	// RunOfClaimWait is the run of issue whose claim is token and whose wait id is id, the whole
+	// id: a news report reads its wait by both, so it never reads another claim's.
+	RunOfClaimWait(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, id string) (Run, bool, error)
 	WaitingRuns(ctx context.Context, tx pgx.Tx, project string) ([]Run, error)
 	// RunOfNotice resolves the wire notice at the issue's current generation.
 	RunOfNotice(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (Run, bool, error)

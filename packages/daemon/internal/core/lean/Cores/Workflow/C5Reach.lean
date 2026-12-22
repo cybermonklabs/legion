@@ -2,7 +2,6 @@ import Cores.Workflow.C5Frames
 import Cores.Workflow.ProofsSettle
 import Cores.Workflow.ProofsReturn
 import Cores.Workflow.Rows.Return
-import Cores.Workflow.TestingFrame
 
 /-! # C5Reach: what rule 17 does with a taken report, with the task it moves
 
@@ -10,9 +9,7 @@ import Cores.Workflow.TestingFrame
 fixed to the report's own task (`Case.index s r`) and a failing report's return to the report's own
 `returnTo`, each applied to a stepping `Pre` reaches, which moves no task. `report_takenAt` shows a
 taken report's output is a `ReachAt` stepping, settled. `Pre.places` shows a `Pre` stepping keeps
-every task's id, place and line, so a move stands where the input's own task stands. `Reached` (who waits for
-attestation, and the ids) holds through each move and through the testing decision (`reached_keeps`), which C5 also
-reads at the `testing` event.
+every task's id, place and line, so a move stands where the input's own task stands.
 -/
 
 namespace Workflow
@@ -68,10 +65,6 @@ inductive ReachAt (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
       Pre s t r st → ReachAt s t r (returnWork st (Case.index s r) r.returnTo c reason n w)
   | settleRound {st : Stepping} (row : Row) (before : Round) (at' : Core.Time) (c : Handoff) (n : Notice)
       (w : StepRecord) : Pre s t r st → ReachAt s t r (settleRound st (Case.index s r) row before at' c n w)
-  /-- A tester's report at testing on a test record that carries a check states serial: the testing decision of the
-  report's own task (`decideTesting`), which moves it on, sends it back, or waits. -/
-  | testing {st : Stepping} : Pre s t r st →
-      ReachAt s t r (decideTesting st (Case.index s r) testingCauseReport).2
   | plain {st : Stepping} (f : Effect) : Quiet f → ReachAt s t r st → ReachAt s t r (emit st f).2
   | ite {a b : Stepping} {p : Prop} [Decidable p] : ReachAt s t r a → ReachAt s t r b →
       ReachAt s t r (if p then a else b)
@@ -115,8 +108,6 @@ elab "reach_at_step" : tactic => do
     let inner := match x with
       | .proj _ _ e => e
       | _ => x.appArg!
-    if !pre && inner.getAppFn.constName? == some ``Workflow.decideTesting then
-      return ← `(tactic| apply ReachAt.testing)
     let f ← Term.exprToSyntax inner.appArg!
     if pre then `(tactic| refine Pre.plain' (f := $f) ?_ (quiet_of rfl))
     else `(tactic| refine ReachAt.plain' (f := $f) ?_ (quiet_of rfl))
@@ -352,60 +343,56 @@ theorem passAttested_at (st : Stepping) (j : Nat) (hj : j < st.s.tasks.length) :
     · simp only [putTask, SettleFrame.getD_set_self hj, hr]
     · rfl
 
-/-! ## Who waits for attestation after a move -/
+/-! ## Who waits for attestation after a taken report's rule 17 -/
 
-/-- `T` runs and waits for its attestation only where a task of the input did, or at an id and place `src` admits: the
-task a move holds there (a taken report's own task at its place, `AtSource`; a task the `testing` event moved). -/
-def WaitOK (s : State) (src : String → Int64 → Prop) (T : Task) : Prop :=
+/-- `T` runs and waits for its attestation only where a task of the input did, or as the report's own
+task at its place. -/
+def WaitOK (s : State) (r : Report) (T : Task) : Prop :=
   T.state = TaskRunning → T.wait = WaitAttestation →
     (∃ t0 ∈ s.tasks, t0.id = T.id ∧ t0.«at» = T.«at» ∧ t0.state = TaskRunning ∧ t0.wait = WaitAttestation) ∨
-      src T.id T.«at»
+      T.id = (Case.task s r).id ∧ T.«at» = (Case.task s r).«at»
 
 /-- Every task of `l` that runs and waits for its attestation is `WaitOK`. -/
-def Waits (s : State) (src : String → Int64 → Prop) (l : List Task) : Prop := ∀ T ∈ l, WaitOK s src T
+def Waits (s : State) (r : Report) (l : List Task) : Prop := ∀ T ∈ l, WaitOK s r T
 
-/-- The report's own task, at its place. -/
-abbrev AtSource (s : State) (r : Report) (id : String) (place : Int64) : Prop :=
-  id = (Case.task s r).id ∧ place = (Case.task s r).«at»
+variable {s : State} {r : Report}
 
-variable {s : State} {src : String → Int64 → Prop}
+theorem WaitOK.of_wait {T : Task} (hw : T.wait ≠ WaitAttestation) : WaitOK s r T := fun _ h => absurd h hw
 
-theorem WaitOK.of_wait {T : Task} (hw : T.wait ≠ WaitAttestation) : WaitOK s src T := fun _ h => absurd h hw
+theorem WaitOK.of_state {T : Task} (hs : T.state ≠ TaskRunning) : WaitOK s r T := fun h => absurd h hs
 
-theorem WaitOK.of_state {T : Task} (hs : T.state ≠ TaskRunning) : WaitOK s src T := fun h => absurd h hs
-
-theorem WaitOK.fields {t u : Task} (h : WaitOK s src t) (h1 : u.id = t.id) (h2 : u.«at» = t.«at»)
-    (h3 : u.state = t.state) (h4 : u.wait = t.wait) : WaitOK s src u := by
+theorem WaitOK.fields {t u : Task} (h : WaitOK s r t) (h1 : u.id = t.id) (h2 : u.«at» = t.«at») (h3 : u.state = t.state)
+    (h4 : u.wait = t.wait) : WaitOK s r u := by
   intro hs hw
   rw [h3] at hs
   rw [h4] at hw
   rw [h1, h2]
   exact h hs hw
 
-theorem WaitOK.of_src {u : Task} (h : src u.id u.«at») : WaitOK s src u := fun _ _ => Or.inr h
+theorem WaitOK.src {u : Task} (h1 : u.id = (Case.task s r).id) (h2 : u.«at» = (Case.task s r).«at») : WaitOK s r u :=
+  fun _ _ => Or.inr ⟨h1, h2⟩
 
-theorem waitOK_default : WaitOK s src (default : Task) := WaitOK.of_state (by decide)
+theorem waitOK_default : WaitOK s r (default : Task) := WaitOK.of_state (by decide)
 
-theorem Waits.input : Waits s src s.tasks := fun T hT _ _ => by
+theorem Waits.input : Waits s r s.tasks := fun T hT _ _ => by
   rename_i hs hw
   exact Or.inl ⟨T, hT, rfl, rfl, hs, hw⟩
 
-theorem Waits.getD {l : List Task} (h : Waits s src l) (i : Nat) : WaitOK s src (l.getD i default) := by
+theorem Waits.getD {l : List Task} (h : Waits s r l) (i : Nat) : WaitOK s r (l.getD i default) := by
   rw [List.getD_eq_getElem?_getD]
   cases hi : l[i]? with
   | none => exact waitOK_default
   | some T => exact h T (List.mem_of_getElem? hi)
 
-theorem Waits.set {l : List Task} {i : Nat} {u : Task} (h : Waits s src l) (hu : WaitOK s src u) :
-    Waits s src (l.set i u) := by
+theorem Waits.set {l : List Task} {i : Nat} {u : Task} (h : Waits s r l) (hu : WaitOK s r u) :
+    Waits s r (l.set i u) := by
   intro T hT
   rcases List.mem_or_eq_of_mem_set hT with hT | rfl
   · exact h T hT
   · exact hu
 
 /-- The tasks of `b` are `a`'s, or made done. -/
-theorem Waits.whole {a b : Stepping} (h : Waits s src a.s.tasks) (hW : SettleFrame.Whole a b) :
-    Waits s src b.s.tasks := by
+theorem Waits.whole {a b : Stepping} (h : Waits s r a.s.tasks) (hW : SettleFrame.Whole a b) : Waits s r b.s.tasks := by
   intro T hT
   obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hT
   have hl : j < a.s.tasks.length := by rw [← hW.1.length]; exact hj
@@ -417,8 +404,8 @@ theorem Waits.whole {a b : Stepping} (h : Waits s src a.s.tasks) (hW : SettleFra
   · rw [h0]; exact WaitOK.of_state (by dsimp only; decide)
 
 /-- The tasks of `b` are `a`'s, or made done, but for `j`'s, which is `WaitOK`. -/
-theorem Waits.frame {a b : Stepping} {j : Nat} (h : Waits s src a.s.tasks) (hF : SettleFrame.Frame j a b)
-    (hj : WaitOK s src (b.s.tasks.getD j default)) : Waits s src b.s.tasks := by
+theorem Waits.frame {a b : Stepping} {j : Nat} (h : Waits s r a.s.tasks) (hF : SettleFrame.Frame j a b)
+    (hj : WaitOK s r (b.s.tasks.getD j default)) : Waits s r b.s.tasks := by
   intro T hT
   obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem hT
   by_cases hkj : k = j
@@ -466,29 +453,29 @@ theorem doneState_ne (s' : State) (t : Task) : doneState s' t ≠ TaskRunning :=
   unfold doneState
   split <;> decide
 
-theorem waits_holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Waits s src x.s.tasks) (ht : WaitOK s src t) : Waits s src (holdsStart x t mb c n).2.s.tasks := by
+theorem waits_holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {reason : String}
+    (h : Waits s r x.s.tasks) (ht : WaitOK s r t) : Waits s r (holdsStart x t mb c n reason).2.s.tasks := by
   unfold holdsStart holdRetro awaitChildren
   dsimp only [Id.run, pure, bind]
   repeat' split
   all_goals waits_close
 
 theorem waits_waitAgent {x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
-    (h : Waits s src x.s.tasks) : Waits s src (waitAgent x t step start since).s.tasks := by
+    (h : Waits s r x.s.tasks) : Waits s r (waitAgent x t step start since).s.tasks := by
   unfold waitAgent
   dsimp only [Id.run, pure, bind]
   waits_close
 
 theorem waits_takeMerge {x : Stepping} {t : Task} {step : LineStep} {claim : String} {n : Notice}
-    (h : Waits s src x.s.tasks) : Waits s src (takeMerge x t step claim n).s.tasks := by
+    (h : Waits s r x.s.tasks) : Waits s r (takeMerge x t step claim n).s.tasks := by
   unfold takeMerge
   dsimp only [Id.run, pure, bind]
   waits_close
 
 set_option backward.split false in
 theorem waits_enterReady {x : Stepping} {t : Task} {step : LineStep} {claim reason : String} {mb fromAgent : Bool}
-    {c : Handoff} {n : Notice} {failed : FailedInput} (h : Waits s src x.s.tasks) :
-    Waits s src (enterReady x t step claim mb c reason n fromAgent failed).s.tasks := by
+    {c : Handoff} {n : Notice} {failed : FailedInput} (h : Waits s r x.s.tasks) :
+    Waits s r (enterReady x t step claim mb c reason n fromAgent failed fresh).s.tasks := by
   unfold enterReady
   dsimp only [Id.run, pure, bind]
   repeat' split
@@ -498,13 +485,13 @@ theorem waits_enterReady {x : Stepping} {t : Task} {step : LineStep} {claim reas
     | exact h
     | exact waits_takeMerge (by (try simp only [mootOwed_tasks, mootAgentTask_tasks']); exact h)
 
-theorem waits_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : Waits s src x.s.tasks) (ht : WaitOK s src t) : Waits s src (enter x t mb c reason n).s.tasks := by
-  have h1 : Waits s src (holdsStart (forgetRunningAgent x t.id) t mb c n).2.s.tasks :=
+theorem waits_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice} {fresh : Bool}
+    (h : Waits s r x.s.tasks) (ht : WaitOK s r t) : Waits s r (enter x t mb c reason n fresh).s.tasks := by
+  have h1 : Waits s r (holdsStart (forgetRunningAgent x t.id) t mb c n reason).2.s.tasks :=
     waits_holdsStart (by rw [forget_tasks]; exact h) ht
   unfold enter
   simp only []
-  generalize holdsStart (forgetRunningAgent x t.id) t mb c n = q at h1 ⊢
+  generalize holdsStart (forgetRunningAgent x t.id) t mb c n reason = q at h1 ⊢
   obtain ⟨b, st'⟩ := q
   cases b <;> dsimp only [Id.run, pure, bind] at h1 ⊢
   · simp only [Bool.false_eq_true, ↓reduceIte]
@@ -518,67 +505,64 @@ theorem waits_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason 
     rw [rememberHeld_tasks]
     exact h1
 
-theorem Waits.set' {l : List Task} {i : Nat} {u : Task} (h : Waits s src l) (hu : i < l.length → WaitOK s src u) :
-    Waits s src (l.set i u) := by
+theorem Waits.set' {l : List Task} {i : Nat} {u : Task} (h : Waits s r l) (hu : i < l.length → WaitOK s r u) :
+    Waits s r (l.set i u) := by
   by_cases hi : i < l.length
   · exact h.set (hu hi)
   · rw [List.set_eq_of_length_le (Nat.le_of_not_gt hi)]
     exact h
 
-/-- `ti`'s task in `st`, if there is one, stands at an id and place `src` admits. -/
-def SrcAt (s : State) (src : String → Int64 → Prop) (st : Stepping) (ti : Nat) : Prop :=
-  ti < st.s.tasks.length → src (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
+/-- `ti`'s task in `st`, if there is one, stands at the report task's id and place. -/
+def SrcAt (s : State) (r : Report) (st : Stepping) (ti : Nat) : Prop :=
+  ti < st.s.tasks.length → (st.s.tasks.getD ti default).id = (Case.task s r).id ∧
+    (st.s.tasks.getD ti default).«at» = (Case.task s r).«at»
 
-theorem SrcAt.same {a b : Stepping} {ti : Nat} (h : SrcAt s src a ti) (ht : b.s.tasks = a.s.tasks) :
-    SrcAt s src b ti := by
+theorem SrcAt.same {a b : Stepping} {ti : Nat} (h : SrcAt s r a ti) (ht : b.s.tasks = a.s.tasks) : SrcAt s r b ti := by
   unfold SrcAt
   rw [ht]
   exact h
 
-theorem SrcAt.whole {a b : Stepping} {ti : Nat} (h : SrcAt s src a ti) (hW : SettleFrame.Whole a b) :
-    SrcAt s src b ti := by
+theorem SrcAt.whole {a b : Stepping} {ti : Nat} (h : SrcAt s r a ti) (hW : SettleFrame.Whole a b) :
+    SrcAt s r b ti := by
   intro hi
   have hi' : ti < a.s.tasks.length := by rw [← hW.1.length]; exact hi
-  have h1 := h hi'
-  rcases hW.2 ti with h0 | ⟨-, h0⟩ <;> rw [h0] <;> exact h1
+  obtain ⟨h1, h2⟩ := h hi'
+  rcases hW.2 ti with h0 | ⟨-, h0⟩ <;> rw [h0] <;> exact ⟨h1, h2⟩
 
-theorem SrcAt.put {a b : Stepping} {ti : Nat} {u : Task} (h : SrcAt s src a ti)
-    (hb : b.s.tasks = putTask a.s.tasks ti u)
-    (hu : u.id = (a.s.tasks.getD ti default).id ∧ u.«at» = (a.s.tasks.getD ti default).«at») :
-    SrcAt s src b ti := by
+theorem SrcAt.put {a b : Stepping} {ti : Nat} {u : Task} (h : SrcAt s r a ti) (hb : b.s.tasks = putTask a.s.tasks ti u)
+    (hu : u.id = (a.s.tasks.getD ti default).id ∧ u.«at» = (a.s.tasks.getD ti default).«at») : SrcAt s r b ti := by
   intro hi
   rw [hb] at hi ⊢
   simp only [putTask, List.length_set] at hi
   rw [putTask, SettleFrame.getD_set_self hi, hu.1, hu.2]
   exact h hi
 
-theorem SrcAt.waitOK {a : Stepping} {ti : Nat} {u : Task} (h : SrcAt s src a ti)
+theorem SrcAt.waitOK {a : Stepping} {ti : Nat} {u : Task} (h : SrcAt s r a ti)
     (hu : u.id = (a.s.tasks.getD ti default).id ∧ u.«at» = (a.s.tasks.getD ti default).«at») :
-    ti < a.s.tasks.length → WaitOK s src u := fun hi =>
-  WaitOK.of_src (by rw [hu.1, hu.2]; exact h hi)
+    ti < a.s.tasks.length → WaitOK s r u := fun hi =>
+  WaitOK.src (hu.1.trans (h hi).1) (hu.2.trans (h hi).2)
 
-theorem waits_waitAttestation {st : Stepping} {ti : Nat} (h : Waits s src st.s.tasks) (hs : SrcAt s src st ti) :
-    Waits s src (waitAttestation st ti).s.tasks ∧ SrcAt s src (waitAttestation st ti) ti := by
+theorem waits_waitAttestation {st : Stepping} {ti : Nat} (h : Waits s r st.s.tasks) (hs : SrcAt s r st ti) :
+    Waits s r (waitAttestation st ti).s.tasks ∧ SrcAt s r (waitAttestation st ti) ti := by
   unfold waitAttestation
   dsimp only
   split
   · refine ⟨?_, (hs.same (by rw [forget_tasks, mootOwed_tasks])).put rfl
       ⟨by rw [forget_tasks, mootOwed_tasks], by rw [forget_tasks, mootOwed_tasks]⟩⟩
-    show Waits s src ((forgetRunningAgent _ _).s.tasks.set ti _)
+    show Waits s r ((forgetRunningAgent _ _).s.tasks.set ti _)
     rw [forget_tasks, mootOwed_tasks]
     exact h.set' (hs.waitOK ⟨rfl, rfl⟩)
   · exact ⟨h, hs⟩
 
-theorem waits_mergeAttested {Y : Stepping} {ti : Nat} (h : Waits s src Y.s.tasks) :
-    Waits s src (mergeAttested Y ti).2.s.tasks := h.whole (SettleFrame.whole_mergeAttested Y ti)
+theorem waits_mergeAttested {Y : Stepping} {ti : Nat} (h : Waits s r Y.s.tasks) :
+    Waits s r (mergeAttested Y ti).2.s.tasks := h.whole (SettleFrame.whole_mergeAttested Y ti)
 
-theorem srcAt_mergeAttested {Y : Stepping} {ti : Nat} (h : SrcAt s src Y ti) :
-    SrcAt s src (mergeAttested Y ti).2 ti :=
+theorem srcAt_mergeAttested {Y : Stepping} {ti : Nat} (h : SrcAt s r Y ti) : SrcAt s r (mergeAttested Y ti).2 ti :=
   h.whole (SettleFrame.whole_mergeAttested Y ti)
 
 set_option backward.split false in
-theorem waits_passAttested {st : Stepping} {ti : Nat} (h : Waits s src st.s.tasks) (hs : SrcAt s src st ti) :
-    Waits s src (passAttested st ti).2.s.tasks := by
+theorem waits_passAttested {st : Stepping} {ti : Nat} (h : Waits s r st.s.tasks) (hs : SrcAt s r st ti) :
+    Waits s r (passAttested st ti).2.s.tasks := by
   unfold passAttested
   dsimp only [Id.run, pure, bind]
   repeat' split
@@ -620,7 +604,7 @@ theorem passAttested_clears (st : Stepping) (ti : Nat) :
 
 set_option backward.split false in
 theorem waits_moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
-    (h : Waits s src st.s.tasks) (hs : SrcAt s src st ti) : Waits s src (moveOn st ti c n w).s.tasks := by
+    (h : Waits s r st.s.tasks) (hs : SrcAt s r st ti) : Waits s r (moveOn st ti c n w).s.tasks := by
   have hp := waits_passAttested h hs
   have hc := passAttested_clears st ti
   unfold moveOn
@@ -659,7 +643,7 @@ theorem returnAttested_false {st : Stepping} {ti : Nat} {c : Handoff}
 theorem returnedInput_wait (s' : State) (id : String) : (returnedInput s' id).wait = "" := rfl
 
 theorem waits_returnInputStep {p : Stepping} {t : Task} {row : Row} {c : Handoff} {id : String}
-    (h : Waits s src p.s.tasks) : Waits s src (returnInputStep p t row c id).s.tasks := by
+    (h : Waits s r p.s.tasks) : Waits s r (returnInputStep p t row c id).s.tasks := by
   unfold returnInputStep
   dsimp only
   split
@@ -670,7 +654,7 @@ theorem waits_returnInputStep {p : Stepping} {t : Task} {row : Row} {c : Handoff
       (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default))
     generalize leftFrom p (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)
       (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) = q at hqt ⊢
-    have h1 : Waits s src (enter { q with s.tasks := putTask q.s.tasks (taskIndex p.s.tasks id).1 mv } mv true c ""
+    have h1 : Waits s r (enter { q with s.tasks := putTask q.s.tasks (taskIndex p.s.tasks id).1 mv } mv true c ""
         default).s.tasks :=
       waits_enter (by rw [hqt]; exact h.set (WaitOK.of_wait (by rw [hw]; decide))) (WaitOK.of_wait (by rw [hw]; decide))
     generalize enter { q with s.tasks := putTask q.s.tasks (taskIndex p.s.tasks id).1 mv } mv true c "" default
@@ -689,7 +673,7 @@ theorem waits_waitVerifying {st : Stepping} {ti : Nat} (h : Waits s r st.s.tasks
   · exact h.set (WaitOK.of_wait (by show WaitVerifying ≠ WaitAttestation; decide))
 
 theorem waits_returnAttested {st : Stepping} {ti : Nat} {c : Handoff}
-    (h : Waits s src st.s.tasks) (hs : SrcAt s src st ti) : Waits s src (returnAttested st ti c).2.s.tasks := by
+    (h : Waits s r st.s.tasks) (hs : SrcAt s r st ti) : Waits s r (returnAttested st ti c).2.s.tasks := by
   by_cases hg : (!st.s.attests || implements (st.s.tasks.getD ti default) ||
       (attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) = true
   · unfold Workflow.returnAttested
@@ -706,23 +690,23 @@ theorem waits_returnAttested {st : Stepping} {ti : Nat} {c : Handoff}
   obtain ⟨⟨ha, himp⟩, hins⟩ := hg'
   have hf' : failedFor st ti ≠ [] := by
     intro hn; rw [hn] at hf; exact hf rfl
-  have htells : Waits s src (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)).s.tasks := by
+  have htells : Waits s r (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti)).s.tasks := by
     unfold failedTells
-    refine forIn_keep (fun q : Stepping => Waits s src q.s.tasks) (waits_waitAttestation h hs).1 fun _ _ p hp => ?_
-    show Waits s src (tellInputHead p _ _ _ _).s.tasks
+    refine forIn_keep (fun q : Stepping => Waits s r q.s.tasks) (waits_waitAttestation h hs).1 fun _ _ p hp => ?_
+    show Waits s r (tellInputHead p _ _ _ _).s.tasks
     rw [(SettleFrame.same_tellInputHead _ _ _ _ _).1]
     exact hp
   rcases Bool.eq_false_or_eq_true (aTaskVerifies st.s.tasks) with hv | hv
   -- while a task verifies the failed inputs are held, each hold writing one task's wait
   · rw [returnAttested_held_trace st ti c ha himp hins hf' hv]
-    exact holdInputs_inv (fun q : Stepping => Waits s src q.s.tasks) (fun _ _ hp => waits_waitVerifying hp) _ _ htells
+    exact holdInputs_inv (fun q : Stepping => Waits s r q.s.tasks) (fun _ _ hp => waits_waitVerifying hp) _ _ htells
   · rw [returnAttested_input_trace st ti c ha himp hins hf' hv, returnInputTrace_loop]
-    exact forIn_keep (fun q : Stepping => Waits s src q.s.tasks) htells fun _ _ p hp => waits_returnInputStep hp
+    exact forIn_keep (fun q : Stepping => Waits s r q.s.tasks) htells fun _ _ p hp => waits_returnInputStep hp
 
 set_option backward.split false in
 theorem waits_returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
-    {n : Notice} {w : StepRecord} (h : Waits s src st.s.tasks) (hs : SrcAt s src st ti) :
-    Waits s src (returnWork st ti rt c reason n w).s.tasks := by
+    {n : Notice} {w : StepRecord} (h : Waits s r st.s.tasks) (hs : SrcAt s r st ti) :
+    Waits s r (returnWork st ti rt c reason n w).s.tasks := by
   have hr := waits_returnAttested (c := c) h hs
   unfold returnWork
   dsimp only [Id.run, pure, bind]
@@ -739,8 +723,8 @@ theorem waits_returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {
     repeat' split
     all_goals repeat' (first
       | with_reducible exact h
-      | with_reducible refine forIn_keep (fun q : Stepping => Waits s src q.s.tasks) ?_ (fun _ _ q hq => hq)
-      | with_reducible refine forIn_keep' (fun q : Stepping => Waits s src q.s.tasks) ?_ ?_
+      | with_reducible refine forIn_keep (fun q : Stepping => Waits s r q.s.tasks) ?_ (fun _ _ q hq => hq)
+      | with_reducible refine forIn_keep' (fun q : Stepping => Waits s r q.s.tasks) ?_ ?_
       | (intro _ _ q hq; exact hq)
       | with_reducible refine waits_enter ?_ (by waitok)
       | with_reducible refine Waits.set' ?_ (fun _ => by waitok)
@@ -748,8 +732,8 @@ theorem waits_returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {
   · simp only [↓reduceIte]
     split <;> (try simp only [emit_tasks]) <;> exact hr
 
-theorem waits_tellStuckMergeState {st : Stepping} {t : Task} {row : Row} {rd : Round}
-    (h : Waits s src st.s.tasks) : Waits s src (tellStuckMergeState st t row rd).s.tasks := by
+theorem waits_tellStuckMergeState {st : Stepping} {t : Task} {row : Row} {rd : Round} (h : Waits s r st.s.tasks) :
+    Waits s r (tellStuckMergeState st t row rd).s.tasks := by
   unfold tellStuckMergeState
   dsimp only [Id.run, pure, bind]
   repeat' split
@@ -757,8 +741,8 @@ theorem waits_tellStuckMergeState {st : Stepping} {t : Task} {row : Row} {rd : R
 
 set_option backward.split false in
 theorem waits_settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time} {c : Handoff}
-    {n : Notice} {w : StepRecord} (h : Waits s src st.s.tasks) (hs : SrcAt s src st ti) :
-    Waits s src (settleRound st ti row before at' c n w).s.tasks := by
+    {n : Notice} {w : StepRecord} (h : Waits s r st.s.tasks) (hs : SrcAt s r st ti) :
+    Waits s r (settleRound st ti row before at' c n w).s.tasks := by
   have hrej := (rejectedAttestation_shape st (st.s.tasks.getD ti default) row).1
   have happ := (approveAttestation_shape st (st.s.tasks.getD ti default) row).1
   have hrt : (rejectedAttestation st (st.s.tasks.getD ti default) row).2.s.tasks = st.s.tasks := by rw [hrej.2]
@@ -777,7 +761,7 @@ theorem waits_settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round
     | (rw [openRound_tasks]; waits_close)
     | waits_close
 
-theorem Kept.waits {st : Stepping} (h : Kept s st) : Waits s src st.s.tasks := by
+theorem Kept.waits {st : Stepping} (h : Kept s st) : Waits s r st.s.tasks := by
   intro T hT hs hw
   have hm : (T.id, T.«at», T.line, T.state, T.wait) ∈ Places s.tasks := by
     rw [← h.1]
@@ -786,8 +770,8 @@ theorem Kept.waits {st : Stepping} (h : Kept s st) : Waits s src st.s.tasks := b
   simp only [Prod.mk.injEq] at he
   exact Or.inl ⟨t0, ht0, he.1, he.2.1, he.2.2.2.1.trans hs, he.2.2.2.2.trans hw⟩
 
-theorem Kept.srcAt {r : Report} {st : Stepping} (h : Kept s st) : SrcAt s (AtSource s r) st (Case.index s r) :=
-  fun _ => ⟨(h.getD _).1, (h.getD _).2.1⟩
+theorem Kept.srcAt {st : Stepping} (h : Kept s st) : SrcAt s r st (Case.index s r) := fun _ =>
+  ⟨(h.getD _).1, (h.getD _).2.1⟩
 
 /-! ## The ids the report path keeps -/
 
@@ -956,39 +940,9 @@ theorem ids_settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) 
     | (rw [openRound_tasks])
     | rfl
 
-/-- What the report path's and the `testing` event's steppings keep: who waits for attestation, and with distinct
-ids, the ids. -/
-def Reached (s : State) (src : String → Int64 → Prop) (q : Stepping) : Prop :=
-  Waits s src q.s.tasks ∧ (C5Frames.DistinctTasks s → ids q.s.tasks = ids s.tasks)
-
-theorem Reached.of_tasks {a b : Stepping} (h : Reached s src a) (ht : b.s.tasks = a.s.tasks) : Reached s src b := by
-  unfold Reached
-  rw [ht]
-  exact h
-
-/-- The testing decision of the task at `ti` keeps `Reached` where `src` admits that task at its place once its
-tester's report stands and it waits on nothing else, as the decision asks before it moves it. -/
-theorem reached_keeps {st : Stepping} {ti : Nat}
-    (hs : (standingTester st.s (st.s.tasks.getD ti default)).2.2 = true → (st.s.tasks.getD ti default).wait = "" →
-      SrcAt s src st ti) :
-    TestingFrame.Keeps (Reached s src) st ti where
-  emit _ _ _ h := h.of_tasks rfl
-  told _ _ h := h.of_tasks rfl
-  bounds _ _ h := h.of_tasks rfl
-  evidence q row entry fails _ h := h.of_tasks (TestingFrame.settleTesterEvidence_tasks q ti row entry fails)
-  movedAt _ _ h := h.of_tasks rfl
-  moveOn q _ _ _ hq hS hw h := by
-    have hl : ti < q.s.tasks.length := by rw [hq]; exact TestingFrame.standing_lt hS
-    exact ⟨waits_moveOn h.1 ((hs hS hw).same hq), fun hd =>
-      (ids_moveOn _ _ _ _ _ (by rw [h.2 hd]; exact hd) hl).trans (h.2 hd)⟩
-  returnWork q _ _ _ _ _ hq hS hw _ _ h := by
-    have hl : ti < q.s.tasks.length := by rw [hq]; exact TestingFrame.standing_lt hS
-    exact ⟨waits_returnWork h.1 ((hs hS hw).same hq), fun hd =>
-      (ids_returnWork _ _ _ _ _ _ _ (by rw [h.2 hd]; exact hd) hl).trans (h.2 hd)⟩
-
 /-- What the report path's steppings keep: who waits for attestation, and with distinct ids, the ids. -/
-theorem ReachAt.reached {r : Report} {t : Core.Time} {X : Stepping} (hT : Taken s r) (h : ReachAt s t r X) :
-    Waits s (AtSource s r) X.s.tasks ∧ (C5Frames.DistinctTasks s → ids X.s.tasks = ids s.tasks) := by
+theorem ReachAt.reached {t : Core.Time} {X : Stepping} (hT : Taken s r) (h : ReachAt s t r X) :
+    Waits s r X.s.tasks ∧ (C5Frames.DistinctTasks s → ids X.s.tasks = ids s.tasks) := by
   have hf := (OfTask.bools hT.1.1.1).2.1
   have hlt := (C5Frames.taskIndex_found hf).1
   induction h with
@@ -1011,10 +965,6 @@ theorem ReachAt.reached {r : Report} {t : Core.Time} {X : Stepping} (hT : Taken 
     · show (List.map _ _).Nodup
       rw [hk.ids]; exact hd
     · rw [SettleFrame.length_of_ids hk.ids]; exact hlt
-  | @testing st hp =>
-    have hK : Reached s (AtSource s r) st := ⟨hp.kept.waits, fun _ => hp.kept.ids⟩
-    exact TestingFrame.decideTesting_keeps (reached_keeps fun _ _ => Kept.srcAt (r := r) hp.kept) hK
-      testingCauseReport
   | plain f _ _ ih => exact ih
   | ite _ _ iha ihb => split <;> assumption
 

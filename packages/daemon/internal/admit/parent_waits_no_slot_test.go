@@ -523,7 +523,7 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 				pwApplied(t, pool, admission, "api", "retry", intake.RetryOrEscalate{Issue: spParent, Decision: intake.RetryDecision,
 					Reason: "the runner is back"})
 			}},
-		{name: "the operator's restart of the tester", key: spParent, child: spChild, seed: pwHeldFromTesting,
+		{name: "the operator's restart of the tester", key: spParent, child: spChild, seed: pwFailedTester,
 			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				pwApplied(t, pool, admission, "api", "restart", intake.RestartPhase{Issue: spParent, Role: claim.RoleTester})
 			}},

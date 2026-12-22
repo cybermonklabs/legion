@@ -24,7 +24,7 @@ func TestAttestationsSurvivePhaseClearsAndCarriedRuns(t *testing.T) {
 	v, tasks, steps := ownersPlan(planIssue, gen, 1, planOwner, planGivenAt)
 	tasks[0].Needs, tasks[0].State = nil, TaskPassed
 	tasks[0].Place = TaskPlace{Kind: PlaceStep, Position: 1}
-	tasks = append(tasks, PlanTask{Issue: planIssue, Generation: gen, Task: "c", PlanVersion: 1, Needs: []string{"a"},
+	tasks = append(tasks, PlanTask{Issue: planIssue, Generation: gen, Task: "c", PlanVersion: 1, Needs: []string{"a"}, Attests: []string{"a"},
 		State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}})
 	steps = append(steps, PlanStep{Issue: planIssue, Generation: gen, Task: "c", Position: 1, Role: "tester", Type: "testing"})
 	a := Attestation{Issue: planIssue, Generation: gen, Task: "a", Attester: "c", Position: 1, Entry: 2, Attempt: 3,
@@ -115,7 +115,7 @@ func TestTheBootQueuesTheAttestationsOfOpenRuns(t *testing.T) {
 	seedPlan := func(tx pgx.Tx, key string, generation uint64) {
 		v, tasks, steps := ownersPlan(key, generation, 1, planOwner, planGivenAt)
 		tasks[0].Needs = nil
-		tasks = append(tasks, PlanTask{Issue: key, Generation: generation, Task: "c", PlanVersion: 1, Needs: []string{"a"},
+		tasks = append(tasks, PlanTask{Issue: key, Generation: generation, Task: "c", PlanVersion: 1, Needs: []string{"a"}, Attests: []string{"a"},
 			State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}})
 		steps = append(steps, PlanStep{Issue: key, Generation: generation, Task: "c", Position: 1, Role: "tester", Type: "testing"})
 		putPlan(t, tx, v, tasks, steps)
@@ -294,8 +294,8 @@ func TestAStepBeforeTheLastImplementationStepAttestsNothing(t *testing.T) {
 func TestTheAncestryFenceHoldsNoHeadOfAnAttesterThatReadsTheTask(t *testing.T) {
 	t.Parallel()
 	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{
-		{Task: "a", PassedHead: "a2"}, {Task: "b", PassedHead: "b1"}, {Task: "c", Needs: []string{"a", "b"}},
-		{Task: "d", Needs: []string{"a"}, PassedHead: "d1"}, {Task: "e", Needs: []string{"c", "d"}},
+		{Task: "a", PassedHead: "a2"}, {Task: "b", PassedHead: "b1"}, {Task: "c", Needs: []string{"a", "b"}, Attests: []string{"a", "b"}},
+		{Task: "d", Needs: []string{"a"}, PassedHead: "d1"}, {Task: "e", Needs: []string{"c", "d"}, Attests: []string{"a", "b", "d"}},
 	}, Steps: map[string][]PlanStep{
 		"a": {{Position: 1, Role: "implementer", Type: "implementation"}},
 		"b": {{Position: 1, Role: "implementer", Type: "implementation"}},

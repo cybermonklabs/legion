@@ -23,12 +23,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The fixture's plan writer names the plan_tasks.attests column.
-const planTaskAttestsMigration = 20261221101726
+// The fixture's current plan writer and reader name columns from after the conversion.
+const (
+	verifyingWaitMigration   = 20261221051920
+	planTaskAttestsMigration = 20261221101726
+	startFreshMigration      = 20261222023602
+	ciFixesMigration         = 20261222040539
+)
 
 // storeBeforeTheLegacyWaitConversion applies the migrations stamped below legacyAgentWaitsMigration,
-// leaving legacy waits with agent_wait_effect = 0. It also applies planTaskAttestsMigration.
-// Migrate applies the conversion at deploy.
+// leaving legacy waits with agent_wait_effect = 0. It also stages the schema the current record
+// code needs, widening the wait constraint in migration order. Migrate applies the conversion
+// at deploy.
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -43,8 +49,12 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	}
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= legacyAgentWaitsMigration && migration.Version != planTaskAttestsMigration {
-			continue
+		if migration.Version >= legacyAgentWaitsMigration {
+			switch migration.Version {
+			case verifyingWaitMigration, planTaskAttestsMigration, startFreshMigration, ciFixesMigration:
+			default:
+				continue
+			}
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, migration.SQL); err != nil {

@@ -34,10 +34,9 @@ imported. `paired` keeps the planted moot's pairing fact.
 
 ## Restated when C5 gated the join cause
 
-C5's join cause now asks that the event run the settle pass (`C5Frames.JoinedByEvent`): only a taken report, a
-`Settle` or a `testing` event whose decision moved a task runs it, so a join at a pull request event answers for
-nothing. `moot_refused`, in place of `moot_ok`, proves the planted moot is no `MootOK`, and `refutes_moot` that
-`broken` does not meet `MootOnlyAtWithdrawal`.
+C5's join cause now asks that the event run the settle pass (`C5Frames.JoinedByEvent`): only a taken report or a
+`Settle` runs it, so a join at a pull request event answers for nothing. `moot_refused`, in place of `moot_ok`, proves the
+planted moot is no `MootOK`, and `refutes_moot` that `broken` does not meet `MootOnlyAtWithdrawal`.
 -/
 
 namespace AccCoreWf.PullRequestMootsOther
@@ -73,11 +72,12 @@ theorem broken_kind {s : State} {e : Event} (h : ¬ e.kind = EventPullRequest) :
 
 /-- The event is not task `a`'s own, so it enters no task at any place. -/
 theorem not_entered (task : String) (place : Int64) : ¬ C5Frames.EnteredByEvent s0 e0 task place := by
-  rintro (⟨hk, -⟩ | ⟨-, hpc⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
+  rintro (⟨hk, -⟩ | ⟨-, hpc⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
   · exact absurd hk (by decide)
   · unfold C5Frames.PullRequestPlaceCandidate at hpc
     exact absurd hpc.1 (by decide)
   · rcases hk with hk | ⟨hk, -⟩ <;> exact absurd hk (by decide)
+  · exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
@@ -88,10 +88,9 @@ theorem moot_refused : ¬ MootOK s0 e0 [moot, join] moot := by
   have hno : ∀ g ∈ [moot, join], ¬ ((g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∨ g.kind = EffectTakeMerge) := by
     decide
   rintro (⟨o, -, -, hc⟩ | ⟨hk, -⟩)
-  · rcases hc with ⟨-, ⟨g, hg, ⟨hk, -⟩ | ⟨-, -, ⟨⟨hk, -⟩ | hk | ⟨hk, -⟩, -⟩⟩⟩ | ⟨⟨⟨g, hg, hk, -⟩, -⟩, -⟩ |
+  · rcases hc with ⟨-, ⟨g, hg, ⟨hk, -⟩ | ⟨-, -, ⟨⟨hk, -⟩ | hk, -⟩⟩⟩ | ⟨⟨⟨g, hg, hk, -⟩, -⟩, -⟩ |
       ⟨⟨t, ht, -, hb, -⟩, -⟩ | ⟨hen, -⟩⟩ | ⟨h1, -⟩ | ⟨h1, -⟩
     · exact hno g hg (Or.inl hk)
-    · exact absurd hk (by decide)
     · exact absurd hk (by decide)
     · exact absurd hk (by decide)
     · exact hno g hg (Or.inr hk)

@@ -37,7 +37,7 @@ def held (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep
 wait makes (`agentAvailable`'s `enterReady`, `fromAgentWait` true). -/
 def owes (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep) : Stepping :=
   enterReady { s, effects := [], «at» := at_ } (s.tasks.getD ti default) step start.claim start.movedBack
-    start.report start.reason default true start.failed
+    start.report start.reason default true start.failed start.fresh
 
 /-- No claim of the step's agent holds it and no earlier waiter does: the copy's `startBusy` is false. -/
 def Free (s : State) (start : Owe) (ti : Nat) (step : LineStep) : Prop :=
@@ -328,7 +328,8 @@ def newWait (q : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : C
     childrenHeld := false,
     start := { (default : Owe) with
       claim := start.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
-      movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed } }
+      movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed,
+      fresh := start.fresh } }
 
 theorem waitAgent_waiters (q : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) :
     (waitAgent q t step start since).s.agentWaiters =
@@ -489,7 +490,7 @@ theorem owes_owing (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
   have hre : ∀ (x : Stepping) (u : Task) (st' : LineStep) (c : String),
       (rememberRunningAgent x u st' c).s.owed = x.s.owed := by
     intro x u st' c; unfold rememberRunningAgent; split <;> rfl
-  refine ⟨Rows.enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ hm, enterReady_agentWaiters _ _ _ _ _ _ _ _ _, ?_⟩
+  refine ⟨Rows.enterReady_tasks_eq _ _ _ _ _ _ _ _ _ _ hm start.fresh, enterReady_agentWaiters _ _ _ _ _ _ _ _ _, ?_⟩
   unfold AwaitAgentRepeat.owes
   rw [enterReady_agent_owe { s, effects := [], «at» := at_ } (s.tasks.getD ti default) step start.claim
     start.movedBack start.report start.reason default start.failed (by rw [hm']; rfl) (by rw [hm']; rfl)]
@@ -501,7 +502,7 @@ theorem owes_owing (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
 theorem owes_no_await (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep) :
     ∀ g ∈ (AwaitAgentRepeat.owes s at_ start ti step).effects, g.kind ≠ EffectAwaitAgent := by
   have h := Rows.awaits_enterReady { s, effects := [], «at» := at_ } (s.tasks.getD ti default) step start.claim
-    start.movedBack start.report start.reason default true start.failed
+    start.movedBack start.report start.reason default true start.failed start.fresh
   simp only [Rows.count] at h
   intro g hg hk
   have hz : ((AwaitAgentRepeat.owes s at_ start ti step).effects.countP fun e => e.kind == EffectAwaitAgent) = 0 := by
@@ -524,7 +525,7 @@ theorem owes_owe_task (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (st
     (hm : step.phase ≠ Merging) :
     ∃ g ∈ (AwaitAgentRepeat.owes s at_ start ti step).effects, g.kind = EffectOweTask := by
   have h := Rows.owes_enterReady { s, effects := [], «at» := at_ } (s.tasks.getD ti default) step start.claim
-    start.movedBack start.report start.reason default true start.failed hm
+    start.movedBack start.report start.reason default true start.failed hm start.fresh
   simp only [Rows.count] at h
   have hpos : 0 < (AwaitAgentRepeat.owes s at_ start ti step).effects.countP
       (fun e => e.kind == EffectOweTask) := by

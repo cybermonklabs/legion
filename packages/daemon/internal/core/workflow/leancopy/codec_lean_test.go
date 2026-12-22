@@ -89,7 +89,16 @@ func (g *codecGen) state() workflow.State {
 			return workflow.RoleEntry{Role: g.text(), Entry: g.num()}
 		}), AgentWaiters: codecList(g, (*codecGen).agentWaiter), RunningAgentsKnown: g.flag(),
 		RunningAgents: codecList(g, (*codecGen).agentOccupant), LeavesCI: g.flag(),
-		Tested: codecList(g, (*codecGen).testedStates), WaitBounds: codecList(g, (*codecGen).testingWait)}
+		Tested: codecList(g, (*codecGen).testedStates), WaitBounds: codecList(g, (*codecGen).testingWait),
+		OpenStep: g.stepEntry(), LostWorkers: codecList(g, (*codecGen).lostWorker)}
+}
+
+func (g *codecGen) stepEntry() workflow.StepEntry {
+	return workflow.StepEntry{Task: g.text(), Kind: g.text(), Place: g.num(), Starts: g.num()}
+}
+
+func (g *codecGen) lostWorker() workflow.LostWorker {
+	return workflow.LostWorker{Claim: g.text(), Task: g.text(), Place: g.num(), Entry: g.num(), At: core.Time(g.num()), N: g.num()}
 }
 
 func (g *codecGen) testedStates() workflow.TestedStates {
@@ -187,7 +196,8 @@ func (g *codecGen) task() workflow.Task {
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
-		PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(),
+		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input),
+		ReadComparedKnown: g.flag(), PullRepo: g.text(), PullNumber: g.num(),
 		PullReadAt: core.Time(g.num()), Forward: g.forward(), AttestationTargets: codecList(g, (*codecGen).text),
 		BranchHead: g.text(), BranchHeadKnown: g.flag()}
 	if g.flag() {
@@ -212,7 +222,7 @@ func (g *codecGen) input() workflow.Input {
 
 func (g *codecGen) lineStep() workflow.LineStep {
 	return workflow.LineStep{Phase: workflow.Phase(g.text()), Role: g.text(), Claim: g.text(), Implements: g.flag(),
-		Attests: g.flag(), Type: g.text(), Owner: g.flag(), Agent: g.text(), ClaimAgent: g.text()}
+		Attests: g.flag(), Type: g.text(), Owner: g.flag(), Agent: g.text(), ClaimAgent: g.text(), Key: g.text()}
 }
 
 func (g *codecGen) run() workflow.Run {
@@ -261,7 +271,13 @@ func (g *codecGen) agentWaitIdentity() workflow.AgentWaitIdentity {
 func (g *codecGen) event() workflow.Event {
 	return workflow.Event{Kind: workflow.EventKind(g.text()), At: core.Time(g.num()), Report: g.report(),
 		Effect: core.EffectID(g.num()), Point: g.workPoint(), PullRequest: g.pullRequestEvent(),
-		AgentGeneration: g.num(), Testing: g.testingEvent()}
+		AgentGeneration: g.num(), AgentStart: g.owe(),
+		Starting: workflow.StartPlace{Task: g.text(), Place: g.num(), Entry: g.num(), Role: g.text()},
+		Testing: g.testingEvent(),
+		Backward: workflow.Backward{Task: g.text(), Role: g.text(), To: workflow.Phase(g.text()), ReturnTo: g.num(),
+			Reason: g.text(), By: g.text(), Entry: g.num(), Generation: g.num(), Run: g.stepEntry()},
+		Retry:      workflow.Retry{Task: g.text(), Role: g.text(), Claim: g.text(), Fresh: g.flag(), Reason: g.text()},
+		WorkerLost: workflow.WorkerLost{Claim: g.text(), Role: g.text(), Limit: g.num()}}
 }
 
 func (g *codecGen) workPoint() workflow.WorkPoint {
@@ -335,7 +351,7 @@ func (g *codecGen) owe() workflow.Owe {
 	return workflow.Owe{Claim: g.text(), Role: g.text(), Task: g.text(), Place: g.num(),
 		Phase: workflow.Phase(g.text()), Entry: g.num(), MovedBack: g.flag(), Report: g.handoff(),
 		Reason: g.text(), FixHead: g.text(), FixChecks: codecList(g, (*codecGen).text), CIRecheck: g.flag(),
-		Failed: g.failedInput(), Resent: g.flag(), FromAgentWait: g.flag()}
+		Failed: g.failedInput(), Resent: g.flag(), FromAgentWait: g.flag(), Fresh: g.flag()}
 }
 
 func (g *codecGen) failedInput() workflow.FailedInput {
@@ -356,7 +372,7 @@ func (g *codecGen) notice() workflow.Notice {
 }
 
 func (g *codecGen) refusal() workflow.Refusal {
-	return workflow.Refusal{Status: g.num(), Code: g.text(), Words: g.text()}
+	return workflow.Refusal{Status: g.num(), Code: g.text(), Words: g.text(), Unspent: g.flag()}
 }
 
 // codecValues is the zero value and then values drawn from the fixed seed.

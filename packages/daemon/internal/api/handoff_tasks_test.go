@@ -260,7 +260,7 @@ func TestMismatchedCompletionsBackOffGitHubReadsPerTask(t *testing.T) {
 			return nil // GitHub still has the already recorded head.
 		}
 	})
-	const key = "LEGION-211"
+	const key, branchB = "LEGION-211", "legion/LEGION-211.b"
 	seedIssueAt(t, h, key, phase.Implementing)
 	records := record.NewStore()
 	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -287,8 +287,9 @@ func TestMismatchedCompletionsBackOffGitHubReadsPerTask(t *testing.T) {
 				return err
 			}
 		}
-		_, err := tx.Exec(ctx, `update plan_tasks set ci_branch_head = $2, ci_branch_pushed_at = $3
-			where issue = $1 and generation = 1 and task in ('a', 'b')`, key, headSHA, now)
+		_, err := tx.Exec(ctx, `update plan_tasks set ci_branch_head = $2, ci_branch_pushed_at = $3,
+			branch = case when task = 'b' then $4 else branch end
+			where issue = $1 and generation = 1 and task in ('a', 'b')`, key, headSHA, now, branchB)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -320,8 +321,8 @@ func TestMismatchedCompletionsBackOffGitHubReadsPerTask(t *testing.T) {
 	if want := []string{"a", "b"}; !slices.Equal(reads, want) {
 		t.Fatalf("GitHub recovery attempts before the window closes = %v, want %v", reads, want)
 	}
-	if got, want := github.serves(), []string{"pulls", "pulls"}; !slices.Equal(got, want) {
-		t.Fatalf("GitHub pull request reads before the window closes = %v, want %v", got, want)
+	if got := github.serves(); len(got) != 10 || slices.ContainsFunc(got, func(path string) bool { return path != "pulls" }) {
+		t.Errorf("each request may list open pull requests, including during branch backoff: got %v, want ten lists", got)
 	}
 	if retry != "1" {
 		t.Fatalf("a throttled request with one second remaining names retry %q, want 1", retry)
@@ -336,6 +337,29 @@ func TestMismatchedCompletionsBackOffGitHubReadsPerTask(t *testing.T) {
 	if got := facts.recorded(); len(got) != 1 || len(reads) != 3 {
 		t.Fatalf("the recorded head must still complete without recovery: facts %v; reads %v", got, reads)
 	}
+
+	// A pull request can open while b's branch recovery backs off. Submit
+	// the same completion, with no opened fact and with the clock unchanged.
+	send(b, pushedSHA)
+	github.set(func(g *handoffGitHub) {
+		g.pullState, g.pullHead, g.pullBranch, g.pullUpdatedAt = "open", pushedSHA, branchB, now
+	})
+	t.Run("an unrecorded pull request wins over branch backoff", func(t *testing.T) {
+		req := HandoffCompleteRequest{GrantID: b.grant(t), Summary: "implemented", Commit: pushedSHA, Report: b.report("implement", 1)}
+		completion(t, h.complete(req))
+		got := facts.recorded()
+		if len(got) != 3 {
+			t.Fatalf("want first completion, recovered pull request and second completion; got %+v", got)
+		}
+		opened, ok := got[1].(intake.PullRequestOpened)
+		if !ok || opened.Branch != branchB || opened.Number != 42 || opened.HeadSHA != pushedSHA {
+			t.Fatalf("the handoff did not recover the open pull request: %+v", got[1])
+		}
+		completed, ok := got[2].(intake.HandoffComplete)
+		if !ok || completed.Task != "b" || completed.Commit != pushedSHA || len(reads) != 4 {
+			t.Fatalf("the pull request did not let task b complete without branch recovery: fact %+v; reads %v", got[2], reads)
+		}
+	})
 }
 
 // The completion route tells the daemon's hook (Options.HandoffCompleted) the issue and the task

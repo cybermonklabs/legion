@@ -47,6 +47,7 @@ const (
 	ReadReasonStart = "start"
 	// ReadReasonBoot is a boot event that does not follow the cursor: its sequence is not the next
 	// one, or it is at or below the cursor under another run (a daemon whose counter went back).
+	// It also rechecks an earlier run's generation observations on a new boot with the same schema.
 	ReadReasonBoot = "boot"
 	// ReadReasonSchema is a boot event above the cursor whose schemaVersion is not the one the
 	// cursor holds: the boot moved the store's schema, and a migration may have rewritten what

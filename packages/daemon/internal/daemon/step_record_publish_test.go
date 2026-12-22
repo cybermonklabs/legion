@@ -49,6 +49,12 @@ type stepPut struct {
 	Experiment *dispatch.StepExperiment
 }
 
+type stepCommitPut struct {
+	Issue   string
+	ID      string
+	Commits dispatch.StepCommits
+}
+
 // stepRecordDispatch is Dispatch as the record lane meets it (record.LaneRecord): what each PUT of
 // a step record or a plan gets back, each PUT received, and the status writes the issue's board
 // lane made. A hold that is not nil keeps every PUT of a record waiting until it closes, as a
@@ -62,8 +68,16 @@ type stepRecordDispatch struct {
 	answer   func(n int) error
 	hold     chan struct{}
 	puts     []stepPut
+	commits  []stepCommitPut
 	plans    []planPut
 	statuses []string
+}
+
+func (d *stepRecordDispatch) PutStepCommits(_ context.Context, key, id string, _ dispatch.StepWrite, commits dispatch.StepCommits) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.commits = append(d.commits, stepCommitPut{key, id, commits})
+	return nil
 }
 
 func (d *stepRecordDispatch) PutStep(ctx context.Context, key, id string, write dispatch.StepWrite) error {
@@ -598,8 +612,8 @@ func TestAStepRecordLandsWhileItsVariantWaitsForItsRoute(t *testing.T) {
 // (record.PlanRating) to the rating route's own argument (dispatch.PlanRating,
 // Client.PutStepRating), and its experiment (record.StepExperiment) to the experiment route's
 // (dispatch.StepExperiment, Client.PutStepExperiment). So a field added to one alone fails here or
-// stops the build. The record's two commits (StartCommit, EndCommit) are no field of the step
-// write either: they go to Dispatch on a route of their own. The fixtures are the writes
+// stops the build. The record's start and end commits and its repair checks go to Dispatch on the
+// commits route, not in the step write. The fixtures are the writes
 // production makes, to a value in every field between them, which a new field must get in the
 // write that carries it: the end of a step carries every field but the rating, its pull request
 // among them, which only a run's end names, and the retro's rating (workflow's rateRetro) carries
@@ -617,7 +631,7 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 	for i := range recordType.NumField() {
 		field := recordType.Field(i)
 		if name := field.Name; name != "ID" && name != "PlanRating" && name != "StepExperiment" &&
-			name != "StartCommit" && name != "EndCommit" && name != "FixCheck" {
+			name != "StartCommit" && name != "EndCommit" && name != "FixCheck" && name != "FixChecks" {
 			recordFields[field.Name] = field
 		}
 	}
@@ -669,6 +683,7 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 	fix.Step, fix.Role, fix.Type, fix.Agent = 1, "implementer", "implementation", "legion-legion-legion-1-implementer"
 	fix.StepExperiment = end.StepExperiment
 	fix.FixCheck = new("k-ci")
+	fix.FixChecks = []string{"k-ci", "k-ci-later"}
 	fixtures := []struct {
 		name string
 		rec  record.StepRecord
@@ -705,6 +720,23 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 			runner := &outbox{dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			if err := runner.run(context.Background(), mustOutboxRow(t, stepIssue, rec, time.Now())); err != nil {
 				t.Fatalf("publish the record: %v", err)
+			}
+			wantCommits := stepCommitPut{Issue: stepIssue, ID: rec.ID, Commits: dispatch.StepCommits{FixChecks: rec.FixChecks}}
+			if rec.StartCommit != nil {
+				wantCommits.Commits.StartCommit = *rec.StartCommit
+			}
+			if rec.EndCommit != nil {
+				wantCommits.Commits.EndCommit = *rec.EndCommit
+			}
+			if rec.FixCheck != nil {
+				wantCommits.Commits.FixCheck = *rec.FixCheck
+			}
+			var wantCommitPuts []stepCommitPut
+			if rec.StartCommit != nil || rec.EndCommit != nil || rec.FixCheck != nil || len(rec.FixChecks) != 0 {
+				wantCommitPuts = append(wantCommitPuts, wantCommits)
+			}
+			if !reflect.DeepEqual(client.commits, wantCommitPuts) {
+				t.Errorf("commit writes = %+v, want %+v", client.commits, wantCommitPuts)
 			}
 			puts := client.received()
 			if len(puts) != 2 {
@@ -749,6 +781,45 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAMergeStepEndPublishesItsPullRequest(t *testing.T) {
+	t.Parallel()
+	start := record.StepRecord{ID: stepRecordID, Task: "default", Kind: record.PlaceMerge, Role: "merger",
+		Agent: "legion-legion-legion-1-merger", Generation: 1, StartedAt: new(time.Now().UTC())}
+	rig := newStepRecordRigOf(t, start, nil)
+	var puts []map[string]json.RawMessage
+	path := "/api/v1/issues/" + stepIssue + "/steps/" + start.ID
+	rig.runner.dispatch = dispatch.New("https://dispatch.example", api.DaemonAPIVersion(), roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		defer req.Body.Close()
+		if req.Method != http.MethodPut || req.URL.Path != path {
+			t.Errorf("got %s %s, want PUT %s", req.Method, req.URL.Path, path)
+		}
+		var body map[string]json.RawMessage
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			return nil, err
+		}
+		puts = append(puts, body)
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	}))
+	publish := func(repo, number string) {
+		t.Helper()
+		rig.run()
+		if len(puts) != 1 || rig.left() != 0 {
+			t.Fatalf("got %d PUTs and %d rows left, want one PUT and no rows left: %s", len(puts), rig.left(), rig.logs)
+		}
+		if gotRepo, gotNumber := string(puts[0]["repo"]), string(puts[0]["pull_request"]); gotRepo != repo || gotNumber != number {
+			t.Fatalf("PUT has repo %q and pull_request %q, want %q and %q (empty means omitted)", gotRepo, gotNumber, repo, number)
+		}
+		puts = nil
+	}
+	publish("", "")
+
+	end := start
+	end.EndedAt, end.Result = new(start.StartedAt.Add(time.Minute)), new("passed")
+	end.StepPullRequest = &record.StepPullRequest{Repo: "acme/widgets", Number: 12}
+	enqueueOutbox(t, rig.pool, record.NewStore(), mustOutboxRow(t, stepIssue, end, rig.clock.Now()))
+	publish(`"acme/widgets"`, "12")
 }
 
 // dispatchAnswersOf is answers as dispatch's mirror of them, entry by entry: nil for nil, and an
