@@ -42,6 +42,24 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
 
+// The global readers have no destination project context. Keep these synthetic delivery rows
+// off them without hiding their source writes or moving the log's safe horizon.
+const globalEventCondition = ` and e.type <> '` + model.ControllerFeedEventType + `'
+	and (e.type <> '` + model.RoleUndeliveredEventType + `' or e.payload->>'event_type' is distinct from '` + model.ControllerFeedEventType + `')`
+
+func hiddenFromGlobalEvents(event model.Event) bool {
+	switch event.Type {
+	case model.ControllerFeedEventType:
+		return true
+	case model.RoleUndeliveredEventType:
+		raw, ok := event.Payload.(json.RawMessage)
+		var receipt model.RoleUndeliveredEventPayload
+		return ok && json.Unmarshal(raw, &receipt) == nil && receipt.EventType == model.ControllerFeedEventType
+	default:
+		return false
+	}
+}
+
 // listIssueEvents answers an issue's activity feed under an ETag of metadata alone: every append
 // to this feed advances the issue's last_seq in the append's own transaction (events.Broker), so
 // the issue row this is the feed of, that column, the paging query that chooses the page and the
@@ -377,14 +395,15 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 // where every event is final: no lower id the page skipped can commit later.
 func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
 	return s.readEventRows(ctx, who, eventSelect+`
-		where e.id > $1 and e.id <= $2
+		where e.id > $1 and e.id <= $2`+globalEventCondition+`
 		order by e.id asc limit $3
 	`, after, through, limit)
 }
 
-// readEventsAfterIDOnLog is readEventsAfterID for a reader whose cursor after is the id of an event
-// it read with created_at afterAt (0 and the zero time before the first): the page holds rows only
-// while that row still carries that created_at, in the statement's own snapshot. A reset of the log
+// readEventsAfterIDOnLog reads all events, including internal rows, for a relay whose cursor is
+// the id of an event it read with created_at afterAt (0 and the zero time before the first).
+// The page holds rows only while that row still carries that created_at in the same snapshot.
+// A reset of the log
 // (e2e/reset.ts's delete with the table's sequence restarted, or `truncate events restart
 // identity`) holds an ACCESS EXCLUSIVE lock on events until it commits, and the statement holds its
 // ACCESS SHARE lock until it ends, so the reset lands wholly before or wholly after this read. A

@@ -450,6 +450,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		// Before the transaction, which settlement's own would queue behind on the issue's owner
 		// lock.
 		s.settleIssueBeforeClose(call.outliving, key)
+		if s.beforeCloseOwnerLocks != nil {
+			s.beforeCloseOwnerLocks(ctx, key)
+		}
 	}
 	// Use a fresh snapshot per statement. In particular, a controller check at the start
 	// of the write phase must see any change since the read phase.
@@ -462,18 +465,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if call.outageEnd != nil {
-		replayed, err := call.outageEnd.prepare(ctx, tx, key)
-		if err != nil {
-			return issueWriteResult{}, err
-		}
-		if replayed {
-			if err := tx.Commit(ctx); err != nil {
-				return issueWriteResult{}, err
-			}
-			return issueWriteResult{}, nil
-		}
-	}
 	if s.deps.TestHooksEnabled {
 		if _, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, IssuePatchApplicationName); err != nil {
 			return issueWriteResult{}, fmt.Errorf("name the transaction: %w", err)
@@ -507,7 +498,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// or needs_remove: it reads the links it merges into under these locks, which every write of
 	// an issue's links takes, so two such writes of one issue merge one after the other and each
 	// keeps the change of the other.
-	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
+	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.Advances != nil || input.RefuseOpenForeignChildren
 	// The lock step below reads each target's and the parent's project again, and asks
 	// access.CredentialCovers about each of another project before any lock is taken
 	// (lockIssueDependencyWrite).
@@ -556,12 +547,40 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 	}
 
-	// A PATCH takes the owner lock of every issue it names in one lock order before it reads any
-	// of them: the issue, its current parent when a status change or a reparent appends to it, the
-	// proposed parent, the rank neighbours and the issues under it that take their priority from
-	// it (lockPatchOwners, lockPatchOwnersAndParent). It never holds one of those locks while
-	// waiting for another that a second write holds. Validation, the dependency walk and the rank
-	// reads below are plain reads of issues whose locks it holds.
+	// The dependency lock holds the issue's own and inherited priorities stable. Read
+	// the controller grant before the project owner lock, but answer a refusal at the
+	// usual point after loading the locked issue.
+	var p0Decision patchP0Decision
+	var p0Err error
+	if move.found {
+		p0Decision, p0Err = decidePatchP0(ctx, tx, call.writer, move.project, key, p0, move.own, move)
+		if p0Err == nil && p0Decision != patchP0NoController && s.afterPatchP0Grant != nil {
+			s.afterPatchP0Grant(ctx, key)
+		}
+	}
+
+	// Membership can change anywhere in the subtree, even below an issue with its own level.
+	// The dependency lock keeps this candidate set stable until commit.
+	var membershipKeys, feedKeys []string
+	if input.Advances != nil || parentProvided {
+		membershipKeys, err = issueSubtree(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		feedKeys = membershipKeys
+	} else if closes || (priorityProvided && !intPointersEqual(move.own, priority)) {
+		feedKeys = make([]string, 0, len(inheriting)+1)
+		feedKeys = append(feedKeys, key)
+		if slices.Contains(move.changed, "resolved_priority") {
+			for _, below := range inheriting {
+				feedKeys = append(feedKeys, below.Key)
+			}
+		}
+	}
+	feedProjects, err := controllerFeedIssueProjects(ctx, tx, feedKeys)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
 	named := make([]string, 0, 3+len(inheriting))
 	if parent != nil {
 		named = append(named, *parent)
@@ -584,16 +603,34 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	for _, below := range inheriting {
 		named = append(named, below.Key)
 	}
-	lock := lockPatchOwners
-	if input.Status != nil || parentProvided {
-		lock = lockPatchOwnersAndParent
+	owners := issueOwnerSet(key, named)
+	var projectOwners []store.Owner
+	for _, project := range feedProjects {
+		projectOwners = append(projectOwners, store.ProjectOwner(project))
 	}
-	if err := lock(ctx, tx, key, named...); err != nil {
+	if call.outageEnd != nil {
+		projectOwners = append(projectOwners, store.ProjectOwner(call.outageEnd.project))
+	}
+	if input.Status != nil || parentProvided {
+		err = lockPatchOwnersAndParent(ctx, tx, key, owners, projectOwners)
+	} else {
+		err = store.LockIssueOwnersThenProjects(ctx, tx, owners, projectOwners)
+	}
+	if err != nil {
 		return issueWriteResult{}, err
 	}
 	if rankPlan.Equal {
 		if err := boardrank.TryRankKeys(ctx, tx, rankPlan.RankProjects); err != nil {
 			return issueWriteResult{}, err
+		}
+	}
+	if call.outageEnd != nil {
+		replayed, err := call.outageEnd.prepare(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if replayed {
+			return issueWriteResult{}, tx.Commit(ctx)
 		}
 	}
 	if step != nil && step.fence != nil {
@@ -608,12 +645,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if s.afterIssueLoad != nil {
 		s.afterIssueLoad(ctx, key)
 	}
-	// Check explicit P0 first against the issue's own priority, then moves and clears
-	// against the effective priority held still by the dependency lock. These are the
-	// first refusals that read the issue. Recheck a controller grant in the write phase.
-	p0Decision, err := decidePatchP0(ctx, tx, call.writer, before.Project, key, p0, before.Priority, move)
-	if err != nil {
-		return issueWriteResult{}, err
+	if p0Err != nil {
+		return issueWriteResult{}, p0Err
 	}
 	if input.ExpectedSeq != nil && *input.ExpectedSeq != int64(before.LastSeq) {
 		if call.step == nil {
@@ -746,6 +779,18 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if input.Advances != nil {
 		heldAdvances = ownAdvances(before.Advances)
 		if err := refuseAdvancesRevision(heldAdvances, before.AdvancesRevision, input.AdvancesRevision, advances); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
+	eligible, err := eligibleControllerProjects(ctx, tx, feedProjects)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+	feed := controllerFeed{eligible: eligible}
+	var membershipBefore map[string]map[string]bool
+	if len(eligible) > 0 && (parentChanged || input.Advances != nil) {
+		membershipBefore, err = issueServes(ctx, tx, membershipKeys)
+		if err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -982,35 +1027,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 		return issueWriteResult{issue: before, advice: advice, previousLastSeq: before.LastSeq, needsChange: needsChange}, nil
 	}
-	// Every owner this transaction appends to must be in one LockOwners call before the
-	// first append: the issue itself, the status-change parent, both ends of a reparent, and each
-	// issue under it that takes its priority from it, which the write appends to where it moves what
-	// the issue passes down. lockPatchOwners and lockPatchOwnersAndParent already hold each of those
-	// owner locks, so LockOwners returns at once.
-	owners := []model.Event{issueOwner(key).event("", actor, nil)}
-	ownerKeys := map[string]bool{key: true}
-	addOwner := func(parentKey *string) {
-		if parentKey == nil || ownerKeys[*parentKey] {
-			return
-		}
-		ownerKeys[*parentKey] = true
-		owners = append(owners, issueOwner(*parentKey).event("", actor, nil))
-	}
-	if statusChanged {
-		addOwner(afterParent)
-	}
-	if parentChanged {
-		addOwner(before.Parent)
-		addOwner(afterParent)
-	}
-	for _, below := range inheriting {
-		addOwner(&below.Key)
-	}
-	if len(owners) > 1 {
-		if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
-			return issueWriteResult{}, err
-		}
-	}
 	// The asks' rows and events come before the status event, and their document writes, queued
 	// above, before either. A reopen's are queued above already, with its follow's.
 	var withdrawn []model.Ask
@@ -1166,6 +1182,20 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if err != nil {
 		return issueWriteResult{}, err
 	}
+	if eventType == "issue.closed" {
+		feed.add(after.Project, model.ControllerFeedChange{Kind: "closed", Issue: key, Title: after.Title, Before: &before.Status, After: &after.Status})
+	}
+	if slices.Contains(changedFields, "priority") {
+		feed.addLevel(after.Project, key, after.Title, "priority", before.Priority, after.Priority)
+	}
+	if slices.Contains(changedFields, "resolved_priority") {
+		feed.addLevel(after.Project, key, after.Title, "resolved_priority", before.ResolvedPriority, after.ResolvedPriority)
+	}
+	if len(eligible) > 0 && (parentChanged || input.Advances != nil) {
+		if err := feed.addMembershipChanges(ctx, tx, membershipKeys, membershipBefore); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	// A marked status write records its UUID beside that event, right after the event's insert,
 	// so a UUID an event already carries, on any issue, fails the write phase here and the
 	// transaction appends nothing (queueWriteID).
@@ -1225,7 +1255,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// read under the dependency lock moved. inheriting holds issues only where that move moved one.
 	// A step of a status change that unlinks a child appends its own, in its own transaction.
 	if len(inheriting) > 0 {
-		inherited, err := s.queueInheritedPriorityEvents(ctx, tx, ledger, actor, key, payload.Ancestors, inheriting, move.changed)
+		inherited, err := s.queueInheritedPriorityEvents(ctx, tx, ledger, actor, key, payload.Ancestors, inheriting, move, &feed)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
@@ -1305,6 +1335,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
+	if err := s.queueControllerFeedAfter(ledger, event, after.Project, &feed); err != nil {
+		return issueWriteResult{}, err
+	}
 	if err := ledger.Commit(ctx); err != nil {
 		return issueWriteResult{}, writeIDTaken(err, call.writeID)
 	}
@@ -1314,6 +1347,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// rooms of the issue's documents so their browsers reconnect with the scope the issue now
 	// allows.
 	s.publish(ctx, appendedEvents(appended...)...)
+	s.publish(ctx, feed.written...)
 	if input.ExternalLinks != nil {
 		// After the commit, never inside it (delivery.Attributor.LeaveLinkedHeadsUnread), and on
 		// the context that outlives the client, so a client that goes away does not cost the mark.
@@ -1466,7 +1500,7 @@ func appendedIssueLastSeq(key string, appended []*model.Event) int {
 // which the write's batch fills in as it runs.
 func (s *server) queueInheritedPriorityEvents(
 	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, written string, ancestors []string,
-	inheriting []refs.IssueDescendant, changed []string,
+	inheriting []refs.IssueDescendant, move priorityMove, feed *controllerFeed,
 ) ([]*model.Event, error) {
 	chains := make(map[string][]string, len(inheriting)+1)
 	chains[written] = ancestors
@@ -1495,13 +1529,16 @@ func (s *server) queueInheritedPriorityEvents(
 			continue
 		}
 		payload := model.NewIssueEventPayload(issue, model.ReferenceChanges{})
-		payload.Changed = changed
+		payload.Changed = move.changed
 		payload.Ancestors = chains[key]
 		event, err := s.queueEvent(ledger, issueOwner(key).event("issue.updated", actor, payload))
 		if err != nil {
 			return nil, err
 		}
 		queued = append(queued, event)
+		if slices.Contains(move.changed, "resolved_priority") {
+			feed.addLevel(issue.Project, key, issue.Title, "resolved_priority", move.before.priority, issue.ResolvedPriority)
+		}
 	}
 	return queued, nil
 }

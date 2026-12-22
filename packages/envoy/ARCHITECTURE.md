@@ -58,6 +58,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
+- Dispatch sends each `controller.feed` copy only to the project's controller role. It publishes no copy on an owner topic, issue route or follower's subject.
+  The outbox keeps the copy for the next holder if the role is unclaimed. It retries if the holder is unresponsive.
+  If the keep expires for the last time, Dispatch records the failure on the project without sending another notice.
+
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until someone hands it to another person.
 
 - Where `DISPATCH_CLICKHOUSE_URL` is set, Dispatch applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.

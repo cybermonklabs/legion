@@ -629,7 +629,7 @@ func Quiet(e model.Event) bool {
 }
 
 // Notify reports whether an event should wake agents and receive routed delivery.
-// The issue topic, event log, and event feed carry every event regardless of this value.
+// The event log and event feed carry every event regardless of this value.
 // A message reply (`message.answered`) follows the same rule as a fresh message: a targeted
 // one reached its session through the synchronous listener send and stays quiet; a human's
 // reply on a plain agent message must wake the route and the message's author.
@@ -638,6 +638,8 @@ func (b *Broker) Notify(e model.Event) bool {
 		return false
 	}
 	switch e.Type {
+	case model.ControllerFeedEventType:
+		return true
 	case "child.status", "child.added", "child.removed":
 		// A child status flip or a reparent changes the parent's Children set whoever
 		// the actor is; the parent's watchers always hear about it.

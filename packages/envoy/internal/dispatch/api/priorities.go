@@ -445,6 +445,9 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 		}
 	}
 	id := r.PathValue("id")
+	ctx := r.Context()
+	canFeed := patch.Title != nil || input.Rank != nil
+	filled := canFeed && s.priorityMembersFilled(ctx)
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -452,8 +455,16 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 	}
 	defer tx.Rollback(r.Context())
 	at := s.clock().Now().UTC()
-	if len(expected) > 0 {
-		stored, err := prioritystore.ReadForWrite(r.Context(), tx, id)
+	if canFeed {
+		// Member projects must not change between the audience read and the commit.
+		if err := lockDeploymentIssueDependencies(ctx, tx); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	var stored prioritystore.Node
+	if canFeed || len(expected) > 0 {
+		stored, err = prioritystore.ReadForWrite(ctx, tx, id)
 		if err != nil {
 			s.refusePriorityWrite(w, r, id, err)
 			return
@@ -463,12 +474,33 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 			return
 		}
 	}
+	var rank string
+	if input.Rank != nil {
+		rank, err = prioritystore.RankAt(ctx, tx, id, before, after)
+		if err != nil {
+			s.refusePriorityWrite(w, r, id, err)
+			return
+		}
+	}
+	var feed controllerFeed
+	if (patch.Title != nil && *patch.Title != stored.Attributes.Title) || (input.Rank != nil && rank != stored.Attributes.Rank) {
+		projects, err := s.priorityMemberProjects(ctx, tx, id, filled)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		feed, err = s.lockPriorityFeedProjects(ctx, tx, projects)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	if err := prioritystore.SetAttributes(r.Context(), tx, id, patch, actor, at); err != nil {
 		s.refusePriorityWrite(w, r, id, err)
 		return
 	}
 	if input.Rank != nil {
-		if _, err := prioritystore.Move(r.Context(), tx, id, before, after, actor, at); err != nil {
+		if err := prioritystore.SetAttributes(ctx, tx, id, prioritystore.AttributesPatch{Rank: &rank}, actor, at); err != nil {
 			s.refusePriorityWrite(w, r, id, err)
 			return
 		}
@@ -482,7 +514,21 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 		writeError(w, r, apicode.PriorityNotFound, fmt.Sprintf("no priority of the id %q", id))
 		return
 	}
-	event, err := s.appendEvent(r.Context(), tx, priorityEvent(actor, id, model.PriorityChanged))
+	for project := range feed.eligible {
+		if stored.Attributes.Title != node.Attributes.Title {
+			feed.add(project, model.ControllerFeedChange{
+				Kind: "priority", Priority: id, Title: node.Attributes.Title, Field: "title",
+				Before: &stored.Attributes.Title, After: &node.Attributes.Title,
+			})
+		}
+		if stored.Attributes.Rank != node.Attributes.Rank {
+			feed.add(project, model.ControllerFeedChange{
+				Kind: "priority", Priority: id, Title: node.Attributes.Title, Field: "rank",
+				Before: &stored.Attributes.Rank, After: &node.Attributes.Rank,
+			})
+		}
+	}
+	event, err := s.appendPriorityWithFeed(ctx, tx, priorityEvent(actor, id, model.PriorityChanged), &feed)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -492,6 +538,7 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 		return
 	}
 	s.publish(r.Context(), event)
+	s.publish(ctx, feed.written...)
 	answer := priorityAnswer(priorityFrom(node), wantsDisplayTrees(r))
 	if input.Description != nil {
 		s.storeDisplayTrees(r.Context(), id, *input.Description)
@@ -608,17 +655,44 @@ func (s *server) deletePriority(w http.ResponseWriter, r *http.Request) {
 // once each has settled who sends it.
 func (s *server) deletePriorityAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
 	id := r.PathValue("id")
+	ctx := r.Context()
+	filled := s.priorityMembersFilled(ctx)
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
+	if err := lockDeploymentIssueDependencies(ctx, tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	before, err := prioritystore.ReadForWrite(ctx, tx, id)
+	if err != nil {
+		s.refusePriorityWrite(w, r, id, err)
+		return
+	}
+	projects, err := s.priorityMemberProjects(ctx, tx, id, filled)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	feed, err := s.lockPriorityFeedProjects(ctx, tx, projects)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err := prioritystore.SetState(r.Context(), tx, id, prioritystore.StateGone, actor, s.clock().Now().UTC()); err != nil {
 		s.refusePriorityWrite(w, r, id, err)
 		return
 	}
-	event, err := s.appendEvent(r.Context(), tx, priorityEvent(actor, id, model.PriorityDeleted))
+	for project := range feed.eligible {
+		feed.add(project, model.ControllerFeedChange{
+			Kind: "priority", Priority: id, Title: before.Attributes.Title, Field: "deleted",
+			Before: new(prioritystore.StateLive), After: new(prioritystore.StateGone),
+		})
+	}
+	event, err := s.appendPriorityWithFeed(ctx, tx, priorityEvent(actor, id, model.PriorityDeleted), &feed)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -628,6 +702,7 @@ func (s *server) deletePriorityAs(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	s.publish(r.Context(), event)
+	s.publish(ctx, feed.written...)
 	w.WriteHeader(http.StatusNoContent)
 }
 

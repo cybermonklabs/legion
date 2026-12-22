@@ -390,7 +390,7 @@ func (s *server) resolveEventReplay(ctx context.Context, since *int64, published
 func (s *server) replayThrough(ctx context.Context, from, published int64, complete bool, behind int) (eventReplay, error) {
 	if behind < 0 {
 		if err := s.deps.Store.Pool.QueryRow(ctx, `
-			select count(*) from (select 1 from events where id > $1 and id <= $2 order by id limit $3) as behind
+			select count(*) from (select 1 from events e where e.id > $1 and e.id <= $2`+globalEventCondition+` order by e.id limit $3) as behind
 		`, from, published, maxLiveReplay+1).Scan(&behind); err != nil {
 			return eventReplay{}, err
 		}
@@ -478,7 +478,7 @@ func eventSubscriptionCheck(ctx context.Context, q queryer, cursor int64, since 
 	if err := q.QueryRow(ctx, `
 		select coalesce((select max(id) from events), 0), (select created_at from events where id = $1),
 			case when $2::bigint is null or $2::bigint > $1 then -1
-			else (select count(*) from (select 1 from events where id > $2::bigint and id <= $1 order by id limit $3) as b)::int end
+			else (select count(*) from (select 1 from events e where e.id > $2::bigint and e.id <= $1`+globalEventCondition+` order by e.id limit $3) as b)::int end
 	`, cursor, since, maxLiveReplay+1).Scan(&maxID, &cursorAt, &behind); err != nil {
 		return 0, nil, 0, err
 	}

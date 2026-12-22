@@ -1347,6 +1347,7 @@ export const QUESTION_MAP_RULES: Record<
   "comment.edited": "none",
   "comment.reopened": "none",
   "comment.resolved": "none",
+  "controller.feed": "none",
   "decision.kept": "none",
   "deploy.recorded": "none",
   "document.retired": "none",
@@ -1784,6 +1785,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (event.type === "project.controller_changed") {
     // No dashboard read includes the controller binding.
+    return [];
+  }
+  if (event.type === "controller.feed") {
     return [];
   }
   if (event.type === "subscription.remove_requested") {

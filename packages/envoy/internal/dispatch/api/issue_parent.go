@@ -365,13 +365,22 @@ func parentNotFound(parent string) error {
 // is the parent the lock's previous holder committed (store.LockOwnersAndRead): every writer of
 // parent_key holds the issue's lock.
 func lockIssueOwners(ctx context.Context, tx pgx.Tx, key string, others ...string) (*string, error) {
+	owners := issueOwnerSet(key, others)
+	return lockIssueOwnersAndReadParent(ctx, tx, key, owners, nil)
+}
+
+func issueOwnerSet(key string, others []string) []store.Owner {
 	owners := make([]store.Owner, 0, len(others)+1)
 	owners = append(owners, store.IssueOwner(key))
 	for _, other := range others {
 		owners = append(owners, store.IssueOwner(other))
 	}
+	return owners
+}
+
+func lockIssueOwnersAndReadParent(ctx context.Context, tx pgx.Tx, key string, issues, projects []store.Owner) (*string, error) {
 	var parent *string
-	err := store.LockOwnersAndRead(ctx, tx, owners, `select parent_key from issues where key = $1`, []any{key}, &parent)
+	err := store.LockIssueOwnersThenProjectsAndRead(ctx, tx, issues, projects, `select parent_key from issues where key = $1`, []any{key}, &parent)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
@@ -401,22 +410,22 @@ func lockPatchOwners(ctx context.Context, tx pgx.Tx, key string, named ...string
 // It does not use resolveThenLock, whose resolve half runs with nothing held and whose write half
 // owns its own transaction: both halves here run inside the PATCH's transaction, after its
 // advisory locks, so the locks they take commit with the PATCH's writes.
-func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, named ...string) error {
-	rows := make([]string, 0, len(named)+1)
+func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, owners, projects []store.Owner) error {
+	all := make([]store.Owner, 0, len(owners)+1)
 	for range parentLockAttempts {
 		var parent *string
 		if err := tx.QueryRow(ctx, `select parent_key from issues where key = $1`, key).Scan(&parent); err != nil {
 			return err
 		}
-		rows = append(rows[:0], named...)
+		all = append(all[:0], owners...)
 		if parent != nil {
-			rows = append(rows, *parent)
+			all = append(all, store.IssueOwner(*parent))
 		}
 		attempt, err := tx.Begin(ctx)
 		if err != nil {
 			return err
 		}
-		locked, err := lockIssueOwners(ctx, attempt, key, rows...)
+		locked, err := lockIssueOwnersAndReadParent(ctx, attempt, key, all, projects)
 		if err != nil {
 			_ = attempt.Rollback(ctx)
 			return err

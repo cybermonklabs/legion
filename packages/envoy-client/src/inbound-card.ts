@@ -16,9 +16,8 @@ export interface InboundCard {
   /**
    * The words its sender wrote, and the index of the card's line that holds them: an Envoy
    * message's `message` when that is text, else its `summary` when the card carries no `message`
-   * (`renderInbound` drops a payload that says no more than its summary), or a Dispatch message's
-   * `body`. Undefined on any other card: a structured message, one whose words are empty, or a
-   * Dispatch event that is no message.
+   * (`renderInbound` drops a payload that says no more than its summary), a Dispatch message's
+   * `body`, or a controller feed's `text`. Undefined on other cards, or when the words are empty.
    */
   readonly words: { readonly text: string; readonly line: number } | undefined;
   /** The card's `note`: that its body names a session other than its sender
@@ -104,10 +103,12 @@ export function readInboundCard(text: string): InboundCard | undefined {
   let words: InboundCard["words"];
   if (dispatch !== undefined) {
     const type = fieldOf(dispatch, "type");
-    words =
-      typeof type === "string" && type.startsWith("message.")
-        ? wordsAt(3, "body", fieldOf(fieldOf(dispatch, "payload"), "body"))
-        : undefined;
+    const payload = fieldOf(dispatch, "payload");
+    if (type === "controller.feed") {
+      words = wordsAt(3, "text", fieldOf(payload, "text"));
+    } else if (typeof type === "string" && type.startsWith("message.")) {
+      words = wordsAt(3, "body", fieldOf(payload, "body"));
+    }
   } else {
     words = message === undefined ? wordsAt(1, "summary", summary) : wordsAt(1, "message", message);
   }

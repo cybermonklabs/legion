@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch sends new issues, closed issues, and priority changes to the controller role of each affected Legion project. If the role is empty, its next holder receives the message.
+time: 2026-12-22T07:18:55Z
+custom:
+  Issue: INFRA-9487

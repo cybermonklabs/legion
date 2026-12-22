@@ -59,6 +59,15 @@ the earlier build's broadcast send reads and writes the table `0141` drops, so e
 A tab opened before the deploy needs a reload:
 `GET /api/v1/events` is gone, so it shows `Live updates unavailable`, and its broadcast body still carries `idempotency_key`, which this release refuses by name (`400 INVALID_JSON`, "idempotency_key is the Idempotency-Key header, not a body member"), so that tab sends no broadcast until it reloads.
 
+**Deploy the controller feed reader before the writer.**
+Confirm every Dispatch process can route feed copies to the controller role before any writer appends them.
+An earlier outbox can mark a copy sent after it publishes only to the ordinary project topic.
+Use a stop-before-start deployment for the writer and for a rollback to the reader-only release.
+The previous issue and outage writers can hold a project lock before taking an issue lock.
+The feed writer takes issue locks before project locks, which is the Inbox order.
+One replica uses `Recreate`.
+For multiple replicas, stop the old processes before starting the new build.
+
 **Turning `DISPATCH_PARENT_STATUS_RULE` on (INFRA-4731) deploys with no process of the earlier setting serving**, because of the setting rather than the schema or the API.
 With the setting on, a process refuses a write that leaves a parent's status out of line with its children's (`409 PARENT_STATUS_CONFLICT`, see the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)), and its boot runs the one-time fix of the pairs that break that rule (below).
 A process with the setting off still takes such a write after the fix ran, and the fix does not run again.

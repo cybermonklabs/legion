@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -115,9 +116,12 @@ type rigOptions struct {
 	model rigModel
 	// dispatch starts a scratch Dispatch that publishes its events on the rig's NATS, which every
 	// pane is told (DISPATCH_URL, DISPATCH_TOKEN_FILE). The daemon's own Dispatch stays the
-	// stand-in unless the proof points it there before it boots (cfg.DispatchURL,
-	// cfg.DispatchTokenFile).
-	dispatch bool
+	// stand-in unless the proof points it there before it boots.
+	dispatch    bool
+	dispatchEnv []string
+	project     string
+	// A second project needs its own daemon and store, but receives through the same bus.
+	shared *rig
 	// listenerBinary replaces the pinned listener when the proof tests this checkout's listener.
 	listenerBinary string
 	// listenerEnv configures the listener process for the proof.
@@ -212,11 +216,17 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	if leaveOut != "" && leaveOut != rigLeaveOutListener {
 		t.Fatalf("%s is %q: it takes %q, which leaves the listener out, or the empty value, which runs every part", rigLeaveOutEnv, leaveOut, rigLeaveOutListener)
 	}
-	grants := readRigGrants(t, os.Getenv(rigGrantsEnv))
-	grants.Listener.Publish.Deny = append(grants.Listener.Publish.Deny, opts.listenerPublishDeny...)
+	var grants rigGrants
+	if opts.shared == nil {
+		grants = readRigGrants(t, os.Getenv(rigGrantsEnv))
+		grants.Listener.Publish.Deny = append(grants.Listener.Publish.Deny, opts.listenerPublishDeny...)
+	}
 	listenerBinary, listenerRevision := opts.listenerBinary, ""
+	checkoutListener := os.Getenv("LIVE_RIG_LISTENER") == "checkout"
 	if opts.headListener {
 		listenerBinary, listenerRevision = rigHeadListener(t)
+	} else if listenerBinary == "" && checkoutListener {
+		listenerBinary = os.Getenv(testenvoy.PinnedListenerEnv)
 	} else if listenerBinary == "" {
 		listenerBinary, listenerRevision = testenvoy.PinnedBinary(t), testenvoy.PinnedRevision
 	}
@@ -228,14 +238,26 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	model := r.modelInputs(t)
 	r.choice = model.choice
 
-	r.nats = startRigNATS(t, natsBinary, grants, r.evidence)
+	if opts.shared == nil {
+		r.nats = startRigNATS(t, natsBinary, grants, r.evidence)
+	} else {
+		r.nats = opts.shared.nats
+	}
 	cfg := workflowConfig(t, r.nats.url)
+	if opts.project != "" {
+		cfg.Project = opts.project
+		cfg.Projects = map[string]config.Project{cfg.Project: {}}
+	}
 	r.liveAgentProof = liveAgentProof{liveProof: liveProof{
 		t: t, cfg: cfg, board: newLiveDispatch(t, cfg.Project), records: record.NewStore(), js: r.nats.js,
 	}, omp: omp}
 	r.cfg.DispatchURL = r.board.url
 	r.cfg.NatsDaemonNkeySeedFile = r.nats.daemonSeedFile
-	if leaveOut == rigLeaveOutListener {
+	if opts.shared != nil {
+		r.listener = opts.shared.listener
+		r.listenerURL, r.listenerToken = opts.shared.listenerURL, opts.shared.listenerToken
+		r.cfg.EnvoyTokenFile = opts.shared.cfg.EnvoyTokenFile
+	} else if leaveOut == rigLeaveOutListener {
 		// A socket that listens and is never accepted on: the front's request to it is taken by
 		// the kernel and never answered, so each call a pane or the daemon makes through the front
 		// runs out its own deadline and reads as a listener it cannot reach. A refused dial would
@@ -250,7 +272,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		r.cfg.EnvoyTokenFile = filepath.Join(t.TempDir(), "envoy-token")
 		writeProofFile(t, r.cfg.EnvoyTokenFile, r.listenerToken)
 	} else {
-		if opts.headListener || opts.listenerBinary != "" {
+		if opts.headListener || opts.listenerBinary != "" || checkoutListener {
 			// A listener of this checkout creates none of the buckets it copies.
 			r.nats.provisionCopiedBuckets()
 		}
@@ -277,18 +299,30 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		t.Fatalf("migrate the store: %v", err)
 	}
 	root := proofCheckoutRoot(t)
-	if opts.dispatch {
+	dispatchBinary := os.Getenv("LEGION_E2E_RIG_DISPATCH_BINARY")
+	if opts.shared != nil {
+		r.scratch = opts.shared.scratch
+	} else if opts.dispatch || dispatchBinary != "" {
 		// The driver runs from a temporary directory, so the checkout is named rather than found
 		// from the working directory.
 		// Scratch Dispatch publishes its outbox as Dispatch's own NATS user (dispatchURL) in every
 		// proof: a comment's mention kept for a role's first holder waits behind the issue's
 		// earlier events until the outbox has published them (mentionCopyHolder in
 		// internal/dispatch/api), so an outbox that cannot publish would hold it for good.
-		var env []string
+		env := append([]string(nil), opts.dispatchEnv...)
 		if opts.dispatchTokenFile != "" {
-			env = []string{"ENVOY_URL=" + r.front.url, "ENVOY_ACCOUNT_TOKEN_FILE=" + opts.dispatchTokenFile}
+			env = append(env, "ENVOY_URL="+r.front.url, "ENVOY_ACCOUNT_TOKEN_FILE="+opts.dispatchTokenFile)
 		}
-		r.scratch = startScratchDispatchOn(t, scratchDispatchOptions{root: root, natsURL: r.nats.dispatchURL, env: env})
+		dispatchOpts := scratchDispatchOptions{root: root, natsURL: r.nats.dispatchURL, env: env, binary: dispatchBinary}
+		if dispatchOpts.binary != "" {
+			log, err := os.OpenFile(filepath.Join(r.evidence, "dispatch.log"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+			if err != nil {
+				t.Fatalf("open scratch Dispatch log: %v", err)
+			}
+			t.Cleanup(func() { _ = log.Close() })
+			dispatchOpts.log = log
+		}
+		r.scratch = startScratchDispatchOn(t, dispatchOpts)
 	}
 
 	work := t.TempDir()
@@ -344,7 +378,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		health := r.listenerHealth()
 		if opts.headListener {
 			r.note("the listener built from checkout revision %s at %s: %v, session_max_age %v", listenerRevision, r.listenerURL, health["status"], health["session_max_age"])
-		} else if opts.listenerBinary != "" {
+		} else if opts.listenerBinary != "" || checkoutListener {
 			r.note("the listener supplied by the proof at %s: %v, session_max_age %v", r.listenerURL, health["status"], health["session_max_age"])
 		} else {
 			r.note("the listener: %s (%s) at %s: %v, session_max_age %v, its NATS user holding core.ListenerHostPermissions(%s) of %s (%s)",

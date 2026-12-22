@@ -114,6 +114,8 @@ function describe(
       return `${event.payload.change} access group ${event.payload.name}`;
     case "project.controller_changed":
       return event.payload.session === null ? "cleared the controller" : "registered a controller";
+    case "controller.feed":
+      return "";
     case "issue.created":
       return "created the issue";
     case "issue.updated":

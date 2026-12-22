@@ -184,10 +184,14 @@ Dispatch answers a delivery view with:
 An events subscription first receives `events_start` with the decimal id it starts after and
 `replay_complete`, then `event` frames with their id and event. A page that has no cursor adopts
 `events_start.since`, so the next subscription resumes without a gap. `replay_complete` is true
-when the subscription resumed from an id at or below the log's head: Dispatch replays every event
-after it, so the page refreshes only what those events change. It is false with no resume, and for
+when the subscription resumed from an id at or below the log's head: Dispatch replays the global
+events after it, so the page refreshes only what those events change. It is false with no resume, and for
 a resume above the head (a log that was reset), whose replay cannot cover the gap: then the page
-refreshes everything it holds. An agent subscription receives `agent` frames whose `event` is
+refreshes everything it holds.
+The global event stream carries original issue and priority events, not controller feed copies
+or their delivery receipts.
+
+An agent subscription receives `agent` frames whose `event` is
 `responder`, `replay`, or `frame`; their `data` is the session's JSON. Either kind may receive
 `ended` with `behind` or `dropped`; subscribe that view again at once. An events view that ends
 with no `events_start` since it was sent is one Dispatch could not start, which it ends a second

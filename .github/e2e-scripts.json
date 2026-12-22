@@ -1049,6 +1049,14 @@
       "needs": "a Legion issue pod or a host laid out as the worker image is: the pinned Oh My Pi (LEGION_OMP_PATH), bun with this repository's node_modules, the image's CodeGraph CLI at /opt/codegraph/bin/codegraph, git, and a loopback port for its model stand-in; with --tree it takes an installed @bopstack/pi-codegraph directory, and with --installed the worker image's own installed plugin tree under /opt/omp-plugins and its deployed legion profile under /home/legion/.omp/profiles/legion, which no GitHub-hosted runner carries"
     },
     {
+      "script": "controller-feeds.sh",
+      "needs": "a Linux build Job with Go, Bun, PostgreSQL with pgvector on loopback (LEGION_TEST_PG_DSN), network access for toolchain dependencies, and Oh My Pi (LEGION_OMP_PATH); negative controls build from separate copies of the source"
+    },
+    {
+      "script": "controller-inbound-rig.sh",
+      "needs": "a Linux build Job with Go, Bun, PostgreSQL with pgvector on loopback (LEGION_TEST_PG_DSN), network access for toolchain dependencies, and Oh My Pi (LEGION_OMP_PATH)"
+    },
+    {
       "script": "controller-sweep-kind.sh",
       "needs": "a throwaway kind cluster with gVisor on an amd64 Linux host, with docker, go, kubectl, curl, zstd, a tar that supports --zstd and kind, and a worker image by digest (LEGION_E2E_IMAGE)"
     },
