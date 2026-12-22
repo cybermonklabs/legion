@@ -407,14 +407,22 @@ func TestDiscoverIsOneReadForConcurrentCallers(t *testing.T) {
 func TestDiscoverOutlivesACallerThatGoesAway(t *testing.T) {
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), flowClientID, flowClientSecret)
-	issuer.DelayDiscovery(300 * time.Millisecond)
+	release := issuer.HoldDiscovery(t)
 	flow := NewCodeFlow(issuer.URL(), flowClientID, flowClientSecret, "", WithWaitArm(testwait.BoundArm(t)))
-	impatient, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	impatient, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	if err := flow.Discover(impatient); !errors.Is(err, ErrIssuerUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Discover on a context that ends mid-read: err = %v, want ErrIssuerUnavailable from the context's deadline", err)
+	first := make(chan error, 1)
+	go func() { first <- flow.Discover(impatient) }()
+	testwait.Until(t, "the issuer to receive the held discovery request", func() (int, bool) {
+		got := issuer.DiscoveryRequests()
+		return got, got > 0
+	})
+	cancel()
+	if err := testwait.Receive(t, "the cancelled caller to return before release", first); !errors.Is(err, ErrIssuerUnavailable) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("Discover on a context cancelled mid-read: err = %v, want ErrIssuerUnavailable from cancellation", err)
 	}
-	if err := flow.Discover(context.Background()); err != nil {
+	release()
+	if err := flow.Discover(testwait.Context(t)); err != nil {
 		t.Fatalf("Discover after the impatient caller left: %v", err)
 	}
 	if got := issuer.DiscoveryRequests(); got != 1 {
