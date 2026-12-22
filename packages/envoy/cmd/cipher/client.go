@@ -595,8 +595,7 @@ type AirlockRelease struct {
 	// one after another, all of which the trust bundle takes. The proxy signs a certificate for
 	// each host it carries a request to.
 	CACertificate string `json:"ca_certificate"`
-	// The password every proxy connection authenticates with: one of this grant's own
-	// placeholders, the first (name, slot) pair in sorted order.
+	// Send this in the proxy URL, not as the value of a held name.
 	ProxyPassword string `json:"proxy_password"`
 	// Each name the airlock holds back, by the name the command knows it as.
 	Names map[string]AirlockName `json:"names"`
