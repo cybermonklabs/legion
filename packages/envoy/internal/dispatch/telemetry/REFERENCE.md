@@ -1620,7 +1620,7 @@ A parameterized view (`issues`, `since`, `until`) over the stored rows, so as fa
 
 Migration `20261222063651_versions_prompts_blockers` makes the views below: each version of an issue's spec and plan, each prompt the daemon delivered to a worker, each worker session's idle releases and the release whose instructions it loaded, each daemon release's window of launches, and the hours issues waited on each blocker (INFRA-979 R7's plan and spec versions, prompts, idle releases and loaded release; LINUX-2194 R26's waits on another issue).
 
-The per-issue views (`document_versions`, `document_versions_by_issue`, `prompts`, `prompts_by_session`, `session_releases`, `issue_blocker_waits`) are plain views, live at each read, as the timeline's are: name the issues in the query's `WHERE` by `project` and `issue_key`, and ClickHouse moves that filter into the table each reads (`events.issue_facts`, `events.legion_worker_events`) by its sort key; `release_windows` takes a filter on `project` the same way. `issue_blocker_waits_summary` is a parameterized view (`issues`, `since`, `until`) over the blockers' waits, with `issues` a `LIKE` pattern over the blockers' keys as the timeline's window views take it.
+The per-issue views of versions, prompts and sessions (`document_versions`, `document_versions_by_issue`, `prompts`, `prompts_by_session`, `session_releases`) are plain views, live at each read, as the timeline's are: name the issues in the query's `WHERE` by `project` and `issue_key`, and ClickHouse moves that filter into the table each reads (`events.issue_facts`, `events.legion_worker_events`) by its sort key. The blockers' waits (`issue_blocker_waits`, which read a second issue's life for each blocker) and the window views (`release_windows`, `issue_blocker_waits_summary`) are parameterized views: `issues` is a `LIKE` pattern over issue keys whose project is its prefix before the first `-` (`'ACME-%'`, or one issue's key; a pattern with no `-` is refused), and every read of theirs is bounded by the sort key of the table it reads, so the events of other projects add nothing to what they read.
 
 The document versions read five columns this migration adds to `events.issue_facts` (`artifact_id`, `artifact_name`, `artifact_role`, `version_number`, `version_authors`), each computed by its `DEFAULT` from the event's payload. A row stored before the migration holds them empty, so on a store whose `events.issue_facts` held rows before it, an agent runs these once; each writes the events again under their key and version, which ClickHouse keeps in place of the stored rows, and marks each issue it reaches as changed, so the next refreshes store those issues again:
 
@@ -1729,21 +1729,21 @@ Each worker session of an issue that the worker lane names in a `launch`, a `rel
 
 ### events.release_windows
 
-Each daemon release of a project with a worker that loaded it (INFRA-979 t-rollout-measures), from `events.session_releases`: the first and last fresh launch under it, and the sessions that loaded it, fresh and resumed. A release that launched no session fresh has no row: a session resumed under it loaded its fresh launch's release.
+A parameterized view (`issues`, `since`, `until`): each daemon release of one project's workers in the window (INFRA-979 t-rollout-measures), from `events.session_releases` of the issues `issues` matches. A session counts when its first launch falls in the window, `since` included; of those, the first and last fresh launch under the release, the fresh launches, and the sessions that loaded it, fresh and resumed. A release with no fresh launch in the window has no row: a session resumed under a release loaded its fresh launch's release, and a release whose fresh launches fall before the window was not launched in it.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `project` | `LowCardinality(String)` | The project. |
 | `release` | `String` | The daemon release. |
-| `first_launch_at` | `DateTime64(3, 'UTC')` | Its first fresh launch. |
-| `last_launch_at` | `DateTime64(3, 'UTC')` | Its last fresh launch. |
-| `fresh_launches` | `UInt64` | The sessions launched fresh under it. |
-| `sessions` | `UInt64` | The sessions that loaded it, fresh and resumed. |
+| `first_launch_at` | `DateTime64(3, 'UTC')` | Its first fresh launch in the window. |
+| `last_launch_at` | `DateTime64(3, 'UTC')` | Its last fresh launch in the window. |
+| `fresh_launches` | `UInt64` | The sessions launched fresh under it in the window. |
+| `sessions` | `UInt64` | The sessions launched in the window that loaded it, fresh and resumed. |
 | `sessions_by_role` | `Map(String, UInt64)` | Those sessions by role. |
 
 ### events.issue_blocker_waits
 
-Each stretch an issue waited on another issue (LINUX-2194 R26), from `events.issue_lives`: the issue (the waiter) waits on a blocker while the blocker is in its `blocked_by` set, the waiter is not done and the blocker is not done. A blocker the store holds no issue event of is never done (`blocker_known` 0). A moment counts once for each blocker in the set, so a waiter's hours on two blockers at once count under each. A stretch that runs now runs to the read. The filter on `project` and `issue_key` names the waiters; a read by `blocker_key` reads every issue's life, so read a blocker's waits by `issue_blocker_waits_summary`.
+A parameterized view (`issues`): each stretch an issue `issues` matches waited on another issue, of any project (LINUX-2194 R26), from `events.issue_lives`: the issue (the waiter) waits on a blocker while the blocker is in its `blocked_by` set, the waiter is not done and the blocker is not done. A blocker the store holds no issue event of is never done (`blocker_known` 0). A moment counts once for each blocker in the set, so a waiter's hours on two blockers at once count under each. A stretch that runs now runs to the read. Each read is bounded by the sort key of `events.issue_facts`: the waiters' lives and the blockers their `blocked_by` sets name by the pattern, and the blockers' own lives by those blockers' keys.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -1759,13 +1759,13 @@ Each stretch an issue waited on another issue (LINUX-2194 R26), from `events.iss
 
 ### events.issue_blocker_waits_summary
 
-A parameterized view (`issues`, `since`, `until`): the hours other issues waited on each blocker of one project in the window (LINUX-2194 R26, the blockers' waiter-hour totals), from `events.issue_blocker_waits`, each stretch clipped to the window and an open one run to the read. `issues` is a `LIKE` pattern over the blockers' keys whose project is its prefix before the first `-` (`'ACME-%'`, or one blocker's key; a pattern with no `-` is refused), and `since` and `until` bound the window, `since` included. The waiters are read by key: the issues whose `blocked_by` ever named a matching blocker, of any project.
+A parameterized view (`issues`, `since`, `until`): the hours one project's issues waited on each blocker, of any project, in the window (LINUX-2194 R26, the blockers' waiter-hour totals), from `events.issue_blocker_waits` of the issues `issues` matches, each stretch clipped to the window and an open one run to the read; `since` and `until` bound the window, `since` included. A blocker's hours from the issues of another project are in that project's read. One blocker's total is its row: `WHERE blocker_key = 'ACME-7'`.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `blocker_project` | `String` | The blocker's project. |
 | `blocker_key` | `String` | The blocker. |
-| `waiters` | `UInt64` | The issues that waited on it inside the window. |
+| `waiters` | `UInt64` | The issues `issues` matches that waited on it inside the window. |
 | `waiter_hours` | `Float64` | Their hours waiting on it inside the window. |
 | `waiting_now` | `UInt64` | Of those, the ones still waiting on it at the read. |
 
@@ -1858,7 +1858,7 @@ A parameterized view (`issues`, `since`, `until`): the hours other issues waited
 
 ### events.release_windows_public
 
-`events.release_windows`' rows of projects marked public.
+`events.release_windows` (`issues`, `since`, `until`) for a project marked public; no row for any other.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -1872,7 +1872,7 @@ A parameterized view (`issues`, `since`, `until`): the hours other issues waited
 
 ### events.issue_blocker_waits_public
 
-`events.issue_blocker_waits`' rows whose waiter's project and blocker's project are both marked public.
+`events.issue_blocker_waits` (`issues`): the rows whose waiter's project and blocker's project are both marked public.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -1888,7 +1888,7 @@ A parameterized view (`issues`, `since`, `until`): the hours other issues waited
 
 ### events.issue_blocker_waits_summary_public
 
-`events.issue_blocker_waits_summary` (`issues`, `since`, `until`) over `events.issue_blocker_waits_public` alone, so no wait of an issue of a project not marked public counts, for a blocker of a project marked public; no row for any other.
+`events.issue_blocker_waits_summary` (`issues`, `since`, `until`) over `events.issue_blocker_waits_public` alone, so only the waits of a public project's issues on a public project's blocker count; no row for any other blocker.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -2057,10 +2057,14 @@ WHERE s.project = 'ACME' AND s.issue_key = 'ACME-12'
 ORDER BY s.launched_at
 ```
 
-The blockers whose waiters waited longest last week:
+The blockers a project's issues waited on longest last week, and each release of its workers that week:
 
 ```sql
 SELECT blocker_key, waiters, round(waiter_hours, 1) AS waiter_hours, waiting_now
 FROM events.issue_blocker_waits_summary(issues = 'ACME-%', since = now64(3) - INTERVAL 7 DAY, until = now64(3))
-ORDER BY waiter_hours DESC
+ORDER BY waiter_hours DESC;
+
+SELECT release, first_launch_at, last_launch_at, fresh_launches, sessions_by_role
+FROM events.release_windows(issues = 'ACME-%', since = now64(3) - INTERVAL 7 DAY, until = now64(3))
+ORDER BY first_launch_at
 ```
