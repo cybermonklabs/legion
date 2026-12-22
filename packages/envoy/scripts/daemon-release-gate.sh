@@ -53,11 +53,10 @@
 # a Git LFS pointer and a submodule among it, since the archive holds none of their code; so a
 # missing pin never reads as a hub that is gone. A stack pin that is no plain image reference is
 # UNKNOWN and never read. It also judges, under the key envoy-infra, the envoy-infra plugin
-# envoy-cluster/Pulumi.yaml pins (`packages: envoy-infra: envoy-infra@<version>`, as `pulumi
-# package add` writes it), whose commands the writer hold's operator runs, by the commit of its
-# release tag envoy-infra-v<version>, as a client's version is judged; legacy-subjects-gate.sh's
-# fact (a3) maps the operator's entry to it. A Pulumi.yaml that pins none, or a version no release
-# tag names, is UNKNOWN by name.
+# envoy-cluster/Pulumi.yaml pins (`packages: envoy-infra: envoy-infra@<version>`), whose commands
+# the writer hold's operator runs, by the commit of its release tag envoy-infra-v<version>, as a
+# client's version is judged; legacy-subjects-gate.sh's fact (a3) maps the operator's entry to it.
+# A Pulumi.yaml that pins none, or a version no release tag names, is UNKNOWN by name.
 #
 # With --clients it reads the clients that deliver to a session, each of which must carry the
 # client follow filter of <commit>, since an older one passes a frame in a form it does not match in

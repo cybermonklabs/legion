@@ -620,8 +620,8 @@ listener_stacks() {
 }
 
 # envoy_infra_pin <version> [<commit>]: envoy-cluster/Pulumi.yaml declaring its project and pinning
-# the envoy-infra plugin at <version>, as `pulumi package add envoy-infra@<version>` writes it, and
-# given <commit>, the release tag envoy-infra-v<version> naming it.
+# the envoy-infra plugin at <version>, and given <commit>, the release tag envoy-infra-v<version>
+# naming it.
 envoy_infra_pin() {
   printf 'name: %s\nruntime: go\npackages:\n  envoy-infra: envoy-infra@%s\n' "$cluster_project" "$1" >"${case_root}/files/envoy-cluster/Pulumi.yaml"
   [ -z "${2:-}" ] || tag "envoy-infra-v$1" "$2"

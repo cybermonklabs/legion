@@ -60,8 +60,12 @@
 #     $TMPDIR/airlock-mutants/original under the 30m baseline deadline and the patched one on
 #     $TMPDIR/airlock-mutants/copy, and the run exits 0; one its named test does not catch is FAIL and
 #     the run exits 1;
-#   - a header with no `# package:` line, a package that names no test, or two patches of one name
+#   - a header with no `# package:` line, a package that names no test, a line of another form (a
+#     misspelt `# must fail:`, or a first line that names another patch) or two patches of one name
 #     is refused before anything runs, and the run exits 2, as for an invalid baseline deadline;
+#   - a run while another process holds $TMPDIR/airlock-mutants.lock exits 2 naming that lock,
+#     before it builds or runs anything, and leaves the trees under $TMPDIR/airlock-mutants as they
+#     were;
 #   - a mutant naming tests of two packages is caught only when both fail, and a package under
 #     ./infra/ is built from the copy's infra module;
 #   - a subtest of one level and of two levels is run by its anchored levels and its indented
@@ -196,7 +200,6 @@ nats_mutant() { # <registered directory> <name> <header line>...; its diff on st
 	{
 		printf '# %s: a fixture nats mutant.\n' "$2"
 		printf '%s\n' "${@:3}"
-		echo
 		cat
 	} >"$envoy/$1/testdata/mutants/$2.patch"
 }
@@ -208,6 +211,13 @@ nats_diff natsgrant/fixture.go '// TestNatsGrant=pass' '// TestNatsGrant=fail' |
 	nats_mutant natsgrant nats-fixture-no-package '# must fail: TestNatsGrant'
 nats_diff natsgrant/fixture.go '// TestNatsGrant=pass' '// TestNatsGrant=fail' |
 	nats_mutant natsgrant nats-fixture-package-without-test '# package: ./natsgrant/'
+nats_diff natsgrant/fixture.go '// TestNatsGrant=pass' '// TestNatsGrant=fail' |
+	nats_mutant natsgrant nats-fixture-misspelt-line '# package: ./natsgrant/' '# must fail: TestNatsGrant' \
+		'# must-fail: TestNatsHole'
+{
+	printf '%s\n' '# nats-fixture-caught: the title of another patch.' '# package: ./natsgrant/' '# must fail: TestNatsGrant'
+	nats_diff natsgrant/fixture.go '// TestNatsGrant=pass' '// TestNatsGrant=fail'
+} >"$envoy/natsgrant/testdata/mutants/nats-fixture-other-title.patch"
 for dir in natsgrant infra/routes; do
 	nats_diff natsgrant/fixture.go '// TestNatsGrant=pass' '// TestNatsGrant=fail' |
 		nats_mutant "$dir" nats-fixture-twice '# package: ./natsgrant/' '# must fail: TestNatsGrant'
@@ -596,6 +606,32 @@ check "two nats-* patches of one name are refused" 2 "airlock-mutants: two patch
 
 out="$(AIRLOCK_MUTANT_BASELINE_TIMEOUT=soon run "" nats-fixture-caught)"
 check "an invalid baseline deadline exits 2" 2 "invalid AIRLOCK_MUTANT_BASELINE_TIMEOUT soon" "$out" $?
+
+out="$(run "" nats-fixture-misspelt-line)"
+check "a nats-* mutant whose header holds a line of another form is refused" 2 \
+	"airlock-mutants: nats-fixture-misspelt-line: invalid header line '# must-fail: TestNatsHole'" "$out" $?
+
+out="$(run "" nats-fixture-other-title)"
+check "a nats-* mutant whose first line names another patch is refused" 2 \
+	"airlock-mutants: nats-fixture-other-title: invalid header line '# nats-fixture-caught: the title of another patch.'" "$out" $?
+
+: >"$FIXTURE_BUILDS"
+: >"$FIXTURE_NATS_RUNS"
+mkdir -p "$work/airlock-mutants/original"
+: >"$work/airlock-mutants/original/held"
+exec {held}>"$work/airlock-mutants.lock"
+flock -n "$held"
+out="$(run "" nats-fixture-caught)"
+status=$?
+exec {held}>&-
+check "a nats-* run while another holds the lock exits 2, naming the lock" 2 \
+	"airlock-mutants: another run holds $work/airlock-mutants.lock" "$out" $status
+check_log "a nats-* run while another holds the lock builds nothing" "$FIXTURE_BUILDS" ""
+check_log "a nats-* run while another holds the lock runs no test" "$FIXTURE_NATS_RUNS" ""
+kept=0
+[[ -e "$work/airlock-mutants/original/held" ]] || kept=1
+check "a nats-* run while another holds the lock leaves the trees of the run that holds it" 0 "" "" $kept
+rm -rf -- "$work/airlock-mutants"
 
 : >"$FIXTURE_BUILDS"
 out="$(run "" nats-fixture-two-packages)"

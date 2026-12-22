@@ -28,7 +28,6 @@ NATS_MUTANT_PACKAGES=(
 	infra/gcp
 	infra/barrierread
 	infra/routes
-	scripts
 )
 
 # check_patches checks every mutant patch under <tree>, prints a FAIL: line for each that does not

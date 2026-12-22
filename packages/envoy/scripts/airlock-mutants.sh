@@ -65,9 +65,11 @@
 #     ./infra/core/), each followed by one `# must fail: <Test>` line per test of that package. A
 #     test may be a subtest, Test<Name>/<row> or Test<Name>/<group>/<row>, each level only letters,
 #     digits, _ and -, so -test.run takes its levels as written, each anchored; its verdict is the
-#     `--- FAIL: <full name>` line at any indent. A header that names no package, a package that
-#     names no test, a name two patches share or a line of another form is refused before
-#     anything runs, and the run exits 2. The mutant is caught only when every named test fails.
+#     `--- FAIL: <full name>` line at any indent. Every line of the header, the lines before the
+#     unified diff, is one of those, but the first, which may be `# <name>: <the defect>`. A header
+#     that names no package, a package that names no test, a name two patches share or a line of
+#     another form is refused before anything runs, and the run exits 2. The mutant is caught only
+#     when every named test fails.
 #     Each named test first runs on the original, one unpatched copy of packages/envoy per run of
 #     this script at the fixed path $TMPDIR/airlock-mutants/original, so Go's build cache, keyed by
 #     a package's directory, serves its compiles from one run to the next. There each (package,
@@ -87,7 +89,10 @@
 #     binary, whose live tests start calloutd, the script builds calloutd from that same tree into
 #     <tree>/.test-bin/calloutd, outside the test's deadline, and gives each of its test runs
 #     cmdtest's ENVOY_TEST_BINARIES manifest naming it, with TEST_SRCDIR at the tree, so no test
-#     builds a command itself and none starts a calloutd built from another tree.
+#     builds a command itself and none starts a calloutd built from another tree. Two runs would
+#     share those two trees, and each one's exit removes them, so a run with a NATS mutant holds
+#     $TMPDIR/airlock-mutants.lock from before its first build to its exit; while another process
+#     holds it, the run exits 2 naming it, having built and removed nothing.
 #
 # A mutant nothing catches is a hole in the tests or in the proofs, and this script fails on
 # it. The patches are never applied to this repository: every one is applied inside the copy,
@@ -100,12 +105,12 @@
 #
 # Needs go, GNU patch or git (the patches are plain unified diffs, and `git apply -p1` applies
 # them where patch is not installed), coreutils timeout for the proxy, policy, requests and NATS
-# mutants, diff for the NATS mutants, and, for the model mutants, lake from the Lean toolchain this
-# environment names (ELAN_HOME and PATH are taken as they are); a missing tool exits 2. The Go
-# mutants need the built model, and the proxy, policy, requests and NATS mutants need none. One
-# PASS:, FAIL:, UNKNOWN: or SKIPPED: line per mutant, beside the NATS mutants' BASELINE: and
-# DEADLINE: lines; the exit is 1 when any mutant was not caught, else 3 when any was not run
-# (UNKNOWN), else 0.
+# mutants, diff and flock for the NATS mutants, and, for the model mutants, lake from the Lean
+# toolchain this environment names (ELAN_HOME and PATH are taken as they are); a missing tool
+# exits 2. The Go mutants need the built model, and the proxy, policy, requests and NATS mutants
+# need none. One PASS:, FAIL:, UNKNOWN: or SKIPPED: line per mutant, beside the NATS mutants'
+# BASELINE: and DEADLINE: lines; the exit is 1 when any mutant was not caught, else 3 when any was
+# not run (UNKNOWN), else 0.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -118,8 +123,8 @@ POLICY_MUTANT_DIR="$ENVOY_DIR/internal/cipher/policy/testdata/mutants"
 REQUESTS_MUTANT_DIR="$ENVOY_DIR/internal/cipher/requests/testdata/mutants"
 MODEL="$AIRLOCK_PKG_DIR/lean/.lake/build/bin/airlock-model"
 # The packages, each a directory of packages/envoy, whose testdata/mutants hold the nats-*.patch
-# mutants. airlock-mutants-apply.test.sh holds the same list, and its Bazel data holds each one's
-# all_files.
+# mutants. airlock-mutants-apply.test.sh holds the same list, and its Bazel data holds the all_files
+# of each package that holds a patch or a file one changes.
 NATS_MUTANT_PACKAGES=(
 	natsgrant
 	natslayout
@@ -132,7 +137,6 @@ NATS_MUTANT_PACKAGES=(
 	infra/gcp
 	infra/barrierread
 	infra/routes
-	scripts
 )
 # A NATS mutant's two trees sit at fixed paths, so every build of one package reads the same
 # directory and Go's build cache serves it from one mutant, and one run, to the next.
@@ -171,11 +175,14 @@ line in a policy-*.patch or requests-*.patch. The PASS line says which runs caug
 
 A nats-*.patch lives in the testdata/mutants of natsgrant, natslayout, natslayout/reviewed,
 natslayout/verify, natscensus, internal/cipher/natscallout, internal/bus, infra/core, infra/gcp,
-infra/barrierread, infra/routes or scripts. Its header names each package whose tests must fail,
+infra/barrierread or infra/routes. Its header names each package whose tests must fail,
 `# package: ./<dir>/` (a directory of packages/envoy, such as ./natsgrant/ or ./infra/core/),
 each followed by its `# must fail: <Test>` lines; a test may be a subtest, Test<Name>/<row> or
-Test<Name>/<group>/<row>, each level of letters, digits, _ and -. A header of another form exits
-2. Each named test runs once per run on an unpatched copy at $TMPDIR/airlock-mutants/original,
+Test<Name>/<group>/<row>, each level of letters, digits, _ and -. Every other line of the header
+but its first, which may be `# <name>: <the defect>`, is refused, as is a header of another form,
+and the run exits 2. A run with a nats-*.patch holds $TMPDIR/airlock-mutants.lock from before its
+first build to its exit, and exits 2 naming it, having built nothing, while another process holds
+it. Each named test runs once per run on an unpatched copy at $TMPDIR/airlock-mutants/original,
 under AIRLOCK_MUTANT_BASELINE_TIMEOUT (whole seconds or minutes above 30s, 30m by default), and a
 pass prints `BASELINE: <package> <test> <seconds>`; a baseline that does not pass leaves the
 mutant UNKNOWN. The patched copy, at $TMPDIR/airlock-mutants/copy, runs each named test under
@@ -199,8 +206,9 @@ No patch is ever applied to this repository. It prints one PASS:, FAIL:, UNKNOWN
 line per mutant and a summary naming each mutant that was not run. It exits 1 when a mutant
 was not caught, else 3 when a mutant was not run or when no mutant ran at all, else 0. It exits
 2 for an AIRLOCK_MUTANT_RUN_TIMEOUT or AIRLOCK_MUTANT_BASELINE_TIMEOUT it does not take, a
-nats-*.patch header it refuses, or a missing tool (go, both patch and git, timeout for the proxy,
-policy, requests and NATS mutants, diff for the NATS mutants, lake for the model mutants).
+nats-*.patch header it refuses, the lock above held by another process, or a missing tool (go,
+both patch and git, timeout for the proxy, policy, requests and NATS mutants, diff and flock for
+the NATS mutants, lake for the model mutants).
 EOF
 }
 
@@ -339,8 +347,9 @@ fi
 # "<package> <test>" line each in the header's order, or says on stderr what is wrong with the
 # header and answers 1. Only the lines before the unified diff are the header.
 nats_plan() {
-	local name="$1" patch_file="$2" line value package="" packages=" " tests=0
+	local name="$1" patch_file="$2" line value package="" packages=" " tests=0 number=0
 	while IFS= read -r line; do
+		number=$((number + 1))
 		case "$line" in
 		'--- '*) break ;;
 		'# package:'*)
@@ -379,6 +388,12 @@ nats_plan() {
 			fi
 			echo "$package $value"
 			tests=$((tests + 1))
+			;;
+		*)
+			if [[ $number -ne 1 || "$line" != "# $name: "?* ]]; then
+				echo "airlock-mutants: $name: invalid header line '$line': each line of a header is '# package: ./<dir>/' or '# must fail: <Test>', but its first, which may be '# $name: <the defect>'" >&2
+				return 1
+			fi
 			;;
 		esac
 	done <"$patch_file"
@@ -437,6 +452,19 @@ fi
 if [[ "$needs_trees" == true ]] && ! command -v diff >/dev/null 2>&1; then
 	echo "airlock-mutants: diff is not on PATH, so no NATS mutant's copy can be held to the unpatched tree" >&2
 	exit 2
+fi
+if [[ "$needs_trees" == true ]] && ! command -v flock >/dev/null 2>&1; then
+	echo "airlock-mutants: flock is not on PATH, so no NATS mutant's trees can be held against another run" >&2
+	exit 2
+fi
+# Two runs would share the trees under NATS_DIR, and the EXIT trap below removes them, so the lock
+# is taken before that trap is set: a run refused here leaves the other run's trees as they are.
+if [[ "$needs_trees" == true ]]; then
+	exec {nats_lock}>"$NATS_DIR.lock"
+	if ! flock -n "$nats_lock"; then
+		echo "airlock-mutants: another run holds $NATS_DIR.lock, the lock on the NATS mutants' trees under $NATS_DIR; this run built nothing and removed nothing" >&2
+		exit 2
+	fi
 fi
 
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/airlock-mutants.XXXXXX")"

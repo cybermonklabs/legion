@@ -1360,8 +1360,8 @@ run gives a verdict, so the catch would rest on the HTTP/1.1 run of the first na
 A `nats-*.patch` is a NATS mutant. It lives in the `testdata/mutants` of one of the packages the
 script's `NATS_MUTANT_PACKAGES` names: `natsgrant`, `natslayout`, `natslayout/reviewed`,
 `natslayout/verify`, `natscensus`, `internal/cipher/natscallout`, `internal/bus`, `infra/core`,
-`infra/gcp`, `infra/barrierread`, `infra/routes` and `scripts`. Its header names each package
-whose tests must fail, each followed by its tests:
+`infra/gcp`, `infra/barrierread` and `infra/routes`. Its header names each package whose tests
+must fail, each followed by its tests:
 
 ```text
 # nats-<defect>: what the patch breaks, and why each named test sees it.
@@ -1375,8 +1375,10 @@ whose tests must fail, each followed by its tests:
 A package is a directory of `packages/envoy`, written `./<dir>/`. A test may be a subtest, of
 one level or more, each level only letters, digits, `_` and `-`; the script runs it with each
 level anchored (`-test.run '^TestTheGrantTable$/^held$/^narrow$'`) and reads the `--- FAIL:` line
-of its full name at any indent. A header that names no package, a package that names no test, a
-name two patches share or a line of another form is refused, and the run exits 2.
+of its full name at any indent. Every line of the header, the lines before the unified diff, is a
+`# package:` or `# must fail:` line, but the first, which may be the patch's own
+`# <name>: <the defect>`. A header that names no package, a package that names no test, a name
+two patches share or a line of another form is refused, and the run exits 2.
 
 The mutant is caught only when every named test fails. Each named test first runs on the
 original, one unpatched copy of `packages/envoy` per run of the script at
@@ -1394,7 +1396,10 @@ and runs each named test under twice its baseline plus testwait's 30 s, or under
 a hole and fails the run; one that gives no verdict, or a package or `calloutd` that does not
 build, leaves the mutant `UNKNOWN:`, never caught. The script then reverses the patch with the
 tool that applied it, and a copy that is not the original again fails the mutant, whatever its
-tests said.
+tests said. Two runs would share those two copies, and each run's exit removes them, so a run
+with a `nats-*` mutant holds `$TMPDIR/airlock-mutants.lock` from before its first build to its
+exit; while another process holds it, the run exits 2 naming the lock, having built and removed
+nothing.
 
 A package under `./infra/` is built from the copy's `packages/envoy/infra` module with
 `GOWORK=off`, whose `replace` of the envoy module names the copy's own `packages/envoy`. Before
@@ -1417,10 +1422,12 @@ With no name it runs every mutant; a name is a patch's file name with or without
 NATS mutant's `BASELINE:` and `DEADLINE:` lines. It
 exits 1 when any was not caught, else 3 when any was not run or none ran, else 0, and 2 when a
 tool it needs is missing (`go`, GNU `patch` or `git`, coreutils `timeout` for the `proxy-*`,
-`policy-*`, `requests-*` and `nats-*` mutants, `diff` for the `nats-*` mutants, and `lake` for the
-model mutants), when `AIRLOCK_MUTANT_RUN_TIMEOUT` or `AIRLOCK_MUTANT_BASELINE_TIMEOUT` is not a
-deadline it takes, or when it refuses a `nats-*.patch` header. `airlock-check.sh k15` runs it on its ten
-`go-*` and `lean-*` mutants, which need no database. No patch ever touches this repository.
+`policy-*`, `requests-*` and `nats-*` mutants, `diff` and `flock` for the `nats-*` mutants, and
+`lake` for the model mutants), when `AIRLOCK_MUTANT_RUN_TIMEOUT` or
+`AIRLOCK_MUTANT_BASELINE_TIMEOUT` is not a deadline it takes, when it refuses a `nats-*.patch`
+header, or when another process holds the lock of the `nats-*` mutants. `airlock-check.sh k15`
+runs it on its ten `go-*` and `lean-*` mutants, which need no database. No patch ever touches
+this repository.
 
 `bash packages/envoy/scripts/airlock-mutants-apply.test.sh` checks that every mutant patch of
 those four directories and of the `NATS_MUTANT_PACKAGES` packages still applies to the tree
@@ -1429,9 +1436,10 @@ leave the patch stale unseen. In a `NATS_MUTANT_PACKAGES` package's `testdata/mu
 file but `.keep` must be a `nats-*.patch`, since the runner finds no other there. It holds its
 check to a fixture tree first. It needs
 no database, model or Lean, and the `test-x86_64` legs run it as `airlock_mutants_apply_test`,
-whose data holds each of those packages' `all_files` and those of `cmd/listener` and
-`internal/contracts`, whose files the source-scan patches mutate. It exits 0 when every patch applies, 1
-naming each one that does not or is refused, and 3 when it found no patch.
+whose data holds the `all_files` of each package that holds a patch, or a file a patch changes or
+adds (a `+++ b/` path of a patch): `git apply --check` reads each file a patch changes, and
+refuses a file it adds that is already there. It exits 0 when every patch applies, 1 naming each
+one that does not or is refused, and 3 when it found no patch.
 
 ## listener-deploy-probe.sh
 
@@ -1623,12 +1631,12 @@ reads as a hub that is gone. A stack pin that is no plain image reference prints
 never read.
 
 `--listeners` also judges, under the key `envoy-infra`, the envoy-infra plugin
-`envoy-cluster/Pulumi.yaml` pins in its packages (`envoy-infra: envoy-infra@<version>`, as `pulumi
-package add` writes it): the writer hold's operator runs that plugin's commands, and its held grant
-publishes the stream barriers, so (a3) maps the operator's entry to this key. The version is judged
-as a client's is, by the commit its release tag `envoy-infra-v<version>` names in
-cybermonklabs/legion, compared with `<commit>`; a `Pulumi.yaml` it cannot read, one that pins no
-envoy-infra plugin, a pin of another source and a version no release tag names print `UNKNOWN`.
+`envoy-cluster/Pulumi.yaml` pins in its packages (`envoy-infra: envoy-infra@<version>`): the writer
+hold's operator runs that plugin's commands, and its held grant publishes the stream barriers, so
+(a3) maps the operator's entry to this key. The version is judged as a client's is, by the commit
+its release tag `envoy-infra-v<version>` names in cybermonklabs/legion, compared with `<commit>`;
+a `Pulumi.yaml` it cannot read, one that pins no envoy-infra plugin, a pin of another source and a
+version no release tag names print `UNKNOWN`.
 
 With `--clients` it reads the clients that deliver to a session, each of which must carry the
 client follow filter of `<commit>`, since an older one passes a frame in a form it does not match
