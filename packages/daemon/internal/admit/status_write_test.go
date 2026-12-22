@@ -45,7 +45,9 @@ const (
 // another tree's agent, or one outside Legion that took the issue for its own — cannot end or park
 // the tree either: the daemon re-asserts its status, and the tree's architect is told who wrote what.
 // The tree's own architect is a session of the tree too. A root leaves the workflow only by the
-// architect's sign-off or close_root, so its done or backlog on its own root is set back as well.
+// architect's sign-off or close_root, so its done or icebox on its own root is set back as well.
+// A backlog leaves nothing here: Dispatch takes it from a person or the controller alone, and it
+// stops the tree in the workflow (R36), which the backlog stop's own tests hold.
 func TestWhoseStatusWriteTakesARunningRootOutOfTheWorkflow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -56,13 +58,11 @@ func TestWhoseStatusWriteTakesARunningRootOutOfTheWorkflow(t *testing.T) {
 	}{
 		{name: "the tree's implementer closes it", actor: "ses-impl", status: "done", outcome: setBack},
 		{name: "the tree's architect closes it", actor: "ses-arch", status: "done", outcome: setBack},
-		{name: "the tree's architect moves it to backlog", actor: "ses-arch", status: "backlog", outcome: setBack},
+		{name: "the tree's architect ices it", actor: "ses-arch", status: "icebox", outcome: setBack},
 		{name: "another tree's session closes it", actor: "ses-other", status: "done", outcome: setBackAndTold},
 		{name: "a session outside Legion closes it", actor: "ses-outsider", status: "done", outcome: setBackAndTold},
-		{name: "a session outside Legion parks it", actor: "ses-outsider", status: "backlog", outcome: setBackAndTold},
 		{name: "a session outside Legion ices it", actor: "ses-outsider", status: "icebox", outcome: setBackAndTold},
 		{name: "a person closes it", actor: "", status: "done", outcome: takesTheTreeOut},
-		{name: "a person parks it", actor: "", status: "backlog", outcome: takesTheTreeOut},
 		{name: "a person ices it", actor: "", status: "icebox", outcome: takesTheTreeOut},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
