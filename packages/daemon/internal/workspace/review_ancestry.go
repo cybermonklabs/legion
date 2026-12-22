@@ -2,11 +2,13 @@ package workspace
 
 import (
 	"bytes"
+	"container/heap"
 	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
@@ -86,9 +88,46 @@ func (store *reviewObjectStore) bestCommonAncestors(ctx context.Context, left, r
 	return best, nil
 }
 
-// The best ancestors are reachable from each tip without passing through a different common
-// ancestor. Walk from both tips and stop at every common ancestor rather than sorting history
-// by committer date. An already visited commit can receive a mark by another path later.
+type reviewCommit struct {
+	parents []string
+	date    uint64
+}
+
+type reviewPaintEntry struct {
+	id    string
+	date  uint64
+	order int
+	marks uint8
+}
+
+func (entry *reviewPaintEntry) before(other *reviewPaintEntry) bool {
+	if entry.date != other.date {
+		return entry.date > other.date
+	}
+	return entry.order < other.order
+}
+
+type reviewPaintQueue []*reviewPaintEntry
+
+func (q reviewPaintQueue) Len() int           { return len(q) }
+func (q reviewPaintQueue) Less(i, j int) bool { return q[i].before(q[j]) }
+func (q reviewPaintQueue) Swap(i, j int)      { q[i], q[j] = q[j], q[i] }
+func (q *reviewPaintQueue) Push(entry any) {
+	*q = append(*q, entry.(*reviewPaintEntry))
+}
+func (q *reviewPaintQueue) Pop() any {
+	last := len(*q) - 1
+	entry := (*q)[last]
+	(*q)[last] = nil
+	*q = (*q)[:last]
+	return entry
+}
+
+// commonAncestors paints both tips down to common ancestors. Both sides take
+// breadth-first steps until they meet, so a backdated tip can reach the first
+// common ancestor before the other side reads behind it. Then, as in Git's
+// paint_down_to_common, the walk gives newer work priority until only stale
+// work remains. Dates order the walk but only verified parent edges can prune it.
 func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right string) ([]string, error) {
 	if !reviewround.IsHead(left) || !reviewround.IsHead(right) {
 		return nil, fmt.Errorf("review needs full commit IDs, got %q and %q", left, right)
@@ -103,179 +142,222 @@ func (store *reviewObjectStore) commonAncestors(ctx context.Context, left, right
 	if err := store.readReviewParents(ctx, unread); err != nil {
 		return nil, err
 	}
+	l, r := store.commits[left], store.commits[right]
 	switch {
-	case left == right || slices.Contains(store.commits[right], left):
+	case left == right || slices.Contains(r.parents, left):
 		return []string{left}, nil
-	case slices.Contains(store.commits[left], right):
+	case slices.Contains(l.parents, right):
 		return []string{right}, nil
 	}
 
-	marks := make(map[string]uint8)
-	var common, pending, visit, dominated []string
-	mark := func(id string, ancestry uint8) {
-		prior := marks[id]
-		if prior&reviewDominated != 0 || prior&ancestry == ancestry {
+	entries := make(map[string]*reviewPaintEntry)
+	var live, stale reviewPaintQueue
+	var common, dominated []string
+	var visit []*reviewPaintEntry
+	byDate := false
+	order := 0
+	mark := func(id string, marks uint8, date uint64) {
+		entry := entries[id]
+		if entry == nil {
+			entry = &reviewPaintEntry{id: id}
+			entries[id] = entry
+		}
+		if entry.marks&reviewDominated != 0 || entry.marks&marks == marks {
 			return
 		}
-		if ancestry == reviewDominated {
-			marks[id] = prior | reviewDominated
-			dominated = append(dominated, id)
-			// Walk an unread dominated commit too: a one-sided frontier that reached its
-			// ancestry by a shorter path stops only where this mark meets it.
-			if _, verified := store.commits[id]; !verified && prior&reviewQueued == 0 {
-				pending = append(pending, id)
-				marks[id] |= reviewQueued
+		entry.marks |= marks
+		if marks == reviewDominated {
+			if _, verified := store.commits[id]; verified {
+				dominated = append(dominated, id)
+				return
 			}
+		} else if entry.marks&reviewQueued != 0 {
 			return
 		}
-		if prior&reviewQueued == 0 {
-			pending = append(pending, id)
+		if entry.marks&reviewQueued == 0 {
+			entry.marks |= reviewQueued
+			entry.date, entry.order = date, order
+			order++
 		}
-		marks[id] = prior | ancestry | reviewQueued
+		if marks == reviewDominated {
+			heap.Push(&stale, entry)
+		} else if byDate {
+			heap.Push(&live, entry)
+		} else {
+			live = append(live, entry)
+		}
 	}
 	prune := func() {
 		for len(dominated) != 0 {
-			id := dominated[len(dominated)-1]
-			dominated = dominated[:len(dominated)-1]
-			for _, parent := range store.commits[id] {
-				mark(parent, reviewDominated)
+			last := len(dominated) - 1
+			commit := store.commits[dominated[last]]
+			dominated = dominated[:last]
+			for _, parent := range commit.parents {
+				mark(parent, reviewDominated, commit.date)
 			}
 		}
 	}
-	meet := func(ids []string) {
-		for _, id := range ids {
-			if marks[id]&^reviewQueued != reviewLeft|reviewRight {
-				continue
-			}
-			if _, verified := store.commits[id]; !verified {
-				continue
-			}
-			common = append(common, id)
-			mark(id, reviewDominated)
+	meet := func(entry *reviewPaintEntry) {
+		if entry.marks&^reviewQueued != reviewLeft|reviewRight {
+			return
+		}
+		if commit, verified := store.commits[entry.id]; verified {
+			common = append(common, entry.id)
+			mark(entry.id, reviewDominated, commit.date)
 			prune()
 		}
 	}
-	undominated := func(id string) bool { return marks[id]&reviewDominated == 0 }
-	// While an undominated commit is still queued, a missing dominated commit is reported
-	// for repair. Once no live work remains, it only ends that branch of the dominated walk.
-	readFrontier := func(ids []string) error {
-		for len(ids) != 0 {
-			err := store.readReviewParents(ctx, ids)
-			for _, id := range ids {
-				if _, verified := store.commits[id]; verified && !undominated(id) {
+	mark(left, reviewLeft, l.date)
+	mark(right, reviewRight, r.date)
+	// A backdated live path must advance even if the stale queue holds newer dates.
+	// Bound the extra reads by the work left on live paths, not the width of old merges.
+	const staleBurst = 32
+	credit := staleBurst
+	var pendingRepair *reviewIncompleteObjects
+	hasLive := func() bool {
+		// Promotion leaves an entry in the live heap until it reaches the front.
+		for len(live) != 0 && live[0].marks&reviewDominated != 0 {
+			heap.Pop(&live)
+		}
+		return len(live) != 0
+	}
+	for {
+		if !byDate && len(common) != 0 {
+			heap.Init(&live)
+			byDate = true
+		}
+		if !hasLive() {
+			return common, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		advanceStale := false
+		if !byDate {
+			visit, live = live, visit[:0]
+		} else {
+			queue, limit := &live, reviewChunkObjects
+			if credit != 0 && len(stale) != 0 && stale[0].before(live[0]) {
+				queue, limit = &stale, credit
+				advanceStale = true
+			}
+			date := (*queue)[0].date
+			visit = visit[:0]
+			for len(*queue) != 0 && (*queue)[0].date == date && len(visit) < limit {
+				entry := heap.Pop(queue).(*reviewPaintEntry)
+				if advanceStale || entry.marks&reviewDominated == 0 {
+					visit = append(visit, entry)
+				}
+			}
+		}
+
+		unread = unread[:0]
+		if advanceStale {
+			credit -= len(visit)
+			for _, entry := range visit {
+				if _, verified := store.commits[entry.id]; !verified {
+					unread = append(unread, entry.id)
+				}
+			}
+			if err := store.readReviewParents(ctx, unread); err != nil {
+				if !errors.As(err, &pendingRepair) {
+					return nil, err
+				}
+				// Give the live batch a chance to close on a known boundary. If
+				// it cannot, repair the hole before exploring farther behind it.
+				credit = 0
+			}
+			for _, id := range unread {
+				if _, verified := store.commits[id]; verified {
 					dominated = append(dominated, id)
 				}
 			}
 			prune()
-			live := slices.ContainsFunc(visit, undominated)
-			var incomplete *reviewIncompleteObjects
-			if !errors.As(err, &incomplete) {
-				var objErr *reviewObjectError
-				if errors.As(err, &objErr) && !undominated(objErr.oid) && !live {
-					ids = slices.DeleteFunc(ids, func(id string) bool {
-						return id == objErr.oid || store.commits[id] != nil
-					})
-					continue
-				}
-				return err
+			continue
+		}
+		credit = staleBurst
+
+		// A readable common commit may prove another commit in the batch
+		// irrelevant before the walk has to treat it as missing.
+		for _, entry := range visit {
+			if _, verified := store.commits[entry.id]; !verified && entry.marks&^reviewQueued == reviewLeft|reviewRight {
+				unread = append(unread, entry.id)
 			}
-			needed := slices.DeleteFunc(slices.Clone(incomplete.ids), func(id string) bool {
-				if undominated(id) {
-					return false
-				}
-				return !live
+		}
+		var incomplete *reviewIncompleteObjects
+		if err := store.readReviewParents(ctx, unread); err != nil && !errors.As(err, &incomplete) {
+			return nil, err
+		}
+		for _, entry := range visit {
+			meet(entry)
+		}
+		if incomplete != nil {
+			needed := slices.DeleteFunc(incomplete.ids, func(id string) bool {
+				return entries[id].marks&reviewDominated != 0
 			})
 			if len(needed) != 0 {
-				return &reviewIncompleteObjects{needed, errIncompleteReviewWalk}
+				return nil, &reviewIncompleteObjects{needed, errIncompleteReviewWalk}
 			}
-			ids = slices.DeleteFunc(ids, func(id string) bool {
-				_, verified := store.commits[id]
-				return verified || slices.Contains(incomplete.ids, id)
-			})
 		}
-		return nil
-	}
-	mark(left, reviewLeft)
-	mark(right, reviewRight)
-	// Git's paint_down_to_common stops once every queued commit is dominated, and so does this.
-	for slices.ContainsFunc(pending, undominated) {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		visit, pending = pending, visit[:0]
-		// Read common commits first, so their dominated mark reaches what they reach.
 		unread = unread[:0]
-		for _, id := range visit {
-			if _, verified := store.commits[id]; !verified && marks[id]&^reviewQueued == reviewLeft|reviewRight {
-				unread = append(unread, id)
+		for _, entry := range visit {
+			if _, verified := store.commits[entry.id]; !verified && entry.marks&reviewDominated == 0 {
+				unread = append(unread, entry.id)
 			}
 		}
-		var commonMissing *reviewIncompleteObjects
 		if err := store.readReviewParents(ctx, unread); err != nil {
-			if !errors.As(err, &commonMissing) {
-				return nil, err
-			}
-		}
-		meet(visit)
-		if commonMissing != nil {
-			live := slices.ContainsFunc(visit, undominated)
-			var still []string
-			for _, id := range commonMissing.ids {
-				if undominated(id) || live {
-					still = append(still, id)
-				}
-			}
-			if len(still) != 0 {
-				return nil, &reviewIncompleteObjects{still, errIncompleteReviewWalk}
-			}
-		}
-		// Read all unread entries in one batch. readFrontier propagates
-		// dominance, then reports a missing dominated entry only while an
-		// undominated commit is still queued.
-		unread = unread[:0]
-		for _, id := range visit {
-			if _, verified := store.commits[id]; !verified {
-				unread = append(unread, id)
-			}
-		}
-		if err := readFrontier(unread); err != nil {
 			return nil, err
 		}
-		for _, id := range visit {
-			if _, verified := store.commits[id]; verified && !undominated(id) {
-				dominated = append(dominated, id)
+		for _, entry := range visit {
+			entry.marks &^= reviewQueued
+			meet(entry)
+			if entry.marks&reviewDominated != 0 {
+				continue
+			}
+			commit := store.commits[entry.id]
+			for _, parent := range commit.parents {
+				mark(parent, entry.marks, commit.date)
 			}
 		}
-		prune()
-		for _, id := range visit {
-			ancestry := marks[id] &^ reviewQueued
-			marks[id] = ancestry
-			switch {
-			case ancestry&reviewDominated != 0:
-				continue
-			case ancestry == reviewLeft|reviewRight:
-				common = append(common, id)
-				mark(id, reviewDominated)
-				prune()
-				continue
-			}
-			for _, parent := range store.commits[id] {
-				mark(parent, ancestry)
-			}
+		if pendingRepair != nil && hasLive() {
+			return nil, pendingRepair
 		}
 	}
-	return common, nil
+}
+
+// An absent or malformed date gets no priority rather than making its edges
+// unreadable. A timestamp from the message is not a commit header.
+func reviewCommitDate(body []byte) uint64 {
+	before, committer, ok := bytes.Cut(body, []byte("\ncommitter "))
+	if !ok || bytes.Contains(before, []byte("\n\n")) {
+		return 0
+	}
+	committer, _, _ = bytes.Cut(committer, []byte("\n"))
+	zone := bytes.LastIndexByte(committer, ' ')
+	if zone == -1 {
+		return 0
+	}
+	withoutZone := committer[:zone]
+	sep := bytes.LastIndexByte(withoutZone, ' ')
+	date, err := strconv.ParseUint(string(withoutZone[sep+1:]), 10, 64)
+	if err != nil {
+		return 0
+	}
+	return date
 }
 
 func (store *reviewObjectStore) readReviewParents(ctx context.Context, ids []string) error {
-	err := store.readEach(ctx, "commit", ids, false, func(i int, body []byte) error {
-		id := ids[i]
-		parents, err := reviewCommitParents(id, body)
-		if err == nil {
-			store.commits[id] = parents
-		}
-		return err
-	})
+	read := func(ids []string) error {
+		return store.readEach(ctx, "commit", ids, false, func(i int, body []byte) error {
+			id := ids[i]
+			parents, err := reviewCommitParents(id, body)
+			if err == nil {
+				store.commits[id] = reviewCommit{parents, reviewCommitDate(body)}
+			}
+			return err
+		})
+	}
+	err := read(ids)
 	if !errors.Is(err, errReviewObjectMissing) {
 		return err
 	}
@@ -303,17 +385,8 @@ func (store *reviewObjectStore) readReviewParents(ctx context.Context, ids []str
 			return err
 		}
 	}
-	if len(present) > 0 {
-		if readErr := store.readEach(ctx, "commit", present, false, func(i int, body []byte) error {
-			id := present[i]
-			parents, parseErr := reviewCommitParents(id, body)
-			if parseErr == nil {
-				store.commits[id] = parents
-			}
-			return parseErr
-		}); readErr != nil {
-			return readErr
-		}
+	if err := read(present); err != nil {
+		return err
 	}
 	if len(missing) == 0 {
 		return nil
