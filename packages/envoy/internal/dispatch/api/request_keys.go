@@ -1734,14 +1734,14 @@ func storedAnswer(status int, body []byte, keepsFailure bool) bool {
 		return true
 	case http.StatusServiceUnavailable:
 		if !keepsFailure {
-			return refusalCode(body) == contracts.CheckStatesUnsettled
+			return keptRefusalCode(body) == contracts.CheckStatesUnsettled
 		}
 	}
 	return storedStatus(status, keepsFailure)
 }
 
-// refusalCode is the code of a refusal's kept body, and "" for a body that is no refusal.
-func refusalCode(body []byte) string {
+// keptRefusalCode is the code of a refusal's kept body, and "" for a body that is no refusal.
+func keptRefusalCode(body []byte) string {
 	var refusal errorBody
 	if json.Unmarshal(body, &refusal) != nil {
 		return ""
