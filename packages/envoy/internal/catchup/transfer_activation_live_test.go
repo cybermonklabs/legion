@@ -203,6 +203,19 @@ func TestAnActivationWhoseTopicKeyReadAnswersNoMessageIsUnavailable(t *testing.T
 // misses the first context's activation, answers unavailable and writes nothing, rather than
 // activating the transfer again, and is ordinary once the heads read again.
 func TestARegistrationWhoseSessionHeadsReadAnswersNoMessageIsUnavailable(t *testing.T) {
+	sessionHeadsMissed(t, false)
+}
+
+// The miss holds when the read's bounded re-read, the session's newest head, answers "no message"
+// too: only the subject listing of the session's heads could end the read, and it lists them.
+func TestARegistrationWhoseSessionHeadsAndNewestHeadReadsAnswerNoMessageIsUnavailable(t *testing.T) {
+	sessionHeadsMissed(t, true)
+}
+
+// sessionHeadsMissed registers a second context while every read of the session's heads from a
+// sequence answers "no message", and, with newest, the read of the session's newest head too.
+func sessionHeadsMissed(t *testing.T, newest bool) {
+	t.Helper()
 	const sid = "ses_absent_session_head"
 	r := newRig(t, rigConfig{sessions: []string{sid}})
 	a, histories, _ := startGate(r)
@@ -213,13 +226,15 @@ func TestARegistrationWhoseSessionHeadsReadAnswersNoMessageIsUnavailable(t *test
 	first, answer := g.register(0, nil)
 	g.activation(first, answer, key)
 	heads := "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + "." + sid + ".*"
+	newestMissed := &atomic.Int64{}
 	missed, restore := missPinnedReads(t, a, func(read bus.StreamRead) bool {
-		return read.Stream == catchuptest.ContextRecordsStream && read.Subject == heads && read.Seq != 0
+		return read.Stream == catchuptest.ContextRecordsStream && read.Subject == heads && missedRead(read, 0, newest, newestMissed)
 	})
 	second, answer := g.register(1, nil)
 	if missed.Load() == 0 {
 		t.Fatalf("the second registration, answered %+v, read none of the session's heads", answer)
 	}
+	requireNewestMissed(t, newest, newestMissed, "the session's heads")
 	g.refused(second, answer, listenerwire.CatchupRefusalUnavailable)
 	restore()
 	second, answer = g.register(1, nil)
