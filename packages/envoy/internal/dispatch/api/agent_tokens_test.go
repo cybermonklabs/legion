@@ -518,8 +518,9 @@ func TestRevokingAReadOnlyPersonalTokenEndsIt(t *testing.T) {
 // last_used_at; another within the minute writes nothing; once the minute has passed the next
 // one writes it again. Neither writes the row of the person's token that writes. Each resolution
 // reads the token again: the server's identity cache runs on a fake the row moves past the entry
-// the resolution before kept (identity.IdentityCacheTTL), so the minute is the database's to
-// judge at each.
+// the resolution before kept (identity.IdentityCacheTTL), so the database judges at each whether
+// the use is due. Before the last the fake moves a whole minute (identity.TokenUseInterval), past
+// the process's own take of the token's use (identity.Cache.TakeTokenUse).
 func TestAReadOnlyPersonalTokenRecordsItsLastUse(t *testing.T) {
 	t.Parallel()
 	entries := clocktest.New(time.Now())
@@ -564,7 +565,7 @@ func TestAReadOnlyPersonalTokenRecordsItsLastUse(t *testing.T) {
 	`, reader.ID).Scan(&aged); err != nil {
 		t.Fatalf("age the token's last use: %v", err)
 	}
-	entries.Advance(identity.IdentityCacheTTL)
+	entries.Advance(identity.TokenUseInterval)
 	resolve()
 	third, writingAfter := lastUsed()
 	if third == nil || !third.After(aged) {

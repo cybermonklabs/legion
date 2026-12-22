@@ -22,6 +22,10 @@ const (
 	// requests on one credential run no identity statement, and a revocation another process
 	// writes reaches this one when the entry ends.
 	IdentityCacheTTL = 5 * time.Second
+	// TokenUseInterval is the least time, on the cache's clock, between two takes of one personal
+	// token's use (Cache.TakeTokenUse), so a process sends a token's use at most once in it. It is
+	// the minute api's agentTokenUse and the lookup that says a use is due hold in their SQL.
+	TokenUseInterval = time.Minute
 	// identityCacheEntries bounds a Cache: one entry for each login's cookie, each login's record
 	// and each personal token, the least recently used dropped first. A dropped entry costs its
 	// credential one read again and refuses nothing. The entry struct is about 200 bytes, and an
@@ -44,8 +48,9 @@ const (
 // ExpiresBy is the moment, on the cache's clock, when the time the database said was left to
 // ExpiresAt runs out, counted from the read's start (Read.After): an answer that reaches a caller
 // after it, a joined one that waited on its lookup's last statement included, is expired whatever
-// Expired says (Cache.Reached). It is the zero time from a nil cache, whose every request reads the
-// database's own judgement.
+// Expired says (Cache.Reached), and JoinToken hands it on as the refusal it is, however late it
+// came. It is the zero time from a nil cache, whose every request reads the database's own
+// judgement.
 type KeptToken struct {
 	ID, Name, Owner string
 	Scopes          []string
@@ -79,17 +84,23 @@ type KeptToken struct {
 //
 // Concurrent misses on one credential share one read (join, JoinToken): the first runs it, and
 // every caller that misses on the same credential while it runs takes its answer, so a burst of
-// first requests runs each identity statement once and writes a token's use once. Only the callers
-// that joined a read share its answer: a refusal, which no entry keeps, reaches no request that
-// comes after the read, and a caller that comes after a drop joins no read that began before it.
-// A joined answer stands no longer than a kept one: a read that ends IdentityCacheTTL or more after
-// it began hands its answer to no caller, who reads once more (join).
+// first requests runs each identity statement once. Only the callers that joined a read share its
+// answer: a refusal, which no entry keeps, reaches no request that comes after the read, and a
+// caller that comes after a drop joins no read that began before it. A joined answer stands no
+// longer than a kept one: a read that ends IdentityCacheTTL or more after it began hands its
+// answer to no caller, who reads once more (join).
 //
-// At most identityCacheEntries entries are held, the least recently used dropped first. Every
-// method takes the cache's lock, so one cache serves every goroutine of a process. A nil *Cache
-// keeps nothing: every lookup misses, every keep and drop does nothing and every read runs on its
-// own, which is a server built with api.DepsInput.IdentityCacheOff, and an identity built with no
-// Cache.
+// Beside its entries, the cache holds when the process last took each personal token's use
+// (TakeTokenUse), which no drop clears, so the process sends a token's use at most once in
+// TokenUseInterval: lookups of one token that a drop keeps from joining one read, each of which
+// may read the use as due, send it once between them.
+//
+// At most identityCacheEntries entries are held, the least recently used dropped first, and as
+// many takes of a token's use, the oldest dropped first. Every method takes the cache's lock, so
+// one cache serves every goroutine of a process. A nil *Cache keeps nothing: every lookup misses,
+// every keep and drop does nothing, every take of a token's use is true and every read runs on
+// its own, which is a server built with api.DepsInput.IdentityCacheOff, and an identity built
+// with no Cache.
 type Cache struct {
 	clock clock.Clock
 	// log is where join writes a panic it recovers in a read and a read past its bound (logger);
@@ -107,6 +118,10 @@ type Cache struct {
 	drops uint64
 	// flights joins the concurrent misses on one credential into one read (join).
 	flights singleflight.Group
+	// uses holds each take of a token's use (tokenUse), the oldest at the front, and usedAt each
+	// take's element by the token's hash (TakeTokenUse).
+	uses   list.List
+	usedAt map[[sha256.Size]byte]*list.Element
 }
 
 // cacheKind is which kind of credential a cacheEntry answers for.
@@ -171,6 +186,7 @@ func NewCache(c clock.Clock) *Cache {
 		clock:       c,
 		entries:     make(map[cacheKey]*list.Element),
 		tokenHashes: make(map[string][sha256.Size]byte),
+		usedAt:      make(map[[sha256.Size]byte]*list.Element),
 	}
 }
 
@@ -259,7 +275,8 @@ func (c *Cache) KeepToken(hash [sha256.Size]byte, token KeptToken, read Read, st
 // ended just before it kept. lookUp keeps its own answer from the Read it is handed (KeepToken);
 // its found is false for a token no table holds, of which it keeps nothing. The answer is every
 // joined caller's, and its Scopes are the entry's: a caller must not write to them. An answer that
-// refuses the token - not found, revoked or past its expiry - is handed on whatever its age.
+// refuses the token - not found, revoked, or past its expiry by the database's judgement or by its
+// ExpiresBy on the cache's clock (tokenAdmits) - is handed on whatever its age.
 func (c *Cache) JoinToken(ctx context.Context, hash [sha256.Size]byte,
 	lookUp func(context.Context, [sha256.Size]byte, Read) (KeptToken, bool, error),
 ) (KeptToken, bool, error) {
@@ -273,15 +290,52 @@ func (c *Cache) JoinToken(ctx context.Context, hash [sha256.Size]byte,
 			return nil, err
 		}
 		return token, nil
-	}, tokenAdmits)
+	}, c.tokenAdmits)
 	token, found := answer.(KeptToken)
 	return token, found, err
 }
 
-// tokenAdmits is JoinToken's admits: a token the lookup found, neither revoked nor past its expiry.
-func tokenAdmits(answer any) bool {
+// tokenAdmits is JoinToken's admits: a token the lookup found, neither revoked nor expired, whose
+// ExpiresBy the cache's clock has not reached. A token whose expiry came while its lookups ran is
+// so handed on, and its caller refuses it as expired rather than read it once more.
+func (c *Cache) tokenAdmits(answer any) bool {
 	token, found := answer.(KeptToken)
-	return found && !token.Revoked && !token.Expired
+	return found && !token.Revoked && !token.Expired && !c.Reached(token.ExpiresBy)
+}
+
+// TakeTokenUse reports whether the process is to send the use of the personal token whose SHA-256
+// is hash, and records the take where it is: true where the process has taken none of the token's
+// use within TokenUseInterval on the cache's clock, and false otherwise. No drop (ForgetToken,
+// ForgetAll) clears a take, so lookups of one token that a drop keeps apart take its use once
+// between them. A take dropped past the bound lets its token's use be taken again, which costs its
+// row one write and refuses nothing. A nil cache answers true, and leaves the minute to the
+// database.
+func (c *Cache) TakeTokenUse(hash [sha256.Size]byte) bool {
+	if c == nil {
+		return true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.clock.Now()
+	lapsed := now.Add(-TokenUseInterval)
+	for oldest := c.uses.Front(); oldest != nil && !oldest.Value.(tokenUse).at.After(lapsed); oldest = c.uses.Front() {
+		delete(c.usedAt, c.uses.Remove(oldest).(tokenUse).hash)
+	}
+	if _, taken := c.usedAt[hash]; taken {
+		return false
+	}
+	c.usedAt[hash] = c.uses.PushBack(tokenUse{hash: hash, at: now})
+	for c.uses.Len() > identityCacheEntries {
+		delete(c.usedAt, c.uses.Remove(c.uses.Front()).(tokenUse).hash)
+	}
+	return true
+}
+
+// tokenUse is one take of a personal token's use: the token's SHA-256 and when it was taken, on
+// the cache's clock.
+type tokenUse struct {
+	hash [sha256.Size]byte
+	at   time.Time
 }
 
 // ForgetLogin drops login's entries, its cookie's and its record's, once a write that ends its
@@ -350,12 +404,13 @@ func (c *Cache) ForgetAll() {
 // waited on it reads once more, joining a read another such caller already runs, so a read that
 // stalled across a revocation another process wrote passes its answer from before it to no caller
 // past the time an entry of it would have stood (keep refuses that entry for the same reason).
-// Where that second read too answers as late, the caller gets ErrStaleAnswer and no third read: a
-// database slow enough to make two reads in a row outlive an entry admits nobody rather than an
-// answer that may predate a revocation. An answer that admits nobody is the caller's whatever its
-// age: an error, and an answer for which admits is false, such as a personal token the lookup
-// found revoked, past its expiry or not at all (JoinToken). A nil admits counts every answer
-// without an error as admitting. The caller's own context bounds how long it waits for either read.
+// Where the read again answers as late too, the caller gets that answer's ErrStaleAnswer and no
+// third read: a database slow enough to make two reads in a row outlive an entry admits nobody
+// rather than an answer that may predate a revocation. An answer that admits nobody is the
+// caller's whatever its age: an error, and an answer for which admits is false, such as a personal
+// token the lookup found revoked, expired or not at all, or whose ExpiresBy the cache's clock has
+// reached (JoinToken). A nil admits counts every answer without an error as admitting. The
+// caller's own context bounds how long it waits for either read.
 //
 // A panic in read is its error: singleflight panics again a panic of a call that has waiters on a
 // goroutine of its own, which no request's recovery reaches. Each error a read makes that way,
@@ -363,8 +418,9 @@ func (c *Cache) ForgetAll() {
 // cache's logger: the panic with its value and its stack, the bound with the read's own error.
 // The read runs once however many callers share it, and a caller may answer the error with no
 // record of its own, as a socket that closes on it does. Neither record names the credential.
-// ErrStaleAnswer is each caller's own and logged by none. On a nil cache read runs on the
-// caller's context, joined with nothing.
+// The cache logs no ErrStaleAnswer, which is each caller's own: a request's 500 on it is logged
+// where the API logs a handler error, and a socket's check closes for a reopen on it with no line
+// of its own. On a nil cache read runs on the caller's context, joined with nothing.
 func (c *Cache) join(ctx context.Context, key cacheKey, generation int64, read func(context.Context, Read) (any, error), admits func(any) bool) (any, error) {
 	if c == nil {
 		return read(ctx, Read{})
@@ -376,9 +432,11 @@ func (c *Cache) join(ctx context.Context, key cacheKey, generation int64, read f
 	return answer, err
 }
 
-// ErrStaleAnswer is join's error for a caller whose read, and the read after it, each answered it
-// IdentityCacheTTL or more after the read began. A socket's check closes for a reopen on it.
-var ErrStaleAnswer = fmt.Errorf("identity: two reads in a row answered %s or more after they began", IdentityCacheTTL)
+// ErrStaleAnswer is joinOnce's error for one answer that admits its caller and came
+// IdentityCacheTTL or more, on the cache's clock, after its read began. join reads once more on
+// it and hands the caller what the retry answers, this error where the retry's answer came as
+// late too. A socket's check closes for a reopen on it.
+var ErrStaleAnswer = fmt.Errorf("identity: an answer admitting the caller came %s or more after its read began", IdentityCacheTTL)
 
 // joinOnce runs read for the caller, or joins the read of it another caller runs, as join says,
 // and answers its answer and error, or ErrStaleAnswer for an answer that admits the caller and

@@ -47,7 +47,9 @@ const agentTokenColumns = `id::text, name, prefix, scopes, created_at, last_used
 //     the time whichever process mints. 366 days to the microsecond is inside the bound. Its
 //     values are a select, whose parameters take no type from the columns, so each is cast.
 //   - agentTokenUse is a token's last use, written at most once a minute, and never to a token
-//     past its expiry (lookUpPersonalToken).
+//     past its expiry (lookUpPersonalToken). Its minute, and the select's that says the use is
+//     due, are identity.TokenUseInterval, the minute in which each process sends a token's use at
+//     most once (identity.Cache.TakeTokenUse): change the three together.
 const (
 	agentTokenInsert = `(owner, name, token_hash, prefix, scopes)
 		values ($1, $2, $3, $4, $5)
@@ -513,10 +515,14 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 // IdentityCacheTTL, since neither changes back.
 //
 // The statement also says whether the token's use is due: none written yet, or the last more than a
-// minute ago. Only then does the process write it (agentTokenUse), before it keeps the answer, so a
-// busy agent costs its row one write a minute rather than one a request, and each refill of the
-// entry reads last_used_at again, which keeps that bound across refills; a burst of first requests,
-// which share one lookup, writes it once.
+// minute ago. Only then, and only where this process has not taken the token's use within
+// identity.TokenUseInterval (identity.Cache.TakeTokenUse), does the process write it
+// (agentTokenUse), before it keeps the answer. So a busy agent costs its row one write a minute
+// rather than one a request: each refill of the entry reads last_used_at again, which keeps that
+// bound across refills, a burst of first requests shares one lookup, and lookups that a drop of
+// the cache keeps apart, which may each read the use as due, send it once between them. A write
+// that fails keeps its take, since the bound is on what the process sends: last_used_at, which is
+// never fresher than a minute, then lags by at most one minute more.
 func (s *server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte, read identity.Read) (identity.KeptToken, bool, error) {
 	var token identity.KeptToken
 	var left time.Duration
@@ -546,7 +552,7 @@ func (s *server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 	stands := identity.IdentityCacheTTL
 	if !token.Revoked && !token.Expired {
 		stands = left
-		if useDue {
+		if useDue && s.deps.IdentityCache.TakeTokenUse(hash) {
 			// Each statement names its table in its own text (agentTokenUse).
 			recordUse := `update agent_tokens ` + agentTokenUse
 			if token.ReadOnly {

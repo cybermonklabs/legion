@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -654,6 +655,122 @@ func requestsWaitingOnATokenFlight() int {
 		}
 	}
 	return waiting
+}
+
+// A request whose token's expiry comes while both of its lookups run late is refused 401
+// TOKEN_EXPIRED, not 500: on a store whose now() stands still (databaseClockAt), a transaction
+// holds the row of a token whose use is due, so the request's lookup reads the token live and its
+// write of the token's use waits. The identity cache's clock moves identity.IdentityCacheTTL, and
+// a second transaction asks for the whole table, which queues it behind the first and the waiting
+// write. Once the first lets the row go, the write commits and the lookup answers the token live
+// but as old as an entry may stand, so the request looks it up once more
+// (identity.Cache.JoinToken), and that lookup queues behind the second transaction. It moves the
+// token's expires_at to 2 seconds after the database's clock, the cache's clock moves
+// IdentityCacheTTL again, and it commits: the lookup answers late and live again, with an
+// ExpiresBy the cache's clock has passed, so the request is refused as any past its expiry is.
+//
+// Control: JoinToken counting a token whose ExpiresBy the cache has reached as admitting answers
+// identity.ErrStaleAnswer, and the request 500.
+func TestARequestWhoseTwoLookupsOutliveTheTokensExpiryIsRefused401(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	at := databaseNow(t, database.Pool).Add(time.Minute)
+	fake := clocktest.New(time.Now())
+	handler, _, _ := newTestServer(t, testServerOptions{store: databaseClockAt(t, database, at), identityCache: identity.NewCache(fake)})
+	kind := tokenKinds[0]
+	minted := mintTokenAt(t, handler, "/api/v1/me/agent-tokens", tokenExpiryLogin, "expires during two late lookups", kind.scopes, nil)
+
+	releaseRow := holdLock(t, database, `select 1 from `+kind.table+` where id = $1 for update`, minted.ID)
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answer <- agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, minted.Token) }()
+	waitForLockWait(t, database, "update "+kind.table+" set last_used_at%", answer)
+	fake.Advance(identity.IdentityCacheTTL)
+
+	table, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that locks the table: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = table.Rollback(context.Background()) })
+	locked := make(chan error, 1)
+	go func() {
+		_, err := table.Exec(ctx, `lock table `+kind.table+` in access exclusive mode`)
+		locked <- err
+	}()
+	waitForLockWait(t, database, "lock table "+kind.table+"%", answer)
+	releaseRow()
+	if err := testwait.Receive(t, "the lock of the whole table", locked); err != nil {
+		t.Fatalf("lock the whole table: %v", err)
+	}
+	waitForLockWait(t, database, "%from "+kind.table+"%where token_hash%", answer)
+	expiry := at.Add(2 * time.Second)
+	if _, err := table.Exec(ctx, `update `+kind.table+` set expires_at = $2 where id = $1`, minted.ID, expiry); err != nil {
+		t.Fatalf("move the token's expiry to %s: %v", timestampValue(expiry), err)
+	}
+	fake.Advance(identity.IdentityCacheTTL)
+	if err := table.Commit(ctx); err != nil {
+		t.Fatalf("commit the transaction that locks the table: %v", err)
+	}
+
+	response := testwait.Receive(t, "the request's answer", answer)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("a request whose two lookups each answered %s after they began, the second past the token's expiry on the cache's clock, got %d %s, want 401 TOKEN_EXPIRED",
+			identity.IdentityCacheTTL, response.Code, response.Body.String())
+	}
+	if code, message := refusalOf(t, response); code != apicode.TokenExpired.V1Name() || !strings.Contains(message, timestampValue(expiry)) {
+		t.Fatalf("the request was refused %s %q, want TOKEN_EXPIRED naming the expiry %s", code, message, timestampValue(expiry))
+	}
+}
+
+// A drop between two misses on a token sends its use once: a transaction holds the row of a token
+// whose use is due, so the first request's lookup reads the token and its write of the token's use
+// waits. The token's entry is then dropped (identity.Cache.ForgetToken), as a revoke or a scope
+// change on this process drops it, and a second request comes, which the drop keeps from joining
+// the first one's lookup (identity.Cache.JoinToken): its own lookup reads the use as due too. Once
+// the row is let go, both requests answer 200, and the process sent the token's use once between
+// them (identity.Cache.TakeTokenUse).
+//
+// Control: ForgetToken clearing the uses TakeTokenUse took sends it twice, and the row fails.
+func TestADropBetweenTwoMissesOnATokenSendsItsUseOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	statements := &statementCounter{}
+	cache := identity.NewCache(clocktest.New(time.Now()))
+	handler, _, _ := newTestServer(t, testServerOptions{store: storetest.TracedStore(t, database, statements), identityCache: cache})
+	kind := tokenKinds[0]
+	minted := mintTokenAt(t, handler, "/api/v1/me/agent-tokens", tokenExpiryLogin, "dropped between two misses", kind.scopes, nil)
+	hash := sha256.Sum256([]byte(minted.Token))
+	useWrite := "update " + kind.table + " set last_used_at%"
+	since := statements.mark()
+
+	releaseRow := holdLock(t, database, `select 1 from `+kind.table+` where id = $1 for update`, minted.ID)
+	whoami := func() <-chan *httptest.ResponseRecorder {
+		answer := make(chan *httptest.ResponseRecorder, 1)
+		go func() { answer <- agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, minted.Token) }()
+		return answer
+	}
+	first := whoami()
+	waitForLockWait(t, database, useWrite, first)
+	cache.ForgetToken(minted.ID)
+	second := whoami()
+	testwait.Until(t, "the second request to answer, or its write of the token's use to wait too (the writes waiting)", func() (int, bool) {
+		waiting, err := storetest.CountLockWaits(ctx, database, useWrite)
+		if err != nil {
+			t.Fatalf("read the lock waits: %v", err)
+		}
+		return waiting, len(second) > 0 || waiting >= 2
+	})
+	releaseRow()
+
+	for n, answer := range []<-chan *httptest.ResponseRecorder{first, second} {
+		if response := testwait.Receive(t, fmt.Sprintf("request %d's answer", n+1), answer); response.Code != http.StatusOK {
+			t.Errorf("request %d: status=%d body=%s, want 200", n+1, response.Code, response.Body.String())
+		}
+	}
+	if sent := statements.count(since, "set last_used_at", fmt.Sprint(hash[:])); sent != 1 {
+		t.Fatalf("the two requests sent the token's use %d times between them, want once a minute", sent)
+	}
 }
 
 // A change of a token's scopes keeps its expiry: the scope patch of each version, of a token

@@ -277,14 +277,16 @@ func (w *driveWorld) mintTokens(t *testing.T) {
 	}
 }
 
-// startPersonalPair leaves P's read-only token with no last use, so the read-only request makes
-// its last-use write (agentTokenUse), and P's writer with one staged past the run (runLeft), so
-// the writer's request makes none however late in the run it comes and no row of the drive checks
-// agentTokenUse's minute. Both answers then read one state: the read-only request's own write is
-// under each, and the writer's request writes nothing a token list (GET /api/v1/me/agent-tokens)
-// shows. It writes through the untraced store, before the window opens, and moves the server's
-// identity cache past every entry it holds (identity.IdentityCacheTTL), so each request of the
-// pair looks its token up and reads the last use written here.
+// startPersonalPair leaves P's read-only token with no last use, so the read-only request's lookup
+// reads its use as due and makes its last-use write (agentTokenUse) wherever the server has sent
+// none of that token's within the minute on its cache's clock (identity.Cache.TakeTokenUse), and
+// P's writer with one staged past the run (runLeft), so the writer's request makes none however
+// late in the run it comes and no row of the drive checks agentTokenUse's minute. Both answers
+// then read one state: whatever the read-only request wrote is under each, and the writer's
+// request writes nothing a token list (GET /api/v1/me/agent-tokens) shows. It writes through the
+// untraced store, before the window opens, and moves the server's identity cache past every entry
+// it holds (identity.IdentityCacheTTL), so each request of the pair looks its token up and reads
+// the last use written here.
 func (w *driveWorld) startPersonalPair(t *testing.T) {
 	t.Helper()
 	for _, statement := range []struct {
