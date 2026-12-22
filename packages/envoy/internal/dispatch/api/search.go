@@ -2980,17 +2980,25 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 		return displaymodel.SearchResponse{}, err
 	}
 	started := time.Now()
+	// The marks the split read's extra connections would take are minted before the transaction
+	// takes this context's own (prepareSearchKindRead); they reserve nothing.
+	kinds := s.prepareSearchKindRead(ctx, parameters)
 	tx, err := s.beginKeywordRead(ctx, parameters, bound)
 	if err != nil {
+		kinds.close()
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer kinds.close()
 	statement := parameters.keywordStatement()
 	arguments := searchQueryArguments(ctx, parameters)
 	broadened := false
 	if parameters.versions == nil {
-		step := searchTraceOf(ctx).startBM25()
-		read, err := readBM25(ctx, tx, parameters, bound)
+		// The plan runs with no subtransaction open, because its snapshot export, which it does
+		// only for a reserved wide split, refuses inside one (planBM25).
+		plan := planBM25(ctx, tx, parameters, kinds, s.deps.Store.Pool)
+		step := searchTraceOf(ctx).startBM25After(plan.took)
+		read, err := readBM25Planned(ctx, tx, parameters, bound, plan)
 		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)), read.path)
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
@@ -3074,11 +3082,20 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	// refused (poolguard), so they are read first.
 	vectorsFilled := s.meaningVectorsFilled(ctx)
 	labelsFilled := parameters.versions != nil && s.embeddingProjectKeysFilledAtACut(ctx)
+	kinds := s.prepareSearchKindRead(ctx, parameters)
 	tx, err := s.beginMeaningRead(ctx, parameters, bound)
 	if err != nil {
+		kinds.close()
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	defer kinds.close()
+	// The plan runs before the savepoint embeddingProjectKeysFilled opens below, because its
+	// snapshot export, which it does only for a reserved wide split, refuses inside one (planBM25).
+	var plan searchBM25Plan
+	if parameters.versions == nil {
+		plan = planBM25(ctx, tx, parameters, kinds, s.deps.Store.Pool)
+	}
 	var statement, shape string
 	// Until meaning_vectors_fill records itself done, the vector arms read embeddings exactly, in
 	// the statements written for that (searchKinds.statementsFor, meaningStatementAtACut).
@@ -3095,12 +3112,15 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		// joined one whatever the fill has reached, and a search naming no project runs the
 		// unscoped one, so neither pays for the progress row's savepoint. The choice is made over
 		// this search's own kinds, so a request naming a kind runs the scope it would have run
-		// anyway with that kind's rows left out, rather than one choice overriding the other.
+		// anyway with that kind's rows left out, rather than one choice overriding the other. A
+		// search whose plan failed answers that failure (readBM25Planned), so it reads no progress
+		// on the transaction the failure aborted
+		// (TestAMeaningSearchWhosePlanFailedReadsNoFillProgress).
 		filtered := parameters.filtered()
 		statements := parameters.statements()
 		several := parameters.projectScope() == searchSeveralProjects
 		filled := false
-		if !filtered && parameters.namesProjects() {
+		if plan.err == nil && !filtered && parameters.namesProjects() {
 			if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
 				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 			}
@@ -3124,8 +3144,8 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	parameters.noteShape(ctx, shape)
 	var read searchBM25Read
 	if parameters.versions == nil {
-		step := searchTraceOf(ctx).startBM25()
-		read, err = readBM25(ctx, tx, parameters, bound)
+		step := searchTraceOf(ctx).startBM25After(plan.took)
+		read, err = readBM25Planned(ctx, tx, parameters, bound, plan)
 		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)), read.path)
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)

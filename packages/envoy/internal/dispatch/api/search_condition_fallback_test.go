@@ -108,7 +108,8 @@ func (d *firstReadAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 }
 
 // fallbackSearch is one search of the fallback world as alice: its answer, its record, how many
-// bm25 reads it made, and the statements it ran between its first read and its second.
+// bm25 reads it made, a split read (searchKindRead.run) counted once, by its merge
+// (searchKindMergeSQL), and the statements it ran between its first read and its second.
 type fallbackSearch struct {
 	answer  displaymodel.SearchResponse
 	record  storedSearchRecord
@@ -125,7 +126,7 @@ func (w *fallbackWorld) search(t *testing.T, query url.Values) fallbackSearch {
 	id := searchIDOf(t, "the search of "+query.Get("q"), response)
 	var search fallbackSearch
 	for _, statement := range searchStatementsSince(w.recorder, mark) {
-		if strings.Contains(statement, searchBM25ReadMark) {
+		if strings.Contains(statement, searchBM25ReadMark) || statement == searchKindMergeSQL {
 			search.reads++
 		} else if search.reads == 1 {
 			search.between = append(search.between, statement)

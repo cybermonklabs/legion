@@ -77,7 +77,8 @@ func heldEmbeddingSearch(t *testing.T, held, bound time.Duration) heldEmbeddingA
 }
 
 // pageAfterTheCount answers where in seen the search's capped count ran and where the page
-// statement after it ran, failing t where either is missing, and how many BM25 reads seen holds.
+// statement after it ran, failing t where either is missing, and how many BM25 reads seen holds, a
+// split read (searchKindRead.run) counted once, by its merge (searchKindMergeSQL).
 func pageAfterTheCount(t *testing.T, seen []backendStatement) (countAt, pageAt, reads int) {
 	t.Helper()
 	countAt = slices.IndexFunc(seen, func(statement backendStatement) bool { return strings.HasPrefix(statement.sql, bm25CountSQLStart) })
@@ -89,7 +90,7 @@ func pageAfterTheCount(t *testing.T, seen []backendStatement) (countAt, pageAt, 
 		t.Fatalf("the search ran no page statement after its capped count")
 	}
 	for _, statement := range seen {
-		if strings.HasPrefix(statement.sql, bm25ReadSQLStart) {
+		if strings.HasPrefix(statement.sql, bm25ReadSQLStart) || statement.sql == searchKindMergeSQL {
 			reads++
 		}
 	}
