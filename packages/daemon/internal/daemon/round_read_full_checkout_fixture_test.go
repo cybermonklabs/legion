@@ -252,8 +252,8 @@ func (f *fullCheckoutRun) configurePod() {
 // seed records the issue as the daemon's start path leaves it, in one transaction whose commit
 // runs its hooks (seedTransact), as the automatic-upgrade proof's seed does: a root of its own tree
 // in implementing on the origin's repository, holding a slot, its owner's plan in force at version
-// 1 (fullCheckoutPlan: task a running at its one step, the implementer's, and task b waiting on a),
-// task a on the issue's own branch, and its implementer started on a's step.
+// 1 (plan: task a running at its first step, the implementer's, before its tester, and task b
+// waiting on a), task a on the issue's own branch, and its implementer started on a's step.
 func (f *fullCheckoutRun) seed(s *fullCheckoutStep) {
 	r := f.r
 	ctx := context.Background()
@@ -319,7 +319,7 @@ func (f *fullCheckoutRun) seed(s *fullCheckoutStep) {
 		s.fail("open the lifecycle of %s: %v", f.issue, err)
 	}
 	f.generation = issue.Generation
-	s.note("seeded %s in implementing on %s, plan version 1 (task a: the implementer; task b, waiting on a: the reviewer), its implementer %s started",
+	s.note("seeded %s in implementing on %s, plan version 1 (task a: the implementer, then the tester; task b, waiting on a: the reviewer), its implementer %s started",
 		f.issue, fullCheckoutRepository, f.implementer)
 }
 
@@ -327,17 +327,26 @@ func (f *fullCheckoutRun) seed(s *fullCheckoutStep) {
 func (f *fullCheckoutRun) taskTitle() string { return "full-checkout round-read proof: " + f.issue }
 
 // plan is the owner's plan at version, as automatic_upgrade_live_test.go's upgradePlan gives it:
-// task a, whose one step is the implementer's, and task b, which needs a. Version 1 gives b a step
+// task a, the implementer and then the tester, and task b, which needs a. Version 1 gives b a step
 // of the reviewer; every later version gives b a step of the implementer's role under a key of its
-// own, whose agent the workflow names implementer-2, since a's agent holds the role's own name.
+// own, whose agent the workflow names implementer-2, since a's agent holds the role's own name,
+// and then the reviewer.
+//
+// Each task that implements carries a step after its implementer that attests its work, since a
+// release that holds every implementation task to such a step refuses a version where one has none
+// (plan's unattestedTasks), and every release takes these. The tester and the reviewer leave the
+// slot the round opens over as it was: each keeps its role's own name, which the pod was built
+// with, so implementer-2 stays the one slot the pod lacks. b attests with the reviewer, not the
+// tester, because a's tester holds the name tester, and a second tester would be tester-2, a second
+// slot the pod lacks.
 func (f *fullCheckoutRun) plan(version int) planmodel.Plan {
-	followUp := planmodel.Step{Role: string(claim.RoleReviewer)}
+	followUp := []planmodel.Step{{Role: string(claim.RoleReviewer)}}
 	if version > 1 {
-		followUp = planmodel.Step{Role: string(claim.RoleImplementer), Key: "followup"}
+		followUp = []planmodel.Step{{Role: string(claim.RoleImplementer), Key: "followup"}, {Role: string(claim.RoleReviewer)}}
 	}
 	return planmodel.Plan{ArtifactID: upgradePlanDocument, Version: version, Tasks: []planmodel.Task{
-		{ID: "a", Text: f.taskTitle(), Steps: []planmodel.Step{{Role: string(claim.RoleImplementer)}}},
-		{ID: "b", Text: "full-checkout round-read proof: the work after " + f.issue, Needs: []string{"a"}, Steps: []planmodel.Step{followUp}},
+		{ID: "a", Text: f.taskTitle(), Steps: []planmodel.Step{{Role: string(claim.RoleImplementer)}, {Role: string(claim.RoleTester)}}},
+		{ID: "b", Text: "full-checkout round-read proof: the work after " + f.issue, Needs: []string{"a"}, Steps: followUp},
 	}}
 }
 
