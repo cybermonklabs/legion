@@ -277,10 +277,12 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
     );
     await composer.getByRole("button", { name: "Send to 3" }).click();
     const agentsManyInput = keyedWrite(await agentsMany).input;
-    // Both writes land before the page goes: the Inbox's load takes a write still out up again
-    // under its key, and that request would count below as one of the dialog's. The Agents page
-    // then opens the broadcast it sent, a navigation of its own that would cancel a `goto` it
-    // overlaps (as `gotoOnceAnswerSettles` in ask-answer-area.e2e.ts says).
+    // Both writes land before the page goes: the next document's load resumes a write still out
+    // under its key (`resume` in web/src/features/writes/write-store.ts), and that request would
+    // count below as one of the dialog's. The Agents page then opens the broadcast it sent, a
+    // navigation of its own that would cancel a `goto` it overlaps (as `gotoOnceAnswerSettles` in
+    // ask-answer-area.e2e.ts says). Neither wait has a deadline of its own (`timeout: 0`): how long
+    // the writes take is the machine's, not the row's, so the row's own timeout ends them.
     await expect
       .poll(() => keptWrites(page), {
         message: "the Agents page's writes the tab keeps for a reload",
