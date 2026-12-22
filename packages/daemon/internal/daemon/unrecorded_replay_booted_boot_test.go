@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -55,7 +55,7 @@ func TestABootLeavesOutAPullRequestWhoseKeptReviewCannotBeRead(t *testing.T) {
 	b.stop()
 
 	session := "ses_suspended_" + randomSuffix(t)[:6]
-	st, err := store.Open(context.Background(), b.cfg.PostgresDSN)
+	st, err := testpg.OpenStore(context.Background(), b.cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
