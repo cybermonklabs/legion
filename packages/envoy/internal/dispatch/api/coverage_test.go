@@ -240,8 +240,9 @@ func requireListTree(t *testing.T, what string, tree displaymodel.DisplayTree, b
 // A requirement whose body is a nested list with a task item is read whole by the coverage read:
 // its `text` is every item's words, at every depth and in order, the last nested item's word among
 // them, and its `text_tree` is the tree of that list.
+//
+//nolint:paralleltest // createStaged's hook is process-wide.
 func TestCoverageReadsEveryWordOfAListInARequirement(t *testing.T) {
-	// Not parallel: createStaged's hook is process-wide.
 	handler := newTestHandler(t)
 	markdown, body := contentVersionsShape(t, "content-versions-requirement-nested-list.md")
 	restore := createStaged(t)

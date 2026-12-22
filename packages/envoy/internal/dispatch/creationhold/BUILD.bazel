@@ -25,7 +25,6 @@ go_test(
         "hold_test.go",
         "log_test.go",
         "main_test.go",
-        "parallel_rule_test.go",
     ],
     data = [
         # The lines c-daemons-first's tools parse, which TestTheLogLineFixtureIsWhatTheWritersWrite
@@ -41,7 +40,6 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/testparallel",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

@@ -329,8 +329,9 @@ func requireStoredWithItsFloor(t *testing.T, s *Service, room string, holds bool
 // document's seed (the upload or import that makes its document, and an issue created with text,
 // call SeedText) and a rebuild from supplied markdown; a server write whose transaction rolls back
 // leaves neither. An edit of a document that holds no shape stores no floor.
+//
+//nolint:paralleltest // the writers create the list (stageCreation), which is the whole process's.
 func TestEveryIntroductionOfAContentShapeStoresTheFloorFirst(t *testing.T) {
-	// Not parallel: the writers create the list (stageCreation), which is the whole process's.
 	stageCreation(t)
 	t.Run("a page frame", func(t *testing.T) {
 		s, room, serverURL, _ := gateRoom(t, pageCheckSeed, slog.LevelWarn, nil)
@@ -633,9 +634,9 @@ func requireNoList(t *testing.T, s *Service, room string, other *statusFramePage
 // guarded landing whose floor write fails keeps its structs guarded and lands, floor first, at the
 // room's next load. A server write whose floor write fails rolls back with its update, an edit and
 // a new document's seed alike. And the page apply check's floor write runs on the rooms pool.
+//
+//nolint:paralleltest // the pages and writes create the list (stageCreation), which is the whole process's.
 func TestAFloorWriteThatFailsRefusesTheIntroduction(t *testing.T) {
-	// Not parallel: the pages and writes create the list (stageCreation), which is the whole
-	// process's.
 	stageCreation(t)
 	ctx := context.Background()
 	storeDown := errors.New("the read floor's store is down")

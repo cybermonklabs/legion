@@ -283,8 +283,9 @@ func pageRefusalMessages(t *testing.T, lines []string) (pairs [][2]uint64, state
 // that introduces a content shape this build reads but does not create (list-in-requirement,
 // heading-in-check, list-inside-a-new-requirement), which the row proves on a build that creates
 // no shape (useUncreatableShapes).
+//
+//nolint:paralleltest // the manifest is the whole process's.
 func TestAPageUpdateThatInsertsWhatTheSchemaNeverAdmitsHasNoEffect(t *testing.T) {
-	// Not parallel: the manifest is the whole process's.
 	useUncreatableShapes(t)
 	for _, row := range pageRefusalRows() {
 		t.Run(row.name, func(t *testing.T) {
@@ -1233,8 +1234,9 @@ func pageFrameStatus(t *testing.T, doc *crdt.Doc, frame pageFrame) (uint64, bool
 // something, so page a applies its deletion to its own document, as a browser holds its own edit.
 // Page b's list is refused because the test's manifest creates no list in a requirement
 // (useUncreatableShapes).
+//
+//nolint:paralleltest // the manifest is the whole process's.
 func TestConcurrentPageUpdatesAreEachJudgedUnderTheLock(t *testing.T) {
-	// Not parallel: the manifest is the whole process's.
 	useUncreatableShapes(t)
 	t.Run("judged while the deletion waits", func(t *testing.T) {
 		held, release := make(chan struct{}), make(chan struct{})
@@ -1418,9 +1420,9 @@ func TestTheCheckJudgesOnlyWhatTheUpdateInserts(t *testing.T) {
 // into a room that holds none applies once its read floor is stored, before the check returns, and
 // a floor that cannot be stored refuses the page's frame (floorWriteFailure) and, for a guarded
 // landing, answers a plain error, so ygo keeps its structs guarded.
+//
+//nolint:paralleltest // the manifest and the rows that make this process create what it stages (pmdoc.CreateStagedForTest) are the whole process's.
 func TestTheCheckRefusesAnUncreatableShape(t *testing.T) {
-	// Not parallel: the manifest and the rows that make this process create what it stages
-	// (pmdoc.CreateStagedForTest) are the whole process's.
 	useUncreatableShapes(t)
 	seed, err := pmdoc.Parse(pageCheckSeed)
 	if err != nil {
@@ -1563,8 +1565,9 @@ func TestThePageUpdateCheckMakesNoQuery(t *testing.T) {
 
 // A page's refused update is logged once with its room, connection and cause; the update is a list
 // into a requirement on a build that creates none (useUncreatableShapes).
+//
+//nolint:paralleltest // the manifest is the whole process's.
 func TestARefusalIsLoggedOnceWithItsRoomConnectionAndCause(t *testing.T) {
-	// Not parallel: the manifest is the whole process's.
 	useUncreatableShapes(t)
 	_, room, page, _, logs := pageCheckRoom(t, "")
 	u := pageChild("requirement", "bullet_list")(t, copyPageDocument(t, crdt.EncodeStateAsUpdateV1(page.doc, nil), 825))

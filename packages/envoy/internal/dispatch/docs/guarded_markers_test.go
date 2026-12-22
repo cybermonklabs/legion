@@ -713,9 +713,9 @@ func TestACatchUpOfARoomKnownToHoldAGuardedRangeReadsInOneStatement(t *testing.T
 // process does. The entry goes with the room's document, in the cleanup that takes the room's load
 // record (keepInstance): the room loaded again reads its first catch-up through catchUpStatement,
 // as the first catch-up of any room does.
+//
+//nolint:paralleltest // it forces collections of the whole process (runtime.GC, in its wait for the evicted room's document to be collected).
 func TestARoomLoadedAgainAfterItsEvictionReadsItsFirstCatchUpAsAnyRoomDoes(t *testing.T) {
-	// Not parallel: it forces collections of the whole process (runtime.GC, in its wait for the
-	// evicted room's document to be collected).
 	db, _, room, _ := storeGuardedHistory(t, true, false)
 	s := newTestServiceOn(t, db)
 	s.settle = time.Hour

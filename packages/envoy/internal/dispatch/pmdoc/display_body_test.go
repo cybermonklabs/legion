@@ -200,6 +200,8 @@ func TestDisplayBodyKeepsATypedBlockOnlyACommentBlockBroke(t *testing.T) {
 // reader of the display tree lists it rather than drawing fence lines: each corpus file's list-only
 // and nested-list blocks, under a manifest that gives the four widened types their entry. With no
 // entry they are drawn as their fence lines, as a block its content rule refuses always is.
+//
+//nolint:paralleltest // a subtest installs the process-wide manifest (manifestWithEntries).
 func TestTheDisplayReadKeepsAWidenedBlockTyped(t *testing.T) {
 	var files []contentCorpusFile
 	for _, file := range widenedCorpus(t) {

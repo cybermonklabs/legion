@@ -369,8 +369,9 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 // paragraph+: a check inserted after a reading's paragraph is refused, naming the decision holding
 // the reading, and the retry there is checked against the store as every retried batch is
 // (TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore).
+//
+//nolint:paralleltest // the manifest is the whole process's (useUncreatableShapes).
 func TestABuildThatCreatesNoWidenedContentChecksARetryBesideAReadingAgainstTheStore(t *testing.T) {
-	// Not parallel: the manifest is the whole process's (useUncreatableShapes).
 	useUncreatableShapes(t)
 	checkRetriedBatchesAgainstTheStore(t, "inside_reading")
 }

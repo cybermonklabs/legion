@@ -149,8 +149,9 @@ func TestSplitKeepsTheTextAsWritten(t *testing.T) {
 // build does. A build of the release before and this build, serving one database during the roll,
 // so write the same rows of the block index for one body (Split). A body holding a paragraph-only
 // requirement is still cut at its blocks.
+//
+//nolint:paralleltest // it installs the manifest of the build before the shape's since.
 func TestSplitCutsABodyHoldingAContentShapeAsABodyTheParserRefuses(t *testing.T) {
-	// Not parallel: it installs the manifest of the build before the shape's since.
 	element := pmdoc.Element{Kind: pmdoc.ContentElement, Block: "requirement", Name: string(pmdoc.BlockContentBlocks)}
 	entry, declared := element.ContentVersions()
 	if !declared {

@@ -1986,8 +1986,9 @@ func TestReferencesIncludeStructuralEdgesAndDocumentBlockExcerpts(t *testing.T) 
 // from the block index: a requirement whose body is a nested list answers it from its opening line
 // to its closing fence, every item at every depth and in order, the last nested item's word among
 // them, where a mention's excerpt of it stops at its bound (TestAnExcerptOfABlockHoldingAListKeepsItsBound).
+//
+//nolint:paralleltest // createStaged's hook is process-wide.
 func TestTheReferencesBlockReadKeepsEveryWordOfANestedList(t *testing.T) {
-	// Not parallel: createStaged's hook is process-wide.
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	markdown, body := contentVersionsShape(t, "content-versions-requirement-nested-list.md")
 	restore := createStaged(t)

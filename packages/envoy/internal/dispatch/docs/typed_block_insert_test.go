@@ -731,8 +731,9 @@ func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T
 // moved into a decision's reading are refused, naming the block, its rule and what breaks it, and
 // the anchor that writes or lands the block beside it; an anchor inside a reading names the
 // decision holding it, and that anchor, followed, takes the write.
+//
+//nolint:paralleltest // the manifest is the whole process's (useUncreatableShapes).
 func TestABuildThatCreatesNoWidenedContentRefusesWhatTheTypesBaseRuleCannotHold(t *testing.T) {
-	// Not parallel: the manifest is the whole process's (useUncreatableShapes).
 	useUncreatableShapes(t)
 	inserts, err := parseInput(typedInsertFixture)
 	if err != nil {

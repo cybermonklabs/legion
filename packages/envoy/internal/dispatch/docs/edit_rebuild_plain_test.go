@@ -114,9 +114,9 @@ func TestAnEditPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 // process creates (stageCreation), stores the document's read floor in the transaction that stores
 // the rebuilt seed in place of the history (recordLiveOperation), so the seed commits with its
 // floor already stored, and the storage guard refuses a write of an earlier build to it from then.
+//
+//nolint:paralleltest // it holds a history of a million items, and the edit creates the list (stageCreation), which is the whole process's.
 func TestAnEditPastTheDecodeCapStoresTheFloorFirst(t *testing.T) {
-	// Not parallel: it holds a history of a million items, and the edit creates the list
-	// (stageCreation), which is the whole process's.
 	stageCreation(t)
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour

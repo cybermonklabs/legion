@@ -412,8 +412,9 @@ func typedBlockMarkdown(typ pmdoc.BlockTypeSchema, id, first, last, list string)
 // to its own rule: a heading inserted before block:A of such a block, written as
 // TestEveryAnchorInsideATypedBlockLandsBesideIt writes it, is refused naming the type's rule, with
 // the document unchanged, for every such type the installed schema declares.
+//
+//nolint:paralleltest // the manifest is the whole process's (useUncreatableShapes).
 func TestABuildThatCreatesNoWidenedContentRefusesAHeadingInEachWidenedType(t *testing.T) {
-	// Not parallel: the manifest is the whole process's (useUncreatableShapes).
 	useUncreatableShapes(t)
 	const first, last = "Inner paragraph A.", "Inner paragraph B."
 	widened := 0

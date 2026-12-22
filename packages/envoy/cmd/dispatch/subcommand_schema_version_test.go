@@ -26,10 +26,9 @@ import (
 // Negative controls: openMigrated's store opened with a bare store.Open fails the row at
 // restore-answered-asks, refused by the guard; openStore without store.WithGuardLog fails it at
 // convert-decisions at version 19, which then writes no line.
+//
+//nolint:paralleltest // each command installs pmdoc's process-wide block schema (openMigrated), the row installs one at version 19 itself, and it swaps the logger of the lines c-daemons-first reads (daemonsFirstLines) for one it reads.
 func TestEachWritingSubcommandDeclaresTheSchemaVersion(t *testing.T) {
-	// Not parallel: each command installs pmdoc's process-wide block schema (openMigrated), the row
-	// installs one at version 19 itself, and it swaps the logger of the lines c-daemons-first reads
-	// (daemonsFirstLines) for one it reads.
 	ctx := context.Background()
 	version := pmdoc.SchemaVersion()
 	floored := func(t *testing.T, database *store.Store, documents ...string) {

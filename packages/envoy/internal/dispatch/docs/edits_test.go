@@ -2224,8 +2224,9 @@ func TestApplyOperationReplaceRefusesBlocksWhereNoBlockCanStand(t *testing.T) {
 // paragraph+: a replacement that writes a list over its one paragraph would leave the list
 // outside it, so it is refused as a heading or a table cell refuses one
 // (TestApplyOperationReplaceRefusesBlocksWhereNoBlockCanStand), with the document unchanged.
+//
+//nolint:paralleltest // the manifest is the whole process's (useUncreatableShapes).
 func TestABuildThatCreatesNoWidenedContentRefusesAListReplacedIntoARequirement(t *testing.T) {
-	// Not parallel: the manifest is the whole process's (useUncreatableShapes).
 	useUncreatableShapes(t)
 	requireReplaceRefused(t, ":::requirement{#r1}\n**R1.** The rule.\n:::\n", "The rule.", "- a\n- b", "the requirement holding the match cannot hold them")
 }

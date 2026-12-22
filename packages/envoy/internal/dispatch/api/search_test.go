@@ -290,8 +290,9 @@ func TestSearchDocumentSnippetWindowsAroundADeepMatch(t *testing.T) {
 // requirement, as it finds any word of a document, and marks it in the snippet; and a meaning hit
 // on the window that covers the requirement names the requirement, whose own text holds the word,
 // among the blocks that window covers.
+//
+//nolint:paralleltest // createStaged's hook is process-wide.
 func TestSearchFindsALateWordOfANestedListInATypedBlock(t *testing.T) {
-	// Not parallel: createStaged's hook is process-wide.
 	const query = "late-requirement-3"
 	embedder := &fakeEmbedder{vectors: map[string][]float32{query: queryVector()}}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})

@@ -216,8 +216,9 @@ func checkOf(t *testing.T, read issueResults, blockID string) displaymodel.Check
 // A check whose claim is a paragraph then a list is read whole by the results read: its `text` is
 // the paragraph's words and then every item's, in order, the last item's word among them, and its
 // `text_tree` is the tree of the claim, its list kept.
+//
+//nolint:paralleltest // createStaged's hook is process-wide.
 func TestResultsReadEveryWordOfAListInACheck(t *testing.T) {
-	// Not parallel: createStaged's hook is process-wide.
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "RESLIST", "A listed check", "A spec\n")
 	markdown, body := contentVersionsShape(t, "content-versions-check-paragraph-then-list.md")

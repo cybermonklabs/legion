@@ -448,8 +448,9 @@ func mustParse(t *testing.T, markdown string) *Node {
 // may hold: every corpus file reads and validates. What the wider rule does not keep is still
 // refused: a list item standing bare in a requirement, which block+ refuses as no block, and a list
 // in a typed block whose type has no entry.
+//
+//nolint:paralleltest // a subtest installs a manifest of its own.
 func TestAContentVersionWidensTheReadOfItsNodeType(t *testing.T) {
-	// Not parallel: a subtest installs a manifest of its own.
 	for _, file := range widenedCorpus(t) {
 		t.Run(file.name, func(t *testing.T) {
 			doc, err := Parse(file.markdown)
@@ -523,8 +524,9 @@ func TestAListOnlyBodyKeepsItsExactTree(t *testing.T) {
 // version: an empty paragraph the editor splits off ahead of the block's words (Enter at their
 // start) is written as nothing, as the type's own paragraph+ writes it, and the rendering of a
 // requirement is pinned as the build before this one writes it.
+//
+//nolint:paralleltest // it installs a manifest of its own.
 func TestAParagraphOnlyBlockOpeningWithAnEmptyParagraphRendersAsWithNoEntry(t *testing.T) {
-	// Not parallel: it installs a manifest of its own.
 	blocks := map[string]string{
 		"requirement": ":::requirement{#r}\nThe words.\n:::\n",
 		"check":       ":::check{#c}\nThe words.\n:::\n",
@@ -599,6 +601,8 @@ func TestContentVersionsReadAsTheBrowserEngineReadsThem(t *testing.T) {
 // block+. DocumentSince counts an item whose first child is a list, the read takes it, and the read
 // of a manifest with no entry refuses it by the list item's fixed rule. A write that introduces it
 // into a document without one is refused as the creation of that element, not by the fixed rule.
+//
+//nolint:paralleltest // it installs the process-wide manifest (manifestWithEntries).
 func TestAContentVersionOnACoreNodeIsCountedWithNoNewCode(t *testing.T) {
 	manifestWithEntries(t, map[string]string{"list_item": stagedBlockPlus})
 	const fixedRule = "list item requires a paragraph followed by blocks"
@@ -695,6 +699,8 @@ func TestACompiledContentVersionRefusesAnInvalidEntry(t *testing.T) {
 // that gives the four widened types that entry (widenedEntries): no raise of the version for
 // another element makes it creatable, and it raises nothing a reader is told it may be sent
 // (SchemaCreatable). A number makes it creatable from that version, as any element's does.
+//
+//nolint:paralleltest // it installs the process-wide manifest at each version it reads (UseManifestForTest).
 func TestAContentVersionIsNeverCreatableAtAnyVersion(t *testing.T) {
 	runsAlone(t)
 	requirement := widenedElement("requirement")
@@ -1025,6 +1031,8 @@ func TestBlockFactsIsTheSinceAndShapesOfOneBlock(t *testing.T) {
 // and creates none; an entry read only from a later version goes. ManifestAsOfForTest, the same
 // projection for a test, keeps the entry alike. The store here gives requirement and check an entry
 // and no other type one.
+//
+//nolint:paralleltest // it installs the process-wide manifest of a later release (UseManifestForTest).
 func TestAStoreOfALaterReleaseKeepsTheEntryUncreatable(t *testing.T) {
 	runsAlone(t)
 	const later = widenedContentSince + 2

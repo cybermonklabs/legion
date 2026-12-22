@@ -176,8 +176,9 @@ func TestEachChangeOfADeclarationWritesOneLine(t *testing.T) {
 // At a period of 20 s, a daemon whose requests come once a period, alternately to two processes
 // of one database, is never lapsed: each request renews once a fifth of the period has passed, so
 // the record is never older than one period at a read.
+//
+//nolint:paralleltest // SetLeasePeriodForTest sets the package's lease period, which every other test reads.
 func TestARenewingDaemonNeverLapsesAtAShortenedPeriod(t *testing.T) {
-	// Not parallel: SetLeasePeriodForTest sets the package's lease period, which every other test reads.
 	const period = 20 * time.Second
 	t.Cleanup(SetLeasePeriodForTest(period))
 	database := storetest.Open(t)

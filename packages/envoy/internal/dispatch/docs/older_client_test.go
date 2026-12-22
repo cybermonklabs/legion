@@ -20,9 +20,9 @@ const previousRelease = 19
 // version and creatable version, which the fleet admits read-only; it stays open and read-only
 // through the commit that lands the list, and receives the list. Its reconnect, once the document
 // holds the list and its read floor, is admitted read-only again and syncs the list.
+//
+//nolint:paralleltest // the writer's list is one this process creates (stageCreation), which is the whole process's.
 func TestAnOlderClientStaysAdmittedReadOnlyWhileAListLands(t *testing.T) {
-	// Not parallel: the writer's list is one this process creates (stageCreation), which is the
-	// whole process's.
 	stageCreation(t)
 	_, room, serverURL, _ := gateRoom(t, pageCheckSeed, slog.LevelWarn, nil)
 	older := dialPageAt(t, serverURL, room, previousRelease, true)

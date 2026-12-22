@@ -3631,9 +3631,9 @@ func TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState(t *testing.T) {
 // so a frame that then inserts a list this process creates stores the read floor before it
 // applies, as an introduction does. That commit renders whole, and a published write after it
 // takes the note's taken path with the facts known and a fold of the room's blocks.
+//
+//nolint:paralleltest // the page's list is one this process creates (stageCreation), which is the whole process's.
 func TestARoomWhoseCommitNoteFailedFailsClosed(t *testing.T) {
-	// Not parallel: the page's list is one this process creates (stageCreation), which is the whole
-	// process's.
 	s, room, serverURL, logs := gateRoom(t, pageCheckSeed, slog.LevelError, nil)
 	p := dialPageAt(t, serverURL, room, listVersion, true)
 	requireAdmitted(t, p, true)

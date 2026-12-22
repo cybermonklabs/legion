@@ -501,8 +501,9 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 // block is: both references routes answer the mention of it with its text from its opening line
 // into its list, item after item, up to the bound, which falls before the last nested item's
 // word that the block's whole text holds.
+//
+//nolint:paralleltest // createStaged's hook is process-wide.
 func TestAnExcerptOfABlockHoldingAListKeepsItsBound(t *testing.T) {
-	// Not parallel: createStaged's hook is process-wide.
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	markdown, _ := contentVersionsShape(t, "content-versions-requirement-nested-list.md")
 	restore := createStaged(t)

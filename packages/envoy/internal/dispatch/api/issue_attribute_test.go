@@ -221,8 +221,9 @@ from graph_nodes where (kind, id) in (('attribute', 'plan_task/issue'), ('supert
 // installed, both at this build's version (Install) and as the build's own at the raised version,
 // each creating the shape. An API write that puts a list into a requirement of a new document is
 // written, as a paragraph-only one is.
+//
+//nolint:paralleltest // it installs the schema read from a real store.
 func TestAnUnrelatedSchemaRaiseKeepsTheCreationVersion(t *testing.T) {
-	// Not parallel: it installs the schema read from a real store.
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice")
 	restore, err := pmdoc.UseManifestForTest(pmdoc.SchemaJSON())

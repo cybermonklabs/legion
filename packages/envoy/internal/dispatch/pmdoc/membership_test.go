@@ -118,9 +118,9 @@ func TestEveryContentAlphabetIsListed(t *testing.T) {
 // each such child, admitted or refused, and says the child brings it (Created) only where this
 // build's creating it admits the child and the document does not hold it. A child the type's own
 // rule admits is admitted as AdmitsChild admits it, by no shape and without asking holds.
+//
+//nolint:paralleltest // it installs a manifest of its own, and a subtest makes this process create what its manifest stages (CreateStagedForTest), each the whole process's.
 func TestAdmitsChildHolding(t *testing.T) {
-	// Not parallel: it installs a manifest of its own, and a subtest makes this process create what
-	// its manifest stages (CreateStagedForTest), each the whole process's.
 	manifestWithEntries(t, widenedEntries())
 	blocks := []string{
 		"paragraph", "heading", "blockquote", "bullet_list", "ordered_list",
