@@ -596,7 +596,7 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 	// The release puts the issue back in the phase the hold is from, which is no move between
 	// phases, so the merge forward stands as the hold left it; but the worker it starts again is
 	// held as a worker a move starts is, where the merge of the head is owed to another role
-	// (holdStartedWorker). Unlike the move into merging (askMergerAtEntry), it sends no ask: an
+	// (holdStartedWorker). Unlike the move into merging, it sends no ask: an
 	// issue held from merging stands in merging while it is held (record.StandsAt), so no row of
 	// the merger's ask ended for want of merging (leftMergeForwardAt), and a merge owed to the
 	// worker it starts again is asked at the ready of that worker's new launch

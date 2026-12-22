@@ -28,7 +28,7 @@ import (
 // through it but five, named below. It is written where a pull request is opened, reopened,
 // synchronized, pushed to, closed or merged, a CI settlement, a mergeability read and the end of
 // its second read (conflictConfirmDone), a review, a merge forward's ask (mergeForward), its
-// withdrawal (withdrawUnowed), its landing (mergeForwardLanded), its clearing
+// withdrawal, its landing (mergeForwardLanded), its clearing
 // (clearMergeForward), and a forward-merge read's record and answer (PullRequest.ForwardRead,
 // readForwardMerge, forwardMergeComputed) - and a write site added later would otherwise have to
 // remember the mark.

@@ -11,8 +11,8 @@ import (
 )
 
 // An ask of the implementer that stands at a conflicting head when the issue moves into reviewing
-// is withdrawn there, since the daemon defers the conflict for the round (workflow's
-// mergeForwardOnEntry, withdrawUnowed): the record keeps the ask marked withdrawn and the reviewer
+// is withdrawn there, since the core defers the conflict for the round: the record keeps the ask
+// marked withdrawn and the reviewer
 // is held by nothing. The ask is the tester's round's (legacyRoundAsk), and the tester's pass
 // naming no head moves the issue into reviewing.
 func TestTheImplementersAskIsWithdrawnIntoTheRound(t *testing.T) {

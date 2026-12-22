@@ -2,7 +2,7 @@ package daemon
 
 // The merger owes its ask only while the issue stands in merging, so a row of the ask that ended
 // while the issue stood outside merging told nobody, and at the move back into merging the
-// workflow tells the merger's launch the ask (the workflow's askMergerAtEntry). The launch it
+// workflow tells the merger's launch the ask. The launch it
 // tells is the merger's claim as the claim store holds it (claims.generation), and the row it
 // queues goes to the session of the launch the executor reads (deliverHeld). These tests hold the
 // two together with the claim written by the supervisor's own machine, read by the move, and

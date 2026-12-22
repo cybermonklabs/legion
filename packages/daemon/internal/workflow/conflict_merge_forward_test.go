@@ -2181,7 +2181,7 @@ func TestAConflictKeepsPhaseSendsARetroCompletionAtAReplacedHeadToTheCurrentHead
 // When the head a first merge forward left conflicts in its turn and is asked of again in
 // implementing, a MERGEABLE read of that head releases the conflict, and the implementer completes
 // at it without the merge, the move into testing asks nothing: the ask of implementing no longer
-// stands, so the implementer is told once that it is withdrawn (withdrawUnowed), and no hold
+// stands, so the implementer is told once that it is withdrawn, and no hold
 // reached the tester. So the tester's completion naming no head is refused
 // HANDOFF_HEAD_MERGED_FORWARD and sent to do the phase's work at the
 // head the pull request stands at, never to wait for the landed message of an ask whose hold it
