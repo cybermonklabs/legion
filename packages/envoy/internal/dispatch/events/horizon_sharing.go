@@ -28,8 +28,10 @@ type horizonFlight struct {
 	// abandoned is an observation whose starter left before its connection was acquired, so it
 	// sent nothing, and passedOver one a caller passed over before it ended, whose observation run
 	// drops: each caller that waited on either looks again, rather than take a cancellation not
-	// its own or an answer no record holds.
-	abandoned, passedOver bool
+	// its own or an answer no record holds. recorded is one run made the newest ended (h.ended),
+	// whose run can go on to a persist write: the caller that started it waits for finished before
+	// it returns, whichever observation it returns (observe).
+	abandoned, passedOver, recorded bool
 	// sentAt is when its statements were sent, on the Horizon's clock, which the warning of a
 	// caller that passes over it measures their run from.
 	sentAt time.Time
@@ -77,14 +79,17 @@ func (h *Horizon) observationBoundary() uint64 {
 // below after started before the caller needed it, so the caller waits it out and looks again.
 //
 // An observation runs (run) on a goroutine of its own. It waits for its connection on the ctx of
-// the caller that started it, and sends its statements on ctx's values without its cancellation
-// or deadline (context.WithoutCancel). Each caller that joins it waits for its end (done). The
-// caller that starts it waits for the whole of its run (finished): its end, the stall warning it
-// starts and the persist write it makes, so the write a call causes has ended when that call
-// returns, rather than landing after it, outside the call. A caller whose ctx ends returns ctx's
-// error at once, whichever it waits for. A starter that leaves before the connection is acquired
-// ends that wait, and the observation is abandoned with nothing sent: each caller still waiting
-// on it looks again. Once its statements are sent, the run goes on to its own end: the
+// the caller that started it, and sends its statements on ctx's values without its cancellation or
+// deadline (context.WithoutCancel). Each caller that joins it waits for its end (done). The caller
+// that starts it waits for the whole of its run (finished): its end, the stall warning it starts
+// and the persist write it makes, so the write a call causes has ended when that call returns,
+// rather than landing after it, outside the call. That holds for a starter that the observation's
+// bound woke too: when it looks again, run may have taken h.mu first and recorded its observation,
+// which it then finds ended, or a newer one may have ended since; whichever it returns, it first
+// waits for the run of each observation it started that was recorded. A caller whose ctx ends
+// returns ctx's error at once, whichever it waits for. A starter that leaves before the connection
+// is acquired ends that wait, and the observation is abandoned with nothing sent: each caller still
+// waiting on it looks again. Once its statements are sent, the run goes on to its own end: the
 // observation, which the callers still waiting and the later ones share, and the rest. A caller
 // whose ctx has already ended starts none. So no caller's cancellation reaches an observation's
 // statements: pgx answers a context that ends mid-statement by sending Postgres a CancelRequest,
@@ -104,11 +109,18 @@ func (h *Horizon) observationBoundary() uint64 {
 // each of the others joins it in flight or, once it has ended, takes it. Each that found it
 // already ended would otherwise run one of its own.
 func (h *Horizon) observe(ctx context.Context, after uint64) (uint64, uint64, error) {
+	// started holds the observations this call started, whose recorded runs it waits for before
+	// it returns (ownRunsEnded).
+	var started []*horizonFlight
 	for {
 		h.mu.Lock()
 		if ended := h.ended; ended != nil && ended.number > after {
 			number, generation, err := ended.number, ended.generation, ended.err
+			owed := recordedOf(started)
 			h.mu.Unlock()
+			if waited := h.ownRunsEnded(ctx, owed); waited != nil {
+				return 0, 0, waited
+			}
 			return number, generation, err
 		}
 		flight := h.inFlight
@@ -147,6 +159,7 @@ func (h *Horizon) observe(ctx context.Context, after uint64) (uint64, uint64, er
 				done: make(chan struct{}), finished: make(chan struct{}), overdue: make(chan struct{}),
 			}
 			h.inFlight = flight
+			started = append(started, flight)
 		}
 		h.mu.Unlock()
 		end := flight.done
@@ -180,6 +193,47 @@ func (h *Horizon) observe(ctx context.Context, after uint64) (uint64, uint64, er
 		if flight.abandoned || flight.passedOver || flight.number <= after {
 			continue
 		}
+		h.mu.Lock()
+		owed := recordedOf(started)
+		h.mu.Unlock()
+		if waited := h.ownRunsEnded(ctx, owed); waited != nil {
+			return 0, 0, waited
+		}
 		return flight.number, flight.generation, flight.err
 	}
+}
+
+// recordedOf answers the observations of started that run has recorded (horizonFlight.recorded),
+// read under h.mu. One a caller passed over records nothing and can hang past its bound, so a
+// starter never waits for it; one still in flight and not passed over is never among them where
+// a caller returns, since that caller would have joined it.
+func recordedOf(started []*horizonFlight) []*horizonFlight {
+	var recorded []*horizonFlight
+	for _, flight := range started {
+		if flight.recorded {
+			recorded = append(recorded, flight)
+		}
+	}
+	return recorded
+}
+
+// ownRunsEnded waits for the run of each observation of owed to end (finished), its persist write
+// included, or for ctx to end, whose error it then answers.
+func (h *Horizon) ownRunsEnded(ctx context.Context, owed []*horizonFlight) error {
+	for _, flight := range owed {
+		select {
+		case <-flight.finished:
+			continue
+		default:
+		}
+		if h.beforeOwnRunAwaited != nil {
+			h.beforeOwnRunAwaited()
+		}
+		select {
+		case <-flight.finished:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
 }

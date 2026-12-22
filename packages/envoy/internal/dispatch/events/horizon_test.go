@@ -2969,6 +2969,144 @@ func TestHorizonACallerThatStartsAnObservationReturnsOnlyAfterItsPersistWrite(t 
 	}
 }
 
+// persistHeldScriptedDB is a scriptedHorizonDB whose persist write (isPersistBatch) is held: it
+// closes entered and waits for release, then answers as written. The observations go to the
+// script through the connection Acquire hands out.
+type persistHeldScriptedDB struct {
+	*scriptedHorizonDB
+	entered, release chan struct{}
+}
+
+func (db *persistHeldScriptedDB) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	if !isPersistBatch(batch) {
+		return db.scriptedHorizonDB.SendBatch(ctx, batch)
+	}
+	close(db.entered)
+	<-db.release
+	return &scriptedResults{}
+}
+
+// overdueStarter is a caller that started observation 1 of a Horizon that persists, held in
+// afterObservationStarted before it waits on it, while that observation went past its bound and
+// then ended: run recorded it, since no caller had passed it over, and holds its persist write.
+// answers receives the caller's answer, release lets the caller go on to wait, which wakes it on
+// the observation's overdue, and releasePersist lets the write end. awaited receives each time a
+// caller about to return waits for the run of an observation it started (beforeOwnRunAwaited).
+type overdueStarter struct {
+	horizon                 *Horizon
+	answers                 chan observeAnswer
+	awaited                 chan struct{}
+	release, releasePersist func()
+}
+
+// startOverdueStarter starts the caller of an overdueStarter on a Horizon whose observations take
+// script's answers in turn, the first once its bound has passed.
+func startOverdueStarter(ctx context.Context, t *testing.T, script ...scriptedObservation) overdueStarter {
+	t.Helper()
+	hold := newObservationHold()
+	scripted, _ := holdingScriptedHorizonDB(map[int32]observationHold{1: hold}, script...)
+	db := &persistHeldScriptedDB{scriptedHorizonDB: scripted, entered: make(chan struct{}), release: make(chan struct{})}
+	horizon := NewHorizon(db)
+	horizon.PersistProven()
+	fake := clocktest.New(horizonTestStart)
+	horizon.clock = fake
+	horizon.logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	held := make(chan struct{})
+	rig := overdueStarter{
+		horizon: horizon, answers: make(chan observeAnswer, 1), awaited: make(chan struct{}, 2),
+		release: sync.OnceFunc(func() { close(held) }), releasePersist: sync.OnceFunc(func() { close(db.release) }),
+	}
+	t.Cleanup(rig.release)
+	t.Cleanup(rig.releasePersist)
+	var starts atomic.Int32
+	horizon.afterObservationStarted = func() {
+		if starts.Add(1) == 1 {
+			<-held
+		}
+	}
+	horizon.beforeOwnRunAwaited = func() { rig.awaited <- struct{}{} }
+	go observeInto(ctx, horizon, 0, rig.answers)
+	testwait.Receive(t, "observation 1's statement to reach the database", hold.entered)
+	horizon.mu.Lock()
+	first := horizon.inFlight
+	horizon.mu.Unlock()
+	bound := horizonTestStart.Add(horizonObservationBound)
+	fake.AwaitArmedAt(t, "observation 1's bound", bound)
+	fake.Set(bound)
+	testwait.Receive(t, "observation 1 to go overdue at its bound", first.overdue)
+	close(hold.release)
+	testwait.Receive(t, "observation 1's run to reach its persist write", db.entered)
+	return rig
+}
+
+// waitsForTheRun requires the caller of rig to wait for the run of the observation it started
+// before it returns, rather than return while that run's persist write is held: what names the
+// observation it would return.
+func (rig overdueStarter) waitsForTheRun(t *testing.T, what string) {
+	t.Helper()
+	returned := testwait.Until(t, "the caller that started observation 1 to wait for that observation's run, or to return", func() (string, bool) {
+		select {
+		case got := <-rig.answers:
+			return fmt.Sprintf("observation %d (%v)", got.number, got.err), true
+		case <-rig.awaited:
+			return "", true
+		default:
+			return "", false
+		}
+	})
+	if returned != "" {
+		t.Fatalf("the caller that started observation 1 returned %s, %s, while observation 1's persist write was held: it returned before the run of the observation it started had ended", returned, what)
+	}
+}
+
+// A caller that the bound of the observation it started wakes still returns only once that
+// observation's run has ended, its persist write included (observe). Woken on overdue, it looks
+// again; here run has taken h.mu first, and since no caller passed the observation over it was
+// recorded as the newest ended, which the caller then finds and returns. The test holds the caller
+// before it waits (afterObservationStarted) until the observation has gone overdue, ended and
+// reached its persist write, which the test holds, and then lets it go.
+//
+// Control: the caller returning an ended observation without waiting for the run of the one it
+// started returns observation 1 while its persist write is held, and the row fails there.
+func TestHorizonAStarterWokenByItsObservationsBoundReturnsOnlyAfterItsPersistWrite(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := startOverdueStarter(ctx, t, scriptedObservation{newest: 8, xid: 102, selfProves: true})
+	rig.release()
+	rig.waitsForTheRun(t, "found ended")
+	rig.releasePersist()
+	if got := testwait.Receive(t, "the caller that started observation 1 to return once its run has ended", rig.answers); got.err != nil || got.number != 1 {
+		t.Fatalf("observe of the caller that started observation 1 = observation %d, %v; want observation 1", got.number, got.err)
+	}
+}
+
+// The same holds when a newer observation has ended by the time the woken caller looks again: the
+// caller returns the newer one, and still only once the run of the one it started has ended. Here
+// another caller, which needs an observation above 1, starts observation 2 once observation 1 is
+// recorded, and returns it, while observation 1's persist write is held.
+//
+// Control: the caller returning the newest ended observation without waiting for the run of the one
+// it started returns observation 2 while observation 1's persist write is held.
+func TestHorizonAStarterWokenByItsObservationsBoundWaitsForItsPersistWriteWhenANewerObservationEnded(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := startOverdueStarter(ctx, t,
+		scriptedObservation{newest: 8, xid: 102, selfProves: true},
+		scriptedObservation{newest: 9, xid: 103, selfProves: true},
+	)
+	newer := make(chan observeAnswer, 1)
+	go observeInto(ctx, rig.horizon, 1, newer)
+	if got := testwait.Receive(t, "the caller that needs an observation above 1 to return", newer); got.err != nil || got.number != 2 {
+		t.Fatalf("observe after observation 1 = observation %d, %v; want observation 2", got.number, got.err)
+	}
+	rig.release()
+	rig.waitsForTheRun(t, "the newer one")
+	rig.releasePersist()
+	if got := testwait.Receive(t, "the caller that started observation 1 to return once its run has ended", rig.answers); got.err != nil || got.number != 2 {
+		t.Fatalf("observe of the caller that started observation 1 = observation %d, %v; want observation 2, the newest ended", got.number, got.err)
+	}
+}
+
 // A persist write decided before a Reset sends nothing once the Reset has moved the generation:
 // the H it carries is the old log's.
 func TestAPersistDecidedBeforeAResetWritesNothing(t *testing.T) {

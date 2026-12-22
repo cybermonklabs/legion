@@ -444,6 +444,11 @@ type Horizon struct {
 	// waited only for its observation's end (done), as each caller that joins one does, would
 	// return while that write was still held.
 	afterObservationStarted func()
+	// beforeOwnRunAwaited runs, outside the lock, each time a caller about to return finds that an
+	// observation it started was recorded and its run has not ended, before it waits for that run
+	// (finished). Nothing in production sets it; the package's tests wait on it to know the caller
+	// holds its return for a persist write they hold.
+	beforeOwnRunAwaited func()
 
 	mu sync.Mutex
 	// generation counts Resets. An observation records only into the generation it started in,
@@ -1092,7 +1097,7 @@ func (h *Horizon) run(ctx context.Context, flight *horizonFlight) {
 	flight.err, flight.abandoned, flight.passedOver = err, abandoned, passedOver
 	current := !passedOver && flight.generation == h.generation
 	if current && !abandoned {
-		h.ended = flight
+		h.ended, flight.recorded = flight, true
 	}
 	var stalled *horizonObservation
 	var safe, toPersist int64
