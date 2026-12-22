@@ -1284,13 +1284,19 @@ The builder refuses no field for its length, and every body it builds stays with
 `rolenotice.MaxBody(sender)` as `json.Marshal` writes it: 4,096 bytes plus the sender's escaped
 bytes past 128. Each field it copies renders unchanged within
 its cap, measured on its escaped JSON bytes: 128 bytes for the role, the holder and the source event
-id, 256 for the key, 64 for the delivery mode and 192 for a service notice id. Past its cap a field
+id, 256 for the key in the text and 128 for it in `source_dedupe_key`, 64 for the delivery mode and
+192 for a service notice id. Past its cap a field
 renders as its longest rune-whole prefix that leaves room, then `…~sha256:` and the first 32
 hexadecimal digits of the SHA-256 of the whole value. The line that names the message keeps the
 first line's cut at 160 runes, and names a Dispatch post only while its post id, counted at each
 place the line copies it, and the reference's owner come to at most 160 runes and 960 escaped
 bytes; past that it names the message by its event id alone, since a cut reference would point
-nowhere. The sender is never cut: a letter whose `topic` is not the subject it is stored on is a
+nowhere. A letter about a message a Legion daemon published under its own session with receipts
+asked (`rolenotice.Notice.ReportTo`, the listener's `daemonReports`) goes to that daemon's report
+subject in place of the sender's agent subject, with the sender's key in `source_dedupe_key`; the
+builder takes a report subject only where it is no wider than the agent subject, so the bound holds
+whatever the caller names. The sender is never cut: a letter whose `topic` is not the subject it
+is stored on is a
 stored forward to the listener (`storedForwardDelivery`), and the edge, `envoy-client` and the
 handover read the session from `topic` too. `rolenotice.DecodeSenderNotice` is the one decoder of a
 sender notice stored on a kept session subject: it refuses as malformed a body past `MaxBody` of the

@@ -2475,26 +2475,23 @@ const (
 // builder: the key the sender gave the message (keptCopyKey) and when the copy's keep window began
 // (keptCopyStart). A copy whose sender asked for receipts (bus.Keep.Receipts, a Legion daemon's
 // role publish under its own session, daemonSendsAsItself) has its letter stored on the daemon's
-// report subject (daemonReports, bus.LegionReportSubject) in place of the sender's agent subject,
-// with source_dedupe_key carrying that key, so the daemon's notice core maps the letter onto its
-// notice by a field, on a subject a shared listener writes for every project, an edge listener only
-// for the projects it serves, and no session (natsgrant.Edge, natsgrant.Session). Every other
-// sender's letter stays on its agent subject and carries no key, so a sender that only named a
-// daemon's session has no letter read as the daemon's.
+// report subject (daemonReports, bus.LegionReportSubject, rolenotice.Notice.ReportTo) in place of
+// the sender's agent subject, with source_dedupe_key carrying that key, so the daemon's notice
+// core maps the letter onto its notice by a field, on a subject a shared listener writes for every
+// project, an edge listener only for the projects it serves, and no session (natsgrant.Edge,
+// natsgrant.Session). Every other sender's letter stays on its agent subject and carries no key,
+// so a sender that only named a daemon's session has no letter read as the daemon's.
 func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.Envelope, dropped time.Time, drop rolenotice.Drop) (contracts.Envelope, string) {
-	key := keptCopyKey(item, stored.MsgID, role)
-	letter, msgID := rolenotice.ListenerDeadLetter(rolenotice.Notice{
+	reportTo, _ := daemonReports(item, stored.Keep)
+	return rolenotice.ListenerDeadLetter(rolenotice.Notice{
 		Role:      role,
 		Copy:      item,
-		Key:       key,
+		Key:       keptCopyKey(item, stored.MsgID, role),
 		KeptAt:    keptCopyStart(stored),
 		DroppedAt: dropped,
 		Drop:      drop,
+		ReportTo:  reportTo,
 	}, stored.Sequence)
-	if topic, ok := daemonReports(item, stored.Keep); ok {
-		letter.Topic, letter.SourceDedupeKey = topic, key
-	}
-	return letter, msgID
 }
 
 // daemonReports is the report subject of the Legion daemon that sent item, a message whose keep

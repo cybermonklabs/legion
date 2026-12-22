@@ -28,12 +28,14 @@ import (
 // past it is cut (render). With the first line's cut (contracts.OneLineSummary) and the Dispatch
 // post line's bound (named), they keep a letter's encoded body within bodyBound for a sender of at
 // most senderBound escaped bytes. The sender is never cut: it is the whole of the letter's topic,
-// which the readers of a letter take its session from.
+// which the readers of a letter take its session from. A letter to a daemon's report subject
+// (Notice.ReportTo) carries the key a second time, in source_dedupe_key, at sourceKeyCap.
 const (
 	roleCap        = 128
 	holderCap      = 128
 	sourceEventCap = 128
 	keyCap         = 256
+	sourceKeyCap   = 128
 	modeCap        = 64
 	noticeIDCap    = 192
 	// A read state past readStateCap is told as unknown, which keeps its meaning: Envoy cannot
@@ -332,6 +334,14 @@ type Notice struct {
 	// UTC and dates itself by (issued_at).
 	KeptAt, DroppedAt time.Time
 	Drop              Drop
+	// ReportTo is the report subject of the Legion daemon whose role publish under its own session
+	// asked for receipts (the listener's daemonReports), "" for every other sender. The letter goes
+	// there in place of the sender's agent subject, with the sender's key in source_dedupe_key, so
+	// the daemon maps the letter onto its notice by a field. The builder takes it only where its
+	// escaped bytes are no more than the agent subject's, so MaxBody holds whatever it holds; a
+	// daemon's report subject, notifications.legion.<project>.reports, is shorter than the agent
+	// subject of its session, legion-daemon:<project>.
+	ReportTo string
 }
 
 // ListenerDeadLetter is the listener's dead letter of n, the copy stored at sequence on n.Role's
@@ -360,8 +370,9 @@ func ServiceDeadLetter(n Notice, noticeID string) contracts.Envelope {
 // letter is the dead letter of n under eventID and dedupeKey. It is a stored envelope from source
 // envoy on the sender's whole agent subject, with no source_session of its own, so the sender's
 // host shows it as a message from Envoy, and source_event_id names the message it is about.
-// issued_at is when Envoy dropped the message, and read_state the drop's where it names one. Its
-// text names the role, the message's event id, the message (named), when Envoy kept it and
+// issued_at is when Envoy dropped the message, and read_state the drop's where it names one. A
+// letter whose notice names a report subject (ReportTo) goes there instead, with the key in
+// source_dedupe_key. Its text names the role, the message's event id, the message (named), when Envoy kept it and
 // dropped it, in UTC, and why Envoy dropped it (Drop.Explanation). It ends with the message's key
 // and tells the sender to send the message again as a new message under a new key: a send under
 // the same key is the same request, which Envoy can answer as it answered the first one without
@@ -378,17 +389,22 @@ func (n Notice) letter(eventID, dedupeKey string) contracts.Envelope {
 		drop.Explanation(),
 		"The key of the message is " + render(n.Key, keyCap) + ". " + NewKeyAdvice,
 	}, "\n")
+	topic, sourceKey := contracts.LegacyAgentSubject(n.Copy.SourceSession), ""
+	if n.ReportTo != "" && escapedLen(n.ReportTo) <= escapedLen(topic) {
+		topic, sourceKey = n.ReportTo, render(n.Key, sourceKeyCap)
+	}
 	return contracts.Envelope{
-		EventID:        eventID,
-		Source:         "envoy",
-		SourceEventID:  source,
-		Topic:          contracts.LegacyAgentSubject(n.Copy.SourceSession),
-		DedupeKey:      dedupeKey,
-		IssuedAt:       n.DroppedAt.UnixMilli(),
-		PayloadSummary: "Envoy dropped your message to role " + role + ": " + drop.Summary() + ".",
-		Payload:        text,
-		TraceID:        KeyedEventID(eventID),
-		ReadState:      drop.ReadState,
+		EventID:         eventID,
+		Source:          "envoy",
+		SourceEventID:   source,
+		SourceDedupeKey: sourceKey,
+		Topic:           topic,
+		DedupeKey:       dedupeKey,
+		IssuedAt:        n.DroppedAt.UnixMilli(),
+		PayloadSummary:  "Envoy dropped your message to role " + role + ": " + drop.Summary() + ".",
+		Payload:         text,
+		TraceID:         KeyedEventID(eventID),
+		ReadState:       drop.ReadState,
 	}
 }
 
