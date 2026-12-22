@@ -1600,11 +1600,8 @@ func TestStopTaskRecordsTheOwnersStop(t *testing.T) {
 	}
 }
 
-// ownerKeyedSteps is a plan's steps that name role with the key owner, which this release does
-// not carry out for any role but acceptance: implementer role:owner and a step after it that
-// attests the implementer's work (the tester, or the reviewer where role is the tester), since a
-// step of the key owner attests nothing, or role:owner reviewer for an implementation role, so the
-// key is the plan's cause.
+// ownerKeyedSteps gives one role to the owner and includes a separate
+// attester, since the owner cannot attest its own work.
 func ownerKeyedSteps(role string, typ plan.Type) string {
 	if typ == plan.TypeImplementation {
 		return role + ":owner reviewer"
@@ -1616,42 +1613,47 @@ func ownerKeyedSteps(role string, typ plan.Type) string {
 	return "implementer " + role + ":owner " + attester
 }
 
-// Each plan this release does not carry out yet is refused through register_plan with 409
-// PLAN_REFUSED, each reason saying it does not carry it out yet, and no fact is recorded: one plan
-// for each family the release refuses (plan.Supported), (a) a key owner on a role but acceptance,
-// one row for each role plan.BuiltinRoles lists but acceptance, built from the roles themselves so
-// that a new role gets its row (ownerKeyedSteps), (b1) acceptance with no key, (b2) acceptance with
-// another key, (c) no step implementer, (d) a review step before any implementer and (f) an
-// acceptance with no step before it. Its family (a) rows are built from Legion's own roles
-// (plan.BuiltinRoles), so none names a role of the deployment or a role a plan defines.
-// A plan's role block is taken (plan.Supported refuses none), and the key owner on a step of a role
-// the plan defines is refused by the same cause as on one of Legion's (plan.stepReasons).
-//
-// The control: the causes of these families deleted from plan.stepReasons, on a scratch copy, make
-// each registration taken.
-func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
+func TestRegisterPlanKeepsTheOwnerKeyOnOtherRoles(t *testing.T) {
 	h, facts, statuses := planHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	type family struct{ name, steps string }
 	roles := plan.BuiltinRoles()
 	names := make([]string, 0, len(roles))
 	for name := range roles {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	var families []family
-	for _, name := range names {
 		if name != "acceptance" {
-			families = append(families, family{name: "the key owner on " + name, steps: ownerKeyedSteps(name, roles[name].Type)})
+			names = append(names, name)
 		}
 	}
-	families = append(families,
-		family{name: "acceptance with no key", steps: "implementer reviewer acceptance"},
-		family{name: "acceptance with another key", steps: "implementer reviewer acceptance:x"},
-		family{name: "no step implementer", steps: "tester"},
-		family{name: "a review step before any implementer", steps: "reviewer implementer tester"},
-		family{name: "an acceptance with no step before it", steps: "acceptance"},
-	)
+	slices.Sort(names)
+	for i, name := range names {
+		statuses.givePlan(planDoc, i+1, taskBlock("a", ownerKeyedSteps(name, roles[name].Type)))
+		answer := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, i+1)
+		if answer.Code != http.StatusOK {
+			t.Fatalf("register %s:owner = %d %s, want 200", name, answer.Code, answer.Body)
+		}
+	}
+	got := facts.recorded()
+	if len(got) != len(names) {
+		t.Fatalf("recorded %d plans, want %d", len(got), len(names))
+	}
+	for i, name := range names {
+		given, ok := got[i].(intake.PlanGiven)
+		if !ok || len(given.Plan.Tasks) != 1 || !slices.Contains(given.Plan.Tasks[0].Steps, plan.Step{Role: name, Key: "owner"}) {
+			t.Errorf("plan for %s:owner was not recorded with its key: %+v", name, got[i])
+		}
+	}
+}
+
+// Refuse unsupported acceptance keys and step orderings without recording a plan.
+func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
+	h, facts, statuses := planHarness(t)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	families := []struct{ name, steps string }{
+		{name: "acceptance with no key", steps: "implementer reviewer acceptance"},
+		{name: "acceptance with another key", steps: "implementer reviewer acceptance:x"},
+		{name: "no step implementer", steps: "tester"},
+		{name: "a review step before any implementer", steps: "reviewer implementer tester"},
+		{name: "an acceptance with no step before it", steps: "acceptance"},
+	}
 	for i, family := range families {
 		statuses.givePlan(planDoc, i+1, taskBlock("a", family.steps))
 	}
