@@ -4615,10 +4615,18 @@ type outboxFactHandler struct {
 	err      error
 }
 
-func (h *outboxFactHandler) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.recorded = append(h.recorded, fact)
+func (h *outboxFactHandler) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	note := func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.recorded = append(h.recorded, fact)
+	}
+	if h.err == nil && pg.CommitScoped(ctx) {
+		pg.OnCommit(ctx, note)
+	} else {
+		// An explicit handler fault can be observed as an attempt, not a commit.
+		note()
+	}
 	return intake.Result{}, h.err
 }
 
