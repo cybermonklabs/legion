@@ -40,6 +40,7 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -161,6 +162,17 @@ func readManifest(t *testing.T, path string) blockManifest {
 		t.Fatalf("decode the block manifest %s: %v", path, err)
 	}
 	return manifest
+}
+
+// skipBesideThisRelease skips a row of this release's change where build reads this build's
+// block schema version, as a build of this release does: what the row proves needs a previous build
+// that reads below it, and why says what.
+func skipBesideThisRelease(t *testing.T, build previousBuild, why string) {
+	t.Helper()
+	if version := readManifest(t, build.path("pmdoc", "schema", "blocks.json")).Version; version >= pmdoc.SchemaVersion() {
+		t.Skipf("the previous build (%s) reads block schema version %d, this build's %d: %s needs a previous build that reads below it",
+			shortCommit(build.commit), version, pmdoc.SchemaVersion(), why)
+	}
 }
 
 // declared is every element the manifest declares, by name: a node or a mark by its own name

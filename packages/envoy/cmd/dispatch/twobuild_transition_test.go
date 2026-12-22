@@ -17,6 +17,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 )
 
@@ -216,19 +217,22 @@ func TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives(t *tes
 	builds.startPrevious(t, nil)
 	builds.startCurrent(t, nil)
 	this := builds.documentSides(t)[1]
+	// The numbers this build's process registers, which a fleet of this build alone reads. They are
+	// not its page's: the page presents the previous release's creatable version.
+	registered := fleetNumbers{minVersion: pmdoc.SchemaVersion(), maxCreatable: pmdoc.SchemaCreatable()}
 
 	fleet := builds.fleet(t)
-	ownNumbers := fleet.minVersion == this.manifest.Version && fleet.maxCreatable == this.page.creatable
+	ownNumbers := fleet.minVersion == registered.minVersion && fleet.maxCreatable == registered.maxCreatable
 	whileLive := admittedScope(this, this, fleet)
 	if ownNumbers {
 		whileLive = writableScope
 	}
-	t.Logf("with the %s live, the fleet reads version %d and creates up to %d, and this build reads %d and creates up to %d (the fleet reads as this build alone: %t), so its page is admitted %s",
-		builds.previousName(), fleet.minVersion, fleet.maxCreatable, this.manifest.Version, this.page.creatable, ownNumbers, whileLive)
+	t.Logf("with the %s live, the fleet reads version %d and creates up to %d, and this build registers %d and %d and its page presents %d and %d (the fleet reads as this build alone: %t), so its page is admitted %s",
+		builds.previousName(), fleet.minVersion, fleet.maxCreatable, registered.minVersion, registered.maxCreatable, this.page.version, this.page.creatable, ownNumbers, whileLive)
 	requirePageAcrossTheDeparture(t, builds, this.page, whileLive)
 
-	if alone := builds.fleet(t); alone.minVersion != this.manifest.Version || alone.maxCreatable != this.page.creatable {
-		t.Errorf("with the current build alone, the fleet reads version %d and creates up to %d, but its manifest reads %d and creates up to %d: the row compared the fleet with numbers this build does not register",
-			alone.minVersion, alone.maxCreatable, this.manifest.Version, this.page.creatable)
+	if alone := builds.fleet(t); alone.minVersion != registered.minVersion || alone.maxCreatable != registered.maxCreatable {
+		t.Errorf("with the current build alone, the fleet reads version %d and creates up to %d, but this build registers %d and %d: the row compared the fleet with numbers this build does not register",
+			alone.minVersion, alone.maxCreatable, registered.minVersion, registered.maxCreatable)
 	}
 }

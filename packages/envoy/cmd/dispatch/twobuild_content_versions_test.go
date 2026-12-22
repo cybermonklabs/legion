@@ -553,6 +553,7 @@ func expectNothingWidenedStored(t *testing.T, database *store.Store, documents [
 func TestTheReaderProcessesRollBackToMainWithOrdinaryDocumentsUnchanged(t *testing.T) {
 	t.Parallel()
 	b := newTwoBuilds(t)
+	skipBesideThisRelease(t, b.build, "a rollback whose previous build refuses a list in a requirement")
 	dispatchSlots.reserve(t, 2)
 	b.startPrevious(t, checkedPageSettleEnv)
 	b.startCurrent(t, checkedPageSettleEnv)
@@ -681,12 +682,13 @@ func elementNumbers(schema pmdoc.BlockSchema, typ, attribute string) (pmdoc.Bloc
 // excerpt record with nothing owed and the embedding claim and vector columns are taken from the
 // undeclared connection; a document with no floor takes every write from each (storageGuardWrites).
 // Then a process of the previous build boots on the same database, serves a document of each type
-// and refuses a list in a requirement. The row skips, naming it, where the build that migrated the
-// database first applied this release's migration already, as in a pairing whose previous build is
-// this build.
+// and refuses a list in a requirement. The row skips, naming it, beside a previous build that reads
+// this build's block schema version (skipBesideThisRelease), and where the build that migrated the
+// database first applied this release's migration already.
 func TestTheContentVersionsMigrationThroughTheRunnerServesTheCapabilityCreatable(t *testing.T) {
 	t.Parallel()
 	previous := openPreviousBuild(t)
+	skipBesideThisRelease(t, previous, "a content_versions entry one above main's version, and a previous build that refuses a list,")
 	first, set := openReleaseBeforeBuild(t)
 	if !set {
 		first = previous

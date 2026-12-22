@@ -127,6 +127,7 @@ func repairUpload(t *testing.T, p *dispatchProcess, key, name, content string, w
 func TestTheRollback(t *testing.T) {
 	t.Parallel()
 	d := newRollingDeploy(t, 2)
+	skipBesideThisRelease(t, d.build, "a rollback to a release that cannot read the widened content")
 	head := d.twoBuilds.startCurrent(t, rollbackEnv(time.Hour))
 	awaitCreationRead(t, head, dispatchTestLogin, shownAllowed, holdBound(t, head), "with this tree alone")
 

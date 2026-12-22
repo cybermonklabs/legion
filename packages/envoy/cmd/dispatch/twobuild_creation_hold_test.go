@@ -384,6 +384,7 @@ func TestTheRollingDeploy(t *testing.T) {
 func rollingDeployCase1(t *testing.T) {
 	t.Parallel()
 	d := newRollingDeploy(t, 2)
+	skipBesideThisRelease(t, d.build, "the roll the previous release holds, and an older client of it,")
 	previous := d.startPrevious(t)
 	current := d.startCurrent(t)
 	registered := pageNumbers(t, d.twoBuilds)
@@ -510,6 +511,7 @@ func rollingDeployCase1(t *testing.T) {
 func rollingDeployCase2(t *testing.T) {
 	t.Parallel()
 	d := newRollingDeploy(t, 2)
+	skipBesideThisRelease(t, d.build, "the roll the previous release holds")
 	d.startPrevious(t)
 	current := d.startCurrent(t)
 	awaitCreationRead(t, current, dispatchTestLogin, shownRoll, holdBound(t, current), "with P live")
@@ -526,6 +528,7 @@ func rollingDeployCase2(t *testing.T) {
 func rollingDeployCase3(t *testing.T) {
 	t.Parallel()
 	d := newRollingDeploy(t, 2)
+	skipBesideThisRelease(t, d.build, "the roll the previous release holds")
 	d.startPrevious(t)
 	current := d.startCurrent(t)
 	awaitCreationRead(t, current, dispatchTestLogin, shownRoll, holdBound(t, current), "with P live")
@@ -569,6 +572,7 @@ func rollingDeployCase3(t *testing.T) {
 func rollingDeployCase4(t *testing.T) {
 	t.Parallel()
 	d := newRollingDeploy(t, 2)
+	skipBesideThisRelease(t, d.build, "the roll the previous release holds")
 	previous := d.startPrevious(t)
 	current := d.startCurrent(t)
 	awaitCreationRead(t, current, dispatchTestLogin, shownRoll, holdBound(t, current), "with P live")
@@ -658,6 +662,7 @@ const deployWidenedSeed = "Earlier.\n\n:::requirement{#requirement}\nRequired.\n
 func rollingDeployCase5(t *testing.T) {
 	t.Parallel()
 	d := newRollingDeploy(t, 2)
+	skipBesideThisRelease(t, d.build, "the roll the previous release holds")
 	current := d.startCurrent(t)
 	awaitCreationRead(t, current, dispatchTestLogin, shownAllowed, holdBound(t, current), "before P starts")
 	_, firstID := d.document(t, current, "Admitted allowed, held now", deploySeed)
@@ -735,6 +740,7 @@ func rollingDeployCase5(t *testing.T) {
 func rollingDeployCase6(t *testing.T) {
 	t.Parallel()
 	d := newRollingDeploy(t, 1)
+	skipBesideThisRelease(t, d.build, "an older client, which presents the previous release's numbers,")
 	current := d.startCurrent(t)
 	_, id := d.document(t, current, "An older client beside a list", deploySeed)
 	older := dialDeployClient(t, current, "an older client on A", "carol", id, d.older)
@@ -805,6 +811,7 @@ func mergedUpdates(t *testing.T, updates ...[]byte) []byte {
 func rollingDeployCase7(t *testing.T) {
 	t.Parallel()
 	d := newRollingDeploy(t, 2)
+	skipBesideThisRelease(t, d.build, "the roll the previous release holds")
 	current := d.startCurrent(t)
 	daemon := uniqueProjectKey(t, "DMN")
 	current.createProject(t, daemon, "A Legion daemon's project")
