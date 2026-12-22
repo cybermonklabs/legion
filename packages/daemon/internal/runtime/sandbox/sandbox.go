@@ -125,6 +125,7 @@ type Runtime struct {
 	providersSecrets        []string
 	natsUser                string
 	sessionStore            ompsessions.Store
+	captureSessionEvidence  bool
 	agentSecrets            *AgentSecrets
 	controllerSlackChannels []string
 	agent                   []string
@@ -220,6 +221,15 @@ type Runtime struct {
 	// issue pod, with what the read of its workspace found (relaunch, R7 of
 	// #5285), nil for a runtime that tells nobody.
 	launchTook runtime.LaunchTook
+	// pauseStopCovers is Options.PauseStopCovers: the daemon's reading of whether a stop of a
+	// project's pause covers a pod of the issue that a launch would end for a reason of its own,
+	// live or not (relaunch, ensureSandbox, pauseStopRead), nil for a runtime that reads no pod as
+	// covered.
+	pauseStopCovers runtime.PauseStopCovers
+	// pauseStopKept is Options.PauseStopKept: the daemon's record of a launch's keep of a pod a
+	// stop of a project's pause covers over a read of every head that found work or could not be
+	// made (pauseStopRead), nil for a runtime that records nothing.
+	pauseStopKept runtime.PauseStopKept
 	// launchMarkRefused is Options.LaunchMarkRefused: the daemon's word that a launch's pod's
 	// gateway-class mark is due (relaunch, setLaunchRunning), nil for a runtime that tells nobody.
 	launchMarkRefused func(ctx context.Context, target runtime.GatewayClassTarget)
@@ -506,6 +516,9 @@ func configureProber(opts Options) (*Runtime, error) {
 	// built by hand from reaching a launch at all).
 	case !opts.SessionStore.InDatabase():
 		return refuse("no session store that keeps sessions in a database (runtime.kubernetes.session_store): an issue pod's disk is deleted with the pod, so no session can live on it")
+	case opts.CaptureSessionEvidence && (opts.SessionStore.Kind != ompsessions.StorePostgres ||
+		opts.AgentSecrets == nil || opts.AgentSecrets.ExchangeAudience == ""):
+		return refuse("capture_session_evidence requires the PostgreSQL session store and a broker exchange audience")
 	case opts.BootTimeout <= 0 || opts.TerminationGrace <= 0 || opts.ProbeInterval <= 0 || opts.SlowCommandTimeout <= 0:
 		return refuse("the boot timeout, termination grace, probe interval, and slow command timeout must be positive")
 	case opts.RegistrationIntervals <= 0:
@@ -621,14 +634,14 @@ func configureProber(opts Options) (*Runtime, error) {
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
-		sessionStore: opts.SessionStore, controllerSlackChannels: slices.Clone(opts.ControllerSlackChannels),
+		sessionStore: opts.SessionStore, captureSessionEvidence: opts.CaptureSessionEvidence, controllerSlackChannels: slices.Clone(opts.ControllerSlackChannels),
 		bootTimeout: opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, cacheStartBound: workspace.CacheStartTimeout, renames: opts.RepositoryRenames, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
 		busyBackoff: opts.BusyBackoff, markRowBound: markRowAttemptBound, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
 		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
 		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
-		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, launchMarkRefused: opts.LaunchMarkRefused,
-		launchAfterTemplate: opts.LaunchAfterTemplate, launchBeforeRunning: opts.LaunchBeforeRunning,
+		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, pauseStopCovers: opts.PauseStopCovers, pauseStopKept: opts.PauseStopKept,
+		launchMarkRefused: opts.LaunchMarkRefused, launchAfterTemplate: opts.LaunchAfterTemplate, launchBeforeRunning: opts.LaunchBeforeRunning,
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
 		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential, prepushRepositories: ghconfig.RenderPrepushRepositories(opts.PrepushRepositories),
 		gitHubDirs: opts.GitHubDirs,

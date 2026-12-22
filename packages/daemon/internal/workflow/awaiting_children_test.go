@@ -635,10 +635,12 @@ func TestFactsDuringTheWaitStartNothing(t *testing.T) {
 	}
 }
 
-// Each release of a hold is a phase start (R9): the architect's retry, the operator's restart and
-// a todo on a held root each move a parent with an open child to awaiting_children, holding the
-// retried phase with the retry's reason, and start nobody; the todo's release writes in_progress
-// over the todo Dispatch shows. An escalation stays as it is today.
+// Releasing a hold is a phase start. An architect's retry or a todo on a held root moves a
+// parent with an open child to awaiting_children. The retried phase is held with the retry's
+// reason, and no worker starts. A todo release writes in_progress over the todo in Dispatch.
+// An escalation does not release the hold. Retrying a worker in a phase that is not held
+// resends the worker's entry without releasing a hold. The workflow core decides whether a
+// parent should wait for its children when it moves between phases.
 func TestAReleaseOfAHoldWithAnOpenChildWaitsOnTheChildren(t *testing.T) {
 	t.Parallel()
 	heldFrom := func(from phase.Phase) func(*record.Issue) {
@@ -660,10 +662,6 @@ func TestAReleaseOfAHoldWithAnOpenChildWaitsOnTheChildren(t *testing.T) {
 			fact:  intake.RetryOrEscalate{Issue: cwParent, Decision: intake.RetryDecision, Reason: "the runner is back"},
 			start: phase.Testing, reason: "the runner is back",
 			status: []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "testing", "")}},
-		{name: "the operator's restart", at: phase.Reviewing, change: func(*record.Issue) {},
-			fact:  intake.RestartPhase{Issue: cwParent, Role: claim.RoleReviewer},
-			start: phase.Reviewing, reason: "the operator retried this phase's worker",
-			status: []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "needs_review", "")}},
 		{name: "a todo on a held root", at: phase.Held, change: heldFrom(phase.Implementing),
 			fact: intake.DispatchIssue{Key: cwParent, ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.updated", Status: "todo",
 				Title: "parent", Rank: "U", HandedOver: true},

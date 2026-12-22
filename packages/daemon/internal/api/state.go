@@ -1193,7 +1193,7 @@ type Issue struct {
 	// entry (withoutSubmittedReviews).
 	SubmittedReviews []SubmittedReviewView `json:"submittedReviews,omitempty"`
 	// StartWaitsForPod are the starts that wait for the issue's live pod: the pod was built without
-	// the slot of the start's claim or before the deployment defined the role of its step; the start
+	// the slot of the start's claim or before the issue's plan named the role of its step; the start
 	// gives its claim another role in a slot whose launcher was built before the credential wait; or the
 	// pod refused the launch of the start's claim. Each is named by its role and the token of the
 	// claim it acts on (StartWaitView, record.SuperviseRequest.ClaimOf), one for each role and claim in the order
@@ -2734,18 +2734,19 @@ func (s ObservedState) MarshalJSON() ([]byte, error) {
 
 // ObservedIssue is one issue of the observed view: the members of the full view's issue (Issue) that
 // Dispatch observes, each spelled and valued as the full view spells and values it. Tree, Slot,
-// WaitingOn, StepRole and Architect are absent where the full view leaves them absent, and Workers
-// is absent where the full view's `workers` is empty. The full view's other members are not
-// served.
+// WaitingOn, StepRole and Architect are absent where the full view leaves them absent.
+// Generation is absent where the issue has no run, and Workers is absent where the full view's
+// `workers` is empty.
 type ObservedIssue struct {
-	Key       string                        `json:"key"`
-	Phase     phase.Phase                   `json:"phase"`
-	StepRole  string                        `json:"stepRole,omitempty"`
-	Tree      string                        `json:"tree,omitempty"`
-	Slot      *ObservedSlot                 `json:"slot,omitempty"`
-	WaitingOn *WaitingOnView                `json:"waitingOn,omitempty"`
-	Architect *ObservedClaim                `json:"architect,omitempty"`
-	Workers   map[claim.Role]ObservedWorker `json:"workers,omitempty"`
+	Key        string                        `json:"key"`
+	Generation uint64                        `json:"generation,omitempty"`
+	Phase      phase.Phase                   `json:"phase"`
+	StepRole   string                        `json:"stepRole,omitempty"`
+	Tree       string                        `json:"tree,omitempty"`
+	Slot       *ObservedSlot                 `json:"slot,omitempty"`
+	WaitingOn  *WaitingOnView                `json:"waitingOn,omitempty"`
+	Architect  *ObservedClaim                `json:"architect,omitempty"`
+	Workers    map[claim.Role]ObservedWorker `json:"workers,omitempty"`
 }
 
 // ObservedSlot is the admission slot of an issue as the observed view shows it: its index (the full
@@ -2778,7 +2779,7 @@ func observedOf(state State) ObservedState {
 	observed := ObservedState{Daemon: state.Daemon, Settings: state.Settings, Admission: admission,
 		Issues: make(map[string]ObservedIssue, len(state.Issues))}
 	for key, issue := range state.Issues {
-		view := ObservedIssue{Key: issue.Key, Phase: issue.Phase, StepRole: issue.StepRole, Tree: issue.Tree, WaitingOn: issue.WaitingOn}
+		view := ObservedIssue{Key: issue.Key, Generation: issue.Generation, Phase: issue.Phase, StepRole: issue.StepRole, Tree: issue.Tree, WaitingOn: issue.WaitingOn}
 		if issue.Slot != nil {
 			view.Slot = &ObservedSlot{Index: issue.Slot.Index}
 		}

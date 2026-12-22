@@ -465,14 +465,12 @@ func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 		name     string
 		words    []string
 		held     bool
-		two      []record.TaskPlace
 		returnTo record.TaskPlace
 		refused  string
 	}{
-		{name: "two earlier steps", words: twoEarlier, two: []record.TaskPlace{stepPlace(2), stepPlace(3)},
-			refused: fmt.Sprintf(refusal, "2 (checker)", "3 (linter)", "the architect")},
+		{name: "two earlier steps", words: twoEarlier, refused: fmt.Sprintf(refusal, "2 (checker)", "3 (linter)", "the architect")},
 		{name: "three earlier steps, the two nearest named", words: []string{"implementer", "checker", "critic", "linter", "acceptance:owner"},
-			two: []record.TaskPlace{stepPlace(3), stepPlace(4)}, refused: fmt.Sprintf(refusal, "3 (critic)", "4 (linter)", "the architect")},
+			refused: fmt.Sprintf(refusal, "3 (critic)", "4 (linter)", "the architect")},
 		{name: "a held issue", words: twoEarlier, held: true, refused: noRow},
 		{name: "one earlier step", words: []string{"implementer", "checker", "acceptance:owner"}, returnTo: stepPlace(2)},
 	} {
@@ -485,11 +483,7 @@ func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 				holdFrom(t, pool, root.Key, phase.Accepting)
 			}
 
-			issue, w := issueAndWalkOf(t, pool, engine, root.Key)
-			place, found, two := w.backwardPlace(issue.Phase, phase.Step)
-			if want := tc.returnTo != (record.TaskPlace{}); place != tc.returnTo || found != want || !slices.Equal(two, tc.two) {
-				t.Fatalf("backwardPlace(%s, step) = %+v, %t, %+v; want %+v, %t, %+v", issue.Phase, place, found, two, tc.returnTo, want, tc.two)
-			}
+			issue := issueOf(t, pool, engine, root.Key)
 
 			result := applyFacts(t, pool, engine)("move-back", rootsMoveBack(t, pool, engine, root.Key, phase.Step, reason))
 			if tc.refused == "" {
@@ -1065,11 +1059,10 @@ func TestABootStopsATaskWhoseModelTheDeploymentLost(t *testing.T) {
 	}
 }
 
-// A boot under settings that no longer list the model of the role of a step stops a task that a
-// failed claim holds at that step (record.TaskHeld), as it stops a running one: a held task still
-// has its step to run (Walk.lostStep). LEGION-208 stands at step 2 of `implementer checker`, and
-// the checker's claim fails, which holds task a at step 2. After the boot under settings that do
-// not list the checker's model, task a is stopped naming step 2 and the checker, with no hold
+// Boot stops a held task whose plan role's model is no longer listed, just as it stops
+// a running task with that model (Walk.lostStep). Task a is held at `checker`, step 2 of
+// `implementer checker`. After the boot under settings that do not list the checker's model,
+// task a is stopped naming step 2 and the checker, with no hold
 // reason left, the issue is held from step for the stopped task, and the owner is told once. A
 // person's todo then starts no checker, and the task stays stopped.
 //
@@ -1081,7 +1074,7 @@ func TestABootStopsATaskAFailedClaimHoldsAtAStepWhoseModelTheDeploymentLost(t *t
 	pool := migratedPool(t)
 	engine := lostChecker()
 	root := checkerAtStep2(t, pool)
-	mustTake(t, "the failure of the checker's claim", applyFacts(t, pool, returnEngine())("checker-failed", failedClaim(root.Key, deploymentChecker)))
+	heldByFailure(t, pool, returnEngine(), root.Key, deploymentChecker, "")
 	loseCheckersModel(t, pool, root.Key)
 	assertHeld(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2), "")
 
@@ -1440,18 +1433,17 @@ func TestALateCompletionBeforeADeploymentStepIsTakenAndMovesNothing(t *testing.T
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
 }
 
-// A retry or a restart of a step of a role the issue's plan defines starts that role: the
-// architect's retry of an issue held from step for its checker's failed claim restarts the checker
-// and puts the issue back at step; the operator's restart of the checker on an issue at step
-// restarts it, and a restart of a role that works no step of it is refused; and a person's todo on
-// a root whose stopped task's first step is the critic's starts the critic again at step 1.
+// An architect's retry of a stored checker hold (heldByFailure) restarts the checker and puts
+// the issue back at step. The operator's retry of a running checker resends its entry 1. A retry
+// of a role that works no step of the issue is refused. A person's todo on a root whose stopped
+// task starts with the critic restarts the critic at step 1.
 func TestARetryOfADeploymentStepRestartsItsRole(t *testing.T) {
 	t.Parallel()
 	t.Run("the retry of a hold from step", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := checkerAtStep2(t, pool)
-		applyRefusingNothing(t, pool, engine, intake.ClaimFailed{Issue: root.Key, Role: "checker", Reason: "the pane died"})
+		heldByFailure(t, pool, engine, root.Key, "checker", "")
 
 		applyRefusingNothing(t, pool, engine, intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "try again"})
 
@@ -1461,14 +1453,16 @@ func TestARetryOfADeploymentStepRestartsItsRole(t *testing.T) {
 		}
 	})
 
-	t.Run("the operator's restart", func(t *testing.T) {
+	t.Run("the operator's retry", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
 		root := checkerAtStep2(t, pool)
+		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2}, wakeTokenOf(t, root.Key, "checker"),
+			record.RunEntry{Entry: 1}, stepClock, true)
 
 		applyRefusingNothing(t, pool, engine, intake.RestartPhase{Issue: root.Key, Role: "checker"})
-		if starts := roleStartsOf(t, pool, root.Key, "checker"); len(starts) != 1 {
-			t.Fatalf("the checker's starts after its restart = %+v, want one", starts)
+		if starts := roleStartsOf(t, pool, root.Key, "checker"); len(starts) != 1 || starts[0].Entry != 1 || !starts[0].ResendEntry {
+			t.Fatalf("the checker's starts after its retry = %+v, want entry 1 re-sent", starts)
 		}
 		result := applyFacts(t, pool, engine)("restart-linter", intake.RestartPhase{Issue: root.Key, Role: "linter"})
 		if result.Refusal == nil || result.Refusal.Code != "PHASE_NOT_RESTARTED" {
@@ -1496,10 +1490,9 @@ func TestARetryOfADeploymentStepRestartsItsRole(t *testing.T) {
 	})
 }
 
-// Each notice of a step of a role the issue's plan defines names that role: the failed claim of the
-// checker that runs the issue's step holds the issue from step, and the held notice names the
-// checker; the held notice of an issue held from step (HeldNotice) names its running role; and the
-// checker's pass writes one phase-finished notice, which names the checker.
+// Notices name the checker from the issue's plan. Its failed claim sends a worker-died
+// notice without holding the issue. An explicit hold names the running role, and the
+// checker's pass sends one phase-finished notice naming the checker.
 func TestAHeldStepOfTheDeploymentNamesItsRole(t *testing.T) {
 	t.Parallel()
 	t.Run("the checker's failed claim", func(t *testing.T) {
@@ -1510,11 +1503,11 @@ func TestAHeldStepOfTheDeploymentNamesItsRole(t *testing.T) {
 
 		applyRefusingNothing(t, pool, engine, intake.ClaimFailed{Issue: root.Key, Role: "checker", Reason: "the pane died"})
 
-		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.From != phase.Step {
-			t.Fatalf("%s stands in %s with hold %+v, want held from step", root.Key, issue.Phase, issue.Hold)
+		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Step || issue.Hold != nil {
+			t.Fatalf("%s stands in %s with hold %+v, want step with no hold: a failed claim holds nothing", root.Key, issue.Phase, issue.Hold)
 		}
-		if roles := rolesOf(noticesOf(t, pool, root.Key, "held")); len(roles) != 1 || roles[0] != "checker" {
-			t.Fatalf("the held notices name %v, want the checker once", roles)
+		if roles := rolesOf(noticesOf(t, pool, root.Key, "worker-died")); len(roles) != 1 || roles[0] != "checker" {
+			t.Fatalf("the worker-died notices name %v, want the checker once", roles)
 		}
 	})
 

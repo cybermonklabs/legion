@@ -1395,17 +1395,19 @@ const NullMergeableTellAfter = 30 * time.Minute
 //     and a head with no concluded check run of its own (ChecksConcludedOnHead) wait quietly.
 //   - `blocked` and `unknown` are decided on the evidence the read that recorded the state wrote
 //     (EvidenceStands): the count of review requests, the rollup and the null reads of an older
-//     read read as unread. Either waits quietly while the rollup says a check or a status of the
-//     head is still running (record.HeadChecksRunning). While GitHub has not computed whether
-//     the head merges (`mergeable` null, which it answers while a background job computes it,
-//     routinely on the first read after a push, beside `blocked` or `unknown` alike), either
+//     read read as unread. Either waits quietly while the evidence says a head check or commit
+//     status is still running (record.HeadChecksRunning). On a blocked, mergeable head, the read
+//     leaves out check runs with Dispatch's reserved names, but not commit statuses. While
+//     GitHub has not computed whether the head merges (`mergeable` null, which it answers
+//     while a background job computes it, routinely on the first read after a push, beside
+//     `blocked` or `unknown` alike), either
 //     waits quietly until a null read of the run comes at least NullMergeableFloor after the
 //     run's first, or the first is NullMergeableTellAfter old at at, and is told then
 //     (MergeWaitsToldNullMergeable). Otherwise `unknown` waits quietly, and `blocked` waits
 //     quietly while no read has given the rollup or the count (record.HeadChecksUnread, a nil
 //     ReviewsRequested), waits and is told while GitHub holds a review request open
-//     (MergeWaitsToldReviewRequested), and else - MERGEABLE, nothing of the head running, every
-//     check run of the head concluded, no review asked for - ends the round. The readers read
+//     (MergeWaitsToldReviewRequested), and else - MERGEABLE, no check the round waits for running,
+//     a concluded settlement and no review requested - ends the round. The readers read
 //     each answer that waits quietly again (MergeAnswerIncomplete): a climb of reads, then the
 //     base's follow reads, up to ten minutes apart, for as long as the head stands.
 //   - Every other state GitHub would not merge from - `behind`, `draft`, a `dirty` no second read

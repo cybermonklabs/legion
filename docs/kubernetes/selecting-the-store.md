@@ -346,3 +346,26 @@ Every launch of a pod's Oh My Pi names one with `--model`: the `model` of a role
 The Oh My Pi `.omp-pin` names restores a session's saved model only for a launch that names none (`TestAResumeNamingItsModelOutlivesADroppedSavedModel`, `internal/runtime/sandbox/model_omp_test.go`, measures both on that build).
 Only such a launch is refused, in `--mode rpc`, when the profile no longer has that model (`Could not restore model <provider>/<model>`, exit 1).
 So a change to the pods' model route (`runtime.kubernetes.pod`, `provider_keys`) that drops a model a session last used fails none of its resumes.
+
+## Recording staging session evidence
+
+On a staging deployment with `session_store: postgres` and `agent_secrets.exchange_audience`, set `runtime.kubernetes.capture_session_evidence: true`.
+Set the staging worker image to a version that includes the evidence writer, then replace or release every live issue pod before you enable capture.
+An image update does not replace kept pods, and an earlier worker binary refuses the evidence flag.
+The setting defaults to `false`.
+Leave it off in production: the prompt and turn records can contain private data.
+
+For each Oh My Pi launch, the worker shim records one row in `public.legion_session_evidence` under the exact native `session_id` and a new `launch_id`.
+The `composed_prompt` row has sequence `0` and holds the exact appended prompt file.
+Subsequent `agent_end` rows start at sequence `1` and hold whole RPC objects, including any child session pointers, after transport reassembly and before normalization.
+`payload` is `bytea`, and `captured_at` is the database's timestamp for the write.
+Read only the authorized session and order each launch by `sequence`.
+Do not combine different launches' prompts when a session resumed.
+If a write fails, the shim reports an evidence failure and stops the opted-in launch.
+It cancels pending evidence writes at the existing stdout drain deadline instead of extending the worker stop budget.
+A kept pod without an exchange identity waits without charging a launch failure until an operator releases or replaces it.
+Enabling evidence alone does not force a pod replacement or bypass the protection for unpushed work.
+The setting does not grant additional database access or modify the native session tables.
+Workers that hold the shared PostgreSQL login can read or change these records.
+The session ID identifies a managed launch; it does not authenticate the records or restrict access to them.
+Use this output only as evidence from the isolated staging run, not as proof against a worker that can write to the database.

@@ -26,6 +26,7 @@ go_analysis_test(
         "//packages/envoy/internal/dispatch/api:test_files",  # keep
         "//packages/envoy/internal/dispatch/asks:test_files",  # keep
         "//packages/envoy/internal/dispatch/docs:test_files",  # keep
+        "//packages/envoy/internal/dispatch/goingrun:test_files",  # keep
         "//packages/envoy/internal/dispatch/graphcensus:test_files",  # keep
         "//packages/envoy/internal/dispatch/graphstore:test_files",  # keep
         "//packages/envoy/internal/dispatch/outbox:test_files",  # keep
