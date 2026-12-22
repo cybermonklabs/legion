@@ -69,9 +69,8 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 
 // wtobV3TestWB1DirectReply holds WB-1's person-inbox read (2) as 03c2c5a9f2 (#11330) changed it to
 // the successor branch of reply-controls/reply-message-v1: the case sent its old session a direct
-// message as ada and had its new session reply. At 58d974a3, B names ada for that reply, which it
-// named at e510ed74 only for a reply by the session the message targets. The root comes from the
-// values the case sends.
+// message as ada and had its new session reply. At da72fb0f, B names ada for that reply, though
+// the message targets the old session. The root comes from the values the case sends.
 func wtobV3TestWB1DirectReply(t *testing.T) {
 	const ada, replier = "ada@example.test", "ar1-rp1-successor-new"
 	reply := wtobTestUnkeyed(http.MethodPost, "/api/v1/messages/{id}/reply", "/api/v1/messages/m-1/reply")

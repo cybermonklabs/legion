@@ -89,15 +89,13 @@ type identifierRecipientSeeds struct {
 }
 
 // identifierSelectRecipients is the items of the write_recipients value B's answer carries for
-// seeds, predicted by B's selection rules as written at 58d974a3, never by B's code. Each line
-// cited holds at e510ed74 too; only the direct conversation's person differs there
-// (identifierRecordedRecipients). Per event, in
+// seeds, predicted by B's selection rules as written at da72fb0f, never by B's code. Per event, in
 // the answer's order (api/write_recipients.go writeRecipients, :234-325): the routed sessions of
 // outbox/publisher.go selectEventDestinations (:1332-1371), a destination once per event
-// (:1180-1189); then subscribed sessions (:267-287); then the recorded recipients of
-// addRecordedWriteRecipients (:327-427). Across events an item is named once, a second naming
-// merging its attempts (:249-262, mergeWriteRecipientAttempts :666-678). An error names a seed the
-// rules predict nothing for: a role route, a named role or a delivery to a role.
+// (:1180-1189); then subscribed sessions (api/write_recipients.go:267-287); then the recorded
+// recipients of addRecordedWriteRecipients (:327-427). Across events an item is named once, a
+// second naming merging its attempts (:249-262, mergeWriteRecipientAttempts :666-678). An error
+// names a seed the rules predict nothing for: a role route, a named role or a delivery to a role.
 func identifierSelectRecipients(seeds identifierRecipientSeeds) ([]expectedRecipientItem, error) {
 	for _, attempt := range seeds.Deliveries {
 		if !strings.HasPrefix(attempt.Target, "session:") {
@@ -263,11 +261,10 @@ func identifierTakesFollowerRoute(ev identifierSelectEvent) bool {
 // :327-427): a comment's or message's delivery attempts as attempted sessions, Kept where queued
 // (:330-404); then addHumanWriteRecipients (:585-664): for a new comment, answer or message, each
 // person who replied in its thread but the writer, by login (:597-638), and for a session's message
-// in no issue, the person whose direct message roots its conversation (wtobRootAuthor:
-// api/write_recipients.go:640-662 and myAgentRootFilter, api/replies_agent.go:118-131, at
-// da72fb0f, whichever session writes the message, where e510ed74 named the person only for the
-// session the root targets); then the person an ask is asked of while the Inbox lists it
-// (:406-426).
+// in no issue, whichever session writes it, the person whose direct message roots its conversation
+// (wtobRootAuthor: api/write_recipients.go:640-662 and myAgentRootFilter,
+// api/replies_agent.go:118-131, at da72fb0f); then the person an ask is asked of while the Inbox
+// lists it (api/write_recipients.go:406-426).
 func identifierRecordedRecipients(ev identifierSelectEvent, seeds identifierRecipientSeeds) []expectedRecipientItem {
 	var out []expectedRecipientItem
 	switch ev.Kind {
