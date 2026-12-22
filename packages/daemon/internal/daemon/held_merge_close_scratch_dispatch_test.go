@@ -30,10 +30,14 @@ import (
 func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	scratch := startScratchDispatchOn(t, scratchDispatchOptions{env: []string{"DISPATCH_PARENT_STATUS_RULE_PROJECTS=LEGION"}})
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{})
 	baseURL := scratch.base
 	// Keep this Dispatch tree unlabelled so child status ownership does not reject the early close.
 	root := createScratchDispatchIssue(t, baseURL)
+	// Starting with the rule validates its projects. Create the project first.
+	scratch.stop()
+	scratch.env = append(scratch.env, "DISPATCH_PARENT_STATUS_RULE_PROJECTS=LEGION")
+	scratch.start()
 	setDispatchStatus(t, baseURL, root, "in_progress")
 	var filed scratchIssue
 	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues",
