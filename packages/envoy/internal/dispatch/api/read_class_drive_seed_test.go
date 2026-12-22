@@ -45,6 +45,9 @@ const (
 	// driveSession is S: the session those broker tokens prove, and the one session the
 	// listener stand-in lists.
 	driveSession = "ses_d71e0a5b3c9f"
+	// driveUntiedSession is the session of the pre-check's read-only token, which no request
+	// ties to P before that read, so its first request in the process is the read's own.
+	driveUntiedSession = "ses_4a8c2e6f0b1d"
 	// driveProject holds the seeded work. driveRelatedProject and precheckRelatedProject hold
 	// none and have no term statistics, so a related read of either starts their refresh: the
 	// related row's read of the first, and the pre-check's of the second.
@@ -70,8 +73,8 @@ const (
 
 // driveWorld is the seeded store and the server that serves it: the rig with its stub broker,
 // the untraced store a fixture writes through, the tracer on the server's whole pool, the GitHub
-// stand-in, the caller whose key every broker token is bound to, the four tokens the drives send,
-// and the value of every placeholder a drive's target names ($name, filled by fill).
+// stand-in, the caller whose key every broker token is bound to, the tokens the drives send, and
+// the value of every placeholder a drive's target names ($name, filled by fill).
 type driveWorld struct {
 	rig    *brokerTokenRig
 	raw    *store.Store
@@ -82,7 +85,10 @@ type driveWorld struct {
 	// writer the same answer with the project scope person and no read; personalReadOnly is P's
 	// personal token holding read and person, and personalWriter P's holding person.
 	readOnly, writer, personalReadOnly, personalWriter string
-	values                                             map[string]string
+	// untiedReadOnly is readOnly's answer for driveUntiedSession, which no request ties before
+	// the pre-check's read of it (precheck).
+	untiedReadOnly string
+	values         map[string]string
 	// entries is the clock of the server's identity cache, which each personal pair moves past
 	// the entries the requests before it kept (startPersonalPair).
 	entries *clocktest.Fake
@@ -236,6 +242,12 @@ func (w *driveWorld) mintTokens(t *testing.T) {
 	w.readOnly, w.writer = "the-drive-read-only-token", "the-drive-writer-token"
 	w.rig.broker.Says(w.readOnly, answer)
 	w.rig.broker.Says(w.writer, writer)
+	// The untied token is the read-only answer for another session, said and never verified here:
+	// a verification ties its session, so its first request would hold no tie to see.
+	untied := answer
+	untied.Session = driveUntiedSession
+	w.untiedReadOnly = "the-drive-untied-read-only-token"
+	w.rig.broker.Says(w.untiedReadOnly, untied)
 	for _, token := range []struct {
 		name     string
 		readOnly bool

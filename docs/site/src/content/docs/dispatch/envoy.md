@@ -64,7 +64,19 @@ notifications.github.<owner>.<repo>.workflow.<file>.<action>  a workflow run wit
 notifications.github.<owner>.<repo>.default_branch.workflow.<file>.<action>.<event>  the same run, when it ran on the default branch
 notifications.github.<owner>.<repo>.job.<run_id>.completed    a finished Actions job on the default branch, of a run with no pull request
 notifications.github.<owner>.<repo>.ci.<event>.<action>       a CI delivery whole, GitHub's body as its payload
+notifications.github.<owner>.<repo>.stream.<n>.<type>         a watched pull request's GitHub Event Streams event (cipher's)
 ```
+
+An agent session receives `ci` and `stream` topics only when its subscription names that kind.
+For example, `notifications.github.<owner>.<repo>.>` takes repository events other than those two
+kinds. To follow one, use `notifications.github.<owner>.<repo>.ci.>` or `….stream.>`. A wildcard
+in the owner or repository position does not replace the kind name. The Legion daemon names
+`stream.>` for each repository it reads; Dispatch's intake excludes both kinds.
+
+With `ENVOY_GITHUB_BODIES=on`, each event of a non-CI kind also carries GitHub's own body
+(`github_event`, `github_body`), or, for a body too large for one message, a marker
+(`github_body_omitted`) that names the delivery's object and keeps the capped `payload`. Unset, the
+events are as before; a reader of the body falls back to `payload` for an event without one.
 
 With `ENVOY_GITHUB_CI_COPIES=on`, the listener also publishes each CI delivery whole on its `ci`
 subject: `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status`

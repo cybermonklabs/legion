@@ -12,9 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -91,10 +94,13 @@ func (g *heldRootGitHub) paths() []string {
 
 // heldRootHarness is the architect harness of LEGION-208 held from implementing for its stopped
 // task, reading GitHub at github as the close of a held root does, with the root's architect live.
-func heldRootHarness(t *testing.T, github *heldRootGitHub) (*harness, *factRecorder, *statusRecorder, liveClaim) {
+func heldRootHarness(t *testing.T, github *heldRootGitHub, options ...func(*Options)) (*harness, *factRecorder, *statusRecorder, liveClaim) {
 	t.Helper()
 	h, facts, statuses := newArchitectHarnessGating(t, nil, nil, nil, func(o *Options) {
 		o.Tokens, o.GitHubAPI = handoffTokens{}, github.url
+		for _, adjust := range options {
+			adjust(o)
+		}
 	})
 	recordtest.Seed(t, h.store.Pool(), record.Issue{
 		Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "LEGION-208",
@@ -128,7 +134,13 @@ func TestTheCloseOfAHeldRootCarriesWhatGitHubShowsOfItsBranches(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			github := newHeldRootGitHub(t)
 			tc.serve(github)
-			h, facts, statuses, architect := heldRootHarness(t, github)
+			tokens := &kindNotingTokens{}
+			h, facts, statuses, architect := heldRootHarness(t, github, func(o *Options) { o.Tokens = tokens })
+			var reads []string
+			counter := githubrate.NewCounter()
+			counter.SetRecorder(func(call githubrate.Call) { reads = append(reads, call.Caller) })
+			githubrest.SetTransport(counter.Transport("", nil))
+			t.Cleanup(func() { githubrest.SetTransport(nil) })
 
 			closed := h.request(http.MethodPost, "/legion/v1/roots/close", map[string]any{
 				"grantId": architect.grant(t), "issue": "LEGION-208", "reason": "The person answered: close it.",
@@ -143,6 +155,20 @@ func TestTheCloseOfAHeldRootCarriesWhatGitHubShowsOfItsBranches(t *testing.T) {
 			}
 			if paths := github.paths(); !slices.Equal(paths, tc.paths) {
 				t.Fatalf("GitHub was asked for %q, want %q", paths, tc.paths)
+			}
+			tokens.mu.Lock()
+			mints := slices.Clone(tokens.kinds)
+			tokens.mu.Unlock()
+			if !slices.Equal(mints, []string{"close_root_read"}) {
+				t.Fatalf("token mints ran under %q, want close_root_read once", mints)
+			}
+			if len(reads) != len(tc.paths) {
+				t.Fatalf("GitHub calls recorded with kinds %q, want one per path %q", reads, tc.paths)
+			}
+			for _, kind := range reads {
+				if kind != "close_root_read" {
+					t.Fatalf("GitHub reads ran under %q, want each under close_root_read", reads)
+				}
 			}
 			if want := []string{"LEGION-208=done"}; !slices.Equal(statuses.acceptances, want) {
 				t.Fatalf("acceptance writes = %q, want %q", statuses.acceptances, want)

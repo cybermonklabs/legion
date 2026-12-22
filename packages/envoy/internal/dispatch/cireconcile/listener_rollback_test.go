@@ -332,3 +332,56 @@ func TestAStampedHeadTheOlderRoundReadsIsReadAgainOnceTheListenerMovesForward(t 
 		t.Fatalf("settlement = %+v, want deploy passed", settled)
 	}
 }
+
+// Only a pass beside a listener that marks records stamps a head from its read's answer. A pass
+// beside a listener of the release before, which marks no record and asks Dispatch for no read,
+// and a pass of a process whose every read of the bucket's webhook marks fails, which cannot tell
+// which listener runs and so reads only the heads no pass stamped, each leave unstamped a head
+// whose answer names its pull request in the repository read: the pass line reads
+// listener_marks=false and heads_answered=0, no stamp line is written, the head's row holds no
+// ci_read_sha, and the pass one Interval on reads the head again. The control is a stamp rule that
+// leaves out which listener the pass runs beside, under which the head is stamped from its answer,
+// and the process that cannot tell which listener runs does not read it again before its
+// deadline.
+func TestOnlyAPassBesideAListenerThatMarksRecordsStampsAHeadFromItsRead(t *testing.T) {
+	t.Parallel()
+	for _, beside := range []struct {
+		name  string
+		setup func(*harness)
+	}{
+		{"beside a listener of the release before", func(*harness) {}},
+		{"in a process that cannot tell which listener runs", func(h *harness) { failingMarks(h.reconciler) }},
+	} {
+		t.Run(beside.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			advance := h.clockAt(h.ciClock.Now())
+			beside.setup(h)
+			h.listHead()
+			h.github.setCheckRuns(gitHubRepository, headSHA,
+				listsPulls(checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z"), gitHubRepository, 7))
+
+			h.pass()
+
+			if asked := h.github.sincePath(0, checkRunsPath); len(asked) != 1 {
+				t.Fatalf("the first pass read the head's check runs %d times, want once", len(asked))
+			}
+			if line := h.passLine(); line["listener_marks"] != false || number(t, line, "heads_answered") != 0 {
+				t.Errorf("the pass line is %v, want listener_marks false and no head answered", line)
+			}
+			wantStampLines(t, h, map[int64]string{})
+			if read := h.ciReadSHA(gitHubRepository, 7); read != "" {
+				t.Errorf("the head whose answer names its pull request is stamped at %q by a pass not beside a listener that marks records, want it unread", read)
+			}
+
+			advance(Interval)
+			sent := h.github.count()
+			h.pass()
+
+			if asked := h.github.sincePath(sent, checkRunsPath); len(asked) != 1 {
+				t.Errorf("the pass one Interval on read the head's check runs %d times, want once (ci_read_sha %q)",
+					len(asked), h.ciReadSHA(gitHubRepository, 7))
+			}
+		})
+	}
+}
