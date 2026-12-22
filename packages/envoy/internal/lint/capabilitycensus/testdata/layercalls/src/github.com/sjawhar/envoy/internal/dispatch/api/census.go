@@ -1,8 +1,10 @@
 // Package api stands in for the server's package api in the census's tree of what routeLayers and
-// judgeStep do outside routeLayerTable's loop: the forms the census reads a refusal by, a
-// routeLayers that wraps the route's handler in a layer more after the loop, and a judgeStep that
-// calls, besides the loop's applies and judge and the route's judge, functions JudgeStepCalls
-// names, a predicate it does not, and func values that name no declared function.
+// judgeStep do outside routeLayerTable's loop and in it: the forms the census reads a refusal by, a
+// routeLayers whose loop starts at the table's second row from the end and that wraps the route's
+// handler in a layer more after the loop, and a judgeStep whose loop skips a row on a parameter
+// before the row's applies guard and leaves on a parameter after the row's judge, and that calls,
+// besides the loop's applies and judge and the route's judge, functions JudgeStepCalls names, a
+// predicate it does not, and func values that name no declared function.
 package api
 
 import (
@@ -87,11 +89,11 @@ func init() {
 	declareCapabilityJudge("POST /api/v2/layers/layered", (*server).judgeLayered)
 }
 
-// routeLayers wraps the route's handler in routeLayerTable's rows, then in a layer more by an
-// assignment, and in another in its return.
+// routeLayers wraps the route's handler in routeLayerTable's rows but the last, then in a layer
+// more by an assignment, and in another in its return.
 func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	handler := route.Handler
-	for i := len(routeLayerTable) - 1; i >= 0; i-- {
+	for i := len(routeLayerTable) - 2; i >= 0; i-- {
 		layer := routeLayerTable[i]
 		if layer.applies(&route) {
 			handler = layer.wrap(s, route, handler)
@@ -121,7 +123,8 @@ func bypassStep(err error) *ruleAtCall { return nil }
 func (s *server) refuseShortcut(err error) (*ruleAtCall, error) { return deniedStep(err), nil }
 
 // judgeStep runs the judge of each row of routeLayerTable that applies to the route, then the
-// route's judge, whose answer it carries. refused, a literal, calls errors.Is, fmt.Errorf and
+// route's judge, whose answer it carries; for an input of "skip" its loop judges no row, and for
+// one of "allowed" the first row alone. refused, a literal, calls errors.Is, fmt.Errorf and
 // deniedStep, which JudgeStepCalls names; inputRefused, a literal bound to a name the list once
 // held, calls bypassStep, which it does not. Outside the loop judgeStep runs a row's judge of its
 // own, calls shortcutRefusal, and calls a local named refused that holds a method value.
@@ -134,11 +137,17 @@ func (s *server) judgeStep(route apiRoute, input string, judge capabilityJudge) 
 	}
 	inputRefused := func(err error) (*ruleAtCall, error) { return bypassStep(err), nil }
 	for _, layer := range routeLayerTable {
+		if input == "skip" {
+			continue
+		}
 		if !layer.applies(&route) {
 			continue
 		}
 		if err := layer.judge(s, input); err != nil {
 			return refused(err)
+		}
+		if input == "allowed" {
+			return nil, nil
 		}
 	}
 	first := routeLayerTable[0]
