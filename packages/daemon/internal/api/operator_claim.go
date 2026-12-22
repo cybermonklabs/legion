@@ -50,10 +50,6 @@ type OperatorClaim struct {
 	// (notStartedAgain). It is absent everywhere else, a refused retry included, since that
 	// answer is the refusal itself and nothing of the claim changed.
 	PhaseNotRestarted string `json:"phaseNotRestarted,omitempty"`
-	// PromptNotRead tells an old client that sent its spawn a `prompt` (SpawnRequest.OldPrompt)
-	// that the daemon read nothing from it, since the claim launches on the role prompt the daemon
-	// composes. It is absent everywhere else.
-	PromptNotRead string `json:"promptNotRead,omitempty"`
 	// Locator is the claim's process, the runtime's nested shape; none while nothing runs.
 	Locator         *runtime.Locator `json:"locator,omitempty"`
 	Budgets         BudgetsView      `json:"budgets"`

@@ -1,9 +1,9 @@
 kind: Removed
 body: |-
   The daemon API fixture of entry 20261221132812 (`spawn-prompt-removed`): the operator's spawn
-  route (`POST /legion/v1/operator/claims`) reads nothing from a body's `prompt`, and the answer to
-  a body that carries one holds `promptNotRead`. No parsed answer, schema field or other route
-  moves.
+  route (`POST /legion/v1/operator/claims`) reads nothing from a body's `prompt`; the answer to a
+  body that carries one has the same body as any spawn, and a `Legion-Prompt-Not-Read` header. No
+  body shape, schema field or other route moves.
 time: 2026-12-21T13:28:39Z
 custom:
   Issue: pr11922

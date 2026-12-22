@@ -4,8 +4,9 @@ body: |-
   (exit 2) that says the daemon composes every claim's role prompt, and reaches no daemon. The
   operator's spawn route (`POST /legion/v1/operator/claims`, daemon API entry 20261221132812
   `spawn-prompt-removed`) reads nothing from a body's `prompt`: an older client's spawn that
-  carries one launches on the composed prompt, and its answer's `promptNotRead` says the member was
-  not read. A launch no longer reads a role prompt file under the state directory
+  carries one launches on the composed prompt, gets the same answer body as any spawn, and the
+  answer's `Legion-Prompt-Not-Read` header says the member was not read. A launch no longer reads
+  a role prompt file under the state directory
   (`prompts/<claim>.md`) in place of the composition. A claim's role prompt comes only from
   Legion's role parts, the issue's plan and the repository's `.legion/roles`.
 time: 2026-12-21T13:28:39Z

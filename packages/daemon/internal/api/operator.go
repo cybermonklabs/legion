@@ -46,11 +46,18 @@ type SpawnRequest struct {
 	PlanTask string     `json:"planTask,omitempty"`
 	// OldPrompt is the `prompt` a client from before contract 20261221132812 sends, the role
 	// prompt it asked the claim to launch on. The daemon reads nothing from it: the claim launches
-	// on the composed prompt, and the answer's PromptNotRead says so.
+	// on the composed prompt, and the answer's PromptNotReadHeader says so.
 	OldPrompt string `json:"prompt,omitempty"`
 }
 
-// promptNotRead is OperatorClaim.PromptNotRead's one text.
+// PromptNotReadHeader is the response header of a spawn whose body carried `prompt`
+// (SpawnRequest.OldPrompt), holding promptNotRead. It is a header rather than a key of the body
+// because the client that sends `prompt` decodes the body strictly (`legion claims spawn`'s
+// decodeAnswer before this entry) and would refuse a key it does not know after its claim
+// launched.
+const PromptNotReadHeader = "Legion-Prompt-Not-Read"
+
+// promptNotRead is PromptNotReadHeader's one value.
 const promptNotRead = "the daemon composes every claim's role prompt, from Legion's role parts, the issue's plan " +
 	"and the repository's .legion/roles, and read nothing from this request's prompt"
 
@@ -206,11 +213,11 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusCreated
 	}
 	s.operatorDone(r, token)
-	answer := s.operatorAnswer(ctx, m.Claim())
 	if req.OldPrompt != "" {
-		answer.PromptNotRead = promptNotRead
+		s.log.Info("api: a spawn's prompt was not read; the claim launches on the composed role prompt", "claim", token)
+		w.Header().Set(PromptNotReadHeader, promptNotRead)
 	}
-	s.writeUnparsedAnswer(w, r, status, answer)
+	s.writeUnparsedAnswer(w, r, status, s.operatorAnswer(ctx, m.Claim()))
 }
 
 // waitsForPodRound reports whether the runtime deferred the operator's spawn
