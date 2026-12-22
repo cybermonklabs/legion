@@ -68,10 +68,10 @@ jobs:
           bazel-diff: ${{ github.event_name == 'pull_request' }}
           host-go: 'true'
           export-go-env: 'true'
-          cache-r2-endpoint: ${{ (github.event_name != 'push' || vars.BAZEL_REMOTE_EXECUTOR == '') && secrets.LEGION_CACHE_R2_ENDPOINT || '' }}
-          cache-r2-bucket: ${{ (github.event_name != 'push' || vars.BAZEL_REMOTE_EXECUTOR == '') && secrets.LEGION_CACHE_R2_BUCKET || '' }}
-          cache-r2-access-key-id: ${{ (github.event_name != 'push' || vars.BAZEL_REMOTE_EXECUTOR == '') && secrets.LEGION_CACHE_R2_ACCESS_KEY_ID || '' }}
-          cache-r2-secret-access-key: ${{ (github.event_name != 'push' || vars.BAZEL_REMOTE_EXECUTOR == '') && secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY || '' }}
+          cache-r2-endpoint: ${{ (github.event_name != 'push' || secrets.BAZEL_REMOTE_EXECUTOR == '') && secrets.LEGION_CACHE_R2_ENDPOINT || '' }}
+          cache-r2-bucket: ${{ (github.event_name != 'push' || secrets.BAZEL_REMOTE_EXECUTOR == '') && secrets.LEGION_CACHE_R2_BUCKET || '' }}
+          cache-r2-access-key-id: ${{ (github.event_name != 'push' || secrets.BAZEL_REMOTE_EXECUTOR == '') && secrets.LEGION_CACHE_R2_ACCESS_KEY_ID || '' }}
+          cache-r2-secret-access-key: ${{ (github.event_name != 'push' || secrets.BAZEL_REMOTE_EXECUTOR == '') && secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY || '' }}
 
       - name: Start the isolated Docker service for local tests
         if: github.event_name == 'push'
@@ -112,11 +112,11 @@ jobs:
         timeout-minutes: 20
         env:
           TEST_LABELS: ${{ inputs.labels }}
-          BAZEL_REMOTE_EXECUTOR: ${{ github.event_name == 'push' && vars.BAZEL_REMOTE_EXECUTOR || '' }}
+          BAZEL_REMOTE_EXECUTOR: ${{ github.event_name == 'push' && secrets.BAZEL_REMOTE_EXECUTOR || '' }}
           BAZEL_REMOTE_INSTANCE: ${{ github.event_name == 'push' && vars.BAZEL_REMOTE_INSTANCE || '' }}
-          BAZEL_REMOTE_AUDIENCE: ${{ github.event_name == 'push' && vars.BAZEL_REMOTE_AUDIENCE || '' }}
-          BAZEL_REMOTE_CA_CERTIFICATE: ${{ github.event_name == 'push' && vars.BAZEL_REMOTE_CA_CERTIFICATE || '' }}
-          BAZEL_REMOTE_IMAGE: ${{ github.event_name == 'push' && vars.BAZEL_REMOTE_IMAGE || '' }}
+          BAZEL_REMOTE_AUDIENCE: ${{ github.event_name == 'push' && secrets.BAZEL_REMOTE_AUDIENCE || '' }}
+          BAZEL_REMOTE_CA_CERTIFICATE: ${{ github.event_name == 'push' && secrets.BAZEL_REMOTE_CA_CERTIFICATE || '' }}
+          BAZEL_REMOTE_IMAGE: ${{ github.event_name == 'push' && secrets.BAZEL_REMOTE_IMAGE || '' }}
         run: |
           set -euo pipefail
           mkdir -p "$BEP_DIR"
@@ -177,6 +177,7 @@ jobs:
                 echo 'Set a digest-pinned container image for remote execution.' >&2
                 exit 2
               fi
+              python3 .github/scripts/ci-report-privacy.py --mask
               remote=$(mktemp -d "$RUNNER_TEMP/bazel-remote.XXXXXXXX")
               trap 'rm -f -- "$remote/ca.pem" "$remote/REPO.bazel" "$remote/BUILD.bazel"; rmdir -- "$remote"' EXIT
               (
@@ -320,8 +321,18 @@ jobs:
                   pass
           PY
 
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - name: Remove private executor settings from the reports
+        id: report_privacy
         if: always()
+        env:
+          BAZEL_REMOTE_EXECUTOR: ${{ github.event_name == 'push' && secrets.BAZEL_REMOTE_EXECUTOR || '' }}
+          BAZEL_REMOTE_AUDIENCE: ${{ github.event_name == 'push' && secrets.BAZEL_REMOTE_AUDIENCE || '' }}
+          BAZEL_REMOTE_CA_CERTIFICATE: ${{ github.event_name == 'push' && secrets.BAZEL_REMOTE_CA_CERTIFICATE || '' }}
+          BAZEL_REMOTE_IMAGE: ${{ github.event_name == 'push' && secrets.BAZEL_REMOTE_IMAGE || '' }}
+        run: python3 .github/scripts/ci-report-privacy.py "$RUNNER_TEMP/bazel-bep"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always() && steps.report_privacy.outcome == 'success'
         with:
           name: bazel-bep
           path: ${{ runner.temp }}/bazel-bep/
