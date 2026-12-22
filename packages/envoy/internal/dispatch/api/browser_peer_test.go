@@ -212,7 +212,12 @@ func (p *syncedPeer) close() {
 // produced, as a keystroke does.
 func (p *syncedPeer) edit(t *testing.T, change func(*pmdoc.Node) error) {
 	t.Helper()
-	p.transact(t, func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
+	p.transact(t, treeChange(change))
+}
+
+// treeChange is change made to the tree a fragment holds, written back through pmdoc.Update.
+func treeChange(change func(*pmdoc.Node) error) func(*crdt.Transaction, *crdt.YXmlFragment) error {
+	return func(txn *crdt.Transaction, fragment *crdt.YXmlFragment) error {
 		tree, err := pmdoc.ReadInTransaction(txn, fragment)
 		if err != nil {
 			return err
@@ -221,14 +226,14 @@ func (p *syncedPeer) edit(t *testing.T, change func(*pmdoc.Node) error) {
 			return err
 		}
 		return pmdoc.Update(txn, fragment, tree)
-	})
+	}
 }
 
 // transact runs change on the peer's live fragment in one local transaction and sends the update
 // it produced. A change that writes the fragment itself rather than through pmdoc.Update can write
 // what no server route would, as a crafted client can. A room that admitted the peer read-only
 // drops the update, and a test waiting for it would wait until the test binary's deadline, so the
-// edit fails at once with the room's answer.
+// edit fails at once with the room's answer; a test of that drop sends through send.
 func (p *syncedPeer) transact(t *testing.T, change func(*crdt.Transaction, *crdt.YXmlFragment) error) {
 	t.Helper()
 	p.mu.Lock()
@@ -237,6 +242,12 @@ func (p *syncedPeer) transact(t *testing.T, change func(*crdt.Transaction, *crdt
 	if scope != "read-write" {
 		t.Fatalf("browser peer edit: the room admitted the peer's page (%s) with scope %q, so it takes no edit", browserPageQuery(), scope)
 	}
+	p.send(t, change)
+}
+
+// send is transact whatever scope the room admitted the peer with.
+func (p *syncedPeer) send(t *testing.T, change func(*crdt.Transaction, *crdt.YXmlFragment) error) {
+	t.Helper()
 	fragment := p.doc.GetXmlFragment("prosemirror")
 	var changeErr error
 	update := docspeer.Transact(p.doc, func(txn *crdt.Transaction) {
@@ -252,14 +263,20 @@ func (p *syncedPeer) transact(t *testing.T, change func(*crdt.Transaction, *crdt
 
 func (p *syncedPeer) appendParagraph(t *testing.T, text string) {
 	t.Helper()
+	p.edit(t, paragraphAppended(t, text))
+}
+
+// paragraphAppended is the change that appends the blocks of text to a tree.
+func paragraphAppended(t *testing.T, text string) func(*pmdoc.Node) error {
+	t.Helper()
 	typed, err := pmdoc.Parse(text)
 	if err != nil {
 		t.Fatalf("parse browser paragraph: %v", err)
 	}
-	p.edit(t, func(tree *pmdoc.Node) error {
+	return func(tree *pmdoc.Node) error {
 		tree.Children = append(tree.Children, typed.Children...)
 		return nil
-	})
+	}
 }
 
 // appendToFirstParagraph types text at the end of the first paragraph's last text run.
