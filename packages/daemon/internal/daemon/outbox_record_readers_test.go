@@ -17,10 +17,14 @@ import (
 
 type pendingOutboxFixture struct {
 	record.Store
-	rows []record.OutboxRow
+	issue string
+	rows  []record.OutboxRow
 }
 
-func (s pendingOutboxFixture) PendingStatusWrites(context.Context, pgx.Tx, string) ([]record.OutboxRow, error) {
+func (s pendingOutboxFixture) PendingStatusWritesOf(_ context.Context, _ pgx.Tx, issue string) ([]record.OutboxRow, error) {
+	if issue != s.issue {
+		return nil, nil
+	}
 	return s.rows, nil
 }
 
@@ -61,7 +65,7 @@ func testRecordOutboxReaders(t *testing.T) {
 		row.ID = 1
 		bad := criticalReaderRow(t, row)
 		bad.ID = 2
-		ids, err := record.SupersededSetBacks(ctx, pendingOutboxFixture{rows: []record.OutboxRow{bad, row}}, nil, row.Issue, 2)
+		ids, err := record.SupersededSetBacks(ctx, pendingOutboxFixture{issue: row.Issue, rows: []record.OutboxRow{bad, row}}, nil, row.Issue, 2)
 		if err != nil || !reflect.DeepEqual(ids, []int64{1}) {
 			t.Fatalf("setbacks = %v, %v; want only readable row 1", ids, err)
 		}
