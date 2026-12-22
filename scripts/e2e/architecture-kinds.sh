@@ -32,7 +32,7 @@
 # (127.0.0.1, localhost or ::1, as scripts/e2e/lib/loopback-dsn.py reads the DSN with libpq's own
 # parser) whose `public` schema this run empties before the server migrates it, keeping the
 # extensions that schema holds, and it leaves what the run wrote there for inspection. DISPATCH_BIN
-# is optional and names a prebuilt envoy-dispatch; unset, the script builds ./cmd/dispatch from this
+# is optional and names a prebuilt envoy-dispatch; unset, the script builds ./cmd/dispatch with -tags testhooks from this
 # checkout. ARCHITECTURE_KINDS_E2E_NOTES is optional and names a directory whose *.md files the fake
 # GitHub serves in place of the checkout's notes: it must hold the checkout's file names, each note
 # with the checkout's depends_on targets, and the driver still holds every edge to the kind the
@@ -167,7 +167,7 @@ note "work directory $work"
 mkdir -p "$work/bin" "$work/web-dist" "$work/logs"
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/envoy-dispatch
-  go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch || fail "./cmd/dispatch did not build"
+  go -C "$root/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch || fail "./cmd/dispatch did not build"
   note "built envoy-dispatch from $root/packages/envoy"
 else
   note "envoy-dispatch is DISPATCH_BIN=$dispatch_bin"

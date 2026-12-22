@@ -98,7 +98,7 @@ var Exempt = []Exemption{
 	{"POST /api/v1/artifacts/{id}/asks", askExemption},
 	{"PATCH /api/v1/asks/{id}", askEditExemption},
 	{"POST /api/v1/asks/{id}/answer", "refusing a person's answer text would stop the one act this issue exists to protect; the text is held to contracts.DispatchEventBodyMax (ask_transitions.go)"},
-	{"POST /api/v1/asks/{id}/resolve", "a resolution's reason is a person's or a session's own wording on an ask that already reached a person, left alone by the same decision (dispatch://INFRA-1201/artifact/decisions-md)"},
+	{"POST /api/v1/asks/{id}/resolve", "a resolution's reason is a person's or a session's own wording on an ask that already reached a person"},
 	{"POST /api/v1/artifacts/{id}/reviews", reviewExemption},
 	// The review that names the version its caller read answers an open approval request as the
 	// route above does, so it is left alone for the same reason.
@@ -106,7 +106,7 @@ var Exempt = []Exemption{
 	{"POST /api/v2/issues/{key}/asks", askExemption},
 	{"POST /api/v2/artifacts/{id}/asks", askExemption},
 	{"PATCH /api/v2/asks/{id}", askEditExemption},
-	{"PUT /api/v2/asks/{id}/state", "an answer's text and a resolution's reason are left alone, as POST /api/v1/asks/{id}/answer and /resolve leave them (dispatch://INFRA-1201/artifact/decisions-md)"},
+	{"PUT /api/v2/asks/{id}/state", "an answer's text and a resolution's reason are left alone, as POST /api/v1/asks/{id}/answer and /resolve leave them"},
 	{"POST /api/v2/artifacts/{id}/reviews", reviewExemption},
 }
 

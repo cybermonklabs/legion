@@ -41,7 +41,7 @@ Each item below names an input and its default, then what it means.
 
 - `DISPATCH_BIN` — unset
 
-  a prebuilt `envoy-dispatch` to run; unset, the script builds `./cmd/dispatch` from this checkout's `packages/envoy`
+  a prebuilt `envoy-dispatch` to run; unset, the script builds `./cmd/dispatch` with `-tags testhooks` from this checkout's `packages/envoy`
 
 - `ARCHITECTURE_KINDS_E2E_NOTES` — unset
 
@@ -120,7 +120,7 @@ The sync then passes, and the run fails at the edge comparison, since the base s
 ```sh
 mkdir -p "$TMPDIR/base-src"
 git --git-dir="$(git rev-parse --git-common-dir)" archive <base commit> packages/envoy | tar -x -C "$TMPDIR/base-src"
-go -C "$TMPDIR/base-src/packages/envoy" build -o "$TMPDIR/envoy-dispatch-base" ./cmd/dispatch
+go -C "$TMPDIR/base-src/packages/envoy" build -tags testhooks -o "$TMPDIR/envoy-dispatch-base" ./cmd/dispatch
 mkdir "$TMPDIR/<list notes>"
 for note in .dispatch/architecture/*.md; do
   sed -E '/^depends_on: \{/{s/: (build|runtime)([,}])/\2/g;s/^depends_on: \{(.*)\}$/depends_on: [\1]/;}' \
