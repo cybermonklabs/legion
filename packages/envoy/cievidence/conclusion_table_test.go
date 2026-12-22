@@ -56,6 +56,10 @@ var passedOver = map[string]string{
 		"failure or success: a create of a success holds its head until it can no longer become a run; it reads no conclusion GitHub gave",
 	"internal/dispatch/mergewindow/evaluator.go planPosts if chain v.Conclusion": "the conclusion the merge window writes on its own check run, failure or success; " +
 		"it reads no conclusion GitHub gave",
+	"internal/dispatch/mergewindow/evaluator.go Evaluator.post if chain c.verdict.Conclusion": "the conclusion the merge window writes on its own check run, " +
+		"failure or success: a success is sent only while its decision is current; it reads no conclusion GitHub gave",
+	"internal/dispatch/mergewindow/publisher.go CheckPublisher.Publish if chain post.Conclusion": "the conclusion a caller asks the check publisher to write on " +
+		"the merge window's own check run, failure or success, which it checks and compares with the one it journaled; it reads no conclusion GitHub gave",
 }
 
 // namedSites are the stored sets of conclusions that a delivery column accepts: no class, but a

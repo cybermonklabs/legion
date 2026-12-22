@@ -54,8 +54,7 @@ func TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly(t *testing.T) {
 	// The storm below runs four seeds by 160 steps, and two by 60 under the race detector or
 	// -short, where each round costs several times as much. The read sits in the test rather
 	// than in the helper it passes the sizes to, since go_name_lists.py holds a test whose own body
-	// reads raceEnabled to a plain run: docs_norace_test, a plain build, runs this test at full
-	// size.
+	// reads raceEnabled to a plain run: docs_norace_render_test runs this test at full size.
 	seeds, steps := []uint64{1, 2, 3, 4}, 160
 	if raceEnabled || testing.Short() {
 		seeds, steps = []uint64{1, 2}, 60
