@@ -343,6 +343,19 @@ filegroup(
     ],
 )
 
+filegroup(
+    name = "callout_plugin",
+    srcs = [
+        ":channel_server",
+        "//:.agents/plugins/marketplace.json",
+        "//:bun_install_inputs",
+        "//packages/contracts:daemon_api_fixtures",
+        "//packages/envoy-client:dispatch_cli",
+        "//scripts:third-party-notices.ts",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
 # //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
 # this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
