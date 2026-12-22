@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -89,10 +92,72 @@ func notifyDeployFanOut(ctx context.Context, tx pgx.Tx) error {
 	return err
 }
 
+// DeployWrittenEventType is the event Dispatch appends with each write of a deploy row, in the
+// write's transaction: a deploy RecordDeploy records, and a production run RecordProductionDeploys
+// records or a rerun of it moves to a new build. Its payload is the row as the write left it
+// (displaymodel.Deploy, the row GET /api/v1/deploys answers), so a reader of the log holds every
+// deploy, where deploy.recorded tells only the open issues that check the program live. A deploy is
+// a fact of the whole deployment, and an event needs an owner that names where it is published, so
+// the event is appended on each project that names the deploy's repository as one of its own
+// (deployProjects), one event a project; a repository no project names gets none. It is quiet
+// (events.Quiet): it records a fact for the log's readers and wakes nobody.
+const DeployWrittenEventType = "deploy.written"
+
+// deployProjectsQuery is the projects that name $1, a repository in lower case, as one of theirs,
+// in key order: as their default repository, or as the repository one of their issues names as its
+// own, the two every issue of a project resolves to (api's projectsNameRepositoryQuery). Both
+// columns hold lower case, and the second read takes the issues_repo index.
+const deployProjectsQuery = `
+	select key from projects where default_repo = $1
+	union
+	select project_key from issues where repo = $1 and project_key is not null
+	order by 1`
+
+// deployProjects answers the projects that name repo as one of theirs (deployProjectsQuery), the
+// owners deploy.written is appended on.
+func deployProjects(ctx context.Context, tx pgx.Tx, repo string) ([]string, error) {
+	rows, err := tx.Query(ctx, deployProjectsQuery, strings.ToLower(repo))
+	if err != nil {
+		return nil, fmt.Errorf("read the projects of %s: %w", repo, err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// appendDeployWritten appends one deploy.written of each of deploys, the rows as their writes left
+// them, on each of projects, in tx, after taking every project's owner lock in one order
+// (Broker.LockOwners), and answers the events, which the caller publishes once tx commits. The
+// writer the event names is the deploy's own (recorded_by).
+func appendDeployWritten(ctx context.Context, tx pgx.Tx, broker *events.Broker, projects []string, deploys ...displaymodel.Deploy) ([]model.Event, error) {
+	if len(projects) == 0 || len(deploys) == 0 {
+		return nil, nil
+	}
+	owners := make([]model.Event, len(projects))
+	for index := range projects {
+		owners[index].ProjectKey = &projects[index]
+	}
+	if err := broker.LockOwners(ctx, tx, owners...); err != nil {
+		return nil, err
+	}
+	written := make([]model.Event, 0, len(owners)*len(deploys))
+	for _, deploy := range deploys {
+		for _, owner := range owners {
+			owner.Type, owner.Actor, owner.Payload = DeployWrittenEventType, deploy.RecordedBy, deploy
+			event, err := broker.Append(ctx, tx, owner)
+			if err != nil {
+				return nil, fmt.Errorf("append %s of deploy %d on %s: %w", DeployWrittenEventType, deploy.ID, *owner.ProjectKey, err)
+			}
+			written = append(written, event)
+		}
+	}
+	return written, nil
+}
+
 // RecordDeploy records deploy as its program's deployed build and answers the deploy and whether it
-// is new. It takes the lock of the deploy's repository and program alone, takes no issue-owner
-// lock, and commits; the fan-out worker announces the deploy on each open issue with a live result
-// later (FanOutDeploys).
+// is new. It takes the lock of the deploy's repository and program, and, for a new deploy, the
+// owner locks of the projects that name its repository, on each of which it appends deploy.written
+// in the same transaction (appendDeployWritten), takes no issue-owner lock, and commits, then
+// publishes those events through broker; the fan-out worker announces the deploy on each open issue
+// with a live result later (FanOutDeploys).
 //
 // A deploy that names a generation is keyed by (repository, program, generation): the same
 // generation again answers the stored row and records nothing; a generation below the program's
@@ -101,8 +166,8 @@ func notifyDeployFanOut(ctx context.Context, tx pgx.Tx) error {
 // its commit, so a roll of the same build with a new config opens a new observation window. A
 // deploy with no generation keeps the rule of the senders deployed before generations: the current
 // deploy's commit again records nothing, and a deployed_at before the current deploy's is
-// DeployNotNewest.
-func RecordDeploy(ctx context.Context, pool *store.Pool, deploy displaymodel.Deploy) (displaymodel.Deploy, bool, error) {
+// DeployNotNewest. A deploy that records nothing appends no event.
+func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, deploy displaymodel.Deploy) (displaymodel.Deploy, bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return displaymodel.Deploy{}, false, err
@@ -155,11 +220,22 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, deploy displaymodel.Dep
 	if err != nil {
 		return displaymodel.Deploy{}, false, err
 	}
+	projects, err := deployProjects(ctx, tx, deploy.Repo)
+	if err != nil {
+		return displaymodel.Deploy{}, false, err
+	}
+	written, err := appendDeployWritten(ctx, tx, broker, projects, deploy)
+	if err != nil {
+		return displaymodel.Deploy{}, false, err
+	}
 	if err := notifyDeployFanOut(ctx, tx); err != nil {
 		return displaymodel.Deploy{}, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return displaymodel.Deploy{}, false, err
+	}
+	for _, event := range written {
+		broker.Publish(event)
 	}
 	return deploy, true, nil
 }
@@ -207,8 +283,11 @@ var productionDeployCandidatesQuery = `select r.run_id, r.head_sha, r.run_attemp
 // source completion is stored separately from deployed_at: a rerun of the current build must
 // be remembered without starting a new interval for its existing results. A deploy of a new build
 // owes its deploy.recorded events (fanned_out_at null), which the fan-out worker appends after the
-// commit; the first deploys a repository records, and a rerun of the current build, owe none.
-func RecordProductionDeploys(ctx context.Context, pool *store.Pool, settings DeliverySettings) (int, error) {
+// commit; the first deploys a repository records, and a rerun of the current build, owe none. Each
+// row it writes, a new run's or a rerun's that moves its row, gets its deploy.written on each project
+// that names the deploy repository, in the same transaction (appendDeployWritten), published
+// through broker once it commits.
+func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *events.Broker, settings DeliverySettings) (int, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return 0, err
@@ -253,6 +332,7 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, settings Del
 		return 0, err
 	}
 	owed := false
+	stored := make([]displaymodel.Deploy, 0, len(candidates))
 	for _, deploy := range candidates {
 		current, err := currentDeploy(ctx, tx, deploy.Repo, deploy.Program)
 		if err != nil {
@@ -268,17 +348,28 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, settings Del
 		// fan-out as it stands.
 		owes := !boot && !same
 		owed = owed || owes
-		if _, err := tx.Exec(ctx, `insert into deploys
+		row, err := scanDeploy(tx.QueryRow(ctx, `insert into deploys
 			(repo, program, commit_sha, deployed_at, source, run_id, run_attempt, url, recorded_by, run_completed_at, fanned_out_at)
 			values ($1, 'delivery', $2, $3, 'delivery_run', $4, $5, $6, $7, $8, case when $9::bool then null else now() end)
 			on conflict (source, run_id) where run_id is not null do update set
 				commit_sha = excluded.commit_sha, deployed_at = excluded.deployed_at,
 				run_attempt = excluded.run_attempt, url = excluded.url, run_completed_at = excluded.run_completed_at,
 				fanned_out_at = case when $9::bool then null else deploys.fanned_out_at end,
-				fan_out_cursor = case when $9::bool then null else deploys.fan_out_cursor end`,
-			deploy.Repo, deploy.Commit, deploy.DeployedAt, deploy.RunID, deploy.RunAttempt, deploy.URL, actor, completed, owes); err != nil {
+				fan_out_cursor = case when $9::bool then null else deploys.fan_out_cursor end
+			returning `+deployColumns,
+			deploy.Repo, deploy.Commit, deploy.DeployedAt, deploy.RunID, deploy.RunAttempt, deploy.URL, actor, completed, owes))
+		if err != nil {
 			return 0, err
 		}
+		stored = append(stored, row)
+	}
+	projects, err := deployProjects(ctx, tx, settings.DeployRepo)
+	if err != nil {
+		return 0, err
+	}
+	written, err := appendDeployWritten(ctx, tx, broker, projects, stored...)
+	if err != nil {
+		return 0, err
 	}
 	if owed {
 		if err := notifyDeployFanOut(ctx, tx); err != nil {
@@ -287,6 +378,9 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, settings Del
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, err
+	}
+	for _, event := range written {
+		broker.Publish(event)
 	}
 	return len(candidates), nil
 }
