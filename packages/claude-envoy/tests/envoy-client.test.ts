@@ -1,10 +1,12 @@
 import { afterAll, expect, test } from "bun:test"
+import { generateKeyPairSync } from "node:crypto"
 import { mkdirSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { signedIn, stubIssuer, writeSignIn } from "@legion/cipher-client/test/sign-ins"
 import { SignInEndedError, TradeUnansweredError } from "@legion/cipher-client/token-errors"
 import { LISTENER_CALL_TIMEOUT_MS, MESSAGE_NOT_SENT_PREFIX } from "@legion/contracts"
 import type { RequestCredential } from "@legion/envoy-client/bearer"
+import { brokerCredential } from "@legion/envoy-client/broker-credential"
 import { EnvoySendUnconfirmedError, type KeyTakenResult } from "@legion/envoy-client/transport"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines"
@@ -116,6 +118,33 @@ test("sends a direct message through Envoy's HTTP API under an idempotency key, 
   })
   expect(requests[0]?.body).not.toHaveProperty("source_session")
   expect(String(requests[0]?.body["idempotency_key"])).toMatch(MINTED_KEY)
+})
+
+test("a missing token file refuses a direct message before any request", async () => {
+  const dir = join(scratch, "file-credential")
+  mkdirSync(dir)
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" })
+  writeFileSync(join(dir, "key.pem"), privateKey.export({ type: "pkcs8", format: "pem" }))
+  const credential = brokerCredential(
+    {
+      AGENT_SECRETS_MACHINE_IDENTITY: "token-file",
+      AGENT_SECRETS_SESSION: "ses_sender",
+      AGENT_SECRETS_KEY_DIR: dir,
+      CIPHER_TOKEN_FILE: join(dir, "missing"),
+    },
+    "ses_sender",
+  )
+  requests.length = 0
+  await expect(
+    sendEnvoyMessage({
+      baseUrl: server.url.origin,
+      credential,
+      sourceSession: "ses_sender",
+      targetSession: "ses_receiver",
+      message: "must not be sent",
+    }),
+  ).rejects.toThrow("CIPHER_TOKEN_FILE")
+  expect(requests).toEqual([])
 })
 
 // A send whose attempt the listener may have acted on and whose answer was lost is sent again
@@ -242,7 +271,10 @@ test("a send whose credential's trade never answers sends nothing on its first a
       credential: waitingCredential(
         "this machine",
         undefined,
-        (identity) => new TradeUnansweredError(identity),
+        (identity) =>
+          new TradeUnansweredError(
+            `the trade of ${identity} has had no answer yet: this machine has received no response headers since its runtime began reading the body of its request to the secrets broker 4.0 s ago`,
+          ),
       ).credential,
       targetSession: "ses_receiver",
       message: "sent without a credential",
@@ -274,13 +306,13 @@ test("a listener that wants a credential answers 401, and the send's error names
   try {
     const refused = await sendEnvoyMessage({
       baseUrl: wanting.url.origin,
-      credential: waitingCredential("the secrets broker has not yet answered the trade").credential,
+      credential: waitingCredential("the trade had no answer").credential,
       targetSession: "ses_receiver",
       message: "refused",
     }).catch((error: unknown) => error)
     expect(refused).not.toBeInstanceOf(EnvoySendUnconfirmedError)
     expect((refused as Error).message).toBe(
-      `POST ${wanting.url.origin}/v1/messages/send answered 401, and this machine's Envoy credential could not be minted: the secrets broker has not yet answered the trade`,
+      `POST ${wanting.url.origin}/v1/messages/send answered 401, and this machine's Envoy credential could not be minted: the trade had no answer`,
     )
   } finally {
     wanting.stop(true)

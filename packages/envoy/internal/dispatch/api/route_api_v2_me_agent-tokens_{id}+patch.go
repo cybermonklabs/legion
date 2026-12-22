@@ -10,13 +10,15 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPatch, Pattern: "/me/agent-tokens/{id}", Auth: authAny, Versions: onlyV2,
+		Sight:             sightOwn,
 		CreatesCredential: true,
 		Description: "Set the scopes of one of the caller's personal agent tokens: the whole set it is to " +
 			"hold, with the mint's refusals. A set that names read is always 400 TOKEN_SCOPES_INPUT, and so is any " +
 			"other set for a read-only token once the set's own checks pass (a scope the caller does not hold is the " +
 			"403 below first); mint a new token instead. A set that names a scope the caller does not hold itself is 403 " +
 			"OAUTH_SCOPE_REQUIRED: only a credential holding p0 or issue-create can grant that scope, even to a token " +
-			"that already holds it, since the set sent is the whole set. Either scope may be held alone or removed by omission. Answers the token, with no plaintext. Needs the person and " +
+			"that already holds it, since the set sent is the whole set. Either scope may be held alone or removed by omission. Answers the token, with no plaintext; it keeps its " +
+			"expires_at. Needs the person and " +
 			"approve scopes. " +
 			"404 AGENT_TOKEN_NOT_FOUND for an id that is no token of the caller's, another person's among them.",
 		Handler:  s.updateAgentTokenV2,

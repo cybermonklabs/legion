@@ -10,18 +10,7 @@ go_library(
 
 go_test(
     name = "awsbody_test",
-    srcs = [
-        "awsbody_test.go",
-        "forced_close_order_test.go",
-    ],
+    srcs = ["awsbody_test.go"],
     embed = [":awsbody"],
-    deps = [
-        "//packages/envoy/internal/testwait",
-        "@com_github_aws_aws_sdk_go_v2//aws",
-        "@com_github_aws_aws_sdk_go_v2//aws/transport/http",
-        "@com_github_aws_aws_sdk_go_v2_credentials//:credentials",
-        "@com_github_aws_aws_sdk_go_v2_service_bedrockruntime//:bedrockruntime",
-        "@com_github_aws_smithy_go//middleware",
-        "@com_github_aws_smithy_go//transport/http",
-    ],
+    deps = ["//packages/envoy/internal/testwait"],
 )

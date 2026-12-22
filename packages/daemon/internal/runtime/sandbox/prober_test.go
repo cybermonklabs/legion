@@ -12,6 +12,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // proberOptions are testOptions without anything only supervision reads: no provisioning token
@@ -235,7 +237,7 @@ func TestAProberRunsNoRefresherPastARefreshTick(t *testing.T) {
 		t.Fatalf("the Prober read %d Secrets while its probe was held past 40 refresh ticks; it starts no refresher", reads)
 	}
 	g.with(func() { g.held = nil })
-	if err := <-done; err != nil {
+	if err := testwait.Receive(t, "the Prober's probe", done); err != nil {
 		t.Fatalf("ProbeImage = %v, want a pass", err)
 	}
 	control, err := configure(opts)
@@ -243,7 +245,8 @@ func TestAProberRunsNoRefresherPastARefreshTick(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Without this, a runtime that ignored the option would pass the wait below on its
-	// one-minute tick, since the wait gives up only near the binary's deadline.
+	// one-minute tick, since that wait gives up only after testwait.DefaultSpan, longer than that
+	// tick, or near the binary's deadline.
 	if control.gitHubRefresh != tick {
 		t.Fatalf("the control's refresh interval is %s, want the %s its Options set", control.gitHubRefresh, tick)
 	}

@@ -9,10 +9,15 @@
 import { expect, spyOn, test } from "bun:test"
 import { mkdir, open, readdir, readFile, rm, stat } from "node:fs/promises"
 import { legacyAgentSubject } from "@legion/contracts"
-import type { Interest, SubscribeResult } from "@legion/envoy-client/transport"
+import {
+  createEnvoyClient,
+  type Interest,
+  type SubscribeResult,
+} from "@legion/envoy-client/transport"
 import {
   type ChannelNotification,
   type ChannelSession,
+  executeEnvoyTool,
   startChannelSession,
 } from "../src/envoy-channel-server"
 import { type ReplayStateFile, replayStateFile, writeReplayState } from "../src/replay-state"
@@ -105,11 +110,13 @@ function removalFrame(sessionID: string, topic: string): string {
 interface Registry {
   readonly client: FakeClient
   topicsOf(sessionID: string): string[]
+  replaceTopics(sessionID: string, topics: readonly string[]): void
   /** The topics of every release a session asked for, landed or refused, in order. */
   readonly releases: string[][]
   /** While set, every release fails, as a listener that is down fails it, and the entry keeps
    *  the topics. */
   refusing: boolean
+  refusingRegistration: boolean
 }
 
 /**
@@ -117,8 +124,8 @@ interface Registry {
  * its topics into the entry and never removes one, and every one it accepts is answered with the
  * session's own consumer.
  */
-function registryClient(): Registry {
-  const entries = new Map<string, Set<string>>()
+function registryClient(topics: readonly string[] = []): Registry {
+  const entries = new Map([[SESSION, new Set(topics)]])
   const entry = (sessionID: string): Set<string> => {
     const held = entries.get(sessionID) ?? new Set<string>()
     entries.set(sessionID, held)
@@ -127,6 +134,7 @@ function registryClient(): Registry {
   const registry: Registry = {
     client: recordingClient([], {
       subscribe: async (input): Promise<SubscribeResult> => {
+        if (registry.refusingRegistration) throw new Error("registration failed before writing")
         for (const topic of input.topics) entry(input.sessionID).add(topic)
         return { ...noInterest(input.sessionID), topics: [...entry(input.sessionID)] }
       },
@@ -143,8 +151,12 @@ function registryClient(): Registry {
       }),
     }),
     topicsOf: (sessionID: string) => [...entry(sessionID)],
+    replaceTopics: (sessionID, topics) => {
+      entries.set(sessionID, new Set(topics))
+    },
     releases: [],
     refusing: false,
+    refusingRegistration: false,
   }
   return registry
 }
@@ -253,6 +265,186 @@ test("a session the listener reaped follows its remembered topics again and regi
     expect(registry.topicsOf(SESSION)).toEqual(
       expect.arrayContaining([DIRECT, ISSUE_BASE, ISSUE_TOPIC]),
     )
+  } finally {
+    await session.shutdown()
+  }
+})
+
+const SHORT_PR = "github.acme.widgets.pr.7"
+const FULL_PR = "notifications.github.acme.widgets.pr.7"
+
+test("a short pull request follow restored from the replay file can be removed by name", async () => {
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    state: { topics: [DIRECT, `${SHORT_PR}.>`] },
+  })
+  const registry = registryClient()
+  const session = await startOn(directory, registry)
+  try {
+    expect(session.topics()).toEqual([DIRECT, FULL_PR, `${FULL_PR}.>`])
+    expect(await session.unfollow([`${FULL_PR}.>`])).toEqual({ removed: [FULL_PR, `${FULL_PR}.>`] })
+    expect(registry.topicsOf(SESSION)).toEqual([DIRECT])
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test("unsubscribe all does not release the inbox or a role saved under a short name", async () => {
+  const directory = scratchState()
+  await writeReplayState(replayStateFile(directory, SESSION), {
+    ledger: [],
+    state: { topics: [`agent.${SESSION}`, "role.release-captain", "team.deploys"] },
+  })
+  const registry = registryClient()
+  const session = await startOn(directory, registry)
+  try {
+    expect(await session.unfollow(undefined)).toEqual({ removed: ["notifications.team.deploys"] })
+    expect(session.topics()).toEqual([DIRECT])
+    expect(registry.topicsOf(SESSION)).toEqual([DIRECT])
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test.each([
+  ["saved follow", "succeeds"],
+  ["saved follow", "restart"],
+  ["registry only", "succeeds"],
+  ["registry only", "canonical succeeds"],
+  ["registry only", "restart"],
+  ["registry only", "heartbeat"],
+  ["registry only", "canonical alongside raw"],
+  ["registry only", "canonical after prune"],
+] as const)(
+  "unsubscribing an actual short registry key after failed registration (%s, %s)",
+  async (source, outcome) => {
+    const competing = outcome === "canonical alongside raw" || outcome === "canonical after prune"
+    const pruned = outcome === "canonical after prune"
+    const directory = scratchState()
+    const saved = source === "saved follow"
+    if (saved) {
+      await writeReplayState(replayStateFile(directory, SESSION), {
+        ledger: [],
+        state: { topics: [`${SHORT_PR}.>`] },
+      })
+    }
+    const keep = "notifications.team.deploys"
+    const keptRow = [DIRECT, keep, `agent.${SESSION}`, "role.release-captain"]
+    const followedAfterRemoval = keptRow.slice(0, 2)
+    const rawRow = [...keptRow, SHORT_PR, `${SHORT_PR}.>`]
+    const registry = registryClient(rawRow)
+    registry.refusingRegistration = true
+    const client = createEnvoyClient({
+      baseUrl: "http://listener",
+      fetch: async (url, init) => {
+        const request =
+          url instanceof Request ? new Request(url, init) : new Request(String(url), init)
+        expect(new URL(request.url).pathname).toBe("/v1/interests/unsubscribe")
+        const body = (await request.json()) as { session_id: string; topics: string[] }
+        try {
+          await registry.client.unsubscribe({ sessionID: body.session_id, topics: body.topics })
+          return Response.json({ removed: body.topics })
+        } catch {
+          return Response.json({ error: "the listener is down" }, { status: 400 })
+        }
+      },
+    })
+    const identity = new SessionIdentity(SESSION, "/tmp")
+    const start = () =>
+      startChannelSession(
+        sessionOptions(identity, directory, {
+          connection: new FakeNats(),
+          ...(outcome === "heartbeat" ? { heartbeatMs: 20 } : {}),
+          client: { ...registry.client, unsubscribe: client.unsubscribe },
+        }),
+      )
+    const first = await start()
+    const exactKeys = [SHORT_PR, `${SHORT_PR}.>`]
+    const canonical = [FULL_PR, `${FULL_PR}.>`]
+    const firstWire = saved ? [...canonical, ...exactKeys] : exactKeys
+    try {
+      expect(registry.topicsOf(SESSION)).toEqual(rawRow)
+      expect(first.topics()).toEqual(
+        saved ? [DIRECT, FULL_PR, `${FULL_PR}.>`, keep] : followedAfterRemoval,
+      )
+      const runtime = { identity, client, session: first, clientInstanceID: "x" }
+      expect(
+        await executeEnvoyTool(runtime, "envoy_unsubscribe", {
+          topics: [`agent.${SESSION}`, "role.release-captain", "github.acme.widgets.pr.8.>"],
+        }),
+      ).toEqual({ removed: [], kept: [] })
+      expect(registry.releases).toEqual([])
+      registry.refusing = outcome === "restart" || outcome === "heartbeat" || competing
+      const topics = [`${outcome === "succeeds" ? SHORT_PR : FULL_PR}.>`]
+      const result = await executeEnvoyTool(runtime, "envoy_unsubscribe", { topics })
+      expect(registry.releases).toEqual([firstWire])
+      expect(first.topics()).toEqual(followedAfterRemoval)
+      if (registry.refusing) {
+        expect(result).toHaveProperty("registrationError")
+        expect(result).toMatchObject({ removed: saved ? [FULL_PR, `${FULL_PR}.>`] : [], kept: [] })
+        expect(registry.topicsOf(SESSION)).toEqual(rawRow)
+        const state = (await stateOf(directory, SESSION)).state
+        if (saved) {
+          expect(state?.unfollowed).toEqual(canonical)
+        } else {
+          expect(state?.unfollowed).toBeUndefined()
+          expect(state).toHaveProperty("unreleasedShortKeys", exactKeys)
+        }
+      } else {
+        expect(result).toEqual({ removed: [FULL_PR, `${FULL_PR}.>`], kept: [] })
+        expect(registry.topicsOf(SESSION)).toEqual(keptRow)
+        expect(await executeEnvoyTool(runtime, "envoy_unsubscribe", { topics })).toEqual({
+          removed: [],
+          kept: [],
+        })
+        expect(registry.releases).toHaveLength(1)
+      }
+      if (outcome === "heartbeat") {
+        // A listener predating the registration prune can accept a heartbeat and still hold the
+        // short keys. There is no other registry write after enablement to remove them.
+        registry.refusing = false
+        registry.refusingRegistration = false
+        await waitFor(
+          async () => !registry.topicsOf(SESSION).includes(SHORT_PR),
+          "the heartbeat to remove the raw keys",
+        )
+        expect(registry.topicsOf(SESSION)).toEqual(keptRow)
+      }
+    } finally {
+      await first.shutdown()
+    }
+
+    registry.refusing = false
+    const competingTopics = competing ? [FULL_PR, `${FULL_PR}.>`] : []
+    if (competing) {
+      registry.replaceTopics(SESSION, [...(pruned ? keptRow : rawRow), ...competingTopics])
+    }
+    const resumed = await start()
+    try {
+      expect(resumed.topics()).toEqual([...followedAfterRemoval, ...competingTopics])
+      expect(registry.topicsOf(SESSION)).toEqual([...keptRow, ...competingTopics])
+      expect(registry.releases.slice(1)).toEqual(
+        pruned || outcome.endsWith("succeeds") ? [] : [firstWire],
+      )
+      const state = (await stateOf(directory, SESSION)).state
+      expect(state?.unfollowed).toBeUndefined()
+      expect(state).not.toHaveProperty("unreleasedShortKeys")
+    } finally {
+      await resumed.shutdown()
+    }
+  },
+)
+
+test("a short registry key without a replay-file follow is not adopted", async () => {
+  const registry = registryClient([DIRECT, `${SHORT_PR}.>`])
+  registry.refusingRegistration = true
+  const session = await startOn(scratchState(), registry)
+  try {
+    expect(session.topics()).toEqual([DIRECT])
+    expect(await session.unfollow(undefined)).toEqual({ removed: [] })
+    expect(registry.releases).toEqual([])
+    expect(registry.topicsOf(SESSION)).toEqual([DIRECT, `${SHORT_PR}.>`])
   } finally {
     await session.shutdown()
   }

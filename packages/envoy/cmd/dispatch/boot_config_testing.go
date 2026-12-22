@@ -25,6 +25,7 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 		{"DISPATCH_TEST_MARK_WAIT", &boot.MarkWait},
 		{"DISPATCH_TEST_UNRECORDED_MARK_TTL", &boot.UnrecordedMarkTTL},
 		{"DISPATCH_TEST_ROUTE_ROSTER_TTL", &boot.RouteRosterTTL},
+		{"DISPATCH_TEST_CREDENTIAL_CHECK", &boot.CredentialCheck},
 		{"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW", &boot.ListenerTakeoverWindow},
 		{"DISPATCH_TEST_DEFINE_BOUND", &boot.DefineBound},
 		{"DISPATCH_TEST_HORIZON_STALL_AFTER", &boot.HorizonStallAfter},
@@ -71,6 +72,9 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 		boot.HNSWFreezeThreshold = value
 	}
 	if err := testHookDeadline(env, "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", boot.TestHooksEnabled, &boot.CIReconcilePassDeadline); err != nil {
+		return bootConfig{}, err
+	}
+	if err := testHookDeadline(env, "DISPATCH_TEST_INTAKE_TAKE_DEADLINE", boot.TestHooksEnabled, &boot.IntakeTakeDeadline); err != nil {
 		return bootConfig{}, err
 	}
 	if err := testHookDeadline(env, "DISPATCH_TEST_ROOM_QUERY_DEADLINE", boot.TestHooksEnabled, &boot.RoomQueryDeadline); err != nil {

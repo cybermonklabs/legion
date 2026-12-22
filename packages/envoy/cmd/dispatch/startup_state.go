@@ -73,6 +73,7 @@ type startupState struct {
 	signingKey      auth.SigningKeys
 	sessions        *peoplestore.PgSessionStore
 	requestIdentity identity.Identity
+	identityCache   *identity.Cache
 	broker          *events.Broker
 	documentService *docs.Service
 	specForm        api.SpecForm
@@ -96,14 +97,15 @@ type startupState struct {
 	wakes       startupWakes
 	registered  atomic.Pointer[processes.Registration]
 
-	recordGitHubRead    githubreads.Recorder
-	gitHubReadCopy      *githubreads.Copy
-	sweeper             *redeliver.Sweeper
-	ciReconcileInterval time.Duration
-	ciInstance          *registeredInstance
-	reconciler          *cireconcile.Reconciler
-	windowRecords       delivery.CIRecords
-	reconcile           *delivery.Reconcile
+	recordGitHubRead       githubreads.Recorder
+	gitHubReadCopy         *githubreads.Copy
+	sweeper                *redeliver.Sweeper
+	ciReconcileInterval    time.Duration
+	ciInstance             *registeredInstance
+	reconciler             *cireconcile.Reconciler
+	windowRecords          delivery.CIRecords
+	windowReconcileRecords delivery.CIRecords
+	reconcile              *delivery.Reconcile
 
 	waitIntakes func()
 	waitFill    func()
@@ -144,7 +146,6 @@ type startupLeases struct {
 	searchItemsFill         duty.Leases
 	textTreeFill            duty.Leases
 	checkStates             duty.Leases
-	parentStatusFix         duty.Leases
 	legionFacts             duty.Leases
 	intake                  delivery.IntakeLeases
 	legionIntake            delivery.DurableLeases

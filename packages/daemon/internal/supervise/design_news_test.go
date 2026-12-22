@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // queuedNews is what a reviewer's phase start carries of news of the approved design, as the start
@@ -182,9 +183,8 @@ func TestANewsOnlyTaskARestartRetiresAnswersTheQuestionTheRestartLeft(t *testing
 // restoredUnsentNews is a daemon restarted over a ready claim that holds a task carrying news of
 // the approved design that no acknowledged prompt carried (Delivery.Carried empty): a task queued
 // while the agent's turn ran, with the daemon stopped before that turn ended, or, where prompted
-// says so, one an earlier daemon's send marked Prompted and never sent, its adoption of the working
-// copy refused (runtime.ErrAdoptRefused) or its identity mint failed
-// (runtime.ErrIdentityUnavailable). The restart arms its question over the task (askFirst), as over
+// says so, one an earlier daemon's send marked Prompted whose prompt the agent refused, so no
+// prompt of it was acknowledged. The restart arms its question over the task (askFirst), as over
 // every unconfirmed task it restores. The agent's connection is registered, and the agent is in a
 // turn of its own, an Envoy message's, so it answers a prompt busy.
 func restoredUnsentNews(t *testing.T, answer *designNewsAnswer, prompted bool) *harness {
@@ -216,7 +216,7 @@ func restoredUnsentNews(t *testing.T, answer *designNewsAnswer, prompted bool) *
 // read it. So the question the restart left (askFirst) never takes the agent's turn for the task's,
 // at either place it could: the send the ready makes, where the agent says it is in a turn, and a
 // turn's start seen before anything was sent. That holds for a task an earlier daemon's send marked
-// Prompted before its adoption or identity mint failed, which sent nothing. The task stays
+// Prompted whose prompt the agent refused, which no acknowledgement carried. The task stays
 // unconfirmed and is sent: the send the busy agent refuses records the claim working for the
 // agent's own turn, and the end of that turn sends the task again, so the turn that starts on it
 // confirms it.
@@ -227,17 +227,17 @@ func TestARestartNeverConfirmsANewsTaskNoPromptCarriedByATurnOfTheAgentsOwn(t *t
 		// first is what reaches the restored claim first, and refused the prompts it leads to.
 		first   Event
 		refused int
-		// prompted is whether an earlier daemon's send marked the task Prompted and failed before
-		// its prompt went out.
+		// prompted is whether an earlier daemon's send marked the task Prompted and its prompt was
+		// refused.
 		prompted bool
 	}{
 		{name: "the ready's send finds the agent in a turn of its own",
 			first: RequestReady{Claim: testToken, Generation: 3, Session: session}, refused: 1},
 		{name: "a turn of the agent's own starts before anything is sent",
 			first: StreamTurnStart{Claim: testToken}},
-		{name: "the ready's send finds the agent in a turn of its own, after a send whose adoption failed",
+		{name: "the ready's send finds the agent in a turn of its own, after a send the agent refused",
 			first: RequestReady{Claim: testToken, Generation: 3, Session: session}, refused: 1, prompted: true},
-		{name: "a turn of the agent's own starts after a send whose adoption failed",
+		{name: "a turn of the agent's own starts after a send the agent refused",
 			first: StreamTurnStart{Claim: testToken}, prompted: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -594,12 +594,12 @@ func TestATaskCarryingNewsTakesTheRelaunchDeliverysPlace(t *testing.T) {
 }
 
 // A turn the in-flight rule takes for the pending task while the send in flight is an older task's
-// credits none of that send's news (turnAnswers). The send of a task carrying news is past its
-// adoption and on its way when a turn starts, which confirms that task with the news the send
-// carries. A newer task carrying news takes the confirmed task's place while the send is still
-// out, the turn ends, and another turn starts before the send returns: the start is taken for the
-// newer task, since a send is in flight, and its confirmation records no copy at all, since the
-// send in flight carried the older task's news under the older task's id.
+// credits none of that send's news (turnAnswers). The send of a task carrying news is on its way
+// when a turn starts, which confirms that task with the news the send carries. A newer task
+// carrying news takes the confirmed task's place while the send is still out, the turn ends, and
+// another turn starts before the send returns: the start is taken for the newer task, since a send
+// is in flight, and its confirmation records no copy at all, since the send in flight carried the
+// older task's news under the older task's id.
 func TestATurnTakenForANewerTaskWhileAnOlderTasksSendIsOutRaisesNoneOfThatSendsNews(t *testing.T) {
 	t.Parallel()
 	answer := &designNewsAnswer{task: queuedTask, news: []byte(queuedNews)}
@@ -635,5 +635,5 @@ func TestATurnTakenForANewerTaskWhileAnOlderTasksSendIsOutRaisesNoneOfThatSendsN
 		t.Fatalf("outbox:42's confirmation records the copy %s, want none: the send in flight carried %s's news, under its id", stored.Carried, older)
 	}
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 }

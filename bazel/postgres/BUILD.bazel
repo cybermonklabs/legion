@@ -1,4 +1,5 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":defs.bzl", "postgres_server")
 
 # The PostgreSQL 18 servers a Go test target's services start (rules_itest), each one its own
@@ -34,6 +35,7 @@ alias(
         "@platforms//cpu:aarch64": "@postgresql_aarch64//:locale",
         "@platforms//cpu:x86_64": "@postgresql_x86_64//:locale",
     }),
+    visibility = ["//packages/envoy/deploy/scripts:__pkg__"],
 )
 
 # The inputs of postgres_server (defs.bzl) other than the public bin_postgres: this file, pg_isready
@@ -45,7 +47,10 @@ alias(
         "@platforms//cpu:aarch64": "@postgresql_aarch64//:share/locale/C.utf8/LC_CTYPE",
         "@platforms//cpu:x86_64": "@postgresql_x86_64//:share/locale/C.utf8/LC_CTYPE",
     }),
-    visibility = ["//tools/testservices/porttaker:__pkg__"],
+    visibility = [
+        "//packages/envoy/deploy/scripts:__pkg__",
+        "//tools/testservices/porttaker:__pkg__",
+    ],
 )
 
 alias(
@@ -144,9 +149,5 @@ postgres_server(
     visibility = ["//visibility:public"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

@@ -1,8 +1,10 @@
 {
+  "format": 1,
   "event_id": "evt-role-field",
   "source": "agent",
   "source_event_id": "agent.ses_sender.evt-role-field",
   "source_session": "ses_sender",
+  "source_dedupe_key": "legion-outbox:13",
   "topic": "notifications.agent.ses_role_field",
   "dedupe_key": "agent.ses_role_field.0123456789abcdef0123456789abcdef",
   "issued_at": 1794992400000,
@@ -14,6 +16,15 @@
   "payload_summary": "Review the plan",
   "payload": "Review the plan before noon.",
   "payload_ref": "ref-role-field",
+  "github_event": "push",
+  "github_body": "{\"ref\":\"refs/heads/main\"}",
+  "github_body_omitted": {
+    "body_omitted": "max_payload",
+    "body_bytes": 1048577,
+    "event": "push",
+    "delivery": "delivery-role-field",
+    "repository": "example-org/example-repo"
+  },
   "trace_id": "trace-role-field",
   "sender": {
     "session_id": "ses_sender",

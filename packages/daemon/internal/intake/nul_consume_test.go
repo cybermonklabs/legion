@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -130,12 +129,6 @@ func TestAnIssueEventWhoseTitleHoldsNULIsAppliedOnceWithAReplacementCharacter(t 
 	}
 }
 
-// runNULConsumers runs the daemon's durable consumers on a stream of their own with the handlers
-// the daemon runs, applying facts through store.NewPool(pool), the pool every fact of the daemon
-// is written through, and reading each Dispatch fact back from the feed it answers, which a row
-// fills before it publishes its event. The consumer and the handlers log at warn and above into
-// the returned buffer, which is where a refused fact's error, and its SQLSTATE, is to be read.
-// GitHub answers that every reviewer can write to the repository.
 func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jetstream.Stream, *testlog.Buffer, *dispatchtest.Feed) {
 	t.Helper()
 	js := testnats.JetStream(t)
@@ -148,9 +141,9 @@ func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jet
 	feed := &dispatchtest.Feed{}
 	// The window bounds the review's store read (whether its pull request is recorded) and is not
 	// the rows' subject: a fixed one let the machine decide whether a slow read was cut and its
-	// message delivered a second time, which these rows count. It is what is left of the test
-	// binary's deadline less 30 s (testwait.Remaining), so a read however slow is waited out.
-	consumers, err := intake.OpenConsumers(testwait.Context(t), js, store.NewPool(pool), intake.ConsumerSpec{
+	// message delivered a second time, which these rows count. It is testwait.Remaining, so a read
+	// a loaded machine makes slow is waited out.
+	consumers, err := intake.OpenConsumers(testwait.Context(t), js, testpg.ForProject(pool), intake.ConsumerSpec{
 		Project: nulProject, Repositories: []ghrepo.Repository{ghrepo.MustParse(nulRepo)},
 		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log, ReadDispatchEvent: feed.Read,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the NUL consumers"),
@@ -164,7 +157,7 @@ func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jet
 	go func() { done <- consumers.Run(run, blockers.NewMirror(records, nulProject), engine, admission) }()
 	t.Cleanup(func() {
 		cancel()
-		if err := <-done; err != nil {
+		if err := testwait.Receive(t, "the consumers' Run to end", done); err != nil {
 			t.Errorf("Run: %v", err)
 		}
 	})
@@ -175,10 +168,9 @@ func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jet
 // sequence seq, the only one its filter takes here, or to deliver it a second time, and fails the
 // test unless it delivered that message once and acknowledged it, with what the consumer logged.
 // A fact PostgreSQL refuses is naked and delivered again every NakDelay for as long as the
-// consumer runs, so the second delivery ends the wait with the redelivery counted, and the wait
-// has no bound of its own but what is left of the test binary's deadline less 30 s
-// (testwait.Remaining): a fixed one let a slow store read fail the row. Its reads of the consumer
-// end there too (testwait.Context).
+// consumer runs, so the second delivery ends the wait with the redelivery counted, and the wait's
+// bound is testwait.Remaining: a fixed one of its own lets a slow store read fail the row. Its
+// reads of the consumer end there too (testwait.Context).
 func acknowledgedOnce(t *testing.T, stream jetstream.Stream, consumer string, seq uint64, logs *testlog.Buffer) {
 	t.Helper()
 	requests := testwait.Context(t)

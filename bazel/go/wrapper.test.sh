@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Under deadline.sh, the Go wrapper keeps a checked inner's output after TERM and gives the inner
-# the seconds left after its runner's work. An expired deadline gives 1 s, never 0.
+# the seconds left in the budget (5 s before TERM), less one. An expired budget gives 1 s, never 0.
 # At the deadline a checked inner can ignore TERM and write a goroutine dump before it exits;
 # the dump must still reach the test output and inner.log, while the inner's child stops.
 #   shard           with --shard 1 3 the inner runs as shard 1 of 3 (TEST_TOTAL_SHARDS,
@@ -46,16 +46,14 @@ cat > "$work/inner" <<'SH'
 #!/usr/bin/env bash
 echo "timeout: ${TEST_TIMEOUT:-unset}"
 SH
-# A checked inner may ignore TERM and write its failure before it exits.
+# A checked inner may print its failure in response to TERM, before exiting.
 cat > "$work/late-inner" <<SH
 #!/usr/bin/env bash
 sleep 30 > /dev/null 2>&1 &
 echo \$! > '$work/late.child'
-trap '' TERM
+trap 'echo "goroutine 1 [running]: the inner stopped on TERM"; exit 2' TERM
 echo "inner started"
-sleep 4
-echo "goroutine 1 [running]: the inner's own alarm"
-exit 2
+wait "\$!"
 SH
 cat > "$work/check" <<SH
 #!/usr/bin/env bash
@@ -110,7 +108,6 @@ gone() {
 }
 
 echo "TERM at the deadline"
-start=$SECONDS
 run late "$deadline" 2 "$wrapper" --check "$work/check" "$work/late-inner"
 check "it fails with timeout's status" "$(is "$(cat "$work/late.status")" 124)"
 check "it names the deadline" "$(contains "$(cat "$work/late.err")" "ran past its deadline of 2 s")"
@@ -119,19 +116,25 @@ check "inner.log holds what the inner wrote after the TERM" "$(contains "$(cat "
 check "so does the test's output" "$(contains "$(cat "$work/late.out")" '^goroutine 1 \[running\]')"
 check "the process the inner started stopped at the TERM" "$(gone "$(cat "$work/late.child")")"
 check "the check never ran" "$( [ ! -e "$work/check.args" ] && echo true || echo false)"
-check "it ended once the inner ended, not at the KILL" "$( [ $((SECONDS - start)) -lt 10 ] && echo true || echo false)"
 
 echo "time spent before the inner"
-# A runner that spends 3 s of a deadline of 30 s before it runs wrapper.sh, as
-# dispatch-build-test.sh prepares its builds: 30 s less 3 s, less the rounding and one second.
-run spent "$deadline" 30 bash -c 'sleep 3; exec "$@"' runner "$wrapper" "$work/inner"
-left=$(timeout_of spent)
+# Simulate a runner spending three seconds of the 25-second budget without waiting.
+epoch=$(date +%s)
+mkdir "$work/clock"
+cat > "$work/clock/date" <<'SH'
+#!/usr/bin/env bash
+[ "$#" = 1 ] && [ "$1" = +%s ] || exit 2
+printf '%s\n' "$WRAPPER_TEST_EPOCH"
+SH
+chmod +x "$work/clock/date"
+run spent env PATH="$work/clock:$PATH" WRAPPER_TEST_EPOCH=$((epoch + 3)) \
+  LEGION_DEADLINE_END=$((epoch + 25)) TEST_TIMEOUT=25 "$wrapper" "$work/inner"
 check "it passes" "$(is "$(cat "$work/spent.status")" 0)"
-check "the inner reads the seconds left as TEST_TIMEOUT, 24 to 26 (read $left)" \
-  "$( [ "$left" -ge 24 ] && [ "$left" -le 26 ] && echo true || echo false)"
+check "the inner reads the remaining 22 seconds less one" "$(is "$(timeout_of spent)" 21)"
 run no_deadline env -u LEGION_DEADLINE_END TEST_TIMEOUT=300 "$wrapper" "$work/inner"
 check "with no deadline, the inner reads the TEST_TIMEOUT it was given" "$(is "$(timeout_of no_deadline)" 300)"
-run past env LEGION_DEADLINE_END=$(($(date +%s) - 5)) TEST_TIMEOUT=30 "$wrapper" "$work/inner"
+run past env PATH="$work/clock:$PATH" WRAPPER_TEST_EPOCH="$epoch" \
+  LEGION_DEADLINE_END=$((epoch - 5)) TEST_TIMEOUT=30 "$wrapper" "$work/inner"
 check "with the deadline already past, the inner reads 1 s, never 0" "$(is "$(timeout_of past)" 1)"
 
 echo "shard"

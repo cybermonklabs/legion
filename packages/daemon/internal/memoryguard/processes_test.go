@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -37,16 +39,19 @@ type roleSum struct {
 	Bytes uint64 `json:"bytes"`
 }
 
-// namedProcess is one entry of a processes line's list, its Role nil where the line gives JSON null.
+// namedProcess is one entry of a processes line's list, its Role nil where the line gives JSON null,
+// and its CPUMilliseconds too.
 type namedProcess struct {
-	PID        int     `json:"pid"`
-	Role       *string `json:"role"`
-	Size       uint64  `json:"size"`
-	Executable string  `json:"executable"`
+	PID             int     `json:"pid"`
+	Role            *string `json:"role"`
+	Size            uint64  `json:"size"`
+	CPUMilliseconds *uint64 `json:"cpu_ms"`
+	Executable      string  `json:"executable"`
 }
 
 // String is p as the tests compare it: its role `null` where the line gives none, and quoted where
-// it gives one, so a role named none and no role read apart.
+// it gives one, so a role named none and no role read apart. It leaves the CPU time out, which
+// cpuOf gives.
 func (p namedProcess) String() string {
 	role := "null"
 	if p.Role != nil {
@@ -62,6 +67,31 @@ func listed(pid int, role string, size uint64, executable string) string {
 		p.Role = &role
 	}
 	return p.String()
+}
+
+// cpuOf is p's pid and CPU time as the CPU tests compare them: `<pid>:<cpu_ms>`, and `<pid>:null`
+// where the line gives null.
+func cpuOf(p namedProcess) string {
+	if p.CPUMilliseconds == nil {
+		return fmt.Sprintf("%d:null", p.PID)
+	}
+	return fmt.Sprintf("%d:%d", p.PID, *p.CPUMilliseconds)
+}
+
+// setCPU writes utime and stime, the fields 14 and 15 of pid's stat, as the words given, in place
+// of the fixture's 5 and 3 (statLine).
+func (p *fakePod) setCPU(pid int, utime, stime string) {
+	p.t.Helper()
+	path := filepath.Join(p.proc, strconv.Itoa(pid), "stat")
+	stat, err := os.ReadFile(path)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	end := strings.LastIndexByte(string(stat), ')')
+	fields := strings.Fields(string(stat[end+1:]))
+	// The fields after the name's closing parenthesis start at field 3.
+	fields[14-3], fields[15-3] = utime, stime
+	p.writeWhole(path, string(stat[:end+1])+" "+strings.Join(fields, " ")+"\n")
 }
 
 // processesRead is one processes line read back (parseProcessesLine): line is the whole line.
@@ -93,7 +123,8 @@ var processesKeys = []string{"trigger", "window", "at", "reading", "limit", "nam
 // parseProcessesLine reads line, a processes line after prefix (linePrefix for the guard's), back:
 // its key=value fields in their order, its times as RFC 3339, and no_role, roles and processes each
 // as one JSON value by encoding/json, strictly, the list last and each of its entries with the keys
-// pid, role, size and executable and no other. It fails the test on a line of any other shape.
+// pid, role, size, cpu_ms and executable and no other. It fails the test on a line of any other
+// shape.
 func parseProcessesLine(t *testing.T, prefix, line string) processesRead {
 	t.Helper()
 	body, ok := strings.CutPrefix(line, prefix+"processes ")
@@ -148,10 +179,10 @@ func parseProcessesLine(t *testing.T, prefix, line string) processesRead {
 	r.processes = make([]namedProcess, len(list))
 	for i, raw := range list {
 		var keys map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &keys); err != nil || len(keys) != 4 {
-			t.Fatalf("entry %d of the processes line %q is %s, want an object of four keys", i, line, raw)
+		if err := json.Unmarshal(raw, &keys); err != nil || len(keys) != 5 {
+			t.Fatalf("entry %d of the processes line %q is %s, want an object of five keys", i, line, raw)
 		}
-		for _, key := range []string{"pid", "role", "size", "executable"} {
+		for _, key := range []string{"pid", "role", "size", "cpu_ms", "executable"} {
 			if _, ok := keys[key]; !ok {
 				t.Fatalf("entry %d of the processes line %q is %s, with no %s", i, line, raw, key)
 			}
@@ -257,7 +288,7 @@ func (s *scanHold) reached(t *testing.T) {
 // free lets the held scan go, waits for it to end, and has h wait for the guard's scans again.
 func (s *scanHold) free(h *harness) {
 	s.let()
-	h.g.scans.Wait()
+	testwait.Returns(h.t, "the held scan, and any other, to end", h.g.scans.Wait)
 	h.scansHeld = false
 }
 
@@ -1165,6 +1196,84 @@ func TestMemoryGuardProcessesLineNamesTheLargest64WithLongNames(t *testing.T) {
 	if got.named != 64 || !slices.Equal(got.entries(), want) || got.restCount != 1 || got.restBytes != 16*mib {
 		t.Fatalf("the line names %d processes and counts %d in the rest of %d bytes, want the 64 largest, each by its name whole, and pid 1000's 16 MiB in the rest",
 			got.named, got.restCount, got.restBytes)
+	}
+}
+
+// Each process the line names carries cpu_ms, its CPU time in milliseconds: the utime plus the
+// stime of the stat the scan listed it by, in clock ticks of 10 ms. python's stat holds 1234 and
+// 567 ticks, so 18,010 ms, and the agent's the fixture's 5 and 3, so 80 ms. grow's stat holds `-`
+// for its utime, which no kernel writes: the scan still lists it and sizes it by its smaps, and its
+// cpu_ms is JSON null, not 0, since its CPU time did not read.
+func TestMemoryGuardProcessesLineGivesEachProcessItsCPUTime(t *testing.T) {
+	pod := newFakePod(t)
+	pod.add(agent(gib),
+		fakeProcess{pid: 200, ppid: 100, args: []string{"python3", "-c", "work()"}, anon: 500 * mib},
+		fakeProcess{pid: 300, ppid: 100, args: []string{"grow"}, anon: 300 * mib})
+	pod.setCPU(200, "1234", "567")
+	pod.setCPU(300, "-", "3")
+	pod.setAnon(2000 * mib)
+	h := newIssueHarness(t, pod, protect("tester", 100)).run()
+	h.tick()
+
+	lines := processesLines(t, h)
+	if len(lines) != 1 {
+		t.Fatalf("the processes lines are %+v, want the hour scan's alone", lines)
+	}
+	var got []string
+	for _, p := range lines[0].processes {
+		got = append(got, cpuOf(p))
+	}
+	if want := []string{"100:80", "200:18010", "300:null"}; !slices.Equal(got, want) {
+		t.Fatalf("the processes line %q gives the CPU times %q, want %q", lines[0].line, got, want)
+	}
+}
+
+// The list stops before an entry that would make the line 40,000 bytes or more, in the guard's line
+// and in the guest watch's alike, and counts that process and every one after it in the rest: 64
+// processes of 100 MiB and 1,000,000 ms of CPU, each with a pid of 7 digits and a name of 255
+// quotes, each of which its JSON doubles, beside one process of each of five other roles and one of
+// no role. Of a role of 32 characters, the longest claim.IsRoleName takes, the 64 would make a line
+// of about 40,090 bytes, so it names 63 and counts 7 in the rest, every role's total still over all
+// 70 processes; of the role `tester` the 64 make about 38,400, and it names them all.
+func TestProcessesLinesStopTheirListsBefore40000Bytes(t *testing.T) {
+	name := strings.Repeat(`"`, 255)
+	at := stamp(testStart)
+	heads := map[string]string{
+		linePrefix:  fmt.Sprintf(processesLine, triggerStopped, at, at, 3500*mib, podLimit),
+		guestPrefix: fmt.Sprintf(guestProcessesLine, triggerKill, at, at, strconv.FormatUint(3500*mib, 10), strconv.FormatUint(podLimit, 10)),
+	}
+	for _, tc := range []struct {
+		role  string
+		named int
+	}{{"a-role-name-of-thirty-two-letter", 63}, {"tester", 64}} {
+		var ps []scannedProcess
+		add := func(pid int, role string) {
+			ps = append(ps, scannedProcess{key: procKey{pid: pid}, class: Class{Role: role}, size: 100 * mib, executable: name, cpuTicks: 100_000, cpuRead: true})
+		}
+		for i := range 64 {
+			add(4_194_000+i, tc.role)
+		}
+		for i, other := range []string{"architect", "planner", "implementer", "reviewer", "merger", ""} {
+			add(4_194_100+i, other)
+		}
+		for prefix, head := range heads {
+			line := processesLineOf(head, ps, 99_999, 99_999)
+			t.Logf("role %q, prefix %q: the line is %d bytes", tc.role, prefix, len(line))
+			if len(line) >= 40000 {
+				t.Fatalf("role %q, prefix %q: the line is %d bytes, want under 40,000", tc.role, prefix, len(line))
+			}
+			got := parseProcessesLine(t, prefix, line)
+			rest := len(ps) - tc.named
+			last := got.processes[len(got.processes)-1]
+			if got.named != tc.named || len(got.processes) != tc.named || got.restCount != rest || got.restBytes != uint64(rest)*100*mib ||
+				got.roles[tc.role] != (roleSum{Count: 64, Bytes: 64 * 100 * mib}) || got.noRole != (roleSum{Count: 1, Bytes: 100 * mib}) ||
+				last.PID != 4_194_000+tc.named-1 || last.Executable != name || last.CPUMilliseconds == nil || *last.CPUMilliseconds != 1_000_000 {
+				t.Fatalf("role %q, prefix %q: the line names %d (%d entries), counts %d in the rest of %d bytes, gives the role %+v and no role %+v, its last entry %+v; "+
+					"want %d named, %d in the rest of %d bytes, the role's 64 and no role's 1 counted whole, and the last pid %d with its name whole and cpu_ms 1000000",
+					tc.role, prefix, got.named, len(got.processes), got.restCount, got.restBytes, got.roles[tc.role], got.noRole, last,
+					tc.named, rest, uint64(rest)*100*mib, 4_194_000+tc.named-1)
+			}
+		}
 	}
 }
 

@@ -1,3 +1,4 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 
 # Job test-arm64: the remote cache's decision, the real start of a stand-in
@@ -139,3 +140,6 @@ filegroup(
     ],
     visibility = ["//visibility:public"],
 )
+
+# This package's context_files and go_files, and its aggregates (bazel/go/defs.bzl, all_files).
+all_files()

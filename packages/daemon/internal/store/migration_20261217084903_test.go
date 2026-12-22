@@ -7,19 +7,21 @@ import (
 )
 
 // coreRunnerVersion is the version of 20261217084903_core_runner, the oldest migration of the
-// release that runs the composed workflow core: the ways back above coreRunnerVersion-1 are that
-// release's alone.
+// release that runs the composed workflow core: the ways back above coreRunnerVersion-1 roll a
+// database back to the release before it.
 const coreRunnerVersion = 20261217084903
 
 // The release before the composed workflow core decodes each outbox row strictly, and it knows no
 // core_outage kind, no core_point kind, no core-obligation-owner notice, no
 // core-obligation-controller or core-obligation-alert controller notice, and no owedEffect,
-// obligation or obligationGeneration key of a queued start. The ways back of the composed-core
-// release, run newest first on a store that holds every migration, delete each core_outage and
-// core_point row and each of the three notices, take the three keys off each queued start and keep
-// every other row and key, the alert's message on its issue among them, and leave the schema of the
-// release before. The control is each way back without its delete or its strip, under which that
-// row or that key stays.
+// obligation or obligationGeneration key of a queued start. The ways back above
+// coreRunnerVersion-1, run newest first for the project LEGION on a store that holds every
+// migration, delete each core_outage and core_point row and each of the three notices, take the
+// three keys off each queued start and keep every other row and key, the alert's message on its
+// issue among them, and leave the schema of the release before, with what
+// 20261221094715_project_release adds standing: it carries no way back, so a rollback leaves its
+// table, its check and its version row (applyVersion). The control is each way back without its
+// delete or its strip, under which that row or that key stays.
 func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -37,7 +39,7 @@ func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *tes
 		('notice', 'LEGION-208', '{"kind": "worker-background-stalled"}', 0, now(), ''),
 		('supervise', 'LEGION-208', '{"op": "start", "role": "implementer", "task": "continue", "owedEffect": 3, "obligation": {"kind": "step", "subject": "s", "episode": 3}, "obligationGeneration": 1}', 0, now(), ''),
 		('dispatch_status', 'LEGION-208', '{}', 0, now(), '')`)
-	runTheWaysBack(t, openWayBackConn(t, st), coreRunnerVersion-1, 0)
+	runTheWaysBack(t, openWayBackConn(t, st), coreRunnerVersion-1, 0, "LEGION")
 	if got, want := rowsAsText(t, st, `select kind || ' ' || payload::text from outbox order by id`), []string{
 		`dispatch_message {"body": "open at its alert point"}`,
 		`notice {"kind": "worker-background-stalled"}`,
@@ -48,6 +50,7 @@ func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *tes
 	}
 	before := emptyStore(t)
 	migrateThrough(t, before, coreRunnerVersion-1)
+	applyVersion(t, before, projectReleaseVersion)
 	if got, want := schemaShape(t, st), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the way back left a schema other than the release before's: extra %q; missing %q", extra, missing)

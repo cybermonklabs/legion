@@ -14,6 +14,7 @@ import (
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // twoTaskAgents records the rig's root at step with two running tasks of one plan, written as plan
@@ -148,7 +149,7 @@ func TestANewsOnlyStartIsWeighedAgainstTheEntryOfItsOwnStep(t *testing.T) {
 		if err := r.runner.execute(r.ctx, byAgent[agent].row); err != nil {
 			t.Fatalf("run %s's news-only start: %v", agent, err)
 		}
-		machine.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 		if pending := machine.Claim().Pending; pending == nil {
 			t.Fatalf("%s's news-only start handed its claim no task, want one telling the spec from 4 to 5 on %s's record: "+
 				"the claim was given entry %d, its own step's", agent, agent, given[agent])
@@ -285,7 +286,8 @@ func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 // On a multi-task plan where task a runs in implementing (so the issue's own phase is implementing)
 // and task b runs on its own branch in reviewing, settleNews queues a news-only start for b's
 // reviewer naming b's phase, plan task, and task branch rather than failing nameStartBranch with
-// the issue's phase.
+// the issue's phase. Task z, needing a and b and never started, is the plan's one task that no
+// task needs, as intake requires (record.HoldPlanSinks).
 func TestANewsOnlyStartOfATaskInAnotherPhaseNamesItsTasksBranch(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -306,12 +308,16 @@ func TestANewsOnlyStartOfATaskInAnotherPhaseNamesItsTasksBranch(t *testing.T) {
 		tasks := []record.PlanTask{
 			{Issue: reconcileRoot, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Work task a.", State: record.TaskWaiting},
 			{Issue: reconcileRoot, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Work task b.", State: record.TaskWaiting},
+			{Issue: reconcileRoot, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Work task z.", State: record.TaskWaiting,
+				Needs: []string{"a", "b"}},
 		}
 		steps := []record.PlanStep{
 			{Issue: reconcileRoot, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: "implementation",
 				Agent: claim.Agent(claim.RoleImplementer)},
 			{Issue: reconcileRoot, Generation: 1, Task: "b", Position: 1, Role: string(claim.RoleReviewer), Type: "review",
 				Agent: claim.Agent(claim.RoleReviewer)},
+			{Issue: reconcileRoot, Generation: 1, Task: "z", Position: 1, Role: string(claim.RoleReviewer), Type: "review",
+				Agent: "reviewer-z"},
 		}
 		if err := r.records.PutPlan(r.ctx, tx, v, tasks, steps); err != nil {
 			return err

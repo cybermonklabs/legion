@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The ask tool descriptions clarify that selectable options are optional. The question length
+  limit and argument schema are unchanged.
+time: 2026-12-22T04:41:15Z
+custom:
+  Issue: INFRA-9221

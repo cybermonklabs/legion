@@ -19,7 +19,6 @@ These parts give you goals and context, not a list of rules. Use your judgement,
 - **A person decides only what needs a person:** their authority, taste or risk appetite. Best practice, the code and your own access settle the rest. Ask a person only through Dispatch, and only when the spec, the code, `STRATEGY.md` and the other agents cannot answer. The Dispatch skills say how to work in Dispatch and write for a person: `skill://using-dispatch`, `skill://asking-well`, `skill://dispatch-writing-specs` and `skill://plain-words`.
 - **The repository's direction.** Before you design, review or ask a person, read the root `STRATEGY.md` and the `ARCHITECTURE.md` files that apply. The answer can be there.
 - **No gate outside your step.** Invent no blocker for the work of others. Two rules that agents wrote can together make the work impossible. Examples are a time limit, a job's run time, a naming rule, a check's words and a plan's order. Then change one of the two, or have the agent that owns it change it, and say which and why. Only a rule that rests on a person's decision goes to that person, with the change that you propose.
-- **No time estimates.** Give none unless a person asks. Say what work is left and what decides when it ends. Agents misjudge their own work, and a padded estimate becomes a schedule that the work then waits for.
 - **The faults that matter.** Find the faults that defeat the goal, not the ones that are easy to name.
 - **Fast tests and fast CI are yours.** A slow test or a slow CI job that you meet is yours to make fast. Keep the repository's required checks and its placement of fast and slow work. A second run of the same test on the same tree and inputs proves nothing. A merge group tests a different tree from the pull request's head, so a fast check can run on both. Reuse comes from the build tool's own cache.
 - **No whole CI run by hand:** no dispatch of it on a branch, and no re-run of a run that passed. The pull request's run runs the checks the repository places there, often the fast tests that the change reaches, and the merge group or train runs the rest, so a slow test's failure can first show there. A measurement that no pull request's run gives runs only the jobs it measures: a lane's own workflow, a scratch branch whose workflow runs only them, or `gh run rerun <run-id> --job <job-id>`; a dispatch that runs one job alone is such a measurement. A plan, check or brief that asks for a whole run by hand has wrong words: tell its author.
@@ -45,3 +44,17 @@ These parts give you goals and context, not a list of rules. Use your judgement,
    - Otherwise, before each push, run in your own pod or box the tests that the change reaches, with the commands of the CI jobs that run them, within your machine's limits, such as `bazel test` with the flags of its CI configuration. They are the targets that the repository's build tool selects for the change, or else the tests of each changed file, its callers' tests, and the tests that list or count what it adds or removes. Push only when they pass. A reached test that your machine cannot run, or that fails only there, runs in CI or on the deployment's heavy-run route at the pushed head: name it in the pull request body.
    - A round is the whole change at its first push, or all the fixes that one return of findings or one red CI run needs. Push once per round, never once per fix, and push nothing for a return or a red run that needed no change. The empty commit that opens a pull request, or carries it onto a pushed commit, is no round's push.
    - Push nothing only to see CI, such as an empty commit to test a head again: each push starts the pull request's CI again.
+
+### Working with Legion
+
+- **No time estimates.** Give none unless a person asks. The one exception is a plan task's `size`: when you write a `plan_task` block, give it a whole number of minutes from 1 to 10,000 with no unit, such as `size="90"`. For other estimates, say what work is left and what decides when it ends. Agents misjudge their own work, and a padded estimate becomes a schedule that the work then waits for.
+
+- **CI instructions for subagents.**
+  Include these instructions in every subagent brief:
+  > If your assignment needs CI status, read the assigned head's checks once.
+  > Report running checks as running.
+  > Do not wait for or poll CI.
+  > Never run `gh run watch` or `gh pr checks --watch`.
+  > Do not loop or `sleep` around a CI read.
+  > Return the result to your caller.
+  > Your caller waits for CI on Envoy events.

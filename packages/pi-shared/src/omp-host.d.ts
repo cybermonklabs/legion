@@ -6,6 +6,15 @@ declare module "@oh-my-pi/pi-coding-agent" {
   export interface AgentRef {
     readonly id: string;
     readonly kind: AgentKind;
+    /** The agent that spawned this one; absent on a top-level session. */
+    readonly parentId?: string;
+    /** The ids above this agent, nearest first, as the registry knew them when it minted the
+     *  entry; a subagent in between that ended since stays in them. Absent on an entry no
+     *  registry minted. */
+    readonly ancestors?: readonly string[];
+    /** `rootSessionId`: the id of the main session whose subagent tree this agent joined,
+     *  recorded at its spawn or restore. */
+    readonly history?: { readonly rootSessionId?: string };
     /** Null exactly when parked or aborted. These are `AgentSession` getters, absent on a build
      *  older than them. The pin's file commands and prompt templates both require descriptions. */
     readonly session: {
@@ -28,11 +37,13 @@ declare module "@oh-my-pi/pi-coding-agent" {
       getAvailableEffortSelectors?(): readonly string[];
     } | null;
     readonly sessionFile: string | null;
+    readonly status?: string;
   }
 
   export class AgentRegistry {
     static global(): AgentRegistry;
     list(): AgentRef[];
+    onChange?(listener: (event: { type: string; ref: AgentRef }) => void): () => void;
   }
 
   export interface ExtensionAgent {

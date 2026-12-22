@@ -26,9 +26,12 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -346,6 +349,9 @@ func (r *Runtime) ensureCacheSandbox(ctx context.Context, name string, repo ghre
 	for {
 		u, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
 		if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
+			if err := r.releaseHolds("create sandbox " + name + ", the repository cache of " + repo.String()); err != nil {
+				return nil, err
+			}
 			manifest, err := encodeSandbox(r.cacheManifest(repo))
 			if err != nil {
 				return nil, err
@@ -519,6 +525,12 @@ func (r *Runtime) reconcileCachePod(ctx context.Context, s *sandbox, repo ghrepo
 			return nil
 		}
 	}
+	// A pod made again is refused while the project release holds every pod, before the running
+	// one is suspended: the cache keeps serving, or keeps its Suspended Sandbox, for the release
+	// to delete, rather than lose its pod to a replacement that can never be made.
+	if err := r.releaseHolds("start sandbox " + s.Name + "'s repository cache pod"); err != nil {
+		return err
+	}
 	if s.mode() != modeSuspended {
 		suspended, err := r.suspend(ctx, s)
 		if err != nil {
@@ -528,6 +540,9 @@ func (r *Runtime) reconcileCachePod(ctx context.Context, s *sandbox, repo ghrepo
 	}
 	if _, err := r.awaitPodGone(ctx, s, true); err != nil {
 		return fmt.Errorf("wait out sandbox %s's pod: %w", s.Name, err)
+	}
+	if err := r.releaseHolds("set sandbox " + s.Name + " running"); err != nil {
+		return err
 	}
 	if _, err := r.patch(ctx, s,
 		jsonPatchOp{Op: "add", Path: "/spec/podTemplate", Value: r.cachePodTemplate(s.Name, repo)},
@@ -916,6 +931,7 @@ func isStoredCache(u *unstructured.Unstructured) bool {
 // within the kubelet's sync period. A write that fails is logged with the Sandbox's name and tried
 // at the next tick.
 func (r *Runtime) refreshCacheTokens(ctx context.Context) {
+	ctx = githubrate.WithCaller(ctx, runtime.CredentialRefreshCaller)
 	for _, u := range r.storedCaches() {
 		repo, err := cacheRepository(u.GetAnnotations())
 		if err != nil {
@@ -968,6 +984,7 @@ func (r *Runtime) SweepRepositoryCaches(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	ctx = githubrate.WithCaller(ctx, runtime.OrphanSweepCaller)
 	pause, paused := r.projectPaused()
 	var cached []ghrepo.Repository
 	if !paused {

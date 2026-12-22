@@ -38,8 +38,9 @@ export const jsonObject = z.record(z.string(), z.unknown());
  * route that exits 0); `branch` is the git directory a branch read resolves at call time;
  * `method` is an upper-case HTTP method (`GET`): the route answers only a `gh api` call that sends
  * it, a GET route only a GET whose query (its fields and its endpoint's `?` pairs) and headers ask
- * GitHub for no other answer than the route's, and every other call it matches is no route
- * (gh-standin.ts's header). */
+ * GitHub for no other answer than the route's, and every other call it matches is no route;
+ * `writes` makes the route answer only a call that writes to GitHub, and every read it matches is
+ * no route, as in the stand-in's `writes` check (gh-standin.ts). */
 export const GhRoute = z.looseObject({
   match: z.string(),
   stdout: z.unknown().optional(),
@@ -55,6 +56,7 @@ export const GhRoute = z.looseObject({
     .regex(/^[A-Z]+$/)
     .optional(),
   pull: z.number().optional(),
+  writes: z.literal(true).optional(),
 });
 
 // The files of a run's directory.
@@ -1162,6 +1164,8 @@ export const RigDaemonRecord = z.strictObject({
   issue: z.string(),
   phase: z.string(),
   generation: z.number(),
+  /** The daemon started the child before the architect handled the notice. Older records lack it. */
+  childStarted: z.literal(true).optional(),
   calls: z.array(
     z.strictObject({
       at: z.string(),

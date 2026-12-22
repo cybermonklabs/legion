@@ -426,10 +426,28 @@ func decodeTable(dst any, label string, out []byte, detail string, code int) err
 	return nil
 }
 
+// repositoryVariables are the variables git rev-parse --local-env-vars lists as local to a
+// repository, less GIT_CONFIG_PARAMETERS and GIT_CONFIG_COUNT, which carry settings that git itself
+// passes on to a command it runs in another repository. A git hook's commands can inherit GIT_DIR,
+// GIT_WORK_TREE and GIT_INDEX_FILE, which would point the guard's git at the hook's repository.
+var repositoryVariables = []string{
+	"GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+	"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_GRAFT_FILE",
+	"GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_SHALLOW_FILE", "GIT_PREFIX", "GIT_CONFIG",
+}
+
+func withoutRepositoryVariables(environ []string) []string {
+	return slices.DeleteFunc(environ, func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return slices.Contains(repositoryVariables, name)
+	})
+}
+
 func execute(dir, name string, args ...string) ([]byte, string, int) {
 	var stderr bytes.Buffer
 	cmd := exec.Command(name, args...)
 	cmd.Dir = dir
+	cmd.Env = withoutRepositoryVariables(cmd.Environ())
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	code := cmd.ProcessState.ExitCode()

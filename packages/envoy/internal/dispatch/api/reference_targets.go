@@ -256,7 +256,7 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 // object to it. referenceTargets answers such a target as a target no row holds, gone and
 // carrying nothing but its reference and its kind, so it reads neither the delete mark of a
 // document's block nor a block's text for it. A target of no project keeps its answer, as a
-// document of none does (documentsHiddenFrom).
+// document of none does (hiddenFromCaller).
 func unreadProjectTargets(viewer model.Viewer, names map[refs.Target]refs.TargetName) map[refs.Target]bool {
 	var unread map[refs.Target]bool
 	for target, name := range names {

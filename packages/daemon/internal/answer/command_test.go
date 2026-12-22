@@ -566,7 +566,7 @@ func TestAnswerWritesTheRoutes(t *testing.T) {
 			if tc.credential.File == "" {
 				return
 			}
-			run := exec.Command("/bin/sh", "-c", strings.TrimPrefix(route.APIKey, "!"))
+			run := exec.CommandContext(testwait.Context(t), "/bin/sh", "-c", strings.TrimPrefix(route.APIKey, "!"))
 			run.Env = []string{"PATH=/usr/bin:/bin"}
 			if out, err := run.Output(); err != nil || string(out) != fileKey+"\n" {
 				t.Errorf("the key command under /bin/sh printed %q (%v); want the file's key", out, err)
@@ -705,6 +705,7 @@ const keyCommandFailure = "The apiKey command for provider anthropic produced no
 // command that printed no key. And nothing of it ran: no model request reached the stand-in, and
 // no leak file is written, in the recorded directory or anywhere else the test owns.
 func TestAnswerRunsNothingOfAKeyCommandWhoseDirectoryIsGone(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages, withCredential(config.AnswerCredential{Command: "echo leaked > leak; echo key"}),
 		withBounds(func(b *config.AnswerBounds) { b.Answer = 10 * time.Second }))
 	recorded := filepath.Join(r.dir, "agent-work")

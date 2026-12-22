@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -35,7 +36,7 @@ var _ supervise.Store = (*Store)(nil)
 // rolling the image back need a database restore.
 // The two marks of how a claim answered its update round are an exception, dropped by
 // migration 20261113110610 once no rule read them: an operator who rolls the image back runs the
-// statements in docs/kubernetes.md under "Rolling back the release whose update round ends at its
+// statements in docs/rollbacks/20261113082214_outbox_kinds_with_the_update_ask.md under "Rolling back the release whose update round ends at its
 // bound" first, which add them again and let a roll forward run the migration again, and needs no
 // restore.
 //
@@ -57,10 +58,11 @@ var _ supervise.Store = (*Store)(nil)
 // alone. The column keeps the name of the news it was first written for, and only a delivery with
 // a copy holds a credit for the mark to make final (settleDesignNews).
 //
-// Where a task of a next change written before the generation's start at the branch ran starts
-// the working copy, and what that start answered (supervise.Delivery.StartAt), is the delivery's
-// start_at, null for every other task: a restart between the queue and the send still starts the
-// working copy first, and one after the start neither moves it again nor loses what moved.
+// Where the role of a task of a next change on the issue's own branch starts its working copy
+// (supervise.Delivery.StartAt) is the delivery's start_at, null for every other task: a restart
+// between the queue and the send still names the start. A row an earlier release wrote, which
+// also holds what its start answered and whether a refusal was told, reads back with the start
+// alone.
 //
 // The claim's launch profile (supervise.Claim.LaunchProfile) is the role_profile of the claim's
 // latest claim_launches row, the one of the highest generation that holds a row, and "" where that
@@ -332,11 +334,8 @@ func (s *Store) ClaimStep(ctx context.Context, token claim.Token) (supervise.Ste
 // ClaimActivity is the activity report the store holds for launch generation of token's claim
 // (PutClaimActivity's columns, the phase reminder aside), and whether it holds one: what a
 // machine reads of the process it is letting go, which its own claim carries only as the machine
-// read it at boot (supervise.Deps.ClaimActivity, the machine's recordEnd), and what the adoption
-// hold reads of every claim that may hold a working copy (internal/daemon's claimBackgroundWork),
-// whose notice counts from the stretch's start (ActivityReport.BackgroundSince). It is read
-// before the launch's own write, which clears the five columns as it moves the generation
-// (putClaim).
+// read it at boot (supervise.Deps.ClaimActivity, the machine's recordEnd). It is read before the
+// launch's own write, which clears the five columns as it moves the generation (putClaim).
 //
 // Only a report of that launch is answered. The columns hold the report of the launch the row
 // records and of no other — a report is written onto the launch it was authenticated for alone
@@ -379,22 +378,25 @@ func (s *Store) ClaimActivity(ctx context.Context, token claim.Token, generation
 // role sessions is queued when the write changes the session the row names as the holder of c's
 // role (roleHolder, EnqueueRoleHolders): the agent registers, a new session takes the role, or the
 // claim leaves the states that hold it (supervise.HoldsRole) — it retires, fails, or is suspended
-// by any source but the idle release's — or comes back to them. The idle release's suspension and
-// a pause's stop, which both suspend as released, keep the session and its role, and so does the
-// launch that resumes that session, so none of them queues a publication. The state event is
-// queued when the write moves the state the state route serves at c's issue's role, or lists c's
-// issue first (storedClaim.unlisted, queueClaimState). The release of a left session's Dispatch
-// claim is queued when the write moves the claim off a session the stored row names — a fresh
-// session that clears it, or a new session written over it — as one claim_release row of c's
-// issue that names that session (enqueueLeftSessionRelease): while c's issue runs, no move's row
-// and no boot row releases the Dispatch claim that session holds (left_sessions.go says why). All
-// three are read against the row the write replaces, read under its lock (lockedClaim). The three
-// switches (queuesRoleHolders, queuesState, queuesLeftSessionRelease) depend on no stored row, so
-// putClaim reads them inside tx before it takes that lock: a write for which all three are off
-// writes the row without reading it first (upsertClaim) and queues nothing. A write that changes
-// none queues nothing either. A write of a claim of another project's issue queues no publication
-// and no release, since only that project's daemon runs a row keyed by its issue
-// (queuesRoleHolders, queuesLeftSessionRelease).
+// by any source but the idle release's or the project release's — or comes back to them. The idle
+// release's suspension and a pause's stop, which both suspend as released, and the project
+// release's stop keep the session and its role, and so does the launch that resumes that session,
+// so none of them queues a publication. The state event is queued when the write moves the state
+// the state route serves at c's issue's role, or lists c's issue first (storedClaim.unlisted,
+// queueClaimState). The release of a left session's Dispatch claim is queued when the write moves
+// the claim off a session the stored row names — a fresh session that clears it, or a new session
+// written over it — as one claim_release row of c's issue that names that session
+// (enqueueLeftSessionRelease): while c's issue runs, no move's row and no boot row releases the
+// Dispatch claim that session holds (left_sessions.go says why). Those same stops move no claim off
+// its session, the project release's included, whose claim the next boot starts again over the
+// session it kept, so none of them queues a release either. All three are read against the row
+// the write replaces, read under its lock (lockedClaim). The three switches (queuesRoleHolders,
+// queuesState, queuesLeftSessionRelease) depend on no stored row, so putClaim reads them inside tx
+// before it takes that lock: a write for which all three are off writes the row without reading
+// it first (upsertClaim) and queues nothing. A write that changes none queues nothing either. A
+// write of a claim of another project's issue queues no publication and no release, since only
+// that project's daemon runs a row keyed by its issue (queuesRoleHolders,
+// queuesLeftSessionRelease).
 // A write that queued a row wakes that row's lane once tx commits, as the hook of tx's commit
 // (wakeRoleHolders, wakeLeftSessionRelease, and the state events' wake, PublishState): no caller
 // wakes it. Every claim write goes through here — PutClaim, PutClaimAndDelivery, RetireDelivery,
@@ -983,6 +985,9 @@ func (s *Store) ShownClaims(ctx context.Context, project, dispatchProject string
 
 // ShownClaimsTx reads the shown claims through the caller's snapshot.
 func (s *Store) ShownClaimsTx(ctx context.Context, tx pgx.Tx, project, dispatchProject string, now time.Time) ([]supervise.Claim, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	return storetext.LiveRead(ctx, tx, func() ([]supervise.Claim, error) {
 		query := `with retired_tokens as materialized (` + storetext.ShownRetiredTokens + `)
 			select * from ((` + claimSelect + ` where c.project = $1 and not c.retired)
@@ -1000,6 +1005,9 @@ func (s *Store) ShownClaimsPage(ctx context.Context, project, dispatchProject st
 		return nil, false, fmt.Errorf("a page of claims holds 1 to %d claims, not %d", ClaimsPageLimit, limit)
 	}
 	claims, err := ReadOnly(ctx, s.pool, "read a page of shown claims of project "+project, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return nil, err
+		}
 		return storetext.LiveRead(ctx, tx, func() ([]supervise.Claim, error) {
 			query := `with live_claims as materialized (
 				select * from claims where project = $1 and not retired
@@ -1038,6 +1046,9 @@ func (s *Store) LiveClaims(ctx context.Context, project string) ([]supervise.Cla
 // LiveClaimsTx is LiveClaims through tx's snapshot, planned as LiveClaims plans, in a savepoint
 // of tx that it rolls back and releases. tx keeps its own random_page_cost and savepoint nesting.
 func (s *Store) LiveClaimsTx(ctx context.Context, tx pgx.Tx, project string) ([]supervise.Claim, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	return storetext.LiveRead(ctx, tx, func() ([]supervise.Claim, error) {
 		return readClaims(ctx, tx, " where c.project = $1 and not c.retired", project)
 	})
@@ -1088,6 +1099,9 @@ func (s *Store) IssuesClaimsTx(ctx context.Context, tx pgx.Tx, project string, i
 
 // RecordClaimsTx reads the project's live claims and shown retired claims of the named issues.
 func (s *Store) RecordClaimsTx(ctx context.Context, tx pgx.Tx, project, dispatchProject string, now time.Time, issues []string) ([]supervise.Claim, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	if issues == nil {
 		issues = []string{}
 	}
@@ -1346,7 +1360,8 @@ func goneStates() []string { return claimStateNames(supervise.GoneStates()) }
 // state of that set itself.
 func unreadyStates() []string { return claimStateNames(supervise.UnreadyStates()) }
 
-// claimStateNames is states as the text array a query binds.
+// claimStateNames is states as the text array a query binds, so the store names no state of
+// supervise's sets itself.
 func claimStateNames(states []supervise.ClaimState) []string {
 	names := make([]string, len(states))
 	for i, state := range states {
@@ -1381,6 +1396,9 @@ func (s *Store) IssueRunsElsewhere(ctx context.Context, project, issue, tree str
 func (s *Store) HasLegacySandboxClaims(ctx context.Context, project string) (bool, error) {
 	var legacy bool
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		var hasRetired bool
 		if err := tx.QueryRow(ctx, `select exists (
 			select 1 from pg_attribute where attrelid = to_regclass($1)
@@ -1413,6 +1431,9 @@ func (s *Store) HasLegacySandboxClaims(ctx context.Context, project string) (boo
 // ClaimByBootTokenHash finds the claim whose current launch minted the boot token with this hash
 // — how a shim's hello and an agent's registration find the claim they belong to.
 func (s *Store) ClaimByBootTokenHash(ctx context.Context, hash []byte) (supervise.Claim, bool, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return supervise.Claim{}, false, err
+	}
 	return s.claimWhere(ctx, "c.boot_token_hash = $1", hash)
 }
 
@@ -2038,7 +2059,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			// task names no review round (supervise's Delivery.message).
 			RoundNamed: orFalse(roundNamed),
 			// A delivery of the release before can hold a look id that its task does not give
-			// (docs/kubernetes.md, "Rolling back the release whose look report gives its look id"),
+			// (docs/rollbacks/20261127171352_production_check_look_id.md, "Rolling back the release whose look report gives its look id"),
 			// or none, which reads as none. An id holds the task only where it is the current look
 			// id of the look the task names (record.LookHolds).
 			LookID: lookID,

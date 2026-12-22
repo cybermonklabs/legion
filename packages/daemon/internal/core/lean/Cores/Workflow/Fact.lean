@@ -118,10 +118,15 @@ def RunOver (s : State) (r : OpenRun) : Prop :=
 
 /-- GitHub's state, as the engine writes it into the record: the own pull request, the linked ones, the review
 decisions of the rows and each task's own pull request. A pull request that merged stays merged, and where it merged
-(into main or into another issue's branch) stays. Every other field of a row and a task is unchanged. -/
+(into main or into another issue's branch) stays. The write that makes the own pull request merged leaves no conflict of
+its head with its base on it, neither the confirmed one (`conflictingHead`) nor a first read waiting for its second
+(`conflictRead`): a merged pull request merges nothing more (`workflow/pullrequest.go`, `markMerged`). Every other
+field of a row and a task is unchanged. -/
 def GitHubWrite (s : State) (pr : PullRequest) (rows : List Row) (tasks : List Task) : Prop :=
-  (s.pullRequest.state = PullRequestMerged →
-    pr.state = PullRequestMerged ∧ pr.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase) ∧
+  ((s.pullRequest.state = PullRequestMerged →
+      pr.state = PullRequestMerged ∧ pr.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase) ∧
+    (s.pullRequest.state ≠ PullRequestMerged → pr.state = PullRequestMerged →
+      pr.conflictingHead = "" ∧ pr.conflictRead = "")) ∧
   rows.length = s.rows.length ∧
     (∀ k, k < rows.length → rows.getD k default = { s.rows.getD k default with decision := (rows.getD k default).decision }) ∧
   tasks.length = s.tasks.length ∧
@@ -317,21 +322,20 @@ def readKey (t : Task) : String := "read:" ++ t.id
 def readComparedKey (t : Task) : String := "read:" ++ t.id ++ ".compared"
 
 /-- The engine's guard on the answer `inputs` of the read of the head of the task at `i` (`attestationJoined`,
-`workflow/attestation.go:634-690` at #10082's head 0d2156a2). The engine records nothing for an answer outside it:
-- the read is of the task's joined head, which is not empty (`:636`, `:647-649`, `ATTESTATION_STALE_READ`);
-- the inputs the read compares are ready: no input runs (`stored.ReadInputs`, `:654-657`; the copy's `readInputs`);
+`workflow/attestation.go:614-666`). The engine records nothing for an answer outside it:
+- the read is of the task's joined head, which is not empty (`:615-616`, `:627-629`, `ATTESTATION_STALE_READ`);
+- the inputs the read compares are ready: no input runs (`stored.ReadInputs`, `:634-637`; the copy's `readInputs`);
 - each input of the answer is the task's own head at its joined head (`record.HeadReadKey`), or the head the read
-  expects under its key (`:661-668`); `:658-660` compares the source heads the read was asked with, which the copy's
-  read does not carry, so that check is the read being asked of the inputs the task needs now;
-- where the task has a pull request (the loader reads `pullState` and `pullHead` from one row), it stands at the read's
-  head (`:669-676`). The copy reads a pull request as present where its state is not empty, as `passedHeadCurrent` does.
-`:635-646` (the plan attests, the join attempt, branch and needs, the task passed or waiting for its attestation, the
-run the read names) are the read being due and asked. -/
+  expects under its key (`:641-648`); `:638-640` compares the source heads the read was asked with, which the copy's
+  read does not carry, so that check is the read being asked of the inputs the task needs now.
+The read is of the joined head, a commit that does not change, so the head the task's pull request stands at does not
+fence it: whether a pass at the joined head stands at the pull request's head is the core's to read (`carriedTo`,
+`passedHeadCurrent`). `:615-626` (the plan attests, the join attempt, branch and needs, the task passed or
+waiting for its attestation, the run the read names) are the read being due and asked. -/
 def ReadAnswerOK (s : State) (i : Nat) (inputs : List Input) : Prop :=
   let t := s.tasks.getD i default
   t.joinedHead ≠ "" ∧ (readInputs s t).2 = true ∧
-    (∀ x ∈ inputs, (x.key = "head:" ++ t.id ∧ x.head = t.joinedHead) ∨ headOf (readInputs s t).1 x.key = x.head) ∧
-    (t.pullState = "" ∨ t.pullHead = t.joinedHead)
+    (∀ x ∈ inputs, (x.key = "head:" ++ t.id ∧ x.head = t.joinedHead) ∨ headOf (readInputs s t).1 x.key = x.head)
 
 instance (s : State) (i : Nat) (inputs : List Input) : Decidable (ReadAnswerOK s i inputs) := by
   unfold ReadAnswerOK; infer_instance
@@ -353,11 +357,11 @@ def foundInputs (t : Task) : List Input :=
   t.joinedInputs.filter fun x => !("head:".isPrefixOf x.key || "read:".isPrefixOf x.key)
 
 /-- What the loader leaves of a task whose read holds its digest alone, as a daemon that reads only the digest writes
-it: the inputs the answer found (`foundInputs`), known, where their digest is the read's, which the loader tests and
-the copy holds opaque. A read whose found inputs have another digest keeps `readComparedKnown` false, and the loader
-reads it by its digest at load instead. -/
-def loadedDigestOnly (t : Task) : Task :=
-  { t with readCompared := foundInputs t, readComparedKnown := true }
+it (`record.ReadCompared`'s fallback). `digestMatch` is the loader's test that the digest of the inputs the answer
+found is the read's, which the copy holds opaque: where it holds, the found inputs (`foundInputs`), known; where it does
+not, the task as it was, its read unknown, which the loader reads by its digest at load instead. -/
+def loadedDigestOnly (t : Task) (digestMatch : Bool) : Task :=
+  if digestMatch then { t with readCompared := foundInputs t, readComparedKnown := true } else t
 
 /-- The tasks that run at a step waiting for nothing, each at its place. -/
 def idleSteps (s : State) : List (String × Int64) :=

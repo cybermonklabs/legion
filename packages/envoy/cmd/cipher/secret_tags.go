@@ -489,6 +489,11 @@ func tagRefusal(reason string, set policy.TagSet, tags map[string]string) error 
 				return usageErr{fmt.Errorf("%s secret owned by a group is served to the group's members, beside the registered services a %s-tier one may list, so its requesters name %s once and no person%s: write --requesters %q, or the broker refuses it as %s", withArticle(set.Type), policy.TierHuman, set.Owner, held, wanted, policy.ReasonRequestersNotOwner)}
 			}
 			return usageErr{fmt.Errorf("%s secret is served to the one person who owns it, beside the registered services a %s-tier one may list, so its requesters name %s once%s: write --requesters %q, or the broker refuses it as %s", withArticle(set.Type), policy.TierHuman, set.Owner, held, wanted, policy.ReasonRequestersNotOwner)}
+		case policy.RequesterFaultUserDataUnlisted:
+			return usageErr{fmt.Errorf("a %s secret's token is a person's own prefix of its bucket, so the secret names who may hold a prefix: write --requesters with those people and groups, or the broker refuses it as %s", policy.TypeUserData, policy.ReasonRequestersNotOwner)}
+		case policy.RequesterFaultUserDataService:
+			_, services, _ := policy.SplitRequesters(set.Requesters)
+			return usageErr{fmt.Errorf("a %s secret's token is a person's own prefix of its bucket, and a registered service's pod, here %q, acts for no person and has no prefix: leave the service out of --requesters, or the broker refuses it as %s", policy.TypeUserData, services[0], policy.ReasonRequestersNotOwner)}
 		}
 	case policy.ReasonGuidanceTooLong:
 		return guidanceTooLong(set.Guidance)

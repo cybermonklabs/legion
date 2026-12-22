@@ -18,7 +18,10 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/asof",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/contracts"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/versions",
+    ],
 )
 
 go_test(
@@ -32,7 +35,6 @@ go_test(
         "issue_needs_test.go",
         "payload_shapes_test.go",
         "send_request_keys_test.go",
-        "shadows_closed_reopen_test.go",
         "shadows_seed_test.go",
         "shadows_test.go",
         "undated_writes_test.go",

@@ -831,7 +831,7 @@ func (r *rig) request() Request {
 	}
 }
 
-// answer runs the engine on req within the test binary's deadline (testwait.Context).
+// answer runs the engine on req under testwait.Context.
 func (r *rig) answer(req Request) Reply {
 	r.t.Helper()
 	reply, err := r.engine.Answer(testwait.Context(r.t), req)

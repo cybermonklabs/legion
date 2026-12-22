@@ -93,18 +93,37 @@ func startContainers(t testing.TB, args helper.StartArgs, what string) helper.St
 	return reply
 }
 
+// actContainers has the image helper do args' action to one container of a start it ran (a server
+// of a store stopped, killed or started again, or a reader killed), and answers the reply.
+func actContainers(t testing.TB, args helper.StartArgs) helper.StartReply {
+	t.Helper()
+	client, err := imageHelperClient()
+	if err != nil {
+		t.Fatalf("%s: %v", args.What(), err)
+	}
+	var reply helper.StartReply
+	if err := client.Call("Helper.Act", args, &reply); err != nil {
+		t.Fatalf("%s: %v", args.What(), err)
+	}
+	return reply
+}
+
 // stopContainers has the image helper remove what the start that answered id ran, what for its
 // errors. A second stop of one id is an error the test reports.
 func stopContainers(t testing.TB, id, what string) {
 	t.Helper()
-	client, err := imageHelperClient()
-	var removed bool
-	if err == nil {
-		err = client.Call("Helper.Stop", id, &removed)
-	}
-	if err != nil {
+	if err := removeContainers(id); err != nil {
 		t.Errorf("remove %s (%s): %v", what, id, err)
 	}
+}
+
+func removeContainers(id string) error {
+	client, err := imageHelperClient()
+	if err != nil {
+		return err
+	}
+	var removed bool
+	return client.Call("Helper.Stop", id, &removed)
 }
 
 // imageHelperClient is the client of this test binary's store image helper, which the first call

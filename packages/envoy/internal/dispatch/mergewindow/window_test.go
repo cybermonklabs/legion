@@ -174,6 +174,16 @@ func TestWindowHoldsOnlyConflictsAboveIt(t *testing.T) {
 		s := window(pull(1, noIssue), pull(2, issueAt("ACME", 10)), pull(3, issueAt("OTHER", 20)))
 		verdicts := mergewindow.Evaluate(s, answer(s)).Heads
 		requireKind(t, verdicts, 1, mergewindow.Free, freeTitle(1))
+		head, _ := verdictOf(t, verdicts, 1)
+		const command = "dispatch issue-update --issue KEY --external-link URL"
+		if !strings.Contains(head.Summary, "a repository other than acme/widgets, add #1's URL as an external link on the Dispatch issue") ||
+			!strings.Contains(head.Summary, command) {
+			t.Errorf("#1's check does not explain how to link an issue in another repository:\n%s", head.Summary)
+		}
+		ranked, _ := verdictOf(t, verdicts, 2)
+		if strings.Contains(ranked.Summary, command) {
+			t.Errorf("#2 already has an issue, but its check gives link advice:\n%s", ranked.Summary)
+		}
 	})
 	// In a repository whose rules require the deployment's approval check (check mode), approval
 	// is a passing run of that check, not a review: a pull request with one at its head and no
@@ -790,6 +800,14 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 			x.h.CI.Refuse(x.q)
 			x.h.Reconcile()
 			x.h.Pass()
+			run, present := x.h.GitHub.LatestCheckRun(x.p)
+			var stored string
+			if err := x.h.Store.Pool.QueryRow(t.Context(), `select conclusion from merge_window_verdicts where head_sha = $1`, x.p).Scan(&stored); err != nil {
+				t.Fatalf("read the journal of the unread head: %v", err)
+			}
+			if !present || stored != run.Conclusion || stored != "failure" {
+				t.Fatalf("posted unread verdict = %+v, journal conclusion = %q; want a recorded failure", run, stored)
+			}
 			x.w.require(t, "a refused read", create(x.p, "failure", notJudgedChecks(x.q)), create(x.q, "failure", notJudgedChecks(x.q)))
 			x.h.CI.Failed(x.q)
 			x.h.Reconcile()
