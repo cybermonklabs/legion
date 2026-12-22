@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"strings"
 	"testing"
 
@@ -164,34 +165,24 @@ func TestRunPlanRefusesNoMigrate(t *testing.T) {
 func TestRunPlanPrintsEveryKindAndTheirSum(t *testing.T) {
 	t.Setenv("DATABASE_URL", "not a Postgres DSN")
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"--plan", "--scale", "0.01"}, &stdout, &stderr)
+	code := run(t.Context(), []string{"--plan", "--scale", "0.001"}, &stdout, &stderr)
 	if code != 0 || stderr.Len() != 0 {
 		t.Fatalf("run = %d, stderr %q; want exit 0 with no stderr", code, stderr.String())
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(stdout.Bytes(), &fields); err != nil || len(fields) != 3 {
-		t.Fatalf("stdout = %q; want exactly one JSON object with three fields: %v", stdout.String(), err)
 	}
 	var got searchPlan
 	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
 		t.Fatalf("decode the plan: %v", err)
 	}
-	if got.Scale != 0.01 {
-		t.Errorf("scale = %v, want 0.01", got.Scale)
+	if got.Scale != 0.001 {
+		t.Errorf("scale = %v, want 0.001", got.Scale)
 	}
-	kinds := []string{"issue", "document_block", "comment_block", "message_block", "ask_part"}
-	if len(got.Kinds) != len(kinds) {
-		t.Errorf("kinds = %v, want exactly %v", got.Kinds, kinds)
+	// These are the searchable rows of the small seed, counted in PostgreSQL as
+	// in TestPlanCountsEveryKindTheSeedWrites, not calculated by the planner.
+	want := map[string]int{"issue": 20, "document_block": 567, "comment_block": 370, "message_block": 60, "ask_part": 80}
+	if !maps.Equal(got.Kinds, want) {
+		t.Errorf("kinds = %v, want %v", got.Kinds, want)
 	}
-	sum := 0
-	for _, kind := range kinds {
-		n := got.Kinds[kind]
-		if n <= 0 {
-			t.Errorf("%s = %d, want a positive count", kind, n)
-		}
-		sum += n
-	}
-	if got.Total != sum {
-		t.Errorf("total = %d, want the sum %d", got.Total, sum)
+	if got.Total != 1097 {
+		t.Errorf("total = %d, want 1097", got.Total)
 	}
 }
