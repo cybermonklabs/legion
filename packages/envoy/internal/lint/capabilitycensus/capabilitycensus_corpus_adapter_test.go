@@ -89,25 +89,40 @@ func (table corpusTable) census(pins string) Census {
 	for _, mapping := range table.mappings {
 		census.Mappings = append(census.Mappings, Mapping{In: mapping.in, Err: mapping.err, Constraint: mapping.constraint, Code: mapping.code, Reason: mapping.reason})
 	}
-	census.CarryHelpers = table.carryHelpers
+	census.CarryHelpers = entries(table.carryHelpers)
 	census.Translations = map[SiteKey]Translation{}
 	for site, entry := range table.translations {
 		census.Translations[SiteKey{Function: site.function, Form: site.form, Ordinal: site.ordinal}] = Translation{Reason: entry.reason, Later: entry.later, Code: entry.code}
 	}
-	census.Joins = siteKeys(table.joins)
+	census.Joins = siteEntries(table.joins)
 	census.Results = map[SiteKey]ResultCarry{}
 	for site, entry := range table.results {
 		census.Results[SiteKey{Function: site.function, Form: site.form, Ordinal: site.ordinal}] = ResultCarry{Reason: entry.reason, Code: entry.code}
 	}
-	census.Contexts = table.contexts
+	census.Contexts = entries(table.contexts)
+	census.Rewrites = siteEntries(table.rewrites)
+	census.LaterInterfaces = table.laterInterfaces
+	census.LaterOutside = map[string]LaterCallee{}
+	for name, entry := range table.laterOutside {
+		census.LaterOutside[name] = LaterCallee{Reason: entry.reason, Writes: entry.writes, Runs: entry.runs, Holds: entry.holds}
+	}
 	return census
 }
 
-// siteKeys is sites keyed as Census keys a site.
-func siteKeys(sites map[corpusSite]string) map[SiteKey]string {
-	keyed := make(map[SiteKey]string, len(sites))
-	for site, reason := range sites {
-		keyed[SiteKey{Function: site.function, Form: site.form, Ordinal: site.ordinal}] = reason
+// entries is a corpus table's pinned entries by name as Census keys them.
+func entries(named map[string]corpusResult) map[string]CarryEntry {
+	keyed := make(map[string]CarryEntry, len(named))
+	for name, entry := range named {
+		keyed[name] = CarryEntry{Reason: entry.reason, Code: entry.code}
+	}
+	return keyed
+}
+
+// siteEntries is a corpus table's pinned entries by site as Census keys them.
+func siteEntries(sites map[corpusSite]corpusResult) map[SiteKey]CarryEntry {
+	keyed := make(map[SiteKey]CarryEntry, len(sites))
+	for site, entry := range sites {
+		keyed[SiteKey{Function: site.function, Form: site.form, Ordinal: site.ordinal}] = CarryEntry{Reason: entry.reason, Code: entry.code}
 	}
 	return keyed
 }

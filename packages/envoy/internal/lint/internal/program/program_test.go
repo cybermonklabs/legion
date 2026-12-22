@@ -1,6 +1,7 @@
 package program_test
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -210,6 +211,73 @@ func TestEachStatementKeepsTheConstantsItsSQLMayHold(t *testing.T) {
 func TestEachFieldAndMapATextTakesIsKept(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), fieldTexts, "github.com/sjawhar/envoy/internal/fields")
+}
+
+// Each declared function keeps what its body, and each function of the module it hands a
+// parameter to, does with what that parameter reaches (Package.Through): a write through a pointer,
+// a slice or an alias of either, a store, a call of a func value, a call outside the module or of
+// an interface's method, with what the handed value holds, and a result; a write of its own copy,
+// or of a value it makes that only holds what the parameter reaches further down, a hand-off no
+// deeper than its type reaches, and a read keep nothing. Each named type the package declares
+// keeps what its values hold past its own name and its methods whose own record holds anything
+// (Package.ThroughTypes).
+func TestWhatABodyDoesThroughEachParameterIsKept(t *testing.T) {
+	t.Parallel()
+	analysistest.Run(t, analysistest.TestData(), throughs, "github.com/sjawhar/envoy/internal/through/helpers", "github.com/sjawhar/envoy/internal/through")
+}
+
+// throughs reports, at the pass's own package clause, each record of Package.Through: "through
+// <function> <param>:" with " writes", each " opens <callee>@<param>" followed by " own=<objects>"
+// and " marks=<interfaces>" of what the handed value holds and " others=<objects>" of what the
+// other operands hold (program.Holding), and " returns", each where it applies; and each record of
+// Package.ThroughTypes that holds an object, an interface or a method: "type <name>:" with
+// " objects=", " marks=" and " methods=", each where it applies.
+var throughs = &analysis.Analyzer{
+	Name:     "throughs",
+	Doc:      "reports what the summary of the pass's package keeps of what each body does through its parameters",
+	Requires: []*analysis.Analyzer{program.Analyzer},
+	Run: func(pass *analysis.Pass) (any, error) {
+		result := pass.ResultOf[program.Analyzer].(*program.Result)
+		prog := result.Program()
+		listed := func(text, label string, keys []string) string {
+			if len(keys) == 0 {
+				return text
+			}
+			return text + " " + label + "=" + strings.Join(keys, ",")
+		}
+		for _, pkg := range result.Summary.Packages {
+			if pkg.Path != pass.Pkg.Path() {
+				continue
+			}
+			for _, fn := range pkg.Through {
+				for _, param := range fn.Params {
+					text := fmt.Sprintf("through %s %d:", fn.Name, param.Param)
+					if param.Writes {
+						text += " writes"
+					}
+					for _, open := range pkg.OpenReads(param.Opens) {
+						text += fmt.Sprintf(" opens %s@%d", open.Callee, open.Param)
+						own := open.Own.Read()
+						text = listed(listed(text, "own", own.Objects), "marks", own.Interfaces)
+						text = listed(text, "others", open.Others.Read().Objects)
+					}
+					if param.Returns {
+						text += " returns"
+					}
+					report.Absence(pass, token.NoPos, "%s", text)
+				}
+			}
+			for _, declared := range pkg.ThroughTypes {
+				record, _ := prog.ThroughType(pkg.Path + "." + declared.Name)
+				if len(record.Value.Objects) == 0 && len(record.Value.Interfaces) == 0 && len(record.Methods) == 0 {
+					continue
+				}
+				text := listed(listed(listed("type "+declared.Name+":", "objects", record.Value.Objects), "marks", record.Value.Interfaces), "methods", record.Methods)
+				report.Absence(pass, token.NoPos, "%s", text)
+			}
+		}
+		return nil, nil
+	},
 }
 
 // fieldTexts reports, in the pass's own package, each TextFunc.Sent at its place, and at the
