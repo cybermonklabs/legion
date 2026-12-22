@@ -116,7 +116,7 @@ cleanup() {
   # Before the sweep: legion-testpg's server carries the run's mark, and the sweep's SIGKILL would
   # end it with no shutdown of its cluster.
   stop_rig_services
-  stop_marked_processes "$work" || {
+  procs_naming_report_other_users=1 stop_marked_processes "$work" || {
     swept=$?
     echo "the run's sweep of its own processes failed (stop_marked_processes exited $swept), so a process of the run may still be running" >&2
   }
