@@ -13,6 +13,8 @@ _MANIFEST_READS = [
     "//packages/envoy/internal/fold:go_files",
     "//packages/envoy/internal/mergestate:all_files",
     "//packages/envoy/internal/webhook:all_files",
+    "//packages/envoy/listenerwire/native:all_files",
+    "//packages/envoy/modelreplay/deliverypromise:all_files",
     "//packages/envoy/modelreplay/fixturelock:go_files",
     "//packages/envoy/scripts:airlock-lean-axioms.sh",
     "//tools/models/cmd/models",
@@ -32,6 +34,7 @@ filegroup(
     visibility = [
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
+        "//packages/envoy/modelreplay/deliverypromise:__pkg__",
         "//packages/envoy/modelreplay/fixturelock:__pkg__",
     ],
 )
@@ -63,6 +66,44 @@ step_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         # //packages/envoy/internal/cipher/proxyrules:formal_model_airlock
         "airlock",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise
+        "delivery-promise",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_notifications_restore_direct
+        "delivery-promise-notifications-restore-direct",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_notifications_restore_topic
+        "delivery-promise-notifications-restore-topic",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_fanout_restore_direct
+        "delivery-promise-restart-fanout-restore-direct",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_fanout_restore_topic
+        "delivery-promise-restart-fanout-restore-topic",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_kept
+        "delivery-promise-restart-restore-direct-kept",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_older_registered_copy_kept_k0
+        "delivery-promise-restart-restore-direct-older-registered-copy-kept-k0",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_older_registered_copy_kept_k1
+        "delivery-promise-restart-restore-direct-older-registered-copy-kept-k1",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_older_registered_copy_kept_k2_up
+        "delivery-promise-restart-restore-direct-older-registered-copy-kept-k2-up",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_older_registered_copy_lost
+        "delivery-promise-restart-restore-direct-older-registered-copy-lost",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_older_unregistered
+        "delivery-promise-restart-restore-direct-older-unregistered",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_topic_kept
+        "delivery-promise-restart-restore-topic-kept",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_topic_older_copy_kept_k0
+        "delivery-promise-restart-restore-topic-older-copy-kept-k0",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_topic_older_copy_kept_k1_up
+        "delivery-promise-restart-restore-topic-older-copy-kept-k1-up",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_topic_older_copy_lost
+        "delivery-promise-restart-restore-topic-older-copy-lost",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restore_fanout
+        "delivery-promise-restore-fanout",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restore_streams_direct_registered
+        "delivery-promise-restore-streams-direct-registered",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restore_streams_direct_unregistered
+        "delivery-promise-restore-streams-direct-unregistered",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restore_streams_topic
+        "delivery-promise-restore-streams-topic",
         # //packages/envoy/modelreplay/fixturelock:formal_model_fixture
         "fixture",
         # //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests
@@ -86,7 +127,30 @@ with_tools_test(
         "listed",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "airlock",
+        # //packages/envoy/modelreplay/deliverypromise:formal_model_<leg>_deep, for each leg of
+        # that package's DEEP_LEGS
+        "delivery-promise",
+        "delivery-promise-notifications-restore-direct",
+        "delivery-promise-notifications-restore-topic",
+        "delivery-promise-restart-fanout-restore-direct",
+        "delivery-promise-restart-fanout-restore-topic",
+        "delivery-promise-restart-restore-direct-kept",
+        "delivery-promise-restart-restore-direct-older-registered-copy-kept-k0",
+        "delivery-promise-restart-restore-direct-older-registered-copy-kept-k1",
+        "delivery-promise-restart-restore-direct-older-registered-copy-kept-k2-up",
+        "delivery-promise-restart-restore-direct-older-registered-copy-lost",
+        "delivery-promise-restart-restore-direct-older-unregistered",
+        "delivery-promise-restart-restore-topic-kept",
+        "delivery-promise-restart-restore-topic-older-copy-kept-k0",
+        "delivery-promise-restart-restore-topic-older-copy-kept-k1-up",
+        "delivery-promise-restart-restore-topic-older-copy-lost",
+        "delivery-promise-restore-fanout",
+        "delivery-promise-restore-streams-direct-registered",
+        "delivery-promise-restore-streams-direct-unregistered",
+        "delivery-promise-restore-streams-topic",
+        # //packages/envoy/modelreplay/fixturelock:formal_model_fixture_deep
         "fixture",
+        # //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_deep
         "stall-notice-envoy",
         "deep",
     ],
@@ -107,6 +171,16 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/modelreplay/fixturelock:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "delivery-promise/delivery_promise.qnt",
+    ],
+    visibility = [
+        "//packages/envoy/modelreplay/deliverypromise:__pkg__",
     ],
 )
 
@@ -132,6 +206,7 @@ exports_files(
     visibility = [
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
+        "//packages/envoy/modelreplay/deliverypromise:__pkg__",
         "//packages/envoy/modelreplay/fixturelock:__pkg__",
     ],
 )
@@ -139,12 +214,13 @@ exports_files(
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
-# The models command reads both Quint models and their patches, as well as the
+# The models command reads the Quint models and their patches, as well as the
 # manifest, when the runner tests it inside a copied tree.
 # keep
 filegroup(
     name = "nested_manifest_paths",
     srcs = ["manifest.json"] + glob([
+        "delivery-promise/**",
         "fixture/**",
         "stall-notice-envoy/**",
     ]),
