@@ -287,6 +287,7 @@ func (r *composedSubsetRig) readySubset(destination string) map[string]any {
 	}
 	r.restarted.Store(true)
 	r.restart()
+	r.connectWorker(continuing, true)
 	r.awaitClaim(operation)
 	r.waitOutboxGone(receiptRow)
 	r.expectReservation(original, destination, operation)
