@@ -134,8 +134,10 @@ all falls back to the same `summary` field every other source gets and marks `un
 payload`. On a `notifications.dispatch.*` topic, which carries every event of its owner, the
 renderer skips the events Dispatch marks `quiet` — a delivery receipt, an anchor refresh,
 settings or per-viewer bookkeeping, a targeted message its session already had, an ask edit that
-only moved a version, or a version nobody named — before a host can steer or record them in its
-inbox, as well as events authored by the reader's own session. It does not skip on `notify`,
+only moved a version, a version nobody named, or the Legion daemon's own records of its role
+holders, its plans and its step runs — before a host can steer or record them in its inbox, as
+well as events authored by the reader's own session. A Legion controller's renderer skips none of
+them. It does not skip on `notify`,
 which answers whether to wake the owner's route and is false for every event an agent wrote: a
 session that subscribed to an issue's topic subscribed for exactly that activity. A frame with no
 `quiet` was published before Dispatch stated it and is judged by `notify`, so a frame from the 72
@@ -1700,9 +1702,7 @@ get a trade out for minutes, such as one whose name lookups stall. While the tok
 the loop's waits are at most half of what is left of it, and at least a second, unless a 503's
 `Retry-After` asks for longer, which wins: read from the moment a failed trade ends, the next trade
 lands in time where the wait the loop takes, such a `Retry-After` included, and a trade the broker
-answers both fit in what the token has left. The client opens each trade's
-connections, the broker's and a person's sign-in issuer's, 20 s ahead of it (`WARM_LEAD_MS`), at
-once for a renewal nearer than that, so the trade finds the names looked up. A trade not answered
+answers both fit in what the token has left. A trade not answered
 within its 30 s is named by how far it got: still reading the identity, its request's body not yet
 read by this machine's runtime, that body read with no response headers back, or answered and still
 being read. So with the broker's default, a long-lived
