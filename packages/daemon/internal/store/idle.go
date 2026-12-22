@@ -90,9 +90,15 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 // runNotice). A claim that runs or is launching holds the pod, since its session is in this pod or
 // coming to it.
 //
+// A notice that no path can read the pod (record.WorkspaceNoReaderNotice) waits for no role of
+// the pod: it tells the tree's architect what only a person's confirmation answers, and the notice
+// core holds its row until Envoy's receipt, up to its bound, so a pod it held could not go when
+// the person confirms.
+//
 // Both reads take this one rule, so the rule that holds a pod and the rule that cancels its
 // release never disagree.
 var idleWaitingRow = builtSQL(`kind = any($2) and not (kind = 'supervise' and coalesce(payload->>'news', '') = 'true')
+	and not (kind = 'notice' and coalesce(payload->>'kind', '') = 'workspace-no-reader')
 	and not (` + slotWaitingStart + `)
 	and not (` + heldMessageForNoClaimThisPodAnswers + `) and not ` + pods.StartWaitsForPodSQL("outbox"))
 
