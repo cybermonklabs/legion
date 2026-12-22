@@ -95,7 +95,13 @@ def attestedByX : Attestation :=
     verdict := VerdictPass }
 
 /-- The read of `head-c` that found `a@head-a`, and `a`'s attestation by `x` added since. -/
-def attestationAdded : State := { withC holding PullRequestOpen with evidence := [attestedByX] }
+def attestationAdded : State :=
+  let s := withC holding PullRequestOpen
+  let x : Task :=
+    { (default : Task) with
+      id := "x", state := TaskDone, needs := ["a"], attestationTargets := some ["a"],
+      line := [{ (default : LineStep) with phase := Testing, role := Tester, attests := true }] }
+  { s with tasks := s.tasks ++ [x], evidence := [attestedByX] }
 
 def attestationAddedOut : State × List Effect := step attestationAdded (NewSettle 100)
 
@@ -169,7 +175,8 @@ pull request open, with no read of its head. -/
 def gateAttester : Task :=
   { (default : Task) with
     id := "m", line := [gateTestStep, mergeStep], «at» := 1, state := TaskRunning, wait := WaitAttestation,
-    needs := ["a"], passedHead := "head-m", joinedHead := "head-m", joinedInputs := carried,
+    needs := ["a"], attestationTargets := some ["a"], passedHead := "head-m", joinedHead := "head-m",
+    joinedInputs := carried,
     pullState := PullRequestOpen, pullHead := "head-m" }
 
 /-- `a` done and `m` at its gate, in a generation that holds no run of `m`. -/
@@ -200,7 +207,8 @@ theorem gate_attester_run_waits :
 /-- `n` implements nothing (a tester), is done, and needs `i`. -/
 def nTask : Task :=
   { (default : Task) with
-    id := "n", line := [gateTestStep], «at» := 1, state := TaskDone, needs := ["i"], passedHead := "head-n" }
+    id := "n", line := [gateTestStep], «at» := 1, state := TaskDone, needs := ["i"],
+    attestationTargets := some ["i"], passedHead := "head-n" }
 
 /-- `i` implements, in `state`. -/
 def iTask (state : TaskState) : Task :=

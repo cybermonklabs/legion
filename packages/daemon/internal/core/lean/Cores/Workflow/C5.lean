@@ -1548,8 +1548,8 @@ theorem Ok.tellLateReview {st : Stepping} {ti : Nat} {entry : Int64} {c : Handof
   ok_unfold [Workflow.tellLateReview]
   repeat' ok_step
 
-theorem Ok.mergerCompleted {st : Stepping} {r : Report} {entry : Run} (h : Ok s e A st) :
-    Ok s e A (mergerCompleted st r entry) := by
+theorem Ok.mergerCompleted {st : Stepping} {T : Task} {r : Report} {entry : Run} (h : Ok s e A st) :
+    Ok s e A (mergerCompleted st T r entry) := by
   ok_unfold [Workflow.mergerCompleted]
   repeat' ok_step
 
@@ -3223,7 +3223,7 @@ theorem Pre.ok {t : Core.Time} {st : Stepping} (hT : Taken s e.report) (he : e.k
   induction h with
   | base row h => subst h; exact ok_takenWith hT he
   | keep _ _ _ ih => exact Ok.keepAttestations ih
-  | merger _ _ ih => exact Ok.mergerCompleted (ok_update ih ih.lines)
+  | merger _ _ _ ih => exact Ok.mergerCompleted ih
   | plain f hq _ ih => exact ok_emit ih hq
   | rows _ _ ih => exact ok_update ih ih.lines
   | lateReview _ _ _ _ _ ih => exact Ok.tellLateReview ih

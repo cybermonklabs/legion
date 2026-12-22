@@ -503,7 +503,8 @@ theorem owe_eq (st : Stepping) (kind : EffectKind) (o : Owe) :
       { s := { st.s with
           lastEffect := st.s.lastEffect + 1 + 1,
           owed := st.s.owed ++ [{ effect := st.s.lastEffect + 1, claim := o.claim, task := o.task,
-                                  place := o.place, role := o.role, entry := o.entry }] },
+                                  place := o.place, role := o.role, entry := o.entry,
+                                  auxiliary := o.auxiliaryRead.isSome }] },
         effects := st.effects ++ owedEffects st.s kind (st.s.lastEffect + 1) o, «at» := st.«at» } := by
   simp [owe, emit, owedEffects]
 
@@ -728,7 +729,7 @@ theorem RefusedLater.bools {s : State} {r : Report} (h : ¬ RefusedLater s r) :
 
 /-- `o` is the owed task of `r`'s run: the task, place, role and entry of the run `r` reports for. -/
 def runMatch (s : State) (r : Report) (o : Owed) : Bool :=
-  o.task == (Case.entry s r).task && o.place == (Case.entry s r).place && o.role == r.role &&
+  !o.auxiliary && o.task == (Case.entry s r).task && o.place == (Case.entry s r).place && o.role == r.role &&
     o.entry == (Case.entry s r).entry
 
 /-- The step once rule 17 took `r` with the completed row `row`: the key spent, the row written, `movedAt`
@@ -748,8 +749,8 @@ inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | base {st : Stepping} (row : Row) : st = takenWith s t r row → Reach s t r st
   | keep {st : Stepping} (ti : Nat) (kept : List Attestation) : Reach s t r st →
       Reach s t r (keepAttestations st ti r kept)
-  | merger {st : Stepping} (entry : Run) : Reach s t r st →
-      Reach s t r (mergerCompleted { st with s.mergerOwed := false } r entry)
+  | merger {st : Stepping} (T : Task) (entry : Run) : Reach s t r st →
+      Reach s t r (mergerCompleted st T r entry)
   | plain {st : Stepping} (f : Effect) : Quiet f → Reach s t r st → Reach s t r (emit st f).2
   | rows {st : Stepping} (rows : List Row) : Reach s t r st → Reach s t r { st with s.rows := rows }
   | moveOn {st : Stepping} (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) : Reach s t r st →

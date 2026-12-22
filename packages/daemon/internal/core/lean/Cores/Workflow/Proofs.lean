@@ -293,8 +293,8 @@ def takenSt (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.run d
   st := spend st r
   st := { st with s.rows := putRow st.s.rows (completedRow s «at» r) }
   st := { st with s.movedAt := «at» }
-  st := closeOwed st (fun o => o.task == (Case.entry s r).task && o.place == (Case.entry s r).place &&
-    o.role == r.role && o.entry == (Case.entry s r).entry) Core.Advanced
+  st := closeOwed st (fun o => !o.auxiliary && o.task == (Case.entry s r).task &&
+    o.place == (Case.entry s r).place && o.role == r.role && o.entry == (Case.entry s r).entry) Core.Advanced
   if Case.current s r && s.attests then
     st := keepAttestations st (Case.index s r) r (keptOf s r)
   return st
@@ -309,9 +309,8 @@ def afterTaken (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.ru
   let entry := Case.entry s r
   let mut st := takenSt s «at» r
   if !Case.current s r then
-    if r.role == Merger && stands == Verifying && s.mergerOwed then
-      st := { st with s.mergerOwed := false }
-      st := mergerCompleted st r entry
+    if r.role == Merger && (stands == Verifying || stands == Done) && owesMerger s t.id then
+      st := mergerCompleted st t r entry
     if row.record != "" then
       st := (emit st { (default : Effect) with
         kind := EffectReportStep
@@ -4462,8 +4461,10 @@ theorem takenSt_left (hc : Case.current s r = false) : takenSt s t r = taken0 s 
 
 theorem afterTaken_left (hc : Case.current s r = false) :
     afterTaken s t r =
-      let st := if (r.role == Merger && Case.stands s r == Verifying && s.mergerOwed) = true then
-        mergerCompleted { takenSt s t r with s.mergerOwed := false } r (Case.entry s r) else takenSt s t r
+      let T := Case.task s r
+      let stands := Case.stands s r
+      let st := if (r.role == Merger && (stands == Verifying || stands == Done) && owesMerger s T.id) = true then
+        mergerCompleted (takenSt s t r) T r (Case.entry s r) else takenSt s t r
       if ((completedRow s t r).record != "") = true then (emit st (reportStepEffect s t r)).2 else st := by
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, afterTaken,
     reportStepEffect]
@@ -7365,8 +7366,8 @@ theorem Al.waitAttestation {st : Stepping} {ti : Nat} (h : Al L st) : Al L (wait
   ok_unfold [Workflow.waitAttestation]
   repeat' al_step
 
-theorem Al.mergerCompleted {st : Stepping} {r : Report} {entry : Run} (h : Al L st) :
-    Al L (mergerCompleted st r entry) := by
+theorem Al.mergerCompleted {st : Stepping} {T : Task} {r : Report} {entry : Run} (h : Al L st) :
+    Al L (mergerCompleted st T r entry) := by
   ok_unfold [Workflow.mergerCompleted]
   repeat' al_step
 
@@ -7555,7 +7556,7 @@ theorem Reach.al {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   induction h with
   | base row h => subst h; exact al_takenWith
   | keep _ _ _ ih => exact Al.keepAttestations ih
-  | merger _ _ ih => exact Al.mergerCompleted ih
+  | merger _ _ _ ih => exact Al.mergerCompleted ih
   | plain f _ _ ih => exact al_emit ih
   | rows _ _ ih => exact ih
   | moveOn _ _ _ _ _ ih => exact Al.moveOn ih
