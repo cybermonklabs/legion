@@ -5,6 +5,7 @@ import Engine.TimerWitness
 import Engine.RulesV3
 import Engine.RulesV4
 import Engine.ChargedProgress
+import Engine.Recovery
 
 #print axioms Engine.singleOwnership
 #print axioms Engine.progressFalse
@@ -40,3 +41,6 @@ import Engine.ChargedProgress
 #print axioms Engine.Charged.replayAndRefusalControls
 #print axioms Engine.Charged.refusedCloseCounterControl
 #print axioms Engine.Charged.unchargedResetControl
+#print axioms Engine.Charged.emptyEndPreservesDeadline
+#print axioms Engine.Charged.architectRecoveryControls
+#print axioms Engine.Charged.droppingDeadlineWithSessionFailsP1

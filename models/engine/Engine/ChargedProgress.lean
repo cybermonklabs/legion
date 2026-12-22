@@ -52,8 +52,8 @@ theorem observationPreservesCharging (w : Window) (epoch : Nat) (event : Activit
 
 theorem replayAndRefusalControls :
     let w := ({} : Window).observe 0 (.answer 0 (.refused .checksNotHolding))
-    w.charged.length = 1 ∧ (w.observe 0 (.answer 0 .committed)).charged.length = 1 ∧
-    (w.observe 0 (.answer 0 .committed)).quietAge = 1 ∧
+    w.charged.length = 1 ∧ (w.observe 0 (.answer 0 (.refused .checksNotHolding))).charged.length = 1 ∧
+    (w.observe 0 (.answer 0 (.refused .checksNotHolding))).quietAge = 1 ∧
     (w.observe 0 (.answer 1 (.refused .checksNotHolding))).charged.length = 2 ∧
     (w.observe 1 (.sessionStart 1)).charged.length = 1 ∧ w.personAnswered.charged = [] :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
@@ -63,7 +63,12 @@ theorem replayAndRefusalControls :
     `Resolved` is P1's `done`, an open Dispatch ask, or a recorded person/controller stop. -/
 structure Monitor where
   window : Nat → Window
-  resolved : Nat → Prop
+  status : Nat → IssueStatus
+  openToldAsk : Nat → Bool
+  recordedStop : Nat → Bool
+
+def Monitor.resolved (m : Monitor) (n : Nat) : Prop :=
+  m.status n = .done ∨ m.openToldAsk n = true ∨ m.recordedStop n = true
 
 def P1 (m : Monitor) : Prop := ∃ n, m.resolved n
 
@@ -153,17 +158,21 @@ theorem p1ForObservedWindow (m : Monitor) (budget deadline : Nat)
 /-- Control: a reset that is not charged can repeat forever without either
     threshold becoming due. `uncharged` stands for misclassified accepted waits
     or outcome reports, not output that the real clock ignores. -/
-private def uncharged : Monitor := ⟨fun _ => {}, fun _ => False⟩
+private def uncharged : Monitor := ⟨fun _ => {}, fun _ => .in_progress, fun _ => false, fun _ => false⟩
+
+private theorem unchargedNeverResolves (t : Nat) : ¬ uncharged.resolved t := by
+  intro h
+  rcases h with done | ask | stop <;> contradiction
 
 theorem unchargedResetControl : ¬ Charging uncharged ∧
     (∀ t, ¬ Due uncharged 1 1 t) ∧ ¬ P1 uncharged := by
   refine ⟨?_, ?_, ?_⟩
   · intro charges
-    exact (by decide : ¬ 0 = 1) ((charges 0 (fun _ _ h => h)).2 rfl)
+    exact (by decide : ¬ 0 = 1) ((charges 0 (fun k _ => unchargedNeverResolves k)).2 rfl)
   · intro t due
     rcases due with low | low <;> exact (by decide : ¬ 1 ≤ 0) low
   · rintro ⟨_, impossible⟩
-    exact impossible
+    exact unchargedNeverResolves _ impossible
 
 /-- A failed close check makes every matching close request refuse, even though
     the receiver is available. Fresh ids grow the amended counter but not a

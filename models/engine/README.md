@@ -1,6 +1,6 @@
 # Legion engine model
 
-This standalone Lean 4 project models the no-steps variant (A2) of the [engine design draft](dispatch://INFRA-3570/artifact/engine-design-draft-md@v2). It proves properties of the model, not the running daemon. It has no workflow steps or cursor, commits, branches, heads, continuous integration, or daemon-owned issue tree. The model does not check A1 or the mechanism that produces check outcomes.
+This standalone Lean 4 project models the no-steps engine (A2). It preserves the [draft v2](dispatch://INFRA-3570/artifact/engine-design-draft-md@v2) transition model and adds checks for later [epoch, admission and timer decisions](dispatch://INFRA-3570/artifact/engine-design-draft-md@v3), the [draft v4 design](dispatch://INFRA-3570/artifact/engine-design-draft-md), and the accepted charging amendment. It proves properties of these models, not the running daemon. There are no workflow steps or cursor, commits, branches, heads, continuous integration, or daemon-owned issue tree.
 
 Build with `cd models/engine && lake build`. Lean and Lake come from `lean-toolchain`; the project has no Mathlib dependency, Bazel target, or GitHub Actions job. To run off-box, use `KUBECONFIG=<build-manager-config> bash models/engine/build-job.sh HEAD` from the repository root. The launcher submits the exact committed model tree to the `builds` namespace, checks the manager's server dry run, and prints the Job name. The Job uses a pinned worker image and verifies the Lean release archive. Its log names the revision and the axioms used by the theorems.
 
@@ -47,6 +47,20 @@ From the [protocol inventory](dispatch://INFRA-3570/artifact/protocol-inventory-
 | Parent waits on an open child | This can still prevent a worker request (`openChildCanHoldParent`). The architect, not the daemon, holds the child wait. A deadline and a required action when it expires would be a separate obligation. |
 
 The five duplicated facts are represented without duplicating authority: Dispatch status vs. reader observations; Dispatch parent links vs. the architect's child wait; Dispatch document version vs. the architect's plan and worker reports; version approval vs. the architect's work permission; and daemon holder vs. daemon liveness, with reports kept by agents. A2 has no task cursor.
+
+## Later decisions
+
+`RulesV3` checks the old-epoch admission and session controls, the committed grant before the first turn, stable work IDs after a replay, and slot release on wait. Woken sessions take precedence; an already-answered ask satisfies a newly declared wait. These are checks of individual boundary rules, not a refinement proof of the full protocol.
+
+`TimerWitness` checks the earlier lifecycle-clock design with one notice per stall: start with issue 0 `in_progress`, architect 0 running and worker 1 running. The worker reports; two ticks pass; the daemon sends `stalled(1, 0, 0)`; architect 0 answers `keepRunning`. Then each cycle is a tick, worker output, and an architect `stillWorking` report. The architect responds promptly and its old clock never expires. The worker has no new lifecycle event but already received its one notice. No `done` or person ask happens. The same worker is used for the notice-on, notice-off and output-clock controls.
+
+`RulesV4` checks bounded extensions and separate per-obligation deadlines. It also checks `in_progress → testing → in_progress` forever with no backward-move threshold, and a sequence of fresh work requests that each receive a committed answer, start a worker, receive a real report and end that worker, without changing issue status.
+
+`ChargedProgress` proves P1: a started issue reaches `done`, gets an open Dispatch ask telling a person what is owed, or records an authorized stop. The issue counter charges new answered request IDs (commits or refusals), accepted waits, outcome reports and session starts in the current run epoch. Output, `stillWorking`, replay and stale epochs neither charge nor reset the quiet clock. A person answer resets the window only after an ask already met P1. The failed-close control shows a fresh refusal counts even though the status does not change.
+
+`p1ForObservedWindow` has two premises. `ObservedBeforeResolution` applies the concrete counter at each logical time tick, with no uncharged clock reset. `DueEscalationDelivered` is the service obligation: the daemon and Dispatch deliver a told-person ask when the count or final quiet deadline comes due, unless done or an authorized stop already resolves the issue. This is not implied by agent fairness. An unbounded count reaches the threshold. A bounded count eventually stops growing, so the quiet deadline expires. Neither branch assumes that an architect eventually finishes.
+
+`Recovery` checks the last rule at an empty architect end. The issue keeps its deadline while no session runs. An active issue with no current architect and no person wait can launch a replacement; an empty end spends one restart, and exhaustion owes a Dispatch ask. The control that loses the issue deadline with the session never reaches the quiet threshold.
 
 ## Original v0 counterexample
 
