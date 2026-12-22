@@ -1819,14 +1819,16 @@ theorem settlePass_verifying (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodu
     all_goals first
       | with_reducible exact ⟨hxI.skip, hxj⟩
       | with_reducible exact ⟨rejoin_step hxI (fun _ _ _ _ => hS n), (hrej _).trans hxj⟩
+      | with_reducible exact ⟨move_step hxI hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _),
+          (hmove _ _ _).trans hxj⟩
       | (rename_i hg
-         have hp := review_of_guard hg
+         have hp : (stepAt ((finishAttested st).s.tasks.getD n default)
+             ((finishAttested st).s.tasks.getD n default).«at»).1.phase = Reviewing := by
+           with_reducible exact review_of_guard hg
          have hpx : (stepAt (x.s.tasks.getD n default) (x.s.tasks.getD n default).«at»).1.phase = Reviewing :=
            by rw [hxn]; exact hp
          with_reducible exact ⟨reenter_step hxI hS hxl hxN hr hw hp,
            (key _ _ n (reenter_frame x n hxl hxN hpx).1 hxv (fun he => absurd he hnj)).trans hxj⟩)
-      | with_reducible exact ⟨move_step hxI hS hxl hxN hr hw _ _ _ (endingOf_task _ _ _ _ _),
-          (hmove _ _ _).trans hxj⟩
 
 /-- No pass of the settle, nor the settle, writes a verifying task: each pass keeps it (`settlePass_verifying`). -/
 theorem settleAttestations_verifying (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) {j : Nat}
