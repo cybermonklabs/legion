@@ -88,6 +88,14 @@ go_control_test(
 
 # keep
 go_control_test(
+    name = "control_simulation_driver_sends_before_start",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":driver",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/driver-sends-before-start.patch",
+)
+
+# keep
+go_control_test(
     name = "control_simulation_rerun_in_doubt",
     driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
     library = ":driver",

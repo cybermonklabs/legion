@@ -14,10 +14,10 @@ module bounds {
   pure val MAX_CRASHES = 2
 }
 
-// The module the scripted runs and TestSimulation's replay read: the protocol, with the session's
-// ordered log and its tool starts kept as history no guard reads. Each action runs protocol's
-// action of its name and appends what that action commits, so a trace names the log's actions and
-// holds the log, and Agrees can check that the summary is the log's fold.
+// The scripted runs and extension replay read this module. It keeps the ordered log and tool
+// starts beside the protocol summary. The sampled core replay uses agentsessionCoreReplay.
+// Actions append the events that the protocol commits, so Agrees can compare the summary
+// with a fold over the log.
 module agentsession {
   import bounds.*
   import protocol(DRIVERS = DRIVERS, CALLS = CALLS, DELIVERIES = DELIVERIES, MAX_SENDS = MAX_SENDS, MAX_EPOCH = MAX_EPOCH, MAX_CRASHES = MAX_CRASHES) as P from "./protocol"

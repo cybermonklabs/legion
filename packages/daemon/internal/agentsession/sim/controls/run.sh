@@ -19,6 +19,8 @@ rerun-in-doubt) run='^TestSimulation$/^saved$/^lost-record$' want='NoSecondStart
 result-after-cancel) run='^TestSimulation$/^saved$/^cancel-running$' want='CancelEndsTurn:' ;;
 resend-mcp-call) run='^TestSimulation$/^extensions$/^driver_recovery$' want='NoMCPResend: server received 2 calls' ;;
 resend-mcp-call-executor) run='^TestSimulation$/^extensions$/^executor_restart$' want='NoMCPResend: the executor holds a new record of the call after recovery' ;;
+driver-sends-before-start) run='^TestSimulation$/^extensions$/^hook_recovery$' want="NoSendWithoutStarted: server received 1 calls before the replacement's fenced write" ;;
+executor-sends-before-start) run='^TestSimulation$/^extensions$/^executor_cancel$' want='NoSendWithoutStarted: the executor issued 1 requests before its fenced tool_started' ;;
 *)
   echo "control $control: no such control" >&2
   exit 2

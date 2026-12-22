@@ -65,6 +65,14 @@ go_test(
 # to a copy of this package and the copy compiled (bazel/controls.bzl).
 # keep
 go_control_test(
+    name = "control_simulation_executor_sends_before_start",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":executor",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/executor-sends-before-start.patch",
+)
+
+# keep
+go_control_test(
     name = "control_simulation_start_without_fenced_write",
     driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
     library = ":executor",

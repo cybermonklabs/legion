@@ -156,6 +156,48 @@ func (l extensionDriverLog) Write(ctx context.Context, sid uuid.UUID, epoch int6
 	return l.Log.Write(ctx, sid, epoch, events...)
 }
 
+// Resolve each command against the current executor. A restart drops the transport, not the
+// executor's registration, so an in-flight command should get errNoExecutor, not ErrNoExecutor.
+type extensionExecutor struct{ m *machine }
+
+func (a extensionExecutor) Run(ctx context.Context, r executor.Run) error {
+	return a.m.serve(func(e *executor.Executor) error { return e.Run(ctx, r) })
+}
+
+func (a extensionExecutor) Kill(ctx context.Context, r executor.Kill) error {
+	return a.m.serve(func(e *executor.Executor) error { return e.Kill(ctx, r) })
+}
+
+func (a extensionExecutor) Reconcile(ctx context.Context, r executor.Reconcile) (result executor.Reconciliation, err error) {
+	err = a.m.serve(func(e *executor.Executor) error { result, err = e.Reconcile(ctx, r); return err })
+	return result, err
+}
+
+func (a extensionExecutor) ListTools(ctx context.Context, r executor.ListTools) (result []mcpclient.ServerTools, err error) {
+	err = a.m.serve(func(e *executor.Executor) error { result, err = e.ListTools(ctx, r); return err })
+	return result, err
+}
+
+func (a extensionExecutor) RunHook(ctx context.Context, r executor.RunHook) (result hooks.Output, err error) {
+	err = a.m.serve(func(e *executor.Executor) error { result, err = e.RunHook(ctx, r); return err })
+	return result, err
+}
+
+func TestExtensionExecutorUnavailable(t *testing.T) {
+	a := extensionExecutor{&machine{}}
+	_, reconcile := a.Reconcile(t.Context(), executor.Reconcile{})
+	_, list := a.ListTools(t.Context(), executor.ListTools{})
+	_, hook := a.RunHook(t.Context(), executor.RunHook{})
+	for command, err := range map[string]error{
+		"Run": a.Run(t.Context(), executor.Run{}), "Kill": a.Kill(t.Context(), executor.Kill{}),
+		"Reconcile": reconcile, "ListTools": list, "RunHook": hook,
+	} {
+		if !errors.Is(err, errNoExecutor) || errors.Is(err, sessionlog.ErrNoExecutor) {
+			t.Errorf("%s: got %v; want a transport failure, not a missing registration", command, err)
+		}
+	}
+}
+
 const simMCPServer = "sim-mcp-server"
 
 func runSimMCPServer(path string) error {
@@ -205,6 +247,10 @@ func replayMCP(t *testing.T, db *database, want [][]entry, scenario string) {
 	t.Cleanup(func() { exGate.letAll(errCrash) })
 	front := newFront(t, &gatewayLog{Log: db.log, gate: newGate(), hold: func(string) bool { return false }}, "sim-executor", m.work)
 	sid := front.newSession(m.work)
+	// Cleanups run after the driver stops, so a late, unexpected turn end cannot escape.
+	if scenario != "executor_cancel" {
+		t.Cleanup(func() { assertExtensionTurnEnd(t, db, sid, want[len(want)-1]) })
+	}
 	cfg := bundle.Config{MCPServers: map[string]any{"sim": spec}}
 	var hooksRun atomic.Int32
 	hookReached, allowHook := make(chan struct{}, 1), make(chan struct{})
@@ -259,12 +305,7 @@ func replayMCP(t *testing.T, db *database, want [][]entry, scenario string) {
 		d, err := driver.New(driver.Config{
 			Log:   extensionDriverLog{Log: db.log, gate: driverGate, sid: sid, retainLease: hookRecovery && owner == "d1"},
 			Owner: owner, Model: model, Extensions: cfg, Renew: time.Hour / 4, Stop: time.Hour / 2,
-			Executor: func(context.Context, string) (executor.Commander, error) {
-				if ex := m.current(); ex != nil {
-					return ex, nil
-				}
-				return nil, sessionlog.ErrNoExecutor
-			},
+			Executor: func(context.Context, string) (executor.Commander, error) { return extensionExecutor{m}, nil },
 			Agents: func(string) (agentdef.Definition, error) {
 				return agentdef.Parse([]byte("---\nname: sim\nmodel: [fake/m1]\n---\nUse the tool.\n"))
 			},
@@ -321,9 +362,7 @@ func replayMCP(t *testing.T, db *database, want [][]entry, scenario string) {
 			t.Fatal(err)
 		}
 		assertExtensionPrefix(t, db, sid, want, "tool_started")
-		if count := countMCPCalls(t, record); count != 0 {
-			t.Fatalf("NoSendWithoutStarted: the executor issued %d requests before its fenced tool_started", count)
-		}
+		assertNoEarlyMCP(t, record, "the executor issued %d requests before its fenced tool_started")
 		exGate.let("started/"+call, nil)
 	}
 	if !executorSide {
@@ -335,9 +374,7 @@ func replayMCP(t *testing.T, db *database, want [][]entry, scenario string) {
 			at = "hook_ran"
 		}
 		assertExtensionPrefix(t, db, sid, want, at)
-		if count := countMCPCalls(t, record); count != 0 {
-			t.Fatalf("NoSendWithoutStarted: server received %d calls before the fenced write", count)
-		}
+		assertNoEarlyMCP(t, record, "server received %d calls before the fenced write")
 		if hookRecovery {
 			stopFirst()
 			firstAlive = false
@@ -350,9 +387,7 @@ func replayMCP(t *testing.T, db *database, want [][]entry, scenario string) {
 				t.Fatal(err)
 			}
 			assertExtensionPrefix(t, db, sid, want, "hook_ran")
-			if count := countMCPCalls(t, record); count != 0 {
-				t.Fatalf("NoSendWithoutStarted: server received %d calls before the replacement's fenced write", count)
-			}
+			assertNoEarlyMCP(t, record, "server received %d calls before the replacement's fenced write")
 		}
 		driverGate.let("driverStart", nil)
 	}
@@ -435,9 +470,6 @@ func replayMCP(t *testing.T, db *database, want [][]entry, scenario string) {
 		}
 	}
 	assertExtensionPrefix(t, db, sid, want, "tool_result")
-	if scenario == "executor_cancel" {
-		assertExtensionTurnEnd(t, db, sid, want[len(want)-1])
-	}
 	if executorSide && scenario != "executor_restart" {
 		if !hasRecord() {
 			t.Fatal("the executor removed its record before committing may_have_run")
@@ -446,6 +478,9 @@ func replayMCP(t *testing.T, db *database, want [][]entry, scenario string) {
 		if err := within("the executor to forget its terminal record", func() bool { return !hasRecord() }); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if scenario == "executor_cancel" {
+		assertExtensionTurnEnd(t, db, sid, want[len(want)-1])
 	}
 	// A resent Run registers its record before returning, even if the server has not read the
 	// request yet. The recovering driver has already committed its result at this point.
@@ -457,6 +492,29 @@ func replayMCP(t *testing.T, db *database, want [][]entry, scenario string) {
 	}
 	if (crash || hookRecovery) && hooksRun.Load() != 1 {
 		t.Fatalf("hook ran %d times, want one", hooksRun.Load())
+	}
+}
+
+// Keep the start gate closed while observing the server. A send launched by a goroutine can
+// arrive after the initial read, before the fixture releases that gate.
+func assertNoEarlyMCP(t *testing.T, path, failure string) {
+	t.Helper()
+	deadline := time.NewTimer(500 * time.Millisecond)
+	defer deadline.Stop()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if count := countMCPCalls(t, path); count != 0 {
+			t.Fatalf("NoSendWithoutStarted: "+failure, count)
+		}
+		select {
+		case <-deadline.C:
+			if count := countMCPCalls(t, path); count != 0 {
+				t.Fatalf("NoSendWithoutStarted: "+failure, count)
+			}
+			return
+		case <-ticker.C:
+		}
 	}
 }
 
@@ -532,19 +590,18 @@ func assertExtensionPrefix(t *testing.T, db *database, sid uuid.UUID, states [][
 
 func assertExtensionTurnEnd(t *testing.T, db *database, sid uuid.UUID, want []entry) {
 	t.Helper()
-	i := slices.IndexFunc(want, func(e entry) bool { return e.Kind == string(event.KindTurnEnded) })
-	if i < 0 {
-		t.Fatal("the model's cancelled turn did not end")
-	}
+	expectEnd := slices.ContainsFunc(want, func(e entry) bool { return e.Kind == string(event.KindTurnEnded) })
 	var got []entry
-	if err := within("the cancelled turn to end", func() bool {
-		events, err := db.events(t.Context(), sid)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), stepBound)
+	defer cancel()
+	read := func() bool {
+		events, err := db.events(ctx, sid)
 		if err != nil {
 			t.Fatal(err)
 		}
 		got = got[:0]
 		for _, ev := range events {
-			if ev.Kind != event.KindTurnEnded {
+			if ev.Kind != event.KindTurnEnded && ev.Kind != event.KindToolResult {
 				continue
 			}
 			e, err := project(ev)
@@ -552,13 +609,62 @@ func assertExtensionTurnEnd(t *testing.T, db *database, sid uuid.UUID, want []en
 				t.Fatal(err)
 			}
 			e.Turn = 0
+			e.Call = strings.TrimPrefix(e.Call, "t1s1_")
 			got = append(got, e)
 		}
-		return len(got) != 0
-	}); err != nil {
+		return slices.ContainsFunc(got, func(e entry) bool { return e.Kind == string(event.KindTurnEnded) })
+	}
+	if expectEnd {
+		if err := within("the cancelled turn to end", read); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		read()
+	}
+	if err := checkExtensionTurnEnd(got, want); err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || got[0] != want[i] {
-		t.Fatalf("model turn end: got %v, want %v", got, want[i])
+}
+
+func checkExtensionTurnEnd(got, want []entry) error {
+	isEnd := func(e entry) bool { return e.Kind == string(event.KindTurnEnded) }
+	wantEnd, gotEnd := slices.IndexFunc(want, isEnd), slices.IndexFunc(got, isEnd)
+	if wantEnd < 0 && gotEnd < 0 {
+		return nil
+	}
+	if wantEnd < 0 {
+		return fmt.Errorf("unexpected turn_ended: %v", got[gotEnd])
+	}
+	if gotEnd < 0 || got[gotEnd] != want[wantEnd] || slices.ContainsFunc(got[gotEnd+1:], isEnd) {
+		return fmt.Errorf("model turn end: got %v, want one %v", got, want[wantEnd])
+	}
+	for _, wantResult := range want {
+		if wantResult.Kind == string(event.KindToolResult) && wantResult.Author == string(event.AuthorExecutor) &&
+			!slices.Contains(got[:gotEnd], wantResult) {
+			return fmt.Errorf("turn_ended precedes the executor's result: %v", got)
+		}
+	}
+	return nil
+}
+
+func TestExtensionTurnEndOrdering(t *testing.T) {
+	result := entry{Kind: "tool_result", Call: "c1", Author: "executor", Status: "may_have_run", Epoch: 1}
+	end := entry{Kind: "turn_ended", Author: "driver", Status: "cancelled", Epoch: 1}
+	model := []entry{end, result}
+	for _, c := range []struct {
+		name      string
+		got, want []entry
+		fail      bool
+	}{
+		{"cancel drains result", []entry{result, end}, model, false},
+		{"early end", []entry{end, result}, model, true},
+		{"unexpected end", []entry{result, end}, []entry{result}, true},
+		{"no end", []entry{result}, []entry{result}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if err := checkExtensionTurnEnd(c.got, c.want); (err != nil) != c.fail {
+				t.Fatalf("want failure=%v, got %v", c.fail, err)
+			}
+		})
 	}
 }
