@@ -2240,6 +2240,11 @@
             "DISPATCH_APP_PEM_B64": "<set>"
           },
           "use": "read"
+        },
+        {
+          "process": "reach-back",
+          "settings": {},
+          "use": "read"
         }
       ]
     },
@@ -2567,6 +2572,11 @@
             "DISPATCH_APP_PEM_B64": "<set>"
           },
           "use": "read"
+        },
+        {
+          "process": "reach-back",
+          "settings": {},
+          "use": "read"
         }
       ]
     },
@@ -2728,6 +2738,11 @@
             "DISPATCH_APP_CLIENT_ID": "<set>",
             "DISPATCH_APP_PEM_B64": "<set>"
           },
+          "use": "read"
+        },
+        {
+          "process": "reach-back",
+          "settings": {},
           "use": "read"
         }
       ]
