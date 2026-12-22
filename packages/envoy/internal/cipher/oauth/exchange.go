@@ -1247,9 +1247,8 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	} else {
 		delete(session.Extra, ClaimPersonPod)
 	}
-	// Only a pod's write token carries the Sandbox evidence: a read-narrowed token writes nothing a
-	// reader would hold to the pod's recorded session.
-	if claims.PersonPod && !read && claims.SandboxUID != "" {
+	// Dispatch checks that a pod owns the moved session on reads as well as writes.
+	if claims.PersonPod && claims.SandboxUID != "" {
 		session.Extra[claimSandboxUID] = claims.SandboxUID
 	} else {
 		delete(session.Extra, claimSandboxUID)

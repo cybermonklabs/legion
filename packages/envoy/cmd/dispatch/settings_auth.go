@@ -57,9 +57,11 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "Whitespace-separated entries, written as `DISPATCH_PROJECT_REPOSITORY_READERS` entries are, naming the " +
 				"verified service-account tokens that may consume a session move at `POST /api/v2/session-moves/consume`: " +
 				"the session watch, which records a moving box session's own id on the Sandbox its move staged. Every " +
-				"other caller with a credential is refused `403 SESSION_MOVE_CONSUMER_REQUIRED` there; unset, every caller " +
-				"is. While it lists any entry, a listed entry's token is accepted on that route alone and is `401 " +
-				"UNAUTHORIZED` on every other, as `DISPATCH_PROJECT_REPOSITORY_READERS` holds its entries to its own route."},
+				"other caller with a credential is refused `403 SESSION_MOVE_CONSUMER_REQUIRED` there. With an empty list, " +
+				"Dispatch refuses both reservations and consumes. Keep the list empty until every Envoy listener that writes " +
+				"known-session records runs this build. The source session must register through an upgraded listener before " +
+				"reserving a move. A listed entry's token is accepted on the consume route alone and is `401 UNAUTHORIZED` " +
+				"on every other, as `DISPATCH_PROJECT_REPOSITORY_READERS` holds its entries to its own route."},
 		{Name: "DISPATCH_AGENT_SECRETS_URL", Required: "no",
 			Description: "Base URL of the secrets broker's API, an absolute http(s) URL with no path; set, the credential-request pages are on. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
 		{Name: "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", Required: "when `DISPATCH_AGENT_SECRETS_URL` is set",

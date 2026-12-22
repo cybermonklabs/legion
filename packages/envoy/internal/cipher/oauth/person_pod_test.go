@@ -157,7 +157,7 @@ func TestPersonPodExchangeAttestsOnlyTheReviewedSandbox(t *testing.T) {
 		{name: "subagent session", change: func(_, _, _ object, _ map[string]string, form url.Values) {
 			form.Set(oauthwire.FormSession, "subagent-session")
 		}},
-		{name: "read-only token", change: func(_, _, _ object, _ map[string]string, form url.Values) {
+		{name: "read-only token", wantUID: sandboxUID, change: func(_, _, _ object, _ map[string]string, form url.Values) {
 			form.Set("scope", oauthwire.ScopeRead)
 		}},
 		{name: "Sandbox missing", sandboxHTTP: http.StatusNotFound},

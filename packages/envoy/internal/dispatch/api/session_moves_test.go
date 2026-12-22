@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -75,6 +76,29 @@ func TestOnlyTheListedWatchOfItsOwnClusterConsumesASessionMove(t *testing.T) {
 	if got := decodeBody[sessionMoveConsumed](t, taken); got.SessionID != session {
 		t.Fatalf("consumed = %+v, want the session %s", got, session)
 	}
+}
+
+func TestSessionMoveReservationRequiresConfiguredConsumers(t *testing.T) {
+	t.Parallel()
+	caller := newBrokerCaller(t)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+brokerTestSession {
+			http.NotFound(w, r)
+			return
+		}
+		WriteJSON(w, http.StatusOK, map[string]string{
+			"session_id": brokerTestSession, "state": "live", "key_thumbprint": caller.jkt,
+		})
+	}))
+	t.Cleanup(listener.Close)
+	rig := newBrokerTokenRigOn(t, testServerOptions{envoyURL: listener.URL})
+	const token = "box-session-with-no-consumers"
+	answer := personScopedTokenAnswer(caller.jkt)
+	answer.Machine = "box@project.iam.gserviceaccount.com"
+	rig.broker.Says(token, answer)
+	reserved := rig.serve(caller.presenting(t, http.MethodPost, "/api/v2/session-moves", token,
+		map[string]string{"sandbox_uid": "019a0000-1234-7000-8000-000000000003"}))
+	requireRefused(t, reserved, http.StatusForbidden, "NOT_AUTHOR")
 }
 
 // A box session reserves the move of its own id onto one staged Sandbox with its own box sign-in
@@ -240,6 +264,32 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 	edit := map[string]string{"question": "Which Sandbox transport?"}
 	requireRefused(t, siblingPod(http.MethodPatch, "/api/v2/asks/"+question, edit), http.StatusUnauthorized, "BROKER_TOKEN_NOT_A_SESSION")
 	requireRefused(t, siblingPod(http.MethodGet, "/api/v1/whoami", nil), http.StatusUnauthorized, "BROKER_TOKEN_NOT_A_SESSION")
+	for _, row := range []struct {
+		name, sandboxUID string
+		status           int
+	}{
+		{"attested pod", sandbox, http.StatusOK},
+		{"unattested sibling pod", "", http.StatusUnauthorized},
+	} {
+		t.Run(row.name+" with a read-only token", func(t *testing.T) {
+			caller := newBrokerCaller(t)
+			token := row.name + "-read-token"
+			answer := personScopedTokenAnswer(caller.jkt)
+			answer.Session, answer.Person, answer.PersonPod, answer.SandboxUID = sourceID, "alice", true, row.sandboxUID
+			answer.ProjectScope, answer.Scope = oauthwire.ProjectScopeReadPerson, oauthwire.ScopeRead+" "+oauthwire.ScopePerson
+			rig.broker.Says(token, answer)
+			hit := func(method, path string, body any) *httptest.ResponseRecorder {
+				return rig.serve(caller.presenting(t, method, path, token, body))
+			}
+			who := hit(http.MethodGet, "/api/v1/whoami", nil)
+			if row.status == http.StatusUnauthorized {
+				requireRefused(t, who, row.status, "BROKER_TOKEN_NOT_A_SESSION")
+				return
+			}
+			requireTaken(t, "the attested pod reads whoami", who, row.status)
+			requireRefused(t, hit(http.MethodPatch, "/api/v2/asks/"+question, edit), http.StatusForbidden, "READ_ONLY_TOKEN")
+		})
+	}
 
 	// The pod runs under the same id: the box session's asks are its own, with nothing transferred.
 	requireTaken(t, "the pod edits its own question", samePod(http.MethodPatch, "/api/v2/asks/"+question, edit), http.StatusOK)

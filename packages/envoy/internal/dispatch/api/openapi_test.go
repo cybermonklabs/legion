@@ -241,6 +241,33 @@ func TestOpenAPIDocumentMarksEveryTestHookAndNothingElse(t *testing.T) {
 	})
 }
 
+func TestSessionMoveOpenAPIRequiresSandboxAndHasNoSessionParameter(t *testing.T) {
+	t.Parallel()
+	tree, _ := readOpenAPITreeOf(t, apiV2)
+	root := tree.(map[string]any)
+	schema := openAPIAt(root, "components", "schemas", "SessionMoveInput")
+	if required := openAPIRequiredOf(t, "SessionMoveInput", schema); !slices.Contains(required, "sandbox_uid") {
+		t.Errorf("SessionMoveInput requires %v, want sandbox_uid", required)
+	}
+	for _, path := range []string{"/api/v2/session-moves", "/api/v2/session-moves/consume"} {
+		item := openAPIAt(root, "paths", path)
+		post := openAPIAt(item, "post")
+		if post == nil {
+			t.Errorf("OpenAPI is missing POST %s", path)
+			continue
+		}
+		for _, level := range []map[string]any{item, post} {
+			parameters, _ := level["parameters"].([]any)
+			for _, raw := range parameters {
+				parameter, _ := raw.(map[string]any)
+				if parameter["name"] == "session" {
+					t.Errorf("POST %s lists a session parameter: %v", path, parameter)
+				}
+			}
+		}
+	}
+}
+
 // A status that answers a richer refusal (routeShape.Refusals) is answered with writeError's plain
 // body too, by the same handler: an issue PATCH answers 409 ISSUE_CHANGED and ISSUE_CLOSED beside
 // 409 FOREIGN_CHILD_OPEN. The default answer covers only the statuses the document does not name,

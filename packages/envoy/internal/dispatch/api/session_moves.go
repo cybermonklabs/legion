@@ -96,6 +96,10 @@ func (s *server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.NotAuthor, "only a session's own box sign-in token may reserve the move of its id")
 		return
 	}
+	if len(s.deps.SessionMoveConsumers) == 0 {
+		writeError(w, r, apicode.NotAuthor, "session move reservations are disabled until a consumer is configured")
+		return
+	}
 	var input sessionMoveInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)

@@ -101,6 +101,57 @@ func TestBrokerRegistrationReplacesKeyOnTakeover(t *testing.T) {
 	}
 }
 
+func TestDispatchRegistryReadsReplacementRegistrationKeyFromLeader(t *testing.T) {
+	rig := newRegistrationKeyRig(t)
+	registerWithKey(t, rig, rig.caller, "source-box-token")
+
+	// Freeze only the reader's known-session watcher, not its connection to the leader.
+	reader := openKnownSessionsOn(t, rig.deps.client.Conn, time.Now)
+	reader.StopWatch()
+	requireCachedSource := func() {
+		t.Helper()
+		record, found := reader.Get(registrationKeySession)
+		if !found || record.KeyThumbprint != rig.caller.JKT() {
+			t.Fatalf("reader's cached registration key = %q (found %t), want the original key %q",
+				record.KeyThumbprint, found, rig.caller.JKT())
+		}
+	}
+	requireCachedSource()
+	// Mount the Dispatch route on the same live-session registry, but a separate view of
+	// known-session records. Only the writer's view receives updates after the takeover.
+	deps := *rig.deps
+	deps.known = reader
+	routes := http.NewServeMux()
+	registerV1Routes(routes, &deps, "test-machine", listenerRigLogger(t, "registry"))
+	dispatch, tokenFile := dispatchsListener(t, &deps, routes)
+	accountToken, err := os.ReadFile(tokenFile)
+	if err != nil {
+		t.Fatalf("read Dispatch's account token: %v", err)
+	}
+	requireRegistryKey := func(want string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/v1/registry/"+registrationKeySession, nil)
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(accountToken)))
+		answer := httptest.NewRecorder()
+		dispatch.ServeHTTP(answer, req)
+		requireStatus(t, answer, http.StatusOK, "Dispatch reads the live registry")
+		raw := registrationKeyFields(t, answer.Body.Bytes())["key_thumbprint"]
+		var got string
+		if err := json.Unmarshal(raw, &got); err != nil || got != want {
+			t.Fatalf("Dispatch's registry key_thumbprint = %s, want %q (decode error: %v)", raw, want, err)
+		}
+	}
+	requireRegistryKey(rig.caller.JKT())
+
+	replacement := ciphertokentest.NewCaller(t)
+	if replacement.JKT() == rig.caller.JKT() {
+		t.Fatal("takeover fixture must use a different proof key")
+	}
+	registerWithKey(t, rig, replacement, "takeover-token")
+	requireCachedSource()
+	requireRegistryKey(replacement.JKT())
+}
+
 func TestLiveRegistryKeyIsVisibleOnlyToDispatch(t *testing.T) {
 	rig := newRegistrationKeyRig(t)
 	const token = "registry-session-token"

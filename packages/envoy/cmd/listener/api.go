@@ -2522,7 +2522,8 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			info.Roles = scope.roles(info.Roles)
 			info.Topics = scope.topics(sessionID, info.Topics)
 			if state == session.Live && d.dispatchPrincipal != "" && verifiedPrincipal(r) == d.dispatchPrincipal {
-				if known, found := d.known.Get(sessionID); found {
+				// The cache may still name the old key after another listener accepted a takeover.
+				if known, found, err := d.known.Read(ctx, sessionID); err == nil && found && known.PrincipalRecorded {
 					info.KeyThumbprint = known.KeyThumbprint
 				}
 			}
