@@ -16,7 +16,8 @@ _SAME_TEST_SCRIPT = same_test_script(
 # and the lock community-packages.test.ts reads.
 _LANE_DATA = glob(["**"]) + [
     "//:bun.lock",
-    "//:reads_pi_shared",
+    # test/skills-partition.test.ts parses it for the rows that hold its skill lists.
+    "//:.github/workflows/release.yaml",
     "//packages/claude-envoy:reads_pi_shared",
     "//packages/claude-envoy:reads_pi_shared_community",
     "//packages/contracts:daemon_api_fixtures",
@@ -41,7 +42,7 @@ bun_test(
     ),
     before = _SAME_TEST_SCRIPT,
     data = _LANE_DATA,
-    git_index = True,
+    git_index = "objects",
     script = "test:main",
 )
 
