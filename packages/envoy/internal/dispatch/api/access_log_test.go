@@ -2067,8 +2067,9 @@ func requireCountFormShape(t *testing.T, what, target, line string) {
 // /api/v2 read with include=referenced_by_count names what the /api/v1 read with no form names, and
 // one without it none. Each line's read_shape names the form the read sends, and none for a read
 // that sends no form. The issue list's line names no count source.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestIssueAccessLogNamesItsCountSource(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	rig := newBacklinkFormRig(t, true)
 	rig.settle(t)
 	late := rig.issue(t, map[string]any{"title": "Made after the worker settled"})

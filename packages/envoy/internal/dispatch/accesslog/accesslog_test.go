@@ -597,6 +597,8 @@ func TestALineNamesTheReadShapeItWasGiven(t *testing.T) {
 // the field right after read_shape: after the run of timings and github_calls, which stays whole,
 // and before the credential and the search fields. A source noted on a detached context names
 // nothing on the line.
+//
+//nolint:paralleltest // its cases swap the default logger (capture, logtest.SetDefault).
 func TestARequestThatNotesACountSourceCarriesIt(t *testing.T) {
 	for _, row := range []struct {
 		source CountSource
@@ -632,6 +634,8 @@ func TestARequestThatNotesACountSourceCarriesIt(t *testing.T) {
 }
 
 // A request that notes no count source carries no count field.
+//
+//nolint:paralleltest // it swaps the default logger (capture, logtest.SetDefault).
 func TestARequestThatNotesNoCountSourceCarriesNoCountField(t *testing.T) {
 	logged := capture(t)
 	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

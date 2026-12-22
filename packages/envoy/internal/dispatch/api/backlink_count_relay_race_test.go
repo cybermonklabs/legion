@@ -37,8 +37,9 @@ func (s *heldBacklinkStream) Caller() model.Actor { return s.caller }
 // real stored count so the relay worker updates subscription.position under mu and signals
 // subscription.send, and then releases the initial SendWait. Both the first frame and the notice
 // must arrive cleanly with no unsynchronized read of the shared position map in follow.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestBacklinkCountFollowDoesNotRaceWithNoticeDeliveryWhileFirstFrameIsHeld(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	// Discard logs so deliver's notice log performs no stderr syscall.Write after updating
 	// subscription.position, which would otherwise share syscall.ioSync with recount's Postgres
 	// reads and mask an unsynchronized read of position in follow under -race.

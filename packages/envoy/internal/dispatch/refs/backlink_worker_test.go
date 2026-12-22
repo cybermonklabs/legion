@@ -1182,8 +1182,9 @@ func backlinkIssuesOwing(t *testing.T, q store.Queryer, definition string) []str
 // fill's end is not held to the bound: a round that finds its last issues held by the mark loop's
 // claims counts nothing and waits for the tick (RunBacklinkFill). Once it has ended, every stored
 // count is Q.
+//
+//nolint:paralleltest // it holds the loops to backlinkWokenWithin, a wall-clock bound the parallel tests' load could make them miss.
 func TestANewDefinitionWakesTheMarkLoopAndTheFill(t *testing.T) {
-	// Not parallel: it holds the loops to backlinkWokenWithin, a wall-clock bound the parallel tests' load could make them miss.
 	ctx := context.Background()
 	database := newFillSeed(t)
 	identity := newBacklinkIdentity(database.Pool, "backlink-test", slog.New(slog.DiscardHandler), thisBacklinkBuild())
@@ -1227,8 +1228,9 @@ func TestANewDefinitionWakesTheMarkLoopAndTheFill(t *testing.T) {
 // commits the count its snapshot held, without the write, and ends its round, and within
 // backlinkWokenWithin of the release the mark loop has counted ACME-3 again, with the write, and
 // owes nothing. A loop that passed again only at its BacklinkFallbackTick would not have by then.
+//
+//nolint:paralleltest // it holds a count through HoldBacklinkCount, a package variable every worker of the test process reads, and the mark loop to backlinkWokenWithin, a wall-clock bound the parallel tests' load could make it miss.
 func TestAWriteTheFillHoldsIsCountedOnceItsRoundEnds(t *testing.T) {
-	// Not parallel: it holds a count through HoldBacklinkCount, a package variable every worker of the test process reads, and the mark loop to backlinkWokenWithin, a wall-clock bound the parallel tests' load could make it miss.
 	ctx := context.Background()
 	database := newFillSeed(t)
 	var comment string
@@ -1304,8 +1306,9 @@ const backlinkRipeAllowance = backlinkMarkDelay / 2
 //     backlinkRipeAllowance, a mark of ACME-5, the loop woken after each, so one pass leaves both:
 //     ACME-2's count is stored no sooner than backlinkMarkDelay after its own mark and no later
 //     than backlinkRipeAllowance after that, not when ACME-5's younger mark has waited too.
+//
+//nolint:paralleltest // it holds the loop to backlinkWokenWithin and two marks to backlinkMarkDelay, wall-clock bounds the parallel tests' load could make it miss.
 func TestTheMarkLoopCountsAFreshMarkOnceItHasWaited(t *testing.T) {
-	// Not parallel: it holds the loop to backlinkWokenWithin and two marks to backlinkMarkDelay, wall-clock bounds the parallel tests' load could make it miss.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seed := newBacklinkSeed(t, database)
@@ -1444,8 +1447,9 @@ func TestTheMarkLoopCountsAFreshMarkOnceItHasWaited(t *testing.T) {
 // settled, with a raw mark of ACME-2 stamped 150 ms ago and one of ACME-5 stamped now, by the
 // database's clock, a pass of a worker with backlinkMarkDelay leaves both and answers at most
 // ACME-2's own wait, backlinkMarkDelay less 150 ms, not ACME-5's, which is about the whole delay.
+//
+//nolint:paralleltest // both marks must be younger than backlinkMarkDelay when the pass lists them, a wall-clock bound the parallel tests' load could make it miss.
 func TestAPassWaitsOnlyForTheFirstIssueItLeaves(t *testing.T) {
-	// Not parallel: both marks must be younger than backlinkMarkDelay when the pass lists them, a wall-clock bound the parallel tests' load could make it miss.
 	database, _, worker := backlinkSettledSeed(t, "definition")
 	worker.markDelay = backlinkMarkDelay
 	const older = 150 * time.Millisecond

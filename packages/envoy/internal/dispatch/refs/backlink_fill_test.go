@@ -765,8 +765,9 @@ func TestHotWriteDuringFill(t *testing.T) {
 //     alone, as DELETE /api/v1/_test/backlink-hold with a body frees it, counts ACME-3 and keeps
 //     ACME-5 held, its stored count the one before the write and its marks kept; ACME-3 is then
 //     held no more, and freeing every key counts ACME-5.
+//
+//nolint:paralleltest // the hold (HoldBacklinkIssues) is a package variable every worker of the test process reads, its cases' too.
 func TestHeldIssuesAreNotCountedUntilReleased(t *testing.T) {
-	// Not parallel: the hold (HoldBacklinkIssues) is a package variable every worker of the test process reads, its cases' too.
 	t.Run("held-from-start", func(t *testing.T) {
 		database := newFillSeed(t)
 		HoldBacklinkIssues([]string{"ACME-3"})

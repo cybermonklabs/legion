@@ -80,8 +80,9 @@ func (r *backlinkFormRig) freeRigMigrationBelow(t *testing.T, version int64) int
 // relation the statement does not read (unread-column-type-kept), makes an unrelated table, or adds
 // to issues a column the statement does not read leaves both forms answering the stored count,
 // with count_source=stored.
+//
+//nolint:paralleltest // its cases swap the default logger (captureLog, logtest.SetDefault).
 func TestAProcessAcrossACatalogChange(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	for _, row := range []struct {
 		name string
 		// migrate applies the row's migration, or its migrations each followed by require.
@@ -154,8 +155,9 @@ func TestAProcessAcrossACatalogChange(t *testing.T) {
 // from that statement's own pg_depend rows) and that no server of this build serves, so refs's
 // check holds B's stored count, answered across the same migration, through the statement of the
 // stored read the route sends, bound to B's lists.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTwoBuildsKeepTheirOwnDependencyLists(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	rig := countedFormRig(t)
 	logged := captureLog(t)
 	requireRouteKeeps(t, rig, logged, "before the migration")
@@ -205,8 +207,9 @@ func routeCatalogStamp(t *testing.T, rig *backlinkFormRig) (stamp, fingerprint s
 // recreation of a counted function. Both forms answer the original stored value and log stored
 // before and after one controlled identity tick, under exactly the same definition and with no
 // count or refill. The fingerprint fallback keeps reads stored until the tick refreshes G2.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestACatalogRowChangeKeepsTheDefinitionAndCounts(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	ctx := context.Background()
 	rig := countedFormRig(t)
 	logged := captureLog(t)
@@ -254,8 +257,9 @@ func TestACatalogRowChangeKeepsTheDefinitionAndCounts(t *testing.T) {
 // TestStartupRefreshRepairsTheCatalogRowStamp starts a fresh serving identity over a persisted
 // stale stamp. Its pre-serving Refresh repairs the stamp on the existing definition; its first
 // reads answer the old stored count, not the owed write's live count, without recounting.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestStartupRefreshRepairsTheCatalogRowStamp(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	ctx := context.Background()
 	rig := countedFormRig(t)
 	logged := captureLog(t)
