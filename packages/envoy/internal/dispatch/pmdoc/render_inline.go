@@ -457,14 +457,15 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			// Inline HTML right after the break stands at the start of the next line, where HTML
 			// on which a reader opens a block of HTML ends the paragraph: the browser editor's
 			// parser where micromark opens one, and Go's reader, which keeps goldmark's block
-			// parser, where goldmark does as well, and Go's reader refuses either block
-			// (ErrBlockHTML). Whether one opens can turn on the whole line, the text after the HTML
-			// included: goldmark opens one on `<meta\ta="b">` alone on its line and none on it
-			// before more text. So the line is written as it is and judged once it ends
-			// (indentHTMLLine): where Go's reader refuses it, it is written four columns past the
-			// paragraph's content, where no block opens and the indented code the line would be
-			// cannot interrupt a paragraph, so the line stays the paragraph's and both readers take
-			// the spaces off it. HTML on which neither reader opens a block, such as `<i>`, stands
+			// parser, where goldmark does as well; Parse refuses either block (ErrBlockHTML), and a
+			// document's read takes goldmark's as a paragraph of its own. Whether one opens can turn
+			// on the whole line, the text after the HTML included: goldmark opens one on
+			// `<meta\ta="b">` alone on its line and none on it before more text. So the line is
+			// written as it is and judged once it ends (indentHTMLLine): where Parse refuses it, it
+			// is written four columns past the paragraph's content, where no block opens and the
+			// indented code the line would be cannot interrupt a paragraph, so the line stays the
+			// paragraph's and both readers take the spaces off it. HTML on which neither reader
+			// opens a block, such as `<i>`, stands
 			// at the line's start. The browser editor's writer spells the break so too
 			// (packages/proof-editor/src/hard-break-before-html.ts). The line is judged only where
 			// breakLineHTML holds the HTML: in a paragraph outside a table cell or in a heading of
@@ -500,7 +501,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			r.closeMarks(active, context)
 			active = nil
 			value := attrsOf[HTMLAttrs](n.Attrs.Core).Value.Value()
-			r.writeInlineHTML(escapeTableHTMLPipes(value, escapePipes), prefix, r.breakLineHTML[n])
+			r.writeInlineHTML(escapeTableHTMLPipes(value, escapePipes), prefix, r.breakLineHTML[n], r.mode != renderBase && context.paragraph && len(nodes) == 1)
 			position.atLineStart, position.atTextStart = false, false
 		case "footnote_reference":
 			r.closeMarks(active, context)

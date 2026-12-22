@@ -132,15 +132,15 @@ func TestParseRefusesACodeLanguageTheBrowserDecodes(t *testing.T) {
 }
 
 // A paragraph line the browser editor's parser opens a block of HTML on, where goldmark's own
-// patterns open none and read the line as text, is refused: the Proof schema holds no block of
-// HTML, and that parser drops the one it reads with the container around it, so nothing the
-// document could be stored as reads back as written. The two grammars part where micromark takes
-// a tab for the whitespace goldmark's patterns spell as a space - in the line's indentation,
-// inside the tag and after it - and over a closing tag of a raw text name, which goldmark's
-// patterns match nowhere. A declaration opening with a lower-case letter parted them until
-// PR #2518, which opens that block in this package's reader too (declarationBlockParser), so such
-// a line belongs to no paragraph now and is refused as goldmark's own block of HTML; only a tab
-// in its indentation, which that parser alone reads as a block, still parts the two.
+// patterns open none and read the line as text, is refused: that parser drops the block it reads
+// with the container around it, so nothing the document could be stored as reads back as written.
+// The two grammars part where micromark takes a tab for the whitespace goldmark's patterns spell as
+// a space - in the line's indentation, inside the tag and after it - and over a closing tag of a
+// raw text name, which goldmark's patterns match nowhere. A declaration opening with a lower-case
+// letter parted them until PR #2518, which opens that block in this package's reader too
+// (declarationBlockParser), so such a line belongs to no paragraph now and is goldmark's own block
+// of HTML; only a tab in its indentation, which that parser alone reads as a block, still parts the
+// two.
 func TestParseRefusesALineTheBrowserReadsAsBlockHTML(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown, line string }{
@@ -201,18 +201,19 @@ func TestParseReadsALineBothParsersReadAsText(t *testing.T) {
 	}
 }
 
-// The refusal of a line that opens a block of HTML is a document's, not an inline replacement's:
+// The reading of a line that opens a block of HTML is a document's, not an inline replacement's:
 // a textblock's inline markdown lands inside a paragraph the document already holds, where no
 // line opens a block, so ParseInline reads such a line as what it is - inline HTML, or the text of
-// a tag no `>` closes - where every reader of a document's markdown refuses it
+// a tag no `>` closes - where every reader of a document's markdown reads a block
 // (dropHTMLFlowLines). Goldmark opens a block of HTML on both lines below when it reads a
-// document, so the refusal that still stands on that path is its own (ErrBlockHTML), the one the
-// inline reader never reached.
-func TestParseInlineReadsHTMLADocumentIsRefusedFor(t *testing.T) {
+// document: Parse refuses it (ErrBlockHTML), and a document's write reads it as the browser
+// editor does, a paragraph of its own holding one html node of the whole line, which the inline
+// reader never makes.
+func TestParseInlineReadsHTMLADocumentReadsAsABlock(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct{ name, markdown, kind, written string }{
-		{"a block-level tag after a hard break", "x  \n<div>y</div>", "html", "<div>"},
-		{"an unclosed block-level tag after a hard break", "Title\\\n<div", "text", "<div"},
+	for _, test := range []struct{ name, markdown, kind, written, block string }{
+		{"a block-level tag after a hard break", "x  \n<div>y</div>", "html", "<div>", "<div>y</div>"},
+		{"an unclosed block-level tag after a hard break", "Title\\\n<div", "text", "<div", "<div"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			nodes, err := ParseInline(test.markdown, NewWriteBudget())
@@ -230,8 +231,17 @@ func TestParseInlineReadsHTMLADocumentIsRefusedFor(t *testing.T) {
 			if !read {
 				t.Errorf("ParseInline(%q) read no %s node holding %q", test.markdown, test.kind, test.written)
 			}
-			if _, err := ParseForWrite(test.markdown, nil); !errors.Is(err, ErrBlockHTML) {
-				t.Errorf("ParseForWrite(%q) = %v, want it refused as block HTML", test.markdown, err)
+			if _, err := Parse(test.markdown); !errors.Is(err, ErrBlockHTML) {
+				t.Errorf("Parse(%q) = %v, want it refused as block HTML", test.markdown, err)
+			}
+			doc, err := ParseForWrite(test.markdown, nil)
+			if err != nil {
+				t.Fatalf("ParseForWrite(%q) = %v, want the block read", test.markdown, err)
+			}
+			last := doc.Children[len(doc.Children)-1]
+			if len(doc.Children) != 2 || last.Type != "paragraph" || len(last.Children) != 1 || last.Children[0].Type != "html" ||
+				attrsOf[HTMLAttrs](last.Children[0].Attrs.Core).Value.Value() != test.block {
+				t.Errorf("ParseForWrite(%q) = %v, want the paragraph before the line and a paragraph holding the one html node %q", test.markdown, doc, test.block)
 			}
 		})
 	}

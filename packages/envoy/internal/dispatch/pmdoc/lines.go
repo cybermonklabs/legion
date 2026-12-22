@@ -78,6 +78,9 @@ func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budg
 	if reader.options.decodeLanguages {
 		decodeLanguages(root)
 	}
+	if reader.options.readBlockHTML {
+		root.SetAttribute(blocksOfHTMLReadAttr, true)
+	}
 	return root, nil
 }
 
@@ -98,6 +101,21 @@ func languagesDecoded(node ast.Node) bool {
 	}
 	_, decoded := node.Attribute(decodedLanguagesAttr)
 	return decoded
+}
+
+// blocksOfHTMLReadAttr marks the root of a parse that reads a block of HTML as a paragraph holding
+// one html node (parseOptions.readBlockHTML): the conversion converts it and the refusals refuse
+// none.
+var blocksOfHTMLReadAttr = []byte("pmdoc-blocks-of-html-read")
+
+// blocksOfHTMLRead reports whether the parse node stands in reads a block of HTML
+// (blocksOfHTMLReadAttr), which its root records.
+func blocksOfHTMLRead(node ast.Node) bool {
+	for node.Parent() != nil {
+		node = node.Parent()
+	}
+	_, read := node.Attribute(blocksOfHTMLReadAttr)
+	return read
 }
 
 // read is goldmark's tree of source, its tables padded and its elements counted on budget, the

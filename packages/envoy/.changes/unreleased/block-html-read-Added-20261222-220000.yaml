@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  Dispatch now takes an upload, a replacement and every other write of a document that holds a block
+  of HTML, of any of the seven kinds CommonMark names: a comment such as `<!-- note -->` or a
+  Legion footer, `<pre>`, `<script>`, `<style>` or `<textarea>` with its lines, a processing
+  instruction, a declaration such as `<!DOCTYPE html>`, a CDATA section, a block-level tag such as
+  `<div>` or `<details>` with the lines up to the next blank line, or one complete tag alone on its
+  line. It reads such a block as the browser editor reads it, a paragraph holding one HTML node,
+  at the top level, in a list item and in a quote, where it refused the whole write before. A
+  stored document holding one, a task form's comment among them, reads back as written, and the
+  writer puts the block's later lines inside its list item or quote and writes it in a tight list
+  item with no blank line before or after it, as the browser editor does. A line that only the
+  browser editor reads as a block of HTML, such as a tag a tab ends, is still refused.
+time: 2026-12-22T22:00:00Z
+custom:
+  Issue: block-html-read

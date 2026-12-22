@@ -1,0 +1,5 @@
+before
+
+<![CDATA[ x ]]>
+
+after

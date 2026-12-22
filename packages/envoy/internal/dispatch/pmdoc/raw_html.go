@@ -212,9 +212,9 @@ func (u *unclosedRawHTML) noCloserFrom(kind, at int) {
 // letter, after up to three spaces of indentation. goldmark opens that type only after an
 // uppercase letter (parser/html_block.go:88 at v1.8.6), so a line holding a lone `<!a>` was a
 // paragraph of inline raw HTML to the reader, stored unescaped, where the engine reads an HTML
-// block, a reading the Proof schema has no node for. Opening the block here has such a document
-// refused on the write path (ErrBlockHTML), which is already what a line holding a lone `<b>`
-// does: the two readers then agree instead of disagreeing silently.
+// block. Opening the block here has the two readers agree instead of disagreeing silently: Parse
+// refuses it (ErrBlockHTML), as it refuses a line holding a lone `<b>`, and a document's read takes
+// it as the engine does (blocksOfHTMLRead).
 //
 // It asks opensDeclaration, the one definition of `<!` and an ASCII letter, which the inline
 // reader (inlineRawHTMLParser) and the writer ask too, so block and inline cannot drift.
