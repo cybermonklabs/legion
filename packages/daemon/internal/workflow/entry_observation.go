@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
-	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -46,14 +45,15 @@ func (e *Engine) raiseEntry(ctx context.Context, tx pgx.Tx, s TaskScope, kind co
 	if err != nil {
 		return err
 	}
+	// The fact's intake key and its count of occurrences name the entry. A fact with no intake key
+	// (a sweep, the boot's reconcile, the outbox's settling, a fixture) names its entries by a nonce
+	// of its own, not by its apply's outer key: that key, such as settle:<issue>, stays unspent and
+	// every such fact reuses it, so a later distinct entry of the same task at the same place would
+	// be answered as a repeat and carry no merge forward.
 	identity, occurrence := intake.NextFactOccurrence(ctx)
 	if occurrence == 0 {
 		runs.entryOccurrence++
 		occurrence = runs.entryOccurrence
-		identity = corerun.ApplyKey(ctx)
-	}
-	if identity == "" {
-		// A sweep or fixture can open and settle a fact directly, without an intake key.
 		if runs.entryNonce == "" {
 			runs.entryNonce = rand.Text()
 		}

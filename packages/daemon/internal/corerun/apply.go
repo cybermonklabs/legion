@@ -15,14 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-type applyKeyContext struct{}
-
-// ApplyKey names the outer runner application when a carrier raises an event in its transaction.
-func ApplyKey(ctx context.Context) string {
-	key, _ := ctx.Value(applyKeyContext{}).(string)
-	return key
-}
-
 // Apply applies e under key to subject's state in one transaction, joining one already open on ctx,
 // or answers the result stored for key when an earlier apply spent it.
 func (r *Runner[S, E, F]) Apply(ctx context.Context, subject, key string, e E) (Result[F], error) {
@@ -164,9 +156,6 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 
 	at = now
 	event, source := r.core.At(e, at)
-	if ApplyKey(ctx) == "" {
-		ctx = context.WithValue(ctx, applyKeyContext{}, fmt.Sprintf("%q:%q:%q", name, subject, key))
-	}
 	ctx = r.core.OpenFact(ctx)
 	was, err := r.load(ctx, tx, subject, e, h)
 	if holding := (*HeldSubject)(nil); errors.As(err, &holding) {
