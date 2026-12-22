@@ -37,7 +37,7 @@ var carryTranslations = map[SiteKey]Translation{
 	{Function: "api.patchLabelsOf", Form: "api.labelsMergeRefusal", Ordinal: 1}: {Reason: "the cap only decides here whether the merge is written; the judge " +
 		"and the write each refuse it later, after the rules the write runs before it, through patchLabelsMergeRefusal, in the write's order", Later: "api.patchLabelsMergeRefusal", Code: "6581e1c05ed826f4"},
 	{Function: "api.server.judgeIssueStatusChange", Form: "api.issueAskStatesAtCall", Ordinal: 1}: {Reason: "each step's document work at-call is held and returned once " +
-		"the step's own refusals are judged, in the write's order", Code: "1a3bb5545fd52e04"},
+		"the step's own refusals are judged, in the write's order", Code: "2a836848c68993ef"},
 	{Function: "api.server.planStatusChangeOn", Form: "api.parentStatusConflictOf", Ordinal: 1}: {Reason: "the conflict is returned as the plan's conflict " +
 		"(statusChangePlan.conflict), which judgeIssueStatusChange returns right after the plan's error and changeIssueStatusFrom answers before any step " +
 		"writes; its error is returned (if err != nil); where the named issue's reopen after it is refused (requireChildReopenAuthority) or a read fails, " +
@@ -216,7 +216,7 @@ var carryResults = map[SiteKey]ResultCarry{
 	{Function: "refs.PlanNewItemIndex", Form: "refs.itemBodySource", Ordinal: 1}:                          {Reason: "the block source is handed to planItemBlocks, whose error and plan the function returns as they stand", Code: "0fcfe68eca794ff3"},
 	{Function: "api.server.judgeIssueStatusChange", Form: "api.server.planStatusChangeOn", Ordinal: 1}: {Reason: "statusChangePlan's conflict is the parent-status " +
 		"rule's refusal of the whole plan, which the judge returns (if plan.conflict != nil) right after the plan's error, as changeIssueStatusFrom answers it " +
-		"before any step writes", Code: "1a3bb5545fd52e04"},
+		"before any step writes", Code: "2a836848c68993ef"},
 	{Function: "api.server.judgeStep", Form: "layer.judge", Ordinal: 1}: {Reason: "judgeStep tests the layer's error first; then it answers layerJudgement's refusal through " +
 		"refused (a carry helper), its inputRefusal at-call INPUT_REFUSED through inputRefused, and its atCall through atCallStep, each in its own case", Code: "626fe5a1daec873f"},
 	{Function: "api.unaddressed", Form: "store.ReadSQLState", Ordinal: 1}:                                                     {Reason: "the state's Postgres error is err's own, which the function only tests for SQLSTATE 22P02 (InvalidTextRepresentation); it answers a bool", Code: "08074cc776a786a2"},
