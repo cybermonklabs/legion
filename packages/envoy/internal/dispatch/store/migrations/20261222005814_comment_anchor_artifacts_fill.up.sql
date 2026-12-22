@@ -1,6 +1,6 @@
--- 20261218171514_comment_anchor_artifacts_fill.up.sql
+-- 20261222005814_comment_anchor_artifacts_fill.up.sql
 --
--- The boot's fill of comment_anchor_artifacts (20261218171513) for the comments stored before its
+-- The boot's fill of comment_anchor_artifacts (20261222005813) for the comments stored before its
 -- triggers went live: its cursor row and the function one batch of it runs
 -- (store.FillCommentAnchorArtifacts). It touches no table but the one it creates.
 

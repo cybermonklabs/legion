@@ -22,7 +22,7 @@
 -- (artifact_version_counts is what the triggers of artifact_versions write, 20261203071001;
 -- issue_sessions is what the insert trigger of events writes, 20261204124951;
 -- comment_anchor_artifacts is each anchored comment of an issue's issue_key, its anchor's
--- artifact_id and its created_at, 20261218171513), and clears the three boot-fill cursor tables
+-- artifact_id and its created_at, 20261222005813), and clears the three boot-fill cursor tables
 -- whose values it filled.
 begin;
 set local statement_timeout = 0;
@@ -512,7 +512,7 @@ select c.login, c.session_id, c.unread
   from counted c
  where c.unread > 0;
 
--- The anchored comments of the issues, as the trigger on comments keeps them (20261218171513):
+-- The anchored comments of the issues, as the trigger on comments keeps them (20261222005813):
 -- each comment of an issue whose anchor names a document.
 insert into public.comment_anchor_artifacts (comment_id, issue_key, artifact_id, created_at)
 select c.id, c.issue_key, c.anchor->>'artifact_id', c.created_at

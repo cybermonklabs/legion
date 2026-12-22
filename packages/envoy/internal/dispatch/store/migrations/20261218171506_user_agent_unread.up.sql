@@ -7,7 +7,7 @@
 -- walk every direct thread and every reply under it on each request.
 --
 -- The table is kept by triggers on messages, user_agent_read, user_agent_state and
--- user_agent_reply_read (20261218171507 through 20261218171510), each in a migration of its own,
+-- user_agent_reply_read (20261218171507 through 20261222005810), each in a migration of its own,
 -- and by the boot's fill (store.FillUserAgentUnread) for what was stored before them. Each write
 -- those triggers watch fires two, as 20261218171501's do: an immediate one owes the pairs its row
 -- can move a count (user_agent_unread_owe) and, for a write of messages or user_agent_reply_read,
@@ -422,7 +422,7 @@ $$;
 
 -- user_agent_unread_refresh_every_pair counts every direct pair again: the statement trigger of a
 -- truncate of user_agent_read, user_agent_state or user_agent_reply_read (20261218171508 through
--- 20261218171510), which fires no row trigger and may have moved any pair's read mark, Clear or
+-- 20261222005810), which fires no row trigger and may have moved any pair's read mark, Clear or
 -- read-by-id rows. It takes priority_members_lock before the first pair, as kept_values_settle does
 -- before its first kept row (20261218171501).
 create function user_agent_unread_refresh_every_pair() returns trigger language plpgsql as $$

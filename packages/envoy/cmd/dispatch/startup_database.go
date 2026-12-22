@@ -247,7 +247,7 @@ func (startup *startupState) openDatabase() {
 		slog.Info("dispatch: filled user_agent_unread for the direct conversations stored before this release", "pairs", filled)
 	}
 
-	// comment_anchor_artifacts (migration 20261218171513) holds the document each anchored comment
+	// comment_anchor_artifacts (migration 20261222005813) holds the document each anchored comment
 	// of an issue is anchored in, read by GET /api/v2/issues/{key}/comments?artifact= through its
 	// index; its triggers keep it on every write of a comment from the deploy on, and this fills it
 	// for the comments stored before, in committed batches, for document_search's reason above. A

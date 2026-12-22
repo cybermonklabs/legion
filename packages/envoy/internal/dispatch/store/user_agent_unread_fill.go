@@ -7,7 +7,7 @@ import "context"
 const UserAgentUnreadFillBatch = 1000
 
 // FillUserAgentUnread fills user_agent_unread for the direct conversations stored before its
-// triggers went live (migrations 20261218171507 through 20261218171510), and answers how many
+// triggers went live (migrations 20261218171507 through 20261222005810), and answers how many
 // (login, session_id) pairs it counted. The boot runs it after the migrations and before the
 // server listens (cmd/dispatch/startup_database.go): GET /api/v1/me/agents/state and GET
 // /api/v2/me/marks read user_agent_unread alone, so a process serving with it unfilled would answer

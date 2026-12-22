@@ -240,7 +240,7 @@ end;
 $$;
 
 -- kept_values_settle is the function of every deferred trigger of the two kept values
--- (20261218171502 to 20261218171504 and 20261218171507 to 20261218171510). The first to fire in a
+-- (20261218171502 to 20261218171504 and 20261218171507 to 20261222005810). The first to fire in a
 -- transaction takes every key the owed sets hold and settles them, in this order:
 -- priority_members_lock, then user_agent_unread's ancestry guards, then agent_activity's sessions
 -- in sorted order, then user_agent_unread's (login, session_id) pairs in sorted order, the orders
@@ -284,7 +284,7 @@ $$;
 -- from before the other's change: a reply inserted under a root while another transaction moves
 -- that root to another session resolves the old session from the committed chain, and the move
 -- counts the new session without the reply. So such writes owe seeds beside their pairs
--- (20261218171507, 20261218171510): messages whose roots the settle resolves afresh, guards and
+-- (20261218171507, 20261222005810): messages whose roots the settle resolves afresh, guards and
 -- counts. A guard names a root, never every ancestor, since every chain ends at its root: the root
 -- a seed's chain reaches, or, where it runs into a cycle of in_reply_to, the least id among the
 -- cycle's own members (user_agent_unread_root_of). A change of ancestry takes its guards
