@@ -104,6 +104,13 @@ test("each of today's eleven tabs, with data and with none, records a first scre
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   await page.setViewportSize({ height: 900, width: 1440 });
+  await page.addInitScript(() => {
+    const entries: unknown[] = [];
+    Object.assign(window, { observedElements: entries });
+    new PerformanceObserver((list) => {
+      entries.push(...list.getEntries().map((entry) => entry.toJSON()));
+    }).observe({ buffered: true, type: "element" });
+  });
   for (const [state, key] of [
     ["data", seeded.issue],
     ["none", seeded.empty],
@@ -112,6 +119,27 @@ test("each of today's eleven tabs, with data and with none, records a first scre
       await page.goto(`/issues/${key}/${tab}`);
       const { detail } = await recordAt(page, 0);
       const label = `${state} ${tab}`;
+      if (label === "data conversation" && detail.first_screen_missing) {
+        const evidence = await page.evaluate(() => {
+          return {
+            entries: (window as Window & { observedElements?: unknown[] }).observedElements,
+            turns: [...document.querySelectorAll("[data-turn]")].slice(0, 4).map((turn) => ({
+              turn: turn.getAttribute("data-turn"),
+              top: turn.getBoundingClientRect().top,
+            })),
+            markers: [...document.querySelectorAll("[elementtiming]")].map((marker) => ({
+              tag: marker.tagName,
+              mark: marker.getAttribute("elementtiming"),
+              rect: marker.getBoundingClientRect().toJSON(),
+              display: getComputedStyle(marker).display,
+              opacity: getComputedStyle(marker).opacity,
+              length: marker.textContent?.length,
+              turn: marker.closest("[data-turn]")?.getAttribute("data-turn"),
+            })),
+          };
+        });
+        console.log(`CONVERSATION-FIRST-SCREEN ${JSON.stringify(evidence)}`);
+      }
       expect.soft(detail, label).toMatchObject({
         ended: "settled",
         first_screen_missing: false,
