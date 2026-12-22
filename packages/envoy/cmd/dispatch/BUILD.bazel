@@ -99,9 +99,7 @@ _STAMPED = {
     "dispatch_test_nats_down": ("envoy-dispatch-nats-down", "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"),
 }
 
-# The build tag of every server build the tests start, the tag serverTag (main_test.go) gives
-# cmdtest: the go_binary rules of those builds below build with it, and _TEST_BINARIES declares them
-# under its flag, so both name one tag.
+# The build tag serverTag (main_test.go) gives cmdtest.
 # keep
 _SERVER_TAG = "testhooks"
 
@@ -279,11 +277,10 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# The builds of the server that tests start: dispatch_test_plain, unstamped, for the tests of this
+# The go_binary builds below: dispatch_test_plain, unstamped, for the tests of this
 # module and of the daemon, the browser and stack bundles (//packages/envoy) and pi-legion's rows,
-# and the stamped dispatch_test_* below. Each is built with testhooks, the build that holds the test
-# hooks and the DISPATCH_TEST_* settings those tests set; :dispatch, the production build, has no
-# tag.
+# and the stamped dispatch_test_* below. Each is built with testhooks; :dispatch, the production
+# build, has no tag.
 # keep
 go_binary(
     name = "dispatch_test_plain",
