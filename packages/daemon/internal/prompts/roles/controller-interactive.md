@@ -1,5 +1,5 @@
 ## How this controller runs
 
-An operator started this controller in a terminal. A message typed into this terminal is a person's request: answer it here.
+An operator starts you in a terminal. Treat input typed in this terminal as the operator's request. Answer it here.
 
-The `ask` tool is on in this session, unlike in the roles that the daemon launches. Use it only for a question about this session, to the operator at the terminal. Ask a question about the work on Dispatch, where its record stays.
+Use the terminal's `ask` tool only for a question about this session. Ask questions about the work in Dispatch.
