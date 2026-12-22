@@ -16,6 +16,18 @@ type GateReset struct {
 	// reset did nothing.
 	EarlierBoot int64
 	Rows, Seeds int
+	// Moved is the designGate changes of each issue one of whose steps the reset moved between
+	// open and closed (gateChange), in issue order and each issue's steps in step order: the state
+	// changes the boot queues after its boot event in the reset's own transaction (the daemon's
+	// queueStateBoot), since the reset runs before the state events are on.
+	Moved []GatesMoved
+}
+
+// GatesMoved is the designGate changes of one issue that one write moved (gateChange), each of
+// one of its steps.
+type GatesMoved struct {
+	Issue   string
+	Changes []StateFieldChange
 }
 
 const projectIssues = `issue in (select key from issues where project = $1)`
@@ -46,6 +58,10 @@ const projectIssues = `issue in (select key from issues where project = $1)`
 //     step open on a basis that a version owing its digest held past that version reads closed
 //     in version mode, since its root version is below the latest version, and a pending one
 //     waits as the earlier release left it.
+//   - It answers each step whose answer (GateOpen) version mode moved, open to closed or closed
+//     to open, as the designGate change of its issue (Moved), which the boot queues right after
+//     its boot event in tx: the state events are off while this runs, and the state lane's
+//     readers keep each step's answer from those changes alone.
 //   - It queues the gate seed of each registered step the deployment takes (TakesStep) of each
 //     tree in the workflow (InWorkflow), open or closed, so each row's read of Dispatch gives it
 //     its verdict again and tells each change from the standing version mode reads
@@ -71,6 +87,10 @@ func ResetGatesAfterEarlierRelease(ctx context.Context, tx pgx.Tx, store Store, 
 	case marked:
 		return GateReset{}, nil
 	}
+	before, err := gatesWhere(ctx, tx, projectIssues, project, "of project "+project)
+	if err != nil {
+		return GateReset{}, err
+	}
 	if _, err := tx.Exec(ctx, `update design_gates set carried = false where carried and `+projectIssues, project); err != nil {
 		return GateReset{}, fmt.Errorf("clear the carried copies of %s: %w", project, err)
 	}
@@ -90,6 +110,7 @@ func ResetGatesAfterEarlierRelease(ctx context.Context, tx pgx.Tx, store Store, 
 	if err != nil {
 		return GateReset{}, err
 	}
+	reset.Moved = gatesMoved(before, gates)
 	keys := make([]string, 0, len(gates))
 	for _, gate := range gates {
 		keys = append(keys, gate.Issue)
@@ -102,6 +123,33 @@ func ResetGatesAfterEarlierRelease(ctx context.Context, tx pgx.Tx, store Store, 
 		return GateReset{}, err
 	}
 	return reset, nil
+}
+
+// gatesMoved is the designGate changes a write that rewrote rows in place moved from before to
+// after, the same rows read in issue and then step order before and after it (gatesWhere), one
+// entry for each issue with a change (gateChange).
+func gatesMoved(before, after []DesignGate) []GatesMoved {
+	type key struct {
+		issue string
+		step  DesignStep
+	}
+	was := make(map[key]*DesignGate, len(before))
+	for i := range before {
+		was[key{before[i].Issue, before[i].Step}] = &before[i]
+	}
+	var moved []GatesMoved
+	for i := range after {
+		changes := gateChange(after[i].Step, was[key{after[i].Issue, after[i].Step}], &after[i])
+		if len(changes) == 0 {
+			continue
+		}
+		if last := len(moved) - 1; last >= 0 && moved[last].Issue == after[i].Issue {
+			moved[last].Changes = append(moved[last].Changes, changes...)
+			continue
+		}
+		moved = append(moved, GatesMoved{Issue: after[i].Issue, Changes: changes})
+	}
+	return moved
 }
 
 // carriedCopies is the statement of migration 20261127204213_design_gate_verdict that marks each

@@ -193,7 +193,7 @@ test(
 );
 
 test(
-  "format 4 and current records validate through the CLI, with split, below-20 and cause checks",
+  "formats 4, 5 and current records validate through the CLI, with split, below-20 and cause checks",
   async () => {
     const input = allSteps();
     const use = input.marks.filter((mark) => mark.id !== "inbox-open-20");
@@ -219,11 +219,17 @@ test(
     const missing = markdown.replace(`${good}\n`, "");
     const split = deliveryRow(markdown, deliveryParts[2], "All people");
     const missingSplit = markdown.replace(`${split}\n`, "");
+    const withoutFocusedRead = markdown
+      .split("\n")
+      .filter((line) => !line.startsWith(`| Inbox open row | Server GET ${ROUTES.comment} |`))
+      .join("\n");
     const directory = dirs();
     const offline = join(stubDirs(), "no-external-io.js");
     await Bun.write(offline, NO_EXTERNAL_IO);
     const cases = [
-      [markdown.replace(/Timing report format: \d+\./, "Timing report format: 4."), ""],
+      [withoutFocusedRead.replace("Timing report format: 6.", "Timing report format: 4."), ""],
+      [withoutFocusedRead.replace("Timing report format: 6.", "Timing report format: 5."), ""],
+      [withoutFocusedRead, `Inbox open row: missing Server GET ${ROUTES.comment} row`],
       [markdown, ""],
       [missingSplit, "missing Stream store to estimated plugin receipt row for All people"],
       [withoutDeliverySplits(markdown), "missing Send request entry to accept request entry row"],
