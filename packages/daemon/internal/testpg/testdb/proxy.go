@@ -1,6 +1,7 @@
 package testdb
 
 import (
+	"context"
 	"io"
 	"net"
 	"strconv"
@@ -32,6 +33,29 @@ func listenProxy(t testing.TB, dsn, proxy string, plain bool) (net.Listener, str
 		t.Fatal(err)
 	}
 	return listener, net.JoinHostPort(target.Host, strconv.Itoa(int(target.Port))), through
+}
+
+// DialThrough makes config, a connection config of the database a proxy here stands before,
+// connect through that proxy: proxied is the URL the proxy handed out (CommitFaults, Outage.DSN).
+// Every connection config opens dials the proxy's address and takes the proxied URL's TLS
+// settings, so it is the connection proxied describes, while config keeps naming the server's
+// host, port and database. What a process keys by the database a pool names is then the one the
+// direct pool reaches, as it is in a daemon, whose every pool reaches its database by one URL: the
+// book of a database's raised messages (internal/store/raises' BookOf) is one for the direct pool
+// and the proxied one, where a pool opened from proxied itself names the proxy's address and keys
+// a book of its own. A refusal prints no value of the URL.
+func DialThrough(t testing.TB, config *pgconn.Config, proxied string) {
+	t.Helper()
+	through, err := pgconn.ParseConfig(proxied)
+	if err != nil {
+		t.Fatalf("pgx refuses the proxy's database URL")
+	}
+	address := net.JoinHostPort(through.Host, strconv.Itoa(int(through.Port)))
+	dial := through.DialFunc
+	config.TLSConfig, config.Fallbacks = through.TLSConfig, through.Fallbacks
+	config.DialFunc = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return dial(ctx, "tcp", address)
+	}
 }
 
 // proxy is a TCP proxy on 127.0.0.1 to a Postgres: its listener, the server it dials, the
