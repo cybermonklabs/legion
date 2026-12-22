@@ -1189,24 +1189,48 @@ func TestRegisterPlanRefusesAnAttestsWordThatNamesNoTaskOfThePlan(t *testing.T) 
 // of waits: each tester waits for the merge of the task the other attests, and each merge waits for
 // the other tester's pass. Legion cannot run it, so it is refused, naming the four tasks (R14).
 func TestRegisterPlanRefusesTheCycleBetweenTwoExplicitAttesters(t *testing.T) {
-	w := newPlanWorld(t, true)
-	w.givesWithSlug()
-	a, b := taskBlock("a", "implementer"), taskBlock("b", "implementer")
-	a.Attributes["merges"], b.Attributes["merges"] = "true", "true"
-	ta, tb := needing(taskBlock("ta", "tester"), "a b"), needing(taskBlock("tb", "tester"), "a b")
-	ta.Attributes["attests"], tb.Attributes["attests"] = "a", "b"
-	w.h.handoffs.givePlan(childDoc, 1, a, b, ta, tb)
-	answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
-	if answer.Code != http.StatusConflict {
-		t.Fatalf("status = %d, want 409; body %s", answer.Code, answer.Body)
-	}
-	var refusal PlanRefusal
-	decodeInto(t, answer, &refusal)
-	if !slices.ContainsFunc(refusal.Reasons, func(reason PlanReason) bool {
-		return reason.Task == "a" && strings.Contains(reason.Reason, "task a") && strings.Contains(reason.Reason, "task b") &&
-			strings.Contains(reason.Reason, "task ta") && strings.Contains(reason.Reason, "task tb")
-	}) {
-		t.Fatalf("refusal = %+v, want a reason of task a naming the wait cycle of a, b, ta and tb", refusal)
+	for _, tc := range []struct {
+		name       string
+		tbAttests  bool
+		wantStatus int
+	}{
+		{"both attesters", true, http.StatusConflict},
+		{"one attester removed", false, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newPlanWorld(t, true)
+			w.givesWithSlug()
+			a, b := taskBlock("a", "implementer"), taskBlock("b", "implementer")
+			a.Attributes["merges"], b.Attributes["merges"] = "true", "true"
+			ta, tb := needing(taskBlock("ta", "tester"), "a b"), needing(taskBlock("tb", "tester"), "a b")
+			ta.Attributes["attests"] = "a"
+			if tc.tbAttests {
+				tb.Attributes["attests"] = "b"
+			}
+			w.h.handoffs.givePlan(childDoc, 1, a, b, ta, tb)
+			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
+			if answer.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d; body %s", answer.Code, tc.wantStatus, answer.Body)
+			}
+			if tc.wantStatus == http.StatusOK {
+				if stored := w.storedPlan(t); stored.Version.Version != 1 || len(stored.Tasks) != 4 {
+					t.Fatalf("registered plan = %+v, want version 1 with all four tasks", stored)
+				}
+				return
+			}
+			var refusal PlanRefusal
+			decodeInto(t, answer, &refusal)
+			if refusal.Code != "PLAN_REFUSED" || !slices.ContainsFunc(refusal.Reasons, func(reason PlanReason) bool {
+				return reason.Task == "a" && strings.Contains(reason.Reason, "form a cycle") &&
+					strings.Contains(reason.Reason, "task a") && strings.Contains(reason.Reason, "task b") &&
+					strings.Contains(reason.Reason, "task ta") && strings.Contains(reason.Reason, "task tb")
+			}) {
+				t.Fatalf("refusal = %+v, want a reason of task a naming the wait cycle of a, b, ta and tb", refusal)
+			}
+			if stored := w.storedPlanIfAny(t); stored != nil {
+				t.Fatalf("a refused registration stored the plan %+v", stored)
+			}
+		})
 	}
 }
 

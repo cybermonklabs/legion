@@ -73,6 +73,12 @@ func (s TaskScope) placedAt() phase.Phase {
 	return record.PlacedAtOf(s.standing())
 }
 
+// Conflict readers need the held task's place to tell acceptances on the same line apart.
+func (s TaskScope) linePlace() record.TaskPlace {
+	place, _ := s.walk.placeIn(s.placedAt())
+	return place
+}
+
 // heldFor says whether s's task stands held for reason.
 func (s TaskScope) heldFor(reason record.HoldReason) bool {
 	at, hold := s.standing()
@@ -382,8 +388,7 @@ func mergingScopeOn(issue record.Issue, stored *record.StoredPlan) (TaskScope, e
 // phase, the first in task id order, else the task that merges (mergingScopeOn), read in tx: the
 // scope a reader of the step issue itself stands in reads where nothing names a task, as the
 // admission pass's stop of a parent for its children (StopForChildren) and the return out of
-// awaiting_children (ReturnFromChildren) do, and the line a reader outside the engine names
-// (LineOf). A run with no plan rows is its issue (noPlanScope).
+// awaiting_children (ReturnFromChildren) do. A run with no plan rows is its issue (noPlanScope).
 func (e *Engine) standingScope(ctx context.Context, tx pgx.Tx, issue record.Issue) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -466,20 +471,23 @@ func (e *Engine) issueOfPullRequest(ctx context.Context, tx pgx.Tx, pr record.Pu
 
 // StandingOfPullRequest is the phase and hold of pr's task (TaskScope.standing), whether the
 // reviewer's step of that task runs at that phase (TaskScope.reviewerRunsAt: at a join whose
-// reviewer's step runs, as tester+reviewer's in testing), and the line of phases that task walks
-// (Walk.Line), as store holds them in tx. They come from the scope each handler of a fact of the
-// pull request acts on (issueOfPullRequest), never from the issue's aggregate phase copy. A run
-// with no plan rows uses its own states and today's line. ok is false where the record holds no
-// such issue. The daemon uses this standing to decide whether a read of a conflicting head needs
-// its checks too (classify.ConflictReadsHeadChecks), on the same task the workflow decides the
-// confirmed conflict on (mergeability).
-func StandingOfPullRequest(ctx context.Context, store record.Store, tx pgx.Tx, pr record.PullRequest) (phase.Phase, *record.Hold, bool, []phase.Phase, bool, error) {
+// reviewer's step runs, as tester+reviewer's in testing), the line of phases that task walks
+// (Walk.Line) and the place it stands at on that line (TaskScope.linePlace), as store holds them
+// in tx. They come from the scope each handler of a fact of the pull request acts on
+// (issueOfPullRequest), never from the issue's aggregate phase copy. A run with no plan rows uses
+// its own states and today's line. ok is false where the record holds no such issue. The daemon
+// uses this standing to decide whether a read of a conflicting head needs its checks too
+// (classify.ConflictReadsHeadChecks), on the same task the workflow decides the confirmed conflict
+// on (mergeability).
+func StandingOfPullRequest(ctx context.Context, store record.Store, tx pgx.Tx, pr record.PullRequest) (phase.Phase, *record.Hold, bool, []phase.Phase,
+	record.TaskPlace, bool, error,
+) {
 	s, ok, err := pullRequestIssueScope(ctx, store, tx, pr)
 	if err != nil || !ok {
-		return "", nil, false, nil, false, err
+		return "", nil, false, nil, record.TaskPlace{}, false, err
 	}
 	at, hold := s.standing()
-	return at, hold, s.reviewerRunsAt(at), s.walk.Line, true, nil
+	return at, hold, s.reviewerRunsAt(at), s.walk.Line, s.linePlace(), true, nil
 }
 
 // pullRequestIssueScope is the scope of the issue pr is recorded for, read through store in tx on

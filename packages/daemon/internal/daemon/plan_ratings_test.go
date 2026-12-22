@@ -109,7 +109,7 @@ func TestTheTwoReadsKeepTheRatedAndUnratedRetrosOfTwoMerges(t *testing.T) {
 		owner := r.worker(claim.RoleArchitect)
 		owner.ownTurn()
 		if status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", api.SignOffRequest{
-			GrantID: owner.grant(), Issue: r.key, Task: task, Place: 3,
+			GrantID: owner.grant(), Issue: r.key, Task: task, Place: new(3),
 		}, false); status != http.StatusOK {
 			t.Fatalf("the owner's sign-off of task %s = %d %s, want 200", task, status, body)
 		}

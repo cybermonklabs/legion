@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -14,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -1790,25 +1792,18 @@ func (f *attestationFixture) answerRead(read record.TaskBranch, head string, sou
 	mustTake(f.t, "the ancestry read of "+read.Task, applyFactsRaw(f.t, f.pool, f.engine)("read-"+read.Task, fact))
 }
 
-// A step of the type implementation before the implementer passes with no commit. The root's
-// one task a, which needs none, walks `coder implementer` (a plan plan/validate.go accepts) under a
-// deployment that defines the coder as a role of the type implementation, on a run that selects
-// task attestation, and no pull request exists yet. The coder's pass carries no commit, as
-// api/handoff.go asks one of the implementer and the merger alone: it moves task a to the
-// implementer's step and starts the implementer, nothing errors, and it records no passed head,
-// since the coder's step is not the task's last step of the type implementation
-// (record.StepOfPlace of the retro). The implementer's pass, with its commit and its open pull
-// request, records that commit as the passed head.
-//
-// The fault it catches is the pass of every step of the type implementation read as the task's
-// implementation pass (its control: transition's attestation pass testing `step.Type ==
-// plan.TypeImplementation`, under which the coder's pass errors, as task a has no commit to record
-// as its passed head, and the task never leaves the coder's step).
-func TestAnImplementationTypeStepBeforeTheImplementerPassesWithNoCommit(t *testing.T) {
-	t.Parallel()
+// coderHead is the commit the coder of these tests pushes, spelled as GitHub spells a head.
+const coderHead = "c0dec0dec0dec0dec0dec0dec0dec0dec0dec0de"
+
+// coderBeforeImplementer is the root LEGION-208, with no pull request yet, whose one task a, which
+// needs none, walks `coder implementer` under a plan that defines the coder as a role of the type
+// implementation, on a run that selects task attestation, once the coder's pass at coderHead was
+// taken.
+func coderBeforeImplementer(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
+	t.Helper()
 	pool := attestationPool(t)
 	engine := returnEngine()
-	// stepRoot's pull request #42 would give the coder's pass a head; this root has none yet.
+	// stepRoot records pull request #42 at once; the task's pull request here is the coder's to open.
 	root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 		Project: "LEGION", Title: "root", Phase: phase.Step, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
 	seedIssue(t, pool, root)
@@ -1818,23 +1813,92 @@ func TestAnImplementationTypeStepBeforeTheImplementerPassesWithNoCommit(t *testi
 		return record.NewStore().MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Tree, stepClock, true)
 	})
 	assertAttestationRun(t, pool, root.Key, root.Generation)
-
 	coded := intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: "coder", Claim: wakeTokenOf(t, root.Key, "coder"),
-		Summary: "The parts are in place.", Verdict: "pass", HandoffVersion: 1}
-	mustTake(t, "the coder's pass with no commit", complete(t, pool, engine, "coder-pass", coded))
+		Summary: "The parts are in place.", Verdict: "pass", Commit: coderHead, HandoffVersion: 1}
+	mustTake(t, "the coder's pass before the task's pull request", complete(t, pool, engine, "coder-pass", coded))
+	return pool, engine, root
+}
+
+// The first step of the type implementation opens the task's pull request, whatever its role, and
+// each pass of a step of that type moves the task on only once the task's own pull request, as the
+// record holds it, stands at the pass's commit. The pass of the task's last step of the type
+// implementation alone records the task's passed head.
+//
+// The coder's pass at coderHead, before any pull request, holds task a at the coder's step and
+// starts nobody. The pull request the coder opens at coderHead moves task a to the implementer's
+// step and starts the implementer, and records no passed head: the coder's step is not the task's
+// last step of the type implementation. The implementer's pass at stepHead, applied with GitHub
+// read (api/handoff.go saw the pull request there) while the record still holds the pull request
+// at coderHead, holds task a at the implementer's step with no passed head; the synchronize that
+// brings the record to stepHead releases it, and stepHead becomes the passed head.
+//
+// The faults it catches: a step of the type implementation other than the built-in implementer
+// moving on with no pull request (its control: implementationCompletion in
+// core/workflow/step.go answering false at StepPhase); the coder's pass read as the task's
+// implementation pass (its control: core/workflow/attest.go passAttested recording the head of
+// every step whose LineStep implements); and a pass moving on at a pull request the record holds
+// at another head (its control: `r.GitHubUnread &&` put back on the open-at-another-head case of
+// core/workflow/step.go's report).
+func TestAnImplementationTypeStepBeforeTheImplementerPassesOnItsOwnPullRequest(t *testing.T) {
+	t.Parallel()
+	pool, engine, root := coderBeforeImplementer(t)
+	branch := claim.IssueBranch(root.Key)
+	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(1))
+	if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 0 {
+		t.Fatalf("the coder's pass before any pull request started the implementer %+v, want nobody started", starts)
+	}
+
+	applyRefusingNothing(t, pool, engine, intake.PullRequestOpened{Repo: root.GitHubRepo, Number: 42, Branch: branch, Base: "main",
+		HeadSHA: coderHead, UpdatedAt: stepClock})
 	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(2))
 	if starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer); len(starts) != 1 {
-		t.Fatalf("the implementer's starts = %+v, want one", starts)
+		t.Fatalf("the implementer's starts after the coder's pull request reached its commit = %+v, want one", starts)
 	}
 	if passed := taskOf(t, pool, engine, root.Key).PassedHead; passed != "" {
 		t.Fatalf("the coder's pass recorded the passed head %q, want none", passed)
 	}
 
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
-		Branch: claim.IssueBranch(root.Key), HeadSHA: stepHead, Failing: []string{}})
 	stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
+	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(2))
+	if passed := taskOf(t, pool, engine, root.Key).PassedHead; passed != "" {
+		t.Fatalf("the implementer's pass at %s while the record holds the pull request at %s recorded the passed head %q, want none yet",
+			stepHead, coderHead, passed)
+	}
+	applyRefusingNothing(t, pool, engine, intake.PullRequestSynchronized{Repo: root.GitHubRepo, Number: 42, Branch: branch, Base: "main",
+		Before: coderHead, HeadSHA: stepHead, UpdatedAt: stepClock.Add(time.Minute)})
 	if passed := taskOf(t, pool, engine, root.Key).PassedHead; passed != stepHead {
-		t.Fatalf("the implementer's pass recorded the passed head %q, want its commit %s", passed, stepHead)
+		t.Fatalf("the implementer's pass recorded the passed head %q once the pull request reached it, want its commit %s", passed, stepHead)
+	}
+}
+
+// The architect is told of a missing pull request of a step of the type implementation as of the
+// implementer's. The coder's pass at coderHead waits for the task's pull request; GitHub's list of
+// the task's branch, read after it, shows none (intake.PullRequestMissing at coderHead), so the
+// architect is told pull-request-missing once, naming the commit, the branch and the topic of the
+// coder to tell. A list read for a pass at another commit tells nothing.
+//
+// The fault it catches is the notice kept to the built-in implementer standing in implementing
+// (its control: workflow/pullrequest.go's pullRequestMissing returning unless s.at() is
+// phase.Implementing, and reading the row of claim.RoleImplementer), so a coder's held pass waits
+// for a pull request with nobody told.
+func TestAMissingPullRequestOfAStepOfTheTypeImplementationIsTold(t *testing.T) {
+	t.Parallel()
+	pool, engine, root := coderBeforeImplementer(t)
+	branch := claim.IssueBranch(root.Key)
+	applyRefusingNothing(t, pool, engine, intake.PullRequestMissing{Issue: root.Key, Repo: root.GitHubRepo, Branch: branch, HandoffCommit: coderHead})
+	told := noticesOf(t, pool, root.Key, "pull-request-missing")
+	if len(told) != 1 {
+		t.Fatalf("the architect was told pull-request-missing %d times after the coder's held pass, want once: %+v", len(told), told)
+	}
+	coder := wakeTokenOf(t, root.Key, "coder")
+	for _, want := range []string{coderHead, branch, "`" + notify.RoleTopicPrefix + string(coder) + "`"} {
+		if !strings.Contains(told[0].Reason, want) {
+			t.Fatalf("the pull-request-missing notice says %q, want it to name %q", told[0].Reason, want)
+		}
+	}
+	applyRefusingNothing(t, pool, engine, intake.PullRequestMissing{Issue: root.Key, Repo: root.GitHubRepo, Branch: branch, HandoffCommit: "other"})
+	if again := noticesOf(t, pool, root.Key, "pull-request-missing"); len(again) != 1 {
+		t.Fatalf("a missing pull request at a commit no pass reported told the architect again: %+v", again)
 	}
 }
 

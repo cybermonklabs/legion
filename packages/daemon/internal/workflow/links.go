@@ -700,29 +700,30 @@ func (h heldLink) named() string {
 	return fmt.Sprintf("%s (linked on the issue; %s)", prName(h.link.Repo, h.link.Number), holds)
 }
 
-// setHolds is each link of issue that holds its close (dispatch://INFRA-5910 decision 9), in the
-// order of their repositories, compared without case, and numbers: each pull request the issue
-// links that is open, whether or not a task holds its branch; each link whose read is still owed,
-// whose pull request the record holds no row of yet, which counts as open so that no close happens
-// between a link and its read (decision 4); and each link held refused as unserved or unreadable,
-// whose pull request Legion cannot read or see merge (decision 8). A pull request of a task that
-// the issue does not link holds nothing here, and neither does a merged or a closed pull request,
-// which the architect left closed (D5), nor a link refused as a fork's or another issue's, which
-// takes its pull request into no set, nor a link marked read with nothing recorded
-// (record.PullRequestLink.ClearedRead) while the record holds no row of its pull request: its read
-// is done, and the merge or the close it found is no part of the run, one the clear deleted with
-// the earlier run (D3) or one GitHub made before the run began (D6). It is the one
-// statement of which links hold a close, a read of the store alone under the deployment's renames
-// (renames, the engine's Config.RepositoryRenames), as PhaseFinished reads it outside the engine:
-// the architect's explicit take asks it (takeMerge), and so does the close in verifying, whose
-// predicate takes it as a term (closeWaitFrom, record.CloseFacts.PullRequests).
+func runNamesPullRequest(named []record.RunPullRequest, renames ghrepo.Renames, repo string, number int) bool {
+	return slices.ContainsFunc(named, func(pr record.RunPullRequest) bool {
+		return pr.Number == number && renames.Same(pr.Repo, repo)
+	})
+}
+
+// A link alone does not add work to an owner's plan. The default workflow still counts its links.
 func setHolds(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, issue string) ([]heldLink, error) {
 	links, err := store.PullRequestLinksOf(ctx, tx, issue)
 	if err != nil {
 		return nil, err
 	}
+	if len(links) == 0 {
+		return nil, nil
+	}
+	named, planned, err := store.PlanRunPullRequests(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
 	var holds []heldLink
 	for _, link := range links {
+		if planned && !runNamesPullRequest(named, renames, link.Repo, link.Number) {
+			continue
+		}
 		switch {
 		case link.Refused.OutOfSet():
 			continue

@@ -3,8 +3,10 @@ body: |-
   `fixtures/daemon-api/grant-superseded.json` carries the code `HANDOFF_GRANT_SUPERSEDED` and the
   words that refusal tells the worker, and `fixtures/daemon-api/contracts/` the grant-superseded
   entry (`20261221131837`), which changes no request or answer shape. `LegionSignOffRequest` takes
-  `place`, a whole number from 1, and `fixtures/daemon-api/contracts/` holds the sign-off-place
-  entry (`20261222035525`), which adds that field to the sign-off route's request.
+  `place`, a positive step number required for a task with more than one acceptance. The
+  sign-off-place contract entry is `20261222035525`.
+  The `signoff-place-required.json` and `signoff-place-stale.json` fixtures record the
+  two refusals for these requests.
 time: 2026-12-21T13:20:28Z
 custom:
     Issue: INFRA-3570

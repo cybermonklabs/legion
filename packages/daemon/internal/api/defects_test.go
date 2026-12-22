@@ -688,21 +688,19 @@ func TestAWithdrawalStaysInTheWaitUntilAVersionShowsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		at       phase.Phase
-		set      func(*record.Issue)
 		reporter claim.Role
 	}{
 		{at: phase.Retro, reporter: claim.RoleImplementer},
-		{at: phase.Verifying, set: func(issue *record.Issue) {
-			issue.Phase, issue.Status, issue.MergerCompletionOwed = phase.Verifying, "testing", true
-		}, reporter: claim.RoleMerger},
+		{at: phase.Verifying, reporter: claim.RoleMerger},
 	} {
 		t.Run(string(tc.at), func(t *testing.T) {
 			t.Parallel()
-			h, _, _ := statusHarness(t)
-			if tc.set == nil {
-				acceptPhase(t, h, statusRoot, tc.at)
+			h, handlers, _ := statusHarness(t)
+			reporter := newLiveClaim(t, h, statusRoot, tc.reporter)
+			if tc.at == phase.Verifying {
+				mergedWithItsMergerAtWork(t, h, handlers, reporter.token)
 			} else {
-				setIssue(t, h, statusRoot, tc.set)
+				acceptPhase(t, h, statusRoot, tc.at)
 			}
 			reportedAt := time.Date(2026, 11, 27, 5, 0, 0, 0, time.UTC)
 			var ids []int64
@@ -718,7 +716,6 @@ func TestAWithdrawalStaysInTheWaitUntilAVersionShowsIt(t *testing.T) {
 			for i, reason := range reasons {
 				answeredDefect(t, withdrawDefectAs(h, architect.grant(t), statusRoot, strconv.FormatInt(ids[i], 10), reason))
 			}
-			reporter := newLiveClaim(t, h, statusRoot, tc.reporter)
 			answeredDefect(t, reportDefectAs(h, reporter.grant(t), statusRoot, defectText, defectHead, ""))
 
 			wait := storedWaitOn(t, h, statusRoot)

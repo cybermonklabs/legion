@@ -58,16 +58,16 @@ def SignedOff (s : State) (T : Task) : Prop :=
 instance (s : State) (T : Task) : Decidable (SignedOff s T) := by unfold SignedOff; infer_instance
 
 /-- The report the sign-off of `T`'s acceptance hands on: the report of the step before it, the step the owner
-accepted: that step's row's Version, Role, Session, Commit as Head, Verdict, Summary and Report as Body, under its
-phase's handoff word where the step's role writes that record; none where the acceptance is `T`'s first step (Go's
-`acceptedReport`). -/
+accepted: that step's row's Version, Role, Session, Commit as Head, Verdict, Summary, Report as Body and the record
+that holds it, under its phase's handoff word where the step's role writes that record; none where the acceptance is
+`T`'s first step (Go's `acceptedReport`). -/
 def Accepted (s : State) (T : Task) : Handoff :=
   let step := (stepAt T (T.«at» - 1)).1
   let row := rowAt s.rows T.id (T.«at» - 1) step.role
   if (stepAt T (T.«at» - 1)).2 = true then
     { word := if (handoffOf step.phase).2 = step.role then (handoffOf step.phase).1 else "",
       version := row.version, role := row.role, session := row.session, head := row.commit, verdict := row.verdict,
-      summary := row.summary, body := row.report }
+      summary := row.summary, body := row.report, record := row.record }
   else default
 
 /-- The run the move ends, as every move names the run it leaves (`endingOf`): the acceptance's task, place and role,

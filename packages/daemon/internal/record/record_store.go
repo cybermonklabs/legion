@@ -1100,6 +1100,9 @@ type Store interface {
 	// Runs is the latest run of each place of each of issues, whatever its mark, in one read
 	// (Postgres.Runs).
 	Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)
+	// PlanRunPullRequests reads the pull requests named by any attempt of the current issue's plan.
+	// The boolean distinguishes a plan that names none from an issue with no stored plan.
+	PlanRunPullRequests(ctx context.Context, tx pgx.Tx, issue string) ([]RunPullRequest, bool, error)
 	// ImplementationChangedBy reports whether token finished an implementation step with changed
 	// work on any of tasks in the run, including attempts followed by a later attempt.
 	ImplementationChangedBy(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tasks []string, token claim.Token) (bool, error)
@@ -1237,6 +1240,10 @@ type Store interface {
 	// KeepStartedBase writes the base task's pull request started on (PlanTask.StartedBase) where
 	// it keeps none; a task the plan does not hold is refused, naming it.
 	KeepStartedBase(ctx context.Context, tx pgx.Tx, task TaskID, base string) error
+	// MarkWasOnMain marks task as one whose work was on main by a fact the workflow core has since
+	// dropped (PlanTask.WasOnMain), which stays while the row does; a task the plan does not hold is
+	// refused, naming it.
+	MarkWasOnMain(ctx context.Context, tx pgx.Tx, task TaskID) error
 	// DeletePlan deletes the plan of issue at generation from its four tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// DeleteTasks deletes each of tasks, waiting or stopped, with its steps, and gives back the

@@ -241,6 +241,41 @@ func TestAFailureOfInputsPartlyOnMainRevokesTheRest(t *testing.T) {
 	}
 }
 
+// A failure that names a, whose work was on main by a fact that has since fallen (WasOnMain), and b,
+// done and not on main, revokes b alone, as where a's work is on main
+// (TestAFailureOfInputsPartlyOnMainRevokesTheRest): no return takes back work that was on main (R7,
+// neverReturns). The control is the same failure with a's work never on main, which revokes a too.
+//
+// The fault it catches: revocable reading only today's on-main facts, so the failure sends a's work
+// that was on main back to its implementation step.
+func TestAFailureLeavesAnInputWhoseWorkWasOnMain(t *testing.T) {
+	t.Parallel()
+	for _, was := range []bool{true, false} {
+		start := doneAttesting(PullRequestOpen, PullRequestOpen)
+		changeTask(t, &start, "a", func(a *Task) { a.WasOnMain = was })
+		if onMain(taskIn(t, start, "a")) {
+			t.Fatalf("WasOnMain %t: the fixture's a must not be on main by any fact", was)
+		}
+		got, effects := Step(start, NewReport(200, cFails("a", "b")))
+		if i := slices.IndexFunc(effects, func(f Effect) bool { return f.Kind == EffectRefuse }); i >= 0 {
+			t.Fatalf("WasOnMain %t: the failure is refused %+v, want it taken: b's work is not on main", was, effects[i].Refuse)
+		}
+		wantA, wantOwed := Task{State: TaskRunning, At: 1, Pass: 1}, []string{"a", "b"}
+		if was {
+			wantA, wantOwed = Task{State: TaskDone, At: 1, Pass: 0}, []string{"b"}
+		}
+		if a := taskIn(t, got, "a"); a.State != wantA.State || a.At != wantA.At || a.Pass != wantA.Pass {
+			t.Errorf("WasOnMain %t: input a is %s at place %d, pass %d; want %s at %d, pass %d", was, a.State, a.At, a.Pass, wantA.State, wantA.At, wantA.Pass)
+		}
+		if b := taskIn(t, got, "b"); b.State != TaskRunning || b.At != 1 || b.Pass != 1 {
+			t.Errorf("WasOnMain %t: input b is %s at place %d, pass %d; want it running at its implementation step, pass 1", was, b.State, b.At, b.Pass)
+		}
+		if owed := owedTasks(effects); !slices.Equal(owed, wantOwed) {
+			t.Errorf("WasOnMain %t: the failure owes the tasks %v, want %v", was, owed, wantOwed)
+		}
+	}
+}
+
 // A failure of a task that implements nothing, at a step that attests inputs, where no failed input
 // of the run's entry and join attempt is on record, claims nothing either, and falls to returnPlace
 // as a failure of done inputs does: the step the report names, else the failing step itself, which

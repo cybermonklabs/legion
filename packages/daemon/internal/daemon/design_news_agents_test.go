@@ -104,9 +104,9 @@ func TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews(t *testing.T) {
 // agent a task telling the spec from 4 to 5 on that agent's record, including p at the lower entry.
 //
 // The fault it catches is a news-only start weighed against another task's entry. The control is
-// startEntry taking roleEntryTx for a phase worker as it does for the architect, rather than
-// RunOfClaim. roleEntryTx selects record.RoleEntryRun from EntryRuns, so p is weighed against
-// b's entry 2, its start finishes without acting and its claim receives no task.
+// startEntry reading the role's highest entry (record.RoleEntryRun over EntryRuns) for a phase
+// worker rather than RunOfClaim, so p is weighed against b's entry 2, its start finishes without
+// acting and its claim receives no task.
 func TestANewsOnlyStartIsWeighedAgainstTheEntryOfItsOwnStep(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
