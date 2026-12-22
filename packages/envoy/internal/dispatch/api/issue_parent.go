@@ -395,8 +395,9 @@ func lockPatchOwners(ctx context.Context, tx pgx.Tx, key string, named ...string
 // can only be read before the lock, and a concurrent reparent of the issue, which holds the
 // issue's lock, can change it in between, so the lock reads it again. A parent that moved releases
 // every lock the attempt took (a savepoint, whose rollback gives back the advisory locks taken
-// under it) and the attempt starts over with the parent that stands, so no lock is ever taken out
-// of order. A parent that moves at every attempt is 409 PARENT_CONTENDED, with nothing applied.
+// under it; begun through store.BeginSavepoint, so the context's owner-lock observer hears of that)
+// and the attempt starts over with the parent that stands, so no lock is ever taken out of order.
+// A parent that moves at every attempt is 409 PARENT_CONTENDED, with nothing applied.
 //
 // It does not use resolveThenLock, whose resolve half runs with nothing held and whose write half
 // owns its own transaction: both halves here run inside the PATCH's transaction, after its
@@ -412,7 +413,7 @@ func lockPatchOwnersAndParent(ctx context.Context, tx pgx.Tx, key string, named 
 		if parent != nil {
 			rows = append(rows, *parent)
 		}
-		attempt, err := tx.Begin(ctx)
+		attempt, err := store.BeginSavepoint(ctx, tx)
 		if err != nil {
 			return err
 		}

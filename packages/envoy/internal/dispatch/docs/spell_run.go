@@ -84,9 +84,9 @@ type spellRun struct {
 	// goroutines, and so is what the path-wide check keeps of the run (spellGuard).
 	locked atomic.Bool
 	spellGuard
-	// lockTaken is when the try running now first took an owner lock, zero before it does, and
-	// lockEnded when its transaction ended, which let go of it (transactionEnded).
-	lockTaken, lockEnded time.Time
+	// holds is each owner-lock take of the try running now, in the order it began them
+	// (withSpellRun).
+	holds []ownerLockHold
 }
 
 // runSpelling is one tree a run spelled (spellRun.spelled): its document and path, and the tree,
@@ -125,12 +125,17 @@ type answeredRefusal struct {
 	err         error
 }
 
+// ownerLockHold is one owner-lock take of a try (spellRun.holds): from before its statement to
+// where it let go of what it took, at its statement's failure, at a rollback to a savepoint begun
+// before it or at its transaction's end; end is zero while it holds.
+type ownerLockHold struct{ start, end time.Time }
+
 type spellRunKey struct{}
 
-// withSpellRun is ctx carrying run, and run's observer of every owner lock a take on ctx makes
-// (store.WithOwnerLockTaken, spellRun.ownerLockTaken), whichever package takes it.
+// withSpellRun is ctx carrying run, which observes every owner lock a take on ctx makes and every
+// rollback to a savepoint begun on ctx (store.WithOwnerLockObserver), whichever package makes it.
 func withSpellRun(ctx context.Context, run *spellRun) context.Context {
-	return store.WithOwnerLockTaken(context.WithValue(ctx, spellRunKey{}, run), run.ownerLockTaken)
+	return store.WithOwnerLockObserver(context.WithValue(ctx, spellRunKey{}, run), run)
 }
 
 func spellRunFrom(ctx context.Context) *spellRun {
@@ -485,19 +490,28 @@ func (r *spellRun) startTry() {
 	r.locked.Store(true)
 }
 
-// endTry marks the try ended, its transaction committed or rolled back, and records its owner
-// lock's hold (noteOwnerLockHold), to where its transaction ended (transactionEnded) where the
-// try ended one.
+// endTry marks the try ended, its transaction committed or rolled back, and records the spans in
+// which it held an owner lock (noteOwnerLockHold): the union of its takes' holds, a take still
+// holding ending where its transaction ended (transactionEnded), else now.
 func (r *spellRun) endTry() {
 	r.locked.Store(false)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.lockTaken.IsZero() {
-		end := r.lockEnded
-		if end.IsZero() {
-			end = time.Now()
+	r.letGo(0, len(r.holds), time.Now())
+	var span ownerLockHold
+	for _, hold := range r.holds {
+		switch {
+		case span.start.IsZero():
+			span = hold
+		case hold.start.After(span.end):
+			r.service.noteOwnerLockHold(span.start, span.end)
+			span = hold
+		case hold.end.After(span.end):
+			span.end = hold.end
 		}
-		r.service.noteOwnerLockHold(r.lockTaken, end)
+	}
+	if !span.start.IsZero() {
+		r.service.noteOwnerLockHold(span.start, span.end)
 	}
 }
 
@@ -510,9 +524,7 @@ func (r *spellRun) transactionEnded() {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.lockTaken.IsZero() && r.lockEnded.IsZero() {
-		r.lockEnded = time.Now()
-	}
+	r.letGo(0, len(r.holds), time.Now())
 }
 
 // resetTry readies r for a settlement's next try, which holds no lock until its owner lock.
@@ -525,7 +537,7 @@ func (r *spellRun) resetTry() {
 // resetLocked forgets what the try before found missing, took, stamped and answered, and when it
 // held a lock, for the try that starts now (startTry, resetTry). Its caller holds r.mu.
 func (r *spellRun) resetLocked() {
-	r.wanted, r.needs, r.used, r.lockTaken, r.lockEnded, r.freshStamps = nil, nil, nil, time.Time{}, time.Time{}, 0
+	r.wanted, r.needs, r.used, r.holds, r.freshStamps = nil, nil, nil, r.holds[:0], 0
 	r.answered = nil
 }
 
@@ -549,25 +561,60 @@ func (r *spellRun) end() {
 	place.release()
 }
 
-// ownerLockTaken records that the write running on r took an owner lock (withSpellRun): a lock is
-// held for r from then on, and its try's hold is recorded from its first take to the end of its
-// try (noteOwnerLockHold).
-func (r *spellRun) ownerLockTaken() {
+// OwnerLockTaking records that the write running on r begins a take of an owner lock
+// (withSpellRun): a lock may be held for r from now on.
+func (r *spellRun) OwnerLockTaking() int {
 	r.locked.Store(true)
 	r.mu.Lock()
-	if r.lockTaken.IsZero() {
-		r.lockTaken = time.Now()
-	}
-	r.mu.Unlock()
+	defer r.mu.Unlock()
+	r.holds = append(r.holds, ownerLockHold{start: time.Now()})
+	return len(r.holds) - 1
 }
 
-// ownerLockHolds is the record a test installs over each owner-lock hold of a write run under a
-// spelling run (SpellingTries), from its first take to its try's end (OwnerLockHoldsForTest).
+// OwnerLockTaken ends take's hold now where its statement returned holding no lock: a statement
+// that failed held what it took while it waited until then, and a try that took none is counted
+// for its statement's time, an upper bound.
+func (r *spellRun) OwnerLockTaken(take int, held bool) {
+	if held {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.letGo(take, take+1, time.Now())
+}
+
+// OwnerLockSavepoint answers the mark of a savepoint that begins now: the first take after it.
+func (r *spellRun) OwnerLockSavepoint() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.holds)
+}
+
+// OwnerLocksRolledBack ends now the hold of each take made since the savepoint marked began.
+func (r *spellRun) OwnerLocksRolledBack(mark int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.letGo(mark, len(r.holds), time.Now())
+}
+
+// letGo ends at at the hold of each take from first to before last that still holds. Its caller
+// holds r.mu.
+func (r *spellRun) letGo(first, last int, at time.Time) {
+	for take := max(first, 0); take < min(last, len(r.holds)); take++ {
+		if r.holds[take].end.IsZero() {
+			r.holds[take].end = at
+		}
+	}
+}
+
+// ownerLockHolds is the record a test installs over each span in which a try of a write run
+// under a spelling run (SpellingTries) held an owner lock (OwnerLockHoldsForTest).
 var ownerLockHolds atomic.Pointer[func(start, end time.Time)]
 
-// OwnerLockHoldsForTest records, through record, each owner-lock hold of a write under a spelling
-// run, from its first take to its commit or rollback, so a test sums a write's holds; restore puts
-// the record back.
+// OwnerLockHoldsForTest records, through record, each span in which a try of a write under a
+// spelling run held an owner lock: the union of its takes, each from before its statement to its
+// statement's failure, the rollback to a savepoint begun before it or its transaction's end. One
+// try's spans do not overlap, so a test sums a write's holds; restore puts the record back.
 func OwnerLockHoldsForTest(record func(start, end time.Time)) (restore func()) {
 	previous := ownerLockHolds.Swap(&record)
 	return func() { ownerLockHolds.Store(previous) }

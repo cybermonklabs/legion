@@ -196,16 +196,57 @@ func ownerLockHeldElsewhere(t *testing.T, s *Store, owner Owner) bool {
 	return len(taken) == 0
 }
 
-// Each take of an owner lock reports once to the observer its context carries, with the lock held
-// by then, and a try that takes no lock reports nothing.
-func TestAnOwnerLockTakeReportsToItsContextsObserverOnceTheLockIsHeld(t *testing.T) {
+// takeLog is an OwnerLockObserver that logs what it hears, each line with whether a session other
+// than the test's holds the lock of probed then (ownerLockHeldElsewhere). Its takes are numbered
+// from loggedTake, its savepoints marked loggedMark.
+type takeLog struct {
+	t      *testing.T
+	s      *Store
+	probed Owner
+	lines  []string
+}
+
+const (
+	loggedTake = 41
+	loggedMark = 3
+)
+
+func (l *takeLog) log(line string) {
+	state := "free"
+	if ownerLockHeldElsewhere(l.t, l.s, l.probed) {
+		state = "held"
+	}
+	l.lines = append(l.lines, line+" "+state)
+}
+
+func (l *takeLog) OwnerLockTaking() int {
+	l.log("taking")
+	return loggedTake
+}
+
+func (l *takeLog) OwnerLockTaken(take int, held bool) {
+	l.log(fmt.Sprintf("taken %d held=%t", take, held))
+}
+
+func (l *takeLog) OwnerLockSavepoint() int {
+	l.log("savepoint")
+	return loggedMark
+}
+
+func (l *takeLog) OwnerLocksRolledBack(mark int) {
+	l.log(fmt.Sprintf("rolled back %d", mark))
+}
+
+// Each take of an owner lock tells the observer its context carries before its statement runs,
+// while the lock is still free, and once the statement has returned holding it.
+func TestAnOwnerLockTakeReportsToItsContextsObserverBeforeAndAfterItsStatement(t *testing.T) {
 	t.Parallel()
 	s, owners := openOwnerLockStore(t)
 	for _, take := range []struct {
 		name string
-		// held is an owner whose lock the take holds once it reports.
-		held Owner
-		lock func(ctx context.Context, tx pgx.Tx) error
+		// probed is an owner whose lock the take takes.
+		probed Owner
+		lock   func(ctx context.Context, tx pgx.Tx) error
 	}{
 		{"LockOwner", owners.issueA, func(ctx context.Context, tx pgx.Tx) error { return LockOwner(ctx, tx, owners.issueA) }},
 		{"LockOwners", owners.issueB, func(ctx context.Context, tx pgx.Tx) error {
@@ -236,43 +277,115 @@ func TestAnOwnerLockTakeReportsToItsContextsObserverOnceTheLockIsHeld(t *testing
 				t.Fatal(err)
 			}
 			defer func() { _ = tx.Rollback(context.Background()) }()
-			var reports, heldAtReport int
-			ctx := WithOwnerLockTaken(t.Context(), func() {
-				reports++
-				if ownerLockHeldElsewhere(t, s, take.held) {
-					heldAtReport++
-				}
-			})
-			if err := take.lock(ctx, tx); err != nil {
+			log := &takeLog{t: t, s: s, probed: take.probed}
+			if err := take.lock(WithOwnerLockObserver(t.Context(), log), tx); err != nil {
 				t.Fatal(err)
 			}
-			if reports != 1 || heldAtReport != 1 {
-				t.Errorf("%s reported %d takes, %d of them with the lock of %s held, want one with it held",
-					take.name, reports, heldAtReport, take.held.LockKey())
+			want := []string{"taking free", fmt.Sprintf("taken %d held=true held", loggedTake)}
+			if !slices.Equal(log.lines, want) {
+				t.Errorf("%s told its observer %q, want %q", take.name, log.lines, want)
 			}
 		})
 	}
-	t.Run("TryLockOwners taking none", func(t *testing.T) {
-		holder, err := s.Pool.Begin(t.Context())
+}
+
+// A take whose statement returns holding no lock, a try of a lock another transaction holds or a
+// take that fails waiting for one, tells its observer that it holds none.
+func TestAnOwnerLockTakeHoldingNoneTellsItsObserver(t *testing.T) {
+	t.Parallel()
+	s, owners := openOwnerLockStore(t)
+	holder, err := s.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if err := LockOwner(t.Context(), holder, owners.issueB); err != nil {
+		t.Fatal(err)
+	}
+	for _, take := range []struct {
+		name string
+		lock func(ctx context.Context, tx pgx.Tx) error
+	}{
+		{"a try taking none", func(ctx context.Context, tx pgx.Tx) error {
+			taken, err := TryLockOwners(ctx, tx, owners.issueB)
+			if err == nil && len(taken) != 0 {
+				err = fmt.Errorf("took %v, want none", lockKeys(taken))
+			}
+			return err
+		}},
+		{"a take that fails waiting", func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `set local lock_timeout = '20ms'`); err != nil {
+				return err
+			}
+			if err := LockOwner(ctx, tx, owners.issueB); err == nil {
+				return errors.New("took the lock another transaction holds")
+			}
+			return nil
+		}},
+	} {
+		t.Run(take.name, func(t *testing.T) {
+			tx, err := s.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			log := &takeLog{t: t, s: s, probed: owners.issueB}
+			if err := take.lock(WithOwnerLockObserver(t.Context(), log), tx); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"taking held", fmt.Sprintf("taken %d held=false held", loggedTake)}
+			if !slices.Equal(log.lines, want) {
+				t.Errorf("%s told its observer %q, want %q", take.name, log.lines, want)
+			}
+		})
+	}
+}
+
+// A rollback to a savepoint begun through BeginSavepoint tells the observer, with the savepoint's
+// mark, once the locks taken under it are free; a savepoint released hands its locks to the
+// transaction and tells nothing, nor does a rollback after that release.
+func TestARollbackToASavepointTellsTheObserverItsLocksAreFree(t *testing.T) {
+	t.Parallel()
+	s, owners := openOwnerLockStore(t)
+	tx, err := s.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	takeUnder := func(owner Owner, end func(ctx context.Context, savepoint pgx.Tx) error) []string {
+		t.Helper()
+		log := &takeLog{t: t, s: s, probed: owner}
+		ctx := WithOwnerLockObserver(t.Context(), log)
+		savepoint, err := BeginSavepoint(ctx, tx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = holder.Rollback(context.Background()) }()
-		if err := LockOwner(t.Context(), holder, owners.issueB); err != nil {
+		if err := LockOwner(ctx, savepoint, owner); err != nil {
 			t.Fatal(err)
 		}
-		tx, err := s.Pool.Begin(t.Context())
-		if err != nil {
+		if err := end(ctx, savepoint); err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = tx.Rollback(context.Background()) }()
-		var reports int
-		taken, err := TryLockOwners(WithOwnerLockTaken(t.Context(), func() { reports++ }), tx, owners.issueB)
-		if err != nil {
-			t.Fatal(err)
+		return log.lines
+	}
+	rolledBack := takeUnder(owners.issueA, func(ctx context.Context, savepoint pgx.Tx) error { return savepoint.Rollback(ctx) })
+	taken := fmt.Sprintf("taken %d held=true held", loggedTake)
+	if want := []string{"savepoint free", "taking free", taken, fmt.Sprintf("rolled back %d free", loggedMark)}; !slices.Equal(rolledBack, want) {
+		t.Errorf("a take under a savepoint rolled back told its observer %q, want %q", rolledBack, want)
+	}
+	released := takeUnder(owners.issueB, func(ctx context.Context, savepoint pgx.Tx) error {
+		if err := savepoint.Commit(ctx); err != nil {
+			return err
 		}
-		if len(taken) != 0 || reports != 0 {
-			t.Errorf("a try of a lock another transaction holds took %v and reported %d takes, want none of either", lockKeys(taken), reports)
+		if err := savepoint.Rollback(ctx); !errors.Is(err, pgx.ErrTxClosed) {
+			return fmt.Errorf("a rollback after the release answered %v, want %v", err, pgx.ErrTxClosed)
 		}
+		return nil
 	})
+	if want := []string{"savepoint free", "taking free", taken}; !slices.Equal(released, want) {
+		t.Errorf("a take under a savepoint released told its observer %q, want %q", released, want)
+	}
+	if !ownerLockHeldElsewhere(t, s, owners.issueB) {
+		t.Errorf("the transaction let go of %s once the savepoint it was taken under was released", owners.issueB.LockKey())
+	}
 }

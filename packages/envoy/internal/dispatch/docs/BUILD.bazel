@@ -423,6 +423,7 @@ go_test(
         "offset_blocks_test.go",
         "outlived_fork_test.go",
         "own_text_link_whole_find_test.go",
+        "owner_lock_holds_test.go",
         "page_drop_test.go",
         "page_update_check_bench_test.go",
         "page_update_check_collected_test.go",
