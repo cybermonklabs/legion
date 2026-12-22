@@ -54,10 +54,11 @@ func TestReaddedTaskStartsAtTheNewBaseOnItsOwnRef(t *testing.T) {
 	reuseTaskRef(t, true, false)
 }
 
-// A re-add must not wait after GitHub recovers just because the old tip is unkept or its pull
-// request is still open, and registration and execution must not both name the same pull request.
-// A second pull request seen only at start controls that deduplication applies to the number, not
-// the ref. The outage and kept-tip cases prove that failed reads still wait and proven tips advance.
+// A re-add must start after GitHub recovers even if it cannot reset the tip. A notice that names
+// an earlier pull request without knowing its state must not suppress the later open notice.
+// An open pull request already reported as such must not be named again at start. A second
+// pull request seen only at start controls that the open notice is deduplicated by number.
+// The outage and kept-tip cases check that failed reads wait and proven tips advance.
 func TestRegisterPlanStartsAReaddedTaskAfterGitHubRecovers(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -65,10 +66,12 @@ func TestRegisterPlanStartsAReaddedTaskAfterGitHubRecovers(t *testing.T) {
 		outage, kept       bool
 		openAtRegistration bool
 		openAfterRecovery  bool
+		recordedPull       bool
 	}{
 		{name: "earlier tip is retained", outage: true, kept: true},
 		{name: "earlier tip holds unkept work", outage: true},
 		{name: "pull request first seen after recovery", outage: true, kept: true, openAfterRecovery: true},
+		{name: "open state learned after an earlier-work notice", outage: true, openAfterRecovery: true, recordedPull: true},
 		{name: "registration and start see the same pull request", openAtRegistration: true, openAfterRecovery: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -111,6 +114,11 @@ func TestRegisterPlanStartsAReaddedTaskAfterGitHubRecovers(t *testing.T) {
 						return true
 					}
 				case "GET /repos/acme/widgets/pulls":
+					if tc.recordedPull && unread.Load() && r.URL.Query().Get("head") == "acme:"+branch {
+						failedReads.Add(1)
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return true
+					}
 					if pullKnown.Load() && r.URL.Query().Get("head") == "acme:"+branch {
 						state := "closed"
 						if pullOpen.Load() {
@@ -142,6 +150,16 @@ func TestRegisterPlanStartsAReaddedTaskAfterGitHubRecovers(t *testing.T) {
 			}).Handler
 			grant := noticeGrant(t, ctx, sup, grants, issue, claim.RoleArchitect)
 			for _, version := range []int{1, 2, 3} {
+				if version == 3 && tc.recordedPull {
+					if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+						return rig.records.PutPullRequest(ctx, tx, record.PullRequest{
+							Issue: issue.Key, Repo: issue.Repo, Number: 43, Branch: branch, Base: "main",
+							HeadSHA: old, State: record.PullRequestClosed, Failing: []string{},
+						})
+					}); err != nil {
+						t.Fatalf("record the earlier pull request before re-add: %v", err)
+					}
+				}
 				body, err := json.Marshal(api.PlanRegisterRequest{GrantID: grant, Issue: issue.Key, ArtifactID: artifact, Version: version})
 				if err != nil {
 					t.Fatal(err)
@@ -201,19 +219,24 @@ func TestRegisterPlanStartsAReaddedTaskAfterGitHubRecovers(t *testing.T) {
 					t.Fatalf("task %s has %d starts (%v), want %d", task, got, err, starts)
 				}
 			}
-			if tc.openAtRegistration {
-				if notices := noticesOfRef(); len(notices) != 1 || notices[0].Role != claim.RoleArchitect ||
-					!strings.Contains(notices[0].Reason, "#43") {
-					t.Fatalf("registration notices = %+v, want one for the architect naming #43", notices)
-				}
+			wantRegistrationNotices := 0
+			if tc.openAtRegistration || tc.recordedPull {
+				wantRegistrationNotices = 1
+			}
+			if notices := noticesOfRef(); len(notices) != wantRegistrationNotices {
+				t.Fatalf("registration notices = %+v, want %d", notices, wantRegistrationNotices)
+			} else if wantRegistrationNotices == 1 && (notices[0].Role != claim.RoleArchitect ||
+				!strings.Contains(notices[0].Reason, "#43") ||
+				strings.Contains(notices[0].Reason, "Have an agent close") != tc.openAtRegistration) {
+				t.Fatalf("registration notice = %+v, want one for the architect naming #43 (open state known: %v)", notices[0], tc.openAtRegistration)
 			}
 			if tc.outage {
 				if err := rig.execute(readdedRow); !githubAnswered(err, http.StatusServiceUnavailable) {
 					t.Fatalf("branch preparation during the outage = %v, want GitHub's 503", err)
 				}
 				check(planwords.DefaultTask, 0, true)
-				if notices := noticesOfRef(); len(notices) != 0 {
-					t.Fatalf("notices during the outage = %+v, want none before GitHub can be read", notices)
+				if notices := noticesOfRef(); len(notices) != wantRegistrationNotices {
+					t.Fatalf("notices during the outage = %+v, want no new notices after registration", notices)
 				}
 			}
 			if err := rig.execute(unrelatedRow); err != nil {
@@ -267,6 +290,21 @@ func TestRegisterPlanStartsAReaddedTaskAfterGitHubRecovers(t *testing.T) {
 				}
 				if len(notices) != 2 || first != 1 || second != 1 {
 					t.Fatalf("notices = %+v, want #43 named at registration and only #44 named at start", notices)
+				}
+			case tc.recordedPull:
+				var work, open int
+				for _, notice := range notices {
+					if notice.Role != claim.RoleArchitect || !strings.Contains(notice.Reason, branch) || !strings.Contains(notice.Reason, "#43") {
+						t.Fatalf("notice = %+v, want an architect notice naming #43 on %s", notice, branch)
+					}
+					if strings.Contains(notice.Reason, "Have an agent close") {
+						open++
+					} else {
+						work++
+					}
+				}
+				if work != 1 || open != 1 {
+					t.Fatalf("notices = %+v, want one naming earlier work and one telling the architect that #43 is still open", notices)
 				}
 			case tc.openAfterRecovery:
 				if len(notices) != 1 || notices[0].Role != claim.RoleArchitect ||

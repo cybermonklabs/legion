@@ -21,7 +21,7 @@ import (
 // another task of its plan finishes no merging), which it reads by the one statement of that rule
 // (record.MergedInMerging, where a pull request the record does not hold is not merged): the merger
 // merges, the daemon merges nothing, and the merge then moves the issue on to verifying
-// (closeMerged), where its close waits for its checks and for the issues beneath it, except a merge
+// (takeCarried), where its close waits for its checks and for the issues beneath it, except a merge
 // into another issue's branch (record.PullRequest.MergedIntoIssueBase), which moves nothing and
 // still leaves the merger nothing to merge. A merge in hand whose close a pull request of the
 // issue's set still holds (setHolds) moves nothing either (dispatch://INFRA-5910 D4), and leaves

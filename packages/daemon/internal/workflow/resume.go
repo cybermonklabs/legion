@@ -21,10 +21,10 @@ import (
 //
 // First, the upgrade's sweep (sweepMerged): an issue of this project that awaits its merge on a
 // pull request already merged is one a release before left there, and the merge will never come
-// again, so the boot takes it as the merge would have (closeMerged): the issue waits in verifying,
-// where its close waits for the issues beneath it and its checks, and no running child is
-// suspended under a mass of lingers. The sweep then reads and judges verifying issues and
-// each open next change that is not parked (checksJudged).
+// again, so the boot has the workflow core take it as the merge would have (recheckMerges): at its
+// last take the issue waits in verifying, where its close waits for the issues beneath it and its
+// checks, and no running child is suspended under a mass of lingers. The sweep then reads and judges
+// verifying issues and each open next change that is not parked (checksJudged).
 //
 // Second, the status repair (correctStatuses): every issue the daemon works whose recorded
 // Dispatch status is not the status of its phase gets the Dispatch status write that corrects it,
@@ -162,7 +162,8 @@ func (e *Engine) handBackRefusedStarts(ctx context.Context, tx pgx.Tx) error {
 }
 
 // AwaitBoot holds, until the fact of this process's boot, applied under source and eventID
-// (intake.DaemonBooted), has been applied, a merge in merging (closeMerged), the close of an issue
+// (intake.DaemonBooted), has been applied, the take of a merge in merging (the workflow core's take,
+// which reads this hold as a hold of the close: CloseHeld), the close of an issue
 // in verifying (judgeCloseNoting) and the opening of its production checks (openChecksInVerifying).
 // Facts apply while the boot still reads the running issues' links from Dispatch and GitHub, and
 // until that read lands the store lacks each link Dispatch gained while no daemon of this release
@@ -550,18 +551,29 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 	return false, e.started(ctx, tx, owner.scope, owner.role, resume, entry.Entry.Entry, startMarks{resumeTask: true, resend: true, ruleResume: true, reasserts: true})
 }
 
-// sweepMerged takes every merge of the project's issues that GitHub already reported while the
-// issue awaited it (booted): the merge of the pull request of its task that merges, the one its
-// merger's run names, ended or not, and before any run the one the record ranks
-// (record.Store.MergeRunPullRequestRow), which that task takes (pullRequestScope), so a merged pull
-// request of another task of its plan takes nothing. A release before left such an issue in
-// merging, waiting for the issues beneath it, and so does a merge this process applied before its
-// boot's fact (AwaitBoot); the boot moves it into verifying, whose close
-// waits for those issues as a term (closeMerged; D16, door 4). Each is re-read before its move: a
-// child's close may have moved the merged issues above it. An issue it moves is told close-waits
-// once, at that move. The sweep skips merges recorded as merges into other issues' branches
-// (record.PullRequest.MergedIntoIssueBase), and moves nothing of an issue whose
-// merge a pull request of its set still holds (closeMerged). Then it reads again, completes the
+// sweepMerged takes every merge of the project's issues that GitHub already reported while a task
+// awaited it at its merge place (booted): for each issue in the workflow, not in verifying, the
+// workflow core rechecks the merge of each task standing at its merge, in the plan's task order
+// (recheckMerges, S5 INFRA-3570), on that task's own selected pull request, the one its merger's run
+// names, ended or not, and before any run the one its branch ranks; a merged pull request of another
+// task of its plan takes nothing for it. A release before left such a task in merging, waiting for
+// the issues beneath it, and so does a merge this process applied before its boot's fact
+// (AwaitBoot): the core takes each, the task done and, at the last take, the issue into verifying,
+// whose close waits for those issues as a term (takeCarried; D16, door 4). Where no task stands at
+// its merge, the core's issue-final decision moves an issue whose selected tasks are all finished,
+// one of them having taken its merge, into verifying (recheckMerges): such an issue, its last
+// selected task cancelled after an early take while the boot held its close, has no own state and
+// its copy may stand at done, so the sweep passes over an issue by its own state (verifying, or done:
+// out of the workflow) and by a copy in verifying, never by a copy at done alone. Each issue is
+// re-read before its recheck: a child's close may have moved the merged issues above it. Each
+// issue's recheck runs under a savepoint of its own (pg.Savepoint), as handBackRefusedStarts does:
+// one whose core cannot load or whose take fails is rolled back whole and logged at ERROR once the
+// boot commits, and the sweep goes on to the next issue, since a boot fact that failed instead
+// would retry without end while AwaitBoot holds every merge, close and check of the project. An
+// issue whose last take moves it into verifying is told close-waits once, at that move. The core takes no
+// merge recorded as a merge into another issue's branch (record.PullRequest.MergedIntoIssueBase),
+// and holds the issue's last take while a pull request of its set still holds the close. Then it
+// reads again, completes the
 // merge snapshot of each issue in verifying whose snapshot is not complete (record.Merge.Complete)
 // from its merged row (completeSnapshotFromRow), since a release before could enter verifying with
 // none, and recovers eligible close and open-change judgments (judgeEachOnChecks). A read whose
@@ -575,39 +587,32 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	for _, listed := range issues {
-		if !awaitsMerge(listed) {
-			continue
-		}
-		pr, err := e.store.MergeRunPullRequestRow(ctx, tx, listed.Key, "")
-		if err != nil || pr == nil || pr.State != record.PullRequestMerged {
-			if err != nil {
-				return err
-			}
+		if listed.Project != e.cfg.Project || !sweptForMerges(listed) {
 			continue
 		}
 		issue, err := e.store.Issue(ctx, tx, listed.Key)
-		if err != nil || issue == nil || !awaitsMerge(*issue) {
+		if err != nil || issue == nil || !sweptForMerges(*issue) {
 			if err != nil {
 				return err
 			}
 			continue
 		}
-		if pr.MergedIntoIssueBase {
+		var judged judgedMerge
+		if err := pg.Savepoint(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			judged, err = e.recheckMerges(ctx, tx, *issue, nil, "the boot")
+			return err
+		}); err != nil {
+			pg.OnCommit(ctx, func() {
+				e.log.Error("workflow: the boot takes no merge of an issue, since its recheck failed; the boot goes on with the project's other issues",
+					"issue", issue.Key, "error", err)
+			})
 			continue
 		}
-		s, err := pullRequestScope(ctx, e.store, tx, *issue, *pr)
-		if err != nil {
-			return err
+		if judged.moved {
+			e.logOnCommit(ctx, "workflow: the boot takes the merge of a task whose pull request merged before the upgrade", "issue", issue.Key,
+				"tree", issue.Tree, "phase", issue.Phase)
 		}
-		holds, err := e.closeMerged(ctx, tx, s, pr, nil)
-		if err != nil {
-			return err
-		}
-		if len(holds) > 0 {
-			continue
-		}
-		e.logOnCommit(ctx, "workflow: the boot takes the merge of an issue whose pull request merged before the upgrade", "issue", issue.Key,
-			"tree", issue.Tree, "pullRequest", pr.Number, "phase", issue.Phase)
 	}
 	issues, err = e.store.Issues(ctx, tx)
 	if err != nil {
@@ -630,4 +635,10 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		}
 	}
 	return e.judgeEachOnChecks(ctx, tx, issues)
+}
+
+// sweptForMerges says whether the boot's sweep rechecks the merges of issue (sweepMerged): an issue
+// whose copy is not in verifying and whose own state is neither verifying nor done.
+func sweptForMerges(issue record.Issue) bool {
+	return issue.Phase != phase.Verifying && issue.OwnState != record.IssueVerifying && issue.OwnState != record.IssueDone
 }

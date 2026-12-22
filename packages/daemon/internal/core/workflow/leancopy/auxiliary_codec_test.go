@@ -62,6 +62,33 @@ func TestTaskCodecCarriesNamedAttestationTargets(t *testing.T) {
 	}
 }
 
+// WasOnMain is the last field of a task on the wire: a task that differs from another in it alone
+// encodes the same up to its last byte, and each reads back as written.
+func TestTaskCodecCarriesWasOnMainLast(t *testing.T) {
+	t.Parallel()
+	encode := func(task workflow.Task) []byte {
+		var w leancodec.Writer
+		PutTask(&w, task)
+		return w.Bytes()
+	}
+	off := workflow.Task{ID: "t", PassedHead: "h0", TakenMerge: workflow.PullRequestKey{Repo: "o/r", Number: 7},
+		MergeNoticePhase: workflow.Merging}
+	on := off
+	on.WasOnMain = true
+	offBytes, onBytes := encode(off), encode(on)
+	if len(offBytes) != len(onBytes) || !reflect.DeepEqual(offBytes[:len(offBytes)-1], onBytes[:len(onBytes)-1]) ||
+		offBytes[len(offBytes)-1] == onBytes[len(onBytes)-1] {
+		t.Fatalf("WasOnMain does not encode as the task's last field alone:\n%v\n%v", offBytes, onBytes)
+	}
+	for _, want := range []workflow.Task{off, on} {
+		r := leancodec.NewReader(encode(want))
+		got := GetTask(r)
+		if err := r.Done(); err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("task read back as %+v, want %+v: %v", got, want, err)
+		}
+	}
+}
+
 func TestHandoffCodecKeepsAnAuxiliaryReportAcrossReturns(t *testing.T) {
 	t.Parallel()
 	for _, auxiliary := range []*workflow.AuxiliaryHandoff{nil, {Phase: workflow.Testing},

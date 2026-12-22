@@ -56,6 +56,10 @@ type Engine interface {
 	// TellCloseHolds tells the architect of each link of the issue's set that holds the close of a
 	// merge already made, once each.
 	TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Issue) error
+	// EnterVerifyingAtNoTake enters the issue into verifying over task, the task whose taken merge
+	// the core named (its enter_verifying): no task stands at its merge, every selected task is
+	// finished and no hold stands, so the move takes no merge. It chooses nothing.
+	EnterVerifyingAtNoTake(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
 	// SendOwedEntryOfStep sends the claim of run, which is behind its entry, the task of that entry;
 	// fresh, a retry's Fresh, starts the claim in a session of its own (workflow.Owe.Fresh), and
 	// reason, a retry's reason (workflow.Owe.Reason), is named last in the work sent.
@@ -149,6 +153,11 @@ type Engine interface {
 	// agentWaitSince as StartStep does.
 	ReleaseHeldStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, owed record.ObligationRef, obligationGeneration uint64,
 		agentWaitSince time.Time) error
+	// TakeMerge writes the workflow core's take of a merge GitHub already made (its take_merge),
+	// as take names it: the move into the merge place or the release that takes it, or the take at
+	// the merge place the task stands at, then the task done, or the issue verifying where the
+	// core's take is its last. It chooses neither outcome, and refuses a record that disagrees.
+	TakeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, take record.MergeTake) error
 	// EndRun ends run, an open run of issue the core's settle found over, with the end the fact
 	// named for it, else stopped.
 	EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.Run) error
@@ -251,11 +260,20 @@ func (Core) Minted(s workflow.State) core.EffectID { return s.LastEffect }
 // decides what the record holds then. The owner's sign-off (sign_off) spends none either: a refused
 // one leaves its fact unspent, so the fact again judges the record as it stands then, and a taken
 // one is in the record (the acceptance's sign-off, and the move it made), which a sign-off again
-// finds. Every other event always spends its key.
+// finds. Nor do the three merge causes the engine raises of itself, observing nothing on GitHub
+// (Events.Merge: merge_entry, merge_recheck and merge_final, S5): a second entry on the same pull
+// request, and a recheck or an issue-final decision under another hold, decide again on the record,
+// whose stored take or verifying a later one finds. Every other event always spends its key.
 func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
 	switch e.Kind {
 	case workflow.EventSettle, workflow.EventSettleStart, workflow.EventAgentAvailable, workflow.EventAwaitAgent, workflow.EventSignOff:
 		return false
+	case workflow.EventPullRequest:
+		switch e.PullRequest.Cause {
+		case workflow.CauseMergeEntry, workflow.CauseMergeRecheck, workflow.CauseMergeFinal:
+			return false
+		}
+		return true
 	case workflow.EventReport:
 	default:
 		return true
@@ -269,7 +287,8 @@ func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
 }
 
 // Effect: an obligation effect is kept for the composed step, which holds the obligation table; a
-// refusal is the answer alone (AnswerOf); a round is dropped. Every other kind is carried, and
+// refusal is the answer alone (AnswerOf); a round and a merge_waiting are dropped, the second read
+// by the merge recheck alone (Events.Merge). Every other kind is carried, and
 // Carry hands it to the one carrier of its kind (carriers), or refuses it where no carrier takes
 // it, so a kind nothing names fails its apply rather than vanishing. An owed task is also kept
 // until its delivery or the close or moot of its wait settles it, but for an owed entry a stale
@@ -293,6 +312,9 @@ func (Core) Effect(f workflow.Effect) corerun.Effect {
 	case workflow.EffectRound:
 		// Main's engine tells nobody of a review round that moved nothing, and no obligation
 		// is opened on one, so the round sends nothing.
+	case workflow.EffectMergeWaiting:
+		// The issue-final decision held: the merge recheck answers it (Events.Merge), and it
+		// writes, tells and opens nothing.
 	case workflow.EffectAwaitAgent:
 		view.Keep, view.Carry = f.Owe.AuxiliaryRead != nil, f.Owe.AuxiliaryRead == nil
 	case workflow.EffectOweTask, workflow.EffectOweEntry:

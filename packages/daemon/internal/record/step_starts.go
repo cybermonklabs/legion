@@ -143,6 +143,47 @@ type RunPullRequest struct {
 	Number int
 }
 
+// MergeTakeMode is how the carrier of the workflow core's take_merge reaches the merge it takes
+// (S5, INFRA-3570): MergeTakeEntry, the move of the task into its merge place that the step wrote;
+// MergeTakeRelease, the rest of the release of a task held before its retro, into its merge; and
+// MergeTakeStanding, a task that already stands at its merge place, its merge run open or not.
+type MergeTakeMode string
+
+const (
+	MergeTakeEntry    MergeTakeMode = "entry"
+	MergeTakeRelease  MergeTakeMode = "release"
+	MergeTakeStanding MergeTakeMode = "standing"
+)
+
+// MergeTake is the workflow core's take of a merge GitHub already made, as its carrier hands it to the
+// engine's one take door (workflow's Engine.TakeMerge): the task, the place it takes at and the
+// pull request its run selected (Merge, merged to main), how the carrier reaches it (Mode), and
+// whether the core's take is the issue's last (Final: the task stands verifying, every other task
+// of its plan done) or ends its task alone. The engine writes that outcome and chooses no other.
+type MergeTake struct {
+	Task  string
+	Place TaskPlace
+	Mode  MergeTakeMode
+	Merge RunPullRequest
+	Final bool
+}
+
+// MergeDecision is what the workflow core decided of one task's merge at a merge cause of its
+// pull_request event, or of its issue at the issue-final decision (merge_final), as workflow's
+// CoreEvents.Merge reads it from the effects of that event: Taken, it took the merge; Held, a hold of
+// the issue's close keeps it (tell_close_holds), or keeps an issue none of whose tasks stands at its
+// merge out of verifying (merge_waiting); Verified, such an issue entered verifying with no take
+// (enter_verifying); Told, it told the owner of an own merge outside the merge place (pr-merged).
+// Merge is the pull request the take or the hold names, as the core names it (Effect.Merge), and
+// the zero value where it names none: the issue-final decision's.
+type MergeDecision struct {
+	Taken    bool
+	Held     bool
+	Verified bool
+	Told     bool
+	Merge    RunPullRequest
+}
+
 // PullRequestSnapshot keeps the selection made when saved task text was composed.
 // Known distinguishes a selected row, or a known absence (empty Repo and zero Number),
 // from legacy text whose selection was not recorded. It is not a run's mutable identity.

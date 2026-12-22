@@ -255,7 +255,7 @@ type StepResult string
 
 const (
 	// ResultPassed is a run whose step's work was done: the move that ended it went forward, or
-	// its merge landed in a lingering tree (closeMerged).
+	// its merge landed in a lingering tree (writeTake).
 	ResultPassed StepResult = steprecord.ResultPassed
 	// ResultFailed is a run a role or a report sent back: the tester's fail, a review's request
 	// for changes, a role's or the architect's backward move.
@@ -701,20 +701,7 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 		return err
 	}
 	if agent == "" {
-		if err := e.settleStart(ctx, tx, s.issue.Key, s.taskID.String(), step.place.TaskPlace(), 0, ""); err != nil {
-			return err
-		}
-		latest, ran, err := e.store.LatestRun(ctx, tx, s.issue.Key, step.place)
-		if err != nil {
-			return err
-		}
-		row := pull.row
-		if !pull.decided || pull.first {
-			if row, err = e.store.PullRequestRowOfTask(ctx, tx, s.taskID); err != nil {
-				return err
-			}
-		}
-		return e.recordMadeMerge(ctx, tx, s.issue, step, latest, ran, headOf(row), row)
+		return e.recordMergeMade(ctx, tx, s, step, pull)
 	}
 	if step.at == phase.Accepting {
 		place := step.place.TaskPlace()
@@ -723,6 +710,53 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 		}
 	}
 	return e.startStep(ctx, tx, &s, step, agent, record.RunEntry{}, pull)
+}
+
+// recordMergeMade writes, after the end of each run of the issue that is over (settleStart), the
+// record of step, the merge of s's task that GitHub made before any merger started, whole
+// (recordMadeMerge), on the row of the pull request pull selected, or of the task's own row where
+// the start decided none.
+func (e *Engine) recordMergeMade(ctx context.Context, tx pgx.Tx, s TaskScope, step standing, pull taskPull) error {
+	if err := e.settleStart(ctx, tx, s.issue.Key, s.taskID.String(), step.place.TaskPlace(), 0, ""); err != nil {
+		return err
+	}
+	latest, ran, err := e.store.LatestRun(ctx, tx, s.issue.Key, step.place)
+	if err != nil {
+		return err
+	}
+	row := pull.row
+	if !pull.decided || pull.first {
+		if row, err = e.store.PullRequestRowOfTask(ctx, tx, s.taskID); err != nil {
+			return err
+		}
+	}
+	return e.recordMadeMerge(ctx, tx, s.issue, step, latest, ran, headOf(row), row)
+}
+
+// recordTakenStep writes the merge step of s's task, which the workflow core's take of a merge
+// GitHub already made enters (S5, INFRA-3570), whole and with no merger (recordMergeMade), on pull,
+// the pull request the take names: the core chose the take, so no agent of the step is asked for
+// (startAgent). A task whose step waits, or that its plan holds, stands at no step to record.
+func (e *Engine) recordTakenStep(ctx context.Context, tx pgx.Tx, s TaskScope, pull taskPull) error {
+	step, ok := standingStep(s)
+	if !ok {
+		return nil
+	}
+	return e.recordMergeMade(ctx, tx, s, step, pull)
+}
+
+// recordHandedEntry writes what the engine's own move of s's task into its merge would have written
+// before the take the workflow core made of it (handMergeEntry, TakeMerge): the whole merge step on
+// pr, the pull request the move selected (recordTakenStep), and on the line of the retro beside the
+// merge, the retro beside the merge the core took (giveRetroBesideMerge).
+func (e *Engine) recordHandedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
+	if err := e.recordTakenStep(ctx, tx, s, decidedPull(pr)); err != nil {
+		return err
+	}
+	if !s.walk.RetroBesideMerge {
+		return nil
+	}
+	return e.giveRetroBesideMerge(ctx, tx, s, pr, true)
 }
 
 // recordMadeMerge writes the record of step, the merge of issue that GitHub made before any merger
@@ -770,16 +804,17 @@ func (e *Engine) recordMadeMerge(ctx context.Context, tx pgx.Tx, issue record.Is
 
 // recordUpgradedMerge writes, at the boot, the record of step, the merge of issue that GitHub made
 // before any merger started (upgradedStart's ""), where the release before left issue in merging:
-// a pull request merged into no other issue's branch (mergeClosesAtMove) at a place with no run of
-// issue's generation. This release moves such an issue out of merging in the transaction that
-// moves it into merging (startMove, closeMerged) or that records the merge (merged), so none of its
-// own stands there at a boot. The record is written whole (recordMadeMerge), its end at the head of
-// task's own pull request, no run is opened, and the next fact moves the issue on (sweepMerged). A
+// a pull request merged into no other issue's branch (record.IssueMerged) at a place with no run of
+// issue's generation. This release moves such a task out of merging in the transaction that takes
+// its merge (the workflow core's take at the move into merging, or at the merge's observation), so
+// none of its own stands there at a boot. The record is written whole (recordMadeMerge), its end at
+// the head of task's own pull request, no run is opened, and the boot's recheck takes the merge
+// (sweepMerged). A
 // merge into another issue's branch, where the issue stays in merging and this release's move wrote
 // the record already, writes nothing.
 func (e *Engine) recordUpgradedMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, step standing) error {
 	pr, err := phaseFinishedBy(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, phase.Merging)
-	if err != nil || !mergeClosesAtMove(pr, phase.Merging) {
+	if err != nil || !record.IssueMerged(pr) {
 		return err
 	}
 	latest, ran, err := e.store.LatestRun(ctx, tx, issue.Key, step.place)
@@ -882,7 +917,7 @@ func reviewedCommitOf(trigger TriggerKind, handoff record.PhaseRow) string {
 
 // headOf is where a task stands on pr, its own pull request: pr's head while it is open, and once
 // the issue's own merge merged it (record.IssueMerged), the head the merge step's run ends at,
-// since the merge's move names no commit (closeMerged). It is "" for no pull request, for one that
+// since the merge's move names no commit (takeCarried). It is "" for no pull request, for one that
 // closed without a merge, and for one merged into another issue's branch.
 func headOf(pr *record.PullRequest) string {
 	if pr == nil || (pr.State != record.PullRequestOpen && !record.IssueMerged(pr)) {

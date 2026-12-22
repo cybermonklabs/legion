@@ -110,22 +110,36 @@ func TestAFailedCheckOfAnEarlyMergeWaitsWhileAnotherTaskRuns(t *testing.T) {
 	}
 }
 
+// An early take of a's merge, while b still works, ends no change: the issue's open next change
+// stays open and the defect it carries for b stays unmerged. Only the issue-final move ends the
+// change (changeMerged), and the take's writer (writeTake) runs it for the core's final take alone.
 func TestAnEarlyMergeKeepsTheChangesDefects(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	root := afterEarlyMerge(t, rig)
 	id := rig.seedDefect(root.Key, "The earlier change left the widget enabled.")
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		return record.NewStore().CarryDefects(t.Context(), tx, root.Key, root.Generation, "b", []int64{id})
-	})
-	root.NextChange = root.Generation
-	applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-		got, ended, err := rig.engine.changeMerged(ctx, tx, root, "a", nil, waitMergedAt)
-		if err == nil && (got.NextChange != root.Generation || ended != nil) {
-			t.Errorf("a's early merge left change %d, ended=%+v; want change %d to stay open", got.NextChange, ended, root.Generation)
+		records := record.NewStore()
+		if err := records.CarryDefects(t.Context(), tx, root.Key, root.Generation, "b", []int64{id}); err != nil {
+			return err
 		}
-		return err
+		if _, err := tx.Exec(t.Context(), `update issues set next_change = generation where key = $1`, root.Key); err != nil {
+			return err
+		}
+		// a stands at its merge again, its own pull request merged, for the early take of it.
+		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a"), record.TaskPlace{Kind: record.PlaceMerge},
+			record.TaskRunning)
 	})
+	onTask(t, rig.pool, rig.engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		pr, err := rig.engine.store.PullRequestRowByNumber(ctx, tx, waitRepo, waitRootNumber)
+		if err != nil {
+			return err
+		}
+		return rig.engine.writeTake(ctx, tx, s, pr, false, false)
+	})
+	if got := storedIssue(t, rig.pool, root.Key); got.NextChange != root.Generation {
+		t.Errorf("a's early take left change %d, want change %d to stay open", got.NextChange, root.Generation)
+	}
 	var merged bool
 	if err := rig.pool.QueryRow(t.Context(), `select merged_at is not null from defects where id = $1`, id).Scan(&merged); err != nil {
 		t.Fatal(err)

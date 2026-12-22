@@ -14,6 +14,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
+// AssignTaskBranch gives task its branch at its first start and returns it; a task whose row
+// already holds a branch keeps it. The name comes from the task's id, whatever the order the plan's
+// tasks start in (taskBranchNames.choose): legion/<KEY> for default, legion/<KEY>.<slug> for any
+// other id, the ref a re-admission continues, and legion/<KEY>.default where another task keeps the
+// issue's own branch. A ref given before in this generation, or a task ref of an earlier one, gets a
+// new allocation, so its start proves the old tip kept before it moves; legion/<KEY> of an earlier
+// generation is never such a reuse, since the issue_branch row writes it. The generation's task rows
+// are locked first, so two transactions that start two tasks of the issue at one time give their
+// names one after the other. A task the plan does not hold, or a name another task of the plan
+// holds, is refused, naming it.
 func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID) (string, error) {
 	describe := fmt.Sprintf("give task %s of %s at generation %d its branch", task.id, task.issue, task.generation)
 	if task.zero() {
@@ -337,13 +347,20 @@ func RetireTaskRefPullRequests(ctx context.Context, tx pgx.Tx, issue, repo strin
 	return err
 }
 
+type TaskRefPullNoticeKind string
+
+const (
+	TaskRefPullEarlierWork TaskRefPullNoticeKind = "earlier-work"
+	TaskRefPullOpen        TaskRefPullNoticeKind = "open"
+)
+
 // TakeTaskRefPullNotices filters numbers in place. Enqueue the notice in the same transaction
 // so a failed enqueue does not mark a pull request as named.
-func TakeTaskRefPullNotices(ctx context.Context, s Store, tx pgx.Tx, issue string, generation uint64, repo string, numbers []int) ([]int, error) {
+func TakeTaskRefPullNotices(ctx context.Context, s Store, tx pgx.Tx, issue string, generation uint64, repo string, kind TaskRefPullNoticeKind, numbers []int) ([]int, error) {
 	repo = strings.ToLower(repo)
 	fresh := numbers[:0]
 	for _, number := range numbers {
-		key := fmt.Sprintf("pull:%s:%d:%s:%d", issue, generation, repo, number)
+		key := fmt.Sprintf("pull:%s:%d:%s:%d:%s", issue, generation, repo, number, kind)
 		take, err := s.MarkProcessed(ctx, tx, "task-ref-kept", key)
 		if err != nil {
 			return nil, err

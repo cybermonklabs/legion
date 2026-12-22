@@ -2,7 +2,7 @@ kind: Changed
 body: |-
     Legion now assigns task branches by id, not by start order. Only `default` gets `legion/<KEY>`; a task such as `parser` gets `legion/<KEY>.parser`. Tasks that already have a branch keep it. A new `default` starts on `legion/<KEY>.default` when another task keeps the issue's bare branch.
     When a plan re-adds a removed task, Legion takes the version and tells the architect about earlier work or unkept commits. If GitHub cannot be read at registration, Legion reports the ref as unverified. The task can start once GitHub answers, even if the ref contains unkept work or has an earlier open pull request.
-    The task starts on the ref as found unless Legion can show that moving it preserves the earlier work. A ref that changed after registration is not reset. Legion names each earlier pull request once per issue generation and asks the architect to have an agent close any that are still open.
+    The task starts on the ref as found unless Legion can show that moving it preserves the earlier work. A ref that changed after registration is not reset. Legion asks the architect once per issue generation to have an agent close each earlier pull request it finds open, even if it already named that request as earlier work.
 time: 2026-12-21T08:34:13Z
 custom:
     Issue: INFRA-3570

@@ -415,9 +415,10 @@ type seedRun struct {
 }
 
 // seedRuns are the runs a seed draws: the generator's, and the busy retro's, the attestation wait's,
-// the settle's, the hand-off's, the held completion's, the requests' and the merged gate's, each on a
-// stream of its own, and the tasks of each start but the requests' and the merged gate's given their
-// own pull requests and on-main facts (pullDraws) on a stream of its own too.
+// the settle's, the hand-off's, the held completion's, the requests', the merged gate's and the merge
+// take's, each on a stream of its own, and the tasks of each start but the requests', the merged
+// gate's and the merge take's given their own pull requests and on-main facts (pullDraws) on a
+// stream of its own too.
 func seedRuns(seed uint64) []seedRun {
 	start, events := generateSteps(seed)
 	retroStart, retroEvents := generateBusyRetro(seed)
@@ -427,17 +428,103 @@ func seedRuns(seed uint64) []seedRun {
 	heldStart, heldEvents := generateHeldCompletion(seed)
 	requestStart, requestEvents := generateRequests(seed)
 	gateStart, gateEvents := generateMergedGate(seed)
+	takeStart, takeEvents := generateMergeTake(seed)
 	runs := []seedRun{{"steps", start, events}, {"busy retro", retroStart, retroEvents},
 		{"attestation wait", waitStart, waitEvents}, {"settle", settleStart, settleEvents},
 		{"await agent", handStart, handEvents}, {"held completion", heldStart, heldEvents}}
 	for i := 1; i < len(runs); i++ {
 		runs[i].start = pullDraws(runs[i].start, rand.New(rand.NewPCG(seed, 6539+uint64(i))))
 	}
-	runs = append(runs, seedRun{"requests", requestStart, requestEvents}, seedRun{"merged gate", gateStart, gateEvents})
+	runs = append(runs, seedRun{"requests", requestStart, requestEvents}, seedRun{"merged gate", gateStart, gateEvents},
+		seedRun{"merge take", takeStart, takeEvents})
 	for _, run := range runs[1:] {
 		distinctTaskIDs(run.family, run.start)
 	}
 	return runs
+}
+
+// generateMergeTake draws, on a stream of its own, S5's take of a merge GitHub already made (INFRA-3570): task a at its
+// implementation, where its own pull request can merge early, at its retro, whose completion moves it into its merge,
+// or standing at its merge (running, or held there) with its merge run open and perhaps still owed; and by chance a
+// sibling b still running, so a take is early rather than issue-final. Its branch ranks o/r#7 or o/r#8 (open, closed,
+// merged to main or into another issue's branch); the run at its place selected one of them, recorded none, or is
+// unknown (Task.DepartingPull); it may hold an earlier taken o/r#7 (Task.TakenMerge) and a recorded phase for the early
+// notice (Task.MergeNoticePhase); the state's own pull request is either; the issue's close may be held and its tree
+// may linger. The events are the retro's completion and the merge causes (merge, merge_batch, merge_batch_round,
+// merge_recheck, merge_entry, and "" for the gate's own event) of either pull request in any of those states.
+func generateMergeTake(seed uint64) (workflow.State, []workflow.Event) {
+	r := rand.New(rand.NewPCG(seed, 6547))
+	pull := func() (workflow.PullRequestKey, string, bool) {
+		state := []string{workflow.PullRequestOpen, workflow.PullRequestMerged, workflow.PullRequestMerged, workflow.PullRequestClosed}[r.IntN(4)]
+		return workflow.PullRequestKey{Repo: "o/r", Number: []int64{7, 8}[r.IntN(2)]}, state, state == workflow.PullRequestMerged && r.IntN(4) == 0
+	}
+	place := []int64{2, 5, 6, 6}[r.IntN(4)]
+	s := caseAt(place, false)
+	if place > 4 {
+		s.Rows = append(s.Rows, workflow.Row{Task: "a", Place: 4, Role: workflow.Reviewer, Claim: genClaim(workflow.Reviewer),
+			Commit: "h2", Summary: "reviewed", Record: "rec-review", Version: 1, Report: caseReviewBody, Session: "s-reviewer",
+			Completed: 160, Decision: workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"}})
+	}
+	if place == 2 {
+		// The implementer completed at h2 while the record held no pull request at that head: the
+		// completion is held, and a merge at h2 applies it.
+		s.Implementer = genClaim(workflow.Implementer)
+		s.Rows = append(s.Rows, workflow.Row{Task: "a", Place: 2, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer),
+			Commit: "h2", Summary: "implemented", Record: "rec-impl", Version: 1, Report: `{"head":"h2"}`, Session: "s-impl", Completed: 150})
+	}
+	a := &s.Tasks[0]
+	key, state, stacked := pull()
+	a.PullRepo, a.PullNumber, a.PullState, a.PullHead, a.PullMergedIntoIssueBase = key.Repo, key.Number, state, "h2", stacked
+	switch r.IntN(4) {
+	case 0:
+	case 1:
+		a.DepartingPull = workflow.MergeEntryPull{Known: true}
+	default:
+		key, state, stacked := pull()
+		a.DepartingPull = workflow.MergeEntryPull{Known: true, Key: key, State: state, MergedIntoIssueBase: stacked}
+	}
+	if r.IntN(4) == 0 {
+		a.TakenMerge = workflow.PullRequestKey{Repo: "o/r", Number: 7}
+	}
+	a.MergeNoticePhase = []workflow.Phase{workflow.Reviewing, workflow.Implementing, workflow.Held, workflow.Done}[r.IntN(4)]
+	if place == 6 {
+		if r.IntN(4) == 0 {
+			a.State = workflow.TaskHeld
+		}
+		s.OpenRuns = []workflow.OpenRun{{Generation: 3, Task: "a", Place: 6, Role: workflow.Merger, Claim: genClaim(workflow.Merger), Entry: 1}}
+		if r.IntN(2) == 0 {
+			s.Owed = []workflow.Owed{{Effect: 1, Task: "a", Place: 6, Role: workflow.Merger, Claim: genClaim(workflow.Merger), Entry: 1}}
+			s.LastEffect = 1
+		}
+	}
+	if r.IntN(2) == 0 {
+		s.Tasks = append(s.Tasks, workflow.Task{ID: "b", At: 1, State: workflow.TaskRunning,
+			Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester)}}})
+	}
+	s.CloseHeld, s.Lingers = r.IntN(3) == 0, r.IntN(8) == 0
+	own, ownState, ownStacked := pull()
+	s.PullRequest = workflow.PullRequest{Repo: own.Repo, Number: own.Number, Task: "a", State: ownState, Head: "h2",
+		MergedIntoIssueBase: ownStacked, MergeState: workflow.MergeStateClean}
+	causes := []string{workflow.CauseMerge, workflow.CauseMergeBatch, workflow.CauseMergeBatchRound, workflow.CauseMergeRecheck,
+		workflow.CauseMergeEntry, ""}
+	var events []workflow.Event
+	at := core.Time(200)
+	for range 1 + r.IntN(4) {
+		at += core.Time(1 + r.IntN(30))
+		if place == 5 && r.IntN(3) == 0 {
+			events = append(events, workflow.NewReport(at, workflow.Report{Key: "retro", Claim: genClaim(workflow.Implementer),
+				Role: workflow.Implementer, Task: "a", Generation: 3, Serving: 3, Entry: 1, Commit: "h2", Summary: "retro",
+				Rating: 4, Reason: "fit"}))
+			continue
+		}
+		key, state, stacked := pull()
+		pr := workflow.PullRequest{Repo: key.Repo, Number: key.Number, Task: "a", State: state, Head: "h2", MergedIntoIssueBase: stacked}
+		if r.IntN(8) == 0 {
+			pr = workflow.PullRequest{}
+		}
+		events = append(events, workflow.NewPullRequest(at, workflow.PullRequestEvent{Task: "a", Cause: causes[r.IntN(len(causes))], PullRequest: pr}))
+	}
+	return s, events
 }
 
 // generateRequests draws, on a stream of its own, task a on the default line at a place, each step
@@ -7306,17 +7393,8 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 		{"custom implementation refuses its merged pull request at another head", otherHeadCustomPull, custom, 3, "HANDOFF_NO_PULL_REQUEST", "", nil},
 		{"custom non-implementation passes despite a closed pull request", customNonImplementation, custom, 4, "", "", nil},
 		{"custom implementation takes a matching own head", ordered(3), custom, 4, "", "", nil},
-		{"confirmed live read still holds at another stored head", staleCustom, custom, 3, "", "", func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
-			own := s.PullRequest
-			s.PullRequest.Head = e.Report.Commit
-			next, effects := workflow.Step(s, e)
-			next.PullRequest = own
-			return next, effects
-		}},
-		{"unread live head adds only conditional carry instructions", staleCustom, customUnread, 3, "", "", func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
-			e.Report.GitHubUnread = false
-			return workflow.Step(s, e)
-		}},
+		{"confirmed live read still holds at another stored head", staleCustom, custom, 3, "", "", nil},
+		{"unread live head adds only conditional carry instructions", staleCustom, customUnread, 3, "", "", nil},
 		{"built-in implementation takes the matching own head", ordered(1), builtIn, 2, "", "", nil},
 		{"built-in implementation waits for its own head despite a matching linked head", stale, builtIn, 1, "", "", func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
 			own := s.PullRequest
@@ -7480,6 +7558,35 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 			t.Fatalf("comparison must catch the first-phase return: %v, %v", d, err)
 		}
 		t.Logf("comparison caught the plant: %v", d)
+	})
+	t.Run("child wait names the step after the latest typed implementation", func(t *testing.T) {
+		s := ordered(5)
+		s.Tasks[0].State = workflow.TaskAwaitingChildren
+		s.Tasks[0].Line[1] = workflow.LineStep{Phase: workflow.Reviewing, Role: workflow.Reviewer}
+		s.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "In progress"}}
+		event := workflow.NewBackward(200, workflow.Backward{Task: "a", Role: auditor,
+			To: workflow.Implementing, Generation: s.Generation, By: genClaim(auditor)})
+		d, err := compareWithLean(leancopy.Copy, goWorkflow, s, []workflow.Event{event},
+			func(_ workflow.State, _ workflow.Event, next workflow.State, effects []workflow.Effect) {
+				wantKinds(t, "child wait", effects, workflow.EffectRefuse)
+				if next.Tasks[0].At != 5 || !strings.Contains(effects[0].Refuse.Words, "goes back to testing by itself") {
+					t.Fatalf("the child wait did not name the test after the coder: %+v", effects)
+				}
+			})
+		if err != nil || d != nil {
+			t.Fatalf("Go and Lean differ: %v, %v", d, err)
+		}
+		s.Tasks[0].Line[2].Implements = false
+		d, err = compareWithLean(leancopy.Copy, goWorkflow, s, []workflow.Event{event},
+			func(_ workflow.State, _ workflow.Event, _ workflow.State, effects []workflow.Effect) {
+				wantKinds(t, "single implementation child wait", effects, workflow.EffectRefuse)
+				if !strings.Contains(effects[0].Refuse.Words, "goes back to reviewing by itself") {
+					t.Fatalf("the single implementation did not return to the next step: %+v", effects)
+				}
+			})
+		if err != nil || d != nil {
+			t.Fatalf("Go and Lean differ on the single implementation: %v, %v", d, err)
+		}
 	})
 }
 

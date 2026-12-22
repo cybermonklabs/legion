@@ -1547,6 +1547,39 @@ func TestTheBootSweepMovesMigratedMergedIssuesIntoVerifying(t *testing.T) {
 	}
 }
 
+// The boot's sweep rechecks each issue on its own: an issue whose workflow core cannot load, here
+// one whose task holds two taken-merge marks on its generation (record.TakenMerges refuses
+// the record), is left where it stands and logged at ERROR once the boot commits, and the sweep
+// goes on, so the boot still takes the merge of every other issue. A boot fact that failed instead
+// would retry without end while AwaitBoot holds every merge, close and check of the project. The
+// control is the healthy issue's move, which the same boot makes.
+func TestOneIssueTheCoreCannotLoadStopsNoBootSweepOfTheOthers(t *testing.T) {
+	t.Parallel()
+	rig := newCheckRig(t)
+	seedAt(t, rig.pool, record.Issue{Key: "LEGION-301", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-301", Project: "LEGION", Title: "healthy", Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "A"}, phase.Merging)
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-301", Repo: "sjawhar/legion", Number: 1, Branch: "legion/LEGION-301", HeadSHA: "h1", Failing: []string{}})
+	seedAt(t, rig.pool, record.Issue{Key: "LEGION-300", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-300", Project: "LEGION", Title: "two marks", Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "B"}, phase.Merging)
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-300", Repo: "sjawhar/legion", Number: 6, Branch: "legion/LEGION-300", HeadSHA: "h6", Failing: []string{}})
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		for _, mark := range []string{"LEGION-300:1::sjawhar/legion#6", "LEGION-300:1::sjawhar/legion#7"} {
+			if _, err := record.NewStore().MarkProcessed(context.Background(), tx, record.TakenMergeSource, mark); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+
+	rig.apply("boot", intake.DaemonBooted{Boot: 1})
+	for key, want := range map[string]phase.Phase{"LEGION-301": phase.Verifying, "LEGION-300": phase.Merging} {
+		if got := issueAt(t, rig.pool, key); got != want {
+			t.Fatalf("%s after the boot = %s, want %s", key, got, want)
+		}
+	}
+	if !strings.Contains(rig.logged.String(), "level=ERROR") || !strings.Contains(rig.logged.String(), "issue=LEGION-300") {
+		t.Fatalf("the boot's journal holds no ERROR line naming LEGION-300, the issue whose recheck failed:\n%s", rig.logged.String())
+	}
+}
+
 // The check task holds none of the retired phrases: what a look proves is a result recorded
 // against the issue's after_merge check, so each of the three verdicts asks for
 // `dispatch result` at the merge commit and none asks for the retired Production: line. The task

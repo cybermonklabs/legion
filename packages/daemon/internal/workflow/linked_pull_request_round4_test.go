@@ -27,8 +27,8 @@ import (
 // The fault it catches: a merge handler that takes every linked pull request merged into another
 // issue's branch for a linked pull request that is not the task's own (merged reads pr.Linked
 // alone), under which the architect is told that the close "is judged again" and the prompt tells
-// it to end nothing by hand, the judge closes nothing (closeAwaitingMerge returns on
-// MergedIntoIssueBase), and the child waits in merging with nobody told to end it.
+// it to end nothing by hand, the judge closes nothing (recheckMerges: the workflow core takes no
+// merge MergedIntoIssueBase names), and the child waits in merging with nobody told to end it.
 func TestTheOwnPullRequestLinkedAndMergedOntoAnotherIssuesBranchIsAStackedMerge(t *testing.T) {
 	t.Parallel()
 	const root, child = "ACME-0", "ACME-1"

@@ -413,13 +413,14 @@ func TestTheBootKeepsTheFieldsAnIncompleteSnapshotNames(t *testing.T) {
 	}
 }
 
-// The take of a merge fills nothing from the merged row of a pull request of another repository
-// that carries the number of the snapshot's own: LEGION-208's snapshot names its own
-// sjawhar/legion#42 by its number and final head alone, as a release before left it, and the
-// issue links acme/deploy#42, merged, beside acme/deploy#43, whose read is owed and holds the
-// close, so each take stops once it has completed the snapshot. The take on acme/deploy#42's row
-// leaves the snapshot as it stands; the control, the take on the issue's own row, fills the rest
-// of its own merge.
+// The completion of a snapshot at a take fills nothing from the merged row of a pull request of
+// another repository that carries the number of the snapshot's own: LEGION-208's snapshot names its
+// own sjawhar/legion#42 by its number and final head alone, as a release before left it, and the
+// issue links acme/deploy#42, merged, beside acme/deploy#43, whose read is owed and holds the close.
+// No take of the core reads a linked row as its task's merge (S5), so the completion every take
+// writes first (completeSnapshotFromRow) is handed acme/deploy#42's row directly, and leaves the
+// snapshot as it stands; the control, the core's recheck of the task's own merge, which the owed
+// read holds (recheckMerges), fills the rest of its own merge.
 func TestTheTakeOfALinkedMergeFillsNothingIntoTheSnapshotOfTheSameNumber(t *testing.T) {
 	t.Parallel()
 	const deploy = "acme/deploy"
@@ -446,12 +447,11 @@ func TestTheTakeOfALinkedMergeFillsNothingIntoTheSnapshotOfTheSameNumber(t *test
 			if pr == nil {
 				return fmt.Errorf("the record holds no row of %s", prName(repo, waitRootNumber))
 			}
-			s, err := firstScope(ctx, tx, rig.engine, *issue)
-			if err != nil {
-				return err
+			if repo == deploy {
+				return rig.engine.completeSnapshotFromRow(ctx, tx, issue, pr)
 			}
-			holds, err := rig.engine.closeMerged(ctx, tx, s, pr, pr)
-			if err == nil && len(holds) == 0 {
+			judged, err := rig.engine.recheckMerges(ctx, tx, *issue, pr, "the test's take")
+			if err == nil && len(judged.holds) == 0 {
 				err = fmt.Errorf("the take of %s's merge found nothing that holds the close, want the owed read of %s", prName(repo, waitRootNumber),
 					prName(deploy, waitRootNumber+1))
 			}

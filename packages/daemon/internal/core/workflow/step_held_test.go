@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -235,8 +236,9 @@ func TestAPassedTasksOpenPullRequestMovesAndTellsNothing(t *testing.T) {
 // head is the passed head it was computed at, as a pass at a new head does (the copy's applyOnMain).
 // Task a holds its completion at h2, and a person merged its passed head h0 to main outside its own
 // pull request. That pull request merged to main at h1 ends the hold at passed head h1, which the
-// loader never read, so the fact falls. The control: the pull request closed without merging ends
-// the hold at h0, the head on main the fact was computed at, where it stays.
+// loader never read, so the fact falls, and a keeps that its work was on main (WasOnMain). The
+// control: the pull request closed without merging ends the hold at h0, the head on main the fact
+// was computed at, where it stays and nothing fell.
 func TestAHoldEndedOnMainKeepsTheOnMainFactOnlyAtItsHead(t *testing.T) {
 	t.Parallel()
 	start := with(held(), func(s *State) { s.Tasks[0].PassedHead, s.Tasks[0].PassedHeadOnMain = "h0", true })
@@ -254,9 +256,9 @@ func TestAHoldEndedOnMainKeepsTheOnMainFactOnlyAtItsHead(t *testing.T) {
 		{"closed without merging", closed, "h0", true},
 	} {
 		got, effects := Step(start, pullRequestAt(300, c.pr, true))
-		if a := got.Tasks[0]; a.At != 3 || a.PassedHead != c.head || a.PassedHeadOnMain != c.onMain {
-			t.Errorf("%s, task a is at %d with passed head %q and PassedHeadOnMain %v; want it at 3, its passed head %s, PassedHeadOnMain %v",
-				c.name, a.At, a.PassedHead, a.PassedHeadOnMain, c.head, c.onMain)
+		if a := got.Tasks[0]; a.At != 3 || a.PassedHead != c.head || a.PassedHeadOnMain != c.onMain || a.WasOnMain == c.onMain {
+			t.Errorf("%s, task a is at %d with passed head %q, PassedHeadOnMain %v and WasOnMain %v; want it at 3, its passed head %s, PassedHeadOnMain %v, WasOnMain %v",
+				c.name, a.At, a.PassedHead, a.PassedHeadOnMain, a.WasOnMain, c.head, c.onMain, !c.onMain)
 		}
 		// The end of the hold as work on main (applyOnMain) carries the implementer's report, its
 		// record among it, to the step it moves the task to.
@@ -266,6 +268,263 @@ func TestAHoldEndedOnMainKeepsTheOnMainFactOnlyAtItsHead(t *testing.T) {
 		}
 		if !carried {
 			t.Errorf("%s, the move to step 3 carries no implementer's report with record rec-impl: %+v", c.name, effects)
+		}
+	}
+}
+
+// A task whose work was on main stays on main, so nothing sends it back (R7). Task a holds its
+// completion at h2, and its own pull request #42 merges to main at h1: the hold ends as work on main
+// at h1 (applyOnMain), and the task keeps #42's merge as its witness (TakenMerge), the on-main fact
+// the record keeps for it and the loader reads back. Where a person had merged its passed head h0 to
+// main outside its pull request (PassedHeadOnMain), that fact falls at h1, a head the loader never
+// read (TestAHoldEndedOnMainKeepsTheOnMainFactOnlyAtItsHead); without it, as the loader gives every
+// task, the witness alone keeps the task on main. On the line [planning, implementing, merging], with
+// the run at its place selecting no pull request (DepartingPull known, none), the move into the merge
+// takes nothing; the merger's move back to implementing is then refused as a merged change's, leaving
+// a at its merge with its count of returns as it was and no implementer owed, and the handed merge
+// entry of #42 takes the merge, a done with its count kept. On the default line a moves on to its
+// testing step, where its tester's fail is refused as main's and a stays there. These refusals are
+// today's rule; the fail-stands change of R7 turns each into a fail that stands in the record and the
+// step's report and a defect of the issue that names a, still with no return.
+func TestATaskWhoseHoldEndedOnMainNeverReturns(t *testing.T) {
+	t.Parallel()
+	key := PullRequestKey{Repo: "acme/widgets", Number: 42}
+	merged := heldPullRequest("h1")
+	merged.State = PullRequestMerged
+	for _, ancestry := range []bool{true, false} {
+		start := held()
+		if ancestry {
+			start.Tasks[0].PassedHead, start.Tasks[0].PassedHeadOnMain = "h0", true
+		}
+		pass := start.Tasks[0].Pass
+
+		atMerge := clone(start)
+		atMerge.Tasks[0].Line = append(atMerge.Tasks[0].Line[:2:2], atMerge.Tasks[0].Line[5])
+		atMerge.Tasks[0].DepartingPull.Known = true
+		middle, _ := Step(atMerge, pullRequestAt(300, merged, true))
+		if a := middle.Tasks[0]; a.At != 3 {
+			t.Fatalf("ancestry %v: the merge of #42 at h1 left task a at %d, want 3, its merge", ancestry, a.At)
+		}
+		if a := middle.Tasks[0]; a.Pass != pass || a.PassedHead != "h1" || a.TakenMerge != key || !onMain(a) {
+			t.Errorf("ancestry %v: the hold ended on main left task a with pass %d, passed head %q, taken merge %+v, on main %v; want pass %d, passed head h1, #42 taken, on main",
+				ancestry, a.Pass, a.PassedHead, a.TakenMerge, onMain(a), pass)
+		}
+		id := middle.LastEffect + 1
+		back, effects := Step(middle, NewBackward(400, Backward{Task: "a", Role: Merger, To: Implementing, ReturnTo: 2, Reason: "redo", By: cMerger}))
+		if want := []Effect{refuse(id, 409, "BACKWARD_REFUSED", backwardMergedWords(Merger, issueKey, Implementing))}; !reflect.DeepEqual(effects, want) ||
+			!reflect.DeepEqual(back, refused(middle, id)) {
+			t.Errorf("ancestry %v: the merger's move back of task a, on main, emitted\n%s\nand left a at %d with pass %d; want only the refusal of a merged change's move back, a at 3 with pass %d",
+				ancestry, encoded(effects), back.Tasks[0].At, back.Tasks[0].Pass, pass)
+		}
+		final, effects := Step(back, NewPullRequest(600, PullRequestEvent{Task: "a", PullRequest: merged, Cause: CauseMergeEntry}))
+		if a := final.Tasks[0]; !isDone(a) || a.At != 3 || a.Pass != pass || a.TakenMerge != key {
+			t.Errorf("ancestry %v: the handed merge entry of #42 emitted %v and left task a %s at %d with pass %d and taken merge %+v; want it done at 3, pass %d, #42 taken",
+				ancestry, effectKinds(effects), a.State, a.At, a.Pass, a.TakenMerge, pass)
+		}
+
+		atTest, _ := Step(start, pullRequestAt(300, merged, true))
+		if a := atTest.Tasks[0]; a.At != 3 || a.TakenMerge != key || !onMain(a) {
+			t.Errorf("ancestry %v: on the default line the merge of #42 at h1 left task a at %d with taken merge %+v, on main %v; want it at 3, testing, #42 taken, on main",
+				ancestry, a.At, a.TakenMerge, onMain(a))
+		}
+		tester, _ := entryRun(atTest.Runs, "a", 3, Tester)
+		fails := testerReport(func(r *Report) {
+			r.Key, r.Entry, r.Commit, r.Verdict, r.Summary, r.Body = "tester-fail", tester.Entry, "h1", VerdictFail, "tests fail", failBody
+		})
+		id = atTest.LastEffect + 1
+		failed, effects := Step(atTest, NewReport(400, fails))
+		if want := []Effect{refuse(id, 409, "FAILED_INPUTS_ON_MAIN", ownOnMainWords("a"))}; !reflect.DeepEqual(effects, want) ||
+			!reflect.DeepEqual(failed, refused(atTest, id)) {
+			t.Errorf("ancestry %v: the tester's fail of task a, on main, emitted\n%s\nand left a at %d with pass %d; want only the refusal of a failure that is main's, a at 3 with pass %d",
+				ancestry, encoded(effects), failed.Tasks[0].At, failed.Tasks[0].Pass, pass)
+		}
+	}
+}
+
+// The record keeps one witness for each task (the carrier's record.KeepTakenMerge fails a second
+// one), so a take keeps the witness that the task holds already. Task a's hold ended on main on the
+// merge of #42 at h1, so #42 is its witness. At its merge, the handed entry of #43, which a person
+// also merged to main, takes the merge of #43: take_merge names #43, a is done, and #42 stays its
+// witness.
+func TestATakeKeepsTheWitnessOfAHoldEndedOnMain(t *testing.T) {
+	t.Parallel()
+	merged := heldPullRequest("h1")
+	merged.State = PullRequestMerged
+	start := held()
+	start.Tasks[0].Line = append(start.Tasks[0].Line[:2:2], start.Tasks[0].Line[5])
+	start.Tasks[0].DepartingPull.Known = true
+	middle, _ := Step(start, pullRequestAt(300, merged, true))
+	other := heldPullRequest("h3")
+	other.Number, other.State = 43, PullRequestMerged
+	final, effects := Step(middle, NewPullRequest(400, PullRequestEvent{Task: "a", PullRequest: other, Cause: CauseMergeEntry}))
+	take := slices.IndexFunc(effects, func(f Effect) bool { return f.Kind == EffectTakeMerge })
+	if a := final.Tasks[0]; !isDone(a) || take < 0 || effects[take].Merge != (PullRequestKey{Repo: "acme/widgets", Number: 43}) ||
+		a.TakenMerge != (PullRequestKey{Repo: "acme/widgets", Number: 42}) {
+		t.Errorf("the handed entry of merged #43 emitted %v and left task a %s with taken merge %+v; want #43 taken, a done, #42 kept as its witness",
+			effectKinds(effects), final.Tasks[0].State, final.Tasks[0].TakenMerge)
+	}
+}
+
+// An early merge to main of the task's own pull request puts its work on main too, so the task never
+// returns (R7, R12). Task a stands at its testing step and holds no completion, and its own pull
+// request #42 merges to main while its branch ranks no merged row. The merge keeps #42 as a's witness
+// (TakenMerge), at a direct observation (merge) and at a batch's trigger (merge_batch) alike. So its
+// tester's fail is refused as main's, and a stays at testing with its count of returns kept (the
+// fail-stands change of R7 turns that refusal into a fail that stands and a defect of the issue). The
+// control: a merge into another issue's branch is no merge of a's work, so it keeps no witness, and
+// the fail returns a to its implementation step.
+func TestAnEarlyOwnMergeToMainKeepsTheTaskOnMain(t *testing.T) {
+	t.Parallel()
+	key := PullRequestKey{Repo: "acme/widgets", Number: 42}
+	start := atPullRequest(atTesting(), heldPullRequest("h2"))
+	fails := testerReport(func(r *Report) {
+		r.Key, r.Verdict, r.Summary, r.Body = "tester-fail", VerdictFail, "tests fail", failBody
+	})
+	merged := heldPullRequest("h2")
+	merged.State = PullRequestMerged
+	for _, cause := range []string{CauseMerge, CauseMergeBatch} {
+		next, _ := Step(start, NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: merged, Cause: cause}))
+		if a := next.Tasks[0]; a.At != 3 || a.TakenMerge != key || !onMain(a) {
+			t.Errorf("%s: the early merge of #42 to main left task a at %d with taken merge %+v, on main %v; want it at 3, #42 its witness, on main",
+				cause, a.At, a.TakenMerge, onMain(a))
+		}
+		id := next.LastEffect + 1
+		failed, effects := Step(next, NewReport(400, fails))
+		if want := []Effect{refuse(id, 409, "FAILED_INPUTS_ON_MAIN", ownOnMainWords("a"))}; !reflect.DeepEqual(effects, want) ||
+			!reflect.DeepEqual(failed, refused(next, id)) {
+			t.Errorf("%s: the tester's fail of task a, on main, emitted\n%s\nand left a at %d with pass %d; want only the refusal of a failure that is main's, a at 3 with pass 0",
+				cause, encoded(effects), failed.Tasks[0].At, failed.Tasks[0].Pass)
+		}
+	}
+	stacked := heldPullRequest("h2")
+	stacked.State, stacked.MergedIntoIssueBase = PullRequestMerged, true
+	next, _ := Step(start, NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: stacked, Cause: CauseMerge}))
+	if a := next.Tasks[0]; a.TakenMerge != (PullRequestKey{}) || onMain(a) {
+		t.Errorf("a merge of #42 into another issue's branch left task a with taken merge %+v, on main %v; want no witness, off main", a.TakenMerge, onMain(a))
+	}
+	if failed, effects := Step(next, NewReport(400, fails)); failed.Tasks[0].At != 2 || failed.Tasks[0].Pass != 1 {
+		t.Errorf("after a merge into another issue's branch the tester's fail emitted %v and left a at %d with pass %d; want it returned to 2, pass 1",
+			effectKinds(effects), failed.Tasks[0].At, failed.Tasks[0].Pass)
+	}
+}
+
+// A task whose selected pull request merged to main stays on main while a link holds its issue-final
+// take (CloseHeld), so nothing sends it back (R7, R12). The held take keeps that merge as the task's
+// witness without taking it, and tells the owner what holds it. Task a's run selected o/r#7, merged
+// to main, while its branch ranks the open o/r#8, at both doors of a held take: a standing at its
+// merge, whose merge run selected #7, observes the merge; and a at its retro, whose run selected #7,
+// moves into its merge on its retro's completion, its merger owed. While the hold stands, the
+// merger's move back is refused as a merged change's (the fail-stands change of R7 turns that
+// refusal into a fail that stands and a defect of the issue). Once the hold clears, the recheck still
+// takes #7 and a enters verifying for the issue: a witness never stands in for the take.
+func TestAHeldIssueFinalTakeKeepsItsWitness(t *testing.T) {
+	t.Parallel()
+	standing := s5MergeStanding()
+	standing.Tasks[0].PullNumber, standing.Tasks[0].PullState, standing.Tasks[0].PullHead = 8, PullRequestOpen, "open-head"
+	standing.CloseHeld = true
+	entering := s5AtRetroForEntry(PullRequest{Repo: "o/r", Number: 8, Task: "a", State: PullRequestOpen, Head: "open-head"},
+		MergeEntryPull{Known: true, Key: s5Key7, State: PullRequestMerged})
+	entering.CloseHeld = true
+	for _, door := range []struct {
+		name   string
+		start  State
+		event  Event
+		merger string
+	}{
+		{"standing", standing, s5MergeFact(CauseMerge, standing.PullRequest), "merge-run"},
+		{"entry", entering, NewReport(300, retroReport(3, "review finished")), cMerger},
+	} {
+		held, effects := Step(door.start, door.event)
+		if told := slices.IndexFunc(effects, func(f Effect) bool { return f.Kind == EffectTellCloseHolds }); told < 0 || effects[told].Merge != s5Key7 ||
+			slices.Contains(effectKinds(effects), EffectTakeMerge) {
+			t.Fatalf("%s: the held merge of o/r#7 emitted %v; want tell_close_holds of o/r#7 and no take", door.name, effectKinds(effects))
+		}
+		if a := held.Tasks[0]; a.State != TaskRunning || a.At != 6 || a.TakenMerge != s5Key7 || !onMain(a) {
+			t.Errorf("%s: the held merge of o/r#7 left task a %s at %d with taken merge %+v, on main %v; want it running at its merge 6, o/r#7 its witness, on main",
+				door.name, a.State, a.At, a.TakenMerge, onMain(a))
+		}
+		id := held.LastEffect + 1
+		back, effects := Step(held, NewBackward(400, Backward{Task: "a", Role: Merger, To: Implementing, ReturnTo: 2, Reason: "redo", By: door.merger}))
+		if want := []Effect{refuse(id, 409, "BACKWARD_REFUSED", backwardMergedWords(Merger, issueKey, Implementing))}; !reflect.DeepEqual(effects, want) ||
+			!reflect.DeepEqual(back, refused(held, id)) {
+			t.Errorf("%s: the merger's move back of task a while the hold stands emitted\n%s\nand left a at %d with pass %d; want only the refusal of a merged change's move back, a at 6 with pass 0",
+				door.name, encoded(effects), back.Tasks[0].At, back.Tasks[0].Pass)
+		}
+		cleared := with(back, func(s *State) { s.CloseHeld = false })
+		next, effects := Step(cleared, s5MergeFact(CauseMergeRecheck, cleared.PullRequest))
+		take := slices.IndexFunc(effects, func(f Effect) bool { return f.Kind == EffectTakeMerge })
+		if a := next.Tasks[0]; take < 0 || effects[take].Merge != s5Key7 || a.State != TaskVerifying || a.TakenMerge != s5Key7 {
+			t.Errorf("%s: the recheck after the hold cleared emitted %v and left task a %s with taken merge %+v; want the take of o/r#7, a verifying the issue, o/r#7 kept",
+				door.name, effectKinds(effects), a.State, a.TakenMerge)
+		}
+	}
+}
+
+// A task whose work was on main never returns (R7), on an attesting plan too. Task a's passed head
+// h0 is on main (PassedHeadOnMain: a person merged it outside its own pull request #42), and its held
+// implementation at h2 moves to its merge on #42 open at h2, its own-head read valid. On an
+// attesting plan the pass records h2 as a's passed head (passAttested), so the fact of h0 falls, as
+// it falls at each new head (TestAPassAtANewHeadDropsTheOnMainFact), and #42, open, is no merge, so
+// a keeps no TakenMerge; but a's work was on main, so the merger's return of a is refused and a stays
+// at its merge with its count of returns kept. Controls: the plan that does not attest, where no
+// pass records a head, keeps the fact and refuses the return; and a task whose work was never on
+// main returns to its implementation step, Pass+1.
+//
+// The fault it catches: the return rule reading only today's on-main facts, so the return moves a's
+// work that was on main back to its implementation step.
+func TestAnOnMainTaskCannotReturnAfterAnAttestedOpenPullPass(t *testing.T) {
+	t.Parallel()
+	open := heldPullRequest("h2")
+	for _, c := range []struct {
+		name            string
+		attests, onMain bool
+	}{
+		{name: "attesting, on main", attests: true, onMain: true},
+		{name: "not attesting, on main", onMain: true},
+		{name: "attesting, never on main", attests: true},
+	} {
+		start := held()
+		start.Attests = c.attests
+		a := &start.Tasks[0]
+		a.Line = append(a.Line[:2:2], a.Line[5])
+		a.AttestationTargets = []string{}
+		a.PassedHead, a.PassedHeadOnMain = "h0", c.onMain
+		// Give the gate a valid read at the held implementation's head, compared against no inputs.
+		a.JoinedHead = open.Head
+		a.JoinedInputs = []Input{{Key: "head:a", Head: open.Head}}
+		a.ReadComparedKnown = true
+		a.PullRepo, a.PullNumber, a.PullState, a.PullHead = open.Repo, open.Number, open.State, open.Head
+		a.DepartingPull.Known = true
+		withoutAncestry := clone(start)
+		withoutAncestry.Tasks[0].PassedHeadOnMain = false
+		if ready, _ := MergeGateJudgement(withoutAncestry, a.ID); !ready {
+			t.Fatalf("%s: the fixture's recorded own-head read must satisfy the merge gate without ancestry", c.name)
+		}
+		if onMain(*a) != c.onMain || !implements(*a) {
+			t.Fatalf("%s: the fixture must start with an implementing task whose old passed head is on main %t", c.name, c.onMain)
+		}
+
+		atMerge, effects := Step(start, pullRequestAt(300, open, true))
+		a1 := atMerge.Tasks[0]
+		if a1.At != 3 || a1.State != TaskRunning || a1.Wait != "" {
+			t.Fatalf("%s: the held pass did not reach its merge: task=%+v effects=%v", c.name, a1, effectKinds(effects))
+		}
+		if c.attests && (a1.PassedHead != "h2" || a1.PassedHeadOnMain || a1.TakenMerge != (PullRequestKey{})) {
+			t.Errorf("%s: the pass at h2 left passed head %q, PassedHeadOnMain %t, TakenMerge %+v; want h2, the fact of h0 dropped, no merge taken",
+				c.name, a1.PassedHead, a1.PassedHeadOnMain, a1.TakenMerge)
+		}
+		back, effects := Step(atMerge, NewBackward(400, Backward{Task: "a", Role: Merger,
+			To: Implementing, ReturnTo: 2, By: cMerger, Reason: "redo"}))
+		a2, pass := back.Tasks[0], start.Tasks[0].Pass
+		if !c.onMain {
+			if a2.At != 2 || a2.Pass != pass+1 {
+				t.Errorf("%s: the return left a at %d with Pass %d, effects %v; want it returned to 2, Pass %d", c.name, a2.At, a2.Pass, effectKinds(effects), pass+1)
+			}
+			continue
+		}
+		if a2.At != 3 || a2.Pass != pass || len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != "BACKWARD_REFUSED" {
+			t.Errorf("%s: the return of a task whose work was on main left a at %d with Pass %d, effects %+v; want it refused (BACKWARD_REFUSED), at 3 with Pass %d",
+				c.name, a2.At, a2.Pass, effects, pass)
 		}
 	}
 }

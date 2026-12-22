@@ -54,7 +54,9 @@ func TestAMergeAlreadyMadeIsTakenAtTheMoveIntoMerging(t *testing.T) {
 		t.Fatal("the state reads the close held, want it free: no link holds it and no boot is awaited")
 	}
 	merger := s.Tasks[0].Line[6].Claim
-	r.carry("take", func(s *workflow.State) { s.Tasks[0].At, s.Tasks[0].State = 7, workflow.TaskVerifying },
+	r.carry("take", func(s *workflow.State) {
+		s.Tasks[0].At, s.Tasks[0].State, s.Tasks[0].TakenMerge = 7, workflow.TaskVerifying, workflow.PullRequestKey{Repo: "sjawhar/legion", Number: 42}
+	},
 		workflow.Effect{Kind: workflow.EffectTakeMerge, Step: workflow.StepRecord{Task: "default", Place: 7, Role: "merger", Claim: merger},
 			Merge: workflow.PullRequestKey{Repo: "sjawhar/legion", Number: 42}})
 	for _, start := range r.starts() {

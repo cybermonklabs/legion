@@ -1952,8 +1952,8 @@ type HandoffRecordView struct {
 // approval through retro and every phase after it; absent until a review in a round decides.
 // State is whether the pull request is open, merged, or closed unmerged, always one of the three:
 // a merged issue waits in verifying for the checks of its goal and for the issues beneath it, a
-// root for the rest of its tree (workflow's closeMerged), so an operator reads the merge here
-// rather than guessing at it.
+// root for the rest of its tree (workflow's takeCarried and judgeClose), so an operator reads the
+// merge here rather than guessing at it.
 // MergeState is GitHub's own merge state for the head, in GitHub's lowercase spelling, as the
 // daemon's last read of the pull request found it (record.PullRequest.MergeState); absent until
 // that read has run. It is what says whether GitHub would merge the head now ("clean") or holds

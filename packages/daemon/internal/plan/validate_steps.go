@@ -82,6 +82,12 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 			continue
 		}
 		typ := defs[step.Role].Type
+		// R24: "Legion runs each step whose pass is stale again, on what changed,
+		// at the head that holds the change." A later implementation commit makes
+		// an early verdict stale. This release cannot rerun an early reader at the
+		// final head, so accepting that order could leave the task ready to merge
+		// without a current verdict. A reader after the last implementation can
+		// attest the final head on its first run.
 		if at < lastImplementation && (typ == TypeTesting || typ == TypeReview) {
 			found.yet(readsBeforeImplementer, t.ID, func() string {
 				return fmt.Sprintf("step %d of task %s names %s before step %d (%s), its last implementation step; a test or review there must run again at the final head.",

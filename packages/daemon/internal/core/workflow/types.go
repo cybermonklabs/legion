@@ -225,14 +225,49 @@ type Task struct {
 	ReadCompared []Input
 	// ReadComparedKnown says ReadCompared names the inputs the read of the task's own head compared.
 	ReadComparedKnown bool
-	// PullRepo and PullNumber name the task's own pull request: the merge its move into merging takes
-	// (takeMerge) and the one whose close's holds that move tells (EffectTellCloseHolds).
+	// PullRepo and PullNumber name the task's own branch-ranked pull request: the one its merge selects
+	// where the loader knows no selection of the run at its present place (selectedPull).
 	PullRepo   string
 	PullNumber int64
 	// Forward is the loader's answer, of the task's own pull request, to whether only merges of main
 	// lead from one head to another (record.PullRequest.ForwardRead): the answer to the read a pass
 	// of the task asked (EffectReadForward), From "" where none is.
 	Forward Forward
+	// DepartingPull is S5's (INFRA-3570): the pull request the run at the task's present place
+	// selected, as the loader projects it per task (Known), its recorded absence among them (Known,
+	// the zero Key and an empty State). At the step before the merge it is the selection of that
+	// step's open run, which the move into merging carries; a step whose run ended has none. At the
+	// merge it is the merge run's, open or ended. Known false leaves the merge to the branch-ranked
+	// fields above (selectedPull).
+	DepartingPull MergeEntryPull
+	// TakenMerge is the task's witness that its work is on main (onMain), and not a record that its
+	// merge step ran: the pull request whose merge the task took at its merge, or its own pull request
+	// whose merge to main GitHub made before the take: observed while the task stood outside its merge
+	// place (earlyOwnMerge), ending its held completion as work on main (applyOnMain), or selected for
+	// a take a link of the issue's set holds (tell_close_holds), which still comes once the hold
+	// clears. It names no head and never lets the task take another merge; the first witness stays,
+	// since the record keeps one per task (keepWitness).
+	TakenMerge PullRequestKey
+	// MergeNoticePhase is the phase the event task stood at before the implementing gate, as the
+	// record holds it (the engine's TaskScope.at()). Only the words of the early merge notice read it.
+	MergeNoticePhase Phase
+	// WasOnMain says that the task's work was on main by a fact that has since fallen: a write of its
+	// passed head at another head than the one the loader read PassedHeadOnMain at drops the fact
+	// and sets it (passedAt: a pass, passAttested, or the end of a hold as work on main,
+	// applyOnMain). Nothing clears it, since main only grows; the record keeps it on the task's row
+	// (record.PlanTask.WasOnMain). The return rule reads it (neverReturns, R7): no move back and no
+	// failure sends back work that was on main, and no tell names such a return; a rule that sends
+	// back only the task's current head reads onMain.
+	WasOnMain bool
+}
+
+// MergeEntryPull is the pull request a run selected for its task's merge (Task.DepartingPull): its
+// Key, its State and whether it merged into another issue's branch, as the record holds that row.
+type MergeEntryPull struct {
+	Known               bool
+	Key                 PullRequestKey
+	State               string
+	MergedIntoIssueBase bool
 }
 
 type LineStep struct {
@@ -563,12 +598,31 @@ const EventPullRequest EventKind = "pull_request"
 
 // PullRequestEvent is an opened, a reopen, a synchronize, a merge or a close of a pull request,
 // applied after its handler's write of the record. Whether the pull request is the task's own is
-// the core's judgement, from State.PullRequest (State.OwnsPullRequest).
+// the core's judgement, from State.PullRequest (State.OwnsPullRequest). Cause is "" for the
+// implementing gate's own event, or one of the causes of a merge (S5, INFRA-3570).
 type PullRequestEvent struct {
 	Task        string
 	PullRequest PullRequest
 	Tells       bool
+	Cause       string
 }
+
+// The causes of a pull_request event of a merge (S5, INFRA-3570): merge, the engine's observation of
+// a merge outside a batch; merge_batch, that observation at its trigger inside a batch; and
+// merge_batch_round, the implementing gate of a merge_batch whose effects held the early own merge
+// notice, at the batch's flush. merge_recheck and merge_entry are the core's own recheck of the
+// event's task at its merge place and the engine's handed merge entry, and merge_final is the core's
+// issue-final decision of an issue none of whose tasks stands at its merge, which names no task:
+// internal causes, which observe nothing on GitHub. The task of a run with no plan rows is "", so a
+// merge_recheck of task "" is that task's recheck, never the issue-final decision.
+const (
+	CauseMerge           = "merge"
+	CauseMergeBatch      = "merge_batch"
+	CauseMergeBatchRound = "merge_batch_round"
+	CauseMergeRecheck    = "merge_recheck"
+	CauseMergeEntry      = "merge_entry"
+	CauseMergeFinal      = "merge_final"
+)
 
 func NewPullRequest(at core.Time, p PullRequestEvent) Event {
 	return Event{Kind: EventPullRequest, At: at, PullRequest: p}
@@ -605,9 +659,28 @@ const EffectRound EffectKind = "round"
 
 const EffectReadMergeState EffectKind = "read_merge_state"
 
-// EffectTakeMerge has the runner take, at the move into merging, a merge GitHub already made of the
-// task's pull request as the issue's own: no merger starts, and the issue enters verifying.
+// EffectTakeMerge has the runner take, as the task's own, a merge GitHub already made of the pull
+// request the task's run selected (takeMerge), wherever the core reaches the task at its merge step:
+// the move into merging, the start of the merger of a task already there, GitHub's merge event, the
+// engine's handed entry (merge_entry) and the recheck of a task at its merge (merge_recheck: a link
+// change, a version or the boot). Step names that merge step (Task, Place, Role and the claim the
+// line gives it, never a run: the runner ends the run that stands there itself) and Merge the pull
+// request taken. No merger starts and the task stands done at its merge; only the take that leaves
+// no other task unfinished (lastToFinish) enters the issue into verifying, and an earlier take ends
+// its task alone.
 const EffectTakeMerge EffectKind = "take_merge"
+
+// EffectEnterVerifying has the runner enter the issue into verifying with no take, where no task
+// stands at its merge and the issue-final decision moves it (issueFinal): Step.Task names the task
+// that took its merge at its merge place (tookMergeAtMergePlace), whose taken merge the verifying
+// stands over; no other field is set.
+const EffectEnterVerifying EffectKind = "enter_verifying"
+
+// EffectMergeWaiting is the issue-final decision held where no task stands at its merge: a link or
+// this process's boot holds the close of an issue whose selected tasks are all finished
+// (issueFinal). It carries nothing, writes nothing, tells no one and opens no wait; the merge
+// recheck answers it as held.
+const EffectMergeWaiting EffectKind = "merge_waiting"
 
 // EffectCarryDefects has the carrier record the open defects of the task's generation, which a move
 // back out of the retro or the merge carries and the start of the place it reaches names, before it
@@ -736,6 +809,9 @@ const (
 	// NoticeRestartsStopped tells the architect that the core owes no automatic restart after
 	// at least launch_failure_limit losses in the worker's current run.
 	NoticeRestartsStopped = "worker-restarts-stopped"
+	// NoticePullRequestMerged tells the owner that the task's own pull request merged to main while
+	// the task stood outside its merge (the engine's pr-merged).
+	NoticePullRequestMerged = "pr-merged"
 )
 
 // Notice is what a notice tells To. A phase-finished notice names the Role whose step a move ended,

@@ -68,6 +68,61 @@ func (e Events) PullRequest(ctx context.Context, tx pgx.Tx, issue, key, task str
 	return heldApply(result, fmt.Sprintf("apply the pull request event of %s#%d to %s", pr.Repo, pr.Number, issue))
 }
 
+// Merge applies the core's pull_request event of a merge under key to issue, for task (S5,
+// INFRA-3570): cause is workflow.CauseMerge or CauseMergeBatch, the engine's observation of the
+// merge outside or inside a batch; CauseMergeBatchRound, that batch's flush; CauseMergeRecheck, the
+// recheck of task at its merge place, task "" of a run with no plan rows among them;
+// CauseMergeEntry, the engine's own entry of task into its merge; CauseMergeFinal, the issue-final
+// decision of an issue none of whose tasks stands at its merge, which names no task. pr is the row
+// the record holds, read as PullRequest reads it; nil carries the zero pull request, which a
+// recheck reads as no observation and an entry as the known absence of a selection. It answers
+// what the core decided of task's merge, read from the event's effects and never judged here: a
+// take_merge of task, a tell_close_holds, each with the pull request it names, a pr-merged notice
+// of task; and of the issue-final decision, an enter_verifying or a merge_waiting. at is the
+// event's source time.
+func (e Events) Merge(ctx context.Context, tx pgx.Tx, issue, key, task string, pr *record.PullRequest, cause string, at time.Time) (record.MergeDecision, error) {
+	stood, err := e.core.issue(ctx, tx, issue)
+	if err != nil {
+		return record.MergeDecision{}, err
+	}
+	var read workflow.PullRequest
+	name := "no pull request"
+	if pr != nil {
+		stored, err := e.core.storedPullRequest(ctx, tx, *pr)
+		if err != nil {
+			return record.MergeDecision{}, fmt.Errorf("apply the %s event of %s#%d to %s: %w", cause, pr.Repo, pr.Number, issue, err)
+		}
+		read, name = e.core.pullRequestOf(stood, stored), fmt.Sprintf("%s#%d", pr.Repo, pr.Number)
+	}
+	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewPullRequest(TimeOf(at), workflow.PullRequestEvent{Task: task,
+		PullRequest: read, Cause: cause})))
+	if err != nil {
+		return record.MergeDecision{}, fmt.Errorf("apply the %s event of %s for task %q to %s: %w", cause, name, task, issue, err)
+	}
+	if err := heldApply(result, fmt.Sprintf("apply the %s event of %s for task %q to %s", cause, name, task, issue)); err != nil {
+		return record.MergeDecision{}, err
+	}
+	var decided record.MergeDecision
+	for _, effect := range result.Effects {
+		if effect.Part != composed.PartWorkflow {
+			continue
+		}
+		switch f := effect.Workflow; {
+		case f.Kind == workflow.EffectTakeMerge && f.Step.Task == task:
+			decided.Taken, decided.Merge = true, record.RunPullRequest{Repo: f.Merge.Repo, Number: int(f.Merge.Number)}
+		case f.Kind == workflow.EffectTellCloseHolds:
+			decided.Held, decided.Merge = true, record.RunPullRequest{Repo: f.Merge.Repo, Number: int(f.Merge.Number)}
+		case f.Kind == workflow.EffectMergeWaiting:
+			decided.Held = true
+		case f.Kind == workflow.EffectEnterVerifying:
+			decided.Verified = true
+		case f.Kind == workflow.EffectNotice && f.Notice.Kind == workflow.NoticePullRequestMerged && f.Notice.Task == task:
+			decided.Told = true
+		}
+	}
+	return decided, nil
+}
+
 // heldApply is the error of an apply the core refused for the hold of its issue's plan's unrecorded
 // needs (corerun.Result.Held, Core.Load), and nil for an apply it took: what did that
 // apply names it, and its caller answers it or reads it with errors.Is against

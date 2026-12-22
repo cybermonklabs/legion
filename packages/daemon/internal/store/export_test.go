@@ -6,7 +6,7 @@ package store
 // (applyVersion) and the versions of the migrations that add the saved-start pull-request columns
 // (savedStartPullVersion), the draft columns (PullRequestDraftVersion),
 // plan_tasks.agent_wait_effect, ended_unmerged, verifying_over, branch_allocation, attests,
-// start_fresh, merger_owed_entry, start_after_sign_off and started_base, and
+// start_fresh, merger_owed_entry, start_after_sign_off, started_base and was_on_main, and
 // issue_plans.carried_task_attestations and needs_unrecorded. This release's run and plan readers
 // name those columns. A test that reads the daemon's state through internal/projection cannot be
 // part of this package, since projection imports internal/api, which imports this package, so such
@@ -32,4 +32,5 @@ const (
 	PlanNeedsRecordedVersion        = planNeedsRecordedVersion
 	TaskStartedBaseVersion          = taskStartedBaseVersion
 	ReleasedForDeclaredWaitVersion  = releasedForDeclaredWaitVersion
+	TaskWasOnMainVersion            = taskWasOnMainVersion
 )

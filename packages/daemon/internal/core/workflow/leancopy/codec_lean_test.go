@@ -183,7 +183,11 @@ func (g *codecGen) task() workflow.Task {
 		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(),
 		ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(),
 		PullRepo: g.text(), PullNumber: g.num(), Forward: g.forward(),
-		AttestationTargets: codecList(g, (*codecGen).text), EndedUnmerged: g.flag()}
+		AttestationTargets: codecList(g, (*codecGen).text), EndedUnmerged: g.flag(),
+		DepartingPull: workflow.MergeEntryPull{Known: g.flag(), Key: workflow.PullRequestKey{Repo: g.text(), Number: g.num()},
+			State: g.text(), MergedIntoIssueBase: g.flag()},
+		TakenMerge: workflow.PullRequestKey{Repo: g.text(), Number: g.num()}, MergeNoticePhase: workflow.Phase(g.text()),
+		WasOnMain: g.flag()}
 }
 
 func (g *codecGen) forward() workflow.Forward {
@@ -276,9 +280,9 @@ func (g *codecGen) workPoint() workflow.WorkPoint {
 	return workflow.WorkPoint{Kind: g.text(), Subject: g.text(), Episode: g.num()}
 }
 
-// pullRequestEvent draws the fields the copy's wire carries: Task, PullRequest and Tells.
+// pullRequestEvent draws the fields the copy's wire carries: Task, PullRequest, Tells and Cause.
 func (g *codecGen) pullRequestEvent() workflow.PullRequestEvent {
-	return workflow.PullRequestEvent{Task: g.text(), PullRequest: g.pullRequest(), Tells: g.flag()}
+	return workflow.PullRequestEvent{Task: g.text(), PullRequest: g.pullRequest(), Tells: g.flag(), Cause: g.text()}
 }
 
 func (g *codecGen) report() workflow.Report {
