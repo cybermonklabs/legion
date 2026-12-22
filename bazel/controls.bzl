@@ -87,7 +87,7 @@ _go_control_test = go_rule(
     doc = "A control patch applied to a copy of the Go packages it mutates, and each copy compiled.",
 )
 
-def go_control_test(name, library, patch, driver, **kwargs):
+def go_control_test(name, library, patch, driver, size = "small", **kwargs):
     """The build check `name` of the control patch `patch` of `driver` on `library`.
 
     Small, since its run prints one line, and visible to //scripts:e2e_control_patches, which holds
@@ -98,7 +98,7 @@ def go_control_test(name, library, patch, driver, **kwargs):
         patch = patch,
         driver = driver,
         data = ["//:bazel_pins"],
-        size = "small",
+        size = size,
         visibility = ["//scripts:__pkg__"],
         **kwargs
     )
@@ -264,6 +264,9 @@ def _test_invocation_impl(_target, ctx):
         ctx.expand_location(arg, targets = attr.data).replace("$$", "$")
         for arg in attr.args
     ]
+    if kind == "service_test" and args[:1] == ["--shard"]:
+        # A mutation runs its named witness regardless of which public shard owns it.
+        args = args[3:]
     if kind == "sh_test":
         wrapped = ["bazel/go/wrapper.sh", "bazel/tools/with-tools.sh"]
         paths = [file.short_path for src in attr.srcs for file in src[DefaultInfo].files.to_list()]
@@ -290,12 +293,17 @@ def _compare(ctx, test, field, declared, actual):
     if declared != actual:
         fail("%s: %s differs from %s (repeat the test's %s)" % (ctx.label, field, test.label, field))
 
+def _placement_tags(tags):
+    # A filtered control has its own time budget; compare the execution environment only.
+    return sorted([tag for tag in tags if tag not in ("manual", "nightly-harness-control") and not tag.startswith("deadline:")])
+
+
 def _control_run_impl(ctx):
     test = _one_target(ctx.attr.test)
     info = test[DefaultInfo]
     invocation = test[_TestInvocationInfo]
     actual_env = test[RunEnvironmentInfo] if RunEnvironmentInfo in test else RunEnvironmentInfo(environment = {}, inherited_environment = [])
-    _compare(ctx, test, "tags", sorted([tag for tag in ctx.attr.tags if tag not in ("manual", "nightly-harness-control")]), sorted(invocation.tags))
+    _compare(ctx, test, "tags", _placement_tags(ctx.attr.tags), _placement_tags(invocation.tags))
     _compare(ctx, test, "services", sorted(ctx.attr.service_labels), invocation.services)
     _compare(ctx, test, "env", ctx.attr.expected_env, {key: value for key, value in invocation.env.items() if key != "GO_TEST_RUN_FROM_BAZEL"})
     _compare(ctx, test, "env_inherit", sorted(ctx.attr.expected_env_inherit), sorted(actual_env.inherited_environment))

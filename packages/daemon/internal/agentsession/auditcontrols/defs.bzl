@@ -2,6 +2,7 @@
 
 load("//bazel:controls.bzl", "control_inventory_test", "data_control_test", "go_control_run_test", "go_control_test")
 load("//bazel/tools:defs.bzl", "image_attributes")
+load("//packages/daemon/cmd/legion:cli-test-env.bzl", "LEGION_TEST_ENV")
 load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")
 
 _HARNESS = "//packages/daemon/internal/agentsession/"
@@ -20,9 +21,10 @@ _E2E_ENV = {
 _TESTS = {
     "agentdef": struct(label = _HARNESS + "agentdef:agentdef_test", attrs = {}),
     "driver": struct(label = _HARNESS + "driver:driver_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
-    "e2e": struct(label = _HARNESS + "e2e:e2e_test", attrs = {"deadline": 290, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
-    "e2e_memory": struct(label = _HARNESS + "e2e:e2e_memory_test", attrs = {"deadline": 2400, "services": ["postgres"], "tags": ["exclusive", "x86_64"], "env": _E2E_ENV}),
-    "e2e_steps": struct(label = _HARNESS + "e2e:e2e_steps_test", attrs = {"deadline": 240, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
+    "e2e": struct(label = _HARNESS + "e2e:e2e_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
+    "e2e_memory_turns_run": struct(label = _HARNESS + "e2e:e2e_memory_turns_run_test", attrs = {"services": ["postgres"], "tags": ["cpu:16", "exclusive-if-local", "x86_64"], "env": _E2E_ENV}),
+    "e2e_memory_turns_split": struct(label = _HARNESS + "e2e:e2e_memory_turns_split_test", attrs = {"services": ["postgres"], "tags": ["cpu:16", "exclusive-if-local", "x86_64"], "env": _E2E_ENV}),
+    "e2e_steps": struct(label = _HARNESS + "e2e:e2e_steps_test", attrs = {"services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
     "e2e_tooluser": struct(
         label = _HARNESS + "e2e:e2e_tooluser_test",
         attrs = {
@@ -41,7 +43,7 @@ _TESTS = {
     "filetool": struct(label = _HARNESS + "filetool:filetool_test", attrs = {}),
     "gateway": struct(label = _HARNESS + "gateway:gateway_test", attrs = {"services": ["postgres"]}),
     "leancopy": struct(label = "//packages/daemon/internal/core/agentsession/leancopy:leancopy_test", attrs = {}),
-    "legion": struct(label = _LEGION + ":legion_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["cpu:2", "no-sandbox", "requires-network", "resources:memory:3000", "x86_64"], "env": _TOOLWRAP_ENV}),
+    "legion": struct(label = _LEGION + ":legion_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["cpu:2", "no-sandbox", "requires-network", "resources:memory:3000", "x86_64"], "env": LEGION_TEST_ENV}),
     "sessionlog": struct(label = _HARNESS + "sessionlog:sessionlog_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["x86_64"]}),
     "sim": struct(label = _HARNESS + "sim:sim_test", attrs = {"deadline": 59, "services": ["postgres"], "tags": ["block-network", "x86_64"]}),
 }
@@ -56,9 +58,17 @@ def audit_control(name, library, test, filter, message, patch = None, **kwargs):
         image = image_attributes(target.images)
         attrs["env_inherit"] = image.env_inherit
         attrs["tags"] = attrs["tags"] + image.tags
+
+    # Controls run one witness, not the full baseline. The two memory witnesses
+    # take 307/336 seconds; other service-backed witnesses use medium.
+    if test.startswith("e2e_memory_turns_"):
+        attrs.update(size = "large", deadline = 540)
+    elif attrs.get("services") or getattr(target, "images", []):
+        attrs.update(size = "medium", deadline = 300)
+    else:
+        attrs.update(size = "small", deadline = 60)
     if test.startswith("e2e"):
         attrs["tags"] = attrs["tags"] + ["nightly-harness-control"]
-        attrs["size"] = "enormous"
         check = "check_" + patch.removesuffix(".patch").replace("-", "_")
         if not native.existing_rule(check):
             if library:
@@ -67,6 +77,7 @@ def audit_control(name, library, test, filter, message, patch = None, **kwargs):
                     library = library,
                     patch = patch,
                     driver = "//bazel:control_run.sh",
+                    size = "small",
                     tags = ["x86_64"],
                 )
             else:

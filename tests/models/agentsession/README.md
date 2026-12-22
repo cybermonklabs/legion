@@ -223,7 +223,7 @@ The patches in [`faults/`](faults/) change `protocol.qnt` or `agentsession.qnt`.
 | `start-before-allow` | The driver queues a process run without checking for the committed allow fact. | `NoStartWithoutAllow` |
 | `hook-rerun-on-recovery` | A replacement driver reruns a hook with a committed allow fact and can append another fact without fencing it. | `OneHookFact`; also `FencedWrites` if the replacement pauses before the write |
 | `mcp-resend-on-recovery` | A replacement driver treats the previous driver's `tool_started` as its own permit to send. | `NoMCPResend` after a previous send, `NoSendWithoutStarted` even without one |
-| `executor-may-have-run-without-start` | The executor treats an unreleased call as a lost MCP response. | `ExecutorMayHaveRunOnlyAfterStart`, exercised by `executorRefusesInDoubtBeforeStartTest` |
+| `executor-may-have-run-without-start` | The executor treats an unreleased call as a lost MCP response. | Search finds a violation of `ExecutorMayHaveRunOnlyAfterStart`; `executorRefusesInDoubtBeforeStartTest` checks the refusal on the unmodified model. |
 | `end-after-first-result` | The driver ends the turn as soon as the turn-ending call returns. | `endsTurnTwoResults` before the last result |
 | `extra-model-call` | The driver calls the model again after emitting `turn_ended`. | `endsTurnTwoResults` after the last result |
 

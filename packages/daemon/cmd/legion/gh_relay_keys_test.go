@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // ghRelayKeyMarker is the hidden marker a keyed comment's body ends with: an attempt's random id,
@@ -349,6 +351,7 @@ func TestAPostAnsweredWhileTheJournalIsLockedIsStillJournaled(t *testing.T) {
 	arrived, held := make(chan struct{}, 1), make(chan struct{})
 	proxy.relayReplies("api.github.com", "POST", comments, ghRelayReply{Status: 201, Body: `{"id":42}`, Arrived: arrived, After: held})
 	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	var lockErr error
 	given := ghRelayHoldJournalLock(ctx, env, arrived, held, env["GH_STANDIN_RELAY_DONE"])
 	run := func() (run ghShimRun) {
@@ -356,8 +359,7 @@ func TestAPostAnsweredWhileTheJournalIsLockedIsStillJournaled(t *testing.T) {
 			if t.Failed() || run.code != 0 {
 				cancel()
 			}
-			lockErr = <-given
-			cancel()
+			lockErr = testwait.Receive(t, "the journal's lock to be given back", given)
 		}()
 		return ghRelayRun(t, env, "api", "--method", "POST", comments[1:], "-f", "body=Review done.")
 	}()
@@ -487,7 +489,7 @@ func TestTwoIdenticalPostsAtOnceMakeTwoComments(t *testing.T) {
 	case <-time.After(10 * time.Second):
 	}
 	close(release)
-	a, b := <-runs, <-runs
+	a, b := testwait.Receive(t, "the first post's run", runs), testwait.Receive(t, "the second post's run", runs)
 
 	if !arrived {
 		t.Fatalf("the second post did not reach GitHub while the first's answer was pending: the second run = exit %d, stderr %q",

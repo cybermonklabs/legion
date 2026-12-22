@@ -127,7 +127,7 @@ step_test(
 # keep
 step_test(
     name = "formal_model_agentsession",
-    size = "enormous",
+    size = "medium",
     command = [
         "bash",
         "tests/models/matrix-leg.sh",
@@ -136,10 +136,11 @@ step_test(
         "agentsession",
     ],
     data = _MANIFEST_READS + ["matrix-leg.sh"],
-    deadline = 1500,
+    deadline = 300,
     env_inherit = ["MODELS_TOOLS_DIR"],
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "no-sandbox",
         "requires-network",
     ],

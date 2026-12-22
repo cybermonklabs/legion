@@ -165,6 +165,13 @@ rules:
             input: {call_id: t1s1_toolu_s0_c0, from_chunk: 1, to_chunk: 2}
       - text: history checked
 
+  - name: smoke-turn
+    match: legion-smoke-$((6*7))
+    steps:
+      - calls:
+          - name: bash
+            input: {command: "echo legion-smoke-$((6*7))"}
+      - text: legion-smoke-42
   - name: audit-write
     match: audit-write
     steps:

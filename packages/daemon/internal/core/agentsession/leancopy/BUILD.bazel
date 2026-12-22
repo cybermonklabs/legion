@@ -23,6 +23,7 @@ go_library(
 
 go_test(
     name = "leancopy_test",
+    size = "small",  # keep
     srcs = [
         "compact_inputs_test.go",
         "compact_pairs_test.go",

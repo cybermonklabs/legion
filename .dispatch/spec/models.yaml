@@ -599,8 +599,8 @@ test:
 time_limit: 48h0m0s
 claim: When the newest turn ends without cancellation, the log holds a result for every tool call of that turn.
 procedure_text:
-  - Sample the agent session model and check that a turn ended by a final model reply holds all its results.
-  - Run endsTurnTwoResults to check the turn-ending tool path, then rerun it with each planted fault. Expect a failure each time a fault is planted.
+  - Sample the agent session model and check that when the newest turn ends with a final model reply and without cancellation, it holds all its results.
+  - Run endsTurnTwoResults, the case with two tool results where a tool ends the turn. It must pass without a fault and fail with each planted fault.
 failing_example:
   - The planted fault end-after-first-result ends the turn before the second result.
   - The planted fault extra-model-call appends a model call after the turn ends.
