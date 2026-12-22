@@ -154,12 +154,20 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	return nameRunsPullRequest(ctx, tx, issue, pr.Branch, describe)
 }
 
-func (s *Postgres) RememberBaseMergeWait(ctx context.Context, tx pgx.Tx, repo, partner string, number int, fromBase string) error {
-	// A reopen or a change to the prerequisite's own base can arrive after this retarget.
-	_, err := tx.Exec(ctx, `insert into pull_request_base_merge_waits (base_repo, base_number, dependent_repo, dependent_number)
-		select repo, number, $1, $2 from pull_requests
-		where lower(repo) in (lower($1), lower(nullif($4, ''))) and branch = $3 and state <> 'merged' and number <> $2
-		on conflict do nothing`, repo, number, fromBase, partner)
+func (s *Postgres) RememberBaseMergeWait(ctx context.Context, tx pgx.Tx, repo, partner string, number int, fromBase, toBase string) error {
+	// Consume direct-notice markers at the base change so they cannot suppress a later
+	// dependency on a reused branch. The prerequisite's own retarget or reopen may still be late.
+	_, err := tx.Exec(ctx, `with notices as (
+		delete from pull_request_base_merge_waits w using pull_requests prerequisite
+		where w.dependent_repo = $1 and w.dependent_number = $2 and w.notified
+		  and (prerequisite.repo, prerequisite.number) = (w.base_repo, w.base_number)
+		returning prerequisite.branch, prerequisite.base
+	)
+	insert into pull_request_base_merge_waits (base_repo, base_number, dependent_repo, dependent_number)
+	select repo, number, $1, $2 from pull_requests
+	where lower(repo) in (lower($1), lower(nullif($4, ''))) and branch = $3 and state <> 'merged' and number <> $2
+	  and not exists (select 1 from notices where branch = $3 and base = $5)
+	on conflict do nothing`, repo, number, fromBase, partner, toBase)
 	if err != nil {
 		return fmt.Errorf("remember the base merge wait of %s#%d: %w", repo, number, err)
 	}
@@ -170,25 +178,57 @@ func (s *Postgres) TakeBaseMergedDependents(ctx context.Context, tx pgx.Tx, merg
 	if merged.Branch == "" {
 		return nil, nil
 	}
-	// The primary key serves the take by prerequisite. A dependent that moved back onto the
-	// branch already appears in the current-base lookup.
-	rows, err := tx.Query(ctx, `with waits as (
-		delete from pull_request_base_merge_waits
-		where base_repo = (select repo from pull_requests where lower(repo) = lower($1) and number = $4)
-		  and base_number = $4
-		returning dependent_repo, dependent_number
+	// A matching merge settles the retarget, not just one candidate from the old branch.
+	// An unrelated merge can remove only its own candidate.
+	rows, err := tx.Query(ctx, `with waits as materialized (
+		select w.base_repo, w.base_number, w.dependent_repo, w.dependent_number, dependent.base = $5 as matches_target
+		from pull_request_base_merge_waits w
+		join pull_requests dependent on (dependent.repo, dependent.number) = (w.dependent_repo, w.dependent_number)
+		where w.base_repo = (select repo from pull_requests where lower(repo) = lower($1) and number = $4)
+		  and w.base_number = $4 and not w.notified
+	), retired as (
+		delete from pull_request_base_merge_waits w using waits
+		where (w.dependent_repo, w.dependent_number) = (waits.dependent_repo, waits.dependent_number)
+		  and not w.notified and (
+		    (w.base_repo, w.base_number) = (waits.base_repo, waits.base_number)
+		    or waits.matches_target and exists (
+		      select 1 from pull_requests candidate
+		      where (candidate.repo, candidate.number) = (w.base_repo, w.base_number)
+		        and lower(candidate.repo) in (lower($1), lower(nullif($3, ''))) and candidate.branch = $2
+		    )
+		  )
 	)
 	`+openPullRequestsOnBaseSQL+`
 	union all
 	select `+pullRequestColumns+` from waits
 	join pull_requests on repo = dependent_repo and number = dependent_number
-	where base <> $2 and state = 'open'
-	order by issue, branch, number`, merged.Repo, merged.Branch, partner, merged.Number)
+	where waits.matches_target and base <> $2 and state = 'open'
+	order by issue, branch, number`, merged.Repo, merged.Branch, partner, merged.Number, merged.Base)
 	describe := fmt.Sprintf("take the dependents of merged pull request %s#%d", merged.Repo, merged.Number)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
 	return collectPullRequests(rows, describe, "TakeBaseMergedDependents")
+}
+
+func (s *Postgres) MarkBaseMergedNotified(ctx context.Context, tx pgx.Tx, merged, dependent *PullRequest) error {
+	_, err := tx.Exec(ctx, `insert into pull_request_base_merge_waits
+		(base_repo, base_number, dependent_repo, dependent_number, notified)
+		values ($1, $2, $3, $4, true) on conflict do nothing`, merged.Repo, merged.Number, dependent.Repo, dependent.Number)
+	if err != nil {
+		return fmt.Errorf("remember the base merge notice for %s#%d: %w", dependent.Repo, dependent.Number, err)
+	}
+	return nil
+}
+
+func (s *Postgres) ClearBaseMergeNoticeMarkers(ctx context.Context, tx pgx.Tx, repo, partner, branch string) error {
+	_, err := tx.Exec(ctx, `delete from pull_request_base_merge_waits w using pull_requests pr
+		where w.notified and (w.base_repo, w.base_number) = (pr.repo, pr.number)
+		  and lower(pr.repo) in (lower($1), lower(nullif($2, ''))) and pr.branch = $3`, repo, partner, branch)
+	if err != nil {
+		return fmt.Errorf("clear base merge notice markers for %s on %s: %w", branch, repo, err)
+	}
+	return nil
 }
 
 // nameRunsPullRequest names on each open run of issue's generation on branch the own pull request

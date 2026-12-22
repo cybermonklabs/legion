@@ -185,42 +185,61 @@ func TestBaseMergedNoticeAcrossRetarget(t *testing.T) {
 		name             string
 		retargetFirst    bool
 		fixture          baseMergedFixture
+		mergeBase        string
 		retargetBase     string
 		dependentReopens bool
+		secondaryBase    string
+		secondaryFirst   bool
+		wantNone         bool
+		reuseBranch      bool
 	}{
 		{name: "merge first"},
 		{name: "retarget first", retargetFirst: true},
 		{name: "merge first with stale prerequisite base", fixture: baseMergedFixture{prerequisiteBase: new("release")}},
 		{name: "retarget first with stale prerequisite base", retargetFirst: true, fixture: baseMergedFixture{prerequisiteBase: new("release")}},
 		{name: "retarget first with no recorded prerequisite base", retargetFirst: true, fixture: baseMergedFixture{prerequisiteBase: new("")}},
-		{name: "retarget to a different destination", retargetFirst: true, retargetBase: "release"},
+		{name: "retarget to a different destination", retargetFirst: true, retargetBase: "release", wantNone: true},
 		{name: "retarget first and reopen last", retargetFirst: true, fixture: baseMergedFixture{prerequisiteClosed: true}},
 		{name: "dependent retargets on reopen", retargetFirst: true, dependentReopens: true},
 		{name: "retarget first with stacked prerequisite", retargetFirst: true, fixture: baseMergedFixture{prerequisiteBase: new("legion/" + bmW)}},
 		{name: "merge first and reopen last", fixture: baseMergedFixture{prerequisiteClosed: true}},
 		{name: "merge first across repository rename", fixture: baseMergedFixture{renamed: true}},
+		{name: "merge first into another issue branch", mergeBase: "legion/" + bmW},
+		{name: "retarget first to another issue branch", retargetFirst: true, mergeBase: "legion/" + bmW},
 		{name: "retarget first across repository rename", retargetFirst: true, fixture: baseMergedFixture{renamed: true}},
+		{name: "scratch merge arrives before prerequisite", retargetFirst: true, secondaryBase: "release/ci", secondaryFirst: true},
+		{name: "other candidate later merges into same destination", retargetFirst: true, secondaryBase: "main"},
+		{name: "branch reused for a new linked prerequisite", reuseBranch: true},
 	} {
 		t.Run(order.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			seedBaseMergedRecords(t, pool, phase.Reviewing, false, order.fixture)
+			const secondaryNumber, scratchBase = 23, "release/ci"
+			if order.secondaryBase != "" {
+				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: bmY, Repo: bmRepo,
+					Number: secondaryNumber, Branch: bmBranch, Base: scratchBase, HeadSHA: bmY + "-head", Failing: []string{}})
+				if pr := mergeOf(t, pool, bmY); pr == nil || pr.Number != 12 {
+					t.Fatalf("the issue's pull request = %+v, want #12, not scratch PR #%d", pr, secondaryNumber)
+				}
+			}
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			if order.fixture.renamed {
 				engine.cfg.RepositoryRenames = renamedLegion
 			}
+			mergedBase := order.mergeBase
+			if mergedBase == "" {
+				mergedBase = "main"
+			}
 			base := order.retargetBase
 			if base == "" {
-				base = "main"
+				base = mergedBase
 			}
-			merge := intake.PullRequestMerged{Repo: bmRepo, Number: 12, Base: "main", MergeSHA: "merge-12", MergedAt: engine.now()}
+			merge := intake.PullRequestMerged{Repo: bmRepo, Number: 12, Base: mergedBase, MergeSHA: "merge-12", MergedAt: engine.now()}
 			retarget := intake.PullRequestSynchronized{Repo: order.fixture.dependentRepo(), Number: 34, Branch: "legion/" + bmX,
 				HeadSHA: bmX + "-head", Base: base, UpdatedAt: merge.MergedAt}
 			apply := func(id string, fact intake.Fact) {
-				t.Helper()
-				if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "github", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
-					t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
-				}
+				applyBaseMergedFact(t, pool, engine, id, fact)
 			}
 			applyRetarget := func() {
 				t.Helper()
@@ -238,8 +257,20 @@ func TestBaseMergedNoticeAcrossRetarget(t *testing.T) {
 					t.Fatalf("pull request #34 after retarget = %+v, want open on %s", pr, base)
 				}
 			}
+			mergeSecondary := func() {
+				t.Helper()
+				apply("secondary merged", intake.PullRequestMerged{Repo: bmRepo, Number: secondaryNumber,
+					Base: order.secondaryBase, MergeSHA: "merge-23"})
+				if pr := storedPullRequest(t, pool, bmRepo, secondaryNumber); pr == nil || pr.State != record.PullRequestMerged {
+					t.Fatalf("pull request #%d after merge = %+v, want merged", secondaryNumber, pr)
+				}
+			}
 			checkNotice := func() {
 				t.Helper()
+				if order.wantNone {
+					assertNoticeCount(t, pool, record.BaseMergedNotice, 0)
+					return
+				}
 				told := noticesOf(t, pool, bmX, record.BaseMergedNotice)
 				if len(told) != 1 || told[0].Role != claim.RoleArchitect ||
 					!strings.Contains(told[0].Reason, "pull request #12 of "+bmY) ||
@@ -253,13 +284,21 @@ func TestBaseMergedNoticeAcrossRetarget(t *testing.T) {
 				applyRetarget()
 				assertNoticeCount(t, pool, record.BaseMergedNotice, 0)
 			}
+			if order.secondaryFirst {
+				mergeSecondary()
+				assertNoticeCount(t, pool, record.BaseMergedNotice, 0)
+			}
 			apply("merged", merge)
-			if pr := storedPullRequest(t, pool, bmRepo, 12); pr == nil || pr.State != record.PullRequestMerged || pr.Base != "main" {
-				t.Fatalf("pull request #12 after merge = %+v, want merged into main", pr)
+			if pr := storedPullRequest(t, pool, bmRepo, 12); pr == nil || pr.State != record.PullRequestMerged || pr.Base != mergedBase {
+				t.Fatalf("pull request #12 after merge = %+v, want merged into %s", pr, mergedBase)
 			}
 			checkNotice()
 			if !order.retargetFirst {
 				applyRetarget()
+			}
+			if order.secondaryBase != "" && !order.secondaryFirst {
+				mergeSecondary()
+				checkNotice()
 			}
 			apply("retarget again", retarget)
 			apply("merged again", merge)
@@ -271,7 +310,103 @@ func TestBaseMergedNoticeAcrossRetarget(t *testing.T) {
 				}
 			}
 			checkNotice()
+			if order.reuseBranch {
+				if pr := storedPullRequest(t, pool, bmRepo, 12); pr == nil || pr.State != record.PullRequestMerged {
+					t.Fatalf("the former prerequisite = %+v, want #12 still recorded merged", pr)
+				}
+				const reusedNumber = 24
+				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: bmW, Repo: bmRepo,
+					Number: reusedNumber, Branch: bmBranch, Base: "main", HeadSHA: bmW + "-head", Failing: []string{}})
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return record.NewStore().ReplacePullRequestLinks(t.Context(), tx, bmW, []record.PullRequestLink{{Repo: bmRepo, Number: reusedNumber}})
+				})
+				back := retarget
+				back.Base = bmBranch
+				apply("stacked on reused branch", back)
+				apply("retarget from reused branch", retarget)
+				apply("merged from reused branch", intake.PullRequestMerged{Repo: bmRepo, Number: reusedNumber, Base: "main", MergeSHA: "merge-24"})
+				told := noticesOf(t, pool, bmX, record.BaseMergedNotice)
+				if len(told) != 2 || !strings.Contains(told[1].Reason, "pull request #24 of "+bmW) {
+					t.Fatalf("base-merged notices after reuse = %+v, want a second notice naming #24 of %s", told, bmW)
+				}
+				assertNoticeCount(t, pool, record.BaseMergedNotice, 2)
+			}
 		})
+	}
+}
+
+func TestBaseMergedNoticeAfterManualRetargetAndSiblingMerge(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedBaseMergedRecords(t, pool, phase.Reviewing, false, baseMergedFixture{})
+	const sibling = 23
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: bmY, Repo: bmRepo,
+		Number: sibling, Branch: bmBranch, Base: "release/ci", HeadSHA: bmY + "-head", Failing: []string{}})
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	apply := func(id string, fact intake.Fact) {
+		t.Helper()
+		applyBaseMergedFact(t, pool, engine, id, fact)
+	}
+	at := engine.now()
+	apply("prerequisite merged", intake.PullRequestMerged{Repo: bmRepo, Number: 12, Base: "main", MergeSHA: "merge-12", MergedAt: at})
+	told := noticesOf(t, pool, bmX, record.BaseMergedNotice)
+	if len(told) != 1 || !strings.Contains(told[0].Reason, "pull request #12 of "+bmY) {
+		t.Fatalf("notices after prerequisite merged = %+v, want one naming #12 of %s", told, bmY)
+	}
+	apply("dependent retargeted", intake.PullRequestSynchronized{Repo: bmRepo, Number: 34,
+		Branch: "legion/" + bmX, Base: "main", HeadSHA: bmX + "-head", UpdatedAt: at})
+	apply("sibling retargeted", intake.PullRequestSynchronized{Repo: bmRepo, Number: sibling,
+		Branch: bmBranch, Base: "main", HeadSHA: bmY + "-head", UpdatedAt: at})
+	for _, number := range []int{34, sibling} {
+		if pr := storedPullRequest(t, pool, bmRepo, number); pr == nil || pr.Base != "main" || pr.State != record.PullRequestOpen {
+			t.Fatalf("pull request #%d after retarget = %+v, want open on main", number, pr)
+		}
+	}
+	apply("sibling merged", intake.PullRequestMerged{Repo: bmRepo, Number: sibling, Base: "main", MergeSHA: "merge-23"})
+	if pr := storedPullRequest(t, pool, bmRepo, sibling); pr == nil || pr.State != record.PullRequestMerged {
+		t.Fatalf("sibling pull request after merge = %+v, want merged", pr)
+	}
+	assertNoticeCount(t, pool, record.BaseMergedNotice, 1)
+}
+
+func TestBaseMergedNoticeWhenBranchIsReusedBeforeRetarget(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedBaseMergedRecords(t, pool, phase.Reviewing, false, baseMergedFixture{})
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	apply := func(id string, fact intake.Fact) {
+		t.Helper()
+		applyBaseMergedFact(t, pool, engine, id, fact)
+	}
+	at := engine.now()
+	apply("old prerequisite merged", intake.PullRequestMerged{Repo: bmRepo, Number: 12, Base: "main", MergeSHA: "merge-12", MergedAt: at})
+	assertNoticeCount(t, pool, record.BaseMergedNotice, 1)
+	apply("new prerequisite opened", intake.PullRequestOpened{Repo: bmRepo, Number: 24, Branch: bmBranch,
+		Base: "main", HeadSHA: "new-base-head", UpdatedAt: at})
+	if pr := storedPullRequest(t, pool, bmRepo, 24); pr == nil || pr.State != record.PullRequestOpen || pr.Branch != bmBranch {
+		t.Fatalf("new prerequisite = %+v, want #24 open on %s", pr, bmBranch)
+	}
+	if pr := storedPullRequest(t, pool, bmRepo, 34); pr == nil || pr.Base != bmBranch {
+		t.Fatalf("dependent after the branch was reused = %+v, want #34 still on %s", pr, bmBranch)
+	}
+	apply("dependent retargeted", intake.PullRequestSynchronized{Repo: bmRepo, Number: 34,
+		Branch: "legion/" + bmX, Base: "main", HeadSHA: bmX + "-head", UpdatedAt: at})
+	assertNoticeCount(t, pool, record.BaseMergedNotice, 1)
+	apply("new prerequisite merged", intake.PullRequestMerged{Repo: bmRepo, Number: 24, Base: "main", MergeSHA: "merge-24", MergedAt: at})
+	if pr := storedPullRequest(t, pool, bmRepo, 24); pr == nil || pr.State != record.PullRequestMerged {
+		t.Fatalf("new prerequisite after merge = %+v, want #24 merged", pr)
+	}
+	told := noticesOf(t, pool, bmX, record.BaseMergedNotice)
+	if len(told) != 2 || !strings.Contains(told[0].Reason, "pull request #12 of "+bmY) ||
+		!strings.Contains(told[1].Reason, "pull request #24 of "+bmY) {
+		t.Fatalf("base-merged notices after reuse = %+v, want one for #12 and another for #24", told)
+	}
+}
+
+func applyBaseMergedFact(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.Fact) {
+	t.Helper()
+	if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "github", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
+		t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
 	}
 }
 

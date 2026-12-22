@@ -17,8 +17,8 @@ func TestTheBaseMergeWaitWayBackRestoresTheReleaseBefore(t *testing.T) {
 	if applied := migrateThrough(t, st, version); applied != 1 {
 		t.Fatalf("applied %d migrations, want only the base merge wait migration", applied)
 	}
-	if columnShape(t, st, "pull_request_base_merge_waits", "base_number") == "" {
-		t.Fatal("the migration did not create the wait table")
+	if columnShape(t, st, "pull_request_base_merge_waits", "notified") == "" {
+		t.Fatal("the migration did not create the wait table with a notified marker")
 	}
 	after := schemaShape(t, st)
 	undo := wayBackOf(t, version, "the release that keeps base merge waits")

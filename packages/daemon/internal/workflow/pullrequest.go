@@ -139,11 +139,18 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	if recorded != nil && recorded.State != record.PullRequestMerged && pr.State == record.PullRequestOpen &&
 		recorded.Base != "" && pr.Base != "" && recorded.Base != pr.Base {
 		partner, _ := e.cfg.RepositoryRenames.Partner(pr.Repo)
-		if err := e.store.RememberBaseMergeWait(ctx, tx, pr.Repo, partner.StringOrEmpty(), pr.Number, recorded.Base); err != nil {
+		if err := e.store.RememberBaseMergeWait(ctx, tx, pr.Repo, partner.StringOrEmpty(), pr.Number, recorded.Base, pr.Base); err != nil {
 			return err
 		}
 	}
 	if recording {
+		if pr.State == record.PullRequestOpen && pr.Branch != "" {
+			// A new pull request can use the branch before a dependent moves away.
+			partner, _ := e.cfg.RepositoryRenames.Partner(pr.Repo)
+			if err := e.store.ClearBaseMergeNoticeMarkers(ctx, tx, pr.Repo, partner.StringOrEmpty(), pr.Branch); err != nil {
+				return err
+			}
+		}
 		if err := e.noteRecorded(ctx, tx, pr); err != nil {
 			return err
 		}
@@ -1565,6 +1572,11 @@ func (e *Engine) tellBaseMerged(ctx context.Context, tx pgx.Tx, merged record.Pu
 			Reason: fmt.Sprintf("pull request #%d of %s merged at %s, and pull request #%d of %s %s its branch %s%s",
 				merged.Number, merged.Issue, merged.MergeSHA, own.Number, own.Issue, based, merged.Branch, target)}); err != nil {
 			return err
+		}
+		if own.Base == merged.Branch {
+			if err := e.store.MarkBaseMergedNotified(ctx, tx, &merged, own); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

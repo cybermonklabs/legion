@@ -401,11 +401,15 @@ type Store interface {
 	// repo compared without case, by issue: the pull requests one push onto that branch may have
 	// taken behind or dirty.
 	OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error)
-	// RememberBaseMergeWait keeps the relationship a retarget would otherwise erase.
-	RememberBaseMergeWait(ctx context.Context, tx pgx.Tx, repo, partner string, number int, fromBase string) error
-	// TakeBaseMergedDependents finds open dependents on the merged branch, including those that
-	// already retargeted, and consumes the waits in the merge's transaction.
+	// RememberBaseMergeWait keeps the relationship a retarget would otherwise erase, unless
+	// the merge already queued its notice while the dependent still targeted the branch.
+	RememberBaseMergeWait(ctx context.Context, tx pgx.Tx, repo, partner string, number int, fromBase, toBase string) error
+	// TakeBaseMergedDependents finds eligible open dependents and consumes their waits.
 	TakeBaseMergedDependents(ctx context.Context, tx pgx.Tx, merged PullRequest, partner string) ([]PullRequest, error)
+	// MarkBaseMergedNotified records a direct notice while the dependent stays on that base.
+	MarkBaseMergedNotified(ctx context.Context, tx pgx.Tx, merged, dependent *PullRequest) error
+	// ClearBaseMergeNoticeMarkers clears markers when a new pull request is recorded on the branch.
+	ClearBaseMergeNoticeMarkers(ctx context.Context, tx pgx.Tx, repo, partner, branch string) error
 	// StackedMergesOnBase is every merged pull request of repo recorded on the base branch base as a
 	// merge into another issue's branch (PullRequest.MergedIntoIssueBase), repo compared without
 	// case, by issue: the stacked merges a merge of base carries on (workflow's
