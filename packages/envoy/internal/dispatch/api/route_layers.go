@@ -445,16 +445,13 @@ func (s *server) judgeStepTargets(ctx context.Context, q queryer, caller ruleCal
 }
 
 // judgeSeenTarget is withinSeenTarget's judge: the step's context marked as the layer marks the
-// call's request (seenStepTarget), for the caller read as the layer reads it, an approve-only
-// token's as its person (readsAsItsPerson), so the judges inside it and the route's judge answer a
-// target the caller does not see as the call's layers and handler do.
+// call's request (seenStepTarget), for the caller read as the layer reads it (rowReader), so the
+// judges inside it and the route's judge answer a target the caller does not see as the call's
+// layers and handler do.
 func (*server) judgeSeenTarget(ctx context.Context, q queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
-	viewer := caller.viewer
-	if readsAsItsPerson(caller.credential) {
-		var err error
-		if viewer, err = personViewer(ctx, q, caller.actor); err != nil {
-			return layerJudgement{}, err
-		}
+	viewer, err := caller.rowViewer(ctx, q)
+	if err != nil {
+		return layerJudgement{}, err
 	}
 	marked, err := seenStepTarget(ctx, q, step.route, step.path, viewer)
 	return layerJudgement{marked: marked}, err

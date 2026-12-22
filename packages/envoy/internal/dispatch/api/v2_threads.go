@@ -492,31 +492,45 @@ func readsRowOfNoProject(ctx context.Context, q queryer, read, id string, viewer
 }
 
 // hiddenRowViewer is the projects the hidden-row check holds caller to (requireCallerReads), and
-// the hidden-target layer too (withinSeenTarget): what its credential reads, the request's one read
-// of them (requestViewer), which the project check has already made for a credential that names a
-// project (routeRow.HidesRow). A credential that readsAsItsPerson is held to what its person reads
-// (access.RecordedViewer) instead.
+// the hidden-target layer too (withinSeenTarget), as rowReader reads them: what its credential
+// reads is the request's one read of them (requestViewer), which the project check has already
+// made for a credential that names a project (routeRow.HidesRow).
 func (s *server) hiddenRowViewer(r *http.Request, caller model.Actor) (model.Viewer, error) {
-	if readsAsItsPerson(caller.Credential) {
-		return personViewer(r.Context(), s.deps.Store.Pool, caller)
+	return rowReader(r.Context(), s.deps.Store.Pool, caller, caller.Credential, func() (model.Viewer, error) {
+		return s.requestViewer(requestWithViewer(r, caller).Context())
+	})
+}
+
+// rowReader is who the hidden-row check and the hidden-target layer read caller, whose credential
+// is credential, as, on q: what its person reads (personViewer) for an approve-only token, and
+// otherwise what its credential reads, credentialReads. The write's check (hiddenRowViewer) and
+// the capability judge's reads of a step's targets (readStepTargets) and of its hidden target
+// (judgeSeenTarget) each ask it, so the two cannot read one caller apart.
+func rowReader(ctx context.Context, q queryer, caller model.Actor, credential *model.Credential, credentialReads func() (model.Viewer, error)) (model.Viewer, error) {
+	if readsAsItsPerson(credential) {
+		return personViewer(ctx, q, caller)
 	}
-	return s.requestViewer(requestWithViewer(r, caller).Context())
+	return credentialReads()
+}
+
+// rowViewer is who the hidden-row check reads caller as (rowReader), on q.
+func (caller ruleCaller) rowViewer(ctx context.Context, q queryer) (model.Viewer, error) {
+	return rowReader(ctx, q, caller.actor, caller.credential, func() (model.Viewer, error) { return caller.viewer, nil })
 }
 
 // personViewer is what caller's person reads today, read on q whatever cut ctx reads at
 // (access.RecordedViewer): the projects the hidden-row check holds a credential that
-// readsAsItsPerson to, in a route's handler and the hidden-target layer (hiddenRowViewer), in the
-// approve-only gate's decision (approveOnlyAskAnswerRefusal), and in the capability judge's read of
-// a step's targets (readStepTargets) and of its hidden target (judgeSeenTarget).
+// readsAsItsPerson to (rowReader), and the approve-only gate's decision too
+// (approveOnlyAskAnswerRefusal).
 func personViewer(ctx context.Context, q queryer, caller model.Actor) (model.Viewer, error) {
 	return access.RecordedViewer(asof.WithoutCut(ctx), q, caller)
 }
 
 // readsAsItsPerson is whether the hidden-row check and the hidden-target layer, the handler's and
-// the capability judge's alike, read a credential's caller as its person rather than as the
-// credential: an approve-only token's. It answers its person's approval requests and reads nothing
-// else, while what access.Resolve gives a broker token that lists no project is the public projects
-// alone, which would hide the approval requests of a private project its person reads.
+// the capability judge's alike (rowReader), read a credential's caller as its person rather than as
+// the credential: an approve-only token's. It answers its person's approval requests and reads
+// nothing else, while what access.Resolve gives a broker token that lists no project is the public
+// projects alone, which would hide the approval requests of a private project its person reads.
 func readsAsItsPerson(credential *model.Credential) bool {
 	return credential != nil && credential.ApproveOnly
 }

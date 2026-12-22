@@ -303,7 +303,7 @@ const (
 // (withinSeenDocument), before any read that could answer 410 or 400. A result's project is its
 // check's issue's, as its handler reads it (requireReadResultV2). On a route whose handler hides a
 // row its caller may not read (routeRow.HidesRow), the caller is read as that handler reads it
-// (hiddenRowViewer): a credential that readsAsItsPerson, as its person; and a row of no project is
+// (rowReader): a credential that readsAsItsPerson, as its person; and a row of no project is
 // unreadable where access's rule of its conversation does not admit the caller
 // (rowOfNoProjectReadable), as the handler hides it (callerReadsRow). Then whether the object
 // exists is read through its handler's own read (stepTargetHeld), and one no row holds is
@@ -315,9 +315,9 @@ func (s *server) readStepTargets(ctx context.Context, q queryer, caller ruleCall
 	route := step.route.Method + " " + step.route.Pattern
 	hides := step.route.HidesRow != nil
 	viewer := caller.viewer
-	if hides && readsAsItsPerson(caller.credential) {
+	if hides {
 		var err error
-		if viewer, err = personViewer(ctx, q, caller.actor); err != nil {
+		if viewer, err = caller.rowViewer(ctx, q); err != nil {
 			return targetUnread, err
 		}
 	}
