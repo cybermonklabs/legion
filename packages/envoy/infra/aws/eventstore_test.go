@@ -1,7 +1,11 @@
 package aws_test
 
 import (
+	"bytes"
+	"compress/gzip"
+	"encoding/base64"
 	"encoding/json"
+	"io"
 	"strings"
 	"testing"
 
@@ -24,7 +28,6 @@ const (
 	eventStoreType       = "envoy-infra:aws:EventStore"
 	ebsVolumeType        = "aws:ebs/volume:Volume"
 	networkInterfaceType = "aws:ec2/networkInterface:NetworkInterface"
-	rolePolicyType       = "aws:iam/rolePolicy:RolePolicy"
 
 	// What the mocks answer for the store: its data volume's id, its interface's address, the
 	// subnet's zone and the default AMI.
@@ -154,22 +157,36 @@ func mustRunStore(t *testing.T, args *envoyaws.EventStoreArgs) (map[string]pulum
 	return children, outputs
 }
 
+// storeCloudConfig is the cloud-config the instance's user data holds: userDataBase64, gzipped.
+func storeCloudConfig(t *testing.T, children map[string]pulumitest.Registration) string {
+	t.Helper()
+	gzipped, err := base64.StdEncoding.DecodeString(inputsOf(t, children, "example-store-instance")["userDataBase64"].(string))
+	require.NoError(t, err)
+	r, err := gzip.NewReader(bytes.NewReader(gzipped))
+	require.NoError(t, err)
+	config, err := io.ReadAll(r)
+	require.NoError(t, err)
+	return string(config)
+}
+
 // The instance's user data is the cloud-config the golden holds, which a change reviews whole: the
 // eventstore package's files, the reader's environment, the scripts and the units.
 func TestEventStoreUserDataMatchesItsGolden(t *testing.T) {
 	children, _ := mustRunStore(t, exampleStoreArgs())
-	require.Equal(t, readGolden(t, "eventstore-user-data.golden"), inputsOf(t, children, "example-store-instance")["userData"])
+	require.Equal(t, readGolden(t, "eventstore-user-data.golden"), storeCloudConfig(t, children))
+	require.NotContains(t, inputsOf(t, children, "example-store-instance"), "userData")
 }
 
 // The user data, which anyone who may describe the instance reads, holds each password's digest
 // and never a password; the passwords are the component's secret outputs and its secrets' values.
 func TestEventStoreUserDataHoldsNoPassword(t *testing.T) {
 	children, outputs := mustRunStore(t, exampleStoreArgs())
-	userData := children["example-store-instance"].Inputs["userData"]
-	require.False(t, userData.IsSecret(), "the user data is readable in a preview")
+	require.False(t, children["example-store-instance"].Inputs["userDataBase64"].IsSecret(),
+		"a preview shows whether the user data, which replaces the instance, changes")
+	config := storeCloudConfig(t, children)
 	password := outputs["schemaPassword"].value
-	require.NotContains(t, userData.StringValue(), password)
-	require.Contains(t, userData.StringValue(), eventstore.PasswordDigest(password))
+	require.NotContains(t, config, password)
+	require.Contains(t, config, eventstore.PasswordDigest(password))
 	for _, login := range []string{"schema", "connect", "read", "dispatch"} {
 		version := children["example-store-"+login+"-password-version"]
 		require.Equal(t, "example-store-"+login+"-password-id", version.Inputs["secretId"].StringValue(), login)
@@ -375,8 +392,8 @@ func TestEventStoreConstructTakesInputsFromAnotherResource(t *testing.T) {
 				})
 			require.NoError(t, err)
 			instance := childrenOf(t, m)["example-store-instance"]
-			require.Contains(t, instance.RPC.GetPropertyDependencies()["userData"].GetUrns(), string(upstream))
-			require.Equal(t, tc.dryRun, instance.Inputs["userData"].ContainsUnknowns())
+			require.Contains(t, instance.RPC.GetPropertyDependencies()["userDataBase64"].GetUrns(), string(upstream))
+			require.Equal(t, tc.dryRun, instance.Inputs["userDataBase64"].ContainsUnknowns())
 		})
 	}
 }

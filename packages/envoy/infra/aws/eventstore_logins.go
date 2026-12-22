@@ -78,7 +78,8 @@ func newEventStoreLogins(ctx *pulumi.Context, name string, tags pulumi.StringMap
 
 // usersXML is the server's users file for the four passwords. It holds each password's SHA-256
 // alone (eventstore.PasswordDigest), which cannot be turned back into 32 random letters and
-// digits, so it is not secret, and the user data that holds it stays readable in a preview.
+// digits, so it is no secret, and the user data that holds it is not marked one: a preview shows
+// whether the user data, which replaces the instance, changes.
 func (l eventStoreLogins) usersXML() pulumi.StringOutput {
 	users := pulumi.All(l.schema.password, l.busWriter.password, l.reader.password, l.dispatchReader.password).ApplyT(func(v []any) string {
 		return eventstore.UsersXML(eventstore.Passwords{

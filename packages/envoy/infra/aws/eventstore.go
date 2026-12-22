@@ -321,7 +321,7 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 		},
 		// cloud-init writes the files and enables the units once per instance, so a changed user data
 		// takes a new instance, which attaches the same volume and interface.
-		UserData:                userData,
+		UserDataBase64:          userData,
 		UserDataReplaceOnChange: pulumi.Bool(true),
 		Tags:                    tags,
 		VolumeTags:              tags,

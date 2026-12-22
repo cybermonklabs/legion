@@ -2,6 +2,8 @@ package aws
 
 import (
 	"bytes"
+	"compress/gzip"
+	"encoding/base64"
 	"fmt"
 	"strconv"
 	"strings"
@@ -81,14 +83,40 @@ const maxUserData = 16384
 // unitDirectory is where systemd reads the units an administrator adds.
 const unitDirectory = "/etc/systemd/system/"
 
-// userData returns the instance's cloud-config: YAML after the #cloud-config line that marks it.
+// userData returns the instance's user data as EC2's userDataBase64 takes it: the cloud-config,
+// gzipped, which cloud-init unpacks. The cloud-config alone is larger than the 16 KiB EC2 takes,
+// most of it the eventstore package's files. gzip writes no time or name into its header here, so
+// the same cloud-config is the same user data at every preview.
+func (h eventStoreHost) userData() (string, error) {
+	config, err := h.cloudConfig()
+	if err != nil {
+		return "", err
+	}
+	var b bytes.Buffer
+	w, err := gzip.NewWriterLevel(&b, gzip.BestCompression)
+	if err != nil {
+		return "", err
+	}
+	if _, err := w.Write([]byte(config)); err != nil {
+		return "", err
+	}
+	if err := w.Close(); err != nil {
+		return "", err
+	}
+	if b.Len() > maxUserData {
+		return "", fmt.Errorf("the instance's gzipped user data is %d bytes, and EC2 takes at most %d", b.Len(), maxUserData)
+	}
+	return base64.StdEncoding.EncodeToString(b.Bytes()), nil
+}
+
+// cloudConfig returns the instance's cloud-config: YAML after the #cloud-config line that marks it.
 //
 // write_files holds the eventstore package's files (the server's config.d and users.d, the
 // access-sync script and the reader's configuration), the reader's environment but its password,
 // the two scripts and the units. runcmd installs Docker and the tools the data volume's check
 // runs, then enables the units and starts them without waiting, since the data unit waits for the
 // volume, which Pulumi attaches once the instance runs.
-func (h eventStoreHost) userData() (string, error) {
+func (h eventStoreHost) cloudConfig() (string, error) {
 	files := []hostFile{
 		{Path: eventStoreConfigDir + "/" + eventstore.ConfigFile, Permissions: "0644", Content: eventstore.ConfigXML()},
 		{Path: eventStoreUsersDir + "/" + eventstore.UsersFile, Permissions: "0644", Content: h.usersXML},
@@ -125,9 +153,6 @@ func (h eventStoreHost) userData() (string, error) {
 	}
 	if err := encoder.Close(); err != nil {
 		return "", err
-	}
-	if b.Len() > maxUserData {
-		return "", fmt.Errorf("the instance's user data is %d bytes, and EC2 takes at most %d", b.Len(), maxUserData)
 	}
 	return b.String(), nil
 }
@@ -174,7 +199,9 @@ func (h eventStoreHost) dataUnit() string {
 // requires, and the image's entrypoint writes no users file (SkipUserSetupEnv). Its {replica} is
 // the component's name, which the next instance keeps with the volume. It refuses to start unless
 // the data volume is mounted, rather than keep the store on the root volume beneath, and is stopped
-// with docker stop -t 120, since a server finishing its merges can take a while.
+// with docker stop -t 120, since a server finishing its merges can take a while. Each start of it,
+// a restart after its container exited among them, restarts the access sync, whose container
+// joins the network namespace of the server's container that runs then.
 func (h eventStoreHost) serverUnit() string {
 	return h.containerUnit("The event store's ClickHouse", eventStoreServer, eventStoreDataService,
 		[]string{"--network", eventStoreDockerNetwork,
@@ -189,13 +216,15 @@ func (h eventStoreHost) serverUnit() string {
 			h.image},
 		[]string{"AssertPathIsMountPoint=" + eventStoreDataMount},
 		"ExecStartPre=/bin/sh -c '/usr/bin/docker network inspect "+eventStoreDockerNetwork+" >/dev/null 2>&1 || /usr/bin/docker network create "+eventStoreDockerNetwork+"'",
+		"ExecStartPost=/bin/systemctl restart --no-block "+eventStoreSyncService,
 		"ExecStop=/usr/bin/docker stop -t 120 "+eventStoreServer,
 		"TimeoutStopSec=150")
 }
 
 // syncUnit runs the access-sync script (eventstore.AccessSync) in the server's image, in the
-// server's own network namespace, where it reaches the server's administrator over loopback as the
-// script requires. It goes down with the server's container and starts again 10 seconds later.
+// network namespace of the server's container, where it reaches the server's administrator over
+// loopback as the script requires. A start before the server's container exists fails, and the
+// unit starts again 10 seconds later.
 func (h eventStoreHost) syncUnit() string {
 	return h.containerUnit("The event store's access sync, which makes the events database and reloads its users", eventStoreSync,
 		eventStoreServerService,
@@ -231,7 +260,8 @@ func (h eventStoreHost) readerUnit() string {
 // stream of its own name, with run its docker run arguments after the log options, unitLines more
 // [Unit] lines and service its [Service] lines around its ExecStart, which comes after any
 // ExecStartPre among them. It requires docker and after, starts after both and the network, and is
-// restarted 10 seconds after its container exits.
+// restarted 10 seconds after its container exits. Each start first removes a container of its name
+// that an earlier start left, which would refuse the name.
 func (h eventStoreHost) containerUnit(description, name, after string, run, unitLines []string, service ...string) string {
 	exec := append([]string{
 		"/usr/bin/docker", "run", "--rm", "--name", name,
@@ -247,7 +277,7 @@ func (h eventStoreHost) containerUnit(description, name, after string, run, unit
 		"Wants=network-online.target",
 		"After=docker.service network-online.target " + after,
 	}, unitLines...)
-	lines = append(lines, "", "[Service]")
+	lines = append(lines, "", "[Service]", "ExecStartPre=-/usr/bin/docker rm -f "+name)
 	var rest []string
 	for _, l := range service {
 		if strings.HasPrefix(l, "ExecStartPre=") {
