@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # A regional copy is keyed by the pinned digest, so a rebuilt archive cannot replace bytes
-# a submitted Job already expects. Only snapshots and module archives use sliding expiry.
+# a submitted Job already expects. Only snapshots and module archives use sliding expiry;
+# nats-server and jj stay pinned to the selected source generation.
 set -euo pipefail
 object=$1 generation=$2 sha256=$3 file=$4 policy=${5:-fixed}
 check() {

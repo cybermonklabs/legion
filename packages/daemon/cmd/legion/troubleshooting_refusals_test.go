@@ -205,8 +205,11 @@ var refusalFixtures = map[string]func(t *testing.T) string{
 		// grammar is named by its line instead (the `unknown key` row).
 		return refusalFile{project: "    experiments: {plan_length: {variants: [{name: long}, {name: control}]}}\n"}.refuse(t)
 	},
-	`projects.<KEY>.experiments.<NAME>.mode must be off, on, or random (got "…")`: func(t *testing.T) string {
+	`projects.<KEY>.experiments.<NAME>.mode must be off, on, random, or hash (got "…")`: func(t *testing.T) string {
 		return refusalFile{project: "    experiments: {plan-length: {mode: sometimes, variants: [{name: long}, {name: control}]}}\n"}.refuse(t)
+	},
+	"projects.<KEY>.experiments.<NAME>: mode hash requires unit: issue": func(t *testing.T) string {
+		return refusalFile{project: "    experiments: {plan-length: {mode: hash, variants: [{name: long}, {name: control}]}}\n"}.refuse(t)
 	},
 	`projects.<KEY>.experiments.<NAME>.unit must be tree or issue (got "…")`: func(t *testing.T) string {
 		return refusalFile{project: "    experiments: {plan-length: {unit: pod, variants: [{name: long}, {name: control}]}}\n"}.refuse(t)
@@ -309,8 +312,9 @@ var refusalsNoFixtureDrives = map[string]string{
 // by either; the bare key names such a cell also quotes (`daemon_url`, `advertise_host`) hold no
 // space and are no texts. A row in neither table fails naming the row, as does a table row naming
 // no row of the copy.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (refusalFixtures).
 func TestTheTroubleshootingTableHoldsEveryRefusalToAMessageTheLoaderProduces(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (refusalFixtures).
 	rows := troubleshootingRows(t)
 	named := make(map[string]bool, len(rows))
 	compared := 0
