@@ -525,7 +525,7 @@ type writeCostEditRows struct {
 }
 
 // costBlockHistory is the relation arm's schema reads the block texts of a document's versions
-// from: document_block_history, the view of migration 20261221061819, where arm's build made it,
+// from: document_block_history, the view of migration 20261222003000, where arm's build made it,
 // and document_block_texts, the one table that held them, on a commit before that migration.
 func costBlockHistory(t *testing.T, arm *costArm) string {
 	t.Helper()
