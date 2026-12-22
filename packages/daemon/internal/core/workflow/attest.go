@@ -1220,27 +1220,20 @@ func tasksWaitingOn(tasks []Task, task string) []string {
 	return waiting
 }
 
-// settleAttestations settles the issue once a report, the owner's sign-off, or a fact of the engine
-// (the settle, EventSettle) wrote the issue's record. It runs rounds: each round is the owner's
-// sign-off pass (settleSignOffs), then one whole pass of the attestation settle (settlePass). It
-// reaches a fixpoint in at most one round more than the plan has tasks, and returns early when a
-// round emits no effect, makes no task done and sets no task waiting for a verifying
-// (verifyingWaits), every other write of a round coming with an effect. So no settle ends where one
-// more settle with nothing between would move a task: a task one round's moves made finishable,
-// rejoinable or releasable is settled in the same settle, and a sign-off's move, which records the
-// accepted step's head as the task's passed and joined head and can leave a task that needs it with
-// a join no longer current, is followed in the same round by the pass that joins that task again,
-// since on a quiet issue no next fact would settle it. One round more than the tasks suffices: a
-// task stands signed off only where its acceptance row completed in this visit (SignedOff), so only
-// the first round's sign-off pass moves a task, and the rounds are then the attestation settle's
-// passes alone, from the stepping that sign-off pass left; a pass that moves a task on lowers the
-// count of tasks that run and wait for their attestation, which no pass raises, and the pass after a
-// pass that moves no task changes nothing (the copy's SettleFixpoint.settle_bound). Reaching the
-// bound right after a round that changed something leaves a fixpoint too. Once the rounds end, an
-// issue whose work ended with no merge enters verifying (verifyUnmerged).
+// settleAttestations runs rounds of part handling, owner sign-offs and attestation moves.
+// It stops when a round emits nothing and leaves both the done and verification-wait counts
+// unchanged. The round budget also bounds a nonquiet settle.
 func (st *stepping) settleAttestations() {
 	defer st.verifyUnmerged()
-	for range len(st.s.Tasks) + 1 {
+	rounds := len(st.s.Tasks) + 1
+	for _, task := range st.s.Tasks {
+		if subOwnerTask(task) {
+			// The return consumes the completed report. The next round can notify the
+			// new stand-in even if no further attestation or sign-off can move.
+			rounds += 2
+		}
+	}
+	for range rounds {
 		// putTask clones the task list (step.go), so before keeps the round's input tasks, and the
 		// done and verifying counts are read only for a round that added no effect.
 		before, effects := st.s.Tasks, len(st.effects)
