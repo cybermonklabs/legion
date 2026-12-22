@@ -101,7 +101,7 @@ func TestVFixEndAttestingRoutes(t *testing.T) {
 		// The fake merger chooses to merge. The daemon must still withhold done
 		// while the head's failed check counts against closing the issue.
 		r.agentMerges(merger, merge, phase.Verifying)
-		r.awaitOwnerNotice(string(record.CloseWaitNoResultNotice), endCICheck)
+		r.awaitCloseWaitCheck(endCICheck)
 		r.assertNoFix("a")
 	})
 
@@ -252,7 +252,7 @@ Test and merge the work of N and O.
 		r.retroOf(retro, retrospection)
 		merger, merge := r.takeStep("f", phase.Merging)
 		merged := r.agentMerges(merger, merge, phase.Verifying)
-		r.awaitOwnerNotice(string(record.CloseWaitNoResultNotice), "k-after")
+		r.awaitCloseWaitCheck("k-after")
 		if !r.ancestor(fixed, merged) || !r.ancestor(r.lasts["o"], merged) {
 			t.Fatalf("F's merge %s does not contain fixed N %s and O %s", merged, fixed, r.lasts["o"])
 		}
@@ -265,6 +265,15 @@ Test and merge the work of N and O.
 		r.assertStepCommits("n", 1, previous, fixed)
 		r.assertStepCommits("f", 1, correctedHead, correctedHead)
 		r.assertNoFix("f")
+	})
+}
+
+func (r *ciFixEndRig) awaitCloseWaitCheck(check string) {
+	r.t.Helper()
+	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "verifying to show its wait for "+check, func() bool {
+		issue := r.d.state().Issues[r.key]
+		return issue.Phase == phase.Verifying && issue.CloseWait != nil &&
+			slices.ContainsFunc(issue.CloseWait.Checks, func(wait api.CloseWaitCheckView) bool { return wait.ID == check })
 	})
 }
 
