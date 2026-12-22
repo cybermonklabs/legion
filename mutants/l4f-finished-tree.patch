@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 5b59bd9a14..422b8e78dc 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -3006,9 +3006,8 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
+ 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
+ 			return err
+ 		}
+-		if err := r.writeUnheardTelling(ctx, row.Issue, row.ID, notice, key, architect, "the architect stopped with its finished tree"); err != nil {
+-			return err
+-		}
++		// Mutant l4f-finished-tree: a telling whose owner its finished tree suspended is neither
++		// written on its issue nor alerted.
+ 		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree"); err != nil {
+ 			return err
+ 		}
