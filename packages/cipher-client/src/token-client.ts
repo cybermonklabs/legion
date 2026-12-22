@@ -208,25 +208,6 @@ function tradeAttemptMs(env: Readonly<Record<string, string | undefined>>): numb
   return ms <= DEFAULT_TRADE_ATTEMPT_MS ? ms : DEFAULT_TRADE_ATTEMPT_MS;
 }
 
-/**
- * How long before a trade it has scheduled the client opens the connections that trade makes
- * (`#warm`): the broker's, through `fetch.preconnect`, and its identity source's where the source
- * has a warm-up (`TokenSource.warm`), which only a person's sign-in has, for its issuer or token
- * endpoint. The other sources open nothing ahead: a pod's projected token is a file, the metadata
- * server's identity goes through its own agent, and the pool identity's and the GitHub Actions
- * identity's reads have no warm-up. Bun looks a host's name up, connects and shakes hands there,
- * and keeps the connection idle in its pool for up to five minutes (unless the server closes it
- * first), where the trade's request finds it with no lookup of its own. Shorter than Bun's 30 s
- * cache of a lookup, so a trade that finds no pooled connection still finds the name looked up, or
- * its lookup under way, rather than starting one of its own; on a machine whose lookups stall,
- * that moves up to 20 s of the stall out of the trade's own attempt. Where the environment names
- * a proxy for the broker, `fetch.preconnect` opens nothing ahead: Bun skips an origin it would
- * proxy. A fetch that proxies each request itself and keeps Bun's `preconnect`, as omp's
- * `PI_PROXY` wrapper does, opens a direct connection to the broker that the trade, sent through
- * the proxy, never uses: a lookup and a connection spent, and no request sent on it.
- */
-export const WARM_LEAD_MS = 20_000;
-
 /** How long one {@link BrokerTokenClient.proxyPlaceholder} given no signal waits out the
  *  broker's 503s before it answers the outage, so a caller that set no deadline of its own still
  *  learns of an outage within it: the Go client's `callBound`. */
@@ -390,9 +371,7 @@ export interface BrokerTokenClientOptions {
    *  (`@legion/contracts/held-secrets`) unless a caller replaces it. */
   readonly log?: ((line: string) => void) | undefined;
   /** The fetch every call goes through; the global one by default. The DPoP proof is signed
-   *  around it, so a caller passing its own keeps whatever that one does. Its `preconnect`, Bun's
-   *  `fetch.preconnect`, opens a trade's connection ahead of it where it has one
-   *  ({@link WARM_LEAD_MS}). */
+   *  around it, so a caller passing its own keeps whatever that one does. */
   readonly fetch?: typeof fetch | undefined;
 }
 
@@ -455,8 +434,6 @@ export class BrokerTokenClient {
   #outage: { readonly until: number; readonly error: BrokerTradeFailedError } | null = null;
   /** How far the loop's trade under way has got, null between trades. */
   #progress: TradeProgress | null = null;
-  /** The timer that opens the next trade's connections ahead of it (`#warmAhead`). */
-  #warmTimer: ReturnType<typeof setTimeout> | undefined;
   /** Ended by {@link close}, which stops the retry loop. */
   readonly #closed = new AbortController();
 
@@ -650,9 +627,8 @@ export class BrokerTokenClient {
 
   /** Stops the retry loop, for a caller done with this client: a caller still waiting on it, and
    *  any later caller with no live token in hand, is told the client is closed, and nothing is
-   *  traded or warmed again. */
+   *  traded again. */
   close(): void {
-    clearTimeout(this.#warmTimer);
     this.#closed.abort(new TokenClientClosedError());
   }
 
@@ -732,8 +708,7 @@ export class BrokerTokenClient {
    * of this client the 503 answered: the loop waits the larger of its schedule's step and what is
    * left of that wait (`#retried`), and a trade that would go sooner sends nothing (`#gated`).
    * While the token in hand is live, no other wait is longer than half of what is left of it
-   * (`#retried`). Each trade the loop schedules has its connections opened {@link WARM_LEAD_MS}
-   * ahead of it (`#warmAhead`), as has the renewal of a token that lands.
+   * (`#retried`).
    *
    * It says at each wait what the trade came to, naming the session, and when it trades again.
    * Only a token landing starts a schedule over: no caller arriving, and no trade failing
@@ -765,12 +740,9 @@ export class BrokerTokenClient {
           `the secrets broker answered this pod's session ${this.#session} once it was registered, ${Math.round((this.#now() - this.#since) / 1000)} s and ${this.#failed} failed trades after the first`
         );
       }
-      // Its renewal is worked out once, as it lands, as the Go client's `Run` works it out, and
-      // its connections are opened ahead of it, at once for a token whose renewal is nearer than
-      // the lead: a broker that closed the trade's own connection leaves nothing in the pool.
+      // Its renewal is worked out once, as it lands, as the Go client's `Run` works it out.
       const renewsAt = renewalAt(token.expiresAt.getTime(), this.#now());
       this.#held = { token, renewsAt };
-      this.#warmAhead(renewsAt);
       this.#last = null;
       this.#since = null;
       this.#failed = 0;
@@ -779,36 +751,6 @@ export class BrokerTokenClient {
       this.#pendingWait = PENDING_FIRST_WAIT_MS;
       this.#retryWait = RETRY_FIRST_WAIT_MS;
       return token;
-    }
-  }
-
-  /** Opens, {@link WARM_LEAD_MS} ahead of the trade due at `at`, the connections it makes
-   *  (`#warm`), in place of any warm-up armed before; at once where that moment has passed. The
-   *  timer holds no process open, as the retry loop's waits hold none. */
-  #warmAhead(at: number): void {
-    clearTimeout(this.#warmTimer);
-    if (this.#closed.signal.aborted) return;
-    const delay = at - WARM_LEAD_MS - this.#now();
-    if (delay <= 0) {
-      this.#warm();
-      return;
-    }
-    this.#warmTimer = setTimeout(() => this.#warm(), delay);
-    this.#warmTimer.unref?.();
-  }
-
-  /** Opens the connections a trade makes, where the fetch and the identity sources can: the
-   *  broker's (`fetch.preconnect`), and each source's own (`TokenSource.warm`). */
-  #warm(): void {
-    if (this.#closed.signal.aborted) return;
-    try {
-      const { preconnect } = this.#fetch as Partial<typeof fetch>;
-      if (typeof preconnect === "function") preconnect(new URL(this.#brokerUrl).origin);
-      this.#subject.warm?.();
-      this.#actor?.warm?.();
-    } catch {
-      // A warm-up that fails costs the trade its head start and nothing else, and one thrown from
-      // its timer would end the process.
     }
   }
 
@@ -866,7 +808,6 @@ export class BrokerTokenClient {
     // Never before the wait a 503 asked for, whichever trade of this client it answered.
     wait = Math.max(wait, this.#outageLeft(now));
     this.#nextAt = now + wait;
-    this.#warmAhead(this.#nextAt);
     this.#last = failure;
     this.#since ??= now;
     this.#failed += 1;

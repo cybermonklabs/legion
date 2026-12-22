@@ -481,9 +481,6 @@ type loopSessions struct {
 	listeners []*listenerclient.Client
 	placer    *unitPlacer
 	exit      string
-	// heartbeat is how often a live session re-registers, loopHeartbeat in a run; a test that
-	// watches a session's whole life sets its own.
-	heartbeat time.Duration
 
 	windows                               *collector[sessionWindow]
 	startMs, subscribeMs, unsubscribeMs   *collector[float64]
@@ -504,7 +501,6 @@ func newLoopSessions(cfg runConfig, lg *log.Logger, nonce int64, b sessionBus, r
 	lp := &loopSessions{cfg: cfg, lg: lg, nonce: nonce, bus: b, receipts: receipts,
 		placer: newUnitPlacer(cfg.loop, unitCapPerProposal), exit: unitExitTopic(nonce),
 		windows:     newCollector[sessionWindow](1 << 12),
-		heartbeat:   loopHeartbeat,
 		startMs:     newCollector[float64](1 << 12),
 		subscribeMs: newCollector[float64](1 << 12),
 		// Only the registration at a session's start is timed, not its heartbeats, so a session
@@ -693,7 +689,7 @@ func (lp *loopSessions) heartbeatUntil(ctx context.Context, s *loopSession, end 
 		defer timer.Stop()
 		stop = timer.C
 	}
-	beat := time.NewTicker(lp.heartbeat)
+	beat := time.NewTicker(loopHeartbeat)
 	defer beat.Stop()
 	for {
 		select {
@@ -753,17 +749,17 @@ func (lp *loopSessions) frames(s *loopSession) func(busMsg) {
 		}
 		now := time.Now().UnixNano()
 		_ = m.respond(relayReplyReceived)
-		seq, _ := strconv.ParseUint(m.header(relayHeaderStreamSeq), 10, 64)
+		seq, _ := strconv.ParseUint(m.header(bus.RelayHeaderStreamSeq), 10, 64)
 		var stored int64
-		if at, err := time.Parse(time.RFC3339Nano, m.header(relayHeaderStoredAt)); err == nil {
+		if at, err := time.Parse(time.RFC3339Nano, m.header(bus.RelayHeaderStoredAt)); err == nil {
 			stored = at.UnixNano()
 		}
 		if id, _, ok := envelopeEvent(m.data()); ok && s.relay.take(seq) {
 			lp.receipts.add(receipt{EventID: id, Recv: now, Published: stored, Session: s.id,
-				Agent: m.header(relayHeaderSubject) == agentSubject})
+				Agent: m.header(bus.RelayHeaderSubject) == agentSubject})
 		}
 		_ = m.respond(relayReplyDone)
-		s.relay.wrote(m.header(relayHeaderStreamID), seq)
+		s.relay.wrote(m.header(bus.RelayHeaderStreamID), seq)
 	}
 }
 
