@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -31,15 +32,81 @@ import (
 )
 
 const (
-	taskMetadataWriter    = `{"kind": "system", "id": "block-schema-plan-task-size-skills-docs"}`
-	checkBranchesWriter   = `{"kind": "system", "id": "block-schema-check-branches"}`
-	sizeCreatableWriter   = `{"kind": "system", "id": "block-schema-plan-task-size-creatable-19"}`
-	schemaVersion19Writer = `{"kind": "system", "id": "block-schema-version-19"}`
+	taskMetadataWriter       = `{"kind": "system", "id": "block-schema-plan-task-size-skills-docs"}`
+	checkBranchesWriter      = `{"kind": "system", "id": "block-schema-check-branches"}`
+	sizeCreatableWriter      = `{"kind": "system", "id": "block-schema-plan-task-size-creatable-19"}`
+	schemaVersion19Migration = 20261220103500
+	schemaVersion20Migration = 20261222135642
+	schemaVersion19Writer    = `{"kind": "system", "id": "block-schema-version-19"}`
 )
 
 // taskIssueWriter is the writer of the type migration after taskMetadataWriter's, which adds
 // plan_task's issue at schema 17.
 const taskIssueWriter = `{"kind": "system", "id": "block-schema-plan-task-issue"}`
+
+const taskPullRequestWriter = `{"kind": "system", "id": "block-schema-plan-task-pull-request"}`
+
+// removeTaskPullRequestSchema leaves the store with schema 19's versions, positions and tuples,
+// and no pull_request or attests nodes, so the earlier process can boot at 19.
+func removeTaskPullRequestSchema(t *testing.T, ctx context.Context, database *store.Store) {
+	t.Helper()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	removeSchemaWriters(t, ctx, tx, taskPullRequestWriter, schemaVersion19Writer)
+	restorePlanTaskPositions(t, ctx, tx)
+	restoreSchemaMigrations(t, ctx, tx, schemaVersion19Migration)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func removeSchemaWriters(t *testing.T, ctx context.Context, tx pgx.Tx, writers ...string) {
+	t.Helper()
+	for _, writer := range writers {
+		if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, writer); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `delete from graph_nodes where made_by = $1::jsonb`, writer); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The schema-20 migration moves existing attributes to insert attests after needs. Removing its
+// tuples restores their previous positions in history; restore their node values to match.
+func restorePlanTaskPositions(t *testing.T, ctx context.Context, tx pgx.Tx) {
+	t.Helper()
+	if _, err := tx.Exec(ctx, `
+		with positions as (
+			select distinct on (from_id) from_id, to_id, asserted
+			from graph_tuples
+			where from_kind = 'attribute' and from_id like 'plan_task/%'
+				and kind = 'position' and to_kind = 'value'
+			order by from_id, at desc, seq desc
+		)
+		update graph_nodes as node
+		set attributes = jsonb_set(node.attributes, '{position}', to_jsonb(positions.to_id::int))
+		from positions
+		where node.kind = 'attribute' and node.id = positions.from_id and positions.asserted`); err != nil {
+		t.Fatalf("restore plan task attribute positions: %v", err)
+	}
+}
+
+func restoreSchemaMigrations(t *testing.T, ctx context.Context, tx pgx.Tx, versions ...int) {
+	t.Helper()
+	for _, version := range versions {
+		text, err := store.MigrationText(version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, text); err != nil {
+			t.Fatalf("restore schema migration %d: %v", version, err)
+		}
+	}
+}
 
 // requireTreeSchemaVersions checks the versions this tree's own declarations name: the decision
 // group (decision, reading, their attributes and choices, and ask's shaped), read from 12 and
@@ -116,16 +183,14 @@ func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 	}
 }
 
-// schemaBeforeTaskMetadata keeps the migration ledger at this build's version,
-// but restores just the schema nodes to 15 before either server starts. It
-// deletes the nodes and tuples of the task metadata, issue and check branches
-// migrations, the size move's tuple and the version tuples of the raise to 19.
-// An element these migrations add has a since above 15, which a manifest of
-// version 15 refuses. It then reruns versionFifteenTypeMigration and
-// askWaitsOnPersonMigration, which write back the version 15 attributes of the
-// nodes those migrations moved. That models processes that have not installed a
-// committed type migration yet; neither process's boot reruns a migration
-// already recorded in the ledger.
+// schemaBeforeTaskMetadata restores the store's schema to 15 before either server starts.
+// It removes the tuples and added nodes of the task metadata, issue, check branches, size
+// creatability, schema 19 and pull-request migrations. An element these migrations add has a
+// since above 15, which a manifest of version 15 refuses. It restores plan_task's attribute
+// positions and replays versionFifteenTypeMigration and askWaitsOnPersonMigration, which write
+// back the version 15 attributes of the nodes those migrations moved. That models processes that
+// have not installed a committed type migration yet. It leaves the migration ledger at this
+// build's version so neither server reapplies a recorded migration at boot.
 func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -134,28 +199,9 @@ func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	// The raise to 19 wrote no node of its own; the version-15 migrations below put back the
-	// attributes it set on the nodes the migrations before it made.
-	if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, schemaVersion19Writer); err != nil {
-		t.Fatal(err)
-	}
-	for _, writer := range []string{taskMetadataWriter, taskIssueWriter, checkBranchesWriter, sizeCreatableWriter} {
-		if _, err := tx.Exec(ctx, `delete from graph_tuples where who = $1::jsonb`, writer); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(ctx, `delete from graph_nodes where made_by = $1::jsonb`, writer); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, version := range []int{versionFifteenTypeMigration, askWaitsOnPersonMigration} {
-		text, err := store.MigrationText(version)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := tx.Exec(ctx, text); err != nil {
-			t.Fatalf("restore schema migration %d: %v", version, err)
-		}
-	}
+	removeSchemaWriters(t, ctx, tx, schemaVersion19Writer, taskMetadataWriter, taskIssueWriter, checkBranchesWriter, sizeCreatableWriter, taskPullRequestWriter)
+	restorePlanTaskPositions(t, ctx, tx)
+	restoreSchemaMigrations(t, ctx, tx, versionFifteenTypeMigration, askWaitsOnPersonMigration)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -644,4 +690,74 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 		text := pair.a.documentText(t, document)
 		return text, strings.Contains(text, "#legacycontrol") && strings.Contains(text, `size="45m"`)
 	})
+}
+
+// TestTwoProcessesKeepPlansWritableWhenOneLearnsTaskPullRequests models the roll from schema 19
+// to 20. One process stays at 19 while its Postgres schema notification is held; the other boots
+// at 20. Each process sees the other's edits to the same plan, and neither may introduce pull_request.
+func TestTwoProcessesKeepPlansWritableWhenOneLearnsTaskPullRequests(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	ctx := testwait.Context(t)
+	pair := newPair(t)
+	removeTaskPullRequestSchema(t, ctx, pair.database)
+	requireTypeNodeValuesAreTheirTuples(t, ctx, pair.database.Pool)
+	hold := startSchemaNotifyHold(t, pair.database)
+	pair.b = pair.startHeldSchemaProcess(t, hold)
+	pair.b.waitHealthy(t)
+	hold.awaitListen(t, 0)
+	if schema := pair.b.servedSchema(t); schema.Version != 19 {
+		t.Fatalf("earlier process serves schema %d, want 19", schema.Version)
+	}
+
+	project := uniqueProjectKey(t, "SCH")
+	pair.b.createProject(t, project, "Task pull request rollout")
+	_, document := pair.b.createIssueIn(t, project, "Existing task", ":::plan_task{#task}\nReview the update.\n:::\n")
+
+	hold.hold()
+	defer hold.release()
+	migration, err := store.MigrationText(schemaVersion20Migration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pair.database.Pool.Exec(ctx, migration); err != nil {
+		t.Fatalf("apply the pull request attribute migration: %v", err)
+	}
+	pair.a = pair.startProcess(t, nil)
+	pair.a.waitHealthy(t)
+	if schema := pair.a.servedSchema(t); schema.Version != 20 {
+		t.Fatalf("reader process serves schema %d, want 20", schema.Version)
+	}
+	if schema := pair.b.servedSchema(t); schema.Version != 19 {
+		t.Fatalf("earlier process serves schema %d while its notification is held, want 19", schema.Version)
+	}
+
+	edits := "/api/v1/artifacts/" + document + "/edits"
+	pair.b.call(t, http.MethodPost, edits,
+		`{"ops":[{"op":"replace","find":"Review the update.","with":"Review it and run tests."}]}`, http.StatusOK)
+	if text := pair.a.documentText(t, document); !strings.Contains(text, "Review it and run tests.") {
+		t.Fatalf("reader process did not see the preceding process's edit: %s", text)
+	}
+	pair.a.call(t, http.MethodPost, edits,
+		`{"ops":[{"op":"replace","find":"Review it and run tests.","with":"Run the tests before review."}]}`, http.StatusOK)
+	if text := pair.b.documentText(t, document); !strings.Contains(text, "Run the tests before review.") {
+		t.Fatalf("earlier process did not see the reader process's edit: %s", text)
+	}
+
+	const addPullRequest = `{"ops":[{"op":"insert","after":"end","markdown":":::plan_task{#imported pull_request=\"acme/widgets#41\"}\nReview it.\n:::\n"}]}`
+	for _, tc := range []struct {
+		process *dispatchProcess
+		reason  string
+	}{
+		{pair.a, "cannot write it yet"},
+		{pair.b, "pull_request"},
+	} {
+		body := tc.process.call(t, http.MethodPost, edits, addPullRequest, http.StatusBadRequest)
+		if !bytes.Contains(body, []byte("INVALID_OP")) || !bytes.Contains(body, []byte(tc.reason)) {
+			t.Errorf("process %s refused introduction for the wrong reason: %s", pair.name(tc.process), body)
+		}
+	}
+	if text := pair.a.documentText(t, document); strings.Contains(text, "pull_request") {
+		t.Fatalf("a refused edit changed the plan: %s", text)
+	}
 }
