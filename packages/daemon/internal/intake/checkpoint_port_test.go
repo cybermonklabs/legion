@@ -15,24 +15,39 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-func TestAMigratedEpochAdoptsTheSurvivingDispatchConsumer(t *testing.T) {
+func TestAMigratedEpochAdoptsSurvivingConsumers(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := migratedPool(t)
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
-	config := dispatchConsumerConfig(spec, nil)
-	if _, err := stream.CreateConsumer(ctx, config); err != nil {
-		t.Fatal(err)
+	cases := []struct {
+		config   jetstream.ConsumerConfig
+		kind     durableKind
+		subject  string
+		envelope []byte
+	}{
+		{dispatchConsumerConfig(spec, nil), dispatchDurable, issueSubject("CAPTURE-3"), capturedIssueUpdatedEnvelope(t)},
+		{githubConsumerConfig(spec, spec.Repositories), githubDurable, "notifications.github.sjawhar.legion.pr.1", pullRequestOpenedEnvelope(t, 1)},
 	}
-	initial := publish(t, js, issueSubject("CAPTURE-3"), capturedIssueUpdatedEnvelope(t))
-	if got := fetchSeqs(t, stream, config.Durable); !slices.Equal(got, []uint64{initial.Sequence}) {
-		t.Fatalf("pre-upgrade consumer delivered %v, want [%d]", got, initial.Sequence)
+	deliver := func(config jetstream.ConsumerConfig, subject string, envelope []byte) uint64 {
+		t.Helper()
+		sent := publish(t, js, subject, envelope)
+		if got := fetchSeqs(t, stream, config.Durable); !slices.Equal(got, []uint64{sent.Sequence}) {
+			t.Fatalf("%s delivered %v, want [%d]", config.Durable, got, sent.Sequence)
+		}
+		return sent.Sequence
 	}
-	// Seed the same columns as the migration; no physical name, stream identity, or filters.
-	if _, err := pool.Exec(ctx, `insert into intake_epochs (consumer, epoch, start_seq, checkpoint_seq, checkpoint_time, opened_at)
-		values ($1, 1, 0, $2, now(), now())`, config.Durable, int64(initial.Sequence)); err != nil {
-		t.Fatal(err)
+	for _, tc := range cases {
+		if _, err := stream.CreateConsumer(ctx, tc.config); err != nil {
+			t.Fatal(err)
+		}
+		seq := deliver(tc.config, tc.subject, tc.envelope)
+		// Seed the same columns as the migration; no physical name, stream identity, or filters.
+		if _, err := pool.Exec(ctx, `insert into intake_epochs (consumer, epoch, start_seq, checkpoint_seq, checkpoint_time, opened_at)
+			values ($1, 1, 0, $2, now(), now())`, tc.config.Durable, int64(seq)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	consumers := openIntake(t, js, pool, spec)
 	t.Cleanup(consumers.Close)
@@ -42,17 +57,23 @@ func TestAMigratedEpochAdoptsTheSurvivingDispatchConsumer(t *testing.T) {
 		t.Errorf("surviving Dispatch consumer after upgrade: reconcile = %+v, %v; dispatch = %+v, %v; want both idle",
 			reconciled, reconcileErr, position, positionErr)
 	}
-	next := publish(t, js, issueSubject("CAPTURE-3"), capturedIssueUpdatedEnvelope(t))
-	if got := fetchSeqs(t, stream, config.Durable); !slices.Equal(got, []uint64{next.Sequence}) {
-		t.Fatalf("surviving consumer delivered %v, want [%d]", got, next.Sequence)
-	}
-	if err := consumers.checkpointConsumer(ctx, consumers.durables[dispatchDurable]); err != nil {
+	target, err := consumers.GitHubTarget(ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
-	epoch, found, err := consumers.latestEpoch(ctx, config.Durable)
-	if err != nil || !found || epoch.Epoch != 1 || epoch.FilterGeneration != 1 || epoch.CheckpointSeq != next.Sequence {
-		t.Fatalf("migrated epoch after the first checkpoint: %+v (found %t, %v); want epoch 1, generation 1, checkpoint %d",
-			epoch, found, err, next.Sequence)
+	if status, err := consumers.GitHubCaughtUp(ctx, target); err != nil || !status.CaughtUp {
+		t.Errorf("surviving GitHub consumer after upgrade: catch-up = %+v, %v; want caught up", status, err)
+	}
+	for _, tc := range cases {
+		next := deliver(tc.config, tc.subject, tc.envelope)
+		if err := consumers.checkpointConsumer(ctx, consumers.durables[tc.kind]); err != nil {
+			t.Fatal(err)
+		}
+		epoch, found, err := consumers.latestEpoch(ctx, tc.config.Durable)
+		if err != nil || !found || epoch.Epoch != 1 || epoch.FilterGeneration != 1 || epoch.CheckpointSeq != next {
+			t.Errorf("%s migrated epoch after the first checkpoint: %+v (found %t, %v); want epoch 1, generation 1, checkpoint %d",
+				tc.config.Durable, epoch, found, err, next)
+		}
 	}
 }
 

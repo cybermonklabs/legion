@@ -2864,12 +2864,13 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
    daemon had applied the same fact before, so nothing changed) and `no fact` (the message holds
    nothing the daemon acts on now, such as an event of a repository it no longer hears, or a
    Dispatch event that Dispatch does not store) each close
-   the record. `failed`, with its error, leaves the record as it was. One call takes at most 100
-   records, the lowest stream sequences first, and `remaining` counts the open records of the
-   selection left after it: make the same call again. A record that fails stays open and comes
-   first again at the next call, so once 100 records keep failing, no bulk call reaches the
-   records after them. Discard those that can never apply, or replay a record after them by its
-   id.
+   the record. `failed`, with its error, leaves the record open or discarded as it was. If
+   admission holds a newer Dispatch row for the issue, replay stops before that event, including
+   in a range read back from the global log. Retry after the consumer catches up and admission
+   releases the row. One call takes at most 100 records, the lowest stream sequences first,
+   and `remaining` counts open records of the selection left after the call.
+   Repeat the call for the remaining records. If the first 100 keep failing, no bulk call reaches
+   the rest. Discard those that can never apply, or replay a later record by its id.
 5. **Discard a message that can never apply**, with the reason: most often a payload that does
    not decode, which its producer should not have published. A discard applies nothing. Its record
    stays, with the time, who discarded it (`operator`, or `controller session <id>`) and the

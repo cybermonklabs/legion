@@ -53,8 +53,12 @@ func storedDispatchFact(spec ConsumerSpec, kind dispatchEventKind, key string, e
 		return decodedMessage{}, err
 	}
 	envelopeID := DispatchEventID(stored.id)
-	return decodedMessage{Source: "dispatch", EventID: dispatchMark(spec.Project, kind, envelopeID), EnvelopeID: envelopeID,
-		Fact: stored.fact, Unread: stored.unread}, nil
+	decoded := decodedMessage{Source: "dispatch", EventID: dispatchMark(spec.Project, kind, envelopeID), EnvelopeID: envelopeID,
+		Fact: stored.fact, Unread: stored.unread}
+	if kind == issueKind {
+		decoded.IssueKey = key
+	}
+	return decoded, nil
 }
 
 func dispatchMark(project string, kind dispatchEventKind, envelopeID string) string {

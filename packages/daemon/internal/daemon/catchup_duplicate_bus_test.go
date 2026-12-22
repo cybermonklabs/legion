@@ -294,6 +294,25 @@ func (r *busRig) mark(source, id string) {
 	})
 }
 
+func TestTheFirstBootAfterTheIntakeEpochMigrationKeepsASurvivingDurable(t *testing.T) {
+	t.Parallel()
+	r := newBusRig(t)
+	r.boot()
+	consumer := "legion-go-" + r.cfg.Project + "-dispatch"
+	r.restart(func() {
+		r.seed("the migrated Dispatch position", func(ctx context.Context, tx pgx.Tx) error {
+			var seq int64
+			if err := tx.QueryRow(ctx, `delete from intake_epochs where consumer = $1 and epoch = 1 returning checkpoint_seq`, consumer).Scan(&seq); err != nil {
+				return err
+			}
+			// Keep the live durable, but replace its row with the columns copied by the migration.
+			_, err := tx.Exec(ctx, `insert into intake_epochs (consumer, epoch, start_seq, checkpoint_seq, checkpoint_time, opened_at)
+				values ($1, 1, 0, $2, now(), now())`, consumer, seq)
+			return err
+		})
+	})
+}
+
 // position is the Dispatch consumer's latest completed-prefix checkpoint, 0 for none.
 func (r *busRig) position() uint64 {
 	r.t.Helper()

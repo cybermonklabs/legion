@@ -228,8 +228,8 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	if decoded.Fact == nil {
 		return g.closeAlone(ctx, replayed, record.IntakeNoFact, caller)
 	}
-	if decoded.IssueKey != "" && g.held != nil && g.held(decoded.IssueKey) {
-		return g.failed(ctx, replayed, &ReplayHeldError{Issue: decoded.IssueKey})
+	if err := g.replayHold(decoded.IssueKey); err != nil {
+		return g.failed(ctx, replayed, err)
 	}
 	log := func(level slog.Level, line string, attributes ...any) {
 		g.spec.Logger.Log(context.Background(), level, line,
@@ -275,6 +275,13 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 		return g.closeAlone(ctx, replayed, record.IntakeNoFact, caller)
 	}
 	return replayed
+}
+
+func (g *GiveUps) replayHold(issue string) error {
+	if issue != "" && g.held != nil && g.held(issue) {
+		return &ReplayHeldError{Issue: issue}
+	}
+	return nil
 }
 
 // replayHandoff replays given, a hand-off the answer loop's consumer gave up, as a live delivery
@@ -377,6 +384,9 @@ func (g *GiveUps) applyRepairEvent(ctx context.Context, given record.IntakeFailu
 		return nil
 	}
 	if err == nil {
+		if err := g.replayHold(decoded.IssueKey); err != nil {
+			return err
+		}
 		log := func(level slog.Level, line string, attributes ...any) {
 			g.spec.Logger.Log(context.Background(), level, line,
 				append(attributes, "subject", storetext.Text(given.Subject), "event", item.event.ID, "replay", given.ID)...)
