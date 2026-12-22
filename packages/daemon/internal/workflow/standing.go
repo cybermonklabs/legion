@@ -990,13 +990,17 @@ func startsFrom(needs []string, qualified []record.TaskRef, supplied []record.Su
 		var text strings.Builder
 		fmt.Fprintf(&text, " This task starts from the work of %s.", strings.Join(names, ", "))
 		for _, input := range supplied {
-			if input.Revision == "" {
+			switch {
+			case input.Merged:
+				fmt.Fprintf(&text, " Before your step's work, fetch the default branch of %s into your working copy for task %s of %s, which merged there; Legion does not merge history from other repositories.",
+					input.Repository, input.Ref.Task, input.Ref.Issue)
+			case input.Revision == "":
 				fmt.Fprintf(&text, " Before your step's work, fetch the work of task %s of %s from %s into your working copy: Legion recorded no revision of it; Legion does not merge history from other repositories.",
 					input.Ref.Task, input.Ref.Issue, input.Repository)
-				continue
+			default:
+				fmt.Fprintf(&text, " Before your step's work, fetch revision %s of %s into your working copy for task %s of %s; Legion does not merge history from other repositories.",
+					input.Revision, input.Repository, input.Ref.Task, input.Ref.Issue)
 			}
-			fmt.Fprintf(&text, " Before your step's work, fetch revision %s of %s into your working copy for task %s of %s; Legion does not merge history from other repositories.",
-				input.Revision, input.Repository, input.Ref.Task, input.Ref.Issue)
 		}
 		return text.String()
 	}

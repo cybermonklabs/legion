@@ -580,10 +580,13 @@ func TestReadQualifiedInputsUsesTheSelectedTaskAndItsMilestone(t *testing.T) {
 		pr                *PullRequest
 		wantJoin          map[string]string
 		wantSupply        string
+		fromDefault       bool
 		ready, done       bool
 	}{
 		{name: "same repository merged", repo: "Acme/Widgets", block: "b-build", state: TaskDone, pr: merged,
-			wantJoin: map[string]string{"ACME-2/build": "main-head"}, ready: true, done: true},
+			fromDefault: true, ready: true, done: true},
+		{name: "same repository merged with no merge revision", repo: "acme/widgets", block: "b-build", state: TaskDone,
+			pr: &PullRequest{State: PullRequestMerged}, fromDefault: true, ready: true, done: true},
 		{name: "same repository passed", repo: "acme/widgets", block: "b-build", state: TaskPassed, needsBuild: true, pr: merged,
 			wantJoin: map[string]string{"ACME-2/build": "passed-head"}, ready: true, done: true},
 		{name: "same repository running", repo: "acme/widgets", block: "b-build", state: TaskRunning, needsBuild: true},
@@ -596,7 +599,7 @@ func TestReadQualifiedInputsUsesTheSelectedTaskAndItsMilestone(t *testing.T) {
 		{name: "stacked merge is not on main", repo: "acme/widgets", block: "b-build", state: TaskDone,
 			pr: &PullRequest{State: PullRequestMerged, MergeSHA: "stacked-head", MergedIntoIssueBase: true}, done: true},
 		{name: "verifying task keeps its own merge", repo: "acme/widgets", block: "b-build", state: TaskDone, needsBuild: true,
-			verifying: true, pr: merged, wantJoin: map[string]string{"ACME-2/build": "main-head"}, ready: true, done: true},
+			verifying: true, pr: merged, fromDefault: true, ready: true, done: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -614,7 +617,7 @@ func TestReadQualifiedInputsUsesTheSelectedTaskAndItsMilestone(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := QualifiedInputs{Join: tc.wantJoin, Ready: tc.ready, Done: tc.done}
+			want := QualifiedInputs{Join: tc.wantJoin, FromDefault: tc.fromDefault, Ready: tc.ready, Done: tc.done}
 			if tc.wantSupply != "" {
 				want.Supplied = []SuppliedRevision{{Ref: ref, Repository: tc.repo, Revision: tc.wantSupply}}
 			}

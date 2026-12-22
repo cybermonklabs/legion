@@ -689,7 +689,7 @@ func (e *Engine) joinsNeeds(ctx context.Context, tx pgx.Tx, w Walk, issue record
 		return false, nil
 	}
 	inputs, err := record.ReadQualifiedInputs(ctx, e.store, tx, issue, w.Qualified)
-	return !inputs.Ready || len(inputs.Join) > 0, err
+	return !inputs.Ready || len(inputs.Join) > 0 || inputs.FromDefault, err
 }
 
 // readRunning refreshes the steps at the task's canonical standing.

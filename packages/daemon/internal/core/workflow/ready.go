@@ -45,6 +45,14 @@ const (
 	ReadyQualified ReadySource = "qualified"
 )
 
+// NoticeQualifiedNeedHeld tells the owner that a waiting task's qualified need cannot arrive
+// (qualifiedStuck), and ToldQualifiedHeld marks that told, once for each task, need and block of a
+// generation.
+const (
+	NoticeQualifiedNeedHeld = "qualified-need-held"
+	ToldQualifiedHeld       = "qualified-need-held"
+)
+
 // ReadyOrigin is how a first start came to be asked.
 type ReadyOrigin string
 
@@ -157,26 +165,73 @@ func NeedsDone(s State, t Task) bool {
 	return qualifiedNeedsDone(s, t)
 }
 
-// qualifiedNeedsDone says whether each qualified need of t (Task.Qualified) lets t start. A need
-// the loader gave no task for (State.Qualified), or whose task left its plan, lets no task start.
-// No step of t attests work of another issue, since a need names no attestation (R24), so the
-// milestone is needLets' for a task that does not attest: the merge on main of a need that merges
-// by itself, else its pass.
+// qualifiedNeedsDone says whether each qualified need of t (Task.Qualified) lets t start
+// (qualifiedLets). A need the loader gave no task for (State.Qualified) lets no task start, and
+// neither does one that cannot arrive; the selection tells the owner of such a need
+// (tellQualifiedStuck).
 func qualifiedNeedsDone(s State, t Task) bool {
 	for _, ref := range t.Qualified {
-		need, ok := qualifiedOf(s, ref)
-		if !ok || need.Task.RecordLeft || !qualifiedLets(need) {
+		if need, ok := qualifiedOf(s, ref); !ok || !qualifiedLets(need) {
 			return false
 		}
 	}
 	return true
 }
 
+// qualifiedLets is needLets' milestone for a task that attests no work of another issue, since a
+// need names no attestation (R24): the merge on main of a need that merges by itself, which needs no
+// revision since t's join starts from the default branch that holds it; else its pass, with the head
+// the join takes where its work shares t's repository.
 func qualifiedLets(need QualifiedTask) bool {
+	if need.Task.RecordLeft {
+		return false
+	}
 	if Merges(need.Task) {
 		return needOnMain(need.Task)
 	}
-	return isDone(need.Task) || need.Attests && need.Task.State == TaskPassed
+	passed := isDone(need.Task) || need.Attests && need.Task.State == TaskPassed
+	return passed && (!need.SameRepository || need.Task.PassedHead != "")
+}
+
+// qualifiedStuck is why ref's need cannot let a task start as the record stands, "" where it can
+// still arrive: its occurrence is absent from its issue's selected plan, it left that plan, or it
+// passed in the same repository with no recorded head, as a run of an earlier release passes.
+func qualifiedStuck(s State, ref TaskRef) string {
+	need, ok := qualifiedOf(s, ref)
+	switch {
+	case !ok:
+		return fmt.Sprintf("the selected plan of %s holds no task %s at block %s", ref.Issue, ref.Task, ref.Block)
+	case need.Task.RecordLeft:
+		return fmt.Sprintf("task %s left the plan of %s", ref.Task, ref.Issue)
+	case !Merges(need.Task) && need.SameRepository && need.Task.PassedHead == "" &&
+		(isDone(need.Task) || need.Attests && need.Task.State == TaskPassed):
+		return fmt.Sprintf("task %s of %s passed with no recorded head, so no join can take its work", ref.Task, ref.Issue)
+	}
+	return ""
+}
+
+// tellQualifiedStuck tells the owner once, for each task waiting at no act, each qualified need
+// that cannot arrive (qualifiedStuck): no task waits silently for work that will not come.
+func (st *stepping) tellQualifiedStuck() {
+	for _, t := range st.s.Tasks {
+		if !t.WaitingForNeeds {
+			continue
+		}
+		for _, ref := range t.Qualified {
+			why := qualifiedStuck(st.s, ref)
+			if why == "" {
+				continue
+			}
+			told := Told{Kind: ToldQualifiedHeld, Key: fmt.Sprintf("%s:%d:%s:%s:%s", st.s.Issue, st.s.Generation, t.ID, ref.Key(), ref.Block)}
+			if slices.Contains(st.s.Told, told) {
+				continue
+			}
+			st.s.Told = putTold(st.s.Told, told)
+			st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeQualifiedNeedHeld, Task: t.ID,
+				Why: fmt.Sprintf("Task %s of %s waits for task %s of %s, which cannot arrive: %s. "+
+					"Give a version of the plan that changes the need, or restore that task.", t.ID, st.s.Issue, ref.Task, ref.Issue, why)}})
+		}
+	}
 }
 
 func qualifiedOf(s State, ref TaskRef) (QualifiedTask, bool) {
@@ -259,6 +314,7 @@ func ready(s State, at core.Time, r Ready) (State, []Effect) {
 // step is lost (Task.FirstStepAvailability), else the preparation of its first start: the first
 // one of the gate's opening is its opening.
 func (st *stepping) selectReady(r Ready) {
+	st.tellQualifiedStuck()
 	opening := r.Source == ReadyGate
 	for _, t := range readyTasks(st.s) {
 		op := ReadyOp{Act: ReadyPrepare, Task: t.ID, Origin: ReadyOrdinary, Source: r.Source, Trigger: r.Trigger,

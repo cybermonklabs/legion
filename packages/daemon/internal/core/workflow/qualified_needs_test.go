@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -49,16 +50,16 @@ func TestAQualifiedNeedLetsItsTaskStartAtTheNeededTasksMilestone(t *testing.T) {
 			q.Task.State, q.Task.PullState, q.Task.PullMergedIntoIssueBase = TaskPassed, PullRequestMerged, true
 		}), false},
 		{"merges by itself, its own pull request merged to main", childBuild(true, func(q *QualifiedTask) {
-			q.Task.State, q.Task.PullState, q.MainRevision = TaskDone, PullRequestMerged, "m1"
+			q.Task.State, q.Task.PullState = TaskDone, PullRequestMerged
 		}), true},
 		{"does not merge, running", childBuild(false, nil), false},
 		{"does not merge, passed on a plan that attests", childBuild(false, func(q *QualifiedTask) {
-			q.Task.State, q.Attests = TaskPassed, true
+			q.Task.State, q.Task.PassedHead, q.Attests = TaskPassed, "hb", true
 		}), true},
 		{"does not merge, passed on a plan that does not attest", childBuild(false, func(q *QualifiedTask) {
-			q.Task.State = TaskPassed
+			q.Task.State, q.Task.PassedHead = TaskPassed, "hb"
 		}), false},
-		{"does not merge, done", childBuild(false, func(q *QualifiedTask) { q.Task.State = TaskDone }), true},
+		{"does not merge, done", childBuild(false, func(q *QualifiedTask) { q.Task.State, q.Task.PassedHead = TaskDone, "hb" }), true},
 		{"left its plan", childBuild(false, func(q *QualifiedTask) { q.Task.State, q.Task.RecordLeft = TaskDone, true }), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -102,7 +103,7 @@ func TestAQualifiedNeedIsSelectedAtTheNeededTasksMove(t *testing.T) {
 	if got := ready(qualifiedState(childBuild(false, nil))); len(got) != 0 {
 		t.Fatalf("ready ops = %v before L-8's build passed, want none", got)
 	}
-	passed := qualifiedState(childBuild(false, func(q *QualifiedTask) { q.Task.State = TaskDone }))
+	passed := qualifiedState(childBuild(false, func(q *QualifiedTask) { q.Task.State, q.Task.PassedHead = TaskDone, "hb" }))
 	if got, want := ready(passed), []string{"prepare:d"}; !slices.Equal(got, want) {
 		t.Fatalf("ready ops = %v once L-8's build is done, want %v", got, want)
 	}
@@ -112,13 +113,15 @@ func TestAQualifiedNeedIsSelectedAtTheNeededTasksMove(t *testing.T) {
 }
 
 // The join of a task takes the work of a qualified need in its own repository under the need's key
-// (TaskRef.Key): the commit on main of a need that merges by itself, else its passed head. Another
+// (TaskRef.Key): the passed head of a need that does not merge by itself. Another
 // repository's work joins nothing (R29: its revision is supplied apart, and no unrelated history is
-// merged). A task finishes only once each qualified need is done there (inputsDone).
+// merged). A need that merges by itself adds no input: once it lets the task start its work is on
+// main, and the join starts from the default branch that holds it, so it needs no revision. A task
+// finishes only once each qualified need is done there (inputsDone).
 //
 // The faults it catches: a qualified input keyed by the bare task id (it collides with the issue's
-// own build), another repository's head merged into the branch, the passed head joined in place of
-// the merge on main, and a finish before the needed task is done.
+// own build), another repository's head merged into the branch, a merged need whose missing merge
+// revision holds the join, and a finish before the needed task is done.
 func TestAQualifiedNeedJoinsOnlyItsOwnRepositorysWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -129,9 +132,9 @@ func TestAQualifiedNeedJoinsOnlyItsOwnRepositorysWork(t *testing.T) {
 	}{
 		{"passed, same repository", childBuild(false, func(q *QualifiedTask) { q.Task.State, q.Task.PassedHead = TaskDone, "hb" }),
 			[]Input{{Key: "L-8/build", Head: "hb"}}, true},
-		{"merged to main, same repository", childBuild(true, func(q *QualifiedTask) {
-			q.Task.State, q.Task.PassedHead, q.Task.PullState, q.MainRevision = TaskDone, "hb", PullRequestMerged, "m1"
-		}), []Input{{Key: "L-8/build", Head: "m1"}}, true},
+		{"merged to main with no merge revision, same repository", childBuild(true, func(q *QualifiedTask) {
+			q.Task.State, q.Task.PassedHead, q.Task.PullState = TaskDone, "hb", PullRequestMerged
+		}), nil, true},
 		{"passed, another repository", childBuild(false, func(q *QualifiedTask) {
 			q.Task.State, q.Task.PassedHead, q.SameRepository = TaskDone, "hb", false
 		}), nil, true},
@@ -153,5 +156,57 @@ func TestAQualifiedNeedJoinsOnlyItsOwnRepositorysWork(t *testing.T) {
 	passed.Qualified[0].Task.State = TaskDone
 	if !inputsDone(passed, passed.Tasks[1]) {
 		t.Fatal("d's inputs are not done once L-8's build is done")
+	}
+}
+
+// No task waits silently for a qualified need that cannot arrive. An occurrence the loader found
+// absent from its issue's selected plan, one that left that plan, and a need that passed in the
+// same repository with no recorded head, as a run of an earlier release passed, each hold the task
+// and tell the owner once, by a notice naming the need and the cause; a second selection tells
+// nothing more. A merged need needs no revision: it lets the task start and its join take no input.
+//
+// The faults it catches: a waiting task held with no effect for an absent or headless need (the
+// probe of the Lean copy's author found all three), the same notice sent at every selection, and a
+// merged need that holds its needer for a revision it never needed.
+func TestAQualifiedNeedThatCannotArriveTellsTheOwnerOnce(t *testing.T) {
+	t.Parallel()
+	ready := func(s State) (State, []Effect) {
+		return Step(s, NewReady(100, Ready{Generation: s.Generation, Source: ReadyQualified}))
+	}
+	notices := func(effects []Effect) []string {
+		var got []string
+		for _, f := range effects {
+			if f.Kind == EffectNotice && f.Notice.Kind == NoticeQualifiedNeedHeld {
+				got = append(got, f.Notice.Task+": "+f.Notice.Why)
+			}
+		}
+		return got
+	}
+	merged := qualifiedState(childBuild(true, func(q *QualifiedTask) { q.Task.State, q.Task.PullState = TaskDone, PullRequestMerged }))
+	if _, effects := ready(merged); !slices.Equal(readyOps(effects), []string{"prepare:d"}) || len(notices(effects)) != 0 {
+		t.Fatalf("a merged need with no merge revision: ops %v, notices %v; want d prepared and nothing told", readyOps(effects), notices(effects))
+	}
+	for _, tc := range []struct {
+		name, cause string
+		state       State
+	}{
+		{"occurrence absent from the selected plan", "the selected plan of L-8 holds no task build at block b1@1",
+			func() State { s := qualifiedState(childBuild(false, nil)); s.Qualified = nil; return s }()},
+		{"occurrence left its plan", "task build left the plan of L-8",
+			qualifiedState(childBuild(false, func(q *QualifiedTask) { q.Task.State, q.Task.RecordLeft = TaskDone, true }))},
+		{"passed in the same repository with no recorded head", "task build of L-8 passed with no recorded head",
+			qualifiedState(childBuild(false, func(q *QualifiedTask) { q.Task.State = TaskDone }))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			next, effects := ready(tc.state)
+			told := notices(effects)
+			if len(readyOps(effects)) != 0 || len(told) != 1 || !strings.Contains(told[0], tc.cause) || !strings.HasPrefix(told[0], "d: ") {
+				t.Fatalf("ops %v, notices %v; want d held and one notice naming %q", readyOps(effects), told, tc.cause)
+			}
+			if _, again := ready(next); len(notices(again)) != 0 {
+				t.Fatalf("the second selection told %v again", notices(again))
+			}
+		})
 	}
 }

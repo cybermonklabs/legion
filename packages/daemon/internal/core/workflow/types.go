@@ -140,15 +140,13 @@ func (r TaskRef) Key() string {
 }
 
 // QualifiedTask is a task of another issue's selected plan that a task of this issue needs: Task as
-// its issue reads it, Attests its issue's State.Attests, SameRepository whether its issue's
-// repository is this issue's, so its work joins, and MainRevision the commit on main that holds its
-// work, its own pull request's merge, "" where none does.
+// its issue reads it, Attests its issue's State.Attests, and SameRepository whether its issue's
+// repository is this issue's, so its passed work joins.
 type QualifiedTask struct {
 	Ref            TaskRef
 	Task           Task
 	Attests        bool
 	SameRepository bool
-	MainRevision   string
 }
 
 // RoleEntry is the highest entry the record holds for Role: over its runs of every generation and

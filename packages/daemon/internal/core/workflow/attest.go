@@ -407,29 +407,24 @@ func joinInputs(s State, t Task) ([]Input, bool) {
 	return qualifiedInputs(s, t, inputs)
 }
 
-// qualifiedInputs adds to inputs the work of each qualified need of t whose issue shares t's
-// repository, under its ref's key: the commit on main that holds it where it merges by itself, else
-// its passed head. Another repository's work joins no branch of t's: its revision is supplied apart
-// (R29), so it is no input here.
+// qualifiedInputs adds to inputs, under its ref's key, the passed head of each qualified need of t
+// that does not merge by itself and whose issue shares t's repository. A need that merges by itself
+// is on main once it lets t start (qualifiedLets), and t's join starts from the default branch that
+// holds that merge, so it adds no input. Another repository's work joins no branch of t's: its
+// revision is supplied apart (R29).
 func qualifiedInputs(s State, t Task, inputs []Input) ([]Input, bool) {
 	for _, ref := range t.Qualified {
 		need, ok := qualifiedOf(s, ref)
 		if !ok {
 			return nil, false
 		}
-		if !need.SameRepository {
+		if !need.SameRepository || Merges(need.Task) {
 			continue
 		}
-		head := need.Task.PassedHead
-		if Merges(need.Task) {
-			head = need.MainRevision
-		} else if !stepsPassed(need.Task) {
+		if !stepsPassed(need.Task) || need.Task.PassedHead == "" {
 			return nil, false
 		}
-		if head == "" {
-			return nil, false
-		}
-		inputs = putInput(inputs, Input{Key: ref.Key(), Head: head})
+		inputs = putInput(inputs, Input{Key: ref.Key(), Head: need.Task.PassedHead})
 	}
 	return inputs, true
 }

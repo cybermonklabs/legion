@@ -176,7 +176,7 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 		}
 	}
 	branch := task.BranchOf(issue.Key)
-	conflicts, unmerged, github, repo, err := r.joinBranchAt(ctx, row, payload.Heads, issue, task.Task, branch, needs, stored.TaskAttestations)
+	conflicts, unmerged, github, repo, err := r.joinBranchAt(ctx, row, payload.Heads, issue, task.Task, branch, needs, stored.TaskAttestations, qualified.FromDefault)
 	var missing *needBranchMissing
 	if errors.As(err, &missing) {
 		return r.joinCannotEnd(ctx, row, issue, task, missing)
@@ -298,7 +298,9 @@ func (r *outbox) joined(ctx context.Context, row record.OutboxRow, fact intake.T
 // *needBranchMissing naming that need. github and repo are the client and the repository it made its
 // writes with (branchClient), which the row's open of a pull request writes with too
 // (openTaskPullRequest): a githubrest.Client is bound to no context, so each keeps its own timeout.
-func (r *outbox) joinBranchAt(ctx context.Context, row record.OutboxRow, kept map[string]string, issue record.Issue, task, branch string, needs []record.PlanTask, immutable bool) (conflicts []string, unmerged bool, github githubrest.Client, repo ghrepo.Repository, err error) {
+// fromDefault makes the branch at the default branch whatever its needs: a qualified need merged by
+// itself is joined as the default branch that holds its merge (record.QualifiedInputs.FromDefault).
+func (r *outbox) joinBranchAt(ctx context.Context, row record.OutboxRow, kept map[string]string, issue record.Issue, task, branch string, needs []record.PlanTask, immutable, fromDefault bool) (conflicts []string, unmerged bool, github githubrest.Client, repo ghrepo.Repository, err error) {
 	ctx, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
 	github, repo, err = r.branchClient(ctx, issue)
@@ -313,7 +315,7 @@ func (r *outbox) joinBranchAt(ctx context.Context, row record.OutboxRow, kept ma
 	if len(needs) > 1 {
 		onto += claim.JoinBranchSuffix
 	}
-	if len(needs) == 0 {
+	if len(needs) == 0 || fromDefault {
 		err = ghbranch.Create(ctx, github, repo, onto, issue.DefaultBranch, r.privateNameRules)
 	} else {
 		first := needs[0].BranchOf(issue.Key)

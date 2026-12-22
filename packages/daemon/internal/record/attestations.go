@@ -140,27 +140,35 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 	return inputs, true
 }
 
+// QualifiedInputs is what a task's qualified needs give its join and its brief (ReadQualifiedInputs).
+// FromDefault says a same-repository need merged by itself, so the join starts from the default
+// branch, which holds that merge, and needs no revision of it.
 type QualifiedInputs struct {
-	Join     map[string]string
-	Supplied []SuppliedRevision
-	Ready    bool
-	Done     bool
+	Join        map[string]string
+	Supplied    []SuppliedRevision
+	FromDefault bool
+	Ready       bool
+	Done        bool
 }
 
+// SuppliedRevision is another repository's work a task needs: the agent fetches Revision of
+// Repository into its working copy, or, where Merged, that repository's default branch, which holds
+// the needed task's merge.
 type SuppliedRevision struct {
 	Ref        TaskRef
 	Repository string
 	Revision   string
+	Merged     bool
 }
 
 func (r TaskRef) Key() string { return r.Issue + "/" + r.Task }
 
-// ReadQualifiedInputs reads the referenced tasks from their issues' selected plans.
-// A task that merges supplies its own merge on main, not its pull request head;
-// other tasks supply their passed head only after their steps pass. Ready covers
-// the join: a missing task or a same-repository need with no revision holds it.
-// A revision from another repository is supplied to the agent, never to the join.
-// Done means every source task is done or its passed work stands on main.
+// ReadQualifiedInputs reads the referenced tasks from their issues' selected plans, as the workflow
+// core's qualifiedInputs does. A task that merges by itself supplies no revision once its merge is
+// on main: the join starts from the default branch (FromDefault), or, in another repository, the
+// agent fetches that repository's default branch. Other tasks supply their passed head once their
+// steps pass. Ready covers the join: a missing or unmerged task, or a same-repository need with no
+// passed head, holds it. Done means every source task is done or its passed work stands on main.
 func ReadQualifiedInputs(ctx context.Context, store Store, tx pgx.Tx, issue Issue, refs []TaskRef) (QualifiedInputs, error) {
 	inputs := QualifiedInputs{Ready: true, Done: true}
 	if len(refs) == 0 {
@@ -210,13 +218,20 @@ func ReadQualifiedInputs(ctx context.Context, store Store, tx pgx.Tx, issue Issu
 		}
 		merged := IssueMerged(pr)
 		inputs.Done = inputs.Done && (task.State == TaskDone || task.State.StepsPassed() && merged)
-		var revision string
 		if task.Task == src.merging || task.VerifyingOver || !src.hasMerge &&
 			(task.Place.Kind == PlaceMerge || task.Place.Kind == PlaceRetro) {
-			if merged {
-				revision = pr.MergeSHA
+			switch {
+			case !merged:
+				inputs.Ready = false
+			case src.same:
+				inputs.FromDefault = true
+			default:
+				inputs.Supplied = append(inputs.Supplied, SuppliedRevision{Ref: ref, Repository: src.repo, Revision: pr.MergeSHA, Merged: true})
 			}
-		} else if task.State.StepsPassed() {
+			continue
+		}
+		var revision string
+		if task.State.StepsPassed() {
 			revision = task.PassedHead
 		}
 		switch {

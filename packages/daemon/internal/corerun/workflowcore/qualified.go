@@ -57,16 +57,8 @@ func (c Core) qualified(ctx context.Context, tx pgx.Tx, issue record.Issue, task
 			if err != nil {
 				return nil, err
 			}
-			pr, err := c.store.PullRequestRowOfTask(ctx, tx, src.lines[i].task.ID)
-			if err != nil {
-				return nil, err
-			}
-			q := workflow.QualifiedTask{Ref: ref, Task: need, Attests: src.stored.TaskAttestations,
-				SameRepository: sameRepository(issue, *src.issue)}
-			if pr != nil && pr.State == record.PullRequestMerged && !pr.MergedIntoIssueBase {
-				q.MainRevision = pr.MergeSHA
-			}
-			read = append(read, q)
+			read = append(read, workflow.QualifiedTask{Ref: ref, Task: need, Attests: src.stored.TaskAttestations,
+				SameRepository: sameRepository(issue, *src.issue)})
 		}
 	}
 	return read, nil

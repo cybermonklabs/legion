@@ -692,6 +692,11 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // (the core's workerLostJudge): the reason names the claim, the run and the way on. No earlier
 // release decodes it, so the way back of the start_fresh migration deletes its unsent
 // rows.
+//
+// `qualified-need-held` tells the architect that a waiting task needs a task of another issue that
+// cannot arrive (the core's tellQualifiedStuck): the reason names the task, the need and the cause.
+// No earlier release decodes it, so the way back of the qualified_needs migration deletes its unsent
+// rows.
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
 	"pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",
@@ -712,6 +717,7 @@ var validNoticeKinds = []NoticeKind{
 	HookPromptUndeliveredNotice, BranchRefusedNotice,
 	CoreObligationOwnerNotice,
 	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice,
+	"qualified-need-held",
 }
 
 // basisNoticeKinds are the notices of a step on an ancestor's approval, which may carry the
