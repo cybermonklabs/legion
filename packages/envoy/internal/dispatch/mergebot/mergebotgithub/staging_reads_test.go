@@ -43,34 +43,47 @@ func stagingAPI(t *testing.T, handle http.HandlerFunc) (mergebotgithub.Reads, *g
 	}
 	return mergebotgithub.New(client), client
 }
-func stagingZip(t *testing.T, name string, data []byte) []byte {
+
+type stagingZipMember struct {
+	name string
+	data []byte
+}
+
+func stagingZip(t *testing.T, name string, data []byte, extra ...stagingZipMember) []byte {
 	t.Helper()
 	var out bytes.Buffer
 	z := zip.NewWriter(&out)
-	f, err := z.Create(name)
-	if err != nil {
-		t.Fatal(err)
+	for _, member := range append([]stagingZipMember{{name, data}}, extra...) {
+		f, err := z.Create(member.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Write(member.data); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err = f.Write(data); err != nil {
-		t.Fatal(err)
-	}
-	if err = z.Close(); err != nil {
+	if err := z.Close(); err != nil {
 		t.Fatal(err)
 	}
 	return out.Bytes()
 }
 
 func TestOneJobBEPRetainsFailedTargetWithoutNamingAMember(t *testing.T) {
+	const counts = `{"vmstat":{"before":4,"after":4},"cgroup":{"before":null,"after":null},"control":"ran"}`
 	for _, row := range []struct {
-		name, events, path, wantTarget string
+		name, events, path, wantTarget, unknown string
+		extra                                   []stagingZipMember
 	}{
-		{"same package is not input evidence", oneJobTestBEP, "pkg/source.go", "//pkg:x_test"},
-		{"unrelated package", oneJobTestBEP, "pkg/other/source.go", "//pkg:x_test"},
+		{"same package is not input evidence", oneJobTestBEP, "pkg/source.go", "//pkg:x_test", "", []stagingZipMember{{"oom-kills.json", []byte(counts)}}},
+		{"missing counts", oneJobTestBEP, "pkg/other/source.go", "//pkg:x_test", "no readable out-of-memory", nil},
+		{"invalid counts", oneJobTestBEP, "pkg/source.go", "//pkg:x_test", "no readable out-of-memory", []stagingZipMember{{"oom-kills.json", []byte(`{"cgroup":`)}}},
+		{"two count files", oneJobTestBEP, "pkg/source.go", "//pkg:x_test", "no readable out-of-memory", []stagingZipMember{{"oom-kills.json", []byte(counts)}, {"oom-kills.json", []byte(counts)}}},
+		{"falling and unreadable counts", oneJobTestBEP, "pkg/source.go", "//pkg:x_test", "no out-of-memory kill count read", []stagingZipMember{{"oom-kills.json", []byte(`{"vmstat":{"before":4,"after":3},"cgroup":{"before":0,"after":null}}`)}}},
 		{"aborted build", `{"id":{"started":{}},"started":{"command":"build"}}
-{"id":{"buildFinished":{}},"aborted":{"reason":"OUT_OF_MEMORY"},"lastMessage":true}`, "pkg/source.go", ""},
+{"id":{"buildFinished":{}},"aborted":{"reason":"OUT_OF_MEMORY"},"lastMessage":true}`, "pkg/source.go", "", "no failed-target file", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			zipped := stagingZip(t, "bep.json", []byte(row.events))
+			zipped := stagingZip(t, "bep.json", []byte(row.events), row.extra...)
 			reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/repos/" + repo + "/actions/runs/100":
@@ -103,8 +116,8 @@ func TestOneJobBEPRetainsFailedTargetWithoutNamingAMember(t *testing.T) {
 				}
 			}
 			if len(named) != 0 || verdict != mergebot.CauseSplits || target != row.wantTarget ||
-				(target != "" && (cause.Complete || cause.Unknown != "")) || (target == "" && cause.Unknown == "") {
-				t.Fatalf("verdict %s named %v, want split and no member; target %q, want %q; only missing evidence should be unknown: %+v", verdict, named, target, row.wantTarget, cause)
+				(target != "" && cause.Complete) || (row.unknown == "" && cause.Unknown != "") || !strings.Contains(cause.Unknown, row.unknown) {
+				t.Fatalf("verdict %s named %v, want split and no member; target %q, want %q; unknown should contain %q: %+v", verdict, named, target, row.wantTarget, row.unknown, cause)
 			}
 		})
 	}

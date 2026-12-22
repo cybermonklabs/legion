@@ -15,6 +15,7 @@ import (
 const (
 	BazelBEPArtifact = "bazel-bep"
 	BazelBEPFile     = "bep.json"
+	BazelOOMFile     = "oom-kills.json"
 	BazelBEPMaxBytes = 512 << 20
 	BazelBuildStep   = "Build and test"
 )
@@ -169,9 +170,13 @@ type bazelFailedTargetEvent struct {
 	bazelBEPFrame
 	ID struct {
 		Summary   *struct{ Label string }         `json:"testSummary"`
+		Result    *struct{ Label string }         `json:"testResult"`
 		Completed *struct{ Label, Aspect string } `json:"targetCompleted"`
 	}
-	Summary   *bazelTestSummary `json:"testSummary"`
+	Summary *bazelTestSummary `json:"testSummary"`
+	Result  *struct {
+		ExecutionInfo struct{ ExitCode int32 }
+	} `json:"testResult"`
 	Completed *struct {
 		Success       bool
 		FailureDetail json.RawMessage
@@ -184,9 +189,19 @@ type bazelFailedTargetEvent struct {
 func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
 	summaries := map[string]string{}
 	var failedBuilds map[string]FailedTarget
+	var testSignals map[string]int32
 	var buildFailure bool
 	run, err := scanBazelBEP[bazelFailedTargetEvent](r, func(event *bazelFailedTargetEvent) error {
 		event.Summary.record(event.ID.Summary, summaries)
+		if event.Result != nil && event.ID.Result != nil && event.Result.ExecutionInfo.ExitCode >= 128 {
+			label := strings.TrimPrefix(event.ID.Result.Label, "@@")
+			if _, valid := bazelLabelPackage(label); valid {
+				if testSignals == nil {
+					testSignals = make(map[string]int32)
+				}
+				testSignals[label] = event.Result.ExecutionInfo.ExitCode
+			}
+		}
 		if event.Finished != nil {
 			buildFailure = event.Finished.ExitCode.Name == "BUILD_FAILURE"
 		}
@@ -219,7 +234,7 @@ func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
 		for label, status := range summaries {
 			switch status {
 			case "FAILED", "FLAKY", "TIMEOUT":
-				file.Targets = append(file.Targets, FailedTarget{Label: label, Status: status})
+				file.Targets = append(file.Targets, FailedTarget{Label: label, Status: status, Exit: testSignals[label]})
 			}
 		}
 	case (run.Command == "test" || run.Command == "build") && run.ExitCode == 1 && buildFailure:

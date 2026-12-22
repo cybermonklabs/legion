@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -216,12 +215,7 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 		return names, nil
 	}, func(artifact string) (mergebot.FailedTargetEvidence, error) {
 		if artifact == mergebot.BazelBEPArtifact {
-			var file *mergebot.FailedTargetsFile
-			err := r.visitBEP(ctx, owner, name, run.ID, max(run.Attempt, 1), byName[artifact], func(input io.Reader) error {
-				var err error
-				file, err = mergebot.FailedTargetsFromBEP(input)
-				return err
-			})
+			file, err := r.readBEPFailure(ctx, owner, name, run.ID, max(run.Attempt, 1), byName[artifact])
 			if unusableArtifact(err) {
 				return mergebot.FailedTargetEvidence{}, nil
 			}

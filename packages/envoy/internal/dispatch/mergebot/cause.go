@@ -178,6 +178,45 @@ type OOMKills struct {
 	Cgroup  *int `json:"cgroup"`
 }
 
+// OOMReading is the runner's oom-kills.json before/after reading, not a verdict.
+type OOMReading struct {
+	VMStat  OOMCounter `json:"vmstat"`
+	Cgroup  OOMCounter `json:"cgroup"`
+	Control string     `json:"control"`
+}
+
+type OOMCounter struct {
+	Before *int `json:"before"`
+	After  *int `json:"after"`
+}
+
+func (c OOMCounter) Rise() *int {
+	if c.Before == nil || c.After == nil || *c.Before < 0 || *c.After < *c.Before {
+		return nil
+	}
+	n := *c.After - *c.Before
+	return &n
+}
+
+func (o OOMReading) Kills() *OOMKills {
+	return &OOMKills{Machine: o.VMStat.Rise(), Cgroup: o.Cgroup.Rise()}
+}
+
+func (o *OOMKills) unknownCause() string {
+	if o == nil {
+		return "the artifact has no readable out-of-memory kill counts"
+	}
+	for _, n := range []*int{o.Machine, o.Cgroup} {
+		if n != nil && *n > 0 {
+			return "an out-of-memory kill count rose while Bazel ran"
+		}
+	}
+	if o.Machine != nil && *o.Machine == 0 || o.Cgroup != nil && *o.Cgroup == 0 {
+		return ""
+	}
+	return "no out-of-memory kill count read before and after Bazel ran"
+}
+
 // FailedTarget is one failed target of a FailedTargetsFile.
 type FailedTarget struct {
 	Label           string   `json:"label"`
@@ -292,12 +331,18 @@ func FindCause(jobs []FailedJob, members []MemberChange) Cause {
 		}
 		if f.TargetsOnly {
 			c.Complete = false
+			if why := f.OOMKills.unknownCause(); why != "" {
+				c.Unknown = why
+			}
 			before := len(c.Targets)
 			for _, target := range f.Targets {
 				if slices.Contains(FailedStatuses, target.Status) {
 					ct := CauseTarget{Label: target.Label, Status: target.Status, Unknown: target.UnknownBuildFailure()}
+					if ct.Unknown == "" && target.Exit >= 128 {
+						ct.Unknown = signalFailure(target.Exit)
+					}
 					if ct.Unknown != "" {
-						c.Unknown = fmt.Sprintf("failed target %s of file %d failed to build %s, so it names no member", target.Label, i+1, ct.Unknown)
+						c.Unknown = fmt.Sprintf("failed target %s of file %d failed %s, so it names no member", target.Label, i+1, ct.Unknown)
 					}
 					c.Targets = append(c.Targets, ct)
 				}
@@ -384,17 +429,20 @@ func (t FailedTarget) UnknownBuildFailure() string {
 		return ""
 	case t.Infrastructure:
 		return fmt.Sprintf("for a cause of infrastructure (%s)", t.Class)
-	case t.Exit > 128 && t.Exit <= 128+64:
-		// 128 plus the number of a Linux signal, 1 to 64, is the exit a shell gives a process that
-		// signal ended.
-		return fmt.Sprintf("when a signal ended it (signal %d, exit %d)", t.Exit-128, t.Exit)
 	case t.Exit >= 128:
-		return fmt.Sprintf("with exit %d, 128 or more, as a signal or a crash leaves it", t.Exit)
+		return signalFailure(t.Exit)
 	case t.Class == "":
 		return "with no failure class"
 	default:
 		return fmt.Sprintf("with no log (%s)", t.Class)
 	}
+}
+
+func signalFailure(exit int32) string {
+	if exit > 128 && exit <= 128+64 {
+		return fmt.Sprintf("when a signal ended it (signal %d, exit %d)", exit-128, exit)
+	}
+	return fmt.Sprintf("with exit %d, 128 or more, as a signal or a crash leaves it", exit)
 }
 
 // Verdict is what the group does by the cause, and the members that leave it, ascending. An

@@ -551,15 +551,16 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 	const graph = `{"version":2,"complete":true,"packages":["","pkg"],"global_names":["MODULE.bazel"],"targets":[{"label":"//pkg:x_test","status":"FAILED","inputs":["pkg/BUILD.bazel","pkg/x.go"]}]}`
 	for _, row := range []struct {
 		name, artifact, wantLabel string
-		oneJob, single            bool
+		oneJob, single, counted   bool
 		wantVerdict               mergebot.StagingVerdict
 	}{
 		{name: "missing artifact", wantVerdict: mergebot.StagingSplits},
 		{name: "malformed legacy JSON", artifact: "{", wantVerdict: mergebot.StagingSplits},
 		{name: "legacy artifact with no failed target", artifact: `{"version":2,"packages":[""],"global_names":["MODULE.bazel"]}`, wantVerdict: mergebot.StagingSplits},
-		{name: "one job with labels only", oneJob: true, wantLabel: label, wantVerdict: mergebot.StagingSplits},
+		{name: "one job with labels only", oneJob: true, counted: true, wantLabel: label, wantVerdict: mergebot.StagingSplits},
 		{name: "a singleton with no artifact", single: true, wantVerdict: mergebot.StagingUnknown},
-		{name: "a singleton with labels only", oneJob: true, single: true, wantLabel: label, wantVerdict: mergebot.StagingLeaves},
+		{name: "a singleton with labels and counts", oneJob: true, single: true, counted: true, wantLabel: label, wantVerdict: mergebot.StagingLeaves},
+		{name: "a singleton without OOM counts", oneJob: true, single: true, wantLabel: label, wantVerdict: mergebot.StagingUnknown},
 		{name: "legacy graph needs member files", artifact: graph},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -574,6 +575,9 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 				file, err := mergebot.FailedTargetsFromBEP(strings.NewReader(bep))
 				if err != nil || file == nil {
 					t.Fatalf("failed Bazel summary = %v, %v", file, err)
+				}
+				if row.counted {
+					file.OOMKills = &mergebot.OOMKills{Machine: new(0)}
 				}
 				r.g.failures[100] = mergebot.RunFailures{Jobs: []mergebot.FailedJob{{
 					Name: mergebot.CICheck, Evidence: mergebot.FailedTargetEvidence{File: file},
@@ -603,7 +607,9 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 			wantRecord := "unknown"
 			var wantTests []string
 			if row.wantLabel != "" {
-				wantRecord = "splits"
+				if row.counted {
+					wantRecord = "splits"
+				}
 				wantTests = []string{row.wantLabel}
 			}
 			if verdict != wantRecord || len(named) != 0 || !slices.Equal(tests, wantTests) {

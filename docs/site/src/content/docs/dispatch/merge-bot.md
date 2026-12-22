@@ -373,7 +373,10 @@ Failed target labels without input files leave the cause incomplete, even when a
 The bot also keeps the cause unknown if a target's build failed because of infrastructure or a
 signal, or the report does not identify the failure class and give a diagnostic.
 Missing or unreadable evidence leaves the cause unknown and splits a group, or ends a one-unit group as `unknown`.
-For one unit, a known failed test or target action ends the staging as `failed_alone`.
+For one unit, a known failed test or target action ends the staging as `failed_alone` only if
+`oom-kills.json` in the same archive reports at least one readable count and no increase.
+The file records `vmstat.before` and `vmstat.after` for the runner and `cgroup.before` and
+`cgroup.after` for the job. A count the runner cannot read is null, not zero.
 This describes the staging result, not a file-based match to a member.
 Neither a cache hit nor a main push's target result supplies a failed input key.
 The checker may show a failed target also observed in a prior main CI push.

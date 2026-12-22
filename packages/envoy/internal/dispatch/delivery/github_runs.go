@@ -568,9 +568,8 @@ func ReadArtifactFile(ctx context.Context, waits pageClock, client *githubapp.Cl
 	return zipFile(what, zipped, name, limit)
 }
 
-// VisitArtifactFile reads one named entry without extracting the archive or copying the entry.
-// The visitor must consume the stream to EOF so the ZIP reader can check the entry checksum.
-func VisitArtifactFile(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, artifact FetchedArtifact, name string, zipLimit, fileLimit int64, visit func(io.Reader) error) error {
+// VisitArtifactArchive downloads and verifies an archive once, then lets its reader select entries.
+func VisitArtifactArchive(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, artifact FetchedArtifact, zipLimit int64, visit func(*zip.Reader) error) error {
 	zipped, what, err := downloadArtifactZip(ctx, waits, client, owner, repo, artifact, zipLimit)
 	if err != nil {
 		return err
@@ -579,25 +578,33 @@ func VisitArtifactFile(ctx context.Context, waits pageClock, client *githubapp.C
 	if err != nil {
 		return fmt.Errorf("%s: %w", what, ErrArtifactShape)
 	}
+	if err := visit(archive); err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	return nil
+}
+
+// VisitArtifactEntry reads one exact regular entry through its ZIP checksum.
+func VisitArtifactEntry(archive *zip.Reader, name string, fileLimit int64, visit func(io.Reader) error) error {
 	var entry *zip.File
 	for _, file := range archive.File {
 		if file.Name != name {
 			continue
 		}
 		if entry != nil || !file.Mode().IsRegular() {
-			return fmt.Errorf("%s: %w: want exactly one regular %s", what, ErrArtifactShape, name)
+			return fmt.Errorf("%w: want exactly one regular %s", ErrArtifactShape, name)
 		}
 		entry = file
 	}
 	if entry == nil {
-		return fmt.Errorf("%s: %w: missing %s", what, ErrArtifactShape, name)
+		return fmt.Errorf("%w: missing %s", ErrArtifactShape, name)
 	}
 	if entry.UncompressedSize64 > uint64(fileLimit) {
-		return fmt.Errorf("%s: %w: %s exceeds %d bytes", what, ErrArtifactTooLarge, name, fileLimit)
+		return fmt.Errorf("%w: %s exceeds %d bytes", ErrArtifactTooLarge, name, fileLimit)
 	}
 	input, err := entry.Open()
 	if err != nil {
-		return fmt.Errorf("%s: %w: open %s: %w", what, ErrArtifactShape, name, err)
+		return fmt.Errorf("%w: open %s: %w", ErrArtifactShape, name, err)
 	}
 	defer input.Close()
 	bounded := &io.LimitedReader{R: input, N: fileLimit + 1}
@@ -606,7 +613,7 @@ func VisitArtifactFile(ctx context.Context, waits pageClock, client *githubapp.C
 	}
 	var past [1]byte
 	if n, err := bounded.Read(past[:]); bounded.N == 0 || n != 0 || !errors.Is(err, io.EOF) {
-		return fmt.Errorf("%s: %w: %s was not read through its ZIP checksum", what, ErrArtifactShape, name)
+		return fmt.Errorf("%w: %s was not read through its ZIP checksum", ErrArtifactShape, name)
 	}
 	return nil
 }

@@ -1,7 +1,9 @@
 package mergebotgithub
 
 import (
+	"archive/zip"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,23 +14,46 @@ import (
 
 const bepZipLimit = 128 << 20
 
-func (r Reads) visitBEP(ctx context.Context, owner, repo string, run int64, attempt int, a delivery.FetchedArtifact, visit func(io.Reader) error) error {
+func (r Reads) readBEPFailure(ctx context.Context, owner, repo string, run int64, attempt int, a delivery.FetchedArtifact) (*mergebot.FailedTargetsFile, error) {
 	if a.ID <= 0 || a.RunID != 0 && a.RunID != run {
-		return fmt.Errorf("%w: no unique %s belonging to run %d", delivery.ErrArtifactNotFound, mergebot.BazelBEPArtifact, run)
+		return nil, fmt.Errorf("%w: no unique %s belonging to run %d", delivery.ErrArtifactNotFound, mergebot.BazelBEPArtifact, run)
 	}
-	if err := delivery.VisitArtifactFile(ctx, r.clock, r.client, owner, repo, a, mergebot.BazelBEPFile, bepZipLimit, mergebot.BazelBEPMaxBytes, visit); err != nil {
-		return err
+	var file *mergebot.FailedTargetsFile
+	if err := delivery.VisitArtifactArchive(ctx, r.clock, r.client, owner, repo, a, bepZipLimit, func(archive *zip.Reader) error {
+		if err := delivery.VisitArtifactEntry(archive, mergebot.BazelBEPFile, mergebot.BazelBEPMaxBytes, func(input io.Reader) error {
+			var err error
+			file, err = mergebot.FailedTargetsFromBEP(input)
+			return err
+		}); err != nil || file == nil {
+			return err
+		}
+		var counts mergebot.OOMReading
+		err := delivery.VisitArtifactEntry(archive, mergebot.BazelOOMFile, 4<<10, func(input io.Reader) error {
+			data, err := io.ReadAll(input)
+			if err != nil {
+				return err
+			}
+			return json.Unmarshal(data, &counts)
+		})
+		// Missing or unusable counts deny a known cause, but do not erase the target labels.
+		if err == nil {
+			file.OOMKills = counts.Kills()
+			file.OOMControl = counts.Control
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	// GitHub's artifact list is run-scoped, not attempt-scoped. Check after the download so
 	// a rerun's replacement ZIP cannot explain the earlier attempt's jobs.
 	latest, err := delivery.FetchWorkflowRun(ctx, r.clock, r.client, owner, repo, run)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if latest.RunID != run || latest.RunAttempt == nil || *latest.RunAttempt != attempt {
-		return fmt.Errorf("%w: no %s bound to run %d attempt %d", delivery.ErrArtifactNotFound, mergebot.BazelBEPArtifact, run, attempt)
+		return nil, fmt.Errorf("%w: no %s bound to run %d attempt %d", delivery.ErrArtifactNotFound, mergebot.BazelBEPArtifact, run, attempt)
 	}
-	return nil
+	return file, nil
 }
 
 func unusableArtifact(err error) bool {

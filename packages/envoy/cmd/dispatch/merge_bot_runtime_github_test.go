@@ -126,6 +126,14 @@ func (h *mergeBotRuntime) sawStagedJob(s mergebot.Staging, name, conclusion stri
 	return false
 }
 
+func (h *mergeBotRuntime) bazelArtifact(evidence string) []byte {
+	bep := runtimeZipEntry{"bep.json", []byte(evidence)}
+	if h.scenario.BazelOOM == "" {
+		return runtimeZipEntries(bep)
+	}
+	return runtimeZipEntries(bep, runtimeZipEntry{"oom-kills.json", []byte(h.scenario.BazelOOM)})
+}
+
 func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 	if h.scenario.OneCIJob {
 		if run.Push != 1 || h.scenario.Failure == "" || h.scenario.Failure == "missing" {
@@ -146,17 +154,21 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 {"id":{"targetCompleted":{"label":%[1]q,"configuration":{"id":"compile"}}},"completed":%[2]s}
 {"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}},"lastMessage":true}
 `, runtimeBEPFailedLabel, completion)
-			return run.ID * 100, "bazel-bep", runtimeZip("bep.json", []byte(evidence))
+			return run.ID * 100, "bazel-bep", h.bazelArtifact(evidence)
 		}
 		label := runtimeBEPFailedLabel
 		if h.scenario.Failure == "unrelated" {
 			label = "//outsider:failed_test"
 		}
+		var execution string
+		if h.scenario.Failure == "test-killed" {
+			execution = fmt.Sprintf("{\"id\":{\"testResult\":{\"label\":%q}},\"testResult\":{\"status\":\"FAILED\",\"executionInfo\":{\"exitCode\":137}}}\n", label)
+		}
 		evidence := fmt.Sprintf(`{"id":{"started":{}},"started":{"command":"test"}}
-{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"FAILED"}}
+%s{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"FAILED"}}
 {"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}},"lastMessage":true}
-`, label)
-		return run.ID * 100, "bazel-bep", runtimeZip("bep.json", []byte(evidence))
+`, execution, label)
+		return run.ID * 100, "bazel-bep", h.bazelArtifact(evidence)
 	}
 	if run.Push == 1 && h.scenario.Failure != "" && h.scenario.Failure != "missing" {
 		inputs := []string{"pkg/BUILD.bazel", "pkg/one.go"}

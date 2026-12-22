@@ -243,40 +243,16 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 	var oom oomReading
 	if in.oomKills != "" {
 		oom = readOOMReading(in.oomKills)
-		file.OOMKills = &mergebot.OOMKills{Machine: oom.VMStat.rise(), Cgroup: oom.Cgroup.rise()}
+		file.OOMKills = oom.Kills()
 		file.OOMControl = oom.Control
 	}
 	file.Infrastructure = legInfrastructure(verdict, oom)
 	return file
 }
 
-// oomReading is ci-leg.sh's oom-kills.json: each count of the kernel's out-of-memory kills before
-// and after the ordinary run, the machine's (/proc/vmstat) and the job cgroup's (memory.events),
-// nil where the step could not read it, and control, what the planted kill that shows each count
-// can see one did: `ran`, or `not_run (exit N)` where it could not run and the counts are used as
-// read, unproven. A file that cannot be read gives every count nil. given says the writer was told
-// where the counts are (--oom-kills), so a count with no reading is missing evidence, not a writer
-// that reads none.
 type oomReading struct {
-	VMStat  oomCounts `json:"vmstat"`
-	Cgroup  oomCounts `json:"cgroup"`
-	Control string    `json:"control"`
-	given   bool
-}
-
-type oomCounts struct {
-	Before *int `json:"before"`
-	After  *int `json:"after"`
-}
-
-// rise is how much the count rose over the run, nil where it was not read on both sides of it, or
-// fell, which no count of the kernel's does: a reading that cannot be trusted is no reading.
-func (c oomCounts) rise() *int {
-	if c.Before == nil || c.After == nil || *c.After < *c.Before {
-		return nil
-	}
-	n := *c.After - *c.Before
-	return &n
+	mergebot.OOMReading
+	given bool
 }
 
 func readOOMReading(name string) oomReading {
@@ -306,10 +282,10 @@ func legInfrastructure(verdict legVerdict, oom oomReading) string {
 	}
 	if slices.ContainsFunc(verdict.Targets, func(t legTarget) bool { return t.Status == "FAILED_TO_BUILD" }) {
 		for _, count := range []struct {
-			counts oomCounts
+			counts mergebot.OOMCounter
 			source string
 		}{{oom.VMStat, "/proc/vmstat oom_kill"}, {oom.Cgroup, "the job cgroup's memory.events oom_kill"}} {
-			if n := count.counts.rise(); n != nil && *n > 0 {
+			if n := count.counts.Rise(); n != nil && *n > 0 {
 				noun := "processes"
 				if *n == 1 {
 					noun = "process"
@@ -319,7 +295,7 @@ func legInfrastructure(verdict legVerdict, oom oomReading) string {
 		}
 		// Missing evidence is an unknown cause: with neither count read on both sides of the run, a
 		// kill during it cannot be ruled out. One count that reads is enough to rule it out.
-		if oom.given && oom.VMStat.rise() == nil && oom.Cgroup.rise() == nil {
+		if oom.given && oom.VMStat.Rise() == nil && oom.Cgroup.Rise() == nil {
 			return "the kernel's out-of-memory kill counts did not read before and after the run, so a kill during it cannot be ruled out"
 		}
 	}

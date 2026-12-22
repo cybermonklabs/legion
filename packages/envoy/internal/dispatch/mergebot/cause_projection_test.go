@@ -187,6 +187,9 @@ func TestBazelBuildFailureRunCauseMatchesStaging(t *testing.T) {
 			} else if err != nil {
 				t.Fatal(err)
 			}
+			if file != nil {
+				file.OOMKills = &OOMKills{Machine: new(0)}
+			}
 			// The GitHub artifact adapter supplies no file when the stream is cut. A file
 			// without inputs must not cause either route to call Changes on this reader.
 			reads := bazelRunFailures{failures: RunFailures{Jobs: []FailedJob{{

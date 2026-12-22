@@ -85,7 +85,7 @@ func TestRunCauseKeepsVerdictMembersTestsAndCancellation(t *testing.T) {
 			gh.runs["g"] = []mergebot.GroupRun{{ID: 21, Attempt: 1, Completed: true, Conclusion: "failure", CompletedAt: botPassAt.Add(-time.Minute)}}
 			gh.files[21] = [][]byte{failedTargets(t, true, aTest)}
 			if row.labelsOnly {
-				gh.files[21] = [][]byte{[]byte(`{"version":2,"targets_only":true,"targets":[{"label":"//a:a_test","status":"FAILED"}]}`)}
+				gh.files[21] = [][]byte{[]byte(`{"version":2,"targets_only":true,"oom_kills":{"machine":0},"targets":[{"label":"//a:a_test","status":"FAILED"}]}`)}
 			}
 			if row.unexplained {
 				gh.files[21] = append(gh.files[21], nil)

@@ -130,6 +130,7 @@ type runtimeScenario struct {
 	Name                      string
 	Failure                   string // one, two, unrelated, missing, incomplete, stale
 	OneCIJob                  bool
+	BazelOOM                  string
 	Cancel, FailFast, Scratch bool
 	ReRun                     bool
 	Members                   int
@@ -255,15 +256,27 @@ func runtimeWrite(t *testing.T, name string, b []byte) {
 		t.Fatal(err)
 	}
 }
+
+type runtimeZipEntry struct {
+	name string
+	data []byte
+}
+
 func runtimeZip(name string, data []byte) []byte {
+	return runtimeZipEntries(runtimeZipEntry{name, data})
+}
+
+func runtimeZipEntries(entries ...runtimeZipEntry) []byte {
 	var buffer bytes.Buffer
 	z := zip.NewWriter(&buffer)
-	f, err := z.Create(name)
-	if err != nil {
-		panic(err)
-	}
-	if _, err := f.Write(data); err != nil {
-		panic(err)
+	for _, entry := range entries {
+		f, err := z.Create(entry.name)
+		if err != nil {
+			panic(err)
+		}
+		if _, err := f.Write(entry.data); err != nil {
+			panic(err)
+		}
 	}
 	if err := z.Close(); err != nil {
 		panic(err)

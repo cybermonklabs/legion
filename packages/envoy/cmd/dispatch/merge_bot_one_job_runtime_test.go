@@ -19,23 +19,33 @@ func TestMergeBotOneJobLandRead(t *testing.T) {
 		t.Skip("this test does not plant a runtime control")
 	}
 	requireGroupProofDatabase(t)
+	const unchanged = `{"vmstat":{"before":4,"after":4},"cgroup":{"before":1,"after":1},"control":"ran"}`
+	const rise = `{"vmstat":{"before":4,"after":4},"cgroup":{"before":1,"after":2},"control":"ran"}`
 	for _, row := range []struct {
-		name, failure, label, cause string
-		pulls                       int
-		want                        mergebot.StagingVerdict
+		name, failure, counts, label, cause string
+		pulls                               int
+		want                                mergebot.StagingVerdict
 	}{
-		{"matching_label_without_inputs", "one", runtimeBEPFailedLabel, "splits", 3, mergebot.StagingSplits},
-		{"unrelated_package", "unrelated", "//outsider:failed_test", "splits", 3, mergebot.StagingSplits},
-		{"missing_artifact", "missing", "", "unknown", 3, mergebot.StagingSplits},
-		{"singleton_with_label", "one", runtimeBEPFailedLabel, "splits", 1, mergebot.StagingLeaves},
-		{"singleton_failed_build", "failed-build", runtimeBEPFailedLabel, "splits", 1, mergebot.StagingLeaves},
-		{"singleton_build_killed", "build-killed", runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
-		{"singleton_build_without_failure_detail", "build-no-detail", runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
-		{"singleton_without_artifact", "missing", "", "unknown", 1, mergebot.StagingUnknown},
+		{"matching_label_without_inputs", "one", unchanged, runtimeBEPFailedLabel, "splits", 3, mergebot.StagingSplits},
+		{"unrelated_package", "unrelated", unchanged, "//outsider:failed_test", "splits", 3, mergebot.StagingSplits},
+		{"multiple_members_without_counts", "one", "", runtimeBEPFailedLabel, "unknown", 3, mergebot.StagingSplits},
+		{"missing_artifact", "missing", "", "", "unknown", 3, mergebot.StagingSplits},
+		{"singleton_with_label", "one", unchanged, runtimeBEPFailedLabel, "splits", 1, mergebot.StagingLeaves},
+		{"singleton_test_killed", "test-killed", unchanged, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
+		{"singleton_test_oom_count_rose", "one", rise, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
+		{"singleton_test_without_oom_counts", "one", "", runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
+		{"singleton_failed_build", "failed-build", unchanged, runtimeBEPFailedLabel, "splits", 1, mergebot.StagingLeaves},
+		{"singleton_build_killed", "build-killed", unchanged, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
+		{"singleton_build_oom_count_rose", "failed-build", rise, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
+		{"singleton_build_without_oom_counts", "failed-build", "", runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
+		{"singleton_build_without_failure_detail", "build-no-detail", unchanged, runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
+		{"singleton_without_artifact", "missing", "", "", "unknown", 1, mergebot.StagingUnknown},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			h := startMergeBotRuntime(t, "land", runtimeScenario{Name: row.name, Failure: row.failure, OneCIJob: true, Pulls: row.pulls})
+			h := startMergeBotRuntime(t, "land", runtimeScenario{
+				Name: row.name, Failure: row.failure, OneCIJob: true, Pulls: row.pulls, BazelOOM: row.counts,
+			})
 			s := h.awaitStaging("the first group verdict", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
 			left, err := mergebotstore.New(h.database.Pool).DayStagingLeft(t.Context(), runtimeRepo, s.StartedAt)
 			if err != nil {
