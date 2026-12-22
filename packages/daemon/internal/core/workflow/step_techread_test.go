@@ -221,20 +221,21 @@ func techreadSequences() []sequence {
 					{ID: 3, Kind: EffectOpen, Open: core.Open{Kind: "technical_read", Subject: "LEG-7/a/4/technical-read",
 						Episode: 3, Owner: owner, WorkLimit: "technical_read"}}, trRead(4)}},
 				// GitHub's answer ends the deferred read (answerTechnicalRead): its episode closes answered,
-				// and the round, which no review decides, is told stuck and asked.
+				// and the round, which no review decides, is told stuck. It opens no round obligation: the
+				// read's answer tells what the deferral held back, as main's engine did (finishDeferredReview
+				// clears the deferred read and tells review-stuck) and as the read's work point does.
 				{NewPullRequest(300, PullRequestEvent{Task: "a", PullRequest: trMergeable(), Cause: CauseMergeState}),
-					rounded(with(trDeferredReview(), func(s *State) {
+					with(trDeferredReview(), func(s *State) {
 						s.PullRequest = trMergeable()
 						s.Rows[3].Decision.Deferred = DeferredStuck{}
 						s.Rows[3].Decision.Stuck = []string{"undecided@h2"}
-						s.LastEffect = 7
-					}), "a", 7),
+						s.LastEffect = 6
+					}),
 					[]Effect{
 						{ID: 5, Kind: EffectClose, Close: core.Close{Kind: "technical_read", Subject: "LEG-7/a/4/technical-read",
 							Episode: 3, Outcome: core.Answered}},
 						{ID: 6, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeReviewStuck, Task: "a", Place: 4,
 							Summary: summaryOf(CauseMergeState), Why: trUndecided, Topic: reviewerTopic}},
-						roundAsked(7, "a"),
 					}},
 			},
 		},

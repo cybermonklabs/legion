@@ -122,11 +122,15 @@ func pullRequestRead(ctx context.Context) pullRequestReadInput {
 
 // StartupPullRead says whether the core asks a read of GitHub's merge state for pr at startup, as a
 // CI settlement of the head the record holds would (workflow.ReadPullRequestMergeState). It applies
-// no event; the core steps nothing of a held issue, so none of its pull requests owes a read
-// (heldRead).
+// no event; the core steps nothing of a held issue, so none of its pull requests owes a read. The
+// start read asks in a read-only transaction (internal/daemon's issuesInWorkflow), after the boot
+// held each issue whose plan records no needs (holdSinksAtBoot): an issue the record holds so owes
+// nothing before any load, since the load writes the hold it finds (Engine.HoldForSinks) and a
+// read-only transaction refuses that write. A load that finds the hold all the same answers
+// nothing too (heldRead).
 func (e Events) StartupPullRead(ctx context.Context, tx pgx.Tx, issue, task string, pr record.PullRequest) (bool, error) {
 	stood, err := e.core.issue(ctx, tx, issue)
-	if err != nil {
+	if err != nil || record.HeldFor(stood, record.HoldPlanSinks) {
 		return false, err
 	}
 	stored, err := e.core.storedPullRequest(ctx, tx, pr)
