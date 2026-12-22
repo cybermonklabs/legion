@@ -5,7 +5,6 @@ import { createPortal } from "react-dom";
 
 import type { DisplayTree } from "../../api/types";
 import { useNamedScrollers } from "../../components/scroll-box-names";
-import { INBOX_OPEN_PAINTED_HOLDERS } from "../../lib/inbox-open-end";
 import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import { ItemChip } from "./ItemChip";
@@ -69,16 +68,6 @@ export function markFirstTextBlock(root: HTMLElement, marker: string | null): vo
   }
 }
 
-/** Tags `built`, a piece of a paint not yet on the page, and every text holder in it with the
- *  body's identifier (`INBOX_OPEN_PAINTED_HOLDERS`), so each holder's first paint is timed. */
-export function tagHolders(built: Node, identifier: string | undefined): void {
-  if (identifier === undefined || !(built instanceof Element)) return;
-  if (built.matches(INBOX_OPEN_PAINTED_HOLDERS)) built.setAttribute("elementtiming", identifier);
-  for (const holder of built.querySelectorAll(INBOX_OPEN_PAINTED_HOLDERS)) {
-    holder.setAttribute("elementtiming", identifier);
-  }
-}
-
 /** The body whole. A task form's comment draws as nothing: the tree serialized is the one
  *  `drawnTree` answers, which is `parsed` itself where nothing of it is hidden. */
 const paintBlock: PaintMarkdown = (
@@ -87,13 +76,11 @@ const paintBlock: PaintMarkdown = (
   { serializer },
   taskComments,
   beforeAttach,
-  identifier
 ) => {
   const fragment = serializer.serializeFragment(drawnTree(parsed, taskComments).content);
   beforeAttach?.(fragment);
   element.replaceChildren(fragment);
   finishBlock(element);
-  for (const block of element.children) tagHolders(block, identifier);
 };
 
 /**
@@ -103,7 +90,7 @@ const paintBlock: PaintMarkdown = (
  * textblock and its marks do, since splitting inline content would split a mark across
  * elements, and so does a node holding one child or none, which has no second child to cut
  * between - a quote around an 8,000-item list is one such node, and serialises in the one piece
- * its own child is. Each piece is tagged with `identifier` as it is built (`tagHolders`).
+ * its own child is.
  *
  * An opened node is opened exactly as `DOMSerializer.serializeNode` opens it: its attributes go
  * to `renderSpec` as the guard wants them, and its own marks wrap what comes back, outermost
@@ -121,13 +108,11 @@ function* appendNode(
   const toDOM = serializer.nodes[node.type.name];
   if (node.isTextblock || node.childCount <= 1 || toDOM === undefined) {
     const piece = serializer.serializeNode(node);
-    tagHolders(piece, identifier);
     parent.appendChild(piece);
     yield;
     return;
   }
   const { contentDOM, dom } = renderSpec(document, toDOM(node), null, node.attrs);
-  tagHolders(dom, identifier);
   let outermost: HTMLElement = dom;
   for (let at = node.marks.length - 1; at >= 0; at -= 1) {
     const mark = node.marks[at];
