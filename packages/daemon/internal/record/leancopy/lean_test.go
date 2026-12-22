@@ -17,7 +17,11 @@ var (
 	personsCloseFault = leanlink.NewTheorems(leanProject, "Cores.Close.Faults.PersonsClose",
 		"Close.Faults.PersonsClose.refutes_reads_facts_only", "Close.Faults.PersonsClose.refutes_sound",
 		"Close.Faults.PersonsClose.control")
-	doors               = leanlink.NewTheorems(leanProject, "Cores.Close.Doors", "Close.Doors.doors_sound", "Close.Doors.doors_done_means")
+	doors = leanlink.NewTheorems(leanProject, "Cores.Close.Doors",
+		"Close.Doors.doors_sound", "Close.Doors.doors_done_means",
+		"Close.Doors.Cases.stamp_changes_status_writer", "Close.Doors.Cases.named_done_needs_initiator",
+		"Close.Doors.Cases.unnamed_done_allows_any_person",
+		"Close.Doors.Cases.named_wait_does_not_restrict_other_statuses", "Close.Doors.Cases.held_change_keeps_request_wait")
 	architectsParkFault = leanlink.NewTheorems(leanProject, "Cores.Close.Faults.ArchitectsPark",
 		"Close.Faults.ArchitectsPark.refutes", "Close.Faults.ArchitectsPark.control")
 	outsideSessionPersonFault = leanlink.NewTheorems(leanProject, "Cores.Close.Faults.OutsideSessionPerson",
@@ -58,6 +62,22 @@ func TestLean_persons_close_control(t *testing.T) {
 
 func TestLean_doors_sound(t *testing.T)      { doors.Check(t, "Close.Doors.doors_sound") }
 func TestLean_doors_done_means(t *testing.T) { doors.Check(t, "Close.Doors.doors_done_means") }
+
+func TestLean_stamp_changes_status_writer(t *testing.T) {
+	doors.Check(t, "Close.Doors.Cases.stamp_changes_status_writer")
+}
+func TestLean_named_done_needs_initiator(t *testing.T) {
+	doors.Check(t, "Close.Doors.Cases.named_done_needs_initiator")
+}
+func TestLean_unnamed_done_allows_any_person(t *testing.T) {
+	doors.Check(t, "Close.Doors.Cases.unnamed_done_allows_any_person")
+}
+func TestLean_named_wait_does_not_restrict_other_statuses(t *testing.T) {
+	doors.Check(t, "Close.Doors.Cases.named_wait_does_not_restrict_other_statuses")
+}
+func TestLean_held_change_keeps_request_wait(t *testing.T) {
+	doors.Check(t, "Close.Doors.Cases.held_change_keeps_request_wait")
+}
 
 func TestLean_architects_park_refutes(t *testing.T) {
 	architectsParkFault.Check(t, "Close.Faults.ArchitectsPark.refutes")
