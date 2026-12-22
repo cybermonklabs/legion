@@ -91,6 +91,12 @@ type value struct {
 	// parameters take (passedReturns); nil for any other value.
 	runner *node
 	runs   *call
+	// methods are, for an argument a call outside the module is given (program.ReadArgument) and
+	// for an interface's method value (a program.ReadFunc with no target), the methods of the
+	// production closure it can run (passedType); why is what keeps the walk from listing them,
+	// "" where nothing does.
+	methods []*node
+	why     string
 }
 
 // forwarding reports whether a leaf is a value a parameter of its function brings: the
@@ -179,6 +185,9 @@ func (r *reader) origin(n *node, o program.Origin) value {
 		if target := r.passedFunction(n, o.Expr); target != nil {
 			return value{kind: program.ReadFunc, target: target}
 		}
+		if method, ok := r.methodValue(o.Expr); ok {
+			return method
+		}
 		return value{kind: program.ReadUnread, name: "function the census holds none of"}
 	case program.ReadCapture:
 		return r.captured(n, o.Var, o.Elements)
@@ -195,6 +204,9 @@ func (r *reader) origin(n *node, o program.Origin) value {
 	for _, each := range o.Of {
 		v.of = append(v.of, r.origin(n, each))
 	}
+	if v.kind == program.ReadArgument {
+		v.name, v.methods, v.why = r.passedSyntax(o.Expr, o.Elements)
+	}
 	if v.kind == program.ReadResult && v.name == "" && v.call == nil {
 		return value{kind: program.ReadUnread, name: "call of no function the census holds"}
 	}
@@ -205,6 +217,11 @@ func (r *reader) origin(n *node, o program.Origin) value {
 func (r *reader) read(n *node, read program.Read) value {
 	switch read.Kind {
 	case program.ReadFunc:
+		if read.Interface > 0 {
+			held := n.fn.Package.Interfaces[read.Interface-1]
+			methods, why := r.implementedBy(held.Key, held.Name, 1, r.prog.Implementers(n.fn.Package, read.Interface, read.Value))
+			return value{kind: program.ReadFunc, name: held.Name, methods: methods, why: why}
+		}
 		fn := r.prog.Function(n.fn.Package, read.Value)
 		if target := r.nodes[fn]; target != nil {
 			return value{kind: program.ReadFunc, target: target}
@@ -249,6 +266,9 @@ func (r *reader) read(n *node, read program.Read) value {
 	}
 	for _, each := range read.Of {
 		v.of = append(v.of, r.read(n, each))
+	}
+	if v.kind == program.ReadArgument {
+		v.methods, v.why = r.passedRead(n.fn.Package, read)
 	}
 	if v.kind == program.ReadResult && v.name == "" && v.call == nil {
 		return value{kind: program.ReadUnread, name: "call of no function the census holds"}

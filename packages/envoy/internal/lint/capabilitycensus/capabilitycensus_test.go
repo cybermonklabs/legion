@@ -296,7 +296,10 @@ var noRowsMapping = Mapping{In: handlerErrorName, Err: notFoundName, Code: "NOT_
 // spreads its own variadic parameter on and its caller gives it the destinations (scanWrapped:
 // wrappedRow's are inert, handleWrappedNoted's are not), scanned into the fields a method lists
 // (methodRow), and given by a QueryRow on each of two paths, each read pinned on its own (twoPaths
-// pins one statement, twoPathsPinned both).
+// pins one statement, twoPathsPinned both). The cancel function a context.WithTimeout call given a
+// context answers runs the Value of each type of the module that implements context.Context, so
+// the refusal answeringContext's Value writes is a rule of the route whose handler defers that
+// cancel (POST /api/v2/forwards/cancel).
 func TestAReadsNotFoundIsARuleOnlyWhereAWriterAnswersIt(t *testing.T) {
 	t.Parallel()
 	rows, decides, onerow := "internal/dispatch/api/rows.go", "internal/dispatch/api/decides.go", "internal/dispatch/api/onerow.go"
@@ -316,6 +319,9 @@ func TestAReadsNotFoundIsARuleOnlyWhereAWriterAnswersIt(t *testing.T) {
 			"the local count, which a result of a call gives in github.com/sjawhar/envoy/internal/dispatch/api.server.handleLimited, which no hash of code holds"),
 		reported(built, 80, checkStop, "api.builtOther", "its same-read stop of the statement built at run time as d68c9a273211de6a leans on api.earlierTitle, "+
 			"which is neither the same read function nor a read whose statement the same code builds"),
+		reported("internal/dispatch/api/cancel.go", 17, checkMatrix, "api.answeringContext.Value", "POST /api/v2/forwards/cancel: api.answeringContext.Value "+
+			"has no state in a capabilityMatrixStates literal"),
+		handler("internal/dispatch/api/cancel.go", 17, "POST /api/v2/forwards/cancel", "api.answeringContext.Value", "409 (no code)"),
 		handler(decides, 33, "POST /api/v2/forwards/retired", "api.checkRetired", "409 ISSUE_CLOSED"),
 		handler(decides, 40, "POST /api/v2/forwards/run", "api.checkSchema", "409 DOC_SCHEMA"),
 		handler(decides, 40, "POST /api/v2/forwards/schema", "api.checkSchema", "409 DOC_SCHEMA"),
@@ -868,7 +874,17 @@ func TestEachStoppedInsertNamesItsTableAndAnUpsertItsUpdates(t *testing.T) {
 // writes an element of by its index is unread (RunIndexed). The result of a call through a
 // parameter is read through what each call of the function passes there (sendQueued). A route's
 // walk enters a function a field's setter is passed only where it walks that function itself: the
-// forms route's queue runs no step the late route queues (refuseLateClosed).
+// forms route's queue runs no step the late route queues (refuseLateClosed). A call through the
+// func value a call gives is kept, and its result read: a test seam's, or context.WithTimeout's
+// (Attempt). A field that stores the result of a call through a field is read through that call
+// (heldCancel), and an interface's method value as its types' methods (Released's
+// NewTimeouts().WithTimeout). A parameter a walk read through one call of a runner is read again
+// at the runner's later call (LoadedTwice). The result of a call outside the module runs what its
+// arguments can of the module: a context's runs the Value of a generic type of the module that
+// implements context.Context (boxContext, which reports its unstored step); an argument of an
+// interface with no method reports (Kept); and a method of an interface declared outside the
+// module runs what each type of the module that implements it returns (HeldOutside runs
+// releaseHeld, which reports, as the judge's walk does the named function it is).
 func TestACallThatRunsNothingARuleReadsCallsNothing(t *testing.T) {
 	t.Parallel()
 	census := inertCensus(t)
@@ -890,6 +906,7 @@ func TestAnInterfaceTheTableNamesRunsTheTypesItLists(t *testing.T) {
 			"plantinert.ghost, which package api's program does not hold"),
 		inertReports[3], inertReports[4],
 		reported(plant, 3, checkUnread, "plantinert.Unmet", "Census.Implementers names it, and no call a walk enters runs a method of it"),
+		inertReports[5], inertReports[6], inertReports[7], inertReports[8],
 	)
 }
 
@@ -897,10 +914,11 @@ func TestAnInterfaceTheTableNamesRunsTheTypesItLists(t *testing.T) {
 func inertCensus(t *testing.T) Census {
 	frame := corpusTable{statusAnswerers: frameStatusAnswerers, resultOnlyFuncs: frameResultOnlyFuncs, resultOnly: frameResultOnly,
 		seams: map[string]string{
-			"plantinert.options.hook": "only the test file of internal/dispatch/plantinert sets it",
-			"plantinert.Client.other": "only SetOtherForTest sets it, which no function of the program calls",
-			"plantinert.Gate.open":    "the census reports it: Wire, no test, calls its setter",
-			"api.relayHooks.around":   "no file of internal/dispatch/api sets it",
+			"plantinert.options.hook":   "only the test file of internal/dispatch/plantinert sets it",
+			"plantinert.Client.other":   "only SetOtherForTest sets it, which no function of the program calls",
+			"plantinert.Gate.open":      "the census reports it: Wire, no test, calls its setter",
+			"plantinert.armOptions.arm": "only WithArm sets it, which no function of the program calls",
+			"api.relayHooks.around":     "no file of internal/dispatch/api sets it",
 		},
 		depsFields: map[string]string{"plantinert.Ticker.Tick": "main sets a literal that answers a tick, and no error"},
 		results: map[corpusSite]string{
@@ -925,4 +943,12 @@ var inertReports = []string{
 	reported("internal/dispatch/plantinert/inert.go", 390, checkUnread, "plantinert.RunIndexed", "it calls step, a func value the census cannot follow"),
 	reported("internal/dispatch/plantinert/inert.go", 3, checkUnread, "plantinert.Gate.open", "Census.Seams names it a test seam, and "+
 		"plantinert.Gate.SetOpenForTest, which a function of the program calls, sets it"),
+	reported("internal/dispatch/plantinert/inert.go", 496, checkUnread, "plantinert.boxContext.Value", "it calls b.step, plantinert.boxContext.step, "+
+		"a func-typed variable or field that no non-test file of its package stores"),
+	reported("internal/dispatch/plantinert/outside.go", 20, checkUnread, "plantinert.releaseHeld", "it calls heldStep, plantinert.heldStep, a func-typed "+
+		"variable or field that no non-test file of its package stores"),
+	reported("internal/dispatch/plantinert/outside.go", 27, checkUnread, "plantinert.HeldOutside", "it calls release, a func value that is no function "+
+		"literal, which a judge's walk and a stop's pin walk follow only where they can name the literal it runs"),
+	reported("internal/dispatch/plantinert/outside.go", 9, checkUnread, "plantinert.Kept", "it calls release, a func value the census cannot follow "+
+		"(argument 0 of the call of hold.Keep that gives it is a any, an interface with no method, which can hold a type of the module with methods)"),
 }

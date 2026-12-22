@@ -40,22 +40,37 @@ import (
 //     through a function a call is passed alone (no argument edge), and through an
 //     errgroup.Group's Go only where the group's Wait result is carried.
 //
-// A func value that names a function the census holds none of (program.ReadInert), or that a call
-// outside the module gives (a context's cancel function), calls nothing the census reads. So does
-// a method of an interface whose module implementations the summary keeps none of. A call through
-// a value of the type of the declared body reads (stepBodyTargets) reaches every read
-// declareStepBodyTargets names, as a declared judge is reached; judgeStep's call of its judge
-// parameter, routeLayerTable's settled calls, a call of a next-layer parameter and an at-call
-// report nothing. A func-typed variable or field that no non-test file stores is a test seam,
-// which calls nothing where Census.Seams names it, and a func-typed field of Deps that only the
-// copy from DepsInput stores calls nothing where Census.DepsFields names it. A module error type's
-// own Is or As method whose form the census cannot read (program.Matches) reports too: errors.Is
-// and errors.As could find a refusal a writer maps through it unseen.
+// A func value that names a function the census holds none of (program.ReadInert) calls nothing
+// the census reads. One a call outside the module gives (a context's cancel function), directly,
+// through a func value or stored, runs that code, and of the module what the code can run through
+// the call's arguments: each function an argument of a func type can be, and the methods of each
+// type of the production closure that implements an argument's interface, or of an argument's
+// named type of the module, each followed by its name on every walk; an argument the census cannot
+// follow, or whose implementations it cannot list, reports, named. An interface's method value
+// runs the method of each such type that implements it, so one whose module implementations the
+// summary keeps none of calls nothing. A call through a value of the type of the declared body
+// reads (stepBodyTargets) reaches every read declareStepBodyTargets names, as a declared judge is
+// reached; judgeStep's call of its judge parameter, routeLayerTable's settled calls, a call of a
+// next-layer parameter and an at-call report nothing. A func-typed variable or field that no
+// non-test file stores is a test seam, which calls nothing where Census.Seams names it, and a
+// func-typed field of Deps that only the copy from DepsInput stores calls nothing where
+// Census.DepsFields names it. A module error type's own Is or As method whose form the census
+// cannot read (program.Matches) reports too: errors.Is and errors.As could find a refusal a
+// writer maps through it unseen.
 
 const (
 	unreadAdvice = "call the function itself, or store only functions the program names where it calls through"
 	paramAdvice  = "pass the function itself, or a variable or a field whose every store names one"
 )
+
+// because is reasons, each why a func value is one the census cannot follow (funcs.reasons), as
+// a report gives them; "" for none.
+func because(reasons []string) string {
+	if len(reasons) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(reasons, "; ") + ")"
+}
 
 // shape is what the census reads of one call that decides how a walk follows it.
 type shape struct {
@@ -286,9 +301,10 @@ func (w *walk) paramCallees(n *node, c *call, key paramKey) []*node {
 // argumentAt is what e's call, which runs e's callee, passes the callee's parameter index that
 // c, a call of n's, runs through: the functions the argument names, followed up the calls w came
 // through where it is the caller's own parameter, and a report at c where it names none, is a
-// local variable, or is a value the census cannot follow. Where w came through no call into the
-// caller yet, the caller's parameter is read at every call of the caller the program holds, and
-// argue reads it again at each call into the caller w takes later (paramUse), so that reading's
+// local variable, or is a value the census cannot follow. Each caller whose parameter it is keeps
+// the reading (paramUse), so argue reads it again at each call into that caller w takes later,
+// whatever order the walk meets the calls in. Where w came through no call into the caller yet,
+// the caller's parameter is read at every call of the caller the program holds, so that reading's
 // report waits for the run's end (unresolved), as paramCallees' does.
 func (w *walk) argumentAt(n *node, c *call, e edge, index int, seen map[argued]bool) []*node {
 	if seen[argued{e, index}] {
@@ -317,13 +333,13 @@ func (w *walk) argumentAt(n *node, c *call, e edge, index int, seen map[argued]b
 	fns := slices.Clone(got.fns)
 	unread, inert := got.unread || len(got.seams) > 0, got.inert
 	for _, param := range got.params {
+		pending := paramUse{index: param, in: n, call: c}
+		if uses := w.arguments().uses; !slices.Contains(uses[e.caller], pending) {
+			uses[e.caller] = append(uses[e.caller], pending)
+		}
 		up := w.arguments().incoming[e.caller]
 		if len(up) == 0 {
 			wide := r.c.paramFuncs(e.caller, param, map[any]bool{})
-			pending := paramUse{index: param, in: n, call: c}
-			if uses := w.arguments().uses; !slices.Contains(uses[e.caller], pending) {
-				uses[e.caller] = append(uses[e.caller], pending)
-			}
 			if wide.unread || len(wide.seams) > 0 {
 				r.unread.unresolved = append(r.unread.unresolved, unresolved{w: w, n: n, c: c, key: paramKey{e.caller, param}, passed: &key})
 			}
@@ -507,7 +523,8 @@ func (r *run) shapeOf(n *node, c *call) *shape {
 	}
 	switch {
 	case got.unread:
-		s.faults = append(s.faults, "it calls "+expression+", a func value the census cannot follow, so a rule or a write beneath it is unread: "+unreadAdvice)
+		s.faults = append(s.faults, "it calls "+expression+", a func value the census cannot follow"+because(got.reasons)+", so a rule or a write beneath it is unread: "+
+			unreadAdvice)
 	case len(got.fns) == 0 && len(s.params) == 0 && len(got.held) == 0 && !inert && len(got.seams) == 0:
 		s.faults = append(s.faults, "it calls "+expression+", a func value that names no function, so a rule or a write beneath it is unread: "+unreadAdvice)
 	case slices.ContainsFunc(got.fns, func(fn *node) bool { return !fn.literal() && !slices.Contains(got.free, fn) }):
@@ -643,21 +660,7 @@ func (r *reader) unlisted(c *call) string {
 	if held.Name == "" || !report.InModule(c.site.Callee.Path) || unexportedMethod(held, c.site.Call.Names.Method) {
 		return ""
 	}
-	if r.interfaces == nil {
-		r.interfaces = newInterfaceValues(r.prog.Packages)
-	}
-	visited := map[string]bool{}
-	var unknown func(key string) bool
-	unknown = func(key string) bool {
-		if visited[key] {
-			return false
-		}
-		visited[key] = true
-		return slices.ContainsFunc(r.interfaces.conversions[key], func(each conversion) bool {
-			return each.via && unknown(each.from) || each.outside && !outsideNamed(each)
-		})
-	}
-	if !unknown(held.Key) {
+	if !r.unknownValues(held.Key) {
 		return ""
 	}
 	if listed, named := r.implementers[held.Name]; named {
@@ -672,6 +675,46 @@ func (r *reader) unlisted(c *call) string {
 	return "it calls " + c.site.Name + ", a method of an interface of the module whose implementations the program cannot list, so the walk cannot tell what " +
 		"it runs: call a function the program holds, make the value a type of the module that implements it, or name the interface in " +
 		"Census.Implementers with the types whose method runs something a rule reads"
+}
+
+// unknownValues reports whether the program makes a value of the interface key, or of a module
+// interface whose values it takes (program.Conversion's Via), of a type that is neither a named
+// type of the module nor one outside it (a type assertion of any among them).
+func (r *reader) unknownValues(key string) bool {
+	if r.interfaces == nil {
+		r.interfaces = newInterfaceValues(r.prog.Packages)
+	}
+	visited := map[string]bool{}
+	var unknown func(key string) bool
+	unknown = func(key string) bool {
+		if visited[key] {
+			return false
+		}
+		visited[key] = true
+		return slices.ContainsFunc(r.interfaces.conversions[key], func(each conversion) bool {
+			return each.via && unknown(each.from) || each.outside && !outsideNamed(each)
+		})
+	}
+	return unknown(key)
+}
+
+// unlistedValues is why the census cannot list what can be a value of key, a named interface of
+// the module (name, "<package name>.<type>"), as unlisted reads a call of its method: the program
+// makes a value of it of a type it cannot name (unknownValues), and Census.Implementers names none
+// of it, or lists a type package api's program does not hold; "" for any other interface.
+func (r *reader) unlistedValues(key, name string) string {
+	path, _, _ := strings.Cut(key, "[")
+	if name == "" || !report.InModule(path[:max(0, strings.LastIndex(path, "."))]) || !r.unknownValues(key) {
+		return ""
+	}
+	if listed, named := r.implementers[name]; named {
+		r.implementersMet[name] = true
+		if missing := slices.DeleteFunc(slices.Clone(listed), r.holdsType); len(missing) > 0 {
+			return name + ", whose implementers in Census.Implementers include " + strings.Join(missing, ", ") + ", which package api's program does not hold"
+		}
+		return ""
+	}
+	return name + ", an interface of the module whose implementations the program cannot list"
 }
 
 // unexportedMethod reports whether held's method at index has an unexported name (its Id qualified

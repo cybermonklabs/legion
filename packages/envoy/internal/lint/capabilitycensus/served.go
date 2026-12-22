@@ -569,8 +569,9 @@ func keptValues(prog *program.Program, pkg *program.Package, values []program.Va
 }
 
 // keptArgument reports whether c, a call of pkg's, can pass its argument param a function that
-// runs something a rule reads: one the summary keeps, or any value but nil, a function the summary
-// keeps none of and the result of a call outside the module (program.Call.Funcs).
+// runs something a rule reads: one the summary keeps, an interface's method value, the result of
+// a call outside the module given an argument that can run code of the module, or any value but
+// nil, a function the summary keeps none of and such a result given none (program.Call.Funcs).
 func keptArgument(prog *program.Program, pkg *program.Package, c *program.Call, param int) bool {
 	at := slices.IndexFunc(c.Funcs, func(each program.ArgFrom) bool { return each.Index == param })
 	if at < 0 {
@@ -578,10 +579,12 @@ func keptArgument(prog *program.Program, pkg *program.Package, c *program.Call, 
 	}
 	return slices.ContainsFunc(c.Funcs[at].From, func(read program.Read) bool {
 		switch read.Kind {
-		case program.ReadNil, program.ReadInert, program.ReadOutside:
+		case program.ReadNil, program.ReadInert:
 			return false
+		case program.ReadOutside:
+			return len(read.Of) > 0
 		case program.ReadFunc:
-			return prog.Function(pkg, read.Value) != nil
+			return read.Interface > 0 || prog.Function(pkg, read.Value) != nil
 		}
 		return true
 	})
@@ -603,7 +606,7 @@ func runsCaptured(literal *program.Func, held map[*program.Func][]*program.Func)
 				return true
 			case program.ReadCapture:
 				within = true
-			case program.ReadFunc, program.ReadNil, program.ReadInert, program.ReadOutside, program.ReadStored, program.ReadEither:
+			case program.ReadFunc, program.ReadNil, program.ReadInert, program.ReadOutside, program.ReadArgument, program.ReadStored, program.ReadEither:
 			default:
 				if captured {
 					return true

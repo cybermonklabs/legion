@@ -2,7 +2,9 @@ package program
 
 import (
 	"fmt"
+	"go/types"
 	"iter"
+	"maps"
 	"path"
 	"slices"
 	"strconv"
@@ -34,8 +36,10 @@ type Program struct {
 	storedInert     map[string]bool
 	storedRefs      map[string][]Ref
 	storedCopies    map[string][]string
+	storedPassed    map[string][]StoredPassedOf
 	openElements    map[string]bool
 	types           []*concrete
+	generics        []*concrete
 	implementations map[string][]*Func
 	implementers    map[string]map[*Func][]string
 }
@@ -197,6 +201,7 @@ func newProgram(packages []*Package) *Program {
 		storedInert:     map[string]bool{},
 		storedRefs:      map[string][]Ref{},
 		storedCopies:    map[string][]string{},
+		storedPassed:    map[string][]StoredPassedOf{},
 		openElements:    map[string]bool{},
 		implementations: map[string][]*Func{},
 		implementers:    map[string]map[*Func][]string{},
@@ -225,11 +230,10 @@ func newProgram(packages []*Package) *Program {
 			p.Functions = append(p.Functions, nodes[index])
 		}
 		for _, t := range pkg.Types {
-			c := &concrete{pkg: pkg, key: pkg.Path + "." + t.Name, methods: make(map[string]concreteMethod, len(t.Methods))}
-			for _, method := range t.Methods {
-				c.methods[method.ID] = concreteMethod{sig: pkg.Strings[method.Sig], fn: method.Func}
-			}
-			p.types = append(p.types, c)
+			p.types = append(p.types, newConcrete(pkg, t))
+		}
+		for _, t := range pkg.Generics {
+			p.generics = append(p.generics, newConcrete(pkg, t))
 		}
 	}
 	for _, pkg := range packages {
@@ -270,6 +274,9 @@ func newProgram(packages []*Package) *Program {
 					continue
 				}
 				p.storedResults[key] = append(p.storedResults[key], StoredResultOf{Func: fn, Call: result.Call - 1, Result: result.Result})
+			}
+			for _, read := range store.Passed {
+				p.storedPassed[key] = append(p.storedPassed[key], StoredPassedOf{Package: pkg, Read: read})
 			}
 			p.storedOpen[key] = p.storedOpen[key] || store.Open || store.Elem > 0 && p.openElements[pkg.Strings[store.Elem-1]]
 		}
@@ -316,6 +323,15 @@ func newProgram(packages []*Package) *Program {
 		}
 	}
 	return p
+}
+
+// newConcrete is t, a type of pkg, as the program resolves calls to it.
+func newConcrete(pkg *Package, t Type) *concrete {
+	c := &concrete{pkg: pkg, key: pkg.Path + "." + t.Name, methods: make(map[string]concreteMethod, len(t.Methods))}
+	for _, method := range t.Methods {
+		c.methods[method.ID] = concreteMethod{sig: pkg.Strings[method.Sig], fn: method.Func}
+	}
+	return c
 }
 
 // StoredParamOf is a parameter of Func that a write stores in a variable or a field (Store).
@@ -365,6 +381,20 @@ type StoredResultOf struct {
 // (Store): its value is what the call runs returns there.
 func (p *Program) StoredResults(key string) []StoredResultOf {
 	return p.storedResults[key]
+}
+
+// StoredPassedOf is an argument of a call outside the module whose result a write of Package
+// stores in a variable or a field (Store.Passed), read in Package's tables.
+type StoredPassedOf struct {
+	Package *Package
+	Read    Read
+}
+
+// StoredPassed is each argument of an interface type or of a named type of the module with
+// methods that a call outside the module is given where the closure writes its result in the
+// variable or field key (Store.Passed): that code can run their methods.
+func (p *Program) StoredPassed(key string) []StoredPassedOf {
+	return p.storedPassed[key]
 }
 
 // Function is the function a Read's or a StoredParam's Func names in pkg (a Value's Func), or nil
@@ -544,21 +574,48 @@ func (p *Program) implementing(pkg *Package, iface Interface, index int) []*Func
 	if index < 0 || index >= len(iface.Methods) {
 		return nil
 	}
-	id := iface.Methods[index].ID
-	key := implementersKey(iface, id)
+	found, _ := p.implementingSigs(implementersKey(iface, iface.Methods[index].ID), interfaceSigs(pkg, iface), iface.Methods[index].ID, false)
+	return found
+}
+
+// methodSig is one method of an interface's method set, by its Id and its signature.
+type methodSig struct {
+	id, sig string
+}
+
+// interfaceSigs is the method set of pkg's iface.
+func interfaceSigs(pkg *Package, iface Interface) []methodSig {
+	methods := make([]methodSig, len(iface.Methods))
+	for at, m := range iface.Methods {
+		methods[at] = methodSig{id: m.ID, sig: pkg.Strings[m.Sig]}
+	}
+	return methods
+}
+
+// implementingSigs is implementing for the interface whose method set is methods, for its method
+// id, read once for key (implementersKey), with the types that implement it: with generic, a type
+// with type parameters among them (Package.Generics), whose method of a signature that names a
+// type parameter matches any signature.
+func (p *Program) implementingSigs(key string, methods []methodSig, id string, generic bool) ([]*Func, map[*Func][]string) {
+	candidates := p.types
+	if generic {
+		key += "\x00generic"
+		candidates = slices.Concat(p.types, p.generics)
+	}
 	if found, ok := p.implementations[key]; ok {
-		return found
+		return found, p.implementers[key]
 	}
 	var found []*Func
 	implementers := map[*Func][]string{}
-	for _, candidate := range p.types {
+	for _, candidate := range candidates {
 		method, ok := candidate.methods[id]
 		if !ok || method.fn == 0 {
 			continue
 		}
-		if !slices.ContainsFunc(iface.Methods, func(m Method) bool {
-			held, ok := candidate.methods[m.ID]
-			return !ok || held.sig != pkg.Strings[m.Sig]
+		open := generic && slices.Contains(p.generics, candidate)
+		if !slices.ContainsFunc(methods, func(m methodSig) bool {
+			held, ok := candidate.methods[m.id]
+			return !ok || held.sig != m.sig && !(open && held.sig == "")
 		}) {
 			if fn := p.function(candidate.pkg, method.fn); fn != nil {
 				found = appendNew(found, fn)
@@ -568,7 +625,75 @@ func (p *Program) implementing(pkg *Package, iface Interface, index int) []*Func
 	}
 	p.implementations[key] = found
 	p.implementers[key] = implementers
-	return found
+	return found, implementers
+}
+
+// Implementers is each function of the closure that implements a method of pkg's interface
+// Interfaces[iface-1] (the method at index alone where index >= 0) on a type of the closure, with
+// each such type ("<package path>.<type name>"), the declaring type and each that promotes it: a
+// type with type parameters among them, by its origin, where an instantiation can match the
+// method set (Package.Generics). A method no summary keeps is none.
+func (p *Program) Implementers(pkg *Package, iface, index int) map[*Func][]string {
+	if iface < 1 || iface > len(pkg.Interfaces) {
+		return nil
+	}
+	held := pkg.Interfaces[iface-1]
+	all := map[*Func][]string{}
+	for at, m := range held.Methods {
+		if index >= 0 && at != index {
+			continue
+		}
+		_, implementers := p.implementingSigs(implementersKey(held, m.ID), interfaceSigs(pkg, held), m.ID, true)
+		maps.Copy(all, implementers)
+	}
+	return all
+}
+
+// TypeImplementers is Implementers for t, an interface type, by its method's Id (every method
+// for "").
+func (p *Program) TypeImplementers(t types.Type, id string) map[*Func][]string {
+	iface, ok := t.Underlying().(*types.Interface)
+	if !ok {
+		return nil
+	}
+	named, _ := types.Unalias(t).(*types.Named)
+	all := map[*Func][]string{}
+	for method := range iface.Methods() {
+		if id != "" && method.Id() != id {
+			continue
+		}
+		recv := method.Signature().Recv().Type()
+		held, set := Interface{Key: types.TypeString(recv, nil)}, recv.Underlying()
+		if named != nil && !types.Identical(recv, named) {
+			held.Within, set = types.TypeString(named, nil), named.Underlying()
+		}
+		var methods []methodSig
+		for each := range set.(*types.Interface).Methods() {
+			methods = append(methods, methodSig{id: each.Id(), sig: signature(each.Signature())})
+		}
+		_, implementers := p.implementingSigs(implementersKey(held, method.Id()), methods, method.Id(), true)
+		maps.Copy(all, implementers)
+	}
+	return all
+}
+
+// Methods is each method of the named type key ("<package path>.<type name>", a type with type
+// parameters by its origin) of the closure that a summary keeps, by name: each one that can run
+// something a rule reads.
+func (p *Program) Methods(key string) []*Func {
+	var fns []*Func
+	for _, c := range slices.Concat(p.types, p.generics) {
+		if c.key != key {
+			continue
+		}
+		for _, method := range c.methods {
+			if fn := p.function(c.pkg, method.fn); method.fn != 0 && fn != nil {
+				fns = appendNew(fns, fn)
+			}
+		}
+	}
+	slices.SortFunc(fns, func(x, y *Func) int { return strings.Compare(x.Name, y.Name) })
+	return fns
 }
 
 // implementersKey keys what implements iface's method id: by the interface, and the one the

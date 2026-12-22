@@ -406,3 +406,93 @@ func (q *Queue) Run() error {
 	}
 	return nil
 }
+
+// Arm bounds one call, as a context's WithTimeout does; or answers fallback where there is no arm.
+type Arm func(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
+
+func (a Arm) or(fallback Arm) Arm {
+	if a == nil {
+		return fallback
+	}
+	return a
+}
+
+// armOptions' arm is a test seam: only WithArm sets it, and no function of the program calls that.
+type armOptions struct{ arm Arm }
+
+func (o *armOptions) WithArm(arm Arm) { o.arm = arm }
+
+var armed armOptions
+
+// Attempt calls the cancel function a call through or's result gives: the test seam's, or
+// context.WithTimeout's, which runs only what its arguments can.
+func Attempt(ctx context.Context) error {
+	ctx, cancel := armed.arm.or(context.WithTimeout)(ctx, time.Second)
+	defer cancel()
+	return ctx.Err()
+}
+
+type armedTransport struct{ arm Arm }
+
+func newArmedTransport(arm Arm) armedTransport { return armedTransport{arm: arm} }
+
+// heldCancel keeps the cancel function a call through armedTransport's arm gives.
+type heldCancel struct{ cancel context.CancelFunc }
+
+func (t armedTransport) hold(ctx context.Context) *heldCancel {
+	_, cancel := t.arm(ctx, time.Second)
+	return &heldCancel{cancel: cancel}
+}
+
+func (h *heldCancel) release() { h.cancel() }
+
+// Released calls the cancel function heldCancel keeps: what a call through a field gives, which
+// holds the test seam or a Timeouts' method value, realTimeouts.WithTimeout's, whose cancel is
+// context's.
+func Released(ctx context.Context) error {
+	newArmedTransport(armed.arm.or(NewTimeouts().WithTimeout)).hold(ctx).release()
+	return nil
+}
+
+// loadTwice runs use with a source that replays nothing, then with replayed's literal: the walk
+// reads foldAll's call through its parameter at the first call before it meets the second.
+func loadTwice(use func(updates source) error) error {
+	if err := use(func(func(string) error) error { return nil }); err != nil {
+		return err
+	}
+	return use(replayed([]string{"x"}))
+}
+
+// replayed replays updates through each.
+func replayed(updates []string) source {
+	return func(each func(string) error) error {
+		for _, update := range updates {
+			if err := each(update); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
+
+// LoadedTwice folds what loadTwice hands its literal, each source in turn.
+func LoadedTwice() error {
+	return loadTwice(func(updates source) error { return foldAll(updates) })
+}
+
+func foldAll(updates source) error {
+	return updates(func(string) error { return nil })
+}
+
+// boxContext is a context of a generic type of the module whose Value runs step, a field no
+// non-test file stores: the cancel function of a call outside the module given a context runs it.
+type boxContext[T any] struct {
+	context.Context
+	step func()
+	held T
+}
+
+func (b boxContext[T]) Value(key any) any {
+	b.step()
+	return b.Context.Value(key)
+}

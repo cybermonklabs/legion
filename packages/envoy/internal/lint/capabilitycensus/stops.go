@@ -619,6 +619,7 @@ var testSeams = map[string]string{
 	"events.Horizon.afterObservationBoundary":      "only test files of internal/dispatch/events set it",
 	"events.Horizon.afterObservationParked":        "only test files of internal/dispatch/events set it",
 	"oidc.Keys.Now":                                "only test files of internal/oidc set it; NewKeysAt leaves it nil, which Keys.now reads as time.Now",
+	"oidc.lazyOptions.arm":                         "only WithWaitArm sets it, and only tests and identitytest, a test helper no non-test file imports, call that; the fields copied from it are read through their writes",
 	"pglisten.Hub.backoff":                         "only test files of internal/pglisten set it",
 	"pglisten.Hub.disconnected":                    "only OnDisconnected sets it, and only tests call that",
 	"pmdoc.blockIDGenerator.mint":                  "only SetBlockIDGenerator sets it, and only tests call that",
