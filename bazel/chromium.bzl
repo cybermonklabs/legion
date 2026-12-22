@@ -4,8 +4,9 @@ One repository per browser a test launches: Chromium with its headless shell, Fi
 WebKit. Each also holds the ffmpeg Playwright records a page's video with, since Playwright finds
 it beside the browser. The archives keep Playwright's directory layout. Each browser entry point
 launches with the declared Debian libraries and font configuration; only the platform's glibc and
-ELF loader are needed at runtime. Fetching a repository never runs a host command or reads the
-host's libraries or fonts.
+ELF loader are needed at runtime, and for WebKit also the machine's bash, with its libtinfo, and
+dirname, readlink and uname, which Playwright's pw_run.sh and the archive's MiniBrowser script run.
+Fetching a repository never runs a host command or reads the host's libraries or fonts.
 """
 
 _BUILD = """\
@@ -184,7 +185,8 @@ chromium = module_extension(
     doc = "Registers the pinned Chromium runtime for Linux x86-64.",
 )
 
-# Firefox revision 1555 is Playwright's build of Firefox 157.0.
+# Firefox revision 1555 is Playwright's build of Firefox 157.0. Its media probe looks for FFmpeg's
+# libavcodec, which the lock leaves out, so on a machine that has one Firefox loads the machine's.
 def _firefox_impl(module_ctx):
     _playwright_browsers(
         name = "playwright_firefox_linux_amd64",

@@ -1,5 +1,5 @@
 {
-  "comment": "Debian 12 amd64 Firefox libraries and fonts. Resolve Playwright's debian12-x64 firefox packages against an empty dpkg status, without recommends, with zlib1g and the DejaVu and Liberation fonts. Keep each package that a traced headless launch loaded a library or read a file from while it rendered text and a canvas, typed keys and recorded video. Check SHA-256 against Debian's signed Packages index. The snapshot address locates the same .deb after it leaves the mirror. glibc and its ELF loader are part of the platform ABI.",
+  "comment": "Debian 12 amd64 Firefox libraries and fonts. Resolve Playwright's debian12-x64 firefox packages against an empty dpkg status, without recommends, with zlib1g, libpci3 for Firefox's PCI probe, and the DejaVu and Liberation fonts. Keep each package that a traced headless launch loaded a library or read a file from while it rendered text and a canvas, typed keys and recorded video. Check SHA-256 against Debian's signed Packages index. The snapshot address locates the same .deb after it leaves the mirror. glibc and its ELF loader are part of the platform ABI.",
   "packages": {
     "fonts-dejavu-core": {
       "sha256": "8892669e51aab4dc56682c8e39d8ddb7d70fad83c369344e1e240bf3ca22bb76",
@@ -95,7 +95,7 @@
     "libdbus-1-3": {
       "sha256": "fd8cd60e45f18165be06ca87f76a43b4ac54bb24689ef987029698604f1aada3",
       "urls": [
-        "https://deb.debian.org/debian/pool/updates/main/d/dbus/libdbus-1-3_1.14.10-1~deb12u2_amd64.deb",
+        "https://deb.debian.org/debian-security/pool/updates/main/d/dbus/libdbus-1-3_1.14.10-1%7edeb12u2_amd64.deb",
         "https://snapshot.debian.org/file/59de6ae77bb731d2768428debaaaf596845493b1"
       ]
     },
@@ -253,6 +253,13 @@
         "https://snapshot.debian.org/file/4415de72f20a62915ce55359acdebf3c9468c18e"
       ]
     },
+    "libpci3": {
+      "sha256": "75519023eb1f0cdc556709b109765e2ea36f6e5c66b8ca94cec45843b3e3bee7",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/p/pciutils/libpci3_3.9.0-4_amd64.deb",
+        "https://snapshot.debian.org/file/77827e0b9b714033704cacf6a0eb172659aeae04"
+      ]
+    },
     "libpcre2-8-0": {
       "sha256": "d2f7edfcc7689b9e0761c2742cc824ac86a20768bc5e8057818dc6875291fe76",
       "urls": [
@@ -300,6 +307,13 @@
       "urls": [
         "https://deb.debian.org/debian/pool/main/libt/libthai/libthai0_0.1.29-1_amd64.deb",
         "https://snapshot.debian.org/file/16fffdaa991e2705b3362d5c7ade561f04e65172"
+      ]
+    },
+    "libudev1": {
+      "sha256": "6f7e08f11c4809d2e5998c775f7b423ab5ec2ce0309494b4a2615037052245e2",
+      "urls": [
+        "https://deb.debian.org/debian/pool/main/s/systemd/libudev1_252.39-1%7edeb12u2_amd64.deb",
+        "https://snapshot.debian.org/file/a44729ea1eb4514b71c91a2e4b072aa637447009"
       ]
     },
     "libwayland-client0": {
