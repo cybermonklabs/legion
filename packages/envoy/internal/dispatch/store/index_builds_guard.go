@@ -218,7 +218,7 @@ func guardPlanOf(ctx context.Context) guardPlan {
 // own text; else m's text as it stands.
 func (p guardPlan) text(m pgmigrate.Migration) string {
 	planned, ok := p.migrations[m.Version]
-	if !ok {
+	if !ok || m.Version > 0 {
 		return m.SQL
 	}
 	var b strings.Builder
