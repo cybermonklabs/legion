@@ -2913,7 +2913,10 @@ theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
     · rename_i hretry
       split
       · rename_i hready
-        have ⟨-, -, hj, hok⟩ := SettleAttest.guard_parts (Bool.of_not_eq_true hB)
+        have hguard := Bool.of_not_eq_true hB
+        simp only [Bool.or_eq_false_iff, bne_eq_false_iff_eq, Bool.not_eq_false'] at hguard
+        have hj := hguard.1.2
+        have hok := hguard.2
         have hImpl : implements ((Workflow.finishAttested st).s.tasks.getD n default) = true := by
           unfold retriesListedInput at hretry
           simp only [Bool.and_eq_true] at hretry
@@ -2921,7 +2924,8 @@ theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
         have hC : Ok s e A (rejoinAttester x n false) := by
           apply Ok.rejoinAttester hx hev hsa hsl
           intro _ original _ hid hline
-          exact Or.inr ⟨st, n, hn, (hxn ▸ hid).symm, (hxn ▸ hline).symm, hImpl, hr, hw, hj, hok, hretry, hready⟩
+          rw [hxn] at hid hline
+          exact Or.inr ⟨st, n, hn, hid.symm, hline.symm, hImpl, hr, hw, hj, hok, hretry, hready⟩
         exact ⟨_, rfl, hC, fun _ => SettleFrame.rejoin_step hxi' hsrc (fun _ _ _ _ => hS n)⟩
       · exact ⟨_, rfl, hx, fun _ => hxi'.skip⟩
     repeat' split
