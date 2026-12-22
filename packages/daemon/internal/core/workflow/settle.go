@@ -56,11 +56,12 @@ func settle(s State, at core.Time) (State, []Effect) {
 // release (resetOn). It owes the start as the merge's entry does (oweRerun), told why the task's
 // reruns are owed (Task.RerunWhy). A task whose merge stood on a pull request a replacement since
 // took the place of (ReplacedAtMerge) owes what the replacement owes instead (resetForReplacement),
-// whether or not something starts its old first rerun.
+// whether or not something starts its old first rerun, where the settle loaded the replacement's
+// row; where it loaded another pull request (another task's, the settle's subject), that reset waits
+// for a fact that loads the replacement, and the task's carried first rerun is started as any other's.
 func (st *stepping) oweCarriedReruns() {
 	for ti, t := range st.s.Tasks {
-		if ReplacedAtMerge(t) {
-			st.resetForReplacement(ti)
+		if ReplacedAtMerge(t) && st.resetForReplacement(ti) {
 			continue
 		}
 		if standing(t) != Merging || len(t.Reruns) == 0 || rerunStarted(st.s, t, t.Reruns[0]) {
