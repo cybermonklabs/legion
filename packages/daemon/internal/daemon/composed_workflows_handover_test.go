@@ -133,11 +133,11 @@ func handoverTask(key, task, steps string, needs ...string) string {
 	for _, need := range needs {
 		refs = append(refs, "dispatch://"+key+"/artifact/plan-md#b-"+need)
 	}
-	attributes := fmt.Sprintf(`#%s steps=%q`, task, steps)
+	attributes := "#" + task
 	if len(refs) != 0 {
 		attributes += fmt.Sprintf(` needs=%q`, strings.Join(refs, " "))
 	}
-	return fmt.Sprintf(":::plan_task{%s}\nDeliver the %s task.\n:::\n\n", attributes, task)
+	return fmt.Sprintf(":::plan_task{%s steps=%q}\nDeliver the %s task.\n:::\n", attributes, steps, task)
 }
 
 func (r *composedHandoverRig) register(grant, key, artifact string, version int) (int, []byte) {
@@ -147,13 +147,13 @@ func (r *composedHandoverRig) register(grant, key, artifact string, version int)
 	}, false)
 }
 
-func (r *composedHandoverRig) initialPlan(key, markdown string, tasks int) string {
+func (r *composedHandoverRig) initialPlan(key string, tasks ...string) string {
 	r.t.Helper()
-	artifact := r.writeTakeoverPlan(key, key, markdown)
+	artifact := r.writeTakeoverPlan(key, key, strings.Join(tasks, "\n"))
 	status, body := r.register(r.grant(key), key, artifact, 1)
 	var answer api.PlanRegisterResponse
-	if status != http.StatusOK || json.Unmarshal(body, &answer) != nil || answer.Plan.Version != 1 || len(answer.Plan.Tasks) != tasks {
-		r.t.Fatalf("register the independent plan of %s = %d %s, want version 1 with %d tasks", key, status, body, tasks)
+	if status != http.StatusOK || json.Unmarshal(body, &answer) != nil || answer.Plan.Version != 1 || len(answer.Plan.Tasks) != len(tasks) {
+		r.t.Fatalf("register the independent plan of %s = %d %s, want version 1 with %d tasks", key, status, body, len(tasks))
 	}
 	r.openTakeoverGate(key)
 	return artifact
@@ -163,9 +163,9 @@ func (r *composedHandoverRig) handoverIndependent(taker string) map[string]any {
 	t := r.t
 	t.Helper()
 	key := r.admitCLI("Indexer")
-	artifact := r.initialPlan(key, handoverTask(key, "retained", "implementer tester reviewer")+
-		handoverTask(key, "unclaimed", "implementer", "retained")+
-		handoverTask(key, "publish", "implementer", "unclaimed"), 3)
+	artifact := r.initialPlan(key, handoverTask(key, "retained", "implementer tester reviewer"),
+		handoverTask(key, "unclaimed", "implementer", "retained"),
+		handoverTask(key, "publish", "implementer", "unclaimed"))
 	implementer := r.workerFor(key, "retained", 1)
 	implementation := r.takeStep(implementer, "retained", 1)
 	commit := r.pushWork(key, implementation)
@@ -239,9 +239,9 @@ func (r *composedHandoverRig) handoverLive(taker string) map[string]any {
 	t.Helper()
 	parent := r.createCLI("Distribution")
 	key := r.admitCLI("Compressor", "--parent", parent)
-	artifact := r.initialPlan(key, handoverTask(key, "reviewable", "implementer acceptance:owner")+
-		handoverTask(key, "continuing", "implementer:continuing")+
-		handoverTask(key, "integration", "implementer", "reviewable", "continuing"), 3)
+	artifact := r.initialPlan(key, handoverTask(key, "reviewable", "implementer acceptance:owner"),
+		handoverTask(key, "continuing", "implementer:continuing"),
+		handoverTask(key, "integration", "implementer", "reviewable", "continuing"))
 	first := r.workerFor(key, "reviewable", 1)
 	implemented := r.takeStep(first, "reviewable", 1)
 	r.completeStep(first, implemented, r.pushWork(key, implemented), "implement", "")

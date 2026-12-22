@@ -23,12 +23,12 @@ diff --git a/packages/daemon/internal/workflow/take_over.go b/packages/daemon/in
  		return err
  	}
  	for _, run := range runs {
-@@ -360,7 +356,7 @@
- 		return err
+@@ -359,7 +355,7 @@
+ 	if err != nil {
+ 		return false, err
  	}
  	c := run.Claim
--	if c == nil || c.Tree == issue.Tree || c.Session != "" || architectStartQueued(run, issue.Phase) {
-+	if c == nil || c.Tree == issue.Tree || architectStartQueued(run, issue.Phase) {
- 		return nil
+-	if c == nil || c.Session != "" {
++	if c == nil {
+ 		return false, nil
  	}
- 	if c.State != supervise.StateRetired && c.State != supervise.StateFailed &&
