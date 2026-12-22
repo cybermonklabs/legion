@@ -40,11 +40,11 @@ tool_harness_test(
     parts = "--groups",
     shard_count = 2,
     tags = ["x86_64"],
+    target_compatible_with = ["@platforms//os:linux"],
     tools = [
         "docker_compose_2_12_2",
         "docker_compose_2_40_3",
     ],
-    target_compatible_with = ["@platforms//os:linux"],
 )
 
 # Run the identity check against configuration resolved by both pinned Compose releases.
@@ -58,11 +58,11 @@ tool_harness_test(
     ],
     deadline = 900,
     tags = ["x86_64"],
+    target_compatible_with = ["@platforms//os:linux"],
     tools = [
         "docker_compose_2_12_2",
         "docker_compose_2_40_3",
     ],
-    target_compatible_with = ["@platforms//os:linux"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
