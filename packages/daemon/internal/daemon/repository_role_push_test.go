@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // readsRoleFile is a launch's read of role's file of acme/widgets at branch through files, held to
@@ -102,40 +103,46 @@ func TestARoleFileIsReadOfGitHubOnlyAfterAPushMovesItsBranch(t *testing.T) {
 // commit the daemon holds for it. One that did not, such as a push delivered after a later one, as
 // Dispatch's redelivery of a failed delivery can be, or the first after a push that never came,
 // leaves the daemon holding no commit of the branch, so the next launch reads the branch's head and
-// the file at it; so does a push that deleted the branch, after which a read of the head naming a
-// commit is asked again. An hour after the daemon last learned the branch's commit, a launch reads
-// the head again, so a push that never comes leaves a launch on an older file for at most that hour.
+// the file at it; so does a push that deleted the branch, a push to GitHub's zero commit of either
+// length (40 zeros, or 64 in a SHA-256 repository), after which a read of the head naming a commit
+// is asked again. An hour after the daemon last learned the branch's commit, a launch reads the
+// head again, so a push that never comes leaves a launch on an older file for at most that hour.
 func TestALaunchReadsTheBranchsHeadAfterAPushThatDoesNotFollowItsCommitOrAnHour(t *testing.T) {
 	t.Parallel()
-	const path = "/repos/acme/widgets/contents/.legion/roles/merger.md"
-	const atMain, atThird = "Merge at main's head.\n", "Merge at the third head.\n"
-	github := newRoleFileGitHub(t, map[string]string{path + "@" + mainHead: atMain, path + "@" + thirdHead: atThird})
-	files, _, _ := recordingRoleFiles(github)
-	now := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
-	files.now = func() time.Time { return now }
-	readsRoleFile(t, files, "main", claim.RoleMerger, atMain)
-	files.pushed("acme/widgets", "main", earlierHead, mainHead)
-	readsRoleFile(t, files, "main", claim.RoleMerger, atMain)
-	github.assertReads(t, "once a push to main came", 2, mainHead, mainHead)
+	for _, zero := range []string{strings.Repeat("0", 40), strings.Repeat("0", 64)} {
+		t.Run(fmt.Sprintf("a deletion to %d zeros", len(zero)), func(t *testing.T) {
+			t.Parallel()
+			const path = "/repos/acme/widgets/contents/.legion/roles/merger.md"
+			const atMain, atThird = "Merge at main's head.\n", "Merge at the third head.\n"
+			github := newRoleFileGitHub(t, map[string]string{path + "@" + mainHead: atMain, path + "@" + thirdHead: atThird})
+			files, _, _ := recordingRoleFiles(github)
+			now := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
+			files.now = func() time.Time { return now }
+			readsRoleFile(t, files, "main", claim.RoleMerger, atMain)
+			files.pushed("acme/widgets", "main", earlierHead, mainHead)
+			readsRoleFile(t, files, "main", claim.RoleMerger, atMain)
+			github.assertReads(t, "once a push to main came", 2, mainHead, mainHead)
 
-	github.moveBranch("main", thirdHead)
-	files.pushed("acme/widgets", "main", movedHead, thirdHead)
-	files.pushed("acme/widgets", "main", mainHead, movedHead)
-	readsRoleFile(t, files, "main", claim.RoleMerger, atThird)
-	readsRoleFile(t, files, "main", claim.RoleMerger, atThird)
-	github.assertReads(t, "after main's pushes came out of order", 3, mainHead, mainHead, thirdHead)
+			github.moveBranch("main", thirdHead)
+			files.pushed("acme/widgets", "main", movedHead, thirdHead)
+			files.pushed("acme/widgets", "main", mainHead, movedHead)
+			readsRoleFile(t, files, "main", claim.RoleMerger, atThird)
+			readsRoleFile(t, files, "main", claim.RoleMerger, atThird)
+			github.assertReads(t, "after main's pushes came out of order", 3, mainHead, mainHead, thirdHead)
 
-	now = now.Add(time.Hour - time.Second)
-	readsRoleFile(t, files, "main", claim.RoleMerger, atThird)
-	github.assertReads(t, "just under an hour after the daemon learned main's commit", 3, mainHead, mainHead, thirdHead)
-	now = now.Add(time.Second)
-	readsRoleFile(t, files, "main", claim.RoleMerger, atThird)
-	readsRoleFile(t, files, "main", claim.RoleMerger, atThird)
-	github.assertReads(t, "an hour after the daemon learned main's commit", 4, mainHead, mainHead, thirdHead, thirdHead)
+			now = now.Add(time.Hour - time.Second)
+			readsRoleFile(t, files, "main", claim.RoleMerger, atThird)
+			github.assertReads(t, "just under an hour after the daemon learned main's commit", 3, mainHead, mainHead, thirdHead)
+			now = now.Add(time.Second)
+			readsRoleFile(t, files, "main", claim.RoleMerger, atThird)
+			readsRoleFile(t, files, "main", claim.RoleMerger, atThird)
+			github.assertReads(t, "an hour after the daemon learned main's commit", 4, mainHead, mainHead, thirdHead, thirdHead)
 
-	files.pushed("acme/widgets", "main", thirdHead, record.NoCommit)
-	readsRoleFile(t, files, "main", claim.RoleMerger, atThird)
-	github.assertReads(t, "after a push deleted main", 6, mainHead, mainHead, thirdHead, thirdHead, thirdHead)
+			files.pushed("acme/widgets", "main", thirdHead, zero)
+			readsRoleFile(t, files, "main", claim.RoleMerger, atThird)
+			github.assertReads(t, "after a push deleted main", 6, mainHead, mainHead, thirdHead, thirdHead, thirdHead)
+		})
+	}
 }
 
 // A push that comes while a launch reads the branch's head can move the branch past the commit

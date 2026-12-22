@@ -76,7 +76,7 @@ export async function untilTrue(
 
 /** stateOf(pid) is PID's state letter (/proc/<pid>/stat field 3, read past the last `) `), or
  * "gone" once no process holds PID. */
-export function stateOf(pid: number): string {
+function stateOf(pid: number): string {
   try {
     return readFileSync(`/proc/${pid}/stat`, "utf8")
       .replace(/^[\s\S]*\) /, "")

@@ -145,7 +145,7 @@ func TestTheDeregistrationFallbackAnswersItsRequestWhileItsListingIsStillStalled
 	defer cancel()
 	answered := make(chan error, 1)
 	go func() {
-		_, err := reg.Remove(ctx, session, nil, releasedByItsProcess)
+		_, err := reg.Remove(ctx, session, nil, releasedByItsProcess, nil)
 		answered <- err
 	}()
 	testwait.Receive(t, "the deregistration's listing to make its watch of the bucket", made)
@@ -482,7 +482,7 @@ func TestARoleListingTheRequestWalkedAwayFromStopsReadingTheBucket(t *testing.T)
 		defer cancel()
 		removed := make(chan error, 1)
 		go func() {
-			_, err := reg.Remove(ctx, session, nil, releasedByItsProcess)
+			_, err := reg.Remove(ctx, session, nil, releasedByItsProcess, nil)
 			removed <- err
 		}()
 		watch.hand(walkedAwayHanded)
