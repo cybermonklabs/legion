@@ -279,18 +279,35 @@ func TestStagingHalfFallbackLeavesTheHalfPendingUntilItIsConsumed(t *testing.T) 
 	}
 }
 
-// A recheck in which the window's line for a pull request it did not judge changed records a new
+// A recheck in which the window's line for a member of a pending half changed records a new
 // group, though the group holds and leaves out the same pull requests: the group keeps the
-// window's verdict as evidence.
+// window's verdict of each pending half's members as evidence.
 func TestStagingGroupRecheckWithAChangedVerdictRecordsANewRow(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
+	seedStagingSplit(t, r, [][]int{{1, 2}, {3, 4}})
 	if !recordBuiltGroup(t, r, omitTwo(r, mergewindow.NotJudged, notJudgedLine("the checks of #11517 at 5d6e8bd"))) {
 		t.Fatal("the group without #2 was not recorded")
 	}
 	first := r.group.ID
 	if !recordBuiltGroup(t, r, omitTwo(r, mergewindow.NotJudged, notJudgedLine("the stack of #2"))) {
 		last, _, err := r.s.LastGroup(t.Context(), stagingRepo)
-		t.Fatalf("a pass whose line for #2 changed recorded no new group: the last is %s (first %s, %v)", last.ID, first, err)
+		t.Fatalf("a pass whose line for #2, a member of a pending half, changed recorded no new group: the last is %s (first %s, %v)", last.ID, first, err)
+	}
+}
+
+// The group keeps no evidence for an open pull request in no pending half, so a pass in which
+// only that pull request's line changed records no new group: lines that change as checks run
+// across every open pull request do not record a group at each pass.
+func TestStagingGroupLineChangeOutsideAPendingHalfRecordsNoRow(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	seedStagingSplit(t, r, [][]int{{1}, {3, 4}})
+	if !recordBuiltGroup(t, r, omitTwo(r, mergewindow.NotJudged, notJudgedLine("the checks of #11517 at 5d6e8bd"))) {
+		t.Fatal("the group without #2 was not recorded")
+	}
+	first := r.group.ID
+	if recordBuiltGroup(t, r, omitTwo(r, mergewindow.NotJudged, notJudgedLine("the checks of #11517 at 9a0b1c2"))) {
+		t.Fatalf("a pass whose only change is the line for #2, in no pending half, recorded group %s after %s; want no new row", r.group.ID, first)
 	}
 }
