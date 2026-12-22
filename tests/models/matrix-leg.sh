@@ -49,8 +49,13 @@ case $mode in
     command=(run "$(jq -r .model <<<"$leg")")
     name=$(jq -r .leg <<<"$leg")
     [[ -z $name ]] || command+=(--leg "$name")
+    # The runner's default sees all CPUs on the node, not the test's cgroup quota.
+    jobs=$("$models" cpus)
+    if [[ -n ${MODELS_JOB_LIMIT:-} && $jobs -gt $MODELS_JOB_LIMIT ]]; then
+      jobs=$MODELS_JOB_LIMIT
+    fi
     out=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel sets TEST_UNDECLARED_OUTPUTS_DIR}
-    exec env "${variables[@]}" "$models" "${command[@]}" --depth "$depth" --enforce-limit \
+    exec env "${variables[@]}" "$models" "${command[@]}" --depth "$depth" --jobs "$jobs" --enforce-limit \
       --report "$out/formal-models.jsonl" --summary "$out/formal-models-summary.md"
     ;;
   listed)
