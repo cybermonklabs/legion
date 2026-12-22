@@ -163,7 +163,7 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 		}
 		settled = computed.heads[0].states[0].state
 		window := &ciSnapshotEvidence{repo: repo, checks: mergebot.SnapshotChecks{Head: headCommit, Failed: []string{"other"}}}
-		body, _, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit, window, nil)
+		body, _, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit, window, nil, nil)
 		if err != nil || len(body.Checks) != 2 {
 			t.Fatalf("gate: %+v, err=%v", body, err)
 		}
@@ -182,7 +182,7 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 		t.Errorf("a new digest at the unchanged check version must retain the absence result: %s, %s, %s", a, b, c)
 	}
 	window := &ciSnapshotEvidence{repo: repo, checks: mergebot.SnapshotChecks{Head: headCommit, Running: []string{"runme"}}}
-	if body, _, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit, window, nil); err != nil || len(body.Checks) != 2 ||
+	if body, _, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit, window, nil, nil); err != nil || len(body.Checks) != 2 ||
 		body.Checks[0].PassStands.Answer == model.PassStandsYes {
 		t.Errorf("a positive snapshot run must veto the fallback: %+v, err=%v", body, err)
 	}
@@ -227,12 +227,12 @@ func TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob(t *testing.T
 	if response := post(); response.Code != http.StatusCreated {
 		t.Errorf("verified former head refused the tester's result: %d", response.Code)
 	}
-	named, _, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit, nil, nil)
+	named, _, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit, nil, nil, nil)
 	if err != nil || len(named.Checks) != 2 || named.Checks[0].PassStands.Answer != model.PassStandsYes {
 		t.Errorf("current listener proof at the named former head: %+v, err=%v", named, err)
 	}
 	f.set(cistore.State{}, false, nil)
-	named, _, _, err = served.readIssueChecks(t.Context(), issue.Key, headCommit, nil, nil)
+	named, _, _, err = served.readIssueChecks(t.Context(), issue.Key, headCommit, nil, nil, nil)
 	if err != nil || len(named.Checks) != 2 || named.Checks[0].PassStands.Answer != model.PassStandsYes {
 		t.Errorf("expiry alone must not erase proof at a previously verified former head: %+v, err=%v", named, err)
 	}
@@ -351,7 +351,7 @@ func TestASettledCIRunSupersedesTheFallbackPastListenerEviction(t *testing.T) {
 			}
 			namedAt := func(snapshot *ciSnapshotEvidence) string {
 				t.Helper()
-				body, _, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit, snapshot, nil)
+				body, _, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit, snapshot, nil, nil)
 				if err != nil || len(body.Checks) != 1 {
 					t.Fatalf("named read of the tested head: %+v, err=%v", body, err)
 				}
@@ -413,14 +413,14 @@ func TestTheGateWithholdsAnAgentPassForAnUnexplainedNonStrictPass(t *testing.T) 
 	}
 	pr := mergewindow.PullRequest{ChecksHead: headCommit, PassedChecks: []string{"runme"}}
 	body, _, _, err := served.readIssueChecks(t.Context(), issue.Key, headCommit,
-		&ciSnapshotEvidence{repo: repo, checks: mergebot.SnapshotChecksOf(pr)}, nil)
+		&ciSnapshotEvidence{repo: repo, checks: mergebot.SnapshotChecksOf(pr)}, nil, nil)
 	if err != nil || len(body.Checks) != 1 || body.Checks[0].PassStands.Answer == model.PassStandsYes {
 		t.Errorf("a positive, non-strict snapshot without a verified skip is not absence: %+v, err=%v", body, err)
 	}
 	for _, id := range []uint64{24, 23} {
 		pr.SkippedRunIDs = map[string]uint64{"runme": id}
 		body, _, _, err = served.readIssueChecks(t.Context(), issue.Key, headCommit,
-			&ciSnapshotEvidence{repo: repo, checks: mergebot.SnapshotChecksOf(pr)}, nil)
+			&ciSnapshotEvidence{repo: repo, checks: mergebot.SnapshotChecksOf(pr)}, nil, nil)
 		if err != nil || len(body.Checks) != 1 || (body.Checks[0].PassStands.Answer == model.PassStandsYes) != (id == 23) {
 			t.Errorf("only the same verified skipped run may explain the snapshot pass: id=%d, %+v, err=%v", id, body, err)
 		}

@@ -2708,7 +2708,7 @@ func TestOnlyAnAncestorInTheIssuesOwnTreeStopsItsStart(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: started.Tree, Issue: started.Key, Role: claim.RoleTester, Generation: 1,
+			machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: started.Tree, Issue: started.Key, Role: claim.RoleTester, Generation: 1,
 				State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_tester", SessionFile: "/sessions/tester.jsonl"}, "")
 			if err != nil {
 				t.Fatal(err)
