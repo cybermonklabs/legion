@@ -149,10 +149,11 @@ type retroWaitWalk struct {
 	agent *stepClaimant
 }
 
-// newRetroWaitWalk walks an issue on the plan `implementer planner` (TestAStepThatReadsAPullRequestWaitsForAnImplementer's
-// walk) to the planner's pass, which moves it into merging, starts its merger and gives the
-// implementer the retro beside the merge as a task of no phase, which the implementer takes.
-// Every outbox row the database writes is recorded (recordOutboxWrites).
+// newRetroWaitWalk walks an issue on the plan `implementer planner tester`
+// (TestAStepThatReadsAPullRequestWaitsForAnImplementer's walk; the tester attests a's work, which
+// register_plan needs) to the tester's pass, which moves it into merging, starts its merger and
+// gives the implementer the retro beside the merge as a task of no phase, which the implementer
+// takes. Every outbox row the database writes is recorded (recordOutboxWrites).
 func newRetroWaitWalk(t *testing.T) *retroWaitWalk {
 	t.Helper()
 	clock := &hourClock{}
@@ -162,14 +163,15 @@ func newRetroWaitWalk(t *testing.T) *retroWaitWalk {
 			r.tune = func(o *overrides) { o.outboxSweep = retroWaitOutboxSweep }
 		})
 	recordOutboxWrites(t, r.st.Pool())
-	r.givePlan("implementer", "planner")
+	r.givePlan("implementer", "planner", "tester")
 	r.openGate(phase.Implementing)
 	implementer := r.worker(claim.RoleImplementer)
 	implementer.take()
 	r.github.open("legion/"+r.key, r.number)
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Planning)
 	r.awaitLaunch(r.token(claim.RolePlanner))
-	r.runStep("planner", answerPass, phase.Merging)
+	r.runStep("planner", answerPass, phase.Testing)
+	r.runStep("tester", answerPass, phase.Merging)
 	retroTaskOfTheMerge(t, "implementer", implementer.take().Message)
 	return &retroWaitWalk{r: r, clock: clock, agent: implementer}
 }
