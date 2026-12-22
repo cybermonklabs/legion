@@ -210,7 +210,7 @@ names. It does not migrate or write tables in the supplied database.
 Under the pod's gVisor the tests of `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper`
 in `packages/envoy` fail, and `internal/dispatch/pmdoc`'s timing tests read `+Inf times`: cite CI's
 run at the head for them. The pod has no Docker, and `DISPATCH_TEST_NO_CONTAINERS=1` skips the
-container tests in Envoy's `internal/dispatch/files` and `internal/tests3` packages.
+container tests in Envoy's `internal/dispatch/files` package.
 
 The Bun test scripts that run a package's files side by side name their worker count, four, one for
 each CPU of CI's runners: `--parallel=4` in `packages/pi-legion`, in `packages/dispatch`'s
