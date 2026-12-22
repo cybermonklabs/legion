@@ -114,8 +114,10 @@ git -C "$root" archive "$base" | tar -x -C "$work/base"
 go -C "$root/packages/daemon" build -o "$work/head-legion" ./cmd/legion
 go -C "$work/base/packages/daemon" build -o "$work/base-legion" ./cmd/legion
 
-daemon_rig_plugin "$root" "$work/head-home" "$work/head-omp" "$work/operator-token" "$project"
-daemon_rig_plugin "$work/base" "$work/base-home" "$work/base-omp" "$work/base-token" "$project"
+head_contract=$(bash "$root/scripts/daemon-contract.sh")
+base_contract=$(bash "$work/base/scripts/daemon-contract.sh")
+daemon_rig_plugin "$root" "$work/head-home" "$work/head-omp" "$work/operator-token" "$project" "$head_contract"
+daemon_rig_plugin "$work/base" "$work/base-home" "$work/base-omp" "$work/base-token" "$project" "$base_contract"
 keep_port a_keeper a_port
 keep_port b_keeper b_port
 keep_port old_keeper old_port
