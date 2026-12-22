@@ -37,19 +37,21 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
-// What the conflict worker takes and answers, held here because the load test does not import the
-// server: its two question routes (worker.go's mux), the most questions or pairs one request carries
-// (maxQuestions), the method version every answer carries (MethodVersion), the verdict of a clean
-// question (VerdictClean), and its rules for a repository and a commit (repoRule, shaRule), which
-// TestStubMergeWindowAnswersTheServersOwnClient holds the stand-in's to.
+// What the conflict worker takes and answers: its two question routes, the method version every
+// answer carries and the verdict of a clean question, which the server's conflicts package
+// exports; and, held here because that package does not export them, the most questions or pairs
+// one request carries (maxQuestions) and its rules for a repository and a commit (repoRule,
+// shaRule), which TestStubMergeWindowAnswersTheServersOwnClient holds the stand-in's to.
 const (
-	stubMergeWindowConflictsRoute     = "/v1/conflicts"
-	stubMergeWindowForwardMergesRoute = "/v1/forward-merges"
+	stubMergeWindowConflictsRoute     = conflicts.ConflictsPath
+	stubMergeWindowForwardMergesRoute = conflicts.ForwardMergesPath
 	stubMergeWindowMaxQuestions       = 64
-	stubMergeWindowMethod             = 1
-	stubMergeWindowClean              = "clean"
+	stubMergeWindowMethod             = conflicts.MethodVersion
+	stubMergeWindowClean              = string(conflicts.VerdictClean)
 )
 
 var (

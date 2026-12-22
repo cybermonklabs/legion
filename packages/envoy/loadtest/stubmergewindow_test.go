@@ -37,9 +37,6 @@ func TestStubMergeWindowAnswersTheServersOwnClient(t *testing.T) {
 	client := conflicts.NewClient(server.URL, server.Client())
 	ctx := context.Background()
 
-	if stubMergeWindowMethod != conflicts.MethodVersion || stubMergeWindowClean != string(conflicts.VerdictClean) {
-		t.Fatalf("the stand-in answers method %d and verdict %q, the worker's are %d and %q", stubMergeWindowMethod, stubMergeWindowClean, conflicts.MethodVersion, conflicts.VerdictClean)
-	}
 	questions := make([]conflicts.Question, stubMergeWindowMaxQuestions)
 	for i := range questions {
 		questions[i] = conflicts.Question{Head: stubMergeWindowSHA(i), Protected: stubMergeWindowSHA(i + 1)}

@@ -193,6 +193,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/loadtest",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/agentloop",
         "//packages/envoy/cievidence",
         "//packages/envoy/dispatchwire/live",
         "//packages/envoy/httpoutage",
@@ -210,6 +211,7 @@ go_library(
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/pmdoc",

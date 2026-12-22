@@ -32,6 +32,10 @@ const (
 	SystemOne Kind = "systemone"
 )
 
+// AnthropicMessagesPath is the path, under an AnthropicMessages endpoint's base URL, that the
+// Anthropic provider posts each call to.
+const AnthropicMessagesPath = "/v1/messages"
+
 // anthropicKind is whether a protocol speaks Anthropic's Messages shape, directly or through
 // Azure Foundry. The two are converted and cache-marked the same way, and a kind added to the
 // family is added here.

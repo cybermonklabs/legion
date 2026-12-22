@@ -63,6 +63,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/agentloop"
 )
 
 const (
@@ -72,7 +74,7 @@ const (
 	// Each is the route agentloop's Anthropic Messages provider appends to a group's endpoint.
 	stubChatBase     = "/command-bar"
 	stubChatRoute    = stubChatBase + stubGatewayRoute
-	stubGatewayRoute = "/v1/messages"
+	stubGatewayRoute = agentloop.AnthropicMessagesPath
 	// stubChatStepsMessage is the answerer's line of a run's steps (answerSteps.log), and
 	// stubChatModelStep the name it gives a model call; every other step is the run's own search,
 	// a wait of its pacer, or a read an answerer that offered tools made (going/answer_steps.go's
