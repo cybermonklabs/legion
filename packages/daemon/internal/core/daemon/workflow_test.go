@@ -151,7 +151,7 @@ func TestStepWorkflow(t *testing.T) {
 		pr := issue.PullRequest
 		pr.Head = "h3"
 		e := daemon.WorkflowCoreEvent(wfIssue, workflow.NewPullRequest(5_000,
-			workflow.PullRequestEvent{Task: "a", PullRequest: pr, Own: true}))
+			workflow.PullRequestEvent{Task: "a", PullRequest: pr}))
 		next, _ := daemon.StepWorkflow(l, s, e)
 		moved, _ := workflow.Step(issue, e.Workflow)
 		if len(moved.Owed) == 0 || moved.Tasks[0].At != 2 {
