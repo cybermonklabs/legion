@@ -101,10 +101,11 @@ with_tools_test(
         "//tools/models/cmd/models",
     ],
     deadline = 1500,
+    env = {"MODELS_JOB_LIMIT": "6"},
     tags = [
         "block-network",
         "cpu:16",
-        "resources:memory:6000",
+        "resources:memory:14000",
     ],
     test = "//bazel/sh:checkout.sh",
     tools = [
@@ -171,10 +172,11 @@ with_tools_test(
         "//tests/models:model_reads",
         "//tools/models/cmd/models",
     ],
+    env = {"MODELS_JOB_LIMIT": "4"},
     tags = [
         "block-network",
         "cpu:16",
-        "resources:memory:18000",
+        "resources:memory:28000",
     ],
     test = "//bazel/sh:checkout.sh",
     tools = [
