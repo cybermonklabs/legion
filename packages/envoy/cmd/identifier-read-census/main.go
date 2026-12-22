@@ -27,10 +27,12 @@
 // statement the census writes, the table read by the read's own keys and constants and bound as
 // the store binds it, whose sites are the route's too (shadowSites). In that statement a filter on
 // a column of a common table expression it reads once keys the read that column copies row for
-// row (cteBase, classifyRead). A statement a text of which still reads a table whose name the
-// census could not read is read again by its function's parameters, each call path and struct
-// value apart, and by its parts (bodyStatements), and the census fails naming each statement a
-// text of whose last reading it then still cannot read, that no rebuild holds (unreadStatements).
+// row (cteBase, classifyRead). A route that serves other routes through a mux of their layers
+// holds each member's sites, those it reads at a cut among them (routeMuxes, completeRoutes). A
+// statement a text of which still reads a table whose name the census could not read is read again
+// by its function's parameters, each call path and struct value apart, and by its parts
+// (bodyStatements), and the census fails naming each statement a text of whose last reading it
+// then still cannot read, that no rebuild holds (unreadStatements).
 package main
 
 import (
@@ -620,7 +622,7 @@ func main() {
 		return name + ":" + strconv.Itoa(p.Line)
 	}
 	rend.position = rel
-	statementsFrom := func(roots []*ssa.Function) []statement {
+	reach := func(roots []*ssa.Function) []*ssa.Function {
 		seen := map[*ssa.Function]bool{}
 		var order []*ssa.Function
 		for _, r := range roots {
@@ -638,6 +640,9 @@ func main() {
 				order = append(order, next)
 			}
 		}
+		return order
+	}
+	statementsOf := func(order []*ssa.Function) []statement {
 		var stmts []statement
 		done := map[statement]bool{}
 		for _, fn := range order {
@@ -657,13 +662,11 @@ func main() {
 			layerRoots = append(layerRoots, f)
 		}
 	}
-	layers := statementsFrom(layerRoots)
+	layers := statementsOf(reach(layerRoots))
 
 	c := census{BaseCommit: strings.TrimSpace(string(head)), Routes: map[string][]int{}}
-	index := map[string]int{}
-	id := siteID
+	list := &siteList{index: map[string]int{}}
 	classified := map[statement][]site{}
-	var reviews []review
 	siteIDs := func(stmts []statement) []int {
 		var ids []int
 		for _, s := range stmts {
@@ -671,16 +674,9 @@ func main() {
 			if !ok {
 				sites = classify(s, columns)
 				classified[s] = sites
-				for _, st := range sites {
-					if _, held := index[id(st)]; !held {
-						index[id(st)] = len(c.Sites)
-						c.Sites = append(c.Sites, st)
-						reviews = append(reviews, review{st, s.text, strings.Split(s.variants, variantSep), rebuilds[s.pos].sql, parseError(s)})
-					}
-				}
 			}
 			for _, st := range sites {
-				ids = append(ids, index[id(st)])
+				ids = append(ids, list.add(st, review{st, s.text, strings.Split(s.variants, variantSep), rebuilds[s.pos].sql, parseError(s)}))
 			}
 		}
 		return ids
@@ -688,66 +684,45 @@ func main() {
 	layerIDs := siteIDs(layers)
 	atCut, err := routesAtCut(apiPkg)
 	fail(err)
-	versions, err := migrationVersionsTable(modulePkgs)
+	muxes, err := routeMuxes(apiPkg)
 	fail(err)
-	shadowed := map[string]bool{}
-	for _, table := range asof.ShadowedTables() {
-		shadowed[table] = true
-	}
-	shadowIDs := map[int][]int{}
-	shadowsAt := map[string][]string{}
-	shadowTables := map[string][]string{}
-	readsAtCut := func(ids []int) []int {
-		out := slices.Clone(ids)
-		for _, from := range ids {
-			st := c.Sites[from]
-			if !shadowed[st.Table] || st.Rule == "conflict" {
-				continue
-			}
-			derived, done := shadowIDs[from]
-			if !done {
-				sites, bound, err := shadowSites(st, columns, versions)
-				fail(err)
-				for _, d := range sites {
-					if _, held := index[id(d)]; !held {
-						index[id(d)] = len(c.Sites)
-						c.Sites = append(c.Sites, d)
-						reviews = append(reviews, review{site: d, SQL: bound})
-					}
-					derived = append(derived, index[id(d)])
-					shadowTables[st.Pos] = append(shadowTables[st.Pos], d.Table)
-				}
-				shadowIDs[from] = derived
-				shadowsAt[st.Pos] = append(shadowsAt[st.Pos], st.Table)
-			}
-			out = append(out, derived...)
-		}
-		slices.Sort(out)
-		return slices.Compact(out)
-	}
-	routesAt := 0
+	versions, versionColumns, err := migrationVersionsTable(modulePkgs)
+	fail(err)
+	shadowColumns := maps.Clone(columns)
+	shadowColumns[versions] = versionColumns
+	cut := newCutReads(list, func(st site) ([]site, string, error) { return shadowSites(st, shadowColumns) })
+	members := map[string][]string{}
 	for _, r := range routes {
-		ids := append(siteIDs(statementsFrom(r.Roots)), layerIDs...)
+		reached := reach(r.Roots)
+		ids := append(siteIDs(statementsOf(reached)), layerIDs...)
 		slices.Sort(ids)
 		ids = slices.Compact(ids)
+		var serves []string
+		for _, field := range slices.SortedFunc(maps.Keys(muxes), func(a, b *types.Var) int { return strings.Compare(a.Name(), b.Name()) }) {
+			if readsField(reached, field) {
+				serves = append(serves, muxes[field]...)
+			}
+		}
 		for _, p := range r.FullPatterns() {
-			name := r.Method + " " + p
-			c.Routes[name] = ids
-			if atCut[name] {
-				c.Routes[name] = readsAtCut(ids)
-				routesAt++
+			c.Routes[r.Method+" "+p] = ids
+			if len(serves) > 0 {
+				members[r.Method+" "+p] = serves
 			}
 		}
 	}
+	routesAt, err := cut.completeRoutes(c.Routes, atCut, members)
+	fail(err)
+	c.Sites = list.sites
+	reviews := list.reviews
 	stmts := slices.Collect(maps.Keys(classified))
 	fail(unusedRebuilds(stmts))
 	fail(unreadStatements(stmts))
 	c.Statements = resolutions(stmts, classified, columns)
 	for i, res := range c.Statements {
-		if tables := shadowsAt[res.Pos]; len(tables) > 0 {
+		if tables := cut.shadowsAt[res.Pos]; len(tables) > 0 {
 			c.Statements[i].Rules = slices.Compact(slices.Sorted(slices.Values(append(res.Rules, "shadow"))))
 			c.Statements[i].Shadows = slices.Compact(slices.Sorted(slices.Values(tables)))
-			c.Statements[i].Tables = slices.Compact(slices.Sorted(slices.Values(append(res.Tables, shadowTables[res.Pos]...))))
+			c.Statements[i].Tables = slices.Compact(slices.Sorted(slices.Values(append(res.Tables, cut.tables[res.Pos]...))))
 		}
 	}
 	// Sites are listed in siteID order, not walk order, so the file's bytes depend only on what the
@@ -756,7 +731,7 @@ func main() {
 	for i := range order {
 		order[i] = i
 	}
-	slices.SortFunc(order, func(a, b int) int { return strings.Compare(id(c.Sites[a]), id(c.Sites[b])) })
+	slices.SortFunc(order, func(a, b int) int { return strings.Compare(siteID(c.Sites[a]), siteID(c.Sites[b])) })
 	moved := make([]int, len(order))
 	sites, sorted := make([]site, len(order)), make([]review, len(order))
 	for to, from := range order {
@@ -794,8 +769,252 @@ func main() {
 		}
 	}
 	fmt.Fprintf(os.Stderr, "texts that do not parse, each schema table they name held whole: %d at %d positions\n\t%s\n", unparsed, len(at), strings.Join(at, "\n\t"))
-	fmt.Fprintf(os.Stderr, "routes that read at a cut: %d, each read of a shadowed table read as its shadow at %d positions\n", routesAt, len(shadowsAt))
+	fmt.Fprintf(os.Stderr, "routes that read at a cut: %d, each read of a shadowed table read as its shadow at %d positions\n", routesAt, len(cut.shadowsAt))
+	served := slices.Sorted(maps.Keys(members))
+	fmt.Fprintf(os.Stderr, "routes that serve other routes through a mux, each holding their reads: %d: %s\n", len(served), strings.Join(served, ", "))
 	fmt.Fprintf(os.Stderr, "routes %d, sites %d, base %s\n", len(c.Routes), len(c.Sites), c.BaseCommit)
+}
+
+// siteList is the census's sites, each once by its identity (siteID), with the review of each.
+type siteList struct {
+	sites   []site
+	reviews []review
+	index   map[string]int
+}
+
+// add is st's place in l, where it is added, reviewed as r, if l holds no such site.
+func (l *siteList) add(st site, r review) int {
+	id := siteID(st)
+	if at, held := l.index[id]; held {
+		return at
+	}
+	l.index[id] = len(l.sites)
+	l.sites = append(l.sites, st)
+	l.reviews = append(l.reviews, r)
+	return l.index[id]
+}
+
+// cutReads reads a route that reads at a cut: each of its sites of a shadowed table, but a
+// conflict's (an INSERT, which asof.Bind refuses at a cut), is read again as that table's shadow
+// (read, shadowSites), and the sites the shadow reads are the route's too. derived holds them by
+// the site they are read for, shadowsAt the shadowed tables at each position, and tables the
+// tables their shadows read there.
+type cutReads struct {
+	list      *siteList
+	shadowed  map[string]bool
+	read      func(site) ([]site, string, error)
+	derived   map[int][]int
+	shadowsAt map[string][]string
+	tables    map[string][]string
+}
+
+func newCutReads(list *siteList, read func(site) ([]site, string, error)) *cutReads {
+	r := &cutReads{list: list, shadowed: map[string]bool{}, read: read, derived: map[int][]int{}, shadowsAt: map[string][]string{}, tables: map[string][]string{}}
+	for _, table := range asof.ShadowedTables() {
+		r.shadowed[table] = true
+	}
+	return r
+}
+
+// expand is ids, places of the list's sites, with the places of what each reads at a cut.
+func (r *cutReads) expand(ids []int) ([]int, error) {
+	out := slices.Clone(ids)
+	for _, from := range ids {
+		st := r.list.sites[from]
+		if !r.shadowed[st.Table] || st.Rule == "conflict" {
+			continue
+		}
+		derived, done := r.derived[from]
+		if !done {
+			sites, bound, err := r.read(st)
+			if err != nil {
+				return nil, err
+			}
+			for _, d := range sites {
+				derived = append(derived, r.list.add(d, review{site: d, SQL: bound}))
+				r.tables[st.Pos] = append(r.tables[st.Pos], d.Table)
+			}
+			r.derived[from] = derived
+			r.shadowsAt[st.Pos] = append(r.shadowsAt[st.Pos], st.Table)
+		}
+		out = append(out, derived...)
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
+}
+
+// completeRoutes completes routes, each route's site places by name: a route that reads at a cut
+// (atCut) holds what its reads read there (expand), and a route that serves other routes through a
+// mux (members, by the route; routeMuxes) holds each member's reads, at the present and, for a
+// member that reads at a cut, there too. It is how many routes read at a cut, and fails naming a
+// member that routes does not hold.
+func (r *cutReads) completeRoutes(routes map[string][]int, atCut map[string]bool, members map[string][]string) (int, error) {
+	readAtCut := 0
+	for _, name := range slices.Sorted(maps.Keys(routes)) {
+		if !atCut[name] {
+			continue
+		}
+		ids, err := r.expand(routes[name])
+		if err != nil {
+			return 0, err
+		}
+		routes[name] = ids
+		readAtCut++
+	}
+	complete := map[string][]int{}
+	for name, served := range members {
+		ids := slices.Clone(routes[name])
+		for _, member := range served {
+			held, ok := routes[member]
+			if !ok {
+				return 0, fmt.Errorf("%s serves %s through a mux, a route the census does not hold", name, member)
+			}
+			ids = append(ids, held...)
+		}
+		slices.Sort(ids)
+		complete[name] = slices.Compact(ids)
+	}
+	maps.Copy(routes, complete)
+	return readAtCut, nil
+}
+
+// routeMuxes is, for each field of api's server that holds a mux of other routes, the routes it
+// serves ("<method> <pattern>"). A function of api that calls the server's routeLayers, but
+// routeHandler, which mounts each route at its own path, builds such a mux: it ranges over one
+// package variable that lists the routes it mounts, and its result is stored in one field of the
+// server. A route whose walk reads that field serves those routes (readsField), each through its
+// own layers, so it reads what they read. It fails naming a builder it cannot read so.
+func routeMuxes(api *packages.Package) (map[*types.Var][]string, error) {
+	out := map[*types.Var][]string{}
+	server, ok := api.Types.Scope().Lookup("server").(*types.TypeName)
+	if !ok {
+		return out, nil
+	}
+	sel := types.NewMethodSet(types.NewPointer(server.Type())).Lookup(api.Types, "routeLayers")
+	if sel == nil {
+		return out, nil
+	}
+	layers := sel.Obj()
+	info := api.TypesInfo
+	lists := map[types.Object][]string{}
+	var decls []*ast.FuncDecl
+	for _, f := range api.Syntax {
+		for _, decl := range f.Decls {
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				decls = append(decls, d)
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					vs, ok := spec.(*ast.ValueSpec)
+					if !ok || len(vs.Values) != len(vs.Names) {
+						continue
+					}
+					for i, name := range vs.Names {
+						lit, ok := vs.Values[i].(*ast.CompositeLit)
+						if !ok {
+							continue
+						}
+						var names []string
+						for _, elt := range lit.Elts {
+							if tv := info.Types[elt]; tv.Value != nil && tv.Value.Kind() == constant.String {
+								names = append(names, constant.StringVal(tv.Value))
+							}
+						}
+						if len(names) == len(lit.Elts) && len(names) > 0 {
+							lists[info.Defs[name]] = names
+						}
+					}
+				}
+			}
+		}
+	}
+	var failed []string
+	for _, fd := range decls {
+		if fd.Recv != nil && fd.Name.Name == "routeHandler" || fd.Body == nil {
+			continue
+		}
+		builds := false
+		var listed [][]string
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			switch v := n.(type) {
+			case *ast.CallExpr:
+				if s, ok := ast.Unparen(v.Fun).(*ast.SelectorExpr); ok && info.Uses[s.Sel] == layers {
+					builds = true
+				}
+			case *ast.RangeStmt:
+				if id, ok := ast.Unparen(v.X).(*ast.Ident); ok && lists[info.Uses[id]] != nil {
+					listed = append(listed, lists[info.Uses[id]])
+				}
+			}
+			return true
+		})
+		if !builds {
+			continue
+		}
+		builder := info.Defs[fd.Name]
+		var fields []*types.Var
+		for _, decl := range decls {
+			if decl.Body == nil {
+				continue
+			}
+			ast.Inspect(decl.Body, func(n ast.Node) bool {
+				as, ok := n.(*ast.AssignStmt)
+				if !ok || len(as.Lhs) != 1 || len(as.Rhs) != 1 {
+					return true
+				}
+				call, ok := ast.Unparen(as.Rhs[0]).(*ast.CallExpr)
+				target, isSel := as.Lhs[0].(*ast.SelectorExpr)
+				if !ok || !isSel {
+					return true
+				}
+				if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok && info.Uses[id] == builder {
+					if s := info.Selections[target]; s != nil && s.Kind() == types.FieldVal {
+						fields = append(fields, s.Obj().(*types.Var))
+					}
+				}
+				return true
+			})
+		}
+		if len(listed) != 1 || len(fields) != 1 {
+			failed = append(failed, fmt.Sprintf("%s at %s: it ranges over %d package lists of route names and is stored in %d fields of the server", fd.Name.Name, api.Fset.Position(fd.Pos()), len(listed), len(fields)))
+			continue
+		}
+		out[fields[0]] = listed[0]
+	}
+	if len(failed) > 0 {
+		return nil, fmt.Errorf("the census cannot tell which routes these functions serve through a mux of their layers (routeLayers), so it cannot hold their reads for the routes that serve them: mount the routes of one package list of names, and store the mux in one field of the server (routeMuxes):\n\t%s", strings.Join(failed, "\n\t"))
+	}
+	return out, nil
+}
+
+// readsField reports whether a function of fns reads field, a field of api's server, other than
+// by storing into it.
+func readsField(fns []*ssa.Function, field *types.Var) bool {
+	for _, fn := range fns {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				switch v := instr.(type) {
+				case *ssa.FieldAddr:
+					p, ok := v.X.Type().Underlying().(*types.Pointer)
+					if !ok {
+						continue
+					}
+					st, ok := p.Elem().Underlying().(*types.Struct)
+					if ok && st.Field(v.Field) == field && slices.ContainsFunc(*v.Referrers(), func(r ssa.Instruction) bool {
+						store, ok := r.(*ssa.Store)
+						return !ok || store.Addr != v
+					}) {
+						return true
+					}
+				case *ssa.Field:
+					if st, ok := v.X.Type().Underlying().(*types.Struct); ok && st.Field(v.Field) == field {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 // asOfAnswersKind is the as_of kind of a read class (api's readEntry.AsOf) on which the as_of gate
@@ -1149,17 +1368,43 @@ func (r *readClass) value(e ast.Expr, env map[types.Object]constant.Value) (cons
 }
 
 // migrationVersionsTable is the table the migration runner records Dispatch's applied migrations in
-// (store's versionTable), which a shadow reads (asof's postHistoryBegan) and no migration creates.
-func migrationVersionsTable(pkgs []*packages.Package) (string, error) {
+// (store's versionTable), which no migration creates, and the columns its create statement in the
+// store's source declares by name. The comments and messages shadows read its row of the
+// migration that began post_body_history (asof's postHistoryBegan), whose time decides which body a
+// post had at a cut.
+func migrationVersionsTable(pkgs []*packages.Package) (name string, columns map[string]bool, err error) {
 	for _, p := range pkgs {
 		if p.PkgPath != modulePath+"/internal/dispatch/store" {
 			continue
 		}
-		if c, ok := p.Types.Scope().Lookup("versionTable").(*types.Const); ok && c.Val().Kind() == constant.String {
-			return constant.StringVal(c.Val()), nil
+		c, ok := p.Types.Scope().Lookup("versionTable").(*types.Const)
+		if !ok || c.Val().Kind() != constant.String {
+			break
 		}
+		name = constant.StringVal(c.Val())
+		create := regexp.MustCompile(`(?is)create table if not exists ` + regexp.QuoteMeta(name) + `\s*\((.*)`)
+		for _, f := range p.Syntax {
+			ast.Inspect(f, func(n ast.Node) bool {
+				lit, ok := n.(*ast.BasicLit)
+				if !ok || lit.Kind != token.STRING || columns != nil {
+					return columns == nil
+				}
+				text, err := strconv.Unquote(lit.Value)
+				if m := create.FindStringSubmatch(text); err == nil && m != nil {
+					columns = map[string]bool{}
+					for _, def := range regexp.MustCompile(`(?m)^\s*([a-z_][a-z0-9_]*)\s+[a-z]`).FindAllStringSubmatch(m[1], -1) {
+						columns[def[1]] = true
+					}
+				}
+				return columns == nil
+			})
+		}
+		if len(columns) == 0 {
+			return "", nil, fmt.Errorf("internal/dispatch/store holds no create statement of %s whose columns the census can read", name)
+		}
+		return name, columns, nil
 	}
-	return "", errors.New("internal/dispatch/store declares no versionTable, the table its migration runner records Dispatch's migrations in")
+	return "", nil, errors.New("internal/dispatch/store declares no versionTable, the table its migration runner records Dispatch's migrations in")
 }
 
 // shadowCut is the cut the census binds a read to: every cut gives the same tables, keys and
@@ -1172,10 +1417,10 @@ var shadowCut = asof.CutAt(time.Unix(0, 0))
 // table as st does, by its keys, its prefix columns and its constants, bound as the store binds
 // it, and the classifier carries those filters into the shadow's read of each table it copies a
 // column of row for row (cteBase). A prefix column is filtered as a key and named a prefix again.
-// It fails where bound does not parse, or names a table that no migration creates, which the
-// classifier would drop, but versions, the migration runner's own table, which the census holds
-// nowhere: it records which migrations a database applied, no row a request reads or writes.
-func shadowSites(st site, columns map[string]map[string]bool, versions string) (sites []site, bound string, err error) {
+// columns are the tables the census can name, the migration runner's own among them
+// (migrationVersionsTable). It fails where bound does not parse, or names a table columns does
+// not hold, which the classifier would drop.
+func shadowSites(st site, columns map[string]map[string]bool) (sites []site, bound string, err error) {
 	var where []string
 	n := 0
 	member := func(key string) string {
@@ -1207,18 +1452,13 @@ func shadowSites(st site, columns map[string]map[string]bool, versions string) (
 	if err != nil {
 		return nil, bound, fmt.Errorf("%s: the read of %s at a cut does not parse: %w", st.Pos, st.Table, err)
 	}
-	ctes := map[string]bool{}
 	var relations []string
 	var find func(v any)
 	find = func(v any) {
 		switch tv := v.(type) {
 		case map[string]any:
-			if name, _ := tv["ctename"].(string); name != "" {
-				ctes[name] = true
-			}
 			if name, _ := tv["relname"].(string); name != "" {
-				schema, _ := tv["schemaname"].(string)
-				relations = append(relations, schema+"."+name)
+				relations = append(relations, name)
 			}
 			for _, x := range tv {
 				find(x)
@@ -1230,15 +1470,9 @@ func shadowSites(st site, columns map[string]map[string]bool, versions string) (
 		}
 	}
 	find(tree)
-	var unknown []string
-	for _, rel := range relations {
-		schema, name, _ := strings.Cut(rel, ".")
-		if columns[name] == nil && name != versions && !(schema == "" && ctes[name]) {
-			unknown = append(unknown, name)
-		}
-	}
+	unknown := slices.DeleteFunc(relations, func(name string) bool { return columns[name] != nil })
 	if len(unknown) > 0 {
-		return nil, bound, fmt.Errorf("%s: the shadow of %s reads %s, which no migration creates, so the census cannot name the rows it reads there", st.Pos, st.Table, strings.Join(slices.Compact(slices.Sorted(slices.Values(unknown))), ", "))
+		return nil, bound, fmt.Errorf("%s: the shadow of %s reads %s, which no migration and no migration runner creates, so the census cannot name the rows it reads there", st.Pos, st.Table, strings.Join(slices.Compact(slices.Sorted(slices.Values(unknown))), ", "))
 	}
 	for _, s := range classifyRead(st.Pos, tree, columns, true) {
 		if s.Table == st.Table && s.Rule == "keyed" {
@@ -4997,7 +5231,8 @@ func (c *classifier) cteColumnCopied(name, col string, sc *scope, target *tableR
 // in sc itself, a filter of sc on v passes only rows of that read whose column passes it, whether
 // or not PostgreSQL inlines the expression, so it keys that read as a filter on the column itself
 // does; read twice, the other read can take rows past the filter. A recursive expression keys
-// none: its walk reads rows past the filter.
+// none: its walk reads rows past the filter; nor does a set operation that limits or offsets its
+// own rows, which it takes whatever their column holds.
 func (c *classifier) cteBase(v any, sc *scope) []colRef {
 	kind, body, ok := node(unwrap(v))
 	member := ""
@@ -5038,7 +5273,7 @@ func (c *classifier) cteBase(v any, sc *scope) []colRef {
 		return nil
 	}
 	qkind, query, ok := node(def["ctequery"])
-	if !ok || qkind != "SelectStmt" {
+	if !ok || qkind != "SelectStmt" || query["larg"] != nil && (query["limitCount"] != nil || query["limitOffset"] != nil) {
 		return nil
 	}
 	arms := setArms(query)
@@ -5091,7 +5326,8 @@ func (c *classifier) cteBase(v any, sc *scope) []colRef {
 }
 
 // rowLocal reports whether each row a SELECT gives comes from one row of what it reads, its other
-// rows apart: it groups none, takes no distinct rows, limits none and computes no window.
+// rows apart: it groups none, filters no groups, takes no distinct rows, limits and offsets none,
+// and computes and names no window.
 func rowLocal(arm map[string]any) bool {
 	for _, k := range []string{"groupClause", "havingClause", "distinctClause", "limitCount", "limitOffset", "windowClause"} {
 		if arm[k] != nil {

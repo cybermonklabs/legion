@@ -615,6 +615,10 @@ func askRead() string { return read(asks) }
 		{"a double-quoted name", `asks join "projects" p on true where (((`, "projects"},
 		{"a double-quoted name a word touches", `asks join"projects"p on true where (((`, "projects"},
 		{"a name after a quote the text leaves open", "asks where x = 'it ((( and y in (select 1 from asks a, projects p)", "projects"},
+		{"a name after a double quote the text leaves open", `asks where x = "it ((( and y in (select 1 from asks a, projects p)`, "projects"},
+		{"a name after a line comment the text does not end", "asks where ((( -- projects", "projects"},
+		{"a name after a block comment the text leaves open", "asks where ((( /* projects", "projects"},
+		{"a name after a dollar quote the text leaves open", "asks where ((( $x$ projects", "projects"},
 	} {
 		stmts := functionStatements(t, src+fmt.Sprintf("\nvar other = tables{items: %q}\n", c.items), "read")
 		if err := unreadStatements(stmts); err != nil {
@@ -1291,9 +1295,10 @@ func TestClassifyBindsOnlyValuesTheClosureSelects(t *testing.T) {
 // writes whole (classifyRead), to keying the read a column of a common table expression copies
 // row for row where the statement reads the expression once and its own filter sets that column:
 // so a read of a table through its shadow, which takes the table's own name, keys the shadow's
-// read of public.<table>. As the controls, an arm that limits or numbers its rows, a computed
-// column, a left join's condition, a second read of the expression, a correlated subquery's
-// filter and a recursive walk key nothing.
+// read of public.<table>. As the controls, an arm that limits, offsets, groups, filters its groups,
+// takes distinct rows, numbers its rows or names a window, a set operation that limits its rows,
+// a computed column, a left join's condition, a second read of the expression, a correlated
+// subquery's filter and a recursive walk key nothing.
 func TestAWholeStatementsFilterKeysTheReadACTECopies(t *testing.T) {
 	keyed, whole := cteRules(true)
 	keyed(t, "a schema-qualified read inside a CTE that takes the table's own name, as a shadow does",
@@ -1326,6 +1331,18 @@ func TestAWholeStatementsFilterKeysTheReadACTECopies(t *testing.T) {
 		`with c as (select a.id, a.issue_key from asks a) select c.id from c where exists (select 1 from issues i where c.issue_key = $1)`, "asks")
 	whole(t, "a filter on a column of a recursive CTE",
 		`with recursive c as (select a.id, a.issue_key from asks a union all select a.id, a.issue_key from asks a join c on a.id = c.id) select c.id from c where c.issue_key = $1`, "asks")
+	for what, arm := range map[string]string{
+		"takes distinct rows":    `select distinct a.id, a.issue_key from asks a`,
+		"takes distinct rows on": `select distinct on (a.id) a.id, a.issue_key from asks a order by a.id, a.issue_key`,
+		"groups its rows":        `select a.issue_key, count(*) as id from asks a group by a.issue_key`,
+		"filters its groups":     `select a.id, a.issue_key from asks a having count(*) > 0`,
+		"offsets its rows":       `select a.id, a.issue_key from asks a offset 5`,
+		"names a window":         `select a.id, a.issue_key from asks a window w as (order by a.id)`,
+	} {
+		whole(t, "a filter on a CTE column of an arm that "+what, `with c as (`+arm+`) select c.id from c where c.issue_key = $1`, "asks")
+	}
+	whole(t, "a filter on a CTE column of a set operation that limits its rows",
+		`with c as ((select a.id, a.issue_key from asks a) union all (select b.id, b.issue_key from asks b) limit 5) select c.id from c where c.issue_key = $1`, "asks")
 }
 
 // cteRules is a check that a statement reads a table keyed and one that it leaves it whole, read
@@ -1615,16 +1632,20 @@ var routes = []any{
 // TestAReadAtACutReadsItsTablesShadow holds the shadow rule to the statement the store sends at a
 // cut: a keyed read of issues reads the issues shadow, so it holds issues by its key and each table
 // the shadow reads, the issue's events by its key among them; a prefix column stays a prefix, and a
-// constant a constant. As the must-fail control, a shadow that reads a table no migration creates
-// fails naming that table and the read's position.
+// constant a constant; and a read of comments holds the migration runner's row of the migration
+// that began the post history. As the must-fail controls, a shadow that reads a table no migration
+// creates, the runner's own among them where the census holds no columns of it, fails naming that
+// table and the read's position.
 func TestAReadAtACutReadsItsTablesShadow(t *testing.T) {
 	columns, err := schemaColumns(filepath.Join("..", "..", migrationsAt))
 	if err != nil {
 		t.Fatal(err)
 	}
+	schema := maps.Clone(columns)
+	columns["schema_migrations"] = map[string]bool{"version": true, "applied_at": true}
 	rules := func(t *testing.T, st site) []string {
 		t.Helper()
-		sites, bound, err := shadowSites(st, columns, "schema_migrations")
+		sites, bound, err := shadowSites(st, columns)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1652,15 +1673,160 @@ func TestAReadAtACutReadsItsTablesShadow(t *testing.T) {
 	if got := rules(t, site{Table: "events", Pos: "p.go:1", Rule: "matched", Match: map[string][]string{"type": {"ask.opened"}}}); !slices.Equal(got, []string{"events matched [] [] map[type:[ask.opened]]"}) {
 		t.Errorf("a matched read of events at a cut must hold events by its constants: %q", got)
 	}
-	dropped := map[string]map[string]bool{}
-	for table, cols := range columns {
-		if table != "post_body_history" {
-			dropped[table] = cols
+	if got := rules(t, site{Table: "comments", Pos: "p.go:1", Rule: "keyed", Keys: []string{"id"}}); !slices.ContainsFunc(got, func(s string) bool { return strings.HasPrefix(s, "schema_migrations matched [] [] map[version:[") }) {
+		t.Errorf("a read of comments at a cut must hold the migration runner's row of the post history's start: %q", got)
+	}
+	for what, held := range map[string]map[string]map[string]bool{"post_body_history": columns, "schema_migrations": schema} {
+		dropped := maps.Clone(held)
+		delete(dropped, what)
+		if _, _, err := shadowSites(site{Table: "comments", Pos: "p.go:1", Rule: "whole"}, dropped); err == nil || !strings.Contains(err.Error(), what) || !strings.Contains(err.Error(), "p.go:1") {
+			t.Errorf("a shadow that reads %s, which the census holds no columns of, must fail naming it and the position: %v", what, err)
+		} else {
+			t.Logf("must-fail control %s dropped: %v", what, err)
 		}
 	}
-	if _, _, err := shadowSites(site{Table: "comments", Pos: "p.go:1", Rule: "whole"}, dropped, "schema_migrations"); err == nil || !strings.Contains(err.Error(), "post_body_history") || !strings.Contains(err.Error(), "p.go:1") {
-		t.Errorf("a shadow that reads a table no migration creates must fail naming it and the position: %v", err)
+}
+
+// TestARouteHoldsWhatItReadsAtACutAndWhatItsMembersRead holds completeRoutes to the routes it
+// completes: a route that reads at a cut gains the shadow's reads of each of its sites of a
+// shadowed table, the layers' among them, and none for a conflict's; a route that does not read
+// at a cut gains none; and a route that serves other routes through a mux holds each member's
+// reads, those it reads at a cut among them. As the must-fail control, a member no route is fails
+// naming it.
+func TestARouteHoldsWhatItReadsAtACutAndWhatItsMembersRead(t *testing.T) {
+	list := &siteList{index: map[string]int{}}
+	add := func(st site) int { return list.add(st, review{site: st}) }
+	issues := add(site{Table: "issues", Pos: "h.go:1", Rule: "keyed", Keys: []string{"key"}})
+	conflict := add(site{Table: "asks", Pos: "h.go:2", Rule: "conflict", Inserted: map[string]insertedValue{"id": {Bound: true}}})
+	layer := add(site{Table: "projects", Pos: "layer.go:1", Rule: "keyed", Keys: []string{"key"}})
+	people := add(site{Table: "people", Pos: "m.go:1", Rule: "whole"})
+	var asked []string
+	cut := newCutReads(list, func(st site) ([]site, string, error) {
+		asked = append(asked, st.Table)
+		return []site{st, {Table: "events", Pos: st.Pos, Rule: "keyed", Keys: []string{st.Table}}}, "bound", nil
+	})
+	routes := map[string][]int{
+		"GET /at":      {issues, conflict, layer},
+		"GET /present": {issues, conflict, layer},
+		"GET /member":  {people, layer},
+		"GET /many":    {layer},
+	}
+	shadowed := func(ids []int) []string {
+		var out []string
+		for _, id := range ids {
+			if st := list.sites[id]; st.Table == "events" {
+				out = append(out, st.Keys...)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	n, err := cut.completeRoutes(routes, map[string]bool{"GET /at": true}, map[string][]string{"GET /many": {"GET /at", "GET /member"}})
+	if err != nil || n != 1 {
+		t.Fatalf("one route reads at a cut: %d %v", n, err)
+	}
+	if got := shadowed(routes["GET /at"]); !slices.Equal(got, []string{"issues", "projects"}) || slices.Contains(asked, "asks") {
+		t.Errorf("a route at a cut must hold the shadow's reads of its sites, the layers' among them, and none of a conflict's: %q, read %q", got, asked)
+	}
+	if got := shadowed(routes["GET /present"]); len(got) != 0 {
+		t.Errorf("a route at no cut must hold no shadow's reads: %q", got)
+	}
+	if got := shadowed(routes["GET /many"]); !slices.Equal(got, []string{"issues", "projects"}) || !slices.Contains(routes["GET /many"], people) {
+		t.Errorf("a route that serves others through a mux must hold each member's reads, at a cut too: %q %v", got, routes["GET /many"])
+	}
+	if _, err := cut.completeRoutes(routes, nil, map[string][]string{"GET /many": {"GET /missing"}}); err == nil || !strings.Contains(err.Error(), "GET /missing") {
+		t.Errorf("a member the census does not hold must fail naming it: %v", err)
 	} else {
-		t.Logf("must-fail control a shadow table dropped: %v", err)
+		t.Logf("must-fail control a member no route is: %v", err)
+	}
+}
+
+// TestAMuxOfRoutesIsReadByItsList holds routeMuxes to the mux a function builds of other routes'
+// layers: the field it is stored in serves the routes of the package list it ranges over, and
+// routeHandler, which mounts each route alone, builds none. As the must-fail controls, a builder
+// whose routes are no package list of names, or whose mux is stored in no field, fails naming it.
+func TestAMuxOfRoutesIsReadByItsList(t *testing.T) {
+	const src = `package p
+
+type apiRoute struct{ Method, Pattern string }
+
+type mux struct{ handlers map[string]func() }
+
+func (m *mux) Handle(name string, h func()) { m.handlers[name] = h }
+
+type server struct {
+	reads *mux
+	count int
+}
+
+var readRoutes = []string{"GET /api/v1/a", "GET /api/v1/b"}
+
+func (s *server) routeLayers(route apiRoute) func() { return func() {} }
+
+func (s *server) routeHandler(route apiRoute) func() { return s.routeLayers(route) }
+
+func readsMux(s *server, byName map[string]apiRoute) *mux {
+	m := &mux{handlers: map[string]func(){}}
+	for _, name := range readRoutes {
+		m.Handle(name, s.routeLayers(byName[name]))
+	}
+	return m
+}
+
+func (s *server) register(byName map[string]apiRoute) { s.reads = readsMux(s, byName) }
+`
+	got, err := routeMuxes(routePackage(t, src))
+	var fields []string
+	for field, names := range got {
+		fields = append(fields, field.Name()+" "+strings.Join(names, ","))
+	}
+	if want := []string{"reads GET /api/v1/a,GET /api/v1/b"}; err != nil || !slices.Equal(fields, want) {
+		t.Errorf("the field a mux of other routes is stored in must serve the routes of its list: %v %q, want %q", err, fields, want)
+	}
+	for what, changed := range map[string]string{
+		"routes no package list names": strings.Replace(src, "range readRoutes", "range names()", 1) + "\nfunc names() []string { return readRoutes }\n",
+		"a mux stored in no field":     strings.Replace(src, "s.reads = readsMux(s, byName)", "_ = readsMux(s, byName)", 1),
+	} {
+		if _, err := routeMuxes(routePackage(t, changed)); err == nil || !strings.Contains(err.Error(), "readsMux") {
+			t.Errorf("%s must fail naming its builder: %v", what, err)
+		} else {
+			t.Logf("must-fail control %s: %v", what, err)
+		}
+	}
+}
+
+// TestTheMigrationRunnersTableIsReadFromItsCreate holds migrationVersionsTable to the store's own
+// declaration of the table its runner records migrations in: its name, and the columns its create
+// statement names. As the must-fail control, a store whose create statement the census cannot
+// find fails naming the table.
+func TestTheMigrationRunnersTableIsReadFromItsCreate(t *testing.T) {
+	const src = `package store
+
+const versionTable = "schema_migrations"
+
+var identity = "name text"
+
+func create() string {
+	return ` + "`" + `
+		create table if not exists schema_migrations (
+			version bigint primary key,
+			applied_at timestamptz not null default now(),
+			` + "`" + ` + identity + ` + "`" + `
+		)` + "`" + `
+}
+`
+	store := func(src string) []*packages.Package {
+		p := routePackage(t, src)
+		p.PkgPath = modulePath + "/internal/dispatch/store"
+		return []*packages.Package{p}
+	}
+	name, columns, err := migrationVersionsTable(store(src))
+	if err != nil || name != "schema_migrations" || !maps.Equal(columns, map[string]bool{"version": true, "applied_at": true}) {
+		t.Errorf("the runner's table must be read from its create statement: %q %v %v", name, columns, err)
+	}
+	if _, _, err := migrationVersionsTable(store(strings.Replace(src, "create table if not exists", "create table", 1))); err == nil || !strings.Contains(err.Error(), "schema_migrations") {
+		t.Errorf("a store whose create statement the census cannot find must fail naming its table: %v", err)
+	} else {
+		t.Logf("must-fail control no create statement: %v", err)
 	}
 }
