@@ -26,10 +26,6 @@ go_test(
         "resolve_test.go",
         "tsbridge_test.go",
     ],
-    # TestTypeScriptPinIsTheRootLockfiles reads the root lockfile's typescript entry.
-    data = [
-        "//:bun.lock",  # keep
-    ],
     deadline = 900,  # keep
     embed = [":tsbridge"],
     # Its tests start a bridge in Bun, which installs the bridge's TypeScript with

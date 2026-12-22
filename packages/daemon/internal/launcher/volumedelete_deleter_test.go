@@ -176,7 +176,7 @@ func TestARemovalOfADirectoryStillBeingWrittenInEnds(t *testing.T) {
 	var removal error
 	for try := 1; try <= filledTries && removal == nil; try++ {
 		mkdirFixture(t, filling)
-		removal = removeWhileFilling(t, held, filling)
+		removal = removeWhileFilling(t, held, filling, nil)
 	}
 	if !errors.Is(removal, errStillFilling) {
 		t.Fatalf("the removal answered %v, want %v for the directory still being written in", removal, errStillFilling)
@@ -407,7 +407,7 @@ func TestARemovalOfADirectoryStillBeingWrittenInNamesTheErrorItMet(t *testing.T)
 	filling := filepath.Join(dir, "entry", "filling")
 	lockedDirHolding(t, filepath.Join(filling, "locked"), "kept")
 
-	removal := removeWhileFilling(t, held, filling)
+	removal := removeWhileFilling(t, held, filling, nil)
 	if !errors.Is(removal, syscall.EACCES) {
 		t.Fatalf("the removal answered %v, want the %v its unremovable name failed with", removal, syscall.EACCES)
 	}
@@ -445,14 +445,25 @@ func TestARemovalNamesASiblingsErrorBeforeASubdirectoryStillFilling(t *testing.T
 			}
 			defer held.Close()
 			entry := filepath.Join(dir, "entry")
+			filling := filepath.Join(entry, "filling")
+			mkdirFixture(t, filling)
 			locked := filepath.Join(entry, "locked")
-			filling := stageListedPair(t, entry, locked, order.fillingFirst)
 			lockedDirHolding(t, locked, "kept")
-			if listed := listedNames(t, entry); (listed[0] == filepath.Base(filling)) != order.fillingFirst {
-				t.Fatalf("%s lists %q, which is not the order %q stages", entry, listed, order.name)
+			var staged bool
+			removal := removeWhileFilling(t, held, filling, func(names []string) {
+				// Leave all other listings alone, including those of the two siblings.
+				if len(names) != 2 || !(names[0] == "filling" && names[1] == "locked" ||
+					names[0] == "locked" && names[1] == "filling") {
+					return
+				}
+				if (names[0] == "filling") != order.fillingFirst {
+					names[0], names[1] = names[1], names[0]
+				}
+				staged = true
+			})
+			if !staged {
+				t.Fatal("the removal did not list both siblings together")
 			}
-
-			removal := removeWhileFilling(t, held, filling)
 			if !errors.Is(removal, syscall.EACCES) {
 				t.Fatalf("the removal answered %v, want the %v its sibling's unremovable name failed with", removal, syscall.EACCES)
 			}
@@ -461,51 +472,6 @@ func TestARemovalNamesASiblingsErrorBeforeASubdirectoryStillFilling(t *testing.T
 			}
 		})
 	}
-}
-
-// stageListedPair makes locked and a subdirectory of a fresh name in entry, and answers that
-// subdirectory once entry's getdents lists it where fillingFirst says: before locked, or after
-// it, which is the order removeEntryAt reads them in. A directory lists its names in its
-// filesystem's own order — the order they were made in on some, an order of the names on
-// others, as this pod's /legion, a 9p mount, does (measured in an issue pod of this deployment
-// on 2026-11-15: `mkdir zz locked filling-9 aa` and then `ls -f` listed `filling-9 zz aa
-// locked`) — so the pair is made again under a fresh name, each time in the other order of
-// making, until the entry lists it as the case asks, 64 times at most.
-func stageListedPair(t *testing.T, entry, locked string, fillingFirst bool) string {
-	t.Helper()
-	for try := range 64 {
-		candidate := filepath.Join(entry, fmt.Sprintf("filling-%d", try))
-		made := []string{candidate, locked}
-		if try%2 == 1 {
-			made = []string{locked, candidate}
-		}
-		for _, dir := range made {
-			mkdirFixture(t, dir)
-		}
-		if listed := listedNames(t, entry); (listed[0] == filepath.Base(candidate)) == fillingFirst {
-			return candidate
-		}
-		if err := os.RemoveAll(entry); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Fatalf("no pair of names made %s list its filling subdirectory where the case needs it (first: %t), so the case would stage nothing", entry, fillingFirst)
-	return ""
-}
-
-// listedNames is the names of dir in the order its getdents lists them.
-func listedNames(t *testing.T, dir string) []string {
-	t.Helper()
-	f, err := os.Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	names, err := f.Readdirnames(-1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return names
 }
 
 // fillingLead is how many names removeWhileFilling's writer may keep ahead of the removal: it makes
@@ -537,7 +503,7 @@ const fillingLead = 4096
 // before the binary's alarm. The removal works on a descriptor of its own, a duplicate of held's
 // that it closes when it answers, so a removal still running after the case has closed held
 // reaches no descriptor the number is reused for.
-func removeWhileFilling(t *testing.T, held *os.File, filling string) error {
+func removeWhileFilling(t *testing.T, held *os.File, filling string, orderNames func([]string)) error {
 	t.Helper()
 	tokens := make(chan struct{}, fillingLead)
 	for range fillingLead {
@@ -600,7 +566,8 @@ func removeWhileFilling(t *testing.T, held *os.File, filling string) error {
 	own := os.NewFile(uintptr(fd), held.Name())
 	answered := make(chan error, 1)
 	go func() {
-		removal := removeEntryAt(own, "entry", make([]byte, volumeRemovalNamesBytes))
+		r := treeRemoval{names: make([]byte, volumeRemovalNamesBytes), orderNames: orderNames}
+		removal := r.remove(int(own.Fd()), "entry")
 		_ = own.Close()
 		answered <- removal
 	}()
@@ -643,9 +610,8 @@ func isFillingName(name string) bool {
 // failed and how deep that name lay, and nothing of the path between: the error is the deleter's
 // one line of answer and the sweep's one line of log (trimmer.remove), so its size must be one
 // this package chose rather than one the roles' tree happened to have. The tree is a chain 1000
-// directories deep of 100-byte names, the last made 0500 and holding a file, whose unlink fails
-// with EACCES. The negative control is under renaming the error to its whole path on the way
-// back up, which answered an error as long as the path of more than 100 KB.
+// directories deep, the last made 0500 and holding a file, whose unlink fails with EACCES. The
+// negative control is reporting the full path instead of the entry, name and depth.
 func TestARemovalThatFailsDeepInATreeAnswersABoundedError(t *testing.T) {
 	t.Parallel()
 	if os.Geteuid() == 0 {
@@ -653,7 +619,9 @@ func TestARemovalThatFailsDeepInATreeAnswersABoundedError(t *testing.T) {
 	}
 	const depth = 1000
 	const errorBytes = 512
-	name := strings.Repeat("d", 100)
+	// The full path exceeds both errorBytes and PATH_MAX, but fits under native AppArmor's
+	// roughly 8 KiB pathname limit, which applies even to descriptor-relative calls.
+	const name = "deep"
 	held, err := os.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
