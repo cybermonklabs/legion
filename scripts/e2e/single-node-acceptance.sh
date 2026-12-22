@@ -66,6 +66,11 @@ dispatch_pid=
 listener_pid=
 daemon_keeper_pid=
 relay_pid=
+webhook_answer_pid=
+port_webhook_answer=
+# The daemon's Dispatch: the scratch Dispatch itself, or for a taken-merge run the stand-in in
+# front of it (start_webhook_answer).
+daemon_dispatch_url=
 port_daemon=
 port_listener=
 port_dispatch=
@@ -163,6 +168,7 @@ cleanup() {
   rm -rf "$work/model-gateway-key"
   remove_run_github
   stop_pid "$relay_pid"
+  stop_pid "$webhook_answer_pid"
   stop_pid "$daemon_pid"
   stop_pid "$dispatch_pid"
   stop_pid "$listener_pid"
@@ -261,6 +267,20 @@ start_dispatch() {
   dispatch_base="http://127.0.0.1:$port_dispatch"
 }
 
+# start_webhook_answer puts lib/webhook-app-answer.ts between the daemon and the scratch Dispatch,
+# for a taken-merge run: the daemon reads the pull request the person links only once Dispatch
+# answers that its webhook App is installed on the repository, which a Dispatch with no App key
+# cannot (503 GITHUB_APP_UNCONFIGURED, a failed read the daemon makes again without end). The relay
+# delivers the repository's events in that App's place here. Every other request passes to Dispatch.
+start_webhook_answer() {
+  start_process webhook_answer bun "$root/scripts/e2e/lib/webhook-app-answer.ts" --dispatch "$dispatch_base" \
+    --repo "$repo" --port-file "$work/webhook_answer.port" --log "$evidence/webhook-app-answer.jsonl"
+  await_port_file webhook_answer "$work/webhook_answer.port" port_webhook_answer
+  await_start webhook_answer "$webhook_answer_pid" 30 "the webhook App answer in front of Dispatch" \
+    curl -fsS "http://127.0.0.1:$port_webhook_answer/api/v1/github/app-installation/$repo"
+  daemon_dispatch_url="http://127.0.0.1:$port_webhook_answer"
+}
+
 # Both role Apps take their installation tokens from the secrets broker's github-app secrets, as a
 # deployed daemon's token_command does (docs/deployment.md), with no key on the box. The review App
 # is another App than the implement App, since GitHub refuses an App's approval of a pull request
@@ -289,7 +309,7 @@ envoy_url: http://127.0.0.1:$port_listener
 envoy_token_file: $work/envoy-token
 nats_urls:
   - nats://$nats_host:$port_nats
-dispatch_url: http://127.0.0.1:$port_dispatch
+dispatch_url: ${daemon_dispatch_url:-http://127.0.0.1:$port_dispatch}
 dispatch_token_broker: true
 dispatch_token_file: $work/dispatch-token
 projects:
@@ -719,7 +739,7 @@ for package in pi-envoy pi-legion; do
 done
 case $scenario in
   counter-control) instructions_for_control ;;
-  taken-merge) instructions_for_taken_merge ;;
+  taken-merge) instructions_for_taken_merge; start_webhook_answer ;;
   *) instructions_for_work ;;
 esac
 start_daemon
