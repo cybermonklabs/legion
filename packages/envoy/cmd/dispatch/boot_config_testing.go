@@ -132,9 +132,10 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	boot.PoolBudget = budget
 	if dir := strings.TrimSpace(env.get("DISPATCH_TEST_RANK_CUTOVER_HOLD")); dir != "" {
 		if !boot.TestHooksEnabled {
-			return bootConfig{}, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_RANK_CUTOVER_HOLD")
+			problems.invalid("DISPATCH_TEST_RANK_CUTOVER_HOLD", fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_RANK_CUTOVER_HOLD"))
+		} else {
+			boot.RankCutoverHold = dir
 		}
-		boot.RankCutoverHold = dir
 	}
 	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_GOING_FROZEN_SEARCH")); raw != "" {
 		if !boot.TestHooksEnabled {
