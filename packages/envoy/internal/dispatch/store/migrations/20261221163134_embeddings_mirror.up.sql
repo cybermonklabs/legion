@@ -66,24 +66,24 @@ set local lock_timeout = '500ms';
 
 create function mirror_window_owner(p_key text) returns uuid language sql immutable as $$
   select case
-    when split_part(p_key, '#', 1) ~ '^(message|comment)/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-      then split_part(split_part(p_key, '#', 1), '/', 2)::uuid
+    when pg_catalog.split_part(p_key, '#', 1) ~ '^(message|comment)/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      then pg_catalog.split_part(pg_catalog.split_part(p_key, '#', 1), '/', 2)::uuid
   end
 $$;
 
 create function mirror_window_twin(p_key text, p_side text) returns text language sql immutable as $$
-  select regexp_replace(p_key, '^(message|comment)/', p_side || '/')
+  select pg_catalog.regexp_replace(p_key, '^(message|comment)/', p_side || '/')
 $$;
 
 create function embeddings_mirror() returns trigger language plpgsql as $$
 declare
   v_saved text;
-  r embeddings%rowtype;
+  r public.embeddings%rowtype;
   v_owner uuid;
   v_kind text;
   v_side text;
 begin
-  if current_setting('dispatch.mirroring', true) = 'on' then
+  if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
     return null;
   end if;
   if tg_op = 'DELETE' then
@@ -100,45 +100,51 @@ begin
   else
     return null;
   end if;
+  -- The vector is compared apart, by public's = and a test of its nulls: a row comparison over it
+  -- finds the vector's = through the search_path, which a data-only restore leaves empty.
   if tg_op = 'UPDATE'
-     and (old.text_snapshot, old.content_hash, old.covers, old.embedding, old.model, old.embedded_hash, old.embedded_at,
+     and (old.text_snapshot, old.content_hash, old.covers, old.model, old.embedded_hash, old.embedded_at,
           old.dead, old.dead_model, old.created_at)
          is not distinct from
-         (new.text_snapshot, new.content_hash, new.covers, new.embedding, new.model, new.embedded_hash, new.embedded_at,
-          new.dead, new.dead_model, new.created_at) then
+         (new.text_snapshot, new.content_hash, new.covers, new.model, new.embedded_hash, new.embedded_at,
+          new.dead, new.dead_model, new.created_at)
+     and (old.embedding is null) = (new.embedding is null)
+     and (old.embedding is null or old.embedding operator(public.=) new.embedding) then
     return null;
   end if;
-  if r.kind = 'message_block' and not mirror_armed() then
+  if r.kind = 'message_block' and not public.mirror_armed() then
     return null;
   end if;
-  v_owner := mirror_window_owner(r.id);
+  v_owner := public.mirror_window_owner(r.id);
   if v_owner is null
-     or not exists (select from comments where id = v_owner and moved)
-     or not exists (select from messages where id = v_owner) then
+     or not exists (select from public.comments where id = v_owner and moved)
+     or not exists (select from public.messages where id = v_owner) then
     return null;
   end if;
-  v_saved := mirror_enter();
+  v_saved := public.mirror_enter();
   if tg_op = 'DELETE' then
-    delete from embeddings where kind = v_kind and id = mirror_window_twin(r.id, v_side);
+    delete from public.embeddings where kind = v_kind and id = public.mirror_window_twin(r.id, v_side);
   else
-    insert into embeddings as e (kind, id, text_snapshot, content_hash, covers, embedding, model, embedded_hash, embedded_at,
-                                 dead, dead_model, created_at)
-    values (v_kind, mirror_window_twin(r.id, v_side), r.text_snapshot, r.content_hash,
-            (select array_agg(mirror_window_twin(c.e, v_side) order by c.o) from unnest(r.covers) with ordinality as c(e, o)),
+    insert into public.embeddings as e (kind, id, text_snapshot, content_hash, covers, embedding, model, embedded_hash, embedded_at,
+                                        dead, dead_model, created_at)
+    values (v_kind, public.mirror_window_twin(r.id, v_side), r.text_snapshot, r.content_hash,
+            (select pg_catalog.array_agg(public.mirror_window_twin(c.e, v_side) order by c.o)
+             from pg_catalog.unnest(r.covers) with ordinality as c(e, o)),
             r.embedding, r.model, r.embedded_hash, r.embedded_at, r.dead, r.dead_model, r.created_at)
     on conflict (kind, id) do update set
       text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash, covers = excluded.covers,
       embedding = excluded.embedding, model = excluded.model, embedded_hash = excluded.embedded_hash,
       embedded_at = excluded.embedded_at, dead = excluded.dead, dead_model = excluded.dead_model,
       created_at = excluded.created_at, project_key = excluded.project_key
-    where (e.text_snapshot, e.content_hash, e.covers, e.embedding, e.model, e.embedded_hash, e.embedded_at, e.dead,
-           e.dead_model, e.created_at, e.project_key)
+    where (e.text_snapshot, e.content_hash, e.covers, e.model, e.embedded_hash, e.embedded_at, e.dead, e.dead_model,
+           e.created_at, e.project_key)
           is distinct from
-          (excluded.text_snapshot, excluded.content_hash, excluded.covers, excluded.embedding, excluded.model,
-           excluded.embedded_hash, excluded.embedded_at, excluded.dead, excluded.dead_model, excluded.created_at,
-           excluded.project_key);
+          (excluded.text_snapshot, excluded.content_hash, excluded.covers, excluded.model, excluded.embedded_hash,
+           excluded.embedded_at, excluded.dead, excluded.dead_model, excluded.created_at, excluded.project_key)
+       or (e.embedding is null) <> (excluded.embedding is null)
+       or not (e.embedding operator(public.=) excluded.embedding);
   end if;
-  perform mirror_leave(v_saved);
+  perform public.mirror_leave(v_saved);
   return null;
 end;
 $$;
@@ -153,10 +159,10 @@ begin
   if tg_op = 'UPDATE' and new.kind = 'message_block'
      and new.next_attempt_at is distinct from old.next_attempt_at
      and new.next_attempt_at <> '9999-12-31 00:00:00+00' then
-    v_saved := mirror_enter();
-    update embeddings set next_attempt_at = new.next_attempt_at
-    where kind = 'comment_block' and id = mirror_window_twin(new.id, 'comment') and next_attempt_at < new.next_attempt_at;
-    perform mirror_leave(v_saved);
+    v_saved := public.mirror_enter();
+    update public.embeddings set next_attempt_at = new.next_attempt_at
+    where kind = 'comment_block' and id = public.mirror_window_twin(new.id, 'comment') and next_attempt_at < new.next_attempt_at;
+    perform public.mirror_leave(v_saved);
   end if;
   new.next_attempt_at := '9999-12-31 00:00:00+00';
   return new;
@@ -165,8 +171,8 @@ $$;
 
 create function embeddings_owner_key() returns trigger language plpgsql as $$
 declare
-  r embeddings%rowtype;
-  t embeddings%rowtype;
+  r public.embeddings%rowtype;
+  t public.embeddings%rowtype;
   v_owner uuid;
 begin
   if tg_op = 'DELETE' then
@@ -174,18 +180,18 @@ begin
   else
     r := new;
   end if;
-  if current_setting('dispatch.mirroring', true) = 'on' or (r.kind = 'comment_block' and not r.moved) then
+  if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' or (r.kind = 'comment_block' and not r.moved) then
     return r;
   end if;
-  v_owner := mirror_window_owner(r.id);
+  v_owner := public.mirror_window_owner(r.id);
   if v_owner is null then
     return r;
   end if;
-  perform pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:message_block/message/' || v_owner::text, 0));
+  perform pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended('meaning_vectors:message_block/message/' || v_owner::text, 0));
   if tg_op = 'INSERT' or (tg_op = 'UPDATE' and new.content_hash is distinct from old.content_hash) then
-    select * into t from embeddings
+    select * into t from public.embeddings
     where kind = case r.kind when 'message_block' then 'comment_block' else 'message_block' end
-      and id = mirror_window_twin(r.id, case r.kind when 'message_block' then 'comment' else 'message' end);
+      and id = public.mirror_window_twin(r.id, case r.kind when 'message_block' then 'comment' else 'message' end);
     if found and t.embedding is not null and t.embedded_hash = new.content_hash then
       new.embedding := t.embedding;
       new.embedded_hash := t.embedded_hash;

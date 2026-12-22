@@ -20,18 +20,18 @@ create function word_questions_mirror() returns trigger language plpgsql as $$
 declare
   v_saved text;
 begin
-  if current_setting('dispatch.mirroring', true) = 'on' then
+  if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
     return null;
   end if;
-  v_saved := mirror_enter();
+  v_saved := public.mirror_enter();
   if tg_op <> 'INSERT' and (old.answers like 'message:%' or old.answers like 'comment:%')
      and (tg_op = 'DELETE' or (old.text_key, old.answers) is distinct from (new.text_key, new.answers)) then
-    perform mirror_word_question(old.text_key, old.answers);
+    perform public.mirror_word_question(old.text_key, old.answers);
   end if;
   if tg_op <> 'DELETE' and (new.answers like 'message:%' or new.answers like 'comment:%') then
-    perform mirror_word_question(new.text_key, new.answers);
+    perform public.mirror_word_question(new.text_key, new.answers);
   end if;
-  perform mirror_leave(v_saved);
+  perform public.mirror_leave(v_saved);
   return null;
 end;
 $$;

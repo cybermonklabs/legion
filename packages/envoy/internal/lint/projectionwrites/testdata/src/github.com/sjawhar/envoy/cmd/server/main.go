@@ -19,6 +19,7 @@ func write() {
 	graphstore.Write()
 	_ = "delete from document_blocks where id = $1" // allowed: the function that writes the store
 	insertBlock()
+	insertQualified()
 	func() { insertLink() }()
 	listedComments()
 	unlistedComments()
@@ -40,7 +41,12 @@ func listedComments() {
 
 // unlistedComments writes a comments row beside the store write, and the census does not name it.
 func unlistedComments() {
-	_ = "delete from comments where id = $1" // want `^projectionwrites: cmd/server/main\.go#main\.unlistedComments makes, unmakes or sets a projected column of a comments row \(delete from comments at line 43\), and it is none of the 3 writers of comments the rule names`
+	_ = "delete from comments where id = $1" // want `^projectionwrites: cmd/server/main\.go#main\.unlistedComments makes, unmakes or sets a projected column of a comments row \(delete from comments at line 44\), and it is none of the 3 writers of comments the rule names`
+}
+
+// insertQualified writes a projected table named with its schema, as a trigger function names it.
+func insertQualified() {
+	_ = "insert into public.block_refs (from_node) values ($1)" // allowed: a write a store write reaches, its table qualified
 }
 
 // pinAnchors is a site of RuntimeTableSites whose update sets the anchor's block_id key alone.
@@ -52,6 +58,7 @@ func pinAnchors(table string) {
 func uncovered(id string) {
 	_ = "insert into document_blocks (node_id) values ($1)"             // want `^projectionwrites: insert into document_blocks inside main\.uncovered, which no store write reaches: a row of a projected table is made, unmade or given a column a tuple projects only beside the store write that states it\. Where a caller in a package above covers it, name it in projectionwrites\.CoveredAbove, as \{Writer: cmd/server/main\.go#main\.uncovered, Caller: <the covering caller>\}$`
 	_ = "delete from block_refs where id = $1"                          // want `^projectionwrites: delete from block_refs inside main\.uncovered, which no store write reaches`
+	_ = "delete from public.document_blocks where id = $1"              // want `^projectionwrites: delete from document_blocks inside main\.uncovered, which no store write reaches`
 	_ = "update document_blocks set parent_block_id = $1 where id = $2" // want `^projectionwrites: update document_blocks setting parent_block_id \(the block's part_of tuple\) inside main\.uncovered, which no store write reaches`
 	_ = "update document_blocks as d where d.id = $1"                   // want `^projectionwrites: update document_blocks, whose assignments the rule cannot read inside main\.uncovered, which no store write reaches`
 	_ = "update document_blocks set f(x) = 1 where id = $1"             // want `^projectionwrites: update document_blocks setting "f\(x\) = 1", which the rule cannot read inside main\.uncovered, which no store write reaches`
@@ -99,6 +106,7 @@ func formatted(id, table string, width, batch int) {
 	_ = fmt.Sprintf("update %[0]s set block_id = $1 where id = $2", table)               // want `^projectionwrites: update no argument: fmt refuses the verb's index inside main\.formatted: the statement's table is built at run time`
 	_ = fmt.Sprintf("update %[-1]s set block_id = $1 where id = $2", table)              // want `^projectionwrites: update no argument: fmt refuses the verb's index inside main\.formatted: the statement's table is built at run time`
 	_ = fmt.Sprintf("update %[9]s set block_id = $1 where id = $2", table)               // want `^projectionwrites: update no argument: fmt refuses the verb's index inside main\.formatted: the statement's table is built at run time`
+	_ = fmt.Sprintf("delete from public.%s where id = $1", table)                        // want `^projectionwrites: delete from table inside main\.formatted: the statement's table is built at run time`
 	_ = fmt.Sprintf("/* %s */ update %s set block_id = $1 where id = $2", id)            // want `^projectionwrites: update an argument the call does not pass inside main\.formatted: the statement's table is built at run time`
 }
 

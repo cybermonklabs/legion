@@ -28,7 +28,7 @@ begin
     return new;
   end if;
   if exists (
-    select from comments c
+    select from public.comments c
      where c.id = new.id::uuid and c.issue_key is null and c.artifact_id is null
   ) then
     return null;

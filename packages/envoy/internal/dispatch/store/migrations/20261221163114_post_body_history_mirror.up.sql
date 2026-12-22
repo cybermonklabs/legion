@@ -22,25 +22,25 @@ create function post_body_history_mirror() returns trigger language plpgsql as $
 declare
   v_saved text;
 begin
-  if current_setting('dispatch.mirroring', true) = 'on' then
+  if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
     return null;
   end if;
-  v_saved := mirror_enter();
+  v_saved := public.mirror_enter();
   if tg_op <> 'INSERT' then
     if old.message_id is not null then
-      perform mirror_message_history_to_comment(old.message_id, old.edited_at, old.edited_by);
+      perform public.mirror_message_history_to_comment(old.message_id, old.edited_at, old.edited_by);
     else
-      perform mirror_comment_history_to_message(old.comment_id, old.edited_at, old.edited_by);
+      perform public.mirror_comment_history_to_message(old.comment_id, old.edited_at, old.edited_by);
     end if;
   end if;
   if tg_op <> 'DELETE' then
     if new.message_id is not null then
-      perform mirror_message_history_to_comment(new.message_id, new.edited_at, new.edited_by);
+      perform public.mirror_message_history_to_comment(new.message_id, new.edited_at, new.edited_by);
     else
-      perform mirror_comment_history_to_message(new.comment_id, new.edited_at, new.edited_by);
+      perform public.mirror_comment_history_to_message(new.comment_id, new.edited_at, new.edited_by);
     end if;
   end if;
-  perform mirror_leave(v_saved);
+  perform public.mirror_leave(v_saved);
   return null;
 end;
 $$;

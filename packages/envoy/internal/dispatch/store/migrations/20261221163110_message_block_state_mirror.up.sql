@@ -24,19 +24,19 @@ create function message_block_state_mirror() returns trigger language plpgsql as
 declare
   v_saved text;
 begin
-  if current_setting('dispatch.mirroring', true) = 'on' then
+  if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
     return null;
   end if;
-  v_saved := mirror_enter();
+  v_saved := public.mirror_enter();
   if tg_op = 'DELETE' then
-    perform mirror_message_block_state_to_comment(old.message_id);
+    perform public.mirror_message_block_state_to_comment(old.message_id);
   else
-    perform mirror_message_block_state_to_comment(new.message_id);
+    perform public.mirror_message_block_state_to_comment(new.message_id);
     if tg_op = 'UPDATE' and old.message_id <> new.message_id then
-      perform mirror_message_block_state_to_comment(old.message_id);
+      perform public.mirror_message_block_state_to_comment(old.message_id);
     end if;
   end if;
-  perform mirror_leave(v_saved);
+  perform public.mirror_leave(v_saved);
   return null;
 end;
 $$;

@@ -20,20 +20,20 @@ create function kept_delivery_expiries_mirror() returns trigger language plpgsql
 declare
   v_saved text;
 begin
-  if current_setting('dispatch.mirroring', true) = 'on' then
+  if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
     return null;
   end if;
-  v_saved := mirror_enter();
+  v_saved := public.mirror_enter();
   if tg_op = 'DELETE' then
-    perform mirror_kept_expiry(old.envelope_id, old.role, old.post_kind, old.post_id);
+    perform public.mirror_kept_expiry(old.envelope_id, old.role, old.post_kind, old.post_id);
   else
-    perform mirror_kept_expiry(new.envelope_id, new.role, new.post_kind, new.post_id);
+    perform public.mirror_kept_expiry(new.envelope_id, new.role, new.post_kind, new.post_id);
     if tg_op = 'UPDATE' and (old.envelope_id, old.role, old.post_kind, old.post_id)
                          <> (new.envelope_id, new.role, new.post_kind, new.post_id) then
-      perform mirror_kept_expiry(old.envelope_id, old.role, old.post_kind, old.post_id);
+      perform public.mirror_kept_expiry(old.envelope_id, old.role, old.post_kind, old.post_id);
     end if;
   end if;
-  perform mirror_leave(v_saved);
+  perform public.mirror_leave(v_saved);
   return null;
 end;
 $$;

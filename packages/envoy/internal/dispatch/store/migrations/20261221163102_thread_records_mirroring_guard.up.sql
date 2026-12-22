@@ -25,11 +25,11 @@ set local lock_timeout = '500ms';
 
 create or replace function user_threads_comment() returns trigger language plpgsql as $$
 begin
-  perform user_threads_record(
+  perform public.user_threads_record(
     coalesce(new.ask_id, new.reply_to, new.id),
     case when new.ask_id is not null then 'ask' else 'comment' end,
     new.author->>'kind', new.author->>'id', new.created_at, new.id,
-    current_setting('dispatch.mirroring', true) is distinct from 'on',
+    pg_catalog.current_setting('dispatch.mirroring', true) is distinct from 'on',
     new.issue_key, new.artifact_id
   );
   return null;
@@ -47,12 +47,12 @@ begin
   end if;
   while v_parent is not null and v_depth < 64 loop
     v_root := v_parent;
-    select in_reply_to into v_parent from messages where id = v_root;
+    select in_reply_to into v_parent from public.messages where id = v_root;
     v_depth := v_depth + 1;
   end loop;
-  perform user_threads_record(
+  perform public.user_threads_record(
     v_root, 'message', new.author->>'kind', new.author->>'id', new.created_at, new.id,
-    current_setting('dispatch.mirroring', true) is distinct from 'on',
+    pg_catalog.current_setting('dispatch.mirroring', true) is distinct from 'on',
     new.issue_key, null
   );
   return null;
@@ -68,16 +68,16 @@ begin
   -- A root is dismissed by the person who sent it; a root's own insert can clear nothing, and a
   -- write by anyone but the session leaves the mark where it is.
   if new.in_reply_to is null or new.author->>'kind' <> 'session'
-     or current_setting('dispatch.mirroring', true) = 'on' then
+     or pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
     return null;
   end if;
   while v_parent is not null and v_depth < 64 loop
     v_root := v_parent;
-    select in_reply_to into v_parent from messages where id = v_root;
+    select in_reply_to into v_parent from public.messages where id = v_root;
     v_depth := v_depth + 1;
   end loop;
-  perform 1 from messages where id = v_root for key share;
-  delete from user_agent_thread_dismissed where message_id = v_root;
+  perform 1 from public.messages where id = v_root for key share;
+  delete from public.user_agent_thread_dismissed where message_id = v_root;
   return null;
 end;
 $$;
@@ -88,17 +88,17 @@ declare
   v_parent uuid;
   v_depth integer := 0;
 begin
-  if current_setting('dispatch.mirroring', true) = 'on' then
+  if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' then
     return null;
   end if;
-  select reply_to into v_parent from comments where id = v_root;
+  select reply_to into v_parent from public.comments where id = v_root;
   while v_parent is not null and v_depth < 64 loop
     v_root := v_parent;
-    select reply_to into v_parent from comments where id = v_root;
+    select reply_to into v_parent from public.comments where id = v_root;
     v_depth := v_depth + 1;
   end loop;
-  perform 1 from comments where id = v_root for key share;
-  delete from user_agent_comment_thread_dismissed where comment_id = v_root;
+  perform 1 from public.comments where id = v_root for key share;
+  delete from public.user_agent_comment_thread_dismissed where comment_id = v_root;
   return null;
 end;
 $$;

@@ -21,7 +21,7 @@ declare
   v_saved text;
   v_old jsonb := '[]';
 begin
-  if current_setting('dispatch.mirroring', true) = 'on' or tg_op = 'DELETE' then
+  if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' or tg_op = 'DELETE' then
     return null;
   end if;
   if tg_op = 'UPDATE' then
@@ -33,9 +33,9 @@ begin
   if not (new.dismissed::text like '%pinned_items:%' or v_old::text like '%pinned_items:%') then
     return null;
   end if;
-  v_saved := mirror_enter();
-  perform mirror_issue_pins(new.login, new.issue_key, v_old, new.dismissed);
-  perform mirror_leave(v_saved);
+  v_saved := public.mirror_enter();
+  perform public.mirror_issue_pins(new.login, new.issue_key, v_old, new.dismissed);
+  perform public.mirror_leave(v_saved);
   return null;
 end;
 $$;

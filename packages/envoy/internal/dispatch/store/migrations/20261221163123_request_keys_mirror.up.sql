@@ -21,13 +21,13 @@ create function request_keys_mirror() returns trigger language plpgsql as $$
 declare
   v_saved text;
 begin
-  if current_setting('dispatch.mirroring', true) = 'on' or tg_op = 'DELETE'
+  if pg_catalog.current_setting('dispatch.mirroring', true) = 'on' or tg_op = 'DELETE'
      or not coalesce(new.recovery ? 'message_id', false) then
     return null;
   end if;
-  v_saved := mirror_enter();
-  perform mirror_request_key(new.login, new.idempotency_key);
-  perform mirror_leave(v_saved);
+  v_saved := public.mirror_enter();
+  perform public.mirror_request_key(new.login, new.idempotency_key);
+  perform public.mirror_leave(v_saved);
   return null;
 end;
 $$;

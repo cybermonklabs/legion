@@ -249,6 +249,7 @@ go_test(
         "moved_posts_mirror_blocks_test.go",
         "moved_posts_mirror_test.go",
         "moved_posts_mirror_triggers_test.go",
+        "moved_posts_search_path_test.go",
         "moved_posts_test.go",
         "moved_windows_parked_test.go",
         "node_facts_migration_test.go",

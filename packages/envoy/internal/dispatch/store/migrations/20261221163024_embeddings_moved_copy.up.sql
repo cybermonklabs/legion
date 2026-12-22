@@ -41,12 +41,12 @@ declare
   v_holds boolean;
 begin
   if tg_op = 'TRUNCATE' then
-    truncate moved_comment_vectors;
+    truncate public.moved_comment_vectors;
     return null;
   end if;
   if tg_op = 'DELETE' then
     if old.project_key is not null then
-      delete from moved_comment_vectors where project_key = old.project_key and id = old.id;
+      delete from public.moved_comment_vectors where project_key = old.project_key and id = old.id;
     end if;
     return null;
   end if;
@@ -54,12 +54,12 @@ begin
     and new.model is not null and new.project_key is not null;
   if tg_op = 'UPDATE' and old.project_key is not null
      and (not v_holds or old.project_key <> new.project_key or old.id <> new.id) then
-    delete from moved_comment_vectors where project_key = old.project_key and id = old.id;
+    delete from public.moved_comment_vectors where project_key = old.project_key and id = old.id;
   end if;
   if v_holds then
-    insert into moved_comment_vectors (project_key, id, comment_id, covers, model, embedded_at,
-                                       embedded_hash, content_hash, embedding)
-    values (new.project_key, new.id, split_part(split_part(new.id, '#', 1), '/', 2)::uuid, new.covers,
+    insert into public.moved_comment_vectors (project_key, id, comment_id, covers, model, embedded_at,
+                                              embedded_hash, content_hash, embedding)
+    values (new.project_key, new.id, pg_catalog.split_part(pg_catalog.split_part(new.id, '#', 1), '/', 2)::uuid, new.covers,
             new.model, new.embedded_at, new.embedded_hash, new.content_hash, new.embedding)
     on conflict (project_key, id) do update
       set comment_id = excluded.comment_id,

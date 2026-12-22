@@ -41,9 +41,9 @@ begin
     end if;
   end if;
   if tg_op = 'DELETE' then
-    insert into search_items_queue (kind, item_id) values (tg_argv[0], old.id::text);
+    insert into public.search_items_queue (kind, item_id) values (tg_argv[0], old.id::text);
   else
-    insert into search_items_queue (kind, item_id) values (tg_argv[0], new.id::text);
+    insert into public.search_items_queue (kind, item_id) values (tg_argv[0], new.id::text);
   end if;
   return null;
 end $$;
