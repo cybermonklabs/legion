@@ -654,37 +654,50 @@ func TestARenewalSettlesCallsOfARemovedExecutor(t *testing.T) {
 	}
 }
 
+type failOpenReconcile struct {
+	executor.Commander
+	reads     *incarnationReads
+	attempts  atomic.Int32
+	renewedAt [3]atomic.Int32
+}
+
+func (c *failOpenReconcile) Reconcile(ctx context.Context, req executor.Reconcile) (executor.Reconciliation, error) {
+	// Resume also fences the workspace executor with an empty call list, even after
+	// the original call settled. That command is not a retry of the call.
+	if len(req.Calls) > 0 {
+		n := c.attempts.Add(1)
+		if n <= int32(len(c.renewedAt)) {
+			c.renewedAt[n-1].Store(c.reads.count.Load())
+		}
+		if n <= 2 {
+			return executor.Reconciliation{}, executor.ErrUnreachable
+		}
+	}
+	return c.Commander.Reconcile(ctx, req)
+}
+
 func TestAFailedReconcileIsTriedAgainAtTheNextRenewal(t *testing.T) {
 	r := newRig(t, rigOptions{})
 	reg := sessionlog.Executor{ID: r.ws.ExecutorID, URL: "http://127.0.0.1:1", Token: "token"}
-	var replacement atomic.Pointer[executor.Executor]
+	var replacement atomic.Pointer[failOpenReconcile]
 	original := r.exec
-	var attempts atomic.Int32
-	var renewedAt [3]atomic.Int32
-	_, sid, started, _ := startCallAcrossRenewals(t, r, reg, func(c *Config) {
-		reads := c.Log.(*incarnationReads)
+	_, sid, started, reads := startCallAcrossRenewals(t, r, reg, func(c *Config) {
 		c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) {
 			if next := replacement.Load(); next != nil {
-				n := attempts.Add(1)
-				if n <= int32(len(renewedAt)) {
-					renewedAt[n-1].Store(reads.count.Load())
-				}
-				if n <= 2 {
-					return nil, executor.ErrUnreachable
-				}
 				return next, nil
 			}
 			return original, nil
 		}
 	})
 	restartWithoutRecord(t, r, sid, started)
-	replacement.Store(r.exec)
+	next := &failOpenReconcile{Commander: r.exec, reads: reads}
+	replacement.Store(next)
 	registerForRenewalTest(t, r, reg)
 	waitForMayHaveRun(t, r, sid, started)
-	if n := attempts.Load(); n != 3 {
-		t.Fatalf("attempted to reconcile %d times: want two failures and a third attempt that settled the call", n)
+	if n := next.attempts.Load(); n != 3 {
+		t.Fatalf("attempted to reconcile the open call %d times: want two failures and a third attempt that settled the call", n)
 	}
-	first, second, third := renewedAt[0].Load(), renewedAt[1].Load(), renewedAt[2].Load()
+	first, second, third := next.renewedAt[0].Load(), next.renewedAt[1].Load(), next.renewedAt[2].Load()
 	if first == 0 || second != first+1 || third != second+1 {
 		t.Fatalf("attempts followed registry reads %d, %d, %d; want three consecutive renewal reads", first, second, third)
 	}
