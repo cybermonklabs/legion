@@ -12,6 +12,7 @@ go_library(
         "origins.go",
         "refs.go",
         "storable_text.go",
+        "units16.go",
     ],
     embedsrcs = ["dashboard-pages.json"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/text",
@@ -35,13 +36,17 @@ go_test(
         "refs_href_test.go",
         "refs_test.go",
         "storable_text_test.go",
+        "units16_test.go",
         "whitespace_fixture_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/go-unicode-isspace.json",  # keep
     ],
     embed = [":text"],
-    deps = ["//packages/envoy/internal/dispatch/text/fencecases"],
+    deps = [
+        "//packages/envoy/internal/dispatch/text/fencecases",
+        "//packages/envoy/internal/dispatch/text/units16cases",
+    ],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -52,15 +57,17 @@ exports_files(
         "testdata/cases/keys.json",
         "testdata/dispatch-href-references.json",
         "testdata/dispatch-text-references.json",
+        "testdata/cases/units16.json",
         "testdata/head-refs.json",
     ],
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/itemblocks:__pkg__",
+        "//packages/envoy/internal/dispatch/model:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
         "//packages/envoy/internal/dispatch/refs:__pkg__",
         "//packages/envoy/internal/dispatch/text/mentions:__pkg__",
-        "//packages/envoy/loadtest:__pkg__",
     ],
 )
 
@@ -85,4 +92,14 @@ filegroup(
     name = "reads_dispatch",
     srcs = ["testdata/head-refs.json"],
     visibility = ["//packages/dispatch:__pkg__"],
+)
+
+# The reference-form fixtures, the text/testdata of this tree's own build in the layout
+# packages/envoy/scripts/build-dispatch-build.sh gives an earlier build, which the cacheable
+# two-build targets hold (//packages/envoy/cmd/dispatch:dispatch_current_build).
+# keep
+filegroup(
+    name = "files_testdata_any",
+    srcs = glob(["testdata/*"]),
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )

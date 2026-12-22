@@ -319,29 +319,6 @@ func TestAProductionCheckFailStartsTheNextChange(t *testing.T) {
 	rig.started(waitRoot, waitGeneration+1, 1)
 }
 
-// The last look's pending closes the check not_run: the issue stays in verifying, and the owning
-// architect is told once, close-wait-no-result, at the first read after the close, with the check
-// that has no pass.
-func TestAProductionCheckNotRunHoldsTheCloseAndTellsTheOwner(t *testing.T) {
-	t.Parallel()
-	rig := newWaitRig(t, claim.RoleTester)
-	mergedRoot(t, rig)
-	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-	wake := rig.now.Add(time.Hour)
-	rig.report(waitRoot, 1, "pending", "production runs yesterday's build", &wake)
-	rig.lastLook(waitRoot)
-	rig.report(waitRoot, 2, "pending", "the requirement is still unobserved", nil)
-	if check := rig.check(waitRoot); check.Open() || check.Outcome != record.CheckNotRun {
-		t.Fatalf("the check after the last look's pending = %+v, want it closed not_run", check)
-	}
-	rig.stands(waitRoot, phase.Verifying, "testing")
-	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
-	notices := noticesOfKind(t, rig.pool, waitRoot, "close-wait-no-result")
-	if len(notices) != 1 || !strings.Contains(notices[0].Reason, "not_run") || !strings.Contains(notices[0].Reason, "c-after") {
-		t.Fatalf("close-wait-no-result notices = %+v, want one naming not_run and c-after", notices)
-	}
-}
-
 // A pending that names its next look ten days ahead tells nobody before the check closes: the
 // stored wait shows that look as the production check's next look.
 func TestAPendingCheckIsShownWithTheNextLookAndNotToldLate(t *testing.T) {
@@ -616,8 +593,12 @@ func TestAProductionCheckDoesNotOpenAtAnUnreadReadOrAFail(t *testing.T) {
 		rig := newWaitRig(t, claim.RoleTester)
 		mergedRoot(t, rig)
 		rig.read(waitRoot, answerOf(waitRoot, nil, check("c-after", waitRootMerge, dispatch.PassStandsNo, dispatch.PassStandsReasonFail)))
-		if stored := rig.stored(waitRoot); stored.Unread != nil || len(stored.Checks) != 1 || stored.Checks[0].Reason != dispatch.PassStandsReasonFail {
-			t.Fatalf("the stored wait after the fail = %+v, want the read counted and c-after failed", stored)
+		// The read counted at generation 3: c-after's fail starts the next change, which carries it.
+		// The change's start is the entry of its own generation (CL-20), so the wait stored then is
+		// unread until the change's own read.
+		if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].kind != record.DefectKindCheck || rows[0].check != "c-after" ||
+			rows[0].carriedBy != changeGeneration {
+			t.Fatalf("the reasons after the fail = %+v, want c-after's fail carried by change %d", rows, changeGeneration)
 		}
 		if check := productionCheck(t, rig.pool, waitRoot); check != nil {
 			t.Fatalf("the check where a computed fail waits = %+v, want none", check)

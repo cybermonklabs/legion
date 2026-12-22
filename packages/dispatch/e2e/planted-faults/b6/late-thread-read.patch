@@ -1,0 +1,49 @@
+diff --git a/packages/dispatch/web/src/main.tsx b/packages/dispatch/web/src/main.tsx
+--- a/packages/dispatch/web/src/main.tsx
++++ b/packages/dispatch/web/src/main.tsx
+@@ -24,6 +24,7 @@ import { observeResourceReads } from "./lib/read-observation";
+ import { loadRum, readRumConfig } from "./lib/rum";
+ import { preloadRoute, routeAt } from "./route-table";
+ import "./styles.css";
++import "./planted-late-thread-read";
+ 
+ // TanStack Query tells each query's observers in a timer of its own, so each can force a React
+ // commit; telling them in one later task lets React batch the updates (`api/notify-scheduler.ts`).
+diff --git a/packages/dispatch/web/src/planted-late-thread-read.ts b/packages/dispatch/web/src/planted-late-thread-read.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/dispatch/web/src/planted-late-thread-read.ts
+@@ -0,0 +1,33 @@
++// Planted fault (e2e/planted-faults/b6): 1 s after the page's fetches have all answered, as
++// `useDwell`'s timer waits, the Threads page reads the thread of its first row, a prefetch on a
++// page timer. The row of `issue-page-threads.e2e.ts` that loads `/threads` cold claims the load
++// reads no row's thread; only a wait that runs the page's timers sees this read.
++const realFetch = window.fetch.bind(window);
++let inFlight = 0;
++let idle: number | undefined;
++let read = false;
++const arm = () => {
++  window.clearTimeout(idle);
++  if (read || inFlight > 0) return;
++  idle = window.setTimeout(() => {
++    const row = document.querySelector("[data-thread-row]")?.getAttribute("data-thread-row");
++    if (read || inFlight > 0 || row == null) return;
++    read = true;
++    void realFetch(`/api/v1/comments/${encodeURIComponent(row)}`).catch(() => undefined);
++  }, 1_000);
++};
++const interceptFetch = (...args: Parameters<typeof fetch>) => {
++  inFlight += 1;
++  window.clearTimeout(idle);
++  const answer = realFetch(...args);
++  void answer
++    .catch(() => undefined)
++    .finally(() => {
++      inFlight -= 1;
++      arm();
++    });
++  return answer;
++};
++window.fetch = new Proxy(window.fetch, {
++  apply: (_target, _receiver, args: Parameters<typeof fetch>) => interceptFetch(...args),
++});

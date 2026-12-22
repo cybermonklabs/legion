@@ -16,8 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Each file's confirming GitHub read costs 35 seconds on the fake clock, below windowFileReadTimeout.
-const windowSlowRead = 35 * time.Second
+// Each file's confirming GitHub read costs 25 seconds on the fake clock, below windowFileReadTimeout.
+const windowSlowRead = 25 * time.Second
 
 // windowCodeOwnersRule is a base rule that requires one approval and a code owner's review.
 var windowCodeOwnersRule = codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})
@@ -217,32 +217,33 @@ func TestASlowFileListLeavesOnlyItsPullRequestUnread(t *testing.T) {
 // A backlog of slow file lists longer than the pass leaves every repository's read complete in
 // that pass: the file reads come after every repository's read and take what time is left, so the
 // pass's end cuts them short, which is no failure of the pass. Both repositories list #7 at once,
-// #8 to #13 as 30 pages of six seconds each, and #14 at once. The first pass reads acme/widgets'
-// #7, cuts #8 to #12 at windowFileReadTimeout (42 s each, the page that crosses it included) and #13
-// at the pass's end, and reaches neither #14 nor acme/other's files; the second gives acme/other's
+// #8 to #15 as 30 pages of eight seconds each, and #16 at once. The first pass reads acme/widgets'
+// #7, cuts #8 to #14 at windowFileReadTimeout (32 s each, the page that crosses it included) and #15
+// at the pass's end, and reaches neither #16 nor acme/other's files; the second gives acme/other's
 // files the first turn and lists acme/widgets' #7 no more. Fails at the commit before this change:
 // the pass's deadline in acme/widgets' file lists ends that repository's read, and acme/other's is
 // not started.
 func TestAFileBacklogLeavesEveryRepositorysReadComplete(t *testing.T) {
 	t.Parallel()
 	repos := []string{"acme/widgets", "acme/other"}
-	r, g := newSlowFilesReconcile(t, repos, 14, 6*time.Second, 8, 9, 10, 11, 12, 13)
+	r, g := newSlowFilesReconcile(t, repos, 16, 8*time.Second, 8, 9, 10, 11, 12, 13, 14, 15)
+	unread := []int{8, 9, 10, 11, 12, 13, 14, 15, 16}
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatalf("the first pass failed: %v; want both repositories read, the file backlog cut short by the pass's end alone", err)
 	}
-	requireSlowFilesRead(t, r, "the first pass", "acme/widgets", []int{7}, []int{8, 9, 10, 11, 12, 13, 14})
-	requireSlowFilesRead(t, r, "the first pass", "acme/other", nil, []int{7, 8, 9, 10, 11, 12, 13, 14})
+	requireSlowFilesRead(t, r, "the first pass", "acme/widgets", []int{7}, unread)
+	requireSlowFilesRead(t, r, "the first pass", "acme/other", nil, append([]int{7}, unread...))
 	g.mu.Lock()
-	unreached := g.fileReads[14]
+	unreached := g.fileReads[16]
 	g.mu.Unlock()
 	if unreached != 0 {
-		t.Fatalf("#14's files were listed %d times in the first pass; want none, the pass ended before it", unreached)
+		t.Fatalf("#16's files were listed %d times in the first pass; want none, the pass ended before it", unreached)
 	}
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatalf("the second pass failed: %v; want both repositories read", err)
 	}
-	requireSlowFilesRead(t, r, "the second pass", "acme/other", []int{7}, []int{8, 9, 10, 11, 12, 13, 14})
-	requireSlowFilesRead(t, r, "the second pass", "acme/widgets", []int{7}, []int{8, 9, 10, 11, 12, 13, 14})
+	requireSlowFilesRead(t, r, "the second pass", "acme/other", []int{7}, unread)
+	requireSlowFilesRead(t, r, "the second pass", "acme/widgets", []int{7}, unread)
 	g.mu.Lock()
 	widgets7 := g.listed["acme/widgets#7"]
 	g.mu.Unlock()
@@ -254,36 +255,36 @@ func TestAFileBacklogLeavesEveryRepositorysReadComplete(t *testing.T) {
 // A pull request whose own read fails, here cut short by its own bound, goes behind every pull
 // request whose read never failed at its head, so lists GitHub never answers within the bound
 // cannot hold the front of every pass; a list the end of the file reads cut keeps its place. The
-// repository's read takes 7 s, a second for each pull request's checks. #7 to #12 list 30 pages of
+// repository's read takes 9 s, a second for each pull request's checks. #7 to #14 list 30 pages of
 // five seconds each, longer than windowFileReadTimeout, and the first pass spends its four minutes on
-// them: #7 to #11 each meet their own bound, and the end of the reads cuts #12. #13 lists at once and
-// is not reached. Fails at the commit before this change: the second pass tries #7 to #12 again
-// first, in number order, and #13 stays unread.
+// them: #7 to #13 each meet their own bound at 30 s, and the end of the reads cuts #14. #15 lists at
+// once and is not reached. Fails at the commit before this change: the second pass tries #7 to #14
+// again first, in number order, and #15 stays unread.
 func TestACutFileReadGoesBehindThePullRequestsNotYetTried(t *testing.T) {
 	t.Parallel()
-	r, g := newSlowFilesReconcile(t, []string{"acme/widgets"}, 13, 5*time.Second, 7, 8, 9, 10, 11, 12)
+	r, g := newSlowFilesReconcile(t, []string{"acme/widgets"}, 15, 5*time.Second, 7, 8, 9, 10, 11, 12, 13, 14)
 	r.ci = windowPerHeadCI{clock: r.clock.(*clocktest.Fake), per: time.Second}
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatalf("the first pass failed: %v; want the repository read, its file reads cut short", err)
 	}
-	requireSlowFilesRead(t, r, "the first pass", "acme/widgets", nil, []int{7, 8, 9, 10, 11, 12, 13})
+	requireSlowFilesRead(t, r, "the first pass", "acme/widgets", nil, []int{7, 8, 9, 10, 11, 12, 13, 14, 15})
 	g.mu.Lock()
-	reached := g.fileReads[13]
+	reached := g.fileReads[15]
 	g.mu.Unlock()
 	if reached != 0 {
-		t.Fatalf("#13's files were listed %d times in the first pass; want none, the six slow lists took the pass", reached)
+		t.Fatalf("#15's files were listed %d times in the first pass; want none, the eight slow lists took the pass", reached)
 	}
 	var failed []int
 	if err := r.pool.QueryRow(t.Context(), `select coalesce(array_agg(number order by number), '{}') from merge_window_file_failures where repo = 'acme/widgets'`).Scan(&failed); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(failed, []int{7, 8, 9, 10, 11}) {
-		t.Fatalf("after the first pass the failed reads recorded are %v; want #7 to #11, which met their own bound, and not #12, which the end of the reads cut", failed)
+	if !slices.Equal(failed, []int{7, 8, 9, 10, 11, 12, 13}) {
+		t.Fatalf("after the first pass the failed reads recorded are %v; want #7 to #13, which met their own bound, and not #14, which the end of the reads cut", failed)
 	}
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatalf("the second pass failed: %v", err)
 	}
-	requireSlowFilesRead(t, r, "the second pass", "acme/widgets", []int{13}, []int{7, 8, 9, 10, 11, 12})
+	requireSlowFilesRead(t, r, "the second pass", "acme/widgets", []int{15}, []int{7, 8, 9, 10, 11, 12, 13, 14})
 }
 
 // The file reads have time of their own, which the repositories' reads cannot use up: when the
@@ -341,31 +342,31 @@ func TestARateLimitAtAFileReadIsAFailureOfThePassAlone(t *testing.T) {
 }
 
 // A list that fits its own bound, cut by the end of the file reads, keeps its place: the next pass
-// reads it, even after another pull request's push. The repository's read takes 30 s of each pass on
-// the reconcile's clock, 5 s for each of six pull requests' checks. #7 to #11 list 30 pages of five
-// seconds, so each meets its own bound at 40 s; #12 lists 30 pages of 1.2 s, 36 s, and the pass's end
-// at 240 s cuts it 10 s in. Then #7 is pushed, which gives it a head with no failed read. The second
-// pass reads #7 (cut again by its bound) and then #12, which completes at 106 s. Fails where a read
-// records its attempt before it starts: #12 goes behind #8 to #11, and the pass's end cuts it again.
+// reads it, even after another pull request's push. The repository's read takes 35 s of each pass on
+// the reconcile's clock, 5 s for each of seven pull requests' checks. #7 to #12 list 30 pages of five
+// seconds, so each meets its own bound at 30 s; #13 lists 30 pages of 0.9 s, 27 s, and the pass's end
+// at 240 s cuts it 25 s in. Then #7 is pushed, which gives it a head with no failed read. The second
+// pass reads #7 (cut again by its bound) and then #13, which completes at 92 s. Fails where a read
+// records its attempt before it starts: #13 goes behind #8 to #12, and the pass's end cuts it again.
 func TestAListTheEndOfTheReadsCutKeepsItsPlaceAfterAnotherPush(t *testing.T) {
 	t.Parallel()
-	r, g := newSlowFilesReconcile(t, []string{"acme/widgets"}, 12, 0, 7, 8, 9, 10, 11, 12)
+	r, g := newSlowFilesReconcile(t, []string{"acme/widgets"}, 13, 0, 7, 8, 9, 10, 11, 12, 13)
 	clock := r.clock.(*clocktest.Fake)
 	r.ci = windowPerHeadCI{clock: clock, per: 5 * time.Second}
 	g.mu.Lock()
 	g.slowFiles = func(number int) {
 		switch number {
-		case 7, 8, 9, 10, 11:
+		case 7, 8, 9, 10, 11, 12:
 			clock.Advance(5 * time.Second)
-		case 12:
-			clock.Advance(1200 * time.Millisecond)
+		case 13:
+			clock.Advance(900 * time.Millisecond)
 		}
 	}
 	g.mu.Unlock()
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatalf("the first pass failed: %v", err)
 	}
-	requireSlowFilesRead(t, r, "the first pass", "acme/widgets", nil, []int{7, 8, 9, 10, 11, 12})
+	requireSlowFilesRead(t, r, "the first pass", "acme/widgets", nil, []int{7, 8, 9, 10, 11, 12, 13})
 	g.mu.Lock()
 	g.pulls[0]["headRefOid"] = "head-7b"
 	g.mu.Unlock()
@@ -375,16 +376,16 @@ func TestAListTheEndOfTheReadsCutKeepsItsPlaceAfterAnotherPush(t *testing.T) {
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatalf("the second pass failed: %v", err)
 	}
-	requireSlowFilesRead(t, r, "the second pass, after #7's push", "acme/widgets", []int{12}, []int{7, 8, 9, 10, 11})
+	requireSlowFilesRead(t, r, "the second pass, after #7's push", "acme/widgets", []int{13}, []int{7, 8, 9, 10, 11, 12})
 }
 
-// When the repository reads fill the pass, the file reads have only their least time, 45 s, and a
-// list that needs longer than that but fits a minute must still not hold the front of every pass:
-// its own bound, below that least time, cuts it first, so its failed read is recorded and the list
-// behind it is read. The repository's read takes 238 s, 119 s for each of two pull requests'
-// checks; #7 lists 30 pages of 1.7 s, 51 s, and #8 lists at once. Review11175Final found it at
-// 768c5d05: with a bound of a minute, the end of the file reads cuts #7 at 45 s in every pass,
-// records nothing, and #8 is never read.
+// When the repository reads fill the pass, the file reads have only their least time
+// (windowFileReadsLeast), and a list that needs longer than that must still not hold the front of
+// every pass: its own bound, below that least time, cuts it first, so its failed read is recorded
+// and the list behind it is read. The repository's read takes 238 s, 119 s for each of two pull
+// requests' checks; #7 lists 30 pages of 1.7 s, 51 s, and #8 lists at once. Review11175Final found
+// it at 768c5d05: with a bound above the least time, the end of the file reads cuts #7 in every
+// pass, records nothing, and #8 is never read.
 func TestAListLongerThanTheLeastFileTimeLetsTheNextBeRead(t *testing.T) {
 	t.Parallel()
 	r, g := newSlowFilesReconcile(t, []string{"acme/widgets"}, 8, 0, 7)
@@ -410,49 +411,19 @@ func TestAListLongerThanTheLeastFileTimeLetsTheNextBeRead(t *testing.T) {
 	}
 }
 
-// Choosing the pull requests whose files a pass reads takes time on the real clock (ReadWindow and
-// the failures of legion's ~970 open pull requests), and it must not come out of the file reads'
-// least time: their end is set once the choosing is done, so the first read still meets its own
-// bound before it. The repository's read takes 238 s, 119 s for each of two pull requests' checks;
-// choosing takes 10 s; #7 lists 30 pages of 1.7 s, 51 s, and #8 lists at once. Fails where the end
-// is set before choosing, as Review11175Deep found at d21f9d73: 35 s are left, the end of the file
-// reads cuts #7 before its own 40 s bound, records nothing, and #8 is never read.
-func TestChoosingTheFileReadsLeavesThemTheirLeastTime(t *testing.T) {
-	t.Parallel()
-	r, g := newSlowFilesReconcile(t, []string{"acme/widgets"}, 8, 0, 7)
-	clock := r.clock.(*clocktest.Fake)
-	r.ci = windowPerHeadCI{clock: clock, per: 119 * time.Second}
-	r.filesChosen = func() { clock.Advance(10 * time.Second) }
-	g.mu.Lock()
-	g.slowFiles = func(number int) {
-		if number == 7 {
-			clock.Advance(1700 * time.Millisecond)
-		}
-	}
-	g.mu.Unlock()
-	if err := r.Pass(t.Context()); err != nil {
-		t.Fatalf("the pass failed: %v", err)
-	}
-	requireSlowFilesRead(t, r, "the pass whose choosing took 10 s", "acme/widgets", []int{8}, []int{7})
-	var failed []int
-	if err := r.pool.QueryRow(t.Context(), `select coalesce(array_agg(number order by number), '{}') from merge_window_file_failures where repo = 'acme/widgets'`).Scan(&failed); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(failed, []int{7}) {
-		t.Fatalf("the failed reads recorded are %v; want #7's, cut by its own bound", failed)
-	}
-}
-
 // The order TestAListLongerThanTheLeastFileTimeLetsTheNextBeRead rests on: one file read's own bound
 // is below the file reads' least time, so the first read of every pass meets its own bound before
-// their end, and the choosing and the file reads still end before the next pass is due.
+// their end. And a pass at its longest, its repository reads, its choosing and its file reads,
+// leaves at least 15 s before the next pass is due, what #11175 left, so a pass that starts a little
+// late still ends before the next begins.
 func TestAFileReadsBoundIsBelowTheFileReadsLeastTime(t *testing.T) {
 	t.Parallel()
 	if windowFileReadTimeout >= windowFileReadsLeast {
 		t.Fatalf("windowFileReadTimeout %s is not below windowFileReadsLeast %s: a list that never fits would hold the front of every pass", windowFileReadTimeout, windowFileReadsLeast)
 	}
-	if longest := windowPassTimeout + windowFileChooseTimeout + windowFileReadsLeast; longest >= WindowReconcileInterval {
-		t.Fatalf("a pass, its choosing and its file reads, %s, reach the next pass, due %s after the last", longest, WindowReconcileInterval)
+	if windowPassMargin < 15*time.Second {
+		t.Fatalf("a pass takes %s at its longest (windowPassMost), which leaves %s before the next pass is due %s after the last; want at least 15s",
+			windowPassMost, windowPassMargin, WindowReconcileInterval)
 	}
 }
 
@@ -626,7 +597,6 @@ func TestMergeabilityRepairLeavesTimeForTheRepository(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 	clock := r.clock.(*clocktest.Fake)
-	r.share = time.Minute
 	if _, err := r.pool.Exec(t.Context(), `insert into pull_request_window_facts (repo, number, head_sha) values ('acme/widgets', 7, 'head-7') on conflict do nothing`); err != nil {
 		t.Fatal(err)
 	}

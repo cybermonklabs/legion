@@ -175,8 +175,9 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"signInOutside", func(a *gcp.DispatchArgs) { a.SignInOutside = true }},
 		{"signInPasskey", func(a *gcp.DispatchArgs) { a.SignInPasskey = true }},
 		{"signInWorkspaceDomains", func(a *gcp.DispatchArgs) { a.SignInWorkspaceDomains = []string{"example.net"} }},
-		{"parentStatusRule", func(a *gcp.DispatchArgs) { a.ParentStatusRule = true }},
+		{"parentStatusRuleProjects", func(a *gcp.DispatchArgs) { a.ParentStatusRuleProjects = []string{"ACME"} }},
 		{"issueCreateScope", func(a *gcp.DispatchArgs) { a.IssueCreateScope = true }},
+		{"nativeRemovalStep", func(a *gcp.DispatchArgs) { a.NativeRemovalStep = true }},
 		{"publicOrigin", func(a *gcp.DispatchArgs) { a.PublicOrigin = dispatchPublicOrigin }},
 		{"servedOrigins", func(a *gcp.DispatchArgs) { a.ServedOrigins = []string{dispatchServedOrigin} }},
 		{"formerOrigins", func(a *gcp.DispatchArgs) { a.FormerOrigins = []string{dispatchFormerOrigin} }},
@@ -194,6 +195,9 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"mergeBotGroupSizes", func(a *gcp.DispatchArgs) { a.MergeBotGroupSizes = map[string]int{"owner-a/repo-a": 4} }},
 		{"mergeBotStacks", func(a *gcp.DispatchArgs) { a.MergeBotStacks = []string{"owner-a/repo-a"} }},
 		{"mergeWindowCIGateRepos", func(a *gcp.DispatchArgs) { a.MergeWindowCIGateRepos = []string{"owner-a/repo-a"} }},
+		{"mergeBotRunnerGoogleServiceAccount", func(a *gcp.DispatchArgs) {
+			a.MergeBotRunnerGoogleServiceAccount = "runner@example.iam.gserviceaccount.com"
+		}},
 		{"natsUrl", func(a *gcp.DispatchArgs) { a.NatsUrl = pulumi.String("nats://example-hub.example-tailnet.ts.net:4222") }},
 		{"natsSeedSecret", func(a *gcp.DispatchArgs) {
 			a.NatsSeedSecret = pulumi.String("projects/example-project/secrets/example-nats-seed")
@@ -247,6 +251,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"proxyEphemeralStorage", func(a *gcp.DispatchArgs) { a.ProxyEphemeralStorage = pulumi.StringRef("1Gi") }},
 		{"pprofPort", func(a *gcp.DispatchArgs) { a.PprofPort = pulumi.IntRef(6060) }},
 		{"apiV1End", func(a *gcp.DispatchArgs) { a.ApiV1End = dispatchAPIV1End }},
+		{"eventStore", setEventStore},
 		{"priorityClassName", func(a *gcp.DispatchArgs) { a.PriorityClassName = pulumi.StringRef("example-priority") }},
 		{"appPdbMinAvailable", func(a *gcp.DispatchArgs) { a.AppPdbMinAvailable = pulumi.IntRef(1) }},
 		{"frontDoorPdbMinAvailable", func(a *gcp.DispatchArgs) { a.FrontDoorPdbMinAvailable = pulumi.IntRef(1) }},
@@ -261,16 +266,6 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"azureFederationAudience", func(a *gcp.DispatchArgs) {
 			a.AzureFederationAudience = pulumi.StringRef("api://AzureADTokenExchange")
 		}},
-		{"azureChatEndpoint", func(a *gcp.DispatchArgs) { a.AzureChatEndpoint = pulumi.String(azureChatEndpoint) }},
-		{"azureChatDeployment", func(a *gcp.DispatchArgs) { a.AzureChatDeployment = pulumi.String("example-chat-deployment") }},
-		{"azureChatApiVersion", func(a *gcp.DispatchArgs) { a.AzureChatApiVersion = pulumi.StringRef("2024-05-01-preview") }},
-		{"azureChatScope", func(a *gcp.DispatchArgs) {
-			a.AzureChatScope = pulumi.StringRef("https://cognitiveservices.azure.com/.default")
-		}},
-		{"azureChatTokensPerMinute", func(a *gcp.DispatchArgs) { a.AzureChatTokensPerMinute = pulumi.IntRef(120000) }},
-		{"chatEndpoint", func(a *gcp.DispatchArgs) { a.ChatEndpoint = pulumi.String(chatEndpointURL) }},
-		{"chatModel", func(a *gcp.DispatchArgs) { a.ChatModel = pulumi.StringRef("example-chat-model") }},
-		{"chatTokenSecret", func(a *gcp.DispatchArgs) { a.ChatTokenSecret = pulumi.String(chatTokenSecret) }},
 		{"legionStateTokens", func(a *gcp.DispatchArgs) {
 			a.LegionStateTokens = []gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", "http://legion-legion.legion.svc:13370")}
 		}},

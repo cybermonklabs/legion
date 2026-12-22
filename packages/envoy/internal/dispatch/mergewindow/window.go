@@ -40,9 +40,10 @@ type Snapshot struct {
 	GiveWay                      bool
 	// readAt is the start of the last complete read (SnapshotInput.ReadAt) that BuildSnapshot
 	// built the snapshot from, for the moment it gives way (giveWayAt).
-	readAt    *time.Time
-	Published []string
-	Bot       *BotFacts `json:",omitempty"`
+	readAt        *time.Time
+	Published     []string
+	Bot           *BotFacts `json:",omitempty"`
+	approvalCarry map[conflicts.ForwardMergePair]rankEligibility
 }
 
 // BranchRules is what a complete read of a branch's rules found beside the names they require: by
@@ -208,17 +209,16 @@ type window struct {
 	checkMode  bool
 	prs        []PullRequest
 	readiness  []Readiness
+	priority   []rankEligibility
 	trunk      []string
 	trunkKnown []bool
 	// chain is each pull request's landing run, bottom first; nil where it is broken.
 	chain [][]int
 	// reach is every layer each pull request's chain walked onto, a broken chain's included.
 	reach []map[int]bool
-	// sources is each pull request's effective rank: the places whose ranks it counts at,
-	// itself first, then each ready upper layer that lends it its rank (lend), in number order. It
-	// counts at the highest of them: a hold compares their effective ranks alone
-	// (compareEffective), and the cap's order compares them by the total order (CompareRank).
-	sources [][]int
+	// A lower layer's own check serves upper layers too, but an ineligible upper
+	// layer cannot give it a rank with which to hold another pull request.
+	sources []rankSources
 	// runSources is the effective ranks of the ready layers of each pull request's landing run,
 	// each place once; nil where no layer of the run is ready.
 	runSources [][]int
@@ -229,27 +229,39 @@ type window struct {
 	flying []bool
 }
 
+type rankSources struct {
+	judged, holds []int
+}
+
 func newWindow(s Snapshot) *window {
 	prs := slices.Clone(s.PullRequests)
 	slices.SortFunc(prs, func(a, b PullRequest) int { return cmp.Compare(a.Number, b.Number) })
-	w := &window{s: s, checkMode: s.ApprovalCheck.CheckMode(s.RequiredChecks), prs: prs, readiness: make([]Readiness, len(prs)), trunk: make([]string, len(prs)),
-		trunkKnown: make([]bool, len(prs)), chain: make([][]int, len(prs)), reach: make([]map[int]bool, len(prs)),
-		sources: make([][]int, len(prs)), runSources: make([][]int, len(prs)), atHead: map[string][]int{}, flying: make([]bool, len(prs))}
+	w := &window{s: s, checkMode: s.ApprovalCheck.CheckMode(s.RequiredChecks), prs: prs, readiness: make([]Readiness, len(prs)), priority: make([]rankEligibility, len(prs)),
+		trunk: make([]string, len(prs)), trunkKnown: make([]bool, len(prs)), chain: make([][]int, len(prs)), reach: make([]map[int]bool, len(prs)),
+		sources: make([]rankSources, len(prs)), runSources: make([][]int, len(prs)), atHead: map[string][]int{}, flying: make([]bool, len(prs))}
 	byHeadRef := layersByHeadRef(prs)
 	required := s.RequiredChecks
 	if s.BotHeadChecks {
 		required = RequiredHeadChecks(required)
 	}
+	var approvalCheck ApprovalCheck
+	if w.checkMode {
+		approvalCheck = s.ApprovalCheck
+	}
 	for i, p := range prs {
-		w.readiness[i] = ReadyWithChecks(p, s.RequiredChecks, required, s.ApprovalCheck)
+		w.readiness[i] = ReadyWithChecks(p, s.RequiredChecks, required, s.Rules.CheckApps, s.ApprovalCheck)
 		if s.BotHeadChecks && !queuedAndRead(p) && w.readiness[i].Ready {
-			if name, failed := FirstUnsuccessfulCheck(p, required); failed {
+			if name, failed := FirstUnsuccessfulCheck(p, required, s.Rules.CheckApps); failed {
 				w.readiness[i] = Readiness{Failed: name, Reason: "the required check " + name + " has no successful run at " + p.Head[:min(7, len(p.Head))]}
 			}
 		}
+		w.priority[i] = w.approvalRank(p, w.readiness[i])
+		if settledNotReady(p, w.readiness[i], required, s.Rules.CheckApps, approvalCheck, s.BotHeadChecks) {
+			w.priority[i] = rankExcluded
+		}
 		w.trunk[i], w.trunkKnown[i] = trunkOf(p, s.DefaultBranch)
 		w.chain[i], w.reach[i] = w.walk(i, byHeadRef)
-		w.sources[i] = []int{i}
+		w.sources[i].judged = []int{i}
 		w.atHead[p.Head] = append(w.atHead[p.Head], i)
 		w.flying[i] = s.Bot != nil && p.Head != "" && slices.Contains(s.Bot.InFlight, HeadRef{Number: p.Number, Head: p.Head})
 	}
@@ -259,7 +271,7 @@ func newWindow(s Snapshot) *window {
 			if !w.readiness[layer].Ready {
 				continue
 			}
-			for _, source := range w.sources[layer] {
+			for _, source := range w.sources[layer].judged {
 				if !slices.Contains(w.runSources[i], source) {
 					w.runSources[i] = append(w.runSources[i], source)
 				}
@@ -303,12 +315,20 @@ func layersByHeadRef(prs []PullRequest) map[string]int {
 // each unfinished issue that waits on it included.
 func (w *window) lend() {
 	for u := range w.prs {
-		if !w.holder(u) {
+		if !w.readyOnDefault(u) {
 			continue
 		}
 		run := w.stackRun(u)
 		for _, layer := range run[:max(len(run)-1, 0)] {
-			w.sources[layer] = append(w.sources[layer], u)
+			w.sources[layer].judged = append(w.sources[layer].judged, u)
+		}
+	}
+	for i, sources := range w.sources {
+		w.sources[i].holds = sources.judged
+		if slices.ContainsFunc(sources.judged[1:], func(u int) bool { return !w.rankReady(u) }) {
+			w.sources[i].holds = slices.DeleteFunc(slices.Clone(sources.judged), func(u int) bool {
+				return u != i && !w.rankReady(u)
+			})
 		}
 	}
 }
@@ -324,7 +344,7 @@ func (w *window) stackLending() []deliveryrank.StackLending {
 		if !low.Rank.Known || !low.Rank.HasIssue {
 			continue
 		}
-		for _, u := range w.sources[lower][1:] {
+		for _, u := range w.sources[lower].holds[1:] {
 			up := &w.prs[u]
 			if u == lower || !up.Rank.Known || !up.Rank.HasIssue || up.Rank.IssueKey == low.Rank.IssueKey {
 				continue
@@ -488,11 +508,18 @@ func (w *window) queued(i int) bool {
 	return queuedAndRead(w.prs[i])
 }
 
+func (w *window) readyOnDefault(i int) bool {
+	return w.readiness[i].Ready && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.stackUnread(i) && w.botTakes(i)
+}
+func (w *window) rankReady(i int) bool {
+	return w.readiness[i].Ready && w.priority[i] == rankEligible
+}
+
 // holder is whether pull request i holds lower ones: ready, landing on the default branch, for a
 // layer of a stack on a run its stack shows now (stackRun), and one the merge bot would take
 // (botTakes).
 func (w *window) holder(i int) bool {
-	return w.readiness[i].Ready && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.stackUnread(i) && w.botTakes(i)
+	return w.priority[i] == rankEligible && w.readyOnDefault(i)
 }
 
 // stackUnread is whether pull request i is a layer of a stack whose run its stack does not show
@@ -511,17 +538,17 @@ func (w *window) botTakes(i int) bool {
 	return w.s.Bot.Takes[w.prs[i].Number].Take
 }
 
-// mayHoldByRank is whether pull request i holds lower ones where the merge bot would take it:
-// ready on the default branch, neither queued nor a member of a group in flight, which hold at
-// any rank. The evaluator asks the bot of each such one (Evaluator.botTakes).
-func (w *window) mayHoldByRank(i int) bool {
-	return w.readiness[i].Ready && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.queued(i) && !w.flying[i]
+// maySetRank identifies candidates the merge bot must judge for a subject-side stack rank or a hold.
+// Queued pull requests and groups in flight need no offer from the merge bot.
+func (w *window) maySetRank(i int) bool {
+	return (w.rankReady(i) || w.readiness[i].Ready && len(w.chain[i]) > 1) &&
+		w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.queued(i) && !w.flying[i]
 }
 
 // botUnread is the fact the merge bot could not read of pull request i, which may hold lower
 // ones by rank: "" where it read every fact, and where i holds by no rank.
 func (w *window) botUnread(i int) string {
-	if w.s.Bot == nil || !w.mayHoldByRank(i) {
+	if w.s.Bot == nil || !w.maySetRank(i) {
 		return ""
 	}
 	return w.s.Bot.Takes[w.prs[i].Number].Unread
@@ -535,12 +562,20 @@ func (w *window) inFlight(i int) bool {
 }
 
 // unread is whether pull request i may hold lower ones but a fact that says so was not read:
-// its readiness names one, it is ready on a trunk not read, it is a ready layer on the default
-// branch whose stack shows no run now (stackUnread), or the merge bot could not read whether it
-// would take it (botUnread). A pull request with no queue place and no approval evidence of its
-// repository's mode (approvalEvidence: in review mode a standing approval, in check mode a run of
-// the approval check), neither of them unread, cannot be ready, whatever else is unread.
+// its readiness names one that no fact read settles (settledNotReady), it is ready on a trunk not
+// read, it is a ready layer on the default branch whose stack shows no run now (stackUnread), or
+// the merge bot could not read whether it would take it (botUnread). A pull request with no queue
+// place and no approval evidence of its repository's mode (approvalEvidence: in review mode a
+// standing approval, in check mode a run of the approval check), neither of them unread, cannot be
+// ready, whatever else is unread; nor can one whose required check, read at its head, has not
+// passed, whatever its state, its reviews or its approval check say.
 func (w *window) unread(i int) bool {
+	switch w.priority[i] {
+	case rankExcluded:
+		return false
+	case rankCarryUnread:
+		return true
+	}
 	p := w.prs[i]
 	maybe := p.Queued || w.approvalEvidence(p) || QueuePlaceUnread(p)
 	return maybe && (w.readiness[i].Unread != "" ||
@@ -635,15 +670,13 @@ func (w *window) ask(i, x, q int) (byRank, ok bool) {
 	case p.Head != "" && (p.Head == w.prs[i].Head || p.Head == w.prs[x].Head):
 		// Two pull requests at one head share one change and one verdict.
 		return false, false
-	case !w.holder(q) && !w.unread(q) && !w.inFlight(q):
-		// A pull request that is neither ready on the default branch, unread nor in flight holds
-		// nothing.
+	case !w.holder(q) && !w.stateUnread(q) && !w.inFlight(q):
 		return false, false
 	case w.sameStack(i, q) || w.joinsStack(i, q):
 		// Layers of one stack, or of another pull request's stack at i's head, do not hold one another.
 		return false, false
 	}
-	byRank = !w.inFlight(i) && w.countsAgainstRun(q, i, x)
+	byRank = !w.inFlight(i) && w.priority[q] != rankExcluded && w.countsAgainstRun(q, i, x)
 	return byRank, byRank || w.queueEntry(q) || w.inFlight(q)
 }
 
@@ -701,7 +734,7 @@ func (w *window) questions(i int) []question {
 // layers, or x's own when none is ready.
 func (w *window) runRanks(i, x int) []int {
 	if len(w.runSources[i]) == 0 {
-		return w.sources[x]
+		return w.sources[x].judged
 	}
 	return w.runSources[i]
 }
@@ -714,16 +747,24 @@ func (w *window) runRanks(i, x int) []int {
 // the run's highest effective rank counts against nothing of it.
 func (w *window) countsAgainstRun(q, i, x int) bool {
 	ranks := w.runRanks(i, x)
-	return slices.ContainsFunc(w.sources[q], func(s int) bool {
-		return !slices.ContainsFunc(ranks, func(r int) bool { return !counts(w.prs[s].Rank, w.prs[r].Rank) })
+	return slices.ContainsFunc(w.sources[q].judged, func(s int) bool {
+		return (s == q || w.priority[s] != rankExcluded) && w.rankCouldHold(s, ranks)
 	})
+}
+
+func (w *window) rankCouldHold(source int, ranks []int) bool {
+	return !slices.ContainsFunc(ranks, func(r int) bool { return !counts(w.prs[source].Rank, w.prs[r].Rank) })
+}
+
+func (w *window) carryFact(i int) string {
+	return fmt.Sprintf("whether the approval of #%d carries to its head", w.prs[i].Number)
 }
 
 // outranks is whether q's effective rank is above every rank of places, each read, as a hold
 // compares them (compareEffective): one rank q counts at, read, is above each of them. A rank not
 // read is above none and below none, and an effective rank another issue shares is not above it.
 func (w *window) outranks(q int, places []int) bool {
-	return w.ranksAbove(w.sources[q], places, compareEffective)
+	return w.ranksAbove(w.sources[q].holds, places, compareEffective)
 }
 
 // ranksAbove is whether one of the ranks of sources, read, is above every rank of places, each
@@ -823,6 +864,8 @@ func (f *facts) merge(g facts) {
 func (w *window) unreadFact(q int) (string, string) {
 	p := w.prs[q]
 	switch {
+	case w.priority[q] == rankCarryUnread:
+		return w.carryFact(q), ""
 	case w.unread(q) && w.readiness[q].Unread != "":
 		return w.readiness[q].Unread, w.readiness[q].Cause
 	case w.botUnread(q) != "":
@@ -905,7 +948,12 @@ func (w *window) judge(i int, a Answers) judgement {
 			}
 			if q.byRank {
 				w.addUnreadRanks(&unread, ranks)
-				w.addUnreadRanks(&unread, w.sources[q.q])
+				w.addUnreadRanks(&unread, w.sources[q.q].holds)
+				for _, lender := range w.sources[q.q].judged[1:] {
+					if w.priority[lender] == rankCarryUnread && w.rankCouldHold(lender, ranks) {
+						unread.add(w.carryFact(lender), "")
+					}
+				}
 			}
 			if w.stateUnread(q.q) {
 				unread.add(w.unreadFact(q.q))
@@ -1089,7 +1137,7 @@ func (w *window) tops(members []int) []int {
 			continue
 		}
 		above := slices.ContainsFunc(members, func(j int) bool {
-			return w.readiness[j].Ready && w.outranks(j, w.sources[i])
+			return w.readiness[j].Ready && w.ranksAbove(w.sources[j].judged, w.sources[i].judged, compareEffective)
 		})
 		if !above {
 			tops = append(tops, k)
@@ -1103,7 +1151,7 @@ func (w *window) tops(members []int) []int {
 func (w *window) postRank(members []int) DeliveryRank {
 	var top DeliveryRank
 	for _, i := range members {
-		for _, s := range w.sources[i] {
+		for _, s := range w.sources[i].judged {
 			if postOrder(w.prs[s].Rank, top) < 0 {
 				top = w.prs[s].Rank
 			}

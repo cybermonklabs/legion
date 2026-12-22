@@ -55,4 +55,5 @@ if [ -n "$labels" ]; then
 fi
 bazel --bazelrc="$rc" run --config=ci //packages/envoy/cmd/merge-bot-check -- failed-targets \
   --verdict "$verdict" --inputs "$work/inputs" --tools "$work/tools.txt" \
-  --executed "$executed" --rules "$work/rules.jsonl" --workspace "$PWD" --out "$out/failed-targets.json"
+  --executed "$executed" --rules "$work/rules.jsonl" --oom-kills "$temp/leg/ordinary/oom-kills.json" \
+  --workspace "$PWD" --out "$out/failed-targets.json"

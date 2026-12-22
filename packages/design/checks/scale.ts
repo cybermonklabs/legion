@@ -198,7 +198,7 @@ function varFallback(text: string): string | null | undefined {
  *  fallback, is judged where it is defined (`hiddenLength`), and one with a fallback by its
  *  fallback. A fixed length that no single form below reads (a `calc()` that holds an absolute
  *  length, beside a custom property or not) is NaN: fixed, and on no scale. */
-export function fixedPixels(value: string): number | undefined {
+function fixedPixels(value: string): number | undefined {
   const text = value.trim().replace(/\s+/g, " ");
   if (ROOM.test(text) || SAFE_AREA.test(text)) return undefined;
   if (/^-?0(px)?$/.test(text)) return 0;

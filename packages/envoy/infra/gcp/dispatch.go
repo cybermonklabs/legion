@@ -80,13 +80,6 @@ const (
 	// azureFederationAudience is unset: the one Entra's federated credentials expect by default.
 	defaultAzureFederationAudience = "api://AzureADTokenExchange"
 
-	// dispatchAnswererAzure and dispatchAnswererEndpoint are the two places Dispatch generates
-	// text, the values DISPATCH_ANSWERER takes: a chat deployment of an Azure AI Foundry resource
-	// (azureChatEndpoint), or any OpenAI-shaped chat completions service (chatEndpoint). With
-	// neither endpoint the component renders no DISPATCH_ANSWERER and Dispatch configures no model.
-	dispatchAnswererAzure    = "azure"
-	dispatchAnswererEndpoint = "endpoint"
-
 	// defaultDispatchAppCPU and defaultDispatchAppMemory size the app's envoy-dispatch container
 	// when appCpu and appMemory are unset.
 	defaultDispatchAppCPU    = "1"
@@ -132,7 +125,7 @@ const (
 // counted pools, permanent listeners and the direct HNSW freeze connection. The listener's and the front door's pods open none.
 // TestDispatchConnectionsPerPodIsTheServers fails when a counted pool's size changes and this
 // does not.
-const dispatchConnectionsPerPod = 128
+const dispatchConnectionsPerPod = 127
 
 // Autopilot's bounds for the app pod's total request, the general-purpose compute class's for a pod
 // with pod anti-affinity, which every Dispatch pod carries, or with the safe-to-evict annotation,
@@ -283,6 +276,13 @@ type DispatchArgs struct {
 	// joined by commas. Each is one of mergeWindowRepos, compared without case and named once.
 	// Empty by default, it renders no variable and gates nothing. Refused with clusterOnly.
 	MergeWindowCIGateRepos []string `pulumi:"mergeWindowCIGateRepos,optional"`
+	// MergeBotRunnerGoogleServiceAccount is the email of a project-owned Google IAM service account
+	// that the merge bot runner's Kubernetes ServiceAccount, merge-bot-runner in the component's
+	// namespace, acts as through Workload Identity Federation for GKE. Set, that ServiceAccount
+	// carries iam.gke.io/gcp-service-account naming it; empty by default, it carries no annotation.
+	// The component renders the ServiceAccount either way, and the deployment grants its Google
+	// account to it outside this component. Refused with clusterOnly.
+	MergeBotRunnerGoogleServiceAccount string `pulumi:"mergeBotRunnerGoogleServiceAccount,optional"`
 	// FrontDoorToolsImage is the image the front door's cert-publish container runs on, pinned by
 	// digest: it needs /bin/sh, curl, openssl 3, base64, GNU date, sed, grep and tr, which the envoy
 	// image carries. An input of its own, so a release of the app's image never rolls the front door.
@@ -350,23 +350,27 @@ type DispatchArgs struct {
 	// person's, so a Workspace account there could hold a passkey, which Workspace offboarding does
 	// not end. Unset renders nothing.
 	SignInPasskey bool `pulumi:"signInPasskey,optional"`
-	// ParentStatusRule renders DISPATCH_PARENT_STATUS_RULE=on, which turns on Dispatch's
-	// parent-status rule: Dispatch refuses a write that leaves a parent's status out of line with
-	// its children's, and at boot it runs the one-time fix of the pairs that break the rule. Set it
-	// only when two conditions hold. First, each Legion daemon that writes to this Dispatch runs
-	// the releases with the daemon's side of the rule, which send the parent-status options.
-	// Second, each project's instructions retry a failed root architect with a status write of
-	// todo alone, not backlog and then todo, and that project's daemon and controller have read
-	// them. The rule refuses that backlog while an issue under the root is in work. No process of
-	// the earlier setting may serve beside one with the new setting: at one replica the app's
-	// Recreate strategy stops the old pod before the new one starts, and at more replicas the app
-	// is scaled to zero first. Unset renders nothing, so a deployment that leaves it unset renders
-	// what it always rendered.
-	ParentStatusRule bool `pulumi:"parentStatusRule,optional"`
+	// ParentStatusRuleProjects renders DISPATCH_PARENT_STATUS_RULE_PROJECTS, the keys joined by
+	// commas: the projects that Dispatch's parent-status rule holds in. In such a project a closed
+	// issue has no open issue below it: Dispatch refuses a close while an issue below is open, and
+	// a create or a move of an open issue under a closed issue of such a project; a reopen moves
+	// the closed issues above it to in_progress; and at each start Dispatch reopens each closed
+	// issue of such a project with an open issue below it. List a project only once each Legion
+	// daemon that writes to it runs the engine that reads the rule. Each entry must be a project key
+	// as written (contracts.ProjectKeyPattern), checked at preview, since Dispatch refuses to start
+	// on one that is not, and at one replica the app's Recreate strategy has removed the old pod by
+	// then; Dispatch also refuses to start with a key that no project has, which no preview can see.
+	// Unset or empty renders nothing, so a deployment that leaves it unset renders what it always
+	// rendered.
+	ParentStatusRuleProjects []string `pulumi:"parentStatusRuleProjects,optional"`
 	// IssueCreateScope renders DISPATCH_ISSUE_CREATE_SCOPE=on, requiring person or issue-create
 	// before Dispatch creates an issue. Leave it false until the setting's rollout prerequisites
 	// hold (packages/envoy/cmd/dispatch/settings_issue_create.go). False leaves the variable unset.
 	IssueCreateScope bool `pulumi:"issueCreateScope,optional"`
+	// NativeRemovalStep renders DISPATCH_NATIVE_REMOVAL_STEP: on when true, off otherwise, in every
+	// mode that runs Dispatch. The variable is never absent, so that a later Dispatch build that
+	// refuses to start without the setting can reach a stack that already renders it.
+	NativeRemovalStep bool `pulumi:"nativeRemovalStep,optional"`
 	// PublicOrigin is Dispatch's canonical address where the deployment serves it from an entrance
 	// of its own, such as a load balancer, which forwards to the app's Service <hostname> on 8766:
 	// the address a reader is sent back to, DISPATCH_SERVER_URL and the url output. It is an origin
@@ -827,6 +831,21 @@ type DispatchArgs struct {
 	// an envoy-infra release and no Dispatch one.
 	ApiV1End string `pulumi:"apiV1End,optional"`
 
+	// EventStore is the ClickHouse of Legion's event store, whose event schema Dispatch applies:
+	// the app's envoy-dispatch container gets DISPATCH_CLICKHOUSE_URL and
+	// DISPATCH_CLICKHOUSE_SCHEMA_USER as values, and DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD from the
+	// key of that name of the Secret <hostname>-dispatch. Dispatch applies the schema in the
+	// background once its Postgres migrations have run, and runs it again every 5 minutes until
+	// it has all applied, so the app starts and serves whether the store answers or not. Its url,
+	// schemaUser and schemaPassword are all required, schemaPassword the empty string for a user
+	// with no password. Each is an Input, since a consumer takes it
+	// from the store's own outputs, and is judged once it resolves as Dispatch's boot judges its
+	// setting (dispatchEventStoreURL, dispatchEventStoreSchemaUser, dispatchEventStorePassword).
+	// The app's NetworkPolicy fences ingress alone, so nothing here admits the app to the store:
+	// the store's own policy must admit Dispatch's namespace. Unset renders nothing. Refused with
+	// clusterOnly.
+	EventStore *DispatchEventStoreArgs `pulumi:"eventStore,optional"`
+
 	// PriorityClassName is the priorityClassName of every pod the component deploys, including the
 	// optional merge window worker. It names a PriorityClass that already exists in the
 	// cluster, which this component reads once but never creates: a missing class fails the
@@ -860,35 +879,6 @@ type DispatchArgs struct {
 	AzureEmbedDeployment      pulumi.StringInput `pulumi:"azureEmbedDeployment,optional"`
 	AzureEmbedTokensPerMinute *int               `pulumi:"azureEmbedTokensPerMinute,optional"`
 
-	// AzureChatEndpoint turns on the model Dispatch generates text with, a chat deployment of an
-	// Azure AI Foundry resource: DISPATCH_ANSWERER=azure and DISPATCH_AZURE_CHAT_ENDPOINT, the
-	// base URL /chat/completions is appended to, which may be an Azure resource's output.
-	// AzureChatDeployment (DISPATCH_AZURE_CHAT_DEPLOYMENT, the deployment's name, which each
-	// request sends as its model) and AzureChatTokensPerMinute (the deployment's quota, a positive
-	// integer, which paces the answerer's calls) come with it; AzureChatApiVersion (the api-version
-	// query value each request carries; unset, a request sends none) and AzureChatScope (the token
-	// scope the federated sign-in asks for; unset, Dispatch's own default) may. The chat form takes
-	// no API key: it signs in with the shared keyless credential below, so AzureTenantId and
-	// AzureClientId come with it. Every other azureChat input needs the endpoint.
-	AzureChatEndpoint        pulumi.StringInput `pulumi:"azureChatEndpoint,optional"`
-	AzureChatDeployment      pulumi.StringInput `pulumi:"azureChatDeployment,optional"`
-	AzureChatApiVersion      *string            `pulumi:"azureChatApiVersion,optional"`
-	AzureChatScope           *string            `pulumi:"azureChatScope,optional"`
-	AzureChatTokensPerMinute *int               `pulumi:"azureChatTokensPerMinute,optional"`
-
-	// ChatEndpoint is the answerer's other form, any OpenAI-shaped chat completions service:
-	// DISPATCH_ANSWERER=endpoint and DISPATCH_CHAT_ENDPOINT, the base URL /chat/completions is
-	// appended to. ChatModel (DISPATCH_CHAT_MODEL, the model each request names) and
-	// ChatTokenSecret come with it, and the form is refused together with AzureChatEndpoint: one
-	// deployment names one answerer. ChatTokenSecret is the Secret Manager secret's resource path
-	// (projects/<project>/secrets/<id>) whose value is the bearer token every call to that endpoint
-	// presents, the one secret of this group: it is mounted through the Secret Manager CSI driver
-	// as the file DISPATCH_CHAT_TOKEN_FILE names, which Dispatch re-reads on every call, so the
-	// token never enters the component or its state. Every other chat input needs the endpoint.
-	ChatEndpoint    pulumi.StringInput `pulumi:"chatEndpoint,optional"`
-	ChatModel       *string            `pulumi:"chatModel,optional"`
-	ChatTokenSecret pulumi.StringInput `pulumi:"chatTokenSecret,optional" provider:"secret"`
-
 	// LegionStateTokens are the read-only bearers Dispatch's Legion state intake presents to the
 	// Legion daemon of each project it reads (daemon API contract entry 20261130025255), each the
 	// project's key, the daemon's URL as the project's Legion daemon setting names it (stateUrl),
@@ -913,12 +903,10 @@ type DispatchArgs struct {
 	// deployment's API key, mounted through the Secret Manager CSI driver as the file
 	// DISPATCH_AZURE_EMBED_KEY_FILE names, so the key never enters the component or its state.
 	// AzureTenantId and AzureClientId are the keyless form, set together (a managed identity's
-	// outputs), and they are shared: whichever of the embedder and the answerer is on Azure reads
-	// them, so either endpoint accepts them and a deployment that embeds on Bedrock and answers on
-	// Azure sets them for the answerer. The pod's projected service-account token, for audience
-	// AzureFederationAudience (api://AzureADTokenExchange when unset), is the assertion Dispatch
-	// exchanges with Entra, through the federated credential the identity holds for this
-	// component's serviceAccountIssuer and serviceAccountSubject.
+	// outputs). The pod's projected service-account token, for audience AzureFederationAudience
+	// (api://AzureADTokenExchange when unset), is the assertion Dispatch exchanges with Entra,
+	// through the federated credential the identity holds for this component's
+	// serviceAccountIssuer and serviceAccountSubject.
 	AzureEmbedKeySecret     pulumi.StringInput `pulumi:"azureEmbedKeySecret,optional"`
 	AzureTenantId           pulumi.StringInput `pulumi:"azureTenantId,optional"`
 	AzureClientId           pulumi.StringInput `pulumi:"azureClientId,optional"`
@@ -1008,7 +996,8 @@ func dispatchLegionStateTokens(tokens []DispatchLegionStateTokenArgs) (keys []st
 }
 
 // dispatchProjectKey is a whole Dispatch project key (contracts.ProjectKeyPattern), the one pattern
-// the server creates keys by.
+// the server creates keys by and the rule Dispatch's boot holds each
+// DISPATCH_PARENT_STATUS_RULE_PROJECTS key to.
 var dispatchProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 // dispatchSeededInput names the first plain string input that holds an nkey seed. No component
@@ -1028,6 +1017,7 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"cloudSqlProxyImage", args.CloudSqlProxyImage},
 		{"frontDoorToolsImage", args.FrontDoorToolsImage},
 		{"mergeWindowImage", args.MergeWindowImage},
+		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount},
 		{"natsAudience", args.NatsAudience},
 		{"signInClientId", args.SignInClientId},
 		{"signInDomain", args.SignInDomain},
@@ -1110,6 +1100,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("signInWorkspaceDomains[%d]", i), true
 		}
 	}
+	for i, key := range args.ParentStatusRuleProjects {
+		if bus.HoldsSeed(key) {
+			return fmt.Sprintf("parentStatusRuleProjects[%d]", i), true
+		}
+	}
 	if args.VerdictAppId != nil && bus.HoldsSeed(*args.VerdictAppId) {
 		return "verdictAppId", true
 	}
@@ -1181,15 +1176,6 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	}
 	if args.AzureFederationAudience != nil && bus.HoldsSeed(*args.AzureFederationAudience) {
 		return "azureFederationAudience", true
-	}
-	if args.AzureChatApiVersion != nil && bus.HoldsSeed(*args.AzureChatApiVersion) {
-		return "azureChatApiVersion", true
-	}
-	if args.AzureChatScope != nil && bus.HoldsSeed(*args.AzureChatScope) {
-		return "azureChatScope", true
-	}
-	if args.ChatModel != nil && bus.HoldsSeed(*args.ChatModel) {
-		return "chatModel", true
 	}
 	if args.ExistingCluster != nil {
 		if bus.HoldsSeed(args.ExistingCluster.Name) {
@@ -1310,6 +1296,8 @@ type Dispatch struct {
 // natsAudience is the audience of the projected token each pod presents to the NATS auth service,
 // and "" where both pods connect by the seed natsSeedSecret holds (newDispatchNATSCredential).
 // apiV1End is "" when its input is unset, where the component renders no end of /api/v1.
+// eventStore is the input of that name set, whose three Inputs the app's container renders from
+// args once they resolve (dispatchEventStoreEnv).
 // callerOwnsNetworkAdmissionAndSeedIam is the input of that name, where the network half registers
 // no Router, RouterNat or Connection. natsSeedGrantsByName and natsSeedGrantsByUID decide the NATS
 // seed's grants, once, for the database half and the pods' credential alike: by name where the
@@ -1331,8 +1319,9 @@ type dispatchSettings struct {
 	signIn                                      struct{ clientID, domain string }
 	signInOutside, signInPasskey                bool
 	signInWorkspaceDomains                      []string
-	parentStatusRule                            bool
+	parentStatusRuleProjects                    []string
 	issueCreateScope                            bool
+	nativeRemovalStep                           bool
 	// legionStateTokens are the project keys of legionStateTokens, in its order, each named once,
 	// and legionStateTokenURLs the DISPATCH_LEGION_STATE_TOKEN_URLS that binds each to its stateUrl.
 	legionStateTokens                           []string
@@ -1365,7 +1354,7 @@ type dispatchSettings struct {
 	preStopSeconds, graceSeconds                int
 	disruption                                  dispatchDisruption
 	azure                                       dispatchAzure
-	answerer                                    dispatchAnswerer
+	eventStore                                  bool
 	existingCluster                             *DispatchClusterArgs
 	existingDatabaseInstance                    bool
 	databaseName, databaseUser                  string
@@ -1418,12 +1407,10 @@ func (s dispatchSettings) serverURL() string {
 	return s.clusterURL()
 }
 
-// dispatchAzure is the Azure embedder's plain configuration together with the Azure sign-in the
-// embedder and the answerer share, the zero value when no input of either is set. embedder is
-// azureEmbedEndpoint set, which turns meaning search onto Azure and takes exactly one of key
-// (azureEmbedKeySecret) and keyless (azureTenantId with azureClientId); keyless is that shared
-// sign-in, which the azure answerer takes too, and audience is the token audience it asks for. So
-// keyless with embedder unset is a deployment that embeds on Bedrock and answers on Azure.
+// dispatchAzure is the Azure embedder's plain configuration together with its Azure sign-in, the
+// zero value when no input of either is set. embedder is azureEmbedEndpoint set, which turns
+// meaning search onto Azure and takes exactly one of key (azureEmbedKeySecret) and keyless
+// (azureTenantId with azureClientId); audience is the token audience the keyless form asks for.
 type dispatchAzure struct {
 	embedder        bool
 	key, keyless    bool
@@ -1431,17 +1418,15 @@ type dispatchAzure struct {
 	audience        string
 }
 
-// newDispatchAzure validates the Azure embedder's inputs and the shared sign-in's: the embed
-// endpoint turns the embedder on and needs the quota and exactly one credential form, and no other
-// azureEmbed input is taken without it. The shared sign-in is taken with either endpoint, since
-// whichever of the embedder and the answerer is on Azure reads it, and refused with neither, where
-// nothing would sign in. The Inputs are judged by being set alone, so a value unknown at preview
-// passes as it will at update.
+// newDispatchAzure validates the Azure embedder's inputs and its sign-in's: the embed endpoint
+// turns the embedder on and needs the quota and exactly one credential form, and no other
+// azureEmbed input, nor the keyless sign-in, is taken without it. The Inputs are judged by being
+// set alone, so a value unknown at preview passes as it will at update.
 func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 	keyless := args.AzureTenantId != nil || args.AzureClientId != nil
 	azure := dispatchAzure{embedder: args.AzureEmbedEndpoint != nil, keyless: keyless}
-	if args.AzureEmbedEndpoint == nil && args.AzureChatEndpoint == nil {
-		if err := refuseDispatchInputsWithout("azureEmbedEndpoint or azureChatEndpoint", "the Azure sign-in is shared, read by whichever of the embedder and the answerer is on Azure", []dispatchInput{
+	if args.AzureEmbedEndpoint == nil {
+		if err := refuseDispatchInputsWithout("azureEmbedEndpoint", "the Azure sign-in is the embedder's, read when it is on Azure", []dispatchInput{
 			{"azureTenantId", args.AzureTenantId != nil},
 			{"azureClientId", args.AzureClientId != nil},
 			{"azureFederationAudience", args.AzureFederationAudience != nil},
@@ -1492,108 +1477,6 @@ func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 	azure.key = !keyless
 	azure.tokensPerMinute = *args.AzureEmbedTokensPerMinute
 	return azure, nil
-}
-
-// dispatchAnswerer is where Dispatch's server generates text, as newDispatchAnswerer checked it:
-// place is "" (no model configured and no DISPATCH_ANSWERER rendered), dispatchAnswererAzure or
-// dispatchAnswererEndpoint. tokensPerMinute, apiVersion and scope belong to the azure place alone,
-// each of the last two "" when its input is unset, where the component renders no such variable
-// and Dispatch takes its own default; model is the endpoint place's chatModel, since the azure
-// place's deployment name is an Input the rendering reads itself.
-type dispatchAnswerer struct {
-	place           string
-	tokensPerMinute int
-	apiVersion      string
-	scope           string
-	model           string
-}
-
-// newDispatchAnswerer validates the answerer's inputs: azureChatEndpoint turns the Azure chat
-// deployment on and chatEndpoint the OpenAI-shaped service, each needing the inputs of its own
-// form and refusing every input of a form its endpoint does not turn on, and the two are refused
-// together, since one deployment names one answerer. keyless is whether the shared Azure sign-in
-// is set (newDispatchAzure), which the azure place needs: its form takes no API key. The Inputs
-// are judged by being set alone, as the embedder's are.
-func newDispatchAnswerer(args *DispatchArgs, keyless bool) (dispatchAnswerer, error) {
-	if args.AzureChatEndpoint == nil {
-		if err := refuseDispatchInputsWithout("azureChatEndpoint", "every azureChat input configures the Azure answerer, which the endpoint turns on", []dispatchInput{
-			{"azureChatDeployment", args.AzureChatDeployment != nil},
-			{"azureChatApiVersion", args.AzureChatApiVersion != nil},
-			{"azureChatScope", args.AzureChatScope != nil},
-			{"azureChatTokensPerMinute", args.AzureChatTokensPerMinute != nil},
-		}); err != nil {
-			return dispatchAnswerer{}, err
-		}
-	}
-	if args.ChatEndpoint == nil {
-		if err := refuseDispatchInputsWithout("chatEndpoint", "every chat input configures the endpoint answerer, which the endpoint turns on", []dispatchInput{
-			{"chatModel", args.ChatModel != nil},
-			{"chatTokenSecret", args.ChatTokenSecret != nil},
-		}); err != nil {
-			return dispatchAnswerer{}, err
-		}
-	}
-	if args.AzureChatEndpoint != nil && args.ChatEndpoint != nil {
-		return dispatchAnswerer{}, core.InputErrorf("chatEndpoint", "chatEndpoint is set with azureChatEndpoint: one deployment names one answerer, so set exactly one")
-	}
-	switch {
-	case args.AzureChatEndpoint != nil:
-		return newDispatchAzureAnswerer(args, keyless)
-	case args.ChatEndpoint != nil:
-		return newDispatchEndpointAnswerer(args)
-	}
-	return dispatchAnswerer{}, nil
-}
-
-// newDispatchAzureAnswerer is newDispatchAnswerer for azureChatEndpoint: the quota and the
-// deployment come with the endpoint, the api-version and the scope may, and the sign-in is the
-// shared keyless credential, since the Azure chat form takes no API key.
-func newDispatchAzureAnswerer(args *DispatchArgs, keyless bool) (dispatchAnswerer, error) {
-	answerer := dispatchAnswerer{place: dispatchAnswererAzure}
-	if args.AzureChatTokensPerMinute == nil {
-		return dispatchAnswerer{}, core.InputErrorf("azureChatTokensPerMinute", "azureChatTokensPerMinute is required when azureChatEndpoint is set: the deployment's tokens-per-minute quota, which Dispatch paces its answers by")
-	}
-	if *args.AzureChatTokensPerMinute <= 0 {
-		return dispatchAnswerer{}, core.InputErrorf("azureChatTokensPerMinute", "azureChatTokensPerMinute %d must be a positive integer", *args.AzureChatTokensPerMinute)
-	}
-	answerer.tokensPerMinute = *args.AzureChatTokensPerMinute
-	if args.AzureChatDeployment == nil {
-		return dispatchAnswerer{}, core.InputErrorf("azureChatDeployment", "azureChatDeployment is required when azureChatEndpoint is set: the chat deployment's name, which each request sends as its model")
-	}
-	if !keyless {
-		return dispatchAnswerer{}, core.InputErrorf("azureChatEndpoint", "azureChatEndpoint needs the keyless Azure sign-in: azureTenantId with azureClientId, since the Azure chat form takes no API key")
-	}
-	if args.AzureChatApiVersion != nil {
-		if *args.AzureChatApiVersion == "" {
-			return dispatchAnswerer{}, core.InputErrorf("azureChatApiVersion", "azureChatApiVersion is empty; leave it unset for a request that sends no api-version")
-		}
-		answerer.apiVersion = *args.AzureChatApiVersion
-	}
-	if args.AzureChatScope != nil {
-		if *args.AzureChatScope == "" {
-			return dispatchAnswerer{}, core.InputErrorf("azureChatScope", "azureChatScope is empty; leave it unset for the scope Dispatch asks for by default")
-		}
-		answerer.scope = *args.AzureChatScope
-	}
-	return answerer, nil
-}
-
-// newDispatchEndpointAnswerer is newDispatchAnswerer for chatEndpoint: the bearer token's secret
-// and the model come with the endpoint, and the token is the one secret of the group, read from
-// Secret Manager at run time rather than carried as a value.
-func newDispatchEndpointAnswerer(args *DispatchArgs) (dispatchAnswerer, error) {
-	answerer := dispatchAnswerer{place: dispatchAnswererEndpoint}
-	if args.ChatTokenSecret == nil {
-		return dispatchAnswerer{}, core.InputErrorf("chatTokenSecret", "chatTokenSecret is required when chatEndpoint is set: the Secret Manager secret whose value is the bearer token every call presents")
-	}
-	if args.ChatModel == nil {
-		return dispatchAnswerer{}, core.InputErrorf("chatModel", "chatModel is required when chatEndpoint is set: the model each request names")
-	}
-	if *args.ChatModel == "" {
-		return dispatchAnswerer{}, core.InputErrorf("chatModel", "chatModel is empty; it is the model each request names")
-	}
-	answerer.model = *args.ChatModel
-	return answerer, nil
 }
 
 // dispatchRollingUpdate bounds a rolling update: how many of the wanted pods may be missing at
@@ -1711,8 +1594,9 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"signInOutside", args.SignInOutside},
 		{"signInPasskey", args.SignInPasskey},
 		{"signInWorkspaceDomains", len(args.SignInWorkspaceDomains) > 0},
-		{"parentStatusRule", args.ParentStatusRule},
+		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
 		{"issueCreateScope", args.IssueCreateScope},
+		{"nativeRemovalStep", args.NativeRemovalStep},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
 		{"publicOrigin", args.PublicOrigin != ""},
 		{"servedOrigins", len(args.ServedOrigins) > 0},
@@ -1731,6 +1615,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeBotGroupSizes", len(args.MergeBotGroupSizes) > 0},
 		{"mergeBotStacks", len(args.MergeBotStacks) > 0},
 		{"mergeWindowCIGateRepos", len(args.MergeWindowCIGateRepos) > 0},
+		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount != ""},
 		{"natsUrl", args.NatsUrl != nil},
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
@@ -1754,6 +1639,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"cancelAppId", args.CancelAppId != ""},
 		{"cancelAppPrivateKeySecretName", args.CancelAppPrivateKeySecretName != ""},
 		{"cancelAppPrivateKeySecretKey", args.CancelAppPrivateKeySecretKey != ""},
+		{"eventStore", args.EventStore != nil},
 	}, dispatchDatabaseInputs(args), []dispatchInput{
 		{"databaseName", args.DatabaseName != nil},
 		{"databaseUser", args.DatabaseUser != nil},
@@ -1795,14 +1681,6 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"azureTenantId", args.AzureTenantId != nil},
 		{"azureClientId", args.AzureClientId != nil},
 		{"azureFederationAudience", args.AzureFederationAudience != nil},
-		{"azureChatEndpoint", args.AzureChatEndpoint != nil},
-		{"azureChatDeployment", args.AzureChatDeployment != nil},
-		{"azureChatApiVersion", args.AzureChatApiVersion != nil},
-		{"azureChatScope", args.AzureChatScope != nil},
-		{"azureChatTokensPerMinute", args.AzureChatTokensPerMinute != nil},
-		{"chatEndpoint", args.ChatEndpoint != nil},
-		{"chatModel", args.ChatModel != nil},
-		{"chatTokenSecret", args.ChatTokenSecret != nil},
 		{"consumerNames", args.ConsumerNames != ""},
 		{"replaceUnderHold", args.ReplaceUnderHold},
 		{"callerOwnsNetworkAdmissionAndSeedIam", args.CallerOwnsNetworkAdmissionAndSeedIam},
@@ -2096,6 +1974,22 @@ func refuseDispatchTrustedProxyRanges(args *DispatchArgs) error {
 	return nil
 }
 
+// refuseDispatchParentStatusRuleProjects judges parentStatusRuleProjects, which every mode that
+// runs the app takes, so no pod is rendered with a list its boot refuses (parentStatusRuleProjects
+// in packages/envoy/cmd/dispatch/boot_config_features.go): each entry must be a project key as
+// written. The boot trims each key and splits the setting at commas, so an entry with whitespace
+// around its key or holding a comma is refused too, and the list renders the keys as given. Each
+// refusal is a core.InputError naming the input, whose message names the entry by its index;
+// dispatchSeededInput has refused a seed in any entry already, so a refusal may quote one.
+func refuseDispatchParentStatusRuleProjects(args *DispatchArgs) error {
+	for i, key := range args.ParentStatusRuleProjects {
+		if !dispatchProjectKey.MatchString(key) {
+			return core.InputErrorf("parentStatusRuleProjects", "parentStatusRuleProjects[%d] %q is not a project key: %s", i, key, contracts.ProjectKeyRule)
+		}
+	}
+	return nil
+}
+
 // refuseDispatchIAP judges what the IAP door, which iapAudience turns on, needs beside it. It needs
 // publicOrigin: IAP runs on the deployment's own load balancer, which serves Dispatch there, and
 // no request through the tailnet front door or into the sandbox carries IAP's signed header. It
@@ -2314,18 +2208,23 @@ func refuseDispatchEntrance(args *DispatchArgs, frontDoor bool) error {
 	return nil
 }
 
-// refuseDispatchHostname refuses a hostname that is not hostnameRule's shape, and one
+// refuseDispatchHostname refuses a hostname that is not hostnameRule's shape, one
 // weborigin.ReservedLabel refuses, since the front door puts <hostname>.<tailnetDnsName> on its
-// certificate (dispatch_frontdoor.go, its certificate field). Both resolvers run it, in every mode:
-// a stack in the cluster-only mode or the sandbox, which builds no front door, keeps a hostname a
-// front door can later serve, and its hostname, which names every cloud resource, is held to the
-// rule the full resolver holds it to, with the same refusals.
+// certificate (dispatch_frontdoor.go, its certificate field), and the merge bot runner's
+// ServiceAccount name: the app runs as ServiceAccount <hostname>, so that hostname would make the
+// app's account and the runner's one object, whose pods hold the runner's Google account. Both
+// resolvers run it, in every mode: a stack in the cluster-only mode or the sandbox, which builds no
+// front door, keeps a hostname a front door can later serve, and its hostname, which names every
+// cloud resource, is held to the rule the full resolver holds it to, with the same refusals.
 func refuseDispatchHostname(hostname string) error {
 	if !hostnameRule.MatchString(hostname) {
 		return core.InputErrorf("hostname", "hostname %q must match %s", hostname, hostnameRule)
 	}
 	if err := weborigin.ReservedLabel(hostname); err != nil {
 		return core.InputErrorf("hostname", "hostname: %w", err)
+	}
+	if hostname == dispatchMergeBotRunnerAccount {
+		return core.InputErrorf("hostname", "hostname %q is the merge bot runner's ServiceAccount, which the component renders in Dispatch's namespace beside the app's own ServiceAccount <hostname>: choose another hostname", hostname)
 	}
 	return nil
 }
@@ -2577,12 +2476,9 @@ func resolveDispatchExistingNetwork(args *DispatchArgs) (string, error) {
 	return match[2], nil
 }
 
-// dispatchDeletionProtection resolves deletionProtection, true when the consumer sets nothing. It
-// guards what the component makes: its own cluster, its own Cloud SQL instance and the database
-// dispatch on it, and the Tailscale Service. A cluster existingCluster names, an instance
-// existingDatabaseInstance names and a network existingNetwork names are not the component's, and
-// it guards none of them. clusterOnly makes
-// its own cluster too, so both resolvers default it the same way.
+// dispatchDeletionProtection defaults to true for the cluster, Cloud SQL instance and database,
+// Tailscale Service, and Web Push key that the component creates. Both resolvers use it because
+// clusterOnly also makes its own cluster. Existing infrastructure keeps its own protection.
 func dispatchDeletionProtection(value *bool) bool {
 	if value == nil {
 		return true
@@ -2784,6 +2680,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchTrustedProxyRanges(args); err != nil {
 		return dispatchSettings{}, err
 	}
+	if err := refuseDispatchParentStatusRuleProjects(args); err != nil {
+		return dispatchSettings{}, err
+	}
 	// The app's two images, which the app's pod runs in either mode: they belong to no group, so
 	// every consumer sets both and neither refusal trails a clause. The front door's two are the
 	// tailnet group's, held to this same digest rule by that group's own function.
@@ -2797,6 +2696,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	if args.MergeWindowImage != "" && !imageRule.MatchString(args.MergeWindowImage) {
 		return dispatchSettings{}, core.InputErrorf("mergeWindowImage", "mergeWindowImage %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>", args.MergeWindowImage)
+	}
+	if args.MergeBotRunnerGoogleServiceAccount != "" && !googleServiceAccountRule.MatchString(args.MergeBotRunnerGoogleServiceAccount) {
+		return dispatchSettings{}, core.InputErrorf("mergeBotRunnerGoogleServiceAccount", "mergeBotRunnerGoogleServiceAccount must be <account>@<project>.iam.gserviceaccount.com with valid Google IAM account and project ids")
 	}
 	if err := refuseDispatchMergeWindowRepos(args.MergeWindowRepos, args.MergeWindowImage); err != nil {
 		return dispatchSettings{}, err
@@ -2965,10 +2867,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err != nil {
 		return dispatchSettings{}, err
 	}
-	// The answerer is resolved after the embedder, since the Azure chat form signs in with the
-	// credential newDispatchAzure judged: the two features share it.
-	answerer, err := newDispatchAnswerer(args, azure.keyless)
-	if err != nil {
+	if err := refuseDispatchEventStore(args.EventStore); err != nil {
 		return dispatchSettings{}, err
 	}
 
@@ -2998,8 +2897,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	// (dispatchDomainName, workspaceDomainRule).
 	s.signIn.domain = strings.TrimSpace(args.SignInDomain)
 	s.signInOutside = args.SignInOutside
-	s.parentStatusRule = args.ParentStatusRule
+	s.parentStatusRuleProjects = args.ParentStatusRuleProjects
 	s.issueCreateScope = args.IssueCreateScope
+	s.nativeRemovalStep = args.NativeRemovalStep
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
 		return dispatchSettings{}, err
 	}
@@ -3038,7 +2938,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	s.mergeGroupCancel = mergeGroupCancel
 	s.azure = azure
-	s.answerer = answerer
+	s.eventStore = args.EventStore != nil
 	if args.DatabaseVersion != nil {
 		if *args.DatabaseVersion == "" {
 			return dispatchSettings{}, core.InputErrorf("databaseVersion", "databaseVersion is empty; leave it unset for %s", defaultDispatchDatabaseVersion)

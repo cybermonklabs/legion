@@ -60,7 +60,7 @@ type projectedLookState struct {
 }
 
 func (p projectedLookState) State(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
-	claims, err := p.st.EveryClaimOfProjectTx(ctx, tx, testProject)
+	claims, err := snapshotClaimsTx(ctx, p.st, tx, testProject)
 	if err != nil {
 		return State{}, nil, err
 	}
@@ -731,6 +731,8 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		"POST /legion/v1/operator/intake/discard":   {notRead: "operator discard of a failed intake event; reads no claim or check"},
 		"POST /legion/v1/operator/project/pause":    {notRead: "operator project pause; returns only the pause record"},
 		"POST /legion/v1/operator/project/resume":   {notRead: "operator project resume; returns only the pause record"},
+		"POST /legion/v1/operator/project/release":  {notRead: "operator project release or its dry run; returns only the release record, whose lines name each Sandbox and each stopped claim's token, issue, role, session and end, never a task or a check"},
+		"GET /legion/v1/operator/project/release":   {notRead: "operator read of the newest project release; returns only the release record, whose lines name each Sandbox and each stopped claim's token, issue, role, session and end, never a task or a check"},
 		"POST /legion/v1/operator/project/p0-bound": {notRead: "operator P0 bound write; returns only the bound"},
 		"POST /legion/v1/operator/project/p0-bound/clear": {
 			notRead: "operator P0 bound clear; returns only the bound",

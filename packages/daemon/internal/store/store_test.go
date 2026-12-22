@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // testDSN is the devbox and CI Postgres the store tests run against. Without it there is nothing
@@ -56,7 +57,8 @@ func testDSN(t testing.TB) string {
 }
 
 // emptyStore opens a store on a database of its own, so "an empty database" in a
-// test means one, and tests never see each other's rows.
+// test means one, and tests never see each other's rows. Its pool's transactions take
+// testProject's barrier.
 func emptyStore(t *testing.T) *Store {
 	t.Helper()
 	dsn := emptyDatabase(t)
@@ -64,6 +66,7 @@ func emptyStore(t *testing.T) *Store {
 	if err != nil {
 		t.Fatalf("open the empty database: %v", err)
 	}
+	store.Pool().UseProject(testProject)
 	t.Cleanup(store.Close)
 	return store
 }
@@ -87,7 +90,7 @@ func emptyDatabase(t *testing.T) string {
 	t.Cleanup(admin.Close)
 
 	name := "legion_store_test_" + randomSuffix(t)
-	// A file copy of template1 (docs/testing.md, "A database a Go test creates").
+	// A file copy of template1 (docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates").
 	if _, err := admin.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
 		t.Fatalf("create %s: %v", name, err)
 	}
@@ -107,15 +110,43 @@ func emptyDatabase(t *testing.T) string {
 	return testURL.String()
 }
 
-// migratedStore is an empty database with the schema applied.
+// testProject, takeExclusiveForTest and heldForTest are testpg.Project, testpg.TakeExclusive and
+// testpg.Held for this package's own tests: testpg imports store, so a test in package store
+// cannot import it.
+
+// testProject is the project whose barrier the transactions of a test store's pool take
+// (migratedStore): a pool that names no project refuses every barrier (treelock.ErrNoHeld).
+const testProject = "TEST"
+
+// migratedStore is an empty database with the schema applied, its pool's transactions taking
+// testProject's barrier.
 func migratedStore(t *testing.T) *Store {
 	t.Helper()
 	store, err := Open(context.Background(), migratedStoreTemplate.Clone(t, "legion_store_test"))
 	if err != nil {
 		t.Fatalf("open the cloned database: %v", err)
 	}
+	store.Pool().UseProject(testProject)
 	t.Cleanup(store.Close)
 	return store
+}
+
+// takeExclusiveForTest takes the project barrier exclusive in tx, as a write the store runs under
+// treelock.Exclusive does, so the store's writes wait for tx (treelock.HoldExclusiveForTests).
+func takeExclusiveForTest(ctx context.Context, tx pgx.Tx) error {
+	return treelock.HoldExclusiveForTests(ctx, tx, testProject)
+}
+
+// heldForTest is ctx carrying a held record of testProject, for a test that calls a function
+// taking the barrier (treelifecycle, treelock) on a transaction it began itself: such a caller
+// states its project, and its transaction stands for the runner's (treelock.Held.MarkRunner). The
+// record ends with the test.
+func heldForTest(t *testing.T, ctx context.Context) context.Context {
+	t.Helper()
+	ctx = treelock.WithHeld(ctx, testProject, pgx.ReadCommitted)
+	treelock.HeldOf(ctx).MarkRunner()
+	t.Cleanup(treelock.HeldOf(ctx).End)
+	return ctx
 }
 
 func randomSuffix(t *testing.T) string {
@@ -560,8 +591,8 @@ func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) 
 }
 
 // A migration whose own text runs a session SET, one without LOCAL, leaves that setting on its
-// connection after the commit. apply resets that connection's session before the connection
-// returns to the pool (releaseMigrationConn). So after migrate returns, no connection that the pool
+// connection after the commit. The migration's session resets that connection before the connection
+// returns to the pool (pg.Session.Release). So after migrate returns, no connection that the pool
 // can give carries the migration's statement_timeout or search_path. The test holds as many
 // connections as the pool can give at once (its MaxConns) and reads each one, because the
 // migration ran on one of them. Each one must read what a new connection reads, and the idle bound
@@ -569,9 +600,9 @@ func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) 
 // transaction on a connection of its own and reads them back. The SETs survive a commit, so the
 // row shows that the reset clears them.
 //
-// Control: remove the discard all and the DeallocateAll from releaseMigrationConn, so the
-// connection returns to the pool as the migration left it, and this fails: a pooled connection
-// reads 77s and the row's schema.
+// Control: remove the discard all and the DeallocateAll from pg.Session's end, so the connection
+// returns to the pool as the migration left it, and this fails: a pooled connection reads 77s and
+// the row's schema.
 func TestMigrateResetsTheSessionAMigrationLeftOnItsConnection(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -626,7 +657,7 @@ func TestMigrateResetsTheSessionAMigrationLeftOnItsConnection(t *testing.T) {
 	for i := range maxConns {
 		// acquiring carries no mark, so the pool refuses none of these and the release that
 		// acquire returns has nothing to clear.
-		conn, _, err := store.pool.acquire(acquiring)
+		conn, _, err := store.pool.PG().Acquire(acquiring)
 		if err != nil {
 			t.Fatalf("acquire pooled connection %d of %d: %v", i+1, maxConns, err)
 		}
@@ -853,6 +884,15 @@ func applyVersion(t *testing.T, store *Store, version int) {
 // claims.start_obligation: the store's read and write of a claim name it, so a fixture below it
 // that reads or writes a claim through the store applies it first (applyVersion).
 const claimStartObligationVersion = 20261217084906
+
+// claimWakePlaceVersion and claimAnsweredModelVersion are the versions of
+// 20261220022004_claim_wake_place and 20261220022005_claim_answered_model, which add
+// claims.wake_place and claims.answered_model: the store's read and write of a claim name both,
+// so a fixture below them that reads or writes a claim through the store applies them first.
+const (
+	claimWakePlaceVersion     = 20261220022004
+	claimAnsweredModelVersion = 20261220022005
+)
 
 // coreAgentWaitVersion is the version of 20261217084907_core_agent_wait, which adds
 // plan_tasks.agent_wait_effect: record's reads of a plan's tasks and of an issue's running steps

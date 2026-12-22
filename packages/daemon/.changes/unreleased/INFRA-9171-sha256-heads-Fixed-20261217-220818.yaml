@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  The daemon reads GitHub's zero commit of a SHA-256 repository, 64 zeros, as the deletion of a
+  branch, as it reads 40 zeros: a push that deleted a linked pull request's head branch in such a
+  repository was read as a push to that pull request at a head of zeros. A Dispatch
+  `check.state_changed` event at a 64-digit head decodes, and `POST /legion/v1/defects/report`
+  takes a 64-digit head from contract entry 20261220172023 (sha256-defect-heads) on, which
+  migration `20261221053340_defect_head_sha256` widens the defects table's check for. Its way back
+  restores the validated 40-digit check the release before holds and deletes its own version row, so
+  a rollback past `20261201223437`, whose way back drops the defects table, applies it again at the
+  roll forward. The review
+  assignment's head, the merged heads a workspace read is sent, the review object store, the
+  repository cache and jj workspaces stay SHA-1 alone. `record.NoCommit`, `record.IsCommitID` and
+  leakguard's copy of the rule give way to envoy's `commitid`.
+time: 2026-12-17T22:08:19Z
+custom:
+  Issue: INFRA-9171

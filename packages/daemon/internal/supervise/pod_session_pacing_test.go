@@ -1,12 +1,16 @@
 package supervise
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -502,6 +506,37 @@ func TestARoleStoppedWhileItsWriteIsQueuedIsCountedCancelled(t *testing.T) {
 	wantRecordAttr(t, regCancelled[0], "stage", "queued")
 }
 
+type observedStopRegistrar struct {
+	Registrar
+	entered chan struct{}
+	proceed <-chan struct{}
+}
+
+func (r observedStopRegistrar) KeepPodSession(ctx context.Context, s PodSession) (func(), error) {
+	stop, err := r.Registrar.KeepPodSession(ctx, s)
+	return func() {
+		close(r.entered)
+		if r.proceed != nil {
+			<-r.proceed
+		}
+		stop()
+	}, err
+}
+
+type seamTransport func(*http.Request) (*http.Response, error)
+
+func (f seamTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+type heldRevokeEnroller struct {
+	Enroller
+	release <-chan struct{}
+}
+
+func (e heldRevokeEnroller) Revoke(ctx context.Context, id string) error {
+	<-e.release
+	return e.Enroller.Revoke(ctx, id)
+}
+
 func TestARoleStoppedWhileItsWriteIsInFlightIsCountedCancelled(t *testing.T) {
 	t.Parallel()
 	const key = "stop-inflight-key-aaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -510,67 +545,103 @@ func TestARoleStoppedWhileItsWriteIsInFlightIsCountedCancelled(t *testing.T) {
 		status         int
 		wantRegistered int
 		wantWriteCanc  int
+		stopAfterWrite bool
+		wantAt         string
 	}{
-		{name: "taken answer", status: http.StatusOK, wantRegistered: 2, wantWriteCanc: 0},
-		{name: "retryable answer", status: http.StatusServiceUnavailable, wantRegistered: 1, wantWriteCanc: 1},
+		{name: "taken answer", status: http.StatusOK, wantRegistered: 2, wantAt: "write"},
+		{name: "retryable answer", status: http.StatusServiceUnavailable, wantRegistered: 1, wantWriteCanc: 1, wantAt: "write"},
+		{name: "taken before stop", status: http.StatusOK, wantRegistered: 2, stopAfterWrite: true, wantAt: "renewal"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newSeamRig(t, "pod-uid-stop-inflight-"+strings.ReplaceAll(tc.name, " ", "-"))
-			r.h.rt.ScriptSpawn(r.inPod(1))
-			r.h.launch()
-			if err := r.hello(key); err != nil {
-				t.Fatal(err)
-			}
-			r.h.register()
-			r.h.ready()
+			// The rig cleanup reads this context outside the bubble.
+			_ = r.h.ctx.Done()
+			synctest.Test(t, func(t *testing.T) {
+				defer r.h.shutdown()
+				// A direct transport keeps the real client and broker handler while allowing
+				// synctest to see the stop wait without a socket or a wall-clock delay.
+				r.client.HTTP = &http.Client{Transport: seamTransport(func(req *http.Request) (*http.Response, error) {
+					rec := httptest.NewRecorder()
+					r.broker.ServeHTTP(rec, req)
+					return rec.Result(), nil
+				})}
+				entered := make(chan struct{})
+				var allow chan struct{}
+				if tc.stopAfterWrite {
+					allow = make(chan struct{})
+				}
+				r.h.m.deps.Registrar = observedStopRegistrar{Registrar: r.h.m.deps.Registrar, entered: entered, proceed: allow}
+				revokeRelease := make(chan struct{})
+				releaseRevoke := sync.OnceFunc(func() { close(revokeRelease) })
+				defer releaseRevoke()
+				r.h.m.deps.Secrets = heldRevokeEnroller{Enroller: r.h.m.deps.Secrets, release: revokeRelease}
+				r.h.rt.ScriptSpawn(r.inPod(1))
+				r.h.launch()
+				if err := r.hello(key); err != nil {
+					t.Fatal(err)
+				}
+				r.h.register()
+				r.h.ready()
 
-			r.broker.setStatus(session, tc.status)
-			held, release := r.broker.armHold(session)
-			go r.timers.fire()
-			testwait.Receive(t, "held in-flight write", held)
+				r.broker.setStatus(session, tc.status)
+				held, release := r.broker.armHold(session)
+				defer release()
+				fired := make(chan struct{})
+				go func() { r.timers.fire(); close(fired) }()
+				<-held
 
-			stopped := make(chan error, 1)
-			go func() {
-				stopped <- r.h.handle(RequestSuspend{Claim: r.h.token, By: SuspendedByOperator})
-			}()
-			testwait.Eventually(t, "suspend waiting on held in-flight write", func() bool {
-				_, ok := r.h.m.Deciding().(RequestSuspend)
-				return ok
+				stopped := make(chan error, 1)
+				go func() {
+					stopped <- r.h.handle(RequestSuspend{Claim: r.h.token, By: SuspendedByOperator})
+				}()
+				<-entered
+				// For the in-flight cases, the idle bubble proves the keeper has recorded
+				// the stop and is waiting for the write. The other case holds stop outside it.
+				synctest.Wait()
+				select {
+				case err := <-stopped:
+					t.Fatalf("suspend returned before held write answered: %v", err)
+				default:
+				}
+				release()
+				releaseRevoke()
+				if tc.stopAfterWrite {
+					<-fired
+					close(allow)
+				}
+				if err := <-stopped; err != nil {
+					t.Fatalf("suspend: %v", err)
+				}
+
+				if got := len(r.recordsFor("agent-secrets: registered the pod to trade under its session", session)); got != tc.wantRegistered {
+					t.Fatalf("registered lines = %d, want %d", got, tc.wantRegistered)
+				}
+				writeCancelled := r.recordsFor("agent-secrets: the pod's session registration write was cancelled", session)
+				if len(writeCancelled) != tc.wantWriteCanc {
+					t.Fatalf("write cancelled lines = %d, want %d", len(writeCancelled), tc.wantWriteCanc)
+				}
+				if tc.wantWriteCanc == 1 {
+					wantRecordAttr(t, writeCancelled[0], "reason", "stopped")
+					wantRecordAttr(t, writeCancelled[0], "stage", "answered")
+				}
+				if retries := r.recordsFor("agent-secrets: the pod's session registration was not written; writing it again", session); len(retries) != 0 {
+					t.Fatalf("retry lines after stop = %d, want 0", len(retries))
+				}
+				if armed := r.timers.armedCount(); armed != 0 {
+					t.Fatalf("armed timers after stop = %d, want 0 (no retry scheduled)", armed)
+				}
+				regCancelled := r.recordsFor("agent-secrets: the pod's session registration was cancelled", session)
+				if len(regCancelled) != 1 {
+					t.Fatalf("registration cancelled lines = %d, want 1", len(regCancelled))
+				}
+				wantRecordAttr(t, regCancelled[0], "reason", "stopped")
+				wantRecordAttr(t, regCancelled[0], "at", tc.wantAt)
+				if tc.wantAt == "write" {
+					wantRecordAttr(t, regCancelled[0], "stage", "answered")
+				} else if _, ok := regCancelled[0].attr("stage"); ok {
+					t.Fatal("renewal cancellation unexpectedly named a write stage")
+				}
 			})
-			select {
-			case err := <-stopped:
-				t.Fatalf("suspend returned before held write answered: %v", err)
-			default:
-			}
-			release()
-			if err := testwait.Receive(t, "suspend return", stopped); err != nil {
-				t.Fatalf("suspend: %v", err)
-			}
-
-			if got := len(r.recordsFor("agent-secrets: registered the pod to trade under its session", session)); got != tc.wantRegistered {
-				t.Fatalf("registered lines = %d, want %d", got, tc.wantRegistered)
-			}
-			writeCancelled := r.recordsFor("agent-secrets: the pod's session registration write was cancelled", session)
-			if len(writeCancelled) != tc.wantWriteCanc {
-				t.Fatalf("write cancelled lines = %d, want %d", len(writeCancelled), tc.wantWriteCanc)
-			}
-			if tc.wantWriteCanc == 1 {
-				wantRecordAttr(t, writeCancelled[0], "reason", "stopped")
-				wantRecordAttr(t, writeCancelled[0], "stage", "answered")
-			}
-			if retries := r.recordsFor("agent-secrets: the pod's session registration was not written; writing it again", session); len(retries) != 0 {
-				t.Fatalf("retry lines after stop = %d, want 0", len(retries))
-			}
-			if armed := r.timers.armedCount(); armed != 0 {
-				t.Fatalf("armed timers after stop = %d, want 0 (no retry scheduled)", armed)
-			}
-			regCancelled := r.recordsFor("agent-secrets: the pod's session registration was cancelled", session)
-			if len(regCancelled) != 1 {
-				t.Fatalf("registration cancelled lines = %d, want 1", len(regCancelled))
-			}
-			wantRecordAttr(t, regCancelled[0], "reason", "stopped")
-			wantRecordAttr(t, regCancelled[0], "at", "write")
-			wantRecordAttr(t, regCancelled[0], "stage", "answered")
 		})
 	}
 }

@@ -236,7 +236,7 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 			live := liveClaim(1, token, sup.deps.PluginContract)
 			live.Token, live.Project, live.Tree, live.Issue, live.Role = token, "legion", "LEGION-208", "LEGION-208", role
 			live.State, live.ReviewLaunchHead, live.ReviewLaunchGeneration = supervise.StateIdle, "sha-2", live.Generation
-			if _, _, err := sup.Create(t.Context(), live, ""); err != nil {
+			if _, _, err := createPinnedForTest(t, sup, t.Context(), live, ""); err != nil {
 				t.Fatal(err)
 			}
 			landed := record.MergeForwardMessage{Role: role, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
@@ -246,7 +246,7 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 			held := heldMessage{issue: record.Issue{Key: live.Issue, Tree: live.Tree, Repo: "acme/widgets", Phase: phase.Step},
 				token: token, role: role, what: "the held landed message", message: landed.MessageOf(live.Issue, record.PullRequest{Repo: "acme/widgets"}, reviews),
 				attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered", reviews: reviews}
-			if err := runner.deliverHeld(t.Context(), row, held); !errors.Is(err, wait.ErrWaiting) || !routineWait(err) {
+			if err := runner.deliverHeld(t.Context(), row, held); !errors.Is(err, wait.ErrWaiting) || !wait.OnlyRoutine(err) {
 				t.Fatalf("%s's message in an old pod = %v, want a routine capability wait", role, err)
 			}
 			if attempts, delivered := publisher.snapshot(); attempts != 0 || len(delivered) != 0 {
@@ -277,7 +277,7 @@ func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
 	retired := liveClaim(1, token, sup.deps.PluginContract)
 	retired.Token, retired.Project, retired.Tree, retired.Issue, retired.Role = token, "legion", "LEGION-208", "LEGION-208", "critic"
 	retired.State = supervise.StateRetired
-	if _, _, err := sup.Create(t.Context(), retired, ""); err != nil {
+	if _, _, err := createPinnedForTest(t, sup, t.Context(), retired, ""); err != nil {
 		t.Fatal(err)
 	}
 	landed := record.MergeForwardMessage{Role: "critic", Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
@@ -403,7 +403,7 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 	live := liveClaim(1, numbered, sup.deps.PluginContract)
 	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = numbered, "legion", key, key, "critic", supervise.StateIdle
 	live.ReviewLaunchHead, live.ReviewLaunchGeneration = "sha-1", live.Generation
-	machine, _, err := sup.Create(ctx, live, "")
+	machine, _, err := createPinnedForTest(t, sup, ctx, live, "")
 	if err != nil {
 		t.Fatalf("create critic-2's claim: %v", err)
 	}
@@ -430,7 +430,7 @@ func TestAConflictNoticeToANumberedAgentOfAReviewRoleWaitsForItsPodAndItsRecorde
 		return err
 	}
 
-	if err := attempt(); !errors.Is(err, wait.ErrWaiting) || !routineWait(err) {
+	if err := attempt(); !errors.Is(err, wait.ErrWaiting) || !wait.OnlyRoutine(err) {
 		t.Fatalf("the notice to %s in a pod below the review-commits capability = %v, want a routine wait for the pod's replacement", numbered, err)
 	}
 	if attempts, _ := publisher.snapshot(); attempts != 0 {

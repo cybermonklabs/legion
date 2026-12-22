@@ -327,9 +327,11 @@ func NoticePerClaim(kind NoticeKind) bool {
 	return kind == ProviderErrorsNotice || kind == TreeStalledNotice
 }
 
-// PRMergedIntoBaseNotice is the architect's notice of a merge into a non-default branch
-// recorded as the head of another issue's pull request in the same project and repository
-// (validNoticeKinds says when it is written).
+// PRMergedIntoBaseNotice is the architect's notice of a merge into a base that holds no merge of
+// the issue: another Legion issue's branch, a non-default branch recorded as the head of another
+// issue's pull request in the same project and repository, or one whose name is another issue's
+// Legion branch, or any join branch, the issue's own among them (workflow's Engine.OtherIssueBase;
+// validNoticeKinds says when it is written).
 const PRMergedIntoBaseNotice NoticeKind = "pr-merged-into-base"
 
 // WorkspaceNoReaderNotice carries the facts of a read that found no reader and the steps of its
@@ -392,7 +394,7 @@ const VolumeNearFullNotice NoticeKind = "volume-near-full"
 // reaches the project's controller instead, as a ControllerNotice of the same kind and words
 // (internal/daemon's tellControllerOfKeptPod), since the pod counts as told once its notice is
 // queued. No earlier release decodes it, so a rollback deletes its unsent rows, the controller's
-// among them, first (docs/kubernetes.md, "Rolling back the release that keeps no saved workspace").
+// among them, first (docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md, "Rolling back the release that keeps no saved workspace").
 //
 // An update round over a drift the pod's roles can keep working under that reads work in the pod's
 // workspace, or cannot read it, keeps the pod too (R7 of #5285, internal/daemon's
@@ -409,7 +411,7 @@ const WorkspaceKeptNotice NoticeKind = "workspace-kept"
 // the architect's because the work is gone with the pod and the architect is who can have it made
 // again. Where the owning architect will not hold its role again, it reaches the project's
 // controller instead, as WorkspaceKeptNotice does. No earlier release decodes it, so a rollback
-// deletes its unsent rows with the workspace-kept ones (docs/kubernetes.md, "Rolling back the
+// deletes its unsent rows with the workspace-kept ones (docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md, "Rolling back the
 // release that keeps no saved workspace").
 const WorkspaceTakenNotice NoticeKind = "workspace-taken"
 

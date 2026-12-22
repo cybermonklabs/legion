@@ -18,7 +18,8 @@ implementer, tester, reviewer, merger) and each role of the deployment's `roles`
    [The repository cache](the-repository-cache.md#the-repository-cache)), checks each pack and its index against the
    checksums git wrote into them and that every object the refs reach is there, then fetches the
    GitHub delta with the one-shot credential.
-   Where no cache serves the repository, it fetches from GitHub directly.
+   Where no cache serves the repository, it builds the clone from that fetch alone.
+   The fetch keeps any Git URL routing the operator supplied in the init container's environment.
    In either case it creates the clone at `/legion/repos/github.com/<owner>/<repo>` and the
    colocated jj workspace on the issue volume.
 
@@ -68,7 +69,7 @@ implementer, tester, reviewer, merger) and each role of the deployment's `roles`
    A role that needs another branch or tag fetches it by name:
    `jj git fetch --branch <name>`, `jj git fetch --tag <name>`, or
    `git fetch origin <ref>:refs/remotes/origin/<ref>`.
-   Until then a revset naming another branch's `<branch>@origin` or a tag fails.
+   Until then, a revision expression that names the other remote branch or tag can have no match.
 
    - The leak guard counts a commit as published only where an advertised tip or the update's remote commit reaches it in the clone ([The deployment's private-name rules](the-deployments-private-name-rules.md#the-deployments-private-name-rules)).
      For a fork, commits reached by a branch tip of its public parent also count, as do commits reached by a parent tag tip the clone has.
@@ -474,9 +475,13 @@ In a checkout whose one gh-resolved line is `remote.origin.gh-resolved base`, on
 The helper reads such a repository from GitHub once (`GET /repos/<owner>/<name>` through `/usr/bin/curl`, within 10 s), with the token of the directory `GH_CONFIG_DIR` names where that is a directory of the bundle, and answers a fork with the token it would answer for the fork's `parent`, or else for its `source`, where the bundle holds that owner's directory, and every other repository of such an owner with nothing.
 That is how a role pushes a commit to the branch of an outside contributor's pull request from a fork in a personal account: the helper answers the token of the repository the fork was made from, which is usually the base of its pull requests, and GitHub decides which branch of the fork that token may update.
 The issue clone names it as its `credential.helper`: `workspace-init provision` is passed it as `--credential-helper '!legion git-credential'`.
-Every role is also told it outside any clone, among nine git configuration entries git reads after every configuration file, the clone's own `.git/config` among them (`gitConfigPairs`, `manifest.go`):
-`GIT_CONFIG_COUNT=9`, `credential.https://github.com.helper` reset to empty and then set to `!legion git-credential`, `credential.https://github.com.useHttpPath=true`, `core.fsmonitor` set to empty, `core.hooksPath=/dev/null`, and the four pack settings `core.packedGitWindowSize=32m`, `core.packedGitLimit=256m`, `pack.windowMemory=64m` and `core.deltaBaseCacheLimit=64m` (`packWindowConfig`, `internal/workspace/config.go`).
-The reviewer receives those same nine pairs, with no reviewer-only `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM` or extra forced pairs.
+The launcher keeps the container's numbered Git configuration (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`) and appends the nine settings Legion supplies to every role.
+These select the GitHub helper with the repository path, pin `core.fsmonitor` and `core.hooksPath`, and bound pack memory.
+The operator can supply an `include.path` pair for Git routing without changing the repository's stored origin.
+The same includes reach the task-branch fetch when a role's shim creates its working copy.
+For pushes, the worker's Git wrapper omits the container's includes so the pre-push checks see the original destination.
+This preserves both a repository's own push rewrites and an explicit `remote.<name>.pushurl`.
+`legion gh` still ignores that include: it uses the GitHub remote to select an owner and starts its own Git with restricted configuration.
 Normal issue-pod provisioning persists `gc.auto=0` and `maintenance.auto=false` in the shared clone (`configureIssueCloneMaintenance`, `internal/workspace/config.go`).
 Ordinary Git and jj commands in the pod read those maintenance settings from the clone, rather than from reviewer-only overrides.
 Tmux shared clones keep Git's automatic maintenance for every role.
@@ -485,8 +490,7 @@ These include `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`, and `GIT_CONFIG_KEY_<n
 
 The pack settings bound the pack data one git maps, 32 MiB at a time and 256 MiB at most; the last two bound the `pack-objects` a push runs, which the first two do not.
 git's defaults map 1 GiB windows up to 32 TiB, and gVisor counts every window a process has touched whole as the pod's memory: with the defaults, a `git log`, `git status`, push or fetch on one pack of 5.94 GB or 12.3 GB reached 5.2 GiB to 8.8 GB, and pods were killed at their 8 GiB limit.
-The same four are in the worker image's `/etc/gitconfig`, for provisioning's git, which reads none of these entries; in the issue clone's own `.git/config`, written at every provisioning, for the shared public leak check's git, which reads no other configuration; and on the command line of the repository cache's own git, whose repack keeps its own larger settings (`repackMemory`).
-The git of the verified review reader, and of the reviewer's fill of its launch commits, reads neither the image's `/etc/gitconfig` nor these entries nor the workspace's Git configuration, so it carries the four itself as `-c` arguments (`isolatedGit`, `internal/workspace/fetch.go`), with Git metadata of its own.
+Provisioning and the reviewer's fill of its recorded commits keep the container's pairs, but do not depend on them for pack limits: they carry the four limits as `-c` arguments because they do not read the worker image's Git system configuration.
 Every Kubernetes issue clone and every host clone of the tmux runtime takes them in its `.git/config`, where they only bound git's pack windows.
 A role's own `-c` still overrides one of them for its command, and the entries win over a deployment image's own `/etc/gitconfig`.
 A role that runs when the release lands keeps its five pairs until its next generation: the entries travel in the role's start command, and a role the daemon adopts again is not relaunched for a change of them.
@@ -854,10 +858,13 @@ Within `workspace-registration`, right after `jj workspace add` registers a fres
 A stop between the checkout's end and that removal leaves the marker on a whole workspace, which `checkout-check` removes at the next pod start, before any role starts; a tmux launch likewise provisions a whole workspace that still carries the marker before its pane starts.
 On a retry after a provision failed or stopped anywhere between that add and the checkout's end, the workspace holds no sparse pattern and `.jj/legion-checkout` is still there.
 No role has started in such a workspace, since the roles start only once `workspace-init` succeeds.
-So `workspace-reset` takes it away under the store lock: it deletes the issue's bookmark `legion/<KEY>` where the stopped provision set it on the workspace's working-copy commit, renames the workspace directory aside to `<dir>.removing`, forgets the workspace in the shared clone and removes its git worktree entry.
-`workspace-registration` then adds the workspace again from nothing, as a first provision does: at `origin`'s `legion/<KEY>` as GitHub has it then, or at the default branch with `legion/<KEY>` set on its working-copy commit, with a new creation record and marker.
+`workspace-reset` takes it away under the store lock: it deletes the issue's bookmark `legion/<KEY>` if it points at the unfinished working-copy commit, renames the workspace directory aside to `<dir>.removing`, forgets the workspace in the shared clone and removes its Git worktree entry.
+`workspace-registration` adds the workspace again, with a new creation record and marker.
+It starts at an existing unconflicted local bookmark.
+With no local bookmark, it tracks the issue's origin bookmark only if that bookmark is present, untracked and unconflicted.
+It refuses a conflicted origin bookmark, or a tracked origin branch whose local bookmark was deleted.
+If neither a local issue bookmark nor an origin branch exists, the working copy starts on the default branch without creating a local issue bookmark.
 With the store lock let go, `workspace-delete` deletes `<dir>.removing` without following a link, so the space the old workspace held is free before `checkout` checks out the whole tree, and on the tmux runtime the provisions of the repository's other issues do not wait for that delete.
-Whatever the stopped provision left goes with the old workspace: a creation record that is missing, empty, unreadable or no regular file, a bookmark it never set, and a half-written checkout.
 A provision stopped after `workspace-reset`'s rename and before `workspace-delete` ended leaves `<dir>.removing`, which the next provision's `workspace-delete` after `stale-locks` deletes.
 Where that stop came before the new workspace's registration, no workspace is left at `<dir>`, so the next provision runs no `checkout-check` or `workspace-reset`, and its `workspace-registration` adds the workspace again, forgetting the old registration first where `workspace-reset` stopped before its forget.
 Where a workspace holds no sparse pattern and no marker (an agent cleared its patterns, or an earlier release registered the workspace, as on a microVM pod's kept volume), `workspace-reset` does not run and `checkout` writes no marker, so the workspace's untracked files stay.
