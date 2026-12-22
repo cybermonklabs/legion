@@ -304,7 +304,7 @@ func drained(observations <-chan runtime.Observation) {
 }
 
 // liveLaunchesComplete waits for r's count of live launches carrying a Dispatch token to be
-// complete at want, bounded by the test binary's deadline (testwait.Until).
+// complete at want. The wait is testwait.Until's, and its failure prints the count it last read.
 func liveLaunchesComplete(t *testing.T, r *Runtime, want int, when string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%s, the live launches carrying a Dispatch token to be complete at %d", when, want), func() (DispatchTokens, bool) {
