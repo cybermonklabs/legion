@@ -55,7 +55,9 @@ done
 root=$(cd "$here/../.." && pwd)
 # Keep the release fetcher on the client: the pod uses only the staged binary.
 daemon_go_tools_tar() {
-  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-nats-image.py report-port.sh
+  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-nats-image.py report-port.sh \
+    -C "$root" .github/scripts/go_name_lists.py .github/scripts/go_build_tags.py bazel/bazel_patterns.py \
+    scripts/e2e/lib/daemon-go-job-envoy.py packages/envoy/scripts/database-skips.sh
 }
 # daemon_go_pg_stat_tests: the tests that the go_test_part targets of the BUILD.bazel text on stdin
 # run on //bazel/postgres:server_pg_stat, one a line: a target that sets
@@ -608,6 +610,38 @@ while IFS=$'\t' read -r number name count; do
   subtest_skips["$number:$name"]=$count
 done < <(jq -r '.skipped_subtests[]? | [.step, .test, .count] | @tsv' "$out/run.json")
 if jq -e 'any(.step_exit_codes[]; . != 0)' "$out/run.json" >/dev/null; then result=1; fi
+declare -A checked_envoy_steps=() envoy_skips=()
+check_steps=$(jq -c --slurpfile steps <(printf '%s' "$step_json") '
+  . as $run |
+  $steps[0] | to_entries[] | select(.value.dir == "packages/envoy") |
+  {index: .key, whole: (.value.whole_package // false), check: $run.database_skip_checks[.key]}
+' "$out/run.json") || exit 3
+while IFS= read -r step; do
+  [ -n "$step" ] || continue
+  number=$(jq -er '.index + 1' <<<"$step") || exit 3
+  whole=$(jq -r '.whole' <<<"$step") || exit 3
+  check=$(jq -c '.check' <<<"$step") || exit 3
+  checked_envoy_steps["$number"]=1
+  # Validate this report against the downloaded Go log before rendering its verdict.
+  projected=$(jq -cen --slurpfile report <(printf '%s' "$check") --argjson whole "$whole" \
+    -f "$here/lib/daemon-go-skip-report.jq" "$out/step-$number.log") || exit 3
+  if jq -e '.status != 0' <<<"$projected" >/dev/null; then
+    echo "step $number: Envoy database skip check failed" >&2
+    cat "$out/step-$number.stderr.log" >&2
+    result=1
+  fi
+  skip_details=$(jq -r '.tests[] | [.disposition, .blocking, .test, .message] | @tsv' <<<"$projected") || exit 3
+  while IFS=$'\t' read -r disposition blocking test_name message; do
+    [ -n "$disposition" ] || continue
+    printf '%s\n' "$message"
+    if [[ $disposition != opt-in ]]; then
+      envoy_skips["$number:$test_name"]=1
+    fi
+    if [[ $blocking = true && " ${skipped[*]} " != *" $test_name "* ]]; then
+      skipped+=("$test_name")
+    fi
+  done <<<"$skip_details"
+done <<<"$check_steps"
 while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   [ -n "$number" ] && [ -n "$name" ] && [ -n "$packages" ] || exit 3
   case "$job_verdict" in PASS|FAIL|SKIP|MISSING) ;; *) exit 3 ;; esac
@@ -615,12 +649,15 @@ while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   printf 'RESULT %s %s packages=%s skipped_subtests=%s\n' "$name" "${job_verdict,,}" "$packages" "${subtest_skips[$subtest_key]:-0}"
   case "$job_verdict" in
     PASS) ;;
-    SKIP) [[ " ${skipped[*]} " == *" $name "* ]] || skipped+=("$name") ;;
+    SKIP)
+      if [[ ${checked_envoy_steps[$number]:-} ]]; then
+        [[ ${envoy_skips[$subtest_key]:-} ]] || { echo "step $number: no Envoy skip detail for $name" >&2; exit 3; }
+      elif [[ " ${skipped[*]} " != *" $name "* ]]; then
+        skipped+=("$name")
+      fi ;;
     *) result=1 ;;
   esac
 done < "$work/verdict.tsv"
-# A requested test that skipped proves nothing, so it is no pass; it did not fail either, so the
-# verdict names it apart, with an exit of its own.
 if [ "$result" = 0 ] && [ "${#skipped[@]}" -gt 0 ]; then result=4; fi
 cache_report=$(jq -er '
   .go_module_cache_misses as $misses |
