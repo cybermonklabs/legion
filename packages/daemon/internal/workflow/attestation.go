@@ -52,10 +52,7 @@ func taskAttested(stored *record.StoredPlan, task string, evidence []record.Atte
 			if !slices.ContainsFunc(stored.Steps[attester.Task], record.AttestingStep) {
 				continue
 			}
-			inputs := []string{attester.Task}
-			if !stored.Implements(attester.Task) {
-				inputs = stored.ImplementationInputs(attester.Task)
-			}
+			inputs := stored.AttestationTargets(attester)
 			if !slices.ContainsFunc(inputs, func(id string) bool { return required[id] }) {
 				continue
 			}

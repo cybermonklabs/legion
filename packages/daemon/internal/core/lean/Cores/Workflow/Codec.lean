@@ -248,8 +248,8 @@ instance : Wire Forward where
     pure (⟨from_, to, carries⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
-/-- Task appends the presence-encoded attestation targets after `EndedUnmerged`, then `Forward`
-(`workflow/leancopy/codec.go`, `PutTask`, `GetTask`, `MarkTask`). -/
+/-- Task puts `Forward` after `PullNumber`, then the presence-encoded attestation targets, `EndedUnmerged` and the ready
+facts (`workflow/leancopy/codec.go`, `PutTask`, `GetTask`, `MarkTask`). -/
 instance : Wire Task where
   put x rest := Wire.put x.id <| Wire.put x.line <| Wire.put x.at <| Wire.put x.state <|
     Wire.put x.pass <| Wire.put x.ownersRetro <| Wire.put x.retroHeldTold <|
@@ -257,8 +257,8 @@ instance : Wire Task where
     Wire.put x.joinAttempt <| Wire.put x.wait <| Wire.put x.joinBlocked <| Wire.put x.joinUnqueued <|
     Wire.put x.pullState <| Wire.put x.pullHead <| Wire.put x.pullMergeForward <| Wire.put x.pullMergedIntoIssueBase <|
     Wire.put x.retroHeldMovedBack <| Wire.put x.passedHeadOnMain <| Wire.put x.readCompared <|
-    Wire.put x.readComparedKnown <| Wire.put x.pullRepo <| Wire.put x.pullNumber <|
-    Wire.put x.endedUnmerged <| Wire.put x.attestationTargets <| Wire.put x.forward <| Wire.put x.waitingForNeeds <|
+    Wire.put x.readComparedKnown <| Wire.put x.pullRepo <| Wire.put x.pullNumber <| Wire.put x.forward <|
+    Wire.put x.attestationTargets <| Wire.put x.endedUnmerged <| Wire.put x.waitingForNeeds <|
     Wire.put x.recordLeft <| Wire.put x.firstStepAvailability <| Wire.put x.onIssueBranch rest
   get bs := do
     let (id, bs) ← Wire.get (α := String) bs
@@ -286,9 +286,9 @@ instance : Wire Task where
     let (readComparedKnown, bs) ← Wire.get (α := Bool) bs
     let (pullRepo, bs) ← Wire.get (α := String) bs
     let (pullNumber, bs) ← Wire.get (α := Int64) bs
-    let (endedUnmerged, bs) ← Wire.get (α := Bool) bs
-    let (attestationTargets, bs) ← Wire.get (α := Option (List String)) bs
     let (forward, bs) ← Wire.get (α := Forward) bs
+    let (attestationTargets, bs) ← Wire.get (α := Option (List String)) bs
+    let (endedUnmerged, bs) ← Wire.get (α := Bool) bs
     let (waitingForNeeds, bs) ← Wire.get (α := Bool) bs
     let (recordLeft, bs) ← Wire.get (α := Bool) bs
     let (firstStepAvailability, bs) ← Wire.get (α := String) bs
@@ -296,7 +296,7 @@ instance : Wire Task where
     pure (⟨id, line, at_, state, pass, ownersRetro, retroHeldTold, needs, passedHead,
       joinedHead, joinedInputs, joinAttempt, wait, joinBlocked, joinUnqueued, pullState, pullHead, pullMergeForward,
       pullMergedIntoIssueBase, retroHeldMovedBack, passedHeadOnMain, endedUnmerged, readCompared,
-      readComparedKnown, pullRepo, pullNumber, attestationTargets, forward, waitingForNeeds, recordLeft,
+      readComparedKnown, pullRepo, pullNumber, forward, attestationTargets, waitingForNeeds, recordLeft,
       firstStepAvailability, onIssueBranch⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
@@ -1184,9 +1184,9 @@ instance : Mark Task where
     Mark.mark (p + 14) x.joinBlocked, Mark.mark (p + 15) x.joinUnqueued, Mark.mark (p + 16) x.pullState,
     Mark.mark (p + 17) x.pullHead, Mark.mark (p + 18) x.pullMergeForward, Mark.mark (p + 19) x.pullMergedIntoIssueBase,
     Mark.mark (p + 20) x.retroHeldMovedBack, Mark.mark (p + 21) x.passedHeadOnMain,
-    Mark.mark (p + 26) x.endedUnmerged, Mark.mark (p + 22) x.readCompared, Mark.mark (p + 23) x.readComparedKnown,
-    Mark.mark (p + 24) x.pullRepo, Mark.mark (p + 25) x.pullNumber,
-    x.attestationTargets.map (Mark.mark (p + 27)), Mark.mark (p + 28) x.forward, Mark.mark (p + 29) x.waitingForNeeds,
+    Mark.mark (p + 28) x.endedUnmerged, Mark.mark (p + 22) x.readCompared, Mark.mark (p + 23) x.readComparedKnown,
+    Mark.mark (p + 24) x.pullRepo, Mark.mark (p + 25) x.pullNumber, Mark.mark (p + 26) x.forward,
+    x.attestationTargets.map (Mark.mark (p + 27)), Mark.mark (p + 29) x.waitingForNeeds,
     Mark.mark (p + 30) x.recordLeft, Mark.mark (p + 31) x.firstStepAvailability, Mark.mark (p + 32) x.onIssueBranch⟩
 
 /-- Go's `markAuxiliaryRead` (`workflow/leancopy/codec.go:1259–1270`). -/

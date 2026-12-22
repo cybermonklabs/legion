@@ -257,9 +257,18 @@ Otherwise it uses the step role's own claim.
 The shared key records identity, but does not implement arbitrary cross-role session reuse.
 This release refuses every join written with `+`, through the same plan check used by the
 project loader for `default_steps`. The grammar and stored plans retain their join marks.
-A plan can name several tasks and their `needs`. A task starts after the tasks it needs pass their
-steps. Each task has its own branch; a later task can join the work of its needed tasks for testing
-and review, and its attestation of their joined work gates the merge.
+A plan can name several tasks and their `needs`.
+A task starts after the tasks it needs pass their steps.
+Each task has its own branch; a later task can join the work of its needed tasks for testing and review.
+
+An integration task has testing or review steps and no implementation step.
+Its steps attest only the tasks it lists in `attests`, in the same form as `needs`.
+For example, a test task that needs `api` and `ui` can list only `api` in `attests`: the test still runs against the joined work of both tasks, but its result attests only `api`.
+Without `attests`, or with an empty `attests` (for example, `attests=""`), its steps attest no task: a need supplies the work and orders it, and makes no step attest that work or that work wait for a step.
+Legion ignores a reference that names no task in the plan or a task with no implementation step, since a failure returns work to an implementation step.
+A testing or review step of a task with an implementation step attests its own task once the task's last implementation step is behind it, and then each other task its `attests` lists; a step before that implementation step attests only the other listed tasks.
+The owner's acceptance attests no task.
+A run that started before task attestations keeps its original completion rules and does not use `attests`.
 
 The owner writes the plan as the issue's `plan.md` document, with a `plan_task` block for each task,
 such as `:::plan_task{#a steps="implementer reviewer"}`, whose text says what the task must deliver, and

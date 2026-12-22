@@ -52,7 +52,7 @@ func (g *codecGen) text() string {
 
 func (g *codecGen) flag() bool { return g.r.IntN(2) == 0 }
 
-// codecList draws nil first and an empty list second: the two encode the same.
+// codecList draws nil first and an empty list second. A plain list encodes both alike.
 func codecList[T any](g *codecGen, some func(*codecGen) T) []T {
 	shape := g.r.IntN(5)
 	if g.lists < 2 {
@@ -180,11 +180,11 @@ func (g *codecGen) task() workflow.Task {
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(),
-		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(), EndedUnmerged: g.flag(),
+		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(),
 		ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(),
-		PullRepo: g.text(), PullNumber: g.num(), AttestationTargets: codecList(g, (*codecGen).text),
-		Forward: g.forward(), WaitingForNeeds: g.flag(), RecordLeft: g.flag(), FirstStepAvailability: g.text(),
-		OnIssueBranch: g.flag()}
+		PullRepo: g.text(), PullNumber: g.num(), Forward: g.forward(),
+		AttestationTargets: codecList(g, (*codecGen).text), EndedUnmerged: g.flag(),
+		WaitingForNeeds: g.flag(), RecordLeft: g.flag(), FirstStepAvailability: g.text(), OnIssueBranch: g.flag()}
 }
 
 func (g *codecGen) forward() workflow.Forward {
@@ -527,6 +527,20 @@ func TestCodecAgreesWithLean(t *testing.T) {
 				t.Error("Owe accepted a present auxiliary read with an empty head")
 			}
 		})
+	})
+
+	t.Run("AttestationTargets", func(t *testing.T) {
+		t.Parallel()
+		forward := workflow.Forward{From: "old", To: "new", Carries: true}
+		states := []workflow.State{
+			{Tasks: []workflow.Task{{ID: "c", Needs: []string{"a", "b"}, Forward: forward}}},
+			{Tasks: []workflow.Task{{ID: "c", Needs: []string{"a", "b"}, Forward: forward, AttestationTargets: []string{}, EndedUnmerged: true}}},
+			{Tasks: []workflow.Task{{ID: "c", Needs: []string{"a", "b"}, Forward: forward, AttestationTargets: []string{"a"}}}},
+			{Tasks: []workflow.Task{{ID: "c", Needs: []string{"a", "b"}, Forward: forward, AttestationTargets: []string{"a", "z"}, EndedUnmerged: true}}},
+		}
+		if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindState, states, leancopy.PutState, leancopy.GetState, leancopy.MarkState); err != nil {
+			t.Fatal(err)
+		}
 	})
 	t.Run("Load", func(t *testing.T) {
 		t.Parallel()

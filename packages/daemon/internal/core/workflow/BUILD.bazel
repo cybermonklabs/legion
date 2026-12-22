@@ -33,6 +33,7 @@ go_library(
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/childwait",
         "//packages/daemon/internal/core/jjrevset",
+        "//packages/daemon/internal/core/workflow/attesttarget",
     ],
 )
 

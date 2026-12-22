@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/core/workflow/attesttarget"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -450,6 +451,32 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	return given, nil, nil
 }
 
+// Only selections the run uses can change the work of an existing step. The original list is
+// still written to the plan so a fresh run can read it.
+func attestsForComparison(p plan.Plan, stored *record.StoredPlan) plan.Plan {
+	var tasks []plan.Task
+	for i, task := range p.Tasks {
+		if task.Attests == nil {
+			continue
+		}
+		var targets []string
+		if stored.TaskAttestations && slices.ContainsFunc(stored.Steps[task.ID], record.AttestingStep) {
+			targets = attesttarget.Direct(task.ID, false, task.Attests, stored.Implements)
+		}
+		if targets != nil && len(targets) == len(task.Attests) {
+			continue
+		}
+		if tasks == nil {
+			tasks = slices.Clone(p.Tasks)
+		}
+		tasks[i].Attests = targets
+	}
+	if tasks != nil {
+		p.Tasks = tasks
+	}
+	return p
+}
+
 // nameClaims is issue's stored claims by name, each with its role and the key whose agent's
 // session it holds (record.NameClaimsOf), read in tx with the rows a version is named from: the
 // claim of a key's name and the session it holds wait for the key whatever the rows still name, and
@@ -536,9 +563,11 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			return refusal, err
 		}
 	}
-	held := heldPlan(given.stored, fact.Held)
+	held := attestsForComparison(heldPlan(given.stored, fact.Held), given.stored)
+	next := attestsForComparison(fact.Plan, given.stored)
+	changed := plan.ChangedTasks(held, next) // sorted
 	var refused []plan.Refusal
-	for _, id := range plan.ChangedTasks(held, fact.Plan) {
+	for _, id := range changed {
 		task, ok := given.stored.TaskOf(id)
 		if !ok {
 			given.changed = append(given.changed, id)
@@ -569,7 +598,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			given.changed = append(given.changed, id)
 			continue
 		}
-		if refusal := plan.RunningChange(held, fact.Plan, id); refusal != nil && !e.definesRefusedRole(fact, given.stored, task, held) {
+		if refusal := plan.RunningChange(held, next, id); refusal != nil && !e.definesRefusedRole(fact, given.stored, task, held, next) {
 			refused = append(refused, *refusal)
 			continue
 		}
@@ -595,7 +624,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 // is taken. It starts on the original obligation once the version is written (CoreEvents.HandBack).
 // Compare the rest of the plan with the current role definition restored: an owed start names
 // its role, so this exception must not allow the version to change the step's role.
-func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.StoredPlan, task record.PlanTask, held plan.Plan) bool {
+func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.StoredPlan, task record.PlanTask, held, next plan.Plan) bool {
 	if task.State != record.TaskRunning {
 		return false
 	}
@@ -609,8 +638,8 @@ func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.Stored
 		return false
 	}
 	named := func(r plan.PlanRole) bool { return r.Name == role }
-	kept := fact.Plan
-	kept.Roles = slices.DeleteFunc(slices.Clone(fact.Plan.Roles), named)
+	kept := next
+	kept.Roles = slices.DeleteFunc(slices.Clone(next.Roles), named)
 	if i := slices.IndexFunc(held.Roles, named); i >= 0 {
 		kept.Roles = append(kept.Roles, held.Roles[i])
 	}
@@ -1010,7 +1039,7 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 	var steps []record.PlanStep
 	for _, task := range fact.Plan.Tasks {
 		tasks = append(tasks, record.PlanTask{Issue: fact.Issue, Generation: fact.Generation, Task: task.ID, PlanVersion: fact.Plan.Version,
-			BlockText: task.Text, Needs: task.Needs, Merges: task.Merges,
+			BlockText: task.Text, Needs: task.Needs, Attests: task.Attests, Merges: task.Merges,
 			StepsByDefault: !task.NamesSteps() && task.Owner == "", State: record.TaskWaiting})
 		if !given.writesAnew(task.ID) {
 			steps = append(steps, given.stored.Steps[task.ID]...)
