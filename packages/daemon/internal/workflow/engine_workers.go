@@ -349,11 +349,9 @@ func latestStepWorker(project string, issue record.Issue, fallbackRole claim.Rol
 
 // taskWorker is the claim of the worker on role's step of s's task, read from runs, the issue's
 // open runs as the caller read them in tx: the claim of the open run of that task that role works
-// (record.Run.Role, at any place of the task), where it names a claim of the issue's project
-// (record.RunWorker); else the role's own claim (claim.NewToken), as RoleWorker answers a role that works
-// no open run. So where two tasks each stand at a step of one role, each names the claim of its
-// own step's run, a second agent's numbered claim among them, and a start written after its entry
-// opened the step's run names that run's claim.
+// (record.Run.Role, at any place of the task), where it names a claim of the issue's project;
+// else the role's own claim (claim.NewToken). A start written after its entry opened the step's
+// run names that run's claim.
 func taskWorker(s TaskScope, role claim.Role, runs []record.Run) (claim.Token, error) {
 	project, err := claim.ProjectToken(s.issue.Project)
 	if err != nil {
@@ -364,12 +362,38 @@ func taskWorker(s TaskScope, role claim.Role, runs []record.Run) (claim.Token, e
 
 // taskWorkerIn is taskWorker with the project's token already normalized.
 func taskWorkerIn(project string, s TaskScope, role claim.Role, runs []record.Run) (claim.Token, error) {
-	for _, run := range runs {
-		if run.Ref.Issue() == s.issue.Key && run.Ref.Place().Task == s.walk.Task && run.Role == role {
-			return record.RunWorker(project, s.issue.Key, role, run, true)
+	if worker := openTaskWorker(project, s.issue.Key, s.walk.Task, role, runs); worker != "" {
+		return worker, nil
+	}
+	return claim.NewToken(project, s.issue.Key, role)
+}
+
+func openTaskWorker(project, issue, task string, role claim.Role, runs []record.Run) claim.Token {
+	for i := range runs {
+		run := &runs[i]
+		if run.Ref.Issue() == issue && run.Ref.Place().Task == task && run.Role == role {
+			worker, _ := run.ClaimOf(project)
+			return worker
 		}
 	}
-	return record.RunWorker(project, s.issue.Key, role, record.Run{}, false)
+	return ""
+}
+
+// A sub-owner holds no role-wide claim. For the publication comparison before a start, no
+// previous run of this task in this project means no previous worker.
+func (e *Engine) taskWorkerBeforeStart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role) (claim.Token, error) {
+	if role != claim.RoleSubOwner {
+		return e.taskWorkerOf(ctx, tx, s, role)
+	}
+	runs, err := e.store.OpenRuns(ctx, tx, []string{s.issue.Key})
+	if err != nil {
+		return "", err
+	}
+	project, err := claim.ProjectToken(s.issue.Project)
+	if err != nil {
+		return "", err
+	}
+	return openTaskWorker(project, s.issue.Key, s.walk.Task, role, runs), nil
 }
 
 // taskWorkerOf is taskWorker over the issue's open runs read in tx, for a reader that reads no

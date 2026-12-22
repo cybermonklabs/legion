@@ -313,7 +313,7 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	// An issue whose key names no claim (recordsSteps) has no worker.
 	var before claim.Token
 	if recordsSteps(issue) {
-		if before, err = e.taskWorkerOf(ctx, tx, *s, role); err != nil {
+		if before, err = e.taskWorkerBeforeStart(ctx, tx, *s, role); err != nil {
 			return 0, "", err
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -37,6 +38,35 @@ func seedSubOwnerPlan(t *testing.T, pool *pgxpool.Pool, rows []record.PlanTask, 
 		}
 		return nil
 	})
+}
+
+// Before its first run, a sub-owner has no worker to look up by role. Treating it like an ordinary
+// role aborts the start at the before-run lookup; treating the planned claim as the previous worker
+// starts the run but skips publishing the change in which claim works the step.
+func TestTheFirstSubOwnerStartNamesItsPlanClaim(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	issue := stepRoot(t, pool, phase.Admitted)
+	seedSlot(t, pool, record.Slot{Issue: issue.Key, Index: 0})
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	var published []string
+	engine.cfg.PublishRoleHolders = func(_ context.Context, _ pgx.Tx, key string, _ time.Time) error {
+		published = append(published, key)
+		return nil
+	}
+	seedSubOwnerPlan(t, pool, []record.PlanTask{{Task: "f", Owner: "planner", State: record.TaskWaiting}}, []record.PlanStep{
+		{Task: "f", Position: 1, Role: "sub-owner", Agent: "sub-owner-2"},
+	}, nil)
+
+	firstStep(t, pool, engine, issue.Key)
+
+	want := agentClaim(t, issue.Key, "sub-owner-2")
+	if starts := roleStartsOf(t, pool, issue.Key, claim.RoleSubOwner); len(starts) != 1 || starts[0].PlanTask != "f" || starts[0].Claim != want {
+		t.Fatalf("first sub-owner starts = %+v, want one for task f on claim %s", starts, want)
+	}
+	if len(published) != 1 || published[0] != issue.Key {
+		t.Fatalf("role-holder publications = %v, want [%s]", published, issue.Key)
+	}
 }
 
 // Releasing F's prerequisite allows F and then its part to start. Before that release, the
