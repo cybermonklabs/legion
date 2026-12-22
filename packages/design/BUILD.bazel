@@ -48,7 +48,8 @@ sh_binary(
 
 # Job test-browser: the consumer page's browser rows, placed as packages/dispatch/BUILD.bazel places
 # its stub browser group: the declared Bun and install (bun_checkout); browser, the browser image's
-# container class, whose browsers PLAYWRIGHT_BROWSERS_PATH names; exclusive, alone in its leg.
+# container class, whose browsers PLAYWRIGHT_BROWSERS_PATH names; exclusive-if-local with cpu:16,
+# alone in its leg.
 # e2e-lane and e2e-shard: the identity ci-ok's browser row reader owes the records under,
 # design-consumer-shard-1, a lane of this one target. It stays external, never served from the
 # cache: it runs outside the sandbox and reads browsers no input declares (INFRA-8839 plan v36).
@@ -69,10 +70,10 @@ with_tools_test(
     ],
     tags = [
         "browser",
-        "cpu:4",
+        "cpu:16",
         "e2e-lane:design-consumer",
         "e2e-shard:1",
-        "exclusive",
+        "exclusive-if-local",
         "no-sandbox",
     ],
     test = ":consumer_browser_command",

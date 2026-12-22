@@ -309,7 +309,7 @@ func replaceOnce(t *testing.T, label, sql, old, replacement string) string {
 func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	m, holder, _, _ := newFixture(t)
+	m, holder, key, _ := newFixture(t)
 	other, _ := newEnrollment(t, m.Store, "session", "other-"+t.Name(), new(fixtureOperator), nil)
 	movedFrom, _ := newEnrollment(t, m.Store, "session", "moved-from-"+t.Name(), new(fixtureOperator), nil)
 	movedTo, _ := newEnrollment(t, m.Store, "session", "moved-to-"+t.Name(), new(fixtureOperator), nil)
@@ -420,6 +420,14 @@ func TestReuseLiveGrantLookupMatchesMainsAnswer(t *testing.T) {
 	})
 
 	t.Run("oracle_control_fails_on_added_dropped_and_reordered_candidates", func(t *testing.T) {
+		// An automatic grant also has the read-time reserve filter. Give the expiry control
+		// an approved grant so removing just the indexed expiry predicate can expose it.
+		pending, err := m.Create(ctx, holder, signRequestFor(t, m, key, 900, "DEEL_API_KEY"), "")
+		if err != nil {
+			t.Fatalf("create the request for the expired approval control: %v", err)
+		}
+		age(t, m, approveAsPerson(t, m, pending), time.Hour)
+
 		controls := []struct {
 			name, old, replacement string
 		}{

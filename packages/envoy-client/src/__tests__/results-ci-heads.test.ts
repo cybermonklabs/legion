@@ -7,7 +7,7 @@ import { formatCheckResults } from "../dispatch-commands/check-results";
 // printed lines to the head each outcome is at: the derived result printed with the check is the
 // one its own `ci` read derived, never another head's result beside that read's case, and each
 // head a pass must stand at has a line of its own with its pull request, its commit and its state,
-// then the pull-request body line Dispatch wrote for that head, which names its run's case. Each
+// then the pull request line Dispatch wrote for that head, which names its run's case. Each
 // fixture is in the shape the server answers: a head's `line` names its case, and a pass and a
 // fail at one head name both results.
 

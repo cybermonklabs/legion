@@ -495,9 +495,8 @@ func (v *issueVolume) runContext(ctx context.Context, args []string, stdout, std
 	return runIn(ctx, append([]string{"legion", "workspace-init"}, args...), stdout, stderr, v.process())
 }
 
-// answered is run waited for with the test binary's deadline as its only bound (testwait.Receive):
-// a run whose stand-in never answers fails the case by name, where the call alone would hang the
-// package to its -timeout.
+// answered is run waited for with testwait.Receive: a run whose stand-in never answers fails the
+// case by name, where the call alone would hang the package to its -timeout.
 func (v *issueVolume) answered(t *testing.T, what string, args []string) (code int, stdout, stderr string) {
 	t.Helper()
 	type answer struct {
@@ -924,8 +923,8 @@ func TestWorkspaceInitProvisionsAtADefaultBranchWithASlash(t *testing.T) {
 // bound each command of the provisioning was given (issueVolume.proc's runner): the checkout's is
 // CheckoutTimeout, and every other command's is the runner's budget or, for a step of the shared
 // clone's own clone, what remains of the shared clone's bound (workspace.CloneBound, read through
-// programbound). The budget is what is left of the test binary's deadline less 30 s, so no command
-// a loaded machine makes slow is stopped by it.
+// programbound). The budget is testwait.Remaining's, so no command a loaded machine makes slow is
+// stopped by it.
 func TestWorkspaceInitGivesTheCheckoutABoundOfItsOwn(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
@@ -933,9 +932,10 @@ func TestWorkspaceInitGivesTheCheckoutABoundOfItsOwn(t *testing.T) {
 	// a file for it to write there.
 	v.commitAddingAFile(t, v.env["WINIT_REMOTE"], "refs/heads/main", "refs/heads/main", "tree.txt", "tree\n")
 	v.provisionEnv()
-	budget := testwait.Bounded(t, 1<<60, 30*time.Second)
-	if budget == workspace.CheckoutTimeout {
-		// A budget equal to the checkout's bound could not tell the two apart.
+	budget := testwait.Remaining(t)
+	if budget == workspace.CheckoutTimeout || budget == workspace.CommandTimeout {
+		// A budget equal to the checkout's bound, or to the slow-command budget production gives
+		// every other command (workspace.CommandTimeout), could not tell the two apart.
 		budget--
 	}
 	// `provision` runs in this process on the volume's runner, production's wrapped to record each
@@ -1249,9 +1249,9 @@ func (v *issueVolume) start(t *testing.T, issue string) *initProcess {
 	t.Cleanup(func() {
 		_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
 		if !p.waited {
-			// The kill closes the process's stdout. The drain waits for that with the test binary's
-			// deadline as its only bound, so a stdout that never closes fails the test by name
-			// rather than hanging it to its -timeout.
+			// The kill closes the process's stdout. The drain waits for that with testwait.Receive,
+			// so a stdout that never closes fails the test by name rather than hanging it to its
+			// -timeout.
 			drained := make(chan struct{})
 			go func() {
 				for range p.lines {
@@ -1265,8 +1265,8 @@ func (v *issueVolume) start(t *testing.T, issue string) *initProcess {
 	return p
 }
 
-// wait is the process's exit status and the rest of its stdout, once it exits, waited for with the
-// test binary's deadline as its only bound (testwait.Receive).
+// wait is the process's exit status and the rest of its stdout, once it exits, waited for with
+// testwait.Receive.
 func (p *initProcess) wait(t *testing.T) (code int, rest []string) {
 	t.Helper()
 	closed := make(chan []string, 1)
@@ -1298,7 +1298,7 @@ func (v *issueVolume) holdsNoToken(t *testing.T, when string) {
 	if held, err := os.ReadFile(v.token); err != nil || strings.TrimSpace(string(held)) != provisionToken {
 		t.Fatalf("%s, the volume's token file %s holds %q (%v), not %q, the token the walk seeks", when, v.token, held, err, provisionToken)
 	}
-	walk := walkUntilComplete(testwait.Bounded(t, 1<<60, 30*time.Second), func() *tokenWalk {
+	walk := walkUntilComplete(testwait.Remaining(t), func() *tokenWalk {
 		w := &tokenWalk{dir: v.root}
 		w.err = filepath.WalkDir(v.root, w.visit)
 		return w
@@ -1349,7 +1349,7 @@ func (w *tokenWalk) failure(when string) string {
 	case w.err != nil:
 		return fmt.Sprintf("%s, walk %s: %v", when, w.dir, w.err)
 	case !w.complete:
-		return fmt.Sprintf("%s, each of %d walks of %s passed over an entry that was gone when it came to read it until the test binary's deadline less 30 s; the last passed over %q, so no walk shows the token is absent", when, w.walks, w.dir, w.gone)
+		return fmt.Sprintf("%s, each of %d walks of %s passed over an entry that was gone when it came to read it until its testwait bound expired; the last passed over %q, so no walk shows the token is absent", when, w.walks, w.dir, w.gone)
 	case w.read == 0:
 		return fmt.Sprintf("%s, the walk of %s read no file, so it shows nothing about the token", when, w.dir)
 	}

@@ -194,3 +194,25 @@ func TestSlackHandler(t *testing.T) {
 		})
 	}
 }
+
+// A Slack event whose publish failed logs `slack publish failed: <error>` and then the event's id,
+// its type and the topic whose publish failed, so the failure can be tied to its event.
+func TestASlackPublishFailureNamesItsEventAndTopic(t *testing.T) {
+	logged := captureLog(t)
+	body := []byte(`{"type":"event_callback","event_id":"ev-9","team_id":"T01234567","event":{"type":"message","channel":"C01234567","user":"U01234567","text":"hello"}}`)
+	pub := &mockPublisher{err: fmt.Errorf("nats down")}
+	handler := SlackHandler("s", pub, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+	req := httptest.NewRequest("POST", "/webhook/slack", strings.NewReader(string(body)))
+	ts := strconv.FormatInt(time.Now().Unix(), 10)
+	req.Header.Set("X-Slack-Request-Timestamp", ts)
+	req.Header.Set("X-Slack-Signature", slackSign("s", ts, body))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != 503 || len(pub.published) != 1 {
+		t.Fatalf("status = %d with %d publishes, want 503 after one", rec.Code, len(pub.published))
+	}
+	want := `slack publish failed: nats down delivery="ev-9" event="message" topic=` + pub.published[0].Topic
+	if got := linesStarting(logged.String(), "slack publish "); len(got) != 1 || got[0] != want {
+		t.Fatalf("failure lines = %q, want %q", got, want)
+	}
+}

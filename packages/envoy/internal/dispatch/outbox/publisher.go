@@ -117,10 +117,12 @@ type Deps struct {
 	PostIssueMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
 	// PublishFailures counts a destination of a publish attempt that did not reach it, by
 	// reason (countPublishFailure), and RoleForwardsHeld a role forward its holder's resolution
-	// held pending, by that holder's state (countRoleForwardHeld). cmd/dispatch registers both
-	// on the process's metrics registry, so a denied or refused destination shows on /metrics
-	// rather than only in the log, and a holder that stopped answering is read as the wait it is
-	// rather than paging whoever alerts on publish failures.
+	// held pending, an event's or an expired copy's, by that holder's state
+	// (countRoleForwardHeld). cmd/dispatch registers both on the process's metrics registry, so a
+	// denied or refused destination shows on /metrics rather than only in the log, and an event
+	// held for a holder that stopped answering is read as the wait it is rather than paging whoever
+	// alerts on publish failures; a mention's fallback copy held so counts as a failure, reason
+	// "holder".
 	PublishFailures  *metrics.Counter
 	RoleForwardsHeld *metrics.Counter
 	// Metrics is the registry New registers the gauges of the fallback copies held behind an
@@ -196,11 +198,13 @@ func (d Deps) log() *slog.Logger {
 
 // countPublishFailure counts one destination of a publish attempt that did not reach it, under
 // reason: "denied" for a send the server refused under this connection's own publish permissions,
-// "refused" for one NATS refuses however often it is retried, "unanswered" for a forward NATS
+// "refused" for one NATS refuses however often it is retried, "holder" for a fallback copy whose
+// role forward its holder's resolution held pending (judgeSend), "unanswered" for a forward NATS
 // took whose stored copy the stream did not acknowledge (roleForward.forward), and "failed" for
-// every other failure (sendChains). A role forward held pending is counted by
-// countRoleForwardHeld and under none of these. Every increment goes through here: a Deps built
-// without a counter - the package's own tests - then counts nothing instead of dereferencing nil.
+// every other failure (sendChains). A batch's role forward held pending, and an expired copy's,
+// are counted by countRoleForwardHeld and under none of these. Every increment goes through here:
+// a Deps built without a counter - the package's own tests - then counts nothing instead of
+// dereferencing nil.
 func (d Deps) countPublishFailure(reason string) {
 	if d.PublishFailures == nil {
 		return

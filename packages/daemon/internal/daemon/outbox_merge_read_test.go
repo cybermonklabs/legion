@@ -449,6 +449,43 @@ func TestAMergeReadRecoversTheSnapshot(t *testing.T) {
 	})
 }
 
+// A merge read logs each read of its issue's results, naming the row and the issue, before it
+// sends it, and logs no read of any other stage so: the close read reads the same route of
+// Dispatch, so an operator who counts Dispatch's reads of that route tells the two apart by these
+// lines.
+func TestAMergeReadLogsEachReadOfItsIssueResults(t *testing.T) {
+	t.Parallel()
+	const resultsMerge, productionMerge = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	earlier, later, latest := mergeReadStart.Add(-72*time.Hour), mergeReadStart.Add(-48*time.Hour), mergeReadStart.Add(-24*time.Hour)
+	r := newMergeReadRig(t)
+	logs := &syncBuffer{}
+	r.runner.log = jsonLogger(logs)
+	r.clearedClock(41)
+	r.productionCheck(0, productionMerge)
+	r.board.links = []dispatch.IssueLink{{URL: "https://github.com/acme/widgets/pull/70", Kind: "github_pr"}, {URL: "https://tracker.example/ACME-1"}}
+	r.board.results = dispatch.IssueResults{Issue: mergeReadIssue, Checks: []dispatch.CheckBlock{{BlockID: "k1", When: dispatch.CheckAfterMerge,
+		ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: resultsMerge}}}}}
+	r.github.pages["acme/widgets@"+resultsMerge] = [][]int{{72}}
+	r.github.pages["acme/widgets@"+productionMerge] = [][]int{{73}}
+	r.github.pulls["acme/widgets#41"] = mergeReadPull{branch: "legion/ACME-1", head: "h41"}
+	r.github.pulls["acme/widgets#70"] = mergeReadPull{branch: "legion/ACME-1", head: "h70", merge: "m70", merged: true, at: earlier}
+	r.github.pulls["acme/widgets#72"] = mergeReadPull{branch: "legion/ACME-1", head: "h72", merge: "m72", merged: true, at: later}
+	r.github.pulls["acme/widgets#73"] = mergeReadPull{branch: "legion/ACME-9", head: "h73", merge: "m73", merged: true, at: latest}
+	r.queue()
+	r.drain(40)
+
+	logged := 0
+	for _, line := range loggedMessages(t, logs.String(), "outbox merge read reads the issue's results") {
+		if line["issue"] == mergeReadIssue {
+			logged++
+		}
+	}
+	if reads := r.board.counted("results"); logged != reads || reads < 1 {
+		t.Fatalf("the merge read logged %d reads of the results of %s and sent %d, want one line for each read it sent, and at least one read\n%s",
+			logged, mergeReadIssue, reads, logs.String())
+	}
+}
+
 // A merge read resumes where it stopped and spends a bounded pass. Its results compare checks with
 // two merge commits, one of them twice, which is read once. The first commit's pull requests take
 // a full page of 100, then a page GitHub moved, whose redirect is a GET of its own. Each turn sends

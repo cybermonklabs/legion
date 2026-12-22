@@ -366,13 +366,13 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 	}
 	results := make(chan acked, n)
 	// The daemon builds its worker stream and answers each hello as its boot runs, which takes what
-	// the machine's load makes it take, so no wait here has a span of its own. The bounds are read
-	// once, here on the test's goroutine before any goroutine of the test starts: answerBy, halfway
-	// to where testwait.Remaining says the test's waits give up, is where the shims stop waiting for
-	// the stream's address and for their hello's answer, and the wait for the shims' answers
-	// (testwait.Receive) gives up only at its margin before the test binary's deadline, after
-	// answerBy. So a hello the daemon never answers fails the test by the shim's own error, and the
-	// two bounds never end at one moment.
+	// the machine's load makes it take, so every wait here takes its bound from testwait. The
+	// bounds are read once, here on the test's goroutine before any goroutine of the test starts:
+	// answerBy, halfway to where testwait.Remaining says the test's waits give up, is where the
+	// shims stop waiting for the stream's address and for their hello's answer. The wait for the
+	// shims' answers (testwait.Receive) begins later, with the same span and a margin no larger, so
+	// it gives up no sooner than Remaining's end, after answerBy. So a hello the daemon never
+	// answers fails the test by the shim's own error, and the two bounds never end at one moment.
 	rem := testwait.Remaining(t)
 	answerBy := time.Now().Add(rem / 2)
 	var said sync.WaitGroup
