@@ -1594,8 +1594,8 @@ export const dispatchToolSpecs = [
           "Optional parent issue, in any project. A new issue without its own priority takes the nearest priority above it. " +
             "A new issue with no priority under a P0 parent needs the p0 scope unless the parent's own architect qualifies " +
             "or the controller registered for the new issue's project uses its own broker credential. " +
-            "The controller's credential must prove the registered session; a controller is registered only where its " +
-            "project's daemon runs under dispatch_token_broker. The architect's credential must prove its " +
+            "The controller's credential must prove the registered session; a controller is bound for P0 only where its " +
+            "project's daemon runs under dispatch_token_broker with controller_p0 on. The architect's credential must prove its " +
             "session when the parent's project requires proven sessions."
         )
         .optional(),
@@ -1643,7 +1643,7 @@ export const dispatchToolSpecs = [
             "A new issue without its own priority takes the nearest priority above it. A new issue with no priority " +
             "under a P0 parent needs the p0 scope unless the parent's own architect qualifies or the controller registered " +
             "for the new issue's project uses its own broker credential. The controller's credential must prove the " +
-            "registered session; a controller is registered only where its project's daemon runs under dispatch_token_broker. " +
+            "registered session; a controller is bound for P0 only where its project's daemon runs under dispatch_token_broker with controller_p0 on. " +
             "The architect's credential must prove its session when the parent's project requires proven sessions."
         )
         .optional(),
@@ -1801,8 +1801,8 @@ export const dispatchToolSpecs = [
             "own priority to 0 needs the p0 scope or the project's registered controller's own broker credential. " +
             "A clear of the issue's own priority needs the p0 scope when the issue goes from non-P0 to inherited P0, unless " +
             "its project's registered controller uses its own broker credential. The controller's credential must prove " +
-            "the registered session; a controller is registered only where its project's daemon runs under " +
-            "dispatch_token_broker. A clear of an own 0 needs neither."
+            "the registered session; a controller is bound for P0 only where its project's daemon runs under " +
+            "dispatch_token_broker with controller_p0 on. A clear of an own 0 needs neither."
         ),
       assignee: z
         .string()
@@ -1841,8 +1841,8 @@ export const dispatchToolSpecs = [
             "components or legion label. An issue with no priority of its own takes the nearest priority above it in any project. " +
             "A move under a parent that changes the issue from non-P0 to inherited P0 needs the p0 scope unless the registered " +
             "controller of the moved issue's project uses its own broker credential. The controller's credential must prove " +
-            "the registered session; a controller is registered only where its project's daemon runs under " +
-            "dispatch_token_broker. A move that leaves priorities unchanged or sets no parent needs neither."
+            "the registered session; a controller is bound for P0 only where its project's daemon runs under " +
+            "dispatch_token_broker with controller_p0 on. A move that leaves priorities unchanged or sets no parent needs neither."
         ),
       advances: z
         .array(z.string({ min: 1 }), { max: MAX_ISSUE_ADVANCES })
@@ -3767,7 +3767,7 @@ export const dispatchToolSpecs = [
       "The CLI takes action, setting and value as positional arguments in that order, followed by --project for project settings; it does not take --action, --setting or --value. " +
       "Use architecture-sources/owner/name or spec-sources/owner/name to set or unset one source. " +
       "Every set and unset needs the settings scope. Where the project's daemon runs under dispatch_token_broker " +
-      "(Dispatch registers a controller only from that daemon's publication), the project's registered " +
+      "with controller_p0 on (Dispatch binds a controller for P0 and settings only from that daemon's publication), the project's registered " +
       "Legion controller, on a broker credential that proves its session, sets and unsets its own project's default-assignee, " +
       "proven-sessions, architecture-sources and spec-sources without it, and no other setting, no deployment setting included. " +
       "Adding an architecture source imports nothing until the scheduled import or dispatch architecture-sync; " +

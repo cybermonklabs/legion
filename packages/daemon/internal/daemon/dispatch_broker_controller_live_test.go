@@ -23,9 +23,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The real workflow publishes the registered controller through its outbox. Every boot under
-// dispatch_token_broker publishes the registered controller's session, and only a current
-// registration grants P0 to the proven session.
+// The real workflow publishes the registered controller through its outbox. Only a current
+// registration published with controller_p0 enabled grants P0 to the proven session.
 func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	t.Parallel()
 	r := newDispatchBrokerRig(t, 15*time.Minute)
@@ -39,7 +38,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	subject, _ := r.daemonSubject()
 	client, brokerTransport := r.daemonClient(subject)
 	cfg := config.Config{
-		Project: rigP, DispatchURL: r.url, DispatchTokenBroker: true, StateDir: t.TempDir(), AdmissionCap: 1,
+		Project: rigP, DispatchURL: r.url, DispatchTokenBroker: true, ControllerP0: true, StateDir: t.TempDir(), AdmissionCap: 1,
 		Projects: map[string]config.Project{rigP: {}},
 	}
 	boot := func(cfg config.Config, transport http.RoundTripper) (*store.Store, *workflowRuntime) {
@@ -354,6 +353,24 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	queued(0)
 	requireRevision(requireSession(rollback.session).Revision, rollbackRevision+1)
 
+	// With controller_p0 off, the boot's publication sends null for the session that stays
+	// registered, so Dispatch refuses that controller a P0 write as it refuses every other role.
+	off := cfg
+	off.ControllerP0 = false
+	w.stop()
+	st, w = boot(off, brokerTransport)
+	queued(1)
+	runOnce(outboxOf(w))
+	queued(0)
+	if got, _, err := st.Controller(ctx, project); err != nil || got.Session != rollback.session {
+		t.Fatalf("the controller_p0 boot left registration %q, read error=%v, want %s still registered", got.Session, err, rollback.session)
+	}
+	requireBindings("", rollback.session)
+	// The title shares no word with "Retired controller cannot set P0" above: Dispatch refuses a
+	// create whose words another open issue of the project holds as a near copy (409
+	// POSSIBLE_DUPLICATE).
+	tryP0(rollback, r.createIssue(rigP, "Flag off: the binding stays cleared", ""), false)
+
 	// The workflow of a daemon on the shared file: readBoot refuses such a boot now, so its
 	// transport is the bearer itself, and openWorkflow (boot) still reads no broker row without the
 	// setting.
@@ -385,6 +402,6 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		}
 	}
 	// The shared-file daemon registered first.session and published nothing, so Dispatch still
-	// holds both bindings from the last broker-enabled boot.
-	requireSession(rollback.session)
+	// holds the status binding without P0 from the last broker-enabled boot.
+	requireBindings("", rollback.session)
 }

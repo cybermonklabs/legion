@@ -20,65 +20,57 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A controller publication sends the registered controller's session to Dispatch at the stored
-// revision, as both its status binding and its P0 and settings binding, with no setting to turn
-// the second off: Dispatch admits that session's broker credential to those writes only while it
-// holds the bindings, so every start publishes them. A project with no registered controller
-// sends null for both.
-func TestControllerPublicationSendsTheRegisteredSession(t *testing.T) {
+func TestControllerPublicationSendsTheSessionOnlyUnderControllerP0(t *testing.T) {
 	t.Parallel()
 	const session = "controller-session"
 	pool := isolatedOutboxPool(t)
-	read := func(t *testing.T) int64 {
-		t.Helper()
-		var revision int64
-		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			_, revision, err = store.ControllerPublication(ctx, tx, "legion")
-			return err
-		}); err != nil {
-			t.Fatalf("read the stored controller publication: %v", err)
-		}
-		return revision
-	}
-	publish := func(t *testing.T) dispatch.ProjectControllerPublication {
-		t.Helper()
-		runner := newOutbox(pool, record.NewStore(), &outboxDispatch{}, nil, nil, nil, nil, nil, tellCoreNothing, refuseCorePoint, time.Now, nil,
-			"legion", "LEGION", t.TempDir(), "", nil, nil, false, quietLogger())
-		var projects []string
-		var sent []dispatch.ProjectControllerPublication
-		runner.putProjectController = func(_ context.Context, project string, publication dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error) {
-			projects = append(projects, project)
-			sent = append(sent, publication)
-			return dispatch.ProjectControllerRecord{Session: publication.Session, StatusSession: publication.StatusSession, Revision: &publication.Revision}, nil
-		}
-		if err := runner.publishProjectController(t.Context(), "LEGION"); err != nil {
-			t.Fatalf("publish the controller: %v", err)
-		}
-		if len(sent) != 1 || projects[0] != "LEGION" {
-			t.Fatalf("publications %+v to %v, want one of LEGION", sent, projects)
-		}
-		return sent[0]
-	}
-
-	t.Run("no controller", func(t *testing.T) {
-		if sent := publish(t); sent.Session != nil || sent.StatusSession != nil || sent.Revision != read(t) {
-			t.Fatalf("published %+v, want null session and status_session at revision %d", sent, read(t))
-		}
-	})
 	registerProjectControllerAs(t, pool.Config().ConnString(), "LEGION", session)
-	t.Run("registered controller", func(t *testing.T) {
-		sent := publish(t)
-		if sent.Session == nil || *sent.Session != session || sent.StatusSession == nil || *sent.StatusSession != session || sent.Revision != read(t) {
-			t.Fatalf("published %+v, want session and status_session %q at revision %d", sent, session, read(t))
-		}
-	})
+	var revision int64
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		_, revision, err = store.ControllerPublication(ctx, tx, "legion")
+		return err
+	}); err != nil {
+		t.Fatalf("read the stored controller publication: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		on   bool
+	}{{"off", false}, {"on", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := newOutbox(pool, record.NewStore(), &outboxDispatch{}, nil, nil, nil, nil, nil, tellCoreNothing, refuseCorePoint, time.Now, nil,
+				"legion", "LEGION", t.TempDir(), "", nil, nil, false, quietLogger())
+			runner.controllerP0 = tc.on
+			var publications int
+			var sent dispatch.ProjectControllerPublication
+			runner.putProjectController = func(_ context.Context, project string, publication dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error) {
+				if project != "LEGION" {
+					t.Fatalf("published to project %s, want LEGION", project)
+				}
+				publications++
+				sent = publication
+				return dispatch.ProjectControllerRecord{Session: sent.Session, StatusSession: sent.StatusSession, Revision: &sent.Revision}, nil
+			}
+			if err := runner.publishProjectController(t.Context(), "LEGION"); err != nil {
+				t.Fatalf("publish the controller: %v", err)
+			}
+			if publications != 1 || sent.Revision != revision {
+				t.Fatalf("published %d times with revision %d, want once at revision %d", publications, sent.Revision, revision)
+			}
+			if sent.StatusSession == nil || *sent.StatusSession != session {
+				t.Fatalf("status_session = %v, want %q", sent.StatusSession, session)
+			}
+			switch got := sent.Session; {
+			case tc.on && (got == nil || *got != session):
+				t.Fatalf("controller_p0 on published session %v, want %q", got, session)
+			case !tc.on && got != nil:
+				t.Fatalf("controller_p0 off published session %q, want null", *got)
+			}
+		})
+	}
 }
 
-// The publication every broker daemon now makes binds the registered controller for status writes
-// and for P0: it reopens a child under a closed parent and makes its own project's work P0, and a
-// session that is not the registered controller still reopens nothing.
-func TestTheControllerPublicationLetsTheControllerReopenAndSetP0(t *testing.T) {
+func TestDefaultControllerPublicationLetsTheControllerReopenButNotSetP0(t *testing.T) {
 	t.Parallel()
 	const project, session = "PUB", "registered-controller"
 	ctx := t.Context()
@@ -111,15 +103,14 @@ func TestTheControllerPublicationLetsTheControllerReopenAndSetP0(t *testing.T) {
 	client := daemonDispatchClient(cfg, transport, "", quietLogger())
 	runner := newOutbox(pool, record.NewStore(), client, nil, nil, nil, nil, nil, tellCoreNothing, refuseCorePoint, time.Now, nil,
 		"pub", project, t.TempDir(), "", nil, nil, false, quietLogger())
-	runner.putProjectController = client.PutProjectController
+	runner.putProjectController, runner.controllerP0 = client.PutProjectController, cfg.ControllerP0
 	if err := runner.publishProjectController(ctx, project); err != nil {
 		t.Fatalf("publish the default controller to scratch Dispatch: %v", err)
 	}
 	var published dispatch.ProjectControllerRecord
 	person(http.MethodGet, "/api/v1/projects/"+project+"/controller", nil, &published)
-	if published.Session == nil || *published.Session != session || published.StatusSession == nil || *published.StatusSession != session ||
-		published.Revision == nil || *published.Revision <= 0 {
-		t.Fatalf("publication returned %+v, want both bindings naming %q at a positive revision", published, session)
+	if published.Session != nil || published.Revision == nil || *published.Revision <= 0 {
+		t.Fatalf("default publication returned %+v, want a positive revision without a P0 binding", published)
 	}
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -151,7 +142,7 @@ func TestTheControllerPublicationLetsTheControllerReopenAndSetP0(t *testing.T) {
 			t.Fatalf("PATCH %s as %s with %s got %d %s, want %d %s", issue, session, body, response.StatusCode, answer.Code, wantStatus, wantCode)
 		}
 	}
-	patch(session, parent.Key, `{"priority":0}`, http.StatusOK, "")
+	patch(session, parent.Key, `{"priority":0}`, http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
 	person(http.MethodPatch, "/api/v1/issues/"+parent.Key, map[string]string{"status": "done"}, nil)
 	patch("unregistered-controller", child.Key, `{"status":"todo"}`, http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED")
 	patch(session, child.Key, `{"status":"todo"}`, http.StatusOK, "")

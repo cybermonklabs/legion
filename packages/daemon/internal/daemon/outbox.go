@@ -111,7 +111,9 @@ type outbox struct {
 	handlers   []intake.Handler
 	// Only a broker-enabled outbox may claim or send controller publications.
 	putProjectController func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
-	project              string
+	// controllerP0 adds the P0 grant to the controller's separate status authority.
+	controllerP0 bool
+	project      string
 	// dispatchProject is the Dispatch project whose issues' rows this outbox claims: the database
 	// is shared, and another project's rows are another daemon's.
 	dispatchProject string
@@ -2600,10 +2602,7 @@ func (r *outbox) publishGatedSteps(ctx context.Context, payload record.GatedStep
 }
 
 // Read the registration on each attempt: a retry can run after the controller changes.
-// Dispatch uses the revision to fence delivery after the runner loses its lease. It sends the
-// registered session as both bindings, or null for a project with none: Dispatch admits that
-// session's broker credential to its status writes, and to its own project's settings and P0
-// writes, only while it holds them, so every start publishes it.
+// Dispatch uses the revision to fence delivery after the runner loses its lease.
 func (r *outbox) publishProjectController(ctx context.Context, project string) error {
 	if r.putProjectController == nil {
 		return errors.New("project controller publication requires a broker-enabled Dispatch client")
@@ -2623,7 +2622,9 @@ func (r *outbox) publishProjectController(ctx context.Context, project string) e
 	publication := dispatch.ProjectControllerPublication{Revision: revision}
 	if session != "" {
 		publication.StatusSession = &session
-		publication.Session = &session
+		if r.controllerP0 {
+			publication.Session = &session
+		}
 	}
 	stored, err := r.putProjectController(ctx, project, publication)
 	if err != nil {

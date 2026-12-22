@@ -1,8 +1,9 @@
 package api
 
 // controller_rule.go holds the one rule that admits a project's registered Legion controller: a
-// credential that proves the session the project's binding in project_controllers names, for that
-// project alone. Two kinds of write ask it. A write that makes the project's work P0 asks it in
+// credential that proves the session the project's P0 binding (project_controllers.session, which
+// the daemon publishes only with controller_p0 on) names, for that project alone. The status binding
+// (status_session) admits no write here. Two kinds of write ask it. A write that makes the project's work P0 asks it in
 // place of the p0 scope (refuseP0WithoutScope, decidePatchP0, refuseNewChildP0WithoutScope), which
 // keeps its own proven-session and inherited-priority checks. A write of one of the project's
 // settings asks it in place of the settings scope, where its route names the rule
@@ -74,10 +75,10 @@ type controllerAdmissionKey struct{}
 func controllerRuleRefusal(scope, needer string) string {
 	return fmt.Sprintf("this request's credential does not hold the %s scope, which %s requires, "+
 		"and it proves no session of the registered Legion controller of the project this route writes, "+
-		"which Dispatch registers only when the project's daemon, running under dispatch_token_broker, publishes it", scope, needer)
+		"which Dispatch binds for P0 and settings writes only when the project's daemon, running under dispatch_token_broker with controller_p0 on, publishes it", scope, needer)
 }
 
-const controllerRuleText = " Where the project's daemon runs under dispatch_token_broker, which registers the controller, " +
+const controllerRuleText = " Where the project's daemon runs under dispatch_token_broker with controller_p0 on, which binds the controller for P0 and settings writes, " +
 	"the project's registered Legion controller writes it without the settings scope, on a " +
 	"broker credential that proves the controller's session, for its own project alone; a controller replaced " +
 	"or cleared before the write commits is refused 403 OAUTH_SCOPE_REQUIRED and nothing is written."

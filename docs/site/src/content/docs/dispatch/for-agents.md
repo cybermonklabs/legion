@@ -81,7 +81,7 @@ The sign-in holds `p0` only if the person selects **Set P0**, which starts clear
 A sign-in cannot ask for `settings`: a session that changes settings uses a personal token holding it, or is its project's registered Legion controller writing one of the four project settings listed under `dispatch config` below.
 A registered Legion controller can [make work P0 in its own project](/legion/dispatch/issues-and-projects/#priority) with a broker credential that proves its session.
 It does not need the `p0` scope.
-Dispatch registers a controller only when its project's daemon, running under `dispatch_token_broker`, publishes the controller's session.
+Dispatch binds a controller for P0 only when its project's daemon, running under `dispatch_token_broker` with `controller_p0` on, publishes the controller's session.
 `--scope none` asks for no scope: the session reaches no route that needs `person`.
 A sign-in made with `dispatch login` does not hold `approve`, enroll a session at the secrets broker or read any secret.
 Each session of the machine then sets `AGENT_SECRETS_MACHINE_IDENTITY=device-login` beside `AGENT_SECRETS_URL`, and reads no token.
@@ -170,7 +170,7 @@ For architecture and spec sources, use `architecture-sources/<owner>/<repo>` or 
 `dispatch spec-source --action list --project <KEY>` lists the spec sources.
 Adding an architecture source does not import it immediately; the server's schedule or `dispatch architecture-sync` imports it.
 Every `dispatch config set` and `unset` needs the `settings` scope, which the shared token and a pod's token do not hold.
-Where the project's daemon runs under `dispatch_token_broker` (Dispatch registers a controller only from that daemon's publication), the project's registered Legion controller, on a broker credential that proves its session, sets and unsets its own project's four project settings, `default-assignee`, `proven-sessions`, `architecture-sources` and `spec-sources`, without it.
+Where the project's daemon runs under `dispatch_token_broker` with `controller_p0` on (Dispatch binds a controller for P0 and settings only from that daemon's publication), the project's registered Legion controller, on a broker credential that proves its session, sets and unsets its own project's four project settings, `default-assignee`, `proven-sessions`, `architecture-sources` and `spec-sources`, without it.
 It writes no other setting without it, and no setting of the whole deployment.
 `dispatch config set new-issue '{"label":"new","session":"sess-1"}'` sets the deployment's new-issue defaults; `unset` restores the environment defaults.
 `dispatch config get delivery` reads the deployment's delivery settings, and `dispatch config set delivery '<JSON object>'` replaces them.

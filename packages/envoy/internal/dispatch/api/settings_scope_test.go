@@ -214,7 +214,7 @@ func settingsEvents(t *testing.T, rig *controllerAPIRig, project string) int64 {
 	return countRows(t, rig.database, `select count(*) from events where project_key = $1 and type <> 'project.controller_changed'`, project)
 }
 
-// The project's registered Legion controller, on its broker credential that proves the
+// The project's registered Legion controller, published with its P0 binding (controller_p0 on), on its broker credential that proves the
 // controller's session and holds no settings or p0 scope, writes every setting of its own project
 // the controller rule admits, in /api/v1 and /api/v2, and makes its own project's work P0 in both.
 // The same credential is refused both on another public project, the one it is not named for,
@@ -260,6 +260,31 @@ func TestTheControllerWritesItsOwnProjectsSettingsAndP0Only(t *testing.T) {
 			before := readP0Issue(t, rig.database, other.Key)
 			requireP0Refusal(t, rig.send(t, "controller", http.MethodPatch, version+other.Key, map[string]any{"priority": 0}))
 			requireP0IssueKept(t, rig.database, other.Key, before)
+		})
+	}
+}
+
+// A controller whose daemon publishes its status binding alone (controller_p0 off: status_session
+// names it and session is null) still reopens a closed child of its own project, and is refused
+// every settings write the controller rule admits, 403 naming settings: the settings exception
+// follows the P0 binding, which controller_p0 publishes.
+func TestAStatusOnlyControllerReopensAChildButWritesNoSetting(t *testing.T) {
+	t.Parallel()
+	options := architectureAppOptions(t, twoSourceFake())
+	options.parentStatusRuleProjects = []string{brokerTestProject}
+	rig := newControllerAPIRig(t, options)
+	rig.saySession("controller", brokerTestProject, brokerTestSession)
+	requireTaken(t, "publish the status binding alone", rig.send(t, "daemon-"+brokerTestProject, http.MethodPut,
+		controllerAPIPath(brokerTestProject), map[string]any{"session": nil, "status_session": brokerTestSession, "revision": 1}), http.StatusOK)
+	parent := rig.issue(t, brokerTestProject, "Keep the release notes current", nil)
+	child := rig.issue(t, brokerTestProject, "Check the changelog links", map[string]any{"parent": parent.Key})
+	childPath := "/api/v1/issues/" + child.Key
+	requireTaken(t, "close the child", rig.asPerson(t, http.MethodPatch, childPath, map[string]any{"status": "done"}), http.StatusOK)
+	requireTaken(t, "the status-only controller's reopen", rig.send(t, "controller", http.MethodPatch, childPath, map[string]any{"status": "todo"}), http.StatusOK)
+	for _, write := range controllerSettingsWrites(brokerTestProject) {
+		t.Run(write.name, func(t *testing.T) {
+			write.setup(t, rig)
+			requireSettingsRefusal(t, "a status-only controller", rig.send(t, "controller", write.method, write.path, write.body))
 		})
 	}
 }
