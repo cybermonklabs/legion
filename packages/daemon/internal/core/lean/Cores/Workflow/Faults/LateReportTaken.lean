@@ -90,6 +90,7 @@ reviewer's report arrives after that, with its row still uncompleted (`lateRevie
 def cTask : Task :=
   { (default : Task) with
     id := "c", line := [reviewStep, mergeStep], «at» := 1, state := TaskRunning, needs := ["a"],
+    attestationTargets := some ["a"],
     wait := WaitAttestation, joinedHead := "c1", joinedInputs := [{ key := "a", head := "a1" }], joinAttempt := 1,
     pullState := PullRequestOpen, pullHead := "c1" }
 

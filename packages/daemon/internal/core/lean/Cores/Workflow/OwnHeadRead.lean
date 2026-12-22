@@ -53,7 +53,7 @@ def ReadFound (s : State) (T : Task) : Prop :=
     (∀ i ∈ (joinInputs s.tasks T).1, T.joinedHead = i.head ∨ headOf T.joinedInputs i.key = i.head) ∧
     ∀ a ∈ s.evidence, a.task ∈ implementationInputs s.tasks T → a.verdict = VerdictPass →
       reads s.tasks a.attester T.id = false → (taskOf s.tasks a.task).2 = true →
-      (taskOf s.tasks a.task).1.passedHead = a.sourceHead → attestationNamed s.tasks a = true →
+      (taskOf s.tasks a.task).1.passedHead = a.sourceHead → attestationDeclared s a = true →
       T.joinedHead = a.readHead ∨ headOf T.joinedInputs (attestationKey a) = a.readHead
 
 /-- The statement over a finish `finish` (the copy's `finishAttested`, or a planted one): from every stepping, every
@@ -136,24 +136,56 @@ theorem joinedCurrent_spec {tasks : List Task} {t : Task} (h : joinedCurrent tas
       · exact Or.inr h1
       · exact Or.inl h1
 
+-- follows #11931: a historical pass at a merge does not declare a read; the same named tester at
+-- a valid testing place does (`workflow/attest.go:1555–1590` at `3981c903`).
+example :
+    let step : LineStep := { (default : LineStep) with phase := Testing, role := Tester, attests := true }
+    let input : Task := { (default : Task) with id := "implementation" }
+    let tester : Task :=
+      { (default : Task) with
+        id := "tester", line := [step], needs := [input.id], attestationTargets := some [input.id] }
+    let s : State := { (default : State) with tasks := [input, tester], attests := true }
+    let e : Attestation := { (default : Attestation) with task := input.id, attester := tester.id, position := 1 }
+    let atMerge := { s with tasks := [input, { tester with line := [{ step with phase := Merging }] }] }
+    attestationNamed atMerge.tasks e = true ∧ attestationDeclared atMerge e = false ∧
+      attestationDeclared s e = true := by
+  decide +kernel
+
+/-- A declared attestation necessarily names that input in the current plan. -/
+theorem declared_names {s : State} {a : Attestation} (h : attestationDeclared s a = true) :
+    attestationNamed s.tasks a = true := by
+  rcases hx : taskOf s.tasks a.attester with ⟨t, found⟩
+  simp only [attestationDeclared, hx, Bool.and_eq_true] at h
+  have ha : s.attests = true := by
+    cases hs : s.attests
+    · simp [attestedInputs, hs] at h
+    · rfl
+  have hin : attestedInputs s t a.position =
+      attestedInputs { (default : State) with tasks := s.tasks, attests := true } t a.position := by
+    unfold attestedInputs
+    rw [ha]
+  simp only [attestationNamed, hx, Bool.and_eq_true]
+  exact ⟨h.1.1, hin ▸ h.2⟩
+
 /-- What `containsAttestationHeads`' loop refuses an attestation for: it reads the attestation (not its first or second
 `continue`) and the task's join holds neither the head it read as the task's own head nor under its key. -/
 def headBad (s : State) (t : Task) (a : Attestation) : Bool :=
   !(!(implementationInputs s.tasks t).contains a.task || a.verdict != VerdictPass || reads s.tasks a.attester t.id ||
-    !attestationNamed s.tasks a) &&
+    !attestationDeclared s a) &&
     !(!(taskOf s.tasks a.task).2 || (taskOf s.tasks a.task).1.passedHead != a.sourceHead) &&
     (t.joinedHead != a.readHead && headOf t.joinedInputs (attestationKey a) != a.readHead)
 
 theorem containsAttestationHeads_spec {s : State} {t : Task} (h : containsAttestationHeads s t = true) :
     ∀ a ∈ s.evidence, a.task ∈ implementationInputs s.tasks t → a.verdict = VerdictPass →
       reads s.tasks a.attester t.id = false → (taskOf s.tasks a.task).2 = true →
-      (taskOf s.tasks a.task).1.passedHead = a.sourceHead → attestationNamed s.tasks a = true →
+      (taskOf s.tasks a.task).1.passedHead = a.sourceHead → attestationDeclared s a = true →
       t.joinedHead = a.readHead ∨ headOf t.joinedInputs (attestationKey a) = a.readHead := by
   unfold containsAttestationHeads at h
   simp only [Id.run_bind] at h
   rcases forIn_early s.evidence (fun a (_ : Option Bool × Unit) =>
         if (!(implementationInputs s.tasks t).contains a.task || a.verdict != VerdictPass ||
-            reads s.tasks a.attester t.id || !attestationNamed s.tasks a) = true then pure (ForInStep.yield (none, ()))
+            reads s.tasks a.attester t.id || !attestationDeclared s a || !attestationNamed s.tasks a) = true then
+          pure (ForInStep.yield (none, ()))
         else if (!(taskOf s.tasks a.task).2 || (taskOf s.tasks a.task).1.passedHead != a.sourceHead) = true then
           pure (ForInStep.yield (none, ()))
         else if (t.joinedHead != a.readHead &&
@@ -163,11 +195,18 @@ theorem containsAttestationHeads_spec {s : State} {t : Task} (h : containsAttest
       (headBad s t) (fun a _ => by
         unfold headBad attestationKey
         generalize (!(implementationInputs s.tasks t).contains a.task || a.verdict != VerdictPass ||
-          reads s.tasks a.attester t.id || !attestationNamed s.tasks a) = c1
+          reads s.tasks a.attester t.id) = c1
+        have he : (!attestationDeclared s a || !attestationNamed s.tasks a) = !attestationDeclared s a := by
+          cases hd : attestationDeclared s a
+          · simp
+          · simp [declared_names hd]
+        rw [show (c1 || !attestationDeclared s a || !attestationNamed s.tasks a) =
+            (c1 || !attestationDeclared s a) by rw [Bool.or_assoc, he]]
+        generalize (c1 || !attestationDeclared s a) = c
         generalize (!(taskOf s.tasks a.task).2 || (taskOf s.tasks a.task).1.passedHead != a.sourceHead) = c2
         generalize (t.joinedHead != a.readHead &&
           headOf t.joinedInputs s!"attestation:{a.task}:{a.attester}:{a.position}" != a.readHead) = c3
-        cases c1 <;> cases c2 <;> cases c3 <;> rfl) with hq | ⟨-, hall⟩
+        cases c <;> cases c2 <;> cases c3 <;> rfl) with hq | ⟨-, hall⟩
   · rw [hq] at h
     cases h
   · intro a ha h1 h2 h3 h4 h5 hn
@@ -214,16 +253,15 @@ theorem visitReads_view {a b : List Task} (h : a.map view = b.map view) («to» 
 theorem reads_view {a b : List Task} (h : a.map view = b.map view) («from» «to» : String) :
     reads a «from» «to» = reads b «from» «to» := by
   have hneeds : a.map (fun u => u.needs.length) = b.map (fun u => u.needs.length) := by
-    have := congrArg (List.map (fun v : String × List String × List LineStep × String × String × Bool × Bool =>
-      v.2.1.length)) h
+    have := congrArg (List.map (fun v : SettleAttest.JoinView => v.2.1.length)) h
     simpa [List.map_map, Function.comp_def, view] using this
   unfold reads
   rw [hneeds, visitReads_view h]
 
-/-- `ReadFound` reads the tasks' views, the evidence, and the id, needs and record of the task. -/
+/-- `ReadFound` reads the tasks' views, whether the plan attests, the evidence, and the task's record. -/
 theorem ReadFound.congr {a b : State} {T U : Task} (hv : a.tasks.map view = b.tasks.map view)
     (he : a.evidence = b.evidence) (hid : T.id = U.id) (hn : T.needs = U.needs) (hj : T.joinedHead = U.joinedHead)
-    (hi : T.joinedInputs = U.joinedInputs) (h : ReadFound a T) : ReadFound b U := by
+    (hi : T.joinedInputs = U.joinedInputs) (ha : a.attests = b.attests) (h : ReadFound a T) : ReadFound b U := by
   have hJ : joinInputs b.tasks U = joinInputs a.tasks T := by rw [← joinInputs_needs hn, joinInputs_view hv]
   have hI : implementationInputs b.tasks U = implementationInputs a.tasks T := by
     rw [← implementationInputs_congr_needs hn, implementationInputs_view hv]
@@ -239,7 +277,7 @@ theorem ReadFound.congr {a b : State} {T U : Task} (hv : a.tasks.map view = b.ta
     obtain ⟨-, -, -, hph', -⟩ := view_eq hvw
     rw [← hj, ← hi]
     exact h5 x (he ▸ hx) (hI ▸ hin) hp (by rw [reads_view hv, hid]; exact hr) (hok'.trans hok) (hph'.trans hph)
-      (by rw [SettleAttest.attestationNamed_view hv]; exact hNamed)
+      (by rw [SettleAttest.attestationDeclared_view hv ha]; exact hNamed)
 
 theorem finished_fields (s : State) (T : Task) :
     (finished s T).id = T.id ∧ (finished s T).needs = T.needs ∧ (finished s T).joinedHead = T.joinedHead ∧
@@ -271,7 +309,8 @@ theorem finishInv_finishPass (st x : Stepping) (hx : FinishInv st x) : FinishInv
       · exact hx j hd hn
     obtain ⟨f1, f2, f3, f4⟩ := finished_fields x.s (x.s.tasks.getD j default)
     rw [ht, getD_map_task _ _ hj]
-    exact ReadFound.congr hview.symm hev.symm f1.symm f2.symm f3.symm f4.symm hT
+    exact ReadFound.congr hview.symm hev.symm f1.symm f2.symm f3.symm f4.symm
+      (congrArg State.attests (keeps3_finishPass x)).symm hT
   · have hlen : (finishPass x).s.tasks.length = x.s.tasks.length := by rw [ht, List.length_map]
     rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega)] at hd
     exact absurd hd (by decide)

@@ -502,8 +502,9 @@ theorem owe_eq (st : Stepping) (kind : EffectKind) (o : Owe) :
     owe st kind o =
       { s := { st.s with
           lastEffect := st.s.lastEffect + 1 + 1,
-          owed := st.s.owed ++ [{ effect := st.s.lastEffect + 1, claim := o.claim, task := o.task,
-                                  place := o.place, role := o.role, entry := o.entry }] },
+          owed := st.s.owed ++ [
+            { effect := st.s.lastEffect + 1, claim := o.claim, task := o.task, place := o.place
+              role := o.role, entry := o.entry, auxiliary := o.auxiliaryRead.isSome }] },
         effects := st.effects ++ owedEffects st.s kind (st.s.lastEffect + 1) o, «at» := st.«at» } := by
   simp [owe, emit, owedEffects]
 

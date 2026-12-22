@@ -356,10 +356,17 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     return refuseSpent st r "HANDOFF_STALE_GENERATION" (staleGenerationWords s.issue s.generation reported)
   if r.role == Architect then
     return refuseSpent st r "ACCEPTANCE_IS_SIGN_OFF" (signOffWords s.issue)
+  if let some run := exactReportRun s.runs r then
+    if let some read := run.auxiliaryRead then
+      if run.task != r.task then
+        return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" "the extra attestation belongs to another task"
+      return completeAuxiliary st run read r
   let (ti, found) := taskIndex s.tasks (scopeTask s r)
   if !found then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (noStepOfPlanWords r.role s.issue)
   let t := s.tasks.getD ti default
+  if r.role == Merger && auxiliaryPending s t.id 0 then
+    return refuse st 409 "ATTESTATION_WAITING" attestationWaitingWords
   if t.state == TaskPassed then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (passedWords t.id s.issue)
   let stands := standing t
@@ -439,7 +446,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     row := { row with decision.deferred := deferredStuck s.pullRequest row }
   st := { st with s.rows := putRow st.s.rows row }
   st := { st with s.movedAt := «at» }
-  st := closeOwed st (fun o => o.task == entry.task && o.place == entry.place && o.role == r.role &&
+  st := closeOwed st (fun o => !o.auxiliary && o.task == entry.task && o.place == entry.place && o.role == r.role &&
     o.entry == entry.entry) Core.Advanced
   if current && s.attests then
     st := keepAttestations st ti r kept

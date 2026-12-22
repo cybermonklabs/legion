@@ -23,11 +23,64 @@ namespace SettleAttest
 
 /-! ## What the join readers read of a task -/
 
-/-- The fields of a task the join readers read: its id, needs, line and heads, whether its steps passed, and whether it
-was carried from an ended change whose work did not merge (`endedUnmerged`, which the join's `joinIds` and the
-attesters' `attestedInputs` read). -/
-def view (u : Task) : String × List String × List LineStep × String × String × Bool × Bool :=
-  (u.id, u.needs, u.line, u.passedHead, u.joinedHead, stepsPassed u, u.endedUnmerged)
+abbrev JoinView := String × List String × List LineStep × String × String × Bool × Bool × Option (List String)
+
+/-- The fields the join and attestation readers use, including named targets and the carried mark. -/
+def view (u : Task) : JoinView :=
+  (u.id, u.needs, u.line, u.passedHead, u.joinedHead, stepsPassed u, u.endedUnmerged, u.attestationTargets)
+
+/-- With the attester's plan unchanged, clearing marks can add inputs but cannot remove one. -/
+theorem attestedInputs_grow {a b : State} {x y : Task} (p : Int64)
+    (hatt : a.attests = b.attests) (hid : x.id = y.id) (hl : x.line = y.line)
+    (hn : x.needs = y.needs) (ht : x.attestationTargets = y.attestationTargets)
+    (hlookup : ∀ id, (taskOf a.tasks id).2 = (taskOf b.tasks id).2 ∧
+      ((taskOf b.tasks id).1.endedUnmerged = true → (taskOf a.tasks id).1.endedUnmerged = true)) :
+    ∀ id ∈ attestedInputs a x p, id ∈ attestedInputs b y p := by
+  have hstep : stepAt x p = stepAt y p := by unfold stepAt; rw [hl]
+  have hlast : lastImplementation x = lastImplementation y := by unfold lastImplementation; rw [hl]
+  unfold attestedInputs
+  simp only [hatt, hstep, hlast, hid, hn, ht]
+  split
+  · intro id h; exact h
+  · intro id h
+    rcases List.mem_append.1 h with h | h
+    · exact List.mem_append_left _ h
+    · apply List.mem_append_right
+      obtain ⟨hm, hp⟩ := List.mem_filter.1 h
+      obtain ⟨hf, hmark⟩ := hlookup id
+      have hup : (taskOf b.tasks id).1.endedUnmerged = false := by
+        apply Bool.not_eq_true _ |>.mp
+        intro hb
+        have ha := hmark hb
+        simp [ha] at hp
+      exact List.mem_filter.2 ⟨hm, by
+        change (id != y.id && y.needs.contains id && (taskOf b.tasks id).2 &&
+          !(taskOf b.tasks id).1.endedUnmerged) = true
+        have hp' : (id != y.id && y.needs.contains id && (taskOf a.tasks id).2 &&
+            !(taskOf a.tasks id).1.endedUnmerged) = true := hp
+        rw [← hf, hup]
+        exact Bool.and_eq_true.mpr ⟨(Bool.and_eq_true.mp hp').1, rfl⟩⟩
+
+/-- Exact resolved inputs when every lookup keeps both its found bit and carried mark. -/
+theorem attestedInputs_read_eq {a b : State} {x y : Task} (p : Int64)
+    (hatt : a.attests = b.attests) (hid : x.id = y.id) (hl : x.line = y.line)
+    (hn : x.needs = y.needs) (ht : x.attestationTargets = y.attestationTargets)
+    (hlookup : ∀ id, (taskOf a.tasks id).2 = (taskOf b.tasks id).2 ∧
+      (taskOf a.tasks id).1.endedUnmerged = (taskOf b.tasks id).1.endedUnmerged) :
+    attestedInputs a x p = attestedInputs b y p := by
+  have hstep : stepAt x p = stepAt y p := by unfold stepAt; rw [hl]
+  have hlast : lastImplementation x = lastImplementation y := by unfold lastImplementation; rw [hl]
+  have hp : (fun id => id != y.id && y.needs.contains id && (taskOf a.tasks id).2 &&
+      !(taskOf a.tasks id).1.endedUnmerged) =
+      (fun id => id != y.id && y.needs.contains id && (taskOf b.tasks id).2 &&
+      !(taskOf b.tasks id).1.endedUnmerged) := by
+    funext id
+    rw [(hlookup id).1, (hlookup id).2]
+  unfold attestedInputs
+  simp only [hatt, hstep, hlast, hid, hn, ht]
+  change (if _ then [] else _ ++ List.filter _ _) = (if _ then [] else _ ++ List.filter _ _)
+  rw [show (fun id => id != y.id && y.needs.contains id && (taskOf a.tasks id).2 &&
+      !(taskOf a.tasks id).1.endedUnmerged) = _ from hp]
 
 /-! ## A task whose attestation is complete -/
 

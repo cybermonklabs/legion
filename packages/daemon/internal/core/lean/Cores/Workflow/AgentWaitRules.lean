@@ -149,19 +149,23 @@ def WaitAgentOf (s : State) (w : AgentWaiter) : AgentIdentity :=
               else ⟨w.agent, w.claimAgent⟩
   | none => ⟨w.agent, w.claimAgent⟩
 
+/-- The step at the wait's recorded place, or the empty step if the task is gone. -/
+def WaitStepOf (s : State) (w : AgentWaiter) : LineStep :=
+  (stepAt ((taskWithId s w.task).getD default) w.place).1
+
 /-- A held start must have a task, an available agent, and no eligible earlier start
 for that agent. Ordinary starts require a running task; auxiliary starts instead wait for
 any verifying task to finish (`workflow/step.go`, `agentWaitReady`). -/
 def WaitReady (s : State) (j : Nat) : Prop :=
   let w := s.agentWaiters.getD j default
   let auxiliary := w.start.auxiliaryRead.isSome
-  let t := (taskWithId s w.task).getD default
+  let step := WaitStepOf s w
   let agent := if auxiliary then ⟨w.agent, w.claimAgent⟩ else WaitAgentOf s w
   (taskWithId s w.task).any
       (fun t => (if auxiliary then !aTaskVerifies s.tasks else t.state == TaskRunning) &&
         !t.agentHeldByChildren) = true ∧
     w.childrenHeld = false ∧
-    ¬ HoldsForStep s (if auxiliary then "" else w.task) (stepAt t w.place).1 agent ∧
+    ¬ HoldsForStep s (if auxiliary then "" else w.task) step agent ∧
     ∀ e ∈ s.agentWaiters.take j, e.generation = s.generation → e.childrenHeld = false → staleWait s e = "" →
       (taskWithId s e.task).any
         (fun u => (u.state == TaskRunning || e.start.auxiliaryRead.isSome) && !u.agentHeldByChildren) = true →
@@ -591,7 +595,7 @@ theorem retro_place_waits_for_its_own_busy_agent :
       ¬ AgentBusy RetroWait.other RetroWait.a RetroWait.retro "LEG-7/implementer" := by
   decide +kernel
 
-/-- info: 'Workflow.retro_place_waits_for_its_own_busy_agent' depends on axioms: [propext] -/
+/-- info: 'Workflow.retro_place_waits_for_its_own_busy_agent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms retro_place_waits_for_its_own_busy_agent
 
 namespace MergeWait

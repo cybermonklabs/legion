@@ -28,7 +28,14 @@ set_option linter.unusedSimpArgs false
 theorem view_eq {u v : Task} (h : view u = view v) :
     u.id = v.id ∧ u.needs = v.needs ∧ u.line = v.line ∧ u.passedHead = v.passedHead ∧
       u.joinedHead = v.joinedHead ∧ stepsPassed u = stepsPassed v ∧ u.endedUnmerged = v.endedUnmerged := by
-  simpa [view] using h
+  have hv : u.id = v.id ∧ u.needs = v.needs ∧ u.line = v.line ∧ u.passedHead = v.passedHead ∧
+      u.joinedHead = v.joinedHead ∧ stepsPassed u = stepsPassed v ∧ u.endedUnmerged = v.endedUnmerged ∧
+      u.attestationTargets = v.attestationTargets := by simpa [view] using h
+  obtain ⟨hid, hn, hl, hp, hj, hs, he, -⟩ := hv
+  exact ⟨hid, hn, hl, hp, hj, hs, he⟩
+
+theorem view_targets {u v : Task} (h : view u = view v) : u.attestationTargets = v.attestationTargets :=
+  congrArg (fun v : JoinView => v.2.2.2.2.2.2.2) h
 
 theorem carriedUnmerged_view {u v : Task} (h : view u = view v) : carriedUnmerged u = carriedUnmerged v := by
   obtain ⟨-, -, -, -, -, hs, he⟩ := view_eq h
@@ -103,8 +110,7 @@ theorem forIn_congr_ids {β : Type} {a b : List Task} (h : a.map (·.id) = b.map
 theorem implementationInputs_view {a b : List Task} (h : a.map view = b.map view) (t : Task) :
     implementationInputs a t = implementationInputs b t := by
   have hneeds : a.map (fun u => u.needs.length) = b.map (fun u => u.needs.length) := by
-    have := congrArg (List.map (fun v : String × List String × List LineStep × String × String × Bool × Bool =>
-      v.2.1.length)) h
+    have := congrArg (List.map (fun v : JoinView => v.2.1.length)) h
     simpa [List.map_map, Function.comp_def, view] using this
   have hfuel : needsFuel a t = needsFuel b t := by unfold needsFuel; rw [hneeds]
   unfold implementationInputs
@@ -127,8 +133,24 @@ theorem attestationNamed_view {a b : List Task} (h : a.map view = b.map view) (e
     attestationNamed a e = attestationNamed b e := by
   obtain ⟨hfound, hv⟩ := taskOf_view h e.attester
   obtain ⟨hid, hn, hline, -⟩ := view_eq hv
-  apply attestationNamed_congr e hfound hid hline
-  rw [implementationInputs_view h, implementationInputs_congr_needs hn]
+  apply attestationNamed_congr e hfound
+  exact attestedInputs_read_eq e.position rfl hid hline hn (view_targets hv) fun id =>
+    ⟨(taskOf_view h id).1, (view_eq (taskOf_view h id).2).2.2.2.2.2.2⟩
+
+theorem attestationDeclared_view {a b : State} (h : a.tasks.map view = b.tasks.map view)
+    (ha : a.attests = b.attests) (e : Attestation) : attestationDeclared a e = attestationDeclared b e := by
+  obtain ⟨hf, hv⟩ := taskOf_view h e.attester
+  obtain ⟨hid, hn, hl, -⟩ := view_eq hv
+  have hs : isStepPlace (taskOf a.tasks e.attester).1 e.position =
+      isStepPlace (taskOf b.tasks e.attester).1 e.position := by
+    unfold isStepPlace stepAt
+    rw [hl]
+  have hi := attestedInputs_read_eq e.position ha hid hl hn (view_targets hv) fun id =>
+    ⟨(taskOf_view h id).1, (view_eq (taskOf_view h id).2).2.2.2.2.2.2⟩
+  rcases h₁ : taskOf a.tasks e.attester with ⟨x, fx⟩
+  rcases h₂ : taskOf b.tasks e.attester with ⟨y, fy⟩
+  simp only [h₁, h₂] at hf hs hi
+  simp only [attestationDeclared, h₁, h₂, hf, hs, hi]
 
 theorem joinInputs_view {a b : List Task} (h : a.map view = b.map view) (t : Task) :
     joinInputs a t = joinInputs b t := by
