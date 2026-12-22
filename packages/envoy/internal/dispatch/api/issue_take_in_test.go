@@ -859,13 +859,13 @@ func TestIssueTakeoverPreservesInheritedRepository(t *testing.T) {
 			}
 			body := issueTakeInTestBody(newParent, oldParent, newRoot, childStatusArchitect, false)
 			want, wantOwn := newRepo, before.Repo
-			route := "take-in"
+			route := issueTakeInPattern
 			if kind == "takeover" {
-				route = "takeover"
+				route = issueTakeoverPattern
 				body = issueTakeoverTestBody(newParent, newRoot, childStatusArchitect, false, 0)
 				want, wantOwn = oldRepo, before.ResolvedRepo
 			}
-			response := send(t, "/api/v2/issues/"+issue+"/"+route, body)
+			response := send(t, "/api/v2"+strings.Replace(route, "{key}", issue, 1), body)
 			requireTaken(t, "move the issue to the receiving parent", response, http.StatusOK)
 			for _, after := range []model.Issue{decodeBody[issueTakeInAnswer](t, response).Issue, readTestIssue(t, rig.handler, issue)} {
 				if after.Parent == nil || *after.Parent != newParent || !stringPointersEqual(after.Repo, wantOwn) || repoName(after.ResolvedRepo) != want {
