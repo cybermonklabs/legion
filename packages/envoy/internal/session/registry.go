@@ -260,14 +260,20 @@ func (e SessionEntry) HostOrMachine() string {
 
 type SessionRegistryOption func(*sessionRegistryOpts)
 
-// sessionBucketRequestWait is the wait every JetStream request the session registry makes gets
-// unless a test sets another (WithSessionRequestWait), which no deployment does: the open, writes,
-// reads (Refresh, RefreshFromLeader), bucket age updates and the cache watcher all go through that
-// handle, while callers' own contexts bound them besides (bus.BoundedOn). The one exception is the
-// delete-marker read of a key a read found missing (bus.KeyValue.GetLatest, through readLatest): it
-// waits the request wait of the bus client that owns the handle's connection
-// (bus.WithRequestWait), or bus.RequestTimeout where none does, so a test whose rows reach it
-// gives that client the same wait.
+// sessionBucketRequestWait is the JetStream MaxWait of the handle the session registry opens,
+// unless a test sets another (WithSessionRequestWait), which no deployment does. It bounds each
+// send of the open's lookups and creates, which the open sends again while unanswered
+// (bus.EnsureKeyValue), and the open's one status read, whose failure the open passes over. It
+// bounds each request made through the handle with no context of its own: the read of a session
+// the cache does not hold before a write of it (readLatest), Refresh's read, each send of a bucket
+// age update and the reaper's status read (applyMaxAge), and the lookup a Rewatch makes and the
+// handle it installs (kvwatch.WithRequestWait). A caller's own context bounds the reads among them
+// besides (bus.BoundedOn). Writes and deletes (bus.KeyValue.UpdateWithin, DeleteAt, DeleteWithin)
+// and the reads from the stream's leader (RefreshFromLeader, StoredByWriter, a write's read after a
+// lost write) wait their caller's context instead. The delete-marker read of a key a read found
+// missing (bus.KeyValue.GetLatest, through readLatest) and the cache watcher's first read wait the
+// waits of the bus client that owns the handle's connection (bus.WithRequestWait,
+// bus.WithBucketReadTimeout), or bus.RequestTimeout where none does.
 const sessionBucketRequestWait = 10 * time.Second
 
 type sessionRegistryOpts struct {
@@ -375,14 +381,13 @@ func WithSessionClock(now func() time.Time) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) { o.now = now }
 }
 
-// WithSessionRequestWait sets the JetStream MaxWait of the handle OpenSessionRegistry opens and
-// of its watcher's move (Rewatch). It bounds every bucket open, read, write, age update and cache
-// watch the registry makes on it, sessionBucketRequestWait (10 s) unless a test sets it, except the
-// delete-marker read of GetLatest on a key that is missing. That read waits the owning bus
-// client's request wait (bus.WithRequestWait), or bus.RequestTimeout where none owns the connection.
-// A test whose rows need each call answered sets the time left to its shared give-up here and on
-// that client, so a call the server answers late is not ended at 10 s. A d of zero or less keeps
-// sessionBucketRequestWait. No deployment sets it.
+// WithSessionRequestWait sets the JetStream MaxWait of the handle OpenSessionRegistry opens and of
+// the handle its watcher's move installs (Rewatch): the wait of each request
+// sessionBucketRequestWait lists, 10 s unless a test sets it. A test whose rows need such a request
+// answered, such as the read of an uncached session before its registration's write, sets the time
+// left to its shared give-up here, and the waits sessionBucketRequestWait lists as the owning
+// client's on that client, so a request the server answers late is not ended at 10 s. A d of zero
+// or less keeps sessionBucketRequestWait. No deployment sets it.
 func WithSessionRequestWait(d time.Duration) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) {
 		if d > 0 {
