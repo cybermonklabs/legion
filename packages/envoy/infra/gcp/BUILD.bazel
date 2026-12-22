@@ -136,9 +136,9 @@ go_test(
         "dispatch_merge_bot_sizes_test.go",
         "dispatch_merge_group_cancel_test.go",
         "dispatch_merge_window_test.go",
+        "dispatch_migrate_step_test.go",
         "dispatch_native_removal_step_test.go",
         "dispatch_network_test.go",
-        "dispatch_outside_test.go",
         "dispatch_parent_status_rule_test.go",
         "dispatch_public_origin_test.go",
         "dispatch_rbac_security_group_test.go",
@@ -150,7 +150,6 @@ go_test(
         "dispatch_shared_agent_token_test.go",
         "dispatch_signin_domain_dispatch_rule_test.go",
         "dispatch_signin_domain_vectors_test.go",
-        "dispatch_signin_passkey_test.go",
         "dispatch_signin_workspace_domains_test.go",
         "dispatch_test.go",
         "dispatch_trusted_proxy_ranges_test.go",
@@ -182,6 +181,7 @@ go_test(
     # reads only the files declared here, so it runs in the sandbox and Bazel can reuse its result.
     # The natslive files, which build the listener, are gcp_natslive_test's.
     data = glob(["testdata/**"]) + [
+        "//packages/envoy/cmd/dispatch:files_settings_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
     ],
     deadline = 1800,  # keep

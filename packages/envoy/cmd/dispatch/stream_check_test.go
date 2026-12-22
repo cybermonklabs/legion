@@ -45,7 +45,13 @@ func TestAServerWhoseBusHoldsNoStreamExitsNamingIt(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		held bool
-	}{{"cannot bind either port", true}, {"can serve if it does not refuse", false}} {
+		step string
+	}{
+		{"cannot bind either port", true, "off"},
+		{"can serve if it does not refuse", false, "off"},
+		{"cannot bind either port with the step on", true, "on"},
+		{"can serve if it does not refuse with the step on", false, "on"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, url := testnats.Start(t)
 			conn, js := streamCheckBus(t, url)
@@ -61,6 +67,7 @@ func TestAServerWhoseBusHoldsNoStreamExitsNamingIt(t *testing.T) {
 			t.Cleanup(github.Close)
 			opts := dispatchOptions{NATSURL: url, SkipProvision: true, Env: githubAppEnv(t, github.URL)}
 			opts.Env["DISPATCH_PPROF_PORT"] = "0"
+			opts.Env["DISPATCH_MIGRATE_STEP"] = tc.step
 			if tc.held {
 				opts.BindPort = refusedDispatchPort(t)
 				opts.Env["DISPATCH_PPROF_PORT"] = strconv.Itoa(refusedDispatchPort(t))
