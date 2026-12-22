@@ -8,8 +8,8 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	Method:      http.MethodPost,
-	Pattern:     "/api/v1/messages/{id}/deliveries",
+	Method:  http.MethodPost,
+	Pattern: "/api/v1/messages/{id}/deliveries", ProjectOf: projectPathMessage,
 	Auth:        authAny,
 	Description: "Retry delivering a targeted message.",
 	Handler:     (*server).createDelivery,

@@ -64,7 +64,7 @@ func openAPIDocuments() (map[apiVersion]openAPIEmit, error) {
 // failures are the faults of this document alone. It walks the table with its test hooks in,
 // since a hook's route is a route of the table wherever a deployment leaves it out, and marks
 // each hook's operation x-test-hook so a reader of the document can tell them apart
-// (openAPIHookRoutes).
+// (apiRoute.TestHook).
 func openAPIDocument(version apiVersion) (*openAPIEmitter, *openapi31.Spec, error) {
 	return openAPIDocumentFor(version, openAPIRoutes(version))
 }
@@ -133,12 +133,11 @@ func openAPIDocumentFor(version apiVersion, routes []apiRoute) (*openAPIEmitter,
 		return nil, nil, err
 	}
 
-	hooks := openAPIHookRoutes(version)
 	paths := map[string]*openapi31.PathItem{}
 	operationIDs := map[string]string{}
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
-		operation, err := emitter.operation(route, hooks[name])
+		operation, err := emitter.operation(route)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -173,22 +172,4 @@ func openAPIDocumentFor(version apiVersion, routes []apiRoute) (*openAPIEmitter,
 // deployment leaves it out.
 func openAPIRoutes(version apiVersion) []apiRoute {
 	return servedAt(version, (&server{deps: Deps{TestHooksEnabled: true}}).routes())
-}
-
-// openAPIHookRoutes names every route of version the table mounts only with
-// Deps.TestHooksEnabled, read as the difference between the two tables rather than listed, so a
-// hook added to routes() is marked without this file being touched.
-func openAPIHookRoutes(version apiVersion) map[string]bool {
-	served := map[string]bool{}
-	for _, route := range (&server{}).routes() {
-		served[route.Method+" "+route.Pattern] = true
-	}
-	hooks := map[string]bool{}
-	for _, route := range openAPIRoutes(version) {
-		name := route.Method + " " + route.Pattern
-		if !served[name] {
-			hooks[name] = true
-		}
-	}
-	return hooks
 }

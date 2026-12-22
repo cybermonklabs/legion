@@ -260,6 +260,15 @@ type routeDecl struct {
 	// undecidableWrites names, TestEveryMutatingRouteIsClassed fails on and register refuses to
 	// mount.
 	WriteClass writeScope
+	// ProjectOf is the object of the path whose project a scopeProject write belongs to, which
+	// every scopeProject declaration names (undecidableWrites): the issue of /api/v1/issues/{key},
+	// the project of /api/v1/projects/{key}, and the artifact, ask, comment, message or check
+	// result of /api/v1/<kind>/{id}, each with anything under it.
+	ProjectOf projectPath
+	// SessionPath is the path value that names the one session a scopeSession write belongs to
+	// (`session_id`), which withinSessionScope holds a credential that proved a session to; empty
+	// where the path names none.
+	SessionPath string
 
 	// ID is what the {id} and {block_id} of a route whose pattern carries one name: the kind
 	// whose prefix is resolved into it and the 404 that route answers for an id of that kind it
@@ -424,6 +433,16 @@ type routeDecl struct {
 	// RefusesClosedOwner is an upload the owner's closed state refuses before its body is spooled
 	// (refuseUploadToAClosedIssue).
 	RefusesClosedOwner bool
+	// SeenTarget is what the route's path names that withinSeenTarget holds to what its caller
+	// sees: the issue of a comment's create, an ask, a thread or a mark's ask.
+	SeenTarget SeenTarget
+	// DocumentOwner is whose documents the path looks a document up among by its slug or filename
+	// (loadArtifactForRequest): an issue's under /api/v1/issues/{key}/artifacts/{slug}, a
+	// project's under /api/v1/projects/{key}/artifacts/{slug}; zero for a route that looks up none.
+	DocumentOwner documentOwnerKind
+	// DocumentPath is the document the route's path names that withinSeenDocument holds to the
+	// projects its caller reads.
+	DocumentPath DocumentPath
 	// AbsentFields are the members the route's answer at a past time can leave out, each a JSON
 	// Pointer in which * stands for each member of an array, with its reason: every route of kind
 	// answers (asOfAnswers) states its own, and the as_of layer writes them in

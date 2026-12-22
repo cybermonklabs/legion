@@ -17,7 +17,8 @@ var routeDeleteAsksIdFollowersSessionId = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: actorInput{}, Optional: true},
 		Shape: routeShape{Status: http.StatusNoContent},
 		Scope: scopeProject, ProjectOf: projectPathAsk, SessionPath: "session_id",
-		IDs: v2AskIDs(),
+		IDs:        v2AskIDs(),
+		SeenTarget: SeenAsk,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, askMissingRefusal, followerSessionBlankRefusal, followOfAnotherSessionRefusal,
 			{Condition: apicode.SessionNotFollowing, Code: apicode.FollowerNotFound},

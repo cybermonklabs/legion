@@ -30,11 +30,11 @@ func TestAHiddenAskWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) 
 			continue
 		}
 		want := http.StatusNotFound
-		if route.IDs != nil && route.IDs.NoNotFound || holdsSegments(route.Pattern, "/me/threads/{id}") {
+		if route.IDs != nil && route.IDs.NoNotFound || route.SeenTarget == SeenThread {
 			want = http.StatusNoContent
 		}
 		kinds := []string{""}
-		if holdsSegments(route.Pattern, "/marks/{kind}/{id}") {
+		if route.SeenTarget == SeenMarkedAsk {
 			kinds = []string{"ask", "thread"}
 		}
 		for _, kind := range kinds {

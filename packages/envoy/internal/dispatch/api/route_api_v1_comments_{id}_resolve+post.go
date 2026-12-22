@@ -7,8 +7,8 @@ import (
 )
 
 var routePostV1CommentsIdResolve = declareRoute(routeDecl{
-	Method:          http.MethodPost,
-	Pattern:         "/api/v1/comments/{id}/resolve",
+	Method:  http.MethodPost,
+	Pattern: "/api/v1/comments/{id}/resolve", ProjectOf: projectPathComment,
 	Auth:            authAny,
 	Description:     "Resolve a comment thread.",
 	Handler:         (*server).resolveComment,

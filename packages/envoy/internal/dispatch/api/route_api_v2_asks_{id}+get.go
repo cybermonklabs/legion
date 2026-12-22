@@ -21,6 +21,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Query:       askReadV2Query{},
 		Shape:       routeShape{Status: http.StatusOK, Response: askV2{}},
 		IDs:         v2AskIDs(),
+		SeenTarget:  SeenAsk,
 		Authorities: []authorityRule{askMarkAuthority},
 		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, askMissingRefusal, actingSessionMismatchRefusal},
 	}

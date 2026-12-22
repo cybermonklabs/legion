@@ -8,8 +8,8 @@ import (
 
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
-	Pattern: "/api/v1/issues/{key}/artifacts/{slug}",
-	Auth:    authAny,
+	Pattern: "/api/v1/issues/{key}/artifacts/{slug}", ProjectOf: projectPathIssue, DocumentOwner: DocumentOwnerIssue, DocumentPath: DocumentOfIssueBySlug,
+	Auth: authAny,
 	Description: "Read an issue document by slug or unambiguous filename. " + documentRetiredText +
 		" A retired document is read here by its slug; a filename finds only a document the issue still lists." +
 		" Dispatch resolves the slug of a document, file or image within the issue named by key.",

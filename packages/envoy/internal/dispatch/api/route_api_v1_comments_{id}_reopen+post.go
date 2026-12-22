@@ -8,8 +8,8 @@ import (
 
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
-	Pattern: "/api/v1/comments/{id}/reopen",
-	Auth:    authAny,
+	Pattern: "/api/v1/comments/{id}/reopen", ProjectOf: projectPathComment,
+	Auth: authAny,
 	Description: "Reopen a resolved comment thread. The reopen records the writer: a session names itself in actor where its credential proves none; a person's own credential - a browser cookie, or a personal token holding the person scope - is that person and names nothing." +
 		" To reopen a thread, name its root comment, not a reply or a comment in an ask thread.",
 	Handler:    (*server).reopenComment,

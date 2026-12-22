@@ -114,7 +114,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch's API is composed from one module list, `internal/dispatch/app/modules.go`, and each route is declared by exactly one module.
   The composition refuses at start a route that two modules declare, a route with no handler and a route whose own declaration leaves its read class or its write scope undecided.
-  A route states its policy on its declaration, so no layer of the request chain compares a route's name.
+  A route states its policy on its declaration, so no layer of the request chain compares a route's name or matches its pattern to choose what it does.
 
 ## Delegated credentials
 

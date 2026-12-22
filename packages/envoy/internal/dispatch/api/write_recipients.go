@@ -104,7 +104,7 @@ func (capture *writeEventCapture) markPartial() {
 // chain (routeHandler) and its OpenAPI answer (openAPIEmitter.responses) each ask it, so the
 // answers and the documents agree.
 func reportsWriteRecipients(route apiRoute) bool {
-	return route.Method != http.MethodGet && !route.storesNothing && !strings.Contains(route.Pattern, "/_test")
+	return route.Method != http.MethodGet && !route.storesNothing && !route.TestHook
 }
 
 func (s *server) nameWriteRecipients(next http.HandlerFunc, previous ...*model.WriteRecipients) http.HandlerFunc {

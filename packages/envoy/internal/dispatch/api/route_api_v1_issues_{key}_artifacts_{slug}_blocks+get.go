@@ -8,8 +8,8 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	Method:      http.MethodGet,
-	Pattern:     "/api/v1/issues/{key}/artifacts/{slug}/blocks",
+	Method:  http.MethodGet,
+	Pattern: "/api/v1/issues/{key}/artifacts/{slug}/blocks", ProjectOf: projectPathIssue, DocumentOwner: DocumentOwnerIssue, DocumentPath: DocumentOfIssueBySlug,
 	Auth:        authAny,
 	Description: "An issue document's blocks and tokens, by slug or unambiguous filename.",
 	Handler:     (*server).getArtifactBlocks,

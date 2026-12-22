@@ -7,8 +7,8 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	Method:      http.MethodGet,
-	Pattern:     "/api/v1/issues/{key}/artifacts",
+	Method:  http.MethodGet,
+	Pattern: "/api/v1/issues/{key}/artifacts", ProjectOf: projectPathIssue, DocumentPath: DocumentsOfIssueListed,
 	Auth:        authAny,
 	Description: "List an issue's documents and files. A deleted document is left out; include_deleted=true lists it too, with its deleted_at and deleted_by, and a value other than true or false is 400 INVALID_QUERY.",
 	Handler:     (*server).listArtifacts,

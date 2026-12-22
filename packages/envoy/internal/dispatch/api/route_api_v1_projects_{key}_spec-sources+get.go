@@ -7,8 +7,8 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	Method:      http.MethodGet,
-	Pattern:     "/api/v1/projects/{key}/spec-sources",
+	Method:  http.MethodGet,
+	Pattern: "/api/v1/projects/{key}/spec-sources", ProjectOf: projectPathProject,
 	Auth:        authAny,
 	Description: "A project's spec sources, the repositories whose approved spec of The Spec it holds, by repository; [] when it names none, 404 for a project that does not exist.",
 	Handler:     (*server).listProjectSpecSources,

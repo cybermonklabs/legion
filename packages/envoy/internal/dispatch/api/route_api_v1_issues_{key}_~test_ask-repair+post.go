@@ -5,8 +5,8 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	Method:      http.MethodPost,
-	Pattern:     "/api/v1/issues/{key}/_test/ask-repair",
+	Method:  http.MethodPost,
+	Pattern: "/api/v1/issues/{key}/_test/ask-repair", ProjectOf: projectPathIssue,
 	Auth:        authAny,
 	Description: "Test hook: run the ask repair for one issue and answer the ids of the asks it opened again.",
 	Handler:     (*server).repairIssueAsksHook,
