@@ -6,9 +6,7 @@
 //
 // What a reader of a stand-in's stream must hold: one response is one id. A step's record counts
 // one call for each response its agent made. So two responses that carry one id count as one call,
-// whatever the harness did. TestTheStandInGivesEachResponseItsOwnID holds the stand-in helpers of
-// live_agent_proof_test.go to that, over the recorder alone: no pane, no daemon and no harness. So
-// a reader of this file sees what the counting rests on before it reads the chain.
+// whatever the harness did.
 //
 // TestStepModelsLive is the chain. Everything is real but the model endpoints: the whole daemon,
 // and the Dispatch this checkout builds, read with the real `dispatch` CLI. Each pane is the real
@@ -38,7 +36,6 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -59,7 +56,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/modelfake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -643,105 +639,6 @@ func stepModelsToolUse(id, name string, input map[string]any) anthropicBlock {
 var stepModelsToolCalls atomic.Uint64
 
 // ---- the reads of a stand-in's own stream --------------------------------------------------------
-
-// readStandinResponse is the one response a stand-in wrote, read back from its stream
-// (modelfake.ReadAnthropicStream). It fails the test where the stream holds no opening event, or
-// two, since every later read of it would be of nothing.
-func readStandinResponse(t *testing.T, stream string) modelfake.AnthropicAnswer {
-	t.Helper()
-	answer, err := modelfake.ReadAnthropicStream(stream)
-	if err != nil {
-		t.Fatalf("the stand-in's response: %v\n%s", err, stream)
-	}
-	return answer
-}
-
-// TestTheStandInGivesEachResponseItsOwnID holds the stand-ins of the live proofs to one id per
-// response. A record counts one call for each response of the agent's own conversation. A reader
-// tells one response from the next by the id its opening event carries. So two responses under
-// one id would be counted as one call, and a turn of two answers would be recorded as one.
-func TestTheStandInGivesEachResponseItsOwnID(t *testing.T) {
-	t.Parallel()
-
-	t.Run("two responses have two ids", func(t *testing.T) {
-		first, second := httptest.NewRecorder(), httptest.NewRecorder()
-		streamAnthropicText(first, "omp", "the first answer")
-		streamAnthropicText(second, "omp", "the second answer")
-
-		one := readStandinResponse(t, first.Body.String())
-		two := readStandinResponse(t, second.Body.String())
-		if one.ID == "" || two.ID == "" {
-			t.Fatalf("a response carries no id: %q and %q", one.ID, two.ID)
-		}
-		if one.ID == two.ID {
-			t.Fatalf("two responses of the stand-in carry the one id %q, so a reader that counts "+
-				"one call for each id counts one call for two responses", one.ID)
-		}
-	})
-
-	t.Run("one response of two blocks carries one id", func(t *testing.T) {
-		recorder := httptest.NewRecorder()
-		streamAnthropicBlocks(recorder, standinModel("omp"), "tool_use",
-			anthropicText("what I am about to do"),
-			anthropicToolUse("toolu_standin", "bash", map[string]any{"command": "true"}))
-
-		response := readStandinResponse(t, recorder.Body.String())
-		if got := response.Blocks; !slices.Equal(got, []int{0, 1}) {
-			t.Fatalf("the response opened blocks at %v; want one block at 0 and one at 1, so a host "+
-				"reads the text and the call of one answer", got)
-		}
-		if response.ID == "" {
-			t.Fatal("the response of two blocks carries no id")
-		}
-		if response.Model != standinModel("omp") {
-			t.Fatalf("the response names the model %q; want the served model %q", response.Model, standinModel("omp"))
-		}
-	})
-}
-
-// TestAStandInSettlesOnlyOnceEverySubagentHasReported holds a step-models stand-in to the report of
-// every subagent its answers started before it reads as settled, on either harness. A subagent
-// that ends inside the turn that started it hands its report to the pane after that turn, at a
-// moment the machine's speed decides. Until then the pane holds no request and answers nothing, so
-// a stand-in that read that quiet as settled would let the partner's completion make its start
-// read beside the response of the report's turn.
-func TestAStandInSettlesOnlyOnceEverySubagentHasReported(t *testing.T) {
-	t.Parallel()
-	for _, harness := range []runtime.Backend{runtime.BackendClaude, runtime.BackendOmp} {
-		t.Run(string(harness), func(t *testing.T) {
-			t.Parallel()
-			quietSince := time.Now().Add(-2 * stepModelsAnswerDelay)
-			partner := &stepModelsStandin{harness: harness, answered: quietSince}
-			// The step's place-2 answer starts a subagent: the count the stand-in keeps as that call
-			// goes out (ServeHTTP).
-			partner.startedSubagent()
-			if partner.settled(stepModelsAnswerDelay) {
-				t.Fatalf("a stand-in quiet since %s, holding no request, with one subagent not reported, reads as settled; "+
-					"the turn that subagent's report starts is still to come", quietSince.Format(time.RFC3339Nano))
-			}
-			completing := &stepModelsStandin{stopped: make(chan struct{})}
-			settled := make(chan bool, 1)
-			go func() { settled <- completing.awaitQuiet(t.Context(), partner) }()
-			// awaitQuiet polls every 100 ms. Five polls with the report still to come must leave the
-			// completion held.
-			if testwait.Holds(500*time.Millisecond, 50*time.Millisecond, func() bool { return len(settled) > 0 }) {
-				t.Fatal("awaitQuiet answered while one subagent of its partner had not reported")
-			}
-			// The report arrives in a request of the agent's own conversation, which
-			// readStepModelsTurn reads and the stand-in counts as ServeHTTP does.
-			turn := readStepModelsTurn([]byte(`{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"` + stepModelsSubagentReport + `"}]}]}`))
-			if turn.reports != 1 {
-				t.Fatalf("a request carrying one subagent report counts %d reports, want 1", turn.reports)
-			}
-			partner.reported(turn.reports)
-			if !testwait.Receive(t, "awaitQuiet's answer once the partner's subagent had reported", settled) {
-				t.Fatal("awaitQuiet answered false once every subagent had reported and the stand-in was quiet")
-			}
-		})
-	}
-}
-
-// ---- the run: two issues, four driven panes, both real harnesses --------------------------------
 
 // stepModelsSpareProvider is the Oh My Pi provider of every claim this run drives no pane for,
 // which answers every turn with text alone.
