@@ -123,6 +123,7 @@ go_library(
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/jjrevset",
         "//packages/daemon/internal/core/workflow",
+        "//packages/daemon/internal/core/workflow/attesttarget",
         "//packages/daemon/internal/corerun",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/experiment",

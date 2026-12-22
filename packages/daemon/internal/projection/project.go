@@ -1538,6 +1538,9 @@ func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep
 		Kind: task.Place.Kind, Position: task.Place.Position, StoppedReason: task.StoppedReason,
 		Counts: api.TaskCountsView{Pass: task.Counts.Pass},
 	}
+	if attests := task.Attests; attests != nil {
+		view.Attests = &attests
+	}
 	if view.Needs == nil {
 		view.Needs = []string{}
 	}

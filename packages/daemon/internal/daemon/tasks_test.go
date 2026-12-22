@@ -323,7 +323,7 @@ func TestAFailedCheckOfAnEarlyMergeWaitsWhileAnotherTaskRuns(t *testing.T) {
 			starts := r.takeStarts("a", "b")
 			b, _ := taskStepOf(starts["b"].prompt)
 			merger, a, retro, retroStep := r.reachEarlyMerge(starts["a"])
-			_, merge := r.publishTaskMerge(a)
+			_, merge := r.completeAndPublishEarlyMerge(merger, a)
 			r.requireEarlyMerge("a", "b")
 			before := r.stepStartsOfGeneration(r.key, 1)
 			switch outcome {
@@ -417,7 +417,7 @@ func TestDefectsReachTheIssueWhileItsEarlyMergeRetroAndAnotherTaskRun(t *testing
 	y.endTurn()
 	y.waitState(supervise.StateIdle)
 	merger, a, retro, retroStep := r.reachEarlyMerge(starts["a"])
-	number, aMerge := r.publishTaskMerge(a)
+	number, aMerge := r.completeAndPublishEarlyMerge(merger, a)
 	r.requireEarlyMerge("a", "b")
 	before := r.stepStartsOfGeneration(r.key, 1)
 	retroOpened := r.openEarlyRetro(retro.token)
@@ -574,9 +574,17 @@ func (r *tasksRig) reachEarlyMerge(start takenPrompt) (*stepClaimant, taskStep, 
 	return merger, merge, retro, rating
 }
 
-// beforeFinalReport holds the final merger's completion until the checks have
-// been observed at its merge. Earlier merges need no such barrier.
-func (r *tasksRig) finishEarlyMergeTask(c *stepClaimant, step taskStep, beforeFinalReport func(string)) string {
+func (r *tasksRig) completeAndPublishEarlyMerge(merger *stepClaimant, step taskStep) (int, string) {
+	r.t.Helper()
+	if status, body := r.complete(merger, api.HandoffCompleteRequest{
+		Summary: "merging task " + step.task, Commit: r.repo.Head(r.t, step.branch),
+	}); status != http.StatusOK {
+		r.t.Fatalf("the merger's completion before merging task %s: %d %s", step.task, status, body)
+	}
+	return r.publishTaskMerge(step)
+}
+
+func (r *tasksRig) finishEarlyMergeTask(c *stepClaimant, step taskStep, afterMerge func(string)) string {
 	r.t.Helper()
 	r.implement(c, step)
 	reviewer, review := r.earlyMergeStep(step.task, phase.Reviewing)
@@ -584,14 +592,9 @@ func (r *tasksRig) finishEarlyMergeTask(c *stepClaimant, step taskStep, beforeFi
 	retro, rating := r.earlyMergeStep(step.task, phase.Retro)
 	r.retroOf(retro, rating)
 	merger, merge := r.earlyMergeStep(step.task, phase.Merging)
-	_, sha := r.publishTaskMerge(merge)
-	if beforeFinalReport != nil {
-		beforeFinalReport(sha)
-		if status, body := r.complete(merger, api.HandoffCompleteRequest{
-			Summary: "merged task " + step.task, Commit: r.repo.Head(r.t, step.branch),
-		}); status != http.StatusOK {
-			r.t.Fatalf("the final merger's completion for task %s: %d %s", step.task, status, body)
-		}
+	_, sha := r.completeAndPublishEarlyMerge(merger, merge)
+	if afterMerge != nil {
+		afterMerge(sha)
 	}
 	merger.endTurn()
 	return sha

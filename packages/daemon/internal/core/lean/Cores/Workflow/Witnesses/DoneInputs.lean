@@ -83,6 +83,7 @@ def w1 : State :=
                  { (default : LineStep) with
                    phase := Testing, role := Tester, claim := cTester, attests := true, type := TypeTesting }],
         «at» := 2, state := TaskRunning, needs := ["a"], joinedHead := "b0",
+        attestationTargets := some ["a"],
         joinedInputs := [{ key := "a", head := "a0" }], joinAttempt := 1, pullState := PullRequestOpen,
         pullHead := "b1" }],
     runs := [{ (default : Run) with task := "a", place := 1, role := Implementer, claim := cImplA, entry := 1, given := true },
@@ -127,6 +128,7 @@ def integrationOverDone (state : TaskState) : State :=
         line := [{ (default : LineStep) with
                    phase := Testing, role := Tester, claim := cTester, attests := true, type := TypeTesting }],
         «at» := 1, state := TaskRunning, needs := ["a", "c"], joinedHead := "t0",
+        attestationTargets := some ["a", "c"],
         joinedInputs := [{ key := "a", head := "a0" }, { key := "c", head := "c0" }], joinAttempt := 1,
         pullState := PullRequestOpen, pullHead := "t1" }],
     runs := [{ (default : Run) with task := "a", place := 1, role := Implementer, claim := cImplA, entry := 1, given := true },

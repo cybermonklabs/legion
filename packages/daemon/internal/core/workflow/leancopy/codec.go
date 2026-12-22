@@ -641,8 +641,8 @@ func MarkRestingRoot(at int64, o workflow.RestingRoot) workflow.RestingRoot {
 		Phase: workflow.Phase(leancodec.MarkString(at+3, string(o.Phase)))}
 }
 
-// PutTask writes t as the copy reads it. S5's task inputs (INFRA-3570) follow Forward, which MarkTask
-// marks at at+29: DepartingPull (at+30), TakenMerge (at+31) and MergeNoticePhase (at+32).
+// PutTask writes t as the copy reads it. S5's task inputs (INFRA-3570) follow EndedUnmerged, which
+// MarkTask marks at at+29: DepartingPull (at+30), TakenMerge (at+31) and MergeNoticePhase (at+32).
 func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.String(t.ID)
 	leancodec.List(w, t.Line, PutLineStep)
@@ -670,12 +670,12 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.Bool(t.ReadComparedKnown)
 	w.String(t.PullRepo)
 	w.Int64(t.PullNumber)
-	w.Bool(t.EndedUnmerged)
+	PutForward(w, t.Forward)
 	w.Bool(t.AttestationTargets != nil)
 	if t.AttestationTargets != nil {
 		leancodec.List(w, t.AttestationTargets, (*leancodec.Writer).String)
 	}
-	PutForward(w, t.Forward)
+	w.Bool(t.EndedUnmerged)
 	PutMergeEntryPull(w, t.DepartingPull)
 	PutPullRequestKey(w, t.TakenMerge)
 	w.String(string(t.MergeNoticePhase))
@@ -691,14 +691,14 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
 		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool(), RetroHeldMovedBack: r.Bool(),
 		PassedHeadOnMain: r.Bool(), ReadCompared: leancodec.ReadList(r, GetInput), ReadComparedKnown: r.Bool(),
-		PullRepo: r.String(), PullNumber: r.Int64(), EndedUnmerged: r.Bool()}
+		PullRepo: r.String(), PullNumber: r.Int64(), Forward: GetForward(r)}
 	if r.Bool() {
 		t.AttestationTargets = leancodec.ReadList(r, (*leancodec.Reader).String)
 		if t.AttestationTargets == nil {
 			t.AttestationTargets = []string{}
 		}
 	}
-	t.Forward = GetForward(r)
+	t.EndedUnmerged = r.Bool()
 	t.DepartingPull, t.TakenMerge, t.MergeNoticePhase = GetMergeEntryPull(r), GetPullRequestKey(r), workflow.Phase(r.String())
 	return t
 }
@@ -728,9 +728,9 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		ReadComparedKnown:       leancodec.MarkBool(at+24, t.ReadComparedKnown),
 		PullRepo:                leancodec.MarkString(at+25, t.PullRepo),
 		PullNumber:              leancodec.MarkInt64(at+26, t.PullNumber),
-		EndedUnmerged:           leancodec.MarkBool(at+27, t.EndedUnmerged),
+		Forward:                 MarkForward(at+27, t.Forward),
 		AttestationTargets:      targets,
-		Forward:                 MarkForward(at+29, t.Forward),
+		EndedUnmerged:           leancodec.MarkBool(at+29, t.EndedUnmerged),
 		DepartingPull:           MarkMergeEntryPull(at+30, t.DepartingPull),
 		TakenMerge:              MarkPullRequestKey(at+31, t.TakenMerge),
 		MergeNoticePhase:        workflow.Phase(leancodec.MarkString(at+32, string(t.MergeNoticePhase)))}

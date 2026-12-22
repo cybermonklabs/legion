@@ -1233,6 +1233,7 @@ type TaskView struct {
 	ID             string           `json:"id"`
 	State          string           `json:"state"`
 	Needs          []string         `json:"needs"`
+	Attests        *[]string        `json:"attests,omitempty"`
 	Kind           string           `json:"kind,omitempty"`
 	Phase          string           `json:"phase,omitempty"`
 	Branch         string           `json:"branch,omitempty"`

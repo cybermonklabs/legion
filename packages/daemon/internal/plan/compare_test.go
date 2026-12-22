@@ -112,6 +112,11 @@ func TestARunningTaskTakesAChangeOfItsTextAlone(t *testing.T) {
 	const r1, r2 = "dispatch://ACME-1/spec#b-r1", "dispatch://ACME-1/spec#b-r2"
 	underR1 := planOf(t, 1, task(attributes("parent", r1), "Text one."))
 
+	integration := func(version int, text, target string) Plan {
+		return planOf(t, version, task(attributes("steps", "tester", "needs", "b c", "attests", target), text),
+			Block{ID: "b", Type: TaskBlockType, Attributes: attributes(), Text: "Text of b."},
+			Block{ID: "c", Type: TaskBlockType, Attributes: attributes(), Text: "Text of c."})
+	}
 	for _, tc := range []struct {
 		name string
 		// held is the version in force, the plan held above where it holds no task.
@@ -123,6 +128,8 @@ func TestARunningTaskTakesAChangeOfItsTextAlone(t *testing.T) {
 		{name: "serves alone", next: planOf(t, 2, task(attributes("serves", "dispatch://ACME-1/spec#b-r2"), "Text one."))},
 		{name: "size alone", next: planOf(t, 2, task(attributes("size", "2h"), "Text one."))},
 		{name: "the steps", next: planOf(t, 2, task(attributes("steps", "implementer tester reviewer"), "Text one.")), refused: true},
+		{name: "a different attestation target", held: integration(1, "Text one.", "b"), next: integration(2, "Text one.", "c"), refused: true},
+		{name: "the same attestation target with new text", held: integration(1, "Text one.", "b"), next: integration(2, "Text two.", "b")},
 		{name: "a need of a task of the version", next: planOf(t, 2, task(attributes("needs", "dispatch://ACME-1/artifact/plan-md#b-b"), "Text one."),
 			Block{ID: "b", Type: TaskBlockType, Attributes: attributes(), Text: "Text of b."}), refused: true},
 		{name: "a need of an element", next: planOf(t, 2, task(attributes("needs", "dispatch://ACME-1/artifact/plan-md#b-e1"), "Text one."),
