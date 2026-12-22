@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -254,7 +255,7 @@ func (r *rankProject) useDatabase(dsn string) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	pool := store.NewPool(raw)
+	pool := testpg.ForProject(raw).(*store.Pool)
 	r.t.Cleanup(pool.Close)
 	r.cfg.PostgresDSN, r.pool = dsn, pool
 }
@@ -494,7 +495,7 @@ func (r *rankProject) seedTree(issue scratchIssue, at phase.Phase) {
 	if at == phase.Admitted {
 		r.approve(issue.PrimaryArtifactID)
 	}
-	st, err := store.Open(t.Context(), r.cfg.PostgresDSN)
+	st, err := testpg.OpenStore(t.Context(), r.cfg.PostgresDSN)
 	if err != nil {
 		t.Fatal(err)
 	}
