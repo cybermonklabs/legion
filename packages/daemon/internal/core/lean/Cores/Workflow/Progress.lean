@@ -589,12 +589,14 @@ def StartMatches (s : State) (start : Owe) : Prop :=
       (stepAt t start.place).1.phase = start.phase ∧ claimOf s t start.place = start.claim
 
 /-- Row 3's wait (INFRA-3570's design row 3; LEGION 2026-12-19 04:37Z keeps it on #10082): the engine refuses the start
-of a step whose role or model the deployment no longer defines (`workflow/core_doors.go:36-37, 252-253`
-`refuseLostStart`, the controller told once, `:62-72`); the owe stands, its task at its place, and no run of its task,
-place and entry is opened (`corerun/workflowcore/carry.go:299, 309, 311`). The step waits for the deployment or a plan
-version to define its role again. Every other owed start opens its run in the transaction that applies its owe
-(`carry.go:166-202`), and an owe of a place is mooted in the step its task leaves that place (LEGION 04:37Z,
-`infra-6532/owe-leaves-place`). -/
+of a step whose role or model the deployment no longer defines at each door of a step's start
+(`workflow/core_doors.go:39-41, 131-133, 160-163, 270-272`: `StartStep`, `StartWaitedStep`, `StartHandedStep` and
+`EnterStep`, each through `refuseLostStart`, the controller told once, `:60-78`; every door that sends a step's work again
+hands its start to one of them, `workflow/effects_resumes.go` `handLostStart`); the owe stands, its task at its place,
+and no run of its task, place and entry is opened (`corerun/workflowcore/carry.go:364-378`: a door that answers false
+skips `raised`). The step waits for the deployment or a plan version to define its role again. Every other owed start
+opens its run in the transaction that applies its owe (`carry.go:166-202`), and an owe of a place is mooted in the step
+its task leaves that place (LEGION 04:37Z, `infra-6532/owe-leaves-place`). -/
 def RefusedStart (s : State) (o : Owed) : Prop :=
   o.entry ≠ 0 ∧ (∃ t ∈ s.tasks, t.id = o.task ∧ t.«at» = o.place) ∧
     ∀ r ∈ s.runs, ¬ (r.task = o.task ∧ r.place = o.place ∧ r.entry = o.entry)

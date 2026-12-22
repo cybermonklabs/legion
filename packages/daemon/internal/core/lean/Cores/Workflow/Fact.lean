@@ -24,7 +24,8 @@ is, in order:
      (`runReady`, `carry.go:767-783`; `startReady`, `workflow/tasks.go:96-222`), whose hand-off to the core it queues
      (`handOff`, `workflow/effects_tasks.go:83-93`); then each queued hand-off, a `SettleStart` and an `AwaitAgent`
      (`giveStarts`, `run_end.go:346-352`), a free agent's start then a `SettleStart` and its run's start
-     (`carry.go:303-304`, `Engine.StartHandedStep`): the acts `mid`, each a `CloseAct`;
+     (`carry.go:369`, `Engine.StartHandedStep`), or that door's refusal of a step whose role or model the deployment no
+     longer defines, which opens nothing (`carry.go:376-378`): the acts `mid`, each a `CloseAct`;
    - `AgentAvailable` at the issue's generation, as its own runner apply, after every hand-off, which reads the running
      steps the hand-offs left;
    - the engine's acts after it: that apply's own end, the start of each held start it released (`runStarts`: a
@@ -681,8 +682,9 @@ inductive CloseAct : State → Act → Prop
   core's `end_step` names. -/
   | runEnd (s : State) (r : OpenRun) : CloseAct s (.write { s with openRuns := s.openRuns.erase r })
   /-- A run's start (`record.StartRun`, `workflow/steps.go:369`), after its `SettleStart`: an owed start the core
-  queued (`carry.go:287-315`), a released held start's, a free agent's (`StartHandedStep`, `carry.go:303-304`), or the
-  architect's standing step (`workflow/effects_starts.go:143-144`). -/
+  queued (`carry.go:287-315`), a released held start's, a free agent's (`StartHandedStep`, `carry.go:369`), or the
+  architect's standing step (`workflow/effects_starts.go:143-144`). A door that refuses a step whose role or model the
+  deployment no longer defines opens no run (`carry.go:376-378`). -/
   | startRun (s : State) (r : OpenRun) : CloseAct s (.write { s with openRuns := s.openRuns ++ [r] })
   /-- The nested `SettleStart` apply before each start (`workflow/steps.go:344` → `run_end.go:485-488` →
   `corerun/workflowcore/events.go:91-112`), and before each hand-off (`giveStarts`, `run_end.go:348`). -/
@@ -739,8 +741,10 @@ def CloseActs (stepFn : State → Event → State × List Effect) : State → Li
 159-168`), after every hand-off the fact queued (HeldReleaseFix 216cc20f, `HeldRelease.closeFact`): the start of each
 held start it released, which Go writes in that apply (`runStarts`, `corerun/workflowcore/carry.go:1051-1079` at
 216cc20f, running each queued start through `start`, `:341-372`, whose waited case is `Engine.StartWaitedStep`,
-`:366-370`): a nested `SettleStart` apply, then the run's start (`workflow/steps.go:342-369`), and the run ends its
-effects name. That apply queues no hand-off and makes no other write: its releases move no task past its last step (a
+`:366-370`; that door refuses a step whose role or model the deployment no longer defines and opens no run,
+`workflow/core_doors.go:131-133`): a nested `SettleStart` apply, then the run's start (`workflow/steps.go:342-369`),
+and the run ends its effects name. That apply queues no hand-off and makes no other write: its releases move no task
+past its last step (a
 release leaves its task running, or verifying at its merge, `Progress.held_releases`), and `Save` queues the ready
 starts only of a move into `passed` or `done` (`passedSteps`, `corerun/workflowcore/save.go:231-240, 280-282`), so
 `runReady` starts nothing; `HeldRelease.closeFact` (`HeldRelease.lean:73-77` at 216cc20f) ends with the hand-on, no

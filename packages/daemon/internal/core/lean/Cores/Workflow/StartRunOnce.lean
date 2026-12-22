@@ -7,7 +7,8 @@ import Cores.Workflow.Rows.StartsExact
 Admission's promotion of a mid-phase member hands its phase worker's start to the core (`StartPromotedWorker` →
 `handOff`), and the fact's settle gives it (`giveStarts`): a `SettleStart` of the place, then the `Start`
 (`AwaitAgent`), whose `owe_task` the carrier makes (`StartHandedStep` → `startOne` → `enter` → `startStep`, which
-settles the place again and then inserts the run). The core's entry opens the run of that start. Today's admission
+settles the place again and then inserts the run; a step whose role or model the deployment no longer defines is
+refused at `StartHandedStep` and opens no run). The core's entry opens the run of that start. Today's admission
 also opens a run of that place in the same fact, before the settle (`StartStepRecord`, `admit.go:4766`); the copy then
 ends it as over at the settle, stopped, and owes its own start: two runs of one start, the double run of
 `TestAHandedOverIssueEndsItsOldRun`.

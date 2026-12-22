@@ -9,7 +9,8 @@ The core's state holds the issue's open runs (`State.openRuns`, which the loader
 `corerun/workflowcore/settle_inputs.go:29-47`). The copy writes that field in one place, `endOverRuns`, which keeps a
 run or drops it; no rule of the step adds one. A run is opened only by the carrier of an effect the step emits: an
 `owe_task`'s carrier (`StartHandedStep`, `StartWaitedStep`, `StartStep`, `EnterStep`) goes through Go's `enter`, whose
-`startStep` first settles the place (`SettleStart`) and then inserts the run (`record.Store.StartRun`).
+`startStep` first settles the place (`SettleStart`) and then inserts the run (`record.Store.StartRun`), unless that door
+refuses a step whose role or model the deployment no longer defines (`refuseLostStart`), which opens no run.
 
 `step_runs_sublist` states it over every event: the open runs a step leaves are a sublist of the input's, and the
 generation is the input's. So the store's rule of one open run per place (the unique index `step_starts_open_run`,
