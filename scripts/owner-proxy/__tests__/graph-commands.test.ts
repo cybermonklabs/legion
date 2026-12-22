@@ -75,11 +75,14 @@ test("a read times out while an acknowledged descendant still holds its output o
   );
   try {
     const bin = join(dir, "hanging-reader");
-    writeFileSync(bin, `#!/bin/sh
+    writeFileSync(
+      bin,
+      `#!/bin/sh
 "$1" -e "$2" &
 printf 'partial output\\n'
 wait
-`);
+`
+    );
     chmodSync(bin, 0o755);
     // The descendant inherits stdout and stderr and exits only when the test closes its socket.
     const holder = `
