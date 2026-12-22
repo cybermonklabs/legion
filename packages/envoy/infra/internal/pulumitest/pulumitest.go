@@ -18,6 +18,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -88,7 +89,7 @@ var (
 // Plugin calls it from TestMain: os.Exit(pulumitest.Main(m)).
 func Main(m *testing.M) int {
 	mainRuns = true
-	code := m.Run()
+	code := testwait.Run(m)
 	for _, shared := range []struct{ what, dir string }{{"PULUMI_HOME", home}, {"plugin build", pluginDir}} {
 		if shared.dir == "" {
 			continue
