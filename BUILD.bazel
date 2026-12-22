@@ -52,7 +52,7 @@ gazelle(name = "gazelle")
 # keep
 gazelle_test(
     name = "gazelle_test",
-    timeout = "moderate",
+    size = "small",
     data = [":tree"],
     workspace = "//:BUILD.bazel",
 )

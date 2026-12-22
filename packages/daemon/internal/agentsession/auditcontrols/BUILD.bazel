@@ -342,7 +342,7 @@ _CORE = "//packages/daemon/internal/core/agentsession"
         library = _HARNESS + "driver",
         message = "busy memory grew with the session count",
         patch = "retain-per-session-state-while-busy.patch",
-        test = "e2e_memory",
+        test = "e2e_memory_turns_" + mode,
     )
     for mode in [
         "run",

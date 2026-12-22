@@ -5,6 +5,7 @@ load(":analysis.bzl", "metadata_mismatch_test")
 
 harness_test(
     name = "control_run_test",
+    size = "small",
     src = "control_run_test.sh",
     args = ["$(rootpath //bazel:control_run.sh)"],
     data = ["//bazel:control_run.sh"],
@@ -17,6 +18,7 @@ go_control_run_test(
     library = "//bazel/controltest/fixture",
     message = "the fixture answer changed",
     patch = "noop.patch",
+    size = "small",
     test = "//bazel/controltest/fixture:fixture_test",
 )
 
@@ -31,6 +33,7 @@ go_control_run_test(
     library = "//bazel/controltest/fixture",
     message = "the fixture answer changed",
     patch = "change-answer.patch",
+    size = "small",
     test = "//bazel/controltest/fixture:fixture_test",
 )
 
@@ -42,6 +45,7 @@ go_control_run_test(
     library = "",
     message = "the fixture data changed",
     patch = "data.patch",
+    size = "small",
     test = "//bazel/controltest/fixture:fixture_test",
 )
 
@@ -58,12 +62,13 @@ go_control_run_test(
 
 metadata_mismatch_test(
     name = "control_metadata_mismatch_test",
+    size = "small",
     target_under_test = ":control_bad_metadata",
 )
 
 go_control_run_test(
     name = "control_e2e_rebuild",
-    deadline = 900,
+    deadline = 120,
     env = {
         "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/historyfixture)",
         "LEGION_HARNESS_E2E_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
@@ -75,6 +80,7 @@ go_control_run_test(
     message = "want the tool's own result",
     patch = "//packages/daemon/internal/agentsession/e2e:controls/driver-ignores-record.patch",
     services = ["postgres"],
+    size = "medium",
     tags = ["x86_64"],
     test = "//packages/daemon/internal/agentsession/e2e:e2e_test",
 )

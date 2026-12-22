@@ -34,6 +34,7 @@ go_library(
 
 go_test(
     name = "gateway_test",
+    size = "medium",  # keep
     srcs = [
         "actors_test.go",
         "gateway_test.go",
@@ -73,4 +74,5 @@ go_control_test(
     driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
     library = ":gateway",
     patch = "//packages/daemon/internal/agentsession/sim:controls/ack-before-commit.patch",
+    size = "small",
 )

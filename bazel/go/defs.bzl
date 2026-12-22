@@ -511,6 +511,7 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
         # the inner's data and env, as every test that runs an inner does (bazel/test-inventory.sh).
         sh_test(
             name = name + "_shards_test",
+            size = "small",
             srcs = ["//bazel/go:shard-partition-check.sh"],
             args = ["$(rootpath :%s)" % inner, str(shards)],
             data = merge_data([":" + inner], data),

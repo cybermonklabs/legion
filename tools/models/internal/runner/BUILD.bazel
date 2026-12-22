@@ -41,6 +41,7 @@ go_library(
 
 go_test(
     name = "runner_test",
+    size = "small",  # keep
     srcs = [
         "apalache_fake_test.go",
         "apalache_test.go",
@@ -77,7 +78,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//tests/models:manifest.json",
     ],  # keep
-    deadline = 900,  # keep
+    deadline = 55,  # keep
     embed = [":runner"],
     deps = [
         "//packages/envoy/testwait",
@@ -111,6 +112,7 @@ go_srcs(
 # keep
 go_test_part(
     name = "runner_nested_command_test",
+    size = "large",
     of = "runner_test",
     args = [
         "-test.run",
@@ -142,7 +144,7 @@ go_test_part(
         "//packages/envoy/scripts:airlock-lean-axioms.sh",
         "//tests/models:nested_manifest_paths",
     ],
-    deadline = 900,
+    deadline = 890,
     tools = [
         "go",
         "source_tree",

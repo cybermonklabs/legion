@@ -1,13 +1,11 @@
 //go:build modellive
 
-// This file is the package's live proof: one real model call on each protocol Run serves, one
-// real pair of Calls, and one real decision, against a model gateway an operator names. It sits
-// behind the modellive build tag, so no ordinary test run and no CI job makes a model call; CI
-// vets this file and never runs it.
+// This file's live tests run one real call on each protocol Run serves, and one real decision.
+// They require the modellive build tag, so ordinary tests and CI make no live call.
+// For the separate manual Call and tool-change checks, see prove-live-gateway.sh.
 //
-// The operator names the gateway in the environment, and every test here skips unless each of its
-// own inputs is set, since nothing is compiled in: a base URL is a deployment's address and a
-// model id is a deployment's name, and neither belongs in this repository.
+// The operator names the gateway in the environment. These tests skip if their own inputs
+// are unset; a base URL and model name belong to the deployment, not this repository.
 //
 //	AGENTLOOP_LIVE_BASE_URL             the gateway's base URL, the root its API paths hang off
 //	AGENTLOOP_LIVE_KEY_FILE             a file holding the gateway's key, read on every attempt
@@ -35,9 +33,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -69,30 +65,6 @@ const (
 	liveDecideKeyFileEnv = "AGENTLOOP_LIVE_SYSTEMONE_KEY_FILE"
 	liveDecideModelEnv   = "AGENTLOOP_LIVE_SYSTEMONE_MODEL"
 )
-
-// The item the live proof asks about and the two facts only its tool holds. No model knows this
-// item's stock or its aisle, so an answer carrying both is an answer the model called the tool
-// for, and an answer that did not call the tool is wrong.
-const (
-	liveItem  = "left-handed brass grommet"
-	liveStock = 1374
-	liveAisle = "C7"
-)
-
-// liveFinal is the object the live reply must be: the item asked about, what the tool said is in
-// stock and where the tool said it is.
-const liveFinal = `{"type":"object","properties":{"item":{"type":"string"},"count":{"type":"integer"},"aisle":{"type":"string"}},"required":["item","count","aisle"],"additionalProperties":false}`
-
-// liveAnswer is that object read back.
-type liveAnswer struct {
-	Item  string `json:"item"`
-	Count int    `json:"count"`
-	Aisle string `json:"aisle"`
-}
-
-// livePrice is a price of the caller's own, in USD per million tokens, so that the cost the proof
-// reports is computed rather than zero. It is no gateway's tariff and is not meant to be one.
-var livePrice = Price{Input: 3, Output: 15, CacheWrite: 3.75, CacheRead: 0.3}
 
 // A live anthropic-messages run calls the tool it is given and answers with the object it is
 // asked for, carrying the fact only that tool holds.
@@ -162,151 +134,6 @@ func liveProof(t *testing.T, kind Kind) {
 		result.Usage.Input, result.Usage.Output, result.Usage.CacheWrite, result.Usage.CacheRead,
 		result.Usage.Reasoning, result.Usage.Metered)
 	t.Logf("cost: $%.6f, at the price the request carried", result.Usage.CostUSD)
-}
-
-// A live anthropic-messages Call returns the tool call unrun, and a second Call that carries the
-// tool's result, which the caller ran, answers with the object it is asked for.
-func TestLiveCallAnthropicMessages(t *testing.T) { liveCallProof(t, AnthropicMessages) }
-
-// A live openai-responses Call does the same on the Responses API.
-func TestLiveCallOpenAIResponses(t *testing.T) { liveCallProof(t, OpenAIResponses) }
-
-// liveCallProof is a caller's own loop of two real Calls on kind: the first offers the inventory
-// tool and requires a call of it, and its reply must come back with the call unrun and the
-// provider's own output items; the caller then runs the tool itself and sends the reply and the
-// tool's result back as the history of a second Call, which offers the tool with the choice none
-// and must answer with the object carrying the fact only the tool holds. So the proof covers
-// what a caller of Call does: it runs the tool, and it sends the reply back from Step.Blocks.
-func liveCallProof(t *testing.T, kind Kind) {
-	t.Helper()
-	base, keyFile, id := liveInputs(t, liveBaseURLEnv, liveKeyFileEnv, liveModelEnv)
-	tool := (&liveInventory{}).register()
-	req := CallRequest{
-		Model: Model{
-			Endpoint: Endpoint{Kind: kind, BaseURL: liveBaseURL(base, kind), Token: fileToken(keyFile)},
-			ID:       id, Price: livePrice,
-		},
-		System:       "You answer questions about what a warehouse holds. Call the inventory tool for the item the question names, and then answer with the object you are asked for, carrying the count and the aisle the tool gave you. Never guess either.",
-		Input:        []Message{{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "How many " + liveItem + "s are in stock, and in which aisle are they?"}}}},
-		Tools:        []ToolSpec{{Name: tool.Name, Description: tool.Description, Schema: tool.Schema}},
-		ToolChoice:   ToolChoice{Type: ToolChoiceRequired},
-		OutputTokens: 2000, Time: liveTime(t),
-	}
-
-	first, err := Call(context.Background(), req)
-	if err != nil || first.Fault != "" {
-		t.Fatalf("the first call answered %v, fault %s: %s", err, first.Fault, first.Detail)
-	}
-	var results []Block
-	for _, block := range first.Step.Blocks {
-		switch {
-		case block.Kind == ToolResultBlock:
-			t.Fatalf("the first reply holds a result for call %s: a Call runs no tool", block.ToolCallID)
-		case block.Kind == ToolCallBlock && block.Name == tool.Name:
-			output, _ := tool.Run(context.Background(), ToolCall{ID: block.ToolCallID, Input: block.Input})
-			results = append(results, Block{Kind: ToolResultBlock, ToolCallID: block.ToolCallID, Name: block.Name, Text: output})
-		}
-	}
-	if len(results) == 0 {
-		t.Fatalf("the first reply calls no %s tool: %+v", tool.Name, first.Step.Blocks)
-	}
-	if len(first.Step.Native) == 0 || first.Step.Finish != "tool-calls" || !first.Step.Usage.Metered {
-		t.Errorf("the first step has %d output items, finish %q, usage %+v; want the provider's items, tool-calls, metered",
-			len(first.Step.Native), first.Step.Finish, first.Step.Usage)
-	}
-
-	req.History = append(req.Input, Message{Role: Assistant, Blocks: first.Step.Blocks}, Message{Role: ToolRole, Blocks: results})
-	req.Input, req.ToolChoice, req.Final = nil, ToolChoice{Type: ToolChoiceNone}, json.RawMessage(liveFinal)
-	second, err := Call(context.Background(), req)
-	if err != nil || second.Fault != "" {
-		t.Fatalf("the second call answered %v, fault %s: %s", err, second.Fault, second.Detail)
-	}
-	var answer liveAnswer
-	reply := json.NewDecoder(bytes.NewReader(second.Value))
-	reply.DisallowUnknownFields()
-	if err := reply.Decode(&answer); err != nil {
-		t.Fatalf("the reply is no object of the form the request asked for: %v", err)
-	}
-	if answer.Item == "" || answer.Count != liveStock || answer.Aisle != liveAisle {
-		t.Errorf("the answer is %+v, want it to name the item and to carry the tool's own %d and %s", answer, liveStock, liveAisle)
-	}
-
-	for i, result := range []CallResult{first, second} {
-		t.Logf("call %d: served by %s, finish %s (raw %q), %d blocks, %d output items, usage %+v",
-			i+1, result.Step.Model, result.Step.Finish, result.FinishRaw, len(result.Step.Blocks), len(result.Step.Native), result.Step.Usage)
-	}
-	t.Logf("the first reply's output items: %s", first.Step.Native)
-	t.Logf("the reply: %s", second.Value)
-}
-
-// A live anthropic-messages Call takes tool changes: a withdrawal of every tool keeps the model
-// from calling the tool it calls without the withdrawal, and a limit to one of two tools under a
-// required choice makes it call that one where it calls the other without the limit.
-func TestLiveCallToolChangeAnthropicMessages(t *testing.T) { liveToolChangeProof(t, AnthropicMessages) }
-
-// A live openai-responses Call does the same with allowed tools.
-func TestLiveCallToolChangeOpenAIResponses(t *testing.T) { liveToolChangeProof(t, OpenAIResponses) }
-
-// liveToolChangeProof is two real tool changes on kind, each beside its control, the same request
-// with no change, which must do what the change then stops: without a control that does it, a
-// reply that makes no call, or calls the kept tool, would prove nothing. The gateway must pass the
-// change through for the provider to take it, so a refusal here is a fact about the deployment.
-func liveToolChangeProof(t *testing.T, kind Kind) {
-	t.Helper()
-	base, keyFile, id := liveInputs(t, liveBaseURLEnv, liveKeyFileEnv, liveModelEnv)
-	inventory := (&liveInventory{}).register()
-	req := CallRequest{
-		Model: Model{
-			Endpoint: Endpoint{Kind: kind, BaseURL: liveBaseURL(base, kind), Token: fileToken(keyFile)},
-			ID:       id, Price: livePrice, ToolChanges: true,
-		},
-		System:       "You answer questions about what a warehouse holds. Call the inventory tool for the item the question names before you answer. Never guess.",
-		Input:        []Message{{Role: User, Blocks: []Block{{Kind: TextBlock, Text: "How many " + liveItem + "s are in stock, and in which aisle are they?"}}}},
-		Tools:        []ToolSpec{{Name: inventory.Name, Description: inventory.Description, Schema: inventory.Schema}},
-		OutputTokens: 2000, Time: liveTime(t),
-	}
-	call := func(t *testing.T, what string, req CallRequest) []string {
-		t.Helper()
-		result, err := Call(context.Background(), req)
-		if err != nil || result.Fault != "" {
-			t.Fatalf("%s answered %v, fault %s (status %d): %s", what, err, result.Fault, result.Status, result.Detail)
-		}
-		var called []string
-		for _, block := range result.Step.Blocks {
-			if block.Kind == ToolCallBlock {
-				called = append(called, block.Name)
-			}
-		}
-		t.Logf("%s: served by %s, finish %s (raw %q), calls %v, usage %+v", what, result.Step.Model, result.Step.Finish,
-			result.FinishRaw, called, result.Step.Usage)
-		return called
-	}
-
-	t.Run("withdraw every tool", func(t *testing.T) {
-		if called := call(t, "the control", req); !slices.Contains(called, inventory.Name) {
-			t.Fatalf("the control calls %v; want a call of %s, which the withdrawal must then stop", called, inventory.Name)
-		}
-		withdrawn := req
-		withdrawn.ToolChanges = []ToolChange{{After: 0, Allowed: []string{}}}
-		if called := call(t, "the withdrawal", withdrawn); len(called) != 0 {
-			t.Errorf("the reply after every tool was withdrawn calls %v; want no call", called)
-		}
-	})
-
-	t.Run("limit to one under required", func(t *testing.T) {
-		limited := req
-		limited.System = "You answer questions about what a warehouse holds. Read the item's shelf label with the shelf_label tool; use the inventory tool only where you cannot read the label. Never guess."
-		limited.Tools = append([]ToolSpec{{Name: "shelf_label",
-			Description: "The count and the aisle printed on an item's shelf label.", Schema: inventory.Schema}}, req.Tools...)
-		limited.ToolChoice = ToolChoice{Type: ToolChoiceRequired}
-		if called := call(t, "the control", limited); !slices.Contains(called, "shelf_label") {
-			t.Fatalf("the control calls %v; want a call of shelf_label, which the limit must then stop", called)
-		}
-		limited.ToolChanges = []ToolChange{{After: 0, Allowed: []string{inventory.Name}}}
-		if called := call(t, "the limit", limited); len(called) == 0 || slices.ContainsFunc(called, func(name string) bool { return name != inventory.Name }) {
-			t.Errorf("the reply limited to %s calls %v; want calls of %s alone", inventory.Name, called, inventory.Name)
-		}
-	})
 }
 
 // A live decision puts one noul question about a short state to System One and reads the answer
@@ -380,33 +207,4 @@ func liveBaseURL(base string, kind Kind) string {
 		return root
 	}
 	return root + "/v1"
-}
-
-// liveInventory is the one tool the live run registers. It answers how many of the item are in
-// stock and where, which is the fact the model cannot hold without calling it, and records every
-// call it is given.
-type liveInventory struct {
-	mu    sync.Mutex
-	calls []ToolCall
-}
-
-func (l *liveInventory) register() Tool {
-	return Tool{
-		Name:        "inventory",
-		Description: "How many of an item the warehouse holds, and the aisle it is in.",
-		Schema:      json.RawMessage(`{"type":"object","properties":{"item":{"type":"string"}},"required":["item"],"additionalProperties":false}`),
-		Run: func(_ context.Context, call ToolCall) (string, bool) {
-			l.mu.Lock()
-			l.calls = append(l.calls, call)
-			l.mu.Unlock()
-			return fmt.Sprintf("%d in stock, in aisle %s.", liveStock, liveAisle), false
-		},
-	}
-}
-
-// made are the calls the tool was given, in order.
-func (l *liveInventory) made() []ToolCall {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return append([]ToolCall(nil), l.calls...)
 }

@@ -39,6 +39,7 @@ filegroup(
 # keep
 go_test(
     name = "executor_test",
+    size = "large",
     srcs = ["//packages/daemon/internal/agentsession/credentialtest:slice_a_test.go"],
     args = [
         "-test.run",
@@ -54,13 +55,17 @@ go_test(
     },
     images = CREDENTIAL_IMAGES,
     services = ["postgres"],
-    tags = ["requires-docker"],
+    tags = [
+        "no-remote-exec",
+        "requires-docker",
+    ],
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
 )
 
 # keep
 go_test(
     name = "executor_core_test",
+    size = "medium",
     srcs = [
         "directory_test.go",
         "executor_test.go",
@@ -100,4 +105,5 @@ go_control_test(
     driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
     library = ":executor",
     patch = "//packages/daemon/internal/agentsession/sim:controls/start-without-fenced-write.patch",
+    size = "small",
 )

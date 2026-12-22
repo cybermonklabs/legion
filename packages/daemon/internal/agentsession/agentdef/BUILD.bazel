@@ -17,6 +17,7 @@ go_library(
 
 go_test(
     name = "agentdef_test",
+    size = "small",  # keep
     srcs = [
         "agentdef_test.go",
         "modeltable_test.go",

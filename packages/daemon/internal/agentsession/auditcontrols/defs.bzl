@@ -20,8 +20,9 @@ _TESTS = {
     "agentdef": struct(label = _HARNESS + "agentdef:agentdef_test", attrs = {}),
     "driver": struct(label = _HARNESS + "driver:driver_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
     "e2e": struct(label = _HARNESS + "e2e:e2e_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
-    "e2e_memory": struct(label = _HARNESS + "e2e:e2e_memory_test", attrs = {"deadline": 2400, "services": ["postgres"], "tags": ["cpu:16", "exclusive-if-local", "x86_64"], "env": _E2E_ENV}),
-    "e2e_steps": struct(label = _HARNESS + "e2e:e2e_steps_test", attrs = {"deadline": 2700, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
+    "e2e_memory_turns_run": struct(label = _HARNESS + "e2e:e2e_memory_turns_run_test", attrs = {"services": ["postgres"], "tags": ["cpu:16", "exclusive-if-local", "x86_64"], "env": _E2E_ENV}),
+    "e2e_memory_turns_split": struct(label = _HARNESS + "e2e:e2e_memory_turns_split_test", attrs = {"services": ["postgres"], "tags": ["cpu:16", "exclusive-if-local", "x86_64"], "env": _E2E_ENV}),
+    "e2e_steps": struct(label = _HARNESS + "e2e:e2e_steps_test", attrs = {"services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
     "e2e_tooluser": struct(
         label = _HARNESS + "e2e:e2e_tooluser_test",
         attrs = {
@@ -32,7 +33,7 @@ _TESTS = {
                 "LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath :e2e_credential_guest)",
             },
             "services": ["postgres"],
-            "tags": ["requires-docker", "x86_64"],
+            "tags": ["no-remote-exec", "requires-docker", "x86_64"],
         },
         images = CREDENTIAL_IMAGES,
     ),
@@ -55,9 +56,16 @@ def audit_control(name, library, test, filter, message, patch = None, **kwargs):
         image = image_attributes(target.images)
         attrs["env_inherit"] = image.env_inherit
         attrs["tags"] = attrs["tags"] + image.tags
+    # Controls run one witness, not the full baseline. The two memory witnesses
+    # take 307/336 seconds; other service-backed witnesses use medium.
+    if test.startswith("e2e_memory_turns_"):
+        attrs.update(size = "large", deadline = 540)
+    elif attrs.get("services") or getattr(target, "images", []):
+        attrs.update(size = "medium", deadline = 300)
+    else:
+        attrs.update(size = "small", deadline = 60)
     if test.startswith("e2e"):
         attrs["tags"] = attrs["tags"] + ["nightly-harness-control"]
-        attrs["size"] = "enormous"
         check = "check_" + patch.removesuffix(".patch").replace("-", "_")
         if not native.existing_rule(check):
             if library:
@@ -66,6 +74,7 @@ def audit_control(name, library, test, filter, message, patch = None, **kwargs):
                     library = library,
                     patch = patch,
                     driver = "//bazel:control_run.sh",
+                    size = "small",
                     tags = ["x86_64"],
                 )
             else:

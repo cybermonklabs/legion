@@ -22,6 +22,7 @@ go_library(
 
 go_test(
     name = "manifest_test",
+    size = "medium",  # keep
     srcs = [
         "family_test.go",
         "fault_module_test.go",
@@ -58,7 +59,7 @@ go_test(
         "//tests/models:tree",  # keep
         "//tools:go.mod",  # keep
     ],
-    deadline = 900,  # keep
+    deadline = 285,  # keep
     embed = [":manifest"],
     deps = ["//tools/internal/testcheckout"],
 )
