@@ -18,11 +18,11 @@
 -- 0) has that wait cleared, as the record ends a step's wait: the core keeps no wait it holds no
 -- start for, so that version starts the step.
 -- A held task at a group of steps that run together (plan_steps.together) stops the migration,
--- whatever the issue's hold, where a member past the group's lead, whose report the join has not
--- taken, holds its open run under a claim neither live nor released at its entry: the workflow
--- core ends a run at a place its task does not stand at (core/workflow's runOver), and the task
--- stands at its lead's place, so no start or obligation of this release restarts that member.
--- Finish the join on the release before, then upgrade again.
+-- whatever the issue's hold, where a member past the group's lead has not reported to the join
+-- (plan_tasks.join_reported), live or not: the workflow core ends a run at a place its task does
+-- not stand at (core/workflow's runOver) and withdraws the obligation owed for it, and the task
+-- stands at its lead's place, so this release can never complete that join. Finish the join on the
+-- release before, then upgrade again.
 --
 -- Way back to the preceding release, with all daemons sharing this database stopped: leave the
 -- ordinary starts, obligations, points, run identities and receipts in place. Do not restore holds
@@ -107,6 +107,8 @@ declare
   v_merges boolean;
   v_has_run boolean;
   v_has_member_run boolean;
+  v_member integer;
+  v_member_role text;
   v_join_recovered boolean;
   v_kind text;
   v_subject text;
@@ -149,6 +151,23 @@ declare
   v_start_episode bigint;
 begin
   for w in select * from obsolete_hold_tasks order by project, issue, task loop
+    -- A step whose next steps run together with it (plan_steps.together) leads a group whose join
+    -- waits for each member past it to report (plan_tasks.join_reported). This release cannot
+    -- complete such a join, whatever the member's claim: the workflow core ends a run at a place its
+    -- task does not stand at (core/workflow's runOver) and withdraws the obligation owed for it, and
+    -- the task stands at its lead's place.
+    if w.running_kind = 'step' then
+      select s.position, s.role into v_member, v_member_role from plan_steps s
+      where (s.issue,s.generation,s.task)=(w.issue,w.generation,w.task) and s.position > w.position
+        and not s.position = any(w.join_reported)
+        and not exists (select 1 from plan_steps g where (g.issue,g.generation,g.task)=(w.issue,w.generation,w.task)
+          and g.position > w.position and g.position <= s.position and not g.together)
+      order by s.position limit 1;
+      if found then
+        raise exception 'obsolete hold has a joined member this release cannot restart: %/%/% (role %)',
+          w.issue,w.task,v_member,v_member_role;
+      end if;
+    end if;
     if w.running_kind = '' or w.kept_child_wait or w.step_wait not in ('', 'agent')
       or w.step_wait = 'agent' and w.agent_wait_effect > 0 then
       continue;
@@ -279,15 +298,6 @@ begin
           c.delivered_rows, c.state = 'suspended' and c.suspended_by = 'released', c.tree = w.tree
           into v_claim_state,v_given,v_delivered_rows,v_released,v_same_tree from claims c where c.token = r.claim;
         v_released_owed := coalesce(v_released,false) and not (v_given > r.entry or v_same_tree and v_given = r.entry);
-      end if;
-      if w.running_kind = 'step' and m.position > w.position and v_has_run and r.run = 'open'
-        and not (coalesce(v_claim_state in ('ready','working','idle','launching','registered','shim_connected'),false)
-          or coalesce(v_released,false) and not v_released_owed) then
-        -- A member past the group's lead, whose report the join has not taken (above), on an open run
-        -- under a claim neither live nor released at its entry: the core ends that run at its first
-        -- settle (runOver: the task stands at its lead's place), so nothing here restarts it.
-        raise exception 'obsolete hold has a joined member this release cannot restart: %/%/% (role %, claim %)',
-          w.issue,w.task,m.position,m.role,coalesce(v_claim_state,'none');
       end if;
       if w.sinks_held then
         -- The issue's hold for its plan's unrecorded needs stands: the task is released below, and
@@ -571,9 +581,9 @@ begin
       -- entry; no claim needs a new start.
       continue;
     elsif v_group_end>w.position and v_has_member_run and not v_join_recovered then
-      -- No member is the one the hold stopped, yet one holds no open run under a live claim or one
-      -- released at its entry: the lead, or a member with no open run (a member past the lead on an
-      -- open run stopped the migration above), whatever the issue's hold.
+      -- No member is the one the hold stopped, yet the lead, the one member the join has not taken a
+      -- report of (above), holds no open run under a live claim or one released at its entry,
+      -- whatever the issue's hold.
       raise exception 'obsolete hold cannot identify the interrupted joined member: issue %, generation %, task %, group %–%',
         w.issue,w.generation,w.task,w.position,v_group_end;
     end if;
