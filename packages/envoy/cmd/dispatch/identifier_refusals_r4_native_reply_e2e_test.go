@@ -339,7 +339,7 @@ func (rr *r4NativeRoleRig) armCutOnceDecided(ctx context.Context) <-chan struct{
 // each message its listener's durable has yet to decide and each agent wake its sends owe
 // (r4OwedWakesPending). The events are read first because the outbox writes an event's published_at
 // only once its sends reached their destinations (recordBatch, internal/dispatch/outbox
-// publisher.go:1065 at B, :1066 at H), so a durable read after them finds each copy, decided or
+// publisher.go:1069 at B, :1070 at H), so a durable read after them finds each copy, decided or
 // not. It is empty once nothing is owed.
 func r4NativeCopiesUndecided(ctx context.Context, s *identifierRoleStack) (string, error) {
 	var events []string
@@ -558,7 +558,7 @@ const (
 //     the connection down before the session read's send, which it then refused at once, the
 //     listener keeping no reconnect buffer. Only a holder the alphabet takes reaches that send, since
 //     nats.go refuses any other key first. The answer names no holder: Refresh hands on the error of
-//     a read it answered as it is (internal/session/registry.go:1863 and :1939-1940 at B da72fb0f,
+//     a read it answered as it is (internal/session/registry.go:1863 and :1939-1940 at B 222d669e,
 //     :1864 and :1940-1941 at H), kvAnswer names the refusal "bus: " + ErrReconnecting
 //     (internal/bus/kv.go:554-556 and internal/bus/reconnecting.go:26 and :41 at both), the
 //     resolution prefixes "read role holder session: " (internal/roles/roles.go:167 at both), and the

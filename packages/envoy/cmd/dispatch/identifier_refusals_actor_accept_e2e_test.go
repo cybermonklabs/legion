@@ -24,7 +24,7 @@ import (
 //
 // No session that owns a delivery holds a lone CR (the inventory's noControl names the checks), so
 // a lone-CR actor.id that W's and B's request and credential checks admit - bearerSessionActor's
-// unbound branch only warns, server.go:1864-1867 at W 6cece6d2 and :2103-2106 at B da72fb0f - is
+// unbound branch only warns, server.go:1864-1867 at W 6cece6d2 and :2111-2114 at B 222d669e - is
 // refused by the stored-data ownership check after the key layer claimed the key:
 //
 //   - POST /api/v1/messages/{id}/deliveries/{attempt}/accept. W: request_keys.go:546-547 names the
@@ -33,8 +33,8 @@ import (
 //     at :281-282, which settleRequestKey (request_keys.go:583) stores. B: request_keys.go:562-563,
 //     message_delivery.go:213, :218, :261-275 and :285-286, request_keys.go:599.
 //   - PUT /api/v2/messages/{id}/deliveries/{attempt}/state, state accepted. The same claim, then
-//     putDeliveryStateV2's requireActor (v2_threads.go:838 at W, :832 at B) and acceptDeliveryAs
-//     (:856 at W, :850 at B) reach the same 403 (message_delivery.go:281-282 at W, :285-286 at B),
+//     putDeliveryStateV2's requireActor (v2_threads.go:838 at W, :834 at B) and acceptDeliveryAs
+//     (:856 at W, :852 at B) reach the same 403 (message_delivery.go:281-282 at W, :285-286 at B),
 //     stored at the same settle.
 //
 // An unkeyed request skips the claim (request_keys.go:476-481 at W, :492-497 at B) and reaches the
@@ -43,13 +43,13 @@ import (
 // The guard-removal mutant is H with loneCRActorIDRefusal (line_feeds.go:68-76) refusing nothing.
 // A keyed request then passes the pre-claim rule (request_keys.go:552-557; lone_cr_keyed.go:702 for
 // v1, :682 and :116 for v2), has its key named back and claimed (request_keys.go:569-570), passes
-// bearerSessionActor (server.go:2106-2108), and acceptDeliveryAs answers it 403 ACCEPT_FORBIDDEN at
+// bearerSessionActor (server.go:2114-2116), and acceptDeliveryAs answers it 403 ACCEPT_FORBIDDEN at
 // message_delivery.go:286-287, which settleRequestKey (request_keys.go:606) stores; an unkeyed one
 // reaches the same 403 through request_keys.go:493-498. That is B's answer on this path, so
 // actorAcceptMutant states it, W's and B's answers must equal it, and H's must differ from it in
 // status and code and, keyed, in the key named back and the row stored. Removing only the
 // pre-claim call leaves a keyed 400 stored under a named-back key, and removing only the
-// server.go:2106 call leaves an unkeyed 403: the keyed and the unkeyed fresh H cases fail them.
+// server.go:2114 call leaves an unkeyed 403: the keyed and the unkeyed fresh H cases fail them.
 
 const (
 	actorAcceptRoleW = "W-accept"
@@ -301,10 +301,10 @@ func actorAcceptDrive(
 // actorAcceptPrediction is the write_recipients B answers the owner's step of rt with, from the
 // route's class, never from B's answer or rows; nil for a step that answers no write of its own:
 // v1's repeat, refused 409, and the replay, which answers the audience the first accept stored
-// (actorStoredAudience). At B da72fb0f the first accept appends one message.accepted
+// (actorStoredAudience). At B 222d669e the first accept appends one message.accepted
 // (acceptDeliveryAs, api/message_delivery.go:238 and :343), which names no attempt and is none of
 // the events the person-inbox reads take, on a direct message no outbox route reaches; v2's repeat
-// finds the attempt accepted and changes nothing (putDeliveryStateV2, api/v2_threads.go:836-846).
+// finds the attempt accepted and changes nothing (putDeliveryStateV2, api/v2_threads.go:838-848).
 func actorAcceptPrediction(rt actorAcceptRoute, step string) *identifierWToBPrediction {
 	var p identifierWToBPrediction
 	switch {
@@ -393,7 +393,7 @@ func actorAcceptLoneCR(t *testing.T, kind string, stack *identifierRoleStack, id
 
 // actorAcceptCompat sends a compat form, inside a window of its own and in a request capture of its
 // own (actorSendObserved). The only form is blank after the trim, so it is no nonblank lone-CR form:
-// every build answers it at bearerSessionActor's blank check (server.go: 1864-1865 at W, :2103-2104
+// every build answers it at bearerSessionActor's blank check (server.go: 1864-1865 at W, :2111-2112
 // at B and H) with the inventory's compat answer, which a key stores.
 func actorAcceptCompat(
 	t *testing.T,
@@ -618,7 +618,7 @@ func actorAcceptWarnings(t *testing.T, stack *identifierRoleStack, id, step stri
 // TestActorAcceptStepsTakeTheRecipientsTheirRoutesPredict holds the owner's accept steps of each
 // delivery-acceptance row W-to-B to the write_recipients its route's class predicts
 // (actorAcceptPrediction), through the comparison the family makes of the step (actorCompareStep),
-// with the answers and window events B da72fb0f gives them: the first accept, which appends one
+// with the answers and window events B 222d669e gives them: the first accept, which appends one
 // message.accepted and names nobody; v2's repeat, which changes nothing; and the replay, under the
 // audience the first accept's prediction gives. Each recorded step passes and each control fails by
 // name (actorTestHoldsPrediction), and so does a replay whose first accept predicts nothing. Only

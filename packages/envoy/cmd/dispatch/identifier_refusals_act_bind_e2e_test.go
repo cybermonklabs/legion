@@ -1250,7 +1250,7 @@ type actRowTokenRows map[string]actRowTokenRow
 
 // actRowTokenRowsHook is the exchange hook of a read of the person's token list, which answers
 // each token's last_used_at: Dispatch stamps a token's use as it authenticates a request, at most
-// once a minute (api/agent_tokens.go agentTokenUse, the same at W 6cece6d2 and B da72fb0f), so a
+// once a minute (api/agent_tokens.go agentTokenUse, the same at W 6cece6d2 and B 222d669e), so a
 // later request with the person's token can move it after the answer, and each listed token binds
 // as that side's own exchange left it (actRowCaseRecord.TokenRows). Any other entry's hook reads
 // nothing.

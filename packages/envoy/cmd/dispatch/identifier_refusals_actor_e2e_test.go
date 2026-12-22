@@ -306,7 +306,7 @@ type actorRowReq struct {
 // recipientSeeds is the recipient seeds of a write by the case's actor whose answer names one event
 // of each of kinds, each owned by an issue the case seeded where onIssue, else by a document. The
 // case's actor is a session, and a session's event does not notify (events.Broker.Notify,
-// events/broker.go:634-646 at da72fb0f), so selectEventDestinations reads no route, claimant or
+// events/broker.go:634-646 at 222d669e), so selectEventDestinations reads no route, claimant or
 // author for it: the seeds hold what the other rules read, which each builder adds.
 func (c *actorRowCase) recipientSeeds(onIssue bool, kinds ...string) *identifierRecipientSeeds {
 	seeds := &identifierRecipientSeeds{Actor: identifierSelectActor{Kind: "session", ID: c.actorID}}
@@ -318,7 +318,7 @@ func (c *actorRowCase) recipientSeeds(onIssue bool, kinds ...string) *identifier
 
 // askSeeds is the recipient seeds of a write of kind on an ask author opened on an issue the case
 // seeded: the asker follows the ask it opened (asks.PlanFollowNewAsk, asks/followers.go:236 at
-// da72fb0f), and where the ask is still open after the write the Inbox lists it, asked of
+// 222d669e), and where the ask is still open after the write the Inbox lists it, asked of
 // coalesce(asked_of, the issue's assignee, the project's default assignee) (api/ask_rows.go:101,
 // api/inbox.go:109-111): the case's seeded issue names no assignee and its project's default
 // assignee is idRefPersonEmail (identifierRoleStack.ensureSeedProject), and no seed names an
@@ -336,7 +336,7 @@ func (c *actorRowCase) askSeeds(kind, author string, open bool) *identifierRecip
 // again to target, a session whose listener the case lapsed (lapseDeliveryTarget): the seed's own
 // send made attempt 1, so the request makes attempt 2 in the mode it asks for (steer), and the
 // listener answers the lapsed session's send stopped, which settles the attempt queued
-// (deliveryOutcome, api/envoy_resolve.go:536-552 at da72fb0f). Nil where the route does not lapse
+// (deliveryOutcome, api/envoy_resolve.go:536-552 at 222d669e). Nil where the route does not lapse
 // its target.
 func (c *actorRowCase) redeliverySeeds(kind, item, target string) *identifierRecipientSeeds {
 	if identifierDeliveryTargetStep(c.entry.Method, c.entry.Pattern) != identifierTargetLapsed {
@@ -1007,7 +1007,7 @@ var (
 	)
 	// A design gate publish answers the published_at of the publication row it writes, the
 	// clock_timestamp() of that row's insert (writeDesignGates, api/issue_design_gates.go:310-311 at
-	// B da72fb0f, :312-313 at H); W writes no such row and answers no such member.
+	// B 222d669e, :312-313 at H); W writes no such row and answers no such member.
 	actorRowDesignGateSources = actorRowJoin(
 		actorRowIssueSources,
 		actorRowTimes("design_gate_publications", "published_at"),
@@ -1232,7 +1232,7 @@ func (c *actorRowCase) registryAnswer(t *testing.T, sessionID, include string) (
 // has the listener reap it (lapseListenerSession) and logs that lapse's waits on one line. It fails
 // the case, naming the stack, where the registry read with include=unresponsive, which reads as the
 // send route does (liveSessionEntry with notGone, cmd/listener/api.go:2318-2324 at W 6cece6d2,
-// :2470-2476 at B da72fb0f), still finds the target. It then forgets the registration
+// :2470-2476 at B 222d669e), still finds the target. It then forgets the registration
 // registerListenerSession remembers, so a later case registers the target again.
 func (c *actorRowCase) lapseDeliveryTarget() identifierWakeMark {
 	c.t.Helper()
@@ -1326,7 +1326,7 @@ func (c *actorRowCase) seedIssue() actorRowIssue {
 // passes, until the related-terms refresh that the seeded issue's related check started for the
 // case's new project has committed or logged its failure (awaitTermStats). That refresh runs on its
 // own goroutine from the check's pick (ensureSearchTermStats, api/related_terms.go:728 and :433-449
-// at B da72fb0f and H, :727 and :434-450 at W) and drops every search_term_queue row of the project
+// at B 222d669e and H, :727 and :434-450 at W) and drops every search_term_queue row of the project
 // its statement's snapshot sees (searchTermStatsRebuild, :276-279 at W, B and H), so a queue row a
 // later seed writes stands at the request on each build only where that seed follows the commit.
 func (c *actorRowCase) awaitProjectTermStats() {

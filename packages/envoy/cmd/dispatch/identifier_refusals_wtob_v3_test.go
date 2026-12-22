@@ -116,7 +116,7 @@ func wtobSessionOf(p *string) string {
 // wtobPlannedRoleAttempts holds item, the attempted item of want, to a plan of attempts to a role:
 // the role item, naming the holder the case makes the role resolve to, or none where it resolves to
 // none, as B builds it from the delivery rows (addRecordedWriteRecipients,
-// api/write_recipients.go:376-395 at B da72fb0f; the role resolved,
+// api/write_recipients.go:376-395 at B 222d669e; the role resolved,
 // api/envoy_resolve.go:176-205, or kept for an unheld holder, :184,263-272). Each attempt targets
 // role:<role> for that holder, and its item is the one message or comment the request minted
 // (wtobMintedItem). B keeps the audience known unless an attempt names no session and was not kept
@@ -210,7 +210,7 @@ func wtobPlannedReceipts(c *identifierWToBCase, want expectedWriteRecipients, ki
 // wtobUnresolvedRole holds want, an unknown audience, to the role the case's setup routed its issue
 // to and seeded a claim of for its holder, while keeping the listener from resolving the role
 // (identifierWToBFixture.RoleRoutes, wtobRoleUnresolved): B's outbox fails to resolve the role
-// (resolveRole, outbox/role.go:113 at B da72fb0f), so the role's item takes
+// (resolveRole, outbox/role.go:113 at B 222d669e), so the role's item takes
 // state unknown and names the holder of the seeded claim (outbox/write_recipients.go:111-120,132),
 // and writeRecipients answers the audience unknown on that error (api/write_recipients.go:246-247).
 // It is exactly that one role item, with no attempt, beside the window's events.
@@ -254,7 +254,7 @@ func wtobHeldRoleAttempt(c *identifierWToBCase, item expectedRecipientItem) bool
 // wtobWB14aRefusal is the body B's restoreArtifact builds for the restore c requests since
 // a1356b078d: 409 RESTORE_NOT_AVAILABLE naming the slug and name of the document's artifacts row
 // in B's rows after the window (restoreNotAvailable, api/artifact_removal.go:539-541 at
-// da72fb0f). The refusal changes no row, appends no event and makes no call; of B's rows only the
+// 222d669e). The refusal changes no row, appends no event and makes no call; of B's rows only the
 // keyed layer's copy of the answer under the request's own key may change, which WB-11b's own rule
 // holds to the answer B sent and to being the only row (wtobFxRefusedWrite.requestKey). Any other
 // effect is an error naming it.
@@ -346,11 +346,11 @@ var wtobWB9dPatterns = []string{"/api/v1/me/agreements"}
 
 // wtobWB9dEmptyPage is the one page census 21 recorded B answer the agreements read with: no agree
 // mark of the caller, and a request that names neither limit nor offset (listMyAgreements,
-// api/answer_agreements.go:308 at B da72fb0f). A page with rows is a gap.
+// api/answer_agreements.go:312 at B 222d669e). A page with rows is a gap.
 const wtobWB9dEmptyPage = `{"rows":[],"total":0,"limit":50,"offset":0}`
 
 // wtobWB9dAnswer permits B's answers of GET and HEAD /api/v1/me/agreements where W's router
-// answered 404: the empty page, or the session parameter's 403 (api/server.go:2652-2653 at B),
+// answered 404: the empty page, or the session parameter's 403 (internal/dispatch/api/server.go:2660-2661 at B),
 // with B's Vary lines, and for a broker token the request's own DPoP proof and introspection, as
 // WB-9c takes them out of WB-9a's reads.
 func wtobWB9dAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
@@ -704,7 +704,7 @@ const (
 // wtobWB24Answer permits, on each GitHub call of a window whose B calls carry go-github's
 // User-Agent where W's carry net/http's (githubapp/rest.go:178-180 at B, githubapp/client.go:1686
 // at W), the two headers B's client adds, and B's page queries written as W's members in name
-// order (url.Values.Encode, githubapp/pages.go:29-50 at B; client.go:828,964 and
+// order (url.Values.Encode, githubapp/pages.go:59-80 at B; client.go:828,964 and
 // delivery/github_runs.go:265,400 at W); and the same queries in the request URIs B's errors print,
 // at each place of the answer WB-36 names (wtobFxURIsInNameOrder).
 func wtobWB24Answer(c *identifierWToBCase, out *identifierWToBRules) error {
@@ -1591,11 +1591,11 @@ func wtobWB35Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 // for B's page: W's "page N (after 3 attempts): ", "page N: mint installation token: " and
 // "decode page N: " (delivery/github_runs.go:262,269,272,276 and delivery/github_pages.go:140 at
 // W), and B's "list workflow runs (page N): ", "mint installation token for workflow runs (page
-// N): " and "decode workflow runs (page N): " (githubapp/pages.go:313,318,325,329 at B,
+// N): " and "decode workflow runs (page N): " (githubapp/pages.go:343,348,355,359 at B,
 // 6261507ab4, #9595), as the censuses recorded them, W's after 3 attempts alone. A run's jobs
 // listing that GitHub answered 404 is W's "list jobs of <run> (page N): workflow run not found or
 // gone: " (delivery/github_runs.go:405 and checkActionsAnswer :317-330 at W), and B's "workflow run
-// not found or gone: list jobs of <run> (page N): " (githubapp/pages.go:325, then
+// not found or gone: list jobs of <run> (page N): " (githubapp/pages.go:355, then
 // classifyActionsRead, delivery/github_runs.go:431,366 at B): the not-found words moved before the
 // step's. Each pattern names its page "page".
 var wtobWB36Words = []wtobWB36Wording{
@@ -2241,9 +2241,9 @@ func wtobFxMetricShape(families []wtobFxMetricFamily) func(map[string]wtobFxMetr
 // ---- WB-40: B counts and times its calls to GitHub ----
 
 // wtobWB40Callers are the caller kinds B tags its calls to GitHub with (githubrate.WithCaller), and
-// "other" for a call no kind tagged: api and proxy (api/server.go:1555,1560 at B), results
-// (api/results_ci.go:121), rate_reading (cmd/dispatch/ratereading.go:26), ci_verify
-// (cireconcile/verify.go:80), webhook_intake (delivery/intake.go:68), the four leased reads
+// "other" for a call no kind tagged: api and proxy (api/server.go:1563,1568 at B), results
+// (api/results_ci.go:122), rate_reading (cmd/dispatch/ratereading.go:26), ci_verify
+// (cireconcile/verify.go:80), webhook_intake (delivery/intake.go:69), the four leased reads
 // (githubreads/githubreads.go:38-41), merge_bot (mergebot/bot.go:119), merge_window
 // (mergewindow/model.go:49) and merge_group_cancel (mergewindow/cancel/worker.go:75).
 var wtobWB40Callers = []string{"api", "proxy", "results", "rate_reading", "ci_verify", "webhook_intake",
@@ -2290,7 +2290,7 @@ var wtobWB41Families = []wtobFxMetricFamily{
 }
 
 // wtobFxMountedRoutes are the patterns the head's router mounts (api.DeclaredRoutes), B's among
-// them, with the router's "unmatched" (routes/router.go:927 at B) and a refused request's "refused"
+// them, with the router's "unmatched" (routes/router.go:929 at B) and a refused request's "refused"
 // (accesslog/accesslog.go:116 at B).
 var wtobFxMountedRoutes = sync.OnceValue(func() map[string]bool {
 	out := map[string]bool{"unmatched": true, "refused": true}
@@ -2693,7 +2693,7 @@ var identifierWB44Routes = []identifierWToBRouteKey{
 
 // wtobWB44Cut is both plan records with each task's attesters taken out of B's, where W's tasks
 // lack the member and B's hold it null, as B records a plan whose write named no attester
-// (model.PlanTask.Attesters, model/model.go:4874 at B, from fd27d708 #11138), and each path it cut.
+// (model.PlanTask.Attesters, model/model.go:4883 at B, from fd27d708 #11138), and each path it cut.
 // A task that names an attester, a task count of its own, or the member on W is outside the entry.
 func wtobWB44Cut(left, right any) (map[string]any, map[string]any, []string, error) {
 	w, wOK := left.(map[string]any)
@@ -2823,7 +2823,7 @@ var identifierWB45Routes = []identifierWToBRouteKey{
 
 // wtobWB45WWords is W's commitRule (workflowstore/write.go:44 at W). wtobWB45BWords is B's,
 // commitid.Words, which 2d7ace91a9 (#10204) makes contracts.CommitIDRule
-// (internal/contracts/generated.go:689 at B da72fb0f); it is held here as a value, so that a change
+// (internal/contracts/generated.go:689 at B 222d669e); it is held here as a value, so that a change
 // of B's words fails the entry rather than moving it.
 const (
 	wtobWB45WWords = "40 lowercase hexadecimal digits"

@@ -2704,7 +2704,7 @@ func startIdentifierRoleStack(t *testing.T, role string, input identifierRoleInp
 // identifierProcessHeartbeatSource is where each build reads the setting.
 const (
 	identifierProcessHeartbeat       = 5 * time.Minute
-	identifierProcessHeartbeatSource = "DISPATCH_TEST_PROCESS_HEARTBEAT read at cmd/dispatch/boot_config_testing.go:36 at W 6cece6d2, :40 at B da72fb0f and at H, applied at startup_preflight.go:42-44 in each"
+	identifierProcessHeartbeatSource = "DISPATCH_TEST_PROCESS_HEARTBEAT read at cmd/dispatch/boot_config_testing.go:36 at W 6cece6d2, :40 at B 222d669e and at H, applied at startup_preflight.go:42-44 in each"
 )
 
 func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRoleInput, rig *identifierSharedRig, opts identifierStackOptions) *identifierRoleStack {
@@ -4090,7 +4090,7 @@ func (s *identifierRoleStack) awaitGitHubStartReading(t *testing.T) {
 
 // cmd/listener unconditionally publishes a listener_ready wake report on
 // notifications.legion.wake at boot and every listenerReadyInterval (5m;
-// cmd/listener/wake.go:51 at W, :58 at B and H; listener/main.go:2381 at W, :2732 at B and H).
+// cmd/listener/wake.go:51 at W, :58 at B and H; listener/main.go:2381 at W, :2751 at B and H).
 const idRefListenerReadyInterval = 5 * time.Minute
 
 func latestListenerReadyLog(log string) (count int, lastAt time.Time) {
@@ -4398,7 +4398,7 @@ func (s *identifierRoleStack) ensureSeedProject(t *testing.T, key string) {
 // set, its own events are published (r4RankCutoverEventPending, as r4PreparedAwaitRankCutover reads
 // it), asking every 200 ms, and fails after bound naming what the cutover still owes. A build
 // without the migration, W's, makes no cutover and is not waited for. A Dispatch process with NATS
-// disabled starts no outbox (startOutbox, cmd/dispatch/startup_outbox.go:18 and :41 at B da72fb0f
+// disabled starts no outbox (startOutbox, cmd/dispatch/startup_outbox.go:18 and :41 at B 222d669e
 // and H), so nothing publishes the cutover's events on its database, and a wait for that process
 // reads the cutover's check alone (published false, r4RankCutoverCheckPending).
 func identifierAwaitRankCutover(ctx context.Context, q r4FactReader, bound time.Duration, published bool) error {
@@ -4830,7 +4830,7 @@ func (s *identifierRoleStack) settlePartitions(ctx context.Context) (identifierP
 // step, BuildMeaningVectorIndexes (api/meaning_vectors_indexes.go:28), which this does not run.
 // The step this binary holds is the one B's process runs: the store package, the function
 // meaning_vectors_partition_name (migration 20261212052520:29-32) and go.mod are byte for byte the
-// same at B da72fb0f and H.
+// same at B 222d669e and H.
 func (s *identifierRoleStack) ensurePartitions(ctx context.Context) error {
 	opened, err := store.Open(ctx, s.DatabaseURL)
 	if err != nil {
@@ -5157,8 +5157,8 @@ func (s *identifierRoleStack) sessionBucket(t *testing.T) natsgo.KeyValue {
 
 // identifierKeptRoleSweepInterval is how often a listener's kept-role sweep runs the passes of every
 // takeover and handover record that is not finished (roleWakeInterval, cmd/listener/wake.go:164 at W
-// 6cece6d2, :188 at B da72fb0f and H; the sweep starts at listener/main.go:2316-2317 at W,
-// :2648-2649 at B and H, and lists the records at role_keep_sweep.go:648 takenRoles at W, :712 at B
+// 6cece6d2, :188 at B 222d669e and H; the sweep starts at listener/main.go:2316-2317 at W,
+// :2667-2668 at B and H, and lists the records at role_keep_sweep.go:648 takenRoles at W, :712 at B
 // and H), so a write a record owes waits at most this long for the sweep that makes it.
 const identifierKeptRoleSweepInterval = 5 * time.Minute
 
@@ -5362,9 +5362,9 @@ const identifierSweepWriteSlack = 15 * time.Second
 
 // identifierSweepTicks is the tick of one listener process's kept-role sweep. The sweep runs every
 // identifierKeptRoleSweepInterval at a fixed phase of the epoch (startSweep and untilPhase,
-// cmd/listener/main.go:2481-2510 at W, :2839-2868 at B da72fb0f and H), so the stored time of one
+// cmd/listener/main.go:2481-2510 at W, :2858-2887 at B 222d669e and H), so the stored time of one
 // write it made fixes every tick of that process (t0), learned from that write's record; the phase
-// is drawn from the host name of the process (sweepPhaseSeed, :2526-2531 at W, :2884-2889 at B and
+// is drawn from the host name of the process (sweepPhaseSeed, :2526-2531 at W, :2903-2908 at B and
 // H), so a new process is learned again.
 type identifierSweepTicks struct {
 	t0      time.Time
@@ -5605,7 +5605,7 @@ type identifierLapse struct {
 
 // identifierConsumerRestartBound bounds the wait for a registered session's consumer to stand
 // (identifierAwaitConsumer). The registration creates the consumer before it answers
-// (registerPass, cmd/listener/api.go:3828 at W 6cece6d2, :4127 at B da72fb0f) and then
+// (registerPass, cmd/listener/api.go:3828 at W 6cece6d2, :4127 at B 222d669e) and then
 // hands the session to its relay (:4228 at W, :4380 at B), whose restart deletes a consumer holding
 // unacknowledged frames and creates it again (RestartAtFloor, internal/bus/session_consumers.go:683
 // then :702 at W, :887 then :906 at B) within one call budget of 5 s (relayRestartCallBudget,
@@ -5648,7 +5648,7 @@ const (
 )
 
 // identifierReapWatch is what a wait for a lapsed session's reap has observed. The reaper deletes
-// the record (internal/session/reaper.go:239 at W 6cece6d2, :276 at B da72fb0f) and then, in the
+// the record (internal/session/reaper.go:239 at W 6cece6d2, :276 at B 222d669e) and then, in the
 // same pass and under the session's lock (cmd/listener/session_consumer_delete.go:168 at W, :338 at
 // B), records the consumer's resume floor before it deletes the consumer
 // (internal/bus/session_consumers.go:849 then :854 at W, :1140 then :1145 at B). The session's relay
@@ -6414,7 +6414,7 @@ SELECT (SELECT event_id FROM suggestion_outcome_cursor) IS NOT NULL,
 // read of whether its cursor is set and of the events past it and suggestions not swept. A cursor
 // still unset owes the first pass on the database, which judges every suggestion and sets the
 // cursor whatever their ages (api/suggestion_outcomes.go judgeSuggestionPage, :348-360 at W
-// 6cece6d2, :349-361 at B da72fb0f and H).
+// 6cece6d2, :349-361 at B 222d669e and H).
 func identifierSuggestionOwed(cursorSet bool, events, suggestions int64) identifierOwed {
 	var unset int64
 	if !cursorSet {
@@ -6553,7 +6553,7 @@ const identifierSweepHoldBound = time.Minute
 // identifierSweepMark is what the suggestion outcome sweep has written on a database, as a hold
 // reads it: the cursor's event and, by id, what each suggestion holds of the sweep's judgment. Only
 // the sweep writes the cursor, sets swept or changes an outcome, and it deletes no row
-// (api/suggestion_outcomes.go :122-277 at W 6cece6d2, :123-278 at B da72fb0f and H); a request
+// (api/suggestion_outcomes.go :122-277 at W 6cece6d2, :123-278 at B 222d669e and H); a request
 // inserts its suggestions 'ignored' and not swept (api/suggestions.go persistSuggestions, :1298 at
 // W, :1332 at B and H, under the defaults of migrations 0070 and 0155), and a delete of a
 // suggestion's source removes the row (0070's cascades). present is false on a database without
@@ -7557,7 +7557,7 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 // the case, and the newest event when the first quiesce that ended past the run ended, once one
 // has (closed). B's run refines an applied rewrite with a second, quiet ask.edited where the
 // asking session answered its side question within sideQuestionWait (api/ask_rewrite.go:390-404
-// and :680-686 at da72fb0f). No case's inputs make that answer (actRowRewriteSideQuestion), so no
+// and :680-686 at 222d669e). No case's inputs make that answer (actRowRewriteSideQuestion), so no
 // quiesce waits for a refine, and an edit of the ask past the mark is one no window held.
 type identifierRewriteRun struct {
 	ask, caseID string
@@ -7582,7 +7582,7 @@ func identifierLateRewriteEdits(runs []identifierRewriteRun, edits []identifierA
 		named := false
 		for _, edit := range edits {
 			if run.closed && edit.ask == run.ask && edit.id > run.mark {
-				late = append(late, fmt.Sprintf("ask.edited %d of ask %s (case %s) was appended after the first quiesce that ended past the case's rewrite run, at event %d: a refine (api/ask_rewrite.go:390-404 at da72fb0f) no window waited for",
+				late = append(late, fmt.Sprintf("ask.edited %d of ask %s (case %s) was appended after the first quiesce that ended past the case's rewrite run, at event %d: a refine (api/ask_rewrite.go:390-404 at 222d669e) no window waited for",
 					edit.id, run.ask, run.caseID, run.mark))
 				named = true
 			}
@@ -7830,12 +7830,12 @@ func (w *identifierStepWork) poll(ctx context.Context, start time.Time, deadline
 }
 
 // identifierTermStatsBound is the most a term-statistics refresh takes to commit once a
-// related-item check started it: SearchTermStatsInterval (api/related_terms.go:46 at B da72fb0f),
+// related-item check started it: SearchTermStatsInterval (api/related_terms.go:46 at B 222d669e),
 // which bounds the refresh's context (:435). Every wait for a refresh holds this one bound.
 const identifierTermStatsBound = 10 * time.Minute
 
 // identifierRelatedCheckStarts classes the reason a related_checks row records by whether the
-// check reached the term-statistics refresh's start (api/related_terms.go:720-728 at B da72fb0f),
+// check reached the term-statistics refresh's start (api/related_terms.go:720-728 at B 222d669e),
 // as api/suggestions.go there shows it:
 //   - none: blank_text, returned before the pick (:488) or for a pick that found no lexeme
 //     (:587-588), which the pick answers at related_terms.go:717-719; project_unresolved (:475,
@@ -7952,7 +7952,7 @@ func identifierChecksSince(projects []string, since time.Time) []identifierRelat
 }
 
 // identifierTermStatsFailedLine is the line the term-statistics refresh logs when it fails
-// (api/related_terms.go:440 at B da72fb0f), after which it commits nothing.
+// (api/related_terms.go:440 at B 222d669e), after which it commits nothing.
 const identifierTermStatsFailedLine = "refresh the search term statistics of a project the related-item check found without them"
 
 // identifierTermStatsFailedSince reports whether output, lines of a process's log, holds the failure
@@ -8014,7 +8014,7 @@ func identifierTermStatsWaiting(ctx context.Context, q r4FactReader, failed stri
 // identifierChecksWaiting is each of owed still waiting for its project's term-statistics refresh:
 // one whose project is not in totals, the projects holding a search_term_totals row, which the
 // refresh writes with the statistics in one transaction (api/related_terms.go:318-350 at B
-// da72fb0f), and whose project's failure failed, lines of the serving process's log, does not hold
+// 222d669e), and whose project's failure failed, lines of the serving process's log, does not hold
 // logged since the check began (identifierTermStatsFailedSince).
 func identifierChecksWaiting(totals map[string]bool, failed string, owed []identifierRelatedCheck) []identifierRelatedCheck {
 	var waiting []identifierRelatedCheck
@@ -8048,7 +8048,7 @@ func identifierChecksNamed(checks []identifierRelatedCheck) string {
 // its reason, "" for none, whether it recorded terms, and when the check began. A check recorded
 // before $1, the serving process's registration (identifierRoleStack.servingSince), started its
 // refresh on the lifetime of an earlier process (ensureSearchTermStats,
-// api/related_terms.go:433-449 at B da72fb0f), whose stop lost it.
+// api/related_terms.go:433-449 at B 222d669e), whose stop lost it.
 const identifierUnrefreshedChecksQuery = `SELECT project_key, coalesce(reason, ''), coalesce(cardinality(terms), 0) > 0,
 	  created_at - coalesce(total_ms, 0) * interval '1 millisecond'
 	FROM public.related_checks c
@@ -8524,7 +8524,7 @@ func (s *identifierRoleStack) stepWork(ctx context.Context, window identifierXac
 
 // identifierCoverageFoldBound is the most the coverage fold takes to move a delta once its write
 // commits: one fold period with its jitter and one fold's timeout (coverageFoldInterval,
-// coverageFoldJitter, coverageFoldTimeout, embedqueue/counts.go:43-45 at B da72fb0f).
+// coverageFoldJitter, coverageFoldTimeout, embedqueue/counts.go:43-45 at B 222d669e).
 const identifierCoverageFoldBound = 21 * time.Second
 
 // identifierNodeBackfillBound is two ticks of the decisions step, since a row that lands just after
@@ -8599,14 +8599,14 @@ func identifierLegionFactsBusy(runs bool, position, newest int64) (string, bool)
 // (PassRetry, 10 s, and up to a tenth more) and its own pass, and over an event a write held back
 // within PassRetry of that write's end, inside the minute the loop allows a row to stand behind
 // its event (legionfacts.Freshness; legionfacts/consumer.go:29-58 and :94 at W 6cece6d2, :30-59 and
-// :96 at B da72fb0f and H).
+// :96 at B 222d669e and H).
 const identifierLegionFactsBound = time.Minute
 
 // identifierSpecVectorOwedSQL is whether the keyword spec vector pass has yet to mark the keyword
 // table's row k: an issue row with no mark in search_text_versions_spec and a later row of the same
 // issue, the pass's own candidates (textversions/specvectors.go sweepCandidatesSQL), less a row
 // whose spec version holds markdown and no vector, which the pass leaves unmarked for a later sweep
-// (specVectorLeftSQL, sweepKeysQuery). Those statements are the same at W 6cece6d2, B da72fb0f and
+// (specVectorLeftSQL, sweepKeysQuery). Those statements are the same at W 6cece6d2, B 222d669e and
 // H, at :158-174, :138 and :202-209 at W and one line later at B and H. The keyword fill's holder
 // runs the pass after each fill pass that caught up (textversions/run.go:157-170 and :368 at W,
 // :156-164 and :379 at B and H), so the fill's cursor at the newest event says nothing of the
@@ -8675,7 +8675,7 @@ func identifierAwaitSpecVectors(ctx context.Context, owed func(context.Context) 
 // 20261206090012), whose notification wakes the settler: it deletes the mark in the transaction
 // that publishes its issue's states, in its next pass, which starts a second after the pass before
 // it at the soonest, or after the process's next LISTEN where the notification came while it was
-// not listening (api/check_states.go:101-105, :125-128, :224-260 and :1330 at B da72fb0f and H), so a
+// not listening (api/check_states.go:101-105, :125-128, :224-260 and :1330 at B 222d669e and H), so a
 // window closed before that pass holds the mark, a table outside every compared set. A mark due
 // later, which a settle leaves to read a CI record again, is no settle's to wait for.
 func identifierCheckStatesOwedBusy(present bool, due int) (string, bool) {
@@ -11216,7 +11216,7 @@ func identifierSeedNeedFaults(group identifierWarningSeedGroup, routes map[strin
 
 // identifierProcessHandover reads, from each process's own log, that role's process that stopped
 // deregistered ("deregistered this server process", cmd/dispatch/registry.go:119 at W 6cece6d2,
-// :122 at B da72fb0f and H) before role's process started on the same database registered (:82 at
+// :122 at B 222d669e and H) before role's process started on the same database registered (:82 at
 // W, :83 at B and H), so no two of its processes served the database at once, and answers the
 // record of it.
 func identifierProcessHandover(role, stopped, started string) (string, error) {
@@ -12630,14 +12630,14 @@ var identifierV2PatchStatusChange = struct{ route, branch string }{"PATCH /api/v
 
 // identifierExpectedHeadRefusal is the head's refusal of method on path, a path of the inventory
 // route pattern, for the lone CR in field, sent in the inventory branch: the field's refusal
-// (newLoneCRFieldError) in the body every refusal writes (errorBody, api/server.go:2977-3009 at B,
-// :2980-3012 at H, which json.Encoder ends with a line feed), with "changed":[] as its last member
+// (newLoneCRFieldError) in the body every refusal writes (errorBody, api/server.go:2985-3017 at B,
+// :2988-3020 at H, which json.Encoder ends with a line feed), with "changed":[] as its last member
 // on the one route whose own layer adds it to each refusal (identifierChangedRoute) and on the
 // status-change form of the v2 issue patch (identifierV2PatchStatusChange), under the headers the
 // route's chain sets on it: the JSON type, the Vary on Accept-Encoding that compression adds
-// before the Vary on Dispatch-Trees (api/server.go:1326,1490), nosniff
+// before the Vary on Dispatch-Trees (api/server.go:1329,1498), nosniff
 // (api/response_compression.go:56), and the version's: /api/v2's service-desc Link
-// (routes/service_desc.go), or /api/v1's Deprecation (routes/router.go:1655 at B, :1663 at H) and
+// (routes/service_desc.go), or /api/v1's Deprecation (routes/router.go:1657 at B, :1665 at H) and
 // the Link of the successor routes declares for the route (identifierV1RefusalLink).
 func identifierExpectedHeadRefusal(method, pattern, branch, path string, status int, code, field string, routes identifierV1Routes) identifierHeadRefusal {
 	name, renamed := identifierRefusalFieldNames[field]
@@ -13868,7 +13868,7 @@ const identifierWakeSettle = 300 * time.Millisecond
 // (awaitOwedWakes). The listener reports each off its send route's answer, on a goroutine of its
 // own, giving each publish attempt 2 s for the stream's acknowledgement and waiting 250 ms, then
 // 500 ms, between attempts (wakeReportAttempt, wakeReportRetry: cmd/listener/wake.go:78-79 at W
-// 6cece6d2, :101-102 at B da72fb0f), so the bound covers three attempts with the waits between
+// 6cece6d2, :101-102 at B 222d669e), so the bound covers three attempts with the waits between
 // them (6.75 s) and leaves the rest for B's read of the session's Legion entry before its first
 // (agentWakeProject). A window's wait takes no more than what is left of its span's bound.
 const identifierOwedWakeBound = 10 * time.Second

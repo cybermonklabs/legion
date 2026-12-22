@@ -1547,7 +1547,7 @@ func actRowSeedEmptyIssueDoc(t *testing.T, env *identifierCaseEnv, issueKey, nam
 		t.Fatalf("%s decode seeded empty issue doc: err=%v body=%s", env.Stack.Role, err, string(ans.body))
 	}
 	// The upload appends artifact.created and then writes the document's graph node with that event
-	// as its cause (api/artifacts.go:1179-1209 at B da72fb0f, :1190-1220 at H: graphstore.QueueCaused
+	// as its cause (api/artifacts.go:1179-1209 at B 222d669e, :1190-1220 at H: graphstore.QueueCaused
 	// over LatestEvent, which graphstore/append.go:262 at B and H writes as the id the events
 	// sequence last drew), so the node's before image in the delete's window names this event on
 	// each side.

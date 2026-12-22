@@ -3109,7 +3109,7 @@ func recoveryDecisionBlocks(t *testing.T, markdown string) int {
 // decision_blocks counts the spec's blocks and whose suggestions are the related_checks row the
 // create recorded, beside the near_copy_checks row of a gate that passed, which names nothing. H
 // and R answer the issue's needs, the same list as blocked_by, and its delivery-rank revision
-// (rank_revision, from 666b4d3746, an ancestor of B da72fb0f, H and R and not of W); W has neither
+// (rank_revision, from 666b4d3746, an ancestor of B 222d669e, H and R and not of W); W has neither
 // member.
 func recoveryIssueAnswerWant(t *testing.T, pool *pgxpool.Pool, writer, project, title string) map[string]any {
 	t.Helper()
@@ -5454,7 +5454,7 @@ const recoveryPruneOwedWork = "server_processes rows the prune comes due for"
 //     text with no tree at its build's display tree version until its pass of that version is done
 //     (recoveryFillOwedRows): owed until H's pass finishes, since R's version is H's;
 //   - the kept backlink counts' worker (refs.KeptCounts, startup_late_background.go:64-68 at B
-//     da72fb0f and H, every process, no lease), woken at each commit that marks an ask, counts each
+//     222d669e and H, every process, no lease), woken at each commit that marks an ask, counts each
 //     marked ask, expands each pending row and, at its start among other times, fills each ask with
 //     no count (refs/kept_counts_worker.go:140-164 and :273-298 at B and R, :141-165 and :274-299
 //     at H; identifierKeptCountsOwed): owed for every mark, every pending row and every ask with no

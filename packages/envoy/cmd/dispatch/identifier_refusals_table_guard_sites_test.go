@@ -212,7 +212,7 @@ func beginR4WindowWithin(t *testing.T, pool *pgxpool.Pool, label string, bound t
 // beginR4WindowOnAPIHost is beginR4Window for a window on the API host's database, which waits
 // for no cursor worker (r4CursorWorkers). The module's only callers of textversions.Run and
 // legionfacts.Run are cmd/dispatch's startup_http.go:87 and startup_late_background.go:32, at W
-// 6cece6d2, :95 and :43 at B da72fb0f and H, and the API host is a main of its own over routes.New
+// 6cece6d2, :95 and :43 at B 222d669e and H, and the API host is a main of its own over routes.New
 // (testdata/identifier-refusals/apihost/main.go.txt), so the cursors a cmd/dispatch build seeded
 // its database with never move under it. No output its cases compare depends on either worker:
 // they compare the claim routes' answers, whose nil-Envoy 503 comes from api/issue_claim.go
@@ -490,7 +490,7 @@ func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string, lead t
 // case calls from a stand-in that pass reads, queues the stack's take of the lease again before the
 // stand-in answers, so the lease comes back to the stack as that pass gives it up and every later
 // tick is skipped. A tick takes the lease with pg_try_advisory_lock and skips its pass while another
-// session holds it (duty/exclusive.go:55 and :336 at W 6cece6d2, :54 and :335 at B da72fb0f and H),
+// session holds it (duty/exclusive.go:55 and :336 at W 6cece6d2, :54 and :335 at B 222d669e and H),
 // and a waiting pg_advisory_lock is granted as the holder gives the lock up, ahead of any later try.
 type r4OnePass struct {
 	stack *identifierRoleStack
@@ -1184,7 +1184,7 @@ func r4OwedWakesPending(ctx context.Context, s *identifierRoleStack) (string, []
 // send a case's intercept answered in the listener's place (r4AnswersInPlace). That proxy records
 // every send whose answer comes back through it, but such a send never reaches the listener, and a
 // listener reports a session's agent wake only from its own send route, off its own answer
-// (reportAgentWake, cmd/listener/api.go:1188 at W 6cece6d2, :1218 at B da72fb0f, :1219 at H), so
+// (reportAgentWake, cmd/listener/api.go:1188 at W 6cece6d2, :1218 at B 222d669e, :1219 at H), so
 // no build owes a wake for it.
 var (
 	r4InPlaceSendsMu sync.Mutex
@@ -1902,7 +1902,7 @@ func r4DeliveryPending(row map[string]any, _ identifierEffectSnapshot) bool {
 
 // identifierDeliveryOwedSQL holds for a pending delivery attempt, a comment_deliveries or
 // message_deliveries row, that something running ends: one a sender holds, its claim written
-// within the claim lease (comment_create.go:1164 at W 6cece6d2, :1167 at B da72fb0f and H, and
+// within the claim lease (comment_create.go:1164 at W 6cece6d2, :1167 at B 222d669e and H, and
 // message_delivery.go:774 at W, :780 at B, :781 at H, open their attempts claimed, and a mention
 // sender writes its claim again while the send waits on its lane), and one a write opened with no
 // claim within the lease, which its worker has yet to claim (messages.go:681 at W, :684 at B, :685
@@ -1911,10 +1911,10 @@ func r4DeliveryPending(row map[string]any, _ identifierEffectSnapshot) bool {
 // H), which the maintenance sweep runs once a day on a comparing stack
 // (identifierQuietBackground): no window owes it, and a window that sweep's pass starts inside
 // fails by name (identifierSweepsStartedIn). The lease is read as each build reads it,
-// model.DeliveryClaimLapseInterval, the same expression at W (model.go:3220), B and H (:3662): the
+// model.DeliveryClaimLapseInterval, the same expression at W (model.go:3220), B and H (:3671): the
 // setting dispatch.delivery_claim_lapse where a session carries it, which no connection of the
 // harness or of a stack's process does, else DeliveryClaimLapse, a minute at each (:3208 at W,
-// :3650 at B and H).
+// :3659 at B and H).
 var identifierDeliveryOwedSQL = `state = 'pending' and (claimed_at > now() - ` + model.DeliveryClaimLapseInterval +
 	` or (claimed_at is null and created_at > now() - ` + model.DeliveryClaimLapseInterval + `))`
 
@@ -1928,7 +1928,7 @@ func identifierOwedDeliveriesQuery(table string) string {
 // something running ends (identifierOwedDeliveriesQuery), where the case does not hold them on
 // purpose (r4HeldDeliveries): an earlier write's attempt whose end, and the comment watermark it
 // moves (comment_side_table_watermark, 20261213074229_comment_list_marks.up.sql:106-125 at B
-// da72fb0f), would land in the next window.
+// 222d669e), would land in the next window.
 func identifierPendingDeliveriesBusy(held r4Held, pending int) (string, bool) {
 	if held&r4HeldDeliveries != 0 || pending == 0 {
 		return "", false
@@ -2169,7 +2169,7 @@ type r4CursorWorker struct {
 }
 
 // The keyword fill (textversions.Run, started at cmd/dispatch/startup_http.go:87 at W 6cece6d2, :95
-// at B da72fb0f and H) is woken by each event's commit (its Config.Events) and moves the one row of
+// at B 222d669e and H) is woken by each event's commit (its Config.Events) and moves the one row of
 // search_text_versions_fill over every event up to the safe horizon (textversions/fill.go:362
 // advanceCursorQuery, written at :544; the row is made at :658 and :700; at W, and :363, :548, :662
 // and :704 at B and H). The Legion facts loop (legionfacts.Run, started at
@@ -2986,7 +2986,7 @@ func identifierRouteOf(req identifierBuiltRequest, entries map[string]identifier
 // whatever it looks like, since the route's pattern, not the value's shape, makes it a name the
 // request looks up; and what B derives from those values as the store keys of the resources they
 // name. A {key} and a {slug} together name the document whose ref key ArtifactRefKey forms as
-// `<key>/<slug>`, for an issue's or a project's (graphstore/objects.go:119-124 at B da72fb0f). A
+// `<key>/<slug>`, for an issue's or a project's (graphstore/objects.go:119-124 at B 222d669e). A
 // value `<kind>/<id>` names the node of that kind whose store id is id, as decodeNodeAddress reads
 // a node route's {id} (api/node_address.go:96-100 at B).
 func identifierRouteIdentifiers(req identifierBuiltRequest, entries map[string]identifierInventoryEntry) map[string]bool {
@@ -3062,9 +3062,9 @@ func identifierSlotValues(req identifierBuiltRequest, entries map[string]identif
 // identifierActSessions is each session B's act records for req where it records one (acts,
 // identifierRecordsAct), as B derives it from what req sent in a session slot of its route: the
 // ?session parameter's first value trimmed, or, where that is empty or absent, own, the session
-// req's credential proves itself (actingPerson, api/server.go:2645-2662 at B da72fb0f), and for a
+// req's credential proves itself (actingPerson, api/server.go:2653-2670 at B 222d669e), and for a
 // body actor of kind session at an actor.id slot, its id trimmed, or that session again where the
-// trim is empty (actSessionFromBody, :2693-2713 at B). A route with no session slot gets none.
+// trim is empty (actSessionFromBody, :2701-2721 at B). A route with no session slot gets none.
 func identifierActSessions(req identifierBuiltRequest, entries map[string]identifierInventoryEntry, own string, acts bool) []string {
 	route, _, target, ok := identifierRouteOf(req, entries)
 	if !acts || !ok {
@@ -3102,7 +3102,7 @@ func identifierActSessions(req identifierBuiltRequest, entries map[string]identi
 
 // identifierRecordsAct reports whether B records an act for req's credential: one carrying a token
 // or proving a session does, a person's browser cookie does not (actingPerson,
-// api/server.go:2645 at B da72fb0f), and a request sent with no credential of the stack's does
+// api/server.go:2653 at B 222d669e), and a request sent with no credential of the stack's does
 // where its own headers carry one.
 func identifierRecordsAct(req identifierBuiltRequest) bool {
 	switch req.Credential {
@@ -3368,7 +3368,7 @@ func identifierRequestOwnRows(facts identifierRequestFacts, rows []identifierCha
 // the request or its answer, a value of the request's own path, query or body (sent), or a login
 // its credential holds (logins): a row the request keyed by what it named and who sent it, as
 // user_issue_state's (login, issue_key) for the issue a me-marks item names
-// (api/state.go:251-259 at B da72fb0f).
+// (internal/dispatch/api/state.go:251-259 at B 222d669e).
 func identifierKeyOfRequest(row identifierChangedRow, facts identifierRequestFacts) bool {
 	key, ok := identifierPrimaryKeyValues(row)
 	return ok && !slices.ContainsFunc(key, func(part identifierKeyPart) bool {
@@ -3379,8 +3379,8 @@ func identifierKeyOfRequest(row identifierChangedRow, facts identifierRequestFac
 // identifierActedEvent reports whether row is an events row the window added whose actor is,
 // field for field, an act B records for the request (facts.actors) and whose project is the project
 // of an issue or ask the request named (facts.projects): the event of a write a personal token made
-// with no session to record, as a me-marks write's user_state.updated (api/v2_me.go:1135-1156 at B
-// da72fb0f), which names neither the request's issue nor any value it sent.
+// with no session to record, as a me-marks write's user_state.updated (api/v2_me.go:1127-1148 at B
+// 222d669e), which names neither the request's issue nor any value it sent.
 func identifierActedEvent(row identifierChangedRow, facts identifierRequestFacts) bool {
 	if row.table != "events" || row.before != nil || row.after == nil {
 		return false
@@ -3437,8 +3437,8 @@ func identifierPresentedToken(facts identifierRequestFacts, tokens []identifierW
 // identifierPersonalAct is, field for field, the actor B records for a request a personal token's
 // credential sent: the person the token's row names, proven, acting with the token's id, name and
 // scopes, a read-only token's without read and none for a credential holding legion-status
-// (personalTokenActor, api/agent_tokens.go:447-456, actScopes, api/server.go:2032-2037, and
-// actingPerson, :2639-2670, at B da72fb0f), and session where B records one, which a personal
+// (personalTokenActor, api/agent_tokens.go:447-456, actScopes, api/server.go:2040-2045, and
+// actingPerson, :2647-2678, at B 222d669e), and session where B records one, which a personal
 // token never proves itself.
 func identifierPersonalAct(token identifierWindowToken, session string) map[string]any {
 	scopes := token.Scopes
@@ -3463,7 +3463,7 @@ func identifierPersonalAct(token identifierWindowToken, session string) map[stri
 
 // identifierQualifierColumns are the primary-key columns, by table, that qualify the resource
 // another key column names rather than naming one: graph_nodes.kind beside the node's id
-// (20261109013400_graph_store.up.sql:37-47 at B da72fb0f), refs_grammar_owed.kind, artifact or
+// (20261109013400_graph_store.up.sql:37-47 at B 222d669e), refs_grammar_owed.kind, artifact or
 // scope, beside the document's id (20261103205037_refs_grammar_owed.up.sql:33-37), the version
 // number of document_indexed_versions (0121_block_graph.up.sql:85-88) and of doc_updates
 // (0001_init.up.sql:31-33) beside the artifact's id, and search_term_stats.lexeme beside the
@@ -3480,8 +3480,8 @@ var identifierQualifierColumns = map[string][]string{
 // identifierOwnerColumns are the columns, by table, that name the owner of a row of a table with no
 // primary key or a serial one, which no own row can name by its key: question_document_revisions'
 // and question_version_revisions' document (20261203165018_question_map_revisions.up.sql:151-181
-// at B da72fb0f), comment_watermarks' issue or document (20261106020619_comment_watermarks.up.sql:25-30)
-// and search_term_queue's document or issue (20261101182508_search_term_queue.up.sql:35-59). Such a
+// at B 222d669e), comment_watermarks' issue or document (20261106020619_comment_watermarks.up.sql:25-30)
+// and search_term_queue's document or issue (20261101182508_search_term_queue.up.sql:36-60). Such a
 // row joins only through these columns (identifierOwnerHeld).
 var identifierOwnerColumns = map[string][]string{
 	"question_document_revisions": {"artifact_id"},
@@ -3510,8 +3510,8 @@ func identifierOwnerHeld(row identifierChangedRow, named []map[string]bool, iden
 
 // identifierQueueItemTables names, by its kind, the table of the item a search_term_queue row of a
 // comment, an ask or a message queues, which is its own id there (item_id): the table's comment,
-// 20261101182508_search_term_queue.up.sql:49-51 at B da72fb0f, and the item tables' triggers,
-// 20261101182522_search_term_queue_triggers.up.sql:79-135.
+// 20261101182508_search_term_queue.up.sql:50-52 at B 222d669e, and the item tables' triggers,
+// 20261101182522_search_term_queue_triggers.up.sql:83-139.
 var identifierQueueItemTables = map[string]string{"comment": "comments", "ask": "asks", "message": "messages"}
 
 // identifierOwnQueueItem reports whether row, a search_term_queue row, queues an own row's item:
@@ -3551,7 +3551,7 @@ const identifierGraphTuplesTable = "graph_tuples"
 // (identifierOwnDecisionBlocks) and the tuple's source_event is an own events row of rows; and its
 // to node (to_kind, to_id), where a graph_nodes row of rows created it in the window, is own too,
 // so an edge to a new node of another owner fails. A tuple's key is its serial seq, which no own
-// row holds (20261109013400_graph_store.up.sql:52-61 at B da72fb0f).
+// row holds (20261109013400_graph_store.up.sql:52-61 at B 222d669e).
 func identifierOwnGraphTuple(row identifierChangedRow, rows []identifierChangedRow, own []bool, identifiers, blocks map[string]bool) bool {
 	image := row.after
 	if image == nil {
@@ -3599,7 +3599,7 @@ func identifierOwnGraphTuple(row identifierChangedRow, rows []identifierChangedR
 
 // identifierOwnDecisionBlocks is the block address of each own decision keep of rows, as B forms a
 // keep's block node from its document's ref key and its block id (refs.BlockAddress,
-// block_nodes.go:27 at W 6cece6d2, B da72fb0f and H; its keep tuples, decisions.go:407-430 at B):
+// block_nodes.go:27 at W 6cece6d2, B 222d669e and H; its keep tuples, decisions.go:407-430 at B):
 // a keep of a document the request named, by its id or its issue's key, at a block id the request
 // sent, where the read beside the window's snapshots (identifierRequestEffectDelta.DecisionBlocks)
 // found that document holding the block. A window that changed artifacts or document_blocks gives
@@ -3666,7 +3666,7 @@ func identifierDocumentsMoved(delta *identifierRequestEffectDelta) bool {
 // identifierNodeOfPath reports whether row is the graph node a node route names by its
 // `dispatch://` address in its {id} parameter, pathID: the node settle and state routes read that
 // address and find the node row, keyed by its kind and bare id (node_state.go:329-347 at B
-// da72fb0f), so the row is the request's own where the store reference of its kind and id
+// 222d669e), so the row is the request's own where the store reference of its kind and id
 // (refs.StoreRef, reasoning_nodes.go:345 at W 6cece6d2, :368 at B and H) equals pathID.
 func identifierNodeOfPath(row identifierChangedRow, pathID string) bool {
 	if row.table != "graph_nodes" || pathID == "" {
@@ -3686,7 +3686,7 @@ const identifierCoverageCountsTable = "search_coverage_counts"
 // identifierCountedKinds is each class of search_coverage_counts that search_coverage_count_rows
 // keeps for a table no search index holds, by the table whose statements' rows it counts, plus one
 // for each row inserted and minus one for each deleted, with an empty model and matched and dead
-// false (20261124011834_search_coverage_counts.up.sql:350-361, triggers :459-507 at B da72fb0f).
+// false (20261124011834_search_coverage_counts.up.sql:352-363, triggers :461-509 at B 222d669e).
 var identifierCountedKinds = map[string]string{
 	"document_version": "artifact_versions",
 	"component":        "components",
@@ -3697,7 +3697,7 @@ var identifierCountedKinds = map[string]string{
 // identifierCoverageIssuesTable is the table whose rows hold each issue's coverage class, which
 // search_coverage_issue_classes moves the issue class counters by: for each row it changes, minus
 // one for its old class and plus one for its new, each only where that image has text
-// (20261124011834_search_coverage_counts.up.sql:272-293, trigger :510, at B da72fb0f and H).
+// (20261124011834_search_coverage_counts.up.sql:274-295, trigger :512, at B 222d669e and H).
 const identifierCoverageIssuesTable = "search_coverage_issues"
 
 // identifierCoverageCountsOwn marks each search_coverage_counts row whose change is exactly the
@@ -3841,7 +3841,7 @@ func identifierPrimaryKeyValues(row identifierChangedRow) ([]identifierKeyPart, 
 
 // identifierEmbeddingWindowKinds is each kind refs.writeWindows writes into
 // embedding_window_states.kind, with the item kind whose id that build forms its owner_key from, or
-// "" for a document's, whose owner_key is its artifact id. At W 6cece6d2, B da72fb0f and H the
+// "" for a document's, whose owner_key is its artifact id. At W 6cece6d2, B 222d669e and H the
 // insert writes $1 (refs/blocks.go:1351 at W, :1381 at B and H): DocumentWindowKind (:1118, written
 // with the artifact id at :1201 at W, :1224 at B and H), or ItemKind.WindowKind
 // (refs/item_blocks.go:114-119, written at :332, and at :1352 at W, :1581 at B and H) with
@@ -3895,7 +3895,7 @@ func identifierWindowOwnerHeld(kind, owner string, held map[string]bool) bool {
 // added for a post an own row holds: meaning_vectors_owner_changed inserts one in the post's own
 // transaction as a delete takes the post out of its project, under the post's window kind and the
 // owner the window names, `comment/<uuid>` or `message/<uuid>` (meaning_vectors_owner_changed,
-// migration 20261215213326:69-103 at B da72fb0f and H). Its key is an identity of its own, which no
+// migration 20261215213326:69-103 at B 222d669e and H). Its key is an identity of its own, which no
 // own row holds.
 func identifierOwnOwnerRepair(row identifierChangedRow, named []map[string]bool) bool {
 	if row.table != "meaning_vectors_owner_repairs" || row.before != nil || row.after == nil {
@@ -3910,7 +3910,7 @@ func identifierOwnOwnerRepair(row identifierChangedRow, named []map[string]bool)
 // row holds (texts): its key is the text's address as that build computes it, the sum pmdoc.TextSum,
 // the mode, and pmdoc.DisplayTreeVersion, and its tree is pmdoc.DisplayTreeToStore of the text in
 // that mode (texttrees/texttrees.go:149-153, and the insert storeTreesQuery at :225-230, run at :217,
-// at B da72fb0f and H; :158-162 and :210-215 at W 6cece6d2). B's and H's pmdoc differ only in a move
+// at B 222d669e and H; :158-162 and :210-215 at W 6cece6d2). B's and H's pmdoc differ only in a move
 // of the lone-CR helpers and both stand at DisplayTreeVersion 10 (pmdoc/display_tree_version.go:30),
 // so this package's reading is theirs; W's version 8 is not, and no row of it is own here.
 func identifierOwnTextTree(row identifierChangedRow, texts map[string]bool) bool {
@@ -3938,7 +3938,7 @@ const identifierDeliveryChangesTable = "delivery_changes"
 
 // identifierDeliveryChangesOwn marks the delivery_changes rows the request's own rows logged. The
 // table holds no id of the row a change names (0100_delivery_changes.up.sql:19-28, the same at W
-// 6cece6d2, B da72fb0f and H), so its rows are judged on their own table, kind by kind: an insert
+// 6cece6d2, B 222d669e and H), so its rows are judged on their own table, kind by kind: an insert
 // of the one row delivery_change_log writes, of its kind and every other column null (0100:31-37),
 // with a seq past seqBefore, the highest the snapshot before the window held, for each own change
 // its trigger logs (identifierDeliveryChangeKinds). Where a kind's inserts are not exactly one for

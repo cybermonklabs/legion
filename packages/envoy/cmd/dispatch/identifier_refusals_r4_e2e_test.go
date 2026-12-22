@@ -214,8 +214,8 @@ func r4CredentialIdentities(kind identifierCredentialKind) []string {
 }
 
 // r4CredentialSession is the session a credential proves itself, which B's act records where a
-// request names none (model.Credential.Session, read by actingPerson, api/server.go:2648 at B
-// da72fb0f): a broker token's and the shared agent token's; a personal token or a cookie proves
+// request names none (model.Credential.Session, read by actingPerson, api/server.go:2656 at B
+// 222d669e): a broker token's and the shared agent token's; a personal token or a cookie proves
 // none.
 func r4CredentialSession(kind identifierCredentialKind) string {
 	switch kind {
@@ -2533,7 +2533,7 @@ const r4RestartHoldBound = 30 * time.Second
 // handover from the stopped process to the started one, read from their own logs: the stopped one
 // deregistered before the started one registered (identifierProcessHandover), and the started one
 // took every hold the stopped one took. The started process takes its holds in the background once
-// its NATS client connects (cmd/dispatch/startup_delivery.go:71 at W 6cece6d2, :73 at B da72fb0f and H),
+// its NATS client connects (cmd/dispatch/startup_delivery.go:71 at W 6cece6d2, :73 at B 222d669e and H),
 // after it serves, and a take of a hold whose row still names the stopped process's holder fails
 // the window it falls in (identifierOwnRowChanges), so the handover waits for every take.
 func (e *r4NativeEphemeralStack) restartHandedOver(t *testing.T) (string, error) {

@@ -180,7 +180,7 @@ func (s *identifierRoleStack) servingLines(text string) (string, error) {
 
 // servingSince is when the stack's serving Dispatch process registered, as its own log says
 // ("dispatch: registered this server process", cmd/dispatch/registry.go:82 at W 6cece6d2, :83 at B
-// da72fb0f and H). It serves no request before then (joinRegistry, registry.go), so a document
+// 222d669e and H). It serves no request before then (joinRegistry, registry.go), so a document
 // row created since is that process's write, and one created before an earlier process's.
 func (s *identifierRoleStack) servingSince() (time.Time, error) {
 	registered, err := s.servingLines("dispatch: registered this server process")
@@ -203,7 +203,7 @@ func (s *identifierRoleStack) servingSince() (time.Time, error) {
 
 // identifierUnfoldableMessage is the line a Dispatch process logs once for each fold point of a
 // room whose rows a compaction found do not fold (recordUnfoldable, compaction.go:375-376 at W
-// 6cece6d2, B da72fb0f and H, on misreadWarning, persistence.go:26 at W, :27 at B and H), naming the
+// 6cece6d2, B 222d669e and H, on misreadWarning, persistence.go:26 at W, :27 at B and H), naming the
 // room.
 const identifierUnfoldableMessage = "dispatch: a document's stored updates do not fold into a state that reads back as them; compaction leaves them as stored"
 
@@ -413,7 +413,7 @@ func (s *identifierRoleStack) noteCompaction(ctx context.Context, artifact strin
 const identifierCompactionSweepLease = "document-compaction"
 
 // identifierMaintenanceSweepLease is the lease Dispatch's maintenance sweep runs under
-// (maintenanceLease, internal/dispatch/api/maintenance.go:26 at W 6cece6d2, :28 at B da72fb0f and
+// (maintenanceLease, internal/dispatch/api/maintenance.go:26 at W 6cece6d2, :28 at B 222d669e and
 // H), one pass each DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL, a day on a comparing stack
 // (identifierQuietBackground), the first one interval after the start (duty.TickAfterInterval,
 // maintenance.go:67 at W, :64 at B and H). The pass ends with the delivery sweep (resumeDeliveries,
@@ -432,7 +432,7 @@ var identifierWindowSweeps = map[string]string{
 
 // identifierSweepPass is one pass of a sweep of identifierWindowSweeps that a process's own log
 // records: duty.Exclusive writes "dispatch duty: leased pass ran" naming the lease once the pass ends
-// (duty/exclusive.go:431 at W 6cece6d2, :430 at B da72fb0f and H), with the moment its tick was due,
+// (duty/exclusive.go:431 at W 6cece6d2, :430 at B 222d669e and H), with the moment its tick was due,
 // after which the pass starts (Due), and the aligned period it served; the maintenance sweep's
 // duty.RunLeasedOn runs each pass through it too (duty/ticker.go:155 at W, :164 at B and H). The
 // compaction sweep's only caller is the goroutine each process starts with its store loops

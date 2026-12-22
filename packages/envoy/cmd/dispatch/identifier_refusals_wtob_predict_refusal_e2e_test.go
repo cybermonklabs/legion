@@ -90,7 +90,7 @@ var identifierRefusalBuildKinds = map[string][]string{
 	"POST /api/v2/projects/{key}/artifacts":                          {"artifact.created"},                          // api/artifacts.go:1179
 	"PUT /api/v1/issues/{key}/role-holders":                          {"issue.role_holders_changed"},                // api/issue_role_holders.go:731
 	"PUT /api/v1/me/agents/{session_id}/state":                       {"user_agent_state.updated"},                  // internal/dispatch/api/state.go:392
-	"PUT /api/v1/me/asks/{id}/snooze":                                {"user_state.updated"},                        // api/ask_snooze.go:257
+	"PUT /api/v1/me/asks/{id}/snooze":                                {"user_state.updated"},                        // api/ask_snooze.go:261
 	"PUT /api/v1/me/issues/{key}/state":                              {"user_state.updated"},                        // internal/dispatch/api/state.go:261
 	"PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}": {"settings.architecture_source.updated"},      // api/architecture_source.go:199
 	"PUT /api/v1/projects/{key}/controller":                          {"project.controller_changed"},                // api/project_controller.go:195
@@ -216,11 +216,11 @@ var identifierRefusalBuildChosen = map[string]identifierRefusalBuildChoice{
 	"DELETE /api/v1/projects/{key}/proven-sessions": {Choose: identifierNoEventChosen},
 	// An upload into an agent's conversation appends no event: the conversation owns none
 	// (artifactTarget.ownsEvents, api/agent_artifacts.go:79-85; api/artifacts.go:1188 at
-	// da72fb0f).
+	// 222d669e).
 	"POST /api/v1/agents/{session_id}/artifacts": {Choose: identifierNoEventChosen},
 	"POST /api/v2/agents/{session_id}/artifacts": {Choose: identifierNoEventChosen},
 	// A definition records its run and appends no event (api/definitions.go holds no event write);
-	// it reaches a session only by a side question on an ask (:273-281), and a refusal-build case
+	// it reaches a session only by a side question on an ask (:275-283), and a refusal-build case
 	// defines words of a project document, no ask.
 	"POST /api/v1/definitions": {Choose: identifierNoEventChosen},
 	"POST /api/v2/definitions": {Choose: identifierNoEventChosen},
@@ -257,10 +257,10 @@ func identifierNoEventChosen(map[string]string, map[string]any) ([]string, error
 // identifierMarkEventKinds is every kind a mark write appends.
 var identifierMarkEventKinds = []string{"user_state.updated", "user_agent_state.updated"}
 
-// identifierMarkKinds is what one mark write of kind appends (planMarkWrite, api/v2_me.go:1131-1190):
-// an issue's mark user_state.updated (:1148), as an ask's snooze (planAskMark, :1277-1304;
-// api/ask_snooze.go:257); an agent's user_agent_state.updated (:1169); a document's read (:1180), a
-// thread's (:1198-1237) and a message's (:1241-1273) nothing.
+// identifierMarkKinds is what one mark write of kind appends (planMarkWrite, api/v2_me.go:1124-1187):
+// an issue's mark user_state.updated (:1142), as an ask's snooze (planAskMark, :1271-1298;
+// api/ask_snooze.go:261); an agent's user_agent_state.updated (api/v2_me.go:1163); a document's
+// read (:1174), a thread's (:1192-1231) and a message's (:1235-1267) nothing.
 func identifierMarkKinds(kind string) ([]string, error) {
 	switch kind {
 	case "issue", "ask":

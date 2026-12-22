@@ -726,7 +726,7 @@ func (s *famKeyedSettler) settle(t *testing.T, label string, target *identifierR
 
 // identifierServerLiveWindow is the live window of each server process a stack starts: three of
 // its heartbeats (processes.LiveWindow = 3 * boot.ProcessHeartbeat, startup_preflight.go:42-44 at
-// W 6cece6d2, B da72fb0f and H), its heartbeat being identifierProcessHeartbeat under the quiet
+// W 6cece6d2, B 222d669e and H), its heartbeat being identifierProcessHeartbeat under the quiet
 // schedule (identifierQuietBackground). A test binary's processes.LiveWindow keeps its 15 s default,
 // inside which a server heartbeating every 5 minutes is seldom listed.
 const identifierServerLiveWindow = 3 * identifierProcessHeartbeat

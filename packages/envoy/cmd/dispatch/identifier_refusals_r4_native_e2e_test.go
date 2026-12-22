@@ -4274,7 +4274,7 @@ const (
 
 // r4NativeMovedRoleOffPathReads are the reads a listener makes beside a moved-role send, off the
 // send's path, which a cut may find answered or in flight without moving where it falls. The send's
-// own reads, at W 6cece6d2 and B da72fb0f alike, are the role's claim from the role bucket stream's
+// own reads, at W 6cece6d2 and B 222d669e alike, are the role's claim from the role bucket stream's
 // leader, read by the send route (readRoleClaimHolder: cmd/listener/api.go:1100 and
 // role_keep.go:1503-1506 at W, api.go:1160 and role_keep.go:1947-1950 at B), the same claim again by
 // the resolution from the leaders (send_role.go:67 at W and :68 at B, role_holder.go:126-127 and
@@ -4351,7 +4351,7 @@ func r4NativeMovedRoleCutMisplaced(landing r4NativeNATSCutLanding, isClaim func(
 
 // r4NativeMovedRoleBackgroundStreamInfos are the reads of a stream's state a listener sends on its
 // own timers beside a moved-role send, each by its whole subject, with the worker that sends it at
-// W 6cece6d2 and B da72fb0f; none sends a body. Each KV watcher reads its bucket's stream every 2 s
+// W 6cece6d2 and B 222d669e; none sends a body. Each KV watcher reads its bucket's stream every 2 s
 // (streamProbeInterval, armProbe and probe: internal/kvwatch/stream.go:20, :206-212 and :221-235
 // at B, :18, :202-208 and :217-231 at W; confirmStream, :119-132 at B, :115-128 at W; armed at
 // each watch's install, kvwatch.go:627 at W and :666 at B) through bus.KeyValue.ReadStreamState
@@ -4397,7 +4397,7 @@ func r4NativeMovedRoleBackgroundRead(seen r4NativeNATSSeen, durable string) bool
 
 // r4NativeRetentionDurableRead is the subject of the read of the notification stream's retention
 // durable that B's and H's listener sends with no body. Its start holds the stream's retention
-// (client.HoldRetention, cmd/listener/main.go:2412-2416 at da72fb0f), so each keeper pass every
+// (client.HoldRetention, cmd/listener/main.go:2431-2435 at 222d669e), so each keeper pass every
 // 30 s (internal/bus/keeper.go:149-154) and each start's or reconnect's ensure (:168-174,
 // internal/bus/nats.go:1649-1651) first ensures the durable (createRetentionDurableFirst,
 // internal/bus/retention_durable.go:260-276), which reads it.
@@ -4408,7 +4408,7 @@ func r4NativeRetentionDurableRead(durable string) string {
 // r4NativeRetentionDurable is the notification stream's retention durable as s's own NATS holds it,
 // by its name there, and "" where it holds none, as a stack whose listener makes no retention steps
 // does. B's and H's listener names it keep-to-max-age-g and the stream's generation
-// (retentionDurableName, internal/bus/retention_durable.go:22-29 at da72fb0f); NATS holding more
+// (retentionDurableName, internal/bus/retention_durable.go:22-29 at 222d669e); NATS holding more
 // than one names none the case can give the listener, and fails the case.
 func r4NativeRetentionDurable(t *testing.T, s *identifierRoleStack) string {
 	t.Helper()
@@ -4458,7 +4458,7 @@ func r4NativeMovedRoleBackgroundStreamInfo(landing r4NativeNATSCutLanding, isCla
 
 // r4NativeMovedRoleMiss names the miss a moved-role try's answer shows, the listener's answer to
 // the send (its status and its body's error) for role, whose holder holder the listener's build
-// shows as shown: each miss is the text its source writes, the same at W 6cece6d2, B da72fb0f and
+// shows as shown: each miss is the text its source writes, the same at W 6cece6d2, B 222d669e and
 // H, but for the holder's shown form.
 //
 //   - r4NativeMissHolderLapsed, a 404: the target read answered before the listener's client read
@@ -4538,7 +4538,7 @@ func r4NativeMovedRoleHit(holder, shown string, status int, errText string) bool
 }
 
 // r4NativeNATSKeyValid is bus's natsKeyValid (internal/bus/kv.go:926 at W 6cece6d2, :1283 at B
-// da72fb0f and H), nats.go's key alphabet, which RefusesRead runs on a key before any read of it:
+// 222d669e and H), nats.go's key alphabet, which RefusesRead runs on a key before any read of it:
 // a key that is not empty, neither starts nor ends in a dot, and holds only "-", "/", "_", "=",
 // ".", letters and digits.
 func r4NativeNATSKeyValid(key string) bool {
