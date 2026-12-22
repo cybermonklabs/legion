@@ -251,6 +251,7 @@ harness_test(
 # keep
 harness_test(
     name = "spec_files",
+    size = "small",
     src = "spec-files.sh",
     args = ["$(rootpath :spec-check)"],
     data = [

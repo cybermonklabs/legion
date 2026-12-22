@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -125,46 +124,33 @@ func holdListenerStartup(t *testing.T, dsn string, nth int32) (string, <-chan st
 	return u.String(), blocked
 }
 
-// One turn of `legion harness run` through the Anthropic Messages API. Bazel always uses the
-// local model fixture; so does plain Go unless the live gateway is configured. To run the live
-// smoke, set LEGION_TEST_PG_DSN to a scratch Postgres server and set the three variables below.
-//
-//	LEGION_HARNESS_E2E_GATEWAY_URL=http://api.model-gateway.internal:4000
-//	LEGION_HARNESS_E2E_GATEWAY_KEY_FILE=/var/run/model-gateway-key/key
-//	LEGION_HARNESS_E2E_GATEWAY_MODEL=claude-sonnet-5-5
-//
-// From packages/daemon:
-//
-//	go test -count=1 -v -run '^TestASmokeTurnAgainstTheModelGateway$' ./internal/agentsession/e2e
+const smokePrompt = "Run the bash command `echo legion-smoke-$((6*7))`, then tell me exactly what it printed."
+
 func TestASmokeTurnAgainstTheModelGateway(t *testing.T) {
-	testdb.RequireUnderBazel(t)
-	url, key, model := os.Getenv("LEGION_HARNESS_E2E_GATEWAY_URL"), os.Getenv("LEGION_HARNESS_E2E_GATEWAY_KEY_FILE"), os.Getenv("LEGION_HARNESS_E2E_GATEWAY_MODEL")
-	live := os.Getenv("TEST_SRCDIR") == "" && (url != "" || key != "" || model != "")
-	if live && (url == "" || key == "" || model == "" || os.Getenv("LEGION_TEST_PG_DSN") == "") {
-		t.Fatal("live smoke needs LEGION_HARNESS_E2E_GATEWAY_URL, LEGION_HARNESS_E2E_GATEWAY_KEY_FILE, LEGION_HARNESS_E2E_GATEWAY_MODEL, and LEGION_TEST_PG_DSN")
-	}
 	r := newRig(t, together)
-	prompt, wantOutput := "audit-transfer", "transferred"
-	if live {
-		prompt, wantOutput = "Run the bash command `echo legion-smoke-$((6*7))`, then tell me exactly what it printed.", "legion-smoke-42"
-		r.file("models.yaml", fmt.Sprintf(`providers:
-  gateway:
-    api: anthropic-messages
-    base_url: %s
-    token_file: %s
-    account: e2e
-    api_version: "2023-06-01"
-roles:
-  default: [gateway/%s]
-`, url, key, model))
-		r.file("agents/worker.md", fmt.Sprintf("---\nname: worker\ndescription: The smoke turn's agent.\nmodel: gateway/%s\n---\nYou are a careful assistant. Use the tools you are given.\n", model))
-	} else {
-		r.file("work/audit-transfer-go", "")
+	callID := smokeTurn(t, r, 30*time.Second)
+	requests := r.model.requests(t)
+	if len(requests) != 2 {
+		t.Fatalf("the gateway got %d requests; want two", len(requests))
 	}
+	if requests[0].Rule != "smoke-turn" || requests[1].Rule != "smoke-turn" {
+		t.Fatalf("the gateway matched rules %q and %q; want smoke-turn twice", requests[0].Rule, requests[1].Rule)
+	}
+	if results := requests[0].toolResults(); len(results) != 0 {
+		t.Fatalf("the first gateway request already has tool results: %+v", results)
+	}
+	results := requests[1].toolResults()
+	if len(results) != 1 || results[0].call != callID || results[0].isError || strings.TrimSpace(results[0].text) != "legion-smoke-42" {
+		t.Fatalf("the second gateway request sent %+v; want the successful output legion-smoke-42 of bash call %s", results, callID)
+	}
+}
+
+func smokeTurn(t *testing.T, r *rig, limit time.Duration) string {
+	t.Helper()
 	r.startAll()
 	c := r.dial()
 	sid := r.session(c)
-	end := c.prompt(sid, prompt, "").wait(t, 5*time.Minute)
+	end := c.prompt(sid, smokePrompt, "").wait(t, limit)
 	evs := r.events(sid)
 	var replies []string
 	for _, ev := range ofKind(evs, event.KindModelReply) {
@@ -172,31 +158,20 @@ roles:
 		replies = append(replies, text(reply.Items))
 		t.Logf("model_reply seq %d: model %s, api %s, finish %s, usage %+v", ev.Seq, reply.Model, reply.API, reply.Finish, reply.Usage)
 	}
-	ran := false
+	var bashCall string
 	for _, ev := range ofKind(evs, event.KindToolPlanned) {
 		plan := decode[event.ToolPlanned](t, ev)
 		_, res, ok := resultOf(t, evs, plan.CallID)
 		t.Logf("%s %s: %s %q", plan.Name, plan.Args, res.Status, resultText(res))
-		ran = ran || (ok && plan.Name == "bash" && strings.Contains(resultText(res), wantOutput))
+		if ok && plan.Name == "bash" && strings.Contains(resultText(res), "legion-smoke-42") {
+			bashCall = plan.CallID
+		}
 	}
 	t.Logf("the turn ended %+v; the model said: %q", end, replies)
-	if end.Code != string(event.CodeDone) || !ran || !strings.Contains(strings.Join(replies, "\n"), wantOutput) {
-		t.Fatalf("the smoke turn ended %s, ran bash with the expected output: %v; want done, the command run, and its output reported", end.Code, ran)
+	if end.Code != string(event.CodeDone) || bashCall == "" || !strings.Contains(strings.Join(replies, "\n"), "legion-smoke-42") {
+		t.Fatalf("the smoke turn ended %s, ran bash with the expected output: %v; want done, the command run, and its output reported", end.Code, bashCall != "")
 	}
-	if !live {
-		// The fixture's answer is scripted. Check that the harness sent the actual Bash output
-		// back to the model rather than relying on that answer to prove it received the result.
-		testwait.Eventually(t, "the model to receive the Bash output", func() bool {
-			for _, req := range r.model.forRule(t, prompt) {
-				for _, result := range req.toolResults() {
-					if !result.isError && strings.Contains(result.text, wantOutput) {
-						return true
-					}
-				}
-			}
-			return false
-		})
-	}
+	return bashCall
 }
 
 // text is the text of items' message parts.

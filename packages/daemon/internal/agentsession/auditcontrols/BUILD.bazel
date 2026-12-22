@@ -442,17 +442,15 @@ _FORK_REWIND_THEOREMS = [
 [
     audit_control(
         name = "control_audit_drop_registered_theorem_" + theorem,
+        size = "small",
         data_override = "//packages/daemon/internal/core/lean:entries/step-agentsession.json",
         data_override_env = "LEGION_LEAN_REGISTRY",
         filter = "TestRegistryListsEveryTheorem",
         library = "",
         message = "a listed theorem is not registered: " + theorem,
+        outer_deadline = 15 if theorem in _FORK_REWIND_THEOREMS else None,
         patch = "drop-registered-theorem-" + theorem + ".patch",
         test = "leancopy",
-        **({
-            "outer_deadline": 15,
-            "size": "small",
-        } if theorem in _FORK_REWIND_THEOREMS else {})
     )
     for theorem in [
         "noSecondRun",
@@ -496,7 +494,7 @@ _FORK_REWIND_THEOREMS = [
         library = _HARNESS + "driver",
         message = "busy memory grew with the session count",
         patch = "retain-per-session-state-while-busy.patch",
-        test = "e2e_memory",
+        test = "e2e_memory_turns_" + mode,
     )
     for mode in [
         "run",

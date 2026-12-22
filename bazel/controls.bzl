@@ -17,8 +17,8 @@ binary the driver links.
 
 go_control_run_test: link a patched library into a test and its data binaries in a separate
 configuration, then require the named test to run and fail with its expected assertion.
-`deadline` repeats the source test's deadline. `outer_deadline` replaces it for the control
-run, including service startup and cleanup, without changing the source test.
+`outer_deadline` bounds the filtered control run, including service startup and cleanup,
+without changing the source test.
 
 ts_control_test: one TypeScript control, its patch applied in a bun_script_test's copy of the tree
 and the mutant type-checked.
@@ -86,7 +86,7 @@ _go_control_test = go_rule(
     doc = "A control patch applied to a copy of the Go package it mutates, and the copy compiled.",
 )
 
-def go_control_test(name, library, patch, driver, **kwargs):
+def go_control_test(name, library, patch, driver, size = "small", **kwargs):
     """The build check `name` of the control patch `patch` of `driver` on `library`.
 
     Small, since its run prints one line, and visible to //scripts:e2e_control_patches, which holds
@@ -97,7 +97,7 @@ def go_control_test(name, library, patch, driver, **kwargs):
         patch = patch,
         driver = driver,
         data = ["//:bazel_pins"],
-        size = "small",
+        size = size,
         visibility = ["//scripts:__pkg__"],
         **kwargs
     )
@@ -296,13 +296,17 @@ def _compare(ctx, test, field, declared, actual):
     if declared != actual:
         fail("%s: %s differs from %s (repeat the test's %s)" % (ctx.label, field, test.label, field))
 
+def _placement_tags(tags):
+    # A filtered control has its own time budget; compare the execution environment only.
+    return sorted([tag for tag in tags if tag not in ("manual", "nightly-harness-control") and not tag.startswith("deadline:")])
+
+
 def _control_run_impl(ctx):
     test = _one_target(ctx.attr.test)
     info = test[DefaultInfo]
     invocation = test[_TestInvocationInfo]
     actual_env = test[RunEnvironmentInfo] if RunEnvironmentInfo in test else RunEnvironmentInfo(environment = {}, inherited_environment = [])
-    source_tags = ctx.attr.source_tags if ctx.attr.outer_deadline else ctx.attr.tags
-    _compare(ctx, test, "tags", sorted([tag for tag in source_tags if tag not in ("manual", "nightly-harness-control")]), sorted(invocation.tags))
+    _compare(ctx, test, "tags", _placement_tags(ctx.attr.tags), _placement_tags(invocation.tags))
     _compare(ctx, test, "services", sorted(ctx.attr.service_labels), invocation.services)
     _compare(ctx, test, "env", ctx.attr.expected_env, {key: value for key, value in invocation.env.items() if key != "GO_TEST_RUN_FROM_BAZEL"})
     _compare(ctx, test, "env_inherit", sorted(ctx.attr.expected_env_inherit), sorted(actual_env.inherited_environment))
@@ -348,7 +352,6 @@ _CONTROL_RUN_ATTRS = {
     "message": attr.string(mandatory = True),
     "data_override": attr.label(allow_single_file = True),
     "outer_deadline": attr.int(),
-    "source_tags": attr.string_list(),
     "data_override_env": attr.string(),
     "service_labels": attr.string_list(),
     "expected_env": attr.string_dict(),
@@ -408,10 +411,8 @@ def go_control_run_test(name, library, patch, test, filter, message, test_args =
         env_inherit = [key for key in job_url_inherit(env_inherit, normalized_tags) if key not in env]
     if deadline != None:
         normalized_tags = normalized_tags + ["deadline:" + str(deadline)]
-    source_tags = []
     if outer_deadline != None:
-        source_tags = normalized_tags
-        normalized_tags = [tag for tag in source_tags if not tag.startswith("deadline:")] + ["deadline:" + str(outer_deadline)]
+        normalized_tags = [tag for tag in normalized_tags if not tag.startswith("deadline:")] + ["deadline:" + str(outer_deadline)]
         timeout = deadline_timeout(outer_deadline, timeout, size)
     elif deadline != None:
         timeout = deadline_timeout(deadline, timeout, size)
@@ -436,7 +437,6 @@ def go_control_run_test(name, library, patch, test, filter, message, test_args =
         tags = normalized_tags,
         service_labels = service_labels,
         outer_deadline = outer_deadline,
-        source_tags = source_tags,
         expected_env = env,
         expected_env_inherit = env_inherit,
         **(budget | kwargs)

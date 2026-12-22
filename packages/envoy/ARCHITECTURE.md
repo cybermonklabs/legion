@@ -21,6 +21,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views and writes counts from a replay of the default branch, not its patches.
 
+- `event-jobs git-facts`, in the same binary, also runs apart from the servers: it fetches each listed repository's default branch and pull request heads into a clone that its runs keep, and writes the merge, conflict, review-fix and approval facts that only git answers.
+  After a repository's first run, it reads pull request facts from the event store alone.
+
 ### The Dispatch server
 
 - `cmd/dispatch` builds `envoy-dispatch`: the API, document rooms, sign-in, the GitHub read proxy and the web app's build (`packages/dispatch/ARCHITECTURE.md`).
@@ -78,6 +81,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Each package `infra/core` imports becomes a release input of the plugin, so `core` copies small listener rules rather than import them.
 
+- `infra/eventstore` renders Legion's event store with no cloud's types: the ClickHouse server's files, its logins, the Keeper ensemble's file of a store of several replicas, the backup job's script and login, and the bus reader's configuration and environment.
+  Each cloud's component turns them into that cloud's resources, so every cloud's store runs the same files, and the reader runs the configuration Legion's store tests run (`internal/dispatch/telemetry`).
+
 ## Invariants
 
 - The Envoy image (`docker/Dockerfile`) also builds `envoy-infra`, so a Kubernetes Job runs `envoy-infra buckets create` from the image a deployment already pins.
@@ -87,6 +93,10 @@ The three share one module, which pins their dependency versions, and one image;
   Delivery is at least once, and topics are not ordered against each other.
   The notification stream keeps non-CI messages for up to 72 hours, including while a session consumer is absent.
   With interest retention enabled, the session listener's retention durable keeps every non-CI message to that age; a CI copy is stored only while a consumer covers it, and leaves once every consumer that covers it acknowledges it, or with the last deleted consumer that wanted it.
+
+- A task subagent has an exact private agent subject on its parent's consumer, not a separate login.
+  For a direct send, the listener checks the parent's credential and the child's exact registered subject.
+  A child subject confers no subscription to siblings or to a parent that did not register it.
 
 - A role's holder is a session, and its claim names the holding process: a relaunch takes the role back once the old process stops renewing it.
   A role message goes only to the holder, never to the role topic's followers, and the holder's own echo is dropped.

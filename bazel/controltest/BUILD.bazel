@@ -5,6 +5,7 @@ load(":analysis.bzl", "metadata_mismatch_test")
 
 harness_test(
     name = "control_run_test",
+    size = "small",
     src = "control_run_test.sh",
     args = ["$(rootpath //bazel:control_run.sh)"],
     data = ["//bazel:control_run.sh"],
@@ -12,6 +13,7 @@ harness_test(
 
 go_control_run_test(
     name = "control_noop_inner",
+    size = "small",
     filter = "TestAnswer",
     inner = True,
     library = "//bazel/controltest/fixture",
@@ -27,6 +29,7 @@ control_must_fail_test(
 
 go_control_run_test(
     name = "control_rebuilt_library",
+    size = "small",
     filter = "TestAnswer",
     library = "//bazel/controltest/fixture",
     message = "the fixture answer changed",
@@ -36,6 +39,7 @@ go_control_run_test(
 
 go_control_run_test(
     name = "control_data_override",
+    size = "small",
     data_override = "//bazel/controltest/fixture:testdata/value.txt",
     data_override_env = "LEGION_CONTROL_FIXTURE_DATA",
     filter = "TestData",
@@ -58,12 +62,14 @@ go_control_run_test(
 
 metadata_mismatch_test(
     name = "control_metadata_mismatch_test",
+    size = "small",
     target_under_test = ":control_bad_metadata",
 )
 
 go_control_run_test(
     name = "control_e2e_rebuild",
-    deadline = 300,
+    size = "medium",
+    deadline = 120,
     env = {
         "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/historyfixture)",
         "LEGION_HARNESS_E2E_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",

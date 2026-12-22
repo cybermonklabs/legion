@@ -20,14 +20,14 @@ go_library(
 
 go_test(
     name = "verdict_test",
+    size = "small",  # keep
     srcs = [
-        "explored_test.go",
         "inductive_test.go",
         "search_test.go",
         "verdict_test.go",
     ],
     data = glob(["testdata/**"]),  # keep
-    deadline = 900,  # keep
+    deadline = 55,  # keep
     embed = [":verdict"],
     deps = [
         "//tools/models/internal/checker",

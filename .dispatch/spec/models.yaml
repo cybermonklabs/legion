@@ -447,7 +447,7 @@ time_limit: 48h0m0s
 claim: When a turn ends without cancellation, the log holds a result for every tool call of that turn.
 procedure_text:
   - Sample the agent session model and check that an ended turn without cancellation holds all its results.
-  - Run endsTurnTwoResults with each planted fault. Expect a failure each time.
+  - Run the case with two tool results against each planted fault. Expect the check to fail each time.
 failing_example:
   - The planted fault end-after-first-result ends the turn before the second result.
   - The planted fault extra-model-call appends a model call after the turn ends.

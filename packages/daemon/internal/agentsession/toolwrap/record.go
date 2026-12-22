@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // State is where a call's record stands. The executor writes a starting record before the fenced
@@ -146,7 +148,8 @@ func Alive(pid int, start uint64) bool {
 
 // GroupGone reports whether no process of the group pgid is left, a zombie included.
 func GroupGone(pgid int) bool {
-	return errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH)
+	f := fault.ProcKillError(syscall.Kill(-pgid, 0))
+	return f != nil && f.Class == fault.Gone
 }
 
 // StopGroup ends the process group pgid: SIGTERM, then grace for it to leave, then SIGKILL to
@@ -155,7 +158,7 @@ func StopGroup(pgid int, grace, bound time.Duration) {
 	if pgid <= 0 {
 		return
 	}
-	if errors.Is(syscall.Kill(-pgid, syscall.SIGTERM), syscall.ESRCH) {
+	if f := fault.ProcKillError(syscall.Kill(-pgid, syscall.SIGTERM)); f != nil && f.Class == fault.Gone {
 		return
 	}
 	if WaitFor(grace, func() bool { return GroupGone(pgid) }) {

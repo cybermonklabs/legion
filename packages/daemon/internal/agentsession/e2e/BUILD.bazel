@@ -50,7 +50,7 @@ exports_files(
 
 go_test(
     name = "e2e_test",
-    size = "medium",
+    size = "medium",  # keep
     srcs = [
         "acp_test.go",
         "actors_test.go",
@@ -114,6 +114,7 @@ filegroup(
 # keep
 go_test(
     name = "e2e_tooluser_test",
+    size = "large",
     srcs = ["//packages/daemon/internal/agentsession/credentialtest:slice_a_test.go"],
     args = [
         "-test.run",
@@ -126,7 +127,6 @@ go_test(
     images = CREDENTIAL_IMAGES,
     services = ["postgres"],
     tags = [
-        "no-remote-exec",
         "requires-docker",
         "x86_64",
     ],
@@ -143,34 +143,44 @@ go_test_part(
         "-test.run",
         anchored(STEP_TESTS),
     ],
-    deadline = 2700,
+    deadline = 900,
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
 )
 
-# 1,000 sessions, settled idle readings, 8 turns held on a tool and 8 in a model call, and three
-# history fixtures in each mode, the two modes at once: 761 s on a pod at load 15 to 20 on 4 CPUs.
+# Each turns and checkpoint-history test runs one mode alone. The a10 workload
+# is short enough to run both modes in one test.
 # keep
-go_test_part(
-    name = "e2e_memory_test",
-    size = "enormous",
-    of = "e2e_test",
-    args = [
-        "-test.run",
-        anchored(MEMORY_TESTS),
-    ],
-    deadline = 2400,
-    # Process memory and the idle-session preload must not compete with other test binaries.
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "x86_64",
-    ],
-    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
-)
+[
+    go_test_part(
+        name = "e2e_memory_" + part + "_test",
+        size = size,
+        of = "e2e_test",
+        args = [
+            "-test.run",
+            "^TestDriverMemory$$/" + mode + "/" + case,
+        ],
+        deadline = deadline,
+        # Memory readings must not compete with other test binaries.
+        tags = [
+            "cpu:16",
+            "exclusive-if-local",
+            "x86_64",
+        ],
+        visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
+    )
+    for part, mode, case, size, deadline in [
+        ("turns_run", "^run$$", "^turns_not_sessions$$", "large", 540),
+        ("turns_split", "^split$$", "^turns_not_sessions$$", "large", 540),
+        ("checkpoint_history_run", "^run$$", "^checkpoint_history$$", "large", 720),
+        ("checkpoint_history_split", "^split$$", "^checkpoint_history$$", "large", 720),
+        ("a10", "^(run|split)$$", "^a10$$", "medium", 240),
+    ]
+]
 
 # keep
 go_control_test(
     name = "control_e2e_driver_ignores_gone_executors",
+    size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/driver",
     patch = "controls/driver-ignores-gone-executors.patch",
@@ -179,6 +189,7 @@ go_control_test(
 # keep
 go_control_test(
     name = "control_e2e_driver_ignores_record",
+    size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/driver",
     patch = "controls/driver-ignores-record.patch",
@@ -187,6 +198,7 @@ go_control_test(
 # keep
 go_control_test(
     name = "control_e2e_driver_keeps_history",
+    size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/driver",
     patch = "controls/driver-keeps-history.patch",
@@ -195,6 +207,7 @@ go_control_test(
 # keep
 go_control_test(
     name = "control_e2e_driver_loads_whole_history",
+    size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/sessionlog",
     patch = "controls/driver-loads-whole-history.patch",
@@ -203,6 +216,7 @@ go_control_test(
 # keep
 go_control_test(
     name = "control_e2e_loader_reads_and_discards_older",
+    size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/sessionlog",
     patch = "controls/loader-reads-and-discards-older.patch",
@@ -211,6 +225,7 @@ go_control_test(
 # keep
 go_control_test(
     name = "control_e2e_driver_reads_whole_log",
+    size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/driver",
     patch = "controls/driver-reads-whole-log.patch",
@@ -219,6 +234,7 @@ go_control_test(
 # keep
 go_control_test(
     name = "control_e2e_executor_ignores_lost_records",
+    size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/executor",
     patch = "controls/executor-ignores-lost-records.patch",
@@ -227,6 +243,7 @@ go_control_test(
 # keep
 go_control_test(
     name = "control_e2e_log_permits_every_actor",
+    size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/access",
     patch = "controls/log-permits-every-actor.patch",
@@ -235,6 +252,7 @@ go_control_test(
 # keep
 go_control_test(
     name = "control_e2e_authenticate_first_caller",
+    size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/gateway",
     patch = "controls/authenticate-first-caller.patch",
@@ -243,6 +261,7 @@ go_control_test(
 # keep
 go_control_test(
     name = "control_e2e_accept_oversized_prompt",
+    size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/gateway",
     patch = "controls/accept-oversized-prompt.patch",
@@ -251,6 +270,7 @@ go_control_test(
 # keep
 go_control_test(
     name = "control_e2e_ignore_route_image_limits",
+    size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/modelcall",
     patch = "controls/ignore-route-image-limits.patch",
@@ -259,6 +279,7 @@ go_control_test(
 # keep
 go_control_test(
     name = "control_e2e_ignore_anthropic_many_image_limit",
+    size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/modelcall",
     patch = "controls/ignore-anthropic-many-image-limit.patch",
@@ -267,6 +288,7 @@ go_control_test(
 # keep
 go_control_test(
     name = "control_e2e_accept_ineffective_shake",
+    size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/driver",
     patch = "controls/accept-ineffective-shake.patch",
@@ -275,6 +297,7 @@ go_control_test(
 # keep
 go_control_test(
     name = "control_e2e_ignore_summary_size",
+    size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/driver",
     patch = "controls/ignore-summary-size.patch",
@@ -283,6 +306,7 @@ go_control_test(
 # keep
 go_control_test(
     name = "control_e2e_unbound_summary_transcript",
+    size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/reqctx",
     patch = "controls/unbound-summary-transcript.patch",
@@ -291,6 +315,7 @@ go_control_test(
 # keep
 go_control_test(
     name = "control_e2e_ignore_provider_image_budgets",
+    size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/modelcall",
     patch = "controls/ignore-provider-image-budgets.patch",
@@ -299,6 +324,7 @@ go_control_test(
 # keep
 go_control_test(
     name = "control_e2e_ignore_tool_tokens",
+    size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/modelcall",
     patch = "controls/ignore-tool-tokens.patch",
@@ -307,6 +333,7 @@ go_control_test(
 # keep
 go_control_test(
     name = "control_e2e_fail_when_no_compaction_fits",
+    size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/driver",
     patch = "controls/fail-when-no-compaction-fits.patch",
@@ -315,6 +342,7 @@ go_control_test(
 # keep
 go_control_test(
     name = "control_e2e_treat_all_images_as_wide",
+    size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/modelcall",
     patch = "controls/treat-all-images-as-wide.patch",
@@ -323,6 +351,7 @@ go_control_test(
 # keep
 go_control_test(
     name = "control_e2e_ignore_summary_output_tokens",
+    size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/driver",
     patch = "controls/ignore-summary-output-tokens.patch",
@@ -331,6 +360,7 @@ go_control_test(
 # keep
 go_control_test(
     name = "control_e2e_ignore_fallback_image_tokens",
+    size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/modelcall",
     patch = "controls/ignore-fallback-image-tokens.patch",
@@ -339,6 +369,7 @@ go_control_test(
 # keep
 go_control_test(
     name = "control_e2e_measure_tail_by_index",
+    size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/driver",
     patch = "controls/measure-tail-by-index.patch",
@@ -347,8 +378,8 @@ go_control_test(
 # keep
 go_control_run_test(
     name = "control_e2e_authenticate_first_caller_run",
-    size = "enormous",
-    deadline = 300,
+    size = "medium",
+    deadline = 120,
     env = E2E_ENV,
     filter = "TestActorsAcceptance",
     library = "//packages/daemon/internal/agentsession/gateway",
@@ -389,8 +420,8 @@ _A18_CONTROLS = [
 [
     go_control_run_test(
         name = "control_e2e_" + patch.replace("-", "_") + "_run",
-        size = "enormous",
-        deadline = 300,
+        size = "medium",
+        deadline = 120,
         env = E2E_ENV,
         filter = "TestAcceptedInputsStaySendable/run/" + witness,
         library = "//packages/daemon/internal/agentsession/" + library,
@@ -415,6 +446,8 @@ _A18_CONTROLS = [
 # keep
 go_control_run_test(
     name = "control_e2e_measure_tail_by_index_run",
+    size = "medium",
+    deadline = 120,
     env = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)"},
     filter = "TestMeteredSizeCountsInputCommittedDuringTheCall",
     library = "//packages/daemon/internal/agentsession/driver",

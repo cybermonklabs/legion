@@ -73,7 +73,7 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(toolwrap.Main(&toolwrapStdin{dir: filepath.Join(filepath.Dir(os.Args[0]), toolwrapEOF)}, os.Stdout))
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // toolwrapStdin is a toolwrap's standard input in this test binary. It reads as os.Stdin does,

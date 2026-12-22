@@ -27,6 +27,7 @@ go_library(
 
 go_test(
     name = "modelcall_test",
+    size = "small",  # keep
     srcs = [
         "modelcall_test.go",
         "standin_test.go",
