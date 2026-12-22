@@ -593,8 +593,12 @@ func TestAProductionCheckDoesNotOpenAtAnUnreadReadOrAFail(t *testing.T) {
 		rig := newWaitRig(t, claim.RoleTester)
 		mergedRoot(t, rig)
 		rig.read(waitRoot, answerOf(waitRoot, nil, check("c-after", waitRootMerge, dispatch.PassStandsNo, dispatch.PassStandsReasonFail)))
-		if stored := rig.stored(waitRoot); stored.Unread != nil || len(stored.Checks) != 1 || stored.Checks[0].Reason != dispatch.PassStandsReasonFail {
-			t.Fatalf("the stored wait after the fail = %+v, want the read counted and c-after failed", stored)
+		// The read counted at generation 3: c-after's fail starts the next change, which carries it.
+		// The change's start is the entry of its own generation (CL-20), so the wait stored then is
+		// unread until the change's own read.
+		if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].kind != record.DefectKindCheck || rows[0].check != "c-after" ||
+			rows[0].carriedBy != changeGeneration {
+			t.Fatalf("the reasons after the fail = %+v, want c-after's fail carried by change %d", rows, changeGeneration)
 		}
 		if check := productionCheck(t, rig.pool, waitRoot); check != nil {
 			t.Fatalf("the check where a computed fail waits = %+v, want none", check)
