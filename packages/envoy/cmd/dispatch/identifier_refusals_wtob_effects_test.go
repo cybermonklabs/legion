@@ -97,18 +97,6 @@ func wtobFxBodySession(body []byte) string {
 	return in.Actor.ID
 }
 
-// wtobFxBodyNamesWriter reports whether the request body names any actor at all, which takes a
-// person-scoped caller off correctionActor's person arm (api/comment_actions.go:92-95 at B).
-func wtobFxBodyNamesWriter(body []byte) bool {
-	var in struct {
-		Actor *struct {
-			Kind string `json:"kind"`
-			ID   string `json:"id"`
-		} `json:"actor"`
-	}
-	return json.Unmarshal(body, &in) == nil && in.Actor != nil && (in.Actor.Kind != "" || in.Actor.ID != "")
-}
-
 func wtobFxImage(row r4TableRow, name string) map[string]any {
 	image, _ := row.Columns[name].(map[string]any)
 	return image
@@ -1132,8 +1120,7 @@ var wtobFxRefusedWriteRoutes = map[string][]string{
 	http.MethodPatch: {"/api/v1/artifacts/{id}", "/api/v2/artifacts/{id}"},
 	http.MethodPost:  {"/api/v1/comments/{id}/accept", "/api/v1/comments/{id}/reject", "/api/v1/comments/{id}/reopen", "/api/v1/artifacts/{id}/restores", "/api/v2/artifacts/{id}/restores"},
 	http.MethodPut:   {"/api/v2/comments/{id}/state"},
-	http.MethodDelete: {"/api/v1/artifacts/{id}", "/api/v2/artifacts/{id}",
-		"/api/v1/artifacts/{id}/subscribers/{session_id}", "/api/v2/artifacts/{id}/subscribers/{session_id}",
+	http.MethodDelete: {"/api/v1/artifacts/{id}/subscribers/{session_id}", "/api/v2/artifacts/{id}/subscribers/{session_id}",
 		"/api/v1/issues/{key}/subscribers/{session_id}", "/api/v2/issues/{key}/subscribers/{session_id}"},
 }
 
@@ -1144,10 +1131,9 @@ const (
 	wtobFxDecision
 	wtobFxRemoval
 	wtobFxRestore
-	wtobFxDelete
 )
 
-func wtobFxWriteKindOf(method, pattern string) wtobFxWriteKind {
+func wtobFxWriteKindOf(pattern string) wtobFxWriteKind {
 	switch {
 	case strings.Contains(pattern, "/subscribers/"):
 		return wtobFxRemoval
@@ -1155,8 +1141,6 @@ func wtobFxWriteKindOf(method, pattern string) wtobFxWriteKind {
 		return wtobFxDecision
 	case strings.HasSuffix(pattern, "/restores"):
 		return wtobFxRestore
-	case strings.EqualFold(method, http.MethodDelete):
-		return wtobFxDelete
 	}
 	return wtobFxRename
 }
@@ -1203,26 +1187,29 @@ type wtobFxRefusedWrite struct {
 // stays a difference. Its NATS copies name its events; its listener calls name its subjects or its
 // removed session; and the listener request count rises by exactly those calls. A deleted row has
 // no after image and so no readable transaction: it is taken out only as the old image of a keyless
-// comment_watermarks row whose new image the write's transaction wrote, within the fold of the
-// written document's question-map revisions (fold), or as a restore's settled pending row
-// (settledRestore), and any other deletion stays a difference. The
+// comment_watermarks row whose new image the write's transaction wrote, or within the fold of the
+// written document's question-map revisions (fold), and any other deletion stays a difference. The
 // request_keys row is bound by the request's key instead, since settleRequestKey stores the answer
 // in a statement of its own after the write commits (api/request_keys.go:1779-1782 at B). The entry
 // holds for the object writes and the refusals under either preference, and for the 204 removals
-// and deletes without it: with it, B answers those with an envelope
+// without it: with it, B answers those with an envelope
 // (api/write_recipients.go:208-214,474-490 at B), a cell no entry covers. It holds only for the
 // credential kinds list v2 names for these writes: shared-agent and personal-read with a session
 // body actor, and personal-person. List v2 marks a broker token, a person cookie, an origin a member
 // of which holds a carriage return, a person's notifying copy, an ask follower's copy and an answer
-// party's as gaps (errWtobGap): the entry then gives no rule.
+// party's as gaps (errWtobGap): the entry then gives no rule. A B 2xx to a restore, or to a document
+// delete W's gate refused, is an error (wtobFxUnpredictedWrite).
 func wtobWB11bAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
+	if err := wtobFxUnpredictedWrite(c); err != nil {
+		return err
+	}
 	walk, err := wtobFxRefusedWriteOf(c)
 	if walk == nil || err != nil {
 		return err
 	}
 	var rules identifierWToBRules
 	walk.out = &rules
-	for _, step := range []func() error{walk.gaps, walk.ownTransactions, walk.rows, walk.deletionMarks, walk.requestKey, walk.copies, walk.listener} {
+	for _, step := range []func() error{walk.gaps, walk.ownTransactions, walk.rows, walk.requestKey, walk.copies, walk.listener} {
 		err := step()
 		if errors.Is(err, errWtobGap) {
 			return nil
@@ -1234,6 +1221,23 @@ func wtobWB11bAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	out.Answer = append(out.Answer, rules.Answer...)
 	out.Paths = append(out.Paths, rules.Paths...)
 	out.TakeOuts = append(out.TakeOuts, rules.TakeOuts...)
+	return nil
+}
+
+// wtobFxUnpredictedWrite is the error of a B 2xx to a write B refuses at da72fb0f: a restore, which
+// B refuses 409 RESTORE_NOT_AVAILABLE and writes nothing for (restoreArtifact,
+// api/artifact_removal.go:39-66), and the delete of a document by a caller W's scope gate refused,
+// which B's gate refuses alike, both builds declaring the person scope on the route
+// (api/route_api_v1_artifacts_{id}+delete.go).
+func wtobFxUnpredictedWrite(c *identifierWToBCase) error {
+	switch {
+	case !wtobFxSucceeded(c.B):
+		return nil
+	case wtobOnRoutes(c, identifierWB14aRoutes):
+		return fmt.Errorf("B answers the restore %d, where B refuses every restore 409 RESTORE_NOT_AVAILABLE and writes nothing", c.B.Status)
+	case identifierWToBRoute(c, http.MethodDelete, "/api/v1/artifacts/{id}", "/api/v2/artifacts/{id}") && identifierWToBScopeRefusal(c.W):
+		return fmt.Errorf("B answers %d to the delete of a caller without the person scope, which B's gate refuses 403 OAUTH_SCOPE_REQUIRED as W's does", c.B.Status)
+	}
 	return nil
 }
 
@@ -1254,8 +1258,8 @@ func wtobFxRefusedWriteOf(c *identifierWToBCase) (*wtobFxRefusedWrite, error) {
 	default:
 		return nil, nil
 	}
-	kind := wtobFxWriteKindOf(method, c.Request.Pattern)
-	if c.Request.Prefer && wtobFxSucceeded(c.B) && (kind == wtobFxRemoval || kind == wtobFxDelete) {
+	kind := wtobFxWriteKindOf(c.Request.Pattern)
+	if c.Request.Prefer && wtobFxSucceeded(c.B) && kind == wtobFxRemoval {
 		return nil, nil
 	}
 	w, b, ok := wtobFxObserved(c)
@@ -1328,36 +1332,12 @@ func (r *wtobFxRefusedWrite) item() error {
 
 // resolveActor is the actor B records for the write, every member of it: for a removal the
 // removing session (subscriptionRemover, api/subscribers.go:403-435 at B); for the other writes
-// correctionActor's, the person behind a personal token that holds the person scope, proves no
-// session and whose body names no writer (actingPerson, api/server.go:2626-2671), acting for the
-// session its session parameter names with the white space at either end trimmed, and for none
-// where nothing is left (:2646-2659), else the session the body names, its id as sent: no
-// credential the entry holds for proves a session, so bearerSessionActor trims the id only to
-// refuse one that is empty (:2103-2110). A session actor carries the body actor's origin, the
-// credential's owner and no service, since no credential the entry holds for names one.
+// correctionActor's, the session the body names, its id as sent: no credential the entry holds for
+// proves a session, so bearerSessionActor trims the id only to refuse one that is empty
+// (api/server.go:2103-2110). A session actor carries the body actor's origin, the credential's
+// owner and no service, since no credential the entry holds for names one.
 func (r *wtobFxRefusedWrite) resolveActor() error {
 	req := r.c.Request
-	if r.kind != wtobFxRemoval && req.ProvedSession == "" && !wtobFxBodyNamesWriter(req.Body) && req.Credential == credPersonalPerson {
-		token, err := r.presentedToken()
-		if err != nil {
-			return err
-		}
-		query, _ := url.ParseQuery(req.RawQuery)
-		r.session = strings.TrimSpace(query.Get("session"))
-		act := map[string]any{"token_id": token.ID, "token_name": token.Name}
-		if r.session != "" {
-			act["session"] = r.session
-		}
-		if len(token.Scopes) > 0 && !slices.Contains(token.Scopes, model.ScopeLegionStatus) {
-			scopes := make([]any, len(token.Scopes))
-			for i, scope := range token.Scopes {
-				scopes[i] = scope
-			}
-			act["scopes"] = scopes
-		}
-		r.setActor(map[string]any{"kind": "user", "id": model.CanonicalLogin(token.Owner), "proven": true, "act": act})
-		return nil
-	}
 	session := identifierWToBActingSession(req)
 	switch {
 	case r.kind == wtobFxRemoval:
@@ -1381,7 +1361,7 @@ func (r *wtobFxRefusedWrite) resolveActor() error {
 	}
 	switch req.Credential {
 	case credSharedAgent:
-	case credPersonalPerson, credPersonalRead:
+	case credPersonalRead:
 		token, err := r.presentedToken()
 		if err != nil {
 			return err
@@ -1429,14 +1409,10 @@ func wtobFxBodyOrigin(body []byte) (map[string]any, error) {
 	return origin, nil
 }
 
-// presentedToken is the window's row of the personal token the request presented: the one the
-// stack minted for its credential, under the name its scope gives.
+// presentedToken is the window's row of the personal read token the request presented: the one the
+// stack minted for its credential.
 func (r *wtobFxRefusedWrite) presentedToken() (identifierWindowToken, error) {
-	name, readOnly := "idref-person", false
-	if r.c.Request.Credential == credPersonalRead {
-		name, readOnly = "idref-read", true
-	}
-	i := slices.IndexFunc(r.b.Tokens, func(t identifierWindowToken) bool { return t.Name == name && t.ReadOnly == readOnly })
+	i := slices.IndexFunc(r.b.Tokens, func(t identifierWindowToken) bool { return t.Name == "idref-read" && t.ReadOnly })
 	if i < 0 {
 		return identifierWindowToken{}, fmt.Errorf("B's window holds no row of the personal token the request presented")
 	}
@@ -1448,7 +1424,7 @@ func (r *wtobFxRefusedWrite) presentedToken() (identifierWindowToken, error) {
 // document's owner (wtobFxDocumentEvent).
 func (r *wtobFxRefusedWrite) names(after map[string]any) bool {
 	switch r.kind {
-	case wtobFxRename, wtobFxRestore, wtobFxDelete:
+	case wtobFxRename, wtobFxRestore:
 		return wtobFxDocumentEvent(after, r.doc, r.documentIssue())
 	}
 	if r.doc != "" {
@@ -1564,7 +1540,7 @@ func (r *wtobFxRefusedWrite) ownTransactions() error {
 }
 
 // permits names the tables whose rows the entry lets a write of r's kind change beside its events,
-// its request key, its document's deletion mark and the owner rows its events advance.
+// its request key and the owner rows its events advance.
 func (r *wtobFxRefusedWrite) permits(table string) bool {
 	switch table {
 	case "issues", "artifacts", "issue_sessions":
@@ -1581,10 +1557,6 @@ func (r *wtobFxRefusedWrite) permits(table string) bool {
 			return r.hasType("suggestion.accepted") || r.hasType("suggestion.rejected")
 		}
 		return r.hasType("suggestion.accepted") && slices.Contains(wtobFxSuggestionTables, table)
-	case wtobFxRestore:
-		return table == "question_document_revisions" || table == "doc_settlements_pending"
-	case wtobFxDelete:
-		return table == "question_document_revisions"
 	}
 	return false
 }
@@ -2261,16 +2233,15 @@ func (r *wtobFxRefusedWrite) documentIssue() string {
 }
 
 // rows takes out each row change bound to the write (bound) in a table the entry names for it, the
-// old image of each keyless comment_watermarks row whose new image it takes, the fold of the
-// written document's question-map revisions (fold) and a restore's deletion of its document's
-// pending settlement (settledRestore).
+// old image of each keyless comment_watermarks row whose new image it takes and the fold of the
+// written document's question-map revisions (fold).
 func (r *wtobFxRefusedWrite) rows() error {
 	if len(r.keys) > 0 {
 		r.out.TakeOuts = append(r.out.TakeOuts, identifierWToBTakeOut{Entry: "WB-11b", Source: "the write's events", Side: 1, Table: "events", Rows: slices.Clone(r.keys)})
 	}
 	for _, table := range slices.Sorted(maps.Keys(r.b.Tables)) {
 		switch table {
-		case "events", "request_keys", "artifact_deletions":
+		case "events", "request_keys":
 			continue
 		}
 		if !r.permits(table) {
@@ -2283,12 +2254,6 @@ func (r *wtobFxRefusedWrite) rows() error {
 			}
 			if len(taken) > 0 {
 				r.out.TakeOuts = append(r.out.TakeOuts, identifierWToBTakeOut{Entry: "WB-11b", Source: "the fold of the document's question-map revisions", Side: 1, Table: table, Rows: taken})
-			}
-			continue
-		}
-		if table == "doc_settlements_pending" {
-			if key, ok := r.settledRestore(r.b.Tables[table]); ok {
-				r.out.TakeOuts = append(r.out.TakeOuts, identifierWToBTakeOut{Entry: "WB-11b", Source: "the restored document's settled pending row", Side: 1, Table: table, Rows: []string{key}})
 			}
 			continue
 		}
@@ -2318,21 +2283,6 @@ func (r *wtobFxRefusedWrite) rows() error {
 		}
 	}
 	return nil
-}
-
-// settledRestore is the key of the restored document's doc_settlements_pending row that a 2xx
-// restore deletes: the restore marks the row again in its transaction (SettleRestoredDocument,
-// docs/ask_lifecycle.go:278 at B, through docs/pending_authors.go:600), and the settlement it arms
-// deletes it after the commit (clearSettlementPending and clearSettlementPendingRow,
-// docs/persistence.go:519,534). List v2 permits that one deletion, of a row in the opening
-// snapshot, only where the table holds no other change: no added row and no row of another
-// document; false otherwise, and every row of the table stays a difference.
-func (r *wtobFxRefusedWrite) settledRestore(rows []r4TableRow) (string, bool) {
-	if r.kind != wtobFxRestore || !wtobFxSucceeded(r.c.B) || r.doc == "" || len(rows) != 1 || wtobFxOperation(rows[0]) != "deleted" {
-		return "", false
-	}
-	before := wtobFxImage(rows[0], "before")
-	return rows[0].Key, before != nil && wtobFxText(before["artifact_id"]) == r.doc
 }
 
 // writtenDocument is the document whose question-map revisions the write bumps: the document of its
@@ -2441,50 +2391,14 @@ func wtobFxXid(v any) (uint64, bool) {
 	return xid, err == nil
 }
 
-// deletionMarks takes out a delete's or a restore's artifact_deletions rows, each held to the mark
-// WB-14c states, with the whole table where W's schema lacks it.
-func (r *wtobFxRefusedWrite) deletionMarks() error {
-	rows, present := r.b.Tables["artifact_deletions"]
-	if !present || r.kind != wtobFxRestore && r.kind != wtobFxDelete {
-		return nil
-	}
-	actor := any(nil)
-	for _, e := range r.events {
-		if e["type"] == "artifact.removed" {
-			actor = e["actor"]
-		}
-	}
-	var keys []string
-	for _, row := range rows {
-		if !r.xids[r.xmin("artifact_deletions", row.Key)] {
-			return fmt.Errorf("B's artifact_deletions row is not the write's")
-		}
-		if err := wtobFxDeletionMark(row, r.doc, r.kind == wtobFxRestore, actor, r.b.Window); err != nil {
-			return err
-		}
-		keys = append(keys, row.Key)
-	}
-	take := identifierWToBTakeOut{Entry: "WB-11b", Source: "the document's deletion mark", Side: 1, Table: "artifact_deletions"}
-	if _, wHas := r.c.W.RequestEffects.Tables["artifact_deletions"]; wHas {
-		take.Rows = keys
-	} else {
-		take.WholeTable = true
-	}
-	if take.WholeTable || len(keys) > 0 {
-		r.out.TakeOuts = append(r.out.TakeOuts, take)
-	}
-	return nil
-}
-
 // requestKey takes out the new request_keys row of a keyed write, holding B's answer as its stored
 // status and response, and WB-4a's headers: Vary as WB-4c's one line and the private recipients
 // header beside them where the answer is a 204, which B stores through writeRecipientWriter
 // (api/write_recipients.go:132-135, api/request_keys.go:1764-1773 at B). It also permits the answer's
-// echo of the request's key. List v2 marks a keyed document delete's stored row and answer as a gap:
-// the row stays a difference, while the delete's other effects keep the entry.
+// echo of the request's key.
 func (r *wtobFxRefusedWrite) requestKey() error {
 	key := r.c.Request.IdempotencyKey
-	if key == "" || r.kind == wtobFxDelete {
+	if key == "" {
 		return nil
 	}
 	var rows []r4TableRow
@@ -2521,9 +2435,9 @@ func (r *wtobFxRefusedWrite) requestKey() error {
 // answer's own Content-Type where it has one, and on a 204 WB-4c's merged Vary and the private
 // recipients header, one line holding the recipient snapshot of the positive value contract
 // (api/write_recipients.go:197-198, api/request_keys.go:1772 at B). The only 204 it meets is
-// WB-12b's own removal, since requestKey leaves a delete's row a gap, so the snapshot is the
-// own-removal pattern (wtobOwnRemoval), which never names the removal's unpublished
-// subscription.remove_requested (wtobContractWant). A kept refusal stores no private header.
+// WB-12b's own removal, so the snapshot is the own-removal pattern (wtobOwnRemoval), which never
+// names the removal's unpublished subscription.remove_requested (wtobContractWant). A kept refusal
+// stores no private header.
 func wtobFxStoredHeaders(headers map[string]any, c *identifierWToBCase) error {
 	noContent := c.B.Status == http.StatusNoContent
 	want := map[string][]string{"Idempotency-Key": {c.Request.IdempotencyKey}, "X-Content-Type-Options": {"nosniff"}, "Vary": strings.Split(wtobFxVaryTwoLines, "\x00")}
@@ -3057,179 +2971,24 @@ func wtobFxExpectedStream(left, right any) (any, any, bool, error) {
 	return left, o, false, nil
 }
 
-// wtobFxDocumentOwners is, by table W's delete removes or rewrites rows of, the columns its catalog
-// (store/migrations) names a row's document by: a column holding the document's id, beside a kind
-// column holding its document kind where the table holds rows of other kinds too, but for
-// search_term_queue, whose rows of every kind W deletes by artifact_id (api/artifact_removal.go:505
-// at W); and for the graph store the document's node address, its ref_key (graphstore.ArtifactNode).
-var wtobFxDocumentOwners = map[string]struct {
-	kindColumn, kind, idColumn string
-	byRefKey                   bool
-}{
-	"artifacts":                   {idColumn: "id"},
-	"question_version_revisions":  {idColumn: "artifact_id"},
-	"doc_updates":                 {idColumn: "artifact_id"},
-	"document_block_versions":     {idColumn: "artifact_id"},
-	"document_indexed_versions":   {idColumn: "artifact_id"},
-	"document_search":             {idColumn: "artifact_id"},
-	"reference_excerpt_freshness": {idColumn: "artifact_id"},
-	"artifact_versions":           {idColumn: "artifact_id"},
-	"search_term_queue":           {idColumn: "artifact_id"},
-	"refs_grammar_owed":           {kindColumn: "kind", kind: "scope", idColumn: "id"},
-	"search_items":                {kindColumn: "kind", kind: "document", idColumn: "id"},
-	"graph_nodes":                 {kindColumn: "kind", kind: "artifact", idColumn: "id", byRefKey: true},
-	"graph_tuples":                {kindColumn: "from_kind", kind: "artifact", idColumn: "from_id", byRefKey: true},
-}
-
-// wtobFxOfDocument reports whether image, a row of table, is the document's through the table's own
-// owner columns: its id doc, or for a graph row its ref_key refKey.
-func wtobFxOfDocument(table string, image map[string]any, doc, refKey string) bool {
-	owner, ok := wtobFxDocumentOwners[table]
-	want := doc
-	if owner.byRefKey {
-		want = refKey
-	}
-	return ok && want != "" && (owner.kindColumn == "" || image[owner.kindColumn] == owner.kind) && wtobFxText(image[owner.idColumn]) == want
-}
-
-// wtobFxDeletionMark holds an artifact_deletions row to the mark a delete or a restore writes: on a
-// delete the document, the delete's time inside its window, the acting actor and a count of 1 or
-// one more than the row's (api/artifact_removal.go:219-223 at B); on a restore the time and actor
-// cleared and the count kept (:344).
-func wtobFxDeletionMark(row r4TableRow, doc string, restore bool, actor any, window identifierTimeWindow) error {
-	after, before := wtobFxImage(row, "after"), wtobFxImage(row, "before")
-	op := wtobFxOperation(row)
-	if after == nil || wtobFxText(after["artifact_id"]) != doc {
-		return fmt.Errorf("B's artifact_deletions row does not mark the document")
-	}
-	count, _ := wtobFxInt(after["delete_count"])
-	prior, _ := wtobFxInt(before["delete_count"])
-	if restore {
-		if op != "changed" || after["deleted_at"] != nil || after["deleted_by"] != nil || count != prior {
-			return fmt.Errorf("B's restore did not clear its document's deletion mark and keep its count")
-		}
-		return nil
-	}
-	at, ok := wtobFxTime(after["deleted_at"])
-	switch {
-	case !ok || !window.contains(at):
-		return fmt.Errorf("B's deletion mark's deleted_at is not inside the delete's window")
-	case actor == nil || !jsonEqualExact(after["deleted_by"], actor):
-		return fmt.Errorf("B's deletion mark's deleted_by is not the delete's actor")
-	case op == "added" && count != 1, op == "changed" && (before["deleted_at"] != nil || count != prior+1), op != "added" && op != "changed":
-		return fmt.Errorf("B's deletion mark's delete_count is not 1 or one more than its last")
-	}
-	return nil
-}
-
-// wtobFxDeletedOnW are the tables whose rows of the deleted document W's delete removes.
-var wtobFxDeletedOnW = []string{
-	"artifacts", "doc_updates", "document_block_versions", "document_indexed_versions", "document_search",
-	"reference_excerpt_freshness", "refs_grammar_owed", "search_items", "search_term_queue", "artifact_versions",
-}
-
-// wtobWB14cAnswer takes out what a document delete both builds accept leaves different where B's
-// delete marks the document: on W the document's rows its removal deletes or rewrites
-// (api/artifact_removal.go:118,238 at W), on B the deletion mark it inserts in its own table and the
-// question_document_revisions row the mark's trigger writes (api/artifact_removal.go:114-116,219-223
-// at b91375c6). The mark's deleted_by is the actor of the artifact.removed event the delete appends
-// to its document's owner (wtobFxDocumentEvent), whose issue B's closing artifacts row of the
-// document names. Each build seeds a document of its own, so W's rows are bound to the document W's
-// own request deleted. B's revision row is B's alone only where W's window added no
-// question_document_revisions row of its document; otherwise the two builds' revision folds are
-// compared row for row. A B whose window wrote no mark removed the document as W does
-// (removeArtifact, api/artifact_removal.go:226,343 at afce0e52, a1356b078d), so nothing is taken out
-// and both sides' deleted rows compare row for row.
+// wtobWB14cAnswer holds B to the document removal it serves since a1356b078d: no route of B writes
+// an artifact_deletions row (api/artifact_removal.go:576-579 at da72fb0f) and B refuses every
+// restore (:39-66), so a change of an artifact_deletions row or an artifact.restored event in B's
+// window is an error on any case. A document delete both builds accept removes the untouched
+// document whole on each (removeArtifact, :157-162), so the entry takes nothing out and the two
+// sides' rows compare row for row.
 func wtobWB14cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
-	if !identifierWToBRoute(c, http.MethodDelete, "/api/v1/artifacts/{id}", "/api/v2/artifacts/{id}") || !wtobFxSucceeded(c.W) || !wtobFxSucceeded(c.B) {
+	b := c.B.RequestEffects
+	if b == nil {
 		return nil
 	}
-	w, b, ok := wtobFxObserved(c)
-	doc, _ := wtobFxParam(c.Request, "id")
-	if !ok || doc == "" || len(b.Tables["artifact_deletions"]) == 0 {
-		return nil
+	if rows := b.Tables["artifact_deletions"]; len(rows) > 0 {
+		return fmt.Errorf("WB-14c: B's window changed artifact_deletions row %s, which no route of B writes", rows[0].Key)
 	}
-	var wDoc string
-	if c.W.Sent != nil {
-		wDoc, _ = wtobFxParam(identifierWToBRequest{Pattern: c.W.Sent.Pattern, Path: c.W.Sent.Path}, "id")
-	}
-	refKey := ""
-	for _, row := range w.Tables["artifacts"] {
-		if before := wtobFxImage(row, "before"); wtobFxOperation(row) == "deleted" && wDoc != "" && wtobFxText(before["id"]) == wDoc {
-			refKey = wtobFxText(before["ref_key"])
+	for _, row := range wtobFxAdded(b, "events") {
+		if wtobFxImage(row, "after")["type"] == "artifact.restored" {
+			return fmt.Errorf("WB-14c: B appended artifact.restored event %s, where B refuses every restore", row.Key)
 		}
-	}
-	for _, table := range slices.Sorted(maps.Keys(w.Tables)) {
-		var taken []string
-		for _, row := range w.Tables[table] {
-			op, after, before := wtobFxOperation(row), wtobFxImage(row, "after"), wtobFxImage(row, "before")
-			var of bool
-			switch {
-			case slices.Contains(wtobFxDeletedOnW, table):
-				of = op == "deleted" && wtobFxOfDocument(table, before, wDoc, refKey)
-			case table == "question_version_revisions":
-				of = (op == "deleted" && wtobFxOfDocument(table, before, wDoc, refKey)) || (op == "added" && wtobFxOfDocument(table, after, wDoc, refKey))
-			case table == "graph_nodes":
-				of = op == "changed" && after["state"] == "gone" && wtobFxOfDocument(table, after, wDoc, refKey)
-			case table == "graph_tuples":
-				of = op == "added" && after["kind"] == "state" && after["to_kind"] == "value" && after["to_id"] == "gone" && wtobFxOfDocument(table, after, wDoc, refKey)
-			case table == "search_coverage_counts":
-				items, _ := wtobFxInt(after["items"])
-				was, _ := wtobFxInt(before["items"])
-				of = op == "changed" && after["kind"] == "document_version" && items == was-1
-			}
-			if of {
-				taken = append(taken, row.Key)
-			}
-		}
-		if table == "refs_grammar_owed" && len(taken) != 1 {
-			// The delete forgets the document's one owed scope (refs.ForgetDocument,
-			// refs/documents.go:47-56 at W); any other count stays a difference.
-			continue
-		}
-		if len(taken) > 0 {
-			out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-14c", Source: "a row W's delete removes", Side: 0, Table: table, Rows: taken})
-		}
-	}
-	if rows, present := b.Tables["artifact_deletions"]; present {
-		issue := ""
-		if artifact, err := wtobAfterRow(c, "artifacts", "id", doc); err == nil {
-			issue = wtobFxText(artifact["issue_key"])
-		}
-		var actor any
-		for _, row := range wtobFxAdded(b, "events") {
-			if after := wtobFxImage(row, "after"); after["type"] == "artifact.removed" && wtobFxDocumentEvent(after, doc, issue) {
-				actor = after["actor"]
-			}
-		}
-		var keys []string
-		for _, row := range rows {
-			if err := wtobFxDeletionMark(row, doc, false, actor, b.Window); err != nil {
-				return err
-			}
-			keys = append(keys, row.Key)
-		}
-		take := identifierWToBTakeOut{Entry: "WB-14c", Source: "the document's deletion mark", Side: 1, Table: "artifact_deletions"}
-		if _, wHas := w.Tables["artifact_deletions"]; wHas {
-			take.Rows = keys
-		} else {
-			take.WholeTable = true
-		}
-		if take.WholeTable || len(keys) > 0 {
-			out.TakeOuts = append(out.TakeOuts, take)
-		}
-	}
-	wRevised := slices.ContainsFunc(wtobFxAdded(w, "question_document_revisions"), func(row r4TableRow) bool {
-		return wDoc != "" && wtobFxText(wtobFxImage(row, "after")["artifact_id"]) == wDoc
-	})
-	var revisions []string
-	for _, row := range wtobFxAdded(b, "question_document_revisions") {
-		if !wRevised && wtobFxText(wtobFxImage(row, "after")["artifact_id"]) == doc {
-			revisions = append(revisions, row.Key)
-		}
-	}
-	if len(revisions) > 0 {
-		out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-14c", Source: "the deletion mark's question_document_revisions row", Side: 1, Table: "question_document_revisions", Rows: revisions})
 	}
 	return nil
 }

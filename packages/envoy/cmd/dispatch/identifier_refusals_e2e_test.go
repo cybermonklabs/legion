@@ -1898,7 +1898,7 @@ func TestIdentifierWToBCapturingBuildersReadTheAfterTables(t *testing.T) {
 	}
 	entries := map[string]identifierInventoryEntry{
 		"accept":   {Method: http.MethodPost, Pattern: "/api/v1/comments/{id}/accept", Field: "actor.id", Effects: []string{"comments", "events", "request_keys"}},
-		"restore":  {Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/restores", Field: "?session", Effects: []string{"artifact_deletions", "events:artifact.restored"}},
+		"restore":  {Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/restores", Field: "?session"},
 		"comment":  {Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/comments", Field: "actor.id", Effects: []string{"comments", "events:comment.created", "request_keys"}},
 		"answer":   {Method: http.MethodPost, Pattern: "/api/v1/asks/{id}/answer", Field: "actor.id", Effects: []string{"events:ask.answered"}},
 		"message":  {Method: http.MethodPost, Pattern: "/api/v2/agents/{session_id}/messages", Field: "path:session_id", Effects: []string{"events:message.created"}},

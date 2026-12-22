@@ -377,7 +377,7 @@ func wtobTestTakenCalls(rules identifierWToBRules, side int, log string) ([]int,
 var wtobTestAllAnswerBuilders = []wtobTestBuilder{
 	wtobWB1Answer, wtobWB2Answer, wtobWB3Answer, wtobWB4aAnswer, wtobWB4bAnswer, wtobWB4cAnswer, wtobWB4dAnswer, wtobWB5Answer,
 	wtobWB6aAnswer, wtobWB6bAnswer, wtobWB6cAnswer, wtobWB6dAnswer, wtobWB6fAnswer, wtobWB7Answer, wtobWB8Answer, wtobWB9aAnswer,
-	wtobWB9bAnswer, wtobWB11aAnswer, wtobWB12aAnswer, wtobWB12bAnswer, wtobWB12cAnswer, wtobWB14aAnswer, wtobWB14bAnswer, wtobWB30Answer,
+	wtobWB9bAnswer, wtobWB11aAnswer, wtobWB12aAnswer, wtobWB12bAnswer, wtobWB12cAnswer, wtobWB14aAnswer, wtobWB30Answer,
 	wtobWB31Answer, wtobWB32Answer, wtobWB38Answer,
 }
 
@@ -1961,48 +1961,18 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 		wNoRoute := wtobTestAnswer(0, 404, `{"code":"NOT_FOUND","error":"no route for POST /api/v1/artifacts/d-1/restores","hint":"GET /api/v1 lists every route"}`+"\n",
 			wtobTestHeaders("Link", []string{`</api/v2>; rel="successor-version"`}))
 		link := []string{`</api/v2/artifacts/d-1/restores>; rel="successor-version"`}
-		document := func(id, extra string) string {
-			return `{"approval":` + draftJSON + `,"kind":"doc","name":"Doc","primary":false,"project":"P1",` +
-				`"ref_key":"K-1/doc","session_id":null,"slug":"doc","versions":` + versionsJSON + `,"created_by":{"kind":"user","id":"alice"},` +
-				`"created_at":"2026-12-17T07:00:00Z","id":"` + id + `","issue_key":"K-1"` + extra + `,"write_recipients":` + knownEvent + `}` + "\n"
-		}
-		liveMark := func(tables map[string][]map[string]any) {
-			tables["artifact_deletions"] = []map[string]any{{"artifact_id": "d-1", "deleted_at": nil, "deleted_by": nil}}
-		}
-		restored := func(r wtobTestRequest, body string, lines []string, edits ...func(map[string][]map[string]any)) identifierWToBCase {
-			b := writeEvent(wtobTestAnswer(1, 200, body, wtobTestHeaders("Vary", lines, "Link", link)))
-			return wtobTestAfter(t, wtobTestCase(r, wNoRoute, b, eventWrite), documentTables(documentRow("Doc"), append([]func(map[string][]map[string]any){liveMark}, edits...)...))
-		}
-		roleDocument := func(tables map[string][]map[string]any) { tables["artifacts"][0]["role"] = "spec" }
-		stillDeleted := func(tables map[string][]map[string]any) {
-			tables["artifact_deletions"][0]["deleted_at"], tables["artifact_deletions"][0]["deleted_by"] = "2026-12-17T07:10:00+00:00", map[string]any{"kind": "user", "id": "alice"}
-		}
 		keyed := restore.with(func(r *wtobTestRequest) { r.key, r.replay = "k-r", wtobReplayFresh })
-		personToken := wtobTestUnkeyed(http.MethodPost, "/api/v1/artifacts/{id}/restores", "/api/v1/artifacts/d-1/restores").with(func(r *wtobTestRequest) {
-			r.cred, r.body = credPersonalPerson, `{}`
-		})
-		personTokenNamingAWriter := personToken.with(func(r *wtobTestRequest) { r.body = `{"actor":{"kind":"session","id":"ses-a"}}` })
 		only := agentWrite(http.MethodPost, "/api/v1/artifacts/{id}/restores", "/api/v1/artifacts/d-1/restores", "\r")
 		actorKind := func(lines []string) identifierObservedAnswer {
 			return wtobTestAnswer(1, 400, `{"code":"ACTOR_KIND","error":"`+wtobActorKindText+`"}`+"\n", wtobTestHeaders("Vary", lines, "Link", link))
 		}
 		wtobTestRunAnswers(t, []wtobTestAnswerCase{
-			{"restore", restored(restore, document("d-1", ""), vary), wtobShapeRefusedWrite, wtobWB14aAnswer, wtobTestPasses},
-			{"restore-preferred", restored(restore.with(func(r *wtobTestRequest) { r.prefer = true }), document("d-1", ""), vary), wtobShapeRefusedWrite, wtobWB14aAnswer, wtobTestPasses},
-			{"keyed-restore", restored(keyed, document("d-1", ""), merged), wtobShapeRefusedWrite, wtobWB14aAnswer, wtobTestPasses},
-			{"person-token", restored(personToken, document("d-1", ""), vary), wtobShapeRefusedWrite, wtobWB14aAnswer, wtobTestPasses},
-			{"member-outside-the-set", restored(restore, document("d-1", `,"role":"spec"`), vary), wtobShapeRefusedWrite, wtobWB14aAnswer, wtobTestFails},
-			{"another-document", restored(restore, document("d-2", ""), vary), wtobShapeRefusedWrite, wtobWB14aAnswer, wtobTestFails},
-			{"versions-not-its-rows", restored(restore, strings.Replace(document("d-1", ""), `"size":28`, `"size":27`, 1), vary), wtobShapeRefusedWrite, wtobWB14aAnswer, wtobTestFails},
-			{"approval-not-its-rows", restored(restore, strings.Replace(document("d-1", ""), `"state":"draft"`, `"state":"approved"`, 1), vary), wtobShapeRefusedWrite, wtobWB14aAnswer, wtobTestFails},
-			{"unkeyed-merged-vary", restored(restore, document("d-1", ""), merged), wtobShapeRefusedWrite, wtobWB14aAnswer, wtobTestFails},
-			{"role-document", restored(restore, document("d-1", `,"role":"spec"`), vary, roleDocument), wtobShapeRefusedWrite, wtobWB14aAnswer, wtobTestNoRule},
-			{"person-token-naming-a-writer", restored(personTokenNamingAWriter, document("d-1", ""), vary), wtobShapeRefusedWrite, wtobWB14aAnswer, wtobTestNoRule},
-			{"still-deleted", restored(restore, document("d-1", ""), vary, stillDeleted), wtobShapeRefusedWrite, wtobWB14aAnswer, wtobTestNoRule},
-			{"artifacts-not-in-the-snapshot", restored(restore, document("d-1", ""), vary, without("artifacts")), wtobShapeRefusedWrite, wtobWB14aAnswer, wtobTestRefused},
-			{"versions-not-in-the-snapshot", restored(restore, document("d-1", ""), vary, without("artifact_versions")), wtobShapeRefusedWrite, wtobWB14aAnswer, wtobTestRefused},
 			{"only-form", wtobTestCase(only, wNoRoute, actorKind(vary), identifierWToBFixture{}), wtobShapeRefusedWrite, wtobWB14aAnswer, wtobTestPasses},
 			{"keyed-only-form", wtobTestCase(only.with(func(r *wtobTestRequest) { r.key, r.replay = "k-o", wtobReplayFresh }), wNoRoute, actorKind(merged), identifierWToBFixture{}), wtobShapeGap, wtobWB14aAnswer, wtobTestNoRule},
+		})
+		t.Run("a-restore-b-answers-200", func(t *testing.T) {
+			restored := wtobTestCase(restore, wNoRoute, wtobTestAnswer(1, 200, `{"id":"d-1","slug":"doc","name":"Doc"}`+"\n", wtobTestHeaders("Vary", vary, "Link", link)), identifierWToBFixture{})
+			wtobV3ExpectNamed(t, "B's 200 to a restore", "WB-14a: B answers the restore 200, which WB-14a does not predict", wtobFxAnswers(compareWToB, restored, wtobWB14aAnswer))
 		})
 		t.Run("refused-restore", func(t *testing.T) {
 			// B's restore since a1356b078d (#9655), as the pairing census's r01-post-3 shard recorded
@@ -2093,28 +2063,6 @@ func TestIdentifierWToBListV2Answers(t *testing.T) {
 					}
 				})
 			}
-		})
-	})
-
-	t.Run("WB-14b", func(t *testing.T) {
-		deletion := agentWrite(http.MethodDelete, "/api/v1/artifacts/{id}", "/api/v1/artifacts/d-1", "ses-a")
-		only := agentWrite(http.MethodDelete, "/api/v1/artifacts/{id}", "/api/v1/artifacts/d-1", "\r")
-		deleted := wtobTestAnswer(1, 204, "", wtobTestHeaders("Vary", mergedPrefer))
-		actorKind := func(lines []string) identifierObservedAnswer {
-			return wtobTestAnswer(1, 400, `{"code":"ACTOR_KIND","error":"`+wtobActorKindText+`"}`+"\n", wtobTestHeaders("Vary", lines))
-		}
-		wtobTestRunAnswers(t, []wtobTestAnswerCase{
-			{"delete", wtobTestCase(deletion, scopeRefusal(403), deleted, identifierWToBFixture{}), wtobShapeRefusedWrite, wtobWB14bAnswer, wtobTestPasses},
-			{"keyed-delete", wtobTestCase(deletion.with(func(r *wtobTestRequest) { r.key, r.replay = "k-d", wtobReplayFresh }), scopeRefusal(403), deleted, identifierWToBFixture{}), wtobShapeRefusedWrite, wtobWB14bAnswer, wtobTestNoRule},
-			{"keyed-delete-merged-vary", wtobTestCase(deletion.with(func(r *wtobTestRequest) { r.key, r.replay = "k-d", wtobReplayFresh }), scopeRefusal(403),
-				wtobTestAnswer(1, 204, "", wtobTestHeaders("Vary", merged, "Idempotency-Key", []string{"k-d"})), identifierWToBFixture{}), wtobShapeRefusedWrite, wtobWB14bAnswer, wtobTestNoRule},
-			{"delete-with-a-body", wtobTestCase(deletion, scopeRefusal(403), wtobTestAnswer(1, 204, `{}`, wtobTestHeaders("Vary", mergedPrefer, "Content-Type", nil, "Content-Length", nil)), identifierWToBFixture{}), wtobShapeRefusedWrite, wtobWB14bAnswer, wtobTestFails},
-			{"challenge-on-b", wtobTestCase(deletion, scopeRefusal(403), wtobTestAnswer(1, 204, "", wtobTestHeaders("Vary", mergedPrefer, "Www-Authenticate", []string{wtobTestScopeChallenge})), identifierWToBFixture{}), wtobShapeRefusedWrite, wtobWB14bAnswer, wtobTestFails},
-			{"only-form", wtobTestCase(only, scopeRefusal(403), actorKind(vary), identifierWToBFixture{}), wtobShapeRefusedWrite, wtobWB14bAnswer, wtobTestPasses},
-			{"only-form-preferred", wtobTestCase(only.with(func(r *wtobTestRequest) { r.prefer = true }), scopeRefusal(403), actorKind(vary), identifierWToBFixture{}), wtobShapeRefusedWrite, wtobWB14bAnswer, wtobTestPasses},
-			{"keyed-only-form", wtobTestCase(only.with(func(r *wtobTestRequest) { r.key, r.replay = "k-o", wtobReplayFresh }), scopeRefusal(403), actorKind(merged), identifierWToBFixture{}), wtobShapeGap, wtobWB14bAnswer, wtobTestNoRule},
-			{"preferred-delete", wtobTestCase(deletion.with(func(r *wtobTestRequest) { r.prefer = true }), scopeRefusal(403),
-				wtobTestAnswer(1, 200, `{"value":null,"write_recipients":`+wtobTestKnownEmpty+`}`+"\n", wtobTestHeaders("Vary", mergedPrefer, "Preference-Applied", preferApplied)), identifierWToBFixture{}), wtobShapeGap, wtobWB14bAnswer, wtobTestNoRule},
 		})
 	})
 
