@@ -411,6 +411,11 @@ func assertRewindTrace(t *testing.T, w *simWorld, sid uuid.UUID, targets map[int
 	turnInput := map[int][]int64{}
 	turnTail := map[int][]int64{}
 	calls := map[string]int{}
+	type turnCut struct {
+		seq, to int64
+		turn    int
+	}
+	var cuts []turnCut
 	for _, ev := range evs {
 		switch ev.Kind {
 		case event.KindInput:
@@ -423,10 +428,12 @@ func assertRewindTrace(t *testing.T, w *simWorld, sid uuid.UUID, targets map[int
 			open = b.Turn
 			turnInput[open] = b.InputSeqs
 			turnTail[open] = append(turnTail[open], ev.Seq)
-		case event.KindModelReply, event.KindCancelApplied:
-			if open != 0 {
-				turnTail[open] = append(turnTail[open], ev.Seq)
-			}
+		case event.KindModelReply:
+			b := bodyOf[event.ModelReply](t, ev)
+			turnTail[b.Turn] = append(turnTail[b.Turn], ev.Seq)
+		case event.KindCancelApplied:
+			b := bodyOf[event.CancelApplied](t, ev)
+			turnTail[b.Turn] = append(turnTail[b.Turn], ev.Seq)
 		case event.KindToolPlanned:
 			b := bodyOf[event.ToolPlanned](t, ev)
 			calls[b.CallID] = b.Turn
@@ -453,6 +460,7 @@ func assertRewindTrace(t *testing.T, w *simWorld, sid uuid.UUID, targets map[int
 			}
 			b := bodyOf[event.Checkpoint](t, ev)
 			rw := b.Rewind
+			cuts = append(cuts, turnCut{seq: ev.Seq, to: rw.ToSeq, turn: pending[rw.RequestSeq]})
 			completed[rw.RequestSeq]++
 			if completed[rw.RequestSeq] != 1 {
 				t.Errorf("OneRewindPerRequest: request %d got checkpoint %d and an earlier one", rw.RequestSeq, ev.Seq)
@@ -502,8 +510,29 @@ func assertRewindTrace(t *testing.T, w *simWorld, sid uuid.UUID, targets map[int
 			}
 		}
 	}
-	if actual, want := lineSeqs(t, w, sid, head.HeadSeq), tree[head.HeadSeq]; !slices.Equal(actual, want) {
+	headLine := lineSeqs(t, w, sid, head.HeadSeq)
+	if actual, want := headLine, tree[head.HeadSeq]; !slices.Equal(actual, want) {
 		t.Errorf("LineMatchesTree: at head %d, log %v, tree %v", head.HeadSeq, actual, want)
+	}
+	for i, cut := range cuts {
+		if cut.turn == 0 {
+			continue
+		}
+		lastHead, line := head.HeadSeq, headLine
+		// A later explicit rewind can select an archived event; verify the
+		// current cut through the last head before that new cut takes effect.
+		if i+1 < len(cuts) {
+			lastHead = cuts[i+1].seq - 1
+			line = lineSeqs(t, w, sid, lastHead)
+		}
+		for _, seq := range turnTail[cut.turn] {
+			switch {
+			case seq > cut.seq:
+				t.Errorf("AbandonedTurnOffLine: stopped turn %d wrote event %d after cut %d", cut.turn, seq, cut.seq)
+			case seq > cut.to && slices.Contains(line, seq):
+				t.Errorf("AbandonedTurnOffLine: stopped turn %d event %d is on line at head %d after cut %d", cut.turn, seq, lastHead, cut.seq)
+			}
+		}
 	}
 	for seq := range targets {
 		if completed[seq] != 1 {

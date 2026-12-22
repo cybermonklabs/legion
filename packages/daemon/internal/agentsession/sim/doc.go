@@ -28,6 +28,16 @@
 //
 // Each fake tool appends its token to a journal outside the harness, so a test counts real runs.
 //
+// TestForkSimulation uses a source, an explore fork and a task child. Seeded
+// schedules stop the driver before and after each selected write by role, or
+// pause it past its lease. They check the fixed fork prefix, the line against
+// the history tree, refused tool starts, stopped turns, child closure, input
+// survival, and one checkpoint per rewind request. TestForkReplay maps the P,
+// F and K roles in tests/models/agentsession-fork traces to real sessions,
+// including targeted child-close and child-end-copy traces. Its conversation
+// comparison excludes workspace_set, not inputs; a control checks that
+// dropping an input fails the comparison.
+//
 // # Controls
 //
 // Each patch in controls/ breaks one rule in the harness's own code, and the subtest that must

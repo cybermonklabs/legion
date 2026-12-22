@@ -27,10 +27,12 @@ const forkModel = "agentsessionFork"
 func TestForkReplay(t *testing.T) {
 	db := openDatabase(t, time.Hour)
 	const traces = 90
-	runs := modelreplay.Quint(t).Run(t, modelreplay.RunOptions{
+	q := modelreplay.Quint(t)
+	opts := modelreplay.RunOptions{
 		Main: "tests/models/agentsession-fork/agentsession-fork.qnt", Module: forkModel,
 		Seed: "0x51a7", Traces: traces, Samples: traces, Steps: 32,
-	})
+	}
+	runs := q.Run(t, opts)
 	if len(runs) != traces {
 		t.Fatalf("got %d traces, want %d", len(runs), traces)
 	}
@@ -40,8 +42,31 @@ func TestForkReplay(t *testing.T) {
 			return
 		}
 	}
+	for _, witness := range []struct {
+		name, invariant string
+		samples         int
+	}{
+		{"closeChild", "not(childClosedByRewind)", 1000},
+		{"child-end-copied", `not(P::newestCopies.exists(i => P::sources.get(i) == "child_end"))`, 3000},
+	} {
+		if !t.Run(witness.name, func(t *testing.T) {
+			search := opts
+			search.Traces, search.Samples, search.Invariant = 1, witness.samples, witness.invariant
+			traces := q.Run(t, search)
+			if len(traces) != 1 {
+				t.Fatalf("want one witness trace, got %d", len(traces))
+			}
+			before := covered[witness.name]
+			replayForkTrace(t, db, traces[0], covered)
+			if covered[witness.name] == before {
+				t.Fatalf("targeted trace did not reach %s", witness.name)
+			}
+		}) {
+			return
+		}
+	}
 	t.Logf("Quint actions replayed: %v", covered)
-	for _, action := range []string{"gwInput", "gwRewind", "gwFork", "refuseInput", "acquire", "startTurn", "reply", "sendRun", "executorRun", "applyCancel", "exit", "appendResult", "endTurn", "startChild", "endChild", "writeRewind", "closeChild", "administrativeRequest", "driverCrash", "pause", "cancelled-exit", "projection-control", "gap-refusal"} {
+	for _, action := range []string{"gwInput", "gwRewind", "gwFork", "refuseInput", "acquire", "startTurn", "reply", "sendRun", "executorRun", "applyCancel", "exit", "appendResult", "endTurn", "startChild", "endChild", "writeRewind", "closeChild", "child-end-copied", "administrativeRequest", "driverCrash", "pause", "cancelled-exit", "projection-control", "gap-refusal"} {
 		if covered[action] == 0 {
 			t.Errorf("no replayed trace reached %s", action)
 		}
@@ -86,7 +111,7 @@ type forkReplay struct {
 	*simWorld
 	fork, child uuid.UUID
 	// pSeq maps model P seqs to physical seqs. Tool plans and the task result
-	// are real records but G5 has no slots for them.
+	// are real records but the model has no slots for them.
 	pSeq               []int64
 	hidden             map[int64]bool
 	line               map[int64][]int64
@@ -140,13 +165,22 @@ func replayForkTrace(t *testing.T, db *database, trace modelreplay.Trace, covere
 			t.Fatalf("state %d %s: %v", step.Index, step.Action, err)
 		}
 		if i > 0 {
-			covered[action]++
+			if action != "closeChild" || (!prev.b("childClosed") && next.b("childClosed")) {
+				covered[action]++
+			}
 			// Both model actions have the same exitCall transition.
 			if (action == "exit" || action == "kill") && prev.b("cancelled") {
 				covered["cancelled-exit"]++
 			}
-			if action == "writeRewind" && next.n("newestCoversTo") < prev.n("pHead") {
-				covered["gap-refusal"]++
+			if action == "writeRewind" {
+				if next.n("newestCoversTo") < prev.n("pHead") {
+					covered["gap-refusal"]++
+				}
+				if slices.ContainsFunc(integers(next.value("newestCopies")), func(slot int64) bool {
+					return str(next.at("sources", slot)) == "child_end"
+				}) {
+					covered["child-end-copied"]++
+				}
 			}
 		}
 		prev = next
@@ -477,6 +511,11 @@ func (r *forkReplay) compare(next forkState, skip func(event.Kind) bool) error {
 		}
 		if orig != seq && in.OriginalDeliveryID != bodyOf[event.Input](r.t, p[orig-1]).DeliveryID {
 			return fmt.Errorf("P:%d lost original delivery P:%d", seq, orig)
+		}
+		if wantSource == event.SourceChildEnd {
+			if ref := in.ChildEnd; ref == nil || ref.Child != r.child || ref.ParentSeq != r.pSeq[next.n("childParentSeq")] {
+				return fmt.Errorf("P:%d child-end delivery lost its child or parent sequence: %+v", seq, ref)
+			}
 		}
 		if got, want := listed[p[seq-1].Seq], num(next.at("listed", i)); got != want {
 			return fmt.Errorf("P:%d input appears in %d turn ends or cuts, model %d", seq, got, want)
