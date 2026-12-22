@@ -39,6 +39,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/requests",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/fold",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/exchange",
@@ -58,7 +59,6 @@ go_library(
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/fold",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",

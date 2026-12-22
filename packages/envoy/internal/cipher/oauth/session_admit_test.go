@@ -8,13 +8,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/fold"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/fold"
 )
 
 // The second machine these tests list beside signInMachine, an account of a fleet of its own.

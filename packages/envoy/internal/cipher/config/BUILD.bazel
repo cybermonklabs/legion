@@ -13,6 +13,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/fileerr",
+        "//packages/envoy/fold",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/api",
@@ -34,7 +35,6 @@ go_library(
         "//packages/envoy/internal/cipher/secrets",
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/secretstore/backends",
-        "//packages/envoy/internal/fold",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/redact",
         "//packages/envoy/natscred",

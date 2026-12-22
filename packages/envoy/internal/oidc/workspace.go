@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"regexp"
 
-	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/sjawhar/envoy/fold"
 )
 
 // The reasons WorkspaceLogin refuses a Google sign-in, one per rule, so each caller can word its own

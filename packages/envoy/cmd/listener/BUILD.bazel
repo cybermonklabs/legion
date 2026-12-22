@@ -111,6 +111,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/consumernames",
+        "//packages/envoy/fold",
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/census",
@@ -123,7 +124,6 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dedupe",
         "//packages/envoy/internal/envconf",
-        "//packages/envoy/internal/fold",
         "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvwatch",

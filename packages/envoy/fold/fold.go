@@ -1,4 +1,4 @@
-// Package fold holds the module's one case fold that lowers ASCII letters and nothing else.
+// Package fold defines the shared case fold that lowers ASCII letters and nothing else.
 // strings.ToLower and strings.EqualFold fold Unicode, and Unicode lowers some non-ASCII letters
 // onto ASCII ones — U+212A KELVIN SIGN to k, U+0130 to i with a combining dot — so an address
 // nobody listed would compare equal to one somebody did. A comparison is sound only while both of

@@ -2264,6 +2264,10 @@
       "uncached_seconds": 0.2,
       "uncached_runs": ["50592398535"]
     },
+    "//packages/envoy/fold:fold_test": {
+      "uncached_seconds": 0.1,
+      "uncached_runs": ["50592398535"]
+    },
     "//packages/envoy/githubrate:githubrate_test": {
       "uncached_seconds": 1,
       "uncached_runs": ["50592398535"]
@@ -3465,10 +3469,6 @@
       "uncached_runs": ["50592398535"]
     },
     "//packages/envoy/internal/fileowner:fileowner_test": {
-      "uncached_seconds": 0.1,
-      "uncached_runs": ["50592398535"]
-    },
-    "//packages/envoy/internal/fold:fold_test": {
       "uncached_seconds": 0.1,
       "uncached_runs": ["50592398535"]
     },

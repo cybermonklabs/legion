@@ -34,9 +34,9 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/fold"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/fileowner"
-	"github.com/sjawhar/envoy/internal/fold"
 )
 
 // The slots of an airlock name, spelled as the broker's answer spells them

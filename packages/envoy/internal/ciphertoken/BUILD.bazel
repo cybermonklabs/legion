@@ -19,9 +19,9 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/fileerr",
+        "//packages/envoy/fold",
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/fold",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",

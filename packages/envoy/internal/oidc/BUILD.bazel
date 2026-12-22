@@ -19,8 +19,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/oidc",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/fold",
         "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/fold",
         "//packages/envoy/internal/oauthrefusal",
         "//packages/envoy/internal/redact",
         "//packages/envoy/natsurl",

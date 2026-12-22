@@ -10,7 +10,7 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/proxyrules",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/fold"],
+    deps = ["//packages/envoy/fold"],
 )
 
 go_test(
@@ -23,7 +23,7 @@ go_test(
     check = "//packages/envoy/scripts:database_skips_check",
     data = glob(["testdata/**"]),
     embed = [":proxyrules"],
-    deps = ["//packages/envoy/internal/fold"],
+    deps = ["//packages/envoy/fold"],
 )
 
 # The airlock model's comparison rows over the Lean model's binary, which AIRLOCK_MODEL names;

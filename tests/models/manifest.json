@@ -49,8 +49,8 @@
       "owner": "INFRA-6551",
       "dir": "packages/envoy/internal/cipher/proxyrules/lean",
       "code": [
-        "packages/envoy/internal/cipher/proxyrules/airlock.go",
-        "packages/envoy/internal/fold"
+        "packages/envoy/fold",
+        "packages/envoy/internal/cipher/proxyrules/airlock.go"
       ],
       "lean": {
         "exe": "airlock-model",

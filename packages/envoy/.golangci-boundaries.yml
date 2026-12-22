@@ -90,7 +90,6 @@ linters:
             - github.com/sjawhar/envoy/internal/pglisten$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/pgmigrate$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/redact$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
-            - github.com/sjawhar/envoy/internal/fold$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/oidc$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/principal$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/redirects$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol

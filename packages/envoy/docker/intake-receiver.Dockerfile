@@ -32,7 +32,7 @@ COPY packages/envoy/internal/ctxlock/*.go ./internal/ctxlock/
 COPY packages/envoy/internal/dpopproof/*.go ./internal/dpopproof/
 COPY packages/envoy/internal/googleidentity/*.go ./internal/googleidentity/
 COPY packages/envoy/internal/oauthrefusal/*.go ./internal/oauthrefusal/
-COPY packages/envoy/internal/fold/*.go ./internal/fold/
+COPY packages/envoy/fold/*.go ./fold/
 COPY packages/envoy/internal/cipher/githubname/*.go ./internal/cipher/githubname/
 COPY packages/envoy/internal/cipher/proof/*.go ./internal/cipher/proof/
 COPY packages/envoy/internal/cipher/record/*.go ./internal/cipher/record/

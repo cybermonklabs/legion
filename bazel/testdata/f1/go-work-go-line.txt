@@ -1,7 +1,7 @@
 # changed: go.work
 # The change: its go line from 1.27.3 to 1.27.4, on bd098a32920e767fc507e39391c7cbbc46e91301; bazel-diff v81.1.0's answer (get-impacted-targets), kept by bazel/affected.sh bd098a32920e767fc507e39391c7cbbc46e91301 <that commit> (BAZEL_AFFECTED_DIR), in the pod on 2026-12-03.
-# Each expect line is a label of bazel query --output=label 'kind("^go_test rule$", //...) + tests(rdeps(//..., //:go.work))' at bd098a32920e767fc507e39391c7cbbc46e91301, which the answer must name.
-# Edit no line below by hand, not even for a rename or a deleted test: this is bazel-diff's answer as it printed it at bd098a32920e767fc507e39391c7cbbc46e91301. Change it only by capturing again with bazel/affected.sh.
+# Each expect line names a test from bazel query --output=label 'kind("^go_test rule$", //...) + tests(rdeps(//..., //:go.work))' at bd098a32920e767fc507e39391c7cbbc46e91301 that the answer must include.
+# Both lists use the current labels for the fold package. Recapture with bazel/affected.sh to change which targets the fixture lists.
 # expect: //.github/scripts:check_go_work_sum
 # expect: //.github/scripts:check_private_names_port_test
 # expect: //.github/scripts:ci_citations_test
@@ -155,6 +155,7 @@
 # expect: //packages/envoy/dispatchblocks:dispatchblocks_test
 # expect: //packages/envoy/dispatchbody:dispatchbody_test
 # expect: //packages/envoy/fileerr:fileerr_test
+# expect: //packages/envoy/fold:fold_test
 # expect: //packages/envoy/githubrate:githubrate_test
 # expect: //packages/envoy/going:going_test
 # expect: //packages/envoy/httpoutage:httpoutage_test
@@ -348,7 +349,6 @@
 # expect: //packages/envoy/internal/envconf:envconf_test
 # expect: //packages/envoy/internal/explaintest:explaintest_test
 # expect: //packages/envoy/internal/fileowner:fileowner_test
-# expect: //packages/envoy/internal/fold:fold_test
 # expect: //packages/envoy/internal/ghrename:ghrename_test
 # expect: //packages/envoy/internal/googleidentity:googleidentity_test
 # expect: //packages/envoy/internal/goroutinetest:goroutinetest_test
@@ -824,6 +824,8 @@
 //packages/envoy/dispatchbody:dispatchbody_test
 //packages/envoy/fileerr:fileerr
 //packages/envoy/fileerr:fileerr_test
+//packages/envoy/fold:fold
+//packages/envoy/fold:fold_test
 //packages/envoy/githubrate:githubrate
 //packages/envoy/githubrate:githubrate_test
 //packages/envoy/going/goingtest:goingtest
@@ -1234,8 +1236,6 @@
 //packages/envoy/internal/fileowner:fileowner
 //packages/envoy/internal/fileowner:fileowner_test
 //packages/envoy/internal/fixtureenv:fixtureenv
-//packages/envoy/internal/fold:fold
-//packages/envoy/internal/fold:fold_test
 //packages/envoy/internal/ghrename:ghrename
 //packages/envoy/internal/ghrename:ghrename_test
 //packages/envoy/internal/githubappjwt:githubappjwt

@@ -34,6 +34,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/fold",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/hold",
@@ -49,7 +50,6 @@ go_library(
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/dpopproof",
-        "//packages/envoy/internal/fold",
         "//packages/envoy/internal/metrics",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2//aws/signer/v4:signer",

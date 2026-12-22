@@ -10,10 +10,10 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/model",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/fold",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/text",
-        "//packages/envoy/internal/fold",
     ],
 )
 

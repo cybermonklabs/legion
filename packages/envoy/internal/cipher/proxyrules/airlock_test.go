@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/sjawhar/envoy/fold"
 )
 
 // validRules sets every field of a kind, leaves every optional field out of the second kind,

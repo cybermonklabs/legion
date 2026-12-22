@@ -24,6 +24,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/fileerr",
+        "//packages/envoy/fold",
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
@@ -67,7 +68,6 @@ go_library(
         "//packages/envoy/internal/cipher/wake",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/fold",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",

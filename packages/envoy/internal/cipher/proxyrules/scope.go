@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/sjawhar/envoy/fold"
 )
 
 // CanonicalScope is the complete kind scope in a stable order, without changing k.

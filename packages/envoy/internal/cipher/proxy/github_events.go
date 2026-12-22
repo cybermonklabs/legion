@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/fold"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/fold"
 )
 
 // githubEventSubscriptionsPath is the Event Streams collection on GitHub's API host.
