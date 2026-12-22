@@ -9,10 +9,12 @@ import (
 	"syscall"
 )
 
+const usage = "usage: event-jobs code-survival|git-facts"
+
 func main() {
 	args := os.Args[1:]
 	if len(args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: event-jobs code-survival")
+		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
 	}
 
@@ -22,8 +24,10 @@ func main() {
 	switch args[0] {
 	case "code-survival":
 		err = runCodeSurvival(ctx)
+	case "git-facts":
+		err = runGitFacts(ctx)
 	default:
-		fmt.Fprintln(os.Stderr, "usage: event-jobs code-survival")
+		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
 	}
 	if err != nil {
