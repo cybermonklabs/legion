@@ -129,6 +129,47 @@ func (projectionStore) Runs(context.Context, pgx.Tx, []string) ([]record.Run, er
 	return nil, nil
 }
 
+// CurrentPlanVersions, PlansInForceOf, AssignmentsFor, TreeIssuesOf and CurrentTaskPullRequestRows are the
+// reads of the children judgements of the line's facts (record.ReadLineFacts): these fixtures give
+// no plan version, so every parent runs the default plan and its open children are its inputs.
+func (projectionStore) CurrentPlanVersions(context.Context, pgx.Tx, []string) (map[string]record.PlanVersion, error) {
+	return nil, nil
+}
+
+func (projectionStore) PlansInForceOf(context.Context, pgx.Tx, []string) (map[string][]record.PlanVersion, error) {
+	return nil, nil
+}
+
+func (s projectionStore) AssignmentsFor(_ context.Context, _ pgx.Tx, issues []string) (map[string][]record.Assignment, error) {
+	answers := make(map[string][]record.Assignment, len(issues))
+	for _, key := range issues {
+		if rows, held := s.assignments[key]; held {
+			answers[key] = rows
+		}
+	}
+	return answers, nil
+}
+
+func (s projectionStore) TreeIssuesOf(_ context.Context, _ pgx.Tx, trees []string) (map[string][]record.Issue, error) {
+	members := make(map[string][]record.Issue, len(trees))
+	for _, issue := range s.issues {
+		if slices.Contains(trees, issue.Tree) {
+			members[issue.Tree] = append(members[issue.Tree], issue)
+		}
+	}
+	return members, nil
+}
+
+func (s projectionStore) CurrentTaskPullRequestRows(_ context.Context, _ pgx.Tx, tasks map[string]string) (map[string]*record.PullRequest, error) {
+	pulls := make(map[string]*record.PullRequest, len(tasks))
+	for key := range tasks {
+		if pr := s.pullRequests[key]; pr != nil {
+			pulls[key] = pr
+		}
+	}
+	return pulls, nil
+}
+
 func (s projectionStore) Issues(context.Context, pgx.Tx) ([]record.Issue, error) {
 	return s.issues, nil
 }
@@ -285,7 +326,7 @@ func (s projectionStore) AncestorsOf(_ context.Context, _ pgx.Tx, project string
 
 // GatesRestingOn is every gate this store holds that rests on one of ancestors
 // (record.DesignGate.RestsOnIssue), in issue and then step order, as the real store reads them:
-// the read of the roots that rest on a parent held before its retro (record.RestingRootsOn).
+// the read of the steps of other roots that wait on an ancestor's request (workflow's PendingOn).
 func (s projectionStore) GatesRestingOn(_ context.Context, _ pgx.Tx, ancestors ...string) ([]record.DesignGate, error) {
 	var resting []record.DesignGate
 	for _, issue := range slices.Sorted(maps.Keys(s.gates)) {
@@ -424,6 +465,92 @@ func TestProjectShowsOperatorSpawnedClaimsWithoutRecordIssue(t *testing.T) {
 	// state-operator-claim fixture.
 	if view.Phase != api.Unrecorded || view.Status != string(api.Unrecorded) {
 		t.Fatalf("operator-spawned issue = phase %q status %q, want both %q", view.Phase, view.Status, api.Unrecorded)
+	}
+}
+
+func TestProjectListsEveryClaimOfARole(t *testing.T) {
+	const issue = "LEGION-209"
+	for _, multiple := range []bool{false, true} {
+		name := "one claim"
+		if multiple {
+			name = "two claims"
+		}
+		t.Run(name, func(t *testing.T) {
+			claims := []supervise.Claim{
+				{Token: "legion-legion-legion-209-implementer", Issue: issue, Role: claim.RoleImplementer, State: supervise.StateReady, Session: "first"},
+			}
+			if multiple {
+				claims = append(claims, supervise.Claim{
+					Token: "legion-legion-legion-209-implementer-2", Issue: issue, Role: claim.RoleImplementer,
+					State: supervise.StateWorking, Session: "second",
+				})
+			}
+			state, err := Project(context.Background(), Inputs{Store: projectionStore{}, Project: "LEGION", Claims: claims, Now: projectedAt})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := json.Marshal(state.Issues[issue])
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wire struct {
+				Claims map[string]struct {
+					Role  string `json:"role"`
+					Claim struct {
+						Session string `json:"session"`
+					} `json:"claim"`
+				} `json:"claims"`
+			}
+			if err := json.Unmarshal(body, &wire); err != nil {
+				t.Fatal(err)
+			}
+			if len(wire.Claims) != len(claims) {
+				t.Fatalf("claims = %s, want all %d claims", body, len(claims))
+			}
+			for _, c := range claims {
+				got := wire.Claims[string(c.Token)]
+				if got.Role != string(c.Role) || got.Claim.Session != c.Session {
+					t.Errorf("claim %s = %+v, want role %s and session %s", c.Token, got, c.Role, c.Session)
+				}
+			}
+		})
+	}
+}
+
+func TestOnlyFullStateProjectsClaimsByToken(t *testing.T) {
+	const issue = "LEGION-209"
+	const other = "LEGION-210"
+	claims := []supervise.Claim{
+		{Token: "legion-legion-legion-209-implementer", Issue: issue, Role: claim.RoleImplementer, State: supervise.StateReady, Session: "first"},
+		{Token: "legion-legion-legion-209-implementer-2", Issue: issue, Role: claim.RoleImplementer, State: supervise.StateWorking, Session: "second"},
+		{Token: "legion-legion-legion-210-implementer", Issue: other, Role: claim.RoleImplementer, State: supervise.StateReady, Session: "other"},
+	}
+	store := projectionStore{issues: []record.Issue{treeRoot(issue, "in_progress", phase.Implementing)}}
+	observed, err := Observe(t.Context(), ObservedInputs{Store: store, Project: "LEGION", Claims: claims, Now: projectedAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, ok := observed.Issues[issue]
+	if !ok || view.Workers[claim.RoleImplementer].Claim.Session == "" {
+		t.Fatalf("observed state of %s has no implementer: %+v", issue, view.Workers)
+	}
+	if view.Claims != nil {
+		t.Errorf("observed state built claims by token: %+v", view.Claims)
+	}
+
+	full, err := Project(t.Context(), Inputs{Store: store, Project: "LEGION", Issue: issue, Claims: claims, Now: projectedAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, ok = full.Issues[issue]
+	if !ok || len(full.Issues) != 1 || len(view.Claims) != 2 {
+		t.Fatalf("state scoped to %s has %d issues and %d claims for it, want 1 issue and 2 claims", issue, len(full.Issues), len(view.Claims))
+	}
+	for _, c := range claims[:2] {
+		got := view.Claims[c.Token]
+		if got.Role != c.Role || got.Claim.Session != c.Session || got.Claim.State != string(c.State) {
+			t.Errorf("claim %s = %+v, want role %s, session %s and state %s", c.Token, got, c.Role, c.Session, c.State)
+		}
 	}
 }
 

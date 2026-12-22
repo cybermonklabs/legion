@@ -103,7 +103,7 @@ func TestTheBackfillCompletesEachRowThatHoldsACompletion(t *testing.T) {
 // tester's, 1970-01-01T00:00:00.001Z.
 func TestTheBackfillsWayBackFindsARowTheCoreWroteAgain(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	raised := epoch.Add(-time.Hour + 123*time.Millisecond + 456*time.Microsecond)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
@@ -190,7 +190,7 @@ func TestTheBackfillKeepsTheReportAMoveCarries(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newRig(t, phase.Reviewing, nil)
+			r := newRig(t, phase.Reviewing)
 			var logged bytes.Buffer
 			r.log = slog.New(slog.NewTextHandler(&logged, nil))
 			r.completed(record.PhaseRow{Role: claim.RoleTester, Claim: "legion-legion-legion-208-tester", StepPlace: 3, HandoffCommit: "c3",

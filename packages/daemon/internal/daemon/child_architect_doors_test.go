@@ -368,30 +368,25 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			rig.written("release", dispatch.Issue{Key: doorChild, Status: "todo", Title: doorChild, Parent: new(parent), Rank: "V",
 				ResolvedRepo: "acme/widgets", LastSeq: 2}, smoke)
 			rig.drain()
-			if told := rig.noticesTo(parent); tc.released && len(told) != 0 {
-				t.Fatalf("the released architect of %s was published %+v before its pod came back, want nothing", parent, told)
+			if tc.released {
+				if told := rig.noticesTo(parent); len(told) != 0 {
+					t.Fatalf("the released architect of %s was published %+v on the first attempt, want a wake without a publish", parent, told)
+				}
+				token := held.Claim().Token
+				if !slices.ContainsFunc(rig.rt.Calls(), func(call fake.Call) bool {
+					return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token
+				}) {
+					t.Fatalf("the child's start notice did not wake the released architect of %s", parent)
+				}
 			}
-			// The backoff of each notice that woke the parent's pod runs out: the parent's own
-			// awaiting-children notice, and the child's start behind it.
-			if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where kind = 'notice' and issue in ($1, $2)`, doorChild, parent); err != nil {
-				t.Fatalf("bring the notices of %s and %s due: %v", doorChild, parent, err)
+			if _, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where kind = 'notice' and issue = $1`, doorChild); err != nil {
+				t.Fatalf("bring the notice of %s due: %v", doorChild, err)
 			}
 			rig.wantChildsArchitectToldItsIssues([]string{doorChild})
 
 			want := workflow.ChildStartedNotice(doorChild, doorRoot, phase.Planning, nil)
-			var started, waiting []record.Notice
-			for _, notice := range rig.noticesTo(tc.above) {
-				if notice.Kind == want.Kind {
-					started = append(started, notice)
-				} else {
-					waiting = append(waiting, notice)
-				}
-			}
-			if len(started) != 1 || !reflect.DeepEqual(started[0], want) {
-				t.Fatalf("the architect of %s was published %+v of the child-status kind, want the one notice %+v of %s's start", tc.above, started, want, doorChild)
-			}
-			if len(waiting) != 1 || waiting[0].Kind != workflow.AwaitingChildrenNoticeKind {
-				t.Fatalf("the architect of %s was published %+v beside the child's start, want the one awaiting-children notice of %s", tc.above, waiting, parent)
+			if told := rig.noticesTo(tc.above); len(told) != 1 || !reflect.DeepEqual(told[0], want) {
+				t.Fatalf("the architect of %s was published %+v, want only the notice %+v of %s's start", tc.above, told, want, doorChild)
 			}
 			for _, notice := range rig.noticesTo(doorChild)[1:] {
 				if notice.Kind == "child-status" || notice.Phase == phase.Admitted {

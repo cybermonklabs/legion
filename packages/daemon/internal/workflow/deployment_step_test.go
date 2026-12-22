@@ -470,27 +470,26 @@ func TestTwoDeploymentStepsAreTwoPlaces(t *testing.T) {
 }
 
 // Several earlier custom steps share phase.Step, so the refusal must name their places and the
-// worker that can choose one with returnTo.
+// worker that can choose one with returnTo. An issue held for its worker's failed claim, which an
+// earlier release left, is not a case here: store migration 20261222065143_obsolete_holds releases
+// that hold at the upgrade (TestHeldEntryRecoveryThroughMigration), and no writer of this release
+// holds an issue that way.
 func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 	t.Parallel()
 	const refusal = "task a of LEGION-208 has more than one earlier step that runs as step; the two nearest are %s and %s, so a move back to " +
 		"step does not say which one the task returns to; this move changed nothing. A move back from accepting names the place with " +
 		"request_backward_move and returnTo, sent by %s."
-	const noRow = "a backward move reaches an earlier step of the task, at an earlier phase or at step, and no backward row of held serves step; " +
-		"the architect's move of LEGION-208 changed nothing"
 	const reason = "the check missed a case"
 	twoEarlier := []string{"implementer", "checker", "linter", "acceptance:owner"}
 	for _, tc := range []struct {
 		name     string
 		words    []string
-		held     bool
 		returnTo record.TaskPlace
 		refused  string
 	}{
 		{name: "two earlier steps", words: twoEarlier, refused: fmt.Sprintf(refusal, "2 (checker)", "3 (linter)", "the architect")},
 		{name: "three earlier steps, the two nearest named", words: []string{"implementer", "checker", "critic", "linter", "acceptance:owner"},
 			refused: fmt.Sprintf(refusal, "3 (critic)", "4 (linter)", "the architect")},
-		{name: "a held issue", words: twoEarlier, held: true, refused: noRow},
 		{name: "one earlier step", words: []string{"implementer", "checker", "acceptance:owner"}, returnTo: stepPlace(2)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -498,9 +497,6 @@ func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 			engine := deploymentEngine()
 			root := stepRoot(t, pool, phase.Accepting)
 			seedStepsAt(t, pool, root.Key, root.Generation, len(tc.words), map[string]string{"checker": "testing", "critic": "review", "linter": "testing"}, tc.words...)
-			if tc.held {
-				holdFrom(t, pool, root.Key, phase.Accepting)
-			}
 
 			issue := issueOf(t, pool, engine, root.Key)
 
@@ -814,9 +810,7 @@ func assertRefusedStartHandedBack(t *testing.T, pool *pgxpool.Pool, engine *Engi
 		t.Fatalf("the checker's starts of %s = %+v, want one, of step 2 of task a, on the refused start's obligation %+v at generation %d",
 			key, starts, refused, generation)
 	}
-	if task := taskOf(t, pool, engine, key); task.State != record.TaskRunning || task.Place != stepPlace(2) {
-		t.Fatalf("task a = %s at %+v, want it running at step 2", task.State, task.Place)
-	}
+	assertTask(t, tasksOf(t, pool, engine, key), "a", record.TaskRunning, stepPlace(2))
 	if errors := startErrorsOf(t, pool, key); len(errors) != 0 {
 		t.Fatalf("the start errors of %s after the checker started = %q, want none: the refusal no longer holds", key, errors)
 	}
@@ -851,6 +845,48 @@ func TestARefusedStartOfALostRoleStartsOnceABootDefinesTheRoleAgain(t *testing.T
 			root.Key); len(runs) != 1 {
 			t.Fatalf("the runs of step 2 after restart %d = %v, want the one the checker's start opened", boot, runs)
 		}
+	}
+}
+
+func TestBootLeavesARefusedStartOwedWhileThePlanHasTwoSinks(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := deploymentEngine()
+	held, refused := refusedCheckerAtStep2(t, pool)
+	control, controlRefused := refusedCheckerOn(t, pool, otherStepRoot(t, pool, "LEGION-210", 43, phase.Implementing), "impl-2")
+	seedSecondSink(t, pool, held.Key, held.Generation)
+
+	rebooted(t, pool)
+	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
+
+	assertRefusedStartHandedBack(t, pool, engine, control.Key, controlRefused, control.Generation)
+	heldForSinks(t, pool, engine, held.Key, "after boot", "")
+	if starts := roleStartsOf(t, pool, held.Key, "checker"); len(starts) != 0 {
+		t.Errorf("boot queued %d checker starts for the held issue, want none", len(starts))
+	}
+	if runs := openRunsNow(t, pool, held.Key); len(runs) != 0 {
+		t.Errorf("boot left %d open runs for the held issue, want none", len(runs))
+	}
+	if errors := startErrorsOf(t, pool, held.Key); !slices.Equal(errors, []string{checkerRefused}) {
+		t.Errorf("the held issue's start errors after boot = %q, want the original refusal on obligation %+v", errors, refused)
+	}
+	if t.Failed() {
+		return
+	}
+
+	// z gains its own tester with its need for a: the workflow refuses a version that changes a task
+	// no step attests (plan.UnattestedSince), and z waits for a, so its tester starts no agent here.
+	version := laterVersion(t, held.Key, held.Generation, 3,
+		givenTask(t, "Build the widget.", "implementer", "checker"),
+		keyed(t, "z", "Do z.", []string{"implementer", "tester"}, "a"))
+	mustTake(t, "the version that records z's need for a", applyFacts(t, pool, engine)("version-3", version))
+
+	if issue := issueOf(t, pool, engine, held.Key); record.HeldFor(issue, record.HoldPlanSinks) {
+		t.Fatalf("the version left %s held for its plan's sinks", held.Key)
+	}
+	assertRefusedStartHandedBack(t, pool, engine, held.Key, refused, held.Generation)
+	if runs := openRunsNow(t, pool, held.Key); len(runs) != 1 || runs[0].Ref.Place() != stepPlace(2).StepPlace("a") {
+		t.Fatalf("open runs after the version = %+v, want just task a's checker run at step 2", runs)
 	}
 }
 
@@ -1121,7 +1157,7 @@ func TestABootStopsATaskAFailedClaimHoldsAtAStepWhoseRoleTheDeploymentLost(t *te
 	pool := migratedPool(t)
 	engine := lostChecker()
 	root := checkerAtStep2(t, pool)
-	heldByFailure(t, pool, deploymentEngine(), root.Key, deploymentChecker, "")
+	heldByFailure(t, pool, deploymentEngine(), root.Key, deploymentChecker)
 	assertHeld(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2), "")
 
 	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
@@ -1474,23 +1510,32 @@ func TestALateCompletionBeforeADeploymentStepIsTakenAndMovesNothing(t *testing.T
 	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(3))
 }
 
-// An architect's retry of a stored checker hold (heldByFailure) restarts the checker and puts
-// the issue back at step. The operator's retry of a running checker resends its entry 1. A retry
-// of a role that works no step of the issue is refused. A person's todo on a root whose stopped
-// task starts with the critic restarts the critic at step 1.
+// The operator's retry at a deployment-defined step keeps its numbered entry when one exists.
+// An unentered running step opens its first entry, and a role that works no step is refused.
+// A deployment role at the first step of an admitted task still waits for its gate.
 func TestARetryOfADeploymentStepRestartsItsRole(t *testing.T) {
 	t.Parallel()
-	t.Run("the retry of a hold from step", func(t *testing.T) {
+	t.Run("the operator's retry of an unentered step", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := deploymentEngine()
 		root := checkerAtStep2(t, pool)
-		heldByFailure(t, pool, engine, root.Key, "checker", "")
+		token := wakeTokenOf(t, root.Key, "checker")
+		assertNothingStarted(t, pool, root.Key, "a", stepPlace(2))
 
-		applyRefusingNothing(t, pool, engine, intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "try again"})
-
+		// The general fixture helper opens uncounted runs before applying a fact. Use the
+		// same intake transaction without that boot pass to let this retry enter the step.
+		result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "retry-unentered",
+			intake.RestartPhase{Issue: root.Key, Role: "checker", Claim: token}, engine, admissionStub{})
+		if err != nil || result.Refusal != nil {
+			t.Fatalf("the checker retry = %+v, %v, want it taken", result.Refusal, err)
+		}
 		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
-		if starts := roleStartsOf(t, pool, root.Key, "checker"); len(starts) != 1 || starts[0].Phase != phase.Step {
-			t.Fatalf("the checker's starts after the retry = %+v, want one, of step", starts)
+		if starts := roleStartsOf(t, pool, root.Key, "checker"); len(starts) != 1 || starts[0].Phase != phase.Step ||
+			starts[0].Entry != 1 || starts[0].ResendEntry || startClaim(t, root.Key, starts[0]) != token {
+			t.Fatalf("the checker's starts after its retry = %+v, want the first entry of step for %s", starts, token)
+		}
+		if got := countedStarts(t, pool, root.Key, "a", stepPlace(2)); got != "1 open of 1 runs" {
+			t.Fatalf("the retry left %s at step 2, want one open run", got)
 		}
 	})
 
@@ -1498,35 +1543,42 @@ func TestARetryOfADeploymentStepRestartsItsRole(t *testing.T) {
 		pool := migratedPool(t)
 		engine := deploymentEngine()
 		root := checkerAtStep2(t, pool)
-		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2}, wakeTokenOf(t, root.Key, "checker"),
+		token := wakeTokenOf(t, root.Key, "checker")
+		seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2}, token,
 			record.RunEntry{Entry: 1}, stepClock, true)
 
-		applyRefusingNothing(t, pool, engine, intake.RestartPhase{Issue: root.Key, Role: "checker"})
-		if starts := roleStartsOf(t, pool, root.Key, "checker"); len(starts) != 1 || starts[0].Entry != 1 || !starts[0].ResendEntry {
+		applyRefusingNothing(t, pool, engine, intake.RestartPhase{Issue: root.Key, Role: "checker", Claim: token})
+		if starts := roleStartsOf(t, pool, root.Key, "checker"); len(starts) != 1 || starts[0].Entry != 1 ||
+			!starts[0].ResendEntry || startClaim(t, root.Key, starts[0]) != token {
 			t.Fatalf("the checker's starts after its retry = %+v, want entry 1 re-sent", starts)
 		}
-		result := applyFacts(t, pool, engine)("restart-linter", intake.RestartPhase{Issue: root.Key, Role: "linter"})
+		result := applyFacts(t, pool, engine)("restart-linter",
+			intake.RestartPhase{Issue: root.Key, Role: "linter", Claim: wakeTokenOf(t, root.Key, "linter")})
 		if result.Refusal == nil || result.Refusal.Code != "PHASE_NOT_RESTARTED" {
 			t.Fatalf("the restart of the linter = %+v, want PHASE_NOT_RESTARTED", result.Refusal)
 		}
 	})
 
-	t.Run("a todo on a task stopped at its critic's first step", func(t *testing.T) {
+	t.Run("the critic's first step still needs its gate", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := deploymentEngine()
-		root := stepRoot(t, pool, phase.Step)
-		seedStepsAt(t, pool, root.Key, root.Generation, 1, map[string]string{"critic": "review"}, "critic", "implementer")
-		if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")); result.Refusal != nil {
-			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
+		root := stepRoot(t, pool, phase.Admitted)
+		seedStepsPlan(t, pool, root.Key, root.Generation, "critic", "implementer")
+		execSQL(t, pool, "update plan_steps set type = 'review' where issue = $1 and generation = $2 and task = 'a' and position = 1",
+			root.Key, root.Generation)
+		token := wakeTokenOf(t, root.Key, "critic")
+		result := applyFacts(t, pool, engine)("retry-before-gate", intake.RestartPhase{Issue: root.Key, Role: "critic", Claim: token})
+		if result.Refusal == nil || result.Refusal.Code != "PHASE_NOT_RESTARTED" {
+			t.Fatalf("the critic's retry before the gate opened = %+v, want PHASE_NOT_RESTARTED", result.Refusal)
 		}
+		assertNothingStarted(t, pool, root.Key, "a", stepPlace(1))
 
-		if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {
-			t.Fatalf("the todo was refused: %+v", result.Refusal)
-		}
+		firstStep(t, pool, engine, root.Key)
 
 		assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(1))
-		if starts := roleStartsOf(t, pool, root.Key, "critic"); len(starts) != 1 {
-			t.Fatalf("the critic's starts after the todo = %+v, want one", starts)
+		if starts := roleStartsOf(t, pool, root.Key, "critic"); len(starts) != 1 || starts[0].Entry != 1 ||
+			starts[0].ResendEntry || startClaim(t, root.Key, starts[0]) != token {
+			t.Fatalf("the critic's starts after the gate opened = %+v, want its first entry for %s", starts, token)
 		}
 	})
 }

@@ -239,11 +239,10 @@ type Issue struct {
 	// generation's first phase carry it (Readmitted, SuperviseRequest.Readmission), and they reset
 	// the hour of each claim's failed launches once. Both are the issue's
 	// own record, written whole by PutStanding from the copy as most fields are; a generation a next
-	// change raises later leaves them behind, which Readmitted reads as no re-admission. Moving
-	// a member to another tree does not by itself change its generation. A person's move back to
-	// todo that opens no generation, the release of a held
-	// root (workflow's releaseHeldRoot), writes neither: its starts are written with the move, and
-	// carry its re-admission themselves.
+	// change or an adoption raises later leaves them behind, which Readmitted reads as no
+	// re-admission. A person's move back to todo that opens no generation, the restart of a root
+	// held for its stopped task (workflow's releaseStoppedRoot), writes neither: its starts are
+	// written with the move, and carry its re-admission themselves.
 	ReadmittedGeneration uint64
 	ReadmittedSeq        int64
 	// Merge is the issue's newest merge, its merge snapshot: the pull request that merged, its final
@@ -301,15 +300,6 @@ type Issue struct {
 	// record, and the backfill of the migration that added its columns (20261206031656). PutStanding's
 	// update of a recorded issue leaves it, so a copy read before a write of it never writes it back.
 	NextChangeStart Merge
-	// BranchStartedGeneration is the newest generation of the issue whose start of the working
-	// copy at the issue's branch has run (StartAt, runtime's StartAtBranch), 0 for none. Every
-	// start of a phase worker on a next change whose start merge names a merge (NextChangeStart)
-	// names that branch until it stands at the issue's generation (workflow's started). Only
-	// Store.MarkBranchStarted writes it, and only raises it,
-	// and PutStanding keeps the stored value, as it does for claim_left: the start runs on the
-	// claim's own lane, and every write site that records the issue holds a copy read before its
-	// own fact, which would otherwise write the mark away or write an older one back.
-	BranchStartedGeneration uint64
 	// NextChanges counts the next changes the issue has started, over its whole life.
 	NextChanges int
 	// MergerCompletionOwed says that the merger's completion of the generation that merged has not
@@ -322,9 +312,8 @@ type Issue struct {
 	// rows (pods.RunningColumn, read as RunningOf reads it), in task id order, less the step of the
 	// task its wait on its open children holds (besidesChildrenWait), which runs no step while it
 	// waits. It is read only: PutStanding writes nothing of it, and the workflow reads it again on the
-	// issue in hand where it moves the issue's task (moveTask), and where it sets or clears a hold
-	// for children whose steps are read at another phase than the hold is from (workflow's arrive,
-	// StartHeldRetro).
+	// issue in hand where it moves the issue's task (moveTask), and where a parent's wait on its
+	// children ends at its retro or its merge (workflow's startTerminalChildWait, readRunning).
 	Running []RunningStep
 	// JoinedReviewTasks is each task of the issue's run, running or held, that stands at a join
 	// holding the reviewer's step (pods.JoinedReviewColumn), in task id order, nil for none,
@@ -432,10 +421,11 @@ func (i Issue) TreeRun() uint64 {
 // tree's root or a child, and the sequence of that move in the issue's Dispatch event log
 // (intake.DispatchIssue.Seq). Dispatch numbers each issue's events from 1 in the order it appends
 // them, so each move names a re-admission of its own, newer than every earlier move of that issue —
-// the second move back to todo of a held root that opens no generation among them (workflow's
-// releaseHeldRoot) — and an event the daemon applies again names the same one. The starts the
-// re-admission produces carry it (SuperviseRequest.Readmission), and each claim they reach takes it
-// once, where it is newer than every re-admission of its issue the claim took, which starts the hour
+// the second move back to todo of a root held for its stopped task that opens no generation among
+// them (workflow's releaseStoppedRoot) — and an event the daemon applies again names the same one.
+// The starts the re-admission produces carry it (SuperviseRequest.Readmission), and each claim they
+// reach takes it once, where it is newer than every re-admission of its issue the claim took,
+// which starts the hour
 // of the claim's failed launches over once for each re-admission (supervise.Claim.Readmissions).
 // A start the re-admission leaves to a later fact keeps it on the wait
 // that holds it (ChildrenWait.Readmission, WaitedStart.Readmission).
@@ -627,9 +617,10 @@ func (i Issue) TreeClosedAt(generation uint64) bool {
 //
 // It is the one definition of that question, because two readers decide opposite ways on it and
 // neither may fire where the other does: admission re-admits such a todo at a new generation
-// (admit's readmit), and the workflow releases a held root's hold on a todo that is not this one
-// (workflow's releaseHeldRoot, whose branch reads `!issue.Readmittable()`). A case added to one
-// expression and not to the other would let one todo do both.
+// (admit's readmit), and the workflow restarts the stopped task of a held root on a todo that is
+// not this one (workflow's dispatchIssue, whose branch to releaseStoppedRoot reads
+// `!issue.Readmittable()`). A case added to one expression and not to the other would let one todo
+// do both.
 func (i Issue) Readmittable() bool {
 	return claim.IsTreeRoot(i.Key, i.Tree) && i.Phase == phase.Done
 }

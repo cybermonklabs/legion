@@ -21,33 +21,12 @@ import (
 // record of it). A start names the claim of its role (record.SuperviseClaimNamed), and no step of
 // a row but k's is of the row's role, so the starts of that role are k's.
 //
-// Engine.start has six callers, five of which a row drives:
-//   - Engine.startReady (tasks.go): a task's first start ("startReady");
-//   - Engine.transition (engine_transition.go): a transition to the next step ("transition"), a
-//     move back ("move back"), and a retry of a held review whose round settles ("retry");
-//   - Engine.startAtFirstStep (plan_stop.go): the restart of a stopped task at its first step
-//     ("restart");
-//   - Engine.StartWaitedStep (core_doors.go): the start the workflow core makes once a freed agent
-//     takes a waiting step ("settle's hand-on"), whose x and y each wait on the core's one wait
-//     their start opened while s held k (coreWait);
-//   - Engine.ReturnFromChildren (awaiting_children.go): the return from a wait on open children
-//     ("return from children"): y, held for its open child at its reviewer's step, comes back to
-//     its tester's step of agent k while x's tester's step runs k, and that start waits;
-//   - Engine.StartHeldRetro (retro_hold.go): the release of a parent held before its retro, which
-//     no row drives.
-//
-// An ordinary retry (retryOrEscalate -> retryHold -> retryPhase -> restart) does not call
-// Engine.start: a held task still holds its agent in RunningSteps (pods.RunningColumn keeps
-// state in ('running', 'held') with an empty step_wait), so no other task can hold that agent
-// while the task is held. The one path from retryOrEscalate to Engine.start is a retry of a task
-// held from reviewing whose review round is already decided (retryPhase -> settleRound ->
-// Engine.transition), which the "retry" row drives.
-//
-// A parent held before its retro cannot meet another task running its agent: only the unique sink
-// (StoredPlan.MergingTask) has a retro, every other task is needed by it, and issuePhaseOfTasks
-// leaves record.HeldForChildren false while another task runs or is held at an earlier phase, so
-// no record the daemon writes stands such a parent held for its children with x running on k,
-// and StartHeldRetro, which starts only a parent that stands so, has no row.
+// The table reaches the start of a ready task, a promoted member, a transition to the next step,
+// a move back, the return from a review that requested changes, the core's hand-on to a waiting
+// step, and reconciliation of a saved child wait. A claim retry of an entered step only resends
+// its own entry; it does not settle a review or start the next step. In the return row, y has a
+// saved child wait in an owner plan, not a wait created by filing the child. Ending the child wait
+// still cannot start y on k.
 //
 // The fault it catches is any start of a step that the workflow core does not decide (its
 // controls: Engine.startAtFirstStep or Engine.transition calling a copy of Engine.start that makes
@@ -166,7 +145,7 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 			},
 		},
 		{
-			name:   "retry",
+			name:   "requested changes",
 			role:   claim.RoleImplementer,
 			xPlace: stepPlace(1),
 			yPlace: stepPlace(1),
@@ -178,14 +157,11 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 					keyedTask{id: "y", steps: []string{"implementer:k", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
 					keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 				startWaiting(t, pool, engine, root.Key)
-				seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer,
-					Claim: agentClaim(t, root.Key, "reviewer"), StepTask: "y", StepPlace: 2,
-					Decision: &record.ReviewDecision{State: "changes_requested", Body: "fix it"}})
-				apply := applyFacts(t, pool, engine)
-				// Seed a stored hold on y so the retry can settle its review round.
-				heldByFailure(t, pool, engine, root.Key, claim.RoleReviewer, "")
-				mustTake(t, "the retry of y settles its review round", apply("retry-y",
-					intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Task: "y", Reason: "try y again"}))
+				// y, seeded running with no branch on its row, works on the issue's own branch, so its own
+				// pull request is the root's #42 there (record.PlanTask.BranchOf, ownPullRequest).
+				mustTake(t, "the review on y's own pull request asks for changes", applyFacts(t, pool, engine)("changes-y",
+					intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "changes_requested",
+						CommitID: "head", Author: "a-writer", AuthorCanWrite: true, Body: "fix it", SubmittedAt: stepClock}))
 				return root
 			},
 		},
@@ -217,13 +193,31 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 				root := stepRoot(t, pool, phase.Implementing)
 				seedKeyed(t, pool, root.Key, root.Generation,
 					keyedTask{id: "x", steps: []string{"implementer:ia", "tester:k"}, state: record.TaskRunning, place: stepPlace(1)},
-					keyedTask{id: "y", steps: []string{"implementer:ib", "tester:k", "reviewer"}, state: record.TaskRunning, place: stepPlace(3)},
+					keyedTask{id: "y", steps: []string{"implementer:ib", "tester:k", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
 					keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 				seedTaskPRs(t, pool, root.Key, "x", "y")
-				taskMoves(t, pool, engine, root.Key, "x", TriggerImplementationReady, "")
 				mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
-				cwOwnedWait(t, pool, root.Key, "y", phase.Reviewing, phase.Testing, "testing")
-				returnsFromChildren(t, pool, engine, root.Key)
+				// An owner plan only has this wait if it was already saved. Seed it
+				// before taskMoves boots, so boot does not record y as running.
+				cwOwnedWait(t, pool, root.Key, "y", phase.Testing, phase.Implementing, "in_progress")
+				taskMoves(t, pool, engine, root.Key, "x", TriggerImplementationReady, "")
+				assertNothingStarted(t, pool, root.Key, "y", stepPlace(2))
+				mirrorChild(t, pool, cwChild, root.Key, "done", 2)
+				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+					issue, err := engine.store.Issue(ctx, tx, root.Key)
+					if err != nil {
+						return err
+					}
+					if issue == nil || issue.ChildrenWait == nil {
+						t.Fatal("premise: y has no saved child wait")
+					}
+					moved, err := engine.ReconcileChildrenWait(ctx, tx, *issue, nil)
+					if err == nil && !moved {
+						t.Fatal("reconciliation did not release y's saved start after the child finished")
+					}
+					return err
+				})
+				joinsEnd(t, pool, engine, root.Key)
 				return root
 			},
 		},

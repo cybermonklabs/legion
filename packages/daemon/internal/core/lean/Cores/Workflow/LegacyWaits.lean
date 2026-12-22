@@ -189,7 +189,7 @@ def migratedWait (s : State) (t : Task) (episode : Core.EffectID) (since : Core.
   { generation := s.generation, task := t.id, place := t.«at», role := (stepAt t t.«at»).1.role,
     claim := claimOf s t t.«at», agent := (agentOfStep (stepAt t t.«at»).1 (claimOf s t t.«at»)).planned,
     claimAgent := (agentOfStep (stepAt t t.«at»).1 (claimOf s t t.«at»)).claim, since := since,
-    episode := episode, childrenHeld := false, start := migratedStart s t }
+    episode := episode, start := migratedStart s t }
 
 theorem migratedWait_hold (s : State) (t : Task) {e : Core.EffectID} (since : Core.Time) (h0 : e ≠ 0)
     (hle : e ≤ s.lastEffect) : MigratedHold s t (migratedWait s t e since) :=

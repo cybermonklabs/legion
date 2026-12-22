@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // The tests of dispatch://INFRA-5649: what the operator's and the controller's claim routes answer
@@ -226,6 +227,110 @@ func TestTheControllersRetryWhoseStartWaitsForASlotNamesTheWait(t *testing.T) {
 	})
 }
 
+func TestRetryOfRetiredReviewerUsesItsIssuesCurrentTree(t *testing.T) {
+	retryOfRetiredReviewerUsesItsIssuesCurrentTree(t, false)
+}
+
+func TestRetryDoesNotJoinALaterOperatorLifetimeOfThePreviousTree(t *testing.T) {
+	retryOfRetiredReviewerUsesItsIssuesCurrentTree(t, true)
+}
+
+func retryOfRetiredReviewerUsesItsIssuesCurrentTree(t *testing.T, reopenOldTree bool) {
+	t.Helper()
+	h, _ := freshSessionWorkflow(t)
+	const issue, oldTree, newTree = "LEGION-209", "LEGION-208", "LEGION-210"
+	const session = "ses_reviewer"
+	token, _ := h.launchIn(oldTree, issue, claim.RoleReviewer)
+	h.ready(token, session, 1)
+	if stopped := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); stopped.Code != http.StatusOK {
+		t.Fatalf("stop reviewer = %d: %s", stopped.Code, stopped.Body)
+	}
+	if before := h.stored(token); before.State != supervise.StateRetired || before.Tree != oldTree || before.Session != session {
+		t.Fatalf("before retry: state = %s, tree = %s, session = %s", before.State, before.Tree, before.Session)
+	}
+
+	parent := newTree
+	h.recordIssue(record.Issue{Key: issue, Project: testDispatchProject, Tree: newTree, Parent: &parent,
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: issue,
+		Generation: 4, Phase: phase.Implementing, Status: "in_progress"})
+	opened, err := h.store.OpenTreeLifecycle(h.ctx, testProject, newTree, treelifecycle.AuthorityWorkflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.recordIssue(record.Issue{Key: oldTree, Project: testDispatchProject, Tree: oldTree, Title: oldTree,
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main",
+		Generation: 1, Phase: phase.Done, Status: "done"})
+	closed, reserved, err := h.store.ReserveWorkflowTreeCleanup(h.ctx, testProject, oldTree, 1, record.OutOfWorkflowStatuses)
+	if err != nil || !reserved {
+		t.Fatalf("reserve previous tree cleanup: reserved = %t, err = %v", reserved, err)
+	}
+	if err := h.store.CleanupReservedTree(h.ctx, testProject, oldTree, closed.Epoch, h.runtime); err != nil {
+		t.Fatalf("confirm previous tree cleanup: %v", err)
+	}
+	if reopenOldTree {
+		later, err := h.store.OpenTreeLifecycle(h.ctx, testProject, oldTree, treelifecycle.AuthorityOperator)
+		if err != nil || !later.HeldByOperator() || later.Epoch != closed.Epoch+1 {
+			t.Fatalf("reopen previous tree for the operator: lifecycle = %+v, err = %v", later, err)
+		}
+	}
+
+	retried := askAgentAction(t, h, "/legion/v1/agents/retry", issue, claim.RoleReviewer)
+	if retried.Code != http.StatusAccepted {
+		t.Fatalf("retry = %d, want 202: %s", retried.Code, retried.Body)
+	}
+	startEnded(h, token)
+	after := h.stored(token)
+	if after.State != supervise.StateLaunching || after.Tree != newTree || after.TreeEpoch != opened.Epoch || after.Session != session {
+		t.Fatalf("after retry: state = %s, tree = %s/%d, session = %s; want launching in %s/%d on %s",
+			after.State, after.Tree, after.TreeEpoch, after.Session, newTree, opened.Epoch, session)
+	}
+}
+
+func TestRetryKeepsTheTreeAnOperatorStillHolds(t *testing.T) {
+	h, _ := freshSessionWorkflow(t)
+	const issue, operatorTree, workflowTree = "LEGION-209", "LEGION-208", "LEGION-210"
+	const session = "ses_reviewer"
+	operator, err := h.store.OpenTreeLifecycle(h.ctx, testProject, operatorTree, treelifecycle.AuthorityOperator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, workflowTree, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	parent := workflowTree
+	h.recordIssue(record.Issue{Key: issue, Project: testDispatchProject, Tree: workflowTree, Parent: &parent,
+		Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: issue,
+		Generation: 4, Phase: phase.Implementing, Status: "in_progress"})
+
+	spawned := h.operator(http.MethodPost, "/legion/v1/operator/claims",
+		SpawnRequest{Tree: operatorTree, Issue: issue, Role: claim.RoleReviewer})
+	if spawned.Code != http.StatusCreated {
+		t.Fatalf("spawn reviewer = %d, want 201: %s", spawned.Code, spawned.Body)
+	}
+	token, err := claim.NewToken(testProject, issue, claim.RoleReviewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.ready(token, session, 1)
+	if stopped := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); stopped.Code != http.StatusOK {
+		t.Fatalf("stop reviewer = %d: %s", stopped.Code, stopped.Body)
+	}
+	if before := h.stored(token); before.State != supervise.StateRetired || before.Tree != operatorTree || before.Session != session {
+		t.Fatalf("before retry: state = %s, tree = %s, session = %s", before.State, before.Tree, before.Session)
+	}
+
+	retried := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil)
+	if retried.Code != http.StatusAccepted {
+		t.Fatalf("retry = %d, want 202: %s", retried.Code, retried.Body)
+	}
+	startEnded(h, token)
+	after := h.stored(token)
+	if after.State != supervise.StateLaunching || after.Tree != operatorTree || after.TreeEpoch != operator.Epoch || after.Session != session {
+		t.Fatalf("after retry: state = %s, tree = %s/%d, session = %s; want launching in the operator's %s/%d on %s",
+			after.State, after.Tree, after.TreeEpoch, after.Session, operatorTree, operator.Epoch, session)
+	}
+}
+
 // R1: the wait names the issues the issue waits on, read from the mirror of Dispatch.
 func TestAFreshSessionWhoseStartWaitsNamesTheIssueItWaitsOn(t *testing.T) {
 	for _, door := range freshSessionDoors() {
@@ -308,17 +413,17 @@ func refusedAfterTheForget(token claim.Token, session, refusal string, state sup
 func TestARestartRefusedAfterTheForgetAnswersTheRefusal(t *testing.T) {
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
-			facts := &heldRetrier{staysHeld: true}
+			const reason = "the worker's step is no longer current"
+			facts := &factRecorder{refusal: &intake.Refusal{Status: http.StatusConflict, Code: "PHASE_NOT_RESTARTED", Message: reason}}
 			h, token := stoppedImplementer(t, facts)
-			heldIssue(t, h, phase.Implementing)
 
 			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
 
 			if recorder.Code != http.StatusOK {
 				t.Fatalf("the fresh session = %d, want 200: the forget changed the claim; body %s", recorder.Code, recorder.Body)
 			}
-			want := refusedAfterTheForget(token, "ses_implementer", "LEGION-209 is still held after the retry of its phase implementing, so nothing relaunched "+
-				string(token), supervise.StateRetired)
+			wantOnlyRestartFact(t, facts, intake.RestartPhase{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: token, FreshSession: true})
+			want := refusedAfterTheForget(token, "ses_implementer", reason, supervise.StateRetired)
 			if got := freshSessionNote(t, recorder); got != want {
 				t.Errorf("the answer says %q, want %q", got, want)
 			}
@@ -475,13 +580,16 @@ func TestACallerBelowTheNewContractIsAnsweredAsBefore(t *testing.T) {
 				}
 			})
 			t.Run(door.name+": a restart refused after the forget, stating "+strconv.Itoa(contract), func(t *testing.T) {
-				facts := &heldRetrier{staysHeld: true}
+				const refusal = "the worker's step is no longer current"
+				facts := &factRecorder{refusal: &intake.Refusal{Status: http.StatusConflict, Code: "PHASE_NOT_RESTARTED", Message: refusal}}
 				h, token := stoppedImplementer(t, facts)
-				heldIssue(t, h, phase.Implementing)
 
 				recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, stating(contract))
 
-				refusal := "LEGION-209 is still held after the retry of its phase implementing, so nothing relaunched " + string(token)
+				wantOnlyRestartFact(t, facts, intake.RestartPhase{Issue: "LEGION-209", Role: claim.RoleImplementer, Claim: token, FreshSession: true})
+				if after := h.stored(token); after.State != supervise.StateRetired || after.Session != "" || after.SessionFile != "" {
+					t.Errorf("refused restart left the claim %s recording session %q (%q)", after.State, after.Session, after.SessionFile)
+				}
 				if contract == slotBaseContract() {
 					wantRefusal(t, recorder, http.StatusConflict, refusal)
 					return

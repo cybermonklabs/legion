@@ -119,9 +119,8 @@ func TestARunWithNoPullRequestNamesNone(t *testing.T) {
 // was given or named when it started. LEGION-208's reviewer starts while #42 is the branch's own
 // pull request and the one its task names; #42 then closes and #43 opens on the same branch, and
 // the reviewer's request for changes on #43, which read headTwo, ends the run at headTwo. Its end
-// names #43 beside that commit, and its start names none, in each of three cases: nothing else
-// moves (the run's given selection still names #42), a restart gives the run the task again with
-// the fresh selection #43 (GiveRunTask), and the generation's clear drops the selection
+// names #43 beside that commit, and its start names none, in each of two cases: nothing else
+// moves (the run's given selection still names #42), and the generation's clear drops the selection
 // (given_pull_known false). The owner's acceptance, a start that raises no entry and so names no
 // given selection, ends the same way: it starts while #42 is open, #43 replaces it, and the
 // sign-off ends its run at #43's head naming #43.
@@ -132,10 +131,6 @@ func TestTheEndNamesThePullRequestItsEndCommitWasReadFrom(t *testing.T) {
 		change func(tx pgx.Tx, run record.Run) error
 	}{
 		{name: "the run's selection still names the first", change: func(pgx.Tx, record.Run) error { return nil }},
-		{name: "a restart gives the run the fresh selection", change: func(tx pgx.Tx, run record.Run) error {
-			return record.NewStore().GiveRunTask(t.Context(), tx, run.Ref, "retry",
-				record.PullRequestSnapshot{Known: true, Repo: "sjawhar/legion", Number: 43})
-		}},
 		{name: "the generation's clear drops the selection", change: func(tx pgx.Tx, run record.Run) error {
 			_, err := tx.Exec(t.Context(), `update step_starts set given_pull_known = false, given_pull_repo = '', given_pull_number = 0
 				where issue = 'LEGION-208' and task = 'a' and kind = 'step' and place = 3 and starts = $1`, run.Ref.Starts())

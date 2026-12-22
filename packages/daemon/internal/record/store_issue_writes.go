@@ -93,8 +93,8 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 				issue.Key, issue.Generation, owner.id, owner.issue, owner.generation)
 		}
 		childrenWaitStart = nullableText(string(wait.Start))
-		childrenWaitTask = nullableText(wait.Task)
-		childrenWaitReason = nullableText(wait.Reason)
+		childrenWaitTask = wait.Task
+		childrenWaitReason = wait.Reason
 		if !wait.Since.IsZero() {
 			childrenWaitSince = wait.Since
 		}
@@ -238,9 +238,8 @@ func (s *Postgres) MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at
 
 // MarkHoldBegan records at as when key's hold began (Hold.Since), the time the slots reading
 // dates a held holder by. It is the one writer of issue_holds, and its callers are the engine's
-// four moves of an issue into held from a phase that is not held (workflow's holdBegan): a failed
-// claim's hold (claimFailed), the stop of a task (stopTask), a parent's hold before its retro
-// (holdBeforeRetro) and the move of a task that leaves the issue held for another task's hold
+// two moves of an issue into held from a phase that is not held (workflow's holdBegan): the stop of
+// a task (stopTask) and the move of a task that leaves the issue held for another task's hold
 // (arrive), each in the transaction that writes the hold. A later hold of the same issue replaces
 // the time, so the row always dates the hold the issue stands in, and a hold's end deletes nothing,
 // since an issue that is not held never reads the row (issueColumns). The row goes with its issue
@@ -407,27 +406,6 @@ func (s *Postgres) RecordClaimLeft(ctx context.Context, tx pgx.Tx, key string, l
 	tag, err := tx.Exec(ctx, "update issues set claim_left = $2 where key = $1 and claim_left is distinct from $2::jsonb", key, entry)
 	if err != nil {
 		return fmt.Errorf("record the claim left on %s: %w", key, err)
-	}
-	noteRowsWritten(ctx, tag)
-	return nil
-}
-
-// MarkBranchStarted is the one writer of branch_started_generation: PutStanding names the column
-// nowhere, so a copy of the issue read before the supervisor marked a start at the branch never writes the
-// mark away or writes an older one back. The statement matches the row only where it raises the
-// mark, so a second mark of the same generation, and a late one of an earlier generation, write
-// nothing. A key with no record matches no row and writes nothing. The column is no observed
-// column (observedIssueColumns), so the write queues no state change. It keeps the record mark as
-// every writer of an issues row does where its statement matches a row, and names no issue among
-// IssuesWritten, since the end of a step's run reads nothing of it.
-func (s *Postgres) MarkBranchStarted(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error {
-	if generation > maxInt64 {
-		return fmt.Errorf("mark the start of %s's working copy at its branch: generation %d does not fit a bigint", issue, generation)
-	}
-	tag, err := tx.Exec(ctx, "update issues set branch_started_generation = $2 where key = $1 and branch_started_generation < $2",
-		issue, int64(generation))
-	if err != nil {
-		return fmt.Errorf("mark the start of %s's working copy at its branch in generation %d: %w", issue, generation, err)
 	}
 	noteRowsWritten(ctx, tag)
 	return nil

@@ -55,14 +55,17 @@ theorem lw_update {x : Stepping} {issue tree owner : String} {generation : Int64
     {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run}
     {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
     {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
+    {explicitPlan : Bool}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
-    {openStep : StepEntry} {effects : List Effect} {at' : Core.Time} (h : Lw W x) :
+    {openStep : StepEntry} {awaitingPerson : Bool} {ownState : String} {effects : List Effect} {at' : Core.Time}
+    (h : Lw W x) :
     Lw W ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
-      ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, openStep, x.s.lostWorkers⟩,
+      ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, resting, linked, closeHeld,
+      entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, openStep,
+      x.s.lostWorkers, awaitingPerson, ownState⟩,
       effects, at'⟩ :=
   h
 
@@ -535,9 +538,21 @@ theorem Lw.settlePass {st : Stepping} (h : Lw W st) : Lw W (settlePass st) := by
   ok_unfold [Workflow.settlePass]
   repeat' lw_step
 
-/-- The settle of the attestations, its pass repeated until a pass changes nothing, writes no point, as each pass. -/
+theorem Lw.acceptedMove {st : Stepping} {p : Phase} {t : Task} {n : Nat} (h : Lw W st) :
+    Lw W (acceptedMove p t n st) := by
+  unfold Lw
+  rw [acceptedMove_s]
+  exact h
+
+/-- The owner's sign-off pass (INFRA-6532 S4) moves tasks on through `moveOn` and writes no point. -/
+theorem Lw.settleSignOffs {st : Stepping} (h : Lw W st) : Lw W (settleSignOffs st) := by
+  ok_unfold [Workflow.settleSignOffs, Std.Legacy.Range.forIn_eq_forIn_range']
+  repeat' lw_step
+
+/-- The settle of the attestations, its round (the pass, then the sign-off pass) repeated until a round changes
+nothing, writes no point, as each round. -/
 theorem Lw.settleAttestations {st : Stepping} (h : Lw W st) : Lw W (settleAttestations st) :=
-  SettleRepeat.settle_inv (Lw W) (fun _ hx => Lw.settlePass hx) st h
+  SettleRepeat.settle_inv (Lw W) (fun _ hx => Lw.settleSignOffs (Lw.settlePass hx)) st h
 
 /-- The run end writes the open runs, the owed starts and the effects alone (`RunsEnded`). -/
 theorem Lw.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Lw W st) : Lw W (endOverRuns st p) := by
@@ -718,6 +733,16 @@ theorem settle_lwKept (s : State) (t : Core.Time) : LwKept s (settle s t) :=
 theorem settleStart_lwKept (s : State) (t : Core.Time) (p : StartPlace) : LwKept s (settleStart s t p) :=
   lwKept_of (Lw.endOverRuns (lw_init s t))
 
+/-- The owner's sign-off (INFRA-6532 S4) writes no point: a refusal writes nothing, and otherwise the acceptance's row
+is written and the attestation settle runs, whose rounds end with the sign-off pass. -/
+theorem signOff_lwKept (s : State) (t : Core.Time) (task : String) : LwKept s (signOff s t task) := by
+  unfold signOff
+  dsimp only
+  split
+  · exact lwKept_refuse (lw_init s t)
+  · refine lwKept_of (Lw.settleAttestations ?_)
+    exact rfl
+
 theorem backward_lwKept (s : State) (t : Core.Time) (b : Backward) : LwKept s (backward s t b) := by
   have h0 : Lw s.lostWorkers { s, effects := [], «at» := t } := lw_init s t
   unfold backward
@@ -791,6 +816,9 @@ theorem step_lostWorkers (s : State) (e : Event) (hk : e.kind ≠ EventWorkerLos
   by_cases h11 : (e.kind == EventWorkerLost) = true
   · exact absurd (by simpa using h11) hk
   rw [if_neg h11]
+  by_cases h12 : (e.kind == EventSignOff) = true
+  · rw [if_pos h12]; exact signOff_lwKept s e.«at» e.signOffTask
+  rw [if_neg h12]
   exact lwKept_same s
 
 end Workflow

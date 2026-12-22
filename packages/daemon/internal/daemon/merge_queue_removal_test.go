@@ -147,13 +147,9 @@ const dequeueRetry = 20 * time.Millisecond
 //     it no longer works.
 //  7. A retired merger will not hold its role again, so a row that waited for it would wait for
 //     ever: the row ends undelivered, with nothing published.
-//  8. So will a failed merger not, and the row ends the same way. The failure holds the issue's
-//     phase (workflow's claimFailed, which the boot replays for the claim stored failed), so a
-//     failed merger stands with its issue in merging only once the architect's retry of that
-//     phase has put the issue back, and only while the start the retry writes, which relaunches
-//     the claim, waits. The test applies that retry as the API applies it, and the issue's closed
-//     design gate holds the start (the outbox's mergerWaitsForTheDesignGate), so the claim is
-//     still failed when the row reads it.
+//  8. So will a failed merger not, and the row ends the same way. The issue's closed design gate
+//     holds the merger's start (the outbox's mergerWaitsForTheDesignGate), so the claim is still
+//     failed when the row reads it.
 //  9. The design gate closed and the merger's pod released: a merger the gate holds may not know
 //     the gate closed, and woken by the message it could enqueue the pull request again against
 //     the gate. The row neither wakes it nor publishes while the gate is closed, and once the test

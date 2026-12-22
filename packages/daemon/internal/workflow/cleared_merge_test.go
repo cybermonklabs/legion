@@ -43,12 +43,14 @@ func clearsRead(t *testing.T, pool *pgxpool.Pool, read intake.PullRequestLinkRea
 // tree, runs into merging with its own #43 open and links pull requests of acme/deploy. A person
 // sets the root done, which takes the tree out of the workflow, and back to todo: the re-admission
 // clears the tree's generation (Engine.ClearTreeGeneration, as admission's readmit does), which
-// deletes the member's merged and closed rows and queues the read of each of its links, and each
-// of those reads finds its pull request as GitHub shows it now, merged or closed. Two rows:
+// deletes the member's merged and closed rows but the own pull request of a member that still
+// stands at its merge (record.Postgres.keptAtMerge), and queues the read of each of its links, and
+// each of those reads finds its pull request as GitHub shows it now, merged or closed. Two rows:
 //
 //   - a person's done on the member, whose own #43 (linked) and acme/deploy#6990 merged after its
-//     run began while acme/deploy#7000, still open, held its close: the reads record neither merge
-//     again, and the done opens no check;
+//     run began while acme/deploy#7000, still open, held its close: the clear keeps #43 merged, the
+//     member still at its merge, and the reads record neither merge again, so the done opens the
+//     check of #43 and none of the cleared #6990;
 //   - the member's own #43 merging after the re-admission, where acme/deploy#6990 merged and
 //     acme/deploy#7001 closed unmerged before it: the reads record neither again, and neither link,
 //     read with nothing recorded, holds the close, so the member closes at #43's merge, whose check
@@ -124,7 +126,7 @@ func TestATreesReadmissionAfterItsRootsCloseBringsBackNoClearedMerge(t *testing.
 		}
 	}
 
-	t.Run("a person's done on the member, whose own and linked merges the re-admission cleared", func(t *testing.T) {
+	t.Run("a person's done on the member, whose own merge the re-admission keeps and whose linked merge it cleared", func(t *testing.T) {
 		t.Parallel()
 		r := running(t, own, deployLink, holder)
 		mergedOwn, mergedDeploy := retroOpened.Add(20*time.Minute), retroOpened.Add(30*time.Minute)
@@ -137,9 +139,24 @@ func TestATreesReadmissionAfterItsRootsCloseBringsBackNoClearedMerge(t *testing.
 		stillOpen(t, r.pool, child, phase.Merging, "the merges of #43 and "+linkedPR+" while acme/deploy#7000 holds the close")
 
 		readmitted(t, r)
+		// The member still stands at its merge, so the clear keeps its own #43, merged in this run,
+		// as the merge it waits for (record.Postgres.keptAtMerge), and the clear's read of its link,
+		// which finds it merged, records nothing more of it.
+		kept := storedPullRequest(t, r.pool, own.Repo, own.Number)
+		t.Logf("after the re-admission: %s = %+v; #43 = %+v", child, issueRecord(t, r.pool, child), kept)
+		if kept == nil || kept.State != record.PullRequestMerged || kept.MergeSHA != "merge-43" {
+			t.Fatalf("after the re-admission #43 is %+v, want it kept merged at merge-43: its member stands at its merge", kept)
+		}
 		ownRead := linkRead(child, own.Repo, own.Number, record.PullRequestMerged, "legion/"+child)
 		ownRead.HeadSHA, ownRead.MergeSHA, ownRead.MergedAt, ownRead.UpdatedAt = "head-"+child, "merge-43", mergedOwn, mergedOwn.Add(time.Minute)
-		cleared(t, r, ownRead, mergedDeployRead(child, mergedDeploy, mergedDeploy.Add(time.Minute)))
+		r.at(55 * time.Minute)
+		mustSpend(t, "the clear's read of #43", r.apply("reread-43", clearsRead(t, r.pool, ownRead)))
+		if after := storedPullRequest(t, r.pool, own.Repo, own.Number); after == nil || after.State != record.PullRequestMerged ||
+			after.MergeSHA != kept.MergeSHA || !after.MergedAt.Equal(kept.MergedAt) {
+			t.Fatalf("after the clear's read of #43 the record holds %+v, want #43 as the re-admission kept it, %+v", after, kept)
+		}
+		cleared(t, r, mergedDeployRead(child, mergedDeploy, mergedDeploy.Add(time.Minute)))
+		stillOpen(t, r.pool, child, phase.Merging, "the kept merge of #43 while acme/deploy#7000 still holds the close")
 
 		r.at(time.Hour)
 		r.person(t, child, "done")

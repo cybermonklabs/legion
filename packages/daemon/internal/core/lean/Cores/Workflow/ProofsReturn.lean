@@ -340,24 +340,32 @@ theorem holdRetro_shape (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
   all_goals try simp only [Id.run_pure]
   all_goals write_shape WriteShape.refl st ti t
 
-theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
-    {reason : String} : WriteShape st (awaitChildren st ti t mb c ended reason) ti t := by
-  unfold awaitChildren
+theorem WriteShape.awaitChildren {st q : Stepping} {ti : Nat} {t : Task} (h : WriteShape st q ti t)
+    (mb : Bool) (c : Handoff) (ended : Notice) (reason : String) (kids : List OpenChild) :
+    WriteShape st (Workflow.awaitChildren q ti t mb c ended reason kids) ti t := by
+  unfold Workflow.awaitChildren
   simp only [Id.run_bind, Id.run_pure]
   repeat' split
   all_goals try simp only [Id.run_pure]
-  all_goals write_shape WriteShape.refl st ti t
+  all_goals write_shape h
+
+theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice)
+    {reason : String} : WriteShape st (awaitChildren st ti t mb c ended reason) ti t :=
+  (WriteShape.refl st ti t).awaitChildren mb c ended reason st.s.openChildren
 
 theorem holdsStart_shape (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) {reason : String} :
     WriteShape st (holdsStart st t mb c ended reason).2 (taskIndex st.s.tasks t.id).1 t := by
-  unfold holdsStart
-  simp only [Id.run_bind, Id.run_pure]
-  repeat' split
-  all_goals try simp only [Id.run_pure]
-  all_goals first
-    | exact holdRetro_shape _ _ _ _ _
-    | exact awaitChildren_shape _ _ _ _ _ _
-    | write_shape WriteShape.refl st (taskIndex st.s.tasks t.id).1 t
+  cases hr : (retroHoldOf st.s t).2
+  · cases hc : childrenHold st t ended.phase
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+      split
+      all_goals write_shape WriteShape.refl st (taskIndex st.s.tasks t.id).1 t
+    · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
+      exact awaitChildren_shape _ _ _ _ _ _
+  · simp only [holdsStart, hr, ↓reduceIte, Id.run_pure]
+    split
+    · exact holdRetro_shape _ _ _ _ _
+    · exact ((WriteShape.refl _ _ _).tellEnded ended).awaitChildren mb c ended reason _
 
 /-- What `enter st t` writes: at most the task at `taskIndex` of `t`'s id, which keeps `t`'s id,
 place and line. -/
@@ -445,14 +453,23 @@ theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
         WriteShape st' (enter st t mb c reason ended fresh)
           (taskIndex st'.s.tasks (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default).id).1
           (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default)) := by
-  obtain ⟨ra, hf⟩ := forgetRunningAgent_eq st t.id
-  have h : WriteShape st (holdsStart (forgetRunningAgent st t.id) t mb c ended reason).2
-      (taskIndex st.s.tasks t.id).1 t := by
-    rw [hf]
-    exact holdsStart_shape _ t mb c ended
+  let q := clearSignOff (forgetRunningAgent st t.id) t
+  have hq := holdsStart_shape q t mb c ended (reason := reason)
+  obtain ⟨ra, rows, hf⟩ := clearSignOff_forget_eq st t
+  change q = _ at hf
+  have ht : q.s.tasks = st.s.tasks := congrArg (·.s.tasks) hf
+  have h : WriteShape st (holdsStart q t mb c ended reason).2 (taskIndex st.s.tasks t.id).1 t := by
+    unfold WriteShape at hq ⊢
+    rw [ht] at hq
+    obtain ⟨ha, hm, hc, m, he⟩ := hq
+    refine ⟨?_, ?_, hc, m, ?_⟩
+    · exact ha.trans (congrArg (·.s.applied) hf)
+    · exact hm.trans (congrArg (·.s.movedAt) hf)
+    · have hE := congrArg Stepping.effects hf
+      exact he.trans (congrArg (· ++ m) hE)
   unfold enter
   simp only [Id.run_bind, Id.run_pure]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c ended reason = r at h ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended reason = r at h ⊢
   have hidx := EnterShape.index h
   obtain ⟨b, st'⟩ := r
   refine ⟨st', h, hidx, ?_⟩
@@ -582,11 +599,11 @@ theorem enterReady_attests (q : Stepping) (t : Task) (step : LineStep) (claim : 
 set_option backward.split false in
 theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
     (fresh : Bool := false) : (enter st t mb c reason n fresh).s.attests = st.s.attests := by
-  have h := holdsStart_attests (forgetRunningAgent st t.id) t mb c n (reason := reason)
-  rw [forgetRunningAgent_attests] at h
+  have h := holdsStart_attests (clearSignOff (forgetRunningAgent st t.id) t) t mb c n (reason := reason)
+  rw [clearSignOff_attests, forgetRunningAgent_attests] at h
   unfold enter
   simp only [Id.run_bind, Id.run_pure]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c n reason = r at h ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c n reason = r at h ⊢
   obtain ⟨b, st'⟩ := r
   cases b <;> dsimp only [Id.run, pure, bind] at h ⊢
   · rw [← h]
@@ -894,14 +911,45 @@ theorem returnInput_moved (st : Stepping) (id : String) (why : FailedInput) :
 /-- The task `returnLacking`'s pass over `t` reads in the stepping `p`: the one of `t`'s id. -/
 abbrev lackingTask (p : Stepping) (t : Task) : Task := p.s.tasks.getD (taskIndex p.s.tasks t.id).1 default
 
+/-- The read of whether only merges of main lead from `head` to the head the task's own pull request holds
+(`readForward`): nothing where the step asked it already, else one effect of its kind. -/
+theorem readForward_eq (st : Stepping) (t : Task) (head : String) :
+    readForward st t head = st ∨ ∃ f : Effect, readForward st t head = (emit st f).2 ∧ f.kind = EffectReadForward := by
+  unfold readForward
+  dsimp only
+  split
+  · exact Or.inl rfl
+  · exact Or.inr ⟨_, rfl, rfl⟩
+
+/-- A property every emit keeps, `readForward` keeps. -/
+theorem readForward_of {P : Stepping → Prop} {st : Stepping} (h : P st)
+    (he : ∀ f : Effect, f.kind = EffectReadForward → P (emit st f).2) (t : Task) (head : String) :
+    P (readForward st t head) := by
+  rcases readForward_eq st t head with e | ⟨f, e, hk⟩
+  · rw [e]; exact h
+  · rw [e]; exact he f hk
+
+/-- `readForward` writes no task. -/
+theorem readForward_tasks (st : Stepping) (t : Task) (head : String) :
+    (readForward st t head).s.tasks = st.s.tasks :=
+  readForward_of (P := fun x => x.s.tasks = st.s.tasks) rfl (fun _ _ => rfl) t head
+
+/-- `readForward` writes no row. -/
+theorem readForward_rows (st : Stepping) (t : Task) (head : String) :
+    (readForward st t head).s.rows = st.s.rows :=
+  readForward_of (P := fun x => x.s.rows = st.s.rows) rfl (fun _ _ => rfl) t head
+
 /-- One pass of `returnLacking`'s loop: the task `t` returned by `returnMoved` where the pass returns it and it has an
-implementing place, or, where a task of `s0` verifies, held waiting for that verifying (`waitVerifying`); else rejoined
-by `rejoinAttester` where the pass rejoins it (LEGION's decision of 2026-12-17 08:05Z). -/
+implementing place, or held by `waitVerifying` when a task of `s0` verifies; else rejoined by `rejoinAttester` where
+its line is nonempty, which also holds the task while another verifies; else, where its pass waits for the read of
+whether only merges of main lead from its head to its pull request's head (`forwardWaits`), that read is asked
+(`readForward`). An empty line cannot be rejoined, so it may ask the read. -/
 def lackingStep (s0 : State) (t : Task) (p : Stepping) : Stepping :=
   if (returnsLacking s0 t && lastImplementation (lackingTask p t) != 0) = true then
     if aTaskVerifies s0.tasks = true then waitVerifying p (taskIndex p.s.tasks t.id).1
     else returnMoved p t.id (lackingWhy s0 t (lackingTask p t))
-  else if rejoinsUnread s0 t = true then rejoinAttester p (taskIndex p.s.tasks t.id).1
+  else if (rejoinsUnread s0 t && !(lackingTask p t).line.isEmpty) = true then rejoinAttester p (taskIndex p.s.tasks t.id).1
+  else if (forwardWaits s0 t).2 = true then readForward p t (forwardWaits s0 t).1
   else p
 
 theorem returnLacking_eq (st : Stepping) :
@@ -917,7 +965,9 @@ theorem returnLacking_eq (st : Stepping) :
     · split
       · rfl
       · rw [← returnInput_moved]
-    · split <;> rfl
+    · split
+      · rfl
+      · split <;> rfl
 
 /-- The return of the failed inputs, where some input failed and no task verifies, is their returns in turn after the
 tells of the inputs not on main (`toldFor`). While a task verifies the inputs are held instead

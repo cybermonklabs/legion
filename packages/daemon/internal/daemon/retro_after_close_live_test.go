@@ -158,8 +158,9 @@ type retroLive struct {
 // then the parked roots (12, 22 on R2, and 13), then 23 on R4. Steps 15 and 16 are the plan's after
 // INFRA-3570's branch is merged in. Steps 19 to 23 are the tester's live probes of the fixes of
 // review rounds 1 to 4, which the architect made steps of the proof.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestTheRetroRunsAfterTheCloseLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newRetroLive(t)
 	r.run("grandchild-closed", r.grandchildClosed)
@@ -346,7 +347,7 @@ func (r *retroLive) grandchildClosed() {
 	r.note("after the architects' Dispatch todo moves, %s waits in awaiting_children on %s", c, g)
 	r.openPullRequest(c)
 	implementer.endTurn()
-	r.note("%s's implementer pushed head %s on pull request #%d and stopped", c, stepRecordsHead[:7], r.pullRequestOf(c))
+	r.note("%s's implementer pushed head %s on pull request #%d and ended its turn", c, stepRecordsHead[:7], r.pullRequestOf(c))
 
 	mark := r.markOf(g, claim.RoleImplementer)
 	r.person(g, "done", c, false)
@@ -356,12 +357,7 @@ func (r *retroLive) grandchildClosed() {
 	r.note("read back: one retro task went to %s (the implementer of %s, %s) after the close: %s", agent.token, g, r.launchKind(agent.token), firstLine(task.Message))
 	r.completesRetro(g, agent, mark, 4)
 	r.requireStatusStays(g, "done", mark)
-	// With no open child left, C goes back to implementing, and its implementer takes the task the
-	// return gives it, so the close of step 2 finds it idle.
 	r.waitPhase(c, phase.Implementing)
-	implementer.next()
-	implementer.endTurn()
-	r.note("read back: with %s closed, %s came back to implementing and its implementer took the task of the return", g, c)
 }
 
 // The retro of a child closed by a person reports to the root's architect, without giving its

@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -842,6 +843,119 @@ func TestAnAttestationWaitKeepsTheHeadOfItsLastOwnStepPass(t *testing.T) {
 	}
 }
 
+func TestTheArchitectCanReturnAnAcceptanceWaitingForAttestation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		sibling   bool
+		merged    bool
+		otherTree bool
+		want      string
+	}{
+		{name: "only the waiting task"},
+		{name: "an open sibling run", sibling: true},
+		{name: "already merged", merged: true, want: "BACKWARD_REFUSED"},
+		{name: "architect outside the tree", otherTree: true, want: "ISSUE_OUTSIDE_TREE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := planTask{id: "d", steps: []string{"implementer", "tester", "reviewer", "acceptance:owner"},
+				agents: []claim.Agent{"impl-d", "test-d", "review-d", "owner"}, state: record.TaskRunning, place: stepPlace(4)}
+			tasks := []planTask{target}
+			if tc.sibling {
+				tasks[0].needs = []string{"a"}
+				tasks = append(tasks, planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"},
+					state: record.TaskRunning, place: stepPlace(1)})
+			}
+			f := newAttestationFixture(t, tasks...)
+			key, generation := f.issue.Key, f.issue.Generation
+			accepting := record.StepPlace{Task: "d", Kind: record.PlaceStep, Place: 4}
+			seedRecord(t, f.pool, func(tx pgx.Tx) error {
+				ctx, records := t.Context(), f.engine.store
+				run, found, err := records.LatestRun(ctx, tx, key, accepting)
+				if err != nil {
+					return err
+				}
+				if !found || run.Mark != record.RunOpen {
+					t.Fatalf("fixture has no open acceptance to close: %+v", run)
+				}
+				if _, _, err := records.EndRun(ctx, tx, run.Ref, "head-d"); err != nil {
+					return err
+				}
+				if err := records.SetPassedHead(ctx, tx, key, generation, "d", "head-d"); err != nil {
+					return err
+				}
+				since := stepClock
+				return records.SetStepWait(ctx, tx, key, generation, "d", record.StepWaitAttestation, &since)
+			})
+			const movedHead = "a-newer-unpassed-tip"
+			pr := f.pulls["d"]
+			pr.HeadSHA = movedHead
+			if tc.merged {
+				pr.State = record.PullRequestMerged
+			}
+			seedPR(t, f.pool, pr)
+			before := tasksOf(t, f.pool, f.engine, key)
+			openStep := func(task string) record.StepEntry {
+				var entry record.StepEntry
+				seedRecord(t, f.pool, func(tx pgx.Tx) error {
+					var err error
+					entry, err = f.engine.store.OpenStep(t.Context(), tx, key, generation, task)
+					return err
+				})
+				return entry
+			}
+			entry, sibling := openStep("d"), openStep("a")
+			if entry != (record.StepEntry{}) || tc.sibling && sibling.Place.Task != "a" {
+				t.Fatalf("fixture open runs = target %+v, sibling %+v; want only the sibling run when present", entry, sibling)
+			}
+			var siblingStarts []record.SuperviseRequest
+			if tc.sibling {
+				siblingStarts = startsOfTask(t, f.pool, key, claim.RoleImplementer, "a")
+			}
+			tree := f.issue.Tree
+			if tc.otherTree {
+				tree = otherRoot(t, f.pool).Key
+			}
+			move := intake.BackwardMove{Issue: key, Task: "d", Requester: claim.RoleArchitect, To: phase.Testing,
+				Reason: "Test the new pull request head.", By: claim.Token(treeRoleToken(t, tree, claim.RoleArchitect)),
+				Generation: generation, Entry: entry}
+			result := applyFactsRaw(t, f.pool, f.engine)("return-to-testing", move)
+			starts := startsOfTask(t, f.pool, key, claim.RoleTester, "d")
+			after := tasksOf(t, f.pool, f.engine, key)
+			if tc.want != "" {
+				if result.Refusal == nil || result.Refusal.Code != tc.want ||
+					tc.merged && !strings.Contains(result.Refusal.Message, "its pull request has merged") {
+					t.Fatalf("backward move = %+v, want %s for %s", result.Refusal, tc.want, tc.name)
+				}
+				if len(starts) != 0 || after["d"].Place != stepPlace(4) || after["d"].StepWait != record.StepWaitAttestation {
+					t.Fatalf("refused move changed the waiting task: %+v, starts: %+v", after["d"], starts)
+				}
+				return
+			}
+			if result.Refusal != nil {
+				t.Fatalf("backward move = %s: %s, want testing", result.Refusal.Code, result.Refusal.Message)
+			}
+			if d := after["d"]; d.Place != stepPlace(2) || d.StepWait != record.StepWaitNone || d.State != record.TaskRunning ||
+				d.BranchOf(key) != before["d"].BranchOf(key) || d.PlanVersion != before["d"].PlanVersion {
+				t.Fatalf("return left the task at %+v; want testing with no wait, same branch and plan", d)
+			}
+			run := taskRoleRun(t, f.pool, f.engine, key, "d", claim.RoleTester)
+			if len(starts) != 1 || run.Mark != record.RunOpen || run.StartCommit != movedHead ||
+				run.PullRequest == nil || !run.PullRequest.Names(pr.Repo, pr.Number) {
+				t.Fatalf("tester starts = %d, run = %+v; want one open run on pull request %d at %s",
+					len(starts), run, pr.Number, movedHead)
+			}
+			if len(startsOfTask(t, f.pool, key, claim.RoleMerger, "d")) != 0 {
+				t.Fatal("the old evidence started a merger")
+			}
+			if tc.sibling && (openStep("a") != sibling || !reflect.DeepEqual(after["a"], before["a"]) ||
+				!reflect.DeepEqual(startsOfTask(t, f.pool, key, claim.RoleImplementer, "a"), siblingStarts)) {
+				t.Fatal("return changed the sibling's task, open run, or queued starts")
+			}
+		})
+	}
+}
+
 // C's pass carries its join's input, A at head-a, to C's passed head head-c, and C's pull request
 // merged at head-c. Neither proves that head-c contains A: C stays passed with a read of head-c
 // queued, and the read's answer alone is C's coverage at head-c.
@@ -927,7 +1041,8 @@ func TestAPassFinishesNoTaskBeforeTheReadOfItsHead(t *testing.T) {
 // change, so C goes back to its last implementation step through the ordinary start, one pass
 // counted, and the start names the input head-c lacks. C's own pull request did not merge. The move
 // is counted from the step C passed, testing, and a return into the step C stands at, its one
-// implementation step, counts the pass under no move pair, since no hook can name such a move.
+// implementation step, counts the pass under the pair of that step with itself,
+// implementing-implementing, which a hook can name (phase.SameStepPhases).
 //
 // The faults it catches are a read that lacks an input leaving C passed, not done and not returned
 // with nothing that can change the answer, and a return counted from C's done standing, under a
@@ -943,7 +1058,8 @@ func TestAPassedTaskWhoseReadLacksAnInputReturnsToItsImplementation(t *testing.T
 	}{
 		{name: "from its tester", steps: []string{"implementer", "tester"}, agent: []claim.Agent{"impl-c", "test-c"}, place: stepPlace(2),
 			moves: map[string]int{phase.Pair(phase.Testing, phase.Implementing): 1}},
-		{name: "from its one implementation step", steps: []string{"implementer"}, agent: []claim.Agent{"impl-c"}, place: stepPlace(1)},
+		{name: "from its one implementation step", steps: []string{"implementer"}, agent: []claim.Agent{"impl-c"}, place: stepPlace(1),
+			moves: map[string]int{phase.Pair(phase.Implementing, phase.Implementing): 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -63,10 +63,11 @@ func sweptStarts(t *testing.T, pool *store.Pool, issue string) []sweptStart {
 // — which is the whole point: an admission pass runs on the facts the pass rule names (admit's
 // Admission.Apply), and this project raises none.
 //
-// The fixture is the difference the sweep exists to close: a tree whose member stands mid-phase
-// holding one of the cap's slots, its tester's run at the entry a transition raised with the work
-// of it (record.RunEntry), and no claim of that tester at all — a role given nothing, so it is
-// behind that entry.
+// The fixture is the difference the sweep exists to close: a running tree, its lifecycle open
+// under the workflow (openTree; the sweep repairs no phase worker of a tree that does not run,
+// record.TreeRuns), whose member stands mid-phase holding one of the cap's slots, its tester's
+// run at the entry a transition raised with the work of it (record.RunEntry), and no claim of that
+// tester at all — a role given nothing, so it is behind that entry.
 //
 // The sweep then runs again, and the row it wrote the first time is the row the issue still
 // holds: the start carries that entry, so the role is owed nothing (workflow.OwedEntry), the
@@ -103,6 +104,9 @@ func TestTheEntrySweepTickConvergesARoleBehindItsEntry(t *testing.T) {
 			return err
 		}
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: member.Key, Index: 0, AdmittedAt: time.Now().UTC()}); err != nil {
+			return err
+		}
+		if err := openTreeTx(ctx, tx, sweepProject, root.Key); err != nil {
 			return err
 		}
 		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: member.Key, Role: claim.RoleTester, Claim: token})
@@ -233,6 +237,9 @@ func TestTheEntrySweepAppliesNoFactWhileNoRoleIsBehindItsEntry(t *testing.T) {
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: member.Key, Index: 0, AdmittedAt: time.Now().UTC()}); err != nil {
 			return err
 		}
+		if err := openTreeTx(ctx, tx, sweepProject, root.Key); err != nil {
+			return err
+		}
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: member.Key, Role: claim.RoleTester, Claim: token}); err != nil {
 			return err
 		}
@@ -351,6 +358,9 @@ func TestTheEntrySweepAppliesNoFactForARolePastThePhaseItsIssueStandsIn(t *testi
 			return err
 		}
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: member.Key, Index: 0, AdmittedAt: time.Now().UTC()}); err != nil {
+			return err
+		}
+		if err := openTreeTx(ctx, tx, sweepProject, root.Key); err != nil {
 			return err
 		}
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: member.Key, Role: claim.RoleImplementer, Claim: implementer}); err != nil {

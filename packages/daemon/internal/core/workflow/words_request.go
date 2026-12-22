@@ -180,16 +180,6 @@ func stepMovedWords(role, issue, now, asked string) string {
 	return fmt.Sprintf("the %s's step of %s is the claim %s's now, not %s's, so nothing restarted it", role, issue, now, asked)
 }
 
-// retryHeldParentWords is why a parent held before its retro is not retried, by the first hold on its
-// acceptance, or, where none holds it, by its tree (the engine's intake.RetryOfHeldParent and
-// RetryOfHeldParentUntilTreeRuns).
-func retryHeldParentWords(s State, t Task) string {
-	hold, holds := retroHoldOf(s, t)
-	before, _ := heldBefore(t)
-	if holds {
-		holding, _, _ := retroHoldTexts(hold.code)
-		return fmt.Sprintf("%s waits before %s while %s. %s This retry changed nothing.", s.Issue, before, holding+": "+hold.names, heldParentRetroStarts)
-	}
-	waits := fmt.Sprintf("its tree %s waits in the line to be opened, and Legion starts %s once the tree runs", s.Tree, before)
-	return fmt.Sprintf("%s waits before %s, and no issue holds it any longer: %s. This retry changed nothing.", s.Issue, before, waits)
+func restartLingeringWords(tree, role, issue string) string {
+	return fmt.Sprintf("the tree %s is lingering after it left the workflow, so the operator's restart of the %s of %s changed nothing", tree, role, issue)
 }

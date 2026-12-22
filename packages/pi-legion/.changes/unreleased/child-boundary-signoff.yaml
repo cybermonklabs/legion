@@ -1,0 +1,5 @@
+kind: Changed
+body: The sign-off tool explains that a child can hold the default task at its next boundary without interrupting a running step.
+time: 2026-12-21T08:20:40Z
+custom:
+  Issue: INFRA-3570

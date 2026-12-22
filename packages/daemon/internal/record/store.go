@@ -87,11 +87,14 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // agent's own role and so which claim it runs on (pods.AgentRoleSQL, PlanStep.OfAnotherRole), the
 // step-run and plan rows the record of an issue at step, or held from step, computes its step role
 // and that standing from (observedStepRoleColumn, standsAtStepSQL, stepRoleSQL,
-// Issue.ObservedStepRole), and the delivery rank state
-// the line is ordered by (RankState).
+// Issue.ObservedStepRole), the plan groups and the pull requests the children waits read
+// (experiment_assignments for a first start's plan, firstPlanVersions; pull_requests for the merge
+// of an accepting parent whose sign-off its children may hold, readSignOffChildWaits), and the
+// delivery rank state the line is ordered by (RankState).
 // TestAnAdmissionJudgementReadsOnlyTheJudgedTables holds a judgement's reads to this list.
 var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
-	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "claims", "step_starts", "admission_rank"}
+	"dispatch_issues", "dispatch_claims", "issue_plans", "plan_tasks", "plan_steps", "claims", "step_starts", "admission_rank",
+	"experiment_assignments", "pull_requests"}
 
 // JudgedWrites is how many rows tx has inserted, updated or deleted so far in the tables an
 // admission judgement reads (judgedTables), as Postgres counts the current transaction's own
@@ -161,30 +164,29 @@ func (s *Postgres) ProcessedOf(ctx context.Context, tx pgx.Tx, source string, ev
 // awaiting_answered_document_at = awaiting_answered_at: a daemon of an earlier release writes a
 // later answer and leaves the four columns as they were, and that answer then reads as one with
 // no document (PutStanding). It reads claim_left, the entry of the newest claim release that left the
-// issue's claim (RecordClaimLeft), as the JSON it stores, null for none, and
-// branch_started_generation, the newest generation whose start of the working copy at the issue's
-// branch has run (MarkBranchStarted), as it stands, the step role the issue stands at, computed
-// from its step-run rows as it is read (observedStepRoleColumn, Issue.ObservedStepRole), and not
+// issue's claim (RecordClaimLeft), as the JSON it stores, null for none, the step role the issue
+// stands at, computed from its step-run rows as it is read (observedStepRoleColumn,
+// Issue.ObservedStepRole), and not
 // the copy its last write recorded, the issue's own state (issues.issue_state, Issue.OwnState) as
 // it stands, and tree_generation, the tree's run (Issue.TreeGeneration). The four issues.memory_*
 // columns are no part of it: what a unit was drawn is an assignment row of its own (AssignmentsOf,
 // AssignmentsFor), and nothing this release's daemon runs reads the columns but the back-fill of
 // 20261111045636_experiment_assignments. The merge snapshot reads as the empty Merge where none
 // stands. After the slot binding comes the time the issue's hold began (Hold.Since), read off
-// issue_holds, which only the engine's four moves into held write (MarkHoldBegan: a failed claim's
-// hold, the stop of a task, a parent's hold before its retro and the move of a task that leaves the
-// issue held for another task's hold); the lookup runs only where the copy names the phase the
-// hold came from (held_from), so a hold whose origin the record does not know, which began before
-// this release and which no move of it begins, reads no time an earlier hold left in the table
-// (Hold). Its last three columns are no columns of issues: the tasks of the plan rows of its
-// generation that stand at a join holding the reviewer's step (pods.JoinedReviewColumn), which
+// issue_holds, which only the engine's two moves into held write (MarkHoldBegan: the stop of a task
+// and the move of a task that leaves the issue held for another task's hold); the lookup runs only
+// where the copy names the phase the hold came from (held_from), so a hold whose origin the record
+// does not know, which began before this release and which no move of it begins, reads no time an
+// earlier hold left in the table (Hold). Its last three columns are no columns of issues: the tasks
+// of the plan rows of its generation that stand at a join holding the reviewer's step
+// (pods.JoinedReviewColumn), which
 // scanIssue reads as Issue.JoinedReviewTasks, and the read of the issue's running steps from those
 // plan rows (pods.RunningColumn), one row for each task whose step runs, which scanIssue reads
 // as Issue.Running, and whether a merge_read outbox row stands, read as Issue.MergeReadWaits.
 // Each statement selecting issueColumns is built once.
 var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.issue_state, generation, status, rank, handed_over, taken_back, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
 	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
-	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), coalesce(next_change_follows_repo, ''), coalesce(next_change_start_number, 0), coalesce(next_change_start_base, ''), coalesce(next_change_start_head, ''), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, ` + string(observedStepRoleColumn) + `, tree_generation, readmitted_generation, readmitted_seq, children_wait_readmission, children_wait_owner, claim_left, ` +
+	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), coalesce(next_change_follows_repo, ''), coalesce(next_change_start_number, 0), coalesce(next_change_start_base, ''), coalesce(next_change_start_head, ''), next_changes, merger_completion_owed, standing_told_at, ` + string(observedStepRoleColumn) + `, tree_generation, readmitted_generation, readmitted_seq, children_wait_readmission, children_wait_owner, claim_left, ` +
 	`children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, ` +
 	`slot_binding_tree, slot_binding_generation, slot_binding_task, slot_binding_pr, slot_binding_entry, ` +
 	`slot_binding_head, slot_binding_at, slot_binding_owed, design_news_placement, coalesce(tree_reopened_epoch, 0), ` +
@@ -252,8 +254,8 @@ var slottedIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
 // StartHandout's, TakeInThrough's, Declare's and ClearDeclared's alone; moved_at, which is
 // MarkIssueMoved's; released_for_wait_at, which is ReleaseSlotForWait's, ClearReleasedForWait's
 // and ReleaseTreeSlots's; members_owed, which is OweMembers's and ClearMembersOwed's;
-// tree_reopened_epoch, which is MarkTreeReopened's; claim_left, which is RecordClaimLeft's; and
-// branch_started_generation, which is MarkBranchStarted's. For the repository that is what lets a correction
+// tree_reopened_epoch, which is MarkTreeReopened's; and claim_left, which is RecordClaimLeft's.
+// For the repository that is what lets a correction
 // stand: an observation prepared before it carries the old repository and writes none of it,
 // so it neither writes over repo_before nor restores a pending change the correction cleared,
 // and a correction has a writer of its own, CorrectIssueRepository, beside which this
@@ -265,10 +267,7 @@ var slottedIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
 // MarkTreeStalledTold's alone, is named in neither half, so a root recorded again carries the
 // stall it was already told about with it. claim_left is named in neither half either: a claim
 // release runs on a lane of its own, so a copy read before it wrote its entry would write the
-// entry away, and a copy that carries an older entry would write that one back. Nor is
-// branch_started_generation, for the same reason: the supervisor marks a start at the branch
-// on the claim's own lane (MarkBranchStarted), so a newly recorded issue takes the column's
-// default, 0, and a copy read before the mark never writes it away. The four
+// entry away, and a copy that carries an older entry would write that one back. The four
 // memory_* columns are named here no more than they are on Issue, which no longer carries
 // them: nothing writes those columns from this release on, since what a unit was drawn is an
 // assignment row of its own now (PutAssignments), and nothing this release's daemon runs reads
@@ -477,7 +476,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 	var observedStepRole string
 	var mergedAt *time.Time
 	var closeWait, childrenWaitReadmission []byte
-	var nextChange, branchStarted, treeGeneration, readmittedGeneration, treeReopenedEpoch int64
+	var nextChange, treeGeneration, readmittedGeneration, treeReopenedEpoch int64
 	var bindingTree, bindingTask, bindingHead *string
 	var bindingGeneration, bindingEntry *int64
 	var bindingPR *int
@@ -494,7 +493,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 		&childrenWaitedAt, &issue.MembersOwed, &priority, &issue.Resolved.Known, &resolvedPriority, &issue.Resolved.From,
 		&issue.Merge.Number, &issue.Merge.Head, &issue.Merge.SHA, &issue.Merge.Base, &issue.Merge.Repo, &mergedAt,
 		&issue.CloseWaitSince, &closeWait, &issue.ClosedOnChecksAt, &nextChange, &issue.NextChangeFollows, &issue.NextChangeFollowsRepo,
-		&issue.NextChangeStart.Number, &issue.NextChangeStart.Base, &issue.NextChangeStart.Head, &branchStarted, &issue.NextChanges, &issue.MergerCompletionOwed, &issue.StandingToldAt,
+		&issue.NextChangeStart.Number, &issue.NextChangeStart.Base, &issue.NextChangeStart.Head, &issue.NextChanges, &issue.MergerCompletionOwed, &issue.StandingToldAt,
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
 		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
@@ -512,10 +511,6 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 		return nil, fmt.Errorf("issue %s has negative next change %d: %w", issue.Key, nextChange, ErrIssueUnreadable)
 	}
 	issue.NextChange = uint64(nextChange)
-	if branchStarted < 0 {
-		return nil, fmt.Errorf("issue %s has negative branch start generation %d: %w", issue.Key, branchStarted, ErrIssueUnreadable)
-	}
-	issue.BranchStartedGeneration = uint64(branchStarted)
 	if treeGeneration < 0 {
 		return nil, fmt.Errorf("issue %s has negative tree generation %d: %w", issue.Key, treeGeneration, ErrIssueUnreadable)
 	}
@@ -772,7 +767,7 @@ func WorksAt(ctx context.Context, s Store, tx pgx.Tx, issue Issue, p phase.Phase
 }
 
 // ErrIssueUnreadable is a stored issue record no daemon can act on, which scanIssue refuses in Go:
-// a generation, next change, branch start generation or tree generation below zero, each of which the row's own
+// a generation, next change or tree generation below zero, each of which the row's own
 // CHECK keeps any write from storing. A write that reads the record on its way, a project pause's
 // stop among them (internal/daemon's stopTx), meets it again for as long as the row holds it, so
 // that write reads it as refused.
@@ -1548,7 +1543,10 @@ var (
 		select * from held order by next_at, id`
 )
 
-var treeIssuesSQL builtSQL = "select " + issueColumns + " from issues where tree = $1 order by key"
+var (
+	treeIssuesSQL  builtSQL = "select " + issueColumns + " from issues where tree = $1 order by key"
+	treesIssuesSQL builtSQL = "select " + issueColumns + " from issues where tree = any($1) order by tree, key"
+)
 
 // ErrOutboxLeaseLost is FinishLeasedOutbox finding the row no longer held by the caller's lease:
 // another worker reclaimed it after this lease expired, or it is already gone.

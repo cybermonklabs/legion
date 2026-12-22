@@ -518,7 +518,7 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // dispatch_blocker or children_first wait read on an issue already started, which
 // lineHolds.waitsByDesign answers from the entry (lineHolds.waitsOnWorkOutsideItsTree says when
 // it holds whatever the line does).
-// An issue in accepting, retro or merging is never such an issue (blockers.waitsOf says why).
+// Past review, only a child-held sign-off gives a bound slot back.
 //
 // Two directions decide the rest, and they are different questions. The word for an issue no
 // other word is true of (unclassified) does not silence, and neither does a word this table
@@ -537,35 +537,31 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // architect (ancestry), and an issue in accepting, retro or merging is at work on no slot
 // (at_work). None is a wait imposed by the daemon on work it is ready to start.
 //
-// The two holds an owner's plan makes do not silence either: a parent held before its retro for
-// the issues beneath it (children_before_retro) and a task that was stopped (task_stopped). Each
+// The hold an owner's plan makes does not silence either: a task that was stopped (task_stopped)
 // stands on an issue that has had its start and stands in held, which lineHolds.waitsByDesign
-// reads as stopped before it reads any word, so their rows here are never what decides, and
-// false says the same as that rule. A held parent is then judged as a parent
-// that waits in accepting for its children is judged, and each issue beneath it by its own word;
-// a stopped task waits for its owner's next version of the plan or for a person, the tree's own
-// work or a person's (TestAHoldOfAPlanIsNoWaitByDesign).
+// reads as stopped before it reads any word, so its row here is never what decides, and false
+// says the same as that rule. A stopped task waits for its owner's next version of the plan or for
+// a person, the tree's own work or a person's (TestAHoldOfAPlanIsNoWaitByDesign).
 //
 // A word with no row here fails admit's TestTheMeasureAnswersEveryHeldReason, which reads the
 // words from the record package's own source: a word added to the vocabulary and left out of
 // this table would otherwise be ignored quietly, which is the fault rather than a new place to
 // hide it.
 var silencedTree = map[record.HeldReason]bool{
-	record.HeldRootMergeRead:       true,
-	record.HeldTreeClosed:          false,
-	record.HeldTreeParked:          false,
-	record.HeldLabelOff:            false,
-	record.HeldAncestry:            false,
-	record.HeldRootAwaitingPerson:  true,
-	record.HeldDesignGate:          true,
-	record.HeldDispatchBlocker:     true,
-	record.HeldChildrenFirst:       true,
-	record.HeldAwaitingChildren:    true,
-	record.HeldChildrenBeforeRetro: false,
-	record.HeldTaskStopped:         false,
-	record.HeldCloseWaits:          true,
-	record.HeldAtWork:              false,
-	record.HeldUnclassified:        false,
+	record.HeldRootMergeRead:      true,
+	record.HeldTreeClosed:         false,
+	record.HeldTreeParked:         false,
+	record.HeldLabelOff:           false,
+	record.HeldAncestry:           false,
+	record.HeldRootAwaitingPerson: true,
+	record.HeldDesignGate:         true,
+	record.HeldDispatchBlocker:    true,
+	record.HeldChildrenFirst:      true,
+	record.HeldAwaitingChildren:   true,
+	record.HeldTaskStopped:        false,
+	record.HeldCloseWaits:         true,
+	record.HeldAtWork:             false,
+	record.HeldUnclassified:       false,
 }
 
 // silences says whether an issue the line left behind for word is waiting by design, from the
@@ -730,12 +726,11 @@ func (h lineHolds) waitsForItsChecks(issue record.Issue) bool {
 //   - an issue of this project that no tree of this daemon runs, through a blocked-by link,
 //     is like a blocker in another project: the waiting tree cannot end the wait.
 //
-// An issue standing in held — held from a phase that keeps a slot, which gave its slot back
-// because it waits on work outside its tree as above — waits on that work like the three above,
-// and is answered true. What its tree can do (the architect's retry_or_escalate) ends the hold,
-// but the issue still waits on its blocker and still holds no slot, so a stall notice would name
-// a tree whose own act cannot move it. The hold reaches its architect and the controller through
-// its own held notice, and this measure reads the tree again once the blocker closes.
+// An issue standing in held — an owner's stop of its task, held from a phase that keeps a slot,
+// which gave its slot back because it waits on work outside its tree as above — waits on that work
+// like the three above, and is answered true. The issue waits on its blocker and holds no slot,
+// so a stall notice would name a tree whose own act cannot move it. The stop reaches its architect
+// through its own notice, and this measure reads the tree again once the blocker closes.
 //
 // A wait on an open child of the same project that Legion has not recorded is different: it is
 // the tree's own work, which nothing of the line ends. Its managing architect can set an unstarted
@@ -744,10 +739,10 @@ func (h lineHolds) waitsForItsChecks(issue record.Issue) bool {
 // either. A child of another project is not this tree's to start; its own project decides what
 // runs it.
 //
-// An awaiting_children parent has no slot or line entry, so its wait comes from the
-// open children the pass read instead of the waiting line.
+// A parent waiting in awaiting_children has no line entry: read the open children on its wait.
 func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 	var open []record.OpenChild
+	var only []string
 	if issue.Phase == phase.AwaitingChildren {
 		open = h.startedWaits[issue.Key].Open
 		if len(open) == 0 {
@@ -759,10 +754,13 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 			return false
 		}
 		open = h.childWaits[issue.Key].Open
+		if issue.Phase == phase.Accepting && len(entry.Waits) > 0 {
+			open, only = h.startedWaits[issue.Key].Open, entry.Waits
+		}
 	}
 	project := claim.ProjectOfKey(issue.Key)
 	for _, child := range open {
-		if !child.InWorkflow && claim.KeyOfProject(project, child.Key) {
+		if !child.InWorkflow && claim.KeyOfProject(project, child.Key) && (only == nil || slices.Contains(only, child.Key)) {
 			return false
 		}
 	}

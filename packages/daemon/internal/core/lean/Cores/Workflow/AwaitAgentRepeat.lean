@@ -314,7 +314,6 @@ def newWait (q : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : C
     agent := (agentOfStep step start.claim).planned, claimAgent := (agentOfStep step start.claim).claim, since,
     episode := q.s.lastEffect + Int64.ofNat (startWithdrawals q.s.issue q.s.generation t.id Core.EntrySuperseded
       q.s.lastEffect q.s.agentWaiters).length + 1,
-    childrenHeld := false,
     start := { (default : Owe) with
       claim := start.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
       movedBack := start.movedBack, report := start.report, reason := start.reason, failed := start.failed,

@@ -261,9 +261,7 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // CHECK` validates the rows the table holds, so a list that left any of the eight kinds out would
 // fail Migrate (SQLSTATE 23514) and leave the daemon unable to boot. The outbox kinds
 // (20261203030347) then put the task copies' list in the table outbox_kinds, whose foreign key
-// validates those rows too. None of the answer-record migrations rewrites that check or changes
-// the seeded rows. The negative controls are each of the eight kinds taken out of any of
-// the eight lists, where the Migrate below then fails on that pending row.
+// validates those rows too. The current daemon consumes the retired phase-ended row at upgrade.
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -296,8 +294,12 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 		if err := store.pool.QueryRow(ctx, `select count(*) from outbox where kind = $1`, kind).Scan(&pending); err != nil {
 			t.Fatalf("count the %s rows the upgrade left: %v", kind, err)
 		}
-		if pending != 1 {
-			t.Fatalf("%s rows after the upgrade = %d, want the pending one kept", kind, pending)
+		want := 1
+		if kind == "phase_ended" {
+			want = 0
+		}
+		if pending != want {
+			t.Fatalf("%s rows after the upgrade = %d, want %d", kind, pending, want)
 		}
 	}
 }
@@ -740,7 +742,8 @@ func TestADatabaseAtMainsNewestMigrationTakesTheAnswerLoopsMigrations(t *testing
 				},
 				check: func(t *testing.T, store *Store) {
 					kept := rowsAsText(t, store, `select kind from outbox order by kind collate "C"`)
-					if want := slices.Sorted(slices.Values(seeded)); !slices.Equal(kept, want) {
+					remaining := slices.DeleteFunc(slices.Clone(seeded), func(kind string) bool { return kind == "phase_ended" })
+					if want := slices.Sorted(slices.Values(remaining)); !slices.Equal(kept, want) {
 						t.Errorf("rows after the upgrade = %v, want the pending rows %v", kept, want)
 					}
 					if got := rowsAsText(t, store, `select coalesce(to_regclass('outbox_kinds')::text, 'none')`); !slices.Equal(got, []string{"none"}) {

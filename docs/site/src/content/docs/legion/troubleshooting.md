@@ -424,7 +424,7 @@ none of the three admission lists; `why.reason` is the sentence. An issue holdin
 slot carries no `why` unless it also stands in `admission.waiting` or `admission.blocked`, a
 stranded claim names it, or its next change's start waits for the head of the merge that change
 starts from, the newest merge of the run in the issue's own repository: an answered root reads `waiting`, a next change whose record names no merged head reads
-`waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from) or its start at the branch has run, and an issue at work whose worker runs, one `held` and a root
+`waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from), and an issue at work whose worker runs, one `held` and a root
 whose ask a person has not answered yet, which `waitingOn` answers for, read nothing. Neither
 does an issue the record does not hold in the workflow (`done`, `backlog`, `icebox`,
 `triage`). The daemon serves
@@ -799,9 +799,9 @@ the decision only questions the work. When the controller was down, its next sta
 roots. That walk reads only the last 10 events of each issue. The walk runs at each start and on
 each `tick`, and its `todo` on the controller's own hold comes with a comment that cites the mark.
 
-## An issue is held
+## An agent keeps failing
 
-**A provider's failure almost never holds the issue.** A turn that ends in an error the model's
+**A model provider error does not stop the issue.** A turn that ends in an error the model's
 provider returned keeps its task: the daemon sends the same task to the same session again after 30
 seconds, then 60, then 120, doubling to at most 10 minutes between sends, with no attempt limit and
 no new session. Each such turn logs the warning `supervise: the turn this task's prompt ran ended
@@ -874,8 +874,8 @@ migration `20261205174728_release_cyber_policy_holds` clears `claims.held_for`, 
 daemon held reads as failed under `provider_error`, with its session and its failure sentence, and
 every start retries it on that session: a role's next phase start, a child architect's next phase
 start, the starts a re-admission gives the tree's members, a production check's look, the
-architect's `retry_or_escalate` of the held phase, the operator's `legion claims retry`, and the
-keeper of the daemon's own controller. Its `worker-died` notices promise the same start as any
+operator's `legion claims retry`, and the keeper of the daemon's own controller. Its `worker-died`
+notices promise the same start as any
 failure's. The same migration takes the outbox key `decided`, which that daemon wrote on a start
 someone decided, off each queued start, since this release refuses a row that carries it.
 
@@ -1081,6 +1081,7 @@ prompt, or an experiment arm's instructions.
 
 Once the cause is fixed, `legion claims retry --claim <token>` starts a failed claim again. The
 daemon launches a claim that has not failed yet again on its own, after the backoff below.
+When a role has more than one claim, use the token shown by `read_state`, `legion state --json` under `issues.<KEY>.claims`, or `legion claims list` to select the claim; the controller's `stop`, `retry`, `suspend`, `resume_agent`, `compact` and `fresh_session` accept it as `claim`.
 
 Before the `supervise: claim failed` line come `supervise: launch failed` or `supervise: process
 died` warnings, one per attempt, each but the last followed by `supervise: waiting before the
@@ -1093,23 +1094,16 @@ and the launch fails only when the server is still overloaded at the launch's ow
 state shows it too:
 
 ```sh
-legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {phase, holdReason, heldFrom, architect, workers}'
+legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {phase, architect, workers}'
 ```
 
-A failed phase worker's issue stays in its phase, and the failed claim's `state` is `failed` with
-its `failure` beside it until the workflow starts it again; a run whose restarts stopped is told
-to its architect (`worker-restarts-stopped`, above). `phase` is `held` only for a hold an earlier
-release made of a failure: `heldFrom` names the phase the hold took the issue out of, that hold is
-its architect's to retry or escalate, and `holdReason: "escalated"` means it went to the
-controller. A hold whose `holdReason` is `task-stopped` (its owner stopped its task, or a step
-failed with no earlier step of the type implementation to take its work back, which stops the
-task) or `children` (a parent waits, after its last step passed, for the issues beneath it, the roots that
-rest on its approval or its open Dispatch children, and the refusal names which) is no failure,
-and a retry of it is refused with `TASK_STOPPED` or `HELD_FOR_CHILDREN`. A hold whose `holdReason`
-is `plan-sinks` is no failure either: the issue's plan has two or more tasks and records no needs
-for any of them, and only a later version of the plan ends it (see `PLAN_SINKS_HELD` under the refused completions
-below). A root's
-architect that failed (`architect.state` is `failed` on the root) leaves nobody to act on the
+A failed worker does not change its issue's phase. The claim's `state` is `failed` with its
+`failure` beside it until the workflow starts it again. If the same step run reaches its restart
+limit, the architect receives `worker-restarts-stopped` and can use `escalate` to ask the
+controller for a retry after the cause is fixed. A hold whose `holdReason` is `plan-sinks` is no
+failure: the issue's plan has two or more tasks and records no needs for any of them, and only a
+later version of the plan ends it (see `PLAN_SINKS_HELD` under the refused completions below).
+A root's architect that failed (`architect.state` is `failed` on the root) leaves nobody to act on the
 notices that come to it, and the controller is woken. Unless the root's `phase` is `done`, the
 controller relaunches the architect with `retry`, which keeps its session.
 When the failure's cause stays, it moves the tree to the backlog and names it in the daily view.
@@ -1144,32 +1138,15 @@ What brings a root's architect back depends on where its tree stands:
   leave it waiting for its merge read. To confirm that the work never merged, make both moves
   as a person in Dispatch.
 
-`legion claims retry --claim <token>` relaunches a failed architect on its session with fresh
-budgets, or on a new one once supervise's `forgetSession` has dropped that, and retries a failed
-phase worker whose issue is held for that worker's own role by applying the held phase's retry,
-as its architect's `retry_or_escalate` would. It reaches a retired claim as well as a failed one,
-whatever retired it (`legion claims stop` retires the claim it stops), and how it starts a stopped
-phase worker is api's `retryStart` to decide (through the issue's phase by `restartWorkedPhase`
-where that phase is the worker's). Every other state is refused and named: a queued claim is
-spawned rather than
-retried, a suspended claim is resumed, and the daemon's own controller is its keeper's to retry,
-which the refusal says. If the workflow would leave the issue held, the daemon refuses the retry
-and names the issue.
+`legion claims retry --claim <token>` relaunches a failed architect with fresh budgets. It also
+retries a failed or retired phase worker at its current step entry, if that worker still owns the
+entry. It keeps the recorded session unless you use `--fresh-session` or the session is already
+gone. Retrying an existing step run does not reset its restart count. A queued claim has not yet
+started, a suspended claim is resumed, and the daemon's own controller is its keeper's to retry.
 `legion claims retry --failed` asks the same of every failed claim the daemon holds, in turn,
 prints each one it retried, and exits 1 naming each it refused: run it once the cause of a run of
 failed launches is gone (a host moved onto tmux, a broken key replaced). It passes over a stopped
 claim, which is retired rather than failed, so name that one with `--claim`.
-
-To release a held root, set it to `todo` in Dispatch. From a shell, run
-`dispatch issue-update --issue <KEY> --status todo --expected-sequence <last_seq>` using the
-sequence from the latest read of that issue. The issue returns to the phase `heldFrom` names,
-that phase's worker starts with its task, and the generation, the review rounds, the pod and
-the issue's place in the admission line stay as they were. A held child set to `todo` comes back at a new generation
-of its own, and a root at `phase: done` is re-admitted. Where its work
-merged, that is one next change of it. Where it was parked and its record shows no merge, it is a
-new generation of its tree. A closed root whose record shows no merge waits for its merge read
-instead. To confirm that its work never merged, a person sets it to `backlog`, then `todo`, in the
-Dispatch dashboard.
 
 `legion claims compact --claim <token>` is the first recovery for a claim whose session a
 provider keeps refusing: the daemon has Oh My Pi write a handoff document of that session, with
@@ -1531,9 +1508,8 @@ issue has the token `legion-<project>-<issue, lowercased>-<role>`, as `legion cl
 
     A task you deliver yourself belongs to no run of the workflow, so such a worker's completion
     can be refused (`HANDOFF_NO_RUN`, or a stale generation) when it never confirmed a task of the
-    current run. The boot starts the worker only while its issue is in that phase: when
-    `legion state` shows the issue `held`, leave the claim as it is, and its architect's retry of
-    the phase starts it ([An issue is held](#an-issue-is-held)).
+    current run. The boot starts the worker only while its issue is in that phase. For a failed
+    worker, see [An agent keeps failing](#an-agent-keeps-failing).
   - **`suspendedBy: operator`, with a task or a waiting start:** resume it. A worker suspended
     mid-task keeps that task (`legion claims list --json` shows it as the claim's `pending`, and
     the daemon refuses a second delivery), and its task is sent again once it is ready. A worker
@@ -1574,21 +1550,14 @@ issue has the token `legion-<project>-<issue, lowercased>-<role>`, as `legion cl
   legion claims retry --config legion.yaml --operator-token-file operator-token --claim legion-widgets-widgets-14-architect
   ```
 
-  When a tree's architect and its workers failed together, retry the architect first: the held
-  workers are its to retry once it runs.
+  When a tree's architect and its workers fail together, retry the architect first so it can
+  receive notices about the workers.
 
-- **`needsWorkflowStart`** (a failed phase worker, or a claim a close or a stop retired
-  while its tree runs, whatever its role): a failed worker's issue is held ([An issue is
-  held](#an-issue-is-held)), and the architect that owns the issue retries the phase or escalates
-  it to the controller; `legion claims retry` applies the same retry when the architect cannot, and
-  a `todo` on a held root releases the hold without either of them. A failed claim ignores `legion
-  claims resume` and `legion claims deliver`. A retired claim ignores those two as well. `legion
-  claims retry --claim <token>` reaches it as it reaches a failed one, and `legion claims retry
-  --failed` passes over it. A workflow start also relaunches it, for example a start of the phase
-  it owns — its architect's `retry_or_escalate` of a held phase, a transition into that phase, or a
-  tree close and re-admission — or, for an architect, a start of its issue's run: its tree's
-  admission for a root's, its child's first phase start for a child's own. Each relaunches the
-  session it kept, or a new one once supervise's `forgetSession` has dropped that.
+- **`needsWorkflowStart`** (a failed phase worker, or a claim that retired while its tree runs):
+  `legion claims retry --claim <token>` retries the worker if it still owns the current step.
+  A workflow start can also bring back the role. `legion claims retry --failed` leaves out retired
+  claims; name a retired claim with `--claim`. `legion claims resume` and `legion claims deliver`
+  do not restart failed or retired claims.
 
 The list names only claims of trees that run — the trees `admission.trees` names, whether or not
 an issue of them holds a slot — and leaves out claims that
@@ -1732,167 +1701,32 @@ A role process with no table runs no step, such as a pane of a release without d
 In a pod the image's jj wrapper hands each push to the step.
 Under tmux the `jj` in the state directory's `bin/` does, or the image's wrapper where that is the first jj on the daemon's `PATH` (`docs/deployment.md`, "What a pane's `gh`, `git` and `jj` are").
 
-**The adoption sets the author of `@`.**
-Before the daemon sends a phase task to a role that commits in that phase, it asks that role's shim to adopt the shared working copy under the role's App identity.
-The shim runs `jj log` on `@`, which snapshots the working copy.
-Then it runs `jj metaedit --update-author` on an `@` that has no description, or `jj new` on an `@` that has one.
-The metaedit fills an author that is empty: an `@` that jj makes with no identity has an empty author.
-`jj git push` refuses such a commit, unless the push step first gives it the author of the role that its `Legion-Role` trailer names.
-An adoption can also make one role the author of edits that another role left in `@`.
+**The delivery of a task changes no working copy.**
+The daemon sends a ready task at once, to a role as its working copy stands: it sets no author, moves no `@`, makes no working copy, and waits for no turn or background work of another role.
+What a working copy needs, the role does in its own turn, from its task's text:
 
-**Which tasks adopt the working copy.**
-The daemon adopts only for a task that names a phase, and only for the role that owns that phase and commits in it (`plan.Deployment.CommitsInPhase`, read with the role the issue's plan defines):
+- A task on a branch of its own names that branch and its working copy's directory, and offers `legion working-copy --branch legion/<KEY>.<slug>`, which makes that working copy beside the issue's where it is not there yet, or brings it up to date, and prints its directory.
+  The task also gives the plain jj that makes it where the directory is not there yet, for a role whose image's `legion` has no `working-copy` command (a pod an earlier release made).
+  It runs every jj command in the issue's shared clone, which it finds from the git directory of the issue's working copy, and none in the issue's working copy, so it snapshots no edit that another role left there.
+  It fetches the task's branch and keeps the commits that the fetch leaves unreachable, refuses a branch that origin does not have before it adds anything, tracks origin's branch, and adds the working copy beside the issue's, named for the task, with every file checked out.
+  Every role of the task works in that one working copy: the tester and the reviewer reuse the one the implementer made, which the command brings up to date and makes no other.
 
-- the phase start that a move into the phase sends to its role;
+- Each phase task of a next change that works on the issue's own branch, `legion/<KEY>`, tells its role to start its working copy at that branch before it changes a file, with `legion working-copy --branch legion/<KEY> --base <base> --merged-head <head>`.
+  The command moves nothing in a working copy that already stands there, and it refuses to move one that holds work origin does not hold: it names that work, and leaves the working copy where it was.
+  The task also gives the plain jj that does the same, for a role whose image's `legion` has no `working-copy` command.
+  It fetches the branch and the base, and keeps the commits that the fetch leaves unreachable whatever the clone's configuration says, so a start that it refuses moves nothing.
+  It refuses, and moves nothing, where the local bookmark `legion/<KEY>` does not stand where origin's does: a move that was never pushed, an origin branch that the clone does not track, or a bookmark in conflict.
+  It changes nothing where the working copy's one parent is the branch's commit; a working copy with a second parent is not at the branch.
+  Otherwise it moves the working copy to the branch only where it reaches no commit that origin's branches and the merged head's ancestry lack; else it names those commits, fails, and moves nothing.
+  A task of the change on a branch of its own, `legion/<KEY>.<slug>`, is not told to start its working copy at `legion/<KEY>`: its task offers `legion working-copy --branch legion/<KEY>.<slug>`, as in the item above.
 
-- the resume task of the phase owner.
-  The daemon sends it in these cases:
+A daemon of an earlier release adopts the shared working copy under the role's App identity before it sends a phase task, so on such a daemon a commit can carry the App of the role that the next phase task went to.
+Its log names each adoption with `supervise: the working copy was adopted for the phase task`, whose `claim` is that role's claim.
 
-  - the owner comes back ready with no task and no matching completed assignment on its session;
-
-  - a boot resumes an owner that the daemon suspended and that still needs its assignment;
-
-  - a tree is re-admitted in the middle of a phase;
-
-  - the daemon repairs a slot whose worker has no task, or a worker that went silent.
-
-A daemon with no GitHub Apps configured adopts nothing.
-
-These tasks adopt nothing:
-
-- a review role's phase task, including the built-in reviewer;
-
-- the ask of a pod update round or a plugin update round;
-
-- a wake for a CI settlement, a role message, an agent message or the backstop;
-
-- an operator's task through `POST /legion/v1/operator/claims/<token>/deliver`;
-
-- a look of a production check;
-
-- the root architect's start, and an architect's catch-up;
-
-- the controller's start.
-
-Notices, hooks, merge-forward messages and phase reminders reach the agent through Envoy or through its plugin, not as a task, so they adopt nothing either.
-
-**A phase task waits for other claims that hold adoption in its working copy, for background work there, and for its own agent's turn.**
-A phase task adopts the working copy of its task: the issue's own for the first task of a plan, and for each other task the copy of the task's branch, `legion/<KEY>.<slug>`.
-The daemon does not send a phase task while another non-architect claim of the same issue is in a turn in that working copy.
-A prompt on its way to any other claim of that issue there also holds adoption.
-An architect's live turn alone does not hold another claim's adoption, so the architect can stay active while a phase worker runs.
-An architect's send in flight and any background work that the architect reports still hold adoption.
-A claim's agent works in the copy of the last phase task whose prompt it took, and its turns stay there after that task ends.
-Its jobs stay in the copy where a turn started them, so the daemon counts the claim's background work in every copy whose phase task the agent took since its process started.
-Where the daemon does not know that copy, as for a claim that has taken no phase task since its process started, the claim's turns and background work hold every working copy of the issue.
-So the tasks of one plan, each in its own copy, run at the same time, and an issue of one task waits as before.
-If a turn starts before the daemon receives the phase prompt's acknowledgement, the daemon may not yet know its working copy.
-When the acknowledgement identifies the copy, the daemon checks waiting tasks again. The turn still holds adoption of that copy, but not adoption of other copies.
-
-When a turn or send hold reaches `worker_background_hours`, the daemon queues one `worker-background-stalled` notice for the issue's architect naming the current holder.
-The daemon counts that turn wait in memory from the delivery's first turn hold across repeated turns and changing holders.
-A daemon restart starts that wait clock again because no stored record dates the first turn hold.
-The daemon queues no further turn-hold notice for that delivery while the task remains held.
-
-The notice does not release the hold.
-After the holding turn or send ends, the daemon adopts and sends the task at its next decision, unless another hold remains.
-
-The daemon holds adoption while a live claim of the issue whose jobs may run in that copy, and that still works the issue's current run, reports background work running.
-The architect always works its issue's current run, and any other role works it while it works an open step of that run that is not its retro.
-A worker whose step has ended, or that works no step of the issue's current run, holds no adoption with its background work, whatever its session reports.
-A worker in its retro, beside the merge or after it, holds no adoption with its background work; its turns still hold.
-A worker that handed off while a subagent or job of its own still writes in the shared working copy no longer holds the next role's task.
-The adoption runs under it, so what it writes after the adoption lands in the next role's commit, under that role's App, and the next role starts on a tree that still changes.
-A job such as a watcher can run for as long as its session lives, and its report would otherwise hold every later phase task of the issue with no end.
-Its turns still hold adoption, and the end of each of them lets the held task go.
-The waiting claim's own background work never holds its own task, in any copy: the agent that runs those jobs is the one that gets the task.
-When that task moves the agent to another copy, the copy it leaves stays among those its background work holds.
-From the start of a send of a task in another copy until the agent takes that prompt, and after a busy answer or a lost prompt, the daemon does not know the copy the agent works in, and counts the claim's turns and background work in every copy of the issue.
-The daemon keeps these copies in memory, for the claim's process.
-The rebuild after a refused claim write keeps them while the claim's row records the same process, whose jobs go on in them.
-A daemon restart starts them again from the acknowledged task the claim still holds, and a relaunch of the claim clears them with its process.
-A running report counts for the current launch until the session reports that its work ended or the runtime reports that its process stopped.
-After the turn of a claim whose background work holds adoption ends, the daemon waits up to 13 seconds for an activity report read near the end of that turn.
-If the report does not arrive, the daemon checks the task again at the grace deadline.
-This wait does not protect against work the session never reports.
-For example, Claude Code may send no report after `StopFailure` or a `Stop` report timeout.
-
-When the holding claim's session has reported background work running for `worker_background_hours`, the daemon queues a `worker-background-stalled` notice for the issue's architect.
-The daemon counts from the first report of the stretch: every report since has said work runs, so a session that reports at the end of every turn does not start the count again.
-A report that nothing runs ends the stretch, and so does a new launch of the claim.
-The daemon stores the start of the stretch with the report, so a daemon restart keeps the count.
-The notice does not release the hold.
-End the job in the reporting session, or ask the controller to stop or retry that claim.
-
-Before the adoption, the daemon asks the agent whether it is in a turn, such as one that an Envoy message started.
-An agent that answers yes is recorded in a turn, and the end of that turn sends the task.
-
-**The daemon's log shows what each adoption did.**
-Each line carries the `claim` attribute, whose value is `legion-<project>-<key in lower case>-<role>`, for example `legion-widgets-widgets-12-implementer`.
-So search the daemon's own log for the key and the `-` after it, without regard to case: the `-` keeps out the lines of a longer key, such as `WIDGETS-120` for `WIDGETS-12`.
-Read the log of the daemon's pod under Kubernetes, or the output of `legion start` under tmux:
-
-```sh
-kubectl -n <namespace> logs <the daemon's pod> > daemon.log
-grep -i '<KEY>-' daemon.log | grep -e 'adopted for the phase task' \
-  -e 'rather than adopt the working copy' -e 'refused to adopt the working copy' \
-  -e 'lost to the transport' -e 'for an earlier prompt of this phase task'
-```
-
-`kubectl logs` gives only the log file that the node keeps now, for the daemon's pod that runs now.
-On a busy daemon, that file can hold only the last minutes, and a new daemon pod starts with an empty log.
-Read the time of the first line.
-If the commit is older than that line, read the daemon's lines from the log store of your cluster.
-A search that finds no line for a time before the first line does not show that no adoption occurred.
-
-- `supervise: the working copy was adopted for the phase task` is one adoption that the shim answered `ok`.
-  It names the `claim`, the `delivery`, the `phase`, the App's git name as `identity`, and, as `took` in nanoseconds, how long the daemon's call to adopt took: the daemon's own check of where the claim's process runs, then the round trip to the shim and back, with the shim's own work inside it.
-  The release that carries cybermonklabs/legion#3971 is the first to write this line.
-
-- `supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share` is a phase task that waits.
-  `inTurn` names the claim whose turn or send holds it, and `branch` the branch of the working copy the task waits to adopt.
-  `supervise: a claim's turn or send still holds the phase task past worker_background_hours; it still waits rather than adopt the working copy` records a turn or send hold at its notice limit.
-  `notice` says whether the daemon queued a notice for the architect.
-
-- `supervise: another claim is adopting a working copy of the same clone; the task waits for that adoption's end rather than adopt beside it` is a task that waits for another claim's adoption of a working copy of the same clone.
-  `adopting` names that claim, and `branch` the branch of the working copy the task waits to adopt.
-  jj holds one lock of a clone while each command walks the tree, so the daemon runs one adoption, or one start at the branch, per clone at a time.
-  On a pod runtime the clone is the issue's own; on the tmux runtime every issue of a repository works one clone, so the claim named by `adopting` can be another issue's.
-  `adopting` can also name the waiting claim itself: a let-go or a rebuild cleared its earlier send while that send's adoption still ran, and its next send waits for that adoption to end.
-  The end of that adoption sends the task, or the next sweep does.
-  The wait costs the task nothing.
-
-- `supervise: a claim of this issue holds on background activity; the phase task waits rather than adopt the working copy they share` records the start of a background hold for a delivery and holder.
-  `background` names the holding claim, `branch` the branch of the working copy the task waits to adopt, and `kinds` the work the session reported, if any.
-  `reason` distinguishes reported running work from a missing report near turn end.
-  `supervise: background activity still holds the phase task past worker_background_hours; it still waits rather than adopt the working copy` records the hold at its notice limit.
-  `notice` says whether the daemon queued a notice for the architect.
-
-- `supervise: the agent is in a turn the daemon has not seen start; its phase task waits for that turn's end rather than adopt the working copy under it` is a phase task that waits for a turn of its own agent.
-- `supervise: the agent is in a turn the daemon has not seen start, for an earlier prompt of this phase task; nothing is adopted or sent, and that prompt's result settles the task` names a turn that belongs to the task.
-  Before retrying a held prompt, the daemon asks whether the agent is in that prompt's turn.
-  If not, the task stays unconfirmed and retries under its original ID.
-
-- `supervise: the shim refused to adopt the working copy; the prompt was never sent` is an adoption that failed, with the shim's own words.
-  The task stays queued, and the refusal counts against the prompt budget of the claim.
-
-- `supervise: the prompt was lost to the transport; the delivery waits` is a send that got no answer.
-  When its `error` starts `adopt <claim>'s working copy for <identity>`, the daemon asked over the claim's connection, and the call did not succeed.
-  That does not show that the adoption reached the shim: the frame can fail its own check, the write can fail, or the connection can close before the frame goes out, and the shim can also answer with a frame of another type.
-  When the frame went out and its answer did not come back, because the connection closed or the daemon stopped its wait, the shim runs jj on a time limit of its own, so jj can have run all the same, and the author can have moved.
-  The task stays queued.
-
-Compare the time of the commit with these lines.
-An adoption line for another role of the issue just before the commit shows that the adoption moved the author.
-On a daemon that carries the rule, every adoption line names a phase, and its `claim` is the claim of the role that owns that phase.
-
-A daemon from a release before `legion-v20.5.0` (cybermonklabs/legion#2539) adopts the working copy before every task that it sends, and it holds no task for the turn of another role.
-On such a daemon, an update round or a message wake can take the author of the commit that the implementer works on.
-
-**Other paths change an author, and no adoption line shows them.**
+**Other paths that change an author.**
 
 - A role's own jj command in the shared workspace snapshots the working copy under that role's identity.
-  An architect's `jj git fetch` and a jj command in the shell of a subagent are two such commands.
+  An architect's `jj git fetch`, a jj command in the shell of a subagent and a role's `legion working-copy` are three such commands.
 
 - `jj split` keeps the author of the commit that it splits, so a role that splits a commit that another role made keeps that other role's App on both halves.
 
@@ -2137,7 +1971,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   and the project pause's stops that the owed write held, and the line is the only record that they
   were lost. The decision's event is dropped, with the `supervise: an event failed` error beside
   this line. The refusal is told once, as an alert and in a `claim-write-refused` notice to the
-  architect that [An issue is held](#an-issue-is-held) names. The line is a defect of the daemon or
+  architect described in [An agent keeps failing](#an-agent-keeps-failing). The line is a defect of the daemon or
   of its schema to file, not an outage.
 - **`supervise: the claim was read again from the store after a refused write`** at Info, with
   `store=` (the refused call), `state=`, `generation=`, `delivery=` (the row's pending task, empty
@@ -2224,12 +2058,12 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   be the start of the turn the earlier daemon recorded.
 - **`supervise: an answer of the task reached its send before the prompt was written; the prompt
   is not sent`** at Info, with the `delivery`, is a send whose prompt an answer of an earlier
-  prompt of the task made moot while the send was still starting, marking or adopting the working
-  copy. The daemon writes no prompt and follows that answer: a result whose turn ran the task
-  confirms it, and a refusal, a result with no turn or a provider error sends the task again under
-  the same id. Where a refused claim write rebuilt the machine in between, the send's outcome is the
-  Warn line `supervise: dropped a stale event` with `fence=answered` or `fence=send`, and no send
-  failure is counted. Nothing to do.
+  prompt of the task made moot while the send was still starting. The daemon writes no prompt and
+  follows that answer: a result whose turn ran the task confirms it, and a refusal, a result with
+  no turn or a provider error sends the task again under the same id. Where a refused claim write
+  rebuilt the machine in between, the send's outcome is the Warn line
+  `supervise: dropped a stale event` with `fence=answered` or `fence=send`, and no send failure is
+  counted. Nothing to do.
 - **`supervise: the agent's busy answer records the claim working; its task waits for the end of
   the turn the agent is in`** at Info, with the `delivery` and the prompt still `outstanding`, is
   Oh My Pi answering a prompt with `Agent is already processing`: at the send, after its

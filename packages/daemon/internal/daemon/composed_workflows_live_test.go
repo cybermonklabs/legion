@@ -32,10 +32,8 @@ import (
 // reader case; the driver records its hash apart from the production sources.
 const composedPreviousReaderOverlay = "packages/daemon/internal/dispatch/composed_previous_reader_test.go"
 
+//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it writes Dispatch's and the daemon's logs and its captures into the one directory LEGION_E2E_COMPOSED_EVIDENCE names, which a proof beside it would share.
 func TestComposedWorkflowsLive(t *testing.T) {
-	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it writes Dispatch's
-	// and the daemon's logs and its captures into the one directory LEGION_E2E_COMPOSED_EVIDENCE names,
-	// which a proof beside it would share.
 	if os.Getenv(liveNATSURLEnv) == "" {
 		t.Skip("scripts/e2e/composed-workflows.sh supplies the real services")
 	}
@@ -43,15 +41,20 @@ func TestComposedWorkflowsLive(t *testing.T) {
 	if cases == "" {
 		cases = "readers"
 	}
+	available := map[string]func(*testing.T){
+		"readers":             composedReaders,
+		"child-wait-defaults": composedChildWaitDefaults,
+		"obsolete-holds":      composedObsoleteHolds,
+	}
 	seen := map[string]bool{}
 	for _, name := range strings.Split(cases, ",") {
-		if name != "readers" || seen[name] {
+		if available[name] == nil || seen[name] {
 			t.Fatalf("unknown, unavailable or duplicate composed-workflows case %q", name)
 		}
 		seen[name] = true
 	}
 	for _, name := range strings.Split(cases, ",") {
-		t.Run(name, composedReaders)
+		t.Run(name, available[name])
 	}
 }
 

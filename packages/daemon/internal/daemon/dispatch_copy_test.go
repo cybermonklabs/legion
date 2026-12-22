@@ -187,13 +187,11 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 		if recorded == nil || recorded.Tree != tree || recorded.Phase != phase.Admitted {
 			t.Fatalf("%s = %#v, want it in the tree of %s at admitted: its first phase waits on %s", waiter, recorded, tree, blocker)
 		}
-		// The tree's root, in planning, now waits on its open child W in awaiting_children and holds
-		// no slot (dispatch://INFRA-3320 R11), so the one slot this case can show is one W took.
-		if got := recordedPhase(t, w, tree); got != phase.AwaitingChildren {
-			t.Fatalf("%s after the adoption = %s, want awaiting_children: %s is its open child", tree, got, waiter)
+		if got := recordedPhase(t, w, tree); got != phase.Planning {
+			t.Fatalf("%s after the adoption = %s, want its planning step unchanged", tree, got)
 		}
-		if slotted := tickSlotted(t, pool); len(slotted) != 0 {
-			t.Fatalf("slots = %v, want none: %s waits on %s, which is in progress, and %s holds no slot in awaiting_children", slotted, waiter, blocker, tree)
+		if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{tree}) {
+			t.Fatalf("slots = %v, want only %s: %s waits on %s, which is in progress", slotted, tree, waiter, blocker)
 		}
 	})
 }
@@ -326,9 +324,9 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 	}
 }
 
-// boardSummary is key as Dispatch's listing serves it (model.IssueSummary) at seq: in status,
-// carrying labels and rank, waiting on blockedBy, under no parent, claimed by nobody, and on the
-// project's one repository.
+// boardSummary is key as Dispatch's listing serves it (displaymodel.IssueSummary) at seq: in
+// status, carrying labels and rank, waiting on blockedBy, under no parent, claimed by nobody, and
+// on the project's one repository.
 func boardSummary(key, status string, seq int64, labels []string, rank string, blockedBy ...string) map[string]any {
 	return map[string]any{"key": key, "title": key, "status": status, "rank": rank, "labels": labels, "parent": nil,
 		"blocked_by": append([]string{}, blockedBy...), "last_seq": seq, "claim": nil, "resolved_repo": "acme/widgets"}

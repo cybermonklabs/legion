@@ -215,8 +215,9 @@ func outOfTheLine(t *testing.T, d *daemon, issue, when string) {
 // after it the same task is a task the claim no longer works.
 //
 // What the stop costs is read here too: the issue keeps its phase and keeps its admission slot,
-// with nobody in it, until a start of the workflow's own — the held phase's retry, the tree's
-// re-admission — or a person moves it. TestAStopEndsTheOwedStartOfAWaitingIssue drives that retry.
+// with nobody in it, until a start of the workflow's own — the operator's retry of the phase's
+// worker, the tree's re-admission — or a person moves it. TestAStopEndsTheOwedStartOfAWaitingIssue
+// drives that retry.
 func TestAnOperatorsStopOfASlottedWorkerHolds(t *testing.T) {
 	t.Parallel()
 	pool, cfg, o, rt := stoppedWorkerDaemon(t)

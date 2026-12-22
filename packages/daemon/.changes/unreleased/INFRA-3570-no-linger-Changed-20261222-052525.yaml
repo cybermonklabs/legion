@@ -14,7 +14,7 @@ body: |-
   The daemon accepts but ignores `linger_hours`. `GET /legion/v1/state` no longer returns
   `lingerUntil` on issues, and the daemon no longer returns `TREE_LINGERING`.
 
-  Store migration `20261222045915_no_linger` drops `issues.linger_until` and `handovers`, makes
+  Store migration `20261222100923_no_linger` drops `issues.linger_until` and `handovers`, makes
   queued `linger_close` rows due immediately except those waiting out a retro's message window,
   removes queued writes that would make children roots, and adds `issues.tree_reopened_epoch`. To roll
   back, stop every daemon sharing the database and run the SQL in the migration header before

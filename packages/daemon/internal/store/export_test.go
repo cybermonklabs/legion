@@ -20,6 +20,7 @@ const (
 	SavedStartPullVersion = savedStartPullVersion
 	CoreAgentWaitVersion  = coreAgentWaitVersion
 	StartFreshVersion     = startFreshVersion
+	NoLingerVersion       = noLingerVersion
 )
 
 const PullRequestDraftVersion = 20261212225005

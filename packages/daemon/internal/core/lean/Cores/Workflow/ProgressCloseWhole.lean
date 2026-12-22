@@ -177,7 +177,7 @@ theorem midKeeps_of_fields {x : State} {at_ : Core.Time} {y : Stepping} (hF : Fi
     (hr : ∀ id, (∀ u ∈ y.s.tasks, u.id = id → Attesting u) → ∀ p r, rowOf y.s.rows id p r = rowOf x.rows id p r)
     (hh : ∀ j, (y.s.tasks.getD j default).wait = WaitVerifying → (x.tasks.getD j default).wait = WaitVerifying) :
     MidKeeps x y.s :=
-  ⟨hl, ht, hF.2.2.1, hF.1, hF.2.1, hF.2.2.2.2.2.2.2.2.1, hF.2.2.2.2.2.2.2.2.2.2, hr, hF.2.2.2.1, hF.2.2.2.2.1,
+  ⟨hl, ht, hF.2.2.1, hF.1, hF.2.1, hF.2.2.2.2.2.2.2.2.1, hF.2.2.2.2.2.2.2.2.2.2.1, hr, hF.2.2.2.1, hF.2.2.2.2.1,
     hF.2.2.2.2.2.1, hF.2.2.2.2.2.2.1, hh⟩
 
 /-- Two lists of rows that agree at each index, but where neither row is of the task `id`, give the same row of `id`. -/
@@ -380,7 +380,7 @@ theorem closeAct_keeps {x : State} {a : Act} (h : CloseAct x a) (hok : ∀ e, a 
       have hFq : Fields { s := x, effects := [], «at» := at_ } q := by
         rw [← hq]; exact Fields.forgetRunningAgent (Fields.mootOwed (Fields.refl _))
       have hF := Fields.waitAgent (t := x.tasks.getD ti default) (step := stp) (start := start) (since := since) hFq
-      obtain ⟨_, _, _, _, _, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, htk, -⟩ :=
+      obtain ⟨_, _, _, _, _, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, htk, -⟩ :=
         Rows.EnterExact.waitAgent_shape q (x.tasks.getD ti default) stp start since
       have hidx : (taskIndex q.s.tasks (x.tasks.getD ti default).id).1 = ti := by rw [hqt, takes_index hT]
       have hm : CloseMoved (x.tasks.getD ti default) { x.tasks.getD ti default with wait := WaitAgent } :=
@@ -458,9 +458,9 @@ theorem agentAvailable_midKeeps (X : State) (at_ : Core.Time) (g : Int64) (hN : 
     · rw [hw] at hw'; exact waitAgent_ne_attestation hw'
 
 /-- **The close's result stands to the state its settle's last pass read** as `CloseRel` says, and keeps the rows of
-each of its attesting tasks. While a task verifies, the last pass only writes tasks; otherwise it writes rows only
-for a return or a rejoin into a step. The engine's acts and the release of agents preserve the attesters' rows
-from the last pass's result (`MidKeeps`). -/
+each of its attesting tasks. While a task verifies, the last pass keeps the rows and may emit forward-read effects;
+otherwise it writes rows only for a return or a rejoin into a step. The engine's acts and the release of agents
+preserve the attesters' rows from the last pass's result (`MidKeeps`). -/
 theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv s)
     (hS : Inv (closeFact step s «at» mid post)) (hM : CloseOK step «at» mid post s) :
     CloseRel (settleInput s «at»).s (closeFact step s «at» mid post) ∧
@@ -594,8 +594,8 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
       obtain ⟨hret, hrej⟩ := (hlp j).2 haA6 (hlp0 hv j).2
       rw [(hLeaves j).view.1]
       exact hrows6 j hj5 hret hrej p r
-    · obtain ⟨L, hL, -, -⟩ := SettleAttest.returnLacking_verifying A5 hc5.1 hv
-      rw [← hResult, hL]
+    · obtain ⟨-, -, hrows, -, -, -⟩ := SettleAttest.returnLacking_verifying A5 hc5.1 hv
+      rw [← hResult, hrows]
 
 /-- A task the carried joins wrote is moved from the settle's stepping's (`CloseMoved`): of the same view, running,
 waiting for its join. -/

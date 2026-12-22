@@ -897,7 +897,7 @@ func TestTask310RouteGoldens(t *testing.T) {
 	})
 	golden(t, "fresh-session.json", FreshSessionResponse{})
 	golden(t, "compact.json", CompactResponse{Reason: "Nothing to hand off (already compacted)"})
-	golden(t, "agent-stop.json", AgentActionResponse{State: string(supervise.StateRetired)})
+	golden(t, "agent-stop.json", AgentActionResponse{State: string(supervise.StateRetired), Claim: "legion-legion-legion-209-implementer"})
 	// The controller's retry of a failed tester whose phase's start waits for its issue's slot
 	// (dispatch://INFRA-5649 R1): the claim stays failed, and the sentence names the wait.
 	golden(t, "agent-retry.json", AgentActionResponse{
@@ -910,7 +910,6 @@ func TestTask310RouteGoldens(t *testing.T) {
 	golden(t, "agent-resume.json", AgentActionResponse{State: string(supervise.StateLaunching)})
 	golden(t, "gate-register.json", GateRegisterResponse{})
 	golden(t, "phase-backward.json", PhaseBackwardResponse{})
-	golden(t, "phase-retry.json", PhaseRetryResponse{})
 	golden(t, "signoff.json", SignOffResponse{})
 	golden(t, "root-close.json", EmptyResponse{})
 	golden(t, "review-assign.json", EmptyResponse{})

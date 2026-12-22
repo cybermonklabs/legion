@@ -19,8 +19,8 @@ import (
 
 // The ancestor LEGION-208's spec step waits on in these tests (dispatch://INFRA-3320, R1): its
 // primary document at version 4, which one more requirement block made, and the person's open
-// approval request of that version. The daemon records the ancestor in no tree, so no resting-root
-// notice is queued for it, and nothing here reads one: these tests are about the root's own wait.
+// approval request of that version. The daemon records the ancestor in no tree: these tests are
+// about the root's own wait.
 const (
 	pendingAncestor    = "LEGION-150"
 	pendingAncestorDoc = "artifact-150"

@@ -39,6 +39,12 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 			Message: "Legion refused this plan and recorded nothing: the plan has 2 tasks that no task needs (a, b), and this release allows only one such task. " +
 				"This release of Legion does not carry it out yet. task a is running, so a later version can change only its text.",
 			Reasons: reasons}},
+		{"a version that removes a task with implementation work", PlanRefused([]plan.Refusal{TaskWorkRemoved("b",
+			[]string{"the branch legion/LEGION-208.b", "pull request #2", "a run of step 1"})}), Refusal{Status: http.StatusConflict, Code: "PLAN_REFUSED",
+			Message: "Legion refused this plan and recorded nothing: task b has implementation work (the branch legion/LEGION-208.b, pull request #2, a run of step 1), " +
+				"and removing implementation work needs a recorded disposition of it, which this release of Legion cannot take yet. Keep task b in the plan.",
+			Reasons: []plan.Refusal{{Task: "b", Reason: "task b has implementation work (the branch legion/LEGION-208.b, pull request #2, a run of step 1), " +
+				"and removing implementation work needs a recorded disposition of it, which this release of Legion cannot take yet. Keep task b in the plan."}}}},
 		{"a version at or below the one in force", PlanVersionOld("LEGION-208", 3, 2), Refusal{Status: http.StatusConflict, Code: "PLAN_VERSION_OLD",
 			Message: "the plan in force of LEGION-208 is version 3, and Legion takes only a later version: version 2 changed nothing."}},
 		{"a version of another document", PlanDocumentChanged("LEGION-208", "6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80"), Refusal{Status: http.StatusConflict,
@@ -54,12 +60,6 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 		{"a task of a root that waits on a person before its first step", TaskAwaitsPerson("LEGION-208", "a"), Refusal{Status: http.StatusConflict, Code: "TASK_AWAITING_PERSON",
 			Message: "LEGION-208 waits on a person before its first step, and Legion cannot stop task a there. To change the task, give a later version of the plan with register_plan; " +
 				"to stop it, call stop_task again once the person has answered. This stop changed nothing."}},
-		{"a retry of a task its owner stopped", RetryOfStoppedTask("LEGION-208", "a", "task a of LEGION-208 was stopped by its owner"), Refusal{Status: http.StatusConflict, Code: "TASK_STOPPED",
-			Message: "task a of LEGION-208 was stopped by its owner; a later version of the plan that changes the task starts it again at its first step (register_plan), " +
-				"and a task that never started waits for its gate and its line first. This retry changed nothing."}},
-		{"a retry of a task a failed step stopped", RetryOfStoppedTask("LEGION-208", "a", "step 2 (tester) failed and no earlier step of the type implementation can take the work"),
-			Refusal{Status: http.StatusConflict, Code: "TASK_STOPPED", Message: "task a of LEGION-208 was stopped: step 2 (tester) failed and no earlier step of the type implementation can take the work; " +
-				"a later version of the plan that changes the task starts it again at its first step (register_plan), and a task that never started waits for its gate and its line first. This retry changed nothing."}},
 		{"a version that changes a task that is done", FinishedTask("LEGION-208", "a", record.TaskDone, ChangeOfTask), Refusal{Status: http.StatusConflict, Code: "TASK_DONE",
 			Message: "task a of LEGION-208 is done, so nothing of it is left to change. This plan changed nothing."}},
 		{"a version that changes a task that left the workflow", FinishedTask("LEGION-208", "a", record.TaskLeft, ChangeOfTask), Refusal{Status: http.StatusConflict, Code: "TASK_DONE",
@@ -94,8 +94,6 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 		{"a sign-off asked of a run of accepting that is over", SignOff{Issue: "LEGION-208", Entry: accepting(1)}.StaleEntry(accepting(2)), Refusal{Status: http.StatusConflict,
 			Code: "SIGNOFF_STALE_ENTRY", Message: "the sign-off was asked of run 1 of the step at place 2 of task a of LEGION-208, and LEGION-208 stands at run 2 of the step at place 2 of task a now. " +
 				"Read the evidence of the run that stands before you sign it off. This sign-off changed nothing."}},
-		{"a retry_or_escalate asked at a generation the issue has left", RetryOrEscalate{Issue: "LEGION-208", Generation: 1}.StaleGeneration(2), Refusal{Status: http.StatusConflict, Code: "RETRY_STALE_GENERATION",
-			Message: "the retry_or_escalate was asked for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Read the issue again before you decide its hold. This decision changed nothing."}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.got == nil || !reflect.DeepEqual(*tc.got, tc.want) {

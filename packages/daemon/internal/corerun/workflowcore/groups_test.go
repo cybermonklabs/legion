@@ -31,7 +31,7 @@ func (r *rig) openChild(key, status string) {
 // beneath it still to happen.
 func TestTheOpenChildrenAndTheWorkBeneathAreTheTrees(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	r.openChild("LEGION-209", "todo")
 	parent := issueKey
 	recordtest.Seed(t, r.pool, record.Issue{Key: "LEGION-210", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -54,7 +54,9 @@ func TestAMoveAnOpenChildHoldsWaitsOnTheChildren(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
 	r.openChild("LEGION-209", "todo")
-	got := r.apply(report.Key, workflow.NewReport(0, report))
+	event := workflow.NewReport(ms(epoch), report)
+	next, _ := workflow.Step(r.load(event), event)
+	got := r.apply(report.Key, event)
 	var kinds []workflow.EffectKind
 	for _, f := range workflowEffects(got.Effects) {
 		kinds = append(kinds, f.Kind)
@@ -80,48 +82,104 @@ func TestAMoveAnOpenChildHoldsWaitsOnTheChildren(t *testing.T) {
 	}
 	s := r.load(workflow.Event{})
 	if s.Tasks[0].State != workflow.TaskAwaitingChildren || s.ChildrenWait.Owner != "default" || s.ChildrenWait.Start != workflow.Implementing ||
-		!reflect.DeepEqual(s.ChildrenWait.Children, []string{"LEGION-209"}) || s.ChildrenWait.Since == 0 || s.ChildrenWaitedAt != s.ChildrenWait.Since {
-		t.Errorf("the issue loads its task %+v and its wait %+v at %d, want the task awaiting its children and the wait on LEGION-209 holding implementing",
-			s.Tasks[0], s.ChildrenWait, s.ChildrenWaitedAt)
+		!reflect.DeepEqual(next.ChildrenWait.Children, []string{"LEGION-209"}) ||
+		!reflect.DeepEqual(s.ChildrenWait.Children, next.ChildrenWait.Children) || s.ChildrenWait.Since == 0 || s.ChildrenWaitedAt != s.ChildrenWait.Since {
+		t.Errorf("the issue loads its task %+v and wait %+v, want the implementer's start held on the core's children %v",
+			s.Tasks[0], s.ChildrenWait, next.ChildrenWait.Children)
 	}
 }
 
-// A task held for its children before its retro loads back held at its retro, with the holds its
-// owner was told for the retro's latest run.
-func TestARetroHeldForItsChildrenLoadsBackHeldWithItsHoldsTold(t *testing.T) {
+func TestATerminalWaitKeepsTheCoresChildrenInOrder(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Accepting, nil)
-	r.carry("hold", func(s *workflow.State) {
-		s.Tasks[0].At, s.Tasks[0].State, s.Tasks[0].RetroHeldTold = 6, workflow.TaskHeldForChildren, []string{"SIGNOFF_CHILD_OPEN"}
+	r := newRig(t, phase.Admitted)
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		if err := putContractPlan(ctx, tx, false, contractTask{id: plan.DefaultTask, roles: []string{"implementer", "tester"}}); err != nil {
+			return err
+		}
+		records := record.NewStore()
+		issue, err := records.Issue(ctx, tx, issueKey)
+		if err != nil {
+			return err
+		}
+		_, err = recordtest.SeedAt(ctx, tx, records, *issue, phase.Testing)
+		return err
 	})
-	task := r.load(workflow.Event{}).Tasks[0]
-	if task.At != 6 || task.State != workflow.TaskHeldForChildren || !reflect.DeepEqual(task.RetroHeldTold, []string{"SIGNOFF_CHILD_OPEN"}) {
-		t.Fatalf("the task loads back as %+v, want held for its children at its retro, place 6, its open-child hold told", task)
+	report := testerFail(t, r)
+	report.Key, report.Verdict = "terminal-wait:tester-pass", workflow.VerdictPass
+
+	parent := issueKey
+	for _, key := range []string{"LEGION-209", "LEGION-210"} {
+		recordtest.Seed(t, r.pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			Tree: issueKey, Parent: &parent, Project: "LEGION", Title: "child", Generation: 3, Status: "in_progress",
+			Rank: "V1", LastDispatchSeq: 1}, phase.Implementing)
 	}
-	if n := r.count(`select count(*) from processed_events where source = 'retro-held-entered' and event_id = 'LEGION-208:7:default:0'`); n != 1 {
-		t.Errorf("marks of the retro's hold entered = %d, want 1", n)
+	r.openChild("LEGION-209", "in_progress")
+	r.openChild("LEGION-211", "todo")
+
+	event := workflow.NewReport(ms(epoch), report)
+	next, _ := workflow.Step(r.load(event), event)
+	want := []string{"LEGION-209", "LEGION-211", "LEGION-210"}
+	if next.ChildrenWait.Start != workflow.Retro || !reflect.DeepEqual(next.ChildrenWait.Children, want) {
+		t.Fatalf("core wait = %+v, want retro held by %v", next.ChildrenWait, want)
+	}
+	r.apply(report.Key, event)
+	saved := r.load(workflow.Event{}).ChildrenWait
+	if saved.Start != next.ChildrenWait.Start || !reflect.DeepEqual(saved.Children, next.ChildrenWait.Children) {
+		t.Errorf("saved wait starts %s and lists %v; core wait starts %s and lists %v",
+			saved.Start, saved.Children, next.ChildrenWait.Start, next.ChildrenWait.Children)
+	}
+	const reason = "the tester completed testing, while these Dispatch children of LEGION-208 were open: LEGION-209 (in_progress), LEGION-211 (todo), LEGION-210"
+	if saved.Reason != reason {
+		t.Errorf("saved wait reason = %q, want %q", saved.Reason, reason)
 	}
 }
 
-// A retro held after a move back from merging records retro-held-moved-back for its run
-// (workflow/retro_hold.go). Loading the task restores Task.RetroHeldMovedBack so later notices
-// can say "moved back from merging". A retro held after passing the last step records no such
-// mark and loads without the flag.
-func TestARetroHoldByAMoveBackLoadsBackWithItsMove(t *testing.T) {
+func TestMigratedTerminalChildWaitLoadsTheRunningTasksExactPlace(t *testing.T) {
 	t.Parallel()
-	for _, movedBack := range []bool{true, false} {
-		r := newRig(t, phase.Accepting, nil)
-		r.carry("hold", func(s *workflow.State) {
-			s.Tasks[0].At, s.Tasks[0].State, s.Tasks[0].RetroHeldMovedBack = 6, workflow.TaskHeldForChildren, movedBack
-			s.Tasks[0].RetroHeldTold = []string{"SIGNOFF_CHILD_OPEN"}
+	for _, tc := range []struct {
+		start phase.Phase
+		place record.TaskPlace
+	}{
+		{start: phase.Retro, place: record.TaskPlace{Kind: record.PlaceRetro}},
+		{start: phase.Merging, place: record.TaskPlace{Kind: record.PlaceMerge}},
+	} {
+		t.Run(string(tc.start), func(t *testing.T) {
+			r := newRig(t, phase.Accepting)
+			r.openChild("LEGION-209", "todo")
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				records := record.NewStore()
+				issue, err := records.Issue(ctx, tx, issueKey)
+				if err != nil {
+					return err
+				}
+				task, err := recordtest.TaskOf(ctx, tx, records, issue.Key, issue.Generation, "default")
+				if err != nil {
+					return err
+				}
+				if err := records.MoveTask(ctx, tx, task, tc.place, record.TaskRunning); err != nil {
+					return err
+				}
+				issue.SetChildrenWait(&record.ChildrenWait{Owner: task, Start: tc.start, Since: epoch,
+					Children: []string{"LEGION-209"}})
+				return records.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: phase.AwaitingChildren})
+			})
+			event := workflow.NewSettle(ms(epoch))
+			s := r.load(event)
+			if len(s.Tasks) != 1 {
+				t.Fatalf("wait fixture loads %d tasks; want the one current task", len(s.Tasks))
+			}
+			task := s.Tasks[0]
+			if task.ID != "default" || task.State != workflow.TaskAwaitingChildren || task.At < 1 || task.At > int64(len(task.Line)) ||
+				task.Line[task.At-1].Phase != workflow.Phase(tc.start) || s.ChildrenWait.Owner != task.ID ||
+				s.ChildrenWait.Start != workflow.Phase(tc.start) || s.ChildrenWait.Since != ms(epoch) ||
+				!reflect.DeepEqual(s.ChildrenWait.Children, []string{"LEGION-209"}) {
+				t.Fatalf("loaded task %+v and wait %+v; want the default task waiting at %s for LEGION-209", task, s.ChildrenWait, tc.start)
+			}
+			r.apply("settle", event)
+			if starts := r.starts(); len(starts) != 0 {
+				t.Fatalf("settle queued work while the current child input is still open: %+v", starts)
+			}
 		})
-		if task := r.load(workflow.Event{}).Tasks[0]; task.State != workflow.TaskHeldForChildren || task.RetroHeldMovedBack != movedBack {
-			t.Errorf("the hold entered with movedBack %t loads back as %+v, want held with RetroHeldMovedBack %t", movedBack, task, movedBack)
-		}
-		marks := r.count(`select count(*) from processed_events where source = 'retro-held-moved-back' and event_id = 'LEGION-208:7:default:0'`)
-		if want := map[bool]int{true: 1, false: 0}[movedBack]; marks != want {
-			t.Errorf("marks of the run's move back after a hold with movedBack %t = %d, want %d", movedBack, marks, want)
-		}
 	}
 }
 
@@ -131,7 +189,7 @@ func TestARetroHoldByAMoveBackLoadsBackWithItsMove(t *testing.T) {
 // as a spent key's repeat.
 func TestTheMergersCompletionKeepsItsReceiptAndItsRepeatIsRefusedAlreadyRecorded(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Verifying, nil)
+	r := newRig(t, phase.Verifying)
 	r.seedEntry(claim.RoleMerger, record.RunEntry{Entry: 1, Task: "merge", Given: "merge"})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update issues set merger_completion_owed = true where key = $1`, issueKey)
@@ -172,7 +230,7 @@ func TestTheMergersCompletionKeepsItsReceiptAndItsRepeatIsRefusedAlreadyRecorded
 // commit, through the events door, moves the task on and starts the tester.
 func TestAPullRequestEventAtTheHeldCommitMovesTheImplementationOn(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Implementing, nil)
+	r := newRig(t, phase.Implementing)
 	r.seedEntry(claim.RoleImplementer, record.RunEntry{Entry: 1, Task: "implement", Given: "implement"})
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h-old"})
 	implementer := runOf(t, r.load(workflow.Event{}), string(claim.RoleImplementer))
@@ -217,7 +275,7 @@ func TestAPullRequestEventAtTheHeldCommitMovesTheImplementationOn(t *testing.T) 
 // event built from the handler's record would move the task on.
 func TestAPullRequestEventCarriesTheStoredRowNotTheHandlersRecord(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Implementing, nil)
+	r := newRig(t, phase.Implementing)
 	r.seedEntry(claim.RoleImplementer, record.RunEntry{Entry: 1, Task: "implement", Given: "implement"})
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h-old"})
 	implementer := runOf(t, r.load(workflow.Event{}), string(claim.RoleImplementer))
@@ -243,7 +301,7 @@ func TestAPullRequestEventCarriesTheStoredRowNotTheHandlersRecord(t *testing.T) 
 // of that decision is written onto its row.
 func TestALinkedPullRequestsDecisionIsReadAndWritten(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h4"})
 	r.seedPullRequest(record.PullRequest{Number: 43, Branch: "legion/LEGION-208-docs", State: record.PullRequestOpen, HeadSHA: "d1",
 		ReviewDecision: &record.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "d1", Body: "fix the docs"}})
@@ -271,7 +329,7 @@ func TestALinkedPullRequestsDecisionIsReadAndWritten(t *testing.T) {
 // of it.
 func TestThePlansFactsAndTheWorkflowStatusAreTheRecords(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h4", MergedIntoIssueBase: true,
 		MergeForward: &record.MergeForward{Head: "h4", Base: "b2", Role: claim.RoleImplementer, Phase: phase.Reviewing, AskedAt: epoch}})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {

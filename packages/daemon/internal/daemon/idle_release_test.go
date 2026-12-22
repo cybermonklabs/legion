@@ -70,10 +70,8 @@ type releaseRuntime struct {
 	// while a read is in flight.
 	afterPodRead func()
 	// lacks, when set, names each role the issue's live pod was built without, with that pod's uid
-	// (runtime.IssuePodRoles), and lacksTaskBranch, when set, is the uid of the live pod that cannot
-	// adopt a task's own branch (runtime.IssuePodTaskBranches).
-	lacks           map[claim.Role]string
-	lacksTaskBranch string
+	// (runtime.IssuePodRoles).
+	lacks map[claim.Role]string
 }
 
 func (r *releaseRuntime) PodLacks(_ string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
@@ -91,12 +89,6 @@ func (r *releaseRuntime) PodLacks(_ string, slot claim.Agent, role claim.Role) (
 		return "", lack
 	}
 	return pod, lack
-}
-
-func (r *releaseRuntime) PodLacksTaskBranch(string) (string, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.lacksTaskBranch, r.lacksTaskBranch != ""
 }
 
 func (r *releaseRuntime) IssuePodImage(string) runtime.PodImage {
@@ -237,12 +229,8 @@ func newIdleRig(t *testing.T) *idleRig {
 	return newIdleRigIn(t, phase.Implementing)
 }
 
-// newIdleRigIn is newIdleRig with the issue standing in at: implementing, as every other test of
-// the rig has it, or awaiting_children, where the admission pass stopped the implementer's phase
-// because a Dispatch child of the issue is open. The pass retired the task the implementer held
-// for the phase it stopped (supervise.Machine.RetireStoppedTask), so its claim there holds none,
-// and the rest of the pod is the same pod: one live implementer in its own session, idle, on the
-// daemon's plugin contract and the configured image.
+// newIdleRigIn seeds the issue in implementing or with a stored wait for its children. The
+// implementer's live, idle session has no pending task while the issue waits.
 func newIdleRigIn(t *testing.T, at phase.Phase) *idleRig {
 	t.Helper()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -251,7 +239,7 @@ func newIdleRigIn(t *testing.T, at phase.Phase) *idleRig {
 	if at == phase.AwaitingChildren {
 		waited := time.Now().UTC().Add(-time.Hour)
 		issue.ChildrenWait = &record.ChildrenWait{Start: phase.Implementing, Task: "implement it",
-			Reason: endedTheImplementersPhase.Reason, Since: waited}
+			Reason: "LEGION-209 holds the start of implementing", Since: waited}
 		issue.ChildrenWaitedAt = &waited
 	}
 	return newIdleRigOf(t, issue)

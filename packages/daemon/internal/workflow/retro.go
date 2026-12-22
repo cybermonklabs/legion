@@ -242,7 +242,7 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 			return err
 		}
 		if plan.kind == retroCloseOwed && !rs.walk.Stored {
-			if err := e.takeFirstPlan(ctx, tx, stood, nil, nil); err != nil {
+			if err := e.takeFirstPlan(ctx, tx, stood, record.PlanVersion{}, nil); err != nil {
 				return err
 			}
 			if rs, err = e.retroScope(ctx, tx, stood); err != nil {
@@ -331,13 +331,13 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // never launched. The start of the retro beside the merge of a run with plan rows names, as the
 // merger's start beside it does, the task that merges (record.SuperviseRequest.PlanTask), whose
 // text the send reads by it (the daemon's taskText, SentTask), and that task's branch where it is
-// not the issue's own (record.SuperviseRequest.Branch). The retro is a task of no phase, so its delivery
-// adopts no working copy (supervise's adopts reads the delivery's phase): the start names the
-// task's branch for what its delivery says of the branch it works on (supervise.Delivery.BranchOf),
-// and the working copy line of the retro's text comes from rs.walk.Branch (taskWorkingCopy, through
-// standingPart). A start of a phase names both through nameStartBranch, which reads the one rule
-// this reads (record.PlanTask.BranchOf, Walk.Branch), and its delivery adopts that branch's working
-// copy.
+// not the issue's own (record.SuperviseRequest.Branch). The retro is a task of no phase: the start
+// names the task's branch for what its delivery says of the branch it works on
+// (supervise.Delivery.BranchOf), and the working copy line of the retro's text comes from
+// rs.walk.Branch (taskWorkingCopy, through standingPart), with the offer of `legion working-copy`
+// after it where that branch is the task's own (workingCopyOffer). A start of a phase names both
+// through nameStartBranch, which reads the one rule this reads (record.PlanTask.BranchOf,
+// Walk.Branch).
 func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issue, plan retroClosePlan, rs TaskScope, pr *record.PullRequest) error {
 	stood := rs.issue
 	rs.walk = retroWalk(rs.walk)
@@ -388,10 +388,10 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 // giveRetroBesideMerge gives the implementer the retro of the run of s's issue as a task of no
 // phase, in the move that put s's task, the task that merges, into merging on a run of the retro
 // beside the merge (Walk.RetroBesideMerge), where that move is the pass of its task's last step,
-// after the merger's start, or the release of a parent held before its merge and its retro
-// (StartHeldRetro). linkHolds is that the move found its merge made while a link of the issue's
-// set holds its close, or before this process's boot has taken the links of the running issues
-// (AwaitBoot), and so started the merger (startMove). It runs as the retro after a close
+// after the merger's start, or the start of the merge a parent's wait on its children saved
+// (startTerminalChildWait). linkHolds is that the move found its merge made while a link of the
+// issue's set holds its close, or before this process's boot has taken the links of the running
+// issues (AwaitBoot), and so started the merger (startMove). It runs as the retro after a close
 // runs (openRetroOn), on the run's record (record.RunRetro), with the issue still in the workflow,
 // and moves no work back and holds neither the merge nor the close: the close keeps an open
 // retro's agent and its session (retroAtClose, keptRetroAgents, stopTree), and its report ends

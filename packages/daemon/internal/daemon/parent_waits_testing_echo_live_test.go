@@ -10,16 +10,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive(t *testing.T) {
-	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, before, mark := closeBeforeTestingEcho(t)
 	r.parentKeeps(before, mark, "the child's pending testing echo interrupted its parent after the close")
 }
 
 // The testing echo that the close overtook arrives after the close, and the close echo after it.
 // Neither event is a move of the child's own: both are the daemon's writes coming back.
+//
+//nolint:paralleltest // this proof owns the NATS stream and daemon log supplied by its runner.
 func TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive(t *testing.T) {
-	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, before, mark := closeBeforeTestingEcho(t)
 	r.publishIssue(r.child, "testing", r.key, true)
 	testwait.Eventually(t, "the late testing echo to reach the child's record", func() bool {
@@ -108,6 +109,7 @@ func (r *parentWaitsCloseLive) parentKeeps(before parentWaitsWork, mark int64, w
 		if got := r.parentWork(); got != before {
 			r.t.Fatalf("%s: got %+v, want %+v", what, got, before)
 		}
+		r.wantOpenChildren()
 		r.noParentEffects(mark)
 	}
 }

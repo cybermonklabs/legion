@@ -23,8 +23,8 @@ func recordUserinfo(o *gcp.Options, asked *string) {
 	}
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseIdentity's, gcptest.UseGcloud's, gcptest.UseNoADC's and gcptest.UseLentAccessToken's t.Setenv).
 func TestPersonEmailIsTheUserinfoEmailOfTheTokenItSignsInWith(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity's, gcptest.UseGcloud's, gcptest.UseNoADC's and gcptest.UseLentAccessToken's t.Setenv).
 	const machine = "robot@acme-deployment.iam.gserviceaccount.com"
 	for _, row := range []struct {
 		name, asked, want string
@@ -91,8 +91,9 @@ func TestPersonEmailIsTheUserinfoEmailOfTheTokenItSignsInWith(t *testing.T) {
 // CLOUDSDK_AUTH_ACCESS_TOKEN; a lent token userinfo names as a service account, beside that
 // account's own credentials file, the lent token being the one userinfo is asked about, naming the
 // account; and a lent token userinfo names no email for.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (gcptest.UseCloudPlatformToken's, gcptest.UseIdentity's and gcptest.UseNoGcloud's t.Setenv, and its own).
 func TestPersonEmailRefusesATokenUserinfoNamesNoPersonFor(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (gcptest.UseCloudPlatformToken's, gcptest.UseIdentity's and gcptest.UseNoGcloud's t.Setenv, and its own).
 	const machine = "robot@acme-deployment.iam.gserviceaccount.com"
 	for _, row := range []struct {
 		name, asked, says string

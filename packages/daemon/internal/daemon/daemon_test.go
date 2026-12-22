@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
@@ -1115,14 +1116,10 @@ func TestTheStateCarriesTheDaemonsSettingsAndNoSecret(t *testing.T) {
 	}
 }
 
-// A due lifecycle row held behind its issue's running one is on the state the daemon serves
-// (api.State.HeldOutboxRows, contract 28). The architect's accepted retry_or_escalate of a held
-// phase enqueues the implementer's start while the issue's lifecycle lane is still running an
-// earlier row of the issue — here the planner's suspend, under a live lease — so GET
-// /legion/v1/state lists each row the start is, by kind and id, with the row it waits on; once
-// that row's lease has ended, nothing is held. The retry is applied through the workflow engine the phase/retry
-// route applies it with (intake.ApplyFact): the API-only daemon this harness boots carries no
-// workflow runtime, and so no lane that would run the rows the test seeds.
+// A due lifecycle row held behind its issue's running one is on the state the daemon serves.
+// The operator retries the implementer's current entry while an earlier suspend is under a live
+// lease. The state names both rows; once the lease ends it shows none held. The API-only daemon
+// has no workflow lane, so the retry goes through its ordinary intake fact here.
 func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -1137,19 +1134,22 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 		t.Fatalf("migrate: %v", err)
 	}
 	records := record.NewStore()
-	held := runningRoot(issue, phase.Held)
-	held.Hold = &record.Hold{From: phase.Implementing}
+	root := runningRoot(issue, phase.Implementing)
+	const entry = 1
 	suspend, err := record.NewOutboxRow(issue, record.SuperviseRequest{Op: "suspend", Tree: issue, Role: claim.RolePlanner, Generation: 1}, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := seedIssueAt(ctx, tx, records, held, phase.Held); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {
+			return err
+		}
+		if _, err := recordtest.SeedEntry(ctx, tx, records, issue, claim.RoleImplementer, record.RunEntry{Entry: entry, Task: "Implement the change."}, time.Time{}); err != nil {
 			return err
 		}
 		return records.Enqueue(ctx, tx, suspend)
 	}); err != nil {
-		t.Fatalf("record the held issue and its running suspend: %v", err)
+		t.Fatalf("record the issue at implementing and its earlier suspend: %v", err)
 	}
 	var running int64
 	if err := st.Pool().QueryRow(ctx, "select id from outbox where issue = $1", issue).Scan(&running); err != nil {
@@ -1161,32 +1161,22 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	openTree(t, st.Pool(), cfg.Project, issue)
+	holdSlot(t, st.Pool(), issue)
+	worker, err := claim.NewToken(project, issue, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
 	engine := workflow.New(records, workflow.Config{Project: project, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-	result, err := intake.ApplyFact(ctx, st.Pool(), "api", "retry:"+issue, intake.RetryOrEscalate{Issue: issue, Decision: intake.RetryDecision}, engine)
+	result, err := intake.ApplyFact(ctx, st.Pool(), "api", "retry:"+issue,
+		intake.RestartPhase{Issue: issue, Role: claim.RoleImplementer, Claim: worker}, engine)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("apply the retry = %+v, %v; want it accepted", result.Refusal, err)
 	}
-	// A phase worker's start is one outbox row, which brings the held role's session back and
-	// carries its task (workflow.StartOrOwe). It is a lifecycle row of the issue, so the suspend
-	// under a live lease holds it.
-	var starts []int64
-	rows, err := st.Pool().Query(ctx, "select id from outbox where issue = $1 and kind = $2 and payload->>'op' = 'start' order by id", issue, string(record.OutboxKindSupervise))
-	if err != nil {
-		t.Fatalf("read the retry's start rows: %v", err)
-	}
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			t.Fatalf("scan a start row: %v", err)
-		}
-		starts = append(starts, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate the retry's start rows: %v", err)
-	}
-	if len(starts) != 1 {
-		t.Fatalf("the retry queued %d start rows, want the one that carries its task", len(starts))
+	starts := entryStartRows(t, st.Pool(), issue)
+	if len(starts) != 1 || starts[0].request.Role != claim.RoleImplementer ||
+		starts[0].request.Entry != entry || !starts[0].request.ResendEntry || starts[0].request.Task == "" {
+		t.Fatalf("the retry's starts = %+v, want one implementer start resending work at entry %d", starts, entry)
 	}
 
 	d := startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
@@ -1194,12 +1184,12 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 	if len(got) != len(starts) {
 		t.Fatalf("heldOutboxRows = %+v, want the retry's one start row alone", got)
 	}
-	for i, id := range starts {
+	for i, start := range starts {
 		if got[i].WaitedSeconds < 0 {
 			t.Fatalf("heldOutboxRows[%d] = %+v, want a wait of zero or more seconds", i, got[i])
 		}
 		got[i].WaitedSeconds = 0
-		if want := (api.HeldOutboxRow{ID: id, Kind: "supervise", Issue: issue, WaitsOn: running}); got[i] != want {
+		if want := (api.HeldOutboxRow{ID: start.row.ID, Kind: "supervise", Issue: issue, WaitsOn: running}); got[i] != want {
 			t.Fatalf("heldOutboxRows[%d] = %+v, want %+v", i, got[i], want)
 		}
 	}
@@ -1771,8 +1761,7 @@ func operatorStateRequest(target string) *http.Request {
 
 // reportActivity posts the activity a worker's plugin reports at the end of each turn. It
 // returns an error if encoding or transport fails or if the daemon answers with anything but
-// 204 or the retired-claim refusal the real client accepts. Posting before agent_end lets the
-// daemon use the report without holding a task that adopts the shared working copy.
+// 204 or the retired-claim refusal the real client accepts.
 func (d *daemon) reportActivity(token claim.Token, session, secret string, background claim.BackgroundWork) error {
 	encoded, err := json.Marshal(claim.ActivityRequest{
 		ClaimToken: token,
@@ -1853,10 +1842,9 @@ func (d *daemon) state() api.State {
 	return state
 }
 
-// claims is the operator's view of every claim the daemon holds, in one read: what a caller that
-// asks about more than one of them takes, rather than listing them again per claim. One listing
-// serves the rig's release wave (idleWakeRig.awaitReleased), where a read per pod at every poll
-// would take the daemon's own Postgres away from the work they wait for.
+// claims reads the operator's inventory in one request, so the release wave needs no separate
+// database read for each claim on every poll. The inventory omits retired claims from closed trees.
+// Use claim to read those claims by token.
 func (d *daemon) claims() []api.OperatorClaim {
 	d.t.Helper()
 	status, body := d.request(http.MethodGet, "/legion/v1/operator/claims", nil, true)
@@ -2736,8 +2724,9 @@ func TestRunStopsWithTheErrorWhenItsIntakeEnds(t *testing.T) {
 // issues, under a fast readinessRetry, and reaches /healthz — proving the wiring itself rides out
 // the outage, not just the adapter TestReadinessAttempt (readiness_test.go) already covers in
 // isolation.
+//
+//nolint:paralleltest // it writes the package variable readinessRetry (fastReadiness).
 func TestRunWaitsThroughADispatch503BeforeServing(t *testing.T) {
-	// Not parallel: it writes the package variable readinessRetry (fastReadiness).
 	fastReadiness(t, bootprobe.Retry{Initial: time.Millisecond, Max: 4 * time.Millisecond})
 	natsURL := workflowNATS(t)
 	var requests atomic.Int64

@@ -363,9 +363,8 @@ func backward(s State, at core.Time, b Backward) (State, []Effect) {
 	return st.s, st.effects
 }
 
-// retryScope is the task a retry is of: the task it names, else the task of its claim's run of its
-// role of the highest entry, else the first task whose step at its place is its role's (running, or
-// held before its retro, retryRole); else the first task, whose works check refuses it.
+// retryScope selects the named task, the task of the claim's latest run of its role, or the first
+// running task of that role. With no match the retry's standing check refuses it.
 func retryScope(s State, r Retry) int {
 	if r.Task != "" {
 		if ti, ok := taskIndex(s.Tasks, r.Task); ok {
@@ -386,23 +385,11 @@ func retryScope(s State, r Retry) int {
 		}
 	}
 	for i, t := range s.Tasks {
-		if step, ok := stepAt(t, t.At); ok && (t.State == TaskRunning || t.State == TaskHeldForChildren) && retryRole(t, step) == r.Role {
+		if step, ok := stepAt(t, t.At); ok && t.State == TaskRunning && step.Role == r.Role {
 			return i
 		}
 	}
 	return 0
-}
-
-// retryRole is the role that works t's step for a retry: for a task held before its retro for its
-// children (TaskHeldForChildren), the implementer of that retro, whether the task stands at its
-// retro or, on the line of the retro beside the merge, at its merge (the engine's record.RunningOf:
-// a parent held for its children runs the implementer's step of its retro on either line); for any
-// other task its step's role.
-func retryRole(t Task, step LineStep) string {
-	if t.State == TaskHeldForChildren {
-		return Implementer
-	}
-	return step.Role
 }
 
 // restartKind names what a retry or a lost worker decides (restart).
@@ -474,7 +461,7 @@ func restartOut(s State, at core.Time, r restart) (State, []Effect) {
 	case restartAwaitChildren:
 		t := taskAtIndex(s.Tasks, r.ti)
 		step := t.Line[t.At-1]
-		st.awaitChildren(r.ti, t, false, Handoff{}, r.reason, Notice{Phase: step.Phase, Role: step.Role, Why: r.reason})
+		st.awaitChildren(r.ti, t, false, Handoff{}, r.reason, Notice{Phase: step.Phase, Role: step.Role, Why: r.reason}, s.OpenChildren)
 	}
 	return st.s, st.effects
 }
@@ -511,8 +498,7 @@ func retryOwe(s State, t Task, step LineStep, r Retry) Owe {
 }
 
 // retryJudge is what the one restart of the worker of a step decides. The role must work the task's
-// step (PHASE_NOT_RESTARTED); a parent held before its retro is refused as its hold says; a retry
-// asked for one claim is refused where another claim works the step now.
+// step (PHASE_NOT_RESTARTED). A retry of a named claim cannot replace a different claim's work.
 // A start held for a busy agent stays held: a fresh retry holds it again fresh, from the time it
 // waits since, where it was not fresh, and a plain retry, or a fresh one of a start held fresh,
 // changes nothing. A task that runs free at its step has the entry its step stands on owed again to
@@ -526,12 +512,10 @@ func retryJudge(s State, at core.Time, r Retry) restart {
 	ti := retryScope(s, r)
 	t := taskAtIndex(s.Tasks, ti)
 	step, onLine := stepAt(t, t.At)
-	works := onLine && retryRole(t, step) == r.Role && (t.State == TaskRunning || t.State == TaskHeldForChildren)
+	works := onLine && step.Role == r.Role && t.State == TaskRunning
 	switch {
 	case s.OutOfWorkflow || !works:
-		return restartRefusal(409, "PHASE_NOT_RESTARTED", phaseNotRestartedWords(r.Role, s.Issue, stoodAt(t)))
-	case t.State == TaskHeldForChildren:
-		return restartRefusal(409, "HELD_FOR_CHILDREN", retryHeldParentWords(s, t))
+		return restartRefusal(409, "PHASE_NOT_RESTARTED", phaseNotRestartedWords(r.Role, s.Issue, standing(t)))
 	}
 	worker := stepWorker(s, t, r.Role)
 	if r.Claim != "" && isIssueKey(s.Issue) && worker != r.Claim {
@@ -547,7 +531,7 @@ func retryJudge(s State, at core.Time, r Retry) restart {
 	}
 	run, ran := entryRun(s.Runs, t.ID, t.At, r.Role)
 	if !runsFreeAt(s.Tasks, t.ID, t.At) {
-		return restartRefusal(409, "PHASE_NOT_RESTARTED", phaseNotRestartedWords(r.Role, s.Issue, stoodAt(t)))
+		return restartRefusal(409, "PHASE_NOT_RESTARTED", phaseNotRestartedWords(r.Role, s.Issue, standing(t)))
 	}
 	// An open child that holds the step's phase holds the retried start for the children, as the
 	// engine's retry of the phase did (childrenHoldingSamePhaseStart), its reason the retry's.

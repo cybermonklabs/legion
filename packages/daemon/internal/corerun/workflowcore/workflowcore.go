@@ -122,12 +122,18 @@ type Engine interface {
 	RepositoryRenames() ghrepo.Renames
 	// Enqueue queues payload for issue now, as the engine queues its own rows.
 	Enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error
+	// ReadForward queues the read a pass of task waits for (the core's read_forward): of its own
+	// open pull request at head to, whether only merges of main lead from from to it, unless the
+	// pull request already holds that observation (record.ForwardMergeRead.Carry).
+	ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, from, to string) error
 	// FactOpen says whether ctx carries one of the engine's facts already, a handler's.
 	FactOpen(ctx context.Context) bool
 	// AwaitChildren holds the start of start at the place the core moved task to on the issue's wait
-	// on its open children, with the task that start would have given, telling no notice.
+	// on the children the core selected (open), with the task that start would have given, the report
+	// of handoff and the move's reason, without repeating its notice. cause is what the held start was
+	// for as the core names it ("" names it as the engine's own move would have).
 	AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, start, from phase.Phase, handoff record.PhaseRow,
-		movedBack bool, reason, cause string) error
+		movedBack bool, reason, cause string, open []record.OpenChild) error
 	// StartWaitedStep starts role's step of task, which waited for its agent, with the start its
 	// wait kept on the task's row whole (record.PlanTask.WaitedStart), naming owed: the start of an
 	// owe_task the core made from its agent wait (workflow.Owe.FromAgentWait); fresh, the held start's
@@ -139,18 +145,9 @@ type Engine interface {
 	// owe_task the core made of it at once because its agent was free (workflow.Owe.FromAgentWait).
 	StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed record.ObligationRef,
 		obligationGeneration uint64) error
-	// ReleaseHeldStep makes the rest of the release of task, held before its retro for its children,
-	// that the core decided and Save wrote running again: the phase's status, the issue, the slot it
-	// may owe, its movement and the start of its retro, or of its merge beside it, naming owed with
-	// agentWaitSince as StartStep does.
-	ReleaseHeldStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, owed record.ObligationRef, obligationGeneration uint64,
-		agentWaitSince time.Time) error
 	// EndRun ends run, an open run of issue the core's settle found over, with the end the fact
 	// named for it, else stopped.
 	EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.Run) error
-	// TreeWaits says whether the issue's tree runs nothing yet: its root waits in the line for the
-	// promotion that opens its tree, or left the workflow, or the record holds no root.
-	TreeWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
 	// OpenFact and SettleFact hold an apply to the engine's rules over a whole fact, the end of each
 	// step's run it leaves over among them, without which the engine starts no step.
 	OpenFact(ctx context.Context) context.Context
@@ -237,12 +234,11 @@ func (Core) Minted(s workflow.State) core.EffectID { return s.LastEffect }
 // (Applied gains the key). The events the engine's settle of a fact hands the core (Events.Settle,
 // Events.AgentAvailable and Events.Start: settle, agent_available and await_agent) spend none:
 // each decides from the record as it stands, which keeps what it decided (an ended run is open no
-// more, a released retro is held no more, a queued join is queued, a wait for an agent is the
-// core's), so the same event again decides nothing more, and a later one under the same key
-// decides what the record holds then. Every other event always spends its key.
+// more, a join is queued, and an agent wait is kept). The owner's sign-off also spends no key:
+// a repeat reads its refusal or the sign-off already recorded on the task.
 func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
 	switch e.Kind {
-	case workflow.EventSettle, workflow.EventSettleStart, workflow.EventAgentAvailable, workflow.EventAwaitAgent:
+	case workflow.EventSettle, workflow.EventSettleStart, workflow.EventAgentAvailable, workflow.EventAwaitAgent, workflow.EventSignOff:
 		return false
 	case workflow.EventReport:
 	default:

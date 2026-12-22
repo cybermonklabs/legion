@@ -97,19 +97,6 @@ func resumesOf(rt *fake.Runtime, token claim.Token) []fake.Call {
 	return of
 }
 
-// adoptionsOf is the App git name of every adoption of the working copy rt was asked to make for
-// token's claim, in order. An adoption runs in the claim's own process, so the locator it is made
-// over names that claim.
-func adoptionsOf(rt *fake.Runtime, token claim.Token) []string {
-	var made []string
-	for _, call := range rt.CallsOf("AdoptWorkingCopy") {
-		if call.Locator.Claim == token {
-			made = append(made, call.Identity.Name)
-		}
-	}
-	return made
-}
-
 // resumeTaskOf is the resume task engine sends the worker of key's phase, as the record holds
 // the issue now: workflow's Engine.ResumeTask, the one place every resume is composed, read in a
 // transaction it rolls back.

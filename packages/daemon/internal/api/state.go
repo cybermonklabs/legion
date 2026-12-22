@@ -878,16 +878,16 @@ type Issue struct {
 	// (record.Issue.RepoChange's Reason), absent with RepoChangePending. It is what tells a reader
 	// of a record that still names the old repository why it does.
 	RepoChangeReason string `json:"repoChangeReason,omitempty"`
-	// HoldReason is why a held issue is held, when its hold has one: `escalated` once its architect
-	// sent it to the controller (record.HoldEscalated), `task-stopped` once its owner stopped the task
-	// it ran (record.HoldTaskStopped), `children` while a parent whose task's last step is not
-	// the owner's acceptance waits, before its retro, for the issues beneath it, the roots that rest
-	// on its approval or its open Dispatch children (record.HoldForChildren), and `plan-sinks` while
-	// its plan of two or more tasks records no needs (record.HoldPlanSinks). A hold of any but
-	// the first is no architect's to retry or escalate: a later version of the plan
-	// starts a stopped task again and ends a plan-sinks hold, and a parent's retro starts once none
-	// of those holds it. A caller below the contract a reason arrived at is served no reason for it
-	// (withoutUnadmittedHoldReason).
+	// HoldReason is why a held issue is held, when its hold has one: `task-stopped` once its owner
+	// stopped the task it ran (record.HoldTaskStopped), and `plan-sinks` while its plan of two or
+	// more tasks records no needs (record.HoldPlanSinks). Only earlier releases wrote `escalated`
+	// once an architect sent the issue to the controller (record.HoldEscalated) and `children`
+	// while a parent waited before its retro for the issues beneath it (record.HoldForChildren);
+	// store migration 20261222065143_obsolete_holds releases each such hold, and the contract keeps
+	// both values. A caller below the contract a reason arrived at is served no reason for it
+	// (withoutUnadmittedHoldReason). Absent otherwise, and absent while the issue's tree lingers or
+	// is closed: the record keeps the reason, and the view shows it again once the tree is
+	// re-admitted.
 	HoldReason string `json:"holdReason,omitempty"`
 	// HeldFrom is the phase the hold took the issue out of (record.Hold.From), and absent for an
 	// issue that is not held and for a hold whose origin the record does not know: a hold an
@@ -923,6 +923,9 @@ type Issue struct {
 	// `internal/claim`, which the runtime, the worker stream, and the supervisor all speak
 	// without importing this package.
 	Workers map[claim.Role]PhaseView `json:"workers"`
+	// Claims lists each claim of the issue by its token, with its current role and state.
+	// Older callers continue to receive the role-keyed Workers and Architect views.
+	Claims map[claim.Token]IssueClaimView `json:"claims,omitempty"`
 	// PullRequest is the task's own pull request, the issue's merge, the own pull request of the
 	// task that merges (record.Store.PullRequestsOf), open or merged, with the decision of its own
 	// review round, and where the issue has none, the newest open pull request of the issue's set
@@ -1142,9 +1145,8 @@ type Issue struct {
 	// entry (withoutSubmittedReviews).
 	SubmittedReviews []SubmittedReviewView `json:"submittedReviews,omitempty"`
 	// StartWaitsForPod are the starts that wait for the issue's live pod: the pod was built without
-	// the slot of the start's claim or before the deployment defined the role of its step, or, for a
-	// start on a task's own branch, by a daemon whose shim cannot adopt that branch; the start gives
-	// its claim another role in a slot whose launcher was built before the credential wait; or the
+	// the slot of the start's claim or before the deployment defined the role of its step; the start
+	// gives its claim another role in a slot whose launcher was built before the credential wait; or the
 	// pod refused the launch of the start's claim. Each is named by its role and the token of the
 	// claim it acts on (StartWaitView, record.SuperviseRequest.ClaimOf), one for each role and claim in the order
 	// their starts were queued (record.Store.StartsWaitingForPodSince). A role whose claim exists
@@ -1410,15 +1412,15 @@ func ClaimLeftViewOf(left *record.ClaimLeft) *ClaimLeftView {
 // draw from a unit with no assignment row at all.
 // Carried, the record's mark of such a row, is no part of the view: what a reader of the state
 // measures is the arm the unit ran under, and a carried row names the arm as a drawn one does.
-// Plan is absent where the arm named none. It is the group the issue runs on for its whole life,
-// read from the record rather than from the settings, which can change an arm's plan or rename
-// the arm after the draw.
+// Plan is the immutable group drawn, absent where the arm named none. OwnerPlanSelected marks a
+// default draw for which a first step selected an owner's plan in any generation of the issue.
 type AssignmentView struct {
-	Experiment string     `json:"experiment"`
-	Variant    string     `json:"variant"`
-	Mode       string     `json:"mode"`
-	DrawnAt    *time.Time `json:"drawnAt,omitempty"`
-	Plan       string     `json:"plan,omitempty"`
+	Experiment        string     `json:"experiment"`
+	Variant           string     `json:"variant"`
+	Mode              string     `json:"mode"`
+	DrawnAt           *time.Time `json:"drawnAt,omitempty"`
+	Plan              string     `json:"plan,omitempty"`
+	OwnerPlanSelected bool       `json:"ownerPlanSelected,omitempty"`
 }
 
 // WaitingOnView is what a root in awaiting_person waits on from a person: record.WaitingOnView,
@@ -1452,6 +1454,12 @@ func (p *PriorityView) UnmarshalJSON(data []byte) error {
 	}
 	*p = PriorityView(priority)
 	return nil
+}
+
+// IssueClaimView identifies one claim independently of the role it currently holds.
+type IssueClaimView struct {
+	Role  claim.Role `json:"role"`
+	Claim ClaimView  `json:"claim"`
 }
 
 // MarshalJSON keeps `workers` an object on the wire for an issue that has no worker yet, and leaves
@@ -2489,16 +2497,16 @@ func StrandedMoves() []StrandedMove {
 //   - StrandedRetry, a failed architect: the operator's retry (`legion claims retry`), which
 //     relaunches its session with fresh budgets, or a new one once supervise's
 //     Machine.forgetSession has dropped it, and a catch-up follows.
-//   - StrandedWorkflowStart, a failed phase worker: the retry of its held phase — its architect's
-//     retry_or_escalate, or the operator's retry (`legion claims retry`, which applies the same
-//     retry) — since a failed claim ignores resume and deliver.
+//   - StrandedWorkflowStart, a failed phase worker: restart its phase with the operator's
+//     `legion claims retry` or the controller's retry or fresh session. A failed claim ignores
+//     resume and deliver.
 //   - StrandedWorkflowStart, a retired claim, whatever its role: its machine ignores resume and
 //     deliver, and the operator's retry (`legion claims retry`) reaches its agent as it reaches a
 //     failed one (supervise's askedRetry), but the move named is a workflow start. A start of
 //     its phase sends it the retry the daemon's own start executor makes of a retired claim, so
-//     the move is the act that queues such a start: the architect's retry_or_escalate of a held
-//     phase, a transition into the phase, or the tree's close and re-admission for an architect,
-//     whose tree's admission is the only workflow start of it.
+//     the move is the act that queues such a start: a claim retry, a transition into the phase,
+//     or the tree's close and re-admission for an architect, whose admission is its only
+//     workflow start.
 //
 // The retired case is read before every other, because a claim released and then retired keeps
 // `suspendedBy: released` on its row and SuspendersOfOperatorClaims copies that value whatever the

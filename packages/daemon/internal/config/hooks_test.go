@@ -94,11 +94,13 @@ func aHook(mappings string) string { return minimalFile + "hooks: [" + mappings 
 // move between any two different workflow phases: testing-reviewing, the move back of a task whose
 // review comes before its test, loads. A step of a role the deployment or an issue's plan defines
 // runs as step, so a move into or out of step loads, and so does step-step, the move back from one
-// such step to another; any other phase paired with itself is refused, since it is no move, by its
-// place in the list, as every word that is no move is. The twin: a move back of today's line still
-// loads.
+// such step to another. A step that runs again at its own place returns to itself, so
+// testing-testing, reviewing-reviewing and implementing-implementing load too; any other phase
+// paired with itself is refused, since it is no move, by its place in the list, as every word that
+// is no move is. The twin: a move back of today's line still loads.
 func TestAHookNamesAMoveOfAnyOrder(t *testing.T) {
-	for _, move := range []string{"testing-reviewing", "reviewing-implementing", "step-implementing", "implementing-step", "step-step"} {
+	for _, move := range []string{"testing-reviewing", "reviewing-implementing", "step-implementing", "implementing-step", "step-step",
+		"testing-testing", "reviewing-reviewing", "implementing-implementing"} {
 		cfg, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, moves: ["+move+"], roles: [tester], prompt: Words.}")), noEnv)
 		if err != nil {
 			t.Fatalf("Load(moves: [%s]): %v", move, err)
@@ -107,10 +109,10 @@ func TestAHookNamesAMoveOfAnyOrder(t *testing.T) {
 			t.Fatalf("Hooks of moves: [%s] = %+v, want the one move", move, cfg.Hooks)
 		}
 	}
-	_, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, moves: [testing-testing], roles: [tester], prompt: Words.}")), noEnv)
-	want := `hooks[0].moves entry 1 is no move the daemon counts: a move is written "<from>-<to>", two workflow phases, which differ but in step-step`
+	_, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, moves: [planning-planning], roles: [tester], prompt: Words.}")), noEnv)
+	want := `hooks[0].moves entry 1 is no move the daemon counts: a move is written "<from>-<to>", two workflow phases, which differ but in a step that runs again at its own place: step-step, implementing-implementing, testing-testing or reviewing-reviewing`
 	if err == nil || err.Error() != want {
-		t.Fatalf("Load(moves: [testing-testing]) error = %v, want %q", err, want)
+		t.Fatalf("Load(moves: [planning-planning]) error = %v, want %q", err, want)
 	}
 }
 
@@ -119,8 +121,8 @@ func TestAHookNamesAMoveOfAnyOrder(t *testing.T) {
 // merging, since the retro and the merge end every line; and implementing to testing, reviewing or
 // accepting, since every tester, reviewer and acceptance step comes after the implementer's. These
 // 16 and the reason each refusal names are written out here, not read from the code under test.
-// The twin: each of the other 41 pairs of MovePairs loads, a move back of today's line, one of
-// another order and one of a step of a role the deployment defines alike.
+// The twin: each of the other 44 pairs of MovePairs loads, a move back of today's line, one of
+// another order, one of a step of a role the deployment defines and a step's return to itself alike.
 func TestAHookNamingAMoveNoLineMakesBackIsRefused(t *testing.T) {
 	noLine := []string{
 		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",
@@ -144,8 +146,8 @@ func TestAHookNamingAMoveNoLineMakesBackIsRefused(t *testing.T) {
 			t.Errorf("Load(moves: [%s]) error = %v, want %q", move, err, want)
 		}
 	}
-	if loaded != 41 {
-		t.Errorf("%d pairs were read as moves back, want 41", loaded)
+	if loaded != 44 {
+		t.Errorf("%d pairs were read as moves back, want 44", loaded)
 	}
 }
 

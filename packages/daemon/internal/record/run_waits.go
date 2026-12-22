@@ -126,7 +126,7 @@ func WaitEndCause(ctx context.Context, records Store, tx pgx.Tx, issue Issue, ru
 	if !known {
 		return "run has no working phase", nil
 	}
-	stands, err := records.StepStands(ctx, tx, issue.Key, issue.Generation, run.Claim, at)
+	stands, err := records.StepStands(ctx, tx, issue.Key, issue.Generation, run.Claim, at, "")
 	if err != nil {
 		return "", err
 	}

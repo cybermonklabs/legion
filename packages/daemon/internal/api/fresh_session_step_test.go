@@ -43,7 +43,7 @@ func (w *movingWorkflow) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 
 // testerStarts is the entry each start of the tester LEGION-209's outbox holds carries, oldest
 // first: the start a phase's restart queues hands the entry the tester's row names to the claim of
-// the agent on that step (workflow.Engine.restart), so its entry says whose step it starts.
+// the agent on that step, so its entry says whose step it starts.
 func testerStarts(t *testing.T, h *harness) []string {
 	t.Helper()
 	rows, err := h.store.Pool().Query(context.Background(), `select coalesce(payload->>'entry', '') from outbox
@@ -206,12 +206,11 @@ func TestAControllersFreshSessionWhoseStepMovesUnderItRestartsNoOtherAgentsStep(
 // session of that claim by its token (ClaimRequest.Claim, the agent-door-claim entry). The route
 // reaches the claim the body names: the tester's own claim is back in a new session, and key a's
 // agent, the step's worker, is left as it was, suspended on its session. The named claim works no
-// step, so the phase's restart, which names it, is refused (workflow's stepMovedRefusal), no start
+// step, so the phase's restart, which names it, is refused, no start
 // of the tester's step is queued for it, and the answer says the phase was not restarted. Naming
-// no claim still reaches the step's worker. A body naming a claim of another issue, or a claim
-// that holds another role, is refused, and nothing of either claim changes: so is a body naming the
-// implementer with key a's agent's own token, `…-implementer`, the token the implementer's role
-// would reach, since that claim holds the tester's role.
+// the step's worker restarts the step; leaving both selectors out is ambiguous and changes neither
+// claim. A body naming a claim of another issue or role is refused, as is a body naming key a's
+// agent as an implementer: its token ends in `…-implementer`, but it holds the tester role.
 func TestAControllersFreshSessionReachesTheClaimItNames(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -227,8 +226,10 @@ func TestAControllersFreshSessionReachesTheClaimItNames(t *testing.T) {
 	}{
 		{name: "the tester's own claim, by its token", named: func(own, _ claim.Token) string { return string(own) },
 			code: http.StatusOK, fresh: func(own, _ claim.Token) claim.Token { return own }},
-		{name: "no claim: the step's worker", named: func(_, _ claim.Token) string { return "" },
+		{name: "the step's worker, by its token", named: func(_, keyed claim.Token) string { return string(keyed) },
 			code: http.StatusOK, fresh: func(_, keyed claim.Token) claim.Token { return keyed }},
+		{name: "no claim or plan task: the role is ambiguous", named: func(_, _ claim.Token) string { return "" },
+			code: http.StatusConflict, refusal: "CLAIM_REQUIRED", fresh: func(_, _ claim.Token) claim.Token { return "" }},
 		{name: "a claim of another issue", named: func(_, _ claim.Token) string { return "legion-legion-legion-210-tester" },
 			code: http.StatusBadRequest, refusal: "INVALID_CLAIM", fresh: func(_, _ claim.Token) claim.Token { return "" }},
 		{name: "a claim of the issue that holds another role", named: func(_, _ claim.Token) string { return "legion-legion-legion-209-reviewer" },

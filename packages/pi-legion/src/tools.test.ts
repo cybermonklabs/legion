@@ -136,7 +136,6 @@ function recordingDaemon(options: {
   const routes = [
     "gateRegister",
     "phaseBackward",
-    "phaseRetry",
     "signOff",
     "reportDefect",
     "withdrawDefect",
@@ -533,13 +532,6 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
     "phaseBackward",
     { grantId: "grant-208", to: "testing", reason: "the proof is thin", issue: "LEGION-209" },
   ]);
-  await expect(
-    run(architect, { op: "retry_or_escalate", issue: "LEGION-208", decision: "retry" })
-  ).resolves.toMatchObject({ details: {} });
-  expect(calls.at(-1)).toEqual([
-    "phaseRetry",
-    { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
-  ]);
   await expect(run(architect, { op: "sign_off", issue: "LEGION-208" })).resolves.toMatchObject({
     details: {},
   });
@@ -618,73 +610,53 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
   });
 });
 
-// The release carries why it was made: the architect's retry_or_escalate takes an optional
-// reason, which the daemon writes into the task the restarted role is given and into its own log
-// line for the release. The field has to be declared in three places or the call is refused two
-// layers above the daemon, so this reads the whole way through: the tool accepts it, the request
-// carries it, and a call that names none is the call it was before.
-test("retry_or_escalate takes a reason", async () => {
-  const { calls, daemon } = recordingDaemon({});
-  const architect = claimSession("architect");
-  const run = async (parameters: Record<string, unknown>) =>
-    createLegionTool({
-      pi,
-      daemon,
-      controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
-      handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
-      dispatch: noDispatch,
-      session: () => architect,
-    }).execute("", parameters, undefined, undefined, context());
-
-  await expect(
-    run({
-      op: "retry_or_escalate",
-      issue: "LEGION-208",
-      decision: "retry",
-      reason: "the pod ran out of disk; its node is drained",
-    })
-  ).resolves.toMatchObject({ details: {} });
-  expect(calls.at(-1)).toEqual([
-    "phaseRetry",
-    {
-      grantId: "grant-208",
-      issue: "LEGION-208",
-      decision: "retry",
-      reason: "the pod ran out of disk; its node is drained",
-    },
-  ]);
-
-  // The reason is the daemon's own where the call names none: the request carries no key at all,
-  // so nothing below reads an empty one as a reason given.
-  await expect(
-    run({ op: "retry_or_escalate", issue: "LEGION-208", decision: "escalate" })
-  ).resolves.toMatchObject({ details: {} });
-  expect(calls.at(-1)).toEqual([
-    "phaseRetry",
-    { grantId: "grant-208", issue: "LEGION-208", decision: "escalate" },
-  ]);
-
-  // An empty reason is no reason: refused before the grant is minted, as every other empty
-  // required field of an operation is.
-  const before = calls.length;
-  await expect(
-    run({ op: "retry_or_escalate", issue: "LEGION-208", decision: "retry", reason: "" })
-  ).resolves.toMatchObject({
-    isError: true,
-    content: [{ type: "text", text: "retry_or_escalate requires reason" }],
+test("architect legion refuses retry_or_escalate without contacting the daemon", async () => {
+  const accepted = { status: 200, body: {} };
+  const { posted, daemon } = goldenDaemon({
+    "/legion/v1/grants": "grant.json",
+    "/legion/v1/escalations": accepted,
+    "/legion/v1/phase/retry": accepted,
   });
-  expect(calls).toHaveLength(before);
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: noBranchHead,
+    dispatch: noDispatch,
+    session: () => claimSession("architect"),
+  });
+  const ctx = context();
+
+  const reason = "The worker reached its restart limit.";
+  await expect(
+    tool.execute("", { op: "escalate", reason }, undefined, undefined, ctx)
+  ).resolves.toMatchObject({ details: {} });
+  expect(posted).toEqual([
+    [
+      "/legion/v1/grants",
+      { sessionId: "ses_208", secret: CLAIM_SECRET, tree: "LEGION-208", issue: "LEGION-208" },
+    ],
+    [
+      "/legion/v1/escalations",
+      { grantId: "grant-for-one-command", requestId: expect.any(String), reason },
+    ],
+  ]);
+
+  const before = posted.length;
+  const retired = await tool.execute(
+    "",
+    { op: "retry_or_escalate", issue: "LEGION-208", decision: "retry" },
+    undefined,
+    undefined,
+    ctx
+  );
+  expect(posted.slice(before).map(([route]) => route)).toEqual([]);
+  expect(retired.isError).toBe(true);
 });
-// The owner-acts-task contract entry: the architect names the task with `task` where two or more
-// tasks of the issue's plan stand at the act a call answers (sign_off's and request_backward_move's
-// task at accepting, retry_or_escalate's held task), and for sign_off and request_backward_move
-// also where two or more tasks of the issue each have a step that started and has not ended (entry
-// 20261214162916). The tool carries it to the daemon as given, a call that names none carries no
-// key at all, so the one task at the act is the daemon's to read, and a blank one is refused before
-// the grant is minted.
-test("sign_off, retry_or_escalate and request_backward_move send the task they name", async () => {
+
+test("sign_off and request_backward_move send the task they name", async () => {
   const { calls, daemon } = recordingDaemon({});
   const run = async (parameters: Record<string, unknown>) =>
     createLegionTool({
@@ -704,13 +676,6 @@ test("sign_off, retry_or_escalate and request_backward_move send the task they n
   expect(calls.at(-1)).toEqual([
     "signOff",
     { grantId: "grant-208", issue: "LEGION-208", task: "a" },
-  ]);
-  await expect(
-    run({ op: "retry_or_escalate", issue: "LEGION-208", decision: "retry", task: "b" })
-  ).resolves.toMatchObject({ details: {} });
-  expect(calls.at(-1)).toEqual([
-    "phaseRetry",
-    { grantId: "grant-208", issue: "LEGION-208", decision: "retry", task: "b" },
   ]);
   await expect(
     run({
@@ -737,18 +702,10 @@ test("sign_off, retry_or_escalate and request_backward_move send the task they n
   expect(calls.at(-1)).toEqual(["signOff", { grantId: "grant-208", issue: "LEGION-208" }]);
 
   const before = calls.length;
-  for (const [parameters, text] of [
-    [{ op: "sign_off", issue: "LEGION-208", task: " " }, "sign_off requires task"],
-    [
-      { op: "retry_or_escalate", issue: "LEGION-208", decision: "escalate", task: "" },
-      "retry_or_escalate requires task",
-    ],
-  ] as const) {
-    await expect(run(parameters)).resolves.toMatchObject({
-      isError: true,
-      content: [{ type: "text", text }],
-    });
-  }
+  await expect(run({ op: "sign_off", issue: "LEGION-208", task: " " })).resolves.toMatchObject({
+    isError: true,
+    content: [{ type: "text", text: "sign_off requires task" }],
+  });
   expect(calls).toHaveLength(before);
 });
 
@@ -3410,7 +3367,7 @@ test("the controller reads the state without a grant and recovers a claim with i
   const notRestarted = {
     phaseNotRestarted:
       "legion-omp-legion-209-implementer is back in a new session owing no task, and nothing restarted its phase: " +
-      "LEGION-209 is still held after the retry of its phase implementing",
+      "the tree LEGION-208 is lingering after it left the workflow, so the operator's restart of the implementer of LEGION-209 changed nothing",
   };
   const { calls, daemon } = recordingDaemon({ state, answers: { freshSession: notRestarted } });
   const tool = controllerTool(daemon, minted);
@@ -3471,7 +3428,7 @@ test("the controller reads the state without a grant and recovers a claim with i
     [{ op: "fresh_session", role: "implementer" }, "fresh_session requires issue"],
     [
       { op: "fresh_session", issue: "LEGION-209", role: "implementer", status: "todo" },
-      'fresh_session does not accept field "status"; it takes issue, role',
+      'fresh_session does not accept field "status"; it takes issue, role, claim',
     ],
     [
       { op: "read_state", to: "planning" },
@@ -3543,6 +3500,119 @@ test("read_state's summary lists the claim of a role of the deployment under its
   ]);
 });
 
+test("read_state's summary names every claim of the same role", async () => {
+  const first = "legion-legion-legion-209-implementer";
+  const second = "legion-legion-legion-209-implementer-2";
+  for (const names of [[first], [first, second]]) {
+    const state = legionState({
+      issues: {
+        "LEGION-209": {
+          key: "LEGION-209",
+          generation: 1,
+          phase: "implementing",
+          status: "in_progress",
+          workers: {},
+          claims: Object.fromEntries(
+            names.map((token, index) => [
+              token,
+              { role: "implementer", claim: { session: `session-${index}`, state: "working" } },
+            ])
+          ),
+        },
+      },
+    });
+    const { daemon } = recordingDaemon({ state });
+    const lines = await summaryLinesOf(daemon);
+    const rows = lines.filter((line) => line.startsWith("  implementer "));
+    const want = names.map((token) => `  implementer ${token} working - -`);
+    expect(rows).toEqual(want);
+    if (names.length === 2) {
+      const secondOnly = rows.filter((line) => line !== want[0]);
+      expect(secondOnly).not.toEqual(want);
+    }
+  }
+});
+
+test("read_state omits retired claims under done and unrecorded issues", async () => {
+  const retired = "legion-legion-legion-201-implementer";
+  const live = "legion-legion-legion-202-implementer-2";
+  const waiting = "legion-legion-legion-203-implementer";
+  const claim = (state: string) => ({ role: "implementer", claim: { session: "", state } });
+  const state = legionState({
+    issues: {
+      "LEGION-201": {
+        key: "LEGION-201",
+        generation: 1,
+        phase: "done",
+        status: "done",
+        workers: {},
+        designGate: { artifactId: "spec-201", currentVersion: 1, approvedVersion: 1 },
+        claims: { [retired]: claim("retired") },
+      },
+      "LEGION-202": {
+        key: "LEGION-202",
+        generation: 1,
+        phase: "done",
+        status: "done",
+        workers: {},
+        designGate: { artifactId: "spec-202", currentVersion: 2, approvedVersion: 2 },
+        claims: {
+          "legion-legion-legion-202-implementer": claim("retired"),
+          [live]: claim("working"),
+        },
+      },
+      "LEGION-203": {
+        key: "LEGION-203",
+        generation: 0,
+        phase: "unrecorded",
+        status: "unrecorded",
+        workers: {},
+        claims: { [waiting]: claim("ready") },
+      },
+      "LEGION-204": {
+        key: "LEGION-204",
+        generation: 0,
+        phase: "unrecorded",
+        status: "unrecorded",
+        workers: {},
+        claims: { "legion-legion-legion-204-implementer": claim("retired") },
+      },
+    },
+  });
+  const { daemon } = recordingDaemon({ state });
+  const lines = await summaryLinesOf(daemon);
+  const retiredOnly = lines.indexOf("LEGION-201 done done");
+  expect(retiredOnly).toBeGreaterThan(-1);
+  expect(lines[retiredOnly + 1]).toBe("LEGION-202 done done");
+  const mixed = lines.indexOf("LEGION-202 done done");
+  expect(lines.slice(mixed + 1, mixed + 3)).toEqual([
+    "  gate 2 approved 2",
+    `  implementer ${live} working - -`,
+  ]);
+  expect(lines.filter((line) => line.startsWith("  implementer "))).toEqual([
+    `  implementer ${live} working - -`,
+    `  implementer ${waiting} ready - -`,
+  ]);
+});
+
+test("the controller can stop the claim named in read_state", async () => {
+  const claimToken = "legion-legion-legion-209-implementer-2";
+  const answer = { claim: claimToken, state: "retired" };
+  const { calls, daemon } = recordingDaemon({ answers: { stopAgent: answer } });
+  const result = await controllerTool(daemon, []).execute(
+    "",
+    { op: "stop", issue: "LEGION-209", role: "implementer", claim: claimToken },
+    undefined,
+    undefined,
+    context("ses_controller")
+  );
+  expect(result.details).toEqual(answer);
+  expect(calls.at(-1)).toEqual([
+    "stopAgent",
+    { grantId: "controller-grant-1", issue: "LEGION-209", role: "implementer", claim: claimToken },
+  ]);
+});
+
 test("the controller stops, retries, suspends and resumes an agent it names by issue and role", async () => {
   const minted: string[] = [];
   // What the daemon answers each action (agent-*.json): the claim's state after it, and who
@@ -3587,7 +3657,7 @@ test("the controller stops, retries, suspends and resumes an agent it names by i
     [{ op: "suspend", role: "tester" }, "suspend requires issue"],
     [
       { op: "resume_agent", issue: "LEGION-209", role: "tester", reason: "why" },
-      'resume_agent does not accept field "reason"; it takes issue, role',
+      'resume_agent does not accept field "reason"; it takes issue, role, claim',
     ],
   ] as const) {
     const result = await run(parameters);
@@ -3824,7 +3894,6 @@ test("an architect's operation set is the tree's operations and none of the agen
       "register_plan",
       "stop_task",
       "request_backward_move",
-      "retry_or_escalate",
       "escalate",
       "sign_off",
       "report_defect",

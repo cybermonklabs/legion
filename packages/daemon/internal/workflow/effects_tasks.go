@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -106,35 +105,6 @@ func dropHandOffs(ctx context.Context, issue, task string) {
 	}
 }
 
-// entryWork is the task the worker of run's entry was given for it, as it was composed, before the
-// daemon decorated its send: the given task where it was given for that entry in the issue's
-// generation (record.Run.GivenFor; record.RunEntry.Given, which the raise of the entry and each
-// retry of it write, enter and restart), whatever the run's entry task holds, so a retry after a
-// generation's clear emptied that task is held too. It is what the admission pass holds for a
-// start that has not reached its worker and for a phase it stops in the middle (StopForChildren),
-// read from the run alone, so it holds the same task whether or not the turn that took it has
-// ended, and the return decorates it once.
-//
-// The reviewer and a deployment role's review step can carry the old round's suffix in their
-// stored entry text. Without a saved composed task, they need a fresh undecorated resume task so
-// the return adds the new suffix once, after the children that merged. Other steps keep their
-// entry's reason, which a generic resume task would lose.
-func (e *Engine) entryWork(ctx context.Context, tx pgx.Tx, s TaskScope, run record.Run) (string, record.PullRequestSnapshot, error) {
-	if given, ok := run.GivenFor(s.issue.Generation); ok {
-		return given, run.Entry.GivenPull, nil
-	}
-	if run.Entry.Task != "" && run.Role != claim.RoleReviewer &&
-		!(claim.IsDeploymentRole(run.Role) && plan.Type(run.Kept.Type) == plan.TypeReview) {
-		return run.Entry.Task, record.PullRequestSnapshot{}, nil
-	}
-	pull, err := e.startPull(ctx, tx, s, taskPull{})
-	if err != nil {
-		return "", record.PullRequestSnapshot{}, err
-	}
-	work, err := e.resumeTaskOn(ctx, tx, s, nil, pull)
-	return work, pull.snapshot(), err
-}
-
 // The labels of a started worker's task that a prompt or a skill names to the worker, each the
 // text before the colon of one of the task's lines. Every line of the task is built from its
 // label here, and TestEachTaskLabelIsALineTheTaskWrites holds each label's text, so a label renamed
@@ -188,9 +158,9 @@ const (
 // The task is the work as it was composed, with none of the daemon's decorations of a send: the
 // start that sends it ends a testing task of a parent with the base-merge sentence
 // (withBaseMergeRun), and a reviewer's with the sentences of its round (namingTheReviewRound).
-// So the task a start of a phase keeps as the task its role was given (enter, restart) and the
-// task a held start keeps, this task built for the held phase (holdForChildren, retryPhase), carry
-// none of them.
+// So the task a start of a phase keeps as the task its role was given (enter) and the
+// task a held start keeps, this task built for the held phase (holdForChildren), carry none of
+// them.
 func task(issue record.Issue, at Standing, handoff record.PhaseRow, reason string) string {
 	return taskReported(issue, at, startReport(issue, handoff, at.reports), reason)
 }
@@ -308,22 +278,24 @@ func deploymentStepReport(place int, step, verdict, summary string) string {
 
 // taskOpening is how every task of a phase worker opens (task, resumeText): the working copy line
 // of at, where the work stands (Standing.workingCopy), then workingCopyEnd, which ends the line,
-// and the continue line, which names the phase at works (Standing.phase). Every standing holds that
-// line (WorkingCopy writes the branch alone where it names no directory). The working copy line
-// comes first, so the Dispatch title, the one part of the opening a person wrote, stands after it
-// and can neither move it nor be read in its place when a send writes it again (workingCopyLine).
+// the offer of the command that makes the working copy of a task on a branch of its own
+// (Standing.offer, a line of its own, "" for the issue's own branch), and the continue line, which
+// names the phase at works (Standing.phase). Every standing holds that line (WorkingCopy writes the
+// branch alone where it names no directory). The working copy line comes first, so the Dispatch
+// title, the one part of the opening a person wrote, stands after it and can neither move it nor be
+// read in its place when a send writes it again (workingCopyLine).
 func taskOpening(issue record.Issue, at Standing) string {
-	return at.workingCopy + workingCopyEnd + continueLine(issue, at.phase)
+	return at.workingCopy + workingCopyEnd + at.offer + continueLine(issue, at.phase)
 }
 
 // continueOpening is how the continue line begins (continueLine), and so how a task an earlier
 // release composed begins, which opened with that line (earlierWorkingCopy).
 const continueOpening = "Continue "
 
-// continueLine is the line of a phase worker's task that follows its working copy line
-// (taskOpening): the issue's Dispatch title, then its key and the phase the worker starts in, at
-// (continueEnding), and, for an issue whose spec is a view on an ancestor's requirements, the
-// sentence that says so (viewSentence).
+// continueLine is the line of a phase worker's task that follows its working copy line, and the
+// offer after it on a task's own branch (taskOpening): the issue's Dispatch title, then its key and
+// the phase the worker starts in, at (continueEnding), and, for an issue whose spec is a view on an
+// ancestor's requirements, the sentence that says so (viewSentence).
 func continueLine(issue record.Issue, at phase.Phase) string {
 	text := continueOpening + issue.Title + continueEnding(issue.Key) + string(at) + "."
 	if view := viewSentence(issue); view != "" {
@@ -492,13 +464,13 @@ const baseMergeRun = "Test the head merged with the tip of the pull request's ba
 // them, reads nothing more.
 //
 // work carries no copy of the sentence: the sentence is a decoration of a send, the one of the
-// daemon's two made here, once, by the raise of a phase worker's entry (enter), the retry of one
-// (restart) and the send of the phase's resume task (ResumeTask); the reviewer's round
+// daemon's two made here, once, by the raise of a phase worker's entry (enter) and the send of the
+// phase's resume task (ResumeTask); the reviewer's round
 // sentences are the other, written after it (namingTheReviewRound). It is never part of the task
 // the record keeps as the one a role was given (record.RunEntry.Given) or the task a held start
 // keeps (record.ChildrenWait.Task), so a release that changes the sentence finds no copy of an
 // earlier one in either. An architect's task takes no sentence: enter calls this for a phase
-// worker alone, restart starts no architect, and the phases an architect works, admitted and
+// worker alone, and the phases an architect works, admitted and
 // accepting, are not testing.
 func (e *Engine) withBaseMergeRun(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, work string) (string, error) {
 	if at != phase.Testing {

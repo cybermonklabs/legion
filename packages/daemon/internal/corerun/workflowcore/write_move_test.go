@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestWriteMoveRefusesANonRunningMoveThatIsNotARelease(t *testing.T) {
+func TestWriteMoveRefusesAMoveThatEntersNoRunningStep(t *testing.T) {
 	t.Parallel()
 	for _, state := range []workflow.TaskState{workflow.TaskDone, workflow.TaskVerifying} {
 		t.Run(string(state), func(t *testing.T) {

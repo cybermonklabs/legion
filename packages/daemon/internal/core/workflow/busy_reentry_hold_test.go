@@ -6,8 +6,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-// A child that opens while the retro waits for its agent holds the retro when the agent frees.
-func TestBusyRetroReentryHoldsForOpenChild(t *testing.T) {
+func retroAgentFixture() (workflow.State, workflow.Report) {
 	const owner = "LEG-1/architect"
 	const implementer = "LEG-7/implementer"
 	line := []workflow.LineStep{
@@ -38,6 +37,12 @@ func TestBusyRetroReentryHoldsForOpenChild(t *testing.T) {
 	pass := workflow.Report{Key: "tester-pass", Claim: "LEG-7/tester", Role: workflow.Tester, Task: "a", Generation: 3, Serving: 3, Entry: 1,
 		Commit: "h2", Verdict: workflow.VerdictPass, Summary: "tests pass", Body: `{"head":"h2","verdict":"pass"}`,
 		Record: "rec-test", Version: 1, Session: "s-tester"}
+	return state, pass
+}
+
+// A child that opens while the retro waits for its agent holds the retro when the agent frees.
+func TestBusyRetroReentryHoldsForOpenChild(t *testing.T) {
+	state, pass := retroAgentFixture()
 	waiting, effects := workflow.Step(state, workflow.NewReport(200, pass))
 	if waiting.Tasks[0].At != 4 || waiting.Tasks[0].Wait != workflow.WaitAgent {
 		t.Fatalf("task a = %+v, want its retro waiting for its agent; effects = %+v", waiting.Tasks[0], effects)
@@ -47,17 +52,20 @@ func TestBusyRetroReentryHoldsForOpenChild(t *testing.T) {
 	waiting.Tasks[1].State = workflow.TaskDone
 	next, effects := workflow.Step(waiting, workflow.NewAgentAvailable(300, 3))
 
-	var told, owed bool
+	var told, owed, saved bool
 	for _, effect := range effects {
-		if effect.Kind == workflow.EffectNotice && effect.Notice.Kind == workflow.NoticeRetroHeld && effect.Notice.To == owner && effect.Notice.Task == "a" {
+		if effect.Kind == workflow.EffectNotice && effect.Notice.Kind == workflow.NoticeAwaitingChildren && effect.Notice.To == state.Owner && effect.Notice.Task == "a" {
 			told = true
+		}
+		if effect.Kind == workflow.EffectAwaitChildren && effect.Owe.Task == "a" && effect.Owe.Phase == workflow.Retro {
+			saved = true
 		}
 		if effect.Kind == workflow.EffectOweTask && effect.Owe.Task == "a" && effect.Owe.Place == 4 {
 			owed = true
 		}
 	}
-	if owed || next.Tasks[0].State != workflow.TaskHeldForChildren || !told {
-		t.Fatalf("with child LEG-9 open, task a = %+v, retro owed = %v, owner told = %v; want the retro held and the owner told; effects = %+v",
-			next.Tasks[0], owed, told, effects)
+	if owed || next.Tasks[0].State != workflow.TaskAwaitingChildren || next.ChildrenWait.Start != workflow.Retro || !told || !saved {
+		t.Fatalf("with child LEG-9 open, task a = %+v, retro owed = %v, owner told = %v, retro saved = %v; want the retro held and saved and the owner told",
+			next.Tasks[0], owed, told, saved)
 	}
 }

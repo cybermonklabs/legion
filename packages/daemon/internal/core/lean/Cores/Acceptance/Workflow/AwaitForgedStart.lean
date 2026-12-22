@@ -49,7 +49,8 @@ theorem holdsStale_withdraws :
 
 /-- `staleAwait` enters `z` at place 1 at no step: the guard fails on the claim. -/
 theorem not_entered : ¬ C5Frames.EnteredByEvent retroState staleAwait "z" 1 := by
-  rintro (⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨-, ⟨-, -, t, ht, hid, -, -, -, -, -, hcl⟩⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
+  rintro (⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨-, ⟨-, -, t, ht, hid, -, -, -, -, -, hcl⟩⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ |
+    ⟨hk, -⟩)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · rcases hk with hk | ⟨hk, -⟩ <;> exact absurd hk (by decide)
@@ -57,14 +58,16 @@ theorem not_entered : ¬ C5Frames.EnteredByEvent retroState staleAwait "z" 1 := 
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
+  · exact absurd hk (by decide)
 
 /-- Nor at the place after the retro run's: no attestation wait answers for the moot. -/
 theorem not_entered_after : ¬ C5Frames.EnteredByEvent retroState staleAwait zRetroOwed.task (zRetroOwed.place + 1) := by
-  rintro (⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨-, ⟨-, hp, -⟩⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
+  rintro (⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨-, ⟨-, hp, -⟩⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · rcases hk with hk | ⟨hk, -⟩ <;> exact absurd hk (by decide)
   · exact absurd hp (by decide +kernel)
+  · exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
@@ -81,9 +84,10 @@ theorem refutes : ¬ MootOnlyAtWithdrawal holdsStale := by
       · exact absurd hk ((by decide : ∀ g ∈ [zRetroMoot, zAwait, zStartOpen],
           ¬ (g.kind = EffectOweTask ∨ g.kind = EffectOweEntry)) g hg)
     subst hoz
-    rcases hc with ⟨-, ⟨g, -, ⟨-, -, -, -, hent, -⟩ | ⟨-, -, ⟨⟨hk, -⟩ | hk, -⟩⟩⟩ | ⟨⟨⟨g, hg, hk, -⟩, -⟩, -⟩ |
-      ⟨⟨t, ht, -, hb, -⟩, -⟩ | ⟨hen, -⟩⟩ | ⟨h1, -⟩ | ⟨h1, -⟩
+    rcases hc with ⟨-, ⟨g, -, ⟨-, -, -, -, hent, -⟩ | ⟨-, -, ⟨⟨hk, -⟩ | hk | hk, -⟩⟩⟩ |
+      ⟨⟨⟨g, hg, hk, -⟩, -⟩, -⟩ | ⟨⟨t, ht, -, hb, -⟩, -⟩ | ⟨hen, -⟩⟩ | ⟨h1, -⟩ | ⟨h1, -⟩
     · exact not_entered (hent (by unfold C5Frames.DistinctTasks; decide +kernel))
+    · exact absurd hk (by decide)
     · exact absurd hk (by decide)
     · exact absurd hk (by decide)
     · exact absurd hk ((by decide : ∀ g ∈ [zRetroMoot, zAwait, zStartOpen], g.kind ≠ EffectTakeMerge) g hg)

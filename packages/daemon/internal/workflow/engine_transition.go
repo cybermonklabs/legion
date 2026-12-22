@@ -7,12 +7,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/childwait"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// phaseNow is the phase issue stands in now, read back after a move wrote it (retryPhase, and
-// the first step StartFirstPhase reports): the move's own row decides which phase it reaches, so
+// phaseNow is the phase issue stands in now, read back after a move wrote it (the first step
+// StartFirstPhase reports): the move's own row decides which phase it reaches, so
 // the record is asked rather than the target named here a second time. An issue the move took
 // out of the record stands where the caller last wrote it.
 func (e *Engine) phaseNow(ctx context.Context, tx pgx.Tx, issue record.Issue) (phase.Phase, error) {
@@ -69,14 +70,14 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	snapshot := transitionSnapshot(at, pr)
 	row, ok := w.row(at, trigger, target, snapshot)
 	// A failed step of a task with plan rows that names no step to return to returns its work to
-	// the step its plan reads, or its task stops where no step before it can take the work
-	// (returnOf). A step with no step before it has no row of its fail at all, and stops the same
-	// way (returnsUnnamed).
+	// the step its plan reads, or, where no step before it can take the work, runs again at its own
+	// place as one return (returnOf). A step with no step before it has no row of its fail at all,
+	// and runs again the same way (returnsUnnamed).
 	if !ok && !w.returnsUnnamed(at, trigger, target) {
 		return nil
 	}
 	// An attesting task has no implementation step of its own. Return only the inputs its
-	// report failed, before the ordinary same-task return can stop it.
+	// report failed, before the ordinary same-task return can run its step again.
 	attesting := len(s.plan.AttestedInputs(w.Task, w.Place.Position)) > 0
 	if handoff.StepTask == w.Task && handoff.StepPlace > 0 {
 		attesting = attesting || len(s.plan.AttestedInputs(w.Task, handoff.StepPlace)) > 0
@@ -89,17 +90,16 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	if w.TaskAttestations && returnsWork(trigger) && !s.plan.Implements(w.Task) && attesting {
 		return e.returnAttested(ctx, tx, s, trigger, handoff, reports)
 	}
-	row, stops, err := w.returnOf(issue.Key, at, trigger, target, row, snapshot)
+	row, again, err := w.returnOf(issue.Key, at, trigger, target, row, snapshot)
 	if err != nil {
 		return err
 	}
-	if stops {
-		return e.stopUnreturned(ctx, tx, s, endOfTransition(w, trigger, s.placedAt(), stepSite{}, handoff))
-	}
 	// A move back out of merging into the task's steps, including one that stops the task at a step
 	// of a role the deployment no longer defines (stopLostRole), ends the open retro beside the merge
-	// of its run stopped, as a return (endRetroBesideMerge), since the merger sent the work back.
-	movedBack := w.MovesBack(row)
+	// of its run stopped, as a return (endRetroBesideMerge), since the merger sent the work back. A
+	// failed step that runs again at its own place is a return too: it counts its pass, and its new
+	// entry is marked moved back, as the workflow core's return to the same place marks it.
+	movedBack := again || w.MovesBack(row)
 	if at == phase.Merging && movedBack {
 		if err := e.endRetroBesideMerge(ctx, tx, issue, record.RetroEndReturn); err != nil {
 			return err
@@ -124,10 +124,10 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		implemented := implements && last.Position == w.Place.Position
 		lastPassed := row.To == phase.Done || w.Merges && row.To == w.afterSteps()
 		if implemented || lastPassed {
+			task, _ := s.plan.TaskOf(w.Task)
 			head := handoff.HandoffCommit
-			// Final acceptance carries the reviewer's report, but accepts its approved work.
-			if handoff.Decision != nil && (trigger == TriggerReviewApproved ||
-				trigger == TriggerSignOff && lastPassed && handoff.Role == claim.RoleReviewer && handoff.Decision.State == "approved") {
+			// A review's approval passes the head it approved.
+			if handoff.Decision != nil && trigger == TriggerReviewApproved {
 				head = handoff.Decision.Head
 			}
 			if head == "" && pr != nil {
@@ -138,7 +138,6 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 					return err
 				}
 			}
-			task, _ := s.plan.TaskOf(w.Task)
 			if err := e.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, w.Task, head, task.JoinedInputs); err != nil {
 				return err
 			}
@@ -232,24 +231,23 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		return e.holdForChildren(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reason, open, ended, reports,
 			withChangeReasons(withCarried("", carried), changing))
 	}
-	// A parent whose last step is not the owner's acceptance moves into its retro by that step's
-	// pass or by a move back out of merging, or into merging by that pass on the line of the retro
-	// beside the merge (Walk.afterSteps), and while any of the three holds on its acceptance holds
-	// it — an issue beneath it whose work has still to happen (record.WorkBeneath), a root that
-	// rests on its approval still in the workflow, an open Dispatch child of it — Legion holds it
-	// before its retro, and its merge on that line, instead (retroHeld, holdBeforeRetro).
-	held, err := e.retroHeld(ctx, tx, issue, w, row.To)
-	if err != nil {
-		return err
-	}
-	if held.code != "" {
-		return e.holdBeforeRetro(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reason, held, ended, reports)
+	if row.To == w.afterSteps() && childwait.TerminalPhase(string(row.To)) {
+		steps := w.steps()
+		if len(steps) > 0 && steps[len(steps)-1] != phase.Accepting {
+			children, err := e.terminalChildren(ctx, tx, s, pr)
+			if err != nil {
+				return err
+			}
+			if len(children) > 0 {
+				return e.holdForChildren(ctx, tx, s, trigger, row.To, row.ToPlace, handoff, pr, reason, children, ended, reports)
+			}
+		}
 	}
 	// A taken merge enters verifying without starting another role.
 	if row.To == phase.Verifying {
 		return e.enterVerifying(ctx, tx, s, trigger, row.ToPlace, handoff, pr)
 	}
-	from, written, err := e.arrive(ctx, tx, &s, trigger, row.To, row.ToPlace, nil, handoff, pr, reason)
+	from, written, err := e.arrive(ctx, tx, &s, trigger, row.To, row.ToPlace, handoff, pr, reason)
 	if err != nil {
 		return err
 	}
@@ -275,11 +273,11 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// round the reviewer had not completed - starts the next role the same way: that role keeps its
 	// turn, its jobs, its process and its session, and the start waits for none of them.
 	//
-	// The rest of the move is the part a move into a phase shares with the release of a parent held
-	// before its retro (startMove): the end of the waits on an issue the move accepts, the clear of
-	// the starting role's handoff, the start of the phase's step, the retro beside the merge, the
-	// news, the move's notice, which the release has none of, the merge forward and the take of a
-	// merge already made.
+	// The rest of the move is the part a move into a phase shares with the start of a parent's
+	// retro or merge at the end of its wait on its children (startMove): the end of the waits on an
+	// issue the move accepts, the clear of the starting role's handoff, the start of the phase's
+	// step, the retro beside the merge, the news, the move's notice, which that start has none of,
+	// the merge forward and the take of a merge already made.
 	//
 	// starting is the role the move starts and whose handoff startMove clears, read after arrive, on
 	// the walk moveTask moved: the role the step at the task's new place names (Walk.endingRole, the
@@ -287,8 +285,9 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// never read as another task's step at the same phase, as startAgent reads the role whose token
 	// it names. A move of the table can enter a step of a role the deployment defines (phase.Step),
 	// whose phase names no role of its own, so only the moved task's
-	// step names its role; the release of a held parent enters only the retro or the merge, and
-	// reads its role on its walk too (StartHeldRetro). Where the step's agent does a step of another
+	// step names its role; the start of a parent's retro or merge at the end of its wait on its
+	// children enters only the retro or the merge, and reads its role on its walk too
+	// (startTerminalChildWait). Where the step's agent does a step of another
 	// task, the core holds the step on its wait for it (CoreEvents.Start) and keeps this start whole: the
 	// report of the step that ended (only the commit of a deployment step whose verdict and summary
 	// the standing names, which the start after the wait reads again: deploymentReportInStanding) and
@@ -299,7 +298,8 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// carries (withCarried).
 	starting := w.endingRole(row.To)
 	// The notice that hands the architect its acceptance names each open pull request of the
-	// issue's set (acceptancePart); the release of a held parent enters no acceptance.
+	// issue's set (acceptancePart); the start at the end of a parent's wait on its children enters
+	// no acceptance.
 	notice := noticeFor(trigger, issue, from, row.To, handoff, reason, ended)
 	if row.To == phase.Accepting && notice.Kind != "" {
 		pulls, err := e.acceptancePart(ctx, tx, issue, pr)
@@ -330,25 +330,11 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 // transaction, and answers the phase the task moved from (TaskScope.at before the move) and the
 // issue as written: the end of the step the task stood in (nameMoveEnd, on the task as it stood:
 // before the move, and before the start that follows ends that run and begins its own), the task's
-// move (moveTask, to the place the caller names), the Dispatch status (putScopeAt, with reason,
-// the move's own, where moveReason posts one), and the issue's write and its mark of movement. A
-// hold, where one is given, is the hold of the task at its new place for the hold's reason
-// (holdTask), from the phase that place derives, which the issue's derivation reads, for every run
-// with plan rows. Its running steps are then read again where the held task stands
-// (readRunning), whatever the hold, since moveTask read them with no hold: the task's hold marks
-// its step held (record.RunningStep.Held), and a parent's hold for its children from merging reads
-// its step at its retro (record.RunningOf), so the caller reads on s the steps a fresh read of the
-// issue gives. Wherever the issue's write puts the issue in held, the hold it stands in is dated
-// (holdBegan): the hold given, or another task's hold where the move leaves no task running, as a
-// task's move to done does while another task stands stopped. holdBegan reads the phase the
-// issue's record stood in before the write, read from the record, since s's task stood where it
-// stood and not where the issue did, so an issue that stood held already keeps the moment its hold
-// began. s is left standing where its task now stands. putScopeAt writes the issue's standing,
-// carrying the move's reason in its status row, and resolves any close the task move proposes.
-// A move of one task of a parent that waits on its children over another task's held start
-// writes no status: the issue stays in awaiting_children.
+// move (moveTask, to the place the caller names), the Dispatch status (Engine.status, with reason,
+// the move's own, where moveReason posts one), and the issue's write and its mark of movement.
+// The status comes from all tasks' standing, not just the task that moved.
 func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
-	hold *record.Hold, handoff record.PhaseRow, pr *record.PullRequest, reason string) (phase.Phase, record.Issue, error) {
+	handoff record.PhaseRow, pr *record.PullRequest, reason string) (phase.Phase, record.Issue, error) {
 	issue, w := &s.issue, &s.walk
 	// A merged task ends at its merge even when another task still runs.
 	state := record.TaskRunning
@@ -372,18 +358,6 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 		return "", record.Issue{}, err
 	}
 	taskFinished := !passedBefore && w.State.StepsPassed()
-	if hold != nil {
-		if err := e.holdTask(ctx, tx, s, hold.Reason); err != nil {
-			return "", record.Issue{}, err
-		}
-		// moveTask read the running steps with no hold, and the task's hold marks its step held
-		// (record.RunningStep.Held), so they are read again where the held task stands: at the
-		// phase the hold is from, or at the retro for a parent held for its children from merging
-		// (record.RunningOf).
-		if err := e.readRunning(ctx, tx, s); err != nil {
-			return "", record.Issue{}, err
-		}
-	}
 	// This is the one write that moves an issue into a phase of its own, so it is where the issue's
 	// run earns record.Issue.TakenBack: it has stood in a phase. The mark is a fact about that run,
 	// not about the issue's history. It lasts as long as the run's record does — through the phase's
@@ -426,13 +400,8 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return "", record.Issue{}, err
 	}
-	// Two of the four moves into held, each of which dates its hold (holdBegan), are this write
-	// where it puts the issue in held: the hold the move writes, a parent's before its retro
-	// (holdBeforeRetro), and another task's hold where the move leaves no task running, as a task's
-	// move to done does while another task stands stopped. The hold begins now, unless the issue
-	// stood held already (left): its hold keeps the moment it began. A hold the write leaves on one
-	// task alone, while another task's running phase decides where the issue stands
-	// (tasksStanding), holds no issue and dates none.
+	// A move can expose another task's existing hold. Record its start only when it first
+	// becomes the issue's standing.
 	if heldAsWritten(written) {
 		if err := e.holdBegan(ctx, tx, issue.Key, left); err != nil {
 			return "", record.Issue{}, err
@@ -465,8 +434,8 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 		}
 	}
 	// The journal names the task, and the phase the issue stands in beside the task's, for every
-	// run with plan rows, whatever the plan's count of tasks, as the held notice names it
-	// (heldSummary): a run with no plan rows has no task to name.
+	// run with plan rows, whatever the plan's count of tasks: a run with no plan rows has no task to
+	// name.
 	if !w.Stored {
 		e.logOnCommit(ctx, "workflow: phase changed", "issue", issue.Key, "tree", issue.Tree, "from", from, "to", to, "trigger", trigger, "status", written.Status)
 	} else {

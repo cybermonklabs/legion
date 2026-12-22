@@ -822,8 +822,8 @@ func TestAPhaseStartIntoReviewingCarriesTheNewsTheTesterNeverTook(t *testing.T) 
 	}
 }
 
-// The held phase's retry hands the role the work of the entry it is still on (ResendEntry), and
-// its task carries the news the role is owed as any phase start's does (R5).
+// The operator's retry of a phase hands the role the work of the entry it is still on
+// (ResendEntry), and its task carries the news the role is owed as any phase start's does (R5).
 func TestAHeldRestartsTaskCarriesTheNews(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)

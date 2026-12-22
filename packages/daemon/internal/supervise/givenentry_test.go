@@ -242,7 +242,7 @@ func TestASecondRowOfTheGivenEntryQueuesNothingWhileTheFirstIsLeased(t *testing.
 }
 
 // A start that hands the role the work of the entry its phases row already names says so
-// (RequestDeliver.ResendEntry, the held phase's retry), and the claim takes its task though it
+// (RequestDeliver.ResendEntry, a retry of its step), and the claim takes its task though it
 // was given that entry: the retry carries a task of its own that names the retry's reason, and
 // a claim whose worker confirmed the entry's last task and whose turn then ended holds that
 // entry with no delivery pending, so the entry test alone would relaunch the worker with no

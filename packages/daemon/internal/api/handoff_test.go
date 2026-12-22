@@ -987,8 +987,10 @@ func markPhaseStarted(t *testing.T, h *harness, issue string, role claim.Role) {
 // `legion` tool sent one before it read the record of the phase the role left — is not asked for
 // a record. A tester whose completion of testing was taken, and moved the issue to reviewing,
 // sends the same completion again: its key names testing, the phase it is of, so it is answered
-// HANDOFF_ALREADY_RECORDED. A tester of an issue held from testing is answered
-// HANDOFF_NOT_CURRENT_PHASE. The tester's row and the issue's phase stay as they stood.
+// HANDOFF_ALREADY_RECORDED. A tester of an issue its owner's stop holds at testing, the one hold
+// this release takes (heldByStop), is answered HANDOFF_NOT_CURRENT_PHASE: the workflow core reads
+// the task as stopped, and a stopped task has no current worker. The tester's row and the issue's
+// phase stay as they stood.
 func TestHandoffCompleteAnswersALeftCompletionNamingNoRecordAsNoLongerTheRolesPhase(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -1009,7 +1011,7 @@ func TestHandoffCompleteAnswersALeftCompletionNamingNoRecordAsNoLongerTheRolesPh
 		{
 			name: "the issue held from testing",
 			stand: func(t *testing.T, h *harness, _ liveClaim) phase.Phase {
-				holdFrom(t, h, "LEGION-208", phase.Testing)
+				heldByStop(t, h, "LEGION-208", phase.Testing)
 				return phase.Held
 			},
 			code: "HANDOFF_NOT_CURRENT_PHASE",

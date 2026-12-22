@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -51,7 +52,7 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)
 	}
-	os.Exit(testpg.Main("legion_workflowcore_test", m.Run))
+	os.Exit(testpg.Main("legion_workflowcore_test", func() int { return testwait.Run(m) }))
 }
 
 // issueKey is the one issue each test seeds, a root of its own tree, at generation 7 of the default
@@ -78,13 +79,12 @@ type rig struct {
 	log *slog.Logger
 }
 
-// newRig seeds the issue standing at at, held by hold where at is held, on a migrated database of
-// its own.
-func newRig(t *testing.T, at phase.Phase, hold *record.Hold) *rig {
+// newRig seeds the issue standing at at on a migrated database of its own.
+func newRig(t *testing.T, at phase.Phase) *rig {
 	t.Helper()
 	pool := testpg.ClonePool(t, "legion_workflowcore_test")
 	recordtest.Seed(t, pool, record.Issue{Key: issueKey, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: issueKey, Project: "LEGION", Title: "root", Phase: at, Hold: hold, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, at)
+		Tree: issueKey, Project: "LEGION", Title: "root", Phase: at, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, at)
 	return &rig{t: t, pool: pool, facts: store.NewPool(pool), clock: clocktest.New(epoch), reads: make(chan engine.PullRequestKey, 16)}
 }
 

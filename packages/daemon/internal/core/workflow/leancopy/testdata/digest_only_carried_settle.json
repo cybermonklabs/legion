@@ -81,7 +81,6 @@
       "State": "running",
       "Pass": 0,
       "OwnersRetro": false,
-      "RetroHeldTold": null,
       "Needs": null,
       "PassedHead": "ha",
       "JoinedHead": "ha",
@@ -112,7 +111,6 @@
         "Withdrawn": false
       },
       "PullMergedIntoIssueBase": false,
-      "AgentHeldByChildren": false,
       "PassedHeadOnMain": false,
       "ReadCompared": null,
       "ReadComparedKnown": true,
@@ -149,7 +147,6 @@
       "State": "running",
       "Pass": 0,
       "OwnersRetro": false,
-      "RetroHeldTold": null,
       "Needs": ["a"],
       "PassedHead": "hb",
       "JoinedHead": "hb",
@@ -184,7 +181,6 @@
         "Withdrawn": false
       },
       "PullMergedIntoIssueBase": false,
-      "AgentHeldByChildren": false,
       "PassedHeadOnMain": false,
       "ReadCompared": null,
       "ReadComparedKnown": false,
@@ -281,9 +277,9 @@
     "Children": null
   },
   "ChildrenWaitedAt": 0,
+  "ExplicitPlan": false,
   "OpenChildren": null,
   "Beneath": null,
-  "Resting": null,
   "Linked": null,
   "CloseHeld": false,
   "Entries": null,
@@ -291,5 +287,8 @@
   "RunningAgentsKnown": true,
   "RunningAgents": null,
   "OpenRuns": null,
-  "TreeWaits": true
+  "OpenStep": {"Task": "", "Kind": "", "Place": 0, "Starts": 0},
+  "LostWorkers": null,
+  "AwaitingPerson": false,
+  "OwnState": ""
 }

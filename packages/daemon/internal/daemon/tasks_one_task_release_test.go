@@ -6,14 +6,11 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -32,8 +29,8 @@ var defaultStepsAtTesting = leftIssue{source: record.PlanSourceDefault, task: st
 // names legion/<KEY> and the issue's own working copy, which every role is given (issuesCopy). No
 // name is given in plan_branches: it holds the one row the upgrade wrote, the issue's branch given
 // as to a plan of one task, and no other. No task_branch row is queued after the upgrade (queued),
-// and no adoption names a branch (onTheIssuesCopy, which also holds each step's task to the issue's
-// working copy and finds no working copy of a task in the pod). The issue then goes on to done.
+// and each step's task names the issue's working copy and the pod holds no working copy of a task
+// (onTheIssuesCopy). The issue then goes on to done.
 //
 // Its control (the check's first): record.PlanTask.BranchOf answers legion/<KEY>.default for a task
 // row that holds no branch, its `return claim.IssueBranch(issueKey)` read as
@@ -77,7 +74,7 @@ func TestAnIssueThatRunsAtTheReleaseKeepsItsWorkingCopy(t *testing.T) {
 // tester, each go on from that step to done (wentOnFromItsStep): the first step the walk takes
 // after the boot is the one the issue stood at, by that step's role, and no step of an earlier place
 // is taken. The claims the boot resumes keep the sessions the release before recorded
-// (resumedInItsSession). The held issue goes on once its owner retries it (retryHeld).
+// (resumedInItsSession). The held issue goes on from testing.
 //
 // Its control (the check's second): the boot starts each issue of one task that the release before
 // left at a step again at its first step. In workflow's booted (internal/workflow/resume.go), after
@@ -101,12 +98,8 @@ func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 			r := newLeftIssueRig(t, tc.left)
 			r.meet(claim.RoleArchitect)
 			r.resumedInItsSession(claim.RoleArchitect)
-			if tc.left.held {
-				r.retryHeld()
-			} else {
-				r.meet(tc.left.role())
-				r.resumedInItsSession(tc.left.role())
-			}
+			r.meet(tc.left.role())
+			r.resumedInItsSession(tc.left.role())
 			r.walkOn(nil)
 			r.wentOnFromItsStep()
 		})
@@ -155,20 +148,6 @@ func (r *leftIssueRig) branchesGiven() []string {
 		r.t.Fatal(err)
 	}
 	return given
-}
-
-// retryHeld is the owner of the held issue retrying it, as its architect retries an issue held for
-// a failed claim (retry_or_escalate, `POST /legion/v1/phase/retry` with the decision retry and no
-// task named), in a turn of its own.
-func (r *leftIssueRig) retryHeld() {
-	r.t.Helper()
-	architect := r.meet(claim.RoleArchitect)
-	architect.ownTurn()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/phase/retry", api.PhaseRetryRequest{GrantID: architect.grant(), Issue: r.key,
-		Decision: intake.RetryDecision, Reason: "the tester's launches failed before the release; try it again"}, false)
-	if status != http.StatusOK {
-		r.t.Fatalf("the owner's retry of %s, held at %s = %d %s, want 200", r.key, r.left.stands(), status, body)
-	}
 }
 
 // wentOnFromItsStep fails the test unless the issue went on from the step the release before left

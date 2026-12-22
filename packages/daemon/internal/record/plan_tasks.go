@@ -28,10 +28,11 @@ import (
 // One case is different, so that a plan of one task goes on on the issue's branch: where the plan
 // holds this task alone and the generation gave each name it gave to the one task of a plan of one
 // (plan_branches.one_task), the names the generation gave are not counted, and the task takes the
-// issue's branch again. That is the one task a later version of a plan of one task gives in place
-// of its stopped task, which goes on on the issue's branch and its pull request, as the task before
-// it did. Once the generation gave a name to a task of a plan of several, no name is given twice in
-// it, whatever its plan holds later.
+// issue's branch again. It serves a task that started on the issue's branch before tasks held
+// branches on their rows, and the one task of a plan of one whose task before it left the plan
+// under a release before this one: this release refuses a version that removes a task holding a
+// branch (workflow's compareVersion). Once the generation gave a name to a task of a plan of
+// several, no name is given twice in it, whatever its plan holds later.
 //
 // Every generation from the issue's newest next change on (issues.newest_next_change, the
 // generation that change opened, which the end of the change and a re-admission keep) also counts
@@ -133,21 +134,6 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	return branch, nil
 }
 
-// GaveBranchesToOneTask says whether each branch name the generation of issue gave went to the task
-// a plan of one held alone (plan_branches.one_task), true where it gave none: the rule by which
-// AssignTaskBranch counts no name the generation gave, and gives the issue's own branch again, to
-// the task a plan holds alone. A version that replaces the one task of a plan of one reads it
-// before the task it gives starts (the workflow's closeRemovedPullRequests), to know that task
-// goes on on the issue's branch and its pull request.
-func (s *Postgres) GaveBranchesToOneTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error) {
-	var alone bool
-	if err := tx.QueryRow(ctx, `select not exists (select 1 from plan_branches where issue = $1 and generation = $2 and not one_task)`,
-		issue, int64(generation)).Scan(&alone); err != nil {
-		return false, fmt.Errorf("read whether each branch %s gave at generation %d went to the one task of a plan of one: %w", issue, generation, err)
-	}
-	return alone, nil
-}
-
 // SetJoinResult writes what the end of a join of task of the plan of issue at generation found, in
 // place of what the row held, in one write: needs, the needs whose merge into the branch the join
 // of its needs is made on GitHub refused as a conflict (the task's branch, or its join branch where
@@ -173,48 +159,17 @@ func (s *Postgres) SetJoinResult(ctx context.Context, tx pgx.Tx, issue string, g
 	return nil
 }
 
-// HoldTask writes task of the plan of issue at generation held for reason, at the place it stands:
-// "" for the failed claim of the agent at its running step, HoldEscalated where its owner escalated
-// that hold, and HoldForChildren where the task waits before its retro for the issues beneath its
-// issue. A held task takes the new reason, as the failed claim its owner escalates does, and keeps
-// whether its hold's origin is unknown (PlanTask.HoldOriginUnknown): a new reason is no new hold. A
-// running task holds no unknown origin, so the hold of one is from its place. The table refuses a
-// hold for children of a task whose hold's origin is unknown (plan_tasks_hold_origin_unknown_check):
-// that hold stands at the place of the task's retro or merge, never at no act. The reason of a
-// stop is StopTask's, and any other reason, a task that is not running or held, and a task the plan
-// does not hold are refused, naming it.
-func (s *Postgres) HoldTask(ctx context.Context, tx pgx.Tx, task TaskID, reason HoldReason) error {
-	describe := fmt.Sprintf("hold task %s of %s at generation %d for %q", task.id, task.issue, task.generation, reason)
-	if task.zero() {
-		return fmt.Errorf("%s: %w", describe, errNoTask)
-	}
-	switch reason {
-	case "", HoldEscalated, HoldForChildren:
-	case HoldTaskStopped:
-		return fmt.Errorf("%s: a stop is StopTask's, which records why", describe)
-	default:
-		return fmt.Errorf("%s: a task is held for no such reason", describe)
-	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set state = 'held', hold_reason = $4
-		where issue = $1 and generation = $2 and task = $3 and state in ('running', 'held')`, task.issue, int64(task.generation), task.id, string(reason))
-	if err != nil {
-		return fmt.Errorf("%s: %w", describe, err)
-	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("%s: the plan holds no such task that is running or held", describe)
-	}
-	noteRecordWrite(ctx)
-	return nil
-}
-
 // ReleaseTask writes the held task of the plan of issue at generation free of its hold, with no hold
 // reason and no unknown origin of its hold (PlanTask.HoldOriginUnknown), at the place it stands: the
-// end of its hold, which moves it nowhere. A task held at an act runs again there. A task held at no
-// act, whose first act never went out, waits there for that act again (TaskWaiting), as a task never
-// held does, and its first step starts as every first step does (workflow's StartFirstPhase,
-// startReady): no act is no place a task runs at (StoredPlan.Running). A release recovers no origin
-// of a hold whose origin is unknown; it ends that hold. A task that is not held, and a task the plan
-// does not hold, are refused, naming it.
+// end of its hold, which moves it nowhere. No writer of this release holds a task: the held rows it
+// meets are ones an earlier release left that store migration 20261222065143_obsolete_holds did not
+// release (a held task of an earlier generation, or of an issue done or verifying), and ones an
+// earlier release wrote after a way back past that migration. A task held at an act runs again
+// there. A task held at no act, whose first act never went out, waits there for that act again
+// (TaskWaiting), as a task never held does, and its first step starts as every first step does
+// (workflow's StartFirstPhase, startReady): no act is no place a task runs at (StoredPlan.Running).
+// A release recovers no origin of a hold whose origin is unknown; it ends that hold. A task that is
+// not held, and a task the plan does not hold, are refused, naming it.
 func (s *Postgres) ReleaseTask(ctx context.Context, tx pgx.Tx, task TaskID) error {
 	describe := fmt.Sprintf("release task %s of %s at generation %d", task.id, task.issue, task.generation)
 	if task.zero() {
@@ -266,7 +221,7 @@ func (s *Postgres) WaitForJoin(ctx context.Context, tx pgx.Tx, issue string, gen
 // (StepWaitVerifying), and StepWaitNone ends that wait too; a running task waits for that verifying
 // in place of its attestation. A held task that waited for a verifying gets its attestation wait
 // back from the settle that finds none verifying (the core's releaseVerifying), which its hold keeps
-// for its release (HoldTask, ReleaseTask), and is written no other wait. A wait with no moment, no
+// for its release (ReleaseTask), and is written no other wait. A wait with no moment, no
 // wait with one, a wait of no kind (the wait for a join is WaitForJoin's, which counts its attempt),
 // another wait of a passed or a held task, a wait of a task of another state and a task the plan
 // does not hold are refused, naming it.

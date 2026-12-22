@@ -79,19 +79,16 @@ type SessionClaim struct {
 }
 
 // WaitingStart is a start row that waits because its issue's pod was built without the slot its
-// claim runs in or the role of its step, or cannot adopt the task branch it starts on, and when
-// that wait began: the oldest awaits_pod_since of the rows that wait with that role, claim and
-// branch (Store.StartsWaitingForPodSince). Role is the role of the step; Token is the claim the
-// start acts on, the claim its row names or the role's own, which the served state names it by;
-// Slot is the slot that claim runs in, by claim.ResolveSlot, a name no role
-// need have (`implementer-2`), which the walk and a launch ask the pod for; Branch is the start's
-// task branch (SuperviseRequest.Branch), "" for the issue's own.
+// claim runs in or the role of its step, and when that wait began: the oldest awaits_pod_since of
+// the rows that wait with that role and claim (Store.StartsWaitingForPodSince). Role is the role
+// of the step; Token is the claim the start acts on, the claim its row names or the role's own,
+// which the served state names it by; Slot is the slot that claim runs in, by claim.ResolveSlot, a
+// name no role need have (`implementer-2`), which the walk and a launch ask the pod for.
 type WaitingStart struct {
-	Role   claim.Role
-	Token  claim.Token
-	Slot   claim.Agent
-	Branch string
-	Since  time.Time
+	Role  claim.Role
+	Token claim.Token
+	Slot  claim.Agent
+	Since time.Time
 }
 
 // RoleRunKey identifies one claim's run of an issue as the issue's record stands: the claim with its
@@ -182,13 +179,13 @@ type QueuedSupervise struct {
 // serving_check_look, serving_check_opened_at), and the task it holds, nil for none, with the
 // task's delivery id, generation, phase, entry, the moments it was queued and confirmed, whether
 // a let-go took it back from a turn (interrupted), the production check look it was queued for
-// with that look's id (check_look, check_opened_at, look_id), and the retro run it is of
-// (retro_run). The delivery id is what says the task is the
-// daemon's own delivery of a relaunch's record (supervise.Delivery.Relaunch), which a reader of a
-// run reads as no work of the claim's (supervise.HoldsTask: workflow's owed and readyWorkerTask),
-// and the look and its id are what say a look's task whose look no longer holds is no work either
-// (LookHolds: readyWorkerTask). The two served values and the task's retro run are what say a
-// turn is a retro's or a look's rather than its phase's (workflow's phaseTurn).
+// with that look's id (check_look, check_opened_at, look_id), the retro run it is of
+// (retro_run), and its plan task, branch and phase assignment. The delivery id is what says the
+// task is the daemon's own delivery of a relaunch's record (supervise.Delivery.Relaunch), which a
+// reader of a run reads as no work of the claim's (supervise.HoldsTask: workflow's owed and
+// readyWorkerTask), and the look and its id are what say a look's task whose look no longer holds
+// is no work either (LookHolds: readyWorkerTask). The two served values and the task's retro run
+// are what say a turn is a retro's or a look's rather than its phase's (workflow's phaseTurn).
 type RoleClaim struct {
 	State supervise.ClaimState
 	// Launch is the claim's launch (claims.generation, supervise.Claim.Generation). Its one reader
@@ -301,6 +298,10 @@ type RoleClaim struct {
 	ServingRetroRun  supervise.RetroRun
 	ServingCheckLook supervise.CheckLook
 	Pending          *supervise.Delivery
+	// PendingHasText says Pending's text is written (pending_task_deliveries.task <> ''): false for
+	// no task and for one whose text its first send writes, a resume's. The text itself is not
+	// read; admission asks only whether the task names its work yet (admit's entryCovered).
+	PendingHasText bool
 }
 
 // GivenEntryOf is the entry of role's last task the claim was queued (supervise.GivenEntryOf):
@@ -315,6 +316,10 @@ func (c RoleClaim) GivenEntryOf(role claim.Role) int64 {
 // ArchitectOfTree checks the current tree for plan ownership and architect requests on a
 // recorded issue. A claim's registration in a former tree is no evidence of current membership.
 func ArchitectOfTree(ctx context.Context, store Store, tx pgx.Tx, architect claim.Token, issue Issue) (bool, error) {
+	return architectOfTree(architect, issue, func() ([]Issue, error) { return store.TreeIssues(ctx, tx, issue.Tree) })
+}
+
+func architectOfTree(architect claim.Token, issue Issue, members func() ([]Issue, error)) (bool, error) {
 	if _, agent, ok := architect.Cut(); !ok || agent != claim.Agent(claim.RoleArchitect) {
 		return false, nil
 	}
@@ -329,7 +334,7 @@ func ArchitectOfTree(ctx context.Context, store Store, tx pgx.Tx, architect clai
 	if architectOf(issue.Tree) {
 		return true, nil
 	}
-	tree, err := store.TreeIssues(ctx, tx, issue.Tree)
+	tree, err := members()
 	if err != nil {
 		return false, err
 	}
@@ -340,8 +345,7 @@ func ArchitectOfTree(ctx context.Context, store Store, tx pgx.Tx, architect clai
 // request's route judges and its fact judges again under the fact lock (workflow's Engine.Apply):
 // OwnerOfTree, every architect of the issue's tree (ArchitectOfTree), for register_plan and
 // stop_task; or OwnerAbove, of those the issue's own architect or one above it in its tree
-// (ArchitectAbove), for sign_off, request_backward_move, retry_or_escalate, close_root and
-// register_gate.
+// (ArchitectAbove), for sign_off, request_backward_move, close_root and register_gate.
 type OwnerRule int
 
 const (

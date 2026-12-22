@@ -192,11 +192,8 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			}
 			return e.openRetroAfterClose(ctx, tx, issue, plan, pr)
 		}
-		// A root whose step rests on an ancestor's approval ends here the wait that ancestor's
-		// sign-off and close hold for it (dispatch://INFRA-3320, R8), whichever way it leaves, so
-		// that ancestor's architect is told, and a step of it that waits on an ancestor's approval
-		// request ends that wait with nobody told, so no approval opens it later (leaveBases).
-		if err := e.leaveBases(ctx, tx, issue, status); err != nil {
+		// End pending approval waits so a late approval cannot open a step of this root.
+		if err := e.leaveBases(ctx, tx, issue); err != nil {
 			return err
 		}
 		if held, err := record.OperatorHoldsTree(ctx, e.store, tx, issue); err != nil || held {
@@ -414,13 +411,12 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// verifying has its checks read again, which reads its children from Dispatch after this leave
 	// (D15), and is judged on what it holds now. Each ancestor's record is read again rather than
 	// taken from the snapshot above, because closing the nearest one leaves (closeOnChecks's own
-	// leave) and may close the ones above it on the way. The same departure may be the last one an
-	// ancestor held before its retro waited for, a parent whose last step is not the owner's
-	// acceptance (record.HoldForChildren): the fact's settle starts its retro (settleBeside's
-	// StartHeldRetro, or the workflow core's releaseHeldRetro where the fact wrote the ancestor),
-	// as it does for every other change of what stands beneath it. An ancestor whose merge a pull
-	// request of its set holds in merging waits for that pull request, which no departure moves
-	// (closeMerged).
+	// leave) and may close the ones above it on the way. The same departure may be the last one a
+	// parent's wait on its children before its retro or its merge waited for (record.ChildrenWait,
+	// at a terminal start): admission's pass starts that retro or merge once no child holds it
+	// (ReconcileChildrenWait), as it does for every other change of what stands beneath it. An
+	// ancestor whose merge a pull request of its set holds in merging waits for that pull request,
+	// which no departure moves (closeMerged).
 	for _, ancestor := range above {
 		current, err := e.store.Issue(ctx, tx, ancestor.Key)
 		if err != nil {
@@ -695,12 +691,15 @@ func (e *Engine) checkPathsAtClose(ctx context.Context, tx pgx.Tx, merges []*rec
 // mergesOfRun is each merge of issue's set that the record admits as a merge of its run, the
 // issue's own first and then the set's in its order (pullRequestSet), and the row the issue's merge
 // snapshot names (snapshotRow), nil for none. A merge counts where GitHub made it in the run
-// (madeInRun), and a merge of another pull request of the set only where it went into no other
-// issue's branch (record.PullRequest.MergedIntoIssueBase) and is no other task's. Where none counts,
-// the merge the snapshot names, while the record holds its row merged, is the run's one merge
-// (heldSnapshotMerge), whose reader names the caller in its log line. Each merge it answers opens a
-// production check of its own (the leave, openChecksInVerifying), and the newest of them is the
-// merge snapshot (newestMergeOfRun).
+// (madeInRun); the issue's own row counts also where it merged as its task's own
+// (record.PullRequest.MergedAsOwn) whatever its date, since the at-merge rule records the own merge
+// of a task standing at its merge as the run's whenever GitHub made it (earlierRunChange), and a
+// merged own row the clear leaves is this generation's. A merge of another pull request of the set
+// counts only where it went into no other issue's branch (record.PullRequest.MergedIntoIssueBase)
+// and is no other task's. Where none counts, the merge the snapshot names, while the record holds
+// its row merged, is the run's one merge (heldSnapshotMerge), whose reader names the caller in its
+// log line. Each merge it answers opens a production check of its own (the leave,
+// openChecksInVerifying), and the newest of them is the merge snapshot (newestMergeOfRun).
 func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue, reader string) ([]*record.PullRequest, *record.PullRequest, error) {
 	own, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
@@ -716,7 +715,7 @@ func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	}
 	snapshot := e.snapshotRow(issue, own, set)
 	var merges []*record.PullRequest
-	if own != nil && own.State == record.PullRequestMerged && madeInRun(own, true, issue, run) {
+	if own != nil && own.State == record.PullRequestMerged && ownMergeOfRun(own, issue, run) {
 		merges = append(merges, own)
 	}
 	for at := range set {
@@ -823,6 +822,14 @@ func (e *Engine) keepMergeOfRun(ctx context.Context, tx pgx.Tx, issue *record.Is
 // madeInRun says whether GitHub made the merge of pr in issue's run.
 func madeInRun(pr *record.PullRequest, own bool, issue record.Issue, run *record.RunRetro) bool {
 	return changedInRun(pr.MergedAt, own, issue, run)
+}
+
+// ownMergeOfRun says whether pr, the issue's own merged row, is a merge of issue's run: GitHub made
+// it in the run (madeInRun), or it merged as its task's own whatever its date
+// (record.PullRequest.MergedAsOwn). The leave (mergesOfRun) and the door of a done
+// (mergedThisGeneration) both count the own row by it.
+func ownMergeOfRun(pr *record.PullRequest, issue record.Issue, run *record.RunRetro) bool {
+	return madeInRun(pr, true, issue, run) || pr.MergedAsOwn
 }
 
 // changedInRun says whether a change GitHub made at made to a pull request of issue's set is of its run.

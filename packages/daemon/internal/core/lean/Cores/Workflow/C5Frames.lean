@@ -216,34 +216,51 @@ there. -/
 def RetryEntry (s : State) (task : String) (place : Int64) : Prop :=
   ∃ t ∈ s.tasks, t.id = task ∧ t.«at» = place ∧ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = "")
 
+/-- A sign-off moves a task on from its owner's acceptance (`settleSignOffs`, which every round of the attestation
+settle runs first, `attestRound`; Go's `settleAttestations`, `core/workflow/attest.go:1053-1061`, calls `settleSignOffs`
+at the start of each round, and a taken report, a `Settle` and the sign-off event each end in that settle,
+`step.go:212, 227, 262`, `settle.go:37`, `signoff.go:31`): on a plan whose tree does not linger, the place after an
+acceptance on the line of a task of the input. Which tasks it moves, the sign-off rule fixes
+(`SignOffRules.SignOffsSettled`, read by the settle statement `SettlePassesAt` and the sign-off event's statement
+`SignOffEvent.SignOffApplied`). -/
+def SignOffEntry (s : State) (task : String) (place : Int64) : Prop :=
+  s.lingers = false ∧ ∃ t ∈ s.tasks, t.id = task ∧ (stepAt t (place - 1)).1.phase = Accepting
+
 /-- The places the event `e` can enter a task at, by the rules, from the input state `s`: a taken
-report's own moves and returns, its returned inputs and the tasks its settle moves on; a pull request
-event's move of the task it reaches, or a merge's entry of it again at its place; a held start started; the start an
-`AwaitAgent` hands over; a
-`Settle`'s moves of the tasks waiting for attestation, its releases of held tasks, and its returns of passed tasks
-whose own head's read lacks an input; a move back's return to an earlier place; and a retry's start held again or its
-step entered. -/
+report's own moves and returns, its returned inputs, the tasks its settle moves on and the sign-offs that settle's
+rounds move (INFRA-6532 S4: a report's settle is the attestation settle, each of whose rounds runs the sign-off pass); a
+pull request event's move of the task it reaches, or a merge's entry of it again at its place; a held start started;
+the start an `AwaitAgent` hands over; a `Settle`'s moves of the tasks waiting for attestation, its releases of held
+tasks, its returns of passed tasks whose own head's read lacks an input, and its sign-offs; a move back's return to an
+earlier place; a retry's start held again or its step entered; and the sign-off event's sign-offs and the moves of the
+tasks waiting for attestation of the attestation settle it runs, whose every round runs the sign-off pass
+(`attestRound`, INFRA-6532 S4). -/
 def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
   e.kind = EventReport ∧ Taken s e.report ∧
       (ReportEntry s e.report task place ∨ InputReturnEntry s task place ∨
-        WaitingAttestationPlaceCandidate s task place) ∨
+        WaitingAttestationPlaceCandidate s task place ∨ SignOffEntry s task place) ∨
     e.kind = EventPullRequest ∧ PullRequestPlaceCandidate s e.pullRequest task place ∨
     (e.kind = EventAgentAvailable ∨ e.kind = EventWorkPoint ∧ e.point.kind = "start") ∧ StartEntry s task place ∨
     e.kind = EventAwaitAgent ∧ AwaitEntry s e.agentStart task place ∨
     e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ ReleaseEntry s task place ∨
-      InputReturnEntry s task place) ∨
+      InputReturnEntry s task place ∨ SignOffEntry s task place) ∨
     e.kind = EventBackward ∧ BackwardEntry s task place ∨
-    e.kind = EventRetry ∧ RetryEntry s task place
+    e.kind = EventRetry ∧ RetryEntry s task place ∨
+    e.kind = EventSignOff ∧ (WaitingAttestationPlaceCandidate s task place ∨ SignOffEntry s task place)
 
-/-- The event runs the settle pass that can rejoin task `task` (doc.go:325-327; the copy's `rejoinAttester`, which
-only `settleAttestations` calls): a taken report or a `Settle`, where the plan attests and does not linger, of a task
-that implements nothing, at its first attesting step. It reads none of the pass's guards (ready inputs, a current
-join, rejected work), so it is exact only together with the settle statement `SettlePassesAt` (`SettlePasses.lean`)
-at a `Settle` of a state whose task ids are distinct, where it fixes the whole answer, and at a taken report the
-report statement `ValidReportAdvancesRule`, which states a taken report's cases (no theorem fixes a taken report's
-answer whole, as `AccWf.SettleForgedCauses.settle_fixed` does for a `Settle`). -/
+/-- The event runs a settle pass that can rejoin task `task` (doc.go:325-327; the copy's `rejoinAttester`, which
+`settlePass` and a `Settle`'s `returnLacking` call): a taken report, a `Settle`, or a sign-off (INFRA-6532 S4: the
+sign-off event runs the attestation settle, `settleAttestations`, whose every round runs the sign-off pass and the
+attestation pass), where the plan attests and does not linger, of a task that implements nothing, at its first
+attesting step. It reads none of the pass's guards (ready inputs, a current join, rejected work), so it is
+exact only together with the settle statement `SettlePassesAt` (`SettlePasses.lean`) at a `Settle` of a state whose
+task ids are distinct, where it fixes the whole answer, the sign-off event's statement
+`SignOffEvent.SignOffApplied`, and at a taken report the report statement `ValidReportAdvancesRule`, which states a
+taken report's cases (no theorem fixes a taken report's answer whole, as `AccWf.SettleForgedCauses.settle_fixed` does
+for a `Settle`). -/
 def JoinedByEvent (s : State) (e : Event) (task : String) : Prop :=
-  (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) ∧ s.attests = true ∧ s.lingers = false ∧
+  (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle ∨ e.kind = EventSignOff) ∧
+    s.attests = true ∧ s.lingers = false ∧
     ∃ t ∈ s.tasks, t.id = task ∧ implements t = false ∧ (stepAt t (firstAttesting t)).2 = true
 
 /-! ## The task of an id -/

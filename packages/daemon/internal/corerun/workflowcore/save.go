@@ -11,16 +11,15 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // Save writes, in tx, what the step changed of issue subject's State: each row it wrote onto the
-// role's phases row of that place; each task it moved, stopped, finished or held onto the task's
-// plan row, with its counts of returns, its passed and joined heads, what its step waits for and
-// the marks of the retro holds told; each attestation it kept, each mark of what the attestation
-// told, each receipt of a merger's completion, and each decision of a linked pull request it
-// changed; the issue's owed merger's completion and its movement; and, where a task moved or its
-// wait went into or out of a verifying, the issue where its tasks put it with the status of the
+// role's phases row of that place; each task's standing, returns, heads and step wait; each
+// attestation and notice mark the step kept, merger receipt, linked pull request decision,
+// and changes to the issue's owed merger completion and movement. Where a task moved or its wait
+// went into or out of a verifying it updates the issue where its tasks put it with the status of the
 // phase it entered (Engine.PutTaskStanding), else, where the merger's completion was taken, the
 // issue through the engine's one writer of an issue (WriteIssue).
 //
@@ -114,16 +113,35 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 // role's row of the task and place, as the store keys it, a new one where the role has none
 // there. It writes the fields the core holds and leaves the rest of the row, its counts among them,
 // as they stand. A row's failed tasks and rating are no column's: the evidence keeps the one and
-// the rate_retro carrier writes the other.
+// the rate_retro carrier writes the other. The row of an owner's acceptance is no phases row: its
+// completion is the owner's sign-off (the core's sign_off event), which the store keeps as the
+// place's sign-off (record.Store.MarkSignedOff, keeping the first moment of a generation), as the
+// load presents it (signOffRows). A completion the step cleared, as the entry into the acceptance
+// clears a sign-off of an earlier visit (the core's enter), deletes the place's sign-off
+// (record.Store.TakeSignOff), so no later load presents it as the sign-off of this visit.
 func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []line, was, next []workflow.Row) error {
 	var phases []record.PhaseRow
 	for _, row := range next {
-		if before, ok := rowIn(was, row.Task, row.Place, row.Role); ok && reflect.DeepEqual(before, row) {
+		before, held := rowIn(was, row.Task, row.Place, row.Role)
+		if held && reflect.DeepEqual(before, row) {
 			continue
 		}
 		l, ok := lineOf(lines, row.Task)
 		if !ok {
 			return fmt.Errorf("save the row of %s at place %d of task %s of %s: the plan holds no such task", row.Role, row.Place, row.Task, issue)
+		}
+		if row.Place >= 1 && row.Place <= int64(len(l.phases)) && l.phases[row.Place-1] == phase.Accepting {
+			switch {
+			case row.Completed != 0:
+				if err := c.store.MarkSignedOff(ctx, tx, l.task.ID, l.taskPlace(row.Place), clockOf(row.Completed)); err != nil {
+					return err
+				}
+			case held && before.Completed != 0:
+				if _, err := c.store.TakeSignOff(ctx, tx, l.task.ID, l.taskPlace(row.Place)); err != nil {
+					return err
+				}
+			}
+			continue
 		}
 		if phases == nil {
 			var err error
@@ -131,27 +149,7 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 				return err
 			}
 		}
-		// The record row the core's row is, as record.RoleRowAt finds it: the step's own row where
-		// one stands, else the role's row of no step, which stands for it until the step's entry moves
-		// it there; a new row of the step only where neither stands.
-		task, place := l.rowKey(row.Place)
-		written := record.PhaseRow{Issue: issue, Role: claim.Role(row.Role), StepTask: task, StepPlace: place}
-		own, noStep := -1, -1
-		for i, stands := range phases {
-			switch {
-			case stands.Role != written.Role:
-			case stands.StepTask == task && stands.StepPlace == place:
-				own = i
-			case stands.StepTask == "" && stands.StepPlace == 0 && noStep < 0:
-				noStep = i
-			}
-		}
-		switch {
-		case own >= 0:
-			written = phases[own]
-		case noStep >= 0:
-			written = phases[noStep]
-		}
+		written := recordRowOf(phases, issue, l, row.Place, claim.Role(row.Role))
 		written.Claim, written.HandoffCommit, written.Verdict, written.Summary = claim.Token(row.Claim), row.Commit, row.Verdict, row.Summary
 		written.HandoffRecord, written.HandoffVersion, written.CompletedAt = row.Record, int(row.Version), clockOf(row.Completed)
 		written.HandoffReport, written.HandoffSession = row.Report, row.Session
@@ -170,27 +168,36 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 	return nil
 }
 
-// saveTasks writes each task of next that the step changed onto its plan row, and answers the task
-// whose move, or whose wait into or out of a verifying, puts the issue where it stands, "" for
-// none: its place and state, a hold for its
-// children before its retro with the marks of the holds told for the
-// retro's latest run, its counts of returns, its passed and joined heads, and what its step waits
-// for, a join at the attempt the core raised. A move, a stop and a hold for the task's children
-// written here end the wait of the step the task stood at (record.MoveTask, StopTask), so a step
-// that waits for nothing after one of them has no wait left to write, and the record refuses that
-// write on a task the move left held or stopped. A move into a running step at another place whose
-// step waits for nothing, or into verifying at the merge by a merge already made, is its carrier's
-// (owe_task, take_merge), which enters the place through the engine's own move (deferMove), else
-// written as any move where no carrier enters it. The release of a task held before its retro for
-// its children (the settle's releaseHeldRetro: held for them, then running or verifying at the same
-// place) writes the task free of its hold here, and leaves the rest of the release, the issue's
-// status and write among it, to the carrier of its start (deferRelease, Engine.ReleaseHeldStep). A
-// move past the task's last step is kept for the apply's settle, which starts each task it made
-// ready (queueReady). A move into the wait on open children is the await_children carrier's to
-// stand the issue in, so it puts the issue nowhere here. The task of a run with no plan rows has no
-// row, and the step moves it nowhere.
-// The finish signal marks a new pass of the last step. Attesting a task that already passed
-// writes a new task state but supplies no finish signal.
+// recordRowOf is the record row the core's row of role at place of l is, as record.RoleRowAt finds
+// it among phases: the step's own row where one stands, else the role's row of no step, which
+// stands for it until the step's entry moves it there; a new row of the step only where neither
+// stands.
+func recordRowOf(phases []record.PhaseRow, issue string, l line, at int64, role claim.Role) record.PhaseRow {
+	task, place := l.rowKey(at)
+	own, noStep := -1, -1
+	for i, stands := range phases {
+		switch {
+		case stands.Role != role:
+		case stands.StepTask == task && stands.StepPlace == place:
+			own = i
+		case stands.StepTask == "" && stands.StepPlace == 0 && noStep < 0:
+			noStep = i
+		}
+	}
+	switch {
+	case own >= 0:
+		return phases[own]
+	case noStep >= 0:
+		return phases[noStep]
+	}
+	return record.PhaseRow{Issue: issue, Role: role, StepTask: task, StepPlace: place}
+}
+
+// saveTasks writes the changed task rows and returns the task whose move, or whose wait into or out
+// of a verifying, puts the issue where it stands, or "" where none does. A move ends the old step's
+// wait. The owe_task and take_merge carriers enter their own deferred moves; the await_children
+// carrier records its task-owned input wait. A move past the last step queues newly ready tasks, and
+// an unplanned task has no row.
 func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, was []workflow.Task, next workflow.State) (string, bool, error) {
 	standing, awaiting, finished := "", false, false
 	returnDeferred := false
@@ -229,16 +236,6 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				(task.Wait == "" || task.Wait == workflow.WaitAgent) &&
 				deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
 				returnDeferred = returnDeferred || task.State == workflow.TaskRunning && passedSteps(before.State)
-			case task.State == workflow.TaskHeldForChildren:
-				if err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), record.TaskRunning); err == nil {
-					err = c.store.HoldTask(ctx, tx, l.task.ID, record.HoldForChildren)
-				}
-				waitEnded = true
-			case before.State == workflow.TaskHeldForChildren && task.At == before.At &&
-				(task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying):
-				if err = c.store.ReleaseTask(ctx, tx, l.task.ID); err == nil {
-					deferRelease(ctx, issue.Key, l, task.At, task.State)
-				}
 			default:
 				err = c.store.MoveTask(ctx, tx, l.task.ID, l.taskPlace(task.At), recordState(task.State))
 				waitEnded = true
@@ -264,9 +261,6 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 					return "", false, err
 				}
 			}
-		}
-		if err := c.saveRetroHeld(ctx, tx, issue, l, before, task); err != nil {
-			return "", false, err
 		}
 		if task.Pass != before.Pass {
 			counts, err := c.store.ReturnCounts(ctx, tx, issue.Key, issue.Generation, task.ID)
@@ -337,45 +331,6 @@ func (c Core) saveWait(ctx context.Context, tx pgx.Tx, issue record.Issue, task 
 		since = &at
 	}
 	return c.store.SetStepWait(ctx, tx, issue.Key, issue.Generation, task.ID, record.StepWait(task.Wait), since)
-}
-
-// saveRetroHeld marks, for the latest run of task's retro, its entry into the hold for its
-// children, a hold entered by a move back out of merging, and each hold of the retro newly told
-// (retro-held-entered, retro-held-moved-back, retro-held-told), as the engine's tellRetroHeld marks
-// them. The move back is marked where the task's RetroHeldMovedBack rises, so a later fact loads it
-// (retroHeldMovedBack) and its tells of a new hold for the run name that move.
-func (c Core) saveRetroHeld(ctx context.Context, tx pgx.Tx, issue record.Issue, l line, before, task workflow.Task) error {
-	entered := task.State == workflow.TaskHeldForChildren && before.State != workflow.TaskHeldForChildren
-	movedBack := task.RetroHeldMovedBack && !before.RetroHeldMovedBack
-	var told []string
-	for _, code := range task.RetroHeldTold {
-		if !slices.Contains(before.RetroHeldTold, code) {
-			told = append(told, code)
-		}
-	}
-	if !entered && !movedBack && len(told) == 0 {
-		return nil
-	}
-	run, err := c.retroRun(ctx, tx, issue, l)
-	if err != nil || run == "" {
-		return err
-	}
-	if entered {
-		if _, err := c.store.MarkProcessed(ctx, tx, "retro-held-entered", run); err != nil {
-			return err
-		}
-	}
-	if movedBack {
-		if _, err := c.store.MarkProcessed(ctx, tx, "retro-held-moved-back", run); err != nil {
-			return err
-		}
-	}
-	for _, code := range told {
-		if _, err := c.store.MarkProcessed(ctx, tx, "retro-held-told", run+":"+code); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // saveEvidence writes each attestation of next that was does not hold as it stands

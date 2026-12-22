@@ -605,7 +605,7 @@ func fixtureRows(t *testing.T) []planRow {
 			keys: []string{"internal/store readReleaseMark 1", "internal/store releaseOvertaken 1", "internal/store Store.issueRelease 1",
 				"internal/store issueStopFences 1", "internal/store Store.issueRelease 2"},
 			// The outbox read requires kind='supervise'. Its only claims subquery is inside
-			// a disjoint kind IN (hook_prompt, cap_prompt, phase_ended) branch, so PostgreSQL
+			// a disjoint kind IN (hook_prompt, cap_prompt) branch, so PostgreSQL
 			// can remove every claims relation from the third statement's plan.
 			bounds: []planBound{
 				{Bound: mark},

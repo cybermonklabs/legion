@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -191,8 +190,8 @@ func openChildrenJudged(t *testing.T, pool *pgxpool.Pool, key string) []string {
 //
 //   - The phase: the implementer's completion moves the issue to testing; a copy left at
 //     implementing is read at testing by the engine, and the next write writes testing over it.
-//   - The hold: the tester's failed claim holds the issue and its architect escalates the hold; a
-//     copy held from implementing for no reason is read as the hold from testing, escalated.
+//   - The hold: the owner's stop of the task at its tester's step holds the issue; a copy held
+//     from implementing for no reason is read as the hold from testing, for the stopped task.
 //   - The observed step role: the implementer's completion moves the plan `implementer checker` to
 //     the checker's step; a column naming the implementer is served as the checker, the role of
 //     the step's open run.
@@ -223,20 +222,16 @@ func TestTheIssuesPhaseIsComputedFromItsStepRuns(t *testing.T) {
 		t.Parallel()
 		pool, engine := migratedPool(t), stepEngine(nil)
 		root := stepRoot(t, pool, phase.Testing)
+		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
 		seedAt(t, pool, root, phase.Testing)
-		apply := applyFacts(t, pool, engine)
-		// Seed a failed-claim hold for the owner to escalate.
-		heldByFailure(t, pool, engine, root.Key, claim.RoleTester, "")
-		if result := apply("escalated", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision}); result.Refusal != nil {
-			t.Fatalf("the escalation of %s was refused: %+v", root.Key, result.Refusal)
-		}
-		if task := soleTask(t, pool, root.Key); task.State != record.TaskHeld || task.HoldReason != record.HoldEscalated {
-			t.Fatalf("the task of %s after the escalation = %+v, want it held, escalated", root.Key, task)
+		mustTake(t, "the owner's stop of a", applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")))
+		if task := soleTask(t, pool, root.Key); task.State != record.TaskStopped {
+			t.Fatalf("the task of %s after the owner's stop = %+v, want it stopped", root.Key, task)
 		}
 
 		leaveStale(t, pool, `update issues set held_from = 'implementing', hold_reason = null where key = $1`, root.Key)
 
-		assertStandsFromRows(t, pool, engine, root.Key, phase.Held, &record.Hold{From: phase.Testing, Reason: record.HoldEscalated})
+		assertStandsFromRows(t, pool, engine, root.Key, phase.Held, &record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped})
 	})
 	t.Run("the observed step role", func(t *testing.T) {
 		t.Parallel()
@@ -345,16 +340,16 @@ func TestTheIssuesPhaseIsComputedFromItsStepRuns(t *testing.T) {
 // needs, as intake requires (record.HoldPlanSinks); it runs no step, so no case reads it. The
 // fault it catches is a gate that ranks the tasks otherwise than issuePhaseOfTasks, that breaks a
 // tie of rank in another order than the plan's read, that reads a held or stopped task while another
-// task runs, a hold for the children as a hold from step, or the owner of the wait on open children
-// as a task that stands where its row puts it (each its own case's control: the case reads checker
+// task runs, or the owner of the wait on open children as a task that stands where its row puts it
+// (each its own case's control: the case reads checker
 // where the function puts the issue at another phase, or none where it puts the issue at step).
 func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 	t.Parallel()
 	checker, implementer := stepPlace(2), stepPlace(1)
 	type taskOf func(ctx context.Context, tx pgx.Tx, records record.Store, task record.TaskID) error
 	hold := func(reason record.HoldReason) taskOf {
-		return func(ctx context.Context, tx pgx.Tx, records record.Store, task record.TaskID) error {
-			return records.HoldTask(ctx, tx, task, reason)
+		return func(ctx context.Context, tx pgx.Tx, _ record.Store, task record.TaskID) error {
+			return recordtest.SeedHeldTask(ctx, tx, task, reason)
 		}
 	}
 	stop := func(ctx context.Context, tx pgx.Tx, records record.Store, task record.TaskID) error {
@@ -400,7 +395,6 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 		{name: "fixture at its checker's step beside fix-ui implementing", ids: [2]string{"fix-ui", "fixture"}, a: implementer, b: checker,
 			at: phase.Step, want: "checker"},
 		{name: "a held from its checker's step", a: checker, then: hold(""), at: phase.Held, want: "checker"},
-		{name: "a held for the children at its checker's step", a: checker, then: hold(record.HoldForChildren), at: phase.Held},
 		{name: "a stopped at its checker's step while b implements", a: checker, b: implementer, then: stop, at: phase.Implementing},
 		{name: "a stopped at its checker's step", a: checker, then: stop, at: phase.Held, want: "checker"},
 		{name: "a, the owner of the children wait, at its checker's step running alone", a: checker, waits: phase.Step, at: phase.AwaitingChildren},

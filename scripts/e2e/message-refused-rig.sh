@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # The live proof that the daemon ends, at once and with one ERROR line, an outbox row of each of the
-# nine kinds that publish to a role when the Envoy listener refuses the message for the message
+# eight kinds that publish to a role when the Envoy listener refuses the message for the message
 # itself, on the rig the daemon's live proofs run on (packages/daemon/internal/daemon/RIG.md). The
 # rig is the whole daemon, booted by the function `legion start` calls over a real PostgreSQL; the
 # Envoy listener release production pins, built from its own commit; a real nats-server with the
 # grants production renders; and one root in merging with three real `legion worker-shim` panes
 # around real Oh My Pi sessions with this checkout's two plugins: its merger, its architect and
 # the project's controller. The driver puts on the outbox one row of each kind (notice,
-# controller_notice, merge_queue_removal, merge_forward, hook_prompt, phase_ended, cap_prompt,
+# controller_notice, merge_queue_removal, merge_forward, hook_prompt, cap_prompt,
 # role_message and update_ask), each larger than the max payload of the rig's NATS and each set
 # up to reach its publish, and then one small role message. The driver is
 # packages/daemon/internal/daemon/message_refused_live_test.go, which this script builds with

@@ -59,9 +59,7 @@ const sinksEndStartsLine = "workflow: the version that ends the hold of its issu
 // plan's unrecorded needs (record.SinksHold): a worker's move back (BackwardMove), the
 // architect's sign-off (SignOff), the implementer's retro report (RetroReport), the owner's stop
 // of a task (TaskStopped), a report or withdrawal of a defect (DefectReport, DefectWithdrawal), the
-// close of a root (CloseRoot), a worker's declaration of a wait (WaitDeclared) and a retry or
-// escalation (RetryOrEscalate: the architect's, or the operator's `legion claims retry` of a held
-// issue, which api's claim retry sends with no claim). Each moves the issue's work or records an act
+// close of a root (CloseRoot) and a worker's declaration of a wait (WaitDeclared). Each moves the issue's work or records an act
 // of it, and the core steps none of that work: a move would hand a start the core refuses, and the
 // start would wait for the version while the caller read the call as taken. The hold is the
 // issue's, not a task's, so the retry or escalation is answered here, before any held task is
@@ -139,8 +137,6 @@ func sinksCallOf(fact intake.Fact) (key, call, instruction string, ok bool) {
 		key, call = fact.Issue, "close_root"
 	case intake.WaitDeclared:
 		key, call, instruction = fact.Run.Issue(), "wait_for", record.PlanSinksWorkerCallInstruction
-	case intake.RetryOrEscalate:
-		key, call = fact.Issue, "retry_or_escalate"
 	default:
 		return "", "", "", false
 	}

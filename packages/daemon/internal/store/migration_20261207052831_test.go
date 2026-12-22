@@ -31,9 +31,10 @@ const legacyReviewerRunsVersion = 20261210084214
 // 20261210084214_legacy_reviewer_runs carries, as a failure to read that block names it.
 const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's decision its run"
 
-// These migrations run only on upgrade from main. The reviewer's backfill reads the step-run
-// rows and the linger deadline, so the upgrade applies it before dropping the deadline.
-var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion, noLingerVersion}
+// The reviewer backfill reads the step-run rows and the linger deadline. The owner-plan
+// selection migration reads the run's generation and plan version. Keep both after step runs
+// and drop the linger deadline only after the backfill.
+var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion, ownerPlanSelectionVersion, noLingerVersion}
 
 // notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).
 func notOnMain(migration migrations.Migration) bool {

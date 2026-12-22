@@ -302,9 +302,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if (value.Op == "tree_close") != (value.RootGeneration != 0) {
 			return fmt.Errorf("a tree close, and only a tree close, names the generation of the root whose close it belongs to")
 		}
-		if value.Op == "retire_task" && (value.Role == "" || value.Phase == "" || value.Task != "" || value.NeedsSlot) {
-			return fmt.Errorf("a supervise retire_task names the role and the phase whose task it retires, and carries no task")
-		}
 		if value.ResumeTask && (value.Op != "start" || value.Task == "" || value.Phase == "") {
 			return fmt.Errorf("a supervise resume task requires a start with a task and a phase")
 		}
@@ -477,29 +474,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Generation == 0 {
 			return fmt.Errorf("retro bound requires the run it bounds")
 		}
-	case PhaseEnded:
-		if !claim.IsRole(value.Role) || value.Role == claim.RoleArchitect {
-			return fmt.Errorf("a phase-ended message goes to the worker whose phase ended, never to an architect, which its awaiting-children notice tells; %q is neither", value.Role)
-		}
-		if err := namedClaim(value.Claim, issue); err != nil {
-			return err
-		}
-		if value.From == "" || value.From == phase.AwaitingChildren || value.To != phase.AwaitingChildren {
-			return fmt.Errorf("a phase-ended message names the phase that ended and awaiting_children, the phase the parent waits in; it names %q and %q", value.From, value.To)
-		}
-		if value.Reason == "" {
-			return fmt.Errorf("a phase-ended message carries the open children that hold the parent")
-		}
-		if dropped := value.MergeForward; dropped != nil && (dropped.Head == "" || dropped.Base == "") {
-			return fmt.Errorf("a phase-ended message that names a dropped merge forward names its head and its base; it names head %q and base %q", dropped.Head, dropped.Base)
-		}
-		// The role is one a merge forward's ask goes to (MergeForwardReaches on MergeForwardAsk),
-		// the role asked (MergeForward.Asked), which awaitChildren writes on every dropped merge
-		// forward (DroppedMergeForward.Role): a row with another role, or none, would address its
-		// message to no role that was asked.
-		if dropped := value.MergeForward; dropped != nil && !MergeForwardReaches(MergeForwardAsk, dropped.Role) {
-			return fmt.Errorf("a phase-ended message that names a dropped merge forward names the role it was asked of, the implementer, the merger or a role the deployment or the plan defines; it names %q", dropped.Role)
-		}
 	case HookPrompt:
 		if value.Hook == "" {
 			return fmt.Errorf("a hook prompt carries the name of the hook that fired it")
@@ -512,7 +486,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		// A move back is one by the order of the issue's task (workflow's Walk.MovesBack), which need
 		// not be today's, so the pair is any pair the daemon counts (phase.MovePairs): two different
-		// workflow phases, or step-step.
+		// workflow phases, step-step, or a step's return to itself (phase.SameStepPhases).
 		if !phase.IsMovePair(value.From, value.To) {
 			return fmt.Errorf("a hook prompt names the move back that fired it; %q to %q is no move back", value.From, value.To)
 		}
@@ -747,16 +721,16 @@ func designReview(decision DecisionKind) bool {
 }
 
 // validateNoticeFailure holds a notice's failure record to the two kinds that report a claim's
-// failure: the hold a phase worker's failed claim puts its issue in and the worker-died that
-// names the death (workflow's claimFailed). Both arms of the switch above call it, because a
-// controller notice of either kind is a converted copy of the architect's (workflow's
-// noticeWithController), and a rule written in one arm alone would take the copy of a notice the
-// other refused.
+// failure: the worker-died that names the death (workflow's claimFailed) and the hold a phase
+// worker's failed claim put its issue in, whose notice only an earlier release queued. Both arms of
+// the switch above call it, because a controller notice of either kind is a converted copy of the
+// architect's (workflow's noticeWithController, ControllerNotice), and a rule written in one arm
+// alone would take the copy of a notice the other refused.
 //
 // A notice of either kind carrying no record is valid and stays valid: the escalation's held
-// notice and the re-admission's report a hold rather than a failure (workflow's retryOrEscalate,
-// HeldNotice), a failure the daemon recorded no cause for names none, and a record Published
-// never drops is a record no re-hold of these kinds can be refused for want of.
+// notice and the re-admission's (workflow's HeldNotice) report a hold rather than a failure, a
+// failure the daemon recorded no cause for names none, and a record Published never drops is a
+// record no re-hold of these kinds can be refused for want of.
 func validateNoticeFailure(kind NoticeKind, failure *NoticeFailure) error {
 	if failure == nil {
 		return nil
@@ -771,9 +745,9 @@ func validateNoticeFailure(kind NoticeKind, failure *NoticeFailure) error {
 }
 
 // validateNoticeEscalation holds the architect's own words for an escalation to the one notice
-// that carries them: the held notice of that escalation, which names it in reason (workflow's
-// retryOrEscalate). Both arms of the switch above call it, as they call validateNoticeFailure
-// and for the same reason — the controller reads a converted copy of the architect's notice.
+// that carries them: the held notice of that escalation, which names it in reason. Both arms of
+// the switch above call it, as they call validateNoticeFailure and for the same reason — the
+// controller reads a converted copy of the architect's notice.
 //
 // The rule is positive rather than a list of the kinds that may not carry it: an escalation
 // that named no reason carries none, and every other notice carries none at all.
@@ -847,7 +821,7 @@ func namedClaim(named claim.Token, issue string) error {
 
 func validSuperviseOp(op SuperviseOp) bool {
 	switch op {
-	case "start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
+	case "start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_look", "pause_stop":
 		return true
 	default:
 		return false

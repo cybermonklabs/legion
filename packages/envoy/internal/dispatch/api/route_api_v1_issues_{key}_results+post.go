@@ -92,7 +92,7 @@ var _ = declareRoute(routeDecl{
 		"record with no role.\n\n" +
 		"With no named role, role_notice contains only the applicable reason, if any. With a named role, it " +
 		"always ends with: A later release refuses a result that names a role.\n\n" +
-		"The pull request line starts - Check <id> (<when>): <verdict> at <commit>, recorded by <role>. For " +
+		"The result line starts - Check <id> (<when>): <verdict> at <commit>, recorded by <role>. For " +
 		"an empty stored role it says recorded with no role of the issue. The line does not name the session " +
 		"or the issue key.\n\n" +
 		"A pull request can be public. The line keeps a word only if all its characters are visible letters, " +

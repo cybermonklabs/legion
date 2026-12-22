@@ -48,7 +48,7 @@ def r : Task :=
 def xRun : Run :=
   { (default : Run) with task := "x", place := 1, role := Tester, claim := "LEG-7/k", entry := 1, given := true }
 
-def xOcc : AgentOccupant := { task := "x", place := 1, agent := "k", claimAgent := "LEG-7/k", childrenHeld := false }
+def xOcc : AgentOccupant := { task := "x", place := 1, agent := "k", claimAgent := "LEG-7/k" }
 
 def base (tasks : List Task) (occ : List AgentOccupant) : State :=
   { (default : State) with

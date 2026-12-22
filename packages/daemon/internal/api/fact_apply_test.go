@@ -135,9 +135,9 @@ type agentRoute struct {
 // Every route of the table is in this test's table, and each request of an agent whose fact names
 // an issue where the record names that agent the agent of a run that is not ended waits for the
 // agent's stream before its fact applies: the tester's completion, a phase worker's and the
-// architect's moves back and the architect's sign-off, each ending its own step, the architect's
-// retry of an issue its own failure held in accepting, and its gate registration, its plan
-// registration and its stop of a task on a root in accepting, the stop ending its own step. So the
+// architect's moves back and the architect's sign-off, each ending its own step, and the
+// architect's gate registration, its plan registration and its stop of a task on a root in
+// accepting, the stop ending its own step. So the
 // record of a step an agent's request ends names the model whose answer its stream read ahead of
 // the request. The routes are read from the server's own table (routes), so a route added later
 // fails here by name until it is put in this one.

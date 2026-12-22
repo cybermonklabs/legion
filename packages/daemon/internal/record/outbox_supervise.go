@@ -24,10 +24,7 @@ import (
 // close — the request that ends the claim, the tree's root claim included; "issue_close" is a
 // child issue's close as done, which ends the claim as a tree close does and keeps its session, so
 // the issue's next run, should a person set it todo again, resumes each claim's session rather
-// than starting fresh (supervise's RequestIssueClose); "retire_task" takes back the task the
-// role's claim holds for a phase the workflow stopped under its worker (Phase, at the generation
-// and no later than Entry), and stops nothing: the worker keeps its process, its turn and its
-// session (workflow's StopForChildren, supervise.Machine.RetireStoppedTask); "retire_look" takes
+// than starting fresh (supervise's RequestIssueClose); "retire_look" takes
 // back the task of one look of the issue's production check (CheckLook, CheckOpenedAt) once that
 // look has ended, and stops nothing either: the checking role keeps its process, its turn and its
 // session, and Reported says the look ended with the role's report; "pause_stop" is a
@@ -66,10 +63,11 @@ type SuperviseRequest struct {
 	// steps stand side by side.
 	PlanTask string `json:"planTask,omitempty"`
 	// Branch is the start's task branch, where it is not the issue's own: the branch of the plan
-	// task of a phase start (workflow's nameStartBranch), whose working copy its delivery adopts,
-	// or of the retro beside the merge (workflow's handRetroTask), a task of no phase whose delivery
-	// adopts none and names it as the branch it works on (supervise.Delivery.BranchOf). Empty means
-	// the issue's own branch.
+	// task of a phase start (workflow's nameStartBranch), whose working copy the task's text names
+	// and the role makes or brings up in its own turn (`legion working-copy --branch`), or of the
+	// retro beside the merge (workflow's handRetroTask), a task of no phase whose delivery names it
+	// as the branch it works on (supervise.Delivery.BranchOf).
+	// Empty means the issue's own branch.
 	Branch string `json:"branch,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
 	// (workflow.Engine.ParkedDecisionTask). The start settles them once it has run (the outbox's
@@ -125,8 +123,8 @@ type SuperviseRequest struct {
 	// architect's start names no phase (Phase above), so the outbox holds it to the generation
 	// and the claim's given entry alone. A start may carry the entry its role's row already names
 	// without raising it: the send of an owed entry, the sweep's start of a root architect behind
-	// its entry, a held phase's retry, or a level-entry resume. A level resume uses the entry as
-	// the row's fence and provenance; the delivery itself uses entry zero.
+	// its entry, or a level-entry resume. A level resume uses the entry as the row's fence and
+	// provenance; the delivery itself uses entry zero.
 	// Entry is zero for an operation that hands no numbered entry's work, including a plain
 	// architect start, a production check look, a pod wake, a cancelled idle release's resume,
 	// and a start queued only for design news.
@@ -156,8 +154,8 @@ type SuperviseRequest struct {
 	// summary, and the owning architect's for the holder form of a member in accepting.
 	News bool `json:"news,omitempty"`
 	// ResendEntry marks work of the entry the phases row already names, so the claim's given
-	// entry does not decline it. A held phase's retry and a level-entry resume set it; for the
-	// latter the outbox uses the row's entry as a fence and sends the delivery at entry zero.
+	// entry does not decline it. A level-entry resume sets it, and the outbox uses the row's entry
+	// as a fence and sends the delivery at entry zero.
 	// The outbox row-id guard prevents a retry of the same row from sending the task twice.
 	ResendEntry bool `json:"resendEntry,omitempty"`
 	// ResumeTask marks Task as the phase's resume task (workflow's Engine.ResumeTask), the one a
@@ -245,12 +243,12 @@ type SuperviseRequest struct {
 	// members writes (admit's startMidPhaseMembers: each phase worker's,
 	// workflow.Engine.StartPromotedWorker, and each other role's that has run), each start of the
 	// re-admitted issue's first phase, a root's or a child's (workflow's gateOpened: a child's own
-	// architect and the first step's worker), and each start a person's todo on a held root
-	// produces, which reopens no generation (workflow's releaseHeldRoot: the held phase's retry among
-	// them). A start such a move leaves to a later fact names it as well, from the wait that kept it
-	// (ChildrenWait.Readmission, WaitedStart.Readmission). Such a start is a
-	// person's retry of its claim, and it starts the hour of the claim's failed launches over
-	// (supervise.Claim.LaunchFailureTimes): the outbox hands the
+	// architect and the first step's worker), and each start a person's todo on a root held for its
+	// stopped task produces, which reopens no generation (workflow's releaseStoppedRoot: the
+	// stopped task's restart at its first step). A start such a move leaves to a later fact names it
+	// as well, from the wait that kept it (ChildrenWait.Readmission, WaitedStart.Readmission). Such a
+	// start is a person's retry of its claim, and it starts the hour of the claim's failed launches
+	// over (supervise.Claim.LaunchFailureTimes): the outbox hands the
 	// re-admission to the decision that brings the claim back (supervise's RequestSpawn,
 	// RequestRuleResume and RequestRetry, which reaches a claim held for its failed launches too),
 	// and the claim records it as taken with the reset, so it resets each claim once, however often
@@ -363,14 +361,15 @@ type SuperviseRequest struct {
 	// a moved phase took the role over while the row waited (decision 10).
 	// A start that is no wake, and every request of another op, carries none.
 	WakeKind string `json:"wakeKind,omitempty"`
-	// StartAt is where a phase worker's start of a next change starts the working copy before the
-	// task reaches its role: the machine asks the role's shim to start the working copy at the
-	// branch the merge moved (runtime's StartAtBranch). Every start of a phase worker on a next
-	// change whose start merge names a merge (Issue.NextChangeStart) carries it until the issue's
-	// mark says the start at the branch ran in that generation (Issue.BranchStartedGeneration,
-	// workflow's started), and a start that replaces a start carrying it in the outbox carries it
-	// too (Store.EnqueueStart). Every other request carries none, a start of a next change whose
-	// run before merged nothing in the issue's own repository among them.
+	// StartAt is where a phase worker's start of a next change starts the working copy: the task's
+	// text tells the role to start its working copy at the branch the merge moved before it changes
+	// a file, with `legion working-copy --branch <branch> --base <base> --merged-head <head>`
+	// (workspace.StartAtBranch), which moves nothing in a working copy already there. Every start of
+	// a phase worker on a next change whose start merge names a merge (Issue.NextChangeStart), on
+	// the issue's own branch, carries it (workflow's started), and a start that replaces a start
+	// carrying it in the outbox carries it too (Store.EnqueueStart). Every other request carries
+	// none, a start of a next change whose run before merged nothing in the issue's own repository
+	// among them.
 	// A release before the field refuses a row that carries it (DisallowUnknownFields), so the way
 	// back of the done-by-checks migration deletes such rows.
 	StartAt *StartAt `json:"startAt,omitempty"`
@@ -476,7 +475,7 @@ func signOffStart(value SuperviseRequest) bool {
 // issue's branch, legion/<KEY>, Base, the branch the merge the change's branch starts from merged
 // into, both fetched before the working copy moves to the bookmark, and MergedHead, the final head
 // of that merge, which the start subtracts so that pull request's commits are not read as work the
-// workspace alone holds (runtime.StartAt). A change whose run merged nothing in the issue's own
+// working copy alone holds (workspace.StartAtBranch). A change whose run merged nothing in the issue's own
 // repository has no such merge and carries no StartAt. MergedHead is optional in the record: a start
 // written while the issue's start merge named no head carries none (workflow's nextChangeStartAt
 // copies Issue.NextChangeStart.Head), and the start's caller then takes the head the start merge
@@ -498,7 +497,7 @@ func (r SuperviseRequest) LevelResume() bool { return r.ResumeTask && r.ResendEn
 // claim a row that names none reads back as (SuperviseRequest.ClaimOf), so a row of a role's own
 // claim carries no claim key, and token otherwise. It is the one rule of every row and fact that
 // names a claim beside its role (HookPrompt, MergeForwardMessage, and intake's ClaimReady,
-// ClaimFailed, RetryOrEscalate, RestartPhase and SessionLost). project is the project's token.
+// ClaimFailed, RestartPhase and SessionLost). project is the project's token.
 //
 // An issue whose key claim.IsIssueKey refuses has no claim token at all (claim.NewToken refuses
 // its key), so no claim of it is another claim of a role, and its rows name none. Every key

@@ -14,8 +14,8 @@ second keeps `BInv`: each held start it has passed (index below its counter), of
 of a running task, has a blocker in the current state (`Covered`).
 
 - **A skip** (`bInv_skip`): the held start it skips, where `Covered`'s hypotheses hold, was skipped because
-  `agentWaitReady` is false; under `NoHolds` neither it nor its task is held by children, so an occupant or an earlier
-  held start holds its agent (`blocked_of_unready`).
+  `agentWaitReady` is false although its task runs, so an occupant or an earlier held start holds its agent
+  (`blocked_of_unready`).
 - **A release** (`bInv_release`, `releaseFree_spec`; the hold branch is false, `heldHold_eq`) removes only the held start
   at the counter, sets only the released task (waiting for nothing after), and at most puts the released task's
   occupant, which had none (`Occupants`, kept as `BInv.occ`), so every occupant stays. A held start passed before that
@@ -43,11 +43,11 @@ structure Base (x : State) : Prop where
   beneath : x.beneath = []
   resting : x.resting = []
   children : x.openChildren = []
-  unheld : ∀ u ∈ x.tasks, u.agentHeldByChildren = false
+  unheld : ∀ u ∈ x.tasks, u.state ≠ TaskAwaitingChildren
 
 theorem base_of_inv {x : State} (hI : Inv x) : Base x := by
-  obtain ⟨⟨⟨hN, -, -⟩, hk, -⟩, ⟨-, hb, hr, hc, hu, -⟩, -, -⟩ := hI
-  exact ⟨hN, hk, hb, hr, hc, fun v hv => (hu v hv).2.2.2⟩
+  obtain ⟨⟨⟨hN, -, -⟩, hk, -⟩, ⟨-, hb, hr, hc, hu⟩, -, -⟩ := hI
+  exact ⟨hN, hk, hb, hr, hc, fun v hv => (hu v hv).2.2⟩
 
 /-- The held start at index `m` of `s`, where it is of the generation, the core's, valid, and its task runs, has a
 blocker. -/
@@ -66,7 +66,7 @@ structure BInv (x : State) (N k : Nat) (b : Stepping × Nat) : Prop where
   tasks : ∀ j, b.1.s.tasks.getD j default = x.tasks.getD j default ∨ (b.1.s.tasks.getD j default).wait = ""
   occ : ∀ a ∈ b.1.s.runningAgents,
     ∀ j < b.1.s.tasks.length, (b.1.s.tasks.getD j default).id = a.task → (b.1.s.tasks.getD j default).wait ≠ WaitAgent
-  free : ∀ w ∈ b.1.s.agentWaiters, w.childrenHeld = false ∧ w.episode ≠ 0
+  free : ∀ w ∈ b.1.s.agentWaiters, w.episode ≠ 0
   covered : ∀ m < b.2, Covered b.1.s m
 
 /-! ## Lists -/
@@ -143,35 +143,31 @@ theorem sameAgent_self_of_match {Y X : AgentIdentity} (h : agentsMatch Y X = tru
   · exact Or.inl ⟨h2 ▸ h1, rfl⟩
   · exact Or.inr ⟨h2 ▸ h1, rfl⟩
 
-/-- A held start that may not start has a blocker: `agentWaitReady`'s false is an occupant or an earlier held start
-that holds its agent, where its task is found, runs and is not held by its children, and it is not held by
-children. -/
+/-- A held start with a running task found at its id is unready only if an occupant or an earlier
+held start holds its agent. -/
 theorem blocked_of_unready {s : State} {c : Nat} (hk : s.runningAgentsKnown = true)
-    (hch : (s.agentWaiters.getD c default).childrenHeld = false)
     (hf : (taskIndex s.tasks (s.agentWaiters.getD c default).task).2 = true)
     (hrun : (s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD c default).task).1 default).state = TaskRunning)
-    (hu : (s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD c default).task).1 default).agentHeldByChildren =
-      false)
     (hre : agentWaitReady s c = false) : Blocked s c := by
   have hid := waitAgentOf_held hf
   refine Classical.byContradiction fun hB => ?_
   obtain ⟨hO, hE⟩ := not_or.mp hB
   have hW : WaitReady s c := by
-    refine ⟨?_, hch, ?_, ?_⟩
-    · rw [taskWithId_any, hf, hrun, hu]
+    refine ⟨?_, ?_, ?_⟩
+    · rw [taskWithId_any, hf, hrun]
       simp
     · unfold RunsUnder
       simp only [hk, ↓reduceIte]
-      rintro ⟨o, ho, hne, hcho, hsame⟩
+      rintro ⟨o, ho, hne, hsame⟩
       rw [hid, sameAgent_iff] at hsame
-      exact hO ⟨o, ho, hne, hcho, hsame⟩
-    · intro e he hge hche hste hany hsame
+      exact hO ⟨o, ho, hne, hsame⟩
+    · intro e he hge hste hany hsame
       obtain ⟨j, hjc, -, rfl⟩ := mem_take_index he
       rw [taskWithId_any] at hany
       simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hany
       rw [hid, sameAgent_iff] at hsame
       rw [staleWait_eq] at hste
-      exact hE ⟨j, hjc, hge, hche, hste, hany.1, hany.2.1, hany.2.2, hsame⟩
+      exact hE ⟨j, hjc, hge, hste, hany.1, hany.2, hsame⟩
   rw [waitReady_iff, hre] at hW
   exact absurd hW (by decide)
 
@@ -186,20 +182,17 @@ theorem not_ready_of_twin {s : State} {c j : Nat} (hjc : j < c) (hjl : j < s.age
     (hn : ∀ a ∈ s.runningAgents,
       a.task ≠ (s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD c default).task).1 default).id)
     (hg : (s.agentWaiters.getD j default).generation = s.generation)
-    (hch : (s.agentWaiters.getD j default).childrenHeld = false)
     (hrun : (s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD j default).task).1 default).state = TaskRunning)
-    (hheld : (s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD j default).task).1 default).agentHeldByChildren =
-      false)
     {Y : AgentIdentity}
     (hm : agentsMatch Y ⟨(s.agentWaiters.getD j default).agent, (s.agentWaiters.getD j default).claimAgent⟩ = true) :
     agentWaitReady s c = false := by
   cases hr : agentWaitReady s c
   · rfl
   · exfalso
-    obtain ⟨-, -, -, hE⟩ := (waitReady_iff s c).mpr hr
+    obtain ⟨-, -, hE⟩ := (waitReady_iff s c).mpr hr
     have hfu := (valid_wait hvu).2.1
-    apply hE _ (getD_mem_take hjc hjl) hg hch (by rw [staleWait_eq]; exact hvu)
-      (by rw [taskWithId_any, hfu, hrun, hheld]; simp)
+    apply hE _ (getD_mem_take hjc hjl) hg (by rw [staleWait_eq]; exact hvu)
+      (by rw [taskWithId_any, hfu, hrun]; simp)
     rw [waitAgentOf_valid hv hvu hepu hidx hn]
     exact sameAgent_self_of_match hm
 
@@ -214,7 +207,7 @@ theorem BInv.lt (h : BInv x N k b) (hk : k < N) : b.2 < b.1.s.agentWaiters.lengt
   omega
 
 theorem BInv.unheld (hB : Base x) (h : BInv x N k b) {j : Nat} (hj : j < b.1.s.tasks.length)
-    (hw : (b.1.s.tasks.getD j default).wait = WaitAgent) : (b.1.s.tasks.getD j default).agentHeldByChildren = false := by
+    (hw : (b.1.s.tasks.getD j default).wait = WaitAgent) : (b.1.s.tasks.getD j default).state ≠ TaskAwaitingChildren := by
   rcases h.tasks j with e | e
   · rw [e]
     have hj' : j < x.tasks.length := by rw [← SettleFrame.length_of_ids h.ids]; exact hj
@@ -330,11 +323,11 @@ theorem bInv_release (hB : Base x) (h : BInv x N k b) (hk : k < N)
         a.task ≠ (b.1.s.tasks.getD (taskIndex b.1.s.tasks (b.1.s.agentWaiters.getD m default).task).1 default).id :=
       fun a ha he => hocc' a ha _ (by rw [hlenZ]; exact hjvlt) (by rw [htv]; exact he.symm) (by rw [htv]; exact hvw')
     have hid : heldIdentity (releaseFree b.1 b.2).s m = heldIdentity b.1.s m := heldIdentity_eq hwm hids' htv hn hn'
-    rcases hBl with ⟨a, ha, hne, hcha, hma⟩ | ⟨j, hjm, hgj, hchj, hvj, hfj, hrj, huj, hmj⟩
-    · exact Or.inl ⟨a, hRA0 a ha, by rw [hwm]; exact hne, hcha, by rw [hid]; exact hma⟩
+    rcases hBl with ⟨a, ha, hne, hma⟩ | ⟨j, hjm, hgj, hvj, hfj, hrj, hmj⟩
+    · exact Or.inl ⟨a, hRA0 a ha, by rw [hwm]; exact hne, by rw [hid]; exact hma⟩
     · have hjl : j < b.1.s.agentWaiters.length := by omega
       by_cases hju : (taskIndex b.1.s.tasks (b.1.s.agentWaiters.getD j default).task).1 = heldIdx b.1 b.2
-      · have := not_ready_of_twin (by omega) hjl hv hvj (h.free _ (getD_mem hjl)).2 hju hnoT hgj hchj hrj huj hmj
+      · have := not_ready_of_twin (by omega) hjl hv hvj (h.free _ (getD_mem hjl)) hju hnoT hgj hrj hmj
         rw [hre] at this
         exact absurd this (by decide)
       · have hwj : (releaseFree b.1 b.2).s.agentWaiters.getD j default = b.1.s.agentWaiters.getD j default := by
@@ -349,7 +342,7 @@ theorem bInv_release (hB : Base x) (h : BInv x N k b) (hk : k < N)
         refine ⟨j, ?_⟩
         unfold EarlierHolds
         rw [hwj, htiu, htu, hid, hK.generation]
-        exact ⟨hjm, hgj, hchj, hvj', hfj, hrj, huj, hmj⟩
+        exact ⟨hjm, hgj, hvj', hfj, hrj, hmj⟩
 
 /-- Each pass of the second loop keeps the invariant. -/
 theorem bInv_step (hB : Base x) (h : BInv x N k b) (hk : k < N) :
@@ -366,9 +359,7 @@ theorem bInv_step (hB : Base x) (h : BInv x N k b) (hk : k < N) :
     have e3 : (invalidAgentWait b.1.s (b.1.s.agentWaiters.getD b.2 default) != "") = false := by rw [hv]; rfl
     rw [e1, e2, e3] at hc
     have hre : agentWaitReady b.1.s b.2 = false := by simpa using hc
-    obtain ⟨-, hf, ⟨hTw, -, -⟩, -⟩ := valid_wait hv
-    exact blocked_of_unready (h.kept.known.trans hB.known) (h.free _ (getD_mem hlen)).1 hf hrun
-      (h.unheld hB (C5Frames.taskIndex_found hf).1 hTw) hre
+    exact blocked_of_unready (h.kept.known.trans hB.known) (valid_wait hv).2.1 hrun hre
   · rename_i hc
     simp only [Bool.or_eq_true, beq_iff_eq, bne_iff_ne, ne_eq, Bool.not_eq_true', not_or, Decidable.not_not,
       Bool.not_eq_false] at hc
@@ -391,7 +382,7 @@ theorem bInv_zero (hI : Inv x) (b : Stepping × Nat)
     (hb : ∃ e, b.1.s = { x with agentWaiters := x.agentWaiters.filter (keepW x), lastEffect := e }) (h2 : b.2 = 0) :
     BInv x b.1.s.agentWaiters.length 0 b := by
   obtain ⟨e, he⟩ := hb
-  obtain ⟨⟨⟨hN, -, -⟩, -, -, -, -, hep, -⟩, ⟨-, -, -, -, -, hw⟩, -, ⟨-, hocc⟩⟩ := hI
+  obtain ⟨⟨⟨hN, -, -⟩, -, -, -, -, hep, -⟩, -, -, ⟨-, hocc⟩⟩ := hI
   have hT : b.1.s.tasks = x.tasks := by rw [he]
   have hR : b.1.s.runningAgents = x.runningAgents := by rw [he]
   refine ⟨by rw [h2]; omega, by rw [he]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, by rw [hT],
@@ -405,7 +396,7 @@ theorem bInv_zero (hI : Inv x) (b : Stepping × Nat)
   · intro w hwm
     rw [he] at hwm
     have hwx := (List.mem_filter.mp hwm).1
-    exact ⟨hw w hwx, hep w hwx⟩
+    exact hep w hwx
   · intro m hm
     rw [h2] at hm
     exact absurd hm (Nat.not_lt_zero m)
@@ -414,7 +405,7 @@ theorem bInv_zero (hI : Inv x) (b : Stepping × Nat)
 theorem heldBlocked_of_bInv (hB : Base x) (h : BInv x N N b) : HeldBlocked b.1.s := by
   intro t ht hrun _ i hH
   have hc : b.2 = b.1.s.agentWaiters.length := by have := h.count; omega
-  obtain ⟨hi, htask, -, hg, hep, hv, -⟩ := hH
+  obtain ⟨hi, htask, -, hg, hep, hv⟩ := hH
   have hNb : (b.1.s.tasks.map (·.id)).Nodup := by rw [h.ids]; exact hB.nodup
   obtain ⟨hlt, -, hid⟩ := C5Frames.taskIndex_found (valid_wait hv).2.1
   refine h.covered i (by rw [hc]; exact hi) hg hep hv ?_

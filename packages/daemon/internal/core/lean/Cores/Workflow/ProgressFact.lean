@@ -82,15 +82,15 @@ theorem run_keeps_progress_of {stepFn : State → Event → State × List Effect
 /-- **The copy's `step`**: guarantee 1 over a fact under the proof's invariant, from the event parts. The writes
 (`writeKeeps`), `Kept` over a fact (`factKeepsKept_step`) and the close (`closeProgress_step`) are cited; each
 `EventKeeps` is proved in `ProgressReport.lean`, `ProgressEvents.lean`, `ProgressSettle.lean`,
-`ProgressEventsWhole.lean` and `ProgressRequests.lean`. -/
+`ProgressEventsWhole.lean`, `ProgressRequests.lean` and `ProgressSignOff.lean`. -/
 theorem fact_keeps_progress_step_of (hR : EventKeeps step EventReport) (hD : EventKeeps step EventDelivered)
     (hP : EventKeeps step EventPullRequest) (hA : EventKeeps step EventAgentAvailable)
     (hW : EventKeeps step EventAwaitAgent) (hS : EventKeeps step EventSettle)
     (hT : EventKeeps step EventSettleStart) (hO : EventKeeps step EventWorkPoint)
     (hB : EventKeeps step EventBackward) (hY : EventKeeps step EventRetry)
-    (hL : EventKeeps step EventWorkerLost) :
+    (hL : EventKeeps step EventWorkerLost) (hF : EventKeeps step EventSignOff) :
     FactKeepsInv step :=
-  fact_keeps_progress_of (allEventsKeep_step hR hD hP hA hW hS hT hO hB hY hL) writeKeeps factKeepsKept_step
+  fact_keeps_progress_of (allEventsKeep_step hR hD hP hA hW hS hT hO hB hY hL hF) writeKeeps factKeepsKept_step
     closeProgress_step
 
 end Progress

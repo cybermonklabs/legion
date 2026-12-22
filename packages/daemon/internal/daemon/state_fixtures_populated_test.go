@@ -208,9 +208,9 @@ func populatedRecord(s *seeding) {
 	// waits for that pod's update round or release (populatedOutbox). No checker claim exists yet.
 	stepAtWork := issue("LEGION-240", "LEGION-240", phase.Step, "in_progress", "acme/widgets", 1, 16)
 	// LEGION-241: the same plan at the same step, held from it when its architect escalated the
-	// checker's failed claim, as LEGION-210 was from implementing (workflow's retryOrEscalate). It
-	// keeps the slot the step holds (record.KeepsSlot), as LEGION-210 does, and the failed claim
-	// stays its worker, keyed by the role of the deployment (populatedClaims).
+	// checker's failed claim, as LEGION-210 was from implementing. It keeps the slot the step holds
+	// (record.KeepsSlot), as LEGION-210 does, and the failed claim stays its worker, keyed by the
+	// role of the deployment (populatedClaims).
 	stepHeld := issue("LEGION-241", "LEGION-241", phase.Held, "in_progress", "acme/widgets", 1, 17)
 	stepHeld.Hold = &record.Hold{From: phase.Step, Reason: record.HoldEscalated}
 

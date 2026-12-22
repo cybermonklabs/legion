@@ -21,10 +21,12 @@ import (
 )
 
 // The daemon applies one Dispatch event through both handlers, the engine first and admission
-// after it, so a todo on a held root is read here as the daemon reads it. The engine releases the
-// hold and records the event with the recorded status kept (workflow's releaseHeldRoot), and
-// admission, reaching that same event, stops at its sequence fence: it writes no `status: todo`
-// over the release, which is the pair — status todo beside phase held — this issue measures.
+// after it, so a todo on a held root is read here as the daemon reads it. A root held because its
+// owner stopped its task is the one root a person's todo releases: the engine starts the stopped
+// task again at its first step and records the event with the recorded status kept (workflow's
+// releaseStoppedRoot, startAtFirstStep), and admission, reaching that same event, stops at its
+// sequence fence: it writes no `status: todo` over the restart, which is the pair — status todo
+// beside a phase at work — this issue measures.
 //
 // The re-admissions a todo does make stand beside it unchanged, since the release's own test is
 // the complement of readmittable: a closed root starts a new generation, and a held child comes
@@ -45,32 +47,33 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 			Title: key, Parent: parent, Rank: rank, HandedOver: handedOver}
 	}
 
-	t.Run("the held root of a running tree is released, and admission writes no todo over it", func(t *testing.T) {
+	t.Run("the stopped root of a running tree starts its task again, and admission writes no todo over it", func(t *testing.T) {
 		pool := migratedPool(t)
 		seedSlotted(t, pool, root, "A")
 		held := issue(t, pool, root)
-		held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Implementing}
+		held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
 		held.Status, held.DispatchStatus, held.LastDispatchSeq = "in_progress", "in_progress", 4
 		putIssue(t, pool, held)
 
 		apply(t, pool, newAdmission(t, 1, quiet), "todo", todo(root, "", "A", 5, handed), newEngine())
 
+		// The task's work ran, so it starts again at its first step, planning on today's line.
 		released := issue(t, pool, root)
-		if released.Phase != phase.Implementing || released.Hold != nil || released.Generation != 1 {
-			t.Fatalf("the root after the todo = %#v, want it back in implementing, its hold cleared and its generation kept", released)
+		if released.Phase != phase.Planning || released.Hold != nil || released.Generation != 1 {
+			t.Fatalf("the root after the todo = %#v, want it at its task's first step, planning, its hold cleared and its generation kept", released)
 		}
 		if released.Status != "in_progress" || released.DispatchStatus != "todo" || released.LastDispatchSeq != 5 {
 			t.Fatalf("the root after the todo = %#v, want the status of its phase kept, Dispatch shown at todo and the event's sequence 5 recorded: "+
-				"admission must write no todo over the release", released)
+				"admission must write no todo over the restart", released)
 		}
 		writes, starts := queuedWrites(t, pool), queuedStarts(t, pool)
 		want := record.OrdinaryStatusWrite("in_progress", "todo", "")
 		if len(writes) != 1 || writes[0] != want {
 			t.Fatalf("status writes = %+v, want the one %+v: the status of the phase the issue ends in", writes, want)
 		}
-		if len(starts) != 1 || starts[0].Role != claim.RoleImplementer || starts[0].Phase != phase.Implementing ||
-			!strings.Contains(starts[0].Task, "Reason: the issue was set to todo while its phase was held.") {
-			t.Fatalf("start rows = %+v, want one implementer start of implementing whose task carries the daemon's own reason", starts)
+		if len(starts) != 1 || starts[0].Role != claim.RolePlanner || starts[0].Phase != phase.Planning ||
+			!strings.Contains(starts[0].Task, "Reason: the issue was set to todo while its task was stopped.") {
+			t.Fatalf("start rows = %+v, want one planner start of planning whose task carries the daemon's own reason", starts)
 		}
 		assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 	})
@@ -139,7 +142,7 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		if writes := writesOf(t, pool, child); !reflect.DeepEqual(writes, []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "todo", "")}) {
 			t.Fatalf("status writes of %s after its promotion = %+v, want the one in_progress over todo", child, writes)
 		}
-		want := []record.Notice{{Kind: "held", Role: claim.RoleTester, Phase: phase.Testing, Reason: string(record.HoldEscalated)}}
+		want := []record.Notice{{Kind: "held", Role: claim.RoleTester, Phase: phase.Testing, Reason: string(record.HoldTaskStopped)}}
 		if held := heldNoticesOf(t, pool, child); !reflect.DeepEqual(held, want) {
 			t.Fatalf("held notices of %s after its promotion = %+v, want %+v", child, held, want)
 		}
@@ -162,16 +165,17 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		}
 		apply(t, pool, admission, "todo", childEvent("todo", 4, false), engine)
 
+		// The task's work ran, so it starts again at its first step, planning on today's line.
 		released := issue(t, pool, child)
-		if released.Phase != hold.From || released.Hold != nil || released.Generation != 2 || released.DispatchStatus != "todo" || released.LastDispatchSeq != 4 {
-			t.Fatalf("the carried child after a person's todo = %#v, want it released into %s at generation 2, Dispatch shown at todo, sequence 4", released, hold.From)
+		if released.Phase != phase.Planning || released.Hold != nil || released.Generation != 2 || released.DispatchStatus != "todo" || released.LastDispatchSeq != 4 {
+			t.Fatalf("the carried child after a person's todo = %#v, want its task started again at planning at generation 2, Dispatch shown at todo, sequence 4", released)
 		}
-		wantWrites := []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "todo", ""), record.OrdinaryStatusWrite("testing", "todo", "")}
+		wantWrites := []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "todo", ""), record.OrdinaryStatusWrite("in_progress", "todo", "")}
 		if writes := writesOf(t, pool, child); !reflect.DeepEqual(writes, wantWrites) {
-			t.Fatalf("status writes of %s after the release = %+v, want %+v: the release writes the status of the phase it ends in", child, writes, wantWrites)
+			t.Fatalf("status writes of %s after the restart = %+v, want %+v: the restart writes the status of the phase it ends in", child, writes, wantWrites)
 		}
-		if starts := workerStartsOf(t, pool, child); len(starts) != 1 || starts[0].Role != claim.RoleTester || starts[0].Phase != phase.Testing {
-			t.Fatalf("phase worker starts of %s after the release = %+v, want one tester start of testing", child, starts)
+		if starts := workerStartsOf(t, pool, child); len(starts) != 1 || starts[0].Role != claim.RolePlanner || starts[0].Phase != phase.Planning {
+			t.Fatalf("phase worker starts of %s after the restart = %+v, want one planner start of planning", child, starts)
 		}
 		assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
 	})

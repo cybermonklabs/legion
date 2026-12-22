@@ -118,20 +118,13 @@ func TestTheRoleWorkingASignedOffRootCanMoveItBack(t *testing.T) {
 	}
 
 	t.Run("held from retro", func(t *testing.T) {
-		h, architect := seed(t)
+		h, _ := seed(t)
 		holdFrom(t, h, statusRoot, phase.Retro)
 
 		implementer := newLiveClaim(t, h, statusRoot, claim.RoleImplementer)
 		refused(t, moveBack(t, h, implementer.grant(t), ""), http.StatusConflict, "BACKWARD_REFUSED")
-
-		retry := map[string]any{"grantId": architect.grant(t), "issue": statusRoot, "decision": "retry",
-			"reason": "Move the root back to implementing to correct its work."}
-		if recorder := h.request(http.MethodPost, "/legion/v1/phase/retry", retry, nil); recorder.Code != http.StatusOK {
-			t.Fatalf("the architect's retry of %s's hold = %d %s, want 200", statusRoot, recorder.Code, recorder.Body)
+		if got := readIssue(t, h, statusRoot); got.Phase != phase.Held {
+			t.Fatalf("%s after the refused move stands in %s, want held", statusRoot, got.Phase)
 		}
-		if got := readIssue(t, h, statusRoot); got.Phase != phase.Retro {
-			t.Fatalf("%s after the retry stands in %s, want retro", statusRoot, got.Phase)
-		}
-		movedBack(t, h, claim.RoleImplementer, implementer.grant(t))
 	})
 }

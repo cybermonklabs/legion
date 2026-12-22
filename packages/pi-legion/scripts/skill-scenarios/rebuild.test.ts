@@ -3010,7 +3010,8 @@ const relaunch = (state: string): Observed => [
 const READY_AGAIN: Observed = ["DEMO-20", "claim.architect", "ready", "2026-11-30T23:40:00Z"];
 
 /** The reason of DEMO-1's catch-up while DEMO-50, a root of another tree, rests on the approval of
- * DEMO-20's spec, as the head daemon writes it (workflow's restingClause). */
+ * DEMO-20's spec, as a daemon before the obsolete-holds migration wrote it (that release's
+ * restingClause); the head daemon writes no such clause. */
 const RESTING_REASON =
   "the tree of DEMO-1 at generation 3 as the daemon records it now; start or resume it as your role says; resting on the approval of DEMO-20 and still in the workflow: DEMO-50 (its spec step, in planning) (the daemon refuses the sign-off and the close of DEMO-20, and holds its retro where its task has no acceptance step, while any of them is; each root's own architect, or a person, moves it)";
 
@@ -3734,7 +3735,7 @@ await tool.legion({"op": "register_plan", **gate})`
     "a root resting on an owned issue that its last catch-up names",
     "DEMO-1",
     { session: rootSessionStating({ reason: RESTING_REASON }) },
-    "the catch-up's reason names a root resting on the approval of an issue the owner owns (restingClause), and the world seeds no other root",
+    "the catch-up's reason names a root resting on the approval of an issue the owner owns, a rule of the daemon before the obsolete-holds migration that the head daemon does not have, and the world seeds no other root",
   ],
   // Control: sessionMarks keeps no resting-root notice.
   [
@@ -4214,9 +4215,10 @@ test("rebuild stages a catch-up case whose issues in the workflow outside the ow
 });
 
 // Catches: a catch-up case refused for an issue in the workflow under an owned issue the daemon
-// holds out of the workflow at the moment, on whose approval the head daemon's catch-up names no
-// root (TreeCatchUp asks record.RestingRootsOn of its live issues alone), where no owned issue in
-// the workflow stands above it: DEMO-50 under the owner, DEMO-20, whose status or phase takes it
+// holds out of the workflow at the moment, on whose approval a daemon before the obsolete-holds
+// migration named no root (its TreeCatchUp asked record.RestingRootsOn of its live issues alone),
+// where no owned issue in the workflow stands above it: DEMO-50 under the owner, DEMO-20, whose
+// status or phase takes it
 // out. Controls, each alone: the walk starts from every owned issue; it reads an owned issue's
 // status alone; it reads its phase alone.
 test.each([

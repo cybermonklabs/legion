@@ -77,7 +77,7 @@ theorem chain_ends {s : State} (hep : ∀ w ∈ s.agentWaiters, w.episode ≠ 0)
     intro t ht hs hw hh
     rcases hB t ht hs hw i hh with ⟨a, ha⟩ | ⟨j, hj⟩
     · exact ⟨i, Nat.le_refl i, a, ha⟩
-    · obtain ⟨hji, hg, hch, hinv, hf, hrun, -, -⟩ := hj
+    · obtain ⟨hji, hg, hinv, hf, hrun, -⟩ := hj
       obtain ⟨-, -, hwait, hat⟩ := invalidAgentWait_keeps hinv
       obtain ⟨-, hm, hid⟩ := C5Frames.taskIndex_found hf
       have hjl : j < s.agentWaiters.length := Nat.lt_trans hji hh.1
@@ -85,7 +85,7 @@ theorem chain_ends {s : State} (hep : ∀ w ∈ s.agentWaiters, w.episode ≠ 0)
         refine hep _ ?_
         simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hjl, Option.getD_some]
         exact List.getElem_mem hjl
-      obtain ⟨k, hk, a, ha⟩ := ih j hji _ hm hrun hwait ⟨hjl, hid.symm, hat.symm, hg, hepj, hinv, hch⟩
+      obtain ⟨k, hk, a, ha⟩ := ih j hji _ hm hrun hwait ⟨hjl, hid.symm, hat.symm, hg, hepj, hinv⟩
       exact ⟨k, Nat.le_trans hk (Nat.le_of_lt hji), a, ha⟩
 
 /-! ## The occupant-only form is false: an earlier held start blocks with no running step -/
@@ -109,12 +109,12 @@ def w : Task := { (default : Task) with id := "w", line := [stepW], «at» := 1,
 def waitOf (x : Task) (step : LineStep) (ep : Int64) : AgentWaiter :=
   { (default : AgentWaiter) with
     generation := 3, task := x.id, place := 1, role := step.role, claim := step.claim, agent := step.agent,
-    claimAgent := step.claim, episode := ep, childrenHeld := false,
+    claimAgent := step.claim, episode := ep,
     start := { (default : Owe) with task := x.id, place := 1, role := step.role, claim := step.claim,
                                     phase := step.phase } }
 
 /-- `w`'s running step, as agent `z` and claim agent `cu`. -/
-def occW : AgentOccupant := { task := "w", place := 1, agent := "z", claimAgent := "cu", childrenHeld := false }
+def occW : AgentOccupant := { task := "w", place := 1, agent := "z", claimAgent := "cu" }
 
 /-- `u` holds its start (episode 1) for `{x, cu}`, `t` (episode 2) for `{x, ct}`; `w` runs, waiting for its join, as
 `{z, cu}`. -/

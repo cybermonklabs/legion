@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"reflect"
 	"testing"
 	"time"
 
@@ -33,36 +32,40 @@ func memberSentBack(t *testing.T, r *retroRig, oldLine bool) {
 	mergerSendsBack(t, r)
 }
 
-// memberHeldForChildren seeds returnedMember on `implementer reviewer` under the root LEGION-208,
-// which stands in implementing. The member's review passes with no children, and the member reaches
-// merging (after completing the retro first if oldLine is set). An hour later the merger sends
-// the work back without ending an open retro. LEGION-210 then enters the workflow beneath it.
-// The next review pass, two hours after the first, holds the member for its child: from merging
-// when the retro beside the merge stays open, or from retro when no retro is open.
-func memberHeldForChildren(t *testing.T, r *retroRig, oldLine bool) {
+// memberWaitingForChild seeds returnedMember on `implementer reviewer` under the root LEGION-208,
+// which stands in implementing, on the line of the retro beside the merge, or on the line of the
+// release before where oldLine is set. Its review passes with nothing beneath it, which moves it
+// into merging (on the old line through its retro, whose completion moves it there), and an hour
+// later its merger sends the work back without ending an open retro. LEGION-210 then enters the
+// workflow beneath it during its next review. That approval, two hours after the first, saves the
+// start of merging on the line of the retro beside the merge, whose retro stays open, or of retro
+// on the old line, where no retro is open.
+func memberWaitingForChild(t *testing.T, r *retroRig, oldLine bool) {
 	t.Helper()
 	r.root(t, phase.Implementing)
 	r.member(t, returnedMember, "LEGION-208", phase.Admitted, 43)
 	seedStepsPlan(t, r.pool, returnedMember, 3, "implementer", "reviewer")
+	useDefaultPlanSource(t, r.pool, returnedMember, 3)
 	firstStep(t, r.pool, r.engine, returnedMember)
-	from := phase.Merging
+	start, place := phase.Merging, record.TaskPlace{Kind: record.PlaceMerge}
 	if oldLine {
 		walksTodaysLine(t, r.pool, returnedMember, 3)
-		from = phase.Retro
+		start, place = phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}
 	}
 	r.walkTo(t, returnedMember, phase.Reviewing)
 	approvesReviewOf(t, r.pool, r.engine, returnedMember)
 	r.walkTo(t, returnedMember, phase.Merging)
 	r.at(time.Hour)
 	mergerSendsBack(t, r)
-	r.member(t, "LEGION-210", returnedMember, phase.Implementing, 0)
 	move(t, r.pool, r.engine, returnedMember, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 	issueStandsIn(t, r.pool, returnedMember, phase.Reviewing)
+	const child = "LEGION-210"
+	r.member(t, child, returnedMember, phase.Implementing, 0)
 	r.at(2 * time.Hour)
 	approvesReviewOf(t, r.pool, r.engine, returnedMember)
-	want := &record.Hold{From: from, Reason: record.HoldForChildren, Since: new(r.engine.now())}
-	if held := issueRecord(t, r.pool, returnedMember); held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, want) {
-		t.Fatalf("%s after its second review stands in %s with hold %+v, want held %+v", returnedMember, held.Phase, held.Hold, want)
+	wait := assertTerminalChildrenWait(t, r.pool, r.engine, returnedMember, start, place, child)
+	if want := retroOpened.Add(2 * time.Hour); !wait.Since.Equal(want) {
+		t.Fatalf("%s after its second review has a wait begun at %s, want %s", returnedMember, wait.Since, want)
 	}
 }
 
@@ -163,7 +166,7 @@ func TestAReturnedMemberWithoutAnOpenRetroClosesAtTheRootsPark(t *testing.T) {
 		seed func(t *testing.T, r *retroRig, oldLine bool)
 	}{
 		{"a member its merger sent back", memberSentBack},
-		{"a member held for its children after its merger sent it back", memberHeldForChildren},
+		{"a member waiting for its child after its merger sent it back", memberWaitingForChild},
 	} {
 		t.Run(member.name, func(t *testing.T) {
 			t.Parallel()
@@ -210,7 +213,7 @@ func TestAReturnedMembersOpenRetroKeepsItsTreeFromClosingAtTheRootsPark(t *testi
 		seed func(t *testing.T, r *retroRig, oldLine bool)
 	}{
 		{"a member its merger sent back", memberSentBack},
-		{"a member held for its children after its merger sent it back", memberHeldForChildren},
+		{"a member waiting for its child after its merger sent it back", memberWaitingForChild},
 	} {
 		t.Run(member.name, func(t *testing.T) {
 			t.Parallel()

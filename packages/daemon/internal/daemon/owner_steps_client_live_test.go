@@ -136,7 +136,9 @@ func heldOlder(outcome clientOutcome, contract int) error {
 		return fmt.Errorf("it answered %s: holdReason %q arrived at contract %d, which contract %d does not know", outcome.Answer, reason, api.OwnerPlanContract, contract)
 	}
 	for _, row := range read.Held {
-		if row.Reason == string(record.HeldTaskStopped) || row.Reason == string(record.HeldChildrenBeforeRetro) {
+		// children_before_retro is the contract's word for a parent an earlier release held before
+		// its retro, which arrived at the same contract (api's heldChildrenBeforeRetro).
+		if row.Reason == string(record.HeldTaskStopped) || row.Reason == "children_before_retro" {
 			return fmt.Errorf("it answered %s: the held word %q arrived at contract %d, which contract %d does not know", outcome.Answer, row.Reason, api.OwnerPlanContract, contract)
 		}
 	}
@@ -157,8 +159,8 @@ func stoppedReportRefused(outcome clientOutcome, issue string) error {
 	return nil
 }
 
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestOwnerStepsClientLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	steps, err := planwords.ParseSteps(strings.Join(ownerStepsDefault, " "))
 	if err != nil {

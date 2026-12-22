@@ -116,7 +116,7 @@ func TestEveryCloseAndMootNamesAnEpisodeItOpened(t *testing.T) {
 func allSequences() []sequence {
 	var all []sequence
 	for _, table := range [][]sequence{sequences(), heldSequences(), mergerSequences(), techreadSequences(), treeSequences(),
-		reviewSequences(), attestSequences(), settleSequences(), awaitAgentSequences(), noDeadEndSequences()} {
+		reviewSequences(), attestSequences(), settleSequences(), signOffSequences(), awaitAgentSequences(), noDeadEndSequences()} {
 		all = append(all, table...)
 	}
 	return all
@@ -891,16 +891,6 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "a report naming no task from a claim that runs none is read on the task held for its children whose step is its role's",
-			control: "the scope reads no task held for its children",
-			start:   with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeldForChildren }),
-			steps: []step{
-				{NewReport(200, runsNone("tester-3", false)), refused(with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeldForChildren }), 1),
-					[]Effect{refuse(1, 409, "HANDOFF_NOT_THE_STEPS_WORKER",
-						"LEG-7/tester-3 is a claim of the tester of LEG-7, and LEG-7/tester works its step: only that claim's completion reports the step; this completion changed nothing")}},
-			},
-		},
-		{
 			name:    "a late report of a run whose fail returned its task, a stale attempt, is refused, telling no one",
 			control: "the stale attempt is taken as current, unspent, or tells the owner",
 			start:   atTesting(),
@@ -912,25 +902,6 @@ func sequences() []sequence {
 				{NewReport(400, testerPass()), spent(with(atTesting(), func(s *State) { sentBack(s, 200) }), 5, testerPass()), []Effect{
 					refuse(5, 409, "HANDOFF_NOT_CURRENT_PHASE", "the tester does not run phase implementing of LEG-7; this completion changed nothing"),
 				}},
-			},
-		},
-		{
-			name:    "a report of a step held for another cause than its children stands at no phase: it is refused as of no current phase and moves nothing",
-			control: "a held task reads as running; or a held task stands at no phase the words name",
-			start:   with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeld }),
-			steps: []step{
-				{NewReport(200, testerPass()), spent(with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeld }), 1, testerPass()), []Effect{
-					refuse(1, 409, "HANDOFF_NOT_CURRENT_PHASE", "the tester does not run phase held of LEG-7; this completion changed nothing"),
-				}},
-			},
-		},
-		{
-			name:    "a report naming no task from a claim that runs none is read on the held task whose step is its role's",
-			control: "the scope reads no held task",
-			start:   with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeld }),
-			steps: []step{
-				{NewReport(200, runsNone("tester-3", false)), refused(with(atTesting(), func(s *State) { s.Tasks[0].State = TaskHeld }), 1), []Effect{refuse(1, 409, "HANDOFF_NOT_THE_STEPS_WORKER",
-					"LEG-7/tester-3 is a claim of the tester of LEG-7, and LEG-7/tester works its step: only that claim's completion reports the step; this completion changed nothing")}},
 			},
 		},
 		{
@@ -1007,11 +978,10 @@ func sequences() []sequence {
 			name:    "a children-held task moved away from its agent wait withdraws the superseded start",
 			control: "the children hold hides the task's replacement and leaves the old start open",
 			start: with(freedReviewer(), func(s *State) {
-				s.Tasks[0].At, s.Tasks[0].Wait, s.Tasks[0].AgentHeldByChildren = 3, "", true
-				s.AgentWaiters[0].ChildrenHeld = true
+				s.Tasks[0].At, s.Tasks[0].Wait, s.Tasks[0].State = 3, "", TaskAwaitingChildren
 			}),
 			steps: []step{{NewAgentAvailable(500, 3), with(freedReviewer(), func(s *State) {
-				s.Tasks[0].At, s.Tasks[0].Wait, s.Tasks[0].AgentHeldByChildren = 3, "", true
+				s.Tasks[0].At, s.Tasks[0].Wait, s.Tasks[0].State = 3, "", TaskAwaitingChildren
 				s.AgentWaiters = nil
 				s.LastEffect = 5
 			}), []Effect{{ID: 5, Kind: EffectMoot, Moot: core.Moot{Kind: "start",
@@ -1078,26 +1048,6 @@ func sequences() []sequence {
 			}), resumedReviewerEffects()}},
 		},
 		{
-			name:    "a parent held before a retro beside its merge still reserves its implementation agent",
-			control: "the fallback running-step read ignores the held retro beside the merge",
-			start: with(freedReviewer(), func(s *State) {
-				s.Tasks[0].Line[3].Agent = "shared"
-				s.AgentWaiters[0].Agent = "shared"
-				s.Tasks[1] = Task{ID: "m", At: 2, State: TaskHeldForChildren, Line: []LineStep{
-					{Phase: Implementing, Role: Implementer, Claim: "LEG-7/other", Agent: "shared", Implements: true},
-					{Phase: Merging, Role: Merger, Claim: cMerger},
-				}}
-			}),
-			steps: []step{{NewAgentAvailable(500, 3), with(freedReviewer(), func(s *State) {
-				s.Tasks[0].Line[3].Agent = "shared"
-				s.AgentWaiters[0].Agent = "shared"
-				s.Tasks[1] = Task{ID: "m", At: 2, State: TaskHeldForChildren, Line: []LineStep{
-					{Phase: Implementing, Role: Implementer, Claim: "LEG-7/other", Agent: "shared", Implements: true},
-					{Phase: Merging, Role: Merger, Claim: cMerger},
-				}}
-			}), nil}},
-		},
-		{
 			name:    "the oldest core-owned waiter starts first and holds the shared agent against the next waiter",
 			control: "a hand-on starts both waiters for one agent, or starts the later waiter first",
 			start: with(freedReviewer(), func(s *State) {
@@ -1135,13 +1085,12 @@ func sequences() []sequence {
 			name:    "a legacy waiter held by children does not block a later core-owned waiter",
 			control: "the hand-on treats a children-held waiter as occupying the agent",
 			start: with(olderLegacyReviewer(), func(s *State) {
-				s.Tasks[1].AgentHeldByChildren = true
-				s.AgentWaiters[0].ChildrenHeld = true
+				s.Tasks[1].State = TaskAwaitingChildren
 			}),
 			steps: []step{{NewAgentAvailable(500, 3), with(olderLegacyReviewer(), func(s *State) {
-				s.Tasks[1].AgentHeldByChildren = true
+				s.Tasks[1].State = TaskAwaitingChildren
 				s.AgentWaiters = []AgentWaiter{{Generation: 3, Task: "m", Place: 1, Role: Reviewer,
-					Claim: cReviewer, ClaimAgent: cReviewer, Since: 100, ChildrenHeld: true}}
+					Claim: cReviewer, ClaimAgent: cReviewer, Since: 100}}
 				s.Tasks[0].Wait = ""
 				s.Runs = append(s.Runs, run(4, Reviewer, cReviewer, 1))
 				s.Owed = []Owed{{Effect: 6, Claim: cReviewer, Task: "a", Place: 4, Role: Reviewer, Entry: 1}}

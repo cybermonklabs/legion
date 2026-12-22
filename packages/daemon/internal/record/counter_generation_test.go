@@ -27,7 +27,7 @@ const noRoundCountMigration = 20261217084908
 // step_starts.generation, so a rollback runs its way back before theirs.
 const generationBoundsMigration = 20261215102522
 
-const noLingerMigration = 20261222045915
+const noLingerMigration = 20261222100923
 
 // A converted started run resets on tree return until the way back removes its provenance.
 // Its retained plan then follows the native rule, including after the roll forward. A no-plan

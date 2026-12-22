@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -304,8 +305,9 @@ func TestTheStartReadLooksUpTheBranchOfEachTaskWhoseImplementerHandedOff(t *test
 // implementer, and no step works on the pull request the fact would ask its architect for. The
 // read of the held task's pull request lists its branch, applies no fact and tells nobody: for
 // task b of CAPTURE-1's two, held while a stands at its review with #86 open on legion/CAPTURE-1,
-// and for the one task of a plan of one, held as the workflow holds it, with its issue held from
-// implementing. Each implementer completed with no pull request open on its task's branch.
+// and for the one task of a plan of one, held as an earlier release's hold left it
+// (recordtest.SeedHeldTask), with its issue held from implementing. Each implementer completed
+// with no pull request open on its task's branch.
 //
 // The fault it catches is a held step read as implementing, so the read applies a fact for a task
 // that waits on its owner.
@@ -328,7 +330,7 @@ func TestAHeldTaskIsNotToldItsPullRequestIsMissing(t *testing.T) {
 			seedTasks(t, pool, tc.ids, tc.reviewing, tc.prs...)
 			records := record.NewStore()
 			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := records.HoldTask(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, tc.task), record.HoldEscalated); err != nil || !tc.issueHeld {
+				if err := recordtest.SeedHeldTask(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, tc.task), record.HoldEscalated); err != nil || !tc.issueHeld {
 					return err
 				}
 				issue, err := records.Issue(ctx, tx, "CAPTURE-1")

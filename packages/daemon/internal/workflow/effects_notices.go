@@ -78,12 +78,12 @@ func (e *Engine) notice(ctx context.Context, tx pgx.Tx, issue string, notice rec
 
 // noticeWithController tells the architect that owns the issue and, in an outbox row of its own,
 // the project's controller: the two publishes retry apart, so a controller's role topic that keeps
-// failing never sends the architect the same notice again. Two notices are told this way, each one
-// the controller acts on: the architect's escalation of a hold, which hands the held issue to the
-// controller, and a claim write the store refused, which the controller files as a defect of the
-// daemon (retryOrEscalate, claimWriteRefused). The tree architect's own failed claim reaches both
-// too while its root is not done, since every notice of the tree that no child's own architect
-// takes reaches that architect, but in two rows that differ, which claimFailed writes itself.
+// failing never sends the architect the same notice again. One notice is told this way, which the
+// controller acts on: a claim write the store refused, which the controller files as a defect of
+// the daemon (claimWriteRefused). An architect's own escalation reaches the controller alone
+// (api's escalate). The tree architect's own failed claim reaches both too while its root is not
+// done, since every notice of the tree that no child's own architect takes reaches that
+// architect, but in two rows that differ, which claimFailed writes itself.
 func (e *Engine) noticeWithController(ctx context.Context, tx pgx.Tx, issue string, notice record.Notice) error {
 	if err := e.notice(ctx, tx, issue, notice); err != nil {
 		return err
@@ -91,8 +91,8 @@ func (e *Engine) noticeWithController(ctx context.Context, tx pgx.Tx, issue stri
 	return e.enqueue(ctx, tx, issue, record.ControllerNotice(notice))
 }
 
-// HeldNotice is the notice of issue's hold as its architect answers one, with a retry or an
-// escalation, read on the task that stands where the one function puts issue (standingScopeOn,
+// HeldNotice is the notice of issue's hold as its architect answers one, read on the task that
+// stands where the one function puts issue (standingScopeOn,
 // over the plan read in tx on s): heldNoticeOf of that task. Admission tells a carried root's own
 // architect with it, since the hold's first notice was routed in the tree the root was handed over
 // from, where it reached an architect above the root unless the root's own architect held its

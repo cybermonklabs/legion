@@ -159,14 +159,13 @@ func namingReviewRun(task string, role claim.Role, at phase.Phase, stored *recor
 // of its issue. The zero value marks none of them, which is a start of the work of an entry the
 // claim is behind, resuming the session the claim records, and news of the issue.
 type startMarks struct {
-	// resend marks work of the entry the run already names: a held phase's retry or
-	// a level-entry resume. The latter uses that entry to fence its start row and queues its
-	// delivery at entry zero. An owed-entry send needs no mark: its claim is behind the entry.
+	// resend marks work of the entry the run already names: a retry of its step
+	// (SendOwedEntryOfStep) or a level-entry resume. The latter uses that entry to fence its start
+	// row and queues its delivery at entry zero. An owed-entry send needs no mark: its claim is behind the entry.
 	resend bool
 	// retryReason is the reason of a retry of the step that owes its entry again (the workflow
-	// core's retry, Owe.Reason): the entry's work is sent naming it last ("Reason: …."), as the
-	// engine's restart of a held phase named its reason (task), so the restarted worker reads why it
-	// runs again. A lost worker's re-owe names none.
+	// core's retry, Owe.Reason): the entry's work is sent naming it last ("Reason: …."), so the
+	// restarted worker reads why it runs again. A lost worker's re-owe names none.
 	retryReason string
 	// resumeTask says the task is the phase's resume task (ResumeTask), so a claim that
 	// already holds a task of this generation and phase is given it once it is ready and the
@@ -198,7 +197,7 @@ type startMarks struct {
 	ruleResume bool
 	// freshSession says the start must not resume the session the claim records but begin one of
 	// its own (record.SuperviseRequest.FreshSession). Only the operator's `legion claims retry
-	// --fresh-session` asks for it, which reaches the retry of a held phase alone (restart).
+	// --fresh-session` asks for it, through the workflow core's retry (SendOwedEntryOfStep).
 	freshSession bool
 	// readmission names the person's re-admission that produced the start
 	// (record.SuperviseRequest.Readmission), which starts the hour of its claim's failed launches
@@ -217,10 +216,9 @@ type startMarks struct {
 	// with its entry the phase's resume task set it too, the boot's resume by rule, the cutover's
 	// repair of a merger the `awaiting_merge` cutover left stopped and the silence repair
 	// (startSuspendedOwner, which booted and cutoverMergerRepair share, and repairSilence), since
-	// that resume is the same work sent again. The other three starts are news of the issue and
+	// that resume is the same work sent again. The other two starts are news of the issue and
 	// leave it unset: a transition's start and the promotion's start of a mid-phase worker, each
-	// raising the entry it hands (enter), and the held phase's retry, which an architect's or an
-	// operator's own request brings (restart).
+	// raising the entry it hands (enter).
 	reasserts bool
 	// afterSignOff belongs only to the first merge start caused by that sign-off.
 	afterSignOff bool
@@ -233,7 +231,7 @@ type startMarks struct {
 	obligationGeneration uint64
 }
 
-// started enqueues the start each of its six callers makes, each of which has held role to one
+// started enqueues the start each of its five callers makes, each of which has held role to one
 // that works a phase and composed the task itself. A level resume carries the run's existing entry
 // as its start row's fence; its delivery carries entry zero. Each caller names its own marks. This is
 // the one place a start of a phase worker is built, so a reader
@@ -259,21 +257,12 @@ type startMarks struct {
 //
 // It is also the one rule of where a start of a phase worker begins its working copy
 // (record.SuperviseRequest.StartAt, startAtOf), read here so every start names it alike whichever
-// door it came through. A start of an issue on a next change, on the issue's own working copy,
-// names the issue's branch, which the merge the change starts from moved (nextChangeStartAt),
-// until the issue's mark says the start at that branch has run in the issue's generation
-// (record.Issue.BranchStartedGeneration), and names none from then on; a change whose run before
-// merged nothing in the issue's own repository names none at all.
-// The mark is the one fact read, not the door, the claim or the other phases rows: the supervisor
-// writes it once the shim has started the working copy at the branch and before the task reaches
-// the agent (record.Store.MarkBranchStarted), so a start written before it — the change's first
-// start, a retry or an owed send of an entry whose start never ran, the return out of
-// awaiting_children of a parent whose start the pass ended or retired — names the branch, and a
-// start written after it — a later entry of any role, on a working copy that holds the change's
-// work — names none. A copy of the issue read before the mark names the branch once more, which
-// costs nothing: the supervisor reads the mark before it asks the shim and skips a start that
-// has run, and the shim changes nothing where the working copy already stands at the branch's
-// commit (workspace.StartAtBranch).
+// door it came through. Every start of an issue on a next change, on the issue's own branch, names
+// the issue's branch, which the merge the change starts from moved (nextChangeStartAt): the task
+// tells its worker to start its working copy there with `legion working-copy` before it changes a
+// file, in its own turn, and that start changes nothing where the working copy already stands at
+// the branch's commit (workspace.StartAtBranch), so a later task of the generation can name it
+// again. A change whose run before merged nothing in the issue's own repository names none at all.
 // A task with a branch of its own starts from its needs' work instead, through the join of those
 // branches.
 //
@@ -308,11 +297,11 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 type readmissionKey struct{}
 
 // withReadmission answers ctx naming r, a person's re-admission that opens no generation: a todo on
-// a held root, which releases the hold in the root's own generation (releaseHeldRoot). Every start
-// of r's issue written on the answered ctx names r (started): the held phase's retry (restart), the
-// start of a review round the retry settles and the restart of a stopped task at its first step
-// (startAtFirstStep), each a start of that one move, so each claim it reaches starts the hour of its
-// failed launches over once for it. A start the move leaves to a later
+// a root held for its stopped task, which restarts that task in the root's own generation
+// (releaseStoppedRoot). Every start of r's issue written on the answered ctx names r (started): the
+// restart of a stopped task at its first step (startAtFirstStep), a start of that one move, so each
+// claim it reaches starts the hour of its failed launches over once for it. A start the move leaves
+// to a later
 // fact keeps r on the wait that holds it, which the start the wait later writes names: the held
 // start of a wait on open children (childrenHold.Readmission, record.ChildrenWait.Readmission), the
 // start of a step that waits for its agent (start, record.WaitedStart.Readmission) and the first
@@ -333,21 +322,22 @@ func readmissionIn(ctx context.Context, issue string) *record.Readmission {
 }
 
 // startAtOf is where a start of s's step begins its worker's working copy (started's rule): the
-// issue's branch, which the merge it starts from moved (nextChangeStartAt), for a start of an issue
-// on a next change whose start there has not run in its generation
-// (record.Issue.BranchStartedGeneration), and none otherwise, a change whose run before merged
-// nothing in the issue's own repository among them. The branch is legion/<KEY>, the issue's own,
-// and the merge is the newest merge of the run the change left in that repository
-// (record.Issue.NextChangeStart), never the merge snapshot, which can be a linked merge of another
-// repository. So only a start on the issue's own working copy names it: a run with no plan rows,
-// which every next change is until a plan of its generation is registered, and a task of a plan
-// that holds the issue's branch (Walk.Branch). The start of a task on a branch of its own starts
-// that branch from its needs' work (record.TaskBranch), in a working copy of its own, and names
-// none, so the start at the branch, the mark it raises and the head it fills
+// issue's branch, which the merge it starts from moved (nextChangeStartAt), for every start of an
+// issue on a next change, and none otherwise, a change whose run before merged nothing in the
+// issue's own repository among them. The worker starts the working copy there itself, with the
+// `legion working-copy` line its task carries, and a working copy that already stands at the branch
+// moves nothing (workspace.StartAtBranch), so every start of the generation names it. The branch is
+// legion/<KEY>, the issue's own, and the merge is the newest merge of the run the change left in
+// that repository (record.Issue.NextChangeStart), never the merge snapshot, which can be a linked
+// merge of another repository. So only a start on the issue's own branch names it: a run with no
+// plan rows, which every next change is until a plan of its generation is registered, and a task of
+// a plan that holds the issue's branch (Walk.Branch). The start of a task on a branch of its own
+// starts that branch from its needs' work (record.TaskBranch), in a working copy of its own, and
+// names none, so the start at the branch and the head it fills
 // (record.Store.FillNextChangeStartHead) are the issue's working copy's alone.
 func startAtOf(s TaskScope) *record.StartAt {
 	issue := s.issue
-	if issue.BranchStartedGeneration >= issue.Generation || s.walk.Branch != "" && s.walk.Branch != claim.IssueBranch(issue.Key) {
+	if s.walk.Branch != "" && s.walk.Branch != claim.IssueBranch(issue.Key) {
 		return nil
 	}
 	return nextChangeStartAt(issue)
@@ -385,8 +375,8 @@ type movement bool
 
 const (
 	// newsOfTheIssue is a start that carries a fact new to the record: a transition putting a
-	// worker to work on the entry it raised, the promotion's start of a mid-phase member, which
-	// raises one too, and a held phase's retry.
+	// worker to work on the entry it raised, and the promotion's start of a mid-phase member,
+	// which raises one too.
 	newsOfTheIssue movement = true
 	// reassertion is the daemon sending a phase worker again work the record already owes it:
 	// every send of an owed entry (sendOwedEntry) and the phase's resume task sent to a claim
@@ -439,7 +429,7 @@ const (
 // start is written in place of the start the issue already holds rather than beside it: two
 // rows serving the phase the issue stands in, at its own generation and at one entry, would
 // start its worker twice for one piece of work, and no fence of the outbox's ends the second.
-// That pair is what the held phase's retry writes (restart, which sends the entry its row
+// That pair is what a retry of a step writes (SendOwedEntryOfStep, which sends the entry its run
 // already names), while the first start is still queued. The one row is claimable the moment it
 // commits, since no slot holds it back, and the outbox's own phase, generation and entry fences
 // still end a stale one.
@@ -533,7 +523,7 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, rule record.
 	// Putting a worker to work is a movement of the issue (the rule in workflow's dispatchIssue),
 	// and it is marked here rather than at each caller because this is where every start of a
 	// phase worker is written: every one of them is built by Engine.started, which a transition's
-	// start, the held phase's retry, admission's start of a mid-phase member, the sends of an
+	// start, admission's start of a mid-phase member, the sends of an
 	// owed entry and the three resumes of a claim level with its entry (the boot's, the cutover
 	// repair's and the silence repair's) all go through. The moment
 	// is the one the caller was handed, the fact's own, not a clock read again here.

@@ -1121,6 +1121,7 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployme
 	}
 	at := record.StandsAt(*issue)
 	var withdrawn withdrawnAt
+	var former string
 	if pr != nil {
 		stored, err := store.Plan(ctx, tx, key, issue.Generation)
 		if err != nil {
@@ -1139,6 +1140,11 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployme
 				return nil, nil, "", err
 			}
 		}
+		if msg.Role == claim.RoleMerger {
+			if former, err = formerMergerOf(ctx, store, tx, s, msg); err != nil {
+				return nil, nil, "", err
+			}
+		}
 	} else if lostRole(msg.Role, deployment) {
 		if deployment, err = deploymentOf(ctx, store, tx, *issue, deployment); err != nil {
 			return nil, nil, "", err
@@ -1146,9 +1152,38 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployme
 	}
 	why := leftMergeForwardAt(*issue, at, pr, deployment, msg.Role, msg.Step, msg.Head, withdrawn)
 	if why == "" {
+		why = former
+	}
+	if why == "" {
 		why, err = StoppedAncestor(ctx, store, tx, *issue)
 	}
 	return issue, pr, why, err
+}
+
+func formerMergerOf(ctx context.Context, store record.Store, tx pgx.Tx, s TaskScope, msg record.MergeForwardMessage) (string, error) {
+	runs, err := store.OpenRuns(ctx, tx, []string{s.issue.Key})
+	if err != nil {
+		return "", err
+	}
+	project, err := claim.ProjectToken(s.issue.Project)
+	if err != nil {
+		return "", err
+	}
+	at := slices.IndexFunc(runs, func(run record.Run) bool {
+		return run.Ref.Issue() == s.issue.Key && run.Ref.Place().Task == s.walk.Task && run.Ref.Kind() == record.PlaceMerge
+	})
+	if at < 0 {
+		return "", nil
+	}
+	merger, err := record.RunWorker(project, s.issue.Key, claim.RoleMerger, runs[at], true)
+	if err != nil {
+		return "", err
+	}
+	named, err := record.ClaimOrOwn(project, s.issue.Key, msg.Role, msg.Claim)
+	if err != nil || named == merger {
+		return "", err
+	}
+	return fmt.Sprintf("the message is for %s, and the merge of task %s of %s runs on %s", named, s.walk.Task, s.issue.Key, merger), nil
 }
 
 // messagePullRequest is the pull request of issue the merge-forward message msg is about, as
@@ -1228,13 +1263,9 @@ func agentRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 
 // logTaskLeftPlan writes one Warn line through log, once the fact commits, of a reader of the
 // merge forward owed to or holding role's claim, token, that did nothing (did): the run that claim
-// runs, open or ended (agentRun), names task, which the plan of issue's run no longer holds, since
-// a later version removed it after the claim ran it (record.Store.DeleteTasks). That version also
-// closed the task's pull request and deleted its row (closeRemovedPullRequests), so nobody owes its
-// merge forward, and the reader asks, holds and tells nothing. It does not fail the fact: the boot
-// applies again each claim's ready and failure no daemon applied (the daemon's replayTerminal), so
-// a fact that failed for good would stop the daemon at every start. The line names the claim as
-// the fact's run names it (factClaim): a fact built without its claim names the role's own.
+// runs, open or ended (agentRun), names a task the plan no longer holds. A stored run may outlive
+// a version that removed its task under an older release. There is no task to ask for a merge
+// forward. A refusal here would stop the daemon each time its boot replays that stored fact.
 func logTaskLeftPlan(ctx context.Context, log *slog.Logger, issue record.Issue, role claim.Role, token claim.Token, task, did string) {
 	named := factClaim(issue, role, token)
 	pg.OnCommit(ctx, func() {

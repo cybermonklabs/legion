@@ -104,16 +104,19 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 		return nil, err
 	}
 	if beneath := record.OpenBeneath(root, members); len(beneath) > 0 {
-		hold := acceptanceHold{code: signOffChildInWorkflow, names: strings.Join(beneath, ", ")}
-		refusal, _ := hold.refusal(actCloseRoot, root.Key, "")
-		return refusal.Refusal, nil
+		return refused(signOffChildInWorkflow, fmt.Sprintf("%s is not closed while these issues beneath it are still in the workflow: %s. "+
+			"Closing it would linger the tree and stop them mid-turn. Close the tree again when each of them has left the workflow. %s",
+			root.Key, strings.Join(beneath, ", "), endChildrenFirst("close"))).Refusal, nil
 	}
-	held, err := e.acceptanceHeldOver(ctx, tx, root, members)
+	open, err := e.childrenOpen(ctx, tx, root, members)
 	if err != nil {
 		return nil, err
 	}
-	if refusal, refuses := held.refusal(actCloseRoot, root.Key, ""); refuses {
-		return refusal.Refusal, nil
+	if len(open) != 0 {
+		return refused(signOffChildOpen, fmt.Sprintf("%s is not closed while these Dispatch children of it are open: %s. "+
+			"A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. "+
+			"%s A child that runs as a tree of its own is moved by its own architect or a person. %s",
+			root.Key, openChildNames(open), otherProjectChild, endChildrenFirst("close"))).Refusal, nil
 	}
 	return unread, nil
 }
@@ -141,7 +144,7 @@ func closableAtPhase(p phase.Phase) bool {
 // first phase is (CLOSE_AFTER_PHASE_STARTED), naming what ran, where any of these holds:
 //   - A claim of the root in any role but the architect's, in any state and of any generation,
 //     ever began a turn (record.IssueClaim.Turned). The tree's architect is no worker of it, and
-//     a claim of a child is the child's, which OpenBeneath and acceptanceHeld judge.
+//     a claim of a child is the child's, which OpenBeneath and childrenOpen judge (closeRootRefusal).
 //   - The record holds an open pull request of the root: its task's own, another on its branch,
 //     or one it links (record.Store.PullRequestSetsOf).
 //   - held, the route's read of GitHub, shows a branch of the root's plan (record.IssueBranches)

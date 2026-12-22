@@ -58,8 +58,11 @@ func TestAChildsFirstPhaseTellsDispatchItIsInProgress(t *testing.T) {
 	}
 }
 
-// Another tree must fill the cap for the control: when the parent starts waiting on its child,
-// it returns its own slot, which would otherwise be available to the child in the same pass.
+// The same child, released while the cap is full: it waits at admitted and is promoted by a later
+// pass, which is the shape most children of a busy deployment take. The promotion writes the
+// status of the phase it starts, so the board never reads todo for work Legion has begun.
+//
+// The first pass sees a full cap; the later pass has room for the child's first start.
 func TestAChildPromotedByALaterPassTellsDispatchItIsInProgress(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
