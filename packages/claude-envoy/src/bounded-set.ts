@@ -33,20 +33,23 @@ export function rememberBounded(remembered: Set<string>, value: string, max: num
  * Remember `key` as `value`, dropping the oldest entries until the record is back inside `max`.
  *
  * A `Map` iterates in insertion order as a `Set` does, and setting a key the map already
- * holds leaves that order alone, so the oldest entry is the one its first key names.
+ * holds leaves that order alone, so the oldest entry is the one its first key names. `dropped`
+ * hears each entry the bound drops, for a record whose caller must say what a drop costs.
  */
 export function rememberBoundedEntry<T>(
   remembered: Map<string, T>,
   key: string,
   value: T,
   max: number,
+  dropped?: (key: string, value: T) => void,
 ): void {
   remembered.set(key, value)
   while (remembered.size > max) {
-    const oldest = remembered.keys().next().value
-    // As above: a non-empty `Map` always yields a key, and the check is what keeps a bound of a
-    // different shape from looping here forever.
+    const oldest = remembered.entries().next().value
+    // As above: a non-empty `Map` always yields an entry, and the check is what keeps a bound of
+    // a different shape from looping here forever.
     if (oldest === undefined) break
-    remembered.delete(oldest)
+    remembered.delete(oldest[0])
+    dropped?.(oldest[0], oldest[1])
   }
 }

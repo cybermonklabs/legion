@@ -307,26 +307,29 @@ func TestTheReadStampIsWhenGitHubAnsweredNotWhenTheHeadFollowEnded(t *testing.T)
 	}
 }
 
-// currentPull is pull request number of issue as GitHub answers GET /pulls/{number} for a record
-// the stand-ins here seed: open at head code on base main, mergeable and clean, changed at updated.
-func currentPull(number int, issue string, updated time.Time) string {
-	return fmt.Sprintf(`{"number":%d,"state":"open","html_url":"https://github.com/acme/widgets/pull/%d","body":"Dispatch: %s",`+
-		`"base":{"ref":"main","repo":{"full_name":"acme/widgets"}},"head":{"ref":"legion/%s","sha":"code","repo":{"full_name":"acme/widgets"}},`+
-		`"updated_at":%q,"mergeable":true,"mergeable_state":"clean","requested_reviewers":[],"requested_teams":[]}`,
-		number, number, issue, issue, updated.Format(time.RFC3339))
+type startAnswer struct {
+	state, head, base, mergeable, mergeState string
+	merged                                   bool
 }
 
-// Events keep each record current while the daemon runs, and the store keeps it across a restart,
-// so the daemon's start reads an open pull request only where its record owes the start a read
-// (startReadOwed): one holding no merge answer the merge-state readers stop at - none read,
-// `unknown`, `mergeable` null, an incomplete `blocked`, or one read before its base moved - or one
-// whose round an approval waits on GitHub for. The reads those owe are held in memory, so a restart
-// ends them and only the start read takes their place. A record whose debt cannot be worked out is
-// read too, rather than stop the start's reads. A record that owes none is not read: a delivery its
-// events lost is Dispatch's redelivery sweep's. CAPTURE-1's #86 holds a current answer unless a case
-// approves its round, and CAPTURE-2's #87 holds what each case says. One boot_read_summary line
-// counts the open pull requests owed a read and those skipped, and a read the daemon's stop cuts
-// short counts as no failed read.
+var currentAnswer = startAnswer{state: "open", head: "code", base: "main", mergeable: "true", mergeState: "clean"}
+
+func (a startAnswer) json(number int, issue string, updated time.Time) string {
+	at := updated.Format(time.RFC3339)
+	closed := ""
+	if a.state == "closed" {
+		closed = fmt.Sprintf(`,"closed_at":%q`, at)
+	}
+	if a.merged {
+		closed += fmt.Sprintf(`,"merged":true,"merge_commit_sha":"merge-%d","merged_at":%q`, number, at)
+	}
+	return fmt.Sprintf(`{"number":%d,"state":%q,"html_url":"https://github.com/acme/widgets/pull/%d","body":"Dispatch: %s",`+
+		`"base":{"ref":%q,"repo":{"full_name":"acme/widgets"}},"head":{"ref":"legion/%s","sha":%q,"repo":{"full_name":"acme/widgets"}},`+
+		`"updated_at":%q,"mergeable":%s,"mergeable_state":%q,"requested_reviewers":[],"requested_teams":[]%s}`,
+		number, a.state, number, issue, a.base, issue, a.head, at, a.mergeable, a.mergeState, closed)
+}
+
+// A restart must read a record with unfinished merge-state work without reading a current record.
 func TestTheStartReadReadsOnlyARecordThatOwesItARead(t *testing.T) {
 	t.Parallel()
 	updated := time.Date(2026, 10, 26, 20, 0, 0, 0, time.UTC)
@@ -377,7 +380,7 @@ func TestTheStartReadReadsOnlyARecordThatOwesItARead(t *testing.T) {
 			}, Handle: func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/repos/acme/widgets/pulls/86":
-					w.Write([]byte(currentPull(86, "CAPTURE-1", updated)))
+					w.Write([]byte(currentAnswer.json(86, "CAPTURE-1", updated)))
 				case "/repos/acme/widgets/pulls/87":
 					if tc.cut87 {
 						cancel()
@@ -387,9 +390,7 @@ func TestTheStartReadReadsOnlyARecordThatOwesItARead(t *testing.T) {
 						}
 						return
 					}
-					w.Write([]byte(currentPull(87, "CAPTURE-2", updated)))
-				case "/repos/acme/widgets/pulls/86/reviews", "/repos/acme/widgets/pulls/87/reviews":
-					w.Write([]byte("[]"))
+					w.Write([]byte(currentAnswer.json(87, "CAPTURE-2", updated)))
 				default:
 					http.NotFound(w, r)
 				}
@@ -405,8 +406,8 @@ func TestTheStartReadReadsOnlyARecordThatOwesItARead(t *testing.T) {
 			w.readIssuesAtStart(ctx)
 
 			mu.Lock()
+			defer mu.Unlock()
 			read86, read87 := reads["/repos/acme/widgets/pulls/86"], reads["/repos/acme/widgets/pulls/87"]
-			mu.Unlock()
 			if read86 != tc.read86 || read87 != tc.read87 {
 				t.Fatalf("the start read #86 %d times and #87 %d times, want %d and %d: GitHub was asked %v", read86, read87, tc.read86, tc.read87, reads)
 			}

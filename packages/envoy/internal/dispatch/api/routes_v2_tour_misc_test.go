@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -182,6 +183,15 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
+			Method: http.MethodPost, Pattern: "/delivery-rank", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				first, second := tour.project(t), tour.project(t)
+				lower := seedLegionIssue(t, tour.database, first, 1, "Issue lower on the board", "b", nil, "")
+				higher := seedLegionIssue(t, tour.database, second, 1, "Issue higher on the board", "a", nil, "")
+				return tourRequest{Body: deliveryRankOrderRequest{Issues: []string{lower, higher}}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/going-actions", Status: http.StatusOK,
 			Setup: asAlice(nil),
 		},
@@ -277,6 +287,20 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
+			// A head of the repository the toured issue's project defaults to, which the tour's CI
+			// reader stamps (stampedCIStamps).
+			Method: http.MethodGet, Pattern: "/ci-verification", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				project, _, _ := strings.Cut(issue.Key, "-")
+				setDefaultRepository(t, tour.handler, project, "acme/widgets")
+				return tourRequest{Query: url.Values{
+					"issue": {issue.Key}, "owner": {"acme"}, "repo": {"widgets"}, "number": {"17"},
+					"sha": {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+				}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/ci-reconcile-passes", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				endedCIPass(t, tour.database, uuid.NewString(), time.Minute, "complete")
@@ -310,6 +334,19 @@ func miscTourSteps() []tourStep {
 				}
 			},
 			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/exclusion-roster", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				createTestProject(t, tour.handler, tourExclusionProject)
+				caller := newBrokerCaller(t)
+				token := "a-tour-roster-token-" + uuid.NewString()
+				answer := readOnlyToken(caller.jkt)
+				answer.Service, answer.Session = tourExclusionService, tourExclusionService
+				tour.brokerTokens.Says(token, answer)
+				return tourRequest{Path: map[string]string{"key": tourExclusionProject}, As: tourCaller{Token: token, Broker: caller}}
+			},
+			Missing: []tourMissing{{Param: "key", Value: "NOROSTER", Code: apicode.ProjectNotFound}},
 		},
 	}
 }
@@ -384,7 +421,7 @@ func (tour *routeTour) deployRun(t *testing.T) string {
 	}); err != nil {
 		t.Fatalf("record a deploy run: %v", err)
 	}
-	if err := delivery.UpsertRunJobs(ctx, tour.database.Pool, "acme/widgets", tourDeployRun, []delivery.DeliveryRunJob{{
+	if err := delivery.UpsertRunJobs(ctx, tour.database.Pool, "acme/widgets", tourDeployRun, nil, []delivery.DeliveryRunJob{{
 		Repo: "acme/widgets", RunID: tourDeployRun, Name: "release", StartedAt: new(start),
 		CompletedAt: new(start.Add(time.Minute)), Conclusion: new(delivery.DeliveryJobConclusionSuccess),
 	}}, true); err != nil {

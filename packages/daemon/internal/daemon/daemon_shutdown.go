@@ -66,6 +66,37 @@ func closeWorkflowNATS(workflow *workflowRuntime, log *slog.Logger) {
 	}
 }
 
+// closeWorkflowConnections closes the workflow's NATS connection (closeWorkflowNATS) and stops the
+// boot's own runner of the gateway-class lane (stopGatewayClassMarks) side by side, and waits for the
+// lane at most until natsCloseTimeout has passed since the call, so the lane's stop spends no time of
+// the stop's budget beyond the NATS close's own. The lane's context ended when the stop began
+// (supervision.stopping, which halt ends after its project-hold check), so by now it is finishing
+// its last row (settleContext); where it has not returned when the time is up, run goes on to close
+// the store, and the lane's last commit, if it is still waiting, fails there and leaves its row to
+// the next boot, as a row a stop cut short does. It is safe on a nil workflow.
+func closeWorkflowConnections(workflow *workflowRuntime, log *slog.Logger) {
+	until := time.Now().Add(natsCloseTimeout)
+	lane := make(chan struct{})
+	go func() {
+		defer close(lane)
+		workflow.stopGatewayClassMarks()
+	}()
+	closeWorkflowNATS(workflow, log)
+	timer := time.NewTimer(time.Until(until))
+	defer timer.Stop()
+	select {
+	case <-lane:
+	case <-timer.C:
+		// The NATS close can spend the whole of the time, so the timer and a lane that has stopped
+		// can both be ready here; the lane's end wins.
+		select {
+		case <-lane:
+		default:
+			log.Warn("legion daemon stopped waiting for its gateway-class lane to stop", "after", natsCloseTimeout.String())
+		}
+	}
+}
+
 // closeStore closes the store, waiting for it up to storeCloseTimeout: the pool's close waits for
 // every connection a query holds, and a query the stop stopped waiting for may be waiting on
 // Postgres.

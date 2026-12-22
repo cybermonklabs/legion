@@ -304,16 +304,7 @@ func TestAPushWorkerStoppedByCloseSaysWhichPushesNoImportCovered(t *testing.T) {
 		t.Fatalf("the push's import held in its blob read cost %d head lookups; want 1: it looked the head up before the hold", heads-before)
 	}
 	// Close ends the held read by cancelling its request, and waits for the worker.
-	closed := make(chan struct{})
-	go func() {
-		importer.Close()
-		close(closed)
-	}()
-	select {
-	case <-closed:
-	case <-time.After(30 * time.Second):
-		t.Fatal("Close did not return within 30s of a push's import held in its blob read; want it to end the import and wait for the worker")
-	}
+	testwait.Returns(t, "Close to return after ending the push's held import and waiting for its worker", importer.Close)
 
 	if left := pendingPushes(importer); left != 0 {
 		t.Fatalf("%d sources hold pushes after Close; want none", left)
@@ -541,7 +532,8 @@ const pushFixture = "../../../scripts/fixtures/github/push.json"
 
 // pushBus is the way a push of GitHub's reaches the importer in the server: a NATS server, the
 // delivery intakes (delivery.StartIntakes), which hand each push of a branch to the importer, and
-// a publisher that owns the notification stream, as Envoy's webhook does.
+// a bus.Connect publisher on the stream bustest.ProvisionStream provisions. It publishes each
+// push as Envoy's webhook does.
 type pushBus struct {
 	publisher *bus.Client
 	// sent counts the pushes published so far; it numbers each push's delivery id.
@@ -581,7 +573,7 @@ func startPushBus(t *testing.T, importer *Importer, database *store.Store) *push
 	ctx, cancel := context.WithCancel(t.Context())
 	stop, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, leases, importer.github, events.NewBroker(), nil, importer, delivery.NewAttributor(), nil, nil)
+	}, database.Pool, leases, importer.github, events.NewBroker(), nil, importer, delivery.NewAttributor(), nil, nil, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)

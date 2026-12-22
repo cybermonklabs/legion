@@ -9,7 +9,7 @@ import (
 
 // A statement can read the old owner before it has assigned a transaction ID.
 func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
-	// Not parallel: the XID-rule control reads the cluster-wide transaction horizon.
+	t.Parallel()
 	for _, xidControl := range []bool{false, true} {
 		t.Run(map[bool]string{false: "seen_at barrier", true: "xid-rule control"}[xidControl], func(t *testing.T) {
 			db := openLabelTestStore(t)
@@ -93,8 +93,16 @@ func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
 				if err := db.Pool.QueryRow(ctx, `select pg_current_xact_id()::text`).Scan(&marker); err != nil {
 					t.Fatal(err)
 				}
+				// The XID rule weighed over the transactions of the test's own database: has every
+				// transaction of it whose xid is at or below the marker ended? The copy, blocked with
+				// no xid, is not among them, which is the rule's blind spot this control shows. It
+				// was the server's snapshot horizon, pg_snapshot_xmin(pg_current_snapshot()), which
+				// every transaction of every database on the server holds back, so on a test server
+				// other suites share - a dev box's - any transaction of another database older than
+				// the marker kept the rule from deeming anything drained, and the control failed
+				// whatever the rule's blind spot.
 				var eligible bool
-				if err := db.Pool.QueryRow(ctx, `select pg_snapshot_xmin(pg_current_snapshot()) > $1::xid8`, marker).Scan(&eligible); err != nil || !eligible {
+				if err := db.Pool.QueryRow(ctx, xidRuleDrainedInThisDatabase, marker).Scan(&eligible); err != nil || !eligible {
 					t.Fatalf("xid-rule control did not falsely deem the copy drained: eligible=%t error=%v", eligible, err)
 				}
 				if _, err := db.Pool.Exec(ctx, `select public.meaning_vectors_repair_owner('issue','LABL-1'); delete from meaning_vectors_owner_repairs where kind='issue' and owner_id='LABL-1'`); err != nil {
@@ -138,3 +146,14 @@ func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
 		})
 	}
 }
+
+// xidRuleDrainedInThisDatabase is the XID rule a repair could have used, weighed over the
+// transactions of the querying database alone: true when no other backend of that database holds
+// an xid at or below $1, an xid8 marker as text (pg_current_xact_id). An xid is ordered against the
+// marker by its age, the distance back from the server's next xid, which orders the 32-bit xids
+// still in use however the epoch stands: an older xid has the greater age.
+const xidRuleDrainedInThisDatabase = `select not exists (
+	select 1 from pg_stat_activity
+	where datid = (select oid from pg_database where datname = current_database())
+	  and pid <> pg_backend_pid() and backend_xid is not null
+	  and age(backend_xid) >= age($1::xid8::xid))`

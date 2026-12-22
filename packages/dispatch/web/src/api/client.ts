@@ -1,3 +1,4 @@
+import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream";
 import {
   type AgentInterruptNoAnswerCause,
   AgentInterruptNoAnswerResponseSchema,
@@ -8,8 +9,7 @@ import {
   type IdempotencyLandedCode,
   type InboxThreadKind,
   type MessageThreadPage,
-} from "@legion/contracts";
-import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream";
+} from "@legion/contracts/dispatch-api";
 import {
   AUTH_NO_IDENTITY,
   answerNotKept,
@@ -50,6 +50,7 @@ import {
   timeNamedWrite,
   type WritePressRoute,
 } from "../lib/browser-timings";
+import { beginRead, endRead } from "../lib/read-observation";
 import { runningBuild } from "./build";
 import { setDispatchOrigins } from "./origins";
 import {
@@ -926,6 +927,13 @@ export function askSnoozeRequest(id: string, snoozedUntil: string) {
   );
 }
 
+/** `PUT /api/v1/asks/{id}/agreement`: the reader's Agree mark on one answer of an ask, named by
+ *  its event id, set (`agreed: true`) or taken off (`agreed: false`). Dispatch takes it only on
+ *  the ask's current answer (`setAgreement`). */
+export function agreementRequest(askId: string, input: Body<"/api/v1/asks/{id}/agreement", "put">) {
+  return writeRequest("put", "/api/v1/asks/{id}/agreement", { id: askId }, input);
+}
+
 /** `DELETE /api/v1/me/asks/{id}/snooze`: bring a snoozed row back now (`unsnoozeAsk`). */
 export function askUnsnoozeRequest(id: string) {
   return writeRequest("delete", "/api/v1/me/asks/{id}/snooze", { id });
@@ -1193,34 +1201,99 @@ export function xhrUpload(
   };
 }
 
-/** Watches body progress for `exchange`. With `quiet`, each pending pull owns the clock and
- *  releases it when it settles or is cancelled (`response`); otherwise each piece restarts the
- *  exchange's clock. Null bodies and null-body statuses pass through: Chromium and WebKit can
- *  expose an empty stream for a 204, but refuse a new 204 Response built around it. */
-function watchBody(response: Response, arrived: () => void, quiet?: () => void): Response {
+/** Buffered fetch reads can otherwise drain entirely in one microtask checkpoint. */
+const BODY_BYTES_PER_TASK = 512 * 1024;
+
+function yieldBodyTask(page: Document | undefined): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const timer = window.setTimeout(resume, 0);
+  function resume() {
+    window.clearTimeout(timer);
+    page?.removeEventListener("visibilitychange", onVisibility);
+    resolve();
+  }
+  function onVisibility() {
+    // The timer was posted while visible, but the browser can throttle it once hidden.
+    if (page?.visibilityState === "hidden") resume();
+  }
+  page?.addEventListener("visibilitychange", onVisibility);
+  return promise;
+}
+
+/** Watches body progress for `exchange`, and counts the body's decoded bytes for the read
+ *  observation: `ended` is told them once the body has arrived, failed or been cancelled. With
+ *  `quiet`, each pending pull owns the clock and releases it when it settles or is cancelled
+ *  (`response`); otherwise each piece restarts the exchange's clock through `arrived`. Null bodies
+ *  and null-body statuses pass through: Chromium and WebKit can expose an empty stream for a 204,
+ *  but refuse a new 204 Response built around it. */
+function watchBody(
+  response: Response,
+  ended: (bytes: number) => void,
+  arrived?: () => void,
+  quiet?: () => void,
+  signal?: AbortSignal | null
+): Response {
   const body = response.body;
-  if (body === null || NULL_BODY_STATUSES.has(response.status)) return response;
+  if (body === null || NULL_BODY_STATUSES.has(response.status)) {
+    ended(0);
+    return response;
+  }
   const pieces = body.getReader();
   let cancelled = false;
+  let bytes = 0;
+  let bytesThisTask = 0;
+  let remaining: Uint8Array | undefined;
   const watched = new ReadableStream<Uint8Array>(
     {
       async pull(toReader) {
-        if (quiet !== undefined) arrived();
         try {
-          const piece = await pieces.read();
-          if (cancelled) return;
-          if (piece.done) {
-            toReader.close();
-            return;
+          signal?.throwIfAborted();
+          const page = globalThis.document;
+          if (bytesThisTask >= BODY_BYTES_PER_TASK) {
+            if (page?.visibilityState !== "hidden") {
+              await yieldBodyTask(page);
+              if (cancelled) return;
+              signal?.throwIfAborted();
+            }
+            bytesThisTask = 0;
           }
-          if (quiet === undefined) arrived();
-          toReader.enqueue(piece.value);
+          let value = remaining;
+          if (value === undefined) {
+            if (quiet !== undefined) arrived?.();
+            const piece = await pieces.read();
+            if (cancelled) return;
+            if (piece.done) {
+              ended(bytes);
+              toReader.close();
+              return;
+            }
+            value = piece.value;
+            bytes += value.byteLength;
+            if (quiet === undefined) arrived?.();
+          }
+          // Hidden tabs cannot paint input, and their zero-delay timers can wait minutes.
+          const canPaint = page?.visibilityState !== "hidden";
+          const room = canPaint ? BODY_BYTES_PER_TASK - bytesThisTask : Number.POSITIVE_INFINITY;
+          if (value.byteLength > room) {
+            remaining = value.subarray(room);
+            value = value.subarray(0, room);
+          } else {
+            remaining = undefined;
+          }
+          bytesThisTask = canPaint ? bytesThisTask + value.byteLength : 0;
+          toReader.enqueue(value);
+        } catch (error) {
+          remaining = undefined;
+          ended(bytes);
+          throw error;
         } finally {
           quiet?.();
         }
       },
       cancel(reason) {
         cancelled = true;
+        remaining = undefined;
+        ended(bytes);
         quiet?.();
         return pieces.cancel(reason);
       },
@@ -1261,6 +1334,7 @@ function statesOfList(
         host: agent.host,
         last_seen: unresponsive ? agent.last_seen : null,
         machine_id: agent.machine_id,
+        ...(agent.machine_label === undefined ? {} : { machine_label: agent.machine_label }),
         roles: agent.roles,
         session_id: agent.session_id,
         state: unresponsive ? "unresponsive" : "live",
@@ -1299,7 +1373,8 @@ export class DispatchApiClient {
     read: (response: Response) => Promise<T>,
     timing?: BrowserRequestTiming,
     uploaded?: (loaded: number, total: number) => void,
-    bodyRead: "exchange" | "caller" = "exchange"
+    bodyRead: "exchange" | "caller" = "exchange",
+    trees = true
   ): Promise<T> {
     const limit =
       deadlineMs !== undefined
@@ -1317,7 +1392,9 @@ export class DispatchApiClient {
           };
     if (limit === null) {
       try {
-        return await readAnswer(await this.answered(path, init, undefined, timing, uploaded));
+        return await readAnswer(
+          await this.answered(path, init, undefined, timing, uploaded, undefined, trees)
+        );
       } catch (error) {
         timing?.failed();
         throw error;
@@ -1343,7 +1420,8 @@ export class DispatchApiClient {
           arrived,
           timing,
           uploaded,
-          bodyRead === "caller" ? quiet : undefined
+          bodyRead === "caller" ? quiet : undefined,
+          trees
         )
       );
     } catch (error) {
@@ -1369,7 +1447,9 @@ export class DispatchApiClient {
    *  to read, and `response` says how its clock runs. `uploaded` is told how much of an upload's
    *  body has gone up. Any answer of Dispatch's own - one below 500, which no gateway gives for a
    *  Dispatch that is down - says it can be reached on that route (`reachable`), which matters
-   *  only once it could not be.
+   *  only once it could not be. Each attempt is one read of the read observation
+   *  (`lib/read-observation.ts`), ended with the bytes of its body as they arrive. `trees` false
+   *  asks for no display tree.
    *
    *  A no-route answer is sent again after each of `NO_ROUTE_RETRY_DELAYS_MS`, with the same
    *  `init`, so the same body: while a release rolls out, the next attempt may reach the build
@@ -1383,20 +1463,21 @@ export class DispatchApiClient {
     arrived?: () => void,
     timing?: BrowserRequestTiming,
     uploaded?: (loaded: number, total: number) => void,
-    quiet?: () => void
+    quiet?: () => void,
+    trees = true
   ): Promise<Response> {
     // Every read and write of the page funnels through here, so this one line asks Dispatch for
-    // the display tree of every stored text it answers with (`Dispatch-Trees`); no other client
-    // sends it, and no other client's bytes change. It also names the page's build, which
-    // Dispatch writes on the request's log line and grants nothing by; a page with no build names
-    // none.
+    // the display tree of every stored text it answers with (`Dispatch-Trees`), unless the read
+    // says it draws none; no other client sends it, and no other client's bytes change. It also
+    // names the page's build, which Dispatch writes on the request's log line and grants nothing
+    // by; a page with no build names none.
     const build = runningBuild();
     const sent = {
       credentials: "same-origin",
       ...init,
       headers: [
         ...new Headers(init.headers),
-        ["Dispatch-Trees", "1"],
+        ...(trees ? [["Dispatch-Trees", "1"] as [string, string]] : []),
         ...(build === "" ? [] : [[DISPATCH_WEB_BUILD_HEADER, build] as [string, string]]),
       ],
     } satisfies RequestInit;
@@ -1406,6 +1487,7 @@ export class DispatchApiClient {
     };
     const attempt = async (): Promise<Response> => {
       let answer: Response;
+      const observed = beginRead(path);
       try {
         const header = timing?.attempt();
         const outgoing: RequestInit =
@@ -1415,6 +1497,7 @@ export class DispatchApiClient {
             ? await this.upload(path, outgoing, progress)
             : await this.fetchImpl(path, outgoing);
       } catch (error) {
+        endRead(observed, 0);
         // An abort is the deadline's or the caller's (`exchange`), never the network's.
         if (init.signal?.aborted === true) throw error;
         unreachable(routeOf(init.method, path));
@@ -1423,8 +1506,13 @@ export class DispatchApiClient {
       timing?.received(answer);
       if (answer.status < 500) reachable("answer", routeOf(init.method, path));
       arrived?.();
-      const response =
-        arrived === undefined ? answer : watchBody(answer, arrived, answer.ok ? quiet : undefined);
+      const response = watchBody(
+        answer,
+        (bytes) => endRead(observed, bytes),
+        arrived,
+        answer.ok ? quiet : undefined,
+        init.signal
+      );
       if (!response.ok) throw await errorFrom(response);
       return response;
     };
@@ -1453,6 +1541,28 @@ export class DispatchApiClient {
       undefined,
       undefined,
       "caller"
+    );
+  }
+
+  /** `path`'s `text/event-stream` response, with the headers every read carries, from the event
+   *  after `lastEventId` where one is given (`Last-Event-ID`); `readEventStream` reads it. The
+   *  stream may stay silent for as long as its writer waits, so no silence deadline holds it:
+   *  `signal` ends it. */
+  eventStream(
+    path: string,
+    signal: AbortSignal | undefined,
+    lastEventId?: string
+  ): Promise<Response> {
+    return this.response(
+      path,
+      {
+        headers: {
+          Accept: "text/event-stream",
+          ...(lastEventId === undefined ? {} : { "Last-Event-ID": lastEventId }),
+        },
+        ...(signal === undefined ? {} : { signal }),
+      },
+      null
     );
   }
 
@@ -1554,18 +1664,42 @@ export class DispatchApiClient {
     return this.json<Json200<Op<P, "get">>>(routeUrl(pattern, params, query), init, deadlineMs);
   }
 
+  /** One read of a route the document holds, for the read modules that each own one shape of a
+   *  page's reads: `params` fills the pattern's `{name}`s and `query` its query parameters.
+   *  `trees: false` sends no `Dispatch-Trees` header, so Dispatch adds no display tree to the
+   *  stored texts it answers; every `<field>_tree` member of the document is optional, so the
+   *  answer's type holds either form. */
+  get<P extends PathsOf<"get">>(
+    pattern: P,
+    params: PathParams<Op<P, "get">>,
+    query?: QueryParams<Op<P, "get">>,
+    options?: { trees?: boolean }
+  ): Promise<Json200<Op<P, "get">>> {
+    return this.exchange(
+      routeUrl(pattern, params, query),
+      {},
+      undefined,
+      (response) => response.json() as Promise<Json200<Op<P, "get">>>,
+      undefined,
+      undefined,
+      "exchange",
+      options?.trees ?? true
+    );
+  }
+
   /** The reading pane opts in only for a cold read it started in response to a row press. */
   #inboxRead<P extends InboxPressRoute>(
     pattern: P,
     params: PathParams<Op<P, "get">>,
     query: QueryParams<Op<P, "get">> | undefined,
-    press: NamedPress | undefined
+    press: NamedPress | undefined,
+    signal?: AbortSignal
   ): Promise<Json200<Op<P, "get">>> {
     const timing = timeInboxRead(pattern, press);
-    if (timing === undefined) return this.read(pattern, params, query);
+    if (timing === undefined) return this.read(pattern, params, query, { signal });
     return this.exchange(
       routeUrl(pattern, params, query),
-      {},
+      { signal },
       undefined,
       (response) => response.json() as Promise<Json200<Op<P, "get">>>,
       timing
@@ -2107,6 +2241,13 @@ export class DispatchApiClient {
     return this.read("/api/v1/me/answers", {}, page);
   }
 
+  /** `GET /api/v1/me/agreements`: the reader's own Agree marks on the asks `ask` names, newest
+   *  mark first, each with whether the answer it endorses is still its ask's current one and the
+   *  answer that replaced it. Needs the `person` scope. */
+  listMyAgreements(query: Query<"/api/v1/me/agreements", "get">) {
+    return this.read("/api/v1/me/agreements", {}, query);
+  }
+
   /** `GET /api/v1/people/{login}/nodes`: one person's page — what they wrote and what reached
    *  them, newest first, one page at a time. Needs the `person` scope. */
   listPersonNodes(login: string, page: Query<"/api/v1/people/{login}/nodes", "get">) {
@@ -2200,8 +2341,8 @@ export class DispatchApiClient {
     );
   }
 
-  getComment(id: string) {
-    return this.read("/api/v1/comments/{id}", { id });
+  getComment(id: string, press?: NamedPress, signal?: AbortSignal) {
+    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.comment, { id }, undefined, press, signal);
   }
 
   resolveComment(id: string, bounds: WriteBounds) {
@@ -2399,8 +2540,7 @@ export class DispatchApiClient {
    *  no handoff of the issue, and `left`, the ids the answer stopped before so as to stay within
    *  `HANDOFF_BODIES_MAX_BYTES`, for a later call. The first id is always answered. At most
    *  `HANDOFF_BODIES_MAX_IDS` ids, each a whole uuid named once: past that the server answers
-   *  `400 INVALID_QUERY`. Each entry carries the trees of its body's texts (`field_trees`), but a
-   *  first entry whose trees would pass the limit, which this page then reads itself. */
+   *  `400 INVALID_QUERY`. Each entry carries the trees of its body's texts (`field_trees`). */
   getHandoffBodies(key: string, ids: readonly string[]) {
     return this.read("/api/v1/issues/{key}/handoffs/bodies", { key }, { ids: [...ids].join(",") });
   }

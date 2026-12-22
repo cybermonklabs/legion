@@ -30,7 +30,7 @@ import {
   seedAgentThread,
   seedCommentThread,
   seedMessageThread,
-  seedTwelve,
+  seedThirteen,
   THREAD_SESSION,
 } from "./inbox-threads";
 import { openField } from "./inbox-view";
@@ -80,7 +80,7 @@ const repliesList = stubbed(async () => {
 });
 
 repliesList(
-  "the old Replies address opens the Inbox on its Reply rows, under one Inbox count @pr",
+  "the old Replies address opens the Inbox on its Reply rows, under one Inbox count",
   async ({ page, scene }) => {
     // The reading pane picks a Reply row and draws its thread, whose newest reply a second on
     // screen marks read (`useMarkThreadRead`), which would take one of the three unread threads
@@ -126,29 +126,29 @@ repliesList(
 );
 
 // ---------------------------------------------------------------------------
-// A2: one list of twelve rows, and the Type filter over it.
+// A2: one list of thirteen rows, and the Type filter over it.
 // ---------------------------------------------------------------------------
 
-const test = stubbed(seedTwelve);
+const test = stubbed(seedThirteen);
 
-test("the Type filter counts and narrows the one list of asks, approvals, replies and agent messages @pr", async ({
+test("the Type filter counts and narrows the one list of asks, approvals, replies and agent messages", async ({
   page,
   scene,
 }) => {
   await page.goto("/");
   const rows = page.locator("[data-inbox-row]");
-  await expect(rows).toHaveCount(12);
+  await expect(rows).toHaveCount(scene.listed);
 
   // Every thread row is unread: a bold title and a dot of its own.
   const unread = page.locator("[data-inbox-row] [aria-label='Unread']");
-  await expect(unread).toHaveCount(7);
+  await expect(unread).toHaveCount(8);
   const threadTitle = page
     .locator(`[data-inbox-row="${replyRowId(scene.askThread)}"] a[data-inbox-owner]`)
     .first();
   await expect(threadTitle).toHaveClass(/font-semibold/);
 
-  // The Send the session took as a turn of its live conversation is no row of the Inbox.
-  await expect(page.locator(`[data-inbox-row="${agentRowId(scene.accepted)}"]`)).toHaveCount(0);
+  // A Send the session took as a turn also has an Agent row.
+  await expect(page.locator(`[data-inbox-row="${agentRowId(scene.accepted)}"]`)).toHaveCount(1);
 
   // The Type field counts every type under the other four filters: the two question shapes add
   // to the three asks and the answered question's thread, and the other threads are counted as
@@ -164,7 +164,7 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
   expect(await counted("Approval")).toBe(2);
   expect(await counted("Comment")).toBe(2);
   expect(await counted("Message")).toBe(1);
-  expect(await counted("Agent message")).toBe(3);
+  expect(await counted("Agent message")).toBe(4);
 
   // The search box narrows the values the popover lists.
   const search = page.getByRole("combobox", { name: "Search type" });
@@ -181,7 +181,7 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
     ["approval", "Approval", 2],
     ["comment", "Comment", 2],
     ["message", "Message", 1],
-    ["agent", "Agent message", 3],
+    ["agent", "Agent message", 4],
   ] as const) {
     await options.getByRole("option", { name: new RegExp(`^${name}, `) }).click();
     await expect(rows).toHaveCount(count);
@@ -230,7 +230,7 @@ const deletedRoot = stubbed(async () => {
 });
 
 deletedRoot(
-  "below 1280 px a deleted root's line ends in an ellipsis inside the row's title, however long the deleting name @phone @pr",
+  "below 1280 px a deleted root's line ends in an ellipsis inside the row's title, however long the deleting name @phone",
   async ({ page, scene }) => {
     // Below 1280 px with touch on, the title's link is an `inline-flex` touch target, so the
     // deleted line is a flex item of it, which the link's own ellipsis does not reach: the line
@@ -265,7 +265,7 @@ deletedRoot(
     expect(cut.title).toBe(cut.text);
     // And the layout rule's own instrument finds nothing of it cut bare. A breach names its
     // element's text cut to 80 characters, so it is found by the line's opening words.
-    const reading = await page.evaluate(measureLayout);
+    const reading = await page.evaluate(measureLayout, { column: false });
     expect(
       reading.breaches.filter(
         (breach) => breach.kind === "clipped" && breach.text.includes("Deleted by")

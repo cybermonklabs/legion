@@ -9,7 +9,6 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { BrowserContext, Locator, Page, Route } from "@playwright/test";
 
-import { createComment, createIssue } from "./api";
 import {
   changeFakeGithubUser,
   deleteFakeGithubRepo,
@@ -68,7 +67,6 @@ import {
   resetProxyRequests,
   type Source,
   seedSources,
-  snippetAnswers,
   snippetAnswersHandled,
   snippetRequests,
   snippetUpstreams,
@@ -78,7 +76,6 @@ import {
   watchSnippetAnswers,
   withReads,
 } from "./github-snippet-sources";
-import { isLiveSocket } from "./live-socket-watch";
 import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import { expandedComment } from "./reference-surfaces";
@@ -1820,87 +1817,8 @@ async function deliverAndApply(
   return posted.delivery;
 }
 
-/** One event a page's live socket carried: its id in the feed (`LiveEventFrame.id`), its type and
- *  its payload's id (null for a payload with none). */
-interface CarriedEvent {
-  readonly feed: number;
-  readonly id: string | null;
-  readonly type: string;
-}
-
-/** Every event `page`'s live socket carries from its next navigation on, in arrival order. */
-function liveEvents(page: Page): readonly CarriedEvent[] {
-  const carried: CarriedEvent[] = [];
-  page.on("websocket", (socket) => {
-    if (!isLiveSocket(socket)) return;
-    socket.on("framereceived", ({ payload }) => {
-      const frame = JSON.parse(
-        typeof payload === "string" ? payload : payload.toString("utf8")
-      ) as {
-        readonly type?: string;
-        readonly id?: unknown;
-        readonly event?: { readonly type?: string; readonly payload?: { readonly id?: unknown } };
-      };
-      if (
-        frame.type !== "event" ||
-        typeof frame.id !== "string" ||
-        typeof frame.event?.type !== "string"
-      ) {
-        return;
-      }
-      const id = frame.event.payload?.id;
-      carried.push({
-        feed: Number(frame.id),
-        id: typeof id === "string" ? id : null,
-        type: frame.event.type,
-      });
-    });
-  });
-  return carried;
-}
-
-/** The control of a row whose open page hears nothing of a delivery: a comment committed in
- *  `issue`, an issue the page does not show, once the delivery was applied, reaches the page's
- *  live socket (`carried`, from `liveEvents`). The feed carries a page its events in id order, so
- *  an event the delivery's application appended, whose id is lower than the comment's, reached
- *  the page before it. Once the comment's event has arrived, neither the socket nor the log from
- *  `head`, the events' head read before the delivery, to that event holds a `withheld` event. */
-async function laterEventReaches(
-  carried: readonly CarriedEvent[],
-  issue: string,
-  head: number,
-  withheld: string
-): Promise<void> {
-  const later = await createComment(issue, { body: "Committed after the delivery." });
-  const reached = () =>
-    carried.find((event) => event.type === "comment.created" && event.id === later.id)?.feed;
-  await expect
-    .poll(reached, { message: "the later comment's event on the open page's live socket" })
-    .toBeDefined();
-  const feed = reached() ?? 0;
-  expect(
-    feed,
-    "the later comment's id in the feed, past its head before the delivery"
-  ).toBeGreaterThan(head);
-  expect(
-    carried.map((event) => event.type),
-    "the events the open page's live socket carried"
-  ).not.toContain(withheld);
-  const logged = (
-    await sql(`select type from events where id > ${head} and id <= ${feed} order by id`)
-  ).split("\n");
-  expect(logged, "the events committed from the delivery to the later comment").toContain(
-    "comment.created"
-  );
-  expect(logged, "the events committed from the delivery to the later comment").not.toContain(
-    withheld
-  );
-}
-
-// SLOW(>=2s): warms two PUBLIC sources and an open page, privatizes one through the listener, watches the page until a later event reaches it and reloads it.
-test("signed privatization refuses public previews on both processes, and an open page keeps its drawn one until it reloads", async ({
-  page,
-}) => {
+// SLOW(>=2s): warms two PUBLIC sources and an open page, then privatizes one through the listener.
+test("signed privatization removes public previews on both processes", async ({ page }) => {
   await waitForListener();
   const [changed, untouched] = await seedSources([
     { label: "privatized", visibility: "PUBLIC" },
@@ -1914,70 +1832,18 @@ test("signed privatization refuses public previews on both processes, and an ope
     await expectBoth(page.context(), untouched, version, "lines", "the warm untouched source");
   }
   const href = linkOf(changed);
-  // From the page's first navigation on: the events its live socket carries and the answers it
-  // handled.
-  const carried = liveEvents(page);
-  await watchSnippetAnswers(page.context());
   const open = await drawLinks(page, project, [href]);
-  const figure = open.scope.locator("figure[data-github-snippet]");
-  // Whether the drawn figure leaves the page at any moment, as a page told of the change removes it.
-  await page.evaluate((selector) => {
-    const slot = window as unknown as { __figureLeft?: boolean };
-    slot.__figureLeft = false;
-    new MutationObserver(() => {
-      if (document.querySelector(selector) === null) slot.__figureLeft = true;
-    }).observe(document, { childList: true, subtree: true });
-  }, `[data-turn="comment:${open.comment}"] figure[data-github-snippet]`);
-  // An issue the page does not show, whose comment after the delivery shows the live socket
-  // carried the page every event before it.
-  const elsewhere = await createIssue({ force: true, project, title: "After the privatization" });
   const generation = await githubAuthority({ kind: "generation", repository: changed.repo });
-  const head = Number(await sql("select coalesce(max(id), 0) from events"));
 
   await patchFakeGithubRepo(changed.repo, { visibility: "PRIVATE" });
   const delivery = await deliverAndApply("repository", eventFor(changed));
   expect(await appliedEffects(delivery), "the privatization's committed effects").toBeGreaterThan(
     0
   );
-
-  // F0 appends no github_repository.invalidated (applyGitHubAuthority,
-  // delivery/github_authority.go), the page's only signal to drop a snippet it drew
-  // (web/src/api/event-feed.ts): a later event reaches the open page with none before it, and the
-  // page keeps its figure.
-  await laterEventReaches(carried, elsewhere.key, head, "github_repository.invalidated");
-  await expect(figure).toHaveCount(1);
-  await expect(figure.locator(`figcaption a[href="${href}"]`)).toHaveCount(1);
   expect(
-    await page.evaluate(() => {
-      const slot = window as unknown as { __figureLeft?: boolean };
-      return slot.__figureLeft;
-    }),
-    "the open page's figure left at any moment from the delivery to the later event"
-  ).toBe(false);
-
-  // A reload keeps nothing: the page reads the link again, Dispatch refuses the read (200 with
-  // a null snippet), and the link draws plain. The reloaded page's reads go through the test,
-  // which keeps each answer (`snippetAnswers`); the route is set once the reload has loaded,
-  // while the card is collapsed and has asked for no snippet, so it sees the reloaded page's reads
-  // alone.
-  await page.reload();
-  const answers = await snippetAnswers(page, changed.repo);
-  const reloaded = await expandedComment(page, open.comment);
-  await expect
-    .poll(() => answers.length, "the reloaded page's reads of the link")
-    .toBeGreaterThan(0);
-  await snippetAnswersHandled(page);
-  for (const { body, status } of answers) {
-    expect({ body, status }, "the reloaded page's read of the link").toEqual({
-      body: { snippet: null },
-      status: 200,
-    });
-  }
-  await expect(reloaded.locator("figure[data-github-snippet]")).toHaveCount(0);
-  await expect(reloaded.locator(`a[href="${href}"]`)).toHaveCount(1);
-
-  // A new read through the API is refused the same way by both processes, through each version,
-  // with no repository id and no remaining authority beside it.
+    BigInt(await githubAuthority({ kind: "generation", repository: changed.repo })),
+    "the repository's invalidation generation after the event"
+  ).toBeGreaterThan(BigInt(generation));
   for (const version of versions) {
     await expectBoth(
       page.context(),
@@ -1986,27 +1852,10 @@ test("signed privatization refuses public previews on both processes, and an ope
       "none",
       "the privatized source on both processes"
     );
-    const read = await readSnippet(
-      page.context(),
-      changed.repo,
-      { blob: blobOf(changed.commit, changed.paths[0]), from: 10, to: 12 },
-      { version }
-    );
-    expect(
-      {
-        lines: read.lines,
-        repositoryId: read.repositoryId,
-        status: read.status,
-        validityMs: read.validityMs,
-      },
-      `a read of the privatized source, /api/v${version}`
-    ).toEqual({ lines: null, repositoryId: null, status: 200, validityMs: null });
   }
-  // What refuses them: the delivery moved the repository's durable generation.
-  expect(
-    BigInt(await githubAuthority({ kind: "generation", repository: changed.repo })),
-    "the repository's invalidation generation after the event"
-  ).toBeGreaterThan(BigInt(generation));
+  // The open page hears the invalidation and draws the link plain, with no reload.
+  await expect(open.scope.locator("figure[data-github-snippet]")).toHaveCount(0);
+  await expect(open.scope.locator(`a[href="${href}"]`)).toHaveCount(1);
   const untouchedReads = await previewCounter(untouched.repo);
   for (const version of versions) {
     await expectBoth(
@@ -2113,8 +1962,8 @@ test("a held public read cannot restore invalidated authority", async ({ page })
   }
 });
 
-// SLOW(>=2s): holds a page's read of a PUBLIC source across a publicized delivery, a later event on its live socket, two redraws and a reload, through each API version.
-test("an open page keeps its snippets across a publicized delivery, a held read's lines included, until a reload reads GitHub again", async ({
+// SLOW(>=2s): holds a page's read of a PUBLIC source across a publicized delivery and two redraws, through each API version.
+test("a link mounted after a targeted invalidation reads again and keeps its fresh lines", async ({
   page,
 }) => {
   await waitForListener();
@@ -2122,20 +1971,11 @@ test("an open page keeps its snippets across a publicized delivery, a held read'
     versions.map((version) => ({ label: `remount-v${version}`, visibility: "PUBLIC" as const }))
   );
   await watchSnippetAnswers(page.context());
-  // From the page's first navigation on: the events its live socket carries.
-  const carried = liveEvents(page);
   for (const [index, source] of sources.entries()) {
     const version = versions[index];
     if (version === undefined) throw new Error("one version per source");
-    await test.step(`a read held across a publicized delivery through /api/v${version}`, async () => {
+    await test.step(`a read held across a targeted invalidation through /api/v${version}`, async () => {
       const project = await projectNaming(source.repo, "alice");
-      // An issue the page does not show, whose comment after the delivery shows the live socket
-      // carried the page every event before it.
-      const elsewhere = await createIssue({
-        force: true,
-        project,
-        title: "After the publicized delivery",
-      });
       const warm = linkOf(source);
       const held = `https://github.com/${source.repo}/blob/${source.commit}/${source.paths[0]}#L13-L15`;
       const figureOf = (scope: Locator, href: string) =>
@@ -2145,7 +1985,6 @@ test("an open page keeps its snippets across a publicized delivery, a held read'
       // network, its lines replaced with marked ones, so that the answer is one the page could
       // only have drawn or kept from that read. Every other read reaches Dispatch.
       const marked = ["held 13", "held 14", "held 15"];
-      const markedLine = marked[0] ?? "";
       const fetched = Promise.withResolvers<unknown>();
       const gate = Promise.withResolvers<void>();
       const heldServed = Promise.withResolvers<void>();
@@ -2178,66 +2017,59 @@ test("an open page keeps its snippets across a publicized delivery, a held read'
         asked.filter((query) => new URLSearchParams(query).get("from") === String(from)).length;
       try {
         const drawn = await drawLinks(page, project, [warm, held], 1);
-        expect(await fetched.promise, "the held answer, made before the delivery").toEqual(
+        expect(await fetched.promise, "the held answer, made before the invalidation").toEqual(
           expect.objectContaining({ snippet: expect.objectContaining({ lines: linesOf(13, 15) }) })
         );
+        await page.evaluate((words) => {
+          const slot = window as unknown as { __markedDrawn?: boolean };
+          slot.__markedDrawn = false;
+          new MutationObserver(() => {
+            for (const figure of document.querySelectorAll("figure[data-github-snippet]"))
+              if (figure.textContent?.includes(words)) slot.__markedDrawn = true;
+          }).observe(document, { characterData: true, childList: true, subtree: true });
+        }, marked[0] ?? "");
 
-        // A publicized delivery ends the repository's authority while GitHub still answers PUBLIC.
-        // F0 appends no github_repository.invalidated (applyGitHubAuthority,
-        // delivery/github_authority.go), so a later event reaches the page with none before it,
-        // and the page keeps the warm figure.
+        // A publicized delivery ends the repository's authority while GitHub still answers PUBLIC:
+        // the page hears a targeted invalidation, which withdraws the warm link's figure.
         const generation = await githubAuthority({ kind: "generation", repository: source.repo });
-        const head = Number(await sql("select coalesce(max(id), 0) from events"));
         await deliverAndApply("repository", eventFor(source, "publicized"));
         expect(
           BigInt(await githubAuthority({ kind: "generation", repository: source.repo })),
           "the repository's invalidation generation after the event"
         ).toBeGreaterThan(BigInt(generation));
-        await laterEventReaches(carried, elsewhere.key, head, "github_repository.invalidated");
-        await expect(figureOf(drawn.scope, warm)).toHaveCount(1);
+        await expect(drawn.scope.locator("figure[data-github-snippet]")).toHaveCount(0);
         expect(
           [readsOf(10), readsOf(13)],
-          "reads of the two drawn links after the delivery"
+          "reads of the two drawn links before a new mount"
         ).toEqual([1, 1]);
 
-        // A new mount of the same links reads nothing: the warm link draws what the page kept, and
-        // the held link waits on the read begun before the delivery.
+        // A new mount of the same links, while the read begun before the invalidation is still out,
+        // reads again and draws GitHub's current answer.
         const card = await redrawComment(page, drawn);
+        await expect(figureOf(card, held), "the link mounted after the invalidation").toHaveCount(
+          1
+        );
+        await expect(figureOf(card, held)).toContainText(line13);
         await expect(figureOf(card, warm)).toHaveCount(1);
-        await expect(figureOf(card, held)).toHaveCount(0);
-        expect([readsOf(10), readsOf(13)], "reads once the links mounted again").toEqual([1, 1]);
+        expect([readsOf(10), readsOf(13)], "reads once the links mounted again").toEqual([2, 2]);
 
-        // The held answer arrives and the page draws its lines, which it cannot tell from current
-        // ones; a third mount draws both links from what the page kept, with no read.
+        // The held answer arrives late: it neither clears nor replaces the new mount's lines, and
+        // a third mount draws those lines from what the page kept, with no read.
         gate.resolve();
         await snippetAnswersHandled(page);
-        await expect(figureOf(card, held)).toContainText(markedLine);
+        await expect(figureOf(card, held)).toContainText(line13);
         const again = await redrawComment(page, drawn);
-        await expect(figureOf(again, held)).toContainText(markedLine);
+        await expect(figureOf(again, held)).toContainText(line13);
         await expect(figureOf(again, warm)).toHaveCount(1);
-        expect([readsOf(10), readsOf(13)], "reads after the held answer and a third mount").toEqual(
-          [1, 1]
+        expect([readsOf(10), readsOf(13)], "reads after the late answer and a third mount").toEqual(
+          [2, 2]
         );
-
-        // A reload keeps nothing: both links read again, Dispatch asks GitHub again under the moved
-        // generation, and GitHub's PUBLIC answer draws the current lines.
-        const github = await previewCounter(source.repo);
-        await page.reload();
-        const reloaded = await expandedComment(page, drawn.comment);
-        await expect(figureOf(reloaded, held)).toContainText(line13);
-        await expect(figureOf(reloaded, held)).not.toContainText(markedLine);
-        await expect(figureOf(reloaded, warm)).toHaveCount(1);
-        await snippetAnswersHandled(page);
-        expect([readsOf(10), readsOf(13)], "reads once the page reloaded").toEqual([2, 2]);
-        const rechecks = await github.reads();
         expect(
-          rechecks.length,
-          `GitHub requests of the reloaded page's reads: ${JSON.stringify(rechecks)}`
-        ).toBeGreaterThan(0);
-        expect(
-          rechecks.every((read) => read.token === "installation"),
-          "the rechecks the moved generation causes are GitHub's own visibility"
-        ).toBe(true);
+          await page.evaluate(
+            () => (window as unknown as { __markedDrawn?: boolean }).__markedDrawn
+          ),
+          "a figure of the held answer's lines at any moment"
+        ).toBe(false);
       } finally {
         // The held read is answered before its route goes, so no handler is left mid-answer.
         gate.resolve();

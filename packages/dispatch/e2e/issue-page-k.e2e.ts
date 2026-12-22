@@ -191,10 +191,13 @@ async function expectNothingBeforeTheBlocks(page: Page, path: string): Promise<v
     await expect
       .poll(() => asked, { message: `${path} reads no document's blocks` })
       .toBeGreaterThan(0);
-    // An absence window: a blocks read is out, so the page that sent it has drawn, and a view
-    // that drew before its reads answer would draw its empty line within a frame; 250 ms is
-    // many frames.
-    await page.waitForTimeout(250);
+    // A blocks read is out, so the page that sent it has drawn; the view's own tree reads busy
+    // from the render that draws the view waiting on its reads (`PlanFilterBody`), and a view
+    // that drew before its reads answer draws its empty line and its switch in that render.
+    await expect(
+      planBody(page).locator('[role="tree"]'),
+      "the view draws no tree waiting on its blocks while they are read"
+    ).toHaveAttribute("aria-busy", "true");
     await expect(
       issuePage(page).getByText(EMPTY_STATE_LINES.plan),
       "the view says the issue has no plan tasks before its blocks are read"

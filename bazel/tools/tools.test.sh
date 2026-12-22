@@ -12,18 +12,25 @@
 #   (3.20.2 of 3.20.20, or of 3.20.2-rc.1) does not match. Oh My Pi alone is compared by its
 #   release up to the first `-`, since the fork prints its upstream release (omp/18.18.6 for
 #   18.18.6-sami.<date>);
+# - for watchman, which prints a stamp of the commit it was built from (YYYYMMDD.HHMMSS.N) and not
+#   its release, whose date need not be the release's (v2026.11.30.00 was built from a commit of
+#   2026-11-29): the program is the bytes its row file's digest names, and it prints a stamp of
+#   that shape;
 # - a variable the tool sets names that same runfile (LEGION_TEST_OMP for omp);
 # - for pyyaml: PYTHONPATH names a runfile directory, and python3 imports yaml from it, at the
 #   release its row file names, whether or not the host holds a yaml of its own;
-# - for go: go is the release go.work's go line names, its modules come from the declared tree
-#   (GOPROXY=file://...), every module of the workspace and the nats-server releases
-#   forced-order.sh hooks download from that tree, and a module the tree lacks fails to
+# - for go: go is the release go.work's go line names, each file of the src/ of the SDK it resolves
+#   to, outside a testdata directory, is in the runfiles' copy of that SDK, its modules come from
+#   the declared tree (GOPROXY=file://...), every module of the workspace and the nats-server
+#   releases forced-order.sh hooks download from that tree, and a module the tree lacks fails to
 #   download, so no network source stands behind it; its caches are this test's own;
 # - for gofmt: gofmt is the declared runfile, lists a file it would change and leaves a formatted
 #   one unlisted;
 # - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
 # - for quint: QUINT_HOME holds the evaluator its second row file pins, and a simulation on the
-#   Rust backend runs on it.
+#   Rust backend runs on it;
+# - for tmux: `tmux -V` names a release, and a server it starts holds a detached session whose pane
+#   runs the command it was given.
 # For source_tree and source_tree_git it fails unless LEGION_TEST_CHECKOUT is
 # $TEST_TMPDIR/checkout, a tree of real files holding each file of the runfiles' main tree and no
 # other (so not this package's BUILD.bazel, which the test does not declare), from which
@@ -59,7 +66,7 @@ declared() {
 # whole version. Before it stands no digit or dot; after it, the end, a space, `,`, `)` or a `+` of
 # build metadata (helm's v3.20.2+g8fb76d6): so 3.20.2 matches neither 3.20.20 nor 3.20.2-rc.1.
 # With --commit (jj alone), after it stand a `-` and a commit hash of 40 hex digits, then the end
-# or a space: jj prints 0.46.0-sami.20261209-063922-<commit>.
+# or a space: jj prints the row's version, then `-` and the commit its release was built from.
 prints() {
   local after='($|[[:space:],)+])' wanted out pattern
   if [ "$1" = --commit ]; then
@@ -109,6 +116,10 @@ case $tool in
     names LEGION_TEST_CODEX codex
     prints "$release" codex --version
     ;;
+  gh)
+    names LEGION_TEST_GH gh
+    prints "$release" gh --version
+    ;;
   helm) declared helm >/dev/null && prints "v$release" helm version --short ;;
   jj) declared jj >/dev/null && prints --commit "$release" jj --version ;;
   jq) declared jq >/dev/null && prints "$release" jq --version ;;
@@ -152,12 +163,41 @@ case $tool in
     ;;
   shellcheck) declared shellcheck >/dev/null && prints "$release" shellcheck --version ;;
   squawk) declared squawk >/dev/null && prints "$release" squawk --version ;;
+  tmux)
+    names LEGION_TEST_TMUX tmux
+    out=$(tmux -V 2>&1) || fail "tmux -V failed: $out"
+    [[ $out =~ ^tmux\ [0-9]+\.[0-9]+ ]] || fail "tmux -V printed '$out', which names no release"
+    echo "tools.test.sh $tool: tmux -V printed: $out"
+    # A socket path holds at most 107 bytes, which $TEST_TMPDIR can pass: the server's goes under
+    # the sandbox's own /tmp.
+    sockets=$(mktemp -d /tmp/tool-tmux.XXXXXX)
+    trap 'tmux -S "$sockets/s" kill-server 2>/dev/null; rm -rf -- "$sockets"' EXIT
+    tmux -u -S "$sockets/s" -f /dev/null new-session -d -s control 'sleep 30' || fail "tmux could not start a detached session"
+    # The pane's shell execs the command, so for a moment the pane may still name the shell.
+    for _ in $(seq 50); do
+      panes=$(tmux -S "$sockets/s" list-panes -a -F '#{session_name} #{pane_current_command}') || fail "tmux list-panes failed"
+      [ "$panes" = "control sleep" ] && break
+      sleep 0.1
+    done
+    [ "$panes" = "control sleep" ] || fail "the server's panes are '$panes', not the one session running sleep"
+    echo "tools.test.sh $tool: a detached session runs its command: $panes"
+    ;;
   uv)
     names LEGION_TEST_UV uv
     prints "$release" uv --version
     ;;
+  watchman)
+    found=$(declared watchman) || exit 1
+    read -r _ _ pinned <"$runfiles/$2" || fail "cannot read the row file $2"
+    got=$(sha256sum "$found") || fail "cannot read $found"
+    got=${got%% *}
+    [ "$got" = "$pinned" ] || fail "$found has sha256 $got, and its row pins $pinned"
+    out=$(watchman --version 2>&1) || fail "watchman --version exited $?: $out"
+    [[ $out =~ ^[0-9]{8}\.[0-9]{6}\.[0-9]+$ ]] || fail "watchman --version printed '$out', which is no YYYYMMDD.HHMMSS.N stamp"
+    echo "tools.test.sh $tool: $found is the sha256 its row pins, $got, and watchman --version printed: $out"
+    ;;
   nats_servers)
-    for variable in TESTNATS_SERVER_2_10_29 TESTNATS_SERVER_2_15_1 TESTNATS_SERVER_2_15_3; do
+    for variable in TESTNATS_SERVER_2_10_29 TESTNATS_SERVER_2_15_4; do
       server=${!variable:-}
       case $server in "$runfiles"/*) ;; *) fail "$variable is '$server', which is no runfile" ;; esac
       wanted=${variable#TESTNATS_SERVER_}
@@ -197,9 +237,24 @@ case $tool in
     echo "tools.test.sh $tool: the tree holds the $(printf '%s\n' "$want" | wc -l) declared files as real files, and checkout.sh runs there"
     ;;
   go)
-    declared go >/dev/null
+    go_link=$(declared go) || exit 1
     pinned=$(sed -n 's/^go //p' go.work)
     prints "go$pinned" go version
+    # go reads the standard library from GOROOT, the SDK's own directory (with-tools.sh), and opens
+    # every .go file of a package it loads, its _test.go files among them.
+    sdk=$(realpath "$go_link")
+    sdk=${sdk%/*/*}
+    copy=${go_link%/*/*}
+    files=0 missing=0 first=
+    while IFS= read -r file; do
+      files=$((files + 1))
+      [ -e "$copy/$file" ] && continue
+      missing=$((missing + 1))
+      first=${first:-$sdk/$file}
+    done < <(cd "$sdk" && find src -type f -not -path '*/testdata/*' | LC_ALL=C sort)
+    [ "$files" -gt 0 ] || fail "the SDK $sdk holds no file under src/ outside testdata"
+    [ "$missing" -eq 0 ] || fail "$missing of the $files files of $sdk/src outside testdata are not in the runfiles' copy $copy, the first $first"
+    echo "tools.test.sh $tool: each of the $files files of $sdk/src outside testdata is in the runfiles' copy $copy"
     [ "$(go env GOPROXY)" = "file://${LEGION_GO_PROXY:-}" ] || fail "go env GOPROXY is $(go env GOPROXY), not the declared tree file://${LEGION_GO_PROXY:-}"
     case $LEGION_GO_PROXY in "$runfiles"/*) ;; *) fail "LEGION_GO_PROXY is $LEGION_GO_PROXY, which is no runfile" ;; esac
     for variable in GOMODCACHE GOCACHE GOPATH; do
@@ -210,9 +265,9 @@ case $tool in
     # Every module of the workspace, and of one module built alone, comes from the tree.
     go mod download || fail "go mod download of the workspace failed against the declared tree"
     (cd packages/envoy && GOWORK=off go mod download) || fail "go mod download of packages/envoy alone failed against the declared tree"
-    # The releases forced-order.sh builds a hooked copy of, downloaded as it downloads them: from
-    # a directory with no go.mod, with no workspace.
-    for release in v2.15.3 v2.10.29; do
+    # The release forced-order.sh builds a hooked copy of that no module links, downloaded as it
+    # downloads it: from a directory with no go.mod, with no workspace.
+    for release in v2.10.29; do
       (cd "$TEST_TMPDIR" && GOWORK=off go mod download "github.com/nats-io/nats-server/v2@$release") ||
         fail "nats-server $release did not download from the declared tree"
     done

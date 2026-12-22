@@ -15,7 +15,8 @@
 //                                          IMPLEMENTER (never the run's), gives that session the
 //                                          issue's implementer role as the Legion daemon publishes
 //                                          it, records its passing result on check k1 at <commit>,
-//                                          and writes {issue, implement: {id, version}} to <file>
+//                                          and writes {issue, implement: {id, version, session,
+//                                          report}} to <file>
 //   seed.ts tester-role <file> <session>   gives <session>, the run's own, the tester role of the
 //                                          issue <file> names, as the Legion daemon publishes it
 //                                          once the tester's claim registers
@@ -153,7 +154,14 @@ export const SEED_ASKER = { kind: "session", id: "spec-source-agent" } as const;
  * and once `implement-handoff` recorded it, the implementer's record. */
 const TesterFixture = z.object({
   issue: z.string(),
-  implement: z.object({ id: z.string(), version: z.number().int() }).optional(),
+  implement: z
+    .object({
+      id: z.string(),
+      version: z.number().int(),
+      session: z.string(),
+      report: z.string(),
+    })
+    .optional(),
 });
 
 /** How long spec-rewrite waits for Dispatch's settlement to open the old spec's ask blocks as asks
@@ -658,7 +666,7 @@ export async function testerProofIssue(file: string): Promise<void> {
 }
 
 /** `implement-handoff <file> <body file> <commit>`: the implementer's handoff on the run's issue,
- * as `dispatch handoff-write` records it under the implementer's session, and its passing result
+ * as the daemon records the implementer's report under its session, and its passing result
  * against the issue's check `k1` at `<commit>`, as `dispatch result` records it. Dispatch stores, as
  * a result's role, the role its recording session holds on the issue, as the Legion daemon
  * published it, so the implementer's session is given the implementer role first, as the daemon
@@ -688,7 +696,14 @@ export async function implementHandoff(
   });
   const fixture: z.infer<typeof TesterFixture> = {
     issue,
-    implement: { id: recorded.id, version: recorded.version },
+    // The task the daemon writes names the record, the session it was written for and the report
+    // it holds (the handoff line's {session} and {report}).
+    implement: {
+      id: recorded.id,
+      version: recorded.version,
+      session: IMPLEMENTER.id,
+      report: JSON.stringify(body),
+    },
   };
   writeFileSync(file, `${JSON.stringify(fixture)}\n`);
   console.log(`seeded ${issue}'s implement handoff, version ${recorded.version} (${recorded.id})`);
@@ -698,10 +713,9 @@ export async function implementHandoff(
  * run's issue, as the Legion daemon publishes it once the tester's claim registers. The daemon
  * sends the issue's whole set, which holds the tester alone: the implementer's claim retired when
  * the issue left its phase. Dispatch stores, as a result's role, the role its recording session
- * holds on the issue, and score.ts's testerProof reads the tester's line in the PR body by that
- * role (`recorded by tester`). rig.sh's run_tester_proof runs it once the session's claim
- * registration names it, and no other run does: the call replaces the issue's whole holder set,
- * and testerProof is the one score that reads the role. */
+ * holds on the issue, so the tester's result is stored under the tester role as a launched
+ * tester's is. rig.sh's run_tester_proof runs it once the session's claim registration names it,
+ * and no other run does: the call replaces the issue's whole holder set. */
 export async function testerRole(file: string, tester: string): Promise<void> {
   const { issue } = TesterFixture.parse(JSON.parse(readFileSync(file, "utf8")));
   await putIssueRoleHolders(issue, [{ role: "tester", session: tester }]);

@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "poolguard",
+    srcs = ["poolguard.go"],
+    importpath = "github.com/sjawhar/envoy/poolguard",
+    visibility = ["//visibility:public"],
+    deps = ["@org_golang_x_sync//errgroup"],
+)
+
+go_test(
+    name = "poolguard_test",
+    srcs = ["poolguard_test.go"],
+    embed = [":poolguard"],
+)

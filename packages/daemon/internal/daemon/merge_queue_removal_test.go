@@ -109,15 +109,8 @@ const dequeueRetry = 20 * time.Millisecond
 // runtime over a Kubernetes stand-in and a real listener, and the rows under test read only the
 // claim's state.
 //
-// The reads of GitHub are counted from the moment the event is published. The daemon's start
-// reads an open pull request only where its record owes the start a read (readIssuesAtStart,
-// startReadOwed), and the boot waits for the boot_read_summary line it logs once its reads end, so
-// no read of the start lands inside a case. The per-issue read asks again only after a recorded
-// handoff, and the merge-state ladder only after an opened, synchronize, push, check, review or
-// base-push fact, a start read GitHub answered `unknown`, or a second read of a conflicting head
-// that read no answer, and no case records or applies any of them: GitHub answers no read
-// `unknown` and no head conflicting. Each case then holds the count to the read executor's own
-// lines (one per read), so a read anything else made would fail it.
+// Count GitHub reads after the start reports boot_read_summary, so reads from the start do not
+// count toward a case. The stand-in answers no read `unknown` and no head conflicting.
 //
 // Each case has an issue of its own, and each issue but the tenth's and the twelfth's is its own
 // tree root, so the twenty share one daemon:

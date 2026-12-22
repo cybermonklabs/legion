@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // compactionSweepLease names the lease a sweep pass runs under, and compactionSweepPeriod the
@@ -26,9 +26,9 @@ const (
 	compactionSweepPeriod = time.Hour
 )
 
-// RunCompactionSweep is RunCompactionSweepEvery at compactionSweepPeriod, the hour: production's
-// sweep. A caller that hands a period of its own, an end-to-end test's, calls
-// RunCompactionSweepEvery.
+// RunCompactionSweep runs RunCompactionSweepEvery at compactionSweepPeriod even without NATS.
+// Its startup tick and later periods use compactionSweepLease to cover work dropped by a
+// process-local compaction queue. Tests can pass a different period to RunCompactionSweepEvery.
 func (s *Service) RunCompactionSweep(ctx context.Context, leases duty.Leases) {
 	s.RunCompactionSweepEvery(ctx, compactionSweepPeriod, leases)
 }
@@ -45,7 +45,7 @@ func (s *Service) RunCompactionSweep(ctx context.Context, leases duty.Leases) {
 // a write deleted out of doc_updates and its backups, and it needs nothing but the database.
 // leases is required, as it is of every leased loop.
 func (s *Service) RunCompactionSweepEvery(ctx context.Context, period time.Duration, leases duty.Leases) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	duty.RunLeasedTo(ctx, s.logger, leases, compactionSweepLease, period, duty.TickAtStart, s.compactionSweepPass)
 }
 
@@ -53,8 +53,8 @@ func (s *Service) RunCompactionSweepEvery(ctx context.Context, period time.Durat
 // one's compaction as the queue's check does (tryCompaction): compacted when due, under the tail
 // rule and without waiting for its lock, one at a time on the compaction pool. The list is read
 // whole before the first compaction, so no cursor holds a connection while one runs. A listed
-// document with no row after its first - one a prune or an artifact's deletion left, or one another
-// process compacted - is taken off the list (forgetCompactionCandidate). A try that should be made
+// document with no row after its first - one a prune left, or one another process compacted - is
+// taken off the list (forgetCompactionCandidate). A try that should be made
 // again later - a compaction that found the room's lock held or another writer changing its rows
 // (compactBusy, compactDropped), or a check or compaction that failed - is handed to this service's
 // compaction queue rather than retried here: the queue retries it with backoff, and the pass goes

@@ -1753,47 +1753,7 @@ test("a `!` command with a picture put before it shows the picture, then the lin
   ])
 })
 
-// A person's `/` message from Dispatch runs as `$.command.run`, and the row Claude Code writes
-// of it echoes the command it ran rather than the one they sent: `/cost` ran as `/usage`, and
-// `/model anthropic/haiku` as `/model haiku`, both measured live on 2.1.310 (INFRA-1026).
-// Drawn, that row is a second message the person never wrote, beside Dispatch's stored copy of
-// the one they did send, which is what the Agents page shows next to this stream. The rows of a
-// run arrive after the call that asked for it has answered
-// (`/legion/scratch/tmp/infra-1026-spike/logs/mod2.jsonl:35-42`: the result at t=…345207, the
-// echo at …345297), so the run claims the first echo row inside a second of its own answer,
-// rather than one by the command it names.
-test("the echo of a command this session ran shows nothing, and one typed at the terminal shows", async () => {
-  const ran = Promise.withResolvers<ModCallResults["command.run"]>()
-  const session = modSession({
-    commandOutputMs: 500,
-    link: {
-      connected: () => true,
-      request: <N extends ModCallName>(call: N): Promise<ModCallResults[N]> =>
-        call === "command.run"
-          ? (ran.promise as unknown as Promise<ModCallResults[N]>)
-          : Promise.reject(new Error(`no answer for ${call}`)),
-    },
-    warn: () => undefined,
-  })
-  const live = harness({ runsCommandRow: (row) => session.runsCommandRow(row) })
-  const feed = (event: ModEvent): void => {
-    session.observe(event)
-    live.feed(event)
-  }
-
-  const printed = session.runCommand("cost", "")
-  ran.resolve({ text: "Total cost:            $0.0993" })
-  expect(await printed).toBe("Total cost:            $0.0993")
-
-  feed(commandEcho("usage", "", "row-usage", { kind: "engine" }))
-  feed(commandEcho("config", "", "row-config"))
-
-  expect(messages(live.replay()).map((message) => [message.role, textOf(message)])).toEqual([
-    ["user", "/config"],
-  ])
-})
-
-// The rule before this one told a person's own terminal command from the echo of a run this
+// A former rule told a person's own terminal command from the echo of a run this
 // session asked for by `origin.kind`, taking `unclassified` for the person's. Driven on a real
 // Claude Code 2.1.310 terminal session, that value never appears: a `/config` the person typed
 // while a Dispatch `/cost` was outstanding carried `{"kind":"engine"}`, the same as the `/usage`
@@ -2376,6 +2336,122 @@ test("a peer session's delivery keeps its words and has its own source", () => {
   ])
 })
 
+/** A task notification as Claude Code's builder writes one, with `inside` before its close tag
+ *  and `after` after it. */
+function notificationText(inside: string, after = ""): string {
+  return [
+    "<task-notification>",
+    "<task-id>sample-task</task-id>",
+    "<output-file>/private/task-output-path</output-file>",
+    "<status>completed</status>",
+    `${inside}</task-notification>${after}`,
+  ].join("\n")
+}
+
+/** A task notification Claude Code delivers mid-turn as a queued command, by the delivery door. */
+function queuedNotification(
+  text: string,
+  overrides: Partial<Extract<ModEvent, { kind: "append" }>> = {},
+) {
+  return appendRow("delivery", [{ text, type: "text" }], {
+    message: { content: [{ text, type: "text" }], name: "queued_command", type: "attachment" },
+    uuid: "row-queued",
+    ...overrides,
+  })
+}
+
+function shownParts(live: Harness): unknown[] {
+  return messages(live.replay()).map((message) => [message.id, message.role, ...message.parts])
+}
+
+test("a queued task notification shows its summary alone, under Claude Code's task notification", () => {
+  const live = harness()
+  live.feed(queuedNotification(notificationText("<summary>The job finished.</summary>\n")))
+  expect(shownParts(live)).toEqual([
+    [
+      "e:row-queued",
+      "user",
+      { text: "Claude Code task notification:", type: "text" },
+      { text: "The job finished.", type: "text" },
+    ],
+  ])
+  expect(JSON.stringify(live.published)).not.toContain("task-output-path")
+})
+
+test("a task notification with no summary shows its source alone", () => {
+  const live = harness()
+  live.feed(queuedNotification(notificationText("")))
+  expect(shownParts(live)).toEqual([
+    ["e:row-queued", "user", { text: "Claude Code task notification:", type: "text" }],
+  ])
+  expect(JSON.stringify(live.published)).not.toContain("task-output-path")
+})
+
+test("words after a task notification's close tag never become its summary", () => {
+  const live = harness()
+  live.feed(
+    queuedNotification(
+      notificationText("", "\nLast output:\n<summary>Words the shell printed.</summary>"),
+    ),
+  )
+  expect(shownParts(live)).toEqual([
+    ["e:row-queued", "user", { text: "Claude Code task notification:", type: "text" }],
+  ])
+  expect(JSON.stringify(live.published)).not.toContain("Words the shell printed")
+})
+
+test("a named sender that quotes a whole task notification keeps its row and its words", () => {
+  const live = harness()
+  const text = `Here is what my shell said:\n${notificationText("<summary>Build passed.</summary>\n")}`
+  live.feed(queuedNotification(text, { origin: { kind: "peer" }, uuid: "row-peer-quote" }))
+  expect(shownParts(live)).toEqual([
+    [
+      "e:row-peer-quote",
+      "user",
+      { text: "Claude Code peer session:", type: "text" },
+      { text, type: "text" },
+    ],
+  ])
+})
+
+test("a person's delivery that quotes a task notification stays the person's row", () => {
+  const live = harness()
+  const text = notificationText("<summary>I pasted this.</summary>\n")
+  live.feed(queuedNotification(text, { origin: { kind: "composer" }, uuid: "row-person-quote" }))
+  expect(shownParts(live)).toEqual([["u:row-person-quote", "user", { text, type: "text" }]])
+})
+
+test("a delivery a Dispatch message names keeps its words, task notification or not", () => {
+  const live = harness({
+    tagFor: (row) => (row === "row-tagged" ? "dispatch-message-1" : undefined),
+  })
+  const text = notificationText("<summary>Sent through Dispatch.</summary>\n")
+  live.feed(queuedNotification(text, { uuid: "row-tagged" }))
+  const [shown] = messages(live.replay())
+  expect(shown === undefined ? "" : textOf(shown)).toContain("Sent through Dispatch.")
+  expect(shown === undefined ? "" : textOf(shown)).toContain("<task-notification>")
+})
+
+test("an engine attachment goes out with its sender and without the mod's words", () => {
+  const live = harness()
+  const words = "Raw attachment words the transcript keeps private."
+  live.feed(
+    appendRow("delivery", [{ text: words, type: "text" }], {
+      message: {
+        content: [{ text: words, type: "text" }],
+        name: "mcp_resource",
+        type: "attachment",
+      },
+      origin: { kind: "engine" },
+      uuid: "row-attachment",
+    }),
+  )
+  expect(shownParts(live)).toEqual([
+    ["e:row-attachment", "user", { text: "Claude Code:", type: "text" }],
+  ])
+  expect(JSON.stringify(live.published)).not.toContain(words)
+})
+
 test("a row with nothing to show records nothing, and the rows around it still publish", () => {
   const live = harness()
   live.feed(
@@ -2421,7 +2497,7 @@ test("a row with nothing to show records nothing, and the rows around it still p
   ])
 })
 
-test("Claude tool messages and engine deliveries show their words and sources before the response", () => {
+test("Claude tool messages show their words, and an engine delivery its source alone, before the response", () => {
   const live = harness()
   const toolContext = [
     { text: "Sample tool context", type: "text" },
@@ -2453,10 +2529,7 @@ test("Claude tool messages and engine deliveries show their words and sources be
       { text: "Claude Code tool SampleTool:", type: "text" },
       { text: "Sample tool context\n[image]", type: "text" },
     ],
-    [
-      { text: "Claude Code:", type: "text" },
-      { text: "Sample runtime delivery", type: "text" },
-    ],
+    [{ text: "Claude Code:", type: "text" }],
     [{ text: "I saw the contexts.", type: "text" }],
   ])
   const wire = JSON.stringify(live.published)
@@ -2733,38 +2806,6 @@ test("the commands frame maps each source, drops an untypable name and marks not
     "extension",
   )
   expect(listed).toHaveLength(recorded.answers["command.list"].length + 2)
-})
-
-test("a conversation past the history limit keeps the newest messages", () => {
-  const live = harness()
-  const over = AGENT_STREAM_LIMITS.historyMessages + 20
-  for (let index = 0; index < over; index += 1) {
-    live.feed(step({ done: true, index, parts: [{ text: `step ${index}`, type: "text" }] }))
-    live.tick(1)
-  }
-
-  const kept = messages(live.replay())
-  expect(kept).toHaveLength(AGENT_STREAM_LIMITS.historyMessages)
-  expect(textOf(kept[0] as AgentStreamMessage)).toBe(
-    `step ${over - AGENT_STREAM_LIMITS.historyMessages}`,
-  )
-  expect(textOf(kept[kept.length - 1] as AgentStreamMessage)).toBe(`step ${over - 1}`)
-})
-
-test("a conversation past the byte budget answers inside it, newest first", () => {
-  const live = harness()
-  const wide = "x".repeat(AGENT_STREAM_LIMITS.partChars)
-  for (let index = 0; index < 60; index += 1) {
-    live.feed(step({ done: true, index, parts: [{ text: `${index}:${wide}`, type: "text" }] }))
-    live.tick(1)
-  }
-
-  const replay = live.replay()
-  const bytes = new TextEncoder().encode(JSON.stringify(replay.frames)).length
-  expect(bytes).toBeLessThanOrEqual(AGENT_STREAM_LIMITS.historyBytes)
-  const kept = messages(replay)
-  expect(kept.length).toBeLessThan(60)
-  expect(textOf(kept[kept.length - 1] as AgentStreamMessage).startsWith("59:")).toBe(true)
 })
 
 test("a reset forgets the conversation and the level the session was running at", () => {

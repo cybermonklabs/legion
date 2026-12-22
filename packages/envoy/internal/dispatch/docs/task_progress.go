@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // TaskProgressRule names the rule this build reads a document's task items by (pmdoc.CountTasks,
@@ -237,7 +238,7 @@ var taskProgressPassBackoff = retry.Backoff{Base: taskProgressPassRetryFirst, Ca
 // failed batch is, and stays drift for a later pass. It reports whether it gave up with drift
 // left; a pass ctx ended reports none.
 func (s *Service) ReconcileTaskProgress(ctx context.Context) (driftLeft bool) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	counted, retries := 0, 0
 	after, page := "", taskProgressBatch
 	// remaining is what the latest publish found: drift past the issues it wrote, in all of issues.
@@ -421,13 +422,11 @@ const taskProgressRemaining = `select exists(select 1 from issues i where ` + Ta
 
 // publishTaskProgress is a batch's publish, in a transaction of its own: it tries the owner lock of
 // each counted issue without waiting (store.TryLockOwners, the advisory form of `for no key update
-// skip locked`, which beside an earlier build in the fleet tries the owners' rows that way too), so
-// an issue another writer holds is left drift for the next pass; then writes the counts and stamps
-// of the issues it took in one statement (taskProgressPublish), which leaves out an issue whose
-// version moved, or whose count another writer recorded, after the snapshot; then reads whether
-// drift remains anywhere (taskProgressRemaining); and commits. After its begin it runs those four
-// statements, and one more where TryLockOwners takes owner rows beside an earlier build. It
-// answers the keys it wrote.
+// skip locked`), so an issue another writer holds is left drift for the next pass; then writes the
+// counts and stamps of the issues it took in one statement (taskProgressPublish), which leaves out
+// an issue whose version moved, or whose count another writer recorded, after the snapshot; then
+// reads whether drift remains anywhere (taskProgressRemaining); and commits. After its begin it
+// runs those four statements. It answers the keys it wrote.
 func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgressIssue) (written []string, remaining bool, err error) {
 	err = s.runTaskProgressTransaction(ctx, "publish", len(counted), func(ctx context.Context, tx pgx.Tx) error {
 		owners := make([]store.Owner, len(counted))

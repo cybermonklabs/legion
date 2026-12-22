@@ -191,7 +191,7 @@ func TestAKnownSessionWatcherOutlivesTheServeWaitThatBoundItsCreate(t *testing.T
 		t.Fatalf("the watch's first delivery is %s, want the end of an empty first read", first.Key())
 	}
 	r.clock.Advance(rowServeWait + time.Minute)
-	if err := r.known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.outlived"}}); err != nil {
+	if err := r.known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.outlived"}}, nil); err != nil {
 		t.Fatalf("record the session: %v", err)
 	}
 	entry := testwait.Receive(t, "the watcher's delivery of the record written after the serve wait passed", watcher.Updates())

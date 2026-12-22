@@ -105,6 +105,7 @@ step_test(
         "//packages/envoy:tree",
     ],
     deadline = 900,
+    env = {"BUILDX_METADATA_PROVENANCE": "disabled"},
     env_inherit = [
         "ENVOY_SMOKE_HELD_PORT_IMAGE",
         "ENVOY_SMOKE_IMAGE",
@@ -116,4 +117,12 @@ step_test(
         "x86_64",
     ],
     visibility = ["//packages/envoy/infra/host:__pkg__"],
+)
+
+# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
+# that check's package mode and its tests (//.github/scripts, families/images.bzl).
+# keep
+exports_files(
+    ["Dockerfile"],
+    visibility = ["//.github/scripts:__pkg__"],
 )
