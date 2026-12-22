@@ -41,6 +41,8 @@ func Step(s State, e Event) (State, []Effect) {
 		}
 	case EventSignOff:
 		return signOff(s, e.At, e.SignOffTask)
+	case EventEntryApplied:
+		return entryApplied(s, e.At, e.Entry)
 	}
 	return s, nil
 }

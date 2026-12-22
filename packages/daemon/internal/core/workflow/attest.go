@@ -497,14 +497,30 @@ func putTold(told []Told, m Told) []Told {
 // the role it asks while the issue stands at at (record.OwedMergeForward): the merger's in merging
 // alone, and one made at the implementation step only while its worker is the role it asked.
 func owedMergeForward(s State, pr PullRequest, at Phase) bool {
+	if !openMergeForward(pr) {
+		return false
+	}
 	mf := pr.MergeForward
+	var worker string
+	if mf.Own && mf.Phase == at && mf.asked() != Merger && !mf.Withdrawn {
+		worker = workerAt(s.Tasks, pr.Task, at)
+	}
+	return mergeForwardOwedAt(mf, at, worker)
+}
+
+func openMergeForward(pr PullRequest) bool {
+	mf := pr.MergeForward
+	return pr.State == PullRequestOpen && mf.Head != "" && mf.Head == pr.Head && mf.Landed == ""
+}
+
+func mergeForwardOwedAt(mf MergeForward, at Phase, worker string) bool {
 	switch {
-	case pr.State != PullRequestOpen || mf.Head == "" || mf.Head != pr.Head || mf.Landed != "" || mf.Withdrawn:
+	case mf.Withdrawn:
 		return false
 	case mf.asked() == Merger:
 		return at == Merging
 	case mf.Own:
-		return at == mf.Phase && workerAt(s.Tasks, pr.Task, at) == mf.asked()
+		return at == mf.Phase && worker == mf.asked()
 	}
 	return true
 }
