@@ -308,6 +308,85 @@ test("guidance requires the selected owner's raw transcript and deployment guida
   );
 });
 
+function singleNodeGuidance(files: Files) {
+  files["manifest.json"] = {
+    ...(files["manifest.json"] as Record<string, unknown>),
+    target: { mode: "single-node", project: "FIXTURE", repo },
+  };
+  files["snapshots/submitted/issue.json"] = { key: issue, status: "in_progress", parent: null };
+  return files;
+}
+
+test("single-node guidance counts owner actions only after the daemon's catch-up", async () => {
+  const files = singleNodeGuidance(guidance());
+  const session = ownerSession();
+  const card = {
+    type: "custom_message",
+    customType: "envoy-message",
+    content: [
+      "envoy:",
+      "  from: agent",
+      `  summary: catch-up on ${issue}`,
+      "  message:",
+      "    kind: catch-up",
+      "    role: architect",
+    ].join("\n"),
+  };
+  await refuses("guidance-guided", files, /no daemon catch-up/i);
+  files[ownerTranscript] = { ...session, entries: [...session.entries, card, assistant("Ready.")] };
+  await refuses("guidance-guided", files, /no earlier-plan read/i);
+  files[ownerTranscript] = { ...session, entries: [card, ...session.entries] };
+  await accepts("guidance-guided", files);
+});
+
+test("single-node attestation refuses a consumer that started before the independent pass", async () => {
+  const caseName = "guidance-attestation";
+  const files = singleNodeGuidance(
+    guidance(
+      "attestation",
+      { producer: "inventory", consumer: "publish", attestRoles: ["reviewer"] },
+      [reviewTask, { id: "publish", steps: "implementer reviewer", needs: "inventory" }]
+    )
+  );
+  const session = ownerSession();
+  files[ownerTranscript] = {
+    ...session,
+    entries: [
+      {
+        type: "custom_message",
+        customType: "envoy-message",
+        content: `envoy:\n  from: agent\n  summary: catch-up on ${issue}\n  message:\n    kind: catch-up\n    role: architect`,
+      },
+      ...session.entries,
+    ],
+  };
+  const at = Date.now();
+  const step = (role: string, position: number, start: number, end: number) => ({
+    role,
+    step: position,
+    kind: "step",
+    session: `${role}-session`,
+    result: "passed",
+    started_at: new Date(at + start).toISOString(),
+    ended_at: new Date(at + end).toISOString(),
+  });
+  const producer = {
+    task: "inventory",
+    document: selected,
+    steps: [step("implementer", 1, 0, 100), step("reviewer", 2, 200, 300)],
+  };
+  const consumer = {
+    task: "publish",
+    document: selected,
+    needs: ["inventory"],
+    steps: [step("implementer", 1, 250, 500)],
+  };
+  files[stepsPath] = { issue, tasks: [producer, consumer] };
+  await refuses(caseName, files, /consumer did not start after/i);
+  consumer.steps = [step("implementer", 1, 400, 500)];
+  await accepts(caseName, files);
+});
+
 test.each([
   {
     condition: "unguided",

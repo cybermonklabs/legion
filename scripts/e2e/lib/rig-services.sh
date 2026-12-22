@@ -85,6 +85,7 @@ start_scratch_dispatch() {
 # at a time and the wake pacing off. A caller adds its own keys (its worker backends, its
 # github_apps block) and scratch_pane_env after it.
 scratch_legion_config() {
+  local project_settings=${1-'{}'}
   cat <<EOF
 project: $project
 port: $port_daemon
@@ -104,7 +105,7 @@ dispatch_token_file: $work/dispatch-token
 # The project's repository is no key of legion.yaml: the caller sets it as the project's default
 # repository in Dispatch, and the daemon takes each issue's repository from Dispatch.
 projects:
-  $project: {}
+  $project: $project_settings
 gates:
   design: off
 admission_cap: 1

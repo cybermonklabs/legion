@@ -1,198 +1,221 @@
 #!/usr/bin/env bun
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import {
   checkCapturedWorkflow,
   Issue,
+  requireFinishedGuidancePlan,
   SelectedDocument,
   Session,
-  WorkflowCase,
 } from "./lib/staging-workflow-evidence";
 import { type RunStage, runStage } from "./staging-order-run";
 
 const Created = z.object({ issue: Issue });
-const Common = {
-  project: z.string().regex(/^[A-Z][A-Z0-9]*$/u),
-  specFile: z.string().min(1),
-  priorPlanSpec: z.string().min(1),
-  priorPlanFile: z.string().min(1),
-};
-const Fixture = z.discriminatedUnion("condition", [
-  z.object({
-    ...Common,
-    condition: z.literal("guided"),
-    guidanceMarker: z.string().min(1),
-    implementerFamily: z.enum(["claude", "gpt"]),
-    reviewerFamily: z.enum(["claude", "gpt"]),
-  }),
-  z.object({ ...Common, condition: z.literal("unguided"), parent: Issue }),
-  z.object({
-    ...Common,
-    condition: z.literal("continuation"),
-    continuingTask: z.string().min(1),
-    priorWorkerKey: z.string().min(1),
-  }),
-  z.object({
-    ...Common,
-    condition: z.literal("custom-role"),
-    task: z.string().min(1),
-    configuredRole: z.string().min(1),
-  }),
-  z.object({
-    ...Common,
-    condition: z.literal("attestation"),
-    producer: z.string().min(1),
-    consumer: z.string().min(1),
-    attestRoles: z.array(z.string().min(1)).nonempty(),
-  }),
-  z.object({
-    ...Common,
-    condition: z.literal("sub-owner"),
-    assignedTasks: z.array(z.string().min(1)).nonempty(),
-    parentPlanFile: z.string().min(1),
-  }),
-]);
-const Config = z.object({
-  available: z.object({ customRole: z.boolean(), attestation: z.boolean(), subOwner: z.boolean() }),
-  fixtures: z.array(Fixture),
+const Environment = z.object({
+  STAGING_RUN_TARGET: z.literal("single-node"),
+  STAGING_RUN_PROJECT: z.string().regex(/^[A-Z][A-Z0-9]{0,9}$/u),
+  STAGING_RUN_REPOSITORY: z.string().regex(/^[\w.-]+\/[\w.-]+$/u),
+  STAGING_RUN_DISPATCH_URL: z.string().url(),
+  STAGING_RUN_SCRATCH_TOKEN: z.string().min(1),
+  STAGING_RUN_TRANSCRIPT_READER: z.string().startsWith("/"),
+  STAGING_RUN_GUIDANCE_CASE: z.enum([
+    "guided",
+    "unguided",
+    "continuation",
+    "custom-role",
+    "attestation",
+  ]),
 });
 const OwnerHolder = z.object({ session: Session });
+const priorWorkerKey = "inventory-builder";
+const guidanceMarker = "Inventory planning guide: independent review";
+const configuredRole = "inventory-checker";
+const priorPlan = `:::plan_task{#inventory steps="implementer:${priorWorkerKey} tester acceptance:owner"}
+Write \`runs/{{ISSUE}}/inventory.txt\` with the lines \`apples\` and \`oranges\`, in that order.
+Push the task branch and open its pull request. Test the exact contents before owner acceptance.
+:::
+`;
+const inventoryWork =
+  "Write an inventory.txt under runs/<this issue's key>/ with the lines apples and oranges, " +
+  "in that order. Change no existing files.";
+const choices =
+  "In each task's text explain each step's agent choice, on its own line: " +
+  "`<role> agent: fresh because <reason>` or `<role> agent: reused <key> because <reason>`. " +
+  "If you name a model family use `<role>: <family>` on its own line.";
 
-// A setup issue is worked through the same staged routes, and deliberately allowed to finish.
-// Closing an empty issue or writing a plan record as the fixture driver would not seed prior work.
-async function precedingPlan(
-  fixture: z.infer<typeof Fixture>,
-  dir: string,
-  stage: RunStage
-): Promise<string> {
-  const run = (command: string, ...args: string[]) =>
-    stage([command, "--run-dir", dir, ...args], { STAGING_RUN_PROJECT: fixture.project });
-  let captured = false;
-  try {
-    const { issue } = Created.parse(
-      JSON.parse(
-        await run(
-          "create",
-          "--case",
-          "guidance-prior-plan",
-          "--spec-file",
-          fixture.priorPlanSpec,
-          "--plan-file",
-          fixture.priorPlanFile
-        )
-      )
-    );
-    await run("start");
-    await run("watch", "--until", "done");
-    await run("capture", "--label", "finished");
-    captured = true;
-    return issue;
-  } finally {
-    if (await Bun.file(join(dir, "manifest.json")).exists())
-      await run("cleanup", ...(captured ? [] : ["--abort"]));
+function workFor(
+  condition: z.infer<typeof Environment>["STAGING_RUN_GUIDANCE_CASE"],
+  earlierIssue: string
+) {
+  switch (condition) {
+    case "guided":
+    case "unguided":
+      return `${inventoryWork}\n\n${choices}`;
+    case "continuation":
+      return (
+        `${inventoryWork}\n\n` +
+        `For task \`inventory\`, continue the inventory work completed on ${earlierIssue}. ` +
+        "Read its plan and assign its earlier named implementer to this one implementation step. " +
+        `Assign fresh agents to the other steps.\n\n${choices}`
+      );
+    case "custom-role":
+      return (
+        `${inventoryWork}\n\n` +
+        "Call the task `inventory`. It needs the deployment's inventory check to run on the change " +
+        "before integration. Use the deployment's existing role for this check, not a new plan role."
+      );
+    case "attestation":
+      return (
+        `${inventoryWork}\n\n` +
+        "Call that task `inventory`. Have an independent tester or reviewer attest its work. " +
+        "Add a second implementation task, `publish`, which can start only after the inventory " +
+        "is checked. Its implementer reads the checked inventory and writes `published.txt` " +
+        "alongside it with the same contents. Attest the publication too."
+      );
   }
 }
 
 export async function runGuidance(
   root: string,
-  configFile: string,
+  env: NodeJS.ProcessEnv,
   stage: RunStage = runStage
 ): Promise<void> {
-  const { available, fixtures } = Config.parse(JSON.parse(await readFile(configFile, "utf8")));
-  const expected = [
-    "guided",
-    "unguided",
-    "continuation",
-    ...(available.customRole ? ["custom-role"] : []),
-    ...(available.attestation ? ["attestation"] : []),
-    ...(available.subOwner ? ["sub-owner"] : []),
-  ];
-  if (
-    fixtures.length !== expected.length ||
-    !expected.every(
-      (condition) => fixtures.filter((fixture) => fixture.condition === condition).length === 1
-    )
-  ) {
-    throw new Error(
-      `fixture file must cover each applicable behavior once: ${expected.join(", ")}`
-    );
+  const parsed = Environment.safeParse(env);
+  if (!parsed.success) {
+    const fields = parsed.error.issues.map((error) => error.path.join("."));
+    throw new Error(`invalid single-node guidance settings: ${fields.join(", ")}`);
   }
-  const guided = fixtures.find((fixture) => fixture.condition === "guided");
-  const unguided = fixtures.find((fixture) => fixture.condition === "unguided");
-  if (guided === undefined || unguided === undefined || guided.project === unguided.project) {
-    throw new Error(
-      "guided root and unguided child must use separately provisioned scratch projects"
-    );
+  const settings = parsed.data;
+  const condition = settings.STAGING_RUN_GUIDANCE_CASE;
+  const caseName = `guidance-${condition}`;
+  const opened: { dir: string; captured: boolean }[] = [];
+  const errors: unknown[] = [];
+  const run = (dir: string, command: string, ...args: string[]) =>
+    stage([command, "--run-dir", dir, ...args], settings);
+  async function source(name: string, contents: string) {
+    const file = join(root, name);
+    await writeFile(file, `${contents.trimEnd()}\n`, { mode: 0o600, flag: "wx" });
+    return file;
   }
-  const prior = new Map<string, string>();
-  for (const fixture of fixtures) {
-    const { condition, project } = fixture;
-    if (!prior.has(project))
-      prior.set(project, await precedingPlan(fixture, join(root, `prior-${project}`), stage));
-    const earlierIssue = prior.get(project)!;
-    const dir = join(root, condition);
-    const run = (command: string, ...args: string[]) =>
-      stage([command, "--run-dir", dir, ...args], { STAGING_RUN_PROJECT: project });
-    let captured = false;
-    try {
-      const specFile = join(root, `${condition}-spec.md`);
-      const specification = await readFile(fixture.specFile, "utf8");
-      const guide =
-        condition === "guided" || condition === "unguided"
-          ? "\n\nIn each task's text, explain every step's agent choice on a separate line. Use `<role> agent: fresh because <reason>` or `<role> agent: reused <key> because <reason>`. When naming a model family, use `<role>: <family>` on its own line.\n"
-          : "";
-      await writeFile(specFile, specification + guide, { mode: 0o600 });
-      const caseName = `guidance-${condition}`;
-      const options = ["--case", caseName, "--spec-file", specFile];
-      if (condition === "unguided") options.push("--parent", fixture.parent);
-      if (condition === "sub-owner") options.push("--plan-file", fixture.parentPlanFile);
-      const { issue } = Created.parse(JSON.parse(await run("create", ...options)));
-      await run("start");
-      const { session: owner } = OwnerHolder.parse(
-        JSON.parse(
-          await run("watch", "--until-role", condition === "sub-owner" ? "sub-owner" : "architect")
-        )
-      );
-      const selected = SelectedDocument.parse(JSON.parse(await run("watch", "--until-plan")));
-      await run("capture", "--label", "submitted", "--session", owner);
-      captured = true;
-      const metadata = WorkflowCase.parse({
-        ...fixture,
-        case: caseName,
-        owner,
-        earlierIssue,
-        selected,
-        guidanceMarker: guided.guidanceMarker,
-      });
-      await writeFile(join(dir, "case.json"), `${JSON.stringify(metadata, null, 2)}\n`, {
-        mode: 0o600,
-      });
-      if ((await checkCapturedWorkflow(dir, caseName)) !== issue) {
-        throw new Error(`${issue}: captured evidence does not name the created issue`);
+  async function create(label: string, spec: string, ...options: string[]) {
+    const dir = join(root, label.replace(/^guidance-/u, ""));
+    const state = { dir, captured: false };
+    opened.push(state);
+    const specFile = await source(`${label}-spec.md`, spec);
+    const { issue } = Created.parse(
+      JSON.parse(await run(dir, "create", "--case", label, "--spec-file", specFile, ...options))
+    );
+    return { issue, dir, state };
+  }
+  try {
+    // Root creation refuses even closed pull requests in the project. Create the whole fixture
+    // before starting any work, not after the earlier plan has opened or merged a pull request.
+    const seed = await source("prior-plan.md", priorPlan);
+    const earlier = await create(
+      "guidance-prior-plan",
+      `${inventoryWork}\n\nUse the existing fixture plan and finish the issue through the normal workflow.`,
+      "--plan-file",
+      seed
+    );
+    const parent =
+      condition === "unguided"
+        ? await create(
+            "guidance-parent",
+            "Keep this parent open while its child's architect plans the inventory. " +
+              "This parent has no implementation of its own. Do not write a plan for the parent or its child."
+          )
+        : undefined;
+    const tested = await create(
+      caseName,
+      `${workFor(condition, earlier.issue)}\n\n` +
+        "Submit your plan to Dispatch and register its exact version with Legion before registering the spec gate." +
+        (parent
+          ? "\nIf Legion started its default planner, use the normal stop_task command to stop " +
+            "that default task before giving your replacement plan."
+          : ""),
+      ...(parent ? ["--parent", parent.issue] : [])
+    );
+
+    await run(earlier.dir, "start");
+    await run(earlier.dir, "watch", "--until", "done", "--timeout", "5400");
+    await run(earlier.dir, "capture", "--label", "finished");
+    earlier.state.captured = true;
+    await requireFinishedGuidancePlan(earlier.dir, earlier.issue, priorWorkerKey);
+
+    if (parent) {
+      await run(parent.dir, "start");
+      await run(parent.dir, "watch", "--until-role", "architect");
+    }
+    await run(tested.dir, "start");
+    const { session: owner } = OwnerHolder.parse(
+      JSON.parse(await run(tested.dir, "watch", "--until-role", "architect"))
+    );
+    const selected = SelectedDocument.parse(
+      JSON.parse(await run(tested.dir, "watch", "--until-plan"))
+    );
+    await run(tested.dir, "capture", "--label", "submitted", "--session", owner);
+    tested.state.captured = true;
+    const metadata = {
+      case: caseName,
+      owner,
+      earlierIssue: earlier.issue,
+      selected,
+      ...(condition === "guided" && {
+        guidanceMarker,
+        implementerFamily: "claude",
+        reviewerFamily: "gpt",
+      }),
+      ...(condition === "unguided" && { guidanceMarker, parent: parent?.issue }),
+      ...(condition === "continuation" && { continuingTask: "inventory", priorWorkerKey }),
+      ...(condition === "custom-role" && { task: "inventory", configuredRole }),
+      ...(condition === "attestation" && {
+        producer: "inventory",
+        consumer: "publish",
+        attestRoles: ["tester", "reviewer"],
+      }),
+    };
+    await writeFile(join(tested.dir, "case.json"), `${JSON.stringify(metadata, null, 2)}\n`, {
+      mode: 0o600,
+      flag: "wx",
+    });
+    if (condition === "attestation") {
+      await run(tested.dir, "watch", "--until", "done", "--timeout", "5400");
+      await run(tested.dir, "capture", "--label", "completed");
+    }
+    if ((await checkCapturedWorkflow(tested.dir, caseName)) !== tested.issue)
+      throw new Error(`${tested.issue}: captured evidence does not name the created issue`);
+    console.log(
+      `${tested.issue}: observed ${condition} plan version ${selected.version} in ${tested.dir}`
+    );
+  } catch (error) {
+    errors.push(error);
+  } finally {
+    for (const { dir, captured } of opened.reverse()) {
+      if (!(await Bun.file(join(dir, "manifest.json")).exists())) continue;
+      try {
+        await run(dir, "cleanup", ...(captured ? [] : ["--abort"]));
+      } catch (error) {
+        errors.push(error);
       }
-      const snapshot = join(dir, "snapshots", "submitted");
-      console.log(
-        `${issue}: observed ${condition} plan version ${selected.version} in ${snapshot}`
-      );
-    } finally {
-      if (await Bun.file(join(dir, "manifest.json")).exists())
-        await run("cleanup", ...(captured ? [] : ["--abort"]));
     }
   }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) throw new AggregateError(errors, "guidance run or cleanup failed");
 }
 
 if (import.meta.main) {
-  const [root, configFile] = process.argv.slice(2);
-  if (!root || !configFile || process.argv.length !== 4)
-    throw new Error(
-      "usage: bun scripts/e2e/staging-guidance-run.ts PRIVATE_RUN_DIRECTORY FIXTURE_CONFIG.json"
-    );
-  await mkdir(resolve(root), { mode: 0o700 });
+  const [directory] = process.argv.slice(2);
+  if (!directory || process.argv.length !== 3)
+    throw new Error("usage: bun scripts/e2e/staging-guidance-run.ts PRIVATE_RUN_DIR");
+  const root = resolve(directory);
   const controls = Bun.spawnSync(
     [process.execPath, "test", join(import.meta.dir, "lib", "agent-workflow-observations.test.ts")],
     { stdout: "inherit", stderr: "inherit" }
   );
   if (controls.exitCode !== 0) throw new Error("the deterministic route controls did not hold");
-  await runGuidance(resolve(root), configFile);
+  await mkdir(root, { mode: 0o700, recursive: true });
+  if (((await stat(root)).mode & 0o077) !== 0)
+    throw new Error("the guidance run directory must not be accessible to other users");
+  await runGuidance(root, process.env);
 }

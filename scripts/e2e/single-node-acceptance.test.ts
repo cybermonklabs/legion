@@ -276,3 +276,71 @@ seed_order_pull
     "runner track-branch --name legion/SNFIX-1\nrunner track-pr --number 17\n"
   );
 });
+
+test("an explicit fixture driver uses the single-node prerequisites", () => {
+  const driver = join(dir, "fixture");
+  writeFileSync(driver, "#!/bin/sh\nexit 42\n", { mode: 0o700 });
+  const result = Bun.spawnSync(
+    [
+      "bash",
+      join(import.meta.dir, "single-node-acceptance.sh"),
+      "--scenario",
+      "fixture",
+      "--driver",
+      driver,
+      "--source",
+      join(import.meta.dir, "..", ".."),
+    ],
+    {
+      env: {
+        ...process.env,
+        TMPDIR: dir,
+        SINGLE_NODE_EVIDENCE_DIR: join(dir, "fixture-prerequisites"),
+        LEGION_E2E_MODEL_ROUTE: "",
+      },
+      timeout: 20_000,
+    }
+  );
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout.toString()).toContain("FAIL prerequisites: LEGION_E2E_MODEL_ROUTE");
+});
+
+test("fixture config can disable post-merge production work without changing the default", () => {
+  const scratchConfig = scriptFunctions(join(import.meta.dir, "lib", "rig-services.sh"));
+  const result = Bun.spawnSync([
+    "bash",
+    "-c",
+    `project=SNFIX; ${scratchConfig("scratch_legion_config")}
+scratch_legion_config
+scratch_legion_config '{production_check: off}'`,
+  ]);
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString()).toContain("  SNFIX: {}\n");
+  expect(result.stdout.toString()).toContain("  SNFIX: {production_check: off}\n");
+});
+
+test("order creates all four issues before any can acquire a GitHub branch", () => {
+  const script = `
+set -euo pipefail
+evidence=/unused root=/unused
+review_app_id=2 implement_app_id=1 repo=example/smoke
+write_transcript_reader() { :; }
+bun() { :; }
+new_run() { issue=$1; run_dir=$evidence/runs/$1; printf 'create %s\\n' "$1" >&2; }
+runner() { if [ "$1" = start ]; then printf 'start %s\\n' "$issue" >&2; fi; }
+${fn("run_order_judge")}
+run_order_judge
+`;
+  const result = Bun.spawnSync(["bash", "-c", script]);
+  expect(result.exitCode).toBe(0);
+  expect(result.stderr.toString().trim().split("\n")).toEqual([
+    "create order-reviewer",
+    "create order-tester",
+    "create order-implementer",
+    "create order-planner",
+    "start order-reviewer",
+    "start order-tester",
+    "start order-implementer",
+    "start order-planner",
+  ]);
+});

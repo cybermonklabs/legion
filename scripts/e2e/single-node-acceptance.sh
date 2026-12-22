@@ -13,31 +13,40 @@ set -Eeuo pipefail
 . "$(dirname "$0")/lib/subreaper.sh"
 
 usage() {
-  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control|order-judge --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
+  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control|order-judge|fixture --source CHECKOUT [--kit DIR] [--expect EXPECTATION] [--driver EXECUTABLE]' \
     '  two-merges:      --expect refused (register_plan refuses the plan) or two-merges' \
     '  counter-control: the counter'\''s own controls; takes no --expect' \
-    '  order-judge:     four ordered role fixtures; takes no --expect'
+    '  order-judge:     four ordered role fixtures; takes no --expect' \
+    '  fixture:         run an explicit test driver in the isolated deployment; requires --driver'
 }
-scenario='' source_root='' kit='' expect=''
+scenario='' source_root='' kit='' expect='' fixture_driver=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --help) usage; exit 0 ;;
-    --scenario | --source | --kit | --expect)
+    --scenario | --source | --kit | --expect | --driver)
       [ "$#" -ge 2 ] || { usage >&2; exit 2; }
       case "$1" in
         --scenario) scenario=$2 ;;
         --source) source_root=$2 ;;
         --kit) kit=$2 ;;
         --expect) expect=$2 ;;
+        --driver) fixture_driver=$2 ;;
       esac
       shift 2 ;;
     *) usage >&2; exit 2 ;;
   esac
 done
 case "$scenario:$expect" in
-  two-merges:refused | two-merges:two-merges | counter-control: | order-judge:) ;;
+  two-merges:refused | two-merges:two-merges | counter-control: | order-judge: | fixture:) ;;
   *) usage >&2; exit 2 ;;
 esac
+if [ "$scenario" = fixture ]; then
+  [[ $fixture_driver = /* && -f $fixture_driver && -x $fixture_driver ]] ||
+    { echo '--driver must be an absolute executable file' >&2; exit 2; }
+elif [ -n "$fixture_driver" ]; then
+  echo '--driver requires --scenario fixture' >&2
+  exit 2
+fi
 [ -d "$source_root/packages/daemon" ] || { echo "--source must name a Legion checkout" >&2; exit 2; }
 source_root=$(cd "$source_root" && pwd -P)
 
@@ -95,6 +104,7 @@ rig_path=$PATH
 issue=
 run_dir=
 run_dirs=()
+fixture_pid=
 timeout_hook=
 
 begin() { check=$1; printf '== %s\n' "$check"; }
@@ -324,6 +334,12 @@ teardown() {
   local failed=0 attempt swept
   [ -z "$teardown_done" ] || return "$teardown_status"
   teardown_done=1
+  if [ -n "${fixture_pid:-}" ] && ! stop_tree "$fixture_pid"; then
+    failed=1
+    echo "teardown: the fixture driver did not stop; its run locks were left in place" >&2
+  elif [ "${scenario:-}" = fixture ]; then
+    register_fixture_runs || failed=1
+  fi
   rm -f "$work/agent-model-key" "$work/agent-key-header" "$work/store-dsn"
   rm -rf "$work/model-gateway-key"
   stop_agents || { failed=1; echo "teardown: the run's agents were not all stopped (above)" >&2; }
@@ -466,12 +482,18 @@ EOF
 
 listener_answers() { curl -fsS -H "@$work/envoy-auth-header" "http://$listener_host:$port_listener/v1/sessions" >/dev/null; }
 
-# role_app_entry ROLE ID SECRET prints ROLE's github_apps entry: its App id, and a token command
-# that takes the App's installation token from the secrets broker's github-app secret SECRET, as a
-# deployed daemon's does (docs/deployment.md), with no key on the box.
+# An explicit read profile lets a dedicated test-repository App use its installation profile
+# even when the broker does not publish a second profile with the conventional suffix.
 role_app_entry() {
+  local command
+  if [ -n "${4:-}" ]; then
+    # shellcheck disable=SC2016 # The credential subprocess expands these variables.
+    printf -v command 'P=%s; [ -z "${LEGION_GITHUB_READ_ONLY:-}" ] || P=%s; exec agent-secrets "$P" --ttl 12h --reason=legion-live-proof-github-app-token ${LEGION_GITHUB_OWNER:+--target "$LEGION_GITHUB_OWNER"} -- printenv "$P"\n' "$3" "$4"
+  else
+    command=$(app_token_command "$3")
+  fi
   printf '  %s:\n    app_id: "%s"\n    token_command: %s\n' "$1" "$2" \
-    "$(printf '%s%s' "$dispatch_broker_client_preamble" "$(app_token_command "$3")" | jq -Rs .)"
+    "$(printf '%s%s' "$dispatch_broker_client_preamble" "$command" | jq -Rs .)"
 }
 
 # The review App is distinct when the scenario requires approving an App-authored pull request.
@@ -482,18 +504,25 @@ write_role_apps() {
     if [ "$review_app_id" = "$implement_app_id" ]; then
       printf '  one_app_for_both_roles: true\n'
     else
-      role_app_entry review "$review_app_id" "$review_app_secret"
+      role_app_entry review "$review_app_id" "$review_app_secret" "$review_read_secret"
     fi
   } >"$work/github-apps.yaml"
 }
 
 write_legion_config() {
   local -a pane_env=()
+  local project_settings='{}'
+  if [ "$scenario" = fixture ] && [ "${SINGLE_NODE_FIXTURE_PRODUCTION_CHECK:-}" = off ]; then
+    project_settings='{production_check: off}'
+  fi
   [ -z "$model_base_url" ] || pane_env+=("ANTHROPIC_BASE_URL=$model_base_url")
   {
-    scratch_legion_config
+    scratch_legion_config "$project_settings"
     cat "$work/github-apps.yaml"
     scratch_pane_env "${pane_env[@]}"
+    if [ "$scenario" = fixture ] && [ -n "${SINGLE_NODE_FIXTURE_CONFIG:-}" ]; then
+      cat "$SINGLE_NODE_FIXTURE_CONFIG"
+    fi
   } >"$work/legion.yaml"
 }
 
@@ -711,9 +740,14 @@ implement_app_id=${SINGLE_NODE_IMPLEMENT_APP_ID:-$default_implement_app_id}
 implement_app_secret=${SINGLE_NODE_IMPLEMENT_APP_SECRET:-$default_implement_app_secret}
 review_app_id=${SINGLE_NODE_REVIEW_APP_ID:-}
 review_app_secret=${SINGLE_NODE_REVIEW_APP_SECRET:-}
+review_read_secret=${SINGLE_NODE_REVIEW_READ_PROFILE:-}
+if [ -n "$review_read_secret" ]; then
+  [[ $scenario = fixture && $review_read_secret =~ ^[A-Z][A-Z0-9_]*$ && -n "$review_app_secret" ]] ||
+    fail "SINGLE_NODE_REVIEW_READ_PROFILE requires a named broker profile and an explicit review App in fixture mode"
+fi
 [[ $implement_app_id =~ ^[1-9][0-9]*$ ]] && [[ $implement_app_secret =~ ^[A-Z][A-Z0-9_]*$ ]] ||
   fail "SINGLE_NODE_IMPLEMENT_APP_ID and SINGLE_NODE_IMPLEMENT_APP_SECRET must name the implement App and its broker github-app secret"
-if [ "$scenario" = order-judge ] && [ -z "$review_app_id$review_app_secret" ]; then
+if [[ $scenario = order-judge || $scenario = fixture ]] && [ -z "$review_app_id$review_app_secret" ]; then
   review_app_id=$implement_app_id
 else
   [[ $review_app_id =~ ^[1-9][0-9]*$ ]] && [[ $review_app_secret =~ ^[A-Z][A-Z0-9_]*$ ]] ||
@@ -722,7 +756,7 @@ else
 fi
 # No process the run starts inherits an App credential: the two broker secrets and their read
 # profiles, a review App key command or key, and every *PRIVATE_KEY* variable (lib/github-apps.sh).
-app_credential_unsets "$implement_app_secret" ${review_app_secret:+"$review_app_secret"}
+app_credential_unsets "$implement_app_secret" ${review_app_secret:+"$review_app_secret"} ${review_read_secret:+"$review_read_secret"}
 refuse_leftovers legion-sna
 for tool in jq curl python3 tmux bun mise gh jj git docker agent-secrets; do command -v "$tool" >/dev/null || fail "$tool is required"; done
 docker compose version >/dev/null 2>&1 || fail "docker compose is required"
@@ -799,7 +833,20 @@ for package in pi-envoy pi-legion; do
   (cd "$source_root" && bash scripts/e2e/lib/install-plugin-profile.sh --package "$package" --profile "$profile" --home "$omp_home" \
     --dest "$work/$package" --omp "$pin") >"$work/$package.manifest"
 done
-case $scenario in counter-control) instructions_for_control ;; *) instructions_for_work ;; esac
+case $scenario in
+  counter-control) instructions_for_control ;;
+  fixture)
+    if [ -n "${SINGLE_NODE_FIXTURE_INSTRUCTIONS:-}" ]; then
+      cp "$SINGLE_NODE_FIXTURE_INSTRUCTIONS" "$work/instructions.md"
+    else
+      instructions_for_work
+    fi
+    if [ -n "${SINGLE_NODE_FIXTURE_PROFILE_SETUP:-}" ]; then
+      "$SINGLE_NODE_FIXTURE_PROFILE_SETUP" "$profile_agent"
+    fi
+    ;;
+  *) instructions_for_work ;;
+esac
 start_daemon
 bun "$root/scripts/e2e/daemon-writes.ts" install --dsn-file "$work/store-dsn" >/dev/null
 start_process relay bun "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix "legion/$project-" \
@@ -824,24 +871,73 @@ seed_order_pull() {
   runner track-pr --number "$pull"
 }
 
-run_order_judge() {
-  local role dir
-  order_reader=$work/read-order-session
+write_transcript_reader() {
+  order_reader=$work/read-session
   cat >"$order_reader" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 [ "$#" = 2 ] && [ "$1" = --session ]
-file=$("$ORDER_RIG_WORK/legion" claims list --json --config "$ORDER_RIG_WORK/legion.yaml" \
+record=$("$ORDER_RIG_WORK/legion" claims list --json --config "$ORDER_RIG_WORK/legion.yaml" \
   --operator-token-file "$ORDER_RIG_WORK/operator-token" |
-  jq -er --arg session "$2" '[.claims[] | select(.session == $session and (.sessionFile // "") != "") | .sessionFile] | unique | if length == 1 then .[0] else empty end')
+  jq -cer --arg session "$2" '[.claims[] | select(.session == $session and (.sessionFile // "") != "") | {token, file: .sessionFile}] | unique | if length == 1 then .[0] else empty end')
+file=$(jq -er .file <<<"$record")
+token=$(jq -er '.token | select(test("^legion-[A-Za-z0-9._-]+$"))' <<<"$record")
 case "$(realpath "$file")" in "$ORDER_RIG_SESSIONS/"*) ;; *) exit 1 ;; esac
-jq -cs '{entries: .}' "$file"
+prompt=$ORDER_RIG_WORK/state/secrets/$token-system-prompt.md
+if [ -f "$prompt" ]; then
+  jq -cs --rawfile prompt "$prompt" '{entries: ., composed_prompt: $prompt}' "$file"
+else
+  jq -cs '{entries: .}' "$file"
+fi
 EOF
   chmod 0700 "$order_reader"
+}
+
+register_fixture_runs() {
+  local manifest dir failed=0
+  shopt -s globstar nullglob
+  for manifest in "$evidence/runs/fixture"/**/manifest.json; do
+    dir=${manifest%/manifest.json}
+    if [ -d "$dir/.lock" ]; then rmdir "$dir/.lock" || failed=1; fi
+    run_dirs+=("$dir")
+  done
+  shopt -u globstar nullglob
+  return "$failed"
+}
+
+run_fixture() {
+  local finished status=0 commit
+  write_transcript_reader
+  mkdir -m 0700 "$evidence/runs/fixture"
+  commit=$(git -C "$source_root" rev-parse HEAD)
+  STAGING_RUN_TARGET=single-node STAGING_RUN_PROJECT="$project" STAGING_RUN_REPOSITORY="$repo" \
+    STAGING_RUN_DISPATCH_URL="$dispatch_base" STAGING_RUN_SCRATCH_TOKEN="$(cat "$work/dispatch-token")" \
+    STAGING_RUN_TRANSCRIPT_READER="$order_reader" STAGING_RUN_BUILD_COMMIT="$commit" \
+    ORDER_RIG_WORK="$work" ORDER_RIG_SESSIONS="$profile_agent/sessions" \
+    SINGLE_NODE_FIXTURE_SOURCE="$source_root" SINGLE_NODE_FIXTURE_DIRECTORY="$work" \
+    SINGLE_NODE_FIXTURE_REVIEWER="$review_app_login" \
+    start_process fixture "$fixture_driver" "$evidence/runs/fixture"
+  wait -n -p finished "$fixture_pid" "$relay_pid" || status=$?
+  [ "${finished:-}" = "$fixture_pid" ] || fail "the GitHub relay stopped before the fixture (exit $status)"
+  [ "$status" = 0 ] || fail "the fixture did not pass (exit $status; logs/fixture.log)"
+}
+
+run_order_judge() {
+  local role dir
+  local -A issues_by_role=()
+  write_transcript_reader
   for role in reviewer tester implementer planner; do
     dir=$evidence/runs/order-$role-input
     bun "$root/scripts/e2e/staging-order-run.ts" prepare "$role" "$dir"
     new_run "order-$role" "$dir/spec.md" "$dir/plan.md"
+    issues_by_role[$role]=$issue
+  done
+  # Once a fixture opens even a closed pull request, the shared runner refuses another
+  # root in that project. Create all four while the project has no GitHub objects.
+  for role in reviewer tester implementer planner; do
+    issue=${issues_by_role[$role]}
+    dir=$evidence/runs/order-$role-input
+    run_dir=$evidence/runs/order-$role
     if [ "$review_app_id" = "$implement_app_id" ] && [[ $role = reviewer || $role = tester ]]; then
       seed_order_pull
     fi
@@ -957,6 +1053,7 @@ case $scenario in
   two-merges) begin two-merges; run_two_merges; pass ;;
   counter-control) run_counter_control ;;
   order-judge) begin order-judge; run_order_judge; pass ;;
+  fixture) begin fixture; run_fixture; pass ;;
 esac
 
 begin teardown

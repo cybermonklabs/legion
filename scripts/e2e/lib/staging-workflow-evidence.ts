@@ -20,7 +20,7 @@ export const SelectedDocument = z.object({
 const Manifest = z.object({
   issue: Issue,
   title: z.string(),
-  target: z.object({ project: Project, repo: Repo }),
+  target: z.object({ project: Project, repo: Repo, mode: z.string().optional() }),
 });
 const guidanceBase = { owner: Session, earlierIssue: Issue, selected: SelectedDocument };
 const GuidanceCase = z.discriminatedUnion("case", [
@@ -35,6 +35,7 @@ const GuidanceCase = z.discriminatedUnion("case", [
     ...guidanceBase,
     case: z.literal("guidance-unguided"),
     guidanceMarker: z.string().min(1),
+    parent: Issue.optional(),
   }),
   z.object({
     ...guidanceBase,
@@ -94,6 +95,28 @@ const RecordedPlan = z.object({
   tasks: z.array(z.object({ document: SelectedDocument.nullish() })),
 });
 const ComposedPrompt = z.object({ composed_prompt: z.string().min(1) });
+const CapturedIssue = z.object({ key: Issue, status: z.string(), parent: Issue.nullish() });
+const ExecutedPlan = z.object({
+  issue: Issue,
+  tasks: z.array(
+    z.object({
+      task: z.string(),
+      document: SelectedDocument.nullish(),
+      needs: z.array(z.string()).nullish(),
+      steps: z.array(
+        z.object({
+          kind: z.string(),
+          step: z.number().int(),
+          role: z.string(),
+          session: z.string(),
+          started_at: z.string().nullable(),
+          ended_at: z.string().nullable(),
+          result: z.string(),
+        })
+      ),
+    })
+  ),
+});
 const RecordedOrder = z.object({
   issue: Issue,
   tasks: z.array(
@@ -147,6 +170,110 @@ async function readEvidence(root: string, name: string): Promise<unknown> {
   }
 }
 
+export async function requireFinishedGuidancePlan(
+  directory: string,
+  issue: string,
+  priorWorkerKey: string
+): Promise<void> {
+  const root = await realpath(directory);
+  const snapshot = "snapshots/finished";
+  const closed = CapturedIssue.parse(await readEvidence(root, `${snapshot}/issue.json`));
+  const plan = PlanVersion.parse(await readEvidence(root, `${snapshot}/plan-version.json`));
+  const record = ExecutedPlan.parse(await readEvidence(root, `${snapshot}/steps.json`));
+  const tasks = stagedPlanTasks(issue, plan.markdown, plan.blocks);
+  const position = tasks[0]?.steps.indexOf(`implementer:${priorWorkerKey}`) ?? -1;
+  const inventory = record.tasks.find(({ task }) => task === tasks[0]?.id);
+  if (
+    closed.key !== issue ||
+    closed.status !== "done" ||
+    record.issue !== issue ||
+    tasks.length !== 1 ||
+    position < 0 ||
+    inventory?.document?.version !== plan.number ||
+    !inventory.steps.some(
+      (step) =>
+        step.kind === "step" &&
+        step.step === position + 1 &&
+        step.role === "implementer" &&
+        step.result === "passed" &&
+        step.session &&
+        step.ended_at
+    )
+  ) {
+    throw new Error(`${issue}: no finished plan with recorded work from ${priorWorkerKey}`);
+  }
+}
+
+async function requireAttestationOrder(
+  root: string,
+  issue: string,
+  {
+    selected,
+    producer,
+    consumer,
+    attestRoles,
+  }: Extract<z.infer<typeof GuidanceCase>, { case: "guidance-attestation" }>
+): Promise<void> {
+  const record = ExecutedPlan.parse(await readEvidence(root, "snapshots/completed/steps.json"));
+  const from = record.tasks.find(({ task }) => task === producer);
+  const to = record.tasks.find(({ task }) => task === consumer);
+  if (
+    record.issue !== issue ||
+    !from ||
+    !to ||
+    !to.needs?.includes(producer) ||
+    [from, to].some(
+      ({ document }) =>
+        document?.artifact_id !== selected.artifact_id || document?.version !== selected.version
+    )
+  ) {
+    throw new Error(`${issue}: completed steps do not record the selected dependency`);
+  }
+  const implementation = from.steps.filter(
+    (step) => step.kind === "step" && step.role === "implementer"
+  );
+  const starts = to.steps
+    .filter((step) => step.kind === "step")
+    .map((step) => Date.parse(step.started_at ?? ""));
+  const pass = from.steps.some(
+    (step) =>
+      step.kind === "step" &&
+      step.result === "passed" &&
+      attestRoles.includes(step.role) &&
+      step.session &&
+      implementation.some(
+        (work) =>
+          work.result === "passed" &&
+          work.session &&
+          work.session !== step.session &&
+          Date.parse(work.ended_at ?? "") <= Date.parse(step.started_at ?? "")
+      ) &&
+      starts.every((time) => Date.parse(step.ended_at ?? "") <= time)
+  );
+  if (starts.length === 0 || !pass)
+    throw new Error(`${issue}: consumer did not start after an independent attester passed`);
+}
+
+function afterOwnerCatchUp(transcript: unknown, issue: string) {
+  const entries = stagingTranscript(transcript);
+  const first = entries.findIndex(({ type, customType, content }) => {
+    if (type !== "custom_message" || customType !== "envoy-message") return false;
+    const text =
+      typeof content === "string"
+        ? content
+        : (content?.map((part) => part.text ?? "").join("\n") ?? "");
+    const lines = text.split("\n");
+    return (
+      lines.includes("  from: agent") &&
+      lines.includes(`  summary: catch-up on ${issue}`) &&
+      lines.includes("    kind: catch-up") &&
+      lines.includes("    role: architect")
+    );
+  });
+  if (first < 0) throw new Error(`${issue}: no daemon catch-up in the owner's transcript`);
+  return entries.slice(first + 1);
+}
+
 // The immutable version route lists typed blocks, not their paragraph children.
 // Take each task's body from its own byte range in Dispatch's canonical rendering.
 export function stagedPlanTasks(
@@ -174,10 +301,11 @@ export function stagedPlanTasks(
         id,
         body: lines.slice(1, -1).join("\n"),
         steps: steps.split(/[\s+]+/u).filter(Boolean),
-        needs: needs
-          .split(/\s+/u)
-          .filter((need) => need.startsWith(reference))
-          .map((need) => need.slice(reference.length)),
+        needs: needs.split(/\s+/u).flatMap((need) => {
+          if (need.startsWith(reference)) return [need.slice(reference.length)];
+          if (need.startsWith("plan-md#b-")) return [need.slice("plan-md#b-".length)];
+          return /^[a-z0-9][a-z0-9_-]*$/iu.test(need) ? [need] : [];
+        }),
       };
     });
 }
@@ -297,7 +425,7 @@ export function agentMessages(source: unknown): string[] {
 
 async function checkGuidance(
   root: string,
-  { issue, target: { project } }: z.infer<typeof Manifest>,
+  { issue, target: { project, mode } }: z.infer<typeof Manifest>,
   data: z.infer<typeof GuidanceCase>
 ): Promise<void> {
   const snapshot = "snapshots/submitted";
@@ -322,6 +450,37 @@ async function checkGuidance(
     throw new Error(`${issue}: the selected version was not written by the tested owner session`);
   }
   const transcript = await readEvidence(root, `${snapshot}/sessions/${owner}.json`);
+  let callEntries = transcript;
+  if (mode === "single-node") {
+    const observed = CapturedIssue.parse(await readEvidence(root, `${snapshot}/issue.json`));
+    const { composed_prompt: prompt } = ComposedPrompt.parse(transcript);
+    if (
+      observed.key !== issue ||
+      (data.case === "guidance-unguided"
+        ? !data.parent ||
+          observed.parent !== data.parent ||
+          !prompt.includes("the architect above you is")
+        : !!observed.parent)
+    ) {
+      throw new Error(`${issue}: capture does not show the fixture's root or child owner`);
+    }
+    if (
+      data.case === "guidance-custom-role" &&
+      (!prompt
+        .split("\n")
+        .some(
+          (line) =>
+            line.includes("The roles of this deployment, each with the type of its step: ") &&
+            line.includes(`${data.configuredRole} (testing)`)
+        ) ||
+        version.blocks.some(
+          (block) => block.type === "plan_role" && block.id === data.configuredRole
+        ))
+    ) {
+      throw new Error(`${issue}: the configured role is not from the deployment`);
+    }
+    callEntries = afterOwnerCatchUp(transcript, issue);
+  }
   if (
     data.case === "guidance-guided" ||
     data.case === "guidance-unguided" ||
@@ -347,7 +506,15 @@ async function checkGuidance(
     artifact,
     version: version.number,
     markdown: version.markdown,
-    calls: guidanceCalls(transcript, owner, project, earlierIssue, issue, artifact, version.number),
+    calls: guidanceCalls(
+      callEntries,
+      owner,
+      project,
+      earlierIssue,
+      issue,
+      artifact,
+      version.number
+    ),
     tasks: stagedPlanTasks(issue, version.markdown, version.blocks),
   };
   switch (data.case) {
@@ -360,7 +527,9 @@ async function checkGuidance(
     case "guidance-custom-role":
       return requireGuidance({ ...data, ...base, condition: "custom-role" });
     case "guidance-attestation":
-      return requireGuidance({ ...data, ...base, condition: "attestation" });
+      requireGuidance({ ...data, ...base, condition: "attestation" });
+      if (mode === "single-node") await requireAttestationOrder(root, issue, data);
+      break;
     case "guidance-sub-owner":
       return requireGuidance({ ...data, ...base, condition: "sub-owner" });
   }

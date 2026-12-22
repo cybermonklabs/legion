@@ -102,9 +102,8 @@ In that case the proof human opens the pull request in each fixture with a revie
 bun --no-install scripts/e2e/staging-workflow-read.ts --run-dir DIR --case guidance-guided
 ```
 
-- Guidance cases are `guidance-guided`, `guidance-unguided`, `guidance-continuation`, `guidance-custom-role`, `guidance-attestation`, and `guidance-sub-owner`.
-  The writer checks that its fixture configuration covers every applicable case.
-  For each case, `case.json` keeps the tested owner, the earlier issue, the daemon's selected artifact and version, and that case's expected behavior.
+- To run the guidance cases, see [Single-node guidance judge](plan-guidance.md#single-node-guidance-judge).
+  Each `case.json` binds the tested owner session to the earlier issue and the daemon's selected artifact and version.
   The reader requires the native selected plan (`snapshots/submitted/steps.json` and `plan-version.json`) and the owner's raw transcript in `sessions/`.
   Neither the current plan nor a list of messages replaces those records.
 

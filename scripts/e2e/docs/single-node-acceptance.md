@@ -49,6 +49,16 @@ No process the run starts inherits an App credential: the two broker secrets and
 
 - `counter-control`: the counter's own controls on the live rig ([daemon-writes.md](daemon-writes.md#controls)), on one issue whose architect is told to register nothing.
 
+- `order-judge`: four issues exercise the order of planning, implementation, testing, and review.
+
+- `fixture --driver EXECUTABLE`: runs an explicitly named, trusted test program on the same isolated services.
+  The program receives one private run directory, the `STAGING_RUN_*` settings for the shared runner, and `SINGLE_NODE_FIXTURE_SOURCE` for the pinned checkout.
+  Put all shared-runner manifests under that directory so teardown can find and clean the test issues.
+  The transcript reader finds the session by its daemon claim and includes the composed launch prompt when its native file is still present.
+  `SINGLE_NODE_FIXTURE_CONFIG` may supply additional daemon settings, `SINGLE_NODE_FIXTURE_INSTRUCTIONS` replaces the stock instructions, and `SINGLE_NODE_FIXTURE_PROFILE_SETUP` may prepare the dedicated Oh My Pi profile.
+  `SINGLE_NODE_REVIEW_READ_PROFILE` selects an explicit broker installation profile for read-only review requests when the conventionally named profile does not exist.
+  Use `SINGLE_NODE_FIXTURE_PRODUCTION_CHECK=off` for a fixture that needs to finish its seed merge without opening a production check.
+
 The plan is the issue's document `plan-md`, version 1, and the deployment's `instructions` tell the architect to register it unchanged and to stop on a refusal.
 The design gate is off, so the architect's `register_gate` opens the issue's work at once.
 A run fails at once when the daemon gives up the architect's claim before it answers, and when the relay has ended before a runner call or ends while the runner waits, with the relay's last line.

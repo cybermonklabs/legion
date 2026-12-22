@@ -13,7 +13,12 @@ const Message = z.object({
   toolCallId: z.string().optional(),
   isError: z.boolean().optional(),
 });
-const Entry = z.object({ message: Message.optional() });
+const Entry = z.object({
+  message: Message.optional(),
+  type: z.string().optional(),
+  customType: z.string().optional(),
+  content: z.union([z.string(), z.array(Part)]).optional(),
+});
 const Entries = z.array(Entry).nonempty();
 const Transcript = z.union([
   Entries,

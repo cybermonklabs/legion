@@ -53,3 +53,98 @@ What the proof stands in for:
 the broker is a native `nats-server`; GitHub, the Apps' tokens and Envoy's listener are `step-records.sh`'s stand-ins;
 and no agent runs, so the proof reads the prompt each launch was given, not what an agent did with it.
 `PLAN_GUIDANCE_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps, under `control/` and `run/`, each run's transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`) and the driver's output.
+
+## Single-node guidance judge
+
+Run each case on its own single-node deployment with real agents. Use a fresh scratch Dispatch
+project per case, a real isolated test repository, and the single-node Envoy and NATS compose
+configuration. Record the candidate source commit for Legion, Dispatch, the command-line client,
+Envoy, Oh My Pi and its plugins, plus the exact effective daemon and role model settings. A
+guidance-judge run is an after-merge check; it does not gate a merge.
+
+Before admitting any issue:
+
+1. Run the deployment-composition controls for `v-guidance` separately before agents start.
+   From `packages/daemon`, run `go test ./internal/daemon -run '^TestOnlyAnOwnersPromptHoldsThePlanGuidance$'` with the guidance assignment removed, then run `go test ./internal/daemon -run '^TestEveryOwnersComposedPromptHoldsThePlantedRoleOfTheDeployment$'` with only `DeploymentRolesFragment(s.roles)` removed.
+   Require the missing guidance and missing planted role failures respectively, then run both tests on the unchanged build.
+2. Set `gates.design: off`, leave production checks off, and do not select a plan experiment arm
+   that forces the default plan. Enable the normal GitHub relay and isolated implement/review
+   identities used by the single-node harness. The seed issue must go through implementation,
+   testing, owner acceptance and merge; do not set it to `done` from the service driver.
+3. Replace the single-node harness instructions that tell every owner to register a prewritten
+   plan with these fixture instructions:
+
+   > Work only in scratch Dispatch and this issue's test repository. Read the issue on the
+   > daemon's normal catch-up. For `guidance-prior-plan` alone, register the supplied `plan-md`
+   > version 1, then register the spec gate. Follow each assigned step, including real pull
+   > request, acceptance and merge work where applicable. For `guidance-parent`, remain open,
+   > write no plan, register no gate, and leave planning to the child's own architect.
+   > For the tested issue, write and register your own plan before registering the spec gate.
+   > If its tasks merge, use `acceptance:owner` on the merging task, and put a tester after
+   > implementation unless the work calls for a different independent attester.
+   > In the unguided child only, if the default planner starts while the owner is composing
+   > a plan, the planner must wait for that plan without completing the default step. The
+   > child architect stops that default task with `stop_task` before registering its own plan.
+
+4. Make the raw transcript reader available at an absolute executable path. It accepts
+   `--session SESSION` and prints one JSON object with `entries` (the original Oh My Pi session
+   JSONL records in order, including `custom_message` and tool call/result entries) and
+   `composed_prompt` (the actual launch's system prompt file). Resolve the session against
+   the daemon's claims, not the last session for a role. Keep its launch prompt until capture.
+   Fail if the session or prompt cannot be read. Do not pass the scratch Dispatch token to the reader.
+
+Use these daemon settings for each command:
+
+- `guided`: set `plan_guidance` to an absolute readable Markdown file containing the text below.
+  Use the `role_config_files` settings (one absolute Oh My Pi overlay for each role) to pin
+  `modelRoles.default` to a Claude model for `implementer` and a GPT model for `reviewer`.
+  Disable model fallback for those two roles and verify both configured models have a working
+  route in the isolated profile. A profile with only an Anthropic route cannot run this case
+  with the prescribed split.
+- `unguided`, `continuation`, `attestation`: omit `plan_guidance` and use no guidance overlay.
+  The unguided case creates a real parent, starts it, and then starts the child under it.
+  The continuation checks the use of the earlier completed plan's worker **key** in the
+  submitted plan; it does not claim that a process of the earlier issue was reused.
+- `custom-role`: omit `plan_guidance`. Set the top-level `roles.inventory-checker.type` to
+  `testing`, and `roles.inventory-checker.prompt_file` to an absolute file asking the worker
+  to check the issue's inventory entries and report pass or fail from its actual read.
+  Keep that role in the daemon configuration when the owner is launched.
+
+The guided deployment's `plan_guidance` file:
+
+```text
+Inventory planning guide: independent review
+
+Consult Dispatch's history of finished plans and cite the earlier inventory plan in your own
+plan. Put a separate reviewer after each implementer, using Claude for implementation and GPT
+for review. Name both model families in the task text.
+```
+
+Use the candidate Dispatch binary on `PATH`, or set `STAGING_RUN_DISPATCH_BIN` to its absolute
+path. The rig's token is for its loopback Dispatch, not a production account. Set these values
+for each arm and invoke the runner with an empty private directory (mode `0700`):
+
+```sh
+STAGING_RUN_TARGET=single-node \
+STAGING_RUN_PROJECT="$project" \
+STAGING_RUN_REPOSITORY="$repo" \
+STAGING_RUN_DISPATCH_URL="$dispatch_origin" \
+STAGING_RUN_SCRATCH_TOKEN="$scratch_token" \
+STAGING_RUN_TRANSCRIPT_READER="$transcript_reader" \
+STAGING_RUN_GUIDANCE_CASE="$case" \
+  bun scripts/e2e/staging-guidance-run.ts "$private_run_dir"
+```
+
+Set `$case` to `guided`, `unguided`, `continuation`, `custom-role`, or `attestation`.
+A sub-owner assigned a group inside a plan is distinct from a child issue's architect.
+Do not run it on a build whose daemon has no sub-owner launch route; a prompt composed in
+isolation or a child architect's session is not evidence for that conditional case.
+
+The runner runs the transcript and plan controls first. It creates all issues before starting any,
+so existing branches and even closed pull requests from the seed cannot defeat the shared runner's
+project-isolation check. It starts and reads back the completed seed under `prior-plan/snapshots/finished`
+before starting the tested owner. The tested issue gets a specification only, never a prewritten plan.
+It keeps the selected immutable plan and raw owner's transcript under `<case>/snapshots/submitted`.
+The attestation case also saves `<case>/snapshots/completed` and checks that recorded consumer work
+started after a distinct attesting session passed. Every issue with a manifest is cleaned up through
+the shared runner, in reverse creation order.
