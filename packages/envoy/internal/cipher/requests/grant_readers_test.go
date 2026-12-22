@@ -362,6 +362,9 @@ func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 	}
 	recordEveryOtherRequest(t, ctx, pool, holder, other, fixtureOperator)
 	recordEveryOtherRequest(t, ctx, pool, movedFrom, movedFrom, otherPerson)
+	if _, err := pool.Exec(ctx, `update requests set decision_detail = 'fixture denial detail' where state = 'denied'`); err != nil {
+		t.Fatalf("seed denial detail: %v", err)
+	}
 	if _, err := pool.Exec(ctx, `update requests set judge_until = now() + interval '1 hour' where enrollment_id = $1 and state = 'pending' and lifetime_seconds is null`, holder); err != nil {
 		t.Fatalf("hold the holder's pending requests for the judge: %v", err)
 	}
@@ -435,6 +438,10 @@ func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 	// rather than read from grantUnexpiredIndexed, so the controls below find it only in a statement
 	// that writes the index's own text.
 	const expiry = " and coalesce(g.expires_at, 'infinity'::timestamptz) > now()"
+	// Compare the original Get columns against main's frozen statement, not against a projection
+	// derived from its column names. Check the new metadata against seeded values separately.
+	const originalGetColumns = `select id, state, enrollment_id, lifetime_seconds, decided_at, decided_by, detail, record_id, approver, grant_id, judge_deciding from (`
+	const originalGetAliases = `) as r(id, state, enrollment_id, lifetime_seconds, decided_at, decided_by, detail, record_id, approver, grant_id, judge_deciding)`
 	readers := []struct {
 		grantReader
 		calls []grantReaderCall
@@ -447,7 +454,7 @@ func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 			grantReaderControl{"without_expiry_adds_expired_grants", expiry, ""}}, proxyCalls},
 		{grantReader{"GrantsForApprover", frozenGrantsForApproverQuery, grantsForApproverQuery, false,
 			grantReaderControl{"without_expiry_adds_expired_grants", " and (g.expires_at is null or g.expires_at > now())", ""}}, approverCalls},
-		{grantReader{"Get", mainGetRequestQuery, getRequestQuery, false,
+		{grantReader{"Get", mainGetRequestQuery, originalGetColumns + getRequestQuery + originalGetAliases, false,
 			grantReaderControl{"without_revoked_test_answers_revoked_grants", " and g.revoked_at is null limit 1", " limit 1"}}, getCalls},
 		{grantReader{"withhold read", mainWithholdReadQuery, withholdReadQuery, true,
 			grantReaderControl{"without_expiry_adds_expired_grants_names", expiry, ""}}, withholdReadCalls},
@@ -471,6 +478,36 @@ func TestGrantReadersAnswerAsMainDoes(t *testing.T) {
 			}
 		})
 	}
+	t.Run("GetRequester", func(t *testing.T) {
+		const reason = "fixture requester reason"
+		created := origin.Truncate(time.Microsecond)
+		for _, tc := range []struct {
+			name, enrollmentSession, requestSession string
+			want                                    *string
+		}{
+			{"enrollment takes precedence", "fixture-enrollment-session", "fixture-body-session", new("fixture-enrollment-session")},
+			{"body is the fallback", "", "fixture-body-session", new("fixture-body-session")},
+			{"neither names a session", "", "", nil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, err := pool.Exec(ctx, `update enrollments set session_id = nullif($2, '') where id = $1`, holder, tc.enrollmentSession); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := pool.Exec(ctx, `update requests set session_id = nullif($2, ''), reason = $3, created_at = $4 where id = $1`, holderRequest, tc.requestSession, reason, created); err != nil {
+					t.Fatal(err)
+				}
+				got, err := m.Get(ctx, holderRequest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if (got.SessionID == nil) != (tc.want == nil) || deref(got.SessionID) != deref(tc.want) ||
+					got.Reason != reason || !got.CreatedAt.Equal(created) {
+					t.Errorf("Get requester = (%q, %q, %v), want (%q, %q, %v)",
+						deref(got.SessionID), got.Reason, got.CreatedAt, deref(tc.want), reason, created)
+				}
+			})
+		}
+	})
 }
 
 // withholdFrom withholds name from enrollmentID, as a withhold writes it.

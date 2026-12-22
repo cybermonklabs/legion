@@ -27,7 +27,8 @@ import (
 // issues.repo and issues.github_repo (0047, 0048), pull_requests.repo (0004),
 // cleared_pull_requests.repo (20261120144241), production_checks.repo (0049),
 // repo_notes.resolved_repo (0047), the merge snapshot's issues.merge_repo (20261201223437) and the
-// repository of the merge a next change follows, issues.next_change_follows_repo (20261206031656).
+// repository of the merge a next change follows, issues.next_change_follows_repo (20261206031656),
+// and close_comments.repo (20261221033520), whose key the pass makes again of the new name.
 // The pass also writes pull_request_links.repo and the queued payloads listed in renamedPayloadKinds.
 // Pull request references in step starts and attestation publications follow the pull request
 // row, not a colliding pull request of another issue that holds the new name.
@@ -70,12 +71,16 @@ const (
 	// RenameTableReviewAssignments is the pull request an architect assigned the issue's reviewer
 	// (ReviewAssignment), whose repository is the issue's.
 	RenameTableReviewAssignments RenameTable = "review_assignments"
+	// RenameTableCloseComments is the comment each close of the issue's task pull requests keyed
+	// (CloseComment), whose key names the repository.
+	RenameTableCloseComments RenameTable = "close_comments"
 )
 
 // RenameTables are the tables whose columns hold a repository name, in the order the rename pass
 // writes and logs them.
 var RenameTables = []RenameTable{RenameTableIssues, RenameTablePullRequests, RenameTableClearedPullRequests, RenameTableProductionChecks,
-	RenameTableRepoNotes, RenameTableMergeSnapshot, RenameTablePullRequestLinks, RenameTableOutbox, RenameTableReviewAssignments}
+	RenameTableRepoNotes, RenameTableMergeSnapshot, RenameTablePullRequestLinks, RenameTableOutbox, RenameTableReviewAssignments,
+	RenameTableCloseComments}
 
 // renamedPayloadKinds is each outbox kind whose payload names the repository of its pull request
 // (its key repo, since migration 20261204192929), as the SQL list the rename's reads and writes
@@ -134,6 +139,8 @@ func RenameCandidates(ctx context.Context, tx pgx.Tx, project, from string, keys
 						and p.number = (o.payload->>'pull_request')::integer)))`},
 		{RenameTableReviewAssignments, `select a.issue, a.repo, ''::text from review_assignments a join issues i on i.key = a.issue
 			where i.project = $1 and lower(a.repo) = lower($2) and ($3::text[] is null or a.issue = any($3))`},
+		{RenameTableCloseComments, `select c.issue, c.repo, ''::text from close_comments c join issues i on i.key = c.issue
+			where i.project = $1 and lower(c.repo) = lower($2) and ($3::text[] is null or c.issue = any($3))`},
 	} {
 		rows, err := tx.Query(ctx, read.sql, project, from, keys)
 		if err != nil {
@@ -199,7 +206,8 @@ type RenameCollision struct {
 // rows that holds a repository name: its record's repository and GitHub's spelling of it, its pull
 // requests, the pull requests a new generation of it cleared, its production check, its
 // repository note and its merge snapshot, with the repository of the merge its next change follows,
-// its pull request links, its outbox rows that name a pull request and its review assignment.
+// its pull request links, its outbox rows that name a pull request, its review assignment and the
+// comments its closes of task pull requests keyed (renameCloseComments).
 // It runs in the caller's transaction, so the rows of one
 // issue are written together or not at all, and a write of rows that name to already changes
 // nothing.
@@ -317,6 +325,11 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 	}
 	written.Rows[RenameTableOutbox] += renamed
 	written.AttestationsQueued = republished
+	moved, err := renameCloseComments(ctx, tx, issue, from, to)
+	if err != nil {
+		return RenameWrite{}, err
+	}
+	written.Rows[RenameTableCloseComments] = moved
 	return written, nil
 }
 
