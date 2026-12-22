@@ -261,10 +261,12 @@ go_library(
         "//packages/envoy/oplimit",
         "//packages/envoy/pgdsn",
         "//packages/envoy/poolguard",
+        "//packages/envoy/topology",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_pmezard_go_difflib//difflib",
     ],
 )
