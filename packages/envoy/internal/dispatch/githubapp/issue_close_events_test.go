@@ -66,13 +66,13 @@ func TestNewestIssueCloseEventSinceWalk(t *testing.T) {
 					if page != "" {
 						t.Errorf("first page = %q, want the first page", page)
 					}
-					w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?per_page=100&page=%d>; rel="last"`, r.Host, issueEventsPath, last))
+					w.Header().Set("Link", fmt.Sprintf(`<%s?per_page=100&page=%d>; rel="last"`, githubtest.URL(r, issueEventsPath), last))
 				} else {
 					want := last - (call - 2)
 					if page != strconv.Itoa(want) {
 						t.Errorf("page = %q, want %d", page, want)
 					}
-					w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?per_page=100&page=%d>; rel="prev"`, r.Host, issueEventsPath, want-1))
+					w.Header().Set("Link", fmt.Sprintf(`<%s?per_page=100&page=%d>; rel="prev"`, githubtest.URL(r, issueEventsPath), want-1))
 				}
 				if call == 2 {
 					fmt.Fprint(w, `[
@@ -115,13 +115,13 @@ func TestNewestIssueCloseEventSinceReusesTheFirstPage(t *testing.T) {
 			if page := r.URL.Query().Get("page"); page != "" {
 				t.Errorf("first page = %q, want implicit page 1", page)
 			}
-			w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?page=2>; rel="last"`, r.Host, linkPath))
+			w.Header().Set("Link", fmt.Sprintf(`<%s?page=2>; rel="last"`, githubtest.URL(r, linkPath)))
 			_, _ = fmt.Fprintf(w, "[%s]", fixture)
 		case 2:
 			if page := r.URL.Query().Get("page"); page != "2" {
 				t.Errorf("last page = %q, want 2", page)
 			}
-			first := fmt.Sprintf("http://%s%s?page=1", r.Host, linkPath)
+			first := githubtest.URL(r, linkPath) + "?page=1"
 			w.Header().Set("Link", fmt.Sprintf(`<%s>; rel="prev", <%s>; rel="first"`, first, first))
 			_, _ = fmt.Fprint(w, `[{"event":"reopened","created_at":"2026-12-03T03:06:11Z"}]`)
 		default:

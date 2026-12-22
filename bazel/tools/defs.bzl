@@ -67,6 +67,7 @@ TOOLS = {
     # Docker Compose 2.12.2, the oldest release the deploy scripts support, as a plugin binary a
     # test hands docker itself.
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
+    "docker_compose_2_40_3": struct(files = {"DOCKER_COMPOSE_2_40_3": "//bazel/tools:docker_compose_2_40_3"}),
     # The gh the worker image ships, pinned by its Dockerfile's ARG GH_TOOL and ARG GH_SHA256
     # (.github/ci-tools.yaml's gh row), which the stand-in GitHub's tests and the answer proof run:
     # on PATH and in LEGION_TEST_GH, the variable those tests read it from (testbin.GH).
@@ -107,6 +108,18 @@ TOOLS = {
     "playwright_chromium": struct(
         dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_chromium_linux_amd64//:fonts.conf"},
         data = ["@playwright_chromium_linux_amd64//:browsers"],
+        env = {"PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS": "1"},
+    ),
+    # Playwright's pinned Firefox and ffmpeg, with Debian libraries and fonts, as playwright_chromium.
+    "playwright_firefox": struct(
+        dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_firefox_linux_amd64//:fonts.conf"},
+        data = ["@playwright_firefox_linux_amd64//:browsers"],
+        env = {"PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS": "1"},
+    ),
+    # Playwright's pinned WebKit and ffmpeg, with Debian libraries and fonts, as playwright_chromium.
+    "playwright_webkit": struct(
+        dirs = {"PLAYWRIGHT_BROWSERS_PATH": "@playwright_webkit_linux_amd64//:fonts.conf"},
+        data = ["@playwright_webkit_linux_amd64//:browsers"],
         env = {"PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS": "1"},
     ),
     "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),

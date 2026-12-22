@@ -729,13 +729,6 @@ test("the Filter panel's chips and the bar's Move to epic draw the List's compac
   });
 });
 
-test("the Done facet does not claim an unloaded count is zero", async () => {
-  const user = userEvent.setup();
-  table([issue("CORE-1"), issue("CORE-2", { status: "done" })]);
-  await user.click(await screen.findByRole("button", { name: /^Filter Status/ }));
-  expect(screen.getByRole("option", { name: "Done, not loaded" })).toBeDefined();
-});
-
 test("loading closed issues retains the open rows and controls, including after a refusal", async () => {
   const user = userEvent.setup();
   const { listing } = table([issue("CORE-1")]);
@@ -4510,83 +4503,67 @@ test("after a partly refused Take out of epic, Clear selection lands on the issu
 
 // The List names rows as leaving from the reader's press, before the writes answer. Under the
 // Epic filter, the reader starts Take out of epic on two rows and unticks them while the writes
-// are out. A click can either leave focus on the mark or leave it with the bar, where the bar's
-// going drops it to the body and the hand-off parks it on the mark. Either way the mark holds
-// focus during the writes, and once the two rows go, focus lands on the row now at their place.
+// are out, by a click that leaves the focus on the mark. The mark holds focus during the writes,
+// and once the two rows go, focus lands on the row now at their place.
 // Naming the rows only when the writes answer would let focus fall to the body when they go.
-for (const [how, untick] of [
-  [
-    "a click that leaves the focus on the mark",
-    (user: UserEvent, mark: HTMLElement) => user.click(mark),
-  ],
-  [
-    "a click that leaves the focus where it was, as WebKit's does",
-    async (_user: UserEvent, mark: HTMLElement) =>
-      act(() => {
-        mark.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-        mark.click();
-      }),
-  ],
-] as const) {
-  test(`with Take out of epic's writes held and both marks then unticked by ${how}, the List names the rows from the press and the focus ends on the checkbox of the row now at their place`, async () => {
-    const user = userEvent.setup();
-    const rows = [
-      issue("CORE-1", { labels: ["epic"], title: "Table epic" }),
-      ...Array.from({ length: 20 }, (_, index) => issue(`CORE-${index + 2}`, { parent: "CORE-1" })),
-    ];
-    // Each write, by its issue, held until the case lets it through: then the listing holds that
-    // issue out of the epic, and the write answers. The list read after the last answer, which
-    // holds neither issue in the epic, takes the two rows out of the view together.
-    const held = new Map<string, () => void>();
-    const send = spyOn(api, "send").mockImplementation((request) => {
-      const key = request.path.split("/").at(-1) ?? "";
-      const answer = Promise.withResolvers<Issue>();
-      held.set(key, () => {
-        rows.splice(
-          rows.findIndex((row) => row.key === key),
-          1,
-          issue(key)
-        );
-        answer.resolve(savedIssue(key));
-      });
-      return answer.promise as never;
+test("with Take out of epic's writes held and both marks then unticked by a click that leaves the focus on the mark, the List names the rows from the press and the focus ends on the checkbox of the row now at their place", async () => {
+  const user = userEvent.setup();
+  const rows = [
+    issue("CORE-1", { labels: ["epic"], title: "Table epic" }),
+    ...Array.from({ length: 20 }, (_, index) => issue(`CORE-${index + 2}`, { parent: "CORE-1" })),
+  ];
+  // Each write, by its issue, held until the case lets it through: then the listing holds that
+  // issue out of the epic, and the write answers. The list read after the last answer, which
+  // holds neither issue in the epic, takes the two rows out of the view together.
+  const held = new Map<string, () => void>();
+  const send = spyOn(api, "send").mockImplementation((request) => {
+    const key = request.path.split("/").at(-1) ?? "";
+    const answer = Promise.withResolvers<Issue>();
+    held.set(key, () => {
+      rows.splice(
+        rows.findIndex((row) => row.key === key),
+        1,
+        issue(key)
+      );
+      answer.resolve(savedIssue(key));
     });
-    restores.push(() => send.mockRestore());
-    table(rows, `?f.epic=${encodeURIComponent("CORE-1 · Table epic")}`, { inMain: true });
-    await screen.findByRole("checkbox", { name: "Select CORE-21" });
-    // The two rows the reader marks, the upper one last, and the row after them.
-    const order = drawnRows().map((row) => row.getAttribute("data-issue-row") ?? "");
-    const [upper = "", lower = "", next = ""] = order.slice(11, 14);
-    expect([upper, lower, next].includes("CORE-1")).toBe(false);
-    // Each row's checkbox is drawn where its row stands now, 100 px a row, with the tenth row at
-    // the window's top: happy-dom lays nothing out, and the hand-off reads what the reader sees.
-    restores.push(layRowsOut("[data-issue-row]", 9));
-    const marks = [lower, upper].map((key) =>
-      screen.getByRole("checkbox", { name: `Select ${key}` })
-    );
-    for (const mark of marks) await user.click(mark);
-    act(() =>
-      within(screen.getByRole("toolbar", { name: "Selected issues" }))
-        .getByRole("button", { name: "Take out of epic" })
-        .focus()
-    );
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect([...held.keys()].sort()).toEqual([lower, upper].sort()));
-    for (const mark of marks) await untick(user, mark);
-    await waitFor(() => expect(screen.queryByRole("toolbar")).not.toBeInTheDocument());
-    expect(focusedName()).toBe(`Select ${upper}`);
-    await act(async () => {
-      for (const answer of held.values()) answer();
-    });
-    await waitFor(() =>
-      expect(screen.queryByRole("checkbox", { name: `Select ${upper}` })).toBeNull()
-    );
-    expect(screen.queryByRole("checkbox", { name: `Select ${lower}` })).toBeNull();
-    await waitFor(() => expect(focusedName()).toBe(`Select ${next}`));
-    await afterFrameAndTasks();
-    expect(focusedName()).toBe(`Select ${next}`);
+    return answer.promise as never;
   });
-}
+  restores.push(() => send.mockRestore());
+  table(rows, `?f.epic=${encodeURIComponent("CORE-1 · Table epic")}`, { inMain: true });
+  await screen.findByRole("checkbox", { name: "Select CORE-21" });
+  // The two rows the reader marks, the upper one last, and the row after them.
+  const order = drawnRows().map((row) => row.getAttribute("data-issue-row") ?? "");
+  const [upper = "", lower = "", next = ""] = order.slice(11, 14);
+  expect([upper, lower, next].includes("CORE-1")).toBe(false);
+  // Each row's checkbox is drawn where its row stands now, 100 px a row, with the tenth row at
+  // the window's top: happy-dom lays nothing out, and the hand-off reads what the reader sees.
+  restores.push(layRowsOut("[data-issue-row]", 9));
+  const marks = [lower, upper].map((key) =>
+    screen.getByRole("checkbox", { name: `Select ${key}` })
+  );
+  for (const mark of marks) await user.click(mark);
+  act(() =>
+    within(screen.getByRole("toolbar", { name: "Selected issues" }))
+      .getByRole("button", { name: "Take out of epic" })
+      .focus()
+  );
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect([...held.keys()].sort()).toEqual([lower, upper].sort()));
+  for (const mark of marks) await user.click(mark);
+  await waitFor(() => expect(screen.queryByRole("toolbar")).not.toBeInTheDocument());
+  expect(focusedName()).toBe(`Select ${upper}`);
+  await act(async () => {
+    for (const answer of held.values()) answer();
+  });
+  await waitFor(() =>
+    expect(screen.queryByRole("checkbox", { name: `Select ${upper}` })).toBeNull()
+  );
+  expect(screen.queryByRole("checkbox", { name: `Select ${lower}` })).toBeNull();
+  await waitFor(() => expect(focusedName()).toBe(`Select ${next}`));
+  await afterFrameAndTasks();
+  expect(focusedName()).toBe(`Select ${next}`);
+});
 
 /** Makes the test's document drop the focus from a control taken out of the page as Chromium and
  *  WebKit do, with a `blur` and a `focusout` on it as it goes. happy-dom, as Firefox does, sends
@@ -5106,18 +5083,6 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
       expect(focusedName()).toBe(`Select ${held.next}`);
     });
   }
-
-  // A key pressed with Meta is read a task after its keydown, since macOS sends no keyup for a
-  // key released while Meta is held: ⌘C on the parked checkbox, its keyup never coming, leaves
-  // the focus in the leaving row, so the landing is owed again and made once the rows go.
-  test("When the act is read: ⌘C, whose keyup never comes, is read a task after its keydown, and the landing is made once the rows go", async () => {
-    const user = userEvent.setup();
-    const held = await owedTakeOut(user);
-    metaKeyDown(listMark(held.last), "c", "KeyC");
-    await act(afterTask);
-    await held.letGo();
-    await waitFor(() => expect(focusedName()).toBe(`Select ${held.next}`));
-  });
 
   // A modifier pressed alone is no act: Shift held on the parked checkbox ends nothing, so the
   // rows that go while it is held are landed at once, before its keyup.

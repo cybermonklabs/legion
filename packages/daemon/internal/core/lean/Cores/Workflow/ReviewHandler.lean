@@ -275,7 +275,7 @@ def engineFinishPass (st : Stepping) : Stepping := Id.run do
       i := i + 1
       continue
     if !joinedCurrent round.tasks t || !taskAttested round t.id || !attesterCovered round t ||
-        !containsAttestationHeads round t || !engineInputsDone round.tasks t || !enginePassedHeadCurrent round t then
+        !heldAttestationHeads round t || !engineInputsDone round.tasks t || !enginePassedHeadCurrent round t then
       i := i + 1
       continue
     let done := st.s.tasks.getD i default
@@ -307,7 +307,7 @@ def engineMergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run 
   if onMainByOwnPullRequest t then
     return (true, st)
   return (enginePassedHeadCurrent st.s t && joinedCurrent st.s.tasks t && taskAttested st.s t.id &&
-    attesterCovered st.s t && containsAttestationHeads st.s t, st)
+    attesterCovered st.s t && heldAttestationHeads st.s t, st)
 
 /-- The engine's `failureOnMain` (`attestation.go:465-471`; LEGION 2026-12-18 17:14Z (2)): the failure names tasks and
 none of them can go back, each one's own pull request having merged as the issue's work (`returnable` `:446-459`,
