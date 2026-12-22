@@ -1073,10 +1073,11 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 							errLateFrameUnsettled, role, item.EventID, cmp.Or(send.shown.Holder, "(none)")))
 						return
 					}
-					// The send's window ended under the late store. The forward past the
-					// withdrawal to the role's holder, resolved again now, gets one window of its
-					// own (publishDeliveryWindow, on the routes' clock), so the message reaches
-					// the role's one holder and the send answers that forward, not the 504.
+					// The send's window ended under the late store. The send's answer is that of
+					// the forward past the withdrawal to the role's holder, resolved again now,
+					// not that window's end: the forward gets one window of its own
+					// (publishDeliveryWindow, on the routes' clock), whose end can answer the 504
+					// (windowEnded).
 					pastLate = true
 					past = *withdrawn
 					fresh, cancelFresh := d.clk().WithTimeout(context.WithoutCancel(send.ctx), publishDeliveryWindow)

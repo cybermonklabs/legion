@@ -163,13 +163,11 @@ func dispatchFieldRefusal(r *http.Request, dispatchPrincipal, field string) stri
 const keepForField = "keep_for"
 
 // parseKeepFor reads a nonempty keep time from Dispatch's verified principal or a Legion daemon's
-// own broker token (daemonCaller) alone: the daemon's notice core keeps no message of its own, and
-// asks Envoy to keep each notice for its recipient's next holder for the time the core waits on it.
-// role is the role the request is for, the lane of a role publish or a send's role mark, and empty
-// for any other request. It checks the caller first, then that the request is for a role, then
-// that a daemon's role is one of its own project's (roleNameOfProjects), and last that the
-// duration is in whole minutes from one minute through maxRoleKeepWindow, and for a daemon's token
-// through roleKeepWindow, Envoy's one-hour keep, which the daemon's notice core waits on.
+// own broker token (daemonCaller) alone. role is the role the request is for, the lane of a role
+// publish or a send's role mark, and empty for any other request. It checks the caller first, then
+// that the request is for a role, then that a daemon's role is one of its own project's
+// (roleNameOfProjects), and last that the duration is in whole minutes from one minute through
+// maxRoleKeepWindow, and for a daemon's token through roleKeepWindow, Envoy's one-hour keep.
 // It reports whether it refused the request; zero without a refusal leaves the default window.
 func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, record *requestRecord, raw, role string) (time.Duration, bool) {
 	if raw == "" {

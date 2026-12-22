@@ -32,9 +32,9 @@ const (
 	// holds (seenTargetOf: an ask by its {id}, and a comment's create by its issue) is held there
 	// alone, for every caller, and the gate reads no second check of that row.
 	sightPath
-	// sightFiltered is a route whose handler's statements bind the caller's viewer themselves
-	// (access.ProjectClause and the clauses over thread rows): search, the search records, the
-	// search coverage and the answerer.
+	// sightFiltered is a route whose handler holds each row it reads or writes to its caller
+	// itself: the gate reads the caller's viewer, refuses a caller whose viewer it cannot read,
+	// and carries that viewer to the handler (carryViewer).
 	sightFiltered
 	// sightUntilPrivate is a route whose rows no statement holds to the caller's viewer yet: the
 	// gate admits every full member, whatever is private, and refuses a restricted member 403
