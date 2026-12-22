@@ -12,10 +12,11 @@ import (
 // not imported from internal/bus, so that this package stays free of the bus and of everything the
 // bus pulls in: a rename is a fact about subjects, and the one thing it needs of a bus is that it
 // takes an envelope. Publish serves cistore.Publisher (the CI summary loop), and PublishEachWithin
-// serves webhook.Publisher (the webhook handlers), so one *Publisher satisfies both.
+// and MaxPayload serve webhook.Publisher (the webhook handlers), so one *Publisher satisfies both.
 type Bus interface {
 	Publish(contracts.Envelope) error
 	PublishEachWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error
+	MaxPayload(ctx context.Context) (int64, bool)
 }
 
 // Publisher publishes each GitHub envelope a second time under the former name of the repository
@@ -88,6 +89,13 @@ func (p *Publisher) PublishEachWithin(ctx context.Context, item contracts.Envelo
 	}
 	item.Topic = former
 	return p.bus.PublishEachWithin(ctx, item, published)
+}
+
+// MaxPayload is the bus's: a copy under a former name differs from its envelope in its topic
+// alone, a few bytes that contracts.GithubBodyHeadroom covers, so the one limit weighs both. It is
+// webhook.Publisher's.
+func (p *Publisher) MaxPayload(ctx context.Context) (int64, bool) {
+	return p.bus.MaxPayload(ctx)
 }
 
 // formerTopic is topic under the former name of the repository it names, and whether there is such
