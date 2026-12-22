@@ -541,7 +541,9 @@ func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int) err
 // migrateSet applies the set load answers through version, or the whole set where version is
 // math.MaxInt.
 func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migration, error), version int) error {
+	zzL := time.Now()
 	migrations, err := s.loadSet(load)
+	zzAdd("load", zzL)
 	if err != nil {
 		return err
 	}
@@ -568,8 +570,12 @@ func (s *Store) loadSet(load func() ([]pgmigrate.Migration, error)) ([]pgmigrate
 // and the version table does not record. The table is judged against the whole set, not only the
 // versions selected.
 func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) error {
+	zzStart := time.Now()
+	defer func() { zzAdd("applyPending", zzStart); zzReport() }()
 	run := s.locking.ForRun()
+	zzP := time.Now()
 	recorded, err := s.prepareVersionTableWith(ctx, run, migrations)
+	zzAdd("prepare", zzP)
 	if err != nil {
 		return err
 	}
@@ -587,7 +593,14 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 		if recorded[migration.Version] {
 			continue
 		}
-		if err := s.applyMigrationWith(ctx, run, migrations, migration); err != nil {
+		zzA := time.Now()
+		err := s.applyMigrationWith(ctx, run, migrations, migration)
+		if migration.NonTransactional {
+			zzAdd("applyNonTx", zzA)
+		} else {
+			zzAdd("applyTx", zzA)
+		}
+		if err != nil {
 			return fmt.Errorf("apply migration %d: %w", migration.Version, err)
 		}
 	}
@@ -1006,7 +1019,10 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
 			return fmt.Errorf("take the migration's transaction id: %w", err)
 		}
-		if err := locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
+		zzE := time.Now()
+		zzErr := locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect)
+		zzAdd("execPlain", zzE)
+		if err := zzErr; err != nil {
 			return executeError{err}
 		}
 		return pgmigrate.Record(ctx, tx, versionTable, migration)
