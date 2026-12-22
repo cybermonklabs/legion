@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Each `check_runs` entry of the checks settlement
+  (`notifications.github.{owner}.{repo}.pr.{number}.checks`) can carry `app_id`, the id of the
+  GitHub App that posted the run, as a number. It is left out where the listener's record names no
+  App, and a consumer that does not read it decides as before. The settlement fixtures carry it.
+time: 2026-12-15T03:19:44Z
+custom:
+    Issue: INFRA-4192

@@ -14,6 +14,7 @@ import type {
   ConnectionStatus,
   DocumentConnection,
   PendingState,
+  RefusalOutcome,
 } from "@legion/proof-editor/transport";
 
 import { installTypedBlocks } from "../features/doc/ask-block";
@@ -103,6 +104,9 @@ export interface FakeDocumentRuntime {
   /** The server refuses the current socket because the stored document is outside the Proof
    * schema; a destroyed provider hears nothing more, so earlier connections are not told. */
   refuse(): void;
+  /** The server refuses an update the current connection sent and closes its socket; `outcome`
+   * is what the pending store's drop of the refused edits settles with. */
+  refuseUpdate(outcome: Promise<RefusalOutcome>): void;
   runtime: DocumentRuntimeValue;
   status(state: ConnectionStatus): void;
   sync(): void;
@@ -196,6 +200,12 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       viewProps: { nodeViews: {} },
     };
     root.textContent = options.ydoc.getXmlFragment("prosemirror").toString();
+    // The fake draws the whole document as its root's own text, so the root is the element whose
+    // text the real editor's first text block mark names (`firstTextTimingPlugin`).
+    if (options.firstTextTiming !== undefined) {
+      root.setAttribute("elementtiming", options.firstTextTiming);
+      options.onFirstText?.((root.textContent ?? "").trim() !== "");
+    }
     const handle = {
       applyRemoteMarks(metadata: Record<string, StoredMark>) {
         editor.remoteMarks.push(metadata);
@@ -356,6 +366,9 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
     },
     refuse() {
       callbacks.at(-1)?.onOutsideSchema();
+    },
+    refuseUpdate(outcome) {
+      callbacks.at(-1)?.onUpdateRefused(outcome);
     },
     runtime: { createEditor, loadTransport: async () => connect },
     status(state) {

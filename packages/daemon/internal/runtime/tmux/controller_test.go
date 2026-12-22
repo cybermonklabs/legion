@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
@@ -40,6 +41,7 @@ func controllerSpec(t *testing.T, project string) runtime.SpawnSpec {
 // names for a tree pane, less those four, plus the controller's two (controllerOwned) and the
 // composed ones, which every pane carries (composed), so a spec can override none of them.
 func TestAControllerPaneIsToldTheControllerMarkerInPlaceOfATree(t *testing.T) {
+	t.Parallel()
 	spec := controllerSpec(t, "omp")
 	spec.Env = nil
 	in := PaneInputs{
@@ -47,8 +49,8 @@ func TestAControllerPaneIsToldTheControllerMarkerInPlaceOfATree(t *testing.T) {
 		EnvoyURL: "http://127.0.0.1:9020", NATSURLs: []string{"nats://a:4222"},
 		DispatchURL: "http://127.0.0.1:18766", DispatchTokenFile: "/state/secrets/" + runtime.DispatchTokenFileName,
 		GHOwnersDir: runtime.GHConfigDir("/state", spec.Claim), GHDefault: "acme", GH: "/usr/bin/gh",
+		SessionDSNFile:          "/etc/legion/session-dsn",
 		LeakCheckManifestSHA256: strings.Repeat("5e", 32),
-		GitHubSessionRESTBudget: 731,
 	}
 	pairs := panePairs(spec, in, secretFiles("/state", spec))
 	told := map[string]string{}
@@ -61,9 +63,6 @@ func TestAControllerPaneIsToldTheControllerMarkerInPlaceOfATree(t *testing.T) {
 	}
 	if value, ok := told["LEGION_SLACK_CHANNELS"]; !ok || value != "" {
 		t.Errorf("LEGION_SLACK_CHANNELS = %q (set %v), want it set and empty", value, ok)
-	}
-	if got := told[ghconfig.SessionRESTBudgetVariable]; got != "731" {
-		t.Errorf("%s = %q, want 731", ghconfig.SessionRESTBudgetVariable, got)
 	}
 	want := map[string]bool{}
 	for name := range runtimeOwned {
@@ -85,6 +84,7 @@ func TestAControllerPaneIsToldTheControllerMarkerInPlaceOfATree(t *testing.T) {
 // The controller works no checkout: its pane starts in <state_dir>/controller, made on the way, and
 // opens a window of its own named for it, which no issue's window ever is (an issue key holds a `-`).
 func TestTheControllerWorksInADirectoryAndAWindowOfItsOwn(t *testing.T) {
+	t.Parallel()
 	f := newFakeServerRuntime(t, staticCredential, nil)
 	spec := controllerSpec(t, "omp")
 	if _, err := f.Spawn(context.Background(), spec); err != nil {
@@ -104,9 +104,9 @@ func TestTheControllerWorksInADirectoryAndAWindowOfItsOwn(t *testing.T) {
 		t.Errorf("the controller's new-window = %q, want a window named %q", opened, controllerWindow)
 	}
 	if !slices.ContainsFunc(opened, func(word string) bool {
-		return strings.Contains(word, "cd "+dir) || strings.Contains(word, "cd "+shellprefix.Literal(dir))
+		return strings.Contains(word, " --dir "+dir+" ") || strings.Contains(word, " --dir "+shellprefix.Literal(dir)+" ")
 	}) {
-		t.Errorf("the controller's pane command = %q, want it to start in %s", opened, dir)
+		t.Errorf("the controller's pane command = %q, want it to start the shim in %s", opened, dir)
 	}
 	pairs := f.pairs(t)
 	for _, name := range []string{"LEGION_TREE=", "LEGION_ISSUE=", "LEGION_ISSUE_TRAILER=", "LEGION_WORKSPACE="} {
@@ -128,21 +128,22 @@ func TestTheControllerWorksInADirectoryAndAWindowOfItsOwn(t *testing.T) {
 // does, so that is what refuses here; any other role with no owner is still refused through
 // Options.GitHubBundles.
 func TestAControllerWithNoGitHubOwnerRunsWithGhActingAsNobody(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	var logs strings.Builder
-	noOwner := func(_ context.Context, role claim.Role, _ ghrepo.Repository) (ghconfig.Bundle, error) {
+	noOwner := func(_ context.Context, _ string, role claim.Role, _ ghrepo.Repository) (ghconfig.Bundle, error) {
 		return ghconfig.Bundle{}, fmt.Errorf("the review App for %s: %w", role, runtime.ErrNoGitHubOwner)
 	}
 	f := newFakeServerRuntimeWith(t, noOwner, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo})),
 		func(o *Options) {
 			o.ControllerCredential = func(context.Context, string) (ghconfig.Bundle, error) {
-				return noOwner(ctx, claim.RoleController, ghrepo.Repository{})
+				return noOwner(ctx, "", claim.RoleController, ghrepo.Repository{})
 			}
 		})
 	spec := controllerSpec(t, "omp")
 	root := runtime.GHConfigDir(f.stateDir, spec.Claim)
-	stale, _ := staticCredential(ctx, claim.RoleController, ghrepo.MustParse("acme/widgets"))
-	if _, err := ghconfig.WriteBundle(root, stale); err != nil {
+	stale, _ := staticCredential(ctx, "", claim.RoleController, ghrepo.MustParse("acme/widgets"))
+	if _, err := ghconfig.WriteBundle(root, stale, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 

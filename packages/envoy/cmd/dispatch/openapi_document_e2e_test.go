@@ -83,7 +83,7 @@ func startOpenAPILive(t *testing.T, binary string, settings map[string]string, h
 	database := storetest.Open(t)
 	without := []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"}
 	if !hooks {
-		without = append(without, "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY")
+		without = append(without, "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_POOL_BUDGET", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY")
 	}
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		Binary: binary, Env: settings, Without: without,
@@ -756,8 +756,8 @@ func proveOpenAPIIndexDocs(t *testing.T, head, base string) {
 	index := readOpenAPILive(t, client, http.MethodGet, current.url("/api/v2"), "", nil, "")
 	index.require(t, http.StatusOK, "")
 	index.requireLink(t)
-	if docs := openAPILiveJSON[openAPILiveIndex](t, index).Docs; docs != "skill://dispatch" {
-		t.Errorf("head GET /api/v2 docs = %q, want skill://dispatch", docs)
+	if docs := openAPILiveJSON[openAPILiveIndex](t, index).Docs; docs != "skill://using-dispatch" {
+		t.Errorf("head GET /api/v2 docs = %q, want skill://using-dispatch", docs)
 	}
 	baseDocument := readOpenAPILive(t, client, http.MethodGet, old.url(liveOpenAPIPath), "", nil, "")
 	if baseDocument.status == http.StatusOK {

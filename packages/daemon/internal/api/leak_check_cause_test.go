@@ -33,7 +33,7 @@ func leakCheckCausesServed(t *testing.T, body []byte) (causes []string, views in
 	return causes, views
 }
 
-// The route authenticates nobody, so it knows a plugin by the pod the request came from: a pod
+// A credential shapes no answer, so it knows a plugin by the pod the request came from: a pod
 // whose claims record a contract below leakCheckCauseContract is served claim views with no
 // `leakCheckCause`, since that pod's plugin did not ask for it, and one built before
 // sjawhar/legion#2788 reads the state with a schema that knows no such key and refuses the whole

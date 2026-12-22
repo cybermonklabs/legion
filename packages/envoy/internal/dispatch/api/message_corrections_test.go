@@ -120,7 +120,8 @@ func messageBlockState(t *testing.T, database *store.Store, messageID string) (o
 
 // The refusals are in one order on this write: the author first, so a caller that is not the
 // author learns nothing else about the post; then the kind, since only a message on an issue is
-// edited; then a post already deleted.
+// edited; then a post already deleted. Each refusal of a writer that is not the author names the
+// author and that writer.
 func TestEditMessageIsAuthorOnlyAndOnlyOnAnIssue(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -129,15 +130,13 @@ func TestEditMessageIsAuthorOnlyAndOnlyOnAnIssue(t *testing.T) {
 
 	person := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/messages/"+message.ID,
 		map[string]any{"body": "a person's edit"}, "alice")
-	if person.Code != http.StatusForbidden || !strings.Contains(person.Body.String(), `"code":"NOT_AUTHOR"`) {
-		t.Fatalf("a person edits a session's message: status=%d body=%s, want 403 NOT_AUTHOR", person.Code, person.Body.String())
-	}
+	requireNotAuthor(t, "a person edits a session's message", person, "message", "edit",
+		"session session-0123456789abcdef", "person alice")
 	other := sessionRequest(t, handler, http.MethodPatch, "/api/v1/messages/"+message.ID, map[string]any{
 		"body": "another session's edit", "actor": map[string]any{"kind": "session", "id": "session-fedcba9876543210"},
 	})
-	if other.Code != http.StatusForbidden || !strings.Contains(other.Body.String(), `"code":"NOT_AUTHOR"`) {
-		t.Fatalf("another session edits it: status=%d body=%s, want 403 NOT_AUTHOR", other.Code, other.Body.String())
-	}
+	requireNotAuthor(t, "another session edits it", other, "message", "edit",
+		"session session-0123456789abcdef", "session session-fedcba9876543210")
 
 	edited := editIssueMessage(t, handler, message.ID, "the session's second body", "")
 	if edited.Body != "the session's second body" || edited.EditedAt == nil {
@@ -157,10 +156,8 @@ func TestEditMessageIsAuthorOnlyAndOnlyOnAnIssue(t *testing.T) {
 	stranger := sessionRequest(t, handler, http.MethodPatch, "/api/v1/messages/"+conversation, map[string]any{
 		"body": "an edit of another author's message", "actor": sessionActor(),
 	})
-	if stranger.Code != http.StatusForbidden || !strings.Contains(stranger.Body.String(), `"code":"NOT_AUTHOR"`) {
-		t.Fatalf("a session edits a person's conversation message: status=%d body=%s, want 403 NOT_AUTHOR",
-			stranger.Code, stranger.Body.String())
-	}
+	requireNotAuthor(t, "a session edits a person's conversation message", stranger, "message", "edit",
+		"person alice", "session session-0123456789abcdef")
 	refused := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/messages/"+conversation,
 		map[string]any{"body": "an edit of a conversation message"}, "alice")
 	if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), `"code":"NOT_AN_ISSUE_MESSAGE"`) {
@@ -185,15 +182,13 @@ func TestDeleteMessageIsAuthorOnlyAndOnlyOnAnIssueAndFinal(t *testing.T) {
 	message := createSessionIssueMessage(t, handler, issue.Key, "the withdrawn claim")
 
 	person := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/messages/"+message.ID, nil, "alice")
-	if person.Code != http.StatusForbidden || !strings.Contains(person.Body.String(), `"code":"NOT_AUTHOR"`) {
-		t.Fatalf("a person deletes a session's message: status=%d body=%s, want 403 NOT_AUTHOR", person.Code, person.Body.String())
-	}
+	requireNotAuthor(t, "a person deletes a session's message", person, "message", "delete",
+		"session session-0123456789abcdef", "person alice")
 	other := sessionRequest(t, handler, http.MethodDelete, "/api/v1/messages/"+message.ID, map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "session-fedcba9876543210"},
 	})
-	if other.Code != http.StatusForbidden || !strings.Contains(other.Body.String(), `"code":"NOT_AUTHOR"`) {
-		t.Fatalf("another session deletes it: status=%d body=%s, want 403 NOT_AUTHOR", other.Code, other.Body.String())
-	}
+	requireNotAuthor(t, "another session deletes it", other, "message", "delete",
+		"session session-0123456789abcdef", "session session-fedcba9876543210")
 
 	conversation := seedConversationMessage(t, database,
 		model.Actor{Kind: "user", ID: "alice"}, "a message of a conversation", "session:s1")

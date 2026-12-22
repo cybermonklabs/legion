@@ -10,6 +10,7 @@ import (
 // The transcript's profile lasts for the session, not just its current turn. It survives both a
 // finished turn and a restart, and the same durable forget that clears the transcript clears it.
 func TestASessionsProfileSurvivesATurnAndClearsWithItsForget(t *testing.T) {
+	t.Parallel()
 	r := newProfileRig(t, runtime.BackendClaude, "rebuilt")
 	r.reach(StateIdle)
 	for where, c := range map[string]Claim{"the machine": r.claim(), "the store": r.store.load(r.token)} {
@@ -33,6 +34,7 @@ func TestASessionsProfileSurvivesATurnAndClearsWithItsForget(t *testing.T) {
 // A session recorded before SessionRun carried its profile is pinned in writeTry's existing
 // transaction, before Runtime.Resume can emit any launch row. It still resumes on its own profile.
 func TestAnOlderClaudeCodeSessionPinsItsProfileBeforeResume(t *testing.T) {
+	t.Parallel()
 	r := newProfileRig(t, runtime.BackendClaude, "rebuilt")
 	deliveredAfterARestart.bring(r)
 	stored := r.store.load(r.token)
@@ -60,6 +62,7 @@ func TestAnOlderClaudeCodeSessionPinsItsProfileBeforeResume(t *testing.T) {
 // A final from before restart can add an immutable row with no profile. That makes the public
 // last-actual profile unknown, not legacy, and it says nothing new about the recorded transcript.
 func TestAClaudeCodeSessionWithAnUnknownLatestLaunchUsesItsOwnProfile(t *testing.T) {
+	t.Parallel()
 	r := newProfileRig(t, runtime.BackendClaude, "rebuilt")
 	r.reach(StateIdle)
 	r.must(RequestSuspend{Claim: r.token, By: SuspendedByOperator})

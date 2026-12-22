@@ -53,10 +53,15 @@ var keyTable = []Key{
 	// The migration lock's number is arbitrary and fixed: all daemons must agree.
 	{&keyData{id: 9, name: "migrate", label: "migrate", form: oneFixed, namespace: "1208001", scope: transaction, mode: exclusive, sql: takeMigrate}},
 	{&keyData{id: 10, name: "leader", label: "leader", form: twoKey, namespace: "1208002", scope: transaction, mode: sharedAndExclusive, sql: takeLeader}},
+	// The session key store.Store.BuildClaimIndexes holds on its own connection while it builds,
+	// so two builders never race on one index of claims and one never drops the INVALID index
+	// another still builds. It is "CLAIMIDX" as a 64-bit key (0x434C41494D494458): past every key
+	// hashtext gives, and distinct from the migration lock.
+	{&keyData{id: 11, name: "claim_index_build", label: "claim_index_build", form: oneFixed, namespace: "4849322681856246872", scope: session, mode: exclusive, sql: tryClaimIndexBuild}},
 	// The tree key and the project barrier are taken only by the tree_locks migration's functions,
 	// which treelock.Take calls: TakeLock refuses both.
-	{&keyData{id: 11, name: "tree", label: "tree", form: twoKey, namespace: "1208003", scope: transaction, mode: exclusive, sql: takeTree}},
-	{&keyData{id: 12, name: "barrier", label: "barrier", form: twoKey, namespace: "1208004", scope: transaction, mode: sharedAndExclusive, sql: takeBarrier}},
+	{&keyData{id: 12, name: "tree", label: "tree", form: twoKey, namespace: "1208003", scope: transaction, mode: exclusive, sql: takeTree}},
+	{&keyData{id: 13, name: "barrier", label: "barrier", form: twoKey, namespace: "1208004", scope: transaction, mode: sharedAndExclusive, sql: takeBarrier}},
 }
 
 var (
@@ -69,8 +74,9 @@ var (
 	KeyDaemon             = keyTable[6]
 	KeyMigrate            = keyTable[7]
 	KeyLeader             = keyTable[8]
-	KeyTree               = keyTable[9]
-	KeyBarrier            = keyTable[10]
+	KeyClaimIndexBuild    = keyTable[9]
+	KeyTree               = keyTable[10]
+	KeyBarrier            = keyTable[11]
 )
 
 // Keys returns a copy of the complete registry.

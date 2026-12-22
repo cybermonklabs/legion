@@ -24,6 +24,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
@@ -91,7 +92,7 @@ func TestDuringTheMoveTwoListenersStoreOneWakeOnEachSubject(t *testing.T) {
 		t.Fatalf("connect the test's client: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the test's JetStream context: %v", err)
 	}
@@ -171,7 +172,7 @@ func TestDuringTheMoveTwoListenersStoreOneWakeOnEachSubject(t *testing.T) {
 // the test writes no project record, so A does not answer and no daemon takes the message.
 func dualRecordTargets(t *testing.T, ctx context.Context, conn *natsgo.Conn) {
 	t.Helper()
-	known, err := session.OpenKnownSessions(ctx, conn, session.WithKnownSessionReplicas(1))
+	known, err := session.OpenKnownSessions(ctx, bustest.Fixture(conn), session.WithKnownSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
 	}
@@ -181,7 +182,7 @@ func dualRecordTargets(t *testing.T, ctx context.Context, conn *natsgo.Conn) {
 		return opened, opened
 	})
 	for _, sessionID := range []string{dualProjectSession, dualUnknownSession} {
-		if err := known.RecordWithin(ctx, session.KnownSession{SessionID: sessionID, Title: "a stopped session"}); err != nil {
+		if err := known.RecordWithin(ctx, session.KnownSession{SessionID: sessionID, Title: "a stopped session"}, nil); err != nil {
 			t.Fatalf("record %s as a known session: %v", sessionID, err)
 		}
 		// RecordWithin answers nil for a write it skipped too, so the record is read back from the

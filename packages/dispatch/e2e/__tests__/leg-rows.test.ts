@@ -29,6 +29,12 @@ test("a row two legs ran is named with both legs", () => {
   ]);
 });
 
+test("a row repeated within one leg is a duplicate", () => {
+  expect(legRowFaults([leg("shard-1", ["a", "a"], ["a"])])).toEqual([
+    "1 rows ran more than once: a (on shard-1, shard-1)",
+  ]);
+});
+
 test("legs that read different selections, and a row outside the selection, are faults", () => {
   expect(
     legRowFaults([leg("shard-1", ["a", "b"]), leg("shard-2", ["c", "d", "e"], [...selection, "e"])])
@@ -42,6 +48,51 @@ test("no legs at all is a fault, never a pass", () => {
   expect(legRowFaults([])).toEqual([
     "no shard leg's row lists were read, so no row can be said to have run",
   ]);
+});
+
+test("spec groups with their own selections are each held to theirs, and pass when each ran its rows", () => {
+  expect(
+    legRowFaults([
+      leg("full-shard-1", ["a", "b"], ["a", "b"]),
+      leg("full-shard-2", ["c"], ["c"]),
+      leg("full-shard-301", ["x"], ["x", "y"]),
+      leg("full-shard-302", ["y"], ["x", "y"]),
+    ])
+  ).toEqual([]);
+});
+
+test("a spec group that left a row of its own selection unrun is named, whatever the other groups ran", () => {
+  expect(
+    legRowFaults([leg("full-shard-1", ["a", "b"], ["a", "b"]), leg("full-shard-2", [], ["c"])])
+  ).toEqual(["1 rows of the selection ran on no leg: c"]);
+});
+
+test("the targets that split one group's rows are one group: a row neither ran is named", () => {
+  expect(
+    legRowFaults([
+      leg("full-shard-301", ["x"], ["x", "y", "z"]),
+      leg("full-shard-302", ["y"], ["x", "y", "z"]),
+    ])
+  ).toEqual(["1 rows of the selection ran on no leg: z"]);
+});
+
+test("two groups whose selections share a row are held to one selection, so a spec in two groups is a fault", () => {
+  expect(
+    legRowFaults([
+      leg("full-shard-1", ["a", "b"], ["a", "b"]),
+      leg("full-shard-2", ["b", "c"], ["b", "c"]),
+    ])
+  ).toEqual([
+    "full-shard-2 read a selection of 2 rows and full-shard-1 one of 2, so the legs placed different selections: only full-shard-2's holds c, only full-shard-1's holds a",
+    "1 rows ran on more than one leg: b (on full-shard-1, full-shard-2)",
+    "1 rows ran that the selection does not hold: c",
+  ]);
+});
+
+test("a group that ran a row another group selected is a fault in its own group", () => {
+  expect(
+    legRowFaults([leg("full-shard-1", ["a", "c"], ["a"]), leg("full-shard-2", ["c"], ["c"])])
+  ).toEqual(["1 rows ran that the selection does not hold: c"]);
 });
 
 test("a fault names at most ten rows and counts the rest", () => {

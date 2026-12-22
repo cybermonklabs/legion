@@ -22,7 +22,7 @@ func interestLastWrite(reg *Registry) func(string) int64 {
 
 func reapWithHeartbeat(t *testing.T, reg *Registry, heartbeat int64, want InterestSweep) {
 	t.Helper()
-	got, err := reg.Reap(func(string) (bool, error) { return false, nil }, func(string) int64 { return heartbeat }, InterestReapGrace)
+	got, err := reg.Reap(testwait.Context(t), func(string) (bool, error) { return false, nil }, func(string) int64 { return heartbeat }, InterestReapGrace)
 	if err != nil || got != want {
 		t.Fatalf("Reap at %s = %+v, %v; want %+v", reg.now(), got, err, want)
 	}
@@ -128,12 +128,13 @@ func TestALiveSessionsUnrefreshedRowIsNeverStopped(t *testing.T) {
 	reg, _ := clockedRegistry(t, clk)
 	upsertOrFail(t, reg, "ses_live_unchanged", stoppedTestTopic)
 	calls := 0
+	ctx := testwait.Context(t)
 	for elapsed := 5 * time.Minute; elapsed <= 31*24*time.Hour; elapsed += 5 * time.Minute {
 		clk.Set(start.Add(elapsed))
 		// The session heartbeats every 90 seconds from its registration at start; the pass reads
 		// the latest of those heartbeats, never one later than the pass.
 		heartbeat := start.Add(elapsed.Truncate(90 * time.Second)).UnixMilli()
-		sweep, err := reg.Reap(func(string) (bool, error) { calls++; return true, nil }, func(string) int64 { return heartbeat }, InterestReapGrace)
+		sweep, err := reg.Reap(ctx, func(string) (bool, error) { calls++; return true, nil }, func(string) int64 { return heartbeat }, InterestReapGrace)
 		if err != nil || sweep != (InterestSweep{}) {
 			t.Fatalf("Reap after %s = %+v, %v; want no change", elapsed, sweep, err)
 		}

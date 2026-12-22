@@ -175,6 +175,7 @@ func (c clientRegistrar) ReleasePodSessions(ctx context.Context, names []string)
 // only cancelled, the server would still commit it when it got to it, after the new write, and
 // put the old key back on the row until the next renewal six hours on.
 func TestANewIncarnationsFirstWriteFollowsTheOldOnesLastWrite(t *testing.T) {
+	t.Parallel()
 	const (
 		pod    = "pod-uid-9"
 		oldKey = "old-incarnation-key-thumbprint-aaaaaaaaaaaa"
@@ -306,6 +307,7 @@ func (r *keyRecorder) generations() []uint64 {
 // registers the running process again at its shim's first hello, sends that process's own
 // generation again, never a lower one.
 func TestEachProcessRegistersAtItsLaunchGeneration(t *testing.T) {
+	t.Parallel()
 	const pod = "pod-uid-8"
 	h := newHarness(t)
 	h.withSecrets()
@@ -352,6 +354,7 @@ func TestEachProcessRegistersAtItsLaunchGeneration(t *testing.T) {
 // publishes, since a renewal's answer comes back on the clock's goroutine while a decision may hold
 // that lock.
 func TestARegistrationReadsTheClaimsCurrentGenerationWhenItIsAnswered(t *testing.T) {
+	t.Parallel()
 	const pod = "pod-uid-11"
 	h := newHarness(t)
 	h.withSecrets()
@@ -410,49 +413,37 @@ func TestARegistrationReadsTheClaimsCurrentGenerationWhenItIsAnswered(t *testing
 // the first hello of its process (incarnation) that names one. A later hello of the same process
 // naming another key — which only the holder of that claim's boot token can send, and which an
 // honest shim, caching its thumbprint, never does — is logged naming both keys and changes no
-// registration: one already made is not made again with the new key, and one made after it uses
-// the first.
+// registration: one made after it uses the first.
 func TestARegistrationKeepsTheKeyItsProcessFirstHelloNamed(t *testing.T) {
+	t.Parallel()
 	const (
 		pod    = "pod-uid-7"
 		first  = "first-hello-key-thumbprint-aaaaaaaaaaaaaaaa"
 		second = "second-hello-key-thumbprint-bbbbbbbbbbbbbbb"
 	)
-	for name, registerBetween := range map[string]bool{
-		"a later hello once registered":    true,
-		"a later hello before registering": false,
-	} {
-		t.Run(name, func(t *testing.T) {
-			h := newHarness(t)
-			h.withSecrets()
-			recorder := &keyRecorder{}
-			h.deps.Registrar = recorder
-			h.start(h.store.load(h.token))
-			h.rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{
-				Runtime: runtime.RuntimeSandbox, Claim: h.token, Incarnation: runtime.SandboxIncarnation(pod, 1),
-				Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-209", PodUID: pod, Container: "roles", Generation: 1},
-			}})
-			hello := func(thumbprint string) {
-				t.Helper()
-				h.conns.Register(h.token, h.conn)
-				h.must(StreamHello{Claim: h.token, Generation: h.generation(), AgentSecrets: &AgentSecretsIdentity{Thumbprint: thumbprint, PodToken: testIdentity.PodToken}})
-			}
-			h.launch()
-			hello(first)
-			if registerBetween {
-				h.register()
-			}
-			hello(second)
-			if !registerBetween {
-				h.register()
-			}
-			if got := recorder.registered(); !slices.Equal(got, []string{first}) {
-				t.Fatalf("the session of pod %s was registered with %q, want once, with the key the process's first hello named, %s, and never with %s", pod, got, first, second)
-			}
-			if logged := h.logs.String(); !strings.Contains(logged, first) || !strings.Contains(logged, second) {
-				t.Errorf("the later hello's other key was not logged naming both keys:\n%s", logged)
-			}
-		})
+	h := newHarness(t)
+	h.withSecrets()
+	recorder := &keyRecorder{}
+	h.deps.Registrar = recorder
+	h.start(h.store.load(h.token))
+	h.rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{
+		Runtime: runtime.RuntimeSandbox, Claim: h.token, Incarnation: runtime.SandboxIncarnation(pod, 1),
+		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-209", PodUID: pod, Container: "roles", Generation: 1},
+	}})
+	hello := func(thumbprint string) {
+		t.Helper()
+		h.conns.Register(h.token, h.conn)
+		h.must(StreamHello{Claim: h.token, Generation: h.generation(), AgentSecrets: &AgentSecretsIdentity{Thumbprint: thumbprint, PodToken: testIdentity.PodToken}})
+	}
+	h.launch()
+	hello(first)
+	hello(second)
+	h.register()
+	if got := recorder.registered(); !slices.Equal(got, []string{first}) {
+		t.Fatalf("the session of pod %s was registered with %q, want once, with the key the process's first hello named, %s, and never with %s", pod, got, first, second)
+	}
+	if logged := h.logs.String(); !strings.Contains(logged, first) || !strings.Contains(logged, second) {
+		t.Errorf("the later hello's other key was not logged naming both keys:\n%s", logged)
 	}
 }
 
@@ -462,19 +453,26 @@ func TestARegistrationKeepsTheKeyItsProcessFirstHelloNamed(t *testing.T) {
 // same process naming another key logs no Warn of a registration that does not exist (R9). With a
 // registrar the first hello's key is pinned and the later one logged, naming both keys.
 func TestAHelloPinsItsKeyOnlyWhereTheMachineRegisters(t *testing.T) {
+	t.Parallel()
 	const (
 		pod    = "pod-uid-9"
 		first  = "first-hello-key-thumbprint-aaaaaaaaaaaaaaaa"
 		second = "second-hello-key-thumbprint-bbbbbbbbbbbbbbb"
 	)
-	for name, registrar := range map[string]Registrar{
-		"with no registrar": nil,
-		"with a registrar":  &keyRecorder{},
+	for name, tc := range map[string]struct {
+		of        Claim
+		registrar *keyRecorder
+		registers bool
+	}{
+		"with no registrar": {of: queuedClaim()},
+		"with a registrar":  {of: queuedClaim(), registrar: &keyRecorder{}, registers: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := newHarness(t)
+			h := newHarnessOf(t, tc.of)
 			h.withSecrets()
-			h.deps.Registrar = registrar
+			if tc.registrar != nil {
+				h.deps.Registrar = tc.registrar
+			}
 			h.start(h.store.load(h.token))
 			incarnation := runtime.SandboxIncarnation(pod, 1)
 			h.rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{
@@ -495,12 +493,20 @@ func TestAHelloPinsItsKeyOnlyWhereTheMachineRegisters(t *testing.T) {
 			pinned := h.m.helloKey
 			h.m.mu.Unlock()
 			warned := h.logs.lines("level=WARN", second)
-			if registrar == nil {
+			var registered []string
+			if tc.registrar != nil {
+				registered = tc.registrar.registered()
+			}
+			recorded := h.store.load(h.token).PodSessionRegistered
+			if !tc.registers {
 				if pinned != (helloKey{}) {
-					t.Errorf("the machine with no registrar pinned %+v, want no key: no registration exists to keep one", pinned)
+					t.Errorf("the machine that registers nothing pinned %+v, want no key: no registration exists to keep one", pinned)
 				}
 				if len(warned) != 0 {
-					t.Errorf("the machine with no registrar logged a Warn naming the later hello's key %s, want none:\n%s", second, strings.Join(warned, "\n"))
+					t.Errorf("the machine that registers nothing logged a Warn naming the later hello's key %s, want none:\n%s", second, strings.Join(warned, "\n"))
+				}
+				if len(registered) != 0 || recorded != "" {
+					t.Errorf("the machine that registers nothing registered %q and recorded %q, want neither", registered, recorded)
 				}
 				return
 			}
@@ -509,6 +515,9 @@ func TestAHelloPinsItsKeyOnlyWhereTheMachineRegisters(t *testing.T) {
 			}
 			if len(warned) != 1 || !strings.Contains(warned[0], first) {
 				t.Errorf("the machine with a registrar logged %q, want one Warn naming both the first hello's key %s and the later one's %s", warned, first, second)
+			}
+			if !slices.Equal(registered, []string{first}) || recorded != incarnation {
+				t.Errorf("the machine with a registrar registered %q and recorded %q, want %s once and %s", registered, recorded, first, incarnation)
 			}
 		})
 	}

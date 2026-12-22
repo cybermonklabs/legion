@@ -37,9 +37,9 @@ import { useRowGuard } from "@legion/test-fixtures/deadline";
 //   `ask` when the host offers it is in controller-start-omp.test.ts: the operator's interactive
 //   controller offers it, and the daemon's RPC controller does not.
 //
-// The guard names what the run needs: LEGION_TEST_OMP, the fork pin CI's pi-legion job installs,
-// and LEGION_TEST_NATS_URL, the server a pane's registration needs. A run without both skips,
-// except on GitHub Actions.
+// The guard names what the run needs: LEGION_TEST_OMP, the fork pin ci.yaml's test-x86_64 leg
+// installs, and LEGION_TEST_NATS_URL, the server a pane's registration needs. A run without both
+// skips, except on GitHub Actions.
 const guard = ompNatsGuard();
 
 // Each row starts cold Oh My Pi panes, which needs far more than Bun's 5000 ms default: the row
@@ -160,7 +160,9 @@ async function pane(
 ): Promise<LegionPane> {
   const person = who === "person";
   const read: Reply = [call("read", { path: `skill://ce-dogfood/${DOGFOOD_REFERENCE}:raw` })];
-  const settle: Reply = [{ type: "text", text: "WAITING: the next task." }];
+  // The pane's stand-in daemon serves no owed route (runLegionPane), so this settle earns no
+  // phase reminder and the run ends on it.
+  const settle: Reply = [{ type: "text", text: "Done for now." }];
   return runLegionPane(
     binary,
     who === "tester" ? [read, settle] : [settle],
@@ -190,9 +192,17 @@ test.skipIf(guard.skip)(
     const ours = new Set(Object.values(every).flat());
     const theirs = (request: Request) => listedSkills(request).filter((name) => !ours.has(name));
 
+    // The three panes share nothing — each has its own stand-in, scratch root and session — so
+    // they run together, and the checks below read each one's first request once all have settled.
+    const [personPane, architectPane, testerPane] = await Promise.all([
+      pane(binary, nats, "person"),
+      pane(binary, nats, "architect"),
+      pane(binary, nats, "tester"),
+    ]);
+
     // The control first: the person's session shows the start text that the role's request must
     // not, and the dispatch-first text that both carry.
-    const person = firstTurn(await pane(binary, nats, "person"));
+    const person = firstTurn(personPane);
     const personBody = JSON.stringify(person.body);
     expect(personBody).toContain(SUPERPOWERS_START_MARKER);
     expect(personBody).toContain(DISPATCH_FIRST_MARKER);
@@ -203,8 +213,10 @@ test.skipIf(guard.skip)(
     const catalog = taskAgents(person);
     expect(catalog.filter((name) => SHIPPED_AGENTS.includes(name))).toEqual(SHIPPED_AGENTS);
 
-    for (const role of ["architect", "tester"] as const) {
-      const run = await pane(binary, nats, role);
+    for (const [role, run] of [
+      ["architect", architectPane],
+      ["tester", testerPane],
+    ] as const) {
       const turn = firstTurn(run);
       const row = Object.values(roleSkills(role)).flat().sort();
       // Exactly the row of this plugin's skills, ce-dogfood among them: only the architect's

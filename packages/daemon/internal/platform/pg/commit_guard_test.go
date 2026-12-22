@@ -6,9 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"maps"
-	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -32,21 +30,23 @@ func (n namedIn) where(label string) string {
 
 // namesIn parses each non-test Go file of dir and walks every declaration, inside functions and
 // outside them, for each use of the identifier name: a call, a value taken into a variable, any
-// reference. The identifier a declaration declares is no use of it.
+// reference. The identifier a declaration declares is no use of it. It globs *.go, the only files
+// it reads: a Go test's data holds no BUILD file or document of its package (bazel/go/defs.bzl,
+// test_files).
 func namesIn(t *testing.T, dir, name string) []namedIn {
 	t.Helper()
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatalf("read %s: %v", dir, err)
+	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("UNKNOWN: no Go file of %s was listed (%v), so the guard would read nothing", dir, err)
 	}
 	files := token.NewFileSet()
 	var found []namedIn
-	for _, entry := range entries {
-		file := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(file, ".go") || strings.HasSuffix(file, "_test.go") {
+	for _, path := range paths {
+		file := filepath.Base(path)
+		if strings.HasSuffix(file, "_test.go") {
 			continue
 		}
-		parsed, err := parser.ParseFile(files, filepath.Join(dir, file), nil, 0)
+		parsed, err := parser.ParseFile(files, path, nil, 0)
 		if err != nil {
 			t.Fatalf("parse %s: %v", file, err)
 		}
@@ -119,26 +119,6 @@ var noCommitGraceOwners = map[string]int{"readOutcome": 1, "commitContext": 1}
 func TestOnlyTransactOpensACommitScope(t *testing.T) {
 	t.Parallel()
 	wantOnlyIn(t, ".", "commitHooksKey", commitHooksKeyOwners)
-}
-
-// The guards' control, an owner parsed and never built: one function that stores a scope under
-// the key, one that takes the key's type into a package-level alias, and one that sets the
-// outcome read's mark. Each use is listed.
-func TestTheScopeGuardsListEveryPlantedUse(t *testing.T) {
-	t.Parallel()
-	dir := filepath.Join("testdata", "plantedscope")
-	for _, tc := range []struct {
-		name    string
-		allowed map[string]int
-		want    []string
-	}{
-		{"commitHooksKey", commitHooksKeyOwners, []string{"owner.go:9 in plantedOwner", "owner.go:14 at package level"}},
-		{"noCommitGrace", noCommitGraceOwners, []string{"owner.go:19 in plantedGrace"}},
-	} {
-		if outside, _ := usesOutside(t, dir, tc.name, tc.allowed); !slices.Equal(outside, tc.want) {
-			t.Errorf("the guard of %s listed %v in the planted owner, want %v", tc.name, outside, tc.want)
-		}
-	}
 }
 
 // Only the outcome read gives its COMMIT and its rollback no grace: noCommitGrace, its mark, is

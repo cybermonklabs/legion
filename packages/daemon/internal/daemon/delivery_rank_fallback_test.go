@@ -18,9 +18,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // rankLineProject is the project of the three roots rankLineAtBoot files, which wait for its one
@@ -50,11 +52,11 @@ func rankLineAtBoot(t *testing.T, log *slog.Logger) *workflowRuntime {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: rankLineProject, Repositories: testRepositories}, log)
+	engine := workflow.New(records, workflow.Config{Project: rankLineProject, Repositories: testRepositories}, log, workflowtest.Core)
 	a := admit.New(records, engine, 1, rankLineProject, log)
 	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, root := range rankLine {
-			if err := records.PutIssue(ctx, tx, record.Issue{Key: root.key, Tree: root.key, Project: rankLineProject,
+			if err := recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: root.key, Tree: root.key, Project: rankLineProject,
 				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Title: root.key, Status: "todo",
 				Phase: phase.Admitted, Generation: 1, HandedOver: true, Priority: root.priority, Rank: root.rank}); err != nil {
 				return err

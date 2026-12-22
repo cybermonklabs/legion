@@ -210,6 +210,9 @@ interface ForegroundSources {
     signal: AbortSignal | undefined,
     timeoutMs: number,
   ) => Promise<string | undefined>
+  /** The bound both ps calls share; a fixture sets a wider one so a loaded runner cannot use it
+   * up before the second call starts. */
+  readonly timeoutMs?: number
 }
 
 function positivePid(value: string | undefined): value is string {
@@ -249,7 +252,7 @@ async function claudeForeground(
       const argv0 = proc(`/proc/${group}/cmdline`).split("\0", 1)[0]
       if (argv0 !== undefined && argv0 !== "") command = basename(argv0)
     } else {
-      const deadline = Date.now() + TMUX_TIMEOUT_MS
+      const deadline = Date.now() + (sources.timeoutMs ?? TMUX_TIMEOUT_MS)
       const ps =
         sources.ps ??
         ((args: readonly string[], abort: AbortSignal | undefined, timeout: number) =>

@@ -227,7 +227,10 @@ type planAnswer struct {
 
 // tenIssuesUnder boots the daemon at a project that declares experiments, drawing `random` from
 // seeded(11), takes ten issues through to the first step of each run, and answers what each came
-// to, in the order of creation.
+// to, in the order of creation. Admission draws each issue as it records it, so each is created and
+// handed to Legion only once the one before is admitted. The owners' plans, the gates and their
+// approvals draw nothing, so they go to each issue in turn after that, and the waits for the first
+// step of each come last, where the daemon starts them beside each other.
 func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue {
 	t.Helper()
 	r := newPersonHandoverRig(t, len(experimentTitles))
@@ -235,16 +238,22 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue 
 	r.experimentSource = seeded(11)
 	r.boot()
 	issues := make([]drawnIssue, len(experimentTitles))
+	created := make([]scratchIssue, len(experimentTitles))
+	grants := make([]func() string, len(experimentTitles))
 	for i, title := range experimentTitles {
-		created := r.create(asSession, title, map[string]any{"labels": []string{"legion"}})
-		grant := r.admit(created.Key)
-		issues[i].key = created.Key
-		document := r.uploadDocument(created.Key, "plan.md", ownersPlan)
-		issues[i].answers = []planAnswer{r.givePlan(created.Key, document, grant), r.givePlan(created.Key, document, grant)}
-		r.registerGate(created.Key, created.PrimaryArtifactID, grant)
-		r.approve(created.PrimaryArtifactID)
-		settled(t, r.d, "start the first step of "+created.Key, func(s api.State) bool {
-			started := s.Issues[created.Key].Phase
+		created[i] = r.create(asSession, title, map[string]any{"labels": []string{"legion"}})
+		grants[i] = r.admit(created[i].Key)
+		issues[i].key = created[i].Key
+	}
+	for i, issue := range created {
+		document := r.uploadDocument(issue.Key, "plan.md", ownersPlan)
+		issues[i].answers = []planAnswer{r.givePlan(issue.Key, document, grants[i]), r.givePlan(issue.Key, document, grants[i])}
+		r.registerGate(issue.Key, issue.PrimaryArtifactID, grants[i])
+		r.approve(issue.PrimaryArtifactID)
+	}
+	for _, issue := range created {
+		settled(t, r.d, "start the first step of "+issue.Key, func(s api.State) bool {
+			started := s.Issues[issue.Key].Phase
 			return started != "" && started != phase.Admitted
 		})
 	}

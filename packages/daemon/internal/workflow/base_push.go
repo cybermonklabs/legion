@@ -27,8 +27,10 @@ func keyOf(pr record.PullRequest) PullRequestKey {
 	return PullRequestKey{Repo: pr.Repo, Number: pr.Number}
 }
 
-// basePush records that a pull request's base branch moved (intake.BasePush): the push Envoy
-// publishes for a branch that is no issue's, which is the shape of a branch pull requests sit on.
+// basePush records that a pull request's base branch moved. Two facts are such a push: the push
+// Envoy publishes for a branch that is no issue's, which is the shape of a branch pull requests sit
+// on (intake.BasePush), and a push on an issue's or a task's branch (intake.Push), on which the pull
+// request of a task that needs that task is based, walked here after the push's own handling.
 // GitHub recomputes whether each head on that base still merges into it, and sends no event for the
 // pull request itself while it does, so a head the record holds as clean can already be behind or
 // dirty with nothing in the record saying so. Recording the commit the push left the base at says
@@ -60,7 +62,13 @@ func keyOf(pr record.PullRequest) PullRequestKey {
 // Only the walk still has the previous base commit that distinguishes a new push from a
 // redelivery. It collects all the reads and queues them after the transaction commits so the
 // daemon reads the pull requests in GraphQL batches instead of one REST call per pull request.
+//
+// Every push it applies is told to Config.BasePushed on the commit, before the lookup, so a push to
+// a branch no pull request is on is told as well.
 func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) (intake.Result, error) {
+	if e.cfg.BasePushed != nil {
+		pg.OnCommit(ctx, func() { e.cfg.BasePushed(fact.Repo, fact.Branch, fact.Before, fact.After) })
+	}
 	open, err := e.store.OpenPullRequestsOnBase(ctx, tx, fact.Repo, fact.Branch)
 	if err != nil {
 		return intake.Result{}, err

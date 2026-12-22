@@ -424,9 +424,10 @@ func (w *archWorld) rootIssue(title, spec string, repo *archRepo, priority *int)
 	}
 	w.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "todo"}, http.StatusOK, nil)
 	w.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"labels": []string{"legion"}}, http.StatusOK, nil)
-	w.clone(repo, w.rt.workDir(created.Key))
+	dir := w.rt.workDir(repo.full(), created.Key)
+	w.clone(repo, dir)
 	w.note("the person made %s (%s) of %s, its spec %s, and handed it to Legion; its working directory %s is a clone of %s",
-		created.Key, title, repo.full(), created.Primary, w.rt.workDir(created.Key), repo.full())
+		created.Key, title, repo.full(), created.Primary, dir, repo.full())
 	return w.readIssue(created.Key)
 }
 

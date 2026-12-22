@@ -85,15 +85,18 @@ function python(): string {
   return path;
 }
 
+/** What the stand-in gcloud does for one route's query: print these entries, or fail with this error. */
+type Read = readonly string[] | { readonly error: string };
+
 /**
  * Runs the script with `args` (the window's START and END unless given) and `environment`, with a
- * stand-in gcloud first on PATH, which prints `entries[i]` for the query of routes[i] (nothing for
- * a route `entries` does not hold) and writes each argument vector it was given, each argument on a
- * line and a blank line after it. Answers the exit status, the printed lines, the error output and
- * those argument vectors.
+ * stand-in gcloud first on PATH, which does `entries[i]` for the query of routes[i] (prints nothing
+ * for a route `entries` does not hold) and writes each argument vector it was given, each argument
+ * on a line and a blank line after it. Answers the exit status, the printed lines, the error output
+ * and those argument vectors.
  */
 function run(
-  entries: Record<number, readonly string[]>,
+  entries: Record<number, Read>,
   environment: Record<string, string> = { LOGGING_PROJECT: project },
   args: readonly string[] = [start, end]
 ) {
@@ -101,9 +104,14 @@ function run(
   const log = join(dir, "gcloud.args");
   writeFileSync(log, "");
   const cases = routes.map(([, method, route, web], index) => {
+    const read = entries[index] ?? [];
     const canned = join(dir, `route-${index}`);
-    writeFileSync(canned, (entries[index] ?? []).map((line) => `${line}\n`).join(""));
     const ending = `method=${method} route=${route} "${web ? ' AND textPayload:"web_build="' : ""}`;
+    if ("error" in read) {
+      writeFileSync(canned, read.error);
+      return `  *${shellQuote(ending)}) cat ${shellQuote(canned)} >&2; exit 1 ;;`;
+    }
+    writeFileSync(canned, read.map((line) => `${line}\n`).join(""));
     return `  *${shellQuote(ending)}) cat ${shellQuote(canned)} ;;`;
   });
   writeFileSync(
@@ -128,7 +136,7 @@ function run(
   };
 }
 
-test("a read that reaches the 200000-entry limit prints its route incomplete, and the script exits 1 after every route", () => {
+test("a read that reaches the 200000-entry limit prints its route incomplete, and the script exits 2 after every route", () => {
   // The limit counts every entry gcloud printed, the ones without elapsed_ms among them.
   const timed = Array<string>(30).fill(entry(0, every));
   const r = run({
@@ -142,7 +150,74 @@ test("a read that reaches the 200000-entry limit prints its route incomplete, an
     printf(routeFormat, ...fields(1), 25, 50, 50, 50, 1, 0, 1, 0),
     ...[2, 3, 4, 5].map((index) => printf(pendingFormat, ...fields(index), 0)),
   ]);
-  expect(r.code).toBe(1);
+  expect(r.code).toBe(2);
+});
+
+test("a gcloud read that fails prints its route with gcloud's error on one line, every other route is still read, and the script exits 2", () => {
+  const r = run({
+    0: Array<string>(25).fill(entry(0, every)),
+    2: {
+      error:
+        "ERROR: (gcloud.logging.read) PERMISSION_DENIED: the caller may not read the logs.\n  Retry with another account.\n",
+    },
+  });
+  expect(r.err).toBe("");
+  expect(r.out).toEqual([
+    printf(windowFormat, start, end),
+    printf(routeFormat, ...fields(0), 25, 50, 50, 50, 1, 0, 1, 0),
+    printf(pendingFormat, ...fields(1), 0),
+    `${head(2)} not read, gcloud exited 1: ERROR: (gcloud.logging.read) PERMISSION_DENIED: the caller may not read the logs. Retry with another account.`,
+    ...[3, 4, 5].map((index) => printf(pendingFormat, ...fields(index), 0)),
+  ]);
+  expect(r.calls).toHaveLength(6);
+  expect(r.code).toBe(2);
+});
+
+test("a gcloud that cannot start leaves every route not read, and the script exits 2", () => {
+  // PATH holds an empty directory, so no gcloud is found; python3 runs by its absolute path.
+  const r = run({}, { LOGGING_PROJECT: project, PATH: scratch() });
+  expect(r.err).toBe("");
+  expect(r.out[0]).toBe(printf(windowFormat, start, end));
+  expect(r.out).toHaveLength(7);
+  routes.forEach((_, index) => {
+    expect(r.out[index + 1]).toStartWith(`${head(index)} not read, gcloud could not start: `);
+  });
+  expect(r.code).toBe(2);
+});
+
+test("each percentile is the value at rank ceil(p × n) of the n values in ascending order", () => {
+  // The press record and p90_rank in packages/dispatch/e2e/acceptance/lib.sh read a percentile by
+  // nearest rank. At these sizes index round(p × (n − 1)) picks another value: one rank low for the
+  // 90th of 26, 28 and 29 values and the 99th of 70, and one rank high for the 50th of 28.
+  const values = (index: number, n: number) => {
+    const lines = [];
+    for (let i = n; i >= 1; i--)
+      lines.push(entry(index, { elapsed_ms: i, db_ms: i, db_wait_ms: 0, db_calls: 1 }));
+    return lines;
+  };
+  const r = run({ 0: values(0, 26), 1: values(1, 29), 2: values(2, 70), 3: values(3, 28) });
+  expect(r.err).toBe("");
+  expect(r.out.slice(1, 5)).toEqual([
+    printf(routeFormat, ...fields(0), 26, 13, 24, 26, 24, 0, 1, 0),
+    printf(routeFormat, ...fields(1), 29, 15, 27, 29, 27, 0, 1, 0),
+    printf(routeFormat, ...fields(2), 70, 35, 63, 70, 63, 0, 1, 0),
+    printf(routeFormat, ...fields(3), 28, 14, 26, 28, 26, 0, 1, 0),
+  ]);
+  expect(r.code).toBe(0);
+});
+
+test("a database column takes its 90th percentile by nearest rank over the lines that carry it", () => {
+  const lines = [];
+  for (let i = 1; i <= 26; i++)
+    lines.push(entry(0, { elapsed_ms: 50, db_ms: i, db_wait_ms: 0, db_calls: 1 }));
+  for (let i = 0; i < 4; i++) lines.push(entry(0, { elapsed_ms: 50, db_wait_ms: 0, db_calls: 1 }));
+  const r = run({ 0: lines });
+  expect(r.err).toBe("");
+  // Rank ceil(0.9 × 26) = 24 of the 26 present values.
+  expect(r.out[1]).toBe(
+    `${head(0)} n=30 p50=50 p90=50 p99=50 | db_ms p90=24 (4 left out) db_wait_ms p90=0 db_calls p90=1 | over 100 ms: 0`
+  );
+  expect(r.code).toBe(0);
 });
 
 test("a line without db_ms is left out of that column, which names how many it left out, and its p90 is the present values'", () => {
@@ -153,7 +228,7 @@ test("a line without db_ms is left out of that column, which names how many it l
     lines.push(entry(0, { elapsed_ms: 10 * i, db_wait_ms: 0, db_calls: 1 }));
   const r = run({ 0: lines });
   expect(r.err).toBe("");
-  // The p90 of the 25 present values 1..25 is 23 (index round(0.9 * 24) = 22); the five lines
+  // The p90 of the 25 present values 1..25 is 23 (rank ceil(0.9 × 25) = 23); the five lines
   // without db_ms counted as 0 would make it 22.
   expect(r.out[1]).toBe(
     `${head(0)} n=30 p50=150 p90=270 p99=300 | db_ms p90=23 (5 left out) db_wait_ms p90=0 db_calls p90=1 | over 100 ms: 20`

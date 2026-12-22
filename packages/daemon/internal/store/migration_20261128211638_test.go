@@ -36,6 +36,10 @@ func TestTheOwnerToldMigrationAndItsWayBack(t *testing.T) {
 	}
 	columns := `select (select count(*) from information_schema.columns where table_name = 'step_starts'
 		and column_name in ('owner_told_launch', 'owner_told_session', 'owner_notice_ended_at'))`
+	// The run's issue, whose own architect the step runs migration (20261207052831) names on a run of
+	// the owner's acceptance that the release before started with no agent.
+	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-208', 'LEGION-208', 'LEGION', 'accepting', 'accepting', 1, 'in_progress', 'A', 1)`)
 	exec(`insert into step_starts (issue, task, kind, place, starts, agent, run, started_at, record)
 		values ('LEGION-208', 'default', 'step', 5, 1, '', 'open', now(), '{}')`)
 	if _, err := st.Migrate(ctx); err != nil {

@@ -33,8 +33,8 @@ import { TYPED_ANSWER_ROUTE, TYPED_LINE_ROUTE, type TypedLine } from "../test/ty
 // that route at its next choice. The plugin sets no model and keeps no deadline, so the session's
 // requested model, the one its `model_change` entries record, never moves; each case reads which
 // failures the plugin recorded from the router's own `model-cooldown` entries.
-// LEGION_TEST_OMP names the binary: the fork pin in the repository's .omp-pin, which
-// CI's pi-legion job installs; on the devbox, `mise where <pin>`/bin/omp. LEGION_TEST_NATS_URL
+// LEGION_TEST_OMP names the binary: the fork pin in the repository's .omp-pin, which ci.yaml's
+// test-x86_64 leg installs; on the devbox, `mise where <pin>`/bin/omp. LEGION_TEST_NATS_URL
 // names the NATS server the pane's Envoy extension connects to: a session is given no consumer
 // without one, and its claim boot then ends the session (INFRA-771). A run without both skips,
 // except on GitHub Actions, where a skip would hide the only run of the check on the host that
@@ -56,7 +56,7 @@ const PROVIDERS: readonly StandinProvider[] = [
 
 /**
  * The pane's overlay, in the shape INFRA's own operator overlay carries
- * (deploy/kubernetes/operator-route/overlay.yml, docs/kubernetes.md "Operator configuration"):
+ * (deploy/kubernetes/operator-route/overlay.yml, docs/kubernetes/operator-configuration.md "Operator configuration"):
  * the model fallback on and the chain the case runs under.
  */
 function overlay(chains: readonly string[]): readonly string[] {
@@ -89,7 +89,7 @@ const ROUTED_STEP: readonly string[] = [`    openrouter/strong-model: [${WEAK}]`
 /** The OpenAI Chat Completions stream of one turn a content filter ended after `text`: a chunk
  * of the text, then one whose `finish_reason` is `content_filter`, which the host reads as an
  * `error` stop with `Provider finish_reason: content_filter`
- * (`packages/ai/src/providers/openai-completions.ts:3047-3048` at the pinned tag), a content
+ * (`packages/ai/src/providers/openai-completions.ts:3052-3053` at the pinned tag), a content
  * filter to `classifyProviderTurn`. */
 function filteredChat(id: string, text: string): Response {
   const chunk = (delta: object, finishReason: string | null): string =>
@@ -356,9 +356,8 @@ async function fallbackPane(options: {
    * the turns of the whole pane from 1, and `running` is what the case can read of the pane while
    * it runs. */
   readonly answer: (model: string, nth: number, request: Request, running: RunningPane) => Response;
-  /** The claim's role: the root architect of FALL-1 by default, or the implementer of FALL-2, an
-   * issue of the FALL-1 tree, whose pane carries the project token the daemon puts on every pane
-   * (`LEGION_PROJECT`), which its activity report names (`sessionActivityRequest`). */
+  /** The claim's role: the root architect of FALL-1 by default, or the implementer of FALL-2,
+   * an issue of the FALL-1 tree. */
   readonly role?: "architect" | "implementer";
   /** The `fallbackChains` lines of the pane's overlay; `ONE_STEP` by default. */
   readonly chains?: readonly string[];
@@ -723,8 +722,12 @@ test.skipIf(skip)(
 );
 
 /** How long the stronger model's overload asks the session to wait: the cooldown the router
- * records for that model when it serves the turn on the weaker one. */
-const OVERLOAD_COOLDOWN_MS = 3_000;
+ * records for that model when it serves the turn on the weaker one. The rows below wait it out
+ * (`startBarrier`), so it is short; it must still outlast the time from the overload to the
+ * weaker model's first request, which came 50 to 130 ms after the overload in a loaded pod
+ * (2026-12-12), or the router could serve that request on the stronger model again and no
+ * fallback run would start. One second is more than seven times that. */
+const OVERLOAD_COOLDOWN_MS = 1_000;
 
 /** The file in the session's working directory that the weaker model's one tool call waits on.
  * The case makes it only once the router's recorded cooldown of the stronger model is over, so

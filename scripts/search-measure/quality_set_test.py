@@ -13,7 +13,7 @@ from unittest.mock import patch
 from dispatch_read import ReadOnlyDispatch, SEARCH_USER_AGENT
 from quality_dispatch import SetArtifacts
 from quality_score import boot_ci, weighted_kappa
-from quality_set import ClassRule, REFERENCE_SET_ISSUE, SetRefused, classify, item_key, read_set
+from quality_set import ClassRule, REFERENCE_SET_ISSUE, SetRefused, classify, item_key, read_set, select_half
 from score_set import main
 
 
@@ -42,6 +42,8 @@ def header(version=1, frozen=True):
         meta["frozen_at"] = "2026-01-01T00:00:00Z"
     if version >= 2:
         meta.update(based_on={"version": 1}, note="Context added")
+    if version >= 3:
+        meta["judge_prompt_hash"] = "6288ad93f06f"
     return meta
 
 
@@ -78,6 +80,11 @@ def json_lines(*records):
 
 def data(*rows, meta=None):
     return gzip.compress(json_lines({"meta": header() if meta is None else meta}, *rows))
+
+
+def sourced(row, asked_at="2026-12-01T10:00:00.250Z", source="transcript call session-one/call-one"):
+    """A row of set version 3 or later: version 2's row with its asking time and source."""
+    return {**row, "context": context(), "asked_at": asked_at, "source": source}
 
 
 class ClassRuleTest(unittest.TestCase):
@@ -208,6 +215,38 @@ class SetTest(unittest.TestCase):
         self.assertIsNone(old.queries[1].context)
         self.assertEqual(old.queries[2].context_text(), context()["text"])
 
+    def test_version_three_rows_carry_time_and_source_and_header_the_prompt_hash(self):
+        query_set = read_set(data(sourced(agent()), sourced(person(), source="dispatch://ACME-4/comment/x"),
+                                  meta=header(3)), ISSUE)
+        self.assertEqual(query_set.version, 3)
+        self.assertEqual([query.asked_at for query in query_set.queries], ["2026-12-01T10:00:00.250Z"] * 2)
+        self.assertEqual([query.source for query in query_set.queries],
+                         ["transcript call session-one/call-one", "dispatch://ACME-4/comment/x"])
+        bare = sourced(agent("A002"))
+        del bare["asked_at"], bare["source"]
+        meta = header(3)
+        del meta["judge_prompt_hash"]
+        with self.assertRaises(SetRefused) as refused:
+            read_set(data(bare, sourced(agent("A003"), asked_at="2026-12-01 10:00"), sourced(agent("A004"), source=""),
+                          sourced(agent("A005"), asked_at="2026-13-45T99:99:99Z"), sourced(agent("A006"), source="   "),
+                          meta=meta), ISSUE)
+        self.assertEqual(str(refused.exception).splitlines(), [
+            "header: missing judge_prompt_hash",
+            "'A002': missing asked_at",
+            "'A002': missing source",
+            "'A003': asked_at must be a UTC time such as 2026-12-01T10:00:00Z",
+            "'A004': source must not be empty",
+            "'A005': asked_at must be a UTC time such as 2026-12-01T10:00:00Z",
+            "'A006': source must not be empty",
+        ])
+        for value in ("6288AD93F06F", "6288ad93f0", 12):
+            with self.subTest(hash=value), self.assertRaisesRegex(SetRefused, "header judge_prompt_hash"):
+                read_set(data(meta={**header(3), "judge_prompt_hash": value}), ISSUE)
+
+    def test_version_two_rows_need_no_time_or_source(self):
+        query_set = read_set(data(agent(context=context()), meta=header(2)), ISSUE)
+        self.assertEqual((query_set.queries[0].asked_at, query_set.queries[0].source), (None, None))
+
     def test_item_keys_and_unreadable_document_slug(self):
         self.assertEqual(item_key("document", DOC.split(":", 1)[1]), DOC)
         self.assertEqual(item_key("issue", "ACME-1"), ITEM)
@@ -218,6 +257,31 @@ class SetTest(unittest.TestCase):
         self.assertEqual(read_set(data(agent(unreadable=[project_doc])), ISSUE).queries[0].unreadable, [project_doc])
         with self.assertRaisesRegex(SetRefused, "A001.*pool item.*not an item key"):
             read_set(data(agent(pool={DOC_SLUG: 2})), ISSUE)
+
+    def test_half_selection_is_only_an_in_memory_view_of_validated_queries(self):
+        query_set = read_set(data(*(agent(f"A{n:03d}") for n in range(1, 20))), ISSUE)
+        selected = select_half(query_set, "tuning")
+        self.assertIs(selected.meta, query_set.meta)
+        self.assertEqual(selected.queries, [query for query in query_set.queries if not query.held_out])
+        self.assertTrue(selected.queries)
+        self.assertTrue(selected.excluded_query_ids)
+        self.assertEqual(selected.half, "tuning")
+        self.assertEqual(query_set.half, "all")
+        self.assertEqual(len(query_set.queries), 19)
+        for query in selected.queries:
+            self.assertIs(query, next(original for original in query_set.queries if original.id == query.id))
+            self.assertFalse(query.held_out)
+            self.assertTrue(selected.keeps_query(query.id))
+        for qid in selected.excluded_query_ids:
+            self.assertFalse(selected.keeps_query(qid))
+        # Unknown answers remain in a reader's input for exact-coverage validation to refuse.
+        self.assertTrue(selected.keeps_query("not-in-the-set"))
+        self.assertIs(select_half(query_set, "all"), query_set)
+        self.assertIs(select_half(selected, "tuning"), selected)
+        with self.assertRaisesRegex(SetRefused, "half"):
+            select_half(query_set, "held-out")
+        with self.assertRaisesRegex(SetRefused, "cannot restore"):
+            select_half(selected, "all")
 
 
 class AgreementTest(unittest.TestCase):

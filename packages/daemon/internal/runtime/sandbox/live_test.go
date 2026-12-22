@@ -968,8 +968,10 @@ func (r *liveRig) runtimeOptions(address string, ln *stream.Listener) Options {
 		// STAGE4A_PROVIDER_KEY, and the run's key-file models.yml reads it back from there.
 		providerKeys[liveAnthropicKeyVariable] = liveAnthropicKeyVariable
 	}
+	// The run's issues are recorded under the Dispatch project S4A, the project of their keys
+	// (S4A-<n>), apart from the project token the Sandboxes are labelled with.
 	opts := Options{
-		Namespace: r.env.namespace, Project: r.env.project, Image: r.env.image, StorageClass: r.env.storageClass, IssueVolume: liveIssueVolume,
+		Namespace: r.env.namespace, Project: r.env.project, DispatchProject: "S4A", Image: r.env.image, StorageClass: r.env.storageClass, IssueVolume: liveIssueVolume,
 		Resources: r.liveResources(),
 		StreamURL: address,
 		Tools: Tools{
@@ -1361,7 +1363,8 @@ func (r *liveRig) poll(limit time.Duration, what string, cond func() (bool, erro
 // ---- launching, as the machine does -----------------------------------------------------------
 
 // spec is the claim's launch: on its repository (claimRepository) at that repository's default
-// branch.
+// branch, with the answer of whether its role commits in its phase that its machine gives it
+// (builtinCommits).
 func (r *liveRig) spec(c *liveClaim, resume string) runtime.SpawnSpec {
 	repo, branch := r.claimRepository(c), r.defaultBranch
 	if !c.repo.IsZero() {
@@ -1371,7 +1374,7 @@ func (r *liveRig) spec(c *liveClaim, resume string) runtime.SpawnSpec {
 		Claim: c.token, Project: r.env.claimProject, Tree: c.tree, Issue: c.issue, Role: c.role,
 		Generation: c.gen, BootToken: c.bootToken, Env: map[string]string{"LEGION_E2E_MARKER": c.marker},
 		Prompt: runtime.PromptParts{RolePromptPaths: []string{r.prompt}}, Repository: repo, DefaultBranch: branch,
-		ResumeSessionFile: resume,
+		ResumeSessionFile: resume, PhaseCommits: builtinCommits(c.role),
 	}
 }
 

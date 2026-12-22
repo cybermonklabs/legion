@@ -35,6 +35,7 @@ var (
 // (TestTheWriteATurnStartOwedIsMadeAtTheClaimsNextDecision). The release that is the exception to
 // the retry is TestAReleaseWhoseAnswerIsLostLeavesNoFreedNameCached's.
 func TestAClaimWriteTheBoundCutShortOnceIsMadeAgainInTheSameDecision(t *testing.T) {
+	t.Parallel()
 	t.Run("one cut after the write began: the write is made again and the decision lands", func(t *testing.T) {
 		h, counted := newCountedHarness(t)
 		h.reach(StateReady)

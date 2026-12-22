@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"sync"
 	"testing"
 	"time"
 
@@ -59,7 +58,7 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 			// The claim as the daemon holds it when the tree stopped and the re-admission comes:
 			// stopped where it stood, keeping its session and the unconfirmed task of the phase it
 			// was working.
-			machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+			machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 				Role: claim.RoleImplementer, State: tc.state, Generation: 1, Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl",
 				SuspendedBy: supervise.SuspendedByDaemon,
 				Pending:     &supervise.Delivery{ID: "outbox:17", Task: kept, Phase: issue.Phase, Generation: issue.Generation},
@@ -71,10 +70,12 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 			clock := time.Now()
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 				tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: func() time.Time { return clock },
-				provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+				acts: outboxActs{
+					provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+						return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+					},
 				},
-				remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 			}
 
 			// The start as the re-admission writes it, with no slot for the issue: one row, which

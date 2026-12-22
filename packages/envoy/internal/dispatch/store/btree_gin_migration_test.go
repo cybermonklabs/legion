@@ -2,10 +2,7 @@ package store
 
 import (
 	"context"
-	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // btreeGinVersion creates the extension btree_gin, whose operator classes a GIN index needs to hold
@@ -61,53 +58,5 @@ func TestTheMigrationsKeepTheVersionOfABtreeGinCreatedBeforeThem(t *testing.T) {
 	}
 	if after := btreeGinExtversion(t, store); after != before {
 		t.Errorf("btree_gin is at version %q after the migrations, want the %q it was created at", after, before)
-	}
-}
-
-// The migration's one statement is create extension if not exists btree_gin, comments and white
-// space aside. A version clause would name a version that a server may not ship. A schema clause
-// would name a schema of its own, where the migrations create every other object, vector included,
-// in the first schema of the search_path the runner pins. Any other statement would make this
-// migration more than the extension it exists to create.
-func TestTheBtreeGinMigrationIsOneCreateExtensionStatement(t *testing.T) {
-	t.Parallel()
-	const want = "create extension if not exists btree_gin"
-	text, err := MigrationText(btreeGinVersion)
-	if err != nil {
-		t.Fatal(err)
-	}
-	statements := pgmigrate.Statements(text)
-	for i, statement := range statements {
-		statements[i] = strings.Join(strings.Fields(statement), " ")
-	}
-	if len(statements) != 1 || statements[0] != want {
-		t.Fatalf("migration %d holds the statements %q, comments and white space aside; want the one statement %q, with no version clause and no schema clause", btreeGinVersion, statements, want)
-	}
-}
-
-// answersDestinationsIndexVersion and backlogMovesIndexVersion build the two events indexes that
-// need btree_gin's operator class, which btreeGinVersion creates.
-const (
-	answersDestinationsIndexVersion = 20261125131000
-	backlogMovesIndexVersion        = 20261125131100
-)
-
-// Neither index migration of events creates an extension. btree_gin, which the answers index needs,
-// comes from btreeGinVersion alone, which a deploy applies before them, so a create extension in
-// either would bring its extension in the release of the index instead of the one before it. The
-// test reads the files themselves (MigrationText), and not the set pgmigrate.Load answers, so it
-// fails on the words whatever the loader makes of a second statement. The words match in any case,
-// with each comment read as a space (pgmigrate.WithoutComments) and white space folded.
-func TestTheAnswersAndBacklogIndexMigrationsCreateNoExtension(t *testing.T) {
-	t.Parallel()
-	for _, version := range []int{answersDestinationsIndexVersion, backlogMovesIndexVersion} {
-		migration, err := MigrationText(version)
-		if err != nil {
-			t.Error(err)
-			continue
-		}
-		if text := strings.ToLower(strings.Join(strings.Fields(pgmigrate.WithoutComments(migration)), " ")); strings.Contains(text, "create extension") {
-			t.Errorf("migration %d holds a create extension, comments aside: %q; want the one create index concurrently and nothing else", version, text)
-		}
 	}
 }

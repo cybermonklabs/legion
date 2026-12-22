@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A confirmed conflict moves no phase and writes no start, so it changes nothing of what the cap
@@ -34,7 +35,7 @@ func TestAConflictKeepsPhaseAndTakesNoSlot(t *testing.T) {
 	pool := migratedPool(t)
 	ctx := context.Background()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
+		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	cases := []struct {
 		row    rowRuleCase
 		number int
@@ -87,7 +88,7 @@ func TestAConflictKeepsPhaseAndTakesNoSlot(t *testing.T) {
 		var pr *record.PullRequest
 		inTx(t, pool, func(tx pgx.Tx) {
 			var err error
-			if pr, err = record.NewStore().PullRequest(ctx, tx, key); err != nil {
+			if pr, err = record.NewStore().PullRequestOnBranch(ctx, tx, key, claim.IssueBranch(key)); err != nil {
 				t.Fatalf("read the pull request of %s: %v", key, err)
 			}
 		})

@@ -1,13 +1,33 @@
-import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
-import { useLocation } from "react-router-dom";
+import {
+  type MouseEvent,
+  type ReactNode,
+  type RefObject,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { flushSync } from "react-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
-import { focusForFollowing, useDelayedFocus } from "../../../components/reader-acts";
+import { afterComponents } from "../../../components/after-components";
+import {
+  abortOnReaderAct,
+  focusForFollowing,
+  useDelayedFocus,
+} from "../../../components/reader-acts";
+import { takeRoutePress } from "../../../lib/browser-timings";
+import { pageMutedText } from "../../../theme/shell-classes";
 import { focusIsLoose, focusOnDocument, isPageMainFocus } from "../../shell/roving";
 import { DocumentStages } from "../document-stage";
+import { blurForKeptSlot } from "../focused-node";
 import { bringOnScreen } from "../identity-block";
 import { issueAddress } from "../issue-address";
-import type { Preset } from "../page-words";
+import { pageChrome } from "../page-structure";
+import { ANSWER_LINES, PRESET_NAMES, type Preset } from "../page-words";
 import { useFollowingReaderActs } from "../reader-acts";
 import type { SlotProps } from "../slot-props";
 import { FAILED_READ_RETRY, TAB_STOP_ROW } from "../tree-focus";
@@ -17,16 +37,34 @@ import { useFollowing } from "./following";
 import { ViewDashboardSlot } from "./view-dashboard";
 import { ViewDecisionsSlot } from "./view-decisions";
 import { ViewPlanSlot } from "./view-plan";
+import { useViewPress, useViewPresses, type ViewPress } from "./view-press";
 import { ViewSpecSlot } from "./view-spec";
 import { ViewThreadsSlot } from "./view-threads";
 import { ViewVerificationSlot } from "./view-verification";
 
 /**
  * The stage: the outline, or one view in its place, never both. The `preset` the address opens
- * chooses one slot: the body, which draws the outline, with no view on, and that view's own
- * slot under Dashboard, Spec, Verification, Plan, Decisions or Threads. Each slot draws its own
- * measure, so the stage adds no box and no width. A view whose slot is not filled yet draws
- * nothing.
+ * chooses one slot - or, until its move follows the address, the preset of a press of a view
+ * control the stage took (`useTakeViewPress`): the body, which draws the outline, with no view
+ * on, and that view's own slot under Dashboard, Spec, Verification, Plan, Decisions or Threads.
+ * Each slot draws its own measure, so the stage adds no box and no width. A view whose slot is
+ * not filled yet draws nothing.
+ *
+ * A change of view first draws its loading line while the view row names the destination: the
+ * address names it already where the address changed - a chord, a link, Back - and a press of a
+ * view control the stage takes names it from the press alone, with the address as it was, so
+ * neither the router's move nor any reader of the address draws in the press's task. Its body
+ * mounts a frame and a task later (`useViewMount`), not in the click or the frame's pre-paint
+ * callback, and a press's move to the view's address commits in that task, before the mount, or
+ * at the reader's first act before it. That mount commits in its task, with the view's effects,
+ * so the view's stage runs its take of the focus there (`ViewStage`), before the next frame, in
+ * which the chord that opened the view finds the view's tree (`reachPart`, `useIssueKeymap.ts`).
+ * Until then the slot drawn before the change stays mounted, hidden and never drawn again
+ * (`KeptSlot`), and the mount's commit takes it away: the click's commit draws the loading line
+ * and the view row and leaves that slot's unmount to the mount's task.
+ * The page's first view mounts in its first commit, with no loading line, and an outline already
+ * drawn stays mounted where the next preset draws the outline too. Documents and the watch of the
+ * reader's acts stay above this boundary throughout the switch.
  *
  * An address that names a node beside a view's own address and opens no document - an item
  * beside it (`?ask=`, `?comment=`), as `documentItemPath` writes the address of an item of the
@@ -68,13 +106,17 @@ export function StageSlot({
    *  stand-in view in a test, which reads the stage's rule apart from what each view draws. */
   readonly views?: ViewSlots;
 }): ReactNode {
-  const { hash, search } = useLocation();
+  const { hash, pathname, search } = useLocation();
   const following = useFollowing();
+  const press = useViewPress(following);
   const address = issueAddress(props.route, search, hash, primarySpec(props.issue)?.slug);
-  const { preset } = address;
+  // The view a press the stage took turns on, until its move follows the view's address, which
+  // names no node; else the address's own.
+  const preset = press?.preset ?? address.preset;
   // Whether the address names a node beside the view's own address and opens no document, which
   // is the outline's to land on wherever the view draws none of it.
-  const beside = address.target !== undefined && address.document === undefined;
+  const beside =
+    press === undefined && address.target !== undefined && address.document === undefined;
   // The first answer in each following chooses the slot for the rest of that following.
   // Both slots keep its reader-act watch, per the module doc of `components/focus-place.ts`.
   const told = useRef<string | undefined>(undefined);
@@ -92,21 +134,234 @@ export function StageSlot({
   // see the module doc of `components/focus-place.ts`.
   const acts = useFollowingReaderActs();
   const swapped = undrawn === following;
+  // A Retry owns its read's hand-off, not another following of the address, even Back to the
+  // same entry. The outline may inherit it across a slot replacement in the same following,
+  // but an independent target read ends it.
+  const retryActs = useRef<AbortController | undefined>(undefined);
+  const retryFollowing = useRef<string | undefined>(undefined);
+  const watchRetry = useDelayedFocus();
+  const retry = useCallback(() => {
+    retryFollowing.current = following;
+    retryActs.current = watchRetry(() => false);
+  }, [following, watchRetry]);
+  useLayoutEffect(
+    () => () => {
+      retryActs.current?.abort();
+      retryActs.current = undefined;
+      retryFollowing.current = undefined;
+    },
+    [following]
+  );
   const outline = beside && (!filled[preset] || swapped);
   const View = outline ? undefined : views[preset];
+  const follow = useFollowPress(following, press, acts);
+  const { mounting, mounts, waitsToMount } = useViewMount(preset, View === undefined, follow);
+  useTakeViewPresses({
+    following,
+    here: `${pathname}${search}${hash}`,
+    preset,
+    views,
+    waitsToMount,
+  });
   return (
     <DocumentStages>
-      {View === undefined ? (
-        <StageBox>
-          <BodySlot {...props} />
-        </StageBox>
-      ) : (
-        <ViewStage acts={acts} key={preset}>
-          <View {...props} acts={acts} onAddressDrawn={onAddressDrawn} />
-        </ViewStage>
-      )}
+      {mounting ? (
+        <p
+          aria-busy="true"
+          aria-label={PRESET_NAMES[preset]}
+          className={`py-4 text-sm ${pageMutedText}`}
+          data-view-loading={preset}
+          role="status"
+          {...pageChrome}
+        >
+          {PRESET_NAMES[preset]} · {ANSWER_LINES.loading_view}
+        </p>
+      ) : null}
+      <KeptSlot kept={mounting} key={`mount-${mounts}`}>
+        {mounting ? null : View === undefined ? (
+          <StageBox>
+            <BodySlot
+              {...props}
+              retryActs={swapped && retryFollowing.current === following ? retryActs : undefined}
+            />
+          </StageBox>
+        ) : (
+          <ViewStage acts={acts} key={preset} onRetry={retry}>
+            <View {...props} acts={acts} onAddressDrawn={onAddressDrawn} />
+          </ViewStage>
+        )}
+      </KeptSlot>
     </DocumentStages>
   );
+}
+
+/**
+ * The page's first view mounts in its first commit. Each later preset first commits its
+ * loading line, then mounts a frame and a task later (`afterComponents`), except where the last
+ * commit drew the outline and the new preset draws it too (`drawsBody`, `waitsToMount`): that
+ * outline stays mounted and takes the new address at once. Where the preset is a press's the
+ * stage took, the task first follows the press's address (`follow`, `useFollowPress`), where the
+ * reader's act has not already, so the view mounts at the address that names it. A page whose
+ * frames do not come, as a hidden one's may not, mounts `FRAME_WAIT_MS` (`after-components.ts`)
+ * and a task later. The mount commits synchronously (`flushSync`), so the passive effects of what
+ * it mounts run in its task: `ViewStage`'s take of the focus and its watch of a focus on the
+ * view's tree are in place before the next frame, in which the chord that opened the view finds
+ * that tree and focuses it (`reachPart`, `useIssueKeymap.ts`). Committed at normal priority, the
+ * mount would run them in a later task of React's scheduler, which can come after that frame. A
+ * new preset or unmount cancels the wait (the effect's cleanup). A task that runs after a newer
+ * preset's commit and before that commit's effects cancel it mounts nothing and follows no press:
+ * the state names that newer preset by then, and so does any press the stage holds, and the task
+ * leaves both as they are.
+ *
+ * `mounts` counts the mounts its tasks made, and the stage keys the box it draws its slot in on
+ * it (`KeptSlot`): the box that held the slot drawn before the change, kept while `mounting`,
+ * goes in the mount's commit, the slot's unmount with it, and the destination mounts in a new
+ * one. So a press back to the view just left mounts that view anew, as a new preset does.
+ *
+ * It also answers whether a switch would wait for its mount (`waitsToMount`): every switch does,
+ * but one to a preset that draws the outline (`drawsBody`) where the last commit drew it.
+ */
+function useViewMount(
+  preset: Preset,
+  drawsBody: boolean,
+  follow: (preset: Preset) => void
+): {
+  mounting: boolean;
+  mounts: number;
+  waitsToMount: (drawsBody: boolean) => boolean;
+} {
+  // Whether the last commit drew the outline (`BodySlot`), rather than a view or the line.
+  const drewBody = useRef(false);
+  const waitsToMount = useCallback((body: boolean) => !(drewBody.current && body), []);
+  const [mount, setMount] = useState({ mounts: 0, preset, ready: true });
+  if (mount.preset !== preset) {
+    setMount({ mounts: mount.mounts, preset, ready: !waitsToMount(drawsBody) });
+  }
+  const mounting = mount.preset !== preset || !mount.ready;
+  useLayoutEffect(() => {
+    drewBody.current = !mounting && drawsBody;
+  }, [drawsBody, mounting]);
+  useEffect(() => {
+    if (!mounting) return;
+    return afterComponents(() => {
+      follow(preset);
+      flushSync(() =>
+        setMount((last) =>
+          last.preset === preset ? { mounts: last.mounts + 1, preset, ready: true } : last
+        )
+      );
+    });
+  }, [follow, mounting, preset]);
+  return { mounting, mounts: mount.mounts, waitsToMount };
+}
+
+/**
+ * Takes the presses of the page's view controls for the stage while it is drawn
+ * (`useTakeViewPress`), by what its last commit drew (`drawn`). While the stage holds no press, a
+ * press that turns on the view drawn, or one whose view the stage draws at once, as an outline
+ * that stays (`waitsToMount`), draws no loading line and is not taken: the address alone changes,
+ * as where no stage is drawn. Every other press is taken, and ends the press the stage held, but
+ * two: a press of the view the held press turns on, which is that press's own, and a press back
+ * to the address the page is at, which only ends the held press, since there is nowhere to move:
+ * the stage draws that address's view again, mounted anew, as after any switch. Leaving the page
+ * ends the press the stage holds.
+ */
+function useTakeViewPresses(drawn: {
+  readonly following: string;
+  readonly here: string;
+  readonly preset: Preset;
+  readonly views: ViewSlots;
+  readonly waitsToMount: (drawsBody: boolean) => boolean;
+}): void {
+  const presses = useViewPresses();
+  const last = useRef(drawn);
+  useLayoutEffect(() => {
+    last.current = drawn;
+  });
+  useLayoutEffect(() => {
+    const take = (preset: Preset, to: string): boolean => {
+      const { following, here, views, waitsToMount } = last.current;
+      const held = presses.held();
+      const live = held?.from === following ? held : undefined;
+      if (live?.preset === preset) return true;
+      if (
+        live === undefined &&
+        (preset === last.current.preset || !waitsToMount(views[preset] === undefined))
+      ) {
+        return false;
+      }
+      presses.set(
+        to === here ? undefined : { from: following, handBack: takeRoutePress(), preset, to }
+      );
+      return true;
+    };
+    presses.take = take;
+    return () => {
+      if (presses.take === take) presses.take = undefined;
+      presses.set(undefined);
+    };
+  }, [presses]);
+}
+
+/**
+ * The move of the press of a view control that the stage took (`press`): it follows the
+ * press's address and commits that with its effects, so the address and everything that reads it
+ * change then, none of them in the press's own task. It first hands the press back to the browser
+ * timings (`ViewPress`'s `handBack`), so the visit the move opens is timed from the press, as one
+ * a press opens in its own handler is. The task that mounts the press's view makes the move
+ * before that mount (`useViewMount`), handed the preset that task mounts; the reader's first act
+ * since the press - a key, a press, a wheel, a touch (`READER_ACTS`) - makes it first, as the act
+ * begins, so whatever the act reaches reads the press's address, as it would have had the press
+ * moved at once: a chord pressed then toggles the view the press turned on (`useIssueKeymap.ts`),
+ * and a press of another view's control leaves an entry of the history for each press. A press
+ * an address followed since has ended moves nowhere, and the stage forgets it in the commit that
+ * follows that address (`following`), so no later following takes it up again, as one of the
+ * browser's own entries, which share one key (`useFollowing`), could.
+ *
+ * The reader's acts are watched from the press's own commit, as a following's are from the
+ * following's (`FollowingReaderActsProvider`). The move starts the watch of the following it opens
+ * (`acts`), and an act made since the press counts as one of that following, so the view mounted
+ * after it keeps the reader's place (`ViewStage`, `useAddressActed`), as where the address itself
+ * changed.
+ */
+function useFollowPress(
+  following: string,
+  press: ViewPress | undefined,
+  acts: RefObject<AbortController | undefined>
+): (preset: Preset) => void {
+  const presses = useViewPresses();
+  const navigate = useNavigate();
+  const go = useRef(navigate);
+  useLayoutEffect(() => {
+    go.current = navigate;
+  });
+  useLayoutEffect(() => {
+    const held = presses.held();
+    if (held !== undefined && held.from !== following) presses.set(undefined);
+  }, [following, presses]);
+  const pressActs = useRef<AbortController | undefined>(undefined);
+  const follow = useCallback(
+    (preset: Preset) => {
+      const held = presses.held();
+      if (held?.preset !== preset) return;
+      const acted = pressActs.current?.signal.aborted === true;
+      held.handBack();
+      flushSync(() => {
+        presses.set(undefined);
+        go.current(held.to);
+      });
+      if (acted) acts.current?.abort();
+    },
+    [acts, presses]
+  );
+  useLayoutEffect(() => {
+    if (press === undefined) return;
+    const { preset } = press;
+    const watched = abortOnReaderAct(() => follow(preset));
+    pressActs.current = watched;
+    return () => watched.abort();
+  }, [follow, press]);
+  return follow;
 }
 
 /** What the stage hands the view it draws in place of the outline: the slot's own props, and
@@ -179,14 +434,16 @@ const SLOT_TREE = '[role="tree"]';
  *
  * The chord that opens a view (`t` then the view's key) reaches the stage through the view's
  * tree: where the tree draws no tab-stop row the chord focuses the tree itself (`reachPart`,
- * `useIssueKeymap.ts`), from wherever the focus was. A tree with no row holds nothing to act on,
- * and Tab from it never reaches the Retry over it, so a focus on the tree itself from outside the
- * view is taken as held by nothing: the stage gives it to a failed read's Retry, or to the
- * tab-stop row, now or once the view draws one. A focus the reader moves onto the tree from
- * inside the view - from its Retry, or a screen reader's cursor - rests there, except in the
- * frame the stage placed the focus itself, which is the chord's own focus of the tree. Where rows
- * are drawn a focus on the tree stays there, since a press on what the tree draws outside its
- * rows focuses the tree and moves no row's focus.
+ * `useIssueKeymap.ts`), from wherever the focus was, in the first frame that finds the tree
+ * drawn. A view a switch opens mounts in a task that runs this stage's effect too
+ * (`useViewMount`), so that frame comes after the stage's take and its watch of the tree. A tree
+ * with no row holds nothing to act on, and Tab from it never reaches the Retry over it, so a
+ * focus on the tree itself from outside the view is taken as held by nothing: the stage gives it
+ * to a failed read's Retry, or to the tab-stop row, now or once the view draws one. A focus the
+ * reader moves onto the tree from inside the view - from its Retry, or a screen reader's cursor -
+ * rests there, except in the frame the stage placed the focus itself, which is the chord's own
+ * focus of the tree. Where rows are drawn a focus on the tree stays there, since a press on what
+ * the tree draws outside its rows focuses the tree and moves no row's focus.
  *
  * A failed read's line that leaves the page with the focus in it gives the focus back as every
  * stage's box does (`StageBox`), and the view draws its own measure. The stage draws one for each
@@ -196,6 +453,7 @@ export function ViewStage({
   acts: followingActs,
   box: given,
   children,
+  onRetry,
 }: {
   /** The original following's permission for the opening take; see the module doc of
    *  `components/focus-place.ts`. A later tree-focus take is its own request. */
@@ -203,6 +461,8 @@ export function ViewStage({
   /** The box's element, for a caller that reads it too (`StageSlot`); else the stage's own. */
   box?: RefObject<HTMLDivElement | null>;
   children: ReactNode;
+  /** Starts the owning stage's explicit Retry hand-off across a slot replacement. */
+  onRetry?: () => void;
 }): ReactNode {
   const own = useRef<HTMLDivElement>(null);
   const box = given ?? own;
@@ -214,11 +474,11 @@ export function ViewStage({
     // the take again, as the chord's does, which scrolls the tree to the screen's top.
     let bring = false;
     // What the take gave the focus to, until the next frame. The chord that opens a view
-    // focuses the tree a frame after it opens it (`reachPart`), so where the view draws its
-    // Retry at once the stage has already given the Retry the focus, and the chord's focus on the
-    // tree comes from that Retry: in that frame it is the chord's, and the take runs again. No
-    // reader moves that fast, so after that frame a focus moved off the Retry onto the tree is
-    // the reader's.
+    // focuses the tree in the first frame after the task that mounts it (`reachPart`,
+    // `useViewMount`), so where the view draws its Retry at once the stage has already given the
+    // Retry the focus in that task, and the chord's focus on the tree comes from that Retry: in
+    // that frame it is the chord's, and the take runs again. No reader moves that fast, so after
+    // that frame a focus moved off the Retry onto the tree is the reader's.
     let placed: Element | null = null;
     // The frames that end `placed`, which go with the stage: one left to run after the view is
     // gone would focus what the take placed the focus on, off the page.
@@ -301,7 +561,11 @@ export function ViewStage({
       for (const frame of ending) cancelAnimationFrame(frame);
     };
   }, [box, followingActs, watchFocus]);
-  return <StageBox box={box}>{children}</StageBox>;
+  return (
+    <StageBox box={box} onRetry={onRetry}>
+      {children}
+    </StageBox>
+  );
 }
 
 /**
@@ -316,14 +580,30 @@ export function ViewStage({
 function StageBox({
   box: given,
   children,
+  onRetry,
 }: {
   /** The box's element, for a caller that reads it too (`ViewStage`): the box keeps a ref of its
    *  own where none is given. */
   box?: RefObject<HTMLDivElement | null>;
   children: ReactNode;
+  onRetry?: () => void;
 }): ReactNode {
   const own = useRef<HTMLDivElement>(null);
   const box = given ?? own;
+  const retryPressed = useCallback(
+    (event: MouseEvent<HTMLDivElement>) => {
+      const control =
+        event.target instanceof Element ? event.target.closest(FAILED_READ_RETRY) : null;
+      if (
+        control !== null &&
+        control.getAttribute("aria-busy") !== "true" &&
+        (control.contains(document.activeElement) || focusIsLoose(control))
+      ) {
+        onRetry?.();
+      }
+    },
+    [onRetry]
+  );
   // The line calls this while React takes it off the page, before what replaces it is drawn: the
   // focus is placed once that render is on the page.
   const lineLeaves = useCallback(() => {
@@ -339,9 +619,82 @@ function StageBox({
   }, [box]);
   return (
     <FailedLineLeaves.Provider value={lineLeaves}>
-      <div className="contents" ref={box}>
+      <div
+        className="contents"
+        onClickCapture={onRetry === undefined ? undefined : retryPressed}
+        ref={box}
+      >
         {children}
       </div>
     </FailedLineLeaves.Provider>
   );
+}
+
+/**
+ * The box the stage draws its slot in, which adds none (`display: contents`). While `kept` - a
+ * switch's destination waits to mount (`useViewMount`) - the slot drawn last stays mounted in
+ * it, hidden and drawn no more, and the mount's commit takes the box away with that slot, since
+ * the stage keys each box on its mount: the click's commit leaves the slot's unmount - its
+ * effects' cleanups, the reads its rows watch, its elements - to the mount's task.
+ *
+ * The box carries `hidden` while kept, so the slot is not drawn, is in no accessibility tree and
+ * takes no focus, and every reader of the page that passes over what stands under `[hidden]`
+ * passes over it: the chord's search for the view's tree (`reachPart`, `useIssueKeymap.ts`), the
+ * focus hand-offs (`focus-place.ts`) and the browser rows. A Suspense boundary holds the slot:
+ * its child suspends while kept (`HeldWhileKept`), and React then hides what the boundary drew
+ * and renders none of it again, so no row of the kept slot reads the new address, and the answer
+ * of a read it watches draws nothing, until it goes. Hiding it runs its layout effects' cleanups
+ * in the click's commit; its passive effects run theirs in the mount's task.
+ * Nothing else under the boundary suspends: Dashboard holds its lazy part in a boundary of its
+ * own (`view-dashboard.tsx`).
+ *
+ * A focus inside the slot as it is kept is blurred in the same commit (`blurForKeptSlot`), moving
+ * DOM focus to `document.body` synchronously. Left on the hidden element until the browser moves
+ * it, the focus would take the reader's keys meanwhile, and a hold that keeps a focused row on
+ * screen as the page grows (`holdOnScreen`, `hold-where-it-stands.ts`) would read the row as still
+ * focused and scroll the page to a box that is no longer drawn. `useReleaseFocus` and Dashboard's
+ * `AskItem` read `isBlurringKeptSlot()` to ignore that blur while native `focusout` listeners still hear it.
+ *
+ * The hold needs the switch to commit as a discrete or a default update. Inside a transition
+ * (`startTransition`, which React Router 6's `v7_startTransition` and React Router 7 wrap every
+ * navigation in) React keeps the screen a Suspense boundary already shows until the thrown
+ * promise settles, and `HeldWhileKept`'s never does: such a switch would never commit, and the
+ * address would change while the view row, the loading line and the view left stayed as they
+ * were. The press's move needs a navigation that is no transition too (`useFollowPress`):
+ * `flushSync` commits the end of the press at once but not a navigation in a transition, so that
+ * commit would end the press while the address is still the one the press left, the view row and
+ * the stage would go back to the view left, the stage would mount that view again behind its
+ * loading line (`useViewMount`), and it would switch to the press's view only once the transition
+ * committed.
+ */
+function KeptSlot({ children, kept }: { children: ReactNode; kept: boolean }): ReactNode {
+  const box = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const focused = document.activeElement;
+    if (kept && focused instanceof HTMLElement && box.current?.contains(focused) === true) {
+      blurForKeptSlot(focused);
+    }
+  }, [kept]);
+  return (
+    <div className="contents" hidden={kept} ref={box}>
+      <Suspense fallback={null}>
+        <HeldWhileKept kept={kept}>{children}</HeldWhileKept>
+      </Suspense>
+    </div>
+  );
+}
+
+/** Draws `children`, and while `kept` suspends instead, on a promise that never settles, made
+ *  once for each box, so React's wait on it goes with the box. It throws the promise rather than
+ *  handing it to `use`: a unit test's `act` waits for a promise `use` suspends on to settle, and
+ *  this one never does. A kept box never draws again, since the next mount draws in a new box. */
+function HeldWhileKept({ children, kept }: { children: ReactNode; kept: boolean }): ReactNode {
+  const [never] = useState(neverSettling);
+  if (kept) throw never;
+  return children;
+}
+
+/** A promise that never settles (`HeldWhileKept`). */
+function neverSettling(): Promise<never> {
+  return new Promise<never>(() => {});
 }

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"log/slog"
 	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
@@ -16,6 +17,8 @@ type Pool struct {
 	pg      *pg.Pool
 	gate    factGate
 	project atomic.Pointer[string]
+	// inFlight counts this daemon's own status writes while their writers' calls are active.
+	inFlight InFlight
 }
 
 func wrapPool(p *pg.Pool) *Pool { return &Pool{pg: p} }
@@ -28,6 +31,23 @@ func (p *Pool) PG() *pg.Pool { return p.pg }
 
 // PG returns the Postgres layer underlying the store.
 func (s *Store) PG() *pg.Pool { return s.pool.pg }
+
+// InFlight is this daemon's registry of its own status writes whose writers' calls are still
+// active: a writer holds its write's operation from before it records the write's row until it has
+// kept what Dispatch's answer settled, or until its call ends without an answer (InFlight.Begin).
+// It does not hold every write whose outcome is unsettled: a write whose call ended with no answer
+// that settles it leaves the registry, and its row alone keeps it unresolved. The API, outbox and
+// fact handling share it through this pool.
+func (p *Pool) InFlight() *InFlight {
+	return &p.inFlight
+}
+
+// logger is where the pool's lines are written: the Postgres layer's log (pg.Pool.Logger), which
+// carries its refusals and Transact's lines about a commit, and the due read's line about a backstop
+// it does not fire (DuePodBackstops).
+func (p *Pool) logger() *slog.Logger {
+	return p.pg.Logger()
+}
 
 // UseProject sets the project whose barrier and tree keys the pool's transactions take
 // (treelock.Take, which the transaction layer reads through Project). The daemon calls it once at

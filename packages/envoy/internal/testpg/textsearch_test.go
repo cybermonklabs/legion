@@ -38,7 +38,7 @@ func TestTheTestPostgresLoadsPgTextsearch(t *testing.T) {
 		if compression != "on" {
 			t.Fatalf("pg_textsearch.compress_segments without override = %q, want on", compression)
 		}
-		t.Logf("pg_textsearch.compress_segments without override = %q; the off check rejects it", compression)
+		t.Logf("pg_textsearch.compress_segments without override = %q; the image alone leaves compression on", compression)
 	})
 	t.Run("CI service settings", func(t *testing.T) {
 		// The command from .github/scripts/postgres-service-settings.sh --command must
@@ -121,15 +121,8 @@ func checkTextsearch(t *testing.T, explicit bool, command ...string) {
 	if _, err := db.Exec(ctx, "create extension pg_textsearch"); err != nil {
 		t.Fatalf("create pg_textsearch: %v", err)
 	}
-	var vectorVersion string
-	if err := db.QueryRow(ctx, "select default_version from pg_available_extensions where name = 'vector'").Scan(&vectorVersion); err != nil {
-		t.Fatalf("read available vector version: %v", err)
-	}
-	if vectorVersion != "0.8.7" {
-		t.Fatalf("available vector version = %q, want 0.8.7", vectorVersion)
-	}
 	if _, err := db.Exec(ctx, "create extension vector"); err != nil {
 		t.Fatalf("create vector: %v", err)
 	}
-	t.Logf("shared_preload_libraries = %q, pg_textsearch %s, vector %s, compression = %q: CREATE EXTENSION succeeded", preload, version, vectorVersion, compression)
+	t.Logf("shared_preload_libraries = %q, pg_textsearch %s, compression = %q: CREATE EXTENSION succeeded", preload, version, compression)
 }

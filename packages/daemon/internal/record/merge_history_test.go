@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -10,18 +10,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
-
-// closedIssueFixture is key recorded as a closed root of project ACME on acme/widgets, at
-// generation, whose Dispatch status is done, with GitHub's spelling of the repository its own.
-func closedIssueFixture(key string, generation uint64) Issue {
-	issue := issueFixture(key)
-	issue.Project, issue.Tree, issue.Parent = "ACME", key, nil
-	issue.Phase, issue.Status, issue.DispatchStatus, issue.Generation = phase.Done, "done", "done", generation
-	issue.Repo, issue.GitHubRepo = "acme/widgets", "acme/widgets"
-	return issue
-}
 
 // The class of an issue's merge history is what its rows show, and nothing else. Seven closed
 // issues: one with a merge snapshot, one whose retained pull request row is merged, and one whose
@@ -45,7 +37,7 @@ func TestMergeHistoryOfUsesOnlyEvidence(t *testing.T) {
 			if key == "ACME-7" {
 				generation = 1
 			}
-			must(t, records.PutIssue(ctx, tx, closedIssueFixture(key, generation)))
+			seedAt(t, tx, closedIssueFixture(key, generation), phase.Done)
 		}
 		_, err := records.PutMergeSnapshot(ctx, tx, "ACME-1", Merge{Number: 11, Head: head, SHA: sha, Base: "main", Repo: "acme/widgets", MergedAt: at})
 		must(t, err)
@@ -126,7 +118,7 @@ func TestTheMergeHistoryOfAnIssueWithTwoCheckRowsReadsTheNewestMergesCheck(t *te
 	issue := closedIssueFixture("ACME-1", 2)
 	sha := strings.Repeat("a", 40)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		for i, commit := range []string{sha, strings.Repeat("b", 40)} {
 			must(t, records.PutProductionCheck(ctx, tx, ProductionCheck{Issue: issue.Key, Project: issue.Project,
 				Tree: issue.Tree, Repo: issue.Repo, Number: 11 + i, MergeSHA: commit, Generation: issue.Generation,
@@ -177,7 +169,7 @@ func TestAMergeIntoAnotherIssuesBranchIsNoMergeOfTheIssue(t *testing.T) {
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		for i, key := range []string{"ACME-1", "ACME-2", "ACME-3", "ACME-4", "ACME-5", "ACME-6"} {
-			must(t, records.PutIssue(ctx, tx, closedIssueFixture(key, 2)))
+			seedAt(t, tx, closedIssueFixture(key, 2), phase.Done)
 			must(t, records.PutPullRequest(ctx, tx, merged(key, 11+i, i%2 == 0)))
 		}
 		for _, key := range []string{"ACME-3", "ACME-4"} {
@@ -257,7 +249,7 @@ func TestAProductionCheckIsMergeEvidenceOnlyOfTheIssuesOwnMerge(t *testing.T) {
 	keys := []string{"ACME-1", "ACME-2", "ACME-3", "ACME-4", "ACME-5", "ACME-9"}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, key := range keys {
-			must(t, records.PutIssue(ctx, tx, closedIssueFixture(key, 2)))
+			seedAt(t, tx, closedIssueFixture(key, 2), phase.Done)
 		}
 		carrier := merged("ACME-9", 30, "main")
 		carrier.MergeSHA = carried
@@ -342,7 +334,7 @@ func TestARenameMovesAClearedClockToAnotherIssue(t *testing.T) {
 		inTx(t, st, func(tx pgx.Tx) {
 			issue := issueFixture(seed.key)
 			issue.Tree, issue.Parent, issue.Repo, issue.GitHubRepo = seed.key, nil, seed.repo, seed.repo
-			must(t, records.PutIssue(ctx, tx, issue))
+			seedAt(t, tx, issue, issue.Phase)
 			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: seed.key, Repo: seed.repo, Number: 42, Branch: "legion/" + seed.key,
 				HeadSHA: "head", HeadUpdatedAt: seed.clock, State: PullRequestClosed}))
 			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
@@ -388,7 +380,7 @@ func TestMergeHistoryReturnsOneRowPerIssueWithMultiplePullRequests(t *testing.T)
 	issue.DefaultBranch = "main"
 	head, sha := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-10", Repo: "acme/widgets", Number: 3955, Branch: "legion/ACME-10",
 			Base: "legion/ACME-10-ci-base", HeadSHA: head, State: PullRequestOpen}))
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "ACME-10", Repo: "acme/widgets", Number: 3654, Branch: "legion/ACME-10",

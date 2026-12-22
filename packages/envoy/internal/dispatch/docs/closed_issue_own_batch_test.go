@@ -110,5 +110,6 @@ func TestABrowserUpdateTheClosedIssuesGateCutsFromItsOwnBatchIsRefusedToItsSende
 	if failed.Load() {
 		t.Fatal("the refusal failed the room rather than closing it for its issue")
 	}
+	waitForRoomGone(t, service, artifactID, "DOC-1", live)
 	connectWithScope(t, server.URL, artifactID, "alice", "readonly", stored)
 }

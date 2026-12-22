@@ -93,6 +93,7 @@ func (h *harness) wantEnds(want int) {
 // not replaced again. The control: on main every row that wants a fresh session fails, because
 // Machine.died resumes the recorded session at every relaunch.
 func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *testing.T) {
+	t.Parallel()
 	t.Run("a: a resumed session dies before ready twice", func(t *testing.T) {
 		h := controllerUp(t)
 		// An operator's suspension and resume is a launch the machine charges nothing for: the
@@ -293,6 +294,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 // replaceAgedSession's; agedsession_test.go and internal/daemon's test of the same name read it.
 // The control: on main no replacement of this kind exists, so none of the three is written.
 func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
+	t.Parallel()
 	h := controllerUp(t)
 	// The first launch dies after the controller said ready, and its relaunch dies before the
 	// relaunched controller says it.
@@ -359,6 +361,7 @@ func TestAControllerSessionReplacementIsLoggedAndTold(t *testing.T) {
 // (dispatch://INFRA-2045 R4). The control: with the line written for any abandoned session that
 // carries no mark, this record writes it.
 func TestAToldReplacementAnEarlierReleaseRecordedNamesNoFreshSession(t *testing.T) {
+	t.Parallel()
 	c := controllerClaim()
 	c.Abandoned = AbandonedSession{Session: "ses_forgotten_by_hand", Why: "an operator cleared it with `legion claims forget-session`, so this claim starts fresh",
 		At: epoch.Add(-time.Hour), Told: true}

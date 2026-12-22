@@ -34,8 +34,9 @@ import (
 //
 // The read collects the ids the events name, kind by kind, and reads only those rows and their
 // nodes, through each row's unique key and the node's, so a tick whose events name only rows that
-// hold their nodes, and removals this build's own removal stated gone, reads no table whole and
-// writes nothing.
+// hold their nodes, and removals whose node is gone or whose row still stands - this build's
+// removal states the node gone, and a build of the marked delete kept the row, marked it deleted
+// and appended artifact.removed - reads no table whole and writes nothing.
 func EventsOweObjectPass(ctx context.Context, q store.Queryer, after, through int64) (bool, error) {
 	var owed bool
 	if err := q.QueryRow(ctx, eventsOweObjectPass, after, through).Scan(&owed); err != nil {

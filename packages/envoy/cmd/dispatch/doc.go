@@ -298,6 +298,10 @@
 // the search response. A warning names the record ID and source, not the search text, caller or
 // client.
 //
+// envoy_dispatch_result_roles_named_total{held} counts committed result writes whose body named a
+// role: held is yes where the named role is the role Dispatch stored, and no where it is not. Each
+// logs "dispatch: a result write named its role" at INFO with the issue, the session and held.
+//
 // envoy_dispatch_csp_reports_total{directive, format} counts reports accepted by POST
 // /api/csp-reports. The directive is lowercased and restricted to CSP Level 3 names or other;
 // format is csp-report or reports+json. The labels are bounded even though anyone reaching the
@@ -309,6 +313,66 @@
 // envoy_dispatch_question_blocks_cache_entries and envoy_dispatch_question_blocks_cache_bytes,
 // with no label, are the process's cache of parsed question blocks: the document versions it holds
 // and an estimate of their bytes (refs.QuestionBlocksCache.Stats, read at each scrape).
+//
+// Three series count the process's calls to GitHub. Every GitHub client counts on the process's
+// one githubrate.Counter. The process sets its recorder once when it creates the metrics registry,
+// before it builds any GitHub client or starts any loop that calls GitHub, so the series hold
+// every call from the process's start (api.RegisterGitHubCalls).
+//
+// envoy_dispatch_github_requests_total{installation, resource, caller, status_class} counts each
+// call. installation is the installation id of the token the call carried, app-<id> for a call an
+// App's JWT signs (the signing App's numeric id, or its client ID when the numeric id is unset),
+// or none. resource is the budget GitHub's X-RateLimit-Resource named (core, graphql, search or
+// any other), or none where the answer named none or there was no answer. caller is the caller
+// kind the rate reading's own counts use. status_class is 2xx, 3xx, 4xx, 5xx, or error for a call
+// that got no answer.
+//
+// envoy_dispatch_github_request_seconds{resource, caller} is the seconds from each call to its
+// answer's headers or its error, in buckets up to 20 s, githubapp.RequestTimeout, the client's own
+// bound on a call.
+//
+// envoy_dispatch_github_graphql_points_total{installation, caller} is the GraphQL points the calls
+// with an installation's token cost, as the reading's graphql_points_own counts them
+// (runRateReading in ratereading.go). It can include points another holder spent, since GitHub's
+// used count covers the whole installation.
+//
+// An answer of 304 Not Modified and a call to GET /rate_limit cost nothing and are in none of the
+// three series. No label holds a repository, a path or a token.
+//
+// The github_api_rate_limit_used, remaining, limit, reset_timestamp_seconds, utilization_ratio
+// and observed_timestamp_seconds gauges describe one upstream response: the highest used/limit
+// fraction seen for that exact reset. Each gauge name starts with github_api_rate_limit_.
+// latest_response_timestamp_seconds advances on a valid response even when the peak stays put.
+// The labels are installation (numeric), resource, source="response", and window_slot. Slots are
+// local to this process. Pair them with the reset value and the scrape target, never with a slot
+// from another process. Each reset stays for five minutes after it ends. window_overflow is 1
+// by installation, resource and source when a reset did not fit; the observed peak is then only
+// a lower bound. A 304 or GET /rate_limit does not update a slot. A GitHub idle reply (used zero)
+// cannot open a slot. An unrecognized installation, unknown resource, or incomplete set of rate
+// headers supplies no budget measurement.
+//
+// last_refusal_timestamp_seconds records only actual upstream refusals, by installation,
+// resource, source and class (primary or secondary), independent of the window slots. The
+// installation label is omitted when unknown, and an unknown resource is labelled unknown.
+// Each refusal also writes a github_quota_refusal record without request or response contents.
+// A GraphQL HTTP 200 needs rate-limit wording or a typed error in the already-read GitHub
+// error envelope; a successful last point is not a refusal. A client that supplies no such
+// body does not observe those HTTP 200 refusals. A local hold does not produce an observation.
+// A new process has no refusal timestamp until it sees one, not a zero series.
+//
+// envoy_dispatch_http_request_duration_seconds{method, route, code} is the server's time for each
+// request a route's line is written for (accesslog.Observer): from the route taking the request to
+// the end of its reply's last write, or, for a response that streams (an upgrade's 101, an event
+// stream, an attachment), to its first byte. method is a method the router mounts, HEAD beside GET,
+// or other for any other; route is the mounted pattern the request's line names, or unmatched or
+// refused; code is the status class, 1xx to 5xx (a status of 600 or more is 5xx), where a request
+// its client closed (the line's 499) is 4xx and one whose handler panicked is 5xx. Those two read
+// the request as its handler left it, so they reach a reply, and a response that streams keeps the
+// class it was observed under at its first byte. The buckets are metrics.LimitBuckets: 26 bounds
+// from 0.005 s to 60 s, among them each response-time limit Dispatch is judged by (0.3, 0.5, 1, 2
+// and 2.5 s), so the count at or below a limit is exact. A series appears at its first request.
+// The probes, /metrics and the web app's pages and files write no request line, so they and a
+// scrape are not timed.
 //
 // The process serves metrics before the dashboard router. Anyone who can reach the HTTP port can
 // read them.

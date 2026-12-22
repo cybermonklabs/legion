@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -44,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -420,6 +422,10 @@ func (w *asOfWorld) writeAfterTheCut(t *testing.T, handler http.Handler) {
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+w.handbookAsk+"/answer", map[string]any{"text": "It does now."}, "alice")
 
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.child, map[string]any{"status": "in_progress"}, "alice")
+	// A move between two unfinished statuses advances no rank revision, so the child's priority
+	// changes after the cut too: the child's rank_revision differs at the cut and now, and a read at
+	// the cut must answer the one it held then (deliveryRankIssueRevisionsShadow).
+	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.child, map[string]any{"priority": 2}, "alice")
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.parent, map[string]any{"title": "Read the past as it was, retitled after the cut"}, "alice")
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.parent, map[string]any{"advances": []string{asOfKeptPriority, asOfAddedPriority}}, "alice")
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.parent, map[string]any{"advances": []string{asOfAddedPriority}}, "alice")
@@ -553,7 +559,7 @@ var asOfEqualityRows = []asOfRow{
 	{route: "GET /api/v1/search/results", reads: asOfSearchReads("/api/v1/search/results")},
 	{route: "GET /api/v1/agents/{session_id}/answers", reads: asOfOne(func(w *asOfWorld) string {
 		return "/api/v1/agents/" + asOfListenerSession + "/answers?" + url.Values{"since": {w.since}}.Encode()
-	})},
+	}), window: answersCursorWindow},
 	{route: "GET /api/v1/asks/open", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/asks/open?project=" + asOfProject }), window: openAsksWindow},
 	{route: "GET /api/v1/inbox", reads: asOfOne(func(*asOfWorld) string { return "/api/v1/inbox?assignee=me" })},
 }
@@ -610,8 +616,15 @@ func newAsOfListener(t *testing.T) string {
 // records the statements of each read the harness marks.
 func newAsOfRig(t *testing.T) *asOfRig {
 	t.Helper()
+	return newAsOfRigLoggingTo(t, nil)
+}
+
+// newAsOfRigLoggingTo is newAsOfRig on a server that writes its lines to logger
+// (testServerOptions.logger; nil is the default logger), for a test that reads them.
+func newAsOfRigLoggingTo(t *testing.T, logger *slog.Logger) *asOfRig {
+	t.Helper()
 	statements := &markedStatements{}
-	rig := newAsOfRigOn(t, storetest.TracedStore(t, storetest.Open(t), statements))
+	rig := newAsOfRigOnLoggingTo(t, storetest.TracedStore(t, storetest.Open(t), statements), logger)
 	rig.statements = statements
 	return rig
 }
@@ -621,12 +634,20 @@ func newAsOfRig(t *testing.T) *asOfRig {
 // TextVersionsReachMargin to asOfReachMargin before it builds the server, which reads it.
 func newAsOfRigOn(t *testing.T, database *store.Store) *asOfRig {
 	t.Helper()
+	return newAsOfRigOnLoggingTo(t, database, nil)
+}
+
+// newAsOfRigOnLoggingTo is newAsOfRigOn on a server that writes its lines to logger
+// (testServerOptions.logger; nil is the default logger).
+func newAsOfRigOnLoggingTo(t *testing.T, database *store.Store, logger *slog.Logger) *asOfRig {
+	t.Helper()
 	database.TextVersionsReachMargin = asOfReachMargin
 	listener := newAsOfListener(t)
 	rig := newBrokerTokenRigOn(t, testServerOptions{
 		store:     database,
 		envoyURL:  listener,
 		testHooks: true,
+		logger:    logger,
 	})
 	return &asOfRig{brokerTokenRig: rig, key: newBrokerCaller(t)}
 }
@@ -1321,7 +1342,7 @@ func withoutElement(value any, id string) (any, int) {
 }
 
 // eachPost calls post with each comment or message object of value, and event with each event of
-// a kind that carries a post's body (postBodyEventKinds) with its payload and the post it names,
+// a kind that carries a post's body (refs.EventPostKinds) with its payload and the post it names,
 // each with its concrete pointer. An event's payload is the event's copy of the post as it was
 // written: it is read as the event, never as a post.
 func eachPost(value any, path string, post func(path string, object map[string]any), event func(path string, payload map[string]any, id string)) {
@@ -1348,10 +1369,10 @@ func eachPost(value any, path string, post func(path string, object map[string]a
 }
 
 // eventPayload is object's payload and the post it names when object is an event of a kind that
-// carries a post's body (postBodyEventKinds), and nil otherwise.
+// carries a post's body (refs.EventPostKinds), and nil otherwise.
 func eventPayload(object map[string]any) (map[string]any, string) {
 	kind, _ := object["type"].(string)
-	if _, carries := postBodyEventKinds[kind]; !carries {
+	if _, carries := refs.EventPostKinds[kind]; !carries {
 		return nil, ""
 	}
 	payload, _ := object["payload"].(map[string]any)
@@ -1496,6 +1517,25 @@ func openAsksWindow(cut asof.Cut, then, asOf any) []string {
 		dropMember(doc, []string{asOfParameter})
 		eachParent(doc, []string{"asks", "*"}, "", func(_ string, ask map[string]any) { delete(ask, "age_seconds") })
 	}
+	return problems
+}
+
+// answersCursorWindow holds GET /api/v1/agents/{session_id}/answers to its cursor at the cut: the
+// read at the cut, a read of the present that names no max_chars, carries the position of the
+// event log at its own horizon, and the as_of answer carries none, since nothing changes after any
+// point of a cut (an after read there answers no change). cursor is then taken out of the answer
+// at the cut, which must hold one.
+func answersCursorWindow(_ asof.Cut, then, asOf any) []string {
+	var problems []string
+	asOfRoot, _ := asOf.(map[string]any)
+	if cursor, held := asOfRoot["cursor"]; held {
+		problems = append(problems, fmt.Sprintf("/cursor is %s as of the cut, want none: a read at a cut answers no cursor", abbreviateValue(cursor)))
+	}
+	thenRoot, _ := then.(map[string]any)
+	if _, held := thenRoot["cursor"]; !held {
+		problems = append(problems, "/cursor is not in the answer at the cut, a read of the present that names no max_chars, which carries one")
+	}
+	dropMember(then, []string{"cursor"})
 	return problems
 }
 

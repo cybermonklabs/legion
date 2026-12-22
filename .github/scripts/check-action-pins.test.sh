@@ -10,11 +10,6 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# colon is the colon of a path:line that the check under test prints. It is built at run
-# time so that this file's text holds no path followed by a colon and a line number, which
-# ci_citations.py refuses wherever it stands under .github.
-colon=':'
-
 SHA=fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
 fixture() {
@@ -60,7 +55,7 @@ run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it covered" "$(contains "$out" 'every remote action across 2 files is pinned')"
 check "and that no step uses setup-go" "$(contains "$out" 'and no step uses actions/setup-go$')"
-check "and names no admitted call, with no such call in the tree" \
+check "and names nothing more: no call is admitted unpinned" \
   "$(contains "$out" '^every remote action across 2 files is pinned to a commit SHA, and no step uses actions/setup-go$')"
 
 echo "case: a floating tag fails"
@@ -77,7 +72,7 @@ YAML
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the file, line and ref" \
-  "$(contains "$out" ".github/workflows/ci.yaml${colon}7: 'actions/checkout@v5' is pinned to 'v5', not a 40-character commit SHA")"
+  "$(contains "$out" ".github/workflows/ci.yaml:7: 'actions/checkout@v5' is pinned to 'v5', not a 40-character commit SHA")"
 
 echo "case: a short SHA fails"
 root=$(fixture short-sha)
@@ -152,65 +147,14 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the job-level call" "$(contains "$out" "octo-org/octo-repo/.github/workflows/build.yaml@v1' is pinned to 'v1'")"
 
-results_caller() {
-  local root=$1 file=$2 uses=$3
-  printf 'name: CI results push\non: push\njobs:\n  ci-results:\n    uses: %s\n' "$uses" > "$root/.github/workflows/$file"
-}
-
-echo "case: ci-results-push.yaml's job calling ci-results.yaml at main, the one admitted call, passes"
+echo "case: a job's call of a workflow of this repository at main fails, in any file: no call is admitted unpinned"
 root=$(fixture results-call-main)
-results_caller "$root" ci-results-push.yaml cybermonklabs/legion/.github/workflows/ci-results.yaml@main
-run_check "$root"
-check "exits 0" "$(is "$status" 0)"
-check "says what it covered" "$(contains "$out" 'every remote action across 1 files is pinned')"
-check "names the admitted call, its file and its uses" \
-  "$(contains "$out" "^every remote action across 1 files is pinned to a commit SHA but the one admitted call ('cybermonklabs/legion/.github/workflows/ci-results.yaml@main' in .github/workflows/ci-results-push.yaml), and no step uses actions/setup-go\$")"
-
-echo "case: another workflow file calling ci-results.yaml at main fails"
-root=$(fixture results-call-other-file)
-results_caller "$root" ci.yaml cybermonklabs/legion/.github/workflows/ci-results.yaml@main
+printf 'name: CI results push\non: push\njobs:\n  ci-results:\n    uses: %s\n' \
+  cybermonklabs/legion/.github/workflows/ci-results.yaml@main > "$root/.github/workflows/ci-results-push.yaml"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the file and the uses" \
-  "$(contains "$out" "^::error::.github/workflows/ci.yaml${colon}5: 'cybermonklabs/legion/.github/workflows/ci-results.yaml@main' is pinned to 'main', not a 40-character commit SHA")"
-
-echo "case: ci-results-push.yaml calling another file of this repository at main fails"
-root=$(fixture results-call-other-workflow)
-results_caller "$root" ci-results-push.yaml cybermonklabs/legion/.github/workflows/ci.yaml@main
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the file and the uses" \
-  "$(contains "$out" "^::error::.github/workflows/ci-results-push.yaml${colon}5: 'cybermonklabs/legion/.github/workflows/ci.yaml@main' is pinned to 'main', not a 40-character commit SHA")"
-
-for ref in develop v1; do
-  echo "case: ci-results-push.yaml calling ci-results.yaml at '$ref' fails"
-  root=$(fixture "results-call-at-$ref")
-  results_caller "$root" ci-results-push.yaml "cybermonklabs/legion/.github/workflows/ci-results.yaml@$ref"
-  run_check "$root"
-  check "exits 1" "$(is "$status" 1)"
-  check "names the file and the uses" \
-    "$(contains "$out" "^::error::.github/workflows/ci-results-push.yaml${colon}5: 'cybermonklabs/legion/.github/workflows/ci-results.yaml@$ref' is pinned to '$ref', not a 40-character commit SHA")"
-done
-
-echo "case: a step of ci-results-push.yaml using another repository's action at a floating ref fails"
-root=$(fixture results-call-step)
-cat > "$root/.github/workflows/ci-results-push.yaml" <<'YAML'
-name: CI results push
-on: push
-jobs:
-  ci-results:
-    uses: cybermonklabs/legion/.github/workflows/ci-results.yaml@main
-  other:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-YAML
-run_check "$root"
-check "exits 1" "$(is "$status" 1)"
-check "names the file and the uses" \
-  "$(contains "$out" "^::error::.github/workflows/ci-results-push.yaml${colon}9: 'actions/checkout@v4' is pinned to 'v4', not a 40-character commit SHA")"
-check "counts that one alone" "$(contains "$out" '^1 remote action(s) not pinned to a commit SHA')"
-check "and not the admitted call" "$(is "$(contains "$out" 'ci-results.yaml@main')" false)"
+  "$(contains "$out" "^::error::.github/workflows/ci-results-push.yaml:5: 'cybermonklabs/legion/.github/workflows/ci-results.yaml@main' is pinned to 'main', not a 40-character commit SHA")"
 
 echo "case: a file that cannot be parsed as YAML"
 root=$(fixture bad-yaml)
@@ -257,7 +201,7 @@ setup_go_workflow "$root" "          go-version-file: go.mod
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the file, the line and both inputs" \
-  "$(contains "$out" "^::error::.github/workflows/ci.yaml${colon}7: 'actions/setup-go@$SHA' lacks go-download-base-url: https://go.dev/dl and token: '' under with:")"
+  "$(contains "$out" "^::error::.github/workflows/ci.yaml:7: 'actions/setup-go@$SHA' lacks go-download-base-url: https://go.dev/dl and token: '' under with:")"
 check "says why" "$(contains "$out" "reads Go's version list through the GitHub API with the job's GITHUB_TOKEN")"
 check "counts it" "$(contains "$out" '1 of 1 actions/setup-go step(s) not reading Go from go.dev')"
 
@@ -266,7 +210,7 @@ root=$(fixture setup-go-no-with)
 setup_go_workflow "$root" ""
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names both inputs" "$(contains "$out" "ci.yaml${colon}7: 'actions/setup-go@$SHA' lacks go-download-base-url: https://go.dev/dl and token: ''")"
+check "names both inputs" "$(contains "$out" "ci.yaml:7: 'actions/setup-go@$SHA' lacks go-download-base-url: https://go.dev/dl and token: ''")"
 
 echo "case: the base URL alone fails, since setup-go would send the job's token to go.dev"
 root=$(fixture setup-go-no-token)
@@ -274,7 +218,7 @@ setup_go_workflow "$root" "          go-version-file: go.mod
           go-download-base-url: https://go.dev/dl"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the token alone" "$(contains "$out" "ci.yaml${colon}7: 'actions/setup-go@$SHA' lacks token: '' under with:")"
+check "names the token alone" "$(contains "$out" "ci.yaml:7: 'actions/setup-go@$SHA' lacks token: '' under with:")"
 
 echo "case: the job's token named in place of the empty one fails"
 root=$(fixture setup-go-github-token)
@@ -293,7 +237,7 @@ setup_go_workflow "$root" "          go-version-file: go.mod
           token: ''"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "names the base URL alone" "$(contains "$out" "ci.yaml${colon}7: 'actions/setup-go@$SHA' lacks go-download-base-url: https://go.dev/dl under with:")"
+check "names the base URL alone" "$(contains "$out" "ci.yaml:7: 'actions/setup-go@$SHA' lacks go-download-base-url: https://go.dev/dl under with:")"
 check "prints no input value" "$(is "$(contains "$out" 'mirror.example')" false)"
 
 echo "case: a composite action's setup-go step is held to the rule too"
@@ -332,7 +276,7 @@ YAML
   run_check "$root"
   check "exits 1" "$(is "$status" 1)"
   check "names the step as written" \
-    "$(contains "$out" "^::error::.github/workflows/ci.yaml${colon}7: '$spelling@$SHA' lacks go-download-base-url: https://go.dev/dl and token: '' under with:")"
+    "$(contains "$out" "^::error::.github/workflows/ci.yaml:7: '$spelling@$SHA' lacks go-download-base-url: https://go.dev/dl and token: '' under with:")"
 done
 
 # A composite action with a setup-go step and no inputs, at .github/actions/<dir>/go/action.yml:
@@ -388,7 +332,7 @@ buildx_workflow "$root" "          driver-opts: provenance-add-gha=false"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the file, the line, the step and the job" \
-  "$(contains "$out" "^::error::.github/workflows/ci.yaml${colon}7: 'docker/setup-buildx-action@$SHA' in job build lacks cleanup: false under with:")"
+  "$(contains "$out" "^::error::.github/workflows/ci.yaml:7: 'docker/setup-buildx-action@$SHA' in job build lacks cleanup: false under with:")"
 check "says why" "$(contains "$out" "the Post step's builder teardown")"
 check "counts it" "$(contains "$out" '1 of 1 docker/setup-buildx-action step(s) not setting cleanup: false')"
 root=$(fixture buildx-no-with)
@@ -396,7 +340,7 @@ buildx_workflow "$root" ""
 run_check "$root"
 check "a buildx step with no with: at all fails" "$(is "$status" 1)"
 check "  and is named" \
-  "$(contains "$out" "^::error::.github/workflows/ci.yaml${colon}7: 'docker/setup-buildx-action@$SHA' in job build lacks cleanup: false under with:")"
+  "$(contains "$out" "^::error::.github/workflows/ci.yaml:7: 'docker/setup-buildx-action@$SHA' in job build lacks cleanup: false under with:")"
 
 echo "case: a buildx step with cleanup: false passes"
 root=$(fixture buildx-cleanup-false)
@@ -421,7 +365,7 @@ buildx_workflow "$root" "          cleanup: true"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the file, the line, the step and the job" \
-  "$(contains "$out" "^::error::.github/workflows/ci.yaml${colon}7: 'docker/setup-buildx-action@$SHA' in job build lacks cleanup: false under with:")"
+  "$(contains "$out" "^::error::.github/workflows/ci.yaml:7: 'docker/setup-buildx-action@$SHA' in job build lacks cleanup: false under with:")"
 
 # YAML 1.1 collapses plain no/off to False. The checker must require an accepted false literal.
 echo "case: a buildx step with cleanup: no is refused rather than treated as false"
@@ -430,7 +374,7 @@ buildx_workflow "$root" "          cleanup: no"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the file, the line, the step and the job" \
-  "$(contains "$out" "^::error::.github/workflows/ci.yaml${colon}7: 'docker/setup-buildx-action@$SHA' in job build lacks cleanup: false under with:")"
+  "$(contains "$out" "^::error::.github/workflows/ci.yaml:7: 'docker/setup-buildx-action@$SHA' in job build lacks cleanup: false under with:")"
 
 # buildx_alias_workflow <root> <inputs>: .github/workflows/ci.yaml whose job build holds the
 # buildx step as the anchor &image_buildx, its uses: in the file's eighth line, with <inputs>
@@ -452,9 +396,9 @@ buildx_alias_workflow "$root" "          driver-opts: provenance-add-gha=false"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the anchor's job" \
-  "$(contains "$out" "^::error::.github/workflows/ci.yaml${colon}8: 'docker/setup-buildx-action@$SHA' in job build lacks cleanup: false under with:")"
+  "$(contains "$out" "^::error::.github/workflows/ci.yaml:8: 'docker/setup-buildx-action@$SHA' in job build lacks cleanup: false under with:")"
 check "and the alias's job" \
-  "$(contains "$out" "^::error::.github/workflows/ci.yaml${colon}8: 'docker/setup-buildx-action@$SHA' in job merge-window lacks cleanup: false under with:")"
+  "$(contains "$out" "^::error::.github/workflows/ci.yaml:8: 'docker/setup-buildx-action@$SHA' in job merge-window lacks cleanup: false under with:")"
 check "counts both steps" "$(contains "$out" '2 of 2 docker/setup-buildx-action step(s) not setting cleanup: false')"
 root=$(fixture buildx-alias-cleanup-false)
 buildx_alias_workflow "$root" "          cleanup: false
@@ -481,7 +425,7 @@ buildx_action "$root" "        driver-opts: provenance-add-gha=false"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the action file, the line and the step" \
-  "$(contains "$out" "^::error::.github/actions/buildx/action.yml${colon}5: 'docker/setup-buildx-action@$SHA' lacks cleanup: false under with:")"
+  "$(contains "$out" "^::error::.github/actions/buildx/action.yml:5: 'docker/setup-buildx-action@$SHA' lacks cleanup: false under with:")"
 root=$(fixture buildx-composite-cleanup-false)
 buildx_action "$root" "        cleanup: false"
 run_check "$root"

@@ -1,0 +1,32 @@
+kind: Fixed
+body: |-
+    Every move of a merged pull request's issue appends `issue.pull_request_attribution_changed`
+    once, on each issue it left and reached. The reconcile's database-only pass, which sees a link added or removed,
+    a reparent, a change of a project's default repository and the creation of an issue a pull
+    request names, moved only the Delivery timeline's copy of the issue and appended no event, so
+    the issue page, the results and every bus reader kept the old issue. It now moves the pull
+    request's head row with the copy and appends the move on the issue it left and on the issue it
+    reached, in one transaction, judging with the same verdict a head write gives. The head row's
+    issue is the pull request's issue: a head write that read every source, and the merge's
+    completion, write it to the Delivery timeline's row too. One pull request can hold a Delivery timeline row under each
+    spelling of its repository: each head row now has one owner row, whose stored inputs alone
+    move the pull request, and every other row copies its issue; an edit marks the stored inputs
+    of every spelling stale, so the pass never moves the edit back, and a head write that changes
+    the copy marks it stale too, so stored text older than a read of GitHub never undoes that
+    read; a re-read GitHub answers gone leaves stale inputs and their mark as they are, so the
+    newer issue stands until GitHub answers again, and backs the row off for 15 minutes to a day,
+    so such rows cannot starve the backfill, with no change row for the wait itself. A merge's
+    completion writes under the pull request's lock and marks text it fetched before an edit
+    stale. Dropping a legacy head row stored under a second spelling runs inside the head write
+    and appends the move from its issue to the surviving row's before the write's own move. A
+    pull request with no
+    head row has its moves made on and appended from its owner row, and its first head row moves
+    from that row's issue. Migration `20261215043907_delivery_pull_requests_head_repo` stores the
+    head branch's repository beside the attribution inputs, read against the base of the same
+    GitHub answer, so the pass credits a fork's head to nobody as a read of GitHub does and a
+    renamed or transferred repository is not read as a fork. The attribution backfill reads every
+    pull request stored before it again, about 58 a pass, newest merge first; until its read the
+    pass leaves that pull request as it is, and after it the pass moves it with its events.
+time: 2026-12-15T04:09:42.000000000Z
+custom:
+    Issue: attribution-events-every-move

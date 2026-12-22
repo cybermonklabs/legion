@@ -25,6 +25,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/hosttool"
 	cipherstoretest "github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -201,10 +202,10 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		p := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: binary, Env: settings, Without: omit})
 		logs[name] = p.Process
 		t.Cleanup(func() { receiverStop(t, p.Process) })
-		// healthyWithin returns raw logs in its error. This driver deliberately reports only
+		// healthyOrGiveUp returns raw logs in its error. This driver deliberately reports only
 		// readiness, and exports those logs through the credential check above instead.
-		if p.healthyWithin(120*time.Second) != nil {
-			t.Fatal("receiver Dispatch did not become ready within 120s; raw output withheld")
+		if p.healthyOrGiveUp() != nil {
+			t.Fatal("receiver Dispatch did not become ready; raw output withheld")
 		}
 		front.mu.Lock()
 		front.target = p.url("")
@@ -436,7 +437,11 @@ func issueCreateClient(t *testing.T, root, private, script string, config any, m
 	if err != nil {
 		t.Fatal("encode private driver input")
 	}
-	cmd := exec.CommandContext(testwait.Context(t), "bun", filepath.Join(root, "scripts/e2e", script), mode)
+	bun, err := hosttool.Path("bun")
+	if err != nil {
+		t.Fatalf("the real-process proof's client runs under bun: %v", err)
+	}
+	cmd := exec.CommandContext(testwait.Context(t), bun, filepath.Join(root, "scripts/e2e", script), mode)
 	cmd.Dir = root
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + private, "TMPDIR=" + private}
 	cmd.Stdin = bytes.NewReader(raw)

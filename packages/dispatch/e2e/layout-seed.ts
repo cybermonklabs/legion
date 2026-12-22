@@ -27,7 +27,8 @@
  *    seed, so its Newest event reads two digits of minutes (the priorities table);
  *  - an open approval request over an issue's spec and its Verification document, for the
  *    reader (the Inbox's reading view of an approval, whose state names both documents);
- *  - an answered ask whose three options are 160 characters each (`/answers`);
+ *  - an answered ask whose three options are 160 characters each (Done, `/?show=done`, the ask
+ *    opened);
  *  - six open asks for the reader with long questions and long options, two of them replied to
  *    by an agent (the Inbox's reply chip), and a mention reply from a session with a long title;
  *  - a project with an 80-character name, the server's cap (the Settings forms' project pickers);
@@ -450,7 +451,8 @@ export async function seedLayoutStress({
     { login: "alice" }
   );
 
-  // The Answers page: an answered ask whose three options are 160 characters each.
+  // Done: an answered ask whose three options are 160 characters each, which its opened record
+  // draws as the pill of the option chosen.
   const answersIssue = await createIssue({
     force: true,
     project: "CORE",
@@ -668,6 +670,7 @@ export async function seedLayoutStress({
     ...review,
     agentArtifactSlug,
     agentSession: live.session_id,
+    doneAnswered: answered.id,
     inboxApproval: approvalRequest.ask.id,
     // A clock read, after every write: the rows pin the page clock a minute past it.
     seededAt: new Date().toISOString(),

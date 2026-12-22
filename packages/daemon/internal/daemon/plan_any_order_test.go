@@ -69,8 +69,9 @@ func TestAPlanInAnyOrderRunsToDone(t *testing.T) {
 
 // implementAfterTheTestersFail is the walk's implementer taking the task the tester's failed
 // verdict returned to it: the claim that implemented the task takes it in the session it
-// registered, with no launch after its first, and its task names the tester's handoff record and
-// the verdict fail. It implements again, and the task moves on to its reviewer.
+// registered, with no launch after its first, and its task names the tester's handoff record the
+// daemon wrote for the tester's session, and the verdict fail. It implements again, and the task
+// moves on to its reviewer.
 func (r *ownerStepsRig) implementAfterTheTestersFail() {
 	t := r.t
 	t.Helper()
@@ -82,8 +83,8 @@ func (r *ownerStepsRig) implementAfterTheTestersFail() {
 	implementer := r.worker(claim.RoleImplementer)
 	told := implementer.take().Message
 	for _, want := range []string{
-		fmt.Sprintf("Handoff: test version %d (dispatch handoff-read --issue %s --phase test --version %d);", tested.HandoffVersion, r.key, tested.HandoffVersion),
-		fmt.Sprintf("the newest version of that record: dispatch handoff-read --issue %s --phase test.", r.key),
+		fmt.Sprintf("Handoff: test version %d (dispatch handoff-read --issue %s --phase test --version %d), written for the tester's session %s.",
+			tested.HandoffVersion, r.key, tested.HandoffVersion, tested.HandoffSession),
 		"Tester's verdict: fail.",
 	} {
 		if !strings.Contains(told, want) {
@@ -183,7 +184,7 @@ func (r *ownerStepsRig) pullRequest() *record.PullRequest {
 	var pr *record.PullRequest
 	if err := store.TransactWith(context.Background(), r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		pr, err = r.records.PullRequest(ctx, tx, r.key)
+		pr, err = r.records.PullRequestOnBranch(ctx, tx, r.key, claim.IssueBranch(r.key))
 		return err
 	}); err != nil {
 		r.t.Fatalf("read the pull request of %s: %v", r.key, err)
@@ -204,8 +205,8 @@ const releaseBeforeTaskText = "Make the change the issue asks for."
 // moves the issue into its retro, the step after the review on the plan's line
 // `implementing reviewing retro merging`; the retro rates the plan 4, and the merge ends the walk at
 // done. Each claim keeps its session, the task's counts go on from the ones the release before
-// left (pass 2, rounds 2 and two moves back from reviewing to implementing, where counts read from
-// zero would show 1, 1 and one), and the read of the project on Dispatch lists the issue with the
+// left (pass 2 and two moves back from reviewing to implementing, where counts read from zero would
+// show 1 and one), and the read of the project on Dispatch lists the issue with the
 // retro's rating and its reason. The control, every run, is a second issue seeded the same with
 // its rows of issue_plans, plan_tasks and plan_steps deleted before the boot: it walks today's
 // line, the approval moves it to accepting, and the same check of the move into the retro must
@@ -231,14 +232,14 @@ func TestAnIssueOfTheReleaseBeforeGoesOn(t *testing.T) {
 		}
 	}
 	var state, moves string
-	var pass, rounds int
-	if err := r.st.Pool().QueryRow(context.Background(), `select state, pass, rounds, backward_moves::text from plan_tasks where issue = $1 and task = 'a'`,
-		walked.key).Scan(&state, &pass, &rounds, &moves); err != nil {
+	var pass int
+	if err := r.st.Pool().QueryRow(context.Background(), `select state, pass, backward_moves::text from plan_tasks where issue = $1 and task = 'a'`,
+		walked.key).Scan(&state, &pass, &moves); err != nil {
 		t.Fatalf("read the task a of %s: %v", walked.key, err)
 	}
-	if state != string(record.TaskDone) || pass != 2 || rounds != 2 || moves != `{"reviewing-implementing": 2}` {
-		t.Fatalf("%s's task a is %s with pass %d, rounds %d and the moves back %s at done, want done with the 1, 1 and one the release before left, each one more for the round this release ran: 2, 2 and %s",
-			walked.key, state, pass, rounds, moves, `{"reviewing-implementing": 2}`)
+	if state != string(record.TaskDone) || pass != 2 || moves != `{"reviewing-implementing": 2}` {
+		t.Fatalf("%s's task a is %s with pass %d and the moves back %s at done, want done with the 1 and one the release before left, each one more for the round this release ran: 2 and %s",
+			walked.key, state, pass, moves, `{"reviewing-implementing": 2}`)
 	}
 	r.waitPlansRead("the rating of "+walked.key+"'s retro", func(read projectPlansRead) error {
 		for _, listed := range read.Issues {
@@ -282,13 +283,16 @@ func (r *inFlightRig) approvedIntoRetro() error {
 	return nil
 }
 
-// newReleaseBeforeRig is the store the release before leaves, every migration applied, seeded with
-// the walk's issue and the control in reviewing on the plan `implementer reviewer`
+// newReleaseBeforeRig is the store the release before plan step agents leaves, upgraded after the
+// seed of the walk's issue and the control in reviewing on the plan `implementer reviewer`
 // (seedPlanInReviewing), the control's plan rows deleted, with the daemon booted on it at the real
 // Dispatch of this package's tests, and each issue's recorded claims resumed in their sessions.
 func newReleaseBeforeRig(t *testing.T) *inFlightRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
+	// Seed before the plan step agents' migration so the step runs' migration sees the old rows.
+	st, dsn := storeBefore(t, migrationsFrom(t, planStepAgentMigrationSuffix)...)
+	proof.st, proof.cfg.PostgresDSN = st, dsn
 	proof.cfg.Project = "RB" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
 	proof.cfg.AdmissionCap = 16
@@ -325,6 +329,9 @@ func newReleaseBeforeRig(t *testing.T) *inFlightRig {
 	r.control, r.walks = r.walks[1], r.walks[:1]
 	for _, table := range []string{"plan_steps", "plan_tasks", "issue_plans"} {
 		r.exec("delete from "+table+" where issue = $1", r.control.key)
+	}
+	if _, err := st.Migrate(context.Background()); err != nil {
+		t.Fatalf("upgrade the owner-plan release's rows: %v", err)
 	}
 	r.boot()
 	for _, issue := range []*inFlightIssue{r.walks[0], r.control} {

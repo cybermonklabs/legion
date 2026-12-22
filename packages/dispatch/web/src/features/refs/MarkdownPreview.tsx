@@ -1,5 +1,5 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
-import { type ReactNode, useCallback, useRef } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
 import { markdownClassName } from "./markdown-engine";
@@ -7,6 +7,7 @@ import { paintInlineMarkdown } from "./paint-inline-markdown";
 import { usePlainHeadline } from "./plain-text";
 import { RecordIssue } from "./role-holders";
 import { SEARCH_HIGHLIGHT_SELECTOR, SearchHighlightClassName } from "./search-highlight";
+import type { TaskCommentScope } from "./task-comments";
 import type { TextSource } from "./text-references";
 import { type DecorateMarkdown, useRenderedMarkdown } from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
@@ -40,6 +41,8 @@ const CLAMP_CLASS: Record<1 | 2 | 3, string> = {
  * `inertLinks`), since the host is the one thing a click follows, and a preview a reader reads
  * as a record keeps them real. A host says which it is once, for everything under it
  * (`ReferenceHostIs`).
+ * A search row's `linkLook="text"` removes the link styling from those inert links without
+ * changing what the host links or what the references display.
  *
  * `lines` is the clamp (`1` is `truncate`-like but keeps the inline markup; `2` and `3` wrap
  * then clamp). `className` styles the element, whose `display` is the clamp's own, so a parent
@@ -57,6 +60,7 @@ const CLAMP_CLASS: Record<1 | 2 | 3, string> = {
  *
  * A bare issue key, and a `#` and the id of a question block of `source`'s document, read as
  * references too, and link where they name something (`useTextReferences`), as in a full body.
+ * A caller whose text is a whole stored text says so (`wholeText`), as it does to `MarkdownBody`.
  *
  * A copy of a selection that holds a reference the preview drew writes the reference's address,
  * as a copy of a full body does (`copy-references.ts`): the Conversation's collapsed card, which
@@ -64,14 +68,20 @@ const CLAMP_CLASS: Record<1 | 2 | 3, string> = {
  */
 export function MarkdownPreview({
   className = "",
+  elementTiming,
   fullTitle = false,
   highlightClassName = "",
   lead,
   lines,
+  linkLook,
   markdown,
+  onTextPaint,
   source,
+  trail,
   surface,
+  taskComments,
   tree,
+  wholeText = false,
 }: {
   /** Styles the element: its place in a layout, a margin, a colour. Not its size: a `text-*` or
    *  `leading-*` utility here is overridden by `.dispatch-markdown`'s `font-size: inherit;
@@ -81,6 +91,7 @@ export function MarkdownPreview({
    *  host's ellipsis ends it, where under a `white-space: nowrap` host the clamp would have no
    *  second line to cut and would clip the words with no ellipsis. */
   className?: string;
+  elementTiming?: string;
   /** Whether a pointer reader sees the whole text on hover, for a surface whose text is long
    *  enough to be cut: its plain words, as `TruncatedText`'s `title` offers, never its source. */
   fullTitle?: boolean;
@@ -89,24 +100,77 @@ export function MarkdownPreview({
    *  `Replying to Planner — `. Clamped with the text as one line. */
   lead?: string;
   lines: 1 | 2 | 3;
+  /** Show inert links as surrounding text instead of styling them as links. */
+  linkLook?: "text";
   markdown: string;
+  /** Whether the finished preview contains nonblank text, not markup or image attributes. */
+  onTextPaint?: (hasWords: boolean) => void;
   /** The record this text is - the ask, comment, message or document version whose text it is
    *  (`TextSource`); none for text of no record, which links no `#id`. */
   source?: TextSource;
+  /** The app's own mark after the text, plain and never parsed: the "…" of a search hit's snippet
+   *  that the server cut out of a longer text. Clamped with the text, so a text the clamp cuts
+   *  shows the clamp's own ellipsis alone. */
+  trail?: string;
   /** The row of the reading list this preview is drawn on (`DISPATCH_READING_SURFACES`). The
    *  preview draws nothing from it: it names the surface a mount draws, which is how the list's
    *  unit test ties each mount to its row (`surface-lists.test.ts`), and the plain-text title
    *  is drawn on the same surface. */
   surface?: DispatchReadingSurface;
+  /** Which `<!-- -->` nodes of `tree` are the task form's comment, which the preview and its
+   *  title draw as nothing (`TaskCommentScope`): `WHOLE_TEXT` for a complete stored text and the
+   *  producer's cut scope for a tree or text cut out of one. */
+  taskComments: TaskCommentScope;
   /** The reading Go made of this stored text, which the preview draws; absent only for a text
    *  Dispatch does not store (`MarkdownBody`). */
   tree?: DisplayTree;
+  /** Whether `markdown` is a whole stored text read from its start (`TextExtent.wholeText`):
+   *  a record's own body or field, a search snippet as the server spells it, or a write the
+   *  server has not stored yet, whose one leading U+FEFF is a byte order mark. Left out for a
+   *  piece of a text - a quoted excerpt, a block of a document - in which a leading U+FEFF is its
+   *  first character (`MarkdownBody`'s `wholeText`). */
+  wholeText?: boolean;
 }): ReactNode {
   const root = useRef<HTMLSpanElement>(null);
+  const paint = useRef<
+    | {
+        markdown: string;
+        tree: DisplayTree | undefined;
+        lead: string | undefined;
+        hasWords: boolean;
+      }
+    | undefined
+  >(undefined);
+  const syncTiming = useCallback(() => {
+    const element = root.current;
+    const drawn = paint.current;
+    const mark =
+      drawn?.markdown === markdown && drawn.tree === tree && drawn.lead === lead && drawn.hasWords
+        ? (elementTiming ?? null)
+        : null;
+    if (element === null || element.getAttribute("elementtiming") === mark) return;
+    if (mark === null) element.removeAttribute("elementtiming");
+    else element.setAttribute("elementtiming", mark);
+  }, [elementTiming, lead, markdown, tree]);
+  const textPaint = (current: boolean) => {
+    if (!current) return;
+    const element = root.current;
+    if (element === null) return;
+    // The same text reading controls the mark here and the card's fallback.
+    const hasWords = Boolean(element.textContent?.trim());
+    paint.current = { markdown, tree, lead, hasWords };
+    syncTiming();
+    onTextPaint?.(hasWords);
+  };
   const decorate = useCallback<DecorateMarkdown>(
     (element) => {
       // The marks the paint drew; a mark a reference draws is React's, and it reads the class
       // from the context around the portals.
+      if (linkLook === "text") {
+        for (const link of element.querySelectorAll("[data-markdown-link]")) {
+          link.setAttribute("data-link-look", "text");
+        }
+      }
       if (highlightClassName !== "") {
         for (const mark of element.querySelectorAll<HTMLElement>(SEARCH_HIGHLIGHT_SELECTOR)) {
           mark.className = highlightClassName;
@@ -115,10 +179,13 @@ export function MarkdownPreview({
       if (lead !== undefined && lead !== "") {
         element.prepend(document.createTextNode(lead));
       }
+      if (trail !== undefined && trail !== "") {
+        element.append(document.createTextNode(trail));
+      }
     },
-    [highlightClassName, lead]
+    [highlightClassName, lead, linkLook, trail]
   );
-  const references = useTextReferences(markdown, source);
+  const references = useTextReferences(markdown, source, { wholeText });
   const { isFallback, isPending, portals } = useRenderedMarkdown(
     root,
     markdown,
@@ -129,10 +196,14 @@ export function MarkdownPreview({
       decorate,
       // A preview shows a body, so raw HTML in one reads as the text it shows: an HTML comment
       // draws as nothing and any other raw HTML as its own characters (`MarkdownBody`).
+      onRendered: elementTiming === undefined && onTextPaint === undefined ? undefined : textPaint,
       rawHtml: "text",
       references,
+      taskComments,
+      wholeText,
     }
   );
+  useLayoutEffect(syncTiming, [syncTiming]);
   // The whole text for a pointer reader is the one plain-text projection, where a reference
   // reads as its target's own name rather than as its short form (`PlainText`), by the facts
   // the body beside it is drawn with: the record the text is (`source`), and what its markdown
@@ -141,9 +212,8 @@ export function MarkdownPreview({
   const { reads, text: title } = usePlainHeadline(
     fullTitle ? tree : undefined,
     fullTitle ? markdown : undefined,
-    { source, surface }
+    { source, surface, taskComments }
   );
-
   return (
     <span
       className={`${CLAMP_CLASS[lines]} ${markdownClassName} max-w-none ${className}`}

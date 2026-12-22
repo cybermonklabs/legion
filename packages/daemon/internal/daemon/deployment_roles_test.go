@@ -128,7 +128,7 @@ func TestEachIssueWalksItsOwnStepsWithADeploymentRole(t *testing.T) {
 	}
 	r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Reviewing)
 	r.review("APPROVED", phase.Testing)
-	r.work(claim.RoleTester, "test", testCompletion, r.lastStepInto())
+	r.work(claim.RoleTester, "test", testCompletion(stepRecordsHead), r.lastStepInto())
 	r.awaitLaunch(r.token(claim.RoleMerger))
 	r.retro()
 	r.merge()
@@ -237,22 +237,22 @@ func (r *deploymentRolesRig) walkImplementerChecker() error {
 	return nil
 }
 
-// An issue the release before this one left at testing goes on under this release. The store holds
-// every migration of the release before, every one below this release's deployment_roles, applied
-// by hand (storeOfTheEarlierRelease), and the record of one issue at testing, written with plain SQL
-// in the columns of the release before: its task a at step 2 of the owner's plan `implementer
-// tester reviewer`, the implementer's step done and the tester's claim a launch the earlier daemon
-// began (seedEarlierReleaseIssue). This release's migrations then run on it, as a deploy runs them,
-// and the whole daemon boots on it. The earlier release's launch ran the legacy roles, so the
-// tester's relaunch under this release's catalog ends the earlier run stopped and opens a second
-// attempt of the same step (the engine's splitAtProfile). The tester's pass in that attempt moves
-// the task to step 3 at reviewing, the issue goes on to its merge, its retro rates the plan 4 with
-// its reason, and the read of its steps names the retro with that rating and that reason. The merge
-// moves the issue to verifying, and the read of its checks the merge queues closes it, since its
-// close waits for nothing; the test waits for done there, since the way back, the transaction in
-// the header of the deployment_roles migration as an operator copies it out, writes the phase check
-// of the release before, which holds no verifying. The way back then succeeds on that store with
-// the daemon stopped.
+// An issue that the release before a deployment could define a role left at testing goes on under
+// this release. The store holds every migration below this release's deployment_roles, applied by
+// hand (storeBelow), and the record of one issue at testing, written with plain SQL in that
+// release's columns: its task a at step 2 of the owner's plan `implementer tester reviewer`, the
+// implementer's step done and the tester's claim a launch the earlier daemon began
+// (seedEarlierReleaseIssue). This release's migrations then run on it, as a deploy runs them, and the
+// whole daemon boots on it. The earlier release's launch ran the legacy roles, so the tester's
+// relaunch under this release's catalog ends the earlier run stopped and opens a second attempt of
+// the same step (the engine's splitAtProfile). The tester's pass in that attempt moves the task to
+// step 3 at reviewing, the issue goes on to its merge, its retro rates the plan 4 with its reason,
+// and the read of its steps names the retro with that rating and that reason. The merge moves the
+// issue to verifying, and the read of its checks the merge queues closes it, since its close waits
+// for nothing; the test waits for done there, since the way back of the deployment's roles, the
+// transaction in the header of the deployment_roles migration as an operator copies it out, writes
+// the phase check of the release before, which holds no verifying. The way back then succeeds on
+// that store with the daemon stopped.
 //
 // The fault: this release's walk keys its rows by place (Walk.row matches row.FromPlace against
 // Walk.placeIn), so an issue whose stored step position is lost stops at its next report. The
@@ -261,8 +261,8 @@ func (r *deploymentRolesRig) walkImplementerChecker() error {
 // walk fails waiting for reviewing.
 func TestAnIssueOfTheEarlierReleaseGoesOnUnderThisRelease(t *testing.T) {
 	t.Parallel()
-	r := newEarlierReleaseRig(t)
-	r.work(claim.RoleTester, "test", testCompletion, phase.Reviewing)
+	r := newEarlierReleaseRig(t, deploymentRolesMigration)
+	r.work(claim.RoleTester, "test", testCompletion(stepRecordsHead), phase.Reviewing)
 	if kind, position := r.taskPlace(); kind != "step" || position != 3 {
 		t.Fatalf("after the tester's pass %s's task a stands at %s %d, want step 3", r.key, kind, position)
 	}
@@ -289,6 +289,133 @@ func TestAnIssueOfTheEarlierReleaseGoesOnUnderThisRelease(t *testing.T) {
 	}
 	if recorded != 0 {
 		t.Fatalf("after the way back the store records the version %d %d times, want none", r.migrationVersion, recorded)
+	}
+}
+
+// An owner's plan is registered and replaced through the whole daemon before its gate opens.
+// Version 1 names checker:k after a's implementer; version 2, the owner's upload of plan.md over
+// version 1's token (a quote edit cannot reach a block's steps attribute), changes it to tester:k,
+// retaining the name checker. No current plan role or claim names checker. Task b's independent
+// implementer keeps working while a's tester starts on the tester's own claim and passes, and b
+// can then pass too. The runtime never launches the checker's claim.
+//
+// Control: omitting Deployment from engineConfig leaves the engine's reservation catalogue at
+// Legion's roles alone. The tester's stored start then names the checker's token, not the tester's.
+func TestARetainedNameOfADeploymentRoleStartsTheTesterOnItsOwnClaim(t *testing.T) {
+	t.Parallel()
+	proof := newLiveProofOn(t, workflowNATS(t))
+	proof.cfg.Roles = deploymentRoles(t)
+	r := newTasksPodRig(t, &proof, false)
+	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{}, nil)
+	r.boot()
+	r.registerArchitects()
+	architect := r.worker(claim.RoleArchitect)
+	architect.walksSteps.Store(true)
+	architect.turnsAtArrival.Store(true)
+	r.keepSessionFile(r.key, architect.session)
+	ctx := context.Background()
+	checkerStep := string(deploymentChecker) + ":k"
+	p := tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"c": {"a", "b"}},
+		steps: map[string]string{"a": "implementer " + checkerStep, "b": "implementer:b", "c": "reviewer"}}
+	artifact := r.document("plan.md", r.planText(p))
+	r.registeredRunning(artifact, 1)
+	p.steps["a"] = "implementer tester:k"
+	if replaced := r.upload("plan.md", r.planText(p), r.live(artifact).Token); replaced.id != artifact || replaced.version != 2 {
+		t.Fatalf("the owner's replacement of plan.md stored %+v, want version 2 of %s", replaced, artifact)
+	}
+	r.registeredRunning(artifact, 2)
+
+	claimRoles := func() map[claim.Token]claim.Role {
+		t.Helper()
+		rows, err := r.st.Pool().Query(ctx, `select token, role from claims where issue = $1`, r.key)
+		if err != nil {
+			t.Fatalf("read the claims of %s: %v", r.key, err)
+		}
+		defer rows.Close()
+		held := map[claim.Token]claim.Role{}
+		for rows.Next() {
+			var token, role string
+			if err := rows.Scan(&token, &role); err != nil {
+				t.Fatal(err)
+			}
+			held[claim.Token(token)] = claim.Role(role)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	checker, implementer, tester := r.token(deploymentChecker), r.token(claim.RoleImplementer), r.token(claim.RoleTester)
+	rows, err := r.st.Pool().Query(ctx, `select s.task, s.role, coalesce(s.agent_key, ''), coalesce(s.agent, '') from plan_steps s
+		join issues i on i.key = s.issue and i.generation = s.generation where s.issue = $1 order by s.task, s.position`, r.key)
+	if err != nil {
+		t.Fatalf("read the plan steps of %s: %v", r.key, err)
+	}
+	var steps []string
+	for rows.Next() {
+		var task, role, key, agent string
+		if err := rows.Scan(&task, &role, &key, &agent); err != nil {
+			t.Fatal(err)
+		}
+		steps = append(steps, fmt.Sprintf("%s:%s:%s=%s", task, role, key, agent))
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"a:implementer:=implementer", "a:tester:k=" + string(deploymentChecker),
+		"b:implementer:b=implementer-2", "c:reviewer:=reviewer"}; !slices.Equal(steps, want) {
+		t.Fatalf("premise: the plan steps of %s's version 2 = %v, want %v: k keeps the checker's name on the tester's step", r.key, steps, want)
+	}
+	for token, role := range claimRoles() {
+		if token == checker || role == deploymentChecker {
+			t.Fatalf("premise: %s already holds the checker's claim %s (%s)", r.key, token, role)
+		}
+	}
+
+	r.openGate(phase.Implementing)
+	starts := r.takeStarts("a", "b")
+	aStep, _ := taskStepOf(starts["a"].prompt)
+	r.workStep(starts["a"].agent, aStep)
+	var started string
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the start of "+r.key+"'s tester step", func() bool {
+		if err := r.st.Pool().QueryRow(ctx, `select coalesce((select claim from step_starts where issue = $1 and task = 'a'
+			and kind = 'step' and place = 2 order by starts desc limit 1), '')`, r.key).Scan(&started); err != nil {
+			t.Fatalf("read the start of %s's tester step: %v", r.key, err)
+		}
+		return started != ""
+	})
+	if claim.Token(started) != tester {
+		t.Fatalf("k's tester step of %s started on %s, want the tester's own claim %s, never the checker's %s", r.key, started, tester, checker)
+	}
+	agent, step := r.nextStep("a's tester to start while b's implementer keeps working")
+	if agent.token != tester || agent.role != claim.RoleTester || step.task != "a" || step.place != 2 || step.phase != string(phase.Testing) {
+		t.Fatalf("a's tester step reached %s (%s) on %+v, want step 2 on the tester's own claim %s", agent.token, agent.role, step, tester)
+	}
+	if sibling := r.taskRows()["b"]; sibling.state != record.TaskRunning || sibling.wait != record.StepWaitNone || !sibling.open {
+		t.Fatalf("while a's tester works, b stands %+v; want its independent step still running with no wait", sibling)
+	}
+	r.workStep(agent, step)
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "a's tester to pass its task", func() bool {
+		return r.taskRows()["a"].state.StepsPassed()
+	})
+	if sibling := r.taskRows()["b"]; sibling.state != record.TaskRunning || sibling.wait != record.StepWaitNone || !sibling.open {
+		t.Fatalf("after a's tester passed, b stands %+v; want its own step still running", sibling)
+	}
+	held := claimRoles()
+	b := starts["b"].agent
+	if _, ok := held[checker]; ok || held[implementer] != claim.RoleImplementer || held[tester] != claim.RoleTester ||
+		b.token == tester || b.token == implementer || held[b.token] != claim.RoleImplementer {
+		t.Fatalf("the claims of %s = %v, want distinct implementers %s/%s and tester %s, and no checker %s",
+			r.key, held, implementer, b.token, tester, checker)
+	}
+	bStep, _ := taskStepOf(starts["b"].prompt)
+	r.workStep(b, bStep)
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "b's independent implementer to pass its task", func() bool {
+		return r.taskRows()["b"].state.StepsPassed()
+	})
+	if spawns, resumes := r.launchCount(checker, "Spawn"), r.launchCount(checker, "Resume"); spawns+resumes != 0 {
+		t.Fatalf("the runtime launched the checker's claim %s %d times, want none", checker, spawns+resumes)
 	}
 }
 
@@ -386,11 +513,11 @@ func (r *deploymentRolesRig) seedAdmitted(title, rank string, seq int64) {
 	t := r.t
 	t.Helper()
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
+		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: r.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
 			Title: title, Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 			Rank: rank, LastDispatchSeq: seq, HandedOver: true,
-		}); err != nil {
+		}, phase.Admitted); err != nil {
 			return err
 		}
 		return r.records.PutPullRequest(ctx, tx, record.PullRequest{
@@ -625,25 +752,25 @@ func deref[T any](p *T) any {
 }
 
 // deploymentRolesMigration ends the name of this release's migration of the deployment's roles,
-// the first one of the release. It is found by its name rather than its number, so the store of the
-// release before is the same whatever number a later merge gives it.
+// the first one of the release. It is found by its name rather than its number, so the store of
+// the release before is the same whatever number a later merge gives it.
 const deploymentRolesMigration = "_deployment_roles.up.sql"
 
-// earlierReleaseRig is the walk's rig on the store the release before this one leaves, with its one
-// issue at testing, and the version of the migration whose way back the test runs.
+// earlierReleaseRig is the walk's rig on the store an earlier release leaves, with its one issue at
+// testing, and the version of the migration the store stops below, whose way back a test can run.
 type earlierReleaseRig struct {
 	*stepRecordsRig
 	migrationVersion int
 }
 
-// newEarlierReleaseRig is the store the release before leaves (storeOfTheEarlierRelease), seeded with
-// one issue at testing (seedEarlierReleaseIssue), migrated to this release's schema, with the daemon
-// booted on it at the real Dispatch of this package's tests and the issue's architect and tester
-// resumed in the sessions the earlier daemon recorded.
-func newEarlierReleaseRig(t *testing.T) *earlierReleaseRig {
+// newEarlierReleaseRig is the store an earlier release leaves, every migration below the one whose
+// name ends below (storeBelow), seeded with one issue at testing (seedEarlierReleaseIssue), migrated to
+// this release's schema, with the daemon booted on it at the real Dispatch of this package's tests
+// and the issue's architect and tester resumed in the sessions the earlier daemon recorded.
+func newEarlierReleaseRig(t *testing.T, below string) *earlierReleaseRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
-	st, dsn, version := storeOfTheEarlierRelease(t)
+	st, dsn, version := storeBelow(t, below)
 	proof.st, proof.cfg.PostgresDSN = st, dsn
 	proof.cfg.Project = "ER" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
@@ -662,7 +789,7 @@ func newEarlierReleaseRig(t *testing.T) *earlierReleaseRig {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
 	r.cfg.DispatchURL = r.dispatch.base
-	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Release before"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Earlier release"}, http.StatusCreated, nil)
 	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
 	const title = "An issue of the release before goes on"
 	created, spec := r.approvedIssue(title)
@@ -673,7 +800,7 @@ func newEarlierReleaseRig(t *testing.T) *earlierReleaseRig {
 	r.github.open("legion/"+r.key, r.number)
 	sessions := r.seedEarlierReleaseIssue(title, status, created.Rank, created.LastSeq, spec)
 	if _, err := st.Migrate(context.Background()); err != nil {
-		t.Fatalf("migrate the store the release before left to this release's schema: %v", err)
+		t.Fatalf("migrate the store the earlier release left to this release's schema: %v", err)
 	}
 	r.boot()
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester} {
@@ -682,16 +809,17 @@ func newEarlierReleaseRig(t *testing.T) *earlierReleaseRig {
 	return r
 }
 
-// storeOfTheEarlierRelease is a database of this test's own carrying every embedded migration whose
-// version is below this release's first (deploymentRolesMigration), applied by hand in version
-// order (applyMigrationsByHand): the schema the release before leaves. It answers the store, its URL
-// and the version of this release's first migration.
-func storeOfTheEarlierRelease(t *testing.T) (*store.Store, string, int) {
+// storeBelow is a database of this test's own carrying every embedded migration whose version
+// is below the one whose name ends below, applied by hand in version order (applyMigrationsByHand):
+// with deploymentRolesMigration, the schema of the release before a deployment could define a role;
+// with planRolesMigration (plan_roles_test.go), the schema of the release before a plan could
+// define one. It answers the store, its URL and the version of the migration whose name ends below.
+func storeBelow(t *testing.T, below string) (*store.Store, string, int) {
 	t.Helper()
 	dsn := testdb.Database(t, "legion_earlier_release")
 	st, err := testpg.OpenStore(context.Background(), dsn)
 	if err != nil {
-		t.Fatalf("open the store the release before leaves: %v", err)
+		t.Fatalf("open the store the earlier release leaves: %v", err)
 	}
 	t.Cleanup(st.Close)
 	all, err := migrations.All()
@@ -700,12 +828,12 @@ func storeOfTheEarlierRelease(t *testing.T) (*store.Store, string, int) {
 	}
 	first := 0
 	for _, migration := range all {
-		if strings.HasSuffix(migration.Name, deploymentRolesMigration) {
+		if strings.HasSuffix(migration.Name, below) {
 			first = migration.Version
 		}
 	}
 	if first == 0 {
-		t.Fatalf("no embedded migration ends %s, the first one of this release", deploymentRolesMigration)
+		t.Fatalf("no embedded migration ends %s", below)
 	}
 	var before []migrations.Migration
 	for _, migration := range all {
@@ -739,7 +867,7 @@ func (r *earlierReleaseRig) seedEarlierReleaseIssue(title, status, rank string, 
 	exec := func(what, statement string, args ...any) {
 		t.Helper()
 		if _, err := r.st.Pool().Exec(ctx, statement, args...); err != nil {
-			t.Fatalf("write %s in the columns of the release before: %v", what, err)
+			t.Fatalf("write %s in the earlier release's columns: %v", what, err)
 		}
 	}
 	key := r.key
@@ -767,7 +895,7 @@ func (r *earlierReleaseRig) seedEarlierReleaseIssue(title, status, rank string, 
 		now() - interval '2 hours', 'a', 1)`, key, implementer, stepRecordsHead, "implement-record-"+key)
 	// The tester's entry carries the resume task the earlier daemon stored for it, in the shape the
 	// workflow composes a resume of testing (workflow's Engine.ResumeTask): the engine reads this
-	// release's columns, which the store the release before left does not hold yet, so the text is
+	// release's columns, which the store the earlier release left does not hold yet, so the text is
 	// written here.
 	testerTask := fmt.Sprintf("Continue %s. Issue: %s. Phase: %s. Working copy: branch %s. Resume the existing phase work.",
 		title, key, phase.Testing, claim.IssueBranch(key))

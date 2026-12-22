@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
@@ -307,7 +308,7 @@ func TestUnderTheAirlockTheGuardsVisibilityReadTakesTheRoutedDirectoryInPlaceOfA
 func ghDirHolding(t *testing.T, token string) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "acme")
-	if _, err := ghconfig.Write(dir, ghconfig.Render(token, "implement", time.Now().Add(time.Hour))); err != nil {
+	if _, err := ghconfig.Write(dir, ghconfig.Render(token, "implement", time.Now().Add(time.Hour)), paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	return dir

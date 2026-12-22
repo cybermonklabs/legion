@@ -21,6 +21,7 @@ var (
 	_ identity.ProviderConfig     = Config{}
 	_ identity.ServingConfig      = Config{}
 	_ identity.PodsServingConfig  = Config{}
+	_ identity.PodAudiencesConfig = Config{}
 	_ identity.MentioningConfig   = Config{}
 	_ identity.NATSAudienceConfig = Config{}
 	_ identity.IssuerNamingConfig = Config{}
@@ -36,7 +37,8 @@ const defaultServiceAccount = "default"
 // LoadConfig reads this provider's own variables from getenv, in the order config.Load read them:
 // BROKER_K8S_OIDC_ISSUER and BROKER_K8S_OIDC_AUDIENCE (each needing the other),
 // BROKER_EXCHANGE_K8S_AUDIENCE, BROKER_EXCHANGE_K8S_ISSUER, BROKER_EXCHANGE_ACCOUNTS,
-// BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS, BROKER_NATS_K8S_AUDIENCE and
+// BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS,
+// BROKER_EXCHANGE_ISSUE_CREATE_PODS, BROKER_NATS_K8S_AUDIENCE and
 // BROKER_POD_REGISTRATION_AUDIENCE. The job entries join Accounts after BROKER_EXCHANGE_ACCOUNTS'
 // own, so New numbers a job entry after every other account entry.
 func LoadConfig(getenv func(string) string) (Config, error) {
@@ -44,7 +46,7 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	issuers, err := parseIssuers("BROKER_K8S_OIDC_ISSUER", value)
+	issuers, err := oidc.ParseNamedIssuers("BROKER_K8S_OIDC_ISSUER", value)
 	if err != nil {
 		return Config{}, err
 	}
@@ -128,6 +130,44 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		return Config{}, fmt.Errorf("BROKER_EXCHANGE_JOB_ACCOUNTS needs BROKER_K8S_OIDC_ISSUER and BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its pods present")
 	}
 	if err := listingRefusal(c.Accounts, c.Reads, jobs); err != nil {
+		return Config{}, err
+	}
+	// BROKER_EXCHANGE_ISSUE_CREATE_PODS: for each listed Kubernetes service account, the name of
+	// the one pod of it whose exchanged tokens hold the OAuth scope issue-create when not narrowed
+	// to reading, such as a project's controller pod among the project's issue pods, which all run
+	// as one account. Whitespace-separated <account>=<pod name> pairs, such as
+	// system:serviceaccount:example-ns:example-worker=example-project-controller. The exchange
+	// reads the pod's name from the token's signed claims (kubernetes.io → pod → name), which the
+	// Kubernetes API server binds to the pod's UID and account when it mints the token. The
+	// exchange grants issue-create only when the trade proves the key bound to its live
+	// registration (oauth's registeredPodSession). A registration without a key can still trade
+	// but grants no issue-create. A pod with no live registration or that proves a different key
+	// from the one its registration names cannot trade. The name is interpreted in the account's
+	// namespace on each cluster whose issuer that account entry accepts. In each such cluster,
+	// the account must not let its other pods read the named pod's token or key, including by
+	// exec, attach, ephemeral containers, or access to its node. The account must not let them
+	// create a pod of that name as the account or mint a token bound to it (serviceaccounts/token).
+	// Each listed account must match an entry already in BROKER_EXCHANGE_ACCOUNTS that
+	// names one project and a person and fixes no session, so the pod keeps its own dynamic
+	// session across resume and fresh-session replacement while Dispatch holds its issue-create
+	// grant strictly to that one project. Refused at start, naming this setting and the pair: a
+	// pair that is not <account>=<pod name>; an account that is not
+	// system:serviceaccount:<namespace>:<name>, or is a namespace's default account; a pod name
+	// that is no Kubernetes object name (PodNameForm); an account named twice; an account not
+	// listed in BROKER_EXCHANGE_ACCOUNTS (including one listed only in
+	// BROKER_EXCHANGE_READ_ACCOUNTS or BROKER_EXCHANGE_JOB_ACCOUNTS); and a matching
+	// BROKER_EXCHANGE_ACCOUNTS entry that names no project or fixes a session. An entry that names
+	// a project names its person, so every entry this setting marks names one. Needs
+	// BROKER_K8S_OIDC_ISSUER and BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its pods present.
+	// Unset, no pod is granted issue-create.
+	issueCreate, err := parseIssueCreatePods("BROKER_EXCHANGE_ISSUE_CREATE_PODS", getenv("BROKER_EXCHANGE_ISSUE_CREATE_PODS"))
+	if err != nil {
+		return Config{}, err
+	}
+	if len(issueCreate) > 0 && c.ExchangeAudience == "" {
+		return Config{}, fmt.Errorf("BROKER_EXCHANGE_ISSUE_CREATE_PODS needs BROKER_K8S_OIDC_ISSUER and BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its pods present")
+	}
+	if err := markIssueCreatePods("BROKER_EXCHANGE_ISSUE_CREATE_PODS", issueCreate, c.Accounts, c.Reads, jobs); err != nil {
 		return Config{}, err
 	}
 	c.Accounts = append(c.Accounts, jobs...)
@@ -262,6 +302,17 @@ func (c Config) PodsServed(setting string) error {
 		return fmt.Errorf("%s needs BROKER_K8S_OIDC_ISSUER and BROKER_K8S_OIDC_AUDIENCE, whose tokens its registrars log in with and its pods' tokens are verified against", setting)
 	}
 	return fmt.Errorf("%s needs BROKER_K8S_OIDC_ISSUER and BROKER_K8S_OIDC_AUDIENCE, whose tokens its accounts log in with", setting)
+}
+
+// PodAudiences is every audience this provider takes a pod's token for, each once: Audiences
+// (BROKER_K8S_OIDC_AUDIENCE), then ExchangeAudience (BROKER_EXCHANGE_K8S_AUDIENCE) where it is set
+// and not among them.
+func (c Config) PodAudiences() []string {
+	audiences := slices.Clone(c.Audiences)
+	if c.ExchangeAudience != "" && !slices.Contains(audiences, c.ExchangeAudience) {
+		audiences = append(audiences, c.ExchangeAudience)
+	}
+	return audiences
 }
 
 // Mentions is every place this provider's settings name account: its exchange entry, with the
@@ -536,6 +587,78 @@ func listingRefusal(accounts []AccountEntry, reads []ReadEntry, jobs []AccountEn
 		if err := list("BROKER_EXCHANGE_JOB_ACCOUNTS", entry.Account, "one account mints one kind of token, and only a job's names the account as its service and carries projects"); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// issueCreatePod is one pair of BROKER_EXCHANGE_ISSUE_CREATE_PODS: an account and the name of the
+// one pod of it whose tokens hold issue-create.
+type issueCreatePod struct{ account, pod string }
+
+// parseIssueCreatePods reads setting's whitespace-separated <account>=<pod name> pairs,
+// BROKER_EXCHANGE_ISSUE_CREATE_PODS, in order. It refuses, naming setting and the pair or the
+// account: a pair with no = or an empty side, an account that is not AccountForm or is a
+// namespace's default account (podAccountRefusal), a pod name that is not PodNameForm, and an
+// account named twice, since one account's tokens name one pod that holds the scope.
+func parseIssueCreatePods(setting, value string) ([]issueCreatePod, error) {
+	var pairs []issueCreatePod
+	seen := map[string]bool{}
+	for _, pair := range strings.Fields(value) {
+		account, pod, ok := strings.Cut(pair, "=")
+		if !ok || account == "" || pod == "" {
+			return nil, fmt.Errorf("%s names %q, which is not <account>=<pod name>", setting, pair)
+		}
+		if err := podAccountRefusal(setting, account, account); err != nil {
+			return nil, err
+		}
+		if !PodNameForm(pod) {
+			return nil, fmt.Errorf("%s names the pod %q for the service account %s, which is no Kubernetes object name (labels of lowercase letters, digits and -, each beginning and ending in a letter or digit, joined by dots, at most 253 bytes)", setting, pod, account)
+		}
+		if seen[account] {
+			return nil, fmt.Errorf("%s names the service account %s twice; name each account once, with its one pod", setting, account)
+		}
+		seen[account] = true
+		pairs = append(pairs, issueCreatePod{account: account, pod: pod})
+	}
+	return pairs, nil
+}
+
+// markIssueCreatePods sets each pair's pod as IssueCreatePod on the account's
+// BROKER_EXCHANGE_ACCOUNTS entry. It refuses, naming setting and the account, an account no entry
+// of accounts lists (naming BROKER_EXCHANGE_READ_ACCOUNTS or BROKER_EXCHANGE_JOB_ACCOUNTS where
+// reads or jobs list it) and an account whose entry names no project or fixes a session. An entry
+// that names a project names its person (parseAccounts), so every entry it marks names one.
+func markIssueCreatePods(setting string, pairs []issueCreatePod, accounts []AccountEntry, reads []ReadEntry, jobs []AccountEntry) error {
+	if len(pairs) == 0 {
+		return nil
+	}
+	index := make(map[string]int, len(accounts))
+	for i, entry := range accounts {
+		index[entry.Account] = i
+	}
+	for _, pair := range pairs {
+		account := pair.account
+		i, listed := index[account]
+		if !listed {
+			var other string
+			switch {
+			case slices.ContainsFunc(reads, func(entry ReadEntry) bool { return entry.Account == account }):
+				other = "BROKER_EXCHANGE_READ_ACCOUNTS"
+			case slices.ContainsFunc(jobs, func(entry AccountEntry) bool { return entry.Account == account }):
+				other = "BROKER_EXCHANGE_JOB_ACCOUNTS"
+			default:
+				return fmt.Errorf("%s names the service account %s, which no BROKER_EXCHANGE_ACCOUNTS entry lists; list it in BROKER_EXCHANGE_ACCOUNTS with one project and a person and no fixed session first", setting, account)
+			}
+			return fmt.Errorf("%s names the service account %s, which is listed in %s and not BROKER_EXCHANGE_ACCOUNTS; only a pod of a BROKER_EXCHANGE_ACCOUNTS entry naming one project and a person with no fixed session may hold %s", setting, account, other, oauthwire.ScopeIssueCreate)
+		}
+		entry := &accounts[i]
+		switch {
+		case entry.Project == "":
+			return fmt.Errorf("%s names the service account %s, whose BROKER_EXCHANGE_ACCOUNTS entry names no project; %s requires an entry bound to one project", setting, account, oauthwire.ScopeIssueCreate)
+		case entry.Session != "":
+			return fmt.Errorf("%s names the service account %s, whose BROKER_EXCHANGE_ACCOUNTS entry fixes the session %q; %s requires an entry with no fixed session", setting, account, entry.Session, oauthwire.ScopeIssueCreate)
+		}
+		entry.IssueCreatePod = pair.pod
 	}
 	return nil
 }

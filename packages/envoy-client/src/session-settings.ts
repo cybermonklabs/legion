@@ -103,9 +103,6 @@ function startNotice(
     }
   }
   if (checkout?.kind === "valid" && checkout.envoyError !== null) parts.push(checkout.envoyError);
-  if (checkout?.kind === "valid" && checkout.askgateError !== null) {
-    parts.push(checkout.askgateError);
-  }
   if (checkout?.kind === "valid" && checkout.askNudgeError !== null) {
     parts.push(checkout.askNudgeError);
   }

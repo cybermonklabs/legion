@@ -153,5 +153,35 @@
     "code": [
       "`y`"
     ]
+  },
+  {
+    "name": "a fenced block on the line behind one byte order mark",
+    "body": "﻿```\nhttps://x\n```",
+    "code": [
+      "```\nhttps://x\n```"
+    ]
+  },
+  {
+    "name": "an indented block on the line behind one byte order mark",
+    "body": "﻿    indented `y`\n\nlast `z`",
+    "code": [
+      "    indented `y`\n",
+      "`z`"
+    ]
+  },
+  {
+    "name": "a fenced block in a quote opened on the line behind one byte order mark",
+    "body": "﻿> ```\n> dispatch://CORE-1\n> ```\n\n`span`",
+    "code": [
+      "> ```\n> dispatch://CORE-1\n> ```\n",
+      "`span`"
+    ]
+  },
+  {
+    "name": "a fence on the line behind two byte order marks",
+    "body": "﻿﻿```\nhttps://x\n```",
+    "code": [
+      "```"
+    ]
   }
 ]

@@ -34,6 +34,13 @@ func (Backend) Development() bool             { return true }
 func (Backend) RereadBudget() ratelimit.Limit { return secretstore.DefaultRereadBudget }
 func (Backend) Variables() []string           { return []string{fileVariable} }
 
+// OpenVariables are none, and ParseOpen answers cfg: the file the store opens is a policy setting
+// (Variables), which locates values and names no credential.
+func (Backend) OpenVariables() []string { return nil }
+func (Backend) ParseOpen(cfg secretstore.Config, _ func(string) string) (secretstore.Config, error) {
+	return cfg, nil
+}
+
 // config is the memory store's configuration: the prefix, the second prefix a rehearsed move
 // leaves or reaches ("" for none), and the file.
 type config struct{ prefix, second, file string }
@@ -41,6 +48,10 @@ type config struct{ prefix, second, file string }
 func (c config) Store() string        { return Name }
 func (c config) Prefix() string       { return c.prefix }
 func (c config) SecondPrefix() string { return c.second }
+
+// KeySelection is none: the memory store has no key of its own, and its file's path locates
+// values rather than selecting a key.
+func (c config) KeySelection() string { return "" }
 
 // SourcePrefixes are the two prefixes behind the store's lead (Source), memory:<prefix>, second ""
 // when no second prefix is read: a memory source's name begins after memory:, whatever a prefix
@@ -71,11 +82,11 @@ func (Backend) ParseConfig(prefix string, getenv func(string) string) (secretsto
 	return config{prefix: prefix, second: getenv(secretstore.SecondPrefixVariable), file: path}, nil
 }
 
-// OpenStore opens the file cfg names (Open).
+// OpenStore opens the file cfg names (Open), and the writer the broker writes it with (NewWriter).
 func (Backend) OpenStore(_ context.Context, cfg secretstore.Config, _ secretstore.OpenEnv) (secretstore.Opened, error) {
 	store, err := Open(cfg.(config).file)
 	if err != nil {
 		return secretstore.Opened{}, err
 	}
-	return secretstore.Opened{Store: store, Credentials: "memory secrets file"}, nil
+	return secretstore.Opened{Store: store, Credentials: "memory secrets file", Writer: NewWriter(store, cfg.(config).prefix)}, nil
 }

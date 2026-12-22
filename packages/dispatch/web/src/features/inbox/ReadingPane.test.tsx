@@ -14,9 +14,11 @@ import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/d
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { statesOf } from "../../__tests__/registry-states";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
+import { myAsksKey } from "../../api/queries";
 import type {
   Agent,
   Anchor,
@@ -45,9 +47,9 @@ import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { SendStoppedError } from "../writes/keyed-write";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { SnoozeWrites } from "./ask-snooze-fixture";
+import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
-import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
 import { ReadingPane } from "./ReadingPane";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
@@ -1168,6 +1170,7 @@ test("an approval of two documents answers the ask at the revision shown", async
     await waitFor(() => expect(client.isFetching()).toBe(0));
     const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
     const expected = [
+      myAsksKey,
       ["inbox"],
       ["asks", "CORE-1"],
       ["issue", "CORE-1"],
@@ -1239,6 +1242,7 @@ test("an Inbox approval refreshes the project document list and reference card",
     }).toEqual({ projectList: true, referenceCard: true });
     const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
     const expected = [
+      myAsksKey,
       ["inbox"],
       ["projects"],
       projectList,
@@ -2131,8 +2135,9 @@ test("an approval draws the ask card of a version answered with no reading", asy
 });
 
 // The pane reads the server's read of a version's asks, the owner's asks and the live text, only
-// for a version that holds an ask block, by the server's test of a text (docs.holdsAskOpener): it
-// holds `:ask{`. A plan document's version holds `:::plan_task{`, whose `ask{` opens no ask
+// for a version that holds an ask block, by the server's test of a text (pmdoc.HoldsWaitingOpener,
+// which looks for the opener mark of each type that waits on a person): it holds `:ask{` under the
+// shipped manifest. A plan document's version holds `:::plan_task{`, whose `ask{` opens no ask
 // block, so an approval of one starts neither read.
 test("an approval of a plan document's version starts neither the owner's asks read nor the live text read", async () => {
   await warmMarkdownRenderer();
@@ -2209,7 +2214,7 @@ test("the head's Snooze writes through the list's snooze writes, so the list kee
   try {
     const snooze = await screen.findByLabelText("Snooze CORE-1: Which approach?");
     await pickIn(user, () => snooze, "Tomorrow");
-    // The optimistic snooze folds the row into Later and the column follows the list, so the
+    // The optimistic snooze folds the row into Snoozed and the column follows the list, so the
     // head goes with the row it wrote about. The list holds the write, and keeps the row while
     // the write is out.
     await waitFor(() => expect(snoozesOut.at(-1)).toEqual(["ask-a"]));
@@ -3490,7 +3495,7 @@ function plannerExchange(id: string, reply: string): MessageRead {
 // shows none of it - no draft, no refusal, no pending turn, no Retry that would send it as a reply
 // there - and what that box sends is its own reply, under its own thread's newest message.
 test("the next Agent thread of a session shows nothing of a reply refused in the thread before it", async () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
+  const listAgentStates = spyOn(api, "listAgentStates").mockImplementation(statesOf([planner]));
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue([
     plannerExchange("message-1", "reply-1"),
     plannerExchange("message-2", "reply-2"),
@@ -3540,7 +3545,7 @@ test("the next Agent thread of a session shows nothing of a reply refused in the
     ]);
   } finally {
     view.unmount();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
     listAgentMessages.mockRestore();
     createAgentMessage.mockRestore();
   }

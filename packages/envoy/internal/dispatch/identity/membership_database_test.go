@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -46,7 +47,7 @@ func TestMembershipAgesAConfirmationByTheDatabasesClock(t *testing.T) {
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
 	pool := fixedDatabaseClock(t, database, databaseNow)
-	people := store.NewPgPeopleStore(pool, testSigningKey, nil)
+	people := peoplestore.NewPgPeopleStore(pool, testSigningKey, nil)
 	if err := people.SignIn(ctx, memberEmail, "refresh-1", ""); err != nil {
 		t.Fatalf("sign in: %v", err)
 	}

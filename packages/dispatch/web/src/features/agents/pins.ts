@@ -18,7 +18,8 @@ import { replaceQueryData } from "../../api/query-client";
 import type { UserAgentState, UserAgentStates } from "../../api/types";
 import { agentStateWritten } from "../../api/write-events";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
-import { useAgentText } from "../refs/AgentName";
+import { registryTitlesNow } from "../refs/agent-registry";
+import { resolveAgent } from "../refs/SessionName";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { storeAgentState } from "./unread";
 
@@ -97,7 +98,6 @@ function withPin(state: UserAgentState | undefined, pinned: boolean, at: string)
  */
 export function useAgentPinWrite(): (sessionId: string, pinned: boolean) => Promise<boolean> {
   const queryClient = useQueryClient();
-  const text = useAgentText();
   const reread = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: userAgentStateQuery().queryKey });
   }, [queryClient]);
@@ -106,8 +106,10 @@ export function useAgentPinWrite(): (sessionId: string, pinned: boolean) => Prom
       endsOn: agentStateWritten(sessionId),
       keys: [userAgentStateQuery().queryKey],
     }),
+    // The write is named as it is made, by the titles the page holds then: read at the press, not
+    // followed, so a change of any agent's title draws nothing that holds this write again.
     label: ({ pinned, sessionId }) =>
-      `${pinned ? "Pin" : "Unpin"} ${text.sessionText(sessionId, undefined)}`,
+      `${pinned ? "Pin" : "Unpin"} ${resolveAgent({ sessionId, storedTitle: undefined }, registryTitlesNow(queryClient)).name}`,
     onError: reread,
     onMutate: ({ pinned, sessionId }) => {
       const at = new Date().toISOString();

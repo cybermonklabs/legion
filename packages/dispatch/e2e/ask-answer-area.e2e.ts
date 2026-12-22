@@ -16,7 +16,8 @@ import { asSession } from "./inbox-threads";
 import { type KeyedWrite, keptWrites, watchWrites } from "./keyed-writes";
 import { hasReadingPane } from "./reading-pane";
 import { openRefPicker, pickReference } from "./ref-picker";
-import { resetDatabase } from "./seed";
+import { resetDatabase } from "./reset";
+import { spendPageClock } from "./round-trips";
 import { pasteFile } from "./sends";
 import { sessionIds } from "./session-ids";
 import { asUser } from "./users";
@@ -122,8 +123,21 @@ const ASKED_BEFORE_MS = 45 * 60_000;
  *  The time's words are the form the place draws at its own width (`Timestamp`'s `shortUnder`:
  *  the card's short form under 32rem of body), so the places compare the instant, and each
  *  time's drawn words are checked here as one reported check each: they are `relativeTimeLabel`
- *  of that instant in the form the place draws, at the page's own clock. */
+ *  of that instant in the form the place draws, at the page's own clock.
+ *
+ *  A session asker's name comes from the agent registry (`GET /api/v1/agents/states`), which a fresh
+ *  page reads once a session name is drawn (`SessionName.tsx`). Until the page has taken that
+ *  read's answer, the name is the session's short id and its mark inside the header carries
+ *  `data-agent-state="unknown"`, so each place is read once no session its headers draw is
+ *  unknown. */
 async function headerFacts(place: Locator): Promise<Record<string, string | undefined>> {
+  const drawnHeaders = place.locator("[data-ask-header]");
+  // A header first, so the count below reads a drawn header and not a place still empty.
+  await expect(drawnHeaders.first()).toBeAttached();
+  await expect(
+    drawnHeaders.locator('[data-agent-state="unknown"]'),
+    "a session the header names is unknown until the page takes the agent registry's answer"
+  ).toHaveCount(0);
   // One read is enough: each row holds the page's clock, so a drawn time's words do not move
   // once the header is drawn, and the read returns that clock beside them.
   const { held, now, times } = await place.evaluate((node) => {
@@ -498,6 +512,9 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
     const page = await alice.newPage();
     const comments = postedComments(page, issue.key);
     const answers = watchWrites(page, "POST", `/api/v1/asks/${ask.id}/answer`);
+    // Each refused press's half second is spent on the page's clock at once (`spendPageClock`):
+    // installed before the page's first load, so every timer the page sets is the clock's.
+    await page.clock.install();
     await page.goto("/");
     const card = await askCard(page, ask.id);
     const expectRefused = async (button: Locator, reason: string) => {
@@ -540,9 +557,16 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
     await expect(askBackItem).toBeFocused();
     await expect(page.locator("[data-ask-menu]")).toBeVisible();
     await page.keyboard.press("Escape");
-    // Nothing being sent cannot be awaited: half a second is the window either press would have
-    // reached the server in, and every write this row makes lands well inside it.
-    await page.waitForTimeout(500);
+    // Nothing being sent cannot be awaited: half a second of the page's clock is the window either
+    // press would have reached the server in, and every write this row makes lands well inside
+    // it. The round trip after it has every request the page sent by then read.
+    await spendPageClock(
+      page,
+      500,
+      () => JSON.stringify({ answers, comments }),
+      JSON.stringify({ answers: [], comments: [] }),
+      "a refused Answer or Ask back sent a write"
+    );
     expect(answers).toEqual([]);
     expect(comments).toEqual([]);
 
@@ -596,9 +620,16 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
     );
     await expect(reply).toHaveAccessibleDescription(EMPTY_DRAFT_REFUSAL);
     await turn.getByLabel("Reply").press("ControlOrMeta+Enter");
-    // Nothing being sent cannot be awaited: half a second is the window a press that was going
-    // to post this reply would have posted it in.
-    await page.waitForTimeout(500);
+    // Nothing being sent cannot be awaited: half a second of the page's clock is the window a
+    // press that was going to post this reply would have posted it in. The round trip after it
+    // has every request the page sent by then read.
+    await spendPageClock(
+      page,
+      500,
+      () => JSON.stringify(comments),
+      JSON.stringify([]),
+      "a refused Reply sent a write"
+    );
     expect(comments).toEqual([]);
 
     // And the box, given words, posts its reply: `comments` is the list this page's comments

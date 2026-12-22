@@ -27,13 +27,17 @@ import (
 // its tree beside it, as every other stored text is given, read in the mode of the text it was cut
 // from (texttrees.ModeOfKind). A document's first line is its file's name, which the dashboard
 // draws as the characters it is, so it has none. A first line is a cut, which the table holds no
-// row of, so the ten candidates at most are read where they stand (shapeBuilt).
+// row of, so the ten candidates at most are read where they stand (shapeBuilt). A first line is
+// read by the rule it was cut by (refs.Candidate.FirstLinePiece): an item's line that starts at
+// its body's first byte as the whole text it starts, and a document block's, cut from inside its
+// document's markdown, or an item's that starts past its body's first byte, as a piece, so a
+// U+FEFF it starts with is read as the character it is there (pmdoc.PieceMarkdown).
 func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.ErrPrefixAmbiguous) {
 	candidates := ambiguous.Candidates
 	shapeBuilt(wantsDisplayTrees(r), func(reader *displayTreeReader) {
 		for index := range candidates {
 			if candidate := &candidates[index]; candidate.Kind != "artifact" {
-				reader.textIn(texttrees.ModeOfKind(candidate.Kind), &candidate.FirstLineTree, candidate.FirstLine)
+				reader.firstLineIn(texttrees.ModeOfKind(candidate.Kind), &candidate.FirstLineTree, candidate.FirstLine, candidate.FirstLinePiece)
 			}
 		}
 	})
@@ -92,14 +96,16 @@ func canonicalizeUUIDPath(r *http.Request, name string) {
 // A value that is one is looked for among the items of its kind, within the owner the route
 // names — the issue of /issues/{key}/messages/{id}, the document of
 // /artifacts/{id}/blocks/{block_id} — and otherwise among every item of the kind, the same set
-// a whole id is looked for in; the route then applies its own rule to the item resolved, the
-// direct-message guard and the project check included. One match rewrites the value
-// (SetPathValue). A prefix two items or more carry is 409 ID_AMBIGUOUS. One nothing carries is
-// the 404 that route answers for a whole id of its kind that names no item (idRoute.NotFound),
-// so a short id fails where a whole one fails; the one route that answers no 404 for an id it
-// does not hold keeps that answer (idRoute.NoNotFound). Either way the handler never runs, which is
-// where this differs from a whole id on a request that is malformed besides: the whole id would
-// reach the handler and be refused for that other reason first, and the prefix is refused here.
+// a whole id is looked for in, less every item the caller's projects leave out before the
+// matches are counted (refs.Viewer.Projects); the route then
+// applies its own rule to the item resolved, the direct-message guard and the project check
+// included. One match rewrites the value (SetPathValue). A prefix two items or more carry is 409
+// ID_AMBIGUOUS. One nothing carries is the 404 that route answers for a whole id of its kind that
+// names no item (idRoute.NotFound), so a short id fails where a whole one fails; the one route
+// that answers no 404 for an id it does not hold keeps that answer (idRoute.NoNotFound). Either
+// way the handler never runs, which is where this differs from a whole id on a request that is
+// malformed besides: the whole id would reach the handler and be refused for that other reason
+// first, and the prefix is refused here.
 //
 // Nothing is read for a caller that did not authenticate: every route with an id in its path is
 // an authenticated one, and its refusal is written further in, by the keyed layer for a keyed
@@ -134,17 +140,25 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			handler(w, r)
 			return
 		}
-		// The caller is resolved once a request: every layer below and the handler read this.
-		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
+		// The caller is resolved once a request, and so are the projects its credential reads
+		// (withRequestViewer): every layer below and the handler read both.
+		r = r.WithContext(withRequestViewer(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}), actor))
 		// Who asks: the acting person decides which items a prefix may name at all, since an
-		// item reserved for another author is no candidate (refs.ResolvePrefix), and whether
-		// a direct message's first line is listed among the candidates: a person reads any,
-		// and a bearer the conversations the session it names in ?session= is in, the claim
-		// the message routes already read. A route the decoder reads names the session it
-		// decoded (requestSession, R4); every other route reads it off the raw query, as it
-		// always did.
+		// item reserved for another author is no candidate (refs.ResolvePrefix), and so do the
+		// projects the request's credential reads (refs.Viewer.Projects), read here once for the
+		// request through requestViewer, which answers every later read of them on the request
+		// from this one; and whether a direct message's first line is listed among the
+		// candidates: a person reads any, and a bearer the conversations the session it names in
+		// ?session= is in, the claim the message routes already read. A route the decoder reads
+		// names the session it decoded (requestSession, R4); every other route reads it off the
+		// raw query, as it always did.
 		who := actor.Recorded()
-		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins}
+		projects, err := s.requestViewer(r.Context())
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: projects}
 		if id != "" {
 			scope := refs.Scope{}
 			if entry.WithinIssue {
@@ -158,13 +172,25 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			// A block id is unique within its document alone, so it is matched among the
 			// blocks of the document the {id} names, read under the id the step above left
 			// there. An {id} that is no document's names no blocks to match among, and the
-			// route answers for that {id} rather than for its block.
+			// route answers for that {id} rather than for its block; so does the {id} of a
+			// document of a project the caller does not read (hiddenFromCaller), so that the
+			// lookup tells such a caller nothing of the document's blocks.
 			document, err := s.documentRefKey(r.Context(), r.PathValue("id"))
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			if document != "" {
+			var hidden map[string]bool
+			// The hidden set is read and keyed by the document's canonical id, whichever spelling
+			// the path wrote it in (postgresUUID).
+			canonical, spelled := postgresUUID(r.PathValue("id"))
+			if document != "" && spelled {
+				if hidden, err = s.hiddenFromCaller(r.Context(), documentProjectsByID, []string{canonical}); err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+			}
+			if document != "" && spelled && !hidden[canonical] {
 				scope := refs.Scope{Document: document}
 				if !s.resolvePathValue(w, r, "block_id", "block", scope, blockID, who, viewer, prefixNotFound{code: entry.BlockNotFound}) {
 					return
@@ -175,11 +201,14 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 	}
 }
 
-// prefixNotFound is what a route answers a prefix nothing carries: the 404 of code, or none at all
-// where none is set, the value then left as written for the handler to answer for.
+// prefixNotFound is what a route answers a prefix nothing carries: the 404 of code, in message
+// where the route declares words of its own (idRoute.NotFoundMessage) and else in the words that
+// name the prefix, or none at all where none is set, the value then left as written for the
+// handler to answer for.
 type prefixNotFound struct {
-	code apicode.Code
-	none bool
+	code    apicode.Code
+	message string
+	none    bool
 }
 
 // resolvePathValue rewrites the path value `name`, written as the prefix of an id of kind, to
@@ -208,7 +237,11 @@ func (s *server) resolvePathValue(
 		if notFound.none {
 			return true
 		}
-		writeError(w, r, notFound.code, fmt.Sprintf("no %s whose id starts with %q", kind, prefix))
+		message := notFound.message
+		if message == "" {
+			message = fmt.Sprintf("no %s whose id starts with %q", kind, prefix)
+		}
+		writeError(w, r, notFound.code, message)
 		return false
 	}
 	r.SetPathValue(name, whole)
@@ -257,16 +290,24 @@ func (s *server) writeIDPrefixError(w http.ResponseWriter, r *http.Request, err 
 //
 // A value mentions.IsIDPrefix accepts can still be no prefix of any id: one longer than a uuid, or
 // one writing a hyphen where a uuid has a hex digit — `a061-e3f2-…`, the spelling with a hyphen
-// after every four digits, which Postgres reads as a whole uuid and every handler behind this
-// reads as the row it names (project_scope.go, INFRA-264). Such a value matches nothing because
-// it can start no id, not because no item carries it, so it is left as written and the route
-// reads it as it always did; refs.ResolvePrefix answers both as no match, and refs.CanStartUUID
-// is the rule its uuidRange tells the two apart by.
+// after every four digits, which Postgres reads as a whole uuid and Go's uuid.Parse refuses. Such
+// a value matches nothing because it can start no id, not because no item carries it, so it is
+// left as written and the route reads it as it always did; refs.ResolvePrefix answers both as no
+// match, and refs.CanStartUUID is the rule its uuidRange tells the two apart by.
+//
+// Which of the two parsers reads that spelling is the handler's. A handler that parses its id in
+// Go before it reads a row refuses it: with 400 <KIND>_ID_INPUT (requireUUIDPath, parseAskID) on
+// every /api/v1 ask route, on a comment's and a message's reads, edit and delete, and on a
+// comment's resolve, accept, reject, reopen and follow; with 404 ARTIFACT_NOT_FOUND on a document
+// route that reads the artifact by id (parseArtifactID). A handler that sends the value to its
+// query as written reads it as the row it names, as the project check behind this layer does
+// (project_scope.go): a comment's and a message's delivery retry and reply, and a
+// message delivery's accept (loadComment, loadMessage).
 func itemNotFound(entry idRoute, prefix string) prefixNotFound {
 	if entry.NoNotFound || !refs.CanStartUUID(prefix) {
 		return prefixNotFound{none: true}
 	}
-	return prefixNotFound{code: entry.NotFound}
+	return prefixNotFound{code: entry.NotFound, message: entry.NotFoundMessage}
 }
 
 // documentRefKey is the ref_key of the document id names, the address refs.Scope holds a

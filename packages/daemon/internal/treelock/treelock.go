@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // Kind is a scope's mode. Take refuses the zero value.
@@ -137,12 +138,14 @@ func (h *hold) covers(roots []string) bool {
 }
 
 // Held follows one transaction and its savepoints: its project and isolation, whether the runner
-// opened it, and its one take. A transaction takes once (Take's first take); every later take is
-// answered from that hold, so the record holds at most one.
+// opened it, whether a test waived its barrier (WaiveForTests), and its one take. A transaction
+// takes once (Take's first take); every later take is answered from that hold, so the record holds
+// at most one.
 type Held struct {
 	project string
 	iso     pgx.TxIsoLevel
 	runner  bool
+	waived  bool
 	taken   *hold
 	ended   bool
 }
@@ -163,6 +166,20 @@ func HeldOf(ctx context.Context) *Held {
 // ensures refuse otherwise (ErrNotRunner). Production calls it only in the runner; a test calls it
 // for a transaction it began itself in the runner's place (testpg.Held, testpg.TakeExclusive).
 func (h *Held) MarkRunner() { h.runner = true }
+
+// WaiveForTests marks the record's transaction as one whose takes send nothing: a test's fact that
+// runs with no fact gate and no barrier anywhere in its transaction (testpg.TransactUnserialized),
+// so only the identity keys put it in series with another fact. Taking the barrier inside it, in a
+// handler that asks for it after the identity keys, would take the two in the reverse of a normal
+// fact's order, and PostgreSQL ends one of two such facts as a deadlock (40P01). Outside a test
+// binary it panics (testing.Testing), and the writer walk refuses any production call of it, so
+// production never waives a barrier.
+func (h *Held) WaiveForTests() {
+	if !testing.Testing() {
+		panic("treelock: WaiveForTests outside a test binary")
+	}
+	h.waived = true
+}
 
 // Project is the project whose barrier the record's transaction takes.
 func (h *Held) Project() string { return h.project }
@@ -211,7 +228,8 @@ func heldFor(ctx context.Context, tx pgx.Tx) (*Held, error) {
 // and for KindTrees each resolved root's key in ascending hashtext order. Under Serial every scope
 // is Exclusive. A transaction takes once; a later take sends nothing for an exclusive hold or a
 // shared hold whose keys cover the scope, and answers ErrNeedsExclusive for any other, never
-// asking PostgreSQL for an upgrade. It refuses what heldFor refuses, and an invalid scope.
+// asking PostgreSQL for an upgrade. It refuses what heldFor refuses, and an invalid scope. In a
+// transaction a test waived (WaiveForTests) it sends nothing, records no hold and runs no hook.
 func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 	if scope.Kind != KindExclusive && scope.Kind != KindTrees && scope.Kind != KindNone {
 		return errors.New("tree lock: invalid scope")
@@ -222,6 +240,9 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 	h, err := heldFor(ctx, tx)
 	if err != nil {
 		return err
+	}
+	if h.waived {
+		return nil
 	}
 	if current := h.taken; current != nil {
 		if current.kind == KindExclusive {
@@ -384,20 +405,12 @@ type Fallback string
 // MaxAttempts is the most attempts the runner makes of one write.
 const MaxAttempts = 3
 
-// fallbacks is Next's table: by SQLSTATE, the fallback a refusal names, and whether the same scope
-// is tried once more before Exclusive.
-var fallbacks = map[string]struct {
-	reason         Fallback
-	sameScopeFirst bool
-}{
-	"LGT01": {"fence", false}, "LGT03": {"unrecorded", false}, "25P02": {"aborted", false},
-	"LGT02": {"placement", true}, "40P01": {"deadlock", true}, "40001": {"aborted", true},
-}
-
-// Next is the scope of the attempt after one that failed with err: LGT02, 40P01 and 40001 keep the
-// scope while attempt < 2 and then move to Exclusive; LGT01, LGT03, 25P02 and ErrNeedsExclusive
-// move to Exclusive at once. An Exclusive scope, an AfterTake hook's error, any other error, or
-// attempt >= MaxAttempts answers ok = false.
+// Next is the scope of the attempt after one that failed with err, as PostgreSQL's boundary policy
+// sorts err (fault.TreeLockFallback): a Transient failure (LGT02, 40P01, 40001) keeps the scope
+// while attempt < 2 and then moves to Exclusive; a Permanent one (LGT01, LGT03, 25P02) and
+// ErrNeedsExclusive move to Exclusive at once. The policy's code names the fallback. An Exclusive
+// scope, an AfterTake hook's error, a failure the policy names no fallback for, or attempt >=
+// MaxAttempts answers ok = false.
 func Next(scope Scope, err error, attempt int) (Scope, Fallback, bool) {
 	var hookErr afterTakeError
 	if errors.As(err, &hookErr) || scope.Kind == KindExclusive || attempt >= MaxAttempts {
@@ -406,16 +419,12 @@ func Next(scope Scope, err error, attempt int) (Scope, Fallback, bool) {
 	if errors.Is(err, ErrNeedsExclusive) {
 		return Exclusive(), "needs exclusive", true
 	}
-	var pgerr *pgconn.PgError
-	if !errors.As(err, &pgerr) {
+	sorted := fault.Postgres(fault.TreeLockFallback, err)
+	if sorted == nil {
 		return Scope{}, "", false
 	}
-	fallback, known := fallbacks[pgerr.Code]
-	if !known {
-		return Scope{}, "", false
+	if sorted.Class == fault.Transient && attempt < 2 {
+		return scope, Fallback(sorted.Code), true
 	}
-	if fallback.sameScopeFirst && attempt < 2 {
-		return scope, fallback.reason, true
-	}
-	return Exclusive(), fallback.reason, true
+	return Exclusive(), Fallback(sorted.Code), true
 }

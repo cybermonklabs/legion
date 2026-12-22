@@ -19,12 +19,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // prepushRig is one case's destinations and the runner of its setup: its own git daemon, Q (a bare
@@ -361,9 +363,13 @@ func (p *prepushRunning) waitFor(cond func() bool) bool {
 // push runs p from repo and reads back what it did. Its environment is the rig's (environment).
 // Once it ends, no process that carries its mark may be left (leftOf), by ten seconds after its
 // end or by the kit's bound after the step's first line, whichever comes first, and git worktree
-// list in repo must name no worktree but repo's own and those p allows. The step's first line, where
-// it prints one, must name the kit's bound. A process of it that is still there when the test ends
-// is killed then (killMarked).
+// list in repo must name no worktree but repo's own and those p allows. A push started in a session
+// of its own (p.setsid) is read at the step's end instead: it must name, in
+// PREPUSH_HARNESS_HOOK_STATUS, the file gitKit's hook writes its status to once the step has
+// exited, and once that file is there no process of the push outside its own session may be alive,
+// at once; its output and every process it started are then waited for until the test binary's
+// deadline less testwait's margin. The step's first line, where it prints one, must name the kit's
+// bound. A process of it that is still there when the test ends is killed then (killMarked).
 func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResult {
 	t.Helper()
 	kit := p.kit
@@ -392,26 +398,45 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 	}
 	trace := filepath.Join(res.dir, "trace")
 	if p.record {
-		strace, err := exec.LookPath("strace")
+		recorder, err := prepushRecorderPath()
 		if err != nil {
-			t.Fatalf("the recorder of this case is strace, and the test's PATH holds none: %v", err)
+			t.Fatal(err)
 		}
-		// -v prints each program's environment whole, beside its arguments.
-		argv = append([]string{strace, "-f", "-qq", "-v", "-e", "trace=execve", "-e", "signal=none", "-s", "65535", "-o", trace}, argv...)
+		argv = prepushRecorderArgs(recorder, trace, argv)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	// A push started in a session of its own (p.setsid) is one a case signals: git dies of the
+	// signal at once, and the hook it ran goes on to its cleanup. The step's stop exits only once
+	// kill_session's last pass finds no live process of the work's session, and gitKit's hook writes
+	// its status (status) only once the step has exited. So the file's being there is the moment at
+	// which no process of the push outside its own session may be alive, which is read at once: a
+	// later reading would pass a step that never ended the work's session, whose every process ends
+	// by itself sooner or later. The wait for that file has no span of its own: it gives up at one
+	// moment taken now, the test binary's deadline less testwait's margin (end), naming the
+	// processes the push started. After it come the hook's own session's end and the push's: for
+	// `git push` the hook holds the push's output, and for `jj git push`, whose git has pipes of its
+	// own, it outlives the output. Both run to end as well, where a push whose output is still open
+	// fails the case naming its processes, and a process still there after it is named. There is no
+	// WaitDelay, whose timer starts only at git's exit, and the context outlives end by a second, so
+	// that the timer (expired), not the context's kill of the group, ends a push still open then,
+	// and its processes are listed alive.
+	span, attr, waitDelay := 5*time.Minute, &syscall.SysProcAttr{Setpgid: true}, time.Second
+	var end time.Time
+	var expired <-chan time.Time
+	var status string
+	if p.setsid {
+		// gitKit's hook writes no status where the variable is empty, as where it is not there.
+		if status, _ = prepushLookup(env, prepushHarnessHookStatus); status == "" {
+			t.Fatalf("%s: a push in a session of its own names no file in %s, whose being there is the step's end its leak check is read at", strings.Join(p.args, " "), prepushHarnessHookStatus)
+		}
+		end = time.Now().Add(testwait.Remaining(t))
+		expired = time.After(time.Until(end))
+		span, attr, waitDelay = time.Until(end)+time.Second, &syscall.SysProcAttr{Setsid: true}, 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), span)
 	defer cancel()
 	command := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	command.Dir, command.Env = repo, env
-	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	command.Dir, command.Env, command.SysProcAttr, command.WaitDelay = repo, env, attr, waitDelay
 	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
-	command.WaitDelay = time.Second
-	if p.setsid {
-		// git dies of the case's signal at once, and the hook it ran, which holds the push's
-		// output, goes on to its cleanup: the push has ended once that output closes.
-		command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-		command.WaitDelay = time.Minute
-	}
 	started := time.Now()
 	var output prepushOutput
 	command.Stdout, command.Stderr = output.streams()
@@ -424,10 +449,48 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 		running := &prepushRunning{pid: command.Process.Pid, dir: res.dir, standIn: standIn, output: &output, done: done}
 		acted.Go(func() { p.during(t, running) })
 	}
-	err := command.Wait()
+	// actedOut ends each wait of the case's and waits for what it does, before the push's reading
+	// goes on or the case fails.
+	actedOut := func() {
+		close(done)
+		acted.Wait()
+	}
+	waited := make(chan error, 1)
+	go func() { waited <- command.Wait() }()
+	if p.setsid {
+		for {
+			if _, err := os.Stat(status); err == nil {
+				break
+			} else if !errors.Is(err, os.ErrNotExist) {
+				actedOut()
+				t.Fatal(err)
+			}
+			select {
+			case <-expired:
+				actedOut()
+				t.Fatalf("%s: the hook wrote no exit status by %s before the test binary's deadline; the processes the push started:\n%s",
+					strings.Join(p.args, " "), testwait.Margin, strings.Join(leftOf(t, res.dir, time.Now()), "\n"))
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+		session := strconv.Itoa(command.Process.Pid)
+		outside := func(process prepushProcess) bool { return process.stat[3] != session }
+		if left := leftWhere(t, res.dir, time.Now(), outside); len(left) > 0 {
+			actedOut()
+			t.Fatalf("%s: processes the push started outside its own session are alive once the step has ended (the hook wrote its status):\n%s",
+				strings.Join(p.args, " "), strings.Join(left, "\n"))
+		}
+	}
+	var err error
+	select {
+	case err = <-waited:
+	case <-expired:
+		actedOut()
+		t.Fatalf("%s: the push's output is still open %s before the test binary's deadline; the processes the push started:\n%s",
+			strings.Join(p.args, " "), testwait.Margin, strings.Join(leftOf(t, res.dir, time.Now()), "\n"))
+	}
 	res.ended = time.Now()
-	close(done)
-	acted.Wait()
+	actedOut()
 	res.took = res.ended.Sub(started)
 	res.out, res.stdout = output.merged.String(), output.stdout.String()
 	var exited *exec.ExitError
@@ -453,6 +516,9 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 		if bound := res.started.Add(time.Duration(kit.bound.bound) * time.Second); bound.Before(deadline) {
 			deadline = bound
 		}
+	}
+	if p.setsid {
+		deadline = end
 	}
 	if left := leftOf(t, res.dir, deadline); len(left) > 0 {
 		t.Errorf("processes the push started are left after it ended:\n%s", strings.Join(left, "\n"))
@@ -483,6 +549,141 @@ func (r *prepushRig) push(t *testing.T, repo string, p prepushPush) prepushResul
 
 // prepushStarted is the step's first line, which holds the clock it started at and its bound.
 var prepushStarted = regexp.MustCompile(`prepush: started at ([0-9]+), bound ([0-9]+) s`)
+
+// A distribution's strace of the same version can lack the correction the push tests need.
+// PATH must not select it in place of the installer's build.
+func prepushRecorderPath() (string, error) {
+	recorder, set := os.LookupEnv(leakguard.PrepushStraceVar)
+	refused := func(why string) error {
+		return fmt.Errorf("%s %s. Run .github/actions/install-strace/install.sh <dir>. Set %[1]s to the absolute recorder path it prints", leakguard.PrepushStraceVar, why)
+	}
+	switch {
+	case !set:
+		return "", refused("is not set")
+	case !filepath.IsAbs(recorder):
+		return "", refused(fmt.Sprintf("is %q, not an absolute path", recorder))
+	}
+	info, err := os.Stat(recorder)
+	switch {
+	case err != nil:
+		return "", refused(fmt.Sprintf("names no file the test can read: %v", err))
+	case !info.Mode().IsRegular():
+		return "", refused(fmt.Sprintf("names %s, which is not a regular file", recorder))
+	case info.Mode()&0o111 == 0:
+		return "", refused(fmt.Sprintf("names %s, which is not executable", recorder))
+	}
+	return recorder, nil
+}
+
+func prepushRecorderArgs(recorder, trace string, cmd []string) []string {
+	// -v prints each program's environment whole, beside its arguments.
+	return append([]string{recorder, "-f", "-qq", "-v", "-e", "trace=execve", "-e", "signal=none", "-s", "65535", "-o", trace}, cmd...)
+}
+
+func TestPrepushRecorderRequiresAbsoluteTool(t *testing.T) {
+	// Not parallel: it sets environment variables and the working directory of the whole process
+	// (fixtureenv.Unset, t.Setenv, t.Chdir).
+	strace := func(dir string, mode os.FileMode) string {
+		t.Helper()
+		path := filepath.Join(dir, "strace")
+		if err := testexec.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), mode); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	onPath := t.TempDir()
+	strace(onPath, 0o755)
+	t.Setenv("PATH", onPath+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Chdir(onPath)
+	other := t.TempDir()
+	for _, tc := range []struct {
+		name, value string
+		unset       bool
+	}{
+		{name: "unset", unset: true},
+		{name: "empty", value: ""},
+		{name: "a bare name", value: "strace"},
+		{name: "a relative path", value: "./strace"},
+		{name: "a path to nothing", value: filepath.Join(other, "no-strace")},
+		{name: "a directory", value: other},
+		{name: "a file no one may execute", value: strace(other, 0o644)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.unset {
+				fixtureenv.Unset(t, leakguard.PrepushStraceVar)
+			} else {
+				t.Setenv(leakguard.PrepushStraceVar, tc.value)
+			}
+			const installer = ".github/actions/install-strace/install.sh"
+			recorder, err := prepushRecorderPath()
+			if err == nil || !strings.Contains(err.Error(), leakguard.PrepushStraceVar) || !strings.Contains(err.Error(), installer) {
+				t.Errorf("prepushRecorderPath() = %q, %v; want a refusal that names %s and %s", recorder, err, leakguard.PrepushStraceVar, installer)
+			}
+		})
+	}
+	explicit := strace(t.TempDir(), 0o755)
+	t.Setenv(leakguard.PrepushStraceVar, explicit)
+	if recorder, err := prepushRecorderPath(); recorder != explicit || err != nil {
+		t.Errorf("with %s=%s and another strace on PATH, prepushRecorderPath() = %q, %v; want %q", leakguard.PrepushStraceVar, explicit, recorder, err, explicit)
+	}
+
+	fixtureenv.Unset(t, leakguard.PrepushStraceVar)
+	root := t.TempDir()
+	r := &prepushRig{kit: &prepushKit{bin: filepath.Join(root, "bin"), git: fixturegit.CompiledGit(t)}, root: root, home: filepath.Join(root, "home")}
+	r.setup = fixturegit.Isolated(t, r.home)
+	repo := filepath.Join(root, "repo")
+	r.setup.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+	if res := r.push(t, repo, prepushPush{args: []string{"/bin/sh", "-c", "echo pushed"}}); res.code != 0 || res.stdout != "pushed\n" {
+		t.Errorf("a push that records nothing, with %s unset, exited %d and printed %q; want exit 0 and %q", leakguard.PrepushStraceVar, res.code, res.stdout, "pushed\n")
+	}
+	t.Setenv(leakguard.PrepushStraceVar, explicit)
+	if value, ok := prepushLookup(r.environment(t, r.kit, t.TempDir(), prepushPush{record: true}), leakguard.PrepushStraceVar); ok {
+		t.Errorf("a recorded push's environment holds %s=%s, which only the test process reads", leakguard.PrepushStraceVar, value)
+	}
+}
+
+// This native smoke proves install/parser compatibility, not the stale-stop correction.
+func TestPushStepRecorderRecordsExecs(t *testing.T) {
+	t.Parallel()
+	recorder, err := prepushRecorderPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	trace := filepath.Join(dir, "trace")
+	// The `:` after printf keeps the shell from exec-ing printf as its last command, so printf is a
+	// child the recorder follows (-f).
+	const script = `/usr/bin/printf '%s\n' "$@"; :`
+	args := []string{"an argument with  two spaces", `a "double-quoted" one`, "it's single-quoted", `a back\slash`}
+	const marker, mark = "PREPUSH_RECORDER_MARK", "the shell's own mark"
+	argv := prepushRecorderArgs(recorder, trace, slices.Concat([]string{"/bin/sh", "-c", script, "sh"}, args))
+	command := exec.CommandContext(testwait.Context(t), argv[0], argv[1:]...)
+	command.Dir, command.Env = dir, []string{marker + "=" + mark}
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
+	command.WaitDelay = time.Second
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	if err := command.Run(); err != nil {
+		t.Fatalf("%q: %v\n%s", argv, err, &stderr)
+	}
+	if want := strings.Join(args, "\n") + "\n"; stdout.String() != want {
+		t.Errorf("the recorded shell printed %q, want %q", stdout.String(), want)
+	}
+	want := [][]string{
+		slices.Concat([]string{"/bin/sh", "/bin/sh", "-c", script, "sh"}, args),
+		slices.Concat([]string{"/usr/bin/printf", "/usr/bin/printf", `%s\n`}, args),
+	}
+	programs := programsOf(t, trace, dir)
+	if !slices.EqualFunc(programs, want, func(program prepushExec, argv []string) bool { return slices.Equal(program.argv, argv) }) {
+		t.Fatalf("the recorder logged the programs %q, want the argument vectors %q", programs, want)
+	}
+	for _, program := range programs {
+		if value, ok := prepushLookup(program.env, marker); !ok || value != mark {
+			t.Errorf("%q started with the environment %q, want %s=%s in it", program.argv[0], program.env, marker, mark)
+		}
+	}
+}
 
 // environment is the environment of a push of p through kit whose own directory is dir, which it
 // makes: the rig's home, a TMPDIR (dir/tmp) of the push's own, git's identity and no configuration

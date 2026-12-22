@@ -1,8 +1,11 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
 
 go_library(
     name = "natsgrant",
     srcs = [
+        "intake.go",
         "lanes.go",
         "natsgrant.go",
         "privatehub.go",
@@ -22,9 +25,14 @@ go_library(
 go_test(
     name = "natsgrant_test",
     srcs = [
+        "ci_lane_grant_test.go",
+        "clickhouse_test.go",
         "edge_selection_test.go",
         "expiry_notice_grant_live_test.go",
         "expiry_notice_live_test.go",
+        "intake_calls_test.go",
+        "intake_scope_test.go",
+        "intake_test.go",
         "lanes_test.go",
         "natsgrant_jsapi_live_test.go",
         "natsgrant_live_test.go",
@@ -33,21 +41,20 @@ go_test(
         "room_subjects_test.go",
         "session_fixture_test.go",
         "stream_names_grant_test.go",
+        "stream_owners_test.go",
         "task_bucket_test.go",
+        "webhook_ci_stream_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/session-grant.json",  # keep
     ],
+    embed = [":natsgrant"],
     # Under --config=natslive its live tests start NATS containers through testcontainers.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
-        ":natsgrant",
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/topology",
@@ -55,5 +62,54 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_stretchr_testify//require",
+    ] + select({
+        "@rules_go//go/platform:aix": [
+            "//packages/envoy/internal/intake/bodies",
+        ],
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/internal/intake/bodies",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "//packages/envoy/internal/intake/bodies",
+        ],
+        "@rules_go//go/platform:dragonfly": [
+            "//packages/envoy/internal/intake/bodies",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            "//packages/envoy/internal/intake/bodies",
+        ],
+        "@rules_go//go/platform:illumos": [
+            "//packages/envoy/internal/intake/bodies",
+        ],
+        "@rules_go//go/platform:ios": [
+            "//packages/envoy/internal/intake/bodies",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/internal/intake/bodies",
+        ],
+        "@rules_go//go/platform:netbsd": [
+            "//packages/envoy/internal/intake/bodies",
+        ],
+        "@rules_go//go/platform:openbsd": [
+            "//packages/envoy/internal/intake/bodies",
+        ],
+        "@rules_go//go/platform:solaris": [
+            "//packages/envoy/internal/intake/bodies",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+# The tests of natsgrant_test's //go:build natslive files, in its build with that tag.
+# keep
+go_tagged_test(
+    name = "natsgrant_natslive_test",
+    of = "natsgrant_test",
+    deadline = 600,
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )

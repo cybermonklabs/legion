@@ -15,12 +15,13 @@ import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
 import {
   api,
-  isGitHubTokenUnavailable,
+  isFinalGitHubProxyError,
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
 import { ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
+import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import type {
   DeliveryLiveView,
   DeliveryMeasuresResponse,
@@ -29,6 +30,8 @@ import type {
   InboxRow,
   IssueDetails,
   LegionIssueResponse,
+  MyAgreementRow,
+  MyAgreementsResponse,
   MyRepliesResponse,
   ReferenceTarget,
 } from "./types";
@@ -44,7 +47,8 @@ export const whoAmIQuery = () =>
     queryFn: () => api.whoAmI(),
   });
 
-/** Every ask the viewer can see, as the Inbox lists them. */
+/** Every ask the viewer can see, as the Inbox lists them. The Inbox page and its drawer read it,
+ *  and nothing else does: a surface that counts asks reads a count read under `myAsksKey`. */
 export const inboxQuery = () =>
   queryOptions({
     queryKey: ["inbox"],
@@ -283,6 +287,40 @@ export const myRepliesCountQuery = () =>
     queryFn: async () => (await api.listMyReplies({ kind: INBOX_THREAD_KINDS, limit: 1 })).total,
   });
 
+/** The prefix the reader's ask counts share: the asks waiting on them, over the whole Inbox and
+ *  over one project, and each session's counts. They hold no row for a refresh rule to test, so
+ *  `api/event-refresh.ts` refreshes this one prefix (`ASK_COUNTS`) on each event that can
+ *  move one of them. */
+export const myAsksKey = ["me", "asks"] as const;
+
+/** How many open asks wait on the reader (`GET /api/v1/me/asks/waiting-count`), by the rule
+ *  `waitingOnYou` applies to the Inbox's rows: the asks part of the sidebar's and the compact
+ *  header's Inbox number (`useInboxCount`). The route needs the `person` scope, so a reader asks
+ *  it only for a person (`useIsHuman`), as `myRepliesCountQuery`'s does. */
+export const asksWaitingCountQuery = () =>
+  queryOptions({
+    queryKey: [...myAsksKey, "waiting-count"],
+    queryFn: async () => (await api.getAsksWaitingCount()).count,
+  });
+
+/** The same count over one project's asks (`GET /api/v1/projects/{key}/asks/waiting-count`),
+ *  which the project page's Blocked on you draws. Asked only for a person, as the one above. */
+export const projectAsksWaitingCountQuery = (project: string) =>
+  queryOptions({
+    queryKey: [...myAsksKey, "waiting-count", project],
+    queryFn: async () => (await api.getProjectAsksWaitingCount(project)).count,
+  });
+
+/** Each session's counts of the asks it wrote that the Inbox lists (`GET
+ *  /api/v1/me/asks/by-session`): those waiting on the reader, those whose turn is the agent's,
+ *  and the keys of their issues, which the Agents page and a machine page draw per session.
+ *  Asked only for a person, as the two above. */
+export const sessionAskCountsQuery = () =>
+  queryOptions({
+    queryKey: [...myAsksKey, "by-session"],
+    queryFn: async () => (await api.getSessionAskCounts()).sessions ?? [],
+  });
+
 /** The prefix both of the Inbox's thread reads share - its own list and what the reader has
  *  dismissed out of it: what a refresh rule tests the listed rows under, whichever view the page
  *  is on (`api/event-refresh.ts`). */
@@ -299,9 +337,9 @@ export const inboxThreadsQuery = () =>
     queryFn: () => api.listMyReplies({ kind: INBOX_THREAD_KINDS, state: "inbox" }),
   });
 
-/** What the reader has dismissed out of their Inbox, newest dismissal first, which the View
- *  menu's **Dismissed** draws: `INBOX_DISMISSED_PAGE` rows a page, each next page read from the
- *  last one's `next_cursor` by the list's own **Show more**. */
+/** What the reader has dismissed out of their Inbox, newest dismissal first, Done's first read:
+ *  `INBOX_DISMISSED_PAGE` rows a page, each next page read from the last one's `next_cursor` by
+ *  Done's own **Show more**. */
 export const dismissedThreadsQuery = () =>
   infiniteQueryOptions({
     queryKey: [...inboxThreadsKey, "dismissed"],
@@ -439,7 +477,7 @@ export const projectIssuesQuery = (project: string, labels: readonly string[], o
 function boardMovesSettled(context: QueryFunctionContext, project: string): Promise<void> {
   const { client } = context;
   const filters = { mutationKey: boardMoveMutationKey(project) };
-  if (client.isMutating(filters) === 0) {
+  if (!anyPendingMutation(client, filters)) {
     return Promise.resolve();
   }
   // Read only here: once a fetch reads its signal, query-core cancels it when the last observer
@@ -454,8 +492,10 @@ function boardMovesSettled(context: QueryFunctionContext, project: string): Prom
     stop();
     settled.reject(signal.reason);
   };
-  const unsubscribe = client.getMutationCache().subscribe(() => {
-    if (client.isMutating(filters) === 0) {
+  // Told of each change of a board move on the project alone, which is every change that can
+  // leave none of them pending.
+  const unsubscribe = subscribeToPendingMutations(client, filters, () => {
+    if (!anyPendingMutation(client, filters)) {
       stop();
       settled.resolve();
     }
@@ -587,15 +627,14 @@ const LIVE = {
  *  No Dispatch event changes GitHub's answer, so `meta.github` keeps the event feed's whole-cache
  *  refresh away from it (`api/query-refresh.ts`), and a shown read asks again on its own
  *  interval instead, which TanStack runs only while the page is visible. The page's `staleTime`
- *  (`APP_QUERY_DEFAULTS`), 30 s like the interval, keeps a remount inside it from asking again. A
- *  repository Dispatch holds no App installation for (`isGitHubTokenUnavailable`) is not asked
- *  again on the interval, and the shared retry rule does not retry it (`isRetryableQueryError`):
- *  no read changes it until a person installs the App, and each read costs an installation
- *  lookup on the App's own rate limit. */
+ *  (`APP_QUERY_DEFAULTS`), 30 s like the interval, keeps a remount inside it from asking again.
+ *  If the App is not installed on the repository or the deployment has no App key,
+ *  `isFinalGitHubProxyError` stops interval reads and the shared retry rule stops retries:
+ *  another read cannot change either answer. */
 const GITHUB = {
   meta: { github: true },
   refetchInterval: (query: { readonly state: { readonly error: unknown } }) =>
-    isGitHubTokenUnavailable(query.state.error) ? false : 30_000,
+    isFinalGitHubProxyError(query.state.error) ? false : 30_000,
 } as const;
 
 /** The body each delivery view's kind is answered with: the GET route's it mirrors. */
@@ -683,6 +722,51 @@ export const nextOffsetPage = (last: {
   const read = last.offset + (last.rows ?? []).length;
   return read < last.total ? read : undefined;
 };
+
+/** The pages of the answers read (`GET /api/v1/me/answers`), newest first, 50 a page: Done's
+ *  second set, every ask the reader answered or replied to, and the record of each. The answer
+ *  and reply events refresh it (`api/event-refresh.ts`), and so does a change of answer
+ *  (`useAskAnswerForm`). */
+export const MY_ANSWERS_PAGE = 50;
+export const myAnswersQuery = () =>
+  infiniteQueryOptions({
+    getNextPageParam: nextOffsetPage,
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => api.listMyAnswers({ limit: MY_ANSWERS_PAGE, offset: pageParam }),
+    queryKey: ["me", "answers"],
+  });
+
+/** The prefix of every read of the reader's own Agree marks, which an Agree press refreshes. */
+export const myAgreementsKey = ["me", "agreements"] as const;
+
+/** The reader's Agree marks on the asks `askIds` names (`GET /api/v1/me/agreements`), newest
+ *  first, as one answer holding every one of them. Done reads the marks of the asks one page of
+ *  the answers read holds, 50 at most, and the route takes 200 ids. It pages the marks, not the
+ *  asks: an ask holds every mark the reader set on each answer it took, the ones on replaced
+ *  answers included, so one page of the route's largest (`MY_AGREEMENTS_PAGE`) can stop short of
+ *  a mark the rows draw. The read follows the offset until it has every mark the route counts
+ *  (`total`), and answers them as one page from offset 0. */
+export const MY_AGREEMENTS_PAGE = 200;
+export const myAgreementsQuery = (askIds: readonly string[]) =>
+  queryOptions({
+    queryKey: [...myAgreementsKey, askIds],
+    queryFn: async (): Promise<MyAgreementsResponse> => {
+      const ask = askIds.join(",");
+      const rows: MyAgreementRow[] = [];
+      let page = await api.listMyAgreements({ ask, limit: MY_AGREEMENTS_PAGE, offset: 0 });
+      for (;;) {
+        const pageRows = page.rows ?? [];
+        rows.push(...pageRows);
+        const next = nextOffsetPage(page);
+        // A page that answers no row moves the offset nowhere: the marks it counted went while
+        // the read walked them, and what it holds is every mark there is.
+        if (next === undefined || pageRows.length === 0) {
+          return { limit: MY_AGREEMENTS_PAGE, offset: 0, rows, total: rows.length };
+        }
+        page = await api.listMyAgreements({ ask, limit: MY_AGREEMENTS_PAGE, offset: next });
+      }
+    },
+  });
 
 /** One project's Legion daemon, or `null` for a project that names none — not a failure. Each
  *  project is its own entry: the Settings page's Legion section reads one entry per project

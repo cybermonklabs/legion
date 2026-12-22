@@ -1,13 +1,18 @@
 import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
 import { Link, useNavigate } from "react-router-dom";
 
-import { api } from "../../api/client";
-import { projectArchitectureSourcesQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
+import {
+  projectArchitectureSourcesQuery,
+  projectAsksWaitingCountQuery,
+  projectsQuery,
+} from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import { type TabDefinition, Tabs } from "../../components/Tabs";
-import { AddressRedirect, usePageAddress } from "../../lib/page-address";
+import { useIsHuman } from "../../hooks/useIsHuman";
+import { pressNow } from "../../lib/first-load";
+import { AddressRedirect, useAddressParams, usePageAddress } from "../../lib/page-address";
 import {
   surfaceMutedStrongBg,
   textMutedOnCanvas,
@@ -23,7 +28,9 @@ import {
 } from "../../theme/shell-classes";
 import { ArchitecturePage } from "../architecture/ArchitecturePage";
 import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildProjectPath, parseProjectPath } from "../refs/page-routes";
+import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -59,6 +66,14 @@ export function ProjectPage(): ReactNode {
     (stored) => (stored === "board" ? "board" : "list"),
     (view) => view
   );
+  // The press that opened the Board from the List, if one did: the Board's first load starts at
+  // it, as it moved the view and not the address (`IssueBoard`). Every other pick clears it, so a
+  // Board that a preference set in another browser tab opens takes no earlier press.
+  const [boardPress, setBoardPress] = useState<number | undefined>(undefined);
+  const pickView = (view: IssueView) => {
+    setBoardPress(view === "board" && issueView !== "board" ? pressNow() : undefined);
+    setIssueView(view);
+  };
   const [showEdges, setShowEdges] = useUserPreference(
     "project.board-edges",
     (stored) => stored === "shown",
@@ -71,14 +86,11 @@ export function ProjectPage(): ReactNode {
   );
   const route = parseProjectPath(address.pathname, address.search);
   const projectKey = route?.project;
-  const inbox = useQuery({
-    queryKey: ["inbox", projectKey],
-    queryFn: () => api.getInbox(projectKey),
-    enabled: projectKey !== undefined,
-  });
-  // Whose questions the pill counts, read as every other surface that counts work waiting on
-  // the reader reads it.
-  const viewer = useQuery(whoAmIQuery()).data?.login;
+  const human = useIsHuman();
+  const blockedOnYou = useQuery({
+    ...projectAsksWaitingCountQuery(projectKey ?? ""),
+    enabled: human && projectKey !== undefined,
+  }).data;
   const projects = useQuery(projectsQuery());
   const project = projects.data?.find((candidate) => candidate.key === route?.project);
   // Whether the project has an architecture source decides where the bare project path opens
@@ -88,6 +100,20 @@ export function ProjectPage(): ReactNode {
     enabled: projectKey !== undefined,
   });
   const hasSource = (sources.data?.length ?? 0) > 0;
+  // The Architecture view draws Markdown on its first screen where the address names a component,
+  // or one of its lists other than `no-work`, which draws none unless a component is named too
+  // (`ArchitecturePage`). Its engine load starts here rather than in that page, which mounts only
+  // once the sources read above answers: here it starts with this page's first reads, from the
+  // project's own chunk, so neither the bare project page nor any other page's first load
+  // carries it.
+  const params = useAddressParams();
+  const view = params.get("view");
+  const architectureMarkdown =
+    route?.kind === "architecture" &&
+    (!!params.get(ARCHITECTURE_COMPONENT_PARAM) || (!!view && view !== "no-work"));
+  useEffect(() => {
+    if (architectureMarkdown) void warmMarkdownRenderer().catch(() => undefined);
+  }, [architectureMarkdown]);
   useKeymapScope("project");
   useKeymap("project", [
     {
@@ -96,7 +122,7 @@ export function ProjectPage(): ReactNode {
       id: "toggle-view",
       keys: "v",
       label: "Toggle List / Board",
-      run: () => setIssueView(issueView === "list" ? "board" : "list"),
+      run: () => pickView(issueView === "list" ? "board" : "list"),
       when: () => route?.kind === "issues",
     },
   ]);
@@ -187,7 +213,7 @@ export function ProjectPage(): ReactNode {
         {/* The reader's own questions on this project, and no credential request: the pending
             list is global (a request belongs to no project), so counting one here would make
             this project's number partly about another page. */}
-        <BlockedOnYou asks={inbox.data ?? []} className="shrink-0 md:order-last" viewer={viewer} />
+        <BlockedOnYou className="shrink-0 md:order-last" count={blockedOnYou} />
         <div aria-hidden className="basis-full md:hidden" />
         <div className="flex max-w-full flex-wrap items-center gap-x-3 gap-y-1">
           <Tabs
@@ -232,7 +258,7 @@ export function ProjectPage(): ReactNode {
                     issueView === view ? surfaceMutedStrongBg : surfaceMutedBg
                   } ${textSecondaryOnCanvas}`}
                   key={view}
-                  onClick={() => setIssueView(view)}
+                  onClick={() => pickView(view)}
                   type="button"
                 >
                   {view === "list" ? "List" : "Board"}
@@ -248,7 +274,7 @@ export function ProjectPage(): ReactNode {
                 onClick={() => setShowEdges(!showEdges)}
                 type="button"
               >
-                {showEdges ? "Hide Icebox & Done" : "Show Icebox & Done"}
+                {showEdges ? "Hide Icebox and Done" : "Show Icebox and Done"}
               </button>
             ) : null}
             {issueView === "board" ? (
@@ -296,6 +322,7 @@ export function ProjectPage(): ReactNode {
             <IssueBoard
               key={route.project}
               lanes={lanes}
+              openedBy={boardPress}
               project={route.project}
               showEdges={showEdges}
             />

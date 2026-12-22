@@ -41,8 +41,8 @@ var schemaNames = map[reflect.Type]string{
 	// what the TypeScript OpenAskOwner says. This one carries the issue's assignee besides, so the
 	// two are not one schema.
 	reflect.TypeOf(openAskOwner{}): "OpenAskItemOwner",
-	// Both API versions keep their published answer type names. The v1 row embeds
-	// the frozen item and adds context, while v2 reflects only that item.
+	// Both documents keep the published names. The v1 row adds optional history context and
+	// answer marks; the closed v2 item and page reflect only the frozen shared fields.
 	reflect.TypeOf(displaymodel.MyAnswerItem{}):       "MyAnswerRow",
 	reflect.TypeOf(page[displaymodel.MyAnswerItem]{}): "PageOfMyAnswerRow",
 
@@ -280,6 +280,17 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	// the value the edit began from, and a list the values the write may go over.
 	{reflect.TypeOf(patchPriorityExpected{}), "title"}:       rawField{Fragment: openAPIExpectedValues, Nullable: true},
 	{reflect.TypeOf(patchPriorityExpected{}), "description"}: rawField{Fragment: openAPIExpectedValues, Nullable: true},
+	// listReferenceReads (reference_reads.go) answers each member's body as the bytes its single
+	// read's own route wrote: that route's 200 body, or its refusal's, whose schema is that route's.
+	// It is always written, so referenceRead tags it `required:"true"`. `{"type": "object"}` alone
+	// renders as Record<string, never>, which refuses every body there is; additionalProperties
+	// says what is meant, a JSON object of any shape, as an OpaqueRequest's schema does.
+	{reflect.TypeOf(referenceRead{}), "body"}: rawField{Fragment: map[string]any{
+		"type":                 "object",
+		"additionalProperties": map[string]any{},
+		"description": "the JSON body the single read named by read answers, as its own route " +
+			"answers it: that route's success body, or its refusal at status",
+	}},
 }
 
 // itemUnion is a request type whose JSON is a union of arms its Go type cannot state
@@ -322,7 +333,12 @@ var (
 	}
 	openAPIIssuePriority = map[string]any{
 		"type": "integer", "minimum": 0, "maximum": 3,
-		"description": "an issue priority, P0 to P3",
+		"description": "an issue priority, P0 to P3. " +
+			"Numeric levels do not order delivery rank. " +
+			"The admission line, the merge window and the next issue follow board rank. " +
+			"The following P0 effects remain until a later change retires them: " +
+			"starts bypass the ordinary admission cap and measured-signal limits subject to a separate P0 bound, " +
+			"and a holder's resolved level determines which cap counts it.",
 	}
 	openAPIRepository = map[string]any{
 		"type":        "string",

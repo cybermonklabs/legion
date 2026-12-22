@@ -259,7 +259,7 @@ func TestAFactWhoseOutcomeIsUnknownRunsItsUncertaintyHooksBeforeItHandsItsTurnOn
 	_, err := ApplyFact(context.Background(), pool, "dispatch", "event-outcome-unknown", DispatchIssue{Key: "LEGION-208"}, handler)
 	testdb.Met(t, fired)
 	if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
-		t.Fatalf("the fact whose commit landed while the store refused = %v, want store.ErrCommitOutcomeUnknown", err)
+		t.Fatalf("the fact whose commit landed while the store refused = %v, want pg.ErrCommitOutcomeUnknown", err)
 	}
 	if n := unsure.Load(); n != 1 {
 		t.Fatalf("the fact's uncertainty hook ran %d times before ApplyFact returned, want once", n)

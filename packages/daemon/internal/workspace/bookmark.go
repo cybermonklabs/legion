@@ -19,6 +19,8 @@ import (
 var (
 	registeredWorkspace = regexp.MustCompile(`(?i)already (?:registered|exists)`)
 	commitID            = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	// operationID is a jj operation id as `jj evolog` answers one: lowercase hexadecimal digits.
+	operationID = regexp.MustCompile(`^[0-9a-f]+$`)
 )
 
 // createWorkspace ports workspace.ts's createWorkspace. It resolves a bookmark before deleting a
@@ -72,10 +74,10 @@ var (
 //     branches with it. A task's working copy is offered the first two alone: it has no default
 //     branch to start at, and a deletion on GitHub would delete the task's commits, after which
 //     its next provisioning is refused as a branch neither the clone nor origin has.
-//   - No row at all is an issue whose branch GitHub does not have, such as a merged branch GitHub
-//     deleted. The workspace starts at the repository's default branch (workspace.DefaultBranch),
-//     resolved to one commit first (baseCommit), with the bookmark created on it. A task's working
-//     copy names no default branch (ProvisionTask), and with no row is refused by name.
+//   - If the issue has no bookmark locally or on origin, start from the default branch without
+//     creating a local issue bookmark. Once origin has the issue branch, jj can track it without
+//     reconciling a separate local target. A task's working copy has no default branch and refuses
+//     to start without its branch.
 func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log func(string)) error {
 	cloneDir := workspace.Clone
 	workspaceName := filepath.Base(workspace.Dir)
@@ -129,14 +131,11 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 				remote, revision, listed(now.added), workspace.Dir)
 		}
 	}
-	fromBase := revision == ""
-	// A task's working copy (ProvisionTask, Workspace.TaskCopy) has no default branch: it starts
-	// at the task's branch, which GitHub has from the task's start, and nowhere else.
-	if fromBase && workspace.TaskCopy {
-		return fmt.Errorf("Branch %s is neither in the shared clone %s nor on its origin; workspace %s was not created. A task's working copy starts at the task's branch, which the daemon makes on GitHub when the task starts",
-			workspace.Bookmark, cloneDir, workspace.Dir)
-	}
-	if fromBase {
+	if revision == "" {
+		if workspace.TaskCopy {
+			return fmt.Errorf("Branch %s is neither in the shared clone %s nor on its origin; workspace %s was not created. A task's working copy starts at the task's branch, which the daemon makes on GitHub when the task starts",
+				workspace.Bookmark, cloneDir, workspace.Dir)
+		}
 		if revision, err = baseCommit(ctx, run, workspace); err != nil {
 			return err
 		}
@@ -205,14 +204,7 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 	// Recorded next, the moment closest to the add: a provisioning that stops before or after this
 	// leaves the workspace marked, and the workspace the next one adds again records its own
 	// creation (Created).
-	if err := RecordCreated(workspace.Dir, time.Now()); err != nil {
-		return err
-	}
-	if !fromBase {
-		return nil
-	}
-	_, err = RunCheckedIn(ctx, run, workspace, []string{"jj", "bookmark", "set", jjString(workspace.Bookmark), "-r", "@"})
-	return err
+	return RecordCreated(workspace.Dir, time.Now())
 }
 
 // undescribedMove is what the local bookmark's move added beyond what it removed
@@ -478,6 +470,22 @@ const removingSuffix = ".removing"
 // removingPath is where Remove and resetUnfinishedWorkspace rename workspace.Dir to so its delete
 // can run with the store lock let go (Remove, Provision).
 func removingPath(dir string) string { return dir + removingSuffix }
+
+// RemoveIssue removes every task working copy before the issue's own, including copies of
+// earlier generations and interrupted removals. Discovery runs as the same owner as Remove:
+// under a pane user the daemon may not read the directory holding those copies.
+func RemoveIssue(ctx context.Context, run Runner, issue Workspace, store sync.Locker) error {
+	copies, err := TaskCopies(issue)
+	if err != nil {
+		return err
+	}
+	for _, task := range copies {
+		if err := Remove(ctx, run, task, store); err != nil {
+			return fmt.Errorf("remove the working copy %s of a task of %s: %w", task.Dir, issue.Bookmark, err)
+		}
+	}
+	return Remove(ctx, run, issue, store)
+}
 
 // Remove ports workspace.ts's removeIssueWorkspace, with one addition: the workspace directory is
 // renamed aside (removingSuffix) before the slower recursive delete that actually frees the

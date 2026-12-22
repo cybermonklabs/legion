@@ -22,13 +22,16 @@
 #   <cache-dir>/hawk-token.key.lock   the lock one call holds while it mints
 #   the profile's agent/models.yml and agent/config.yml (see the heredocs below)
 #
-# A pane cannot run hawk-token itself. Its XDG base directories are the daemon's own, under
-# <state_dir>/home (LEGION-206 P1), and its HOME is the run's own (make_omp_home), so mise finds no
-# global config and the `uv` hawk-token runs has no version; and it carries no
-# DBUS_SESSION_BUS_ADDRESS, the only address the keyring client reads (jeepney/bus.py
-# find_session_bus), so the hawk login is out of reach. Handing the key command all of them, and
-# only it, keeps every pane's environment as it is: panes run as the operator's uid and can reach
-# /run/user/<uid>/bus anyway, so the command gains nothing a pane lacks.
+# The key command is handed the caller's HOME, session bus address and XDG base directories for
+# that one command, so what it reads is the operator's own: the hawk login the keyring serves over
+# the session bus (DBUS_SESSION_BUS_ADDRESS is the only address the keyring client reads,
+# jeepney/bus.py find_session_bus), the mise global config that pins the `uv` hawk-token runs, and
+# the operator's HOME. A pane's own environment is the daemon's less the names Legion owns
+# (PaneEnvironment, packages/daemon/internal/runtime/tmux/environment.go), and its HOME is the
+# run's own (make_omp_home), so a pane that ran hawk-token with what it carries would read
+# whatever the operator started the daemon with and nothing more. Pinning the three here changes
+# no pane's environment, and gives the command nothing a pane lacks: panes run as the operator's
+# uid and can reach /run/user/<uid>/bus anyway.
 #
 # Run it under the operator's own HOME, before the caller moves an XDG directory of its own (the
 # stage proofs point XDG_STATE_HOME at their work directory): the key command takes the caller's
@@ -380,12 +383,6 @@ modelRoles:
   review: $model
   oracle: $model
   deep: $model
-# AskGate (pi-envoy, in every pane) reviews each gated Dispatch write inside one tool_call handler
-# and holds its deadline 5 s under this limit. At Oh My Pi's 30 s default the deadline is 25 s, a
-# review of a long session often times out, and a write whose review times out posts unreviewed
-# (packages/pi-envoy/README.md, "The time limit").
-extensionHandlers:
-  toolCallTimeoutMs: 120000
 EOF
 omp_setup_wizard_off "$agent/config.yml"
 echo "$me: OMP profile $profile routes $model through LEGION_E2E_MODEL_GATEWAY_URL, keyed by $key_command" >&2

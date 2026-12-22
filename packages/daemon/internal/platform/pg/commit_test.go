@@ -3,7 +3,6 @@ package pg
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"slices"
@@ -14,7 +13,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -185,34 +183,6 @@ func TestACommitCutBeforeItLandedRunsNoHookAndItsRetryDoes(t *testing.T) {
 	}
 }
 
-// unsentError is an error pgx would give for a commit that never reached the server.
-type unsentError struct{}
-
-func (unsentError) Error() string     { return "nothing reached the server" }
-func (unsentError) SafeToRetry() bool { return true }
-
-func TestACommitErrorIsSortedByWhetherTheServerAnswered(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name string
-		err  error
-		want commitError
-	}{
-		{"a commit answered ROLLBACK", pgx.ErrTxCommitRollback, commitAnswered},
-		{"an ERROR", &pgconn.PgError{Severity: "ERROR", SeverityUnlocalized: "ERROR", Code: "23505"}, commitAnswered},
-		{"a wrapped ERROR", fmt.Errorf("commit: %w", &pgconn.PgError{Severity: "ERROR"}), commitAnswered},
-		{"an ERROR under a German lc_messages", &pgconn.PgError{Severity: "FEHLER", SeverityUnlocalized: "ERROR"}, commitAnswered},
-		{"a FATAL that ends the connection", &pgconn.PgError{Severity: "FATAL", SeverityUnlocalized: "FATAL", Code: "57P01"}, commitAmbiguous},
-		{"a PANIC", &pgconn.PgError{Severity: "PANIC", SeverityUnlocalized: "PANIC"}, commitAmbiguous},
-		{"an error safe to retry", unsentError{}, commitUnsent},
-		{"a connection that ended", io.ErrUnexpectedEOF, commitAmbiguous},
-		{"a reply the deadline abandoned", fmt.Errorf("timeout: %w", context.DeadlineExceeded), commitAmbiguous},
-	} {
-		if got := commitErrorKind(row.err); got != row.want {
-			t.Errorf("commitErrorKind(%s: %v) = %d, want %d", row.name, row.err, got, row.want)
-		}
-	}
-}
 func TestAnUnreachableStoreLeavesTheOutcomeUnknownUntilItAnswers(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)

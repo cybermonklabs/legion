@@ -10,9 +10,11 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 )
 
 // claimRace has every id in ids claim role through handler at the same moment, and returns each
@@ -64,6 +66,22 @@ func registerClaimants(t *testing.T, sessions *session.SessionRegistry, count in
 	return ids
 }
 
+// claimRaceDeps is the claim route's deps over client, registry and sessions, as main wires them
+// (withRoleClaimDrain), with the route's bounds (holdRouteBounds) and the delivery configuration's
+// bounds (holdDeliveryBounds) held: the claim's budget (listenerSendRequestBudget) and each
+// takeover record's window (takeoverRecordWindow) would otherwise be armed on the machine's clock,
+// and the rows on these deps assert what the claims answer and not how soon.
+func claimRaceDeps(t *testing.T, client *bus.Client, registry *store.Registry, sessions *session.SessionRegistry) *listenerDeps {
+	t.Helper()
+	d := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{
+		client:   client,
+		registry: registry,
+		sessions: sessions,
+	}))
+	holdDeliveryBounds(d.delivery)
+	return d
+}
+
 // Sessions claiming one role at the same moment make as many honest claims, and POST /v1/roles/set
 // documents exactly two answers for them: the 200 of a claim that landed, and, for a soft claim a
 // live holder holds, the 409 naming that holder. A 500 is not one of them. While the claim's write
@@ -92,11 +110,7 @@ func TestRoleSetConcurrentClaimsOfOneRoleAnswerOnlyWhatTheRouteDocuments(t *test
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			registry, sessions := setupSessionsTest(t, nil, nil)
-			d := withRoleClaimDrain(t, &listenerDeps{
-				client:   setupPublishTestClient(t),
-				registry: registry,
-				sessions: sessions,
-			})
+			d := claimRaceDeps(t, setupPublishTestClient(t), registry, sessions)
 			ids := registerClaimants(t, sessions, claimants)
 
 			codes, bodies := claimRace(t, roleSetHandler(d, "test-machine", logging.New("test")), ids, tc.role, tc.soft)
@@ -207,11 +221,7 @@ func TestConcurrentSoftClaimsOfOneUnheldRoleAreGrantedToExactlyOneProcess(t *tes
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			registry, sessions := setupSessionsTest(t, nil, nil)
-			d := withRoleClaimDrain(t, &listenerDeps{
-				client:   setupPublishTestClient(t),
-				registry: registry,
-				sessions: sessions,
-			})
+			d := claimRaceDeps(t, setupPublishTestClient(t), registry, sessions)
 			claimants := tc.racers(t, sessions)
 			requests := make([]string, len(claimants))
 			for i, claimant := range claimants {

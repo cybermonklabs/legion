@@ -15,8 +15,7 @@ var _ = declareSettingGroup(settingGroup{
 				" Dispatch refuses a malformed list and gives the position of the rejected URL."},
 		{Name: "ENVOY_ALLOW_REMOTE_NATS", Required: "no",
 			Description: "Set to `1` to let Dispatch reach a NATS server that is not on this machine; without it Dispatch refuses one." +
-				" Dispatch reconciles the `ENVOY_NOTIFICATIONS` stream on its first connection. If this setting " +
-				"disallows a URL, the refusal gives that URL's position in the list: `NATS server URL <n> of <m> names another machine`."},
+				" If this setting disallows a URL, the refusal gives that URL's position in the list: `NATS server URL <n> of <m> names another machine`."},
 		{Name: "NATS_NKEY_SEED", File: true, Required: "no",
 			Description: "Nkey seed of the NATS user Dispatch connects as; unset, it connects with no credential. A set but unusable seed refuses startup." +
 				" The seed file takes precedence. Dispatch trims its contents. If NATS does not answer at startup or " +

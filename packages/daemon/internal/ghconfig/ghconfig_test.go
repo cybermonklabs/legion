@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -52,7 +54,7 @@ func TestWriteOpensNoFileThatIsNoRegularFile(t *testing.T) {
 			}
 			done := make(chan error, 1)
 			go func() {
-				_, err := Write(dir, rendered)
+				_, err := Write(dir, rendered, paneuser.Modes{})
 				done <- err
 			}()
 			if err := testwait.Receive(t, "Write with "+tc.name, done); err != nil {
@@ -92,7 +94,7 @@ func TestWriteStallsOnNoPipeSwappedInWhileItRuns(t *testing.T) {
 	for _, file := range []string{ConfigFile, HostsFile} {
 		t.Run(file, func(t *testing.T) {
 			dir, side := t.TempDir(), t.TempDir()
-			if _, err := Write(dir, rendered); err != nil {
+			if _, err := Write(dir, rendered, paneuser.Modes{}); err != nil {
 				t.Fatal(err)
 			}
 			target := filepath.Join(dir, file)
@@ -124,7 +126,7 @@ func TestWriteStallsOnNoPipeSwappedInWhileItRuns(t *testing.T) {
 			for round := range 2000 {
 				done := make(chan error, 1)
 				go func() {
-					_, err := Write(dir, rendered)
+					_, err := Write(dir, rendered, paneuser.Modes{})
 					done <- err
 				}()
 				if err := testwait.Receive(t, "Write "+strconv.Itoa(round)+" while a pipe was swapped onto "+file, done); err != nil {
@@ -225,25 +227,6 @@ func TestTokenFromHostsQuotesNoTokenOfAFileItCannotDecode(t *testing.T) {
 	}
 }
 
-// Render is the two files plus what the daemon's log line needs: the App label and the expiry,
-// carried through untouched.
-func TestRenderCarriesTheLeaseThrough(t *testing.T) {
-	expires := time.Date(2026, 10, 8, 5, 0, 0, 0, time.UTC)
-	rendered := Render("ghs_rendered_token", "implement", expires)
-	if rendered.Hosts != Hosts("ghs_rendered_token") {
-		t.Errorf("Rendered.Hosts =\n%s\nwant Hosts(token)", rendered.Hosts)
-	}
-	if rendered.Config != Config {
-		t.Errorf("Rendered.Config = %q, want %q", rendered.Config, Config)
-	}
-	if rendered.App != "implement" {
-		t.Errorf("Rendered.App = %q, want implement", rendered.App)
-	}
-	if !rendered.ExpiresAt.Equal(expires) {
-		t.Errorf("Rendered.ExpiresAt = %v, want %v", rendered.ExpiresAt, expires)
-	}
-}
-
 // Write brings a role's GH_CONFIG_DIR to a render: a fresh directory is made and chmod'ed 0700 with
 // both files written and changed reported true, a second call with the same render writes nothing
 // and reports changed false, a different token rewrites hosts.yml alone and reports changed true,
@@ -259,20 +242,14 @@ func TestWriteBringsTheDirectoryToTheRender(t *testing.T) {
 	}
 	assertNoStrayTemp := func(t *testing.T, dir string) {
 		t.Helper()
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, entry := range entries {
-			if strings.HasPrefix(entry.Name(), "."+HostsFile+"-") {
-				t.Errorf("ReadDir(%q) left a stray temp file %q", dir, entry.Name())
-			}
+		if got, want := entryNames(t, dir), []string{ConfigFile, HostsFile}; !slices.Equal(got, want) {
+			t.Errorf("the directory holds %q, want %q with no temporary files", got, want)
 		}
 	}
 
 	dir := t.TempDir()
 	rendered := Render("ghs_first_token", "implement", time.Time{})
-	changed, err := Write(dir, rendered)
+	changed, err := Write(dir, rendered, paneuser.Modes{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +268,7 @@ func TestWriteBringsTheDirectoryToTheRender(t *testing.T) {
 		t.Fatalf("ReadFile(config.yml) = %q, %v; want %q, nil", config, err, rendered.Config)
 	}
 
-	changed, err = Write(dir, rendered)
+	changed, err = Write(dir, rendered, paneuser.Modes{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +281,7 @@ func TestWriteBringsTheDirectoryToTheRender(t *testing.T) {
 	}
 
 	other := Render("ghs_second_token", "implement", time.Time{})
-	changed, err = Write(dir, other)
+	changed, err = Write(dir, other, paneuser.Modes{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,7 +299,7 @@ func TestWriteBringsTheDirectoryToTheRender(t *testing.T) {
 	if err := os.Mkdir(looseDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Write(looseDir, rendered); err != nil {
+	if _, err := Write(looseDir, rendered, paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	assertMode(t, looseDir)

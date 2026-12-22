@@ -1,5 +1,5 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { chmodSync, statSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -28,6 +28,18 @@ describe("readSecretFile", () => {
     const file = path.join(dir, "token");
     writeFileSync(file, "  the-token\n");
     expect(await readSecretFile("DISPATCH_TOKEN_FILE", file)).toBe("the-token");
+  });
+
+  // Under a pane user the Legion daemon writes each pane secret 0640, owned by itself and
+  // readable by the group the pane user is in, so the pane reads a file it does not own. The
+  // reader holds a secret file to no mode, and this pins that.
+  test("reads a group-readable file", async () => {
+    const dir = makeDirectory();
+    const file = path.join(dir, "token");
+    writeFileSync(file, "  the-token\n");
+    chmodSync(file, 0o640);
+    expect(await readSecretFile("LEGION_BOOT_TOKEN_FILE", file)).toBe("the-token");
+    expect(statSync(file).mode & 0o777).toBe(0o640);
   });
 
   test("throws naming the variable, never the path, for an unreadable or empty file", async () => {

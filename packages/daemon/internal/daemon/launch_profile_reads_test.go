@@ -12,12 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck"
 )
 
-// replayLaunches holds treelock.ProjectRead's guard over its read of every unapplied launch of the
-// project. record's read fence test (TestEveryProjectReadOfTreeStateRefusesUnderATreeScope), which
-// requires every function that holds the guard to show the trace the read it guards, cannot call
-// it, since this package imports record. Called here on a store a sqlcheck.Tracer sees, it sends
-// that read: the trace sees a read of tree state across the project sent through replayLaunches.
-// A replay that reads nothing, or reads only by a key, fails.
+// Boot replay calls the store's guarded reader for the project's unapplied launches. The trace
+// checks this call path in addition to the record package's test of the reader's guard.
 func TestReplayLaunchesSendsItsReadOfTheProjectsLaunches(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

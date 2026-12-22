@@ -28,7 +28,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/repocache/fakegcs"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -724,7 +724,7 @@ func openRig(t *testing.T, mode bucketMode) *bucketRig {
 }
 
 // startDouble makes a double over a directory of the test's, serves it on a loopback address of
-// its own (testnats.ListenLoopback, the module's listener for a fake a client dials), and stops it
+// its own (testport.ListenLoopback, the module's listener for a fake a client dials), and stops it
 // when the test ends.
 func startDouble(t *testing.T, opts fakegcs.Options) (*fakegcs.Server, *fakegcs.Running) {
 	t.Helper()
@@ -733,7 +733,7 @@ func startDouble(t *testing.T, opts fakegcs.Options) (*fakegcs.Server, *fakegcs.
 	if err != nil {
 		t.Fatal(err)
 	}
-	listener, err := testnats.ListenLoopback()
+	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the double: %v", err)
 	}

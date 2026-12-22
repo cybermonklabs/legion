@@ -10,6 +10,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/treelock",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/fault",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
@@ -19,8 +20,12 @@ go_test(
     name = "treelock_test",
     srcs = [
         "fallback_test.go",
+        "lock_order_test.go",
         "treelock_test.go",
     ],
+    # Its tests take the barrier and the tree keys in a database of their own, on the PostgreSQL
+    # server this target starts.
+    services = ["postgres"],
     deps = [
         ":treelock",
         "//packages/daemon/internal/platform/pg",

@@ -170,17 +170,13 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 // Absent → (nil, false): no precondition. JSON null → (nil, true): the precondition is that the
 // value is unset. A string → it. Anything else → 400 INVALID_ANSWER.
 func parseAnswerPrecondition(field string, raw json.RawMessage) (value *string, provided bool, err error) {
-	if len(raw) == 0 {
-		return nil, false, nil
-	}
-	if strings.TrimSpace(string(raw)) == "null" {
-		return nil, true, nil
-	}
-	var text string
-	if err := json.Unmarshal(raw, &text); err != nil {
-		return nil, true, errorf(apicode.InvalidAnswer, "%s must be an RFC3339 timestamp or null", field)
-	}
-	return &text, true, nil
+	return decodeTriState(raw, nil, func(raw json.RawMessage) (*string, error) {
+		var text string
+		if err := json.Unmarshal(raw, &text); err != nil {
+			return nil, errorf(apicode.InvalidAnswer, "%s must be an RFC3339 timestamp or null", field)
+		}
+		return &text, nil
+	})
 }
 
 // parseReplacesAnswer reads expected_answer_at, the `at` of the current answer a change replaces:
@@ -238,6 +234,13 @@ func (s *server) answerAsk(w http.ResponseWriter, r *http.Request) {
 // in their own shape, the /api/v2 route reading its own on the write's transaction (readBack). It
 // writes a refusal itself and answers false.
 func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor model.Actor, input answerAskInput, readBack askReadBack) (model.Ask, bool) {
+	// An agent in the person's own pod acts for them, and an answer or an approval is the person's
+	// own decision, so it is refused here on both routes that answer (refusePersonPodDecision), as
+	// recordDecline refuses a decline and recordResolution the close of another session's approval
+	// request. Everything else such a token writes stands.
+	if refusePersonPodDecision(w, r, "an answer") {
+		return model.Ask{}, false
+	}
 	// The acting session the body names, where the caller's credential proved none: both routes
 	// decode an actor, and a personal token names its session nowhere else.
 	actor, ok := actSessionFromBody(w, r, actor, input.Actor)
@@ -460,8 +463,8 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 			"reason may not begin with "+strconv.Quote(docs.SettlementRetractionReason)+", which marks a retraction the document's settlement wrote")
 		return model.Ask{}, false
 	}
-	// Read before closeAsk opens its transaction (specWriterOf), for the checks in Apply.
-	writer := s.specWriterOf(r, actor)
+	// Read before closeAsk opens its transaction, for the approval request's check in Apply.
+	person, pod := s.callerHoldsScope(r, model.ScopePerson), personPodRequest(r)
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
 		EventType: "ask.resolved",
 		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
@@ -472,14 +475,18 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 			// closed request answers its state's refusal first, and the rolled-back transaction
 			// writes nothing. Unlike a reword, a permitted close is recorded as the actor that made
 			// it, a person's credential naming a session as that session.
-			if ask.Kind == "approval" && actor.Kind == "session" && !writer.person && !ask.Author.SameAs(actor) {
+			//
+			// The person scope lets the person close it; a person's pod's token holds that scope
+			// but is an agent acting for the person, so it may close only an approval request its
+			// own session asked for, and closing another session's is the person's decision,
+			// refused as recordAnswer refuses the pod an approval.
+			if ask.Kind == "approval" && pod && !ask.Author.SameAs(actor) {
+				return model.Ask{}, errorf(apicode.PersonPodToken,
+					"this request's credential is a person's pod's token, which acts for its person but is not that person, and closing another session's approval request is the person's own decision: nothing was recorded")
+			}
+			if ask.Kind == "approval" && actor.Kind == "session" && !person && !ask.Author.SameAs(actor) {
 				return model.Ask{}, errorf(apicode.NotAuthor,
 					"only the session that asked for an approval request, or a credential holding the person scope, may resolve or retract it")
-			}
-			// The check of who writes an issue's spec or Verification document, on the block's
-			// document and each copy of the ask, before the first document call.
-			if err := s.refuseSpecWriterOfAsk(ctx, tx, writer, ask); err != nil {
-				return model.Ask{}, err
 			}
 			if err := s.writeClosedBlockState(ctx, ask, actor); err != nil {
 				return model.Ask{}, err
@@ -556,6 +563,12 @@ func (s *server) declineAsk(w http.ResponseWriter, r *http.Request) {
 // the /api/v2 route reading its own on the write's transaction (readBack). It writes a refusal
 // itself and answers false.
 func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor model.Actor, input declineAskInput, readBack askReadBack) (model.Ask, bool) {
+	// A decline is the person's own word that they will not answer, as an answer is their own
+	// decision, so an agent in the person's pod is refused it on both routes that decline, as
+	// recordAnswer refuses it an answer (refusePersonPodDecision).
+	if refusePersonPodDecision(w, r, "a decline") {
+		return model.Ask{}, false
+	}
 	// The acting session the body names, where the caller's credential proved none, as the
 	// answer route reads it: a personal token names its session nowhere else.
 	actor, ok := actSessionFromBody(w, r, actor, input.Actor)
@@ -722,8 +735,12 @@ const askOwnerForTransitionQuery = `
 		` + askOwnerByID
 
 // loadAskOwnerForTransition refuses a missing identity before the owner's closed-state check.
-// readTransitionAsk resolves the canonical event id after the caller locks the owner.
+// readTransitionAsk resolves the canonical event id after the caller locks the owner. An ask its
+// request's caller does not read (hidesID) answers pgx.ErrNoRows, as an id no ask has.
 func (s *server) loadAskOwnerForTransition(ctx context.Context, tx pgx.Tx, askID string) (owner, error) {
+	if hidesID(ctx, askID) {
+		return owner{}, pgx.ErrNoRows
+	}
 	var issueKey, artifactID, missingIdentityOf *string
 	if err := tx.QueryRow(ctx, askOwnerForTransitionQuery, askID).Scan(&issueKey, &artifactID, &missingIdentityOf); err != nil {
 		return owner{}, err
@@ -738,6 +755,16 @@ func (s *server) loadAskOwnerForTransition(ctx context.Context, tx pgx.Tx, askID
 // caller's transaction, leaving in held what it states on the ask's node; it appends no event. It
 // answers the ask's scope at the write beside it, which the transition's event names. Every read
 // the transition plans from after the lock goes out in one batch (readTransitionAsk).
+//
+// An ask of a document an earlier build marked deleted is refused 410 ARTIFACT_DELETED
+// (askDocument.deletedError) before its state is read: an answer, a change of an answer, a decline
+// and a resolve alike, so the ask and the document stay as they were. An answered ask of a deleted
+// document stays answered, and a change of that answer would write its block into the deleted
+// document (recordAnswer's WriteBlock: docs.SettleCopiesOf, docs.KeepAskBlockInStep), as a resolve
+// or a decline would (writeClosedBlockState); an ask that build's delete withdrew is refused for
+// the delete rather than for being resolved. The document's row is read with the ask in tx
+// (readTransitionAsk), under the owner's lock (a block ask's owner is its block document's), and
+// no route of this build writes or clears the mark, so the mark read is the mark as it stands.
 func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, transition askTransition, held *graphstore.Uncaused) (model.Ask, string, error) {
 	own, err := s.loadAskOwnerForTransition(ctx, tx, id)
 	if err != nil {
@@ -746,8 +773,11 @@ func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Le
 	if err := s.requireOpenOwner(ctx, tx, own); err != nil {
 		return model.Ask{}, "", err
 	}
-	ask, scope, err := readTransitionAsk(ctx, tx, ledger, id)
+	ask, document, scope, err := readTransitionAsk(ctx, tx, ledger, id)
 	if err != nil {
+		return model.Ask{}, "", err
+	}
+	if err := document.deletedError(); err != nil {
 		return model.Ask{}, "", err
 	}
 	switch ask.State {
@@ -775,9 +805,10 @@ func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Le
 
 // readTransitionAsk is transitionAskTx's read phase once it holds the ask's owner lock, sent in tx
 // as one batch, one round trip, since each read needs only the ask's id and none needs another's
-// answer: the ask's row and scope as readAskForTransition reads them, with the transaction's now()
-// and the issue, project and name of the document that holds the ask's block beside them; the ask's
-// opened event (events.QueueOpenedEventIDs); and the reads the ledger's plans of the ask make
+// answer: the ask's row, its scope and the document a write of it would write (askDocument) as
+// readAskForTransition reads them, with the transaction's now() and the issue, project and name of
+// the document that holds the ask's block beside them; the ask's opened event
+// (events.QueueOpenedEventIDs); and the reads the ledger's plans of the ask make
 // (docs.Ledger.QueueAskReads), what its row and node hold of its answer state and its part index.
 // The ledger is given that now() (docs.Ledger.SeedNow), the time an answer records, so no later
 // read of it costs a statement, and that document's row (docs.Ledger.RegisterArtifactOwner), which
@@ -785,42 +816,42 @@ func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Le
 // an answer or a resolution of a block ask writes its block, and settles the copies of it its
 // document's owner holds.
 //
-// The batch goes out after requireOpenOwner's has returned, never in it: beside an earlier build
-// in the fleet, store.LockOwnerAndRead drops the answer of the read it guards and runs that read
-// again behind the owner's row, so a read in that batch could run before the row is locked. Its
-// results are read in order up to the first statement that fails, whose error is the one answered
-// rather than the aborted transaction's that every statement after it reports; an ask whose row
-// is gone answers pgx.ErrNoRows, as readAskForTransition does.
+// The batch goes out after requireOpenOwner's has returned, so every read runs under the
+// owner's lock. Its results are read in order up to the first statement that
+// fails, whose error is the one answered rather than the aborted transaction's that every
+// statement after it reports; an ask whose row is gone answers pgx.ErrNoRows, as
+// readAskForTransition does.
 //
 // The opened event and the ledger's reads take the id as the ask's row and its events spell it,
 // which readAskForTransition reads from the row: here they go out beside the row, so they take id
 // as uuid.Parse spells it, and every caller's id is one it parses (the routes canonicalize the
 // path's id, canonicalizeUUIDPath, and the review route passes a row's).
-func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string) (model.Ask, string, error) {
+func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string) (model.Ask, *askDocument, string, error) {
 	canonical := id
 	if parsed, err := uuid.Parse(id); err == nil {
 		canonical = parsed.String()
 	}
 	var ask model.Ask
 	var scope, blockIssue, blockName *string
+	var block, approval askDocument
 	var blockProject string
 	var now time.Time
 	opened := make(map[string]int64, 1)
 	b := &pgx.Batch{}
 	b.Queue(askForTransitionSelect+`, now(), ba.issue_key, coalesce(ba.project_key, ''), ba.name`+askForTransitionFrom, id).QueryRow(func(row pgx.Row) error {
 		var err error
-		ask, err = scanAskRow(row, &scope, &now, &blockIssue, &blockProject, &blockName)
+		ask, err = scanAskRow(row, append(askDocumentTargets(&block, &approval), &scope, &now, &blockIssue, &blockProject, &blockName)...)
 		return err
 	})
 	events.QueueOpenedEventIDs(ctx, b, []string{canonical}, opened)
 	if err := ledger.QueueAskReads(b, canonical); err != nil {
-		return model.Ask{}, "", err
+		return model.Ask{}, nil, "", err
 	}
 	if err := tx.SendBatch(ctx, b).Close(); err != nil {
-		return model.Ask{}, "", err
+		return model.Ask{}, nil, "", err
 	}
 	if err := applyOpenedEventIDs([]*model.Ask{&ask}, opened); err != nil {
-		return model.Ask{}, "", err
+		return model.Ask{}, nil, "", err
 	}
 	ledger.SeedNow(now)
 	if ask.BlockArtifact != nil && blockName != nil {
@@ -829,7 +860,7 @@ func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id s
 			Primary: ask.BlockArtifact.Primary,
 		})
 	}
-	return ask, deref(scope), nil
+	return ask, documentOfAsk(ask, &block, &approval), deref(scope), nil
 }
 
 func selectedOptions(options []model.AskOption, selected []string) bool {

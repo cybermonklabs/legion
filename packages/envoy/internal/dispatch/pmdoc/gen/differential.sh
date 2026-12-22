@@ -20,8 +20,7 @@
 # the display read is for. The read-only engine reads what DisplayLatest must read
 # (engine-readonly.jsonl), and the editing engine what DisplayVersion must.
 #
-# With the no-base fact CI_COMPARISON_KIND=none
-# (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against) the script archives and builds
+# With the no-base fact CI_COMPARISON_KIND=none the script archives and builds
 # no base revision and dumps the head alone; the comparison (PMDOC_DIFF_NO_BASE=1) runs the gates
 # that read the head alone, the head's panics, the engine readings Go's schema refuses and the two
 # cross-reader gates, and names each base-against-head gate as having no base, judging nothing
@@ -33,7 +32,6 @@ set -euo pipefail
 
 gen=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 pmdoc=$(dirname "$gen")
-repo=$(git -C "$gen" rev-parse --show-toplevel)
 base="" base_given=0 head="" out="" rendering_reported=0 no_base=0
 corpora=()
 while [ $# -gt 0 ]; do
@@ -58,6 +56,7 @@ if [ -n "${CI_COMPARISON_KIND+set}" ]; then
   no_base=1
 fi
 [ -n "$base" ] || [ "$no_base" = 1 ] || { echo "differential.sh: --base <rev> is required" >&2; exit 2; }
+repo=$(git -C "$gen" rev-parse --show-toplevel)
 sides=(base head)
 if [ "$no_base" = 1 ]; then
   sides=(head)

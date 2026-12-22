@@ -29,6 +29,7 @@ type scope struct {
 // function, by the name it goes by, with the columns it is known to hold (known: every one).
 type relation struct {
 	name    string
+	table   string
 	columns map[string]bool
 	known   bool
 	// tree is whether it is a table of tree state, which the level reads project-wide unless the
@@ -283,7 +284,7 @@ func (lv *level) table(table map[string]any) *relation {
 	if query, ok := lv.sc.ctes[relname]; ok && table["schemaname"] == nil {
 		return queryRelation(name, columns, known, query)
 	}
-	r := &relation{name: name, columns: map[string]bool{}, known: known, tree: lv.sc.s.tables[relname]}
+	r := &relation{name: name, table: relname, columns: map[string]bool{}, known: known, tree: lv.sc.s.tables[relname]}
 	for _, column := range columns {
 		r.columns[column] = true
 	}

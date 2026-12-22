@@ -3,11 +3,10 @@ import type { Frame, Page, Request } from "@playwright/test";
 
 import { isLiveSocket, loadsDocument, watchApiRequests, watchTraffic } from "../traffic";
 
-// Like e2e/__tests__/sends.test.ts, this file drives a helper of the suite through a stand-in for
-// the part of a page the helper touches, so it starts no browser. Every row that drives a watcher
-// reads `quietFor(0)`, which asks only whether a request is still in flight, so no row waits on
-// the clock. Each such row reads every watcher before it asserts, so a failure names each watcher
-// that failed it.
+// This file drives a helper of the suite through a stand-in for the part of a page the helper
+// touches, so it starts no browser. Every row that drives a watcher reads `quietFor(0)`, which
+// asks only whether a request is still in flight, so no row waits on the clock. Each such row
+// reads every watcher before it asserts, so a failure names each watcher that failed it.
 
 /** The frame a stand-in page loads its documents into, which the watchers compare a request's
  *  frame with. As a page's frame does, it answers `url()` with the URL it last committed: a row
@@ -116,6 +115,44 @@ test("a request that a navigation leaves with no answer does not keep the page f
     return { loaded: traffic.quietFor(0), loading, watcher };
   });
   expect(quiet).toEqual(watchers.map(([watcher]) => ({ loaded: true, loading: false, watcher })));
+});
+
+// Playwright throws for `request.frame()` of a navigation request whose frame does not exist yet,
+// and of a service worker's request, so a watcher reads a request's frame through `frameOf` and
+// counts such a request until its own end. Neither it, nor a navigation of a frame inside the
+// page, nor a request that is no navigation, ends the count of a read still in flight.
+test("a sub-frame's navigation, a frame not yet created and a request that is no navigation drop nothing", () => {
+  const quiet = watchers.map(([watcher, watch]) => {
+    const { emit, page } = eventPage();
+    const traffic = watch(page);
+    const pending = request("http://127.0.0.1/api/v1/issues/LAY-3");
+    emit("request", pending);
+    // The frame inside the page that the embedded document loads into, which commits it.
+    const subFrame = { url: () => "http://127.0.0.1/embedded" };
+    const embedded = {
+      ...request("http://127.0.0.1/embedded", true),
+      frame: () => subFrame,
+    } as unknown as Request;
+    const unborn = request("http://127.0.0.1/new-frame", true);
+    for (const other of [
+      embedded,
+      {
+        ...unborn,
+        frame: () => {
+          throw new Error("Frame for this navigation request is not available");
+        },
+      } as unknown as Request,
+      request("http://127.0.0.1/assets/index.js"),
+    ]) {
+      emit("request", other);
+      if (other === embedded) emit("framenavigated", subFrame as unknown as Frame);
+      emit("requestfinished", other);
+    }
+    const kept = traffic.quietFor(0);
+    emit("requestfinished", pending);
+    return { ended: traffic.quietFor(0), kept, watcher };
+  });
+  expect(quiet).toEqual(watchers.map(([watcher]) => ({ ended: true, kept: false, watcher })));
 });
 
 // `e2e/refetch-budget.e2e.ts` keeps a watcher of its own, which this file does not drive, and

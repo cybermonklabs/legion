@@ -24,6 +24,7 @@ import (
 // The check c-one-charge-policy of dispatch://INFRA-3136's verification.md asks for a test that
 // "reads the package's own source and fails when a charge site decides for itself".
 func TestAFailureSiteRelaunchesOnlyThroughTheChargeFunctions(t *testing.T) {
+	t.Parallel()
 	src := checkOutcomeSources(t)[supervisePath]
 	for fn, decl := range src.funcs() {
 		if decl.Body == nil || slices.Contains(chargeFunctions, fn.Name()) {

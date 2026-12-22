@@ -68,7 +68,7 @@ func gitTrailers(env map[string]string) []gitTrailer {
 	return lines
 }
 
-// agentSession selects the same session for commit attribution, request counts and budgets.
+// agentSession selects the same session for commit attribution and request counts.
 func agentSession(env map[string]string) string {
 	host := env["DISPATCH_HOST"]
 	if host == "" && env["CLAUDE_CODE_CHILD_SESSION"] == "1" {

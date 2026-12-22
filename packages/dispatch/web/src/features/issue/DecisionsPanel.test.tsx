@@ -1386,6 +1386,226 @@ test("a block of an answer with no reading cites its own markdown, not the decis
   }
 });
 
+// An ask's answer is a whole stored text, which the server reads past the one byte order mark it
+// starts with, so the key right after the mark starts the text and is cited. An agent's decision
+// is its block's own content, cut from inside its document, where a U+FEFF it starts with is its
+// first character and the key against it cites nothing (`blockTextIsAPiece`). Both are drawn from
+// one reading, whose text is the key and its words, so what links is what each text cites.
+test("an ask's answer that opens with a byte order mark links the key after it, and an agent's decision that does links nothing", async () => {
+  const reading = displayTree("CORE-1 confirmed");
+  const answered = answeredView({
+    answer: "\ufeffCORE-1 confirmed",
+    answer_tree: reading,
+    selected: [],
+  });
+  const read = spyOn(api, "getIssueDecisions").mockResolvedValue({
+    ...answered,
+    entries: [
+      ...(answered.entries ?? []),
+      entry({
+        block: "only",
+        text: "\ufeffCORE-1 confirmed",
+        text_tree: reading,
+        waiting_review: true,
+      }),
+    ],
+  });
+  // The cache says CORE-1 exists, so a bare `CORE-1` a text cites links. The row names what a
+  // text links, never what a title says, so the summary's own read stays out and reaches no
+  // network when the cached answer goes stale.
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["issue-summary", "CORE-1"], {
+    documents: [],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Cut the release",
+  });
+  const summary = spyOn(api, "getIssueSummary").mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+  try {
+    renderPanel(queryClient);
+    const mine = await screen.findByRole("region", { name: "Your decisions" });
+    await waitFor(() =>
+      expect(
+        [...mine.querySelectorAll("[data-decision-text] [data-dispatch-ref]")].map((reference) =>
+          reference.getAttribute("data-dispatch-ref")
+        )
+      ).toEqual(["dispatch://CORE-1"])
+    );
+    const waiting = list("Waiting for your review");
+    await waitFor(() =>
+      expect(waiting.querySelector("[data-decision-text]")?.textContent).toContain("confirmed")
+    );
+    expect(waiting.querySelector("[data-decision-text] [data-dispatch-ref]")).toBeNull();
+  } finally {
+    summary.mockRestore();
+    read.mockRestore();
+  }
+});
+
+/** Draws `view` with CORE-1 known to the cache, so a bare `CORE-1` a text cites links, and
+ *  answers the references the region named `region` links once the block that opens with
+ *  `CORE-1 ships Friday.` has linked its key: every block reads the one cached summary, so by
+ *  then each has linked what it cites. The row names what a text links, never what a title says,
+ *  so the summary's own read stays out and reaches no network when the cached answer goes stale. */
+async function linksOnceFridayLinks(view: IssueDecisions, region: string): Promise<string[]> {
+  const read = spyOn(api, "getIssueDecisions").mockResolvedValue(view);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(["issue-summary", "CORE-1"], {
+    documents: [],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Cut the release",
+  });
+  const summary = spyOn(api, "getIssueSummary").mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+  try {
+    renderPanel(queryClient);
+    const drawn = await screen.findByRole("region", { name: region });
+    await waitFor(() =>
+      expect(
+        within(drawn)
+          .getByText(/ships Friday/)
+          .querySelector("[data-dispatch-ref]")
+          ?.getAttribute("data-dispatch-ref")
+      ).toBe("dispatch://CORE-1")
+    );
+    return [...drawn.querySelectorAll("[data-dispatch-ref]")].map(
+      (reference) => reference.getAttribute("data-dispatch-ref") ?? ""
+    );
+  } finally {
+    summary.mockRestore();
+    read.mockRestore();
+  }
+}
+
+// An agent's decision is its block's own content, cut from inside its document, where a U+FEFF it
+// starts with is its first character and the key against it cites nothing (`blockTextIsAPiece`).
+// With no reading the tab splits the markdown itself and trims each block as Go trims it, so the
+// mark stays and the key after it links nothing there either. The block after it starts with the
+// key, which it cites, so the decision links that one key.
+test("an agent's decision with no reading whose content opens with a U+FEFF links no key against it", async () => {
+  expect(
+    await linksOnceFridayLinks(
+      waitingView({ text: "\ufeffCORE-1 confirmed\n\nCORE-1 ships Friday.", text_tree: undefined }),
+      "Waiting for your review"
+    )
+  ).toEqual(["dispatch://CORE-1"]);
+});
+
+// An ask's answer is a whole stored text, which the server reads past the one byte order mark it
+// starts with: a second mark is a character of the text, and the key against it cites nothing.
+// With no reading the tab drops the answer's one mark before it splits it, so its first block is
+// a piece that opens with the second mark, read as a piece, and it links no key there either. The
+// block after it starts with the key, which it cites, so the answer links that one key.
+test("an ask's answer with no reading that opens with two byte order marks links no key after them", async () => {
+  expect(
+    await linksOnceFridayLinks(
+      answeredView({
+        answer: "\ufeff\ufeffCORE-1 confirmed\n\nCORE-1 ships Friday.",
+        selected: [],
+      }),
+      "Your decisions"
+    )
+  ).toEqual(["dispatch://CORE-1"]);
+});
+
+// An ask's answer is a whole stored text, which the server reads past the one byte order mark it
+// starts with, so the `#` right after the mark opens a heading, which the tab leaves out of the
+// body as it leaves out a heading of a reading. With no reading the tab drops that mark before it
+// splits the answer, so its first block is that heading and the body is the block after it.
+test("an ask's answer with no reading that opens with a byte order mark and a heading leaves the heading out", async () => {
+  const read = spyOn(api, "getIssueDecisions").mockResolvedValue(
+    answeredView({ answer: "\ufeff# Why\n\nBody", selected: [] })
+  );
+  try {
+    renderPanel();
+    const mine = await screen.findByRole("region", { name: "Your decisions" });
+    await waitFor(() => expect(within(mine).getByText("Body")).toBeDefined());
+    expect(mine.querySelector("[data-decision-text]")?.textContent).toBe("Body");
+  } finally {
+    read.mockRestore();
+  }
+});
+
+// The U+FEFF that opens the block after an answer's heading is no byte order mark: the server
+// reads the answer past the one mark a whole text starts with, and this one is a character of the
+// text, at its byte 8, so the key right after it cites nothing. With no reading every block the
+// tab splits the answer into is a piece of it, the first one it draws among them, so that block
+// reads its key as the server does. The block after it starts with the key, which it cites, so
+// the answer links that one key.
+test("an ask's answer with no reading whose body opens with a U+FEFF after its heading links no key against it", async () => {
+  expect(
+    await linksOnceFridayLinks(
+      answeredView({
+        answer: "## Why\n\n\ufeffCORE-1 ships\n\nCORE-1 ships Friday.",
+        selected: [],
+      }),
+      "Your decisions"
+    )
+  ).toEqual(["dispatch://CORE-1"]);
+});
+
+// A block of a decision's own content that opens with a U+FEFF is a piece of its document, where
+// the character is content, so the server reads `\ufeff# Why` as a paragraph and no heading. With
+// no reading the tab parses the block to draw it, and the parse reads a whole text and would drop
+// the character as a byte order mark and draw a heading, so the block is spelled as the piece it
+// is (`pieceMarkdown`) and drawn as the server reads it.
+test("a decision with no reading whose block opens with a U+FEFF before a `#` draws that block as a paragraph", async () => {
+  const read = spyOn(api, "getIssueDecisions").mockResolvedValue(
+    waitingView({
+      text: ":::decision{#only}\nKeep a log\n\n\ufeff# Why\n:::\n",
+      text_tree: undefined,
+    })
+  );
+  try {
+    renderPanel();
+    const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
+    await waitFor(() =>
+      expect(waiting.querySelector("[data-decision-text]")?.textContent).toContain("Why")
+    );
+    const body = waiting.querySelector("[data-decision-text]");
+    expect(body?.querySelector("h1, h2, h3, h4, h5, h6")).toBeNull();
+    expect(
+      [...(body?.querySelectorAll("p") ?? [])].map((paragraph) => paragraph.textContent)
+    ).toEqual(["\ufeff# Why"]);
+  } finally {
+    read.mockRestore();
+  }
+});
+
+// A blank line, as the server's Markdown parser reads one, holds only spaces and tabs, so a line
+// of only U+FEFF between two lines is a line of one paragraph, which the server reads whole. With
+// no reading the tab splits the markdown at those blank lines alone (`BLANK_LINE`), never at
+// JavaScript's `\s`, which holds U+FEFF: split there, the decision's first line would stand as a
+// block of its own, be left out as the decision's name, and lose the paragraph's other lines.
+test("a decision with no reading whose paragraph holds a line of only U+FEFF keeps that paragraph one block", async () => {
+  const read = spyOn(api, "getIssueDecisions").mockResolvedValue(
+    waitingView({
+      text: ":::decision{#only}\nKeep a log\n\ufeff\nA log is enough.\n:::\n",
+      text_tree: undefined,
+    })
+  );
+  try {
+    renderPanel();
+    const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
+    expect(within(waiting).getByRole("heading", { level: 3 }).textContent).toBe("Keep a log");
+    await waitFor(() => expect(within(waiting).getByText(/A log is enough\./)).toBeDefined());
+    // The body draws the one paragraph, its soft breaks as spaces, the mark among its words.
+    expect(
+      [...waiting.querySelectorAll("[data-decision-text] p")].map(
+        (paragraph) => paragraph.textContent
+      )
+    ).toEqual(["Keep a log \ufeff A log is enough."]);
+  } finally {
+    read.mockRestore();
+  }
+});
+
 /** The reading of `text` with a mark no schema of this build carries over each of its blocks,
  *  which `engine.draw` refuses as it refuses any tree its schema does not fit
  *  (`markdown-serializer.ts`): a pod of a later build reads a text under its own schema, and a

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -115,9 +116,8 @@ func (a routeAnswer) refused(t *testing.T, what string, status int, code string)
 
 // sendHeld posts body to the daemon's path, as a plugin does, from a goroutine of its own and
 // answers on the channel it returns once the daemon answers, so the test acts on Dispatch while
-// the route waits at a held call (callHold). The request ends with testwait.Context rather than
-// the harness client's ten seconds, since a held call outlasts those, and a stop of the Dispatch
-// process can happen inside it.
+// the route waits at a held call (callHold). The request ends with testwait.Context, and a stop
+// of the Dispatch process can happen inside it.
 func sendHeld(t *testing.T, d *daemon, path string, body any) <-chan routeAnswer {
 	t.Helper()
 	encoded, err := json.Marshal(body)
@@ -216,6 +216,18 @@ func (r *personHandoverRig) outboxCount(key string, kind record.OutboxKind) int 
 		r.t.Fatalf("count the %s rows of %s: %v", kind, key, err)
 	}
 	return count
+}
+
+// waitPendingBasisSeeds waits until no pending-basis seed of key remains in the outbox.
+func (r *personHandoverRig) waitPendingBasisSeeds(key, after string) {
+	r.t.Helper()
+	var seeds int
+	if !testwait.Holds(testwait.Remaining(r.t), testwait.Poll, func() bool {
+		seeds = r.outboxCount(key, record.OutboxKindPendingBasisSeed)
+		return seeds == 0
+	}) {
+		r.t.Fatalf("the outbox still holds %d pending-basis seeds of %s after %s", seeds, key, after)
+	}
 }
 
 // openOnBasisRow fails unless root's spec row stands open at root's own version rootVersion, on
@@ -657,20 +669,24 @@ func (h *callHold) statusWriteHook(ctx context.Context, route, issue string) {
 // statusWriteKey is the key callHold holds the status write of route on issue by.
 func statusWriteKey(route, issue string) string { return route + " " + issue }
 
-// outboxHold holds the outbox rows of one kind of an issue (overrides.holdOutbox) until the proof
-// releases them.
+// outboxHold defers selected kinds of an issue's outbox rows without keeping a lease.
+// release clears an issue's holds; releaseKind clears only one kind.
 type outboxHold struct {
-	mu   sync.Mutex
-	held map[string]record.OutboxKind
+	mu       sync.Mutex
+	held     map[string]map[record.OutboxKind]bool
+	released map[int64]bool
 }
 
 func (h *outboxHold) hold(issue string, kind record.OutboxKind) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.held == nil {
-		h.held = map[string]record.OutboxKind{}
+		h.held = map[string]map[record.OutboxKind]bool{}
 	}
-	h.held[issue] = kind
+	if h.held[issue] == nil {
+		h.held[issue] = map[record.OutboxKind]bool{}
+	}
+	h.held[issue][kind] = true
 }
 
 func (h *outboxHold) release(issue string) {
@@ -679,11 +695,26 @@ func (h *outboxHold) release(issue string) {
 	delete(h.held, issue)
 }
 
+func (h *outboxHold) releaseKind(issue string, kind record.OutboxKind) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.held[issue], kind)
+}
+
+// releaseRow lets one row run, while later rows of its kind remain held.
+func (h *outboxHold) releaseRow(id int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.released == nil {
+		h.released = map[int64]bool{}
+	}
+	h.released[id] = true
+}
+
 func (h *outboxHold) holds(row record.OutboxRow) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	kind, held := h.held[row.Issue]
-	return held && kind == row.Kind
+	return h.held[row.Issue][row.Kind] && !h.released[row.ID]
 }
 
 // consumerDrop drops the one fact the Dispatch consumer delivers that the proof armed it for
@@ -1047,9 +1078,9 @@ func onBasis(issue string, version int, served ...string) func(record.DesignGate
 // TestBasisGateRefusals and TestBasisGateOpenings (internal/api), where the view is judged at the
 // approved version and not at the live text.
 //
-// The drop seam (overrides.dropConsumedEvent) is used once: the person's approval of R's latest
-// version reaches the daemon as an event it drops, and the registration's own read carries that
-// approval, opening the step on it and recording no basis.
+// The drop seam (overrides.dropConsumedEvent) makes each registration's read the approval's only
+// carrier: the latest approval opens the step with no basis, and an older approval is kept by a
+// registration on a basis and by one with none. Each drop is counted after the event is consumed.
 func TestBasisGateRefusals(t *testing.T) {
 	t.Parallel()
 	drop := &consumerDrop{}
@@ -1219,15 +1250,45 @@ func TestBasisGateRefusals(t *testing.T) {
 	r.requestApproval(root.PrimaryArtifactID, "The beacon names its fallback now.")
 	cases.refused("a changes request on R's last version followed by a version with an open approval request", call(), http.StatusConflict,
 		"ROOT_CHANGES_REQUESTED", fmt.Sprintf("changes request on version %d by user:smoke", rv-1), "whatever its approval shows")
-	// The next registration must keep this approval, so let the daemon apply it before editing
-	// the document again. Otherwise registration can advance the gate past the pending event.
-	laterApproval := r.approve(root.PrimaryArtifactID)
-	r.applied(r.newestEvent(root.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == laterApproval.Version }))
+	// Drain the earlier registrations' seeds before approving, then drop and count the live
+	// event. Only the next registration's read can carry the approval of this older version.
+	approvedWithTheEventDropped := func() scratchReview {
+		r.dispatchRowsDone(root.Key)
+		before := drop.count()
+		drop.arm(func(fact intake.Fact) bool {
+			artifact, ok := fact.(intake.DispatchArtifact)
+			return ok && artifact.ArtifactID == root.PrimaryArtifactID && artifact.Kind == intake.DispatchArtifactApproved
+		})
+		approved := r.approve(root.PrimaryArtifactID)
+		r.applied(r.newestEvent(root.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == approved.Version }))
+		if dropped := drop.count(); dropped != before+1 {
+			t.Fatalf("the consumer dropped %d facts, want %d: the person's approval of %s's version %d", dropped, before+1, root.Key, approved.Version)
+		}
+		return approved
+	}
+	approvedWithTheEventDropped()
 	rv = r.editDocument(root.PrimaryArtifactID, insertParagraph("The old lamp is tested weekly."))
 	cases.opens("a changes request on one version followed by the person's approval of the next, with R one past it", call(), func(gate record.DesignGate) bool {
 		kept := gate.ApprovedByPerson()
 		return onBasis(parent.Key, pv, pinned("p2"))(gate) && kept != nil && kept.Version == rv-1
 	})
+	// The same approval, kept by a registration that names no basis: its read is the only
+	// carrier here too, since a late event below the step's latest changes no gate state.
+	approved := approvedWithTheEventDropped()
+	rv = r.editDocument(root.PrimaryArtifactID, insertParagraph("The beacon's lens is cleaned each spring."))
+	ownCall := plainCall(grant(), root, rv)
+	if status, failure := r.gateCall(ownCall); status != http.StatusOK {
+		t.Fatalf("the registration of %s with no basis = %d %+v, want 200", root.Key, status, failure)
+	}
+	gate := r.gates(root.Key)[record.DesignStepSpec]
+	kept := gate.ApprovedByPerson()
+	if gate.Basis != nil || record.GateOpen(gate) || kept == nil || kept.Version != approved.Version {
+		t.Fatalf("after a registration with no basis at version %d, the spec step of %s = %+v keeping %+v, want it closed with no basis, keeping the person's approval of version %d",
+			rv, root.Key, gate, kept, approved.Version)
+	}
+	t.Logf("a registration with no basis keeps the person's approval of version %d, whose event the consumer dropped", approved.Version)
+	// Restore the basis for the later cases.
+	cases.opens("the step back on P's approval after the registration with no basis", call(), onBasis(parent.Key, pv, pinned("p2")))
 
 	// The chain: R under P under G, where only G is approved and marks requirements.
 	grandparent := r.create(asSession, "Maritime safety initiative", map[string]any{"labels": []string{"legion"}, "spec": requirementsMarkdown("Safety", "g1", "g2")})
@@ -1279,11 +1340,34 @@ func TestBasisGateRefusals(t *testing.T) {
 	// The daemon's record of P in merging, written as mergeClosesTheIssue writes one, once the
 	// daemon has applied every event of P made so far: a close of P applied after the write
 	// (the "P set done" case's) leaves the tree and writes P's record at done (workflow's leave),
-	// so the case would read a P the daemon no longer records as accepted.
+	// so the case would read a P the daemon no longer records as accepted. P's tree is opened in
+	// the same transaction, as it stands open while the daemon merges P: an admission pass
+	// releases a root at a running status that no live tree holds (admit's releaseUnslotted).
 	r.quiet(parent.Key)
-	putOutboxIssue(t, r.pool, record.NewStore(), record.Issue{Key: parent.Key, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Tree: parent.Key, Project: r.cfg.Project, Title: parent.Key, Phase: phase.Merging, Generation: 1,
-		Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, Rank: "U"})
+	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(ctx, tx, record.NewStore(), record.Issue{Key: parent.Key, Repo: "acme/widgets", DefaultBranch: "main",
+			GitHubRepo: "acme/widgets", Tree: parent.Key, Project: r.cfg.Project, Title: parent.Key, Phase: phase.Merging, Generation: 1,
+			Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, Rank: "U"}, phase.Merging); err != nil {
+			return err
+		}
+		return openTreeTx(ctx, tx, r.cfg.Project, parent.Key)
+	}); err != nil {
+		t.Fatalf("write %s's record in merging and open its tree: %v", parent.Key, err)
+	}
+	written := time.Now()
+	// The daemon runs passes on its own wakes, so one can land between the write and the
+	// registration; the person's edit of P owes one, and the registration waits until a pass that
+	// began after the write has ended.
+	r.patch(parent.Key, asPerson, map[string]any{"title": parent.Key + " in merging"})
+	r.quiet(parent.Key)
+	testwait.Eventually(t, "an admission pass that began after P's record in merging was written", func() bool {
+		for _, line := range loggedLines(t, r.logs.String(), "admission: pass") {
+			if began, err := time.Parse(time.RFC3339Nano, fmt.Sprint(line["began"])); err == nil && !began.Before(written) {
+				return true
+			}
+		}
+		return false
+	})
 	cases.refused("P recorded by the daemon in merging", call(), http.StatusConflict, "BASIS_ACCEPTED", "the daemon records "+parent.Key+" in merging")
 }
 
@@ -1900,12 +1984,15 @@ func TestPendingBasisOnAnotherProjectOpensAtTheTick(t *testing.T) {
 		return step.Status == api.GatedStepPendingOnBasis && step.Basis != nil && step.Basis.Issue == ancestor.Key && step.Basis.AskID == ask
 	})
 
+	r.waitPendingBasisSeeds(root.Key, "registration")
+
 	// The person approves OTHR-1. A later event of LEGION-1, applied, follows the approval's own
 	// events, which the daemon dropped; no tick has run, and the step still waits.
 	ticked := controllerTicks(t, r.pool)
 	approval := r.approve(ancestor.PrimaryArtifactID)
 	r.patch(root.Key, asSession, map[string]any{"title": "Ledger export rewrite, phase one"})
 	r.quiet(root.Key)
+	r.waitPendingBasisSeeds(root.Key, "the approval")
 	if step := stepOf(r.d.state(), root.Key); step.Status != api.GatedStepPendingOnBasis || controllerTicks(t, r.pool) != ticked {
 		t.Fatalf("after the person's approval of %s and before a tick, the spec step of %s = %+v (ticks %d, were %d), want it pending",
 			ancestor.Key, root.Key, step, controllerTicks(t, r.pool), ticked)

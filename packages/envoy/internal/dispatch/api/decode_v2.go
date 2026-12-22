@@ -8,7 +8,7 @@ package api
 // key the type does not declare is refused 400 QUERY_KEY_UNKNOWN before any lookup or write, and a
 // body member it does not declare is ignored, as decodeJSON ignores one. The handler takes what
 // was read from the request's context, v2Query[T](r) and v2Body[T](r), and reads no r.URL.Query(),
-// no r.FormValue and no r.Form (TestNoV2HandlerReadsTheRawQuery).
+// no r.FormValue and no r.Form (the code-rule analyzer v2rawquery, internal/lint/v2rawquery).
 //
 // register reads a request in places of a route's chain (routeHandler):
 //
@@ -86,6 +86,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -418,6 +419,10 @@ func (s *server) readV2Body(decoder *v2Decoder, handler http.HandlerFunc) http.H
 		return handler
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		if decoded, ok := decodedV2(r); ok && decoded.bodyRead && delegatedRequest(r) {
+			handler(w, r)
+			return
+		}
 		decoded, err := decoder.readBody(r)
 		if err != nil {
 			s.writeV2DecodeError(w, r, err)
@@ -508,14 +513,36 @@ var (
 // compileV2Query reads a row's Query into the schema the decoder reads requests by, and refuses a
 // declaration it cannot read: among them a `renders` tag on two fields, or on a query that takes
 // no limit (compileQueryField refuses one on a field that is no list, or naming a member its enum
-// does not hold).
+// does not hold). Its answer for a type is read once (compiledQueries) and shared by every caller,
+// so no caller writes to the schema it answers.
 func compileV2Query(query any) (v2QuerySchema, error) {
 	if query == nil {
 		return v2QuerySchema{}, nil
 	}
 	typ := reflect.TypeOf(query)
+	if read, ok := compiledQueries.Load(typ); ok {
+		return read.(compiledQuery).schema, read.(compiledQuery).err
+	}
+	schema, err := compileV2QueryType(typ)
+	read, _ := compiledQueries.LoadOrStore(typ, compiledQuery{schema: schema, err: err})
+	return read.(compiledQuery).schema, read.(compiledQuery).err
+}
+
+// compiledQueries holds compileV2Query's answer for each query type it has read. Every server
+// builds a decoder for each row it mounts, and reads each row's query again for its route index
+// and for undecodableRoutes, so one process would read each type many times over.
+var compiledQueries sync.Map
+
+// compiledQuery is one query type's schema, or the refusal of its declaration.
+type compiledQuery struct {
+	schema v2QuerySchema
+	err    error
+}
+
+// compileV2QueryType is compileV2Query for the type of a query that is not nil.
+func compileV2QueryType(typ reflect.Type) (v2QuerySchema, error) {
 	if typ.Kind() != reflect.Struct {
-		return v2QuerySchema{}, fmt.Errorf("%T is no struct: a query is a zero value of a struct whose fields carry query tags", query)
+		return v2QuerySchema{}, fmt.Errorf("%s is no struct: a query is a zero value of a struct whose fields carry query tags", typ)
 	}
 	schema := v2QuerySchema{typ: typ}
 	if err := schema.collect(typ, nil); err != nil {
@@ -994,6 +1021,9 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 		return nil
 	}
 	if refusal := jsonContentTypeRefusal(r); refusal != nil {
+		if d.route.Delegation != "" && delegatedRequest(r) {
+			return delegationRefusal("this operation accepts JSON text, not an upload or form")
+		}
 		return refusal
 	}
 	data, err := readBounded(r, d.route.BodyLimit)
@@ -1003,6 +1033,13 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 	if body.Optional && len(data) == 0 {
 		decoded.body = reflect.Zero(reflect.TypeOf(body.Type)).Interface()
 		return nil
+	}
+	if d.route.Delegation != "" && delegatedRequest(r) {
+		if json.Unmarshal(data, &decoded.members) == nil {
+			if err := delegationBodyRefusal(d.route, decoded.members, data); err != nil {
+				return err
+			}
+		}
 	}
 	typ, err := d.armOf(r, data)
 	if err != nil {
@@ -1019,9 +1056,11 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 	}
 	logUndeclaredMembers(r, value.Interface(), data)
 	r.Body = io.NopCloser(bytes.NewReader(data))
-	var members map[string]json.RawMessage
-	if json.Unmarshal(data, &members) == nil {
-		decoded.members = members
+	if decoded.members == nil {
+		var members map[string]json.RawMessage
+		if json.Unmarshal(data, &members) == nil {
+			decoded.members = members
+		}
 	}
 	decoded.raw = data
 	decoded.body = value.Elem().Interface()

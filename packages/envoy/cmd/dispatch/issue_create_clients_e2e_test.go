@@ -18,7 +18,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -175,8 +174,8 @@ func TestIssueCreateClientsLive(t *testing.T) {
 		p := startDispatchProcessWith(t, database, dispatchOptions{Binary: binary, Env: settings, Without: omit, WebDist: web})
 		logs[name] = p.Process
 		t.Cleanup(func() { receiverStop(t, p.Process) })
-		if p.healthyWithin(120*time.Second) != nil {
-			t.Fatal("client Dispatch did not become ready within 120s; diagnostics withheld")
+		if p.healthyOrGiveUp() != nil {
+			t.Fatal("client Dispatch did not become ready; diagnostics withheld")
 		}
 		front.wire.mu.Lock()
 		front.wire.target = p.url("")

@@ -29,15 +29,15 @@ var _ = declareRow(func(s *server) routeRow {
 			"proxy for a person's approvals) may send state answered of an approval request and no other declared " +
 			"state: its answer of any other ask, a saved answer under an Idempotency-Key and a repeat of the person's " +
 			"own answer included, and each other state this route declares (resolved, retracted, declined) are 403 " +
-			"APPROVE_ONLY_TOKEN. " +
+			"APPROVE_ONLY_TOKEN. A token the secrets broker minted for a person's pod acts for its person but makes " +
+			"none of the person's decisions: its state answered or declined, and its state resolved or retracted of an " +
+			"approval request another session asked for, are 403 PERSON_POD_TOKEN, and write nothing. " +
 			"Answers the ask as GET /api/v2/asks/{id} reads it; an Approve of an approval request is 409 SPEC_FORM when " +
 			"a text of a covered document breaks the form of The Spec (DISPATCH_SPEC_ROOTS), its body naming each text " +
 			"and its rule; " +
 			"400 STATE_INVALID for a state it does not declare, 400 INVALID_ANSWER, REASON_REQUIRED (an approval's Request " +
 			"changes with no text), INVALID_RESOLUTION or CAP_EXCEEDED for a body its " +
-			"state refuses, 409 ISSUE_CLOSED on a closed issue, 404 ASK_NOT_FOUND. " +
-			specWriterDocumentText("a retraction or a resolution of a block ask whose block, or a copy of it, is in its "+
-				"spec or Verification document,"),
+			"state refuses, 409 ISSUE_CLOSED on a closed issue, 404 ASK_NOT_FOUND.",
 		Handler:  s.putAskStateV2,
 		Resource: "state", Kind: kindState,
 		Body: requestBody{Kind: bodyStateUnion, Arms: map[string]any{
@@ -53,10 +53,11 @@ var _ = declareRow(func(s *server) routeRow {
 		Authorities: []authorityRule{askAnsweredAuthority, askDeclinedAuthority},
 		Scope:       scopeProject, ProjectOf: projectPathAsk,
 		IDs: v2AskIDs(),
-		// A block ask's state is written into its block (docs.KeepAskBlockInStep, docs.SettleCopiesOf).
+		// A block ask's state is written into its block (docs.KeepAskBlockInStep, docs.SettleCopiesOf),
+		// and an ask of a deleted document is refused for it (transitionAskTx).
 		Refusals: documentRefusals(
-			undeclaredKeyRefusal, askMissingRefusal, notAuthorRefusal, issueClosedRefusal, valuePastBoundRefusal,
-			askBlockMissingRefusal,
+			undeclaredKeyRefusal, askMissingRefusal, notAuthorRefusal, issueClosedRefusal, documentDeletedRefusal,
+			valuePastBoundRefusal, askBlockMissingRefusal,
 			apicode.Refusal{Condition: apicode.AskAnsweredBefore, Code: apicode.AskAnswered},
 			apicode.Refusal{Condition: apicode.AnsweredFirstByAnother, Code: apicode.AskClosed},
 			apicode.Refusal{Condition: apicode.AskResolvedBefore, Code: apicode.AskResolved},
@@ -65,11 +66,11 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.QuestionEditedSinceRead, Code: apicode.AskEdited},
 			apicode.Refusal{Condition: apicode.ApprovalDeclined, Code: apicode.AskNotDeclinable},
 			apicode.Refusal{Condition: apicode.RevisionMissing, Code: apicode.AskRevisionRequired},
+			apicode.Refusal{Condition: apicode.PersonPodDecision, Code: apicode.PersonPodToken},
 			apicode.Refusal{Condition: apicode.AnswerInvalid, Code: apicode.InvalidAnswer},
 			apicode.Refusal{Condition: apicode.ResolutionInvalid, Code: apicode.InvalidResolution},
 			apicode.Refusal{Condition: apicode.NotTheAnswerer, Code: apicode.NotAnswerer},
 			reasonMissingRefusal,
-			specWriterNotArchitectRefusal,
 			specFormBrokenRefusal,
 		),
 	}

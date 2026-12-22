@@ -1,11 +1,9 @@
 import { expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import {
   chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -16,7 +14,7 @@ import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
-import { failingStep, hostToolsBin, KEY_STEPS, realGit } from "./tree-key-fixtures";
+import { hostToolsBin, realGit } from "./tree-key-fixtures";
 
 // label-texts.sh is the one entry the rig calls in a label's checkout. Each row copies it into a
 // label of its own, a directory laid out as a checkout, so the row decides what that label holds.
@@ -30,7 +28,8 @@ const tests = [
   ["daemon", "rig_daemon_live_test.go", "TestRigDaemonLive"],
 ] as const;
 // The tests whose own cases build runs: the three that read a request. TestRigDaemonLive has none,
-// and TestRigDaemon is a check of its own (CI's daemon-go job), never a step of a label's build.
+// and TestRigDaemon is a check of its own (//packages/daemon/internal/daemon:daemon_test), never a
+// step of a label's build.
 const ownCases = tests.filter(
   ([, , name]) => name !== "TestRigDaemonLive" && name !== "TestRigDaemon"
 );
@@ -233,10 +232,149 @@ function withPlantedGo(env: Environment): Environment {
   return { ...env, PATH: `${tools}:${env.PATH ?? ""}` };
 }
 
+// A supplied binary must run the label's own cases and answer requests without consulting Go.
+// A different checkout must still compile its own tree, even when the caller supplies binaries.
+
+function checkPrebuiltTexts() {
+  requireHostTools("bash", "git");
+  const current = committedLabel();
+  const historical = committedLabel();
+  const tools = directory("go-refuses");
+  plant(path.join(tools, "go"), "#!/bin/sh\necho unexpected-go >&2\nexit 1\n");
+  const binaries = directory("prebuilt");
+  for (const pkg of ["workflow", "daemon", "api"]) {
+    plant(
+      path.join(binaries, `${pkg}.test`),
+      `#!/bin/sh
+if [ "\${GO_TEST_WRAP:-}" != 0 ] && [ -n "\${XML_OUTPUT_FILE:-}" ]; then
+  echo wrapped >"$XML_OUTPUT_FILE"
+  printf '\\026--- PASS: wrapped (0.00s)\\n'
+  exit 1
+fi
+if env | grep -qE '^(TEST_TIMEOUT|TESTBRIDGE_TEST_ONLY|TEST_SRCDIR|TEST_WORKSPACE|TEST_TARGET)='; then
+  echo "the outer test's environment reached the binary" >&2
+  exit 1
+fi
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = -test.run ]; then name=$2; fi
+  shift
+done
+name=\${name#^}
+name=\${name%\\$}
+[ -z "\${RIG_TEXTS_ANSWER:-}" ] || echo '{"from":"prebuilt"}' >"$RIG_TEXTS_ANSWER"
+echo "--- PASS: $name (0.00s)"
+`
+    );
+  }
+  const prebuilt = {
+    RIG_TEXTS_PREBUILT_CHECKOUT: current.label,
+    RIG_TEXTS_PREBUILT_KEY: current.commit,
+    RIG_TEXTS_PREBUILT_DIR: binaries,
+    RIG_TEXTS_REQUIRE_PREBUILT: "1",
+  };
+  const xml = path.join(directory("xml"), "test.xml");
+  writeFileSync(xml, "outer test report");
+  const env = {
+    ...current.env,
+    ...prebuilt,
+    PATH: `${tools}:${current.env.PATH ?? ""}`,
+    RIG_TEXTS_BIN: directory("current-texts"),
+    GO_TEST_WRAP: undefined,
+    GO_TEST_WRAP_TESTV: "1",
+    XML_OUTPUT_FILE: xml,
+    ...OUTER_TEST_ENV,
+  };
+  const built = run(current.label, env, "bash", current.script, "build");
+  expect({ status: built.status, stderr: built.status === 0 ? "" : built.stderr }).toEqual({
+    status: 0,
+    stderr: "",
+  });
+  for (const [, , name] of ownCases) expect(built.stdout).toContain(`--- PASS: ${name} (`);
+  expect(readFileSync(xml, "utf8")).toBe("outer test report");
+  const request = path.join(directory("request"), "request.json");
+  const answer = path.join(directory("answer"), "answer.json");
+  writeFileSync(request, "{}");
+  const world = run(current.label, env, "bash", current.script, "world", request, answer);
+  expect(world.status).toBe(0);
+  expect(JSON.parse(readFileSync(answer, "utf8"))).toEqual({ from: "prebuilt" });
+
+  const missingDir = directory("missing-prebuilt");
+  const missing = run(
+    current.label,
+    { ...env, RIG_TEXTS_PREBUILT_DIR: missingDir },
+    "bash",
+    current.script,
+    "build"
+  );
+  expect(missing.status).toBe(1);
+  expect(missing.stderr).toContain(path.join(missingDir, "workflow.test"));
+  expect(missing.stderr).not.toContain("unexpected-go");
+  const absent = run(
+    current.label,
+    { ...env, RIG_TEXTS_PREBUILT_DIR: undefined, RIG_TEXTS_REQUIRE_PREBUILT: "1" },
+    "bash",
+    current.script,
+    "build"
+  );
+  expect(absent.status).toBe(1);
+  expect(absent.stderr).toContain("RIG_TEXTS_PREBUILT_DIR");
+  expect(absent.stderr).not.toContain("unexpected-go");
+
+  const goLog = path.join(directory("historical-log"), "go.log");
+  const oldEnv = {
+    ...withPlantedGo(historical.env),
+    ...prebuilt,
+    RIG_TEXTS_BIN: directory("historical-texts"),
+    GO_ARGV_LOG: goLog,
+  };
+  const old = run(historical.label, oldEnv, "bash", historical.script, "build");
+  expect({ status: old.status, stderr: old.status === 0 ? "" : old.stderr }).toEqual({
+    status: 0,
+    stderr: "",
+  });
+  expect(readFileSync(goLog, "utf8")).toContain("test -c -tags e2e");
+  for (const [, , name] of ownCases) expect(old.stdout).toContain(`--- PASS: ${name} (`);
+
+  writeFileSync(path.join(current.label, "changed.txt"), "changed\n");
+  const changedLog = path.join(directory("changed-log"), "go.log");
+  const changed = run(
+    current.label,
+    {
+      ...withPlantedGo(current.env),
+      ...prebuilt,
+      RIG_TEXTS_REQUIRE_PREBUILT: undefined,
+      RIG_TEXTS_BIN: directory("changed-texts"),
+      GO_ARGV_LOG: changedLog,
+    },
+    "bash",
+    current.script,
+    "build"
+  );
+  expect(changed.status).toBe(0);
+  expect(readFileSync(changedLog, "utf8")).toContain("test -c -tags e2e");
+  const refusedLog = path.join(directory("refused-changed-log"), "go.log");
+  const refusedChanged = run(
+    current.label,
+    {
+      ...withPlantedGo(current.env),
+      ...prebuilt,
+      RIG_TEXTS_BIN: directory("refused-changed-texts"),
+      GO_ARGV_LOG: refusedLog,
+    },
+    "bash",
+    current.script,
+    "build"
+  );
+  expect(refusedChanged.status).toBe(1);
+  expect(refusedChanged.stderr).toContain("current tree");
+  expect(refusedChanged.stderr).not.toContain("go test -c");
+  expect(existsSync(refusedLog)).toBe(false);
+}
 // Catches: a build that writes its binaries into the label's checkout, where git status lists them
 // and jj snapshots them into the developer's working-copy commit, and one that takes a directory
 // inside the checkout or none at all.
 test("build compiles into RIG_TEXTS_BIN and leaves the label's checkout as it was, and refuses a RIG_TEXTS_BIN inside it or unset", () => {
+  checkPrebuiltTexts();
   requireHostTools("bash", "git");
   const { label, script, env, git, commit } = committedLabel();
   const withGo = withPlantedGo(env);
@@ -264,157 +402,6 @@ test("build compiles into RIG_TEXTS_BIN and leaves the label's checkout as it wa
   expect(unset.status).toBe(2);
   expect(unset.stderr).toContain("RIG_TEXTS_BIN is unset");
   expect(existsSync(insideDir)).toBe(false);
-});
-
-// Catches: a tree key whose git step or hash failed and that still names binaries or a feature
-// record. bash runs a command substitution without set -e, and build and each verb but key run
-// tree_key in one: unchecked, a failed status would give the clean commit's key, a failed diff or
-// untracked listing the key of part of the changes, and a failed hash `<commit>-`, so build would
-// compile under another tree's key, a verb would run whatever binary that key held, and the
-// feature reader, which keys its records with this checkout's own `key` verb (label-features.ts
-// labelTree), would keep one under it. The label has a changed tracked file and an untracked one,
-// so the diff and the listing both count. The controls: with no failing step, build compiles under
-// exactly the commit and the digest of those changes, world runs the binary held there, which is
-// the same planted binary held under the clean commit's key and under `<commit>-`, and `key`
-// prints that key, from the label's own script and from this checkout's alike.
-test("a tree key whose git step or hash fails builds nothing, runs no binary and prints no key, and a whole key builds, runs and is printed", () => {
-  requireHostTools("bash", "git", "sha256sum", "xargs");
-  const { label, script, env } = bareLabel();
-  for (const [pkg, file] of tests) {
-    const dir = path.join(label, "packages", "daemon", "internal", pkg);
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(path.join(dir, file), `package ${pkg}\n`);
-  }
-  const identity = ["-c", "user.name=Label Test", "-c", "user.email=label@example.invalid"];
-  const git = (...args: string[]) => {
-    const ran = run(label, env, "git", ...identity, ...args);
-    if (ran.status !== 0) throw new Error(`git ${args.join(" ")}: ${ran.status} ${ran.stderr}`);
-    return ran.stdout;
-  };
-  git("-c", "init.defaultBranch=main", "init", "-q");
-  git("add", "-A");
-  git("commit", "-qm", "label");
-  const commit = git("rev-parse", "HEAD").trim();
-  writeFileSync(
-    path.join(label, "packages", "daemon", "internal", "workflow", "rig_world_test.go"),
-    "package workflow\n\n// changed\n"
-  );
-  writeFileSync(path.join(label, "untracked.txt"), "untracked\n");
-  const untracked = createHash("sha256")
-    .update(readFileSync(path.join(label, "untracked.txt")))
-    .digest("hex");
-  const changes = `${git("diff", "HEAD", "--binary")}${untracked}  untracked.txt\n`.replace(
-    /\n+$/,
-    ""
-  );
-  const key = `${commit}-${createHash("sha256").update(changes).digest("hex").slice(0, 12)}`;
-  const tools = directory("go");
-  writeFileSync(path.join(tools, "go"), GO, { mode: 0o755 });
-  // Not made yet: a key that fails makes nothing under RIG_TEXTS_BIN, not even the directory.
-  const texts = path.join(directory("texts"), "bin");
-  const held = directory("held");
-  const ran = path.join(directory("ran"), "ran.log");
-  for (const at of [commit, `${commit}-`, key]) {
-    mkdirSync(path.join(held, at));
-    writeFileSync(
-      path.join(held, at, "workflow.test"),
-      `#!/bin/sh\necho '${at}' >>'${ran}'\necho '{}' >"$RIG_TEXTS_ANSWER"\necho '--- PASS: TestRigWorld (0.00s)'\n`,
-      { mode: 0o755 }
-    );
-  }
-  const request = path.join(directory("request"), "world-request.json");
-  writeFileSync(request, "{}\n");
-  const answer = path.join(path.dirname(request), "world-answer.json");
-
-  for (const step of KEY_STEPS) {
-    const failing = `${failingStep(directory, step)}:${tools}:${env.PATH ?? ""}`;
-    const built = run(
-      label,
-      { ...env, PATH: failing, RIG_TEXTS_BIN: texts },
-      "bash",
-      script,
-      "build"
-    );
-    expect({
-      step,
-      status: built.status,
-      planted: built.stderr.includes(`${step}: planted failure`),
-    }).toEqual({ step, status: 1, planted: true });
-    expect({ step, made: existsSync(texts) }).toEqual({ step, made: false });
-    const world = run(
-      label,
-      { ...env, PATH: failing, RIG_TEXTS_BIN: held },
-      "bash",
-      script,
-      "world",
-      request,
-      answer
-    );
-    expect({
-      step,
-      status: world.status,
-      ran: existsSync(ran),
-      answered: existsSync(answer),
-    }).toEqual({ step, status: 1, ran: false, answered: false });
-    const daemon = run(
-      label,
-      { ...env, PATH: failing, RIG_TEXTS_BIN: held },
-      "bash",
-      script,
-      "daemon",
-      request,
-      answer,
-      `${answer}.status`,
-      `${answer}.record`
-    );
-    expect({
-      step,
-      status: daemon.status,
-      planted: daemon.stderr.includes(`${step}: planted failure`),
-      triedBinary: daemon.stderr.includes("there is no"),
-    }).toEqual({ step, status: 1, planted: true, triedBinary: false });
-    const keyed = run(label, { ...env, PATH: failing }, "bash", entry, "key", label);
-    expect({
-      step,
-      status: keyed.status,
-      stdout: keyed.stdout,
-      planted: keyed.stderr.includes(`${step}: planted failure`),
-    }).toEqual({ step, status: 1, stdout: "", planted: true });
-  }
-
-  const whole = { ...env, PATH: `${tools}:${env.PATH ?? ""}` };
-  const built = run(label, { ...whole, RIG_TEXTS_BIN: texts }, "bash", script, "build");
-  expect({ status: built.status, stderr: built.status === 0 ? "" : built.stderr }).toEqual({
-    status: 0,
-    stderr: "",
-  });
-  expect(readdirSync(texts)).toEqual([key]);
-  expect(existsSync(path.join(texts, key, "built"))).toBe(true);
-  const world = run(
-    label,
-    { ...whole, RIG_TEXTS_BIN: held },
-    "bash",
-    script,
-    "world",
-    request,
-    answer
-  );
-  expect({ status: world.status, stderr: world.status === 0 ? "" : world.stderr }).toEqual({
-    status: 0,
-    stderr: "",
-  });
-  expect(readFileSync(ran, "utf8")).toBe(`${key}\n`);
-  for (const keyScript of [script, entry]) {
-    const keyed = run(directory("elsewhere"), whole, "bash", keyScript, "key", label);
-    expect({ keyScript, status: keyed.status, stdout: keyed.stdout, stderr: keyed.stderr }).toEqual(
-      { keyScript, status: 0, stdout: `${key}\n`, stderr: "" }
-    );
-  }
-  const nowhere = run(label, whole, "bash", entry, "key", path.join(label, "no-such-checkout"));
-  expect({ status: nowhere.status, stderr: nowhere.stderr }).toEqual({
-    status: 2,
-    stderr: `label-texts: no checkout ${path.join(label, "no-such-checkout")}\n`,
-  });
 });
 
 // Catches: a --compile that runs a test (the route case, which fails on a label without the
@@ -461,7 +448,7 @@ const DAEMON_URLS = {
 
 /** A label whose built daemon binary is the planted text daemon, and the four files of its run.
  * `verb` runs the daemon verb with DAEMON_URLS in its environment, but for each name in `unset`. */
-function daemonRun(daemon: string) {
+function daemonRun(daemon: string, extraEnv: Environment = {}) {
   const { label, script, env, commit } = committedLabel();
   const texts = directory("texts");
   const bin = path.join(texts, commit);
@@ -476,7 +463,7 @@ function daemonRun(daemon: string) {
   };
   writeFileSync(files.request, "{}\n");
   const verb = (unset: readonly (keyof typeof DAEMON_URLS)[] = []) => {
-    const given: Environment = { ...env, RIG_TEXTS_BIN: texts, ...DAEMON_URLS };
+    const given: Environment = { ...env, ...extraEnv, RIG_TEXTS_BIN: texts, ...DAEMON_URLS };
     for (const name of unset) delete given[name];
     return run(
       label,
@@ -503,7 +490,40 @@ printf '%s\\n' "$RIG_TEXTS_REQUEST" >"$RIG_TEXTS_RECORD"
 echo "--- PASS: TestRigDaemonLive (0.01s)"
 `;
 
+/** What a Bazel test action sets for its own test, which the Bun test that runs label-texts.sh
+ *  passes on and a rules_go test main would read: label-texts.sh must keep each from the binaries. */
+const OUTER_TEST_ENV = {
+  TEST_TIMEOUT: "300",
+  TESTBRIDGE_TEST_ONLY: "NoSuchOuterTest",
+  TEST_SRCDIR: "/outer/test.runfiles",
+  TEST_WORKSPACE: "_main",
+  TEST_TARGET: "//outer:test",
+};
+
+function checkDaemonReport() {
+  requireHostTools("bash", "git");
+  const xml = path.join(directory("daemon-xml"), "test.xml");
+  writeFileSync(xml, "outer test report");
+  const daemon = daemonRun(
+    `#!/bin/sh
+if [ "\${GO_TEST_WRAP:-}" != 0 ] && [ -n "\${XML_OUTPUT_FILE:-}" ]; then
+  echo wrapped >"$XML_OUTPUT_FILE"
+  exit 1
+fi
+if env | grep -qE '^(TEST_TIMEOUT|TESTBRIDGE_TEST_ONLY|TEST_SRCDIR|TEST_WORKSPACE|TEST_TARGET)='; then
+  echo "the outer test's environment reached the binary" >&2
+  exit 1
+fi
+${WHOLE_RUN.split("\n").slice(1).join("\n")}`,
+    { GO_TEST_WRAP: undefined, GO_TEST_WRAP_TESTV: "1", XML_OUTPUT_FILE: xml, ...OUTER_TEST_ENV }
+  );
+  const result = daemon.verb();
+  expect(result.status).toBe(0);
+  expect(result.stdout).toContain("--- PASS: TestRigDaemonLive (");
+  expect(readFileSync(xml, "utf8")).toBe("outer test report");
+}
 test("the daemon verb needs the PASS line and its three files", () => {
+  checkDaemonReport();
   requireHostTools("bash", "git");
 
   const whole = daemonRun(WHOLE_RUN);

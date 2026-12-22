@@ -106,10 +106,11 @@ Read the [part every Legion role gets](https://github.com/cybermonklabs/legion/b
 
 Every project can hold one file for each of Legion's roles in its repository,
 at `.legion/roles/<role>.md`: `architect.md`, `planner.md`,
-`implementer.md`, `tester.md`, `reviewer.md`, `merger.md` and `controller.md`. The daemon reads the
-file from GitHub each time it launches the role and puts it in the role's instructions after
-Legion's own role text. For that repository's work the file applies over Legion's text, except where
-it would change the role's task, its handoff or its `legion` commands. No setting names the file.
+`implementer.md`, `tester.md`, `reviewer.md`, `merger.md` and `controller.md`. Each time the daemon
+launches the role it gives it the file as the default branch's newest commit holds it, and puts it in
+the role's instructions after Legion's own role text. For that repository's work the file applies
+over Legion's text, except where it would change the role's task, its handoff or its `legion`
+commands. No setting names the file.
 
 - The architect, planner, implementer, tester, reviewer and merger read the file of their issue's
   repository, from the default branch that the issue records. They never read it from the issue's
@@ -120,6 +121,11 @@ it would change the role's task, its handoff or its `legion` commands. No settin
   The controller you start with `legion controller start` gets the file from the daemon.
 - A repository without the file for a role gives that role Legion's text alone. A role your
   deployment defines in `roles` reads no file.
+- The daemon reads the file from GitHub at each launch until it has heard a push to the default
+  branch since a launch first read the branch, then again only after a push moves the default
+  branch, and an hour after it last learned the branch's commit. So a change to the file applies
+  from the first launch after its push reaches the daemon and GitHub serves the pushed commit,
+  which takes GitHub a few seconds, and within an hour if that push never reaches the daemon.
 - If GitHub does not answer a read, the launch uses the copy the daemon last read, and the daemon
   logs a warning naming the repository and the role. If the daemon has no earlier copy, the launch
   fails and the daemon retries it.

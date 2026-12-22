@@ -1,7 +1,7 @@
 package admit
 
 // The owed pass's rest after a pass whose commit's outcome the store could not say
-// (store.ErrCommitOutcomeUnknown), measured on a real PostgreSQL: through a proxy that cuts a
+// (pg.ErrCommitOutcomeUnknown), measured on a real PostgreSQL: through a proxy that cuts a
 // fact's commit (testdb.CommitFaults), and through a commit a deferred trigger holds in progress on
 // the server. Such a pass's hooks, admission's report of it among them, wait for the store's answer
 // while the fact turn is handed on, so the owed pass applied next takes the fact lock as the bound
@@ -203,7 +203,7 @@ func TestAnOwedPassAfterAListedPassWhoseOutcomeIsUnknownRunsNoPassInsideItsRest(
 	r.clock.Set(second(2))
 	owed := applying(r.shared, "owed-pass", "owed-after-the-tick", intake.OwedPass{}, r.admission)
 	if err := testwait.Receive(t, "the tick to return", tick); !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
-		t.Fatalf("the tick whose commit landed while the store refused = %v, want store.ErrCommitOutcomeUnknown", err)
+		t.Fatalf("the tick whose commit landed while the store refused = %v, want pg.ErrCommitOutcomeUnknown", err)
 	}
 	if err := testwait.Receive(t, "the owed pass to return", owed); err != nil {
 		t.Fatalf("the owed pass after the tick = %v, want nil", err)
@@ -285,7 +285,7 @@ func TestAnOwedPassAfterAnOwedPassWhoseOutcomeIsUnknownRunsNoPassForANewerOwe(t 
 	first := applying(r.faulted, "owed-pass", "owed-outcome-unknown", intake.OwedPass{}, r.admission)
 	testdb.Met(t, fired)
 	if err := testwait.Receive(t, "the first owed pass to return", first); !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
-		t.Fatalf("the owed pass whose commit landed while the store refused = %v, want store.ErrCommitOutcomeUnknown", err)
+		t.Fatalf("the owed pass whose commit landed while the store refused = %v, want pg.ErrCommitOutcomeUnknown", err)
 	}
 	r.owe(t, r.direct, 3)
 	r.wantCounts(t, "after an event that owed while the first owed pass's report waited", 2, 0)
@@ -485,7 +485,7 @@ func TestAnOwedPassBehindAPassStillCommittingTakesTheLockAsTheEndOfThatPass(t *t
 			gate.waitBlockedBy(t, "the tick's commit to wait at the commit gate", pid.Load, gate.pid)
 			r.fault.Refuse(true)
 			if err := testwait.Receive(t, "the tick to return", tick); !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
-				t.Fatalf("the tick whose commit was still in progress = %v, want store.ErrCommitOutcomeUnknown", err)
+				t.Fatalf("the tick whose commit was still in progress = %v, want pg.ErrCommitOutcomeUnknown", err)
 			}
 			r.wantPasses(t, "when the tick returned")
 
@@ -576,7 +576,7 @@ func TestAJoinedPassIsRestedFromOnlyWhereItsSavepointKeptIt(t *testing.T) {
 			})
 			testdb.Met(t, fired)
 			if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
-				t.Fatalf("the outer transaction whose commit landed while the store refused = %v, want store.ErrCommitOutcomeUnknown", err)
+				t.Fatalf("the outer transaction whose commit landed while the store refused = %v, want pg.ErrCommitOutcomeUnknown", err)
 			}
 
 			r.clock.Set(second(2))

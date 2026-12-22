@@ -14,8 +14,8 @@ import (
 // names one key's rows. issue_release_id names one issue's release, a row keyed by its issue.
 var keyColumns = []string{"key", "issue", "tree", "token", "claim", "claim_token", "id", "issue_key", "artifact_id", "issue_release_id"}
 
-// classedMu guards classed. A parse inside it takes libpgquery.Lock, which no holder of that lock
-// waits on classedMu under.
+// classedMu guards classed. A parse inside it takes parseMu, which no holder of parseMu waits on
+// classedMu under.
 var classedMu sync.Mutex
 
 // classed is each text isProjectRead has classed, with its class.

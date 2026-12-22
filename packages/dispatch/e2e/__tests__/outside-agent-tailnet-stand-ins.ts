@@ -2,10 +2,11 @@
  *  whose commits the pins name, a deployment repository and a workflow behind a stand-in `gh`, an
  *  `agent-secrets` and an `agent-secrets-helper` that act as the broker would, a Dispatch that
  *  names its serving build and answers the full member's browser session, a read sweep and a public
- *  leg. `prepareStandIn` makes one run ready; it starts no leg. The test file runs each leg itself,
- *  through `runBounded`. Each helper that makes a directory takes the test file's own `scratch`,
- *  whose directories that file's hooks remove, and `prepareStandIn` its `blankFree` too, for the
- *  scripts the leg names in a command line it splits on blanks. */
+ *  leg. `prepareStandIn` makes one run ready; it starts no leg. `runPreparedLeg` runs it, a
+ *  bounded child under `legBound`, which is the one place a leg run's bound is named. Each helper
+ *  that makes a directory takes the test file's own `scratch`, whose directories that file's hooks
+ *  remove, and `prepareStandIn` its `blankFree` too, for the scripts the leg names in a command
+ *  line it splits on blanks. */
 
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
@@ -14,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 
 import { shellQuote } from "../../scripts/shell-quote";
+import { type BoundName, runBounded } from "./bounded-subprocess";
 import {
   type BlankFreeScratch,
   copyLeg,
@@ -133,6 +135,10 @@ export interface StandIns {
   readonly t3Kills?: boolean;
   /** The preparation throws once its stand-in Dispatch runs, as a failed step after it would. */
   readonly failAfterDispatch?: boolean;
+  /** The leg's TMPDIR is a directory whose path is 120 bytes or more, as a dev box's on a data
+   *  disk can be: no unix socket path under a directory made there fits the 107 bytes a socket
+   *  path holds on Linux. */
+  readonly longTmpdir?: boolean;
   /** The browser gate (OUTSIDE_GATE=browser): the workflow through `gh`, whose run writes the
    *  browser checks' artifacts and runs its step `The delisting window`, the owner commands, which
    *  keep the access list in the state, and a `dispatch` that finds the scratch project's issue.
@@ -217,10 +223,13 @@ function standInPath(
 ): string {
   const bin = textToolPath(scratch, ["base64", "sh", "printenv", "cp", "bun"]);
   symlinkSync(git, join(bin, "git"));
-  // The helper's one duty here is its socket, which the leg waits for; Bun makes it.
+  // The helper's one duty here is its socket, which the leg waits for; Bun makes it. Bun binds a
+  // path past the 107 bytes a socket path holds on Linux (103 on macOS), and agent-secrets-helper,
+  // a Go program, does not (docs/testing/unix-sockets-in-go-tests.md), so the stand-in refuses one
+  // as Go does.
   script(
     join(bin, "agent-secrets-helper"),
-    `#!/usr/bin/env bash\nexec ${shellQuote(process.execPath)} -e 'Bun.listen({ unix: process.env.AGENT_SECRETS_HELPER_SOCK, socket: { data() {} } });'\n`
+    `#!/usr/bin/env bash\nexec ${shellQuote(process.execPath)} -e 'const path = process.env.AGENT_SECRETS_HELPER_SOCK; if (Buffer.byteLength(path) > (process.platform === "linux" ? 107 : 103)) { console.error(\`listen unix \${path}: bind: invalid argument\`); process.exit(1); } Bun.listen({ unix: path, socket: { data() {} } });'\n`
   );
   // `gh api repos/<repo>/contents/<path>?ref=main --jq .content` reads the deployment
   // repository's main: the file under state/deploy, base64. `gh workflow run` keeps its words in
@@ -467,6 +476,40 @@ export interface PreparedStandIn {
   readonly repo: Checkout;
 }
 
+/** The bound of one leg run against these stand-ins: `tailnetLeg`, whose reading the header of
+ *  `bounded-subprocess.ts` holds. A leg starts a few hundred processes one after another, so it is
+ *  no `short` child, which starts nothing. A row states its limit from this name and
+ *  `runPreparedLeg` stops a leg at it, so the two cannot differ. */
+export const legBound = "tailnetLeg" satisfies BoundName;
+
+/** The prepared leg's one run, `bash <leg> EXAMPLE` in `cwd`, a bounded child under `legBound`
+ *  whose cost line names `from`, the test file. Its stand-in Dispatch stops when it ends. */
+export async function runPreparedLeg(
+  prepared: PreparedStandIn,
+  cwd: string,
+  from: string
+): Promise<StandInRun> {
+  try {
+    const { code, stdout, stderr } = await runBounded({
+      argv: ["bash", prepared.leg, "EXAMPLE"],
+      bound: legBound,
+      cwd,
+      env: prepared.env,
+      from,
+    });
+    return {
+      code,
+      stdout,
+      stderr,
+      seen: prepared.dispatch.seen(),
+      state: prepared.state,
+      repo: prepared.repo,
+    };
+  } finally {
+    prepared.dispatch.stop();
+  }
+}
+
 /** The address row unlisted asks a link for where `BrowserStandIns.unlistedListed` puts it on the
  *  list; otherwise the leg makes its own address, which no list names. */
 export const unlistedPerson = "outside-e2e-unlisted@example.com";
@@ -614,6 +657,20 @@ exit "$worst"
   };
 }
 
+/** The leg's HOME and TMPDIR (`legDirectories`); with `longTmpdir`, its TMPDIR is a directory made
+ *  below that one whose path is 120 bytes or more. */
+function standInDirectories(
+  scratch: Scratch,
+  longTmpdir: boolean
+): { HOME: string; TMPDIR: string } {
+  const directories = legDirectories(scratch);
+  if (!longTmpdir) return directories;
+  const pad = Math.max(1, 120 - Buffer.byteLength(directories.TMPDIR) - 1);
+  const tmp = join(directories.TMPDIR, "l".repeat(pad));
+  mkdirSync(tmp);
+  return { ...directories, TMPDIR: tmp };
+}
+
 /** One run's stand-ins, ready. `blankFree` makes the directory of every script the leg names in a
  *  command line it splits on blanks, by design: OUTSIDE_PUBLIC_COMMAND's,
  *  OUTSIDE_IMAGE_REVISION_COMMAND's and the browser gate's (`browserStandIn`). The files the leg
@@ -747,7 +804,7 @@ exit 0
         git,
         browserRun !== undefined
       ),
-      ...legDirectories(scratch),
+      ...standInDirectories(scratch, standIns.longTmpdir === true),
       BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
       OUTSIDE_ALLOW_HTTP: "1",
       OUTSIDE_PINS: join(inputs, "pins.txt"),

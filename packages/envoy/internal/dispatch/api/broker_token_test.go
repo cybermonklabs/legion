@@ -8,6 +8,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -29,8 +31,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -200,6 +204,22 @@ func liveDaemonToken(jkt string) ciphertoken.Introspection {
 	return token
 }
 
+// liveDaemonTokenOf is the daemon token the broker grants for one named project's daemon.
+func liveDaemonTokenOf(jkt, key string) ciphertoken.Introspection {
+	token := liveNamedToken(jkt)
+	token.Session, token.Scope, token.Projects = legionDaemonSessionPrefix+key, ciphertoken.ScopeLegionStatus, []string{key}
+	return token
+}
+
+// liveIssueCreateToken is the broker's answer for the token of the pod
+// BROKER_EXCHANGE_ISSUE_CREATE_PODS names for its account, such as a project's controller pod:
+// ProjectScopeNamed for project under dynamic session, holding ScopeIssueCreate alone.
+func liveIssueCreateToken(jkt, project, session string) ciphertoken.Introspection {
+	token := liveNamedToken(jkt)
+	token.Session, token.Projects, token.Scope = session, []string{project}, ciphertoken.ScopeIssueCreate
+	return token
+}
+
 // machineLoginToken is the broker's answer for a machine login's own access token: the
 // credential the agent-secrets helper holds to ask the broker for everything else. It is live
 // and bound to the caller's key like any other, and the broker names no session, no person and
@@ -323,7 +343,7 @@ func stubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options 
 			BrokerURL: broker.Server.URL,
 			Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountTokenFile(t, credentialTestAccountToken)),
 			Origins:   []string{testServerURL},
-			Replay:    store.NewDPoPProofs(database.Pool),
+			Replay:    dpopreplay.NewDPoPProofs(database.Pool),
 			// What Dispatch itself passes: the check keys its bucket on the address
 			// Dispatch's own proxy-trust rule reads, never one of its own, and serves a
 			// read-only token on the reads of its read class, a results token on the routes its
@@ -333,6 +353,10 @@ func stubBrokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, options 
 			ServesReadOnly:    true,
 			ServesResults:     true,
 			ServesApproveOnly: true,
+			// The rig's tests read what the broker answers, not the five-second introspection
+			// bound, and a runner busy enough to stall the whole test binary holds the stub's
+			// answer past it.
+			WaitArm: testwait.BoundArm(t),
 		}
 		for _, option := range options {
 			option(&opts)
@@ -1150,6 +1174,43 @@ func TestABrokerTokensReresolutionIsNotProofCheckedAgain(t *testing.T) {
 	}
 }
 
+// TestDispatchKeepsABrokerAnswerTenMinutesAtMost: once the broker stops holding a token live,
+// Dispatch refuses it no later than ten minutes after the live answer it remembered, on a new
+// request (`dispatch whoami`'s route) and on an open socket's re-resolution (callerStillResolves),
+// so a person the broker stops serving loses Dispatch within that bound. The broker's live answer
+// expires an hour after it was given, so the token's own expiry ends nothing here. The cache reads
+// the verifier's clock (ciphertoken.Options.Now), a fake the row moves to ten minutes past the
+// remembered answer; a proof's acceptance stays on the real clock. Control: a cache that keeps a
+// live answer past ten minutes still serves both there, and the row fails naming each.
+func TestDispatchKeepsABrokerAnswerTenMinutesAtMost(t *testing.T) {
+	t.Parallel()
+	cacheClock := clocktest.New(time.Now())
+	rig := newBrokerTokenRig(t, func(options *ciphertoken.Options) { options.Now = cacheClock.Now })
+	caller := newBrokerCaller(t)
+	const token = "a-token-the-broker-stops-holding-live"
+	rig.broker.Says(token, liveNamedTokenAt(caller.jkt, cacheClock.Now()))
+	served := directServer(rig.deps)
+	remembered := cacheClock.Now()
+
+	if who := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)); who.Code != http.StatusOK {
+		t.Fatalf("whoami while the broker holds the token live: status=%d body=%s", who.Code, who.Body.String())
+	}
+	socket := caller.presenting(t, http.MethodGet, "/ws/live", token, nil)
+	if _, _, err := served.optionalActor(socket); err != nil {
+		t.Fatalf("the socket's upgrade while the broker holds the token live: %v", err)
+	}
+
+	rig.broker.Says(token, ciphertoken.Introspection{Active: false})
+	cacheClock.Set(remembered.Add(10 * time.Minute))
+	who := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+	if refusal := decodeBody[refusalAnswer](t, who); who.Code != http.StatusUnauthorized || refusal.Code != "BROKER_TOKEN_NOT_ACTIVE" {
+		t.Errorf("whoami ten minutes after the live answer, the broker no longer holding the token live: status=%d refusal=%+v, want 401 BROKER_TOKEN_NOT_ACTIVE", who.Code, refusal)
+	}
+	if err := served.callerStillResolves(socket); err == nil {
+		t.Errorf("the open socket's caller still resolves ten minutes after the live answer, the broker no longer holding the token live")
+	}
+}
+
 // TestTheRateRefusalCarriesTheWaitInItsHeader: the introspection bucket's refusal tells the
 // caller when to come back in Retry-After as well as in its prose, as the broker's own 429s do,
 // so a client reads the wait without parsing a sentence. The bucket here holds one request, so
@@ -1502,15 +1563,16 @@ func TestAServiceOnlyBrokerTokenWithNoProofIsRefused(t *testing.T) {
 // comment on it and a change of its status. Each write's event names the session the token proved
 // as its actor, the job's identity as the service it acted for, and no owner; each write's
 // access-log line names that session as its caller and the broker token as its credential, with
-// the identity under the `service:` prefix. It captures the default logger, so it runs alone.
+// the identity under the `service:` prefix. It reads its own server's lines (serverLog).
 func TestAJobBrokerTokenWritesAsItsSessionForItsService(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	rig := newBrokerTokenRig(t)
+	t.Parallel()
+	logged, logger := serverLog()
+	rig := newBrokerTokenRigOn(t, testServerOptions{logger: logger})
 	caller := newBrokerCaller(t)
 	const token = "a-job-token-naming-one-project"
 	rig.broker.Says(token, liveJobNamedToken(caller.jkt))
 	seedProject(t, rig, brokerTestProject, "Broker")
-	logged := captureLog(t)
+	before := len(accessLines(t, logged))
 
 	created := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues", token, map[string]any{
 		"project": brokerTestProject, "title": "Filed by a job", "spec": "# Spec",
@@ -1534,7 +1596,7 @@ func TestAJobBrokerTokenWritesAsItsSessionForItsService(t *testing.T) {
 		t.Fatalf("a job's status change: status=%d body=%s, want 200", moved.Code, moved.Body.String())
 	}
 
-	lines := accessLines(t, logged)
+	lines := accessLines(t, logged)[before:]
 	if len(lines) != 3 {
 		t.Fatalf("three writes wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
@@ -1922,6 +1984,117 @@ func TestANarrowedTokenActsAsItsIdentityAndOnlyReads(t *testing.T) {
 			}
 			if !credential.Cut.Equal(expected.cut) || credential.Cut.Location() != time.UTC {
 				t.Fatalf("credential cut = %v, want %v in UTC", credential.Cut, expected.cut)
+			}
+		})
+	}
+}
+
+// TestNoMintHoldsLegionStatus: no credential mints a personal token that holds legion-status,
+// alone or beside person, and no edit gives it to one, and no such call changes a token. A
+// credential that may mint (a browser sign-in, a personal token holding approve) is refused 400
+// TOKEN_SCOPES_INPUT. A broker token a machine holds, scoped to a person, holds person alone and
+// never approve (brokerTokenActor), so the mint route's own scope refuses it first, 403
+// OAUTH_SCOPE_REQUIRED.
+// The table's own check refuses a row that holds it, so a write that passes the API cannot store
+// one either.
+func TestNoMintHoldsLegionStatus(t *testing.T) {
+	t.Parallel()
+	rig := newLegionStatusRig(t)
+	personal := personalTokenHolding(t, rig.database, model.ScopePerson, model.ScopeApprove)
+	signIn, personScoped := rig.credential(t, legionBrowserSignIn), rig.credential(t, legionPersonScopedToken)
+	minters := []struct {
+		name string
+		send func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder
+		// status and code are the refusal the minter gets for each mint and edit.
+		status int
+		code   string
+	}{
+		{signIn.name, signIn.send, http.StatusBadRequest, apicode.TokenScopesInput.V1Name()},
+		{"a personal token holding person and approve", func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
+			return rig.serve(brokerRequest(t, method, path, body, "Bearer "+personal, ""))
+		}, http.StatusBadRequest, apicode.TokenScopesInput.V1Name()},
+		{personScoped.name, personScoped.send, http.StatusForbidden, apicode.OAuthScopeRequired.V1Name()},
+	}
+	tokens := func(t *testing.T) int64 {
+		t.Helper()
+		return countRows(t, rig.database, `select count(*) from agent_tokens where owner = $1`, brokerTestPerson)
+	}
+	minted := rig.asPerson(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "held"})
+	if minted.Code != http.StatusCreated {
+		t.Fatalf("mint a token as a person: status=%d body=%s", minted.Code, minted.Body.String())
+	}
+	held := decodeBody[agentTokenResponse](t, minted).ID
+	heldScopes := func(t *testing.T) []string {
+		t.Helper()
+		var scopes []string
+		if err := rig.database.Pool.QueryRow(context.Background(),
+			`select scopes from agent_tokens where id = $1`, held).Scan(&scopes); err != nil {
+			t.Fatalf("read the scopes of token %s: %v", held, err)
+		}
+		return scopes
+	}
+	for _, minter := range minters {
+		t.Run(minter.name, func(t *testing.T) {
+			for _, scopes := range [][]string{{model.ScopeLegionStatus}, {model.ScopePerson, model.ScopeLegionStatus}} {
+				before := tokens(t)
+				response := minter.send(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "probe", "scopes": scopes})
+				requireRefused(t, response, minter.status, minter.code)
+				if after := tokens(t); after != before {
+					t.Errorf("a mint of %q: the person holds %d tokens after it, want %d", scopes, after, before)
+				}
+			}
+			before := heldScopes(t)
+			edited := minter.send(t, http.MethodPatch, "/api/v1/me/agent-tokens/"+held, map[string]any{
+				"scopes": []string{model.ScopePerson, model.ScopeLegionStatus},
+			})
+			requireRefused(t, edited, minter.status, minter.code)
+			if after := heldScopes(t); !slices.Equal(after, before) {
+				t.Errorf("an edit to person and legion-status left the token holding %q, want %q", after, before)
+			}
+		})
+	}
+	t.Run("a row written straight into the table", func(t *testing.T) {
+		for _, scopes := range [][]string{{model.ScopeLegionStatus}, {model.ScopePerson, model.ScopeLegionStatus}} {
+			plaintext, hash := newAgentToken()
+			_, err := rig.database.Pool.Exec(context.Background(), `
+				insert into agent_tokens (owner, name, token_hash, prefix, scopes)
+				values ($1, $2, $3, $4, $5)
+			`, brokerTestPerson, "straight", hash[:], plaintext[len("dsp_"):len("dsp_")+agentTokenPrefixLength], scopes)
+			state := store.ReadSQLState(err)
+			if !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "agent_tokens_scopes_check" {
+				t.Errorf("an insert of a token holding %q: %v, want SQLSTATE %s naming agent_tokens_scopes_check", scopes, err, pgerrcode.CheckViolation)
+			}
+		}
+	})
+}
+
+// TestADaemonsWriteRecordsNoScopeAnActCannotCarry: a write from the Legion daemon's own broker
+// token records the session its token proved, with an act that names that session, and the act
+// records no scope: legion-status proves the daemon's own token for the records the daemon writes
+// of an issue (isIssueDaemon), not a grant an act carries, and an act's scopes are those of
+// model.Scopes alone, the Go side of DISPATCH_SCOPES, which @legion/contracts' ActorActSchema
+// holds an act's scopes to. A person-scoped broker token's act still records person.
+func TestADaemonsWriteRecordsNoScopeAnActCannotCarry(t *testing.T) {
+	t.Parallel()
+	rig := newLegionStatusRig(t)
+	for _, c := range []struct {
+		name   string
+		scopes []string
+	}{
+		{name: legionDaemonToken},
+		{name: legionPersonScopedToken, scopes: []string{model.ScopePerson}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			issue := rig.issue(t, []string{"legion"}, "", "todo")
+			if written := rig.credential(t, c.name).send(t, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress"}); written.Code != http.StatusOK {
+				t.Fatalf("%s writes the status of %s: status=%d body=%s", c.name, issue, written.Code, written.Body.String())
+			}
+			actor := latestEventActor(t, rig.database, issue, "issue.updated")
+			if actor.Act == nil || !actor.Act.SessionProven || actor.Act.Session == "" {
+				t.Fatalf("the write's actor = %+v, want an act naming the session its token proved", actor)
+			}
+			if !slices.Equal(actor.Act.Scopes, c.scopes) {
+				t.Errorf("the act records scopes %q, want %q", actor.Act.Scopes, c.scopes)
 			}
 		})
 	}

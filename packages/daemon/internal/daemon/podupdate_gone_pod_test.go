@@ -464,15 +464,23 @@ func (r *podUpdateRig) holdRelaunch(role claim.Role, displaced bool, pod string)
 }
 
 // awaitPosted waits until role's machine has decided every event posted to it so far, the round's
-// ends among them: a mark goes on the claim's queue behind them (supervisor.drained).
+// ends among them (awaitPostedOf).
 func (r *podUpdateRig) awaitPosted(role claim.Role) {
 	r.t.Helper()
+	r.awaitPostedOf(r.tokens[role], "the "+string(role)+"'s machine")
+}
+
+// awaitPostedOf waits until the machine of token's claim has decided every event posted to it so
+// far: a mark goes on the claim's queue behind them (supervisor.drained). who names the machine in
+// a failure.
+func (r *podUpdateRig) awaitPostedOf(token claim.Token, who string) {
+	r.t.Helper()
 	done := make(chan struct{})
-	r.sup.drained(r.tokens[role], done)
+	r.sup.drained(token, done)
 	select {
 	case <-done:
 	case <-time.After(10 * time.Second):
-		r.t.Fatalf("the %s's machine did not decide what was posted to it", role)
+		r.t.Fatalf("%s did not decide what was posted to it", who)
 	}
 }
 

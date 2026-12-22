@@ -112,12 +112,17 @@ function commandMenu(page: Page): Locator {
   return frontLiveView(page).getByRole("listbox", { name: "Slash commands" });
 }
 
-/** Opens the live view with the box focused and the list in place, and answers the box. */
+/** Opens the live view with the box focused and the list in place, and answers the box. The list
+ *  is in place once a bare `/` offers every row of `MENU_ROWS`, the session's commands among
+ *  them; the box is then emptied, which closes the list again. */
 async function openComposer(page: Page): Promise<Locator> {
   await page.goto(`/agents/${COMPLETION_ID}/live`);
   const input = composer(page);
-  await expect(input).toHaveAccessibleName(/\/ for commands/);
   await input.click();
+  await input.fill("/");
+  await expect(commandMenu(page).getByRole("option")).toHaveText(MENU_ROWS);
+  await input.fill("");
+  await expect(commandMenu(page)).toHaveCount(0);
   return input;
 }
 
@@ -223,7 +228,7 @@ test("Tab at the start of a message completes the command, and Send runs it as o
     await input.press("Enter");
     await expect
       .poll(async () => (await getSentMessages()).map((sent) => sent.message))
-      .toEqual([`/${SKILL}`, "please read asd-ste100"]);
+      .toEqual([`/${SKILL}`, "please read asd-ste100 "]);
   } finally {
     await context.close();
   }

@@ -131,8 +131,21 @@ type dailyComparison struct {
 	CachedConfiguration string   `json:"cachedConfiguration"`
 	FreshConfiguration  string   `json:"freshConfiguration"`
 	Match               bool     `json:"match"`
+	Result              string   `json:"result"`
+	CachedOrigin        string   `json:"cachedOrigin"`
+	CachedStatus        string   `json:"cachedStatus"`
+	FreshStatus         string   `json:"freshStatus"`
 	Problems            []string `json:"problems"`
 }
+
+const (
+	dailySame      = "same"
+	dailyDiffers   = "differs"
+	dailyUnknown   = "unknown"
+	dailyFromCache = "cache"
+	dailyExecuted  = "executed"
+	dailyMixed     = "mixed"
+)
 
 func (o dailyOptions) compare(out io.Writer) error {
 	cached := readDailyBEP(o.cachedBEP, o.suite, o.targets, false)
@@ -340,7 +353,13 @@ func readDailyBEP(path, suite string, labels []string, fresh bool) map[string]*d
 func compareDailyTarget(cached, fresh *dailyEvidence) dailyComparison {
 	c := dailyComparison{
 		Suite: cached.Suite, Target: cached.Target, CachedConfiguration: cached.Configuration, FreshConfiguration: fresh.Configuration,
-		Problems: []string{},
+		Result: dailyUnknown, CachedOrigin: dailyOrigin(cached.BEP.TestResults), Problems: []string{},
+	}
+	for _, ts := range cached.BEP.TestSummaries {
+		c.CachedStatus = ts.OverallStatus
+	}
+	for _, ts := range fresh.BEP.TestSummaries {
+		c.FreshStatus = ts.OverallStatus
 	}
 	for _, side := range []struct {
 		name string
@@ -361,7 +380,6 @@ func compareDailyTarget(cached, fresh *dailyEvidence) dailyComparison {
 	}
 	type testID struct{ run, shard, attempt int32 }
 	results := map[testID][2]string{}
-	var summaries [2]string
 	for side, e := range []*dailyEvidence{cached, fresh} {
 		for _, r := range e.BEP.TestResults {
 			id := testID{run: r.ID.Run, shard: r.ID.Shard, attempt: r.ID.Attempt}
@@ -369,12 +387,11 @@ func compareDailyTarget(cached, fresh *dailyEvidence) dailyComparison {
 			pair[side] = r.Status
 			results[id] = pair
 		}
-		for _, ts := range e.BEP.TestSummaries {
-			summaries[side] = ts.OverallStatus
-		}
 	}
-	if summaries[0] != summaries[1] {
-		c.Problems = append(c.Problems, fmt.Sprintf("summary (cached configuration %s, fresh configuration %s): cached %q, fresh %q", cached.Configuration, fresh.Configuration, summaries[0], summaries[1]))
+	differs := false
+	if c.CachedStatus != c.FreshStatus {
+		differs = true
+		c.Problems = append(c.Problems, fmt.Sprintf("summary (cached configuration %s, fresh configuration %s): cached %q, fresh %q", cached.Configuration, fresh.Configuration, c.CachedStatus, c.FreshStatus))
 	}
 	// Comparing every run, shard and attempt keeps an agreeing summary from hiding a
 	// different failed shard or retry.
@@ -385,9 +402,34 @@ func compareDailyTarget(cached, fresh *dailyEvidence) dailyComparison {
 	for _, id := range ids {
 		pair := results[id]
 		if pair[0] != pair[1] {
+			differs = true
 			c.Problems = append(c.Problems, fmt.Sprintf("run %d shard %d attempt %d (cached configuration %s, fresh configuration %s): cached %q, fresh %q", id.run, id.shard, id.attempt, cached.Configuration, fresh.Configuration, pair[0], pair[1]))
 		}
 	}
 	c.Match = len(c.Problems) == 0
+	switch {
+	case differs:
+		c.Result = dailyDiffers
+	case c.Match:
+		c.Result = dailySame
+	}
 	return c
+}
+
+func dailyOrigin(results []bep.TestResult) string {
+	served := 0
+	for _, r := range results {
+		if r.CachedLocally || r.ExecutionInfo.CachedRemotely {
+			served++
+		}
+	}
+	switch {
+	case len(results) == 0:
+		return ""
+	case served == len(results):
+		return dailyFromCache
+	case served == 0:
+		return dailyExecuted
+	}
+	return dailyMixed
 }

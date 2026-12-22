@@ -51,7 +51,7 @@ import { recipient } from "./history-model";
 import { useMarginDrawer } from "./margin-slot";
 import { NodeReferences } from "./node-references/NodeReferences";
 import { useOutlineWriter } from "./outline-writer";
-import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
+import { authorText, pageChrome } from "./page-structure";
 import {
   ANSWER_LINES,
   CONTROL_LABELS,
@@ -60,6 +60,7 @@ import {
   NODE_TYPE_NAMES,
   sentenceCase,
 } from "./page-words";
+import { PROPERTY_LABELS } from "./property-labels";
 import { useThreadsOpen } from "./threads-open";
 
 /**
@@ -102,7 +103,7 @@ export function FocusedNodeFacts({
   node: FocusedNode;
   state: UserState | undefined;
 }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(node.author);
   const section = useRef<HTMLElement>(null);
   const askId = node.item?.kind === "ask" ? node.item.id : undefined;
   // The session that asked the question the reader is on, whose copy handles stand behind its

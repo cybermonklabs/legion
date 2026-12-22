@@ -1,8 +1,9 @@
 # The operator's model route
 
-Legion carries no provider or route knowledge, and no model but the `model` a role of `roles` names. Everything a Legion pod needs to reach a model
-is the operator's, delivered through `runtime.kubernetes.pod` and `provider_keys`
-(`docs/kubernetes.md`, "Operator configuration"). This directory is an example of it:
+Legion carries no provider or route knowledge. It names a model only where `legion.yaml` or an
+issue's plan names one: `models`, `roles.<name>.model` or a role block's `model`. Everything a
+Legion pod needs to reach a model is the operator's, delivered through `runtime.kubernetes.pod` and
+`provider_keys` (`docs/kubernetes/operator-configuration.md`, "Operator configuration"). This directory is an example of it:
 [`pod.yml`](pod.yml) is the pieces an operator supplies, in the shape the daemon loads, and
 [`models.yml`](models.yml) and [`overlay.yml`](overlay.yml) are the two files its ConfigMap holds,
 on the model names every other agent uses. The Go live harnesses run on all three.
@@ -83,17 +84,18 @@ operator mount, and an issue pod made before that mount has drifted: a role's ov
 that drains, so the pod opens no update round for it and no launch replaces it, its roles keep
 running in it on the overlays it holds, and the role stays on its old model until the pod's idle
 release, when the issue's next pod mounts the file; the controller's pod alone is replaced for it,
-at the restart where the controller runs and otherwise at its next launch (`docs/kubernetes.md`,
+at the restart where the controller runs and otherwise at its next launch (`docs/kubernetes/operator-configuration.md`,
 `role_config_files` and "Rolling it out").
-A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in place of the
-`default` line (`docs/deployment.md`, "Roles the deployment defines").
+A role of `roles` names its model as `docs/deployment.md` says ("Roles the deployment defines").
 Where the deployment's `plan_guidance` file names the models that its recent issues' reviewer and
 implementer ran on, measure them again once issues have run on a role's new model, and write that
 sentence again: Legion reads no model from that file.
 
-`modelRoles.default` is the model of each role whose settings name no model, a resumed session
-included: each such launch names `--model @default`, Oh My Pi's own name for that role, so a role
-takes the model this file gives it now rather than the one its session saved when it started.
+`modelRoles.default` is the model of every role's session that names no model of its own, a resumed
+session included: such a launch names `--model @default`, Oh My Pi's own name for that role, so the
+role takes the model this file gives it now rather than the one its session saved when it started.
+A role whose `legion.yaml` settings name a model (`roles.<name>.model`), and a role an issue's plan
+defines with a `model`, start on that model instead (`--model <model>`).
 A settings set without that key is not refused anywhere: Oh My Pi reads `@default` as its own
 built-in chat role and the session starts, silently, on a model that is no model of this
 directory's and reachable from no pod.
@@ -105,10 +107,10 @@ never to another series or vendor. It also adds that model to `enabledModels` an
 and `models-key-file.yml`. A gateway serves only the ids it was set up for and answers any other
 with 404, so on the gateway route run one `omp -p --model @<role> "Reply ok."` turn through the new
 `models.yml` for each new model id before applying.
-An older model can leave all three once no role and no fallback chain names it.
+An older model can leave all three once no role, no plan and no fallback chain names it.
 A resumed session does not need it, since each launch names its model with `--model`.
 The pinned Oh My Pi restores a session's saved model only for a launch that names none
-(`docs/kubernetes.md`).
+(`docs/kubernetes/selecting-the-store.md`).
 
 `apply.sh` writes with a server-side apply under its own field manager,
 `legion-operator-route-apply`, and forces conflicts. When another tool wrote the ConfigMap before
@@ -128,7 +130,7 @@ this one.
 
 The example runs the roles that write on Claude and the cross-check roles on GPT. `default`,
 `plan` and `deep` (the deep-worker agent) name `anthropic/claude-fable-5-1`; `review` and `oracle`
-name `openai/gpt-6.1-sol`. The agents that read a plan, a spec, a design or a change run on
+name `openai/gpt-6.2-sol`. The agents that read a plan, a spec, a design or a change run on
 those two: plan-reviewer, fresh-reader, goal-red-team and the thermonuclear reviewers on `@review`,
 and spec-reviewer and design-outsider on `@oracle`.
 So the work is read on another vendor's model than the one that wrote it.
@@ -142,7 +144,7 @@ write on Claude and remove OpenAI, so they do not fit an installation whose one 
 In the operator's own copies:
 
 - set `review` and `oracle` under `modelRoles` in `overlay.yml` to models of that provider (on
-  Anthropic, for example, `anthropic/claude-opus-5:high`), take `openai/gpt-6.1-sol` out of
+  Anthropic, for example, `anthropic/claude-opus-5:high`), take `openai/gpt-6.2-sol` out of
   `enabledModels`, and add `openai` to `disabledProviders`, so no session reaches OpenAI;
 - remove the `openai` provider from `models.yml` (or `models-key-file.yml`), so `apply.sh` has no
   `${OPENAI_MODEL_BASE_URL}` to refuse; on the key-file route, leave `OPENAI_API_KEY` out of
@@ -190,5 +192,7 @@ a Secret**, and they meet nowhere:
 - `provider_keys` names variables Oh My Pi or the extension reads that must come from the providers
   Secret. The shim exports each into the Oh My Pi child's environment only, after the pod's own
   variables, so a `provider_keys` name that collides with one of `pod.env` is refused at config load.
-- `pod.env`'s `PI_CONFIG_FILES` names the operator's overlay. Legion's own pod baseline is written
-  first in that list, so this overlay outranks it, and both outrank a repository's `.omp/config.yml`.
+- `pod.env`'s `PI_CONFIG_FILES` names the operator's overlay. Legion writes no overlay of its own.
+  A role's own overlays (`role_config_files`) and those of each experiment arm its unit was drawn
+  into follow it in the list, so each of them outranks it. All of them outrank a repository's
+  `.omp/config.yml`.

@@ -663,6 +663,31 @@ export const BLOCK_ID_GLUE = {
   refusal: namedRefusal("block-id glue"),
 } as const satisfies Glue;
 
+/** The fork-copy glue, the program's copy of a held tree into the empty fork it marks a quote on
+ *  (pmdoc.SkillScenariosForkCopy, which dispatch-blocks-docs-anchor.go's SkillScenariosAnchor
+ *  calls), by whether a commit's pmdoc package declares UpdateHolding:
+ *  dispatch-blocks-pmdoc-with-update-holding.go, for a package that declares it, calls it with the
+ *  held tree as both the tree it writes and the tree the write starts from: the copy sets nothing
+ *  the held tree does not hold, so it keeps a stored element or value the build reads but cannot
+ *  write yet; dispatch-blocks-pmdoc-without-update-holding.go, for one that declares none, calls
+ *  Update, that package's one write of a tree into a fragment. */
+export const FORK_COPY_GLUE = {
+  reads: "pmdoc",
+  placed: "internal/dispatch/pmdoc/skill_scenarios_fork_copy.go",
+  declarations: { UpdateHolding: declaredFunction("UpdateHolding") },
+  forms: {
+    declared: {
+      source: "dispatch-blocks-pmdoc-with-update-holding.go",
+      declares: {
+        UpdateHolding:
+          /^func UpdateHolding\(\w+ \*crdt\.Transaction, \w+ \*crdt\.YXmlFragment, \w+, \w+ \*Node\) error/,
+      },
+    },
+    undeclared: { source: "dispatch-blocks-pmdoc-without-update-holding.go", declares: {} },
+  },
+  refusal: namedRefusal("fork-copy glue"),
+} as const satisfies Glue;
+
 /** The coverage glue, a commit's docs package's hold of an edit's block guard to the blocks its
  *  batch requires and what its edit's outcome holds of the blocks the guard left unnamed
  *  (skillScenariosCoverage and skillScenariosUnguarded, which dispatch-blocks-docs.go's
@@ -716,6 +741,7 @@ type JsonBodyGlue = SourceOf<typeof JSON_BODY_GLUE>;
 type BlankUploadGlue = SourceOf<typeof BLANK_UPLOAD_GLUE>;
 type DocumentTextGlue = SourceOf<typeof DOCUMENT_TEXT_GLUE>;
 type BlockIdGlue = SourceOf<typeof BLOCK_ID_GLUE>;
+type ForkCopyGlue = SourceOf<typeof FORK_COPY_GLUE>;
 type CoverageGlue = SourceOf<typeof COVERAGE_GLUE>;
 
 /** The form of the written-ask glue (WRITTEN_ASK_GLUE) `module` at `commit` takes, whose docs
@@ -808,6 +834,16 @@ export function blockIdGlue(
   return formSource(BLOCK_ID_GLUE, module, commit, pmdoc);
 }
 
+/** The form of the fork-copy glue (FORK_COPY_GLUE) `module` at `commit` takes, whose pmdoc
+ *  package's code is `pmdoc`. */
+export function forkCopyGlue(
+  module: string,
+  commit: string,
+  pmdoc: readonly GoCode[] = goSources(pmdocPackage(module))
+): ForkCopyGlue {
+  return formSource(FORK_COPY_GLUE, module, commit, pmdoc);
+}
+
 /** The form of the coverage glue (COVERAGE_GLUE) `module` at `commit` takes, whose docs package's
  *  code is `docs`. */
 export function coverageGlue(
@@ -833,6 +869,7 @@ const CHOSEN_GLUES: readonly Glue[] = [
   BLANK_UPLOAD_GLUE,
   DOCUMENT_TEXT_GLUE,
   BLOCK_ID_GLUE,
+  FORK_COPY_GLUE,
   COVERAGE_GLUE,
 ];
 
@@ -855,6 +892,7 @@ export type ParserBuildForms = {
   blankUploadGlue: BlankUploadGlue;
   documentTextGlue: DocumentTextGlue;
   blockIdGlue: BlockIdGlue;
+  forkCopyGlue: ForkCopyGlue;
   coverageGlue: CoverageGlue;
 };
 
@@ -900,6 +938,7 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
       blankUploadGlue: blankUploadGlue(module, commit, code.api),
       documentTextGlue: documentTextGlue(module, commit, code.api),
       blockIdGlue: blockIdGlue(module, commit, code.pmdoc),
+      forkCopyGlue: forkCopyGlue(module, commit, code.pmdoc),
       coverageGlue: coverageGlue(module, commit, code.docs),
     },
     declares,
@@ -931,6 +970,7 @@ export function parserOverlay(module: string, forms: ParserBuildForms): Record<s
     placed(BLANK_UPLOAD_GLUE.placed, forms.blankUploadGlue),
     placed(DOCUMENT_TEXT_GLUE.placed, forms.documentTextGlue),
     placed(BLOCK_ID_GLUE.placed, forms.blockIdGlue),
+    placed(FORK_COPY_GLUE.placed, forms.forkCopyGlue),
     placed(COVERAGE_GLUE.placed, forms.coverageGlue),
   ]);
 }

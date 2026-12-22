@@ -169,7 +169,7 @@ func LeastSystemPromptRunes(rules []RuleSet, purposes ...string) (int, error) {
 // OptionWords is options as a model call reads and writes them: each option's label and
 // description, with no id, and an empty list where there are none, so JSON shows [] and never
 // null. An option's id is the server's, not the text's: the ask's row holds none, the part index
-// gives each option one on a read (refs.AskPartIDs), and an edit that rewords an option in its
+// gives each option one on a read (refs.QueueAskPartIDs), and an edit that rewords an option in its
 // place keeps it (itemblocks.Align). So a rewrite keeps an ask's options by their labels, their
 // number and their order (Preserve), and no model reads or writes an id.
 func OptionWords(options []model.AskOption) []model.AskOption {

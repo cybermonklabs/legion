@@ -2,9 +2,9 @@ package refs
 
 // RetiredDecisionsSlug is the slug of an issue's decisions document, which the decisions step
 // retires: the address `dispatch://KEY/artifact/<this slug>` of a
-// retired one resolves to the issue KEY, as every retired document's address does
-// (loadArtifactNodes). It is the one place the server spells that slug: api refuses a new
-// document that would take it.
+// retired one resolves to the issue KEY while it is not deleted, as every retired document's
+// address does (loadArtifactNodes). It is the one place the server spells that slug: api refuses
+// a new document that would take it.
 const RetiredDecisionsSlug = "decisions-md"
 
 // DecisionsDocumentShape is whether the artifacts row aliased `a` has a decisions document's

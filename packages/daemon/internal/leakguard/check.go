@@ -128,10 +128,11 @@ func (g *Guard) Resolve() (string, error) {
 }
 
 // unusableOnPath is the first file of the check's name on an entry of searchPath that lookpath.On
-// passed over — a dangling link, a file with no execute bit, a directory — or "" where no entry
-// holds anything of that name. lookpath.On reads the entries it searches, absolute and non-empty,
-// so this reads the same ones. Such a file is somebody's install of the check that does not run,
-// which is a broken setup and not a check named nowhere.
+// passed over — a dangling link, a file with no execute bit, a directory, any other file that is
+// no regular one — or "" where no entry holds anything of that name. lookpath.On reads the
+// entries it searches, absolute and non-empty, so this reads the same ones. Such a file is
+// somebody's install of the check that does not run, which is a broken setup and not a check
+// named nowhere.
 func unusableOnPath(searchPath string) string {
 	for _, dir := range filepath.SplitList(searchPath) {
 		if dir == "" || !filepath.IsAbs(dir) {
@@ -289,7 +290,7 @@ func (g *Guard) sharedCheck(what string) (sharedRun, error) {
 const PrivateCopyBase = "/var/run/legion/private"
 
 // RoleStateBase is where a guard keeps a repository's private or internal visibility answer for
-// privateVisibilityBound (keepVisibility): in an issue pod, the role's own memory-backed state
+// PrivateVisibilityBound (keepVisibility): in an issue pod, the role's own memory-backed state
 // directory, which `legion launcher role-init` binds back at this path inside that role's own
 // mount namespace alone (internal/launcher's FixedRoot and RoleStateDir), so no other role of the
 // pod reaches it, though every role runs as one user; the controller's pod mounts its one role's

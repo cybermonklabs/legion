@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -30,6 +32,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // barrierRig is one cloned database whose pool's transactions take testpg.Project's barrier, with
@@ -71,6 +75,21 @@ func onBarrierRig(name string, setup func(*testing.T, *barrierRig), write func(c
 		}
 		return rig.pool, func(ctx context.Context) error { return write(ctx, rig) }
 	}}
+}
+
+// withWorkflowEngine gives rig's workflow runtime an engine: recoverLateCounts opens no transaction
+// without one, and waitHolds' body calls it once the barrier is taken.
+func withWorkflowEngine(_ *testing.T, rig *barrierRig) {
+	rig.w.engine = workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+}
+
+// withWorkflowCore gives rig's workflow runtime an engine over the runtime's own workflow core
+// (workflowCore), as openWorkflow builds the daemon's, so the runtime holds the core's runner on its
+// pool, which the owed delivery and the core-point lane apply through.
+func withWorkflowCore(_ *testing.T, rig *barrierRig) {
+	rig.w.engine = workflow.New(rig.w.records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), rig.w.workflowCore)
 }
 
 // onOwner is the row of an owner of success work (commit_outcome_owners_test.go), run once over
@@ -156,9 +175,9 @@ func checksThroughTheConsumer(t *testing.T) (*store.Pool, func(context.Context) 
 	pool := testpg.CloneStore(t, "legion_writer_barrier").Pool()
 	records := record.NewStore()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-1", Tree: "CAPTURE-1", Project: "CAPTURE", Title: "widgets",
+		if _, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: "CAPTURE-1", Tree: "CAPTURE-1", Project: "CAPTURE", Title: "widgets",
 			Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", Repo: "acme/widgets", DefaultBranch: "main",
-			GitHubRepo: "acme/widgets"}); err != nil {
+			GitHubRepo: "acme/widgets"}, phase.Implementing); err != nil {
 			return err
 		}
 		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 7, Branch: "legion/CAPTURE-1",
@@ -362,6 +381,10 @@ var writerRows = []writerRow{
 	onBarrierRig("supervise loop: the start authorization", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.st.CheckLaunch(ctx, barrierClaim)
 	}),
+	onBarrierRig("supervise loop: the end of a declared wait at a send (waitHolds)", withWorkflowEngine, func(ctx context.Context, rig *barrierRig) error {
+		_, err := rig.w.waitHolds(ctx, barrierClaim, supervise.Delivery{})
+		return err
+	}),
 	onBarrierRig("timer: the backstop pass's PodBackstopDue", nil, func(ctx context.Context, rig *barrierRig) error {
 		_, err := intake.ApplyFact(ctx, rig.pool, "backstop", "barrier-backstop", intake.PodBackstopDue{})
 		return err
@@ -369,6 +392,13 @@ var writerRows = []writerRow{
 	onBarrierRig("timer: the owed-pass timer's OwedPass", nil, func(ctx context.Context, rig *barrierRig) error {
 		_, err := intake.ApplyFact(ctx, rig.pool, "owed-pass", "barrier-owed", intake.OwedPass{})
 		return err
+	}),
+	onBarrierRig("outbox lane: the workflow core told an owed start reached its claim (owedTaskDelivered, the core's runner)", withWorkflowCore, func(ctx context.Context, rig *barrierRig) error {
+		return rig.w.owedTaskDelivered(ctx, barrierClaim.Issue, 1, time.Now())
+	}),
+	onBarrierRig("outbox lane: a workflow core point at its time (deliverCorePoint, the core's runner)", withWorkflowCore, func(ctx context.Context, rig *barrierRig) error {
+		return rig.w.deliverCorePoint(ctx, barrierClaim.Issue, record.CorePoint{Core: workflowcore.Name, Project: "LEGION", ID: 1,
+			Obligation: record.ObligationRef{Kind: "work", Subject: barrierClaim.Issue, Episode: 1}, Point: "due"})
 	}),
 	{name: "outbox lane: conflictRoleMessage", prepare: deliveredConflictNotice},
 	onBarrierRig("outbox lane: endMergeForwardAsk", nil, func(ctx context.Context, rig *barrierRig) error {
@@ -401,9 +431,6 @@ var writerRows = []writerRow{
 	onOwner("outbox lane: checkLeftPodWorkspace", leftPodCloseOwner),
 	{name: "outbox lane: declineRelease", prepare: declinedRelease},
 	onOwner("outbox lane: cancelRelease", releaseCancelOwner),
-	onBarrierRig("outbox lane: writeJoinConflicts", nil, func(ctx context.Context, rig *barrierRig) error {
-		return rig.runner.writeJoinConflicts(ctx, record.OutboxRow{ID: 1, Issue: "TEST-1"}, record.PlanTask{Issue: "TEST-1"}, nil)
-	}),
 	onBarrierRig("repository cache: refreshLive", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.w.refreshLive(ctx)
 	}),
@@ -502,6 +529,9 @@ var writerRows = []writerRow{
 	}),
 	onBarrierRig("boot: RepairOpenChecks", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.w.repairOpenChecks(ctx)
+	}),
+	onBarrierRig("boot: the recovery of the late counts (recoverLateCounts)", withWorkflowEngine, func(ctx context.Context, rig *barrierRig) error {
+		return rig.w.recoverLateCounts(ctx, time.Minute)
 	}),
 	{name: "boot: the reconcile", prepare: reconciled},
 }

@@ -22,8 +22,9 @@
 #     of the daemon's client, each answered 2xx; with a token of another project every write on
 #     the first project's objects is accepted too, but the daemon script's step record, its rating,
 #     its experiment, its commits and its plan are refused 403 STEP_WRITER and its role holders 403
-#     ROLE_HOLDER_FORBIDDEN, since that token's session is no daemon's, and an upload into another
-#     session's conversation 403 SESSION_SCOPE.
+#     ROLE_HOLDER_FORBIDDEN, since that token's session is no daemon's, its clear of the first
+#     project's controller 403 ROLE_HOLDER_FORBIDDEN, since that token is neither that project's
+#     daemon's nor a person's, and an upload into another session's conversation 403 SESSION_SCOPE.
 #   - K3, TestEveryClientRenewsAndStopsOnARefusal, with LEGION_E2E_TOKEN_RENEWAL=1 and in place of
 #     the two above: the three long-lived clients write over three lifetimes of a 420 s token,
 #     renewing it with no restart, and stop with the broker's refusal once their pod's token is
@@ -44,7 +45,9 @@
 # When a test writes a table, it logs the path under TMPDIR. The script sends go test's output
 # to the terminal and to a log under TMPDIR. It returns go test's failure status. On success,
 # lib/go-tests-passed.sh verifies that each selected test printed its own `--- PASS` line,
-# because a skip or a pattern that matches no test can also exit 0.
+# because a skip or a pattern that matches no test can also exit 0. For scripts/red-at-base.sh, it
+# prints `== <test>` for each selected test before go test starts, and after go test `ok <test>`
+# for each that printed its own `--- PASS` line or `FAIL <test>: <why>` for each that did not.
 #
 # Run it from a checkout on a Linux host with go, bun, psql and python3, as
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
@@ -113,7 +116,18 @@ log=$(mktemp "${TMPDIR:-/tmp}/dispatch-broker-go-test.XXXXXXXX")
 echo "go test's output goes to $log as well"
 check=tests
 cd "$root/packages/daemon"
+printf '== %s\n' "${tests[@]}"
+# go test's status, kept so that each test's result line prints before the script exits with it.
+status=0
 GOCACHE=${GOCACHE:-${TMPDIR:-/tmp}/go-build} GOGC=20 GOMAXPROCS=2 \
-  go test -p=1 -tags e2e -count=1 -timeout 30m -v -run "$run" ./internal/daemon/ 2>&1 | tee "$log"
+  go test -p=1 -tags e2e -count=1 -timeout 30m -v -run "$run" ./internal/daemon/ 2>&1 | tee "$log" || status=$?
+for name in "${tests[@]}"; do
+  if go_tests_passed "$log" "$name" >/dev/null; then
+    echo "ok $name"
+  else
+    echo "FAIL $name: go test printed no --- PASS line for it (go test exited $status); see $log" >&2
+  fi
+done
+[ "$status" -eq 0 ] || exit "$status"
 missing=$(go_tests_passed "$log" "${tests[@]}") ||
   fail "go test exited 0, and printed no --- PASS line for $missing: a skipped test, or a -run that matches no test, exits 0; see $log"

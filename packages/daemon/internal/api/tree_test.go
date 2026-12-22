@@ -43,7 +43,7 @@ func treesServed(t *testing.T, body []byte) (roots []string, carried bool, issue
 	return roots, carried, issues
 }
 
-// The route authenticates nobody, so it knows a plugin by the pod the request came from: a pod
+// A credential shapes no answer, so it knows a plugin by the pod the request came from: a pod
 // whose claims record a contract below treeContract is served a state with no `admission.trees`
 // and no issue carrying `tree`, since that pod's plugin reads the state with a strict schema that
 // refuses the whole body for either key, and refuses `trees` emptied as surely as filled. A pod

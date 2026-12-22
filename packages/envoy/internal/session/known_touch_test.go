@@ -25,13 +25,26 @@ type knownTouchRig struct {
 	kv     nats.KeyValue
 }
 
+// heartbeatingAt lists ids as sessions whose entries carry clk's moment as their last heartbeat,
+// read at each listing, as the entries of live sessions do: a touch then writes that moment as
+// last_seen.
+func heartbeatingAt(clk *knownClock, ids ...string) func() []ListedSession {
+	return func() []ListedSession {
+		listed := make([]ListedSession, 0, len(ids))
+		for _, id := range ids {
+			listed = append(listed, ListedSession{SessionID: id, UpdatedAt: clk.Now().UnixMilli()})
+		}
+		return listed
+	}
+}
+
 func newKnownTouchRig(t *testing.T, ids ...string) knownTouchRig {
 	t.Helper()
 	client := setupNATS(t)
 	clk := &knownClock{at: time.Now().Truncate(time.Millisecond)}
 	timers := clocktest.New(clk.Now())
 	// Ready never answers, so no start pass runs here; TestTheSweepTouchesOnceAfterAStartAndThenEachHour covers start passes.
-	touches := KnownSessionTouches{Sessions: func() []string { return slices.Clone(ids) }, Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
+	touches := KnownSessionTouches{Sessions: heartbeatingAt(clk, ids...), Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
 	known := openKnownOn(t, client.Conn, clk.Now, WithKnownSessionTimers(timers), WithKnownSessionTouches(touches))
 	timers.AwaitArmedAt(t, "the known store's hourly sweep", timers.Now().Add(time.Hour))
 	return knownTouchRig{known, clk, timers, rawKnown(t, client.Conn)}
@@ -84,6 +97,19 @@ func (r knownTouchRig) requireTouched(t *testing.T, id string, revision uint64) 
 	return record
 }
 
+// passWithin runs one pass of the sweep (KnownSessions.pass) on the test's goroutine, under the
+// shared wait's context (testwait.Context), in place of the pass the hourly timer starts. That
+// pass runs under the store's own context, which holds no deadline, so its read from the stream's
+// leader takes the bus's RequestTimeout on the client's wall clock, which a loaded runner can
+// outlast with nothing wrong. Here, while the test binary has a deadline, that read is bounded only
+// by the shared wait's give-up and ends sooner on an answer or an error, and the row judges this one
+// pass. The rig's timer clock does not move and its Ready never answers, so no pass of the store's
+// own runs beside it.
+func (r knownTouchRig) passWithin(t *testing.T) {
+	t.Helper()
+	r.known.pass(testwait.Context(t))
+}
+
 func TestTheSweepTouchesOnlyTheDueRecordsOfSessionsOfItsMachineThatAreNotGone(t *testing.T) {
 	t.Parallel()
 	r := newKnownTouchRig(t, "ses_live", "ses_unresponsive", "ses_young")
@@ -124,7 +150,7 @@ func knownTouchStartWithKnownReadFirst(t *testing.T) {
 	client := setupNATS(t)
 	clk := &knownClock{at: time.Now().Add(-25 * time.Hour).Truncate(time.Millisecond)}
 	seed := openKnownOn(t, client.Conn, clk.Now, WithKnownSessionTimers(clocktest.New(clk.Now())))
-	if err := seed.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_start_touch", Topics: []string{"notifications.team.start"}}); err != nil {
+	if err := seed.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_start_touch", Topics: []string{"notifications.team.start"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	seed.StopWatch()
@@ -134,7 +160,7 @@ func knownTouchStartWithKnownReadFirst(t *testing.T) {
 	var release sync.Once
 	t.Cleanup(func() { release.Do(func() { close(ready) }) })
 	known := openKnownOn(t, client.Conn, clk.Now, WithKnownSessionTimers(timers), WithKnownSessionTouches(KnownSessionTouches{
-		Sessions: func() []string { return []string{"ses_start_touch"} },
+		Sessions: heartbeatingAt(clk, "ses_start_touch"),
 		Ready: func(ctx context.Context) error {
 			select {
 			case <-ready:
@@ -185,7 +211,7 @@ func knownTouchStartWithSessionReadFirst(t *testing.T) {
 	clk := &knownClock{at: time.Now().Add(-25 * time.Hour).Truncate(time.Millisecond)}
 	seed := openKnownOn(t, client.Conn, clk.Now, WithKnownSessionTimers(clocktest.New(clk.Now())))
 	const id = "ses_late_known_read"
-	if err := seed.RecordWithin(testwait.Context(t), KnownSession{SessionID: id, Topics: []string{"notifications.team.late_start"}}); err != nil {
+	if err := seed.RecordWithin(testwait.Context(t), KnownSession{SessionID: id, Topics: []string{"notifications.team.late_start"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	seed.StopWatch()
@@ -203,7 +229,7 @@ func knownTouchStartWithSessionReadFirst(t *testing.T) {
 		now:   clk.Now,
 		clock: timers,
 		touches: KnownSessionTouches{
-			Sessions: func() []string { return []string{id} },
+			Sessions: heartbeatingAt(clk, id),
 			Ready:    func(context.Context) error { return nil },
 		},
 	}
@@ -492,7 +518,7 @@ func TestATouchOfARecordInChunksKeepsEveryTopic(t *testing.T) {
 	r.known.records.Put(watcher, epoch, "ses_touch_chunks", newKnownRow(KnownSession{SessionID: "ses_touch_chunks", Topics: []string{"notifications.team.copy"}, LastSeen: r.clock.Now().UnixMilli()}, kvchunk.Layout{}), entry.Revision()+10000)
 	r.known.mu.Unlock()
 	r.clock.set(r.clock.Now().Add(25 * time.Hour))
-	r.pass(t)
+	r.passWithin(t)
 	r.requireTouched(t, "ses_touch_chunks", entry.Revision())
 	// Read answers a record in chunks from its manifest, which leaves out the topics it could not
 	// fit, so the topics are read from the record the leader stores: its head and each chunk.

@@ -37,12 +37,12 @@ var (
 )
 
 // markTargetRefusals are the refusals of a mark's {kind}/{id}, beside a query key the route does
-// not declare: a kind that is none of the kinds, and the 404s of its target, by kind, which must
-// exist, but for an agent mark's session, which keeps the answer /api/v1 gives it
-// (dispatch://INFRA-4071/spec R7).
+// not declare: a kind that is none of the kinds, the 404s of its target, by kind, which must
+// exist, but for an agent mark's session, which keeps the answer /api/v1 gives it, and the 410 of
+// a document its delete marked (requireArtifactV2).
 func markTargetRefusals() []apicode.Refusal {
 	return []apicode.Refusal{
-		undeclaredKeyRefusal, issueMissingRefusal, documentMissingRefusal, threadMissingRefusal,
+		undeclaredKeyRefusal, issueMissingRefusal, documentMissingRefusal, documentDeletedRefusal, threadMissingRefusal,
 		messageMissingRefusal, askMissingRefusal,
 		{Condition: apicode.MarkKindUnknown, Code: apicode.InvalidKind},
 	}
@@ -239,8 +239,10 @@ type myAnswersV2Query struct {
 }
 
 // listMyAnswersV2 answers GET /api/v2/me/answers: the page GET /api/v1/me/answers answers
-// (readMyAnswers), in the envelope. A page past the end holds no row to carry the list's total,
-// so the total is read from the list's first row, which every list but an empty one has.
+// (readMyAnswers), in the envelope, each row the item both versions carry (displaymodel.MyAnswerItem):
+// /api/v2 stands at its freeze, so the properties /api/v1 alone carries stay off it. A page past
+// the end holds no row to carry the list's total, so the total is read from the list's first row,
+// which every list but an empty one has.
 func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -258,8 +260,8 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items := make([]displaymodel.MyAnswerItem, len(answers.Rows))
-	for index, row := range answers.Rows {
-		items[index] = row.MyAnswerItem
+	for index := range answers.Rows {
+		items[index] = answers.Rows[index].MyAnswerItem
 	}
 	WriteJSON(w, http.StatusOK, newPage(items, answers.Total, query))
 }
@@ -508,12 +510,17 @@ func defaultMark(kind, id string) markV2 {
 }
 
 // The caller's stored marks of a kind but agent's, each read from the kind's own table: $1 the
-// caller's login, and $2 the one target to read, every target where it is null, by target id.
+// caller's login, and $2 the one target to read, every target where it is null, by target id. A
+// document's mark is left out while an earlier build's delete marks the document, as every list
+// of documents leaves it out; that delete kept the mark. A read or a write of one such mark by its
+// id is refused 410 ARTIFACT_DELETED before this is read (requireMarkTarget).
 const (
 	issueMarksQuery = `select issue_key, pinned, last_read_seq, dismissed, seq from user_issue_state
 		where login = $1 and ($2::text is null or issue_key = $2) order by issue_key`
-	documentMarksQuery = `select artifact_id::text, version, read_at from user_document_reads
-		where login = $1 and ($2::text is null or artifact_id::text = $2) order by artifact_id`
+	documentMarksQuery = `select r.artifact_id::text, r.version, r.read_at from user_document_reads r
+		where r.login = $1 and ($2::text is null or r.artifact_id::text = $2)
+		  and not exists (select 1 from artifact_deletions d where d.artifact_id = r.artifact_id and d.deleted_at is not null)
+		order by r.artifact_id`
 	threadMarksQuery = `select thread_id::text, read_through, dismissed_at, version from user_threads
 		where login = $1 and ($2::text is null or thread_id::text = $2) order by thread_id`
 	messageMarksQuery = `select message_id::text, dismissed_at from user_agent_thread_dismissed
@@ -808,8 +815,15 @@ func (stale *markStale) Error() string { return (&userStateStale{}).Error() }
 // changed, or writes the refusal and answers false: every target is held to exist and every write
 // read before anything is written, and then every write runs in one transaction (writeMarksIn), so
 // a refusal of any of them - one the database makes among them, a reply id that is no message of
-// the session or a snooze already past by the database's clock - leaves every mark as it was.
+// the session or a snooze already past by the database's clock - leaves every mark as it was. A
+// document or an ask hidden from the caller is held as one that does not exist
+// (markHiddenMarkTargets, by the rule withinSeenDocument and withinSeenTarget state).
 func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.Actor, writes []markWrite) (int, bool) {
+	r, err := s.markHiddenMarkTargets(r, writes)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return 0, false
+	}
 	for _, write := range writes {
 		if !s.requireMarkTarget(w, r, write.kind, write.id) {
 			return 0, false
@@ -841,6 +855,32 @@ func (s *server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 	}
 	s.publish(r.Context(), events...)
 	return updated, true
+}
+
+// markHiddenMarkTargets is r with the targets writes mark that its credential does not see marked
+// (markHiddenTargets), for PATCH /api/v2/me/marks, whose body names each mark's target: a document
+// of a project it does not read (documentProjectsByID), and an ask the access package's rule of an
+// ask refuses it, marked as an ask or as its thread (unseenAsks). requireMarkTarget's read of each
+// such target then answers it as one that does not exist, before anything is written. A route whose
+// path names the mark's target, PATCH /api/v2/me/marks/{kind}/{id}, is held to the rule by the
+// checks in front of it (withinSeenDocument, withinSeenTarget), so this reads nothing for it, nor
+// for writes that mark no document and no ask whose id is a whole uuid.
+func (s *server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*http.Request, error) {
+	if r.PathValue("kind") != "" {
+		return r, nil
+	}
+	var documents, asks []string
+	for _, write := range writes {
+		canonical, ok := postgresUUID(write.id)
+		switch {
+		case !ok:
+		case write.kind == "document":
+			documents = append(documents, canonical)
+		case write.kind == "ask", write.kind == "thread":
+			asks = append(asks, canonical)
+		}
+	}
+	return s.markHiddenTargets(r, documents, asks)
 }
 
 // writeMarksIn is writeMarks' one transaction, which answers how many marks changed and the events
@@ -1288,12 +1328,12 @@ func (s *server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 		if !checked("read_through", set.ReadThrough) {
 			return 0, false
 		}
-		changed, events, err = s.markInboxReadThreads(r.Context(), actor, *set.ReadThrough, scope)
+		changed, events, err = s.markInboxReadThreads(r, actor, *set.ReadThrough, scope)
 	case set.ReadThrough == nil && set.DismissedThrough != nil && (set.Dismissed == nil || *set.Dismissed):
 		if !checked("dismissed_through", set.DismissedThrough) {
 			return 0, false
 		}
-		changed, events, err = s.dismissInboxThreads(r.Context(), actor,
+		changed, events, err = s.dismissInboxThreads(r, actor,
 			inboxDismissPlanOf(inboxDismissRequest{DismissThrough: set.DismissedThrough}), inboxDismissRows{}, scope)
 	case set.ReadThrough == nil && set.Dismissed != nil && !*set.Dismissed:
 		through := restoreThroughAll
@@ -1303,7 +1343,7 @@ func (s *server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, acto
 			}
 			through = *set.DismissedThrough
 		}
-		changed, events, err = s.dismissInboxThreads(r.Context(), actor,
+		changed, events, err = s.dismissInboxThreads(r, actor,
 			inboxDismissPlanOf(inboxDismissRequest{DismissThrough: &through, Restore: true}), inboxDismissRows{}, scope)
 	default:
 		writeError(w, r, apicode.InvalidState, "set takes read_through, dismissed_through, or dismissed false "+

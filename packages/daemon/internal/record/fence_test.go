@@ -146,6 +146,38 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 	}
 }
 
+func TestCoreRowsFollowTheirIssueAndProjectTablesStayOpen(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	if _, err := st.Pool().Exec(ctx, fenceSeed+`;
+		insert into core_obligation_tables (core, project, state) values ('workflow', 'TEST', '{}')`); err != nil {
+		t.Fatalf("seed issues and obligation table: %v", err)
+	}
+	scope := treelock.ForTrees("A")
+	for _, row := range []struct{ name, insert string }{
+		{"core_subjects", `insert into core_subjects values ('workflow', '%s', 0, 0)`},
+		{"core_events", `insert into core_events (core, subject, key, at, source_at, effects) values ('workflow', '%s', 'report', 0, 0, '[]')`},
+		{"core_effects", `insert into core_effects values ('workflow', '%s', 1, 'start', '{}')`},
+		{"core_live_obligations", `insert into core_live_obligations values ('workflow', 'TEST', '%s', 1, 'step', 'ref', 1)`},
+		{"core_start_errors", `insert into core_start_errors (project, issue, generation, owed_effect, last_error) values ('TEST', '%s', 1, 1, 'refused')`},
+		{"core_point", outboxRow("core_point", "%s")},
+		{"core_outage", outboxRow("core_outage", "%s")},
+	} {
+		for _, issue := range []string{"A-1", "B-1"} {
+			if verdict := fenceVerdict(writeUnder(ctx, st, &scope, "", fmt.Sprintf(row.insert, issue)), issue == "A-1"); verdict != "" {
+				t.Errorf("%s on %s under tree A: %s", row.name, issue, verdict)
+			}
+		}
+	}
+	// Take the project row lock before recording the origin, as the composed apply does.
+	if err := writeUnder(ctx, st, &scope, "",
+		`update core_obligation_tables set now = 1 where core = 'workflow' and project = 'TEST'`,
+		`insert into core_outage_origins values ('workflow', 'TEST', 1, 'B-1')`); err != nil {
+		t.Fatalf("write the project row and an outage origin in another tree: %v", err)
+	}
+}
+
 // cascadeSeed adds, to fenceSeed's trees, a capability of each claim and a hold of each issue
 // (each a child row whose foreign key cascades from its parent), design news A-1's holder was told
 // and a delivery inherited (design_news_inherited cascades from design_news_told, which cascades
@@ -337,14 +369,24 @@ func outboxRow(kind, issue string) string {
 // openTables are the store's tables that no write fence trigger holds, each with the reason a write
 // of any tree may write them: none holds a row of one tree's state.
 var openTables = map[string]string{
-	"processed_events":   "the intake's mark of each event it applied, by source and event id",
-	"dispatch_issues":    "the copy of Dispatch's issues and their blockers that a Dispatch read writes; the daemon's own record of an issue is issues'",
-	"dispatch_claims":    "the copy of Dispatch's claims, by issue key, that a Dispatch read writes",
-	"intake_failures":    "a consumer's messages that failed, by consumer and stream sequence",
-	"state_publication":  "the project's last published state event, one row a project",
-	"admission_rank":     "admission's rank decision, one row a project, which each write keeps by its version (M6)",
-	"schema_version":     "the migrator's record of the migrations it applied",
-	"consumer_positions": "each consumer's stream position, one row a consumer, until P1 replaces it",
+	"processed_events":            "the intake's mark of each event it applied, by source and event id",
+	"dispatch_issues":             "the copy of Dispatch's issues and their blockers that a Dispatch read writes; the daemon's own record of an issue is issues'",
+	"dispatch_claims":             "the copy of Dispatch's claims, by issue key, that a Dispatch read writes",
+	"intake_failures":             "a consumer's messages that failed, by consumer and stream sequence",
+	"state_publication":           "the project's last published state event, one row a project",
+	"admission_rank":              "admission's rank decision, one row a project, which each write keeps by its version (M6)",
+	"schema_version":              "the migrator's record of the migrations it applied",
+	"consumer_positions":          "each consumer's stream position, one row a consumer",
+	"intake_consumers":            "logical consumer names and their provisioning revisions",
+	"core_obligation_tables":      "the composed workflow's project row, locked before loading or carrying obligations",
+	"core_outage_origins":         "the originating issue of a project outage, serialized by the project obligation row's lock",
+	"kept_pull_request_facts":     "intake stores a fact under the pull request identity lock before its issue may be known",
+	"agent_conversations":         "the answer loop's per-session conversation records",
+	"answer_questions":            "the answer loop's independently claimed question deliveries",
+	"answer_tool_calls":           "the answer loop's per-question tool-call log",
+	"answer_spend":                "the answer loop's project-wide daily model spend",
+	"legacy_agent_waits_migrated": "the migration's rollback record, not read or written by facts",
+	"phase_completed_at_backfill": "the migration's rollback record, not read or written by facts",
 }
 
 // Every table of the store either carries the write fence, a <table>_tree_fence trigger that calls

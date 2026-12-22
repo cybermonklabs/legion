@@ -62,8 +62,8 @@ proc_group() { proc_stat_field "$1" 5 pgid; }
 # proc_start PID prints PID's start time, field 22 of /proc/PID/stat: clock ticks since boot, which
 # the kernel sets once, at the fork, and exec keeps, so a pid and its start name one process even
 # once the kernel has given the pid to another. It prints nothing for a process that is gone, a
-# zombie included, since a zombie runs nothing any more. A host with no /proc asks ps for the start
-# as a date (lstart).
+# zombie (Z) or one being reaped (X) included, since neither runs anything any more. A host with no
+# /proc asks ps for the start as a date (lstart).
 proc_start() {
   local stat=
   local -a fields
@@ -75,7 +75,7 @@ proc_start() {
   { IFS= read -r -d '' stat <"/proc/$1/stat"; } 2>/dev/null || :
   [ -n "$stat" ] || return 0
   read -r -a fields <<<"${stat##*) }"
-  [ "${fields[0]}" != Z ] || return 0
+  case ${fields[0]} in Z | X) return 0 ;; esac
   printf '%s\n' "${fields[19]}"
 }
 
@@ -257,6 +257,52 @@ process_args() {
 process_environ() {
   local -n _environ=$2
   { mapfile -d '' -t _environ <"/proc/$1/environ"; } 2>/dev/null && [ "${#_environ[@]}" -gt 0 ]
+}
+
+# env_of PID NAME prints every value PID's environment gives NAME, one a line, and env_has PID NAME
+# succeeds when the environment names NAME, an empty value (`NAME=`) included. Each reads the whole
+# NUL-delimited /proc/PID/environ in this shell (process_environ), with no pipe between the read
+# and the check: a `tr | grep -q` stops reading at its match, and pipefail then reads tr's SIGPIPE
+# as absent. Each fails with 1 when the environment holds no NAME, and with 2 when it cannot be
+# read or is empty (the process has gone), which is never the same as a clean one, so a check that
+# a variable is absent holds only on status 1. Each turns xtrace off for itself (`local -`), so a
+# run under `bash -x` writes none of the environment's values into its transcript.
+env_of() {
+  local - entry found=1
+  local -a entries=()
+  set +x
+  process_environ "$1" entries || return 2
+  for entry in "${entries[@]}"; do
+    case $entry in
+      "$2="*) printf '%s\n' "${entry#*=}"; found=0 ;;
+    esac
+  done
+  return "$found"
+}
+env_has() {
+  local - entry
+  local -a entries=()
+  set +x
+  process_environ "$1" entries || return 2
+  for entry in "${entries[@]}"; do
+    case $entry in "$2="*) return 0 ;; esac
+  done
+  return 1
+}
+
+# environ_laid_out PID succeeds once PID's environment holds a variable, and fails with 2 until
+# then. Linux names the program an exec starts (/proc/PID/exe) before it lays out that program's
+# arguments and environment, and /proc/PID/environ reads nothing until the environment's end is
+# set (fs/binfmt_elf.c, fs/proc/base.c), so a caller that found PID by the program it runs waits
+# on this before it reads PID's environment: in that window env_of and env_has answer 2 for a
+# process that will run with a full environment. It fails too for a process that has gone and for
+# one started with an empty environment, which no wait makes readable, and turns xtrace off for
+# itself as env_of does.
+environ_laid_out() {
+  local -
+  local -a entries=()
+  set +x
+  process_environ "$1" entries || return 2
 }
 
 # incarnation_pid INCARNATION prints the pid of the tmux runtime's incarnation `<pid>:<start ticks>`
@@ -576,7 +622,9 @@ ns_init_adopts() {
 # it cannot. The kernel gives a process's environ to root while the process is not dumpable: one
 # that set PR_SET_DUMPABLE to 0 (ssh-agent and gpg-agent do at their start), one whose credentials
 # changed (a login session's process that tailscaled or sshd started as root), and one with no
-# memory left (a zombie); its /proc/PID directory, its stat and its status stay its own user's.
+# memory left (a zombie, and a process that is exiting: the kernel frees its memory before it
+# becomes a zombie, for about a second at 3 GiB, while its state still reads R or D); its /proc/PID
+# directory, its stat and its status stay its own user's.
 # SHELL_START is the start (proc_start) of this shell, $$, the run's own, and each ANCESTOR is one
 # of this shell's whole line of parents up to its top, as PID:START (proc_parent and proc_start;
 # procs_naming refuses a line it could not read to the top), so a pid another process has taken
@@ -593,8 +641,8 @@ ns_init_adopts() {
 # the namespace's init. A subreaper that is none of the ANCESTORs adopts none of the run's
 # processes, since the kernel gives an orphan only to a subreaper above its own dead parent. So PID
 # may carry the mark when its line reaches this shell itself (its pid and SHELL_START), as
-# run_descendant reads it, whatever is above this shell. It cannot when it runs nothing (it has
-# ended or is a zombie), when it started before this shell (a devbox's own ssh-agent, gpg-agent or
+# run_descendant reads it, whatever is above this shell. It cannot when it runs nothing (ended,
+# zombie or exiting), when it started before this shell (a devbox's own ssh-agent, gpg-agent or
 # forward), when its line reaches a process other than pid 1 whose parent reads 0 before it meets
 # this shell or a process older than this shell (one that `kubectl exec` or `docker exec` put in
 # from outside this pid namespace during the run, which no process of the run is), and when the
@@ -640,7 +688,7 @@ unread_older_may_adopt() {
 # shell, or meets first an older process that is the init of a pid namespace below this shell's
 # and that may hold the run's orphans (ns_init_adopts), and one whose line could not be read to
 # there (a parent that ended during the read) may, unless it has ended since. PID cannot when it
-# runs nothing (it has ended or is a zombie), when it started before this shell, when its line
+# runs nothing (ended, zombie or exiting), when it started before this shell, when its line
 # reaches first a process other than pid 1 whose parent reads 0 (one put in from outside this pid
 # namespace), and when its line meets first another process older than this shell, this
 # namespace's pid 1 among them, and an init whose namespace the run could not enter (a rootful
@@ -655,8 +703,9 @@ run_descendant() { parents_may_carry "$1" "$2" subreaped_older_may_adopt; }
 subreaped_older_may_adopt() { [ "$1" != 1 ] && ns_init_adopts "$1"; }
 
 # parents_may_carry PID SHELL_START OLDER [ARG…] walks PID's line of parents, up from PID itself,
-# for unread_may_carry and run_descendant. It fails when PID runs nothing (it has ended or is a
-# zombie) or started before this shell (SHELL_START, the start of $$); succeeds when the line
+# for unread_may_carry and run_descendant. It fails when PID runs nothing (it has ended, is a zombie
+# or is being reaped, Z or X, or is exiting: its size, field 23, reads 0 where this shell's does not)
+# or started before this shell (SHELL_START, the start of $$); succeeds when the line
 # reaches this shell itself (its pid and SHELL_START); fails when the line reaches a process other
 # than pid 1 whose parent reads 0 (one put in from outside this pid namespace); and at the first
 # parent older than this shell answers what OLDER PARENT START [ARG…] answers, the caller's
@@ -676,7 +725,8 @@ parents_may_carry() {
     { IFS= read -r -d '' stat <"/proc/$parent/stat"; } 2>/dev/null || :
     [ -n "$stat" ] || break
     read -r -a fields <<<"${stat##*) }"
-    [ "${fields[0]}" != Z ] || break
+    case ${fields[0]} in Z | X) break ;; esac
+    [ "${fields[20]}" != 0 ] || ! sizes_shown || break
     at=${fields[19]}
     if [ -z "$start" ]; then
       start=$at
@@ -691,6 +741,17 @@ parents_may_carry() {
     parent=${fields[1]}
   done
   [ -n "$start" ] && [ "$(proc_start "$pid")" = "$start" ]
+}
+
+# sizes_shown succeeds when this kernel shows a process's size in its stat (field 23, vsize): this
+# shell runs, so its own size reads 0 only where the kernel shows none. A process of this user whose
+# size reads 0 where sizes are shown has no memory left: it is exiting, and runs nothing.
+sizes_shown() {
+  local stat=
+  local -a fields
+  { IFS= read -r -d '' stat <"/proc/$BASHPID/stat"; } 2>/dev/null || :
+  read -r -a fields <<<"${stat##*) }"
+  [ "${fields[20]:-0}" != 0 ]
 }
 
 # exec_state PID START NAME [SHOWN] assigns to NAME what one read of /proc/PID/stat says of PID's
@@ -723,7 +784,7 @@ exec_state() {
     return 0
   fi
   read -r -a fields <<<"${stat##*) }"
-  if [ "${fields[0]}" = Z ] || [ "${fields[19]}" != "$2" ]; then
+  if [ "${fields[0]}" = Z ] || [ "${fields[0]}" = X ] || [ "${fields[19]}" != "$2" ]; then
     printf -v "$3" '%s' gone
   elif [ "$#" -ge 4 ] && [ -z "$4" ]; then
     printf -v "$3" '%s' 'set -'
@@ -1084,19 +1145,20 @@ naming_may_carry() {
 }
 
 # run_marks are the variables that mark a process as one of a stage proof's run, each naming the
-# run's scratch directory: LEGION_E2E_RUN, which the run exports once its transcript runs, so every
-# program it execs after carries it, and XDG_CONFIG_HOME, for the processes whose environment the
-# daemon builds from its allow-list (a pane's, paneEnvAllowList in
-# packages/daemon/internal/runtime/tmux/environment.go), which carries no variable of the run's own
-# but has its XDG directories moved under the daemon's state directory, which the run puts under its
-# scratch directory. A person's shell working in that directory, or a `tail -f` of a file there,
-# carries neither, whatever its working directory or command line, so no sweep ends it. Nor does a
-# fork of the driver that execs nothing, a background subshell, group or function (`( … ) &`,
-# `pane_watcher &`): its /proc/<pid>/environ is the driver's environment at the driver's own exec,
-# which an `export` does not rewrite, so no sweep sees it, and each is stopped by the pid it had
-# when it started, and ends of itself once the driver has gone where its loop reads `kill -0 "$$"`.
+# run's scratch directory. There is one: LEGION_E2E_RUN, which the run exports once its transcript
+# runs, so every program it execs after carries it, and which each proof that starts a tmux daemon
+# also names in `runtime.tmux.pane_env`, so every pane carries it too. A pane inherits the
+# daemon's own environment less the names Legion owns, LEGION_* among them (PaneEnvironment,
+# packages/daemon/internal/runtime/tmux/environment.go), so the daemon's own mark reaches no pane
+# by inheritance: the operator's pane variable is what puts it there. A person's shell working in
+# the run's directory, or a `tail -f` of a file there, carries none, whatever its working
+# directory or command line, so no sweep ends it. Nor does a fork of the driver that execs nothing,
+# a background subshell, group or function (`( … ) &`, `pane_watcher &`): its /proc/<pid>/environ
+# is the driver's environment at the driver's own exec, which an `export` does not rewrite, so no
+# sweep sees it, and each is stopped by the pid it had when it started, and ends of itself once the
+# driver has gone where its loop reads `kill -0 "$$"`.
 # This includes claude-backend-tmux.sh's pane_watcher (watcher_pid).
-run_marks=(LEGION_E2E_RUN XDG_CONFIG_HOME)
+run_marks=(LEGION_E2E_RUN)
 
 # marked_processes DIR prints `PID START` for every process still alive that carries the mark of the
 # run whose scratch directory is DIR (run_marks, procs_naming). It fails with 2, saying why, when
@@ -1160,8 +1222,8 @@ proc_describe() {
 
 # launched PID EXE… prints the one process below PID, in the process tree PID started, that runs
 # one of the EXEs by the kernel's record (/proc/<pid>/exe), whatever name it was called by: below a
-# pane, past the `sh -c` that runs its command as a child, the `legion worker-shim` and the `mise x`
-# that execs, down to the agent. The walk goes below no process that runs an EXE, so the agent's own
+# pane whose shell execs `legion worker-shim`, past that shim and any `mise x` that execs,
+# down to the agent. The walk goes below no process that runs an EXE, so the agent's own
 # children (its daemon broker, its tools, an Oh My Pi a Claude Code runs) are none of it, and it
 # passes every other process on the way, among them a helper a shim runs beside its agent
 # (agent-secrets' keygen and renew, internal/shim/agentsecrets.go), which a walk that took only
@@ -1276,8 +1338,8 @@ child_of() {
 
 # child_running PID EXE prints the one child of PID itself, not a process further down, that runs
 # EXE by the kernel's record (native_program), and fails naming PID's children and what each runs
-# when none or more than one does: a pane's `legion worker-shim` is its process's child that runs
-# the run's legion, and a Claude Code pane's `legion claude-bridge` is that shim's.
+# when none or more than one does: a Claude Code pane's `legion claude-bridge` is the child
+# of the `legion worker-shim` the pane's shell exec'd.
 child_running() {
   local want child seen
   local -a hits=() walked=()

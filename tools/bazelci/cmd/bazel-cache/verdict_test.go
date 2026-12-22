@@ -814,3 +814,136 @@ func TestNativeVerdictRejectsInvalidCommand(t *testing.T) {
 		})
 	}
 }
+
+// TestVerdictTestWork exercises the CLI against captured BEPs with synthetic changes to
+// their result payloads. The expected totals are independent of the reader.
+func TestVerdictTestWork(t *testing.T) {
+	cold := nativeFixture(t, "cold")
+	timing := alterNative(t, cold, func(e map[string]any) bool {
+		if id := nativeID(e, "testResult"); id != nil {
+			p := e["testResult"].(map[string]any)
+			switch id["label"] {
+			case "//:pass_test":
+				p["status"], p["testAttemptDuration"], p["testAttemptDurationMillis"] = "FAILED", "2.5s", "8000"
+			case "@@ext+//:ext_test":
+				delete(p, "testAttemptDuration")
+				p["testAttemptDurationMillis"] = "1250"
+			case "//:reports_test":
+				p["cachedLocally"] = true
+				p["testAttemptDuration"] = "99s"
+			}
+		}
+		return true
+	})
+	remote := alterNative(t, timing, func(e map[string]any) bool {
+		if id := nativeID(e, "testResult"); id != nil && id["label"] == "@@ext+//:ext_test" {
+			e["testResult"].(map[string]any)["executionInfo"] = map[string]any{"cachedRemotely": true}
+		}
+		return true
+	})
+	missingDuration := alterNative(t, timing, func(e map[string]any) bool {
+		if id := nativeID(e, "testResult"); id != nil && id["label"] == "@@ext+//:ext_test" {
+			p := e["testResult"].(map[string]any)
+			delete(p, "testAttemptDurationMillis")
+		}
+		return true
+	})
+	missingResult := alterNative(t, timing, func(e map[string]any) bool {
+		id := nativeID(e, "testResult")
+		return id == nil || id["label"] != "@@ext+//:ext_test"
+	})
+	noStatus := alterNative(t, timing, func(e map[string]any) bool {
+		if id := nativeID(e, "testResult"); id != nil && id["label"] == "@@ext+//:ext_test" {
+			delete(e["testResult"].(map[string]any), "status")
+		}
+		return true
+	})
+	retries := alterNative(t, nativeFixture(t, "flaky"), func(e map[string]any) bool {
+		if id := nativeID(e, "testResult"); id != nil {
+			p := e["testResult"].(map[string]any)
+			if id["attempt"] == float64(1) {
+				p["testAttemptDuration"] = "1s"
+			} else {
+				p["testAttemptDuration"] = "2s"
+			}
+		}
+		return true
+	})
+	zeroDuration := alterNative(t, timing, func(e map[string]any) bool {
+		if id := nativeID(e, "testResult"); id != nil && id["label"] == "@@ext+//:ext_test" {
+			e["testResult"].(map[string]any)["testAttemptDurationMillis"] = "0"
+		}
+		return true
+	})
+	var duplicate []byte
+	for _, line := range bytes.SplitAfter(timing, []byte("\n")) {
+		var event map[string]any
+		if json.Unmarshal(line, &event) == nil && nativeID(event, "testResult") != nil {
+			twice := append(append([]byte{}, line...), line...)
+			duplicate = bytes.Replace(timing, line, twice, 1)
+			break
+		}
+	}
+	if duplicate == nil {
+		t.Fatal("captured fixture has no result to duplicate")
+	}
+	rows := []struct {
+		name string
+		data []byte
+		want string
+	}{
+		{"both duration encodings and local hit", timing, "3.75\n"},
+		{"remote hit", remote, "2.5\n"},
+		{"captured local hits", nativeFixture(t, "action-cache-hit"), "0\n"},
+		{"captured remote hits", nativeFixture(t, "remote-hit"), "0\n"},
+		{"distinct failed and passing attempts", retries, "3\n"},
+		{"explicit zero milliseconds", zeroDuration, "2.5\n"},
+		{"duplicate identity stops the validated prefix", duplicate, "2.5 (partial BEP)\n"},
+		{"missing duration", missingDuration, "2.5 (partial BEP)\n"},
+		{"missing announced result", missingResult, "2.5 (partial BEP)\n"},
+		{"missing status", noStatus, "2.5 (partial BEP)\n"},
+		{"truncated after valid events", nativeFailurePrefix(t, timing), "2.5 (partial BEP)\n"},
+		{"malformed first event", []byte("{"), "unknown\n"},
+		{"empty stream", []byte{}, "unknown\n"},
+		{"missing file", nil, "unknown\n"},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "bep.json")
+			if row.data != nil {
+				if err := os.WriteFile(path, row.data, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			requested := filepath.Join(t.TempDir(), "requested")
+			if err := os.WriteFile(requested, []byte("//:pass_test\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var out, stderr bytes.Buffer
+			status := execute(context.Background(), []string{"verdict", "--requested", requested, path}, &out, &stderr)
+			var report struct {
+				TestWork *struct {
+					Seconds  *float64 `json:"seconds"`
+					Complete bool     `json:"complete"`
+				} `json:"test_work"`
+			}
+			if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+				t.Fatalf("exit %d, invalid JSON %q, stderr %q: %v", status, out.String(), stderr.String(), err)
+			}
+			if report.TestWork == nil {
+				t.Fatalf("verdict has no test_work: %s", out.String())
+			}
+			got := "unknown\n"
+			if report.TestWork.Seconds != nil {
+				suffix := ""
+				if !report.TestWork.Complete {
+					suffix = " (partial BEP)"
+				}
+				got = fmt.Sprintf("%g%s\n", *report.TestWork.Seconds, suffix)
+			}
+			if status != 0 || got != row.want {
+				t.Fatalf("exit %d, work %q, stderr %q; want exit 0, work %q", status, got, stderr.String(), row.want)
+			}
+		})
+	}
+}

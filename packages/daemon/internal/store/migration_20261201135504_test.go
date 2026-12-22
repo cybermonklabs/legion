@@ -12,8 +12,8 @@ import (
 const slotBindingVersion = 20261201135504
 
 // TestTheSlotBindingMigrationAndItsWayBack checks that upgrading confers no approval on old
-// work, that a binding must be complete, and that a rollback lets one project's queued starts
-// run without altering another project's starts or approvals.
+// work, that a binding must be complete, and that this migration's way-back block lets one
+// project's queued starts run without altering another project's starts or approvals.
 func TestTheSlotBindingMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

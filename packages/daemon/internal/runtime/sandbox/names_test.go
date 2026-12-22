@@ -64,3 +64,25 @@ func TestIssueClaimNameIsTheControllersClaimName(t *testing.T) {
 		}
 	}
 }
+
+// Keep the leaf predicate in agreement with Kubernetes' real volume and annotation validators.
+// A trailing hyphen remains in the shared grammar, but cannot end either Kubernetes name.
+func TestPodSlotNamesAgreeWithKubernetesValidation(t *testing.T) {
+	t.Parallel()
+	for _, name := range []claim.Agent{"a", "probe", "probe-", "probe--", "probe-2", "probe--2",
+		claim.Agent(strings.Repeat("p", 32)), claim.Agent(strings.Repeat("p", 30) + "-2"), "", "-probe", "Probe", "probe_2"} {
+		t.Run(string(name), func(t *testing.T) {
+			accepted := claim.IsRoleName(string(name))
+			for _, prefix := range claim.SlotVolumePrefixes {
+				accepted = accepted && len(validation.IsDNS1123Label(claim.SlotVolume(prefix, name))) == 0
+			}
+			accepted = accepted && len(validation.IsQualifiedName(addressesAnnotation(launcherOf(name)))) == 0
+			if got := claim.IsPodSlot(name); got != accepted {
+				t.Fatalf("IsPodSlot(%q) = %t, Kubernetes accepts the slot = %t", name, got, accepted)
+			}
+		})
+	}
+	if !claim.IsRoleName("probe-") {
+		t.Fatal("the shared role grammar was tightened instead of checking the Kubernetes boundary")
+	}
+}

@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // defaultChangeKeys are the two recorded roots that inherit the project's default repository:
@@ -74,7 +75,7 @@ func newDefaultChangeRig(t *testing.T) *defaultChangeRig {
 		return at
 	}
 	r.engine = workflow.New(r.records, workflow.Config{Project: correctionProject, Repositories: testRepositories,
-		Steps: config.DesignGateOff.Steps(), Clock: clock}, quietLogger())
+		Steps: config.DesignGateOff.Steps(), Clock: clock}, quietLogger(), workflowtest.Core)
 	for index, key := range defaultChangeKeys {
 		r.recordRoot(key, index)
 	}
@@ -90,7 +91,7 @@ func (r *defaultChangeRig) recordRoot(key string, index int) {
 		Phase: phase.Implementing, Generation: correctionGeneration, Status: "in_progress", DispatchStatus: "in_progress",
 		Rank: "A", HandedOver: true, LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, root); err != nil {
+		if _, err := seedIssueAt(ctx, tx, r.records, root, phase.Implementing); err != nil {
 			return err
 		}
 		if err := r.records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: defaultChangeStart}); err != nil {

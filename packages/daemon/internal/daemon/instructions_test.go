@@ -12,8 +12,6 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -21,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -161,13 +158,9 @@ func recordTree(t *testing.T, cfg config.Config, key string) {
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the store: %v", err)
 	}
-	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(ctx, tx, record.Issue{Key: key, Project: cfg.Project, Tree: key, Title: "a tree drawn into memory",
-			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Implementing, Generation: 1,
-			Status: "in_progress", Rank: "A"})
-	}); err != nil {
-		t.Fatalf("record %s: %v", key, err)
-	}
+	putOutboxIssue(t, st.Pool(), record.NewStore(), record.Issue{Key: key, Project: cfg.Project, Tree: key, Title: "a tree drawn into memory",
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Implementing, Generation: 1,
+		Status: "in_progress", Rank: "A"})
 }
 
 // startLogging boots cfg's daemon over rt, logging to a buffer the test reads.
@@ -411,8 +404,9 @@ roles: {checker: {type: testing, prompt_file: checker.md}}
 	rt := newComposingRuntime(t)
 	logs := &testlog.Buffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
-	o := fakeRuntime(rt, &built{})
-	o.environ = []string{}
+	// A tmux boot requires a launcher-first PATH (bootEnviron). Keep TestMain's explicit gh
+	// alongside it.
+	o := bootEnviron(cfg, fakeRuntime(rt, &built{}))
 	p, err := prepare(cfg, log, o)
 	if err != nil {
 		t.Fatalf("prepare: %v", err)
@@ -426,7 +420,7 @@ roles: {checker: {type: testing, prompt_file: checker.md}}
 		}
 	}
 
-	s := launchSpecs(cfg, &p, log, false, nil, nil)
+	s := launchSpecs(cfg, &p, log, false, nil, nil, nil)
 	part := func(name string) string { return filepath.Join(cfg.StateDir, "prompts", "roles", name) }
 	launch := func(s specs, issue string, role claim.Role, wantPaths []string) string {
 		t.Helper()

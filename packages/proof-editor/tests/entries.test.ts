@@ -48,6 +48,9 @@ const REQUIRED_ENTRIES = [
   "./sync-wire",
   "./testing",
   "./transport",
+  "./textarea-history",
+  "./pending-store",
+  "./indexed-db",
 ];
 
 /** The collaboration stack the display entry must not load: a package name, or a scope. */
@@ -209,6 +212,14 @@ test("display entry runtime module graph holds no collaboration module", async (
   const modules = Object.keys(inputs).length;
   console.log(`@legion/proof-editor/display: ${modules} modules in its runtime graph`);
   expect(modules).toBeGreaterThanOrEqual(1);
+  expect(collaborationModules(inputs)).toEqual([]);
+});
+
+// The Inbox reads the store of unsent edits on every load, so the entry it reads it through loads
+// none of the collaboration stack.
+test("pending-store entry runtime module graph holds no collaboration module", async () => {
+  const inputs = await moduleGraph("@legion/proof-editor/pending-store");
+  expect(Object.keys(inputs).length).toBeGreaterThanOrEqual(1);
   expect(collaborationModules(inputs)).toEqual([]);
 });
 
@@ -389,5 +400,51 @@ test("display entry draws proofComment marks, active highlights, block marks, an
     expect(findBlockHost(host, "block-b")).toBe(second);
     expect(findBlockHost(host, quoted)).toBe(third);
     expect(findBlockHost(host, "block-z")).toBeNull();
+  });
+});
+
+test("task form comment/display entry draws each task of the form with its box state and its block, and its comment as nothing, keeping the comment in the tree", async () => {
+  const table = JSON.parse(
+    readFileSync(
+      new URL("../../envoy/internal/dispatch/pmdoc/testdata/fixtures.json", import.meta.url),
+      "utf8"
+    )
+  ) as { name: string; pm_json: DocumentJSON }[];
+  const forms = [
+    ["task-form-checked-heading", "true", "H1"],
+    ["task-form-unchecked-heading", "false", "H1"],
+    ["task-form-checked-quote", "true", "BLOCKQUOTE"],
+    ["task-form-unchecked-quote", "false", "BLOCKQUOTE"],
+  ] as const;
+
+  await withDomWindow(async (window) => {
+    const document = window.document as unknown as Document;
+    const { makes, observers, result } = await withEditorTrap(window, async () => {
+      const { createDisplaySchema, drawDisplayTree } = await import("@legion/proof-editor/display");
+      const schema = await createDisplaySchema();
+      return forms.map(([name, checked, block]) => {
+        const tree = table.find((entry) => entry.name === name)?.pm_json;
+        if (tree === undefined) throw new Error(`fixtures.json holds no ${name}`);
+        const before = structuredClone(tree);
+        const host = document.createElement("div");
+        host.appendChild(drawDisplayTree(tree, { document, schema }));
+        return { block, before, checked, host, name, tree };
+      });
+    });
+    expect(makes).toBe(0);
+    expect(observers).toBe(0);
+    for (const { block, before, checked, host, name, tree } of result) {
+      const item = host.querySelector("li");
+      expect(item?.getAttribute("data-item-type"), name).toBe("task");
+      expect(item?.getAttribute("data-checked"), name).toBe(checked);
+      const [paragraph, after] = Array.from(item?.children ?? []);
+      expect([paragraph?.tagName, after?.tagName], name).toEqual(["P", block]);
+      expect(paragraph?.childNodes.length, `${name}: the first paragraph draws empty`).toBe(0);
+      expect(after?.textContent, name).toContain("CHARLIE");
+      expect(host.querySelector('[data-type="html"]'), name).toBeNull();
+      expect(host.textContent, name).not.toContain("<!--");
+      expect(tree, `${name}: the tree drawn keeps its comment`).toEqual(before);
+      expect(JSON.stringify(tree), name).toContain('"value":"<!-- -->"');
+    }
   });
 });

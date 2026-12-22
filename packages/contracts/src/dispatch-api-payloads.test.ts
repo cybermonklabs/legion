@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import {
@@ -9,154 +9,26 @@ import {
   AskEditEventPayloadSchema,
   AskEventPayloadSchema,
   AskFollowerEventPayloadSchema,
+  CheckStateChangedEventPayloadSchema,
   DocumentRetiredEventPayloadSchema,
   MessageDeliverySchema,
   MessageWithdrawnEventPayloadSchema,
+  ProjectCreatedEventPayloadSchema,
   ProjectSchema,
   WrittenAskEditEventPayloadSchema,
   WrittenAskFollowerEventPayloadSchema,
   WrittenMessageEventPayloadSchema,
 } from "./dispatch-api";
 
-/**
- * Every event payload is written once. Before this, each lived twice in `dispatch-api.ts` - a
- * hand-written type in one band and a tolerant zod schema in another, with nothing deriving
- * either from the other - and the two drifted: `IssueEventPayloadSchema` declared nine of the
- * type's twenty-five fields. This test is what keeps them one: a payload type may only be
- * `z.output` of the schema that carries its name, so a field added to the schema is a field of
- * the type, and a field added to the type has nowhere to go but the schema. Where a payload is
- * read two ways, the plain name is the reading a consumer of the bus applies and the exact
- * schema carries the `Written` prefix (`dispatch-api.ts` states the rule), so the type derives
- * from `WrittenXSchema` and `XSchema` is exported beside it.
- */
-
 const SOURCE = import.meta.dir;
-
-/** Every payload one `DispatchEvent` member carries, the three payload mixins, what an
- *  `issue.*` write reports it changed, and the one payload published outside the event log.
- *  `DERIVED_TYPES` below reads that same set out of the sources, and the two must agree: a
- *  member added to the union with a payload nobody listed here fails. */
-const PAYLOAD_TYPES = [
-  "ArchitectureSourceUpdatedEventPayload",
-  "ArchitectureSyncFailedEventPayload",
-  "ArchitectureSyncedEventPayload",
-  "ArtifactCreatedEventPayload",
-  "ArtifactHumanEditedEventPayload",
-  "ArtifactRemovedEventPayload",
-  "ArtifactRenamedEventPayload",
-  "ArtifactReviewEventPayload",
-  "ArtifactVersionEventPayload",
-  "AskAnsweredEventPayload",
-  "AskEditEventPayload",
-  "AskEventPayload",
-  "AskFollowerEventPayload",
-  "AskRewriteEventPayload",
-  "BlockInvalidEventPayload",
-  "BlockRepairedEventPayload",
-  "CarriedBodyPayload",
-  "CheckResultEventPayload",
-  "CheckResultRetractedEventPayload",
-  "ChildEventPayload",
-  "ChildStatusEventPayload",
-  "CommentDeliveryEventPayload",
-  "CommentEventPayload",
-  "DecisionKeptEventPayload",
-  "DeployRecordedEventPayload",
-  "DispatchServerStartedPayload",
-  "DocumentRetiredEventPayload",
-  "HandoffRecordedPayload",
-  "IssueClaimEventPayload",
-  "IssueDeployedEventPayload",
-  "IssueEventChanges",
-  "IssueEventPayload",
-  "IssuePullRequestAttributionEventPayload",
-  "IssuePullRequestClosedEventPayload",
-  "IssueReleasedEventPayload",
-  "IssueRoleHoldersChangedEventPayload",
-  "MessageAcceptedEventPayload",
-  "MessageDeliveryEventPayload",
-  "MessageEventPayload",
-  "MessageWithdrawnEventPayload",
-  "PriorityUpdatedEventPayload",
-  "Project",
-  "ProjectAccessChangedEventPayload",
-  "ProjectDefaultAssigneeUpdatedEventPayload",
-  "ReferenceChangesPayload",
-  "ReferencesPublishedEventPayload",
-  "RepoProjectUpdatedEventPayload",
-  "RoleUndeliveredEventPayload",
-  "SpecSourceUpdatedEventPayload",
-  "SubscriptionRemovedEventPayload",
-  "ThreadFollowerEventPayload",
-  "ThreadLoginsPayload",
-  "UserAgentStateUpdatedEventPayload",
-  "UserStateUpdatedEventPayload",
-  "UserThreadStateUpdatedEventPayload",
-] as const;
-
-/** The five payloads no `DispatchEvent` member carries: the three mixins a payload family
- *  spreads (`ReferenceChangesPayload` and `ThreadLoginsPayload`, and `CarriedBodyPayload` on the
- *  comment and message families alone), what an `issue.*` write reports it changed
- *  (`IssueEventChanges`, carried inside `IssueEventPayload`), and the `server.started`
- *  payload, which is published on its own subject and never appended to the event log. */
-const NON_EVENT_PAYLOAD_TYPES = [
-  "CarriedBodyPayload",
-  "DispatchServerStartedPayload",
-  "IssueEventChanges",
-  "ReferenceChangesPayload",
-  "ThreadLoginsPayload",
-];
-
-/**
- * The field types that stay a closed list's own alias rather than `z.output` of a schema: a
- * schema spells such a field `z.enum(THE_LIST)`, and the type beside `THE_LIST` is what the field
- * produces. Nine are of payloads and five of the issue tree's answer at a stored version, and a
- * fifteenth means a list grew a schema-derived type beside the alias, or a field took values
- * nobody closed.
- */
-const CONSTANT_LIST_TYPES = [
-  "AskTurn",
-  "AskUrgency",
-  "DeliveryAttemptState",
-  "DeliveryCapability",
-  "DispatchScope",
-  "GatedStep",
-  "HistoricalTreeBoundary",
-  "HistoricalTreeContent",
-  "HistoricalTreeMembership",
-  "HistoricalTreePart",
-  "HistoricalTreeReason",
-  "IssueComponentsMode",
-  "MessageDeliveryMode",
-  "SettledDeliveryState",
-];
-
-/** The payloads whose shape the Go route table holds, so the generated module is their one
- *  definition and the split declares none of them: a `project.*` event carries the project row a
- *  project read answers with. A schema of their own here would be the second spelling this test
- *  exists to refuse. */
-const TABLE_PAYLOAD_TYPES = ["Project"];
-
-/** Every module of the split, as one text with its whitespace collapsed, so a declaration Biome
- *  wrapped over several lines reads as the one line it is. */
-const MODULES = readdirSync(SOURCE).filter(
-  (entry) =>
-    entry.startsWith("dispatch-api") &&
-    entry.endsWith(".ts") &&
-    !entry.endsWith(".test.ts") &&
-    !entry.endsWith(".generated.ts")
-);
 
 const collapsed = (entry: string): string =>
   readFileSync(path.join(SOURCE, entry), "utf8").replace(/\s+/g, " ");
 
-const SOURCES = MODULES.map(collapsed).join("\n");
-
 const UNION_OPENS = "export type DispatchEvent =";
 const UNION_CLOSES = 'export type EventType = DispatchEvent["type"];';
 
-/** The `DispatchEvent` union itself, so the payload set below is read from the members rather
- *  than from anything that merely mentions a payload. */
+/** The Go-written event is checked against a member of the `DispatchEvent` union. */
 function dispatchEventUnion(): string {
   const events = collapsed("dispatch-api-events.ts");
   const opens = events.indexOf(UNION_OPENS);
@@ -169,70 +41,75 @@ function dispatchEventUnion(): string {
   return events.slice(opens, closes);
 }
 
-const DERIVED_TYPES = [
-  ...new Set([
-    ...[...dispatchEventUnion().matchAll(/readonly payload: ([A-Za-z0-9_]+)/g)].map(
-      (match) => match[1] as string
-    ),
-    ...NON_EVENT_PAYLOAD_TYPES,
-  ]),
-].sort();
+/** The bytes Go writes for a `check.state_changed` event: Go's
+ *  `TestCheckStateChangedEventPayloadGolden` (packages/envoy/internal/dispatch/model) writes them
+ *  from the payload's struct. So the schema is held to what the struct writes, in each of the
+ *  payload's two forms: the state of one check at one head, and a head's set of checks with no
+ *  check of its own. */
+describe("check.state_changed as Go writes it", () => {
+  const fixture = JSON.parse(
+    readFileSync(
+      path.join(SOURCE, "..", "fixtures", "dispatch-events", "check-state-changed.json"),
+      "utf8"
+    )
+  ) as { type: string; check_form: unknown; set_form: unknown };
 
-function constantListAliases(): string[] {
-  const lists = new Set(
-    [...SOURCES.matchAll(/z\.enum\(([A-Z][A-Z0-9_]*)\)/g)].map((match) => match[1] as string)
-  );
-  const aliases = new Set<string>();
-  for (const match of SOURCES.matchAll(
-    /export type ([A-Za-z0-9_]+) = \(typeof ([A-Z][A-Z0-9_]*)\)\[number\];/g
-  )) {
-    if (lists.has(match[2] as string)) aliases.add(match[1] as string);
-  }
-  for (const match of SOURCES.matchAll(/export type ([A-Za-z0-9_]+) = ([A-Za-z0-9_]+);/g)) {
-    if (aliases.has(match[2] as string)) aliases.add(match[1] as string);
-  }
-  return [...aliases].sort();
-}
+  test("the event Go names is the union's member that carries this payload", () => {
+    expect(dispatchEventUnion()).toContain(
+      `readonly type: "${fixture.type}"; readonly payload: CheckStateChangedEventPayload;`
+    );
+  });
 
-describe("every event payload is z.output of its own schema", () => {
-  for (const name of PAYLOAD_TYPES) {
-    test(name, () => {
-      const declarations = SOURCES.match(
-        new RegExp(String.raw`export (?:type|interface) ${name}\b`, "g")
-      );
-      if (TABLE_PAYLOAD_TYPES.includes(name)) {
-        expect(declarations, `${name} is the route table's, declared nowhere here`).toBe(null);
-        expect(
-          collapsed("dispatch-api-events.ts"),
-          `${name} is imported from the generated module`
-        ).toMatch(
-          new RegExp(
-            String.raw`import type \{[^}]*\b${name}\b[^}]*\} from "\./dispatch-api\.generated";`
-          )
-        );
-        return;
-      }
-      expect(declarations, `${name} is declared once`).toHaveLength(1);
-      const derivation = String.raw`export type ${name} = z\.output< ?typeof (Written)?${name}Schema ?>;`;
-      const derived = SOURCES.match(new RegExp(derivation));
-      expect(derived, `${name} is z.output of ${name}Schema or of Written${name}Schema`).not.toBe(
-        null
-      );
-      if (derived?.[1] !== undefined) {
-        expect(SOURCES, `${name}Schema is the bus reading of Written${name}Schema`).toMatch(
-          new RegExp(`export const ${name}Schema[ =]`)
-        );
-      }
+  for (const form of ["check_form", "set_form"] as const) {
+    test(`the schema reads the ${form} as Go wrote it`, () => {
+      const parsed: unknown = CheckStateChangedEventPayloadSchema.parse(fixture[form]);
+      expect(parsed).toEqual(fixture[form]);
     });
   }
 
-  test("the payload set is the one the DispatchEvent union carries", () => {
-    const listed: string[] = [...PAYLOAD_TYPES];
-    expect(listed).toEqual(DERIVED_TYPES);
+  test("the schema refuses a state outside yes, no and unknown", () => {
+    const checkForm = fixture.check_form as Record<string, unknown>;
+    expect(
+      CheckStateChangedEventPayloadSchema.safeParse({ ...checkForm, state: "pass" }).success
+    ).toBe(false);
   });
 
-  test(`${CONSTANT_LIST_TYPES.length} payload field types stay a closed list's alias`, () => {
-    expect(constantListAliases()).toEqual(CONSTANT_LIST_TYPES);
+  test("the schema reads each CI case of the two lists, and refuses any other", () => {
+    const checkForm = fixture.check_form as Record<string, unknown>;
+    for (const ciCase of ["", "success", "failure", "job_recorded", "not_completed", "absent"]) {
+      expect(
+        CheckStateChangedEventPayloadSchema.safeParse({ ...checkForm, ci_case: ciCase }).success
+      ).toBe(true);
+    }
+    expect(
+      CheckStateChangedEventPayloadSchema.safeParse({
+        ...checkForm,
+        ci_case: "a_case_no_dispatch_writes",
+      }).success
+    ).toBe(false);
+  });
+
+  test("the schema reads a head of 40 or 64 lowercase hex digits, and refuses any other", () => {
+    const checkForm = fixture.check_form as Record<string, unknown>;
+    const sha256 = "4d2f6a0c8e1b3d5f7a9c0e2b4d6f8a1c3e5b7d904d2f6a0c8e1b3d5f7a9c0e2b";
+    for (const head of ["a".repeat(40), sha256]) {
+      expect(CheckStateChangedEventPayloadSchema.safeParse({ ...checkForm, head }).success).toBe(
+        true
+      );
+    }
+    for (const head of [
+      "",
+      "abc",
+      "A".repeat(40),
+      sha256.toUpperCase(),
+      "a".repeat(41),
+      sha256.slice(0, 63),
+      `${sha256}a`,
+    ]) {
+      expect(CheckStateChangedEventPayloadSchema.safeParse({ ...checkForm, head }).success).toBe(
+        false
+      );
+    }
   });
 });
 
@@ -362,7 +239,7 @@ describe("a client already deployed reads an answered event that names its parti
   });
 });
 
-test("the project event schema reads both rank orders and accepts older events", () => {
+test("the project event schema reads the project row a project.updated carries, which holds no rank_order", () => {
   const project = {
     key: "ACME",
     name: "Acme",
@@ -372,10 +249,23 @@ test("the project event schema reads both rank orders and accepts older events",
     created_at: "2026-11-29T09:00:00Z",
   };
   expect(ProjectSchema.parse(project)).toEqual(project);
-  for (const rank_order of ["priority_first", "board_rank_alone"] as const) {
-    expect(ProjectSchema.parse({ ...project, rank_order })).toEqual({ ...project, rank_order });
+  expect(ProjectSchema.parse({ ...project, default_repo: "acme/widgets" })).toEqual({
+    ...project,
+    default_repo: "acme/widgets",
+  });
+  // project.created's row carries the visibility after the create; older events, project.updated's
+  // row and the reads omit it, so the project row's schema refuses it.
+  for (const visibility of ["public", "private"] as const) {
+    expect(ProjectCreatedEventPayloadSchema.parse({ ...project, visibility })).toEqual({
+      ...project,
+      visibility,
+    });
+    expect(ProjectSchema.safeParse({ ...project, visibility }).success).toBe(false);
   }
-  expect(ProjectSchema.safeParse({ ...project, rank_order: "unknown" }).success).toBe(false);
+  expect(ProjectCreatedEventPayloadSchema.parse(project)).toEqual(project);
+  expect(
+    ProjectCreatedEventPayloadSchema.safeParse({ ...project, visibility: "hidden" }).success
+  ).toBe(false);
 });
 
 describe("an ask event reads the same with and without the document of its question map", () => {

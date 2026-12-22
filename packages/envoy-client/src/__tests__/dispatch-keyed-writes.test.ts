@@ -43,6 +43,26 @@ const reset = () =>
 /** A connection nothing took: Bun 1.4's refused port. */
 const refused = () => Object.assign(new TypeError("Unable to connect"), { code: "ECONNREFUSED" });
 
+/** Bun 1.3's refused port, and its reset: a plain Error, not a TypeError, with a code of its own
+ *  for the refusal (measured on Bun 1.3.14). */
+const refusedBun13 = () =>
+  Object.assign(new Error("Unable to connect"), { code: "ConnectionRefused" });
+const resetBun13 = () =>
+  Object.assign(new Error("The socket connection was closed"), { code: "ECONNRESET" });
+
+/** Bun 1.3's answers to lookups of a name that does not resolve, which alternate between
+ *  `ConnectionRefused` and `FailedToOpenSocket` (measured on Bun 1.3.14). This one starts at
+ *  `FailedToOpenSocket`, so the last of five attempts gives it. */
+const unresolvedBun13 = () => {
+  let lookups = 0;
+  return () =>
+    lookups++ % 2 === 0
+      ? Object.assign(new Error("Was there a typo in the url or port?"), {
+          code: "FailedToOpenSocket",
+        })
+      : refusedBun13();
+};
+
 /** A credential whose presentations after the first fail fast, as a broker credential does once
  *  its token lapsed and the broker is down. */
 function failingAfterFirst(): RequestCredential {
@@ -74,10 +94,10 @@ function waitingAfterFirst(): RequestCredential {
 }
 
 // Every POST or PATCH the `dispatch` command makes, but `dispatch api`'s and the read-only
-// `dispatch delivery-rank`, carries one `Idempotency-Key` for that call. It asks Dispatch again
-// under that key while an attempt gets no definitive answer, so a dropped answer never makes
-// the session's write apply twice and a short outage never fails it. A read, including delivery
-// rank's POST, a PUT, a DELETE and `dispatch api`'s request go through `#send` with no key.
+// `dispatch delivery-rank` and `dispatch next-issue`, carries one `Idempotency-Key` for that call.
+// It asks Dispatch again under that key while an attempt gets no definitive answer, so a dropped
+// answer never makes the session's write apply twice and a short outage never fails it. A read,
+// including the delivery-rank POSTs, a PUT, a DELETE and `dispatch api`'s request go through `#send` with no key.
 // Every Dispatch that carries `b1c42d1d7d` runs the keyed layer on keyed routes, and that
 // layer answers a repeat under the key from the key rather than running it again, so the write
 // asks again whatever failed, and asks nothing else first. `dispatch-keyed-resend.test.ts` uses a
@@ -372,11 +392,10 @@ describe("DispatchClient's writes", () => {
     expect(keys.slice(5)).toEqual([undefined, undefined, undefined]);
   });
 
-  // A caller whose intent outlives the call names the key itself: AskGate's decision document is
-  // created once per session, whatever process reaches for it and however many times, and each of
-  // its records is appended once (packages/pi-envoy/extensions/askgate/decision-record.ts). The
-  // key it gives goes on every attempt of that write, and on every call it is given to, so
-  // Dispatch runs that intent once and replays it rather than writing a second time.
+  // A caller whose intent outlives the call names the key itself: a document created once,
+  // whatever process reaches for it and however many times, or a record appended once. The key
+  // it gives goes on every attempt of that write, and on every call it is given to, so Dispatch
+  // runs that intent once and replays it rather than writing a second time.
   test("send a caller's own key on every attempt of its write, and mint one only where it gives none", async () => {
     const { fetchImpl, sent } = scripted([
       new TypeError("fetch failed"),
@@ -386,12 +405,12 @@ describe("DispatchClient's writes", () => {
       json(posted),
     ]);
     const dispatch = client(fetchImpl, pacing().retry);
-    const create = "askgate-doc.3f7a91";
-    const append = "askgate-rec.0c5e22";
+    const create = "caller-doc.3f7a91";
+    const append = "caller-rec.0c5e22";
 
     await dispatch.projectArtifact(
       "DSP",
-      { name: "askgate-decisions-sess-1.md", content: "# Decisions", actor },
+      { name: "decisions-sess-1.md", content: "# Decisions", actor },
       create
     );
     await dispatch.docEdit(
@@ -1285,33 +1304,46 @@ describe("DispatchClient's writes", () => {
 
   // The last attempt's failure is the client's own error: the URL as `urlForText` names it and the
   // failure by its class, since the runtime's message repeats the host it dialed (#4140, B1). A
-  // Dispatch that is down refuses the connection (`ECONNREFUSED`, as Bun 1.4 names it), which
-  // sends nothing, so no attempt can have landed and the write is told Dispatch is unreachable.
-  test("a refused connection on every attempt throws the last one, named by its class", async () => {
-    const { fetchImpl, sent } = scripted(Array.from({ length: 5 }, () => refused()));
+  // Dispatch that is down refuses the connection, which sends nothing, so no attempt can have
+  // landed and the write is told Dispatch is unreachable, under either Bun a session may run.
+  test.each([
+    ["Bun 1.4", refused, "ECONNREFUSED"],
+    ["Bun 1.3", refusedBun13, "ConnectionRefused"],
+    ["Bun 1.3, a name that does not resolve", unresolvedBun13(), "FailedToOpenSocket"],
+  ] as const)(
+    "a refused connection on every attempt (%s) throws the last one, named by its class",
+    async (_, refusal, code) => {
+      const { fetchImpl, sent } = scripted(Array.from({ length: 5 }, () => refusal()));
 
-    const error = await failure(client(fetchImpl, pacing().retry).comment("DSP-1", comment));
+      const error = await failure(client(fetchImpl, pacing().retry).comment("DSP-1", comment));
 
-    expect(sent).toHaveLength(5);
-    expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
-    expect(error).toBeInstanceOf(DispatchUnreachableError);
-    expect(error).toMatchObject({ reachedNothing: true, failure: "ECONNREFUSED" });
-  });
+      expect(sent).toHaveLength(5);
+      expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
+      expect(error).toBeInstanceOf(DispatchUnreachableError);
+      expect(error).toMatchObject({ reachedNothing: true, failure: code });
+    }
+  );
 
   // c2 (the review of c5ed36708c): a connection reset after Dispatch read the whole request may
   // follow a write Dispatch received, and its keyed layer runs that write to its end whatever the
   // client does, so a reset on every attempt may have landed: unsettled, never "unreachable". The
   // message names the request and quotes the failure as the client names it, the advice for a
   // moved URL with it.
-  test("a connection reset on every attempt leaves the write unsettled", async () => {
-    const { fetchImpl, sent } = scripted(Array.from({ length: 5 }, () => reset()));
+  test.each([
+    ["Bun 1.4", reset],
+    ["Bun 1.3", resetBun13],
+  ] as const)(
+    "a connection reset on every attempt (%s) leaves the write unsettled",
+    async (_, drop) => {
+      const { fetchImpl, sent } = scripted(Array.from({ length: 5 }, () => drop()));
 
-    const error = await failure(client(fetchImpl, pacing().retry).comment("DSP-1", comment));
+      const error = await failure(client(fetchImpl, pacing().retry).comment("DSP-1", comment));
 
-    expect(sent).toHaveLength(5);
-    expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
-    expect((error as DispatchWriteUnsettledError).last).toBeInstanceOf(DispatchUnreachableError);
-  });
+      expect(sent).toHaveLength(5);
+      expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
+      expect((error as DispatchWriteUnsettledError).last).toBeInstanceOf(DispatchUnreachableError);
+    }
+  );
 
   // A PUT or a DELETE carries no key and is sent again only after an answer that says nothing of it
   // ran, but it is a write: whatever leaves it with no definitive answer may have reached Dispatch,

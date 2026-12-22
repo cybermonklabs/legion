@@ -17,6 +17,7 @@ import (
 // "#{window_id}\t#{@legion_owner}\t#{window_activity}"` (tmux.ts:455-489): a window marked with
 // another owner, or with none, is someone else's and never a candidate.
 func TestReadUnknownWindows(t *testing.T) {
+	t.Parallel()
 	stdout := "@0\t\t1790103302\n" + // the bootstrap window: no owner marker
 		"@1\tlegion-omp\t1790103302\n" +
 		"@2\tlegion-omp\t1790100000\n" +
@@ -34,6 +35,7 @@ func TestReadUnknownWindows(t *testing.T) {
 // shape is tmux 3.7c's own rendering of a `/bin/sh -c` pane (captured on the devbox): the start
 // command's newlines and tabs are printed escaped, and the activity column is the window's.
 func TestReadUnknownPanes(t *testing.T) {
+	t.Parallel()
 	stdout := "%0\t@0\t\t\"sleep 3600\"\t1790103321\n" +
 		"%1\t@1\tlegion-omp\t/bin/sh -c \"cd /w && /opt/legion worker-shim --connect unix:///s -- omp \\\"a\\n\\nb\\ttab\\\"\"\t1790103321\n" +
 		"%2\t@1\tlegion-omp\t/bin/sh -c \"cd /w && /opt/legion worker-shim --connect unix:///s -- omp\"\t1790103322\n" +
@@ -55,6 +57,7 @@ func TestReadUnknownPanes(t *testing.T) {
 // activity as that new second: the window pass in the second after the sweep began, the pane pass
 // in the second after that, so a clock read once for both passes fails the pane pass too.
 func TestAGraceZeroSweepReapsOrphansWhoseActivityIsALaterSecondThanTheSweepBegan(t *testing.T) {
+	t.Parallel()
 	const socket = "legion-omp"
 	began := time.Date(2026, 11, 16, 6, 35, 30, 980_000_000, time.UTC)
 	windowsSecond, panesSecond := began.Truncate(time.Second).Add(time.Second), began.Truncate(time.Second).Add(2*time.Second)

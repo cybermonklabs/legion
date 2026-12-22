@@ -21,8 +21,7 @@ import { asUser } from "./users";
 const asker = { kind: "session" as const, id: "e2e-follow-asker" };
 const replier = { kind: "session" as const, id: "e2e-follow-replier" };
 
-// @pr: A write the server settles: the ask card lists every session that wrote to the ask, and an unfollow takes one off.
-test("the ask card lists every session that wrote to the ask and a human can unfollow one @pr", async ({
+test("the ask card lists every session that wrote to the ask and a human can unfollow one", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -84,7 +83,9 @@ test("the ask card lists every session that wrote to the ask and a human can unf
       .poll(
         async () => ((await listAskFollowers(ask.id)).followers ?? []).map((row) => row.session_id),
         // The server answered the unfollow before the card dropped the chip above, so this is
-        // true within a round trip; the default ladder would not look again until 350 ms.
+        // true within a round trip: Playwright's default intervals, `[100, 250, 500, 1000]`, look
+        // again at 100, 350 and 850 ms and then every second, and this ladder at 50, 100, 200 and
+        // 400 ms and then every half second.
         { intervals: [50, 50, 100, 200, 500] }
       )
       .toEqual([asker.id]);

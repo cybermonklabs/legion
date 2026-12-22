@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
 
@@ -443,7 +444,7 @@ func (f *rolePushFixture) install(path string) string {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	if err := workerbin.Install(state, f.legion, path); err != nil {
+	if err := workerbin.Install(state, f.legion, path, paneuser.Modes{}); err != nil {
 		f.t.Fatalf("workerbin.Install: %v", err)
 	}
 	return workerbin.LauncherDir(state)

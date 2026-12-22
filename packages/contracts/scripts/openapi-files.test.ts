@@ -41,6 +41,23 @@ test("assembly ignores a stale aggregate and preserves the emitter's field order
   }
 });
 
+test("assembly reports each entry it actually reads", () => {
+  const root = mkdtempSync(join(tmpdir(), "openapi-inputs-"));
+  const path = join(root, "openapi.json");
+  try {
+    mkdirSync(join(root, "openapi/paths"), { recursive: true });
+    const metadata = join(root, "openapi/metadata.json");
+    const entry = join(root, "openapi/paths/%2Fitems.json");
+    writeFileSync(metadata, JSON.stringify({ openapi: "3.1.0", info: {}, components: {} }));
+    writeFileSync(entry, "{}");
+    const reads: string[] = [];
+    openAPISource(path, (file) => reads.push(file));
+    expect(reads.sort()).toEqual([metadata, entry].sort());
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a failed postinstall removes both aggregates as well as their TypeScript modules", () => {
   const root = mkdtempSync(join(tmpdir(), "openapi-install-failure-"));
   const postinstall = JSON.parse(

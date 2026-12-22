@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,15 +20,15 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // fakeInstallation is one entry fakeGitHub's installations field lists, for a test that exercises
 // more than the single default installation (ListInstallations/ListInstallationRepositoriesByID).
 type fakeInstallation struct {
-	id    int64
-	repos []string
+	id        int64
+	repos     []string
+	suspended bool
 }
 
 // fakeGitHub is a minimal httptest stand-in for the GitHub App and REST APIs this package's
@@ -125,6 +126,9 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 				"account":     map[string]any{"login": fmt.Sprintf("account-%d", inst.id)},
 				"permissions": f.permissions,
 			}
+			if inst.suspended {
+				payload[i]["suspended_at"] = "2026-11-30T00:00:00Z"
+			}
 		}
 		mustEncode(t, w, payload)
 	})
@@ -189,14 +193,14 @@ func (f *fakeGitHub) newTestClient(options ...githubapp.Option) *githubapp.Clien
 // newHoldingClient is newTestClient, with options given before the deadline it adds, for a row
 // whose fake holds a call while the row takes its next step, or answers a page so large that its
 // read can pass 20 s on a loaded machine: each call the client sends ends only at the test's give-up
-// (githubapptest.RequestDeadlineAtTheGiveUp), or at the row's release or the caller's own end. At
+// (githubtest.RequestDeadlineAtTheGiveUp), or at the row's release or the caller's own end. At
 // githubapp.RequestTimeout (20 s), the client's own bound on a call, it would give a held call up on
 // its own, and ask again or fail it, while the row stages a step that needs the call held; and it
 // would end a slow read with context.DeadlineExceeded, which the code under test records in place of
 // the answer the row asserts.
 func (f *fakeGitHub) newHoldingClient(options ...githubapp.Option) *githubapp.Client {
 	f.t.Helper()
-	return f.newTestClient(append(options, githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(f.t)))...)
+	return f.newTestClient(append(options, githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(f.t)))...)
 }
 
 // fixtureAppKey is the one App key every App client of this package's tests signs with
@@ -484,7 +488,7 @@ func TestSearchMergedPullRequestsAcrossInstallationScopesToInstallationRepos(t *
 }
 
 // TestSearchMergedPullRequestsAcrossInstallationSearchesEveryInstallation proves S4: the search
-// covers every installation the App has, not only the one tokenOwner/tokenRepo resolves to --
+// covers every live installation the App has, not only the one tokenOwner/tokenRepo resolves to --
 // LEGION-294's population rule names no installation boundary, and Rev measured roughly a quarter
 // of the real population living outside the deploy repository's own installation.
 func TestSearchMergedPullRequestsAcrossInstallationSearchesEveryInstallation(t *testing.T) {
@@ -493,6 +497,7 @@ func TestSearchMergedPullRequestsAcrossInstallationSearchesEveryInstallation(t *
 	fake.installations = []fakeInstallation{
 		{id: 1, repos: []string{"acme/widgets"}},
 		{id: 2, repos: []string{"other-org/other-repo"}},
+		{id: 3, repos: []string{"frozen/tools"}, suspended: true},
 	}
 	var mu sync.Mutex
 	var queriesSeen []string
@@ -521,11 +526,87 @@ func TestSearchMergedPullRequestsAcrossInstallationSearchesEveryInstallation(t *
 		t.Fatalf("SearchMergedPullRequestsAcrossInstallation: %v", err)
 	}
 
-	if len(queriesSeen) != 2 {
-		t.Fatalf("queries made = %d, want 2 (one per installation), got %v", len(queriesSeen), queriesSeen)
+	if len(queriesSeen) != 2 || fake.tokenMints.Load() != 2 {
+		t.Fatalf("made queries %v and minted %d tokens, want one query and mint for each live installation", queriesSeen, fake.tokenMints.Load())
 	}
 	if len(results) != 1 || results[0].Number != 99 {
 		t.Fatalf("results = %+v, want exactly the PR found under the second installation", results)
+	}
+}
+
+// An installation of more repositories than one search query names is searched in queries of at
+// most 2,000 repo: qualifiers each, which together name each repository once. Each window is
+// visited once, with what every query found in it, so the progress a caller records at the window
+// holds for every repository of the installation.
+func TestAnInstallationOfManyRepositoriesIsSearchedInQueriesOfAtMostTwoThousand(t *testing.T) {
+	t.Parallel()
+	fake := newFakeGitHub(t)
+	repos := make([]string, 4500)
+	for i := range repos {
+		repos[i] = fmt.Sprintf("acme/repo-%04d", i)
+	}
+	fake.installationRepos = repos
+	var mu sync.Mutex
+	named := map[string]int{}
+	queries := 0
+	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
+		variables, ok := decodeGraphQLRequest(t, w, r)
+		if !ok {
+			return
+		}
+		q, _ := variables["q"].(string)
+		var inQuery []string
+		for _, field := range strings.Fields(q) {
+			if repo, ok := strings.CutPrefix(field, "repo:"); ok {
+				inQuery = append(inQuery, repo)
+			}
+		}
+		if len(inQuery) == 0 || len(inQuery) > 2000 {
+			refuseRequest(t, w, "a search query names %d repositories, want 1 to 2000", len(inQuery))
+			return
+		}
+		mu.Lock()
+		queries++
+		for _, repo := range inQuery {
+			named[repo]++
+		}
+		mu.Unlock()
+		first, _ := strconv.Atoi(strings.TrimPrefix(inQuery[0], "acme/repo-"))
+		node := searchNodeJSON(first+1, "feat: a change", "alice", "2024-01-01T00:00:00Z", "2024-01-01T01:00:00Z")
+		mustEncode(t, w, searchResponseJSON(1, []map[string]any{node}, false, ""))
+	})
+	since := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	until := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
+	var visits [][]int
+	err := SearchMergedPullRequestsAcrossInstallation(t.Context(), clock.Real(), fake.newTestClient(), []string{"alice"},
+		func(int64) (time.Time, error) { return since, nil }, until, nil,
+		func(_ githubapp.Installation, windowUntil time.Time, prs []FetchedPullRequest) error {
+			numbers := make([]int, len(prs))
+			for i, pr := range prs {
+				numbers[i] = pr.Number
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !windowUntil.Equal(until) {
+				t.Errorf("a window ends at %s, want %s", windowUntil, until)
+			}
+			visits = append(visits, numbers)
+			return nil
+		})
+	if err != nil {
+		t.Fatalf("SearchMergedPullRequestsAcrossInstallation: %v", err)
+	}
+	twice := 0
+	for _, count := range named {
+		if count != 1 {
+			twice++
+		}
+	}
+	if queries != 3 || len(named) != len(repos) || twice != 0 {
+		t.Fatalf("made %d queries naming %d of the %d repositories, %d of them more than once; want 3 queries naming each once", queries, len(named), len(repos), twice)
+	}
+	if len(visits) != 1 || !slices.Equal(visits[0], []int{1, 2001, 4001}) {
+		t.Fatalf("visited windows %v, want one window holding the pull request each query found: [[1 2001 4001]]", visits)
 	}
 }
 
@@ -584,6 +665,7 @@ func TestFetchCommitMessagesAsksForATokenPerPage(t *testing.T) {
 		count := 100
 		if r.URL.Query().Get("page") == "1" {
 			outlive()
+			githubtest.LinkNextPage(w, r, 2)
 		} else {
 			count = 5
 		}

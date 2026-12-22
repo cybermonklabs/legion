@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  A machine's trade with the `metadata` identity proves the agent-secrets key in the directory
+  `AGENT_SECRETS_KEY_DIR` names (`key.pem`), as a `kubernetes` trade already did. That is an agent
+  box: its session's key, which the person's launcher enrolled under the session's name, and the
+  broker admits the box's trade under that name, which it holds for the person, only with that
+  key. While the launcher's `enrollment.pending` in that directory is fresh and `key.pem` or
+  `enrollment` is not there yet, the client waits for both, for `AGENT_SECRETS_ENROLL_WAIT` at most
+  (a Go duration, 20 s by default), as the Go `agent-secrets` does, and fails the call if they do
+  not come, so the next call asks again rather than trade before the enrollment holds the name. A
+  box's directory with no `key.pem` and no fresh marker proves a key of the process's own; a
+  `key.pem` that cannot be read or is no P-256 key fails the trade naming the variable, as it does
+  in a pod. A host session names no key directory, and the `pool` and `github-actions` identities
+  keep a key of their process's own, as before.
+time: 2026-12-19T02:56:18Z
+custom:
+    Issue: INFRA-7414

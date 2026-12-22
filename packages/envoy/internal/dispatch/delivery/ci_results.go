@@ -23,6 +23,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -80,14 +81,12 @@ type CIRunRead struct {
 }
 
 // CIResults reads CI-results runs with Dispatch's own GitHub App and records each one's results
-// once (Read). It holds the pool it records through, the App's client, the rename pairs the boot
-// read, which a project's stored default repository is read under, the clock its page reads wait
-// on, and the reads of GitHub that do not change, held for the life of the process
+// once (Read). It holds the pool it records through, the App's client, the clock its page reads
+// wait on, and the reads of GitHub that do not change, held for the life of the process
 // (specresults.Reads). Its zero value is not usable: NewCIResults makes one.
 type CIResults struct {
-	pool    *store.Pool
-	github  *githubapp.Client
-	renames refs.Renames
+	pool   *store.Pool
+	github *githubapp.Client
 	// clock is what every GitHub page read of a Read waits on between its tries (readGitHubPage):
 	// clock.Real, which NewCIResults gives it, or the intake's clock, which newIntake sets.
 	clock pageClock
@@ -103,16 +102,9 @@ type CIResults struct {
 }
 
 // NewCIResults is the reader of CI-results runs that records through pool and reads GitHub with
-// github, reading each project's default repository under renames, and whose page reads wait
-// between their tries on the real clock.
-func NewCIResults(pool *store.Pool, github *githubapp.Client, renames refs.Renames) *CIResults {
-	return &CIResults{pool: pool, github: github, renames: renames, clock: clock.Real()}
-}
-
-// Renames is the rename pairs c was built with (NewCIResults), which it reads each project's
-// default repository under.
-func (c *CIResults) Renames() refs.Renames {
-	return c.renames
+// github, and whose page reads wait between their tries on the real clock.
+func NewCIResults(pool *store.Pool, github *githubapp.Client) *CIResults {
+	return &CIResults{pool: pool, github: github, clock: clock.Real()}
 }
 
 // ciRunRefusal is the first condition of the read a run fails: its code and its words, which name
@@ -137,11 +129,11 @@ func refusedAs(code apicode.Code, format string, args ...any) *ciRunRefusal {
 // these conditions in this order, and the first it fails is its refusal (specresults.RefuseRead):
 //
 //  1. the repository GitHub names the run by is the one read, and it is project's default
-//     repository under the name it has now, and no other project's
-//     (specresults.DefaultRepositoryProjects): REPOSITORY_NOT_THE_PROJECTS. The record of a read
-//     is one for each run and attempt, whatever its project, so a run of a repository two projects
-//     default to is refused, its words naming each of them, rather than recorded for one of them;
-//     a person mends it by giving one of the projects another default;
+//     repository, and no other project's (specresults.DefaultRepositoryProjects):
+//     REPOSITORY_NOT_THE_PROJECTS. The record of a read is one for each run and attempt, whatever
+//     its project, so a run of a repository two projects default to is refused, its words naming
+//     each of them, rather than recorded for one of them; a person mends it by giving one of the
+//     projects another default;
 //  2. its path and event are one of the two pairs: CIResultsPushPath on a push, or CIResultsPath
 //     on a schedule at the branch main: RUN_NOT_THE_PAIRS;
 //  3. a push run's referenced workflows name a call of the run's repository's CIResultsPath at
@@ -182,7 +174,6 @@ func refusedAs(code apicode.Code, format string, args ...any) *ciRunRefusal {
 // GitHub refuses with its 403 or that storage does not answer; a timeout; and Postgres not
 // answering.
 func (c *CIResults) Read(ctx context.Context, project string, key specresults.RunKey) (CIRunRead, error) {
-	key.Repository = c.renames.Canonical(key.Repository)
 	owner, name, err := refs.SplitGitHubRepo(key.Repository)
 	if err != nil {
 		return CIRunRead{}, fmt.Errorf("read CI-results run %d attempt %d: %w", key.RunID, key.Attempt, err)
@@ -253,7 +244,7 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 			"GitHub names %q as the repository of run %d, which was read as a run of %s: a run's results are recorded as a run of its own repository alone, which must be the default repository of project %s",
 			githubapp.ShownBody(run.Repository), key.RunID, key.Repository, project), nil
 	}
-	projects, err := specresults.DefaultRepositoryProjects(ctx, c.pool, c.renames, run.Repository)
+	projects, err := specresults.DefaultRepositoryProjects(ctx, c.pool, run.Repository)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -348,7 +339,7 @@ func (c *CIResults) judge(ctx context.Context, project string, key specresults.R
 func calledMains(run FetchedRun) (commit, why string) {
 	var named []string
 	for _, called := range run.ReferencedWorkflows {
-		if callsCIResults(called.Path, run.Repository) && called.Ref == ciResultsRef && isCommit(called.SHA) {
+		if callsCIResults(called.Path, run.Repository) && called.Ref == ciResultsRef && commitid.Valid(called.SHA) {
 			return called.SHA, ""
 		}
 		named = append(named, fmt.Sprintf("%q at the ref %q and the commit %q",
@@ -375,11 +366,6 @@ func callsCIResults(path, repository string) bool {
 // callerShape's shape with no with: mapping.
 func mainsCall(repository string) string {
 	return repository + "/" + contracts.CIResultsPath + "@" + ciResultsBranch
-}
-
-// isCommit reports whether text is a commit as GitHub names one: 40 lowercase hex digits.
-func isCommit(text string) bool {
-	return len(text) == 40 && strings.Trim(text, "0123456789abcdef") == ""
 }
 
 // readCaller reads CIResultsPushPath at run's commit with the App, as specresults reads a workflow

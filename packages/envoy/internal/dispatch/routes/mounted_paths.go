@@ -12,6 +12,14 @@ var authStartPath = routing.Mount(routing.RouterMux, http.MethodGet, "/auth/star
 var authCallbackPath = routing.Mount(routing.RouterMux, http.MethodGet, "/auth/callback", "Completes issuer sign-in and sets the session cookie.")
 var authLogoutPath = routing.Mount(routing.RouterMux, http.MethodPost, "/auth/logout", "Revokes the browser session and clears its cookie.")
 var authWhoamiPath = routing.Mount(routing.RouterMux, http.MethodGet, "/auth/whoami", "Returns the browser's sign-in status and identity.")
+var githubLinkStartRoute = routing.Mount(routing.RouterMux, http.MethodPost, githubLinkStartPath,
+	"Starts linking the signed-in person's GitHub account through GitHub's OAuth web flow, apart from Dispatch sign-in.")
+var githubLinkCallbackRoute = routing.Mount(routing.RouterMux, http.MethodGet, githubLinkCallbackPath,
+	"Takes GitHub's OAuth callback at the canonical origin and relays the code to the origin the link started at, exchanging nothing.")
+var githubLinkRelayRoute = routing.Mount(routing.RouterMux, http.MethodGet, githubLinkCompletePath,
+	"Serves the relay document that hands GitHub's code from the address's fragment to the link's completion.")
+var githubLinkCompleteRoute = routing.Mount(routing.RouterMux, http.MethodPost, githubLinkCompletePath,
+	"Completes a GitHub account link for the person who started it, storing the sealed tokens of the verified GitHub account.")
 var cspReportsPath = routing.Mount(routing.RouterMux, http.MethodPost, cspReportsRoute,
 	fmt.Sprintf("Takes browser CSP reports without reading a credential or writing as anyone. "+
 		"The cookie-origin guard permits any cookie, Origin or Sec-Fetch-Site. "+

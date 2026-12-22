@@ -102,6 +102,7 @@ func refreshParkedAt(t *testing.T, rate int, state ClaimState) (*harness, WakeWa
 // Both halves matter: the kind is what a reader of the daemon's state counts the lane by, and
 // the line is what the operator counts a minute's wakes from (WakeWaiting, wakeRan).
 func TestTheRefreshLanesRelaunchWaitsUnderTheLanesOwnWakeKind(t *testing.T) {
+	t.Parallel()
 	h, waiting := refreshParked(t)
 	replaced := h.locator()
 
@@ -125,6 +126,7 @@ func TestTheRefreshLanesRelaunchWaitsUnderTheLanesOwnWakeKind(t *testing.T) {
 // count it. Everything else about it is the lane's relaunch — it waits its paced turn over the
 // process it replaces and marks the claim where it starts the replacement.
 func TestAStaleRegistrationsRelaunchWaitsUnderTheLaunchKind(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	h.reach(StateReady)
 	h.m.deps.PluginContract = refreshContract
@@ -162,6 +164,7 @@ func TestAStaleRegistrationsRelaunchWaitsUnderTheLaunchKind(t *testing.T) {
 // (refreshWakeRate, testStop): that deadline would suspend the claim by itself a few seconds
 // later, and a test that let it fire would read the same claim whatever the turn did.
 func TestASuspensionHeldOverTheRefreshsRelaunchEndsAtItsTurn(t *testing.T) {
+	t.Parallel()
 	h, waiting := refreshParkedAt(t, refreshWakeRate, StateReady)
 	stale := h.locator()
 	// A turn of the agent's own is what makes the suspension one the machine holds rather than
@@ -198,6 +201,7 @@ func TestASuspensionHeldOverTheRefreshsRelaunchEndsAtItsTurn(t *testing.T) {
 // turn, so there is nothing of its session worth ten minutes of a model. The claim is left
 // exactly where the request found it, with its process and its turn in the pacing.
 func TestACompactionAskedOverTheRefreshsWaitingRelaunchIsNotTaken(t *testing.T) {
+	t.Parallel()
 	h, waiting := refreshParked(t)
 	stale := h.locator()
 
@@ -227,6 +231,7 @@ func TestACompactionAskedOverTheRefreshsWaitingRelaunchIsNotTaken(t *testing.T) 
 // wave is the claim failing before its launch budget is spent and waiting another paced turn to
 // do it.
 func TestAnObservationOfTheProcessTheRefreshsRelaunchReplacesDecidesNothing(t *testing.T) {
+	t.Parallel()
 	h, waiting := refreshParked(t)
 	stale := h.locator()
 
@@ -246,6 +251,7 @@ func TestAnObservationOfTheProcessTheRefreshsRelaunchReplacesDecidesNothing(t *t
 // interval the park disarmed is not armed again inside a wait that is tens of minutes long in a
 // wave. Every answer the runtime could give is one the refresh's turn already answers.
 func TestTheProcessTheRefreshsRelaunchReplacesIsNotProbed(t *testing.T) {
+	t.Parallel()
 	h, waiting := refreshParked(t)
 	// The runtime would answer that it cannot say what became of the pod, which is the answer
 	// that arms the probe interval.
@@ -268,6 +274,7 @@ func TestTheProcessTheRefreshsRelaunchReplacesIsNotProbed(t *testing.T) {
 // the relaunch writes still names the lane it belongs to and says the pacing did not decide when
 // it ran.
 func TestAnOperatorsDeliveryOverTheRefreshsParkedRelaunchRunsItNow(t *testing.T) {
+	t.Parallel()
 	const task = "look at the production check"
 	h, _ := refreshParked(t)
 	replaced := h.locator()
@@ -326,6 +333,7 @@ func TestAnOperatorsDeliveryOverTheRefreshsParkedRelaunchRunsItNow(t *testing.T)
 // The negative control is the wrapping reverted (runWake handed waiting.again itself): the
 // retry then parks under `launch`, which this test reads at the kind of the wake waiting.
 func TestTheRetryOfARefusedRefreshWaitsUnderTheLanesOwnKind(t *testing.T) {
+	t.Parallel()
 	h, waiting := refreshParked(t)
 	store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
 	h.m.deps.Store = store
@@ -449,6 +457,7 @@ func refreshRetryArmed(t *testing.T) (*harness, runtime.Locator) {
 // closure): the retry then parks under `launch`, which this case reads at the kind of the wake
 // waiting and again at the lines its turns write.
 func TestTheRetryOfARefreshWhoseLaunchWriteFailedWaitsUnderTheLanesOwnKind(t *testing.T) {
+	t.Parallel()
 	h, stale := refreshRetryArmed(t)
 
 	h.wantWakeLine(h.token, "kind=plugin-refresh", "waited=true")
@@ -481,6 +490,7 @@ func TestTheRetryOfARefreshWhoseLaunchWriteFailedWaitsUnderTheLanesOwnKind(t *te
 // last line removed): the resume's wake then parks under `plugin-refresh` and its line says the
 // lane ran a refresh it never raised.
 func TestTheLaunchAfterARefreshRetryTheLifecycleRefusedIsCountedAsNoRefresh(t *testing.T) {
+	t.Parallel()
 	h, _ := refreshRetryArmed(t)
 	// The tree's cleanup is reserved by the time the retry rechecks the lifecycle, which is the
 	// refusal that suspends the claim for the tree's close.
@@ -539,6 +549,7 @@ func TestTheLaunchAfterARefreshRetryTheLifecycleRefusedIsCountedAsNoRefresh(t *t
 // was handed): the second retry then parks under `launch`, which this case reads at the kind of
 // the wake waiting and again at the lines its turns write.
 func TestTheRetryOfARefreshRefusedASecondTimeWaitsUnderTheLanesOwnKind(t *testing.T) {
+	t.Parallel()
 	h, _ := refreshRetryArmed(t)
 	// The store cannot answer the lifecycle check the retry makes: the refusal that leaves the
 	// claim as it found it and arms a second retry.
@@ -580,6 +591,7 @@ func TestTheRetryOfARefreshRefusedASecondTimeWaitsUnderTheLanesOwnKind(t *testin
 // was handed): the second retry then parks under `launch`, which this case reads at the kind of
 // the wake waiting and again at the lines its turns write.
 func TestTheRetryOfARefusedRefreshTurnRefusedAgainWaitsUnderTheLanesOwnKind(t *testing.T) {
+	t.Parallel()
 	h, _ := refreshRetryArmed(t)
 	// A wave of a daemon's own claims is queued ahead of the first retry, so the launch it
 	// raises waits a turn of its own: the refresh wake over a claim recording no process that

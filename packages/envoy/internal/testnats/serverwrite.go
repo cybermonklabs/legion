@@ -16,7 +16,7 @@ import (
 // subjects to write one this way. These helpers make such a write for a test: a direct get's copy
 // of another key's record (ServerCopiesKey), a JetStream API answer, and a pull consumer's status
 // answer, which carries no data. Measured against nats:2.15.1-alpine, the hub image when this was
-// written, whose server is nats-server v2.15.1, the version packages/envoy/go.mod builds the
+// written, whose server was nats-server v2.15.1, the version packages/envoy/go.mod then built the
 // embedded test server from.
 
 // KVSubject is the subject key's records are stored under in the bucket named bucket.

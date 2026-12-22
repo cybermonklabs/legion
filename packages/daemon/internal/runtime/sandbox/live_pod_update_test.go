@@ -38,6 +38,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
+// podUpdateRunIssue is pod-update's issue key in the run whose project is project, seeded by that
+// project and this check's own name (runIssue), so it is neither cache-b's key
+// (cacheRunIssue) nor another run's. Both workers of the issue push its branch, legion/<issue>,
+// onto the run's repository, which every Stage 4a run shares, so each run only ever creates and
+// deletes its own; the key keeps cache-b's `legion/S4A-<digits>` shape, so a branch a killed run
+// left is swept by cache-lost-volume's own sweep (staleRunBranches).
+func podUpdateRunIssue(project string) string { return runIssue(project + " pod-update") }
+
+// podUpdateFleetRunIssue is pod-update-fleet's second issue key in the run whose project is
+// project, seeded as podUpdateRunIssue's is but by this check's own name, so the two issues the
+// one template change drifts at once are two issues, each pushing a branch of its own onto the
+// repository every Stage 4a run shares. It keeps the same `legion/S4A-<digits>` shape, so a
+// branch a killed run left is swept by cache-lost-volume's own sweep (staleRunBranches).
+func podUpdateFleetRunIssue(project string) string { return runIssue(project + " pod-update-fleet") }
+
 // liveTurn is one worker's turn over the update round, as the observation record numbers its
 // deliveries: the harness tasked the worker at from and recorded its answer at to. Nothing between
 // those two marks may end that worker's process uncharged — that is a turn cut mid-work, the one
@@ -391,10 +406,10 @@ func (r *liveRig) patchContract(name, contract string) error {
 }
 
 // belowTheFloorReason is the one reason the runtime under test gives a pod recorded at
-// belowTheFloor (floorDrift), read from the runtime itself, and an error where its floor reads
+// belowTheFloor (Contracts.Below), read from the runtime itself, and an error where its floor reads
 // that record as at or above it, which no daemon of this release does.
 func (r *liveRig) belowTheFloorReason() (string, error) {
-	reason, below := r.rt.floorDrift(map[string]string{contractAnnotation: belowTheFloorRecord})
+	reason, below := r.rt.contracts.Below(PodContract{Recorded: belowTheFloorRecord, Present: true})
 	if !below {
 		return "", fmt.Errorf("the runtime reads a pod made at contract %d as at or above its floor %d", belowTheFloor, r.rt.contracts.Floor)
 	}

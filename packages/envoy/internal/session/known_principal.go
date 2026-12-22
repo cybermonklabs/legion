@@ -20,8 +20,9 @@ import (
 )
 
 // ErrKnownSessionsUnavailable is Read's answer from a store whose bucket is not open, a nil store
-// among them: it holds nothing it could answer from, so whether it knows the session was not read.
-// It is also what a registration's admission answers from a non-nil store whose bucket is not open
+// among them, or was deleted under the store's watcher (knownBucketGone): it holds nothing it could
+// answer from, so whether it knows the session was not read. It is also what a registration's
+// admission answers from a non-nil store whose bucket is not open or was deleted so
 // (AdmitRegistration), and that registration's write (RecordRegistrationWithin, Admission.notOpen),
 // which record no principal.
 var ErrKnownSessionsUnavailable = errors.New("session: the known-session store does not answer: its bucket is not open")
@@ -33,9 +34,10 @@ var ErrKnownSessionsUnavailable = errors.New("session: the known-session store d
 // registration another listener wrote a moment ago, and a stream copy a direct get reaches can be
 // behind the leader. A record stored in chunks is read from its manifest, which carries every
 // field but the topics it could not fit (store.ChunkedRecordView), the principal among them. A
-// key that holds no record, or a delete marker, is no record. A store whose bucket is not open is
-// ErrKnownSessionsUnavailable, and a read the leader did not answer within ctx, or a record this
-// build cannot decode, is the error: neither says the session is unknown.
+// key that holds no record, or a delete marker, is no record. A store whose bucket is not open, or
+// whose bucket was deleted under its watcher, is ErrKnownSessionsUnavailable, and a read the leader
+// did not answer within ctx, or a record this build cannot decode, is the error: neither says the
+// session is unknown.
 func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSession, bool, error) {
 	watcher := s.watch()
 	if watcher == nil {
@@ -44,6 +46,9 @@ func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSessio
 	kv, _ := watcher.Handle()
 	entry, err := kv.ReadFromLeader(ctx, sessionID)
 	if err != nil {
+		if knownBucketGone(ctx, kv) {
+			return KnownSession{}, false, ErrKnownSessionsUnavailable
+		}
 		return KnownSession{}, false, fmt.Errorf("session: read the known-session record of %s: %w", sessionID, err)
 	}
 	if entry.Kind != bus.LeaderPut {
@@ -105,17 +110,62 @@ func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSessio
 // opened since: the admission read no record to fence the write on, so a compare-and-swap at
 // its revision would be made over a record nobody read. The route admits such a registration
 // with no principal recorded, and the claim route refuses every handover while the bucket is not
-// open. A nil store, the listener's that could build no JetStream context at all and a test's,
-// answers nil, as every one of its writes does.
-func (s *KnownSessions) RecordRegistrationWithin(ctx context.Context, admission Admission, record KnownSession) error {
+// open. A write that finds the bucket deleted under the store's watcher since its admission also
+// writes nothing and answers ErrKnownSessionsUnavailable. A nil store, the listener's that could
+// build no JetStream context at all and a test's, answers nil, as every one of its writes does.
+// sent is the series the caller counts this call's bucket writes on, nil for none: each chunk,
+// head and delete of a replaced chunk it sends, counted as it is sent (writeWithin); the reads
+// after a failed write send none.
+func (s *KnownSessions) RecordRegistrationWithin(ctx context.Context, admission Admission, record KnownSession, sent kvchunk.Sent) error {
 	if admission.notOpen {
 		return ErrKnownSessionsUnavailable
 	}
 	record.PrincipalRecorded = true
-	err := s.writeWithin(ctx, record, true, &admission)
-	if err == nil || errors.Is(err, ErrPrincipalUnrecorded) {
+	err := s.writeWithin(ctx, record, true, &admission, sent)
+	if err == nil || errors.Is(err, ErrPrincipalUnrecorded) || errors.Is(err, ErrKnownSessionsUnavailable) {
 		return err
 	}
+	return s.readAfterFailedWrite(ctx, record, err)
+}
+
+// RecordRegistrationAgainWithin is a registration's write sent again after an attempt that no
+// answer settled (cmd/listener's answerRegistration): one that ran out of time or lost its
+// connection, and so may have landed with its answer lost. It is RecordRegistrationWithin's
+// compare-and-swap at the admission's revision, made within writeCtx, so a record written since
+// is never written over. readCtx bounds the read of the bucket's leader that follows a failed
+// write; it outlasts writeCtx, so that read has time of its own whatever the write spent.
+//
+// A compare-and-swap the record moved under is read against the leader: the earlier attempt of
+// this registration may be the write that moved it. Where the leader holds the session's record
+// naming this registration's principal, recorded, it is ErrRecordStands beside
+// ErrRecordWrittenSince, and nothing is written over that record: the session is recorded as the
+// principal it registers as. Any other answer of the leader, or a read that failed, leaves the
+// compare-and-swap's ErrPrincipalUnrecorded and ErrRecordWrittenSince as RecordRegistrationWithin
+// answers it. Every other failed write is read against the leader as RecordRegistrationWithin
+// reads it. sent counts the write's bucket writes as RecordRegistrationWithin's does, nil for none.
+func (s *KnownSessions) RecordRegistrationAgainWithin(writeCtx, readCtx context.Context, admission Admission, record KnownSession, sent kvchunk.Sent) error {
+	if admission.notOpen {
+		return ErrKnownSessionsUnavailable
+	}
+	record.PrincipalRecorded = true
+	err := s.writeWithin(writeCtx, record, true, &admission, sent)
+	switch {
+	case err == nil || errors.Is(err, ErrKnownSessionsUnavailable):
+		return err
+	case errors.Is(err, ErrRecordWrittenSince):
+		if held, readErr := s.leaderRecordOf(readCtx, record.SessionID, record.Principal); readErr == nil && held == leaderNamesPrincipal {
+			return fmt.Errorf("%w: %w (session %s, revision %d), and the record written since names this registration's principal", ErrRecordStands, ErrRecordWrittenSince, record.SessionID, admission.revision)
+		}
+		return err
+	case errors.Is(err, ErrPrincipalUnrecorded):
+		return err
+	}
+	return s.readAfterFailedWrite(readCtx, record, err)
+}
+
+// readAfterFailedWrite is a registration's failed write err read against the record the bucket's
+// leader holds after it, within ctx, as RecordRegistrationWithin says.
+func (s *KnownSessions) readAfterFailedWrite(ctx context.Context, record KnownSession, err error) error {
 	held, readErr := s.leaderRecordOf(ctx, record.SessionID, record.Principal)
 	switch {
 	case readErr != nil:
@@ -144,10 +194,39 @@ type Admission struct {
 	// unchanged needs (writeWithin).
 	holds bool
 	// notOpen says the admission found the store's bucket not open and read nothing
-	// (ErrKnownSessionsUnavailable), so the registration's write writes nothing either. A store
-	// whose bucket was open at the admission keeps it open, so no other admission's write meets
-	// a bucket that is not open.
+	// (ErrKnownSessionsUnavailable), so the registration's write writes nothing either. A write
+	// admitted with the bucket open can still find it deleted (RecordRegistrationWithin).
 	notOpen bool
+	// clearTried keeps a clear counted at admission from being counted again by the full path,
+	// including one that found its bucket deleted and lets the registration proceed without it.
+	clearTried bool
+}
+
+// Holds reports whether the record the admission found names the admitted principal, recorded:
+// the first half of the confirmation a registration's skip of its record write needs; the second
+// is that the bucket's leader still holds the record at the admission's revision
+// (KnownSessions.LeaderHoldsAdmission).
+func (a Admission) Holds() bool { return a.holds }
+
+// ClearTried reports whether the admission tried to clear another principal from the record and
+// called beforeClear. A failed clear returns the zero Admission unless the bucket was deleted:
+// that registration proceeds without the bucket, but its clear has already been counted.
+func (a Admission) ClearTried() bool { return a.clearTried }
+
+// LeaderHoldsAdmission reports whether the bucket's leader still holds sessionID's newest message
+// at admission's revision (leaderAt), read within ctx, whose bound is the caller's: the second half
+// of the confirmation a registration's skip of its record write needs (Admission.Holds). It writes
+// nothing. A leader read that did not answer within ctx confirms nothing, and reports false, and so
+// do a nil store and one whose bucket is not open.
+func (s *KnownSessions) LeaderHoldsAdmission(ctx context.Context, sessionID string, admission Admission) bool {
+	if s == nil {
+		return false
+	}
+	watcher := s.watch()
+	if watcher == nil {
+		return false
+	}
+	return s.leaderAt(ctx, watcher, sessionID, admission.revision)
 }
 
 // AdmitRegistration is the step a registration of sessionID on a credential acting for principal
@@ -176,13 +255,10 @@ type Admission struct {
 // answers 503 with Retry-After: 1, with nothing of the registration admitted. A store whose bucket
 // is not open can read and write nothing, and answers ErrKnownSessionsUnavailable with an
 // Admission whose write writes nothing (notOpen): the route admits that registration with no
-// principal recorded and a warning, and every handover is refused on that listener until the
-// bucket opens (cmd/listener's handoverRefusal). It opens once an attempt of the store's own
-// succeeds (repairUntilStopped, at most knownBucketRetryMax apart), which on a listener whose
-// NATS grant does not carry the bucket is not before the grant does, so a 503 would refuse every
-// registration and heartbeat for as long as that lasts. A nil store, the listener's that could
-// build no JetStream context at all and a test's, admits every registration, as each of its
-// writes answers nil.
+// principal recorded and a warning, and the claim route refuses every handover while the bucket
+// is not open (KnownSessions). A nil store, used when the listener could not build a JetStream
+// context or a test builds handlers without a store, admits every registration and returns nil
+// from every write.
 //
 // Of two registrations of one session that are each admitted before the other writes its record,
 // at most one writes it: each write is a compare-and-swap at its own admission's revision, and
@@ -193,7 +269,12 @@ type Admission struct {
 // Nor does any step fence a registration whose listener stops between its entry's write and its
 // record's write: the record another registration wrote since this one was admitted then stands
 // beside this one's entry, until its client registers again.
-func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string) (Admission, error) {
+//
+// A clear calls beforeClear, nil for nothing, before it sends its first bucket write, whether or
+// not that write lands, so what a caller counts there is the clear's attempt. sent counts each
+// clear's bucket write as it is sent, whether or not it lands (clearPrincipal); nil counts
+// nothing.
+func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent, beforeClear func()) (Admission, error) {
 	if s == nil || sessionID == "" {
 		return Admission{}, nil
 	}
@@ -204,17 +285,26 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 	kv, _ := watcher.Handle()
 	stored, err := kv.ReadFromLeader(ctx, sessionID)
 	if err != nil {
+		if knownBucketGone(ctx, kv) {
+			return Admission{notOpen: true}, ErrKnownSessionsUnavailable
+		}
 		return Admission{}, fmt.Errorf("%w: read the known-session record of %s: %w", ErrPrincipalUnrecorded, sessionID, err)
 	}
 	held, recorded := leaderPrincipal(stored)
 	if !recorded || held == principal {
 		return Admission{revision: stored.Revision, holds: recorded}, nil
 	}
-	revision, err := s.clearPrincipal(ctx, watcher, sessionID, stored)
+	if beforeClear != nil {
+		beforeClear()
+	}
+	revision, err := s.clearPrincipal(ctx, watcher, sessionID, stored, sent)
 	if err != nil {
+		if errors.Is(err, ErrKnownSessionsUnavailable) || knownBucketGone(ctx, kv) {
+			return Admission{notOpen: true, clearTried: true}, ErrKnownSessionsUnavailable
+		}
 		return Admission{}, fmt.Errorf("%w: clear the principal of the known-session record of %s, which names another: %w", ErrPrincipalUnrecorded, sessionID, err)
 	}
-	return Admission{revision: revision}, nil
+	return Admission{revision: revision, clearTried: true}, nil
 }
 
 // clearPrincipal writes sessionID's record, as the bucket's leader held it in stored, again with
@@ -228,8 +318,9 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 // from its manifest's view instead, which carries every field but the topics it could not fit
 // (store.ChunkedRecordView), so it costs that session those topics rather than refuse each of its
 // registrations until it ages out. A write another one beat, and a record whose chunks a later
-// write replaced, write nothing and are the error.
-func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, stored bus.LeaderEntry) (uint64, error) {
+// write replaced, write nothing and are the error. Each bucket write it sends is counted on sent as
+// it is sent (writeRecord), nil for none.
+func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, stored bus.LeaderEntry, sent kvchunk.Sent) (uint64, error) {
 	kv, epoch := watcher.Handle()
 	value, layout, revision, err := kvchunk.Read(ctx, kv, sessionID, stored.Value, stored.Revision)
 	damaged := errors.Is(err, kvchunk.ErrDamaged)
@@ -260,9 +351,9 @@ func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Wat
 	if err != nil {
 		return 0, err
 	}
-	written, err := s.writeRecord(ctx, watcher, kv, epoch, sessionID, record, buf, unknown, layout, func(ctx context.Context, value []byte) (uint64, error) {
+	written, err := s.writeRecord(ctx, watcher, kv, epoch, sessionID, record, buf, unknown, layout, func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
 		return kv.UpdateWithin(ctx, sessionID, value, stored.Revision)
-	}, nil)
+	}, sent)
 	if err != nil {
 		return 0, err
 	}

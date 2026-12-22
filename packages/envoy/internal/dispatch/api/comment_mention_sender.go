@@ -237,9 +237,10 @@ type mentionSender struct {
 	lifetime context.Context
 	ctx      context.Context
 	cancel   context.CancelFunc
-	// logs is where the sender writes its WARN and ERROR lines, through log: nil, which the
-	// server's sender has, is the default logger as it is at each line, as slog.Warn and
-	// slog.Error write to; the claim model hands a discarding one (cmLogs).
+	// logs is where the sender writes its WARN and ERROR lines, through log: the server's sender
+	// has the server's Deps.Logger, and nil, which a server built with none hands it, is the
+	// default logger as it is at each line, as slog.Warn and slog.Error write to; the claim model
+	// hands a discarding one (cmLogs).
 	logs *slog.Logger
 	// send makes one send, and answers the send to take up again and true when the send waited
 	// for an earlier event of its comment's owner and made no try (sendCommentMention).
@@ -304,12 +305,12 @@ type mentionSender struct {
 }
 
 // startMentionSender builds the server's mention sender (register), which sends on the server's
-// lifetime, writes its WARN and ERROR lines to the default logger as it is at each line (log),
-// and drains for at most mentionDrainTimeout once it ends. An attempt no sender reaches is the
-// delivery sweep's (resumeOwedDeliveries). Its parks and its claim refreshes run on the real
-// clock.
+// lifetime, writes its WARN and ERROR lines to the server's logger (Deps.Logger), the default
+// logger as it is at each line where that is nil (log), and drains for at most
+// mentionDrainTimeout once it ends. An attempt no sender reaches is the delivery sweep's
+// (resumeOwedDeliveries). Its parks and its claim refreshes run on the real clock.
 func (s *server) startMentionSender() *mentionSender {
-	return newMentionSender(s.lifetime, nil, mentionClaimRefresh,
+	return newMentionSender(s.lifetime, s.deps.Logger, mentionClaimRefresh,
 		s.sendCommentMention, s.refreshMentionClaims, s.rereadMentionClaims, s.releaseMentionClaims)
 }
 

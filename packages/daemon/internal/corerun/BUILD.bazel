@@ -1,0 +1,52 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "corerun",
+    srcs = [
+        "apply.go",
+        "corerun.go",
+        "doc.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/corerun",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/clock",
+        "//packages/daemon/internal/core",
+        "//packages/daemon/internal/platform/pg",
+        "//packages/daemon/internal/store",
+        "//packages/daemon/internal/treelock",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "corerun_test",
+    srcs = [
+        "apply_in_test.go",
+        "fact_gate_test.go",
+        "keep_before_carry_test.go",
+        "point_lock_test.go",
+        "point_time_test.go",
+        "points_test.go",
+        "reentrant_test.go",
+        "runner_test.go",
+        "settle_test.go",
+        "tally_test.go",
+    ],
+    # Its tests need the Postgres server LEGION_TEST_PG_DSN names, and the sandbox reaches no
+    # server of the job's (.bazelrc's nosandbox_default_allow_network), so the target starts one
+    # of its own.
+    services = ["postgres"],
+    tags = ["x86_64"],  # keep
+    deps = [
+        ":corerun",
+        "//packages/daemon/internal/clock/clocktest",
+        "//packages/daemon/internal/core",
+        "//packages/daemon/internal/platform/pg",
+        "//packages/daemon/internal/store",
+        "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)

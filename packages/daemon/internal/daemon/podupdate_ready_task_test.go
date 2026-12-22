@@ -46,10 +46,18 @@ func aWorkerWithItsPhasesTask(t *testing.T) (*podUpdateRig, string) {
 	rig.readiesAsTheBootBinds()
 	worker := claim.RoleImplementer
 	task := resumeTaskOf(t, rig.pool, rig.engine, podUpdateIssue)
+	run := roleEntryRun(t, rig.pool, podUpdateIssue, worker)
 	start := record.SuperviseRequest{Op: "start", Tree: podUpdateIssue, Role: worker, Generation: 1,
+		Claim: run.Claim, PlanTask: run.Ref.Task().String(),
 		Phase: phase.Implementing, Task: task, Entry: silenceEntry, ResumeTask: true, ResendEntry: true}
-	row := mustOutboxRow(t, podUpdateIssue, start, rig.clock.Now())
 	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		stored, err := rig.records.Plan(ctx, tx, podUpdateIssue, run.Ref.Generation())
+		if err != nil {
+			return err
+		}
+		step, _ := record.StepAt(stored.Steps[run.Ref.Task().String()], run.Ref.Place().TaskPlace())
+		start.Agent = step.PlanAgent().ID()
+		row := mustOutboxRow(t, podUpdateIssue, start, rig.clock.Now())
 		return rig.records.EnqueueStart(ctx, tx, row)
 	}); err != nil {
 		t.Fatalf("queue the phase assignment: %v", err)
@@ -210,13 +218,14 @@ func TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed(t *testing.T) {
 		rig, _ := aWorkerWithItsPhasesTask(t)
 		worker := claim.RoleImplementer
 		token := rig.tokens[worker]
+		run := roleEntryRun(t, rig.pool, podUpdateIssue, worker)
 		delivery := rig.claimOf(worker).Pending.ID
 		rig.handle(worker, supervise.StreamTurnStart{Claim: token})
 		rig.handle(worker, supervise.StreamTurnEnd{Claim: token})
 		rig.handle(worker, supervise.StreamPromptResult{Claim: token, DeliveryID: delivery, AgentInvoked: true, Status: "completed"})
 		rig.awaitClaim(worker, "the completed assignment to retire", func(c supervise.Claim) bool { return c.Pending == nil })
 		before, found, err := rig.st.ReadClaim(rig.ctx, token)
-		if err != nil || !found || !before.CompletedPhase.Matches(before.Session, 1, phase.Implementing, "", silenceEntry, before.WorkRevision) {
+		if err != nil || !found || !before.CompletedPhase.Matches(before.Session, 1, phase.Implementing, run.Ref.Task().String(), silenceEntry, before.WorkRevision) {
 			t.Fatalf("before the answer, stored claim = %+v, found %v, error %v; want the current completion", before, found, err)
 		}
 		rig.drifts(podUpdateDrift)
@@ -226,7 +235,7 @@ func TestAnUpdateAnswerBeforeTheTurnFrameKeepsTheTaskOwed(t *testing.T) {
 		after, found, err := rig.st.ReadClaim(rig.ctx, token)
 		if err != nil || !found || after.Pending != nil || after.WorkRevision != before.WorkRevision ||
 			after.CompletedPhase != before.CompletedPhase ||
-			!after.CompletedPhase.Matches(after.Session, 1, phase.Implementing, "", silenceEntry, after.WorkRevision) {
+			!after.CompletedPhase.Matches(after.Session, 1, phase.Implementing, run.Ref.Task().String(), silenceEntry, after.WorkRevision) {
 			t.Fatalf("after the answer, stored claim = %+v, found %v, error %v; want the unchanged current completion %+v",
 				after, found, err, before.CompletedPhase)
 		}

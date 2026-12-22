@@ -50,10 +50,9 @@ type lossCheck struct {
 	blocks []map[string]struct{}
 	// inserted is the text this write's update inserted and left live, by the block holding it,
 	// restricted to the blocks some operation claims.
-	inserted pmdoc.AuthoredText
-	// suggestion names the accepted comment when the write is a suggestion accept rather than a
-	// batch of operations, which has one implicit operation and reports no index.
+	inserted   pmdoc.AuthoredText
 	suggestion string
+	rejected   bool
 }
 
 // newLossCheck records what a write inserted. inserted is every run the write's update added, by
@@ -88,10 +87,11 @@ func authoredClock(ctx context.Context, artifactID string, doc *crdt.Doc) uint64
 
 // recordInsertedText runs write, the Yjs update one batch of operations makes, and records on the
 // calling transaction's live write what that update inserted and where. since is the clock that
-// write had reached beforehand (authoredClock, taken outside the Yjs transaction), and suggestion
-// names the accepted comment when the write is an accept rather than a batch, which has one
-// implicit operation. Outside a transaction there is no fork and no window: the mutation reaches
-// the room inside its own apply, with no later merge to survive, so there is nothing to record.
+// write had reached beforehand (authoredClock, taken outside the Yjs transaction). suggestion is
+// the mark id of the suggestion an accept or a reject decides, "" for a batch of operations, and
+// rejected says the write is that reject. Outside a transaction there is no fork and no window:
+// the mutation reaches the room inside its own apply, with no later merge to survive, so there is
+// nothing to record.
 //
 // The Yjs update decides which blocks are in play, and only then does blocks say which operation
 // wrote each of them - a batch that inserted nothing asks nothing of the tree at all. The walk is
@@ -100,6 +100,7 @@ func authoredClock(ctx context.Context, artifactID string, doc *crdt.Doc) uint64
 func recordInsertedText(
 	ctx context.Context,
 	artifactID, suggestion string,
+	rejected bool,
 	fragment *crdt.YXmlFragment,
 	since uint64,
 	blocks func(candidates map[string]struct{}) []map[string]struct{},
@@ -124,7 +125,7 @@ func recordInsertedText(
 		candidates[block] = struct{}{}
 	}
 	if check := newLossCheck(live.clientID, since, blocks(candidates), inserted); check != nil {
-		check.suggestion = suggestion
+		check.suggestion, check.rejected = suggestion, rejected
 		live.loss = check
 	}
 	return nil
@@ -178,7 +179,11 @@ func (s *Service) refuseLostWrite(ctx context.Context, room string, write *liveW
 	if len(lost) == 0 {
 		return nil
 	}
-	refusal := &ErrEditLost{Suggestion: write.loss.suggestion, Participants: s.lostWriteParticipants(room, actor, answers)}
+	refusal := &ErrEditLost{
+		Suggestion:   write.loss.suggestion,
+		Rejected:     write.loss.rejected,
+		Participants: s.lostWriteParticipants(room, actor, answers),
+	}
 	if refusal.Suggestion == "" {
 		refusal.Ops = lost
 	}
@@ -217,9 +222,12 @@ func lostWithSharedUpdates(logger *slog.Logger, room string, check *lossCheck, b
 // so the version the write records is its own state; this copy is read for the lost-write check
 // and dropped. It is nil when no room holds the document, or when the room has committed nothing
 // since the read (committedSince): the fork is then that document already. A cold fork has no
-// read point, so any room that holds the document is merged.
+// read point, so any room that holds the document is merged. The room is asked for through the one
+// door (residentRoomAt), by the count the write's read found (liveWrite.deletes): a stale
+// instance - one a browser typed into while the document was deleted, which the write's fork,
+// read from the store, never held - is absent, and a valid edit is not refused as lost to it.
 func (s *Service) mergedSinceRead(write *liveWrite) (*crdt.Doc, error) {
-	live := s.srv.GetDoc(write.artifactID)
+	live := s.residentRoomAt(write.artifactID, write.deletes)
 	if live == nil || !s.committedSince(write.artifactID, live, write.point) {
 		return nil, nil
 	}
@@ -288,9 +296,12 @@ func (c *lossCheck) lostInFragment(fragment *crdt.YXmlFragment) ([]int, error) {
 type ErrEditLost struct {
 	// Ops are the operations whose text did not survive, by index in the request's batch.
 	Ops []int
-	// Suggestion names the accepted comment when the refused write is an accept, which has no
-	// operation index.
+	// Suggestion names the suggestion, by its mark id, when the refused write is an accept or a
+	// reject of it, which has one implicit operation and no operation index.
 	Suggestion string
+	// Rejected says the refused write is a reject of Suggestion: the text it lost is kept
+	// text the reject's update reinserted while removing the suggested insert.
+	Rejected bool
 	// Participants are the document's other connected actors at the moment of the check, on
 	// this process and on every other one that answered (lostWriteParticipants). Rooms track a
 	// set, so a loss names everyone who could have caused it rather than a culprit.
@@ -298,9 +309,14 @@ type ErrEditLost struct {
 }
 
 func (e *ErrEditLost) Error() string {
-	subject := "the accepted suggestion's text"
-	if e.Suggestion == "" {
+	var subject string
+	switch {
+	case e.Suggestion == "":
 		subject = fmt.Sprintf("the text %s wrote", operationList(e.Ops))
+	case e.Rejected:
+		subject = "the text that rejecting the suggestion wrote again"
+	default:
+		subject = "the accepted suggestion's text"
 	}
 	return fmt.Sprintf(
 		"%s was removed by a concurrent change to the document before this write could be versioned, so nothing was written%s; re-read the document and decide again",
