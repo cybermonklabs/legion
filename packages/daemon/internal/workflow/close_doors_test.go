@@ -135,10 +135,8 @@ func TestAPersonsDoneOnAMergedChildSuspendsItsPodOnce(t *testing.T) {
 
 // The owning architect's done on a child whose pull request merged is set back, as a session's
 // write is, and the architect that wrote it is told what the close waits for: such a child closes
-// by its checks. The child has an architect of its own, which each of the child's notices reaches
-// while it holds its role, and the tree's architect wrote the done. So the set-back is told on the
-// tree root's notices, which reach the architect that wrote it, and the child's own architect holds
-// only the close-waits of the child's entry into verifying.
+// by its checks. The child has an architect of its own, but the set-back goes to the tree's
+// architect who wrote the done, not to the child.
 func TestAnArchitectsDoneOnAMergedChildIsSetBack(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -163,9 +161,9 @@ func TestAnArchitectsDoneOnAMergedChildIsSetBack(t *testing.T) {
 		t.Fatalf("the child's testing writes = %d, want the entry's and the set-back's", got)
 	}
 	onChild, onRoot := noticesOfKind(t, rig.pool, waitChild, "close-waits"), noticesOfKind(t, rig.pool, waitRoot, "close-waits")
-	if len(onChild) != 1 || len(onRoot) != 1 {
-		t.Fatalf("close-waits notices on %s = %+v and on %s = %+v, want the entry's on %s, whose own architect it reaches, and the set-back's on %s, whose architect wrote the done",
-			waitChild, onChild, waitRoot, onRoot, waitChild, waitRoot)
+	if len(onChild) != 0 || len(onRoot) != 1 {
+		t.Fatalf("close-waits notices on %s = %+v and on %s = %+v, want only the set-back on the writer's issue",
+			waitChild, onChild, waitRoot, onRoot)
 	}
 }
 

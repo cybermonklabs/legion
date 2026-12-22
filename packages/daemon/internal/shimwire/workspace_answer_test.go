@@ -46,6 +46,17 @@ func TestEveryReaderAnswersAWorkspaceReadAlike(t *testing.T) {
 	}
 }
 
+// A read's scope has one step from AllHeads (ReadScope): the read of every head where it read every
+// head, and the ordinary read otherwise.
+func TestAReadsScopeIsEveryHeadOnlyWhereItReadEveryHead(t *testing.T) {
+	t.Parallel()
+	for allHeads, want := range map[bool]string{true: ReadScopeAllHeads, false: ReadScopeOrdinary} {
+		if got := ReadScope(allHeads); got != want {
+			t.Errorf("ReadScope(%t) = %q, want %q", allHeads, got, want)
+		}
+	}
+}
+
 // A refusal's reason as a one-line answer carries it holds at most MaxAnswerErrorBytes, the words
 // that name the bytes cut among them, so an answer cut again — the daemon cuts each refusal a
 // pane's shim answers to the same bound — is that answer, and keeps the shim's own count of the

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  On Linux the extension sets `OMP_SERVICE_REQUESTER` at load to name its own process (`<boot id>:<pid>:<start ticks>`), over any value the process inherited, so the `bash` services Oh My Pi's service broker runs for the session name this process, and agent-secrets-helper signs them as this session rather than as the session that started the broker or one whose value an omp started from its shell inherited (INFRA-9483). Where `/proc` cannot name the process the value is empty, which the helper refuses, and the extension logs why. The limits are in `packages/envoy/cmd/cipher/README.md` under `register`: a service whose start names a value of its own, and an omp launched without the variable in a project whose `.env` declares it, carry that value or the broker's instead, and a service signs only while the process its value names lives.
+time: 2026-12-22T15:00:00Z
+custom:
+  Issue: INFRA-9483

@@ -117,6 +117,42 @@ Add `DISPATCH_SERVED_ORIGINS`, `DISPATCH_FORMER_ORIGINS` and `DISPATCH_TRUSTED_P
 - `scripts/install-docker-debian.sh` — Docker install helper for fresh hosts.
 - `scripts/read-secret.sh` — reads a secret from local SOPS-encrypted state.
 
+## Run a standalone hub with NATS keys
+
+Stock NATS Server can authenticate the Envoy listener and sessions directly, without Cipher or a
+NATS auth callout. This example runs both servers on loopback and admits no anonymous NATS client.
+
+1. Generate a NATS user key pair for the listener and one for each session with `nk -gen user -pubout`.
+   Save each private seed in its own owner-only file. In the [tested configuration](../../envoy-client/test/fixtures/standalone-nkey.conf),
+   replace the placeholders with the public keys, not the seeds, and save the result as `nats.conf`.
+   Replace `ses_a` and `ses_b` in the grants with the actual session IDs, one NATS subject token each
+   (no dots, wildcards, spaces or control characters). Update the grant if a session's ID changes.
+2. Start NATS with `nats-server -a 127.0.0.1 -c nats.conf -sd ./nats-data` and leave it running.
+3. Before starting the listener, create the [buckets it reads](#listener-configuration):
+
+   ```sh
+   NATS_NKEY_SEED_FILE=listener.seed envoy-infra buckets create --nats nats://127.0.0.1:4222 --replicas 1
+   ```
+
+4. After the bucket command succeeds, start the listener with its seed:
+
+   ```sh
+   ENVOY_MACHINE_ID=standalone NATS_URLS=nats://127.0.0.1:4222 \
+     NATS_NKEY_SEED_FILE=listener.seed envoy-listener
+   ```
+
+   The listener uses a NATS administrator key in this example. Do not share it with sessions.
+   Check that `curl -fsS http://127.0.0.1:9020/healthz` reports `healthy`.
+5. Set each session's `envoy.url` to `http://127.0.0.1:9020` and `envoy.natsUrls` to
+   `["nats://127.0.0.1:4222"]`. Set `NATS_NKEY_SEED_FILE` in each session's environment to its own
+   seed file, or supply its seed as `envoy.natsSeed`. Leave `envoy.natsAuth` and `NATS_AUTH` unset.
+   If the listener has `ENVOY_API_TOKEN`, give each session the matching `envoy.token`; that is
+   separate from the NATS key.
+
+The NATS grants limit direct reads of the delivery subjects. They do not bind a listener HTTP
+request to a session ID or enforce Dispatch private-project membership. The Envoy infrastructure's
+`privateProjects` mode requires an auth callout and does not allow static session users.
+
 ## Image
 
 The listener and Dispatch share the image built by `../docker/Dockerfile`. Its
@@ -370,6 +406,42 @@ With an older Dispatch that drops claim IDs, this listener settles no head with 
 Before a Dispatch rollback below the record-writer release, roll the listener back first.
 A first-release replica can still hold a claim during a rolling listener update.
 After a newer replica writes a marked run, that holder can wait up to `verifyClaimWindow` (4 minutes).
+
+### Private projects rollout
+
+The provisioning Job's `envoy-infra topology apply` creates `envoy_private_projects`, and Dispatch binds it and writes project keys and the completion marker `synced` after its writes land.
+The services may roll out in any order, but the topology service gets its grant from the auth service, so `envoy-infra topology apply` can create the private-projects row only after the auth service runs this release.
+Rerun an apply that failed on that row before the auth service update.
+The topology apply must succeed before Dispatch can write the list; if it lags, listeners act as before until their first synced listing.
+
+A listener that is not an edge listener is in one of three states:
+
+- **Absent**: the bucket is missing or has no `synced` key, and the listener has never seen a synced listing.
+  The listener acts as before the private projects: no project is private, and no request gets a `503` for want of the list.
+  It reports `envoy_private_projects_absent 1` and logs `listener finds no synced list of private projects` at WARN, once at start and once on each change into this state.
+
+- **Unknown**: a read is refused, or a previously synced bucket is missing or unsynced, or another failure leaves no fresh list.
+  The listener answers each broker token's act for a project the token does not name `503 private_projects_unknown`, holds frames that need the list, logs `listener holds no list of private projects it may act on` at WARN every 30 seconds, and reports `envoy_private_projects_unknown 1`.
+  A refused read is unknown even before the first synced listing, since the refusal does not say whether the bucket exists.
+
+- **Enforcing**: a read lists the bucket holding `synced`, and the listener holds each broker token to the private projects it names; both gauges read 0.
+
+Before Dispatch writes a complete list there is no list to enforce, so an absent listener exposes what it did before.
+A listener that has seen a synced listing treats a later missing or unsynced bucket as unknown, not absent.
+That memory is the process's own: a listener that restarts while the bucket is missing starts absent again.
+The NATS auth service grants Dispatch's key writes and the listeners' reads (`natsgrant.PrivateProjectsWrite`, `natsgrant.PrivateProjectsRead`).
+To see a hub enforce:
+
+1. Deploy the NATS auth service with a build that grants the bucket's read to listeners and its key writes to Dispatch.
+
+2. Run the provisioning Job and deploy Dispatch, in either order, then wait until `nats kv get envoy_private_projects synced` answers the time of a completed pass.
+
+3. Check that each listener reports `envoy_private_projects_absent 0` and `envoy_private_projects_unknown 0`.
+
+No Pulumi program here deploys the provisioner, Dispatch, auth service and listeners together.
+If the auth service does not yet grant a listener's read, the listener fails closed until it does, even before the first synced listing.
+Once the bucket exists, a rolling update of a listener reads it at once, and listener releases keep the order "Contract discipline" in `docs/kubernetes/contract-discipline.md` sets for envelope changes.
+A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) reads no bucket, treats no project as private, and needs none of the steps.
 
 ### Listener settings
 

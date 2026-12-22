@@ -11,8 +11,8 @@ import (
 )
 
 // KeptWaits is what a slot holder waits on and keeps its slot through, under the slot rule the
-// facts carry (record.LineFacts.Rule): the Dispatch issues it is blocked by that are not done
-// (Unfinished) and the open children its first phase waits for (record.LineFacts.ChildWaits),
+// facts carry (record.LineFacts.Rule): its unfinished links (UnfinishedStarted) and the open
+// children its first phase waits for (record.LineFacts.ChildWaits),
 // less the waits the rule gives the slot back for (waitsOf), each named once. It is what the
 // holder state `issue` reads (record.HolderFacts.WaitsOnIssue), and what the admission pass marks
 // the start of on the slot (admit's markSlotWaits).
@@ -32,7 +32,7 @@ func KeptWaits(rows map[string]Row, issue record.Issue, facts record.LineFacts) 
 			kept = append(kept, key)
 		}
 	}
-	for _, key := range Unfinished(rows, issue.Key) {
+	for _, key := range UnfinishedStarted(rows, issue.Key) {
 		keep(key)
 	}
 	for _, child := range facts.ChildWaits[issue.Key].Open {

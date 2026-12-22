@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
@@ -22,7 +23,7 @@ import (
 func TestReadyPullRequest(t *testing.T) {
 	t.Parallel()
 	const head, older = "abcdef0123456789", "fedcba9876543210"
-	required := []string{"ci-ok", CheckRunName, BotCheckRunName, "pr-title", "CodeQL"}
+	required := []string{"ci-ok", checknames.MergeWindowCheck, checknames.MergeBotCheck, "pr-title", "CodeQL"}
 	// passedBut is every required check but the window's own and name, passed at the head.
 	passedBut := func(name string) []string {
 		return slices.DeleteFunc([]string{"CodeQL", "ci-ok", "pr-title"}, func(n string) bool { return n == name })
@@ -49,7 +50,7 @@ func TestReadyPullRequest(t *testing.T) {
 		// a head only after that head's group passed, so no readiness read before a group counts
 		// it. A failed merge-bot at the head leaves the pull request ready, as a failed
 		// merge-window does.
-		{"the merge bot's check does not hold readiness", func(p *PullRequest) { p.FailedChecks = []string{BotCheckRunName} }, true, ""},
+		{"the merge bot's check does not hold readiness", func(p *PullRequest) { p.FailedChecks = []string{checknames.MergeBotCheck} }, true, ""},
 		{"optional failed", func(p *PullRequest) { p.FailedChecks = []string{"Large PR label"} }, true, ""},
 		{"required running", func(p *PullRequest) { p.PassedChecks, p.RunningChecks = passedBut("ci-ok"), []string{"ci-ok"} }, false, ""},
 		{"required has no run", func(p *PullRequest) { p.PassedChecks = passedBut("ci-ok") }, false, ""},

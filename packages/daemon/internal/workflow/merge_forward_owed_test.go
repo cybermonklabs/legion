@@ -257,14 +257,15 @@ func TestTheWorkerDiedOfARoleTheMergeIsOwedToNamesTheMergeLast(t *testing.T) {
 }
 
 // On the default steps the merger is asked in merging, its row is delivered to its launch 1, and
-// its claim fails, which holds the issue. The architect's retry starts the merger again and sends
-// nothing itself: the ready of the merger's launch 2, which no row reaches, asks it again, once.
+// the fixture seeds a stored hold for the merger's failed claim (heldByFailure). The architect's
+// retry starts the merger again but sends no ask. When launch 2 reports ready, the merger
+// receives the ask once.
 func TestAMergersAskIsSentAgainAtTheReadyOfItsRetriedLaunch(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
 	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 	asksDelivered(t, pool, 1)
-	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleMerger})
+	heldByFailure(t, pool, readsAfter(2*time.Minute), "LEGION-208", claim.RoleMerger, "")
 	if got := issuePhase(t, pool); got != phase.Held {
 		t.Fatalf("after the merger's claim failed the issue is in %s, want held", got)
 	}

@@ -10,6 +10,17 @@ on:
         description: The calling job's id, which starts every artifact name of this workflow and names the jobs the merge job reads.
         type: string
         required: true
+    # setup-bazel uses the R2 remote cache only where the call passes all four.
+    # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
+    secrets:
+      LEGION_CACHE_R2_ENDPOINT:
+        required: false
+      LEGION_CACHE_R2_BUCKET:
+        required: false
+      LEGION_CACHE_R2_ACCESS_KEY_ID:
+        required: false
+      LEGION_CACHE_R2_SECRET_ACCESS_KEY:
+        required: false
 
 env:
   # why: .github/ci-notes/dispatch-browser.md#why-goproxy-falls-through-to-direct

@@ -282,6 +282,7 @@ type Deps struct {
 	// production's frozen answer to the question in place of the local search (goingSearch). Nil
 	// is a deployment's, which searches its own store.
 	GoingFrozenSearch *GoingFrozenSearch
+	GoingRunEvents    *GoingRunEventSignal
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon
 	// observation waits before the process logs its stall warning, and how often each of that
 	// Horizon's three warnings repeats - the stall warning while the stall stands, the
@@ -636,6 +637,7 @@ type DepsInput struct {
 	DefineBound time.Duration
 	// GoingFrozenSearch is the card's frozen seeding search; see Deps.GoingFrozenSearch.
 	GoingFrozenSearch *GoingFrozenSearch
+	GoingRunEvents    *GoingRunEventSignal
 	// HorizonStallAfter and HorizonWarnEvery replace the five-second stall threshold and the
 	// thirty-second repeat of every event-horizon warning; see Deps.HorizonStallAfter.
 	HorizonStallAfter time.Duration
@@ -798,6 +800,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ListenerTakeoverWindow:   input.ListenerTakeoverWindow,
 		DefineBound:              input.DefineBound,
 		GoingFrozenSearch:        input.GoingFrozenSearch,
+		GoingRunEvents:           input.GoingRunEvents,
 		HorizonStallAfter:        input.HorizonStallAfter,
 		HorizonWarnEvery:         input.HorizonWarnEvery,
 		ListenerRosterUncached:   input.ListenerRosterUncached,
@@ -825,7 +828,9 @@ func NewDeps(input DepsInput) (Deps, error) {
 // value for each handler concern. New fields belong to the state file for their concern, so
 // independent work does not converge on this declaration.
 type server struct {
-	deps Deps
+	deps           Deps
+	goingRunEvents *GoingRunEventSignal
+	goingReaders   goingRunReaders
 	// searchItemsFilled holds that the search items fill has finished, once a search has read it
 	// so (searchItemsReady): a finished fill stays finished, so no later search reads it again.
 	searchItemsFilled atomic.Bool
@@ -880,6 +885,7 @@ type server struct {
 	serverQuestionsState
 	serverAuthState
 	serverIssueMapsState
+	serverSessionsState
 }
 
 // warnedProductionRun keys server.warnedUnmatchedRuns: one deploy run under one configured set of
@@ -1262,6 +1268,10 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		rosters: rosterCache{
 			ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
 		}}
+	s.goingRunEvents = deps.GoingRunEvents
+	if s.goingRunEvents == nil {
+		s.goingRunEvents = NewGoingRunEventSignal()
+	}
 	s.brokerTokenCheck = s.brokerTokenStillLive
 	s.issueMapWalkLimit = issueMapWalkBound
 	s.questionMapSeal = newQuestionMapETagSeal(deps.QuestionMapETagKeys)
@@ -1311,6 +1321,12 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// an as_of or any other limited credential served or refused by nothing anyone decided
 		// (routeDecl.Read, routeRow.Read, routeRow.CallerIntrospection).
 		panic("api.Register: the route table has invalid read classes or caller-introspection marks: " + strings.Join(refused, "; "))
+	}
+	if refused := sightClassRefusals(routes); len(refused) > 0 {
+		// A route that states no sight class is one nobody has read for what it answers a caller
+		// that does not see its rows, so the table is refused rather than mounted with such a
+		// caller served by nothing anyone decided (routeDecl.Sight, sight.go).
+		panic("api.Register: the route table holds a route whose sight class the gate cannot hold: " + strings.Join(refused, "; "))
 	}
 	// The route table carries both lists and the introspection routes the server will mount.
 	// The approve list was compiled into the rows as routes built them (applyApprovePolicy), which
@@ -1366,7 +1382,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// admitted the socket and nothing the request carries beside it (documentSocketStillResolves),
 		// its project read asks that credential's read of the document's project again once each
 		// roomReadInterval (documentSocketStillReadsRoom), and the check of the document's project at
-		// the upgrade reads that same credential (seenDocumentSocket).
+		// the upgrade reads that same credential (seenDocumentSocket). The sight gate in that chain
+		// reads what that credential sees (documentSocketViewer) and refuses a restricted member,
+		// since what the socket relays is held to no viewer yet; E3 replaces both checks.
 		documentSocketPath.Handle(mux, s.documentSocketHandler(websocket))
 	}
 	liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
@@ -1508,6 +1526,14 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// person claims no idempotency key and costs no body (withinProjectScope,
 		// withinSessionScope, writeNeedsASignedInPerson).
 		handler = s.withinProjectScope(route, handler)
+		// The sight gate, just outside the project check: for a caller that does not see every
+		// row, a write to a row it does not see and a write to a row nobody holds get the gate's
+		// one answer before the project check reads either, since that check answers a row of
+		// another project and a missing row differently. The session, login and sign-in checks
+		// outside answer first, as they do for a missing row (sight.go). A row the hidden-target
+		// check outside holds is that check's alone (withinSeenTarget): the gate carries its viewer,
+		// and both writes get the route's own answer of a missing row.
+		handler = s.holdToSight(route, handler)
 		handler = s.withinSessionScope(route, handler)
 		// Outermost of the three, so a machine's credential that names a service and no person,
 		// and that no job entry and no personless account entry minted, is told it may make no
@@ -1521,6 +1547,10 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// (refuseLimitedToken).
 		handler = s.writeNeedsASignedInPerson(handler)
 		handler = s.refuseChangedLogin(handler)
+	} else {
+		// The sight gate of a read, just inside the prefix layer, so the row it reads is the
+		// whole id the handler reads (sight.go).
+		handler = s.holdToSight(route, handler)
 	}
 	// Just inside the prefix layer and outside every other, so a request for an ask, or for a
 	// comment's create an issue, of a project its caller does not read is marked before any layer
@@ -1610,7 +1640,9 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // approve-only token 403 APPROVE_ONLY_TOKEN there too. The socket is admitted by whichever
 // credential optionalActor resolves - a bearer, a broker-issued token or a sign-in cookie - so
 // its check resolves that same credential again (callerStillResolves), and a broker-issued token
-// asks the broker as the document socket's check does (brokerTokenStillLive).
+// asks the broker as the document socket's check does (brokerTokenStillLive). What the socket
+// relays is held to no viewer yet, so the sight gate refuses it to a restricted member at the
+// upgrade and admits every full member (holdUntilPrivate).
 //
 // The upgrade's time on authentication is marked just inside whileCallerResolves, so no check,
 // which resolves on a copy of the request taken outside it, adds to it, and is observed when the
@@ -1624,7 +1656,8 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // (awaitLiveUpgrade, serveLiveSocket), so no check joins and cancels the read the upgrade waits on.
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	admitted := s.seedBrokerSocketKept(s.refuseLimitedToken(liveSocketRoute, apiRoute{},
-		trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve))))
+		trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.requestViewerOf, s.writeAuthenticationError,
+			s.refuseUnstorableParameters(liveSocketPattern, serve)))))
 	return accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
 		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.clock(), s.deps.Logger)
 }
@@ -2850,7 +2883,10 @@ func (s *server) asOfGate(route apiRoute, next http.HandlerFunc) http.HandlerFun
 			next(w, r)
 			return
 		}
-		if queryDecoded {
+		// A decoded row's decoder refuses a key its query does not declare, as_of among them, so
+		// the gate reads as_of only where the row answers it and its query declares it
+		// (asOfQuery): GET /api/v2/me/inbox (v2AsOf).
+		if queryDecoded && !answers {
 			next(w, r)
 			return
 		}

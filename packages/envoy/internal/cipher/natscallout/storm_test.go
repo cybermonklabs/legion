@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -125,7 +125,9 @@ func reconnectingSession(t *testing.T, url string, s *session, signed func(nonce
 //
 // The hub and returning service each run in a process of their own (StartCalloutHubProcess,
 // startStormService), so the clients' Go scheduler cannot hold up the hub reading answers or the
-// service deciding requests. The clients and first service stay here: they set the storm up.
+// service deciding requests. The hub is a build with no race detector, as a deployed hub is
+// (stormHub). back stays a build of this binary, so a race build checks the service. The clients
+// and first service stay here: they set the storm up.
 //
 //nolint:paralleltest // the hub must receive an answer to every request back within its deployed authorization timeout (testnats.CalloutAuthTimeout).
 func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
@@ -135,7 +137,7 @@ func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
 	}
 	keys := testnats.NewCalloutKeys(t)
 	recordUser, recordSeed := newHubRecordUser(t)
-	server, url := testnats.StartCalloutHubProcess(t, os.Args[0], stormHubHelper, keys, recordUser)
+	server, url := testnats.StartCalloutHubProcess(t, cmdtest.BuildCommand(t, stormHub), keys, recordUser)
 	sessions := make([]*session, connections)
 	for index := range sessions {
 		sessions[index] = newSession(t, fmt.Sprintf("ses_storm_%03d", index), 15*time.Minute)

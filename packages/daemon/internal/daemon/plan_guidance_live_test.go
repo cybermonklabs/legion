@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // planGuidancePlanted is the text of the run's guidance file, which no prompt part holds.
@@ -217,12 +218,16 @@ projects:
 			t.Fatalf("write %s: %v", name, err)
 		}
 	}
-	check := exec.Command(legion, "config", "check", "--config", file)
+	running := testwait.Context(t)
+	check := exec.CommandContext(running, legion, "config", "check", "--config", file)
 	check.Env = append(os.Environ(), tmuxBootEnviron(stateDir, "XDG_STATE_HOME="+t.TempDir())...)
 	var stdout, stderr bytes.Buffer
 	check.Stdout, check.Stderr = &stdout, &stderr
 	code := 0
 	if err := check.Run(); err != nil {
+		if running.Err() != nil {
+			t.Fatalf("`legion config check` had not exited by the end of testwait's span and was killed: %v\n%s", err, strings.TrimSpace(stderr.String()))
+		}
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) {
 			t.Fatalf("run `legion config check`: %v", err)

@@ -256,11 +256,12 @@ func TestParkedLabelledReadsTheListingOfParkedLabelledIssues(t *testing.T) {
 // fails, as the summary made an Issue (api's cachedIssueReader), and the copy of Dispatch's issues
 // takes that Issue as a reading of all five values: the Issue keeps the labels the listing showed,
 // with every other field the listing carries.
-func TestASummaryAsAnIssueKeepsItsLabels(t *testing.T) {
+func TestASummaryAsAnIssueKeepsItsLabelsAndCreationTime(t *testing.T) {
 	parent := "LEGION-1"
-	summary := IssueSummary{Key: "LEGION-2", Title: "child", Status: "todo", Parent: &parent, Rank: "b", Labels: []string{"frontend", "Legion"},
+	created := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
+	summary := IssueSummary{Key: "LEGION-2", CreatedAt: created, Title: "child", Status: "todo", Parent: &parent, Rank: "b", Labels: []string{"frontend", "Legion"},
 		HandedOver: true, PrimaryArtifactID: "artifact-2", LastSeq: 7, ResolvedRepo: "acme/widgets", BlockedBy: []string{"LEGION-3"}, ClaimedBy: "session:architect"}
-	want := Issue{Key: "LEGION-2", Title: "child", Status: "todo", Parent: &parent, Rank: "b", Labels: []string{"frontend", "Legion"},
+	want := Issue{Key: "LEGION-2", CreatedAt: created, Title: "child", Status: "todo", Parent: &parent, Rank: "b", Labels: []string{"frontend", "Legion"},
 		HandedOver: true, PrimaryArtifactID: "artifact-2", LastSeq: 7, ResolvedRepo: "acme/widgets", BlockedBy: []string{"LEGION-3"}, Claim: &Claim{Kind: "session", ID: "architect"}}
 	if got := summary.Issue(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the summary as an Issue = %#v, want %#v", got, want)
@@ -300,6 +301,62 @@ func TestIssueRowReturnsWorkflowFields(t *testing.T) {
 	}
 	if issue.Parent == nil || *issue.Parent != "LEGION-1" {
 		t.Fatalf("issue parent = %v, want LEGION-1", issue.Parent)
+	}
+}
+
+func TestBlockerEvidenceRequiresGenerationObserved(t *testing.T) {
+	t.Parallel()
+	const clearTime = "2026-01-02T01:20:03.123456Z"
+	for _, tc := range []struct {
+		name   string
+		value  any
+		valid  bool
+		clear  any
+		wantAt time.Time
+	}{
+		{name: "missing"},
+		{name: "null"},
+		{name: "false", value: false, valid: true},
+		{name: "cleared", value: false, valid: true, clear: clearTime, wantAt: time.Date(2026, 1, 2, 1, 20, 3, 123456000, time.UTC)},
+		{name: "true", value: true, valid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const key = "LEGION-8"
+			evidence := map[string]any{
+				"created_at": "2026-01-02T00:00:00Z", "reopened_at": []any{},
+				"generations": []any{}, "plans": []any{}, "merges": []any{},
+				"pull_requests": []any{}, "dependents": []any{},
+			}
+			if tc.name != "missing" {
+				evidence["generation_observed"] = tc.value
+			}
+			if tc.name != "false" {
+				evidence["generation_cleared_at"] = tc.clear
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assertBearer(t, r)
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/"+key || r.URL.RawQuery != "exclude=artifacts&include=blocker_evidence" {
+					t.Errorf("unexpected blocker evidence request: %s %s", r.Method, r.URL)
+				}
+				writeJSON(t, w, map[string]any{
+					"key": key, "project": "LEGION", "status": "in_progress", "last_seq": 47,
+					"external_links": []any{}, "blocker_evidence": evidence,
+				})
+			}))
+			defer server.Close()
+
+			got, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).BlockerEvidence(t.Context(), key)
+			if !tc.valid {
+				if err == nil || !strings.Contains(err.Error(), "incomplete blocker evidence") {
+					t.Fatalf("read blocker evidence with %s generation_observed: got %v, want incomplete evidence", tc.name, err)
+				}
+			} else if err != nil || got.GenerationObserved != tc.value {
+				t.Fatalf("read blocker evidence = %v, %v; want generation_observed = %v", got, err, tc.value)
+			}
+			if tc.valid && !got.GenerationClearedAt.Equal(tc.wantAt) {
+				t.Errorf("generation_cleared_at = %s, want %s", got.GenerationClearedAt, tc.wantAt)
+			}
+		})
 	}
 }
 
@@ -394,7 +451,8 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 	// acme1 is ACME-1 as row.json, detail-v2.json and detail-v1.json each serve it.
 	acme1 := Issue{
 		Key: "ACME-1", Project: "ACME", Title: "The issue the row read reads", Status: "triage", Parent: &parent, Rank: "U",
-		Labels: []string{"backend"}, PrimaryArtifactID: "f0160abb-0a50-477b-9061-c1854b55f653",
+		CreatedAt: time.Date(2026, 12, 1, 6, 49, 36, 460341000, time.UTC),
+		Labels:    []string{"backend"}, PrimaryArtifactID: "f0160abb-0a50-477b-9061-c1854b55f653",
 		VerificationArtifactID: "b137fdfe-0d4b-49d8-aaf3-7a16bce8ae89", LastSeq: 7,
 		Resolved: &ResolvedPriority{Priority: &level, From: "ACME-2"}, ResolvedRepo: "acme/widgets",
 		BlockedBy: []string{"ACME-3"}, Claim: &Claim{Kind: "user", ID: "alice"}, Links: []IssueLink{}, LinksKnown: true,

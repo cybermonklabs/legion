@@ -1,0 +1,270 @@
+package cievents
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// The one App, repository and stream every test's messages name. testEpoch is a stream's created
+// time in microseconds, as the intake reads it (bus.StreamEpoch), from a time with nanosecond digits.
+const (
+	testApp     = 15368
+	testAppSlug = "github-actions"
+	testRepo    = "octo-org/octo-repo"
+	testRepoID  = 1296269
+)
+
+var (
+	testCreated = time.Date(2026, 12, 19, 1, 2, 3, 456789123, time.UTC)
+	testEpoch   = testCreated.UnixMicro()
+	testStart   = time.Date(2026, 12, 19, 2, 0, 0, 0, time.UTC)
+)
+
+// testPool is the pool of a database of the test's own, carrying every migration (storetest.Open),
+// with the test's context; it skips the test where DISPATCH_TEST_DATABASE_URL is unset.
+func testPool(t *testing.T) (*store.Pool, context.Context) {
+	t.Helper()
+	return storetest.Open(t).Pool, t.Context()
+}
+
+// testRun names the check run of one test: its id, its suite and its head.
+type testRun struct {
+	id, suite int64
+	sha       string
+	repo      string
+}
+
+func newTestRun(id int64) testRun {
+	return testRun{id: id, suite: id + 500000, sha: fmt.Sprintf("%040x", id), repo: testRepo}
+}
+
+// recorded is the recorded check_run delivery of action (scripts/fixtures/github/recorded), rewritten
+// to run's id, suite, head and repository and to the test's one App, then changed by edit, which
+// takes the body and its check_run member.
+func recorded(t *testing.T, action string, run testRun, edit func(body, checkRun map[string]any)) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "scripts", "fixtures", "github", "recorded", "check_run-"+action+".json"))
+	if err != nil {
+		t.Fatalf("read the recorded check_run %s: %v", action, err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	body := map[string]any{}
+	if err := decoder.Decode(&body); err != nil {
+		t.Fatalf("decode the recorded check_run %s: %v", action, err)
+	}
+	checkRun := body["check_run"].(map[string]any)
+	app := map[string]any{"id": testApp, "slug": testAppSlug, "name": "GitHub Actions"}
+	checkRun["id"] = run.id
+	checkRun["head_sha"] = run.sha
+	checkRun["app"] = app
+	checkRun["html_url"] = fmt.Sprintf("https://github.com/%s/actions/runs/1/job/%d", run.repo, run.id)
+	suite := checkRun["check_suite"].(map[string]any)
+	suite["id"] = run.suite
+	suite["head_sha"] = run.sha
+	suite["app"] = app
+	repository := body["repository"].(map[string]any)
+	owner, name, _ := strings.Cut(run.repo, "/")
+	repository["id"] = testRepoID
+	repository["full_name"] = run.repo
+	repository["name"] = name
+	if login, ok := repository["owner"].(map[string]any); ok {
+		login["login"] = owner
+	}
+	if edit != nil {
+		edit(body, checkRun)
+	}
+	out, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// restAnswer is GitHub's REST answer for the run a delivery body names: its check_run member.
+func restAnswer(t *testing.T, body []byte) json.RawMessage {
+	t.Helper()
+	var delivery struct {
+		CheckRun json.RawMessage `json:"check_run"`
+	}
+	if err := json.Unmarshal(body, &delivery); err != nil {
+		t.Fatal(err)
+	}
+	return delivery.CheckRun
+}
+
+// at is the publish time of the stream's message seq, one second a sequence after testStart.
+func at(seq uint64) time.Time { return testStart.Add(time.Duration(seq) * time.Second) }
+
+// delivery is the GitHub-lane copy of body, as the listener publishes it and the intake reads it:
+// GitHub's body whole under the delivery's GUID, on its copy subject (copyTopic), at (testEpoch,
+// seq), published at(seq), its claim the delivery's GUID.
+func delivery(t *testing.T, body []byte, seq uint64) Message {
+	t.Helper()
+	decoded := map[string]any{}
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	guid := fmt.Sprintf("delivery-%d", seq)
+	envelope := contracts.GithubCIEnvelope(contracts.GithubEnvelopeInput{Event: contracts.GithubCheckRun, Delivery: guid, Body: decoded}, body)
+	envelope.Topic = copyTopic(t, decoded, body)
+	return Message{
+		Subject: envelope.Topic, Kind: contracts.GithubCheckRun, StreamEpoch: testEpoch, StreamSeq: seq,
+		PublishedAt: at(seq), ID: guid, Envelope: envelope,
+	}
+}
+
+// copyTopic is the copy subject of the check_run delivery decoded, whose bytes are body: its
+// repository's owner and name, and its action.
+func copyTopic(t *testing.T, decoded map[string]any, body []byte) string {
+	t.Helper()
+	repository, _ := decoded["repository"].(map[string]any)
+	fullName, _ := repository["full_name"].(string)
+	owner, repo, ok := strings.Cut(fullName, "/")
+	if !ok {
+		t.Fatalf("the delivery names no repository: %s", body)
+	}
+	return contracts.GithubCICopySubject(owner, repo, contracts.GithubCheckRun, copyToken(contracts.GithubCheckRun, body))
+}
+
+// repairOf is the CI-lane message of a repair answer built from in (contracts.GithubCIRepairEnvelope)
+// at (testEpoch, seq), published at(seq), and read back through its payload's JSON as the intake
+// reads it (contracts.DecodeCIRepair).
+func repairOf(t *testing.T, in contracts.RepairInput, seq uint64) Message {
+	t.Helper()
+	envelope := contracts.GithubCIRepairEnvelope(in)
+	read, err := contracts.DecodeCIRepair([]byte(envelope.Payload))
+	if err != nil {
+		t.Fatalf("decode the repair payload %s: %v", envelope.Payload, err)
+	}
+	return Message{
+		Subject: envelope.Topic, Kind: read.Kind, StreamEpoch: testEpoch, StreamSeq: seq,
+		PublishedAt: at(seq), ID: envelope.SourceEventID, Envelope: envelope, Repair: &read,
+	}
+}
+
+// readAnswer is the repair answer GitHub's body gives of run, read at readAt with the stream's last
+// sequence boundary of testEpoch when the read began.
+func readAnswer(run testRun, body json.RawMessage, boundary uint64, readAt time.Time) contracts.RepairInput {
+	return contracts.RepairInput{
+		Kind: contracts.GithubCheckRun, Repo: run.repo, ObjectID: run.id, Need: "4", HeadSHA: run.sha,
+		Reason: contracts.RepairUnresolved, Boundary: boundary, BoundaryEpoch: testEpoch, ReadAt: readAt,
+		Status: 200, Phase: contracts.RepairPhaseObject, Body: body,
+	}
+}
+
+// storedRun is every column of a ci_check_runs row.
+type storedRun struct {
+	CheckRunID, RepositoryID            int64
+	Repo, HeadSHA, Name                 string
+	AppID                               int64
+	AppSlug                             string
+	CheckSuiteID                        int64
+	Status, Conclusion                  string
+	StartedAt, CompletedAt              *time.Time
+	HTMLURL, OutputTitle, OutputSummary string
+	Unresolved                          bool
+	UnresolvedAt                        *time.Time
+	BodyOmitted, Gone                   bool
+	FirstStoredAt                       time.Time
+	FirstDeliveryAt, LastDeliveryAt     *time.Time
+	LastMessageAt                       time.Time
+	ReadAt                              *time.Time
+	ReadStatus                          *int32
+	ReadPhase                           *string
+	ReadBoundary, ReadBoundaryEpoch     *int64
+	ReadBoundaryAt                      *time.Time
+	StreamSeq, StreamEpoch              int64
+	Delivery                            string
+}
+
+// stored is run id's row, and whether the record holds one.
+func stored(t *testing.T, pool *store.Pool, id int64) (storedRun, bool) {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), `select check_run_id, repository_id, repo, head_sha, name, app_id, app_slug,
+		check_suite_id, status, conclusion, started_at, completed_at, html_url, output_title, output_summary,
+		unresolved, unresolved_at, body_omitted, gone, first_stored_at, first_delivery_at, last_delivery_at,
+		last_message_at, read_at, read_status, read_phase, read_boundary, read_boundary_epoch, read_boundary_at,
+		stream_seq, stream_epoch, delivery from ci_check_runs where check_run_id = $1`, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return storedRun{}, false
+	}
+	var r storedRun
+	if err := rows.Scan(&r.CheckRunID, &r.RepositoryID, &r.Repo, &r.HeadSHA, &r.Name, &r.AppID, &r.AppSlug,
+		&r.CheckSuiteID, &r.Status, &r.Conclusion, &r.StartedAt, &r.CompletedAt, &r.HTMLURL, &r.OutputTitle,
+		&r.OutputSummary, &r.Unresolved, &r.UnresolvedAt, &r.BodyOmitted, &r.Gone, &r.FirstStoredAt,
+		&r.FirstDeliveryAt, &r.LastDeliveryAt, &r.LastMessageAt, &r.ReadAt, &r.ReadStatus, &r.ReadPhase,
+		&r.ReadBoundary, &r.ReadBoundaryEpoch, &r.ReadBoundaryAt, &r.StreamSeq, &r.StreamEpoch, &r.Delivery); err != nil {
+		t.Fatal(err)
+	}
+	return r, true
+}
+
+// markerOf is the marker envelope (contracts.GithubCIMarkerEnvelope) the listener publishes for the
+// delivery body when the lane cannot take it whole, at (testEpoch, seq), published at(seq).
+func markerOf(t *testing.T, body []byte, seq uint64) Message {
+	t.Helper()
+	decoded := map[string]any{}
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	guid := fmt.Sprintf("delivery-%d", seq)
+	envelope := contracts.GithubCIMarkerEnvelope(contracts.GithubEnvelopeInput{Event: contracts.GithubCheckRun, Delivery: guid, Body: decoded},
+		2_000_000, "past the hub's max payload of 1048576 bytes")
+	envelope.Topic = copyTopic(t, decoded, body)
+	return Message{Subject: envelope.Topic, Kind: contracts.GithubCheckRun, StreamEpoch: testEpoch, StreamSeq: seq,
+		PublishedAt: at(seq), ID: guid, Envelope: envelope}
+}
+
+// mustStored is run id's row; the test fails where the record holds none.
+func mustStored(t *testing.T, pool *store.Pool, id int64) storedRun {
+	t.Helper()
+	r, ok := stored(t, pool, id)
+	if !ok {
+		t.Fatalf("the record holds no row of check run %d", id)
+	}
+	return r
+}
+
+// state is the run's state as a reader serves it: GitHub's fields and the record's marks, none of
+// the times the intake keeps of its messages.
+func (r storedRun) state() string {
+	return fmt.Sprintf("%s/%s started %v completed %v name %q app %d %q suite %d url %q output %q %q unresolved %t body_omitted %t gone %t",
+		r.Status, r.Conclusion, timeText(r.StartedAt), timeText(r.CompletedAt), r.Name, r.AppID, r.AppSlug, r.CheckSuiteID,
+		r.HTMLURL, r.OutputTitle, r.OutputSummary, r.Unresolved, r.BodyOmitted, r.Gone)
+}
+
+func timeText(t *time.Time) string {
+	if t == nil {
+		return "null"
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+func sameTime(got *time.Time, want time.Time) bool { return got != nil && got.Equal(want) }
+
+// deref is *p for a message, or "null" for nil.
+func deref[T any](p *T) any {
+	if p == nil {
+		return "null"
+	}
+	return *p
+}

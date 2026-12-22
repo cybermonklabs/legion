@@ -1,10 +1,10 @@
-// A fixture of TestNoStatementRunsOutsideTheHelper: the connection a Conn holds, which ConnectURL
-// alone builds, and only inTransaction, ConnectURL, and Conn's Close and IsClosed reach. Each shape
+// A fixture of TestNoStatementRunsOutsideTheHelper: the connection a Conn holds, which connectSessionURL
+// alone builds, and only inTransaction, connectSessionURL, and Conn's Close and IsClosed reach. Each shape
 // that would carry a raw connection to another package's code needs one: a tuple assigned to that
 // package's interface, a tuple returned as it, a struct field of its type, or an argument of its
 // function. Outside those bodies the only ways to one are a driver function called outside
-// ConnectURL and the field reached, and the check names both. It names a Conn built outside
-// ConnectURL, and the field set on one made by new, too. The check must name each line that
+// connectSessionURL and the field reached, and the check names both. It names a Conn built outside
+// connectSessionURL, and the field set on one made by new, too. The check must name each line that
 // carries a want comment, and no other.
 package fixture
 
@@ -26,10 +26,10 @@ func (c *Conn) IsClosed() bool { return c.c.IsClosed() }
 
 // Raw is a method of Conn that hands its connection out.
 func (c *Conn) Raw() *pgx.Conn {
-	return c.c // want "c.c (the connection a Conn holds, reached outside inTransaction, ConnectURL and Conn's Close and IsClosed)"
+	return c.c // want "c.c (the connection a Conn holds, reached outside inTransaction, connectSessionURL and Conn's Close and IsClosed)"
 }
 
-func ConnectURL(ctx context.Context, dsn string) (*Conn, error) {
+func connectSessionURL(ctx context.Context, dsn string) (*Conn, error) {
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		return nil, err
@@ -86,19 +86,19 @@ func tupleReturned(ctx context.Context, dsn string) (store.TxPool, error) {
 type carrier struct{ q store.TxPool }
 
 func carried(conn *Conn) carrier {
-	return carrier{q: conn.c} // want "conn.c (the connection a Conn holds, reached outside inTransaction, ConnectURL and Conn's Close and IsClosed)"
+	return carrier{q: conn.c} // want "conn.c (the connection a Conn holds, reached outside inTransaction, connectSessionURL and Conn's Close and IsClosed)"
 }
 
 func handed(ctx context.Context, conn *Conn) error {
-	return store.Transact(ctx, conn.c, func(context.Context, pgx.Tx) error { return nil }) // want "conn.c (the connection a Conn holds, reached outside inTransaction, ConnectURL and Conn's Close and IsClosed)"
+	return store.Transact(ctx, conn.c, func(context.Context, pgx.Tx) error { return nil }) // want "conn.c (the connection a Conn holds, reached outside inTransaction, connectSessionURL and Conn's Close and IsClosed)"
 }
 
 func built(raw *pgx.Conn) *Conn {
-	return &Conn{c: raw} // want "Conn{…} (a Conn built outside ConnectURL)"
+	return &Conn{c: raw} // want "Conn{…} (a Conn built outside connectSessionURL)"
 }
 
 func allocated(raw *pgx.Conn) *Conn {
 	conn := new(Conn)
-	conn.c = raw // want "conn.c (the connection a Conn holds, reached outside inTransaction, ConnectURL and Conn's Close and IsClosed)"
+	conn.c = raw // want "conn.c (the connection a Conn holds, reached outside inTransaction, connectSessionURL and Conn's Close and IsClosed)"
 	return conn
 }

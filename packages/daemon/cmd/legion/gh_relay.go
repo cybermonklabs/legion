@@ -74,6 +74,7 @@ type ghRelay struct {
 	configDir string
 	socket    string
 	transport *http.Transport
+	quota     ghRelayQuota
 	server    *http.Server
 	cancel    context.CancelFunc
 	done      chan struct{}
@@ -111,7 +112,8 @@ func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 		return nil, err
 	}
 	socket := filepath.Join(dir, "s")
-	if err := ghRelayConfig(dir, envValue(environ, "GH_CONFIG_DIR"), socket); err != nil {
+	routed := envValue(environ, "GH_CONFIG_DIR")
+	if err := ghRelayConfig(dir, routed, socket); err != nil {
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
@@ -123,8 +125,9 @@ func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 	// gh owns its connection until it exits, including after a forwarded signal.
 	// Main's context can cancel before that signal arrives; it must not send gh EOF first.
 	ctx, cancel := context.WithCancel(context.Background())
+	r.call.logSink()
 	child := &ghRelay{owner: r, environ: slices.Clone(environ), kind: kind,
-		configDir: dir, socket: socket, transport: transport, cancel: cancel, done: make(chan struct{})}
+		configDir: dir, socket: socket, transport: transport, quota: ghRoutedQuota(environ, routed, r.call.sinkRoot, transport), cancel: cancel, done: make(chan struct{})}
 	child.server = &http.Server{
 		Handler:     child,
 		BaseContext: func(net.Listener) context.Context { return ctx },
@@ -246,8 +249,7 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	if upstream.Context().Err() != nil {
 		panic(http.ErrAbortHandler)
 	}
-	response, err := r.transport.RoundTrip(upstream)
-	r.owner.call.observe(r.kind, upstream, response, err)
+	response, err := r.roundTrip(upstream)
 	if err != nil {
 		r.failed(upstream, err)
 		// Returning normally would make net/http send an empty 200. gh must see EOF so the
