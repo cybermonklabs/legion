@@ -275,13 +275,14 @@ func pluginsLine(cfg config.Config) string {
 // NATS_DAEMON_SERVICE_TOKEN_FILE in its place, is set, never the token.
 // Right after it comes one line per loader warning (config.Config.Warnings) — a key the file
 // still sets that this daemon no longer reads, whether a project sets it or the file does at its
-// top level — in the words boot logs it with: what the key would have been refused for, and what
-// to change. A deprecation is the first thing an operator reads that way, and the exit stays 0,
-// since such a key is ignored and never refused. Then one line per warning boot logs of what the
-// file configures that the daemon takes and warns of (daemon.CheckStart): under kubernetes, an
-// operator pod volume named as the slot volume of an agent an issue's plan can name beside its
-// role's own, such as `state-implementer-2` (sandbox.PodVolumeWarnings), so the exit stays 0
-// there too.
+// top level, and a project's `default_steps` that leave the work of its task with no step that
+// attests it — in the words boot logs it with: what the key or the steps would have been refused
+// for, and what to change. A deprecation is the first thing an operator reads that way, and the
+// exit stays 0, since such a key is ignored and such steps taken, never refused. Then one line per
+// warning boot logs of what the file configures that the daemon takes and warns of
+// (daemon.CheckStart): under kubernetes, an operator pod volume named as the slot volume of an
+// agent an issue's plan can name beside its role's own, such as `state-implementer-2`
+// (sandbox.PodVolumeWarnings), so the exit stays 0 there too.
 // Then per project, in key order: one line naming its `production_check` and what the word
 // decides (productionCheckLine), so an operator reads back which projects open a production
 // check at a merge, one naming its `default_steps` (defaultStepsLine), so an operator reads back
@@ -854,7 +855,10 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 // issue nobody has finished for (api.Admission.Blocked), the ones it has still to start and the
 // ones it started that gave their slot back for the wait: how many, and each by
 // issue with what it waits on, in the state's own key order. Nothing here is the daemon's to
-// clear — a blocker is finished in Dispatch by a person — so the line names them and stops.
+// clear — a blocker is finished in Dispatch by a person — so the line names them and stops. An
+// issue in a blocked_by cycle (api.BlockedIssue.Cycle) is named with ` cycle <issue>` after what
+// it waits on, as the plugin's `read_state` summary names it: no wait of the two ends such a
+// cycle by itself, only a person's act.
 func blockedSummary(blocked []api.BlockedIssue) string {
 	if len(blocked) == 0 {
 		return "blocked on Dispatch links: none"
@@ -862,6 +866,9 @@ func blockedSummary(blocked []api.BlockedIssue) string {
 	waits := make([]string, len(blocked))
 	for i, issue := range blocked {
 		waits[i] = issue.Issue + " waits on " + strings.Join(issue.BlockedBy, ", ")
+		if issue.Cycle != "" {
+			waits[i] += " cycle " + issue.Cycle
+		}
 	}
 	return fmt.Sprintf("blocked on Dispatch links: %d — %s", len(blocked), strings.Join(waits, "; "))
 }
@@ -1002,6 +1009,9 @@ const waitingLineNamedCap = 10
 // line counts the issues the memory line counted before any experiment was declared, the
 // issues whose `memoryGroup` is set.
 //
+// A default-plan draw whose issue selected an owner plan is also left out of that comparison.
+// The other experiments of that issue still count, and --json keeps the original draw.
+//
 // The list is built from the settings and not from `settings.projects.<KEY>.experiments` alone,
 // because the two keys a project declares an experiment with are carried apart there: a
 // deployment that writes the `memory` block and no `experiments` key — which is what this fleet
@@ -1059,7 +1069,7 @@ func experimentLines(settings api.Settings, project string, issues map[string]ap
 			continue
 		}
 		for _, assignment := range issue.Assignments {
-			if assignment.DrawnAt == nil {
+			if assignment.DrawnAt == nil || assignment.Plan == string(config.PlanGroupDefault) && assignment.OwnerPlanSelected {
 				continue
 			}
 			count(assignment.Experiment, armDraw{variant: assignment.Variant, mode: assignment.Mode})
@@ -1380,13 +1390,13 @@ type issueRound struct {
 	roles []string
 }
 
-// openRounds is every update round the state's issues have open, by issue and then round, each
-// with its claims in role order: a round is the daemon holding a process back from replacement
-// until its worker has pushed its work and answered.
+// openRounds is every update round the state's issues have open, by issue and then round:
+// a round holds a process back from replacement until its worker has pushed and answered.
+// Claims are in token order, or role order for a legacy state.
 func openRounds(issues map[string]api.Issue) []issueRound {
 	rounds := map[string]*issueRound{}
 	var keys []string
-	add := func(issue, role string, view api.ClaimView) {
+	add := func(issue, label string, view api.ClaimView) {
 		if view.UpdateRound == "" {
 			return
 		}
@@ -1395,7 +1405,7 @@ func openRounds(issues map[string]api.Issue) []issueRound {
 			rounds[key] = &issueRound{issue: issue, round: view.UpdateRound}
 			keys = append(keys, key)
 		}
-		named := role
+		named := label
 		if view.UpdateHead != "" {
 			// The head is the worker's own word, which nothing verifies, so it is quoted: a
 			// newline in it would otherwise forge a row of this summary (claims.go's
@@ -1404,14 +1414,7 @@ func openRounds(issues map[string]api.Issue) []issueRound {
 		}
 		rounds[key].roles = append(rounds[key].roles, named)
 	}
-	for key, issue := range issues {
-		if issue.Architect != nil {
-			add(key, string(legionclaim.RoleArchitect), *issue.Architect)
-		}
-		for _, role := range slices.Sorted(maps.Keys(issue.Workers)) {
-			add(key, string(role), issue.Workers[role].Claim)
-		}
-	}
+	eachStateClaim(issues, add)
 	slices.Sort(keys)
 	open := make([]issueRound, len(keys))
 	for i, key := range keys {
@@ -1455,24 +1458,36 @@ type claimCall struct {
 // instead.
 func openCalls(issues map[string]api.Issue) []claimCall {
 	var calls []claimCall
-	open := func(issue, role string, view api.ClaimView) {
+	open := func(issue, label string, view api.ClaimView) {
 		if view.State != string(supervise.StateWorking) || openCallWord(view.Step) == "" {
 			return
 		}
-		calls = append(calls, claimCall{issue: issue, role: role, step: *view.Step})
+		calls = append(calls, claimCall{issue: issue, role: label, step: *view.Step})
 	}
-	for key, issue := range issues {
-		if issue.Architect != nil {
-			open(key, string(legionclaim.RoleArchitect), *issue.Architect)
-		}
-		for _, role := range slices.Sorted(maps.Keys(issue.Workers)) {
-			open(key, string(role), issue.Workers[role].Claim)
-		}
-	}
+	eachStateClaim(issues, open)
 	slices.SortFunc(calls, func(a, b claimCall) int {
 		return cmp.Or(cmp.Compare(a.issue, b.issue), cmp.Compare(a.role, b.role))
 	})
 	return calls
+}
+
+// A legacy state has no token-keyed claims, so use its architect and workers instead.
+func eachStateClaim(issues map[string]api.Issue, visit func(issueKey, label string, view api.ClaimView)) {
+	for key, issue := range issues {
+		if len(issue.Claims) > 0 {
+			for _, token := range slices.Sorted(maps.Keys(issue.Claims)) {
+				entry := issue.Claims[token]
+				visit(key, string(entry.Role)+" "+string(token), entry.Claim)
+			}
+			continue
+		}
+		if issue.Architect != nil {
+			visit(key, string(legionclaim.RoleArchitect), *issue.Architect)
+		}
+		for _, role := range slices.Sorted(maps.Keys(issue.Workers)) {
+			visit(key, string(role), issue.Workers[role].Claim)
+		}
+	}
 }
 
 // openCallsSummary is the one line an operator reads for the agents in a tool call right now: how
