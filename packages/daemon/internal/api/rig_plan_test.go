@@ -68,7 +68,9 @@ func TestRigPlanCheck(t *testing.T) {
 		holds string
 	}{
 		{"a plan of one task is taken", []rigPlanBlock{task("rig-a", "implementer reviewer")}, nil, http.StatusOK, `"id":"rig-a"`},
-		{"a lone implementer is refused: no step attests its work", []rigPlanBlock{task("rig-a", "implementer")}, nil, http.StatusConflict, "attests its work"},
+		// The rig probes this shape to distinguish releases that require an attester from those
+		// that accept an implementer alone.
+		{"a lone implementer is taken", []rigPlanBlock{task("rig-a", "implementer")}, nil, http.StatusOK, `"id":"rig-a"`},
 		{"a plan whose step names a role nobody defines is refused", []rigPlanBlock{task("rig-a", "implementer rig-prober")}, nil, http.StatusConflict, "rig-prober"},
 		{"a role a file of the repository defines is taken", []rigPlanBlock{task("rig-a", "implementer rig-prober")},
 			map[string]string{"rig-prober.md": "---\ntype: testing\n---\n# Prober\n"}, http.StatusOK, `"id":"rig-a"`},
@@ -169,17 +171,19 @@ func rolesDirReader(dir string) func(context.Context, string, []string) ([]plan.
 	}
 }
 
-// rigPlanCheck gives req's blocks to planHarness's Dispatch as version req.Version of the document
-// req.ArtifactID of the harness's root, whose latest version is req.LatestVersion, and answers
-// what register_plan answers its architect for that version.
+// rigPlanCheck uses the real workflow after the route's checks, so a label's answer includes its
+// role-file and step-order refusals.
 func rigPlanCheck(t *testing.T, req rigPlanRequest) rigPlanAnswer {
 	t.Helper()
+	steps := config.DesignGateRootIssues.Steps()
+	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
 	h, engine, facts := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()})
+		Steps: steps, Deployment: deployment})
 	if req.RolesDir != "" {
-		h.handler = NewServer("127.0.0.1", 8437, Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject,
-			OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
-			Handlers: []intake.Handler{engine, facts}, Dispatch: h.handoffs, RepositoryRoles: rolesDirReader(req.RolesDir)}).Handler
+		h.handler = NewServer("127.0.0.1", 8437, Options{Steps: steps, Supervisor: h.supervisor, BootTokens: h.tokens,
+			Project: testProject, OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil),
+			Pool: h.store.Pool(), Record: record.NewStore(), Handlers: []intake.Handler{engine, facts},
+			Dispatch: h.handoffs, Deployment: deployment, RepositoryRoles: rolesDirReader(req.RolesDir)}).Handler
 	}
 	const root = "LEGION-208"
 	seedIssueAt(t, h, root, phase.Admitted)

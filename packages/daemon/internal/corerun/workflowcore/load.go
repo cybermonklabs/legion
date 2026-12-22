@@ -39,16 +39,14 @@ import (
 // issue applied. A task that breaks the core's contract on the tasks that merge is refused, naming
 // it (mergeContract).
 //
-// An issue whose change has not merged (record.ChangeMerged) and whose plan is two or more tasks
-// with every stored needs array empty (record.SinksHold, record.NeedsUnrecorded,
-// and not one of them standing at its merge with every other done) is held for it, at merging
-// included, and its load is refused with the hold's words (corerun.HeldSubject), so the core steps
-// no event of it and starts no merger. A plan whose needs are recorded loads, whatever number of
-// its tasks no task needs: intake holds such a version to one (plan.Supported), so the loader gives
-// the core a plan of several such tasks, for any event but the delivery of an owe, only of an issue
-// whose one such task at its merge takes the issue's merge (record.StoredPlan.MergingTask), of an
-// issue in verifying or at done, or from rows no writer of a plan stores (the copy's
-// Progress.OneSink states these cases). The engine writes the hold, and the write that
+// An issue whose change has not merged (record.ChangeMerged) and whose plan in force is a version
+// stored before intake recorded the needs of a plan's tasks (record.SinksHold,
+// record.StoredPlan.NeedsUnrecorded, the mark store migration 20261222060122_plan_needs_recorded
+// writes once), with no one task standing at its merge with every other done
+// (record.HeldPlanTakesMerge), is held for it, at merging included, and its load is refused with the
+// hold's words (corerun.HeldSubject), so the core steps no event of it and starts no merger. Every
+// plan intake took loads, whatever number of its tasks merge by themselves: each such task's line
+// ends with its own retro and merge (linesOf). The engine writes the hold, and the write that
 // begins it tells the architect once (Engine.HoldForSinks); the load of a completion's report, the
 // one event a caller sends, logs the refusal of that call once (Engine.RefusedForSinks), and the
 // load of any other event logs nothing. A worker lost on a held issue is no event the engine sends
@@ -124,7 +122,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		return workflow.State{}, err
 	}
 	s := workflow.State{Issue: issue.Key, Tree: issue.Tree, Generation: int64(issue.Generation), Owner: string(owner),
-		Lingers: lingers, MergerOwed: issue.MergerCompletionOwed, Attests: stored != nil && stored.TaskAttestations,
+		Lingers: lingers, Attests: stored != nil && stored.TaskAttestations,
 		PartsOnly: stored != nil && stored.PartsOnly,
 		MovedAt:   TimeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted,
 		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait),
@@ -165,9 +163,10 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.Rows, err = c.rows(ctx, tx, *issue, lines); err != nil {
 		return workflow.State{}, err
 	}
-	if s.Runs, err = c.runs(ctx, tx, *issue, lines, s.Tasks, e.Report.Claim); err != nil {
+	if s.Runs, err = c.runs(ctx, tx, *issue, lines, s.Tasks, e.Report); err != nil {
 		return workflow.State{}, err
 	}
+	s.MergerOwed = mergerDebts(*issue, stored, s.Tasks, s.Runs)
 	if s.Entries, err = c.entries(ctx, tx, issue.Key); err != nil {
 		return workflow.State{}, err
 	}
@@ -198,7 +197,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.MergeCannotLand, err = c.flow.MergeCannotLand(ctx, tx, *issue); err != nil {
 		return workflow.State{}, err
 	}
-	if s.AgentWaiters, err = c.agentWaiters(ctx, tx, *issue, stored, lines, s); err != nil {
+	if s.AgentWaiters, err = c.agentWaiters(ctx, tx, *issue, stored, lines, s, kept.Effects); err != nil {
 		return workflow.State{}, err
 	}
 	switch e.Kind {
@@ -219,10 +218,16 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		}
 	case workflow.EventBackward:
 		// The architect's move is fenced on the run of accepting its route read (State.OpenStep): the
-		// open run of that run's task at the issue's generation, as the record holds it now.
+		// open run of that run's task at the issue's generation, as the record holds it now. An ended
+		// acceptance leaves no run to read, so there the move's own task is read, as the engine's
+		// requestRefusal reads it: an open run of another task is no run of the move.
 		if e.Backward.Role == workflow.Architect {
+			task := e.Backward.Run.Task
+			if e.Backward.Task != "" && e.Backward.Run == (workflow.StepEntry{}) {
+				task = e.Backward.Task
+			}
 			var open record.StepEntry
-			if open, err = c.store.OpenStep(ctx, tx, issue.Key, issue.Generation, e.Backward.Run.Task); err == nil {
+			if open, err = c.store.OpenStep(ctx, tx, issue.Key, issue.Generation, task); err == nil {
 				s.OpenStep = StepEntryOf(open)
 			}
 		}
@@ -353,6 +358,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	t.OwnersRetro = record.OwnersRetro(l.steps)
 	t.PartOf, t.Branch = l.task.PartOf, l.task.Branch
 	t.Needs = slices.Clone(l.task.Needs)
+	t.AttestationTargets = l.task.Attests
 	t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
 	t.JoinedInputs, t.ReadCompared, t.ReadComparedKnown = LoadedRead(l.task.JoinedInputs, l.task.Task)
 	t.EndedUnmerged = l.task.EndedUnmerged
@@ -368,6 +374,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if pr != nil {
 		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
 		t.PullMergedIntoIssueBase, t.PullRepo, t.PullNumber = pr.MergedIntoIssueBase, pr.Repo, int64(pr.Number)
+		t.Forward = forwardOf(pr.ForwardRead)
 	}
 	held := t.State == workflow.TaskHeldForChildren
 	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l, held); err != nil {
@@ -641,11 +648,38 @@ func lostWorkers(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow
 // receipts is the newest receipt of the merger's completion r reports (record.ReadMergerCompletion),
 // the one the core reads, none where the record keeps none.
 func receipts(ctx context.Context, tx pgx.Tx, issue record.Issue, r workflow.Report) ([]workflow.MergerReceipt, error) {
-	generation, entry, err := record.ReadMergerCompletion(ctx, tx, issue.Key, claim.Token(r.Claim), r.Commit)
+	generation, entry, task, err := record.ReadMergerCompletion(ctx, tx, issue.Key, claim.Token(r.Claim), r.Commit)
 	if err != nil || generation == 0 {
 		return nil, err
 	}
-	return []workflow.MergerReceipt{{Claim: r.Claim, Commit: r.Commit, Generation: int64(generation), Entry: entry}}, nil
+	return []workflow.MergerReceipt{{Claim: r.Claim, Commit: r.Commit, Generation: int64(generation), Entry: entry, Task: task}}, nil
+}
+
+// mergerDebts is the merger's completion each task's taken merge owes, as the record keeps it
+// (record.PlanTask.MergerOwedEntry), in task order. A run with no plan rows keeps only the issue's
+// mark (record.Issue.MergerCompletionOwed): its one task owes it, at the highest entry of its
+// merger's runs, 0 where the load holds none.
+func mergerDebts(issue record.Issue, stored *record.StoredPlan, tasks []workflow.Task, runs []workflow.Run) []workflow.MergerDebt {
+	var debts []workflow.MergerDebt
+	if stored != nil && len(stored.Tasks) > 0 {
+		for _, t := range stored.Tasks {
+			if t.MergerOwedEntry > 0 {
+				debts = append(debts, workflow.MergerDebt{Task: t.Task, Entry: t.MergerOwedEntry})
+			}
+		}
+		slices.SortFunc(debts, func(x, y workflow.MergerDebt) int { return cmp.Compare(x.Task, y.Task) })
+		return debts
+	}
+	if !issue.MergerCompletionOwed || len(tasks) != 1 {
+		return nil
+	}
+	var entry int64
+	for _, r := range runs {
+		if r.Task == tasks[0].ID && r.Role == workflow.Merger && r.Entry > entry {
+			entry = r.Entry
+		}
+	}
+	return []workflow.MergerDebt{{Task: tasks[0].ID, Entry: entry}}
 }
 
 // rows is each phases row of issue that stands at a place of a task's line, as the core reads it,
@@ -754,7 +788,7 @@ func signOffRows(issue record.Issue, lines []line, signOffs []record.SignOff) []
 // (the loader's contract on runs: the later run of a task, place and role is current, by the runs'
 // start, and the loader gives it alone). All are at a place of their task's line, in the order of
 // task, place, role and entry.
-func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, tasks []workflow.Task, token string) ([]workflow.Run, error) {
+func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, tasks []workflow.Task, report workflow.Report) ([]workflow.Run, error) {
 	entries, err := c.store.EntryRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return nil, err
@@ -779,8 +813,8 @@ func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []l
 		})
 		runs = append(runs, read)
 	}
-	if token != "" {
-		run, ran, err := c.store.RunOfClaim(ctx, tx, issue.Key, issue.Generation, claim.Token(token))
+	if report.Claim != "" {
+		run, ran, err := c.store.RunOfClaim(ctx, tx, issue.Key, issue.Generation, claim.Token(report.Claim))
 		if err != nil {
 			return nil, err
 		}
@@ -789,6 +823,18 @@ func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []l
 				(held.Entry == read.Entry || held.Entry == 0 || read.Entry == 0)
 		}) {
 			runs = append(runs, read)
+		}
+		if report.Entry > 0 {
+			exact, found, err := c.store.RunOfEntry(ctx, tx, issue.Key, issue.Generation, claim.Token(report.Claim), claim.Role(report.Role), report.Entry)
+			if err != nil {
+				return nil, err
+			}
+			if read, ok := c.runOf(issue, lines, exact); found && ok && exact.AuxiliaryRead != nil &&
+				!slices.ContainsFunc(runs, func(r workflow.Run) bool {
+					return r.Role == read.Role && r.Claim == read.Claim && r.Entry == read.Entry
+				}) {
+				runs = append(runs, read)
+			}
 		}
 	}
 	slices.SortFunc(runs, func(x, y workflow.Run) int {
@@ -843,10 +889,14 @@ func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.
 		return workflow.Run{}, false
 	}
 	ran, _ := run.Phase()
+	var auxiliary *workflow.AuxiliaryRead
+	if a := run.AuxiliaryRead; a != nil {
+		auxiliary = &workflow.AuxiliaryRead{Head: a.Head, Inputs: inputsOf(a.Inputs)}
+	}
 	return workflow.Run{Task: l.task.Task, Place: l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}),
 		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "",
 		Reviewed: c.flow.ProvenReview(run), Phase: workflow.Phase(ran), ReviewType: plan.Type(run.Kept.Type) == plan.TypeReview,
-		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt)}, true
+		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt), AuxiliaryRead: auxiliary}, true
 }
 
 // pullRequestRow is the pull request of task as the engine's completion reads it: the one the
@@ -856,7 +906,7 @@ func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, store
 	row, ok := stored.TaskOf(task)
 	switch {
 	case stored == nil:
-		return c.store.MergePullRequestRow(ctx, tx, issue)
+		return c.store.MergePullRequestRow(ctx, tx, issue, "")
 	case !ok:
 		return nil, nil
 	}
@@ -901,6 +951,24 @@ func mergeForwardOf(m *record.MergeForward) workflow.MergeForward {
 		read.Earlier = append(read.Earlier, workflow.LandedMergeForward{Head: landed.Head, Landed: landed.Landed})
 	}
 	return read
+}
+
+// forwardOf is Dispatch's answer, of the pull request's newest forward-merge observation, to whether
+// only merges of main lead from its From to its Head, as the core reads it (workflow.Forward): the
+// pair and whether the read found it so, where the answer decides it
+// (dispatch.ForwardMergeAnswer.Carries). It is no answer, From "", where the pull request holds no
+// observation, its read is pending, Dispatch could not read it, or the answer decides nothing (a
+// response from a Dispatch built before base_merges_only, which holds no such field): the task then
+// waits, and is neither carried nor sent back.
+func forwardOf(read *record.ForwardRead) workflow.Forward {
+	if read == nil || read.Answer == nil {
+		return workflow.Forward{}
+	}
+	carries, decided := read.Answer.Carries()
+	if !decided {
+		return workflow.Forward{}
+	}
+	return workflow.Forward{From: read.From, To: read.Head, Carries: carries}
 }
 
 // decisionOf is d as the core reads a review decision, the zero decision for none.

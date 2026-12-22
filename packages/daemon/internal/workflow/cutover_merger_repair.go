@@ -154,7 +154,7 @@ func (e *Engine) cutoverStoppedMerger(ctx context.Context, tx pgx.Tx, owner susp
 	}
 	pr, ran, err := e.runPullRequestRow(ctx, tx, owner.scope)
 	if err == nil && !ran {
-		pr, err = e.store.MergePullRequestRow(ctx, tx, issue.Key)
+		pr, err = e.store.MergePullRequestRow(ctx, tx, issue.Key, owner.scope.pullRequestTask())
 	}
 	if err != nil || pr == nil || pr.State != record.PullRequestOpen {
 		return false, err

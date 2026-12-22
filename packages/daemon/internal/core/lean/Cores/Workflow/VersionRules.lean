@@ -206,8 +206,7 @@ def joinInputsUnfiltered (tasks : List Task) (t : Task) : List Input × Bool := 
       inputs := putInput inputs { key := "work:" ++ id, head := need.joinedHead }
   return (inputs, true)
 
-/-- The unfiltered attested inputs: every implementation input of a task that implements nothing, a carried need among
-them. -/
+/-- The explicit attested inputs before the carried-mark filter. -/
 def attestedInputsUnfiltered (s : State) (t : Task) (place : Int64) : List String :=
   if !s.attests then []
   else
@@ -215,7 +214,7 @@ def attestedInputsUnfiltered (s : State) (t : Task) (place : Int64) : List Strin
     if !ok || !step.attests then []
     else if implements t then
       if place < lastImplementation t then [] else [t.id]
-    else implementationInputs s.tasks t
+    else integrationAttestationTargets s.tasks t
 
 /-! ## The routes into verifying -/
 
@@ -766,9 +765,7 @@ theorem attested_not_carried (s : State) (t : Task) (p : Int64) (id : String) (h
     · simp only [hi, Bool.false_eq_true, ↓reduceIte, List.mem_filter, Bool.not_eq_true'] at h
       exact h.2
 
-/-- **The attesters agree with the join on carried needs**: where the join of `t` is ready, the implementation inputs
-its attesting steps attest (those not carried unmerged, `attestedInputs`) are exactly those its join reads (those not
-skipped as carried unmerged needs, `joinIds`). So a tester a version adds attests what it joined. -/
+/-- Where the join of `t` is ready, both carried-mark filters select the same ids from its implementation inputs. -/
 theorem attested_agrees_join (s : State) (t : Task) (hr : (joinInputs s.tasks t).2 = true) :
     (implementationInputs s.tasks t).filter (fun id => !(taskOf s.tasks id).1.endedUnmerged) =
       (implementationInputs s.tasks t).filter (fun id => !carriedUnmerged (taskOf s.tasks id).1) := by
@@ -1021,8 +1018,10 @@ def aCarriedDone : Task := { aEnded "old" with state := TaskDone, endedUnmerged 
 /-- `x` at its first step, waiting for its join of `a`. -/
 def xJoining : Task := { xGiven with «at» := 1, state := TaskRunning, wait := WaitJoin, joinAttempt := 1 }
 
-/-- `t`, a tester of `a`: a reviewing step that attests, needing `a`. -/
-def tTesting : Task := { (default : Task) with id := "t", line := [reviewStep], needs := ["a"], state := TaskRunning }
+/-- `t`, a tester of `a`: a reviewing step that attests its listed direct need `a`. -/
+def tTesting : Task :=
+  { (default : Task) with id := "t", line := [reviewStep], needs := ["a"], attestationTargets := some ["a"],
+                         state := TaskRunning }
 
 /-- The change's run with its task `a`, `x` joining `a` and `t` testing it. -/
 def reworkCase (a : Task) : Stepping :=

@@ -9,7 +9,7 @@ package api
 import (
 	"context"
 	"reflect"
-	"strings"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,9 +22,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The fact must use the owner at apply time. When the previous giver leaves the
-// tree, the new owner's plan replaces the earlier owner's plan rather than
-// extending it, even when it has the same version number.
+// An owner change makes the give the run's first plan, so its answer lists every task as added
+// and the store holds only the current owner's version. Without the change, both versions stay
+// in the store and the later give adds no tasks.
 func TestAGiveWhoseOwnerChangesBeforeTheFactIsJudgedAsAFirstPlan(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -63,19 +63,21 @@ func TestAGiveWhoseOwnerChangesBeforeTheFactIsJudgedAsAFirstPlan(t *testing.T) {
 				}})
 				defer restore()
 			}
-			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, tc.version)
-			versions := w.versionsOf(t, 1)
-			t.Logf("OUTCOME %s: register_plan version %d = %d %s; versions %+v", tc.name, tc.version, answer.Code,
-				strings.TrimSpace(answer.Body.String()), versions)
+			added := w.registeredAdded(t, w.root, tc.version)
 			if tc.move == "race" && !moved.Load() {
-				t.Fatal("the owner never changed between the route's read and the fact")
+				t.Fatal("the owner did not change between the route's read and the fact")
 			}
-			want := []versionRow{ownersVersion(tc.version, w.root)}
+			wantAdded := []string{"a"}
+			wantVersions := []versionRow{ownersVersion(tc.version, w.root)}
 			if tc.move == "" {
-				want = []versionRow{ownersVersion(1, w.sub), ownersVersion(tc.version, w.root)}
+				wantAdded = nil
+				wantVersions = []versionRow{ownersVersion(1, w.sub), ownersVersion(2, w.root)}
 			}
-			if answer.Code != 200 || !reflect.DeepEqual(versions, want) {
-				t.Errorf("version %d = %d %s and versions %+v, want 200 and versions %+v", tc.version, answer.Code, answer.Body, versions, want)
+			if !slices.Equal(added, wantAdded) {
+				t.Errorf("plan.added = %q, want %q", added, wantAdded)
+			}
+			if versions := w.versionsOf(t, 1); !reflect.DeepEqual(versions, wantVersions) {
+				t.Errorf("versions = %+v, want %+v", versions, wantVersions)
 			}
 		})
 	}

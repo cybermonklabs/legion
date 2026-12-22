@@ -55,11 +55,180 @@ func TestTheReadOfAProjectHoldsEachRetrosRating(t *testing.T) {
 	})
 }
 
-// A plugin of the release before PlanRatingContract completes its retro with no rating, and the
-// daemon takes it and writes no rating. The case is the one a deploy meets: the implementer is in
-// its retro's turn when the daemon of the release before stops, and the daemon of this release
-// boots on the store it left, where the claim records the contract its plugin registered,
-// PlanRatingContract-1. The run is one of that release, whose sign-off moves the issue into its
+// v-records also reads a two-merge owner plan: one retro rates it, the other does not,
+// and a rating sent by a tester must not become a record.
+func TestTheTwoReadsKeepTheRatedAndUnratedRetrosOfTwoMerges(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	plan := tasksPlan{
+		order: []string{"a", "b"},
+		steps: map[string]string{
+			"a": "implementer tester acceptance:owner",
+			"b": "implementer tester acceptance:owner",
+		},
+	}
+	artifact := r.document("plan.md", r.planText(plan))
+	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
+		t.Fatalf("register_plan of %s's two-merge owner plan = %d %s, want 200", r.key, status, body)
+	}
+	r.openGate(phase.Implementing)
+	generation := r.d.state().Issues[r.key].Generation
+
+	rating := record.PlanRating{Rating: 4, Reason: "The tasks could merge independently."}
+	want := make(map[string]vRecordsWalk, len(plan.order))
+	for _, task := range plan.order {
+		take := func(at phase.Phase) (*stepClaimant, taskStep) {
+			return r.stepWhere(fmt.Sprintf("task %s at %s", task, at), func(s taskStep) bool {
+				return s.task == task && s.phase == string(at)
+			})
+		}
+		implementer, step := take(phase.Implementing)
+		r.implement(implementer, step)
+		number := r.openPullOf(step.branch)
+		if number == 0 {
+			t.Fatalf("task %s opened no pull request on %s", task, step.branch)
+		}
+		tester, _ := take(phase.Testing)
+		req := testCompletion(r.lasts[task])
+		req.Report = r.report(tester.session, "test")
+		if task == "b" {
+			req.PlanRating, req.PlanReason = new(2), new("The tester's rating must not be recorded.")
+		}
+		if status, body := r.complete(tester, req); status != http.StatusOK {
+			t.Fatalf("the tester's completion of task %s = %d %s, want 200", task, status, body)
+		}
+		tester.endTurn()
+
+		r.waitSteps("the start of owner acceptance for task "+task, func(read stepRecordsRead) error {
+			row := recordsForTask(read, task).find("step", 3, 1)
+			if row.ID != "" && row.StartedAt != nil && row.EndedAt == nil {
+				return nil
+			}
+			return fmt.Errorf("task %s has no open acceptance record", task)
+		})
+		owner := r.worker(claim.RoleArchitect)
+		owner.ownTurn()
+		if status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", api.SignOffRequest{
+			GrantID: owner.grant(), Issue: r.key, Task: task, Place: 3,
+		}, false); status != http.StatusOK {
+			t.Fatalf("the owner's sign-off of task %s = %d %s, want 200", task, status, body)
+		}
+		owner.endTurn()
+
+		var retroRating *record.PlanRating
+		if task == "b" {
+			retroRating = &rating
+		}
+		agent, _ := take(phase.Retro)
+		req = r.retroCompletion(retroRating)
+		req.Commit = r.lasts[task]
+		if status, body := r.complete(agent, req); status != http.StatusOK {
+			t.Fatalf("the retro of task %s (rating: %v) = %d %s, want 200", task, retroRating, status, body)
+		}
+		agent.endTurn()
+
+		merger, step := take(phase.Merging)
+		if merged := r.mergeTaskPull(step); merged != number {
+			t.Fatalf("task %s merged pull request %d, want %d, which its implementer opened", task, merged, number)
+		}
+		merger.endTurn()
+		want[task] = vRecordsWalk{
+			vRecordsRow: vRecordsRow{retro: retroRating},
+			walkIssue:   walkIssue{key: r.key, number: number},
+			task:        task,
+			generation:  generation,
+			records: withOwners(t, []stepWant{
+				{kind: "step", step: 1, attempt: 1, role: "implementer", typ: "implementation", result: "passed"},
+				{kind: "step", step: 2, attempt: 1, role: "tester", typ: "testing", result: "passed"},
+				{kind: "step", step: 3, attempt: 1, role: "acceptance", typ: "review", result: "passed"},
+				{kind: "retro", attempt: 1, role: "implementer", result: "passed"},
+				{kind: "merge", attempt: 1, role: "merger", result: "passed"},
+			}, recordsOwner(implementer), recordsOwner(tester), recordsOwner(owner), recordsOwner(agent), recordsOwner(merger)),
+		}
+	}
+	if want["a"].number == want["b"].number {
+		t.Fatalf("both scripted merges used pull request %d", want["a"].number)
+	}
+	r.waitClosed()
+
+	var steps stepRecordsRead
+	r.waitSteps("the records of both merged tasks", func(read stepRecordsRead) error {
+		steps = read
+		return twoMergeStepsHold(read, want)
+	})
+	finished := []ratedWant{{walkIssue: r.issues[0], steps: steps, rating: &rating, ratedTask: "b"}}
+	r.waitPlansRead("the finished two-merge owner plan", func(read projectPlansRead) error {
+		if err := finishedHold(read, finished); err != nil {
+			return err
+		}
+		p := read.Issues[0].Plan
+		if p == nil || p.Issue != r.key || p.ID != workflow.PlanID(r.key, generation) || p.Generation != generation ||
+			p.Source != record.PlanSourceOwner || p.ArtifactID == nil || *p.ArtifactID != artifact || p.Version == nil || *p.Version != 1 {
+			return fmt.Errorf("%s lists plan %+v, want its owner's registered version 1 at generation %d", r.key, p, generation)
+		}
+		got := make(map[string]string, len(p.Tasks))
+		for _, task := range p.Tasks {
+			got[task.ID] = strings.Join(task.Steps, " ")
+		}
+		if len(p.Tasks) != len(plan.order) || got["a"] != plan.steps["a"] || got["b"] != plan.steps["b"] {
+			return fmt.Errorf("project lists plan tasks %v, want %v", got, plan.steps)
+		}
+		return nil
+	})
+
+	t.Run("missing step record", func(t *testing.T) {
+		deleted := recordsForTask(steps, "b").find("step", 2, 1).ID
+		if deleted == "" {
+			t.Fatal("cannot delete task b's tester record: the issue read did not list it")
+		}
+		r.deleteNode(deleted)
+		read, err := r.readSteps()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := twoMergeStepsHold(read, want); err == nil ||
+			!strings.Contains(err.Error(), "b: "+r.key+": the read holds no record of step 2 attempt 1") {
+			t.Fatalf("the issue check after deleting task b's tester record = %v, want the missing step error", err)
+		}
+	})
+}
+
+func recordsOwner(c *stepClaimant) *stepOwner {
+	return &stepOwner{agent: string(c.token), session: c.session, model: c.model}
+}
+
+func recordsForTask(read stepRecordsRead, task string) stepRecordsRead {
+	for i, group := range read.Tasks {
+		if group.Task == task {
+			return stepRecordsRead{Issue: read.Issue, Tasks: read.Tasks[i : i+1]}
+		}
+	}
+	return stepRecordsRead{Issue: read.Issue}
+}
+
+func twoMergeStepsHold(read stepRecordsRead, want map[string]vRecordsWalk) error {
+	if len(read.Tasks) != len(want) {
+		return fmt.Errorf("the issue read lists %d tasks, want %d", len(read.Tasks), len(want))
+	}
+	seen := make(map[string]bool, len(want))
+	for i, task := range read.Tasks {
+		w, ok := want[task.Task]
+		if !ok || seen[task.Task] {
+			return fmt.Errorf("the issue read lists an unknown or repeated task %q", task.Task)
+		}
+		seen[task.Task] = true
+		if err := w.recordsHold(stepRecordsRead{Issue: read.Issue, Tasks: read.Tasks[i : i+1]}); err != nil {
+			return fmt.Errorf("%s: %w", task.Task, err)
+		}
+	}
+	return nil
+}
+
+// A plugin of the release before the rating (contract 167, below 168, the entry that added it)
+// completes its retro with no rating, and the daemon takes it and writes no rating. The case is the
+// one a deploy meets: the implementer is in its retro's turn when the daemon of the release before
+// stops, and the daemon of this release boots on the store it left, where the claim records the
+// contract its plugin registered, 167. The run is one of that release, whose sign-off moves the issue into its
 // retro (walkTodaysLine). That release wrote no plan: this one writes the run's plan at the move out
 // of admitted (workflow's defaultPlan), so the walk to the retro, which this daemon makes, writes
 // one, and the deploy deletes it from Dispatch's store, its node and its tuples, once the outbox
@@ -73,10 +242,6 @@ func TestTheReadOfAProjectHoldsEachRetrosRating(t *testing.T) {
 // an issue's records one at a time in the order they are due (outbox_lanes.go), so a plan or a
 // rating the daemon had written after the boot would have run before the read holds the seven
 // records.
-//
-// Before the deploy, the same completion from the same claim at this release's contract is
-// refused PLAN_RATING_REQUIRED, so the contract the claim records is what decides, and the
-// daemon's own view of the claim after the boot must read the old contract.
 func TestAnOldPluginsRetroCompletesWithNoRatingAcrossTheDeploy(t *testing.T) {
 	t.Parallel()
 	r := newStepRecordsRig(t, 1)
@@ -84,13 +249,12 @@ func TestAnOldPluginsRetroCompletesWithNoRatingAcrossTheDeploy(t *testing.T) {
 	r.walkToRetro()
 	implementer := r.worker(claim.RoleImplementer)
 	implementer.take()
-	r.unratedRetroRefused(implementer)
 
 	plan := workflow.PlanID(r.key, r.d.state().Issues[r.key].Generation)
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "Dispatch's take of the plan "+plan+" of "+r.key, func() bool {
 		return r.unfinishedRows(record.OutboxKindPlanRecord) == 0
 	})
-	old := api.PlanRatingContract - 1
+	const old = 167
 	r.restartWith(func() {
 		tag, err := r.st.Pool().Exec(context.Background(), "update claims set plugin_contract = $1 where token = $2", old, string(implementer.token))
 		if err != nil || tag.RowsAffected() != 1 {
@@ -120,6 +284,7 @@ func TestAnOldPluginsRetroCompletesWithNoRatingAcrossTheDeploy(t *testing.T) {
 type ratedWant struct {
 	walkIssue
 	rating    *record.PlanRating
+	ratedTask string // the rated retro's task, when more than one task has a retro
 	failed    int
 	steps     stepRecordsRead
 	unplanned bool
@@ -215,19 +380,44 @@ type finishedIssueRead struct {
 	FailedSteps     int        `json:"failed_steps"`
 }
 
-// failedStepsSay is how plansHold names an issue whose count of failed steps is got, not want.
+// failedStepsSay is how finishedHold names an issue whose count of failed steps is got, not want.
 func failedStepsSay(issue string, got, want int) string {
 	return fmt.Sprintf("%s lists failed_steps %d, want %d", issue, got, want)
 }
 
-// plansHold says whether read lists exactly the issues of want, in want's order, which is newest
-// close first, each closed, with the title Dispatch was given for it, the default plan of its own
-// run (the plan node the daemon wrote for that issue and the generation of its records,
-// workflow.PlanID, so no two issues list one plan), or no plan for an unplanned one, its rating
-// with its reason on its retro's record (or none), its count of failed steps, and its time: the
-// earliest start and the latest end of the records of its steps, and their difference in whole
-// seconds. The error names the first issue that is missing or wrong.
+// plansHold says whether read lists exactly the issues of want as finishedHold says, each with the
+// default plan of its own run (the plan node the daemon wrote for that issue and the generation of
+// its records, workflow.PlanID, so no two issues list one plan), or no plan for an unplanned one.
+// The error names the first issue that is missing or wrong.
 func plansHold(read projectPlansRead, want []ratedWant) error {
+	if err := finishedHold(read, want); err != nil {
+		return err
+	}
+	for place, w := range want {
+		retro := w.steps.find("retro", 0, 1)
+		switch plan := read.Issues[place].Plan; {
+		case w.unplanned && plan != nil:
+			return fmt.Errorf("%s lists the plan %+v, want none: its run started before the release that writes each run's plan", w.key, *plan)
+		case w.unplanned:
+		case plan == nil:
+			return fmt.Errorf("%s lists no plan, want the default plan", w.key)
+		case plan.Issue != w.key || plan.Generation != retro.Generation || plan.ID != workflow.PlanID(w.key, retro.Generation):
+			return fmt.Errorf("%s lists the plan %s of %s at generation %d, want its own, %s of %s at the generation of its records, %d",
+				w.key, plan.ID, plan.Issue, plan.Generation, workflow.PlanID(w.key, retro.Generation), w.key, retro.Generation)
+		case plan.Source != "default" || plan.ArtifactID != nil || plan.Version != nil || len(plan.Tasks) != 1 ||
+			plan.Tasks[0].ID != "default" || !slices.Equal(plan.Tasks[0].Steps, ownerStepsDefault):
+			return fmt.Errorf("%s lists the plan %+v, want source default with no document and the one task default of %v", w.key, *plan, ownerStepsDefault)
+		}
+	}
+	return nil
+}
+
+// finishedHold says whether read lists exactly the issues of want, in want's order, which is
+// newest close first, each closed, with the title Dispatch was given for it, its rating with its
+// reason on its retro's record (or none), its count of failed steps, and its time: the earliest
+// start and the latest end of the records of its steps, and their difference in whole seconds. It
+// reads no plan. The error names the first issue that is missing or wrong.
+func finishedHold(read projectPlansRead, want []ratedWant) error {
 	if len(read.Issues) != len(want) {
 		return fmt.Errorf("the read lists %d finished issues, want %d", len(read.Issues), len(want))
 	}
@@ -242,24 +432,14 @@ func plansHold(read projectPlansRead, want []ratedWant) error {
 			return fmt.Errorf("the read lists %s in place %d, want %s: want's order is newest close first", got.Issue, place+1, w.key)
 		}
 		retro := w.steps.find("retro", 0, 1)
-		switch plan := got.Plan; {
+		if w.ratedTask != "" {
+			retro = recordsForTask(w.steps, w.ratedTask).find("retro", 0, 1)
+		}
+		switch {
 		case got.ClosedAt.IsZero():
 			return fmt.Errorf("%s is listed with no close", w.key)
 		case got.Title != w.title:
 			return fmt.Errorf("%s is listed with the title %q, want %q", w.key, got.Title, w.title)
-		case w.unplanned && plan != nil:
-			return fmt.Errorf("%s lists the plan %+v, want none: its run started before the release that writes each run's plan", w.key, *plan)
-		case w.unplanned:
-		case plan == nil:
-			return fmt.Errorf("%s lists no plan, want the default plan", w.key)
-		case plan.Issue != w.key || plan.Generation != retro.Generation || plan.ID != workflow.PlanID(w.key, retro.Generation):
-			return fmt.Errorf("%s lists the plan %s of %s at generation %d, want its own, %s of %s at the generation of its records, %d",
-				w.key, plan.ID, plan.Issue, plan.Generation, workflow.PlanID(w.key, retro.Generation), w.key, retro.Generation)
-		case plan.Source != "default" || plan.ArtifactID != nil || plan.Version != nil || len(plan.Tasks) != 1 ||
-			plan.Tasks[0].ID != "default" || !slices.Equal(plan.Tasks[0].Steps, ownerStepsDefault):
-			return fmt.Errorf("%s lists the plan %+v, want source default with no document and the one task default of %v", w.key, *plan, ownerStepsDefault)
-		}
-		switch {
 		case w.rating == nil && len(got.Ratings) != 0:
 			return fmt.Errorf("%s lists the ratings %+v, want none", w.key, got.Ratings)
 		case w.rating != nil && len(got.Ratings) != 1:
@@ -344,25 +524,6 @@ func (r *stepRecordsRig) walkToRetro() {
 	r.test()
 	r.review("APPROVED", phase.Accepting)
 	r.accept()
-}
-
-// unratedRetroRefused is c's completion of the retro with no rating, refused 400
-// PLAN_RATING_REQUIRED, and answers the refusal's body. It fails first when c's claim records a
-// plugin contract below api.PlanRatingContract, whose retro the daemon takes unrated, so a pass
-// says the refusal is the contract's.
-func (r *stepRecordsRig) unratedRetroRefused(c *stepClaimant) string {
-	t := r.t
-	t.Helper()
-	contract := r.d.claim(c.token).PluginContract
-	if contract < api.PlanRatingContract {
-		t.Fatalf("the %s of %s registered plugin contract %d, below PlanRatingContract %d: this check proves nothing", c.role, r.key, contract, api.PlanRatingContract)
-	}
-	status, body := r.complete(c, r.retroCompletion(nil))
-	if status != http.StatusBadRequest || !strings.Contains(body, "PLAN_RATING_REQUIRED") {
-		t.Fatalf("the retro's completion of %s with no rating from the %s at plugin contract %d = %d %s, want 400 PLAN_RATING_REQUIRED",
-			r.key, c.role, contract, status, body)
-	}
-	return body
 }
 
 // ownerStepsDefault is the default steps of a project that names none as the run's plan record

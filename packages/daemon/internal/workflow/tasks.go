@@ -13,7 +13,17 @@ import (
 
 func needsDone(stored *record.StoredPlan, task record.PlanTask, bindings map[string]record.SubWorkflow) bool {
 	for _, need := range task.Needs {
-		if !record.TaskWorkReady(stored, need, bindings) {
+		row, ok := stored.TaskOf(need)
+		if !ok {
+			return false
+		}
+		if binding, bound := bindings[need]; bound && !binding.View {
+			if !record.TaskWorkReady(stored, need, bindings) {
+				return false
+			}
+			continue
+		}
+		if !stored.TaskAttestations && row.State != record.TaskDone || stored.TaskAttestations && !stored.PassedFor(task.Task, row) {
 			return false
 		}
 	}

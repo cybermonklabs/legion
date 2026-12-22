@@ -32,6 +32,11 @@ import (
 // observedAt is the fixed instant the observed rig's source reads its state at.
 var observedAt = time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 
+const (
+	observedTakingIn     = "LEGION-309"
+	observedAwaitingPlan = "LEGION-310"
+)
+
 // observedRig is a store of project LEGION, token legion, seeded (seedObserved) with an issue in
 // every phase, an issue for every word of admission.held (record.HeldReasons), phases rows of
 // several roles, pull requests, design gates, slots and claims, and the daemon's own state source
@@ -112,9 +117,10 @@ func observedClaim(t *testing.T, issue, tree string, role claim.Role, state supe
 // (LEGION-181), a sub-parent in awaiting_children on its open child (LEGION-186 over LEGION-187,
 // awaiting_children), a parent held before its retro for the child at work beneath it
 // (LEGION-195 over LEGION-196, children_before_retro), a root whose task was stopped in its
-// merge (LEGION-197, task_stopped) and a member of a tree whose root's request for new work waits
+// merge (LEGION-197, task_stopped), a member of a tree whose root's request for new work waits
 // for its merge read (LEGION-199 under LEGION-198, root_merge_read; verifying's close_waits is
-// LEGION-307's, below). Its second part is a running tree, LEGION-300, whose members
+// LEGION-307's, below), a reserved root (LEGION-309, taking_in) and a taken-in child with no plan
+// (LEGION-310, awaiting_plan). Its second part is a running tree, LEGION-300, whose members
 // stand in the phases the first part leaves out — planning, testing, reviewing, step (LEGION-308,
 // a child at the step of a role the issue's plan defines), accepting, retro, verifying (LEGION-307, a
 // merged child whose close waits for its checks) and held — and its third the phases rows, pull
@@ -152,6 +158,9 @@ func (r *observedRig) seedObserved(t *testing.T) {
 	// checker`, written waiting for its first act, which the seed moves to step 2 with the run the
 	// move into that step opens, so the issue's record reads the checker as its step's role.
 	atStep := observedIssue("LEGION-308", "LEGION-300", "LEGION-300", "in_progress", phase.Step)
+	takingIn := observedIssue(observedTakingIn, observedTakingIn, "", "todo", phase.Admitted)
+	awaitingPlan := observedIssue(observedAwaitingPlan, "LEGION-300", "LEGION-300", "todo", phase.Admitted)
+	awaitingPlan.Generation = 2
 	// A root a person closed and then asked new work of: at done with the status todo, under the
 	// linger its close armed, its request waiting for the read of its earlier merge (the merge_read
 	// row the seed queues below, which the record reads as Issue.MergeReadWaits).
@@ -194,6 +203,8 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		observedIssue("LEGION-307", "LEGION-300", "LEGION-300", "testing", phase.Verifying),
 		held,
 		atStep,
+		takingIn,
+		awaitingPlan,
 		readingRoot,
 		observedIssue("LEGION-199", "LEGION-198", "LEGION-198", "todo", phase.Admitted),
 	}
@@ -239,6 +250,20 @@ func (r *observedRig) seedObserved(t *testing.T) {
 			if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
 				return err
 			}
+		}
+		reservation := record.TakeIn{Operation: "59d37290-19b9-4ebc-8aea-143e5507aa2f",
+			Issue: takingIn.Key, Tree: "LEGION-300", Parent: "LEGION-300",
+			Session: "ses_legion-legion-legion-300-architect", Issues: []string{takingIn.Key}}
+		if err := records.PutTakeIn(ctx, tx, reservation); err != nil {
+			return err
+		}
+		reservation.Operation, reservation.Issue, reservation.Issues = "a3f38479-24e3-4d7d-8a06-d0ca6ab4c40d", awaitingPlan.Key, []string{awaitingPlan.Key}
+		if err := records.PutTakeIn(ctx, tx, reservation); err != nil {
+			return err
+		}
+		reservation.State = record.TakeInTaken
+		if err := records.SettleTakeIn(ctx, tx, reservation, map[string]uint64{awaitingPlan.Key: awaitingPlan.Generation}); err != nil {
+			return err
 		}
 		// The running tree's root's implementer stands on entry 4, raised on the run of its step, where a phase
 		// worker's entry is kept (recordtest.SeedEntry).
@@ -397,6 +422,24 @@ func TestTheBulkReadsAnswerEachIssueWhatItsOwnReadAnswers(t *testing.T) {
 			if !slices.ContainsFunc(judged.Block.Held, func(row record.HeldIssue) bool { return row.Reason == word }) {
 				t.Fatalf("the seed holds no issue under %s; admission.held is %#v", word, judged.Block.Held)
 			}
+		}
+		for _, want := range []record.HeldIssue{
+			{Issue: observedTakingIn, Reason: record.HeldTakingIn, HeldBy: []string{"LEGION-300"}},
+			{Issue: observedAwaitingPlan, Reason: record.HeldAwaitingPlan},
+		} {
+			assertHeld := func(read string, rows []record.HeldIssue) {
+				t.Helper()
+				at := slices.IndexFunc(rows, func(row record.HeldIssue) bool { return row.Issue == want.Issue })
+				if at < 0 || rows[at].Reason != want.Reason || !slices.Equal(rows[at].HeldBy, want.HeldBy) {
+					t.Errorf("%s: admission.held does not hold %+v: %+v", read, want, rows)
+				}
+			}
+			assertHeld("bulk admission", judged.Block.Held)
+			own, _, err := r.src.Record(ctx, tx, want.Issue, nil)
+			if err != nil {
+				t.Fatalf("read %s: %v", want.Issue, err)
+			}
+			assertHeld(want.Issue+"'s record", own.Admission.Held)
 		}
 
 		// Every key the seed records, a Dispatch issue the daemon does not record, and a key

@@ -576,11 +576,14 @@ const legionMergeWaitView = z.object({
   toldState: legionMergeState.optional(),
 });
 
+const planTaskIDs = z.array(nonEmptyString).optional();
+
 /** `api.TaskView` — one task of the current plan. Words are open to values added by a later daemon. */
 const legionTaskView = z.object({
   id: nonEmptyString.optional(),
   state: nonEmptyString.optional(),
-  needs: z.array(nonEmptyString).optional(),
+  needs: planTaskIDs,
+  attests: planTaskIDs,
   kind: nonEmptyString.optional(),
   phase: nonEmptyString.optional(),
   branch: nonEmptyString.optional(),
@@ -962,15 +965,15 @@ const legionWakeWaiting = z.object({
  * daemon adds must be read rather than refuse the whole state. The daemon always writes
  * `experiment`, `variant` and `mode`; the reader takes them as optional, since no plugin code reads
  * them (LEGION_ANSWER_READS). `plan` (contract 220) is the group the arm set at the draw, `owner`
- * or `default`, which the issue runs on for its whole life whatever the settings say later; it is
- * absent where the arm named none, and a string rather than an enum, so a group a later daemon
- * carries out is read rather than refuse the state. */
+ * or `default`, and is absent where the arm named none. `ownerPlanSelected` marks a default draw
+ * whose first step selected an owner's plan in any generation. It does not change the draw. */
 const legionAssignment = z.object({
   experiment: nonEmptyString.optional(),
   variant: z.string().optional(),
   mode: z.string().optional(),
   drawnAt: timestamp.optional(),
   plan: nonEmptyString.optional(),
+  ownerPlanSelected: z.boolean().optional(),
 });
 
 /** `api.PodHoldView` — the standing hold of an issue's pod (contract 246): why the daemon's idle
@@ -1268,14 +1271,18 @@ const legionIssue = z.object({
   /** Exactly whether servedRetroRun identifies a no-phase retro for the named stored claim
    * (entry 20261207105549). A retained marker can remain true after a report for rated replays.
    * Without that marker, matching the retained turn's generation/entry requires an open retro
-   * and becomes false when it closes. An unrated call after a report follows the phase/refusal
-   * route. This never overrides completionPhase or exposes the run number or report authority.
+   * and becomes false when it closes. An unrated call after a report from a claim, but a root
+   * architect's, whose record names a completionPhase follows the phase route. This never
+   * overrides completionPhase or exposes the run number or report authority.
    * It can be present without completionPhase. A POST recomputes the selection from its own
    * snapshot, so a state change after this GET can change the outcome.
    * False describes a valid claim serving none. Absence is not a proven false: no matching
    * recorded issue/claim or an older reader. Global/unclaimed records omit both metadata keys.
-   * `handoff_complete` reads it before it asks for a phase: a rated completion with no verdict
-   * whose record says true is posted as that retro's report
+   * `handoff_complete` reads it before it asks for a phase: a completion with no verdict whose
+   * record says true is posted as that retro's report where it carries a rating, where the record
+   * names no completionPhase, or where a root architect sends it, and a root architect's
+   * completion whose record does not say true is refused, but where the record names the phase
+   * retro for its claim, which follows the phase route
    * (`packages/pi-shared/src/legion-phase-ops.ts`). */
   completionRetroReport: z.boolean().optional(),
   /** The role of the issue's plan that works the issue's running step, where
@@ -1386,13 +1393,23 @@ const legionIssue = z.object({
    * is the issue's own or none. */
   priorityFrom: issueKey.optional(),
   workers: z.partialRecord(z.string(), legionPhaseView).optional(),
+  /** Every claim of the issue, keyed by claim token, including claims sharing a role.
+   * An older daemon or a caller below the claim-identities entry does not receive this key. */
+  claims: z
+    .partialRecord(
+      z.string(),
+      z.object({ role: stepRole.optional(), claim: legionClaimView.optional() })
+    )
+    .optional(),
   /** The task's own pull request (the issue's merge), open or merged, with the decision of its own
    * round, and where the issue has none, the newest open pull request of its set, the one GitHub
    * changed last, then the higher number (entry 20261204221307 (pull-requests)). For an issue with
-   * plan rows, `mergeWait` is the wait of its merging task, the one task no task needs, chosen by
-   * that task's identity and read on that task's own pull request (`tasks[].mergeWait`); it is absent
-   * where that task's view holds no wait (entry 20261204155717 (tasks)). For an issue with no plan
-   * rows, it describes the round of the newest open pull request of the set, else of the merge. */
+   * plan rows, `mergeWait` is the wait of its plan's one task that merges by itself, chosen by that
+   * task's identity and read on that task's own pull request (`tasks[].mergeWait`); it is absent
+   * where that task's view holds no wait, and where the plan holds several tasks that merge by
+   * themselves, each of which serves its own wait on its task (entry 20261222070037
+   * (several-merges)). For an issue with no plan rows, it describes the round of the newest open
+   * pull request of the set, else of the merge. */
   pullRequest: legionPullRequestView.optional(),
   /** Each pull request of the issue's set, each pull request on its task's branch and each pull
    * request the issue links, in any repository, in the order of their repositories and numbers
@@ -1564,9 +1581,8 @@ const legionIssue = z.object({
    * daemon's `withoutClaimLeft`), which is why a reader takes it as optional. */
   claimLeft: legionClaimLeft.optional(),
   /** `api.Issue.StartWaitsForPod`: each start that waits for the issue's pod, built before the
-   * issue's plan named the role of its step or without the slot of its claim, or, for a start on a
-   * task's own branch, by a daemon whose shim cannot adopt that branch, which runs no process of
-   * the start's claim yet, by the role of its step and the token of the claim it acts on, one for
+   * issue's plan named the role of its step or without the slot of its claim, which runs no process
+   * of the start's claim yet, by the role of its step and the token of the claim it acts on, one for
    * each role and claim (the start-wait token's contract entry). The role alone does not name a start,
    * since a second agent of the role, such as `implementer-2`, names its own claim, as a claim view's
    * `token` names them apart. Absent for an issue no start waits on. A daemon before entry
@@ -3002,6 +3018,7 @@ const legionSuspendedBy = z.enum([
  * caller below that entry is served the answer without it. */
 export const LegionAgentActionResponse = z.object({
   state: z.enum(LEGION_CLAIM_STATES).optional(),
+  claim: nonEmptyString.optional(),
   suspendedBy: legionSuspendedBy.optional(),
   suspensionHeld: z.literal(true).optional(),
   suspensionHeldBy: legionSuspendedBy.optional(),
@@ -3313,8 +3330,8 @@ const legionAnsweredPause = z.object({
  * needs as register_plan resolved them, an empty list for none, never null, and the plan carries
  * `added`, the ids of the tasks the version adds over the version in force, in the plan's order:
  * every task of a generation's first version, an empty list for a version that adds none, never
- * null, and the same list for a registration of the version in force given again. A plan whose
- * content the daemon does not take is answered
+ * null, and the same list for a registration of the version in force given again. A task carries
+ * `attests` when it names explicit targets, each by task ID. A plan whose content the daemon does not take is answered
  * `409 PLAN_REFUSED`, whose `error` holds its reasons in order, the first reasons of each kind of
  * cause and one more that counts the rest of that kind; the body's `reasons` lists the same reasons
  * by task, which `LegionErrorResponse` strips. An issue whose experiment's group runs the project's
@@ -3333,7 +3350,8 @@ export const LegionPlanRegisterResponse = z.object({
           z.object({
             id: nonEmptyString.optional(),
             steps: z.array(nonEmptyString).optional(),
-            needs: z.array(nonEmptyString).optional(),
+            needs: planTaskIDs,
+            attests: planTaskIDs,
             running: z
               .array(
                 z.object({
@@ -3567,18 +3585,19 @@ export function legionHandoffReportRules(
  * and one whose `lookId` is not the current look's (`CHECK_LOOK_NOT_OPEN`). A request without
  * `checkOpenedAt` carries no `lookId`: the daemon refuses such a phase completion
  * (`CHECK_LOOK_ID_UNEXPECTED`), and so does this. `planRating` and
- * `planReason` are the rating of the plan the issue ran (contract 168), which the completion that
- * ends the retro carries and no other completion does (`PLAN_RATING_UNEXPECTED`): a whole number
- * from 1 (the plan cost the work) to 5 (the plan fit the work), and why, the two together
- * (`PLAN_RATING_INPUT`). A plugin at contract 168 or later must send both on its retro
- * (`PLAN_RATING_REQUIRED`). `returnTo` (contract 219) is the step a step that failed names for its
+ * `planReason` are the rating of the plan the issue ran (contract 168), which the retro's task asks
+ * for and the completion that ends the retro records: a whole number from 1 (the plan cost the
+ * work) to 5 (the plan fit the work), and why, the two together (`PLAN_RATING_INPUT`). A
+ * completion without them is taken, the retro's too, and a rating on any other completion is taken
+ * and not recorded (entry 20261222003224 (retro-rating-optional)). `returnTo` (contract 219) is
+ * the step a step that failed names for its
  * task to return to, by its place in the issue's running task, 1 for its first: a whole number of
  * 1 or more (`INVALID_RETURN_TO`), carried only by a completion with the verdict `fail`
  * (`RETURN_TO_NEEDS_FAIL`, which the daemon also answers a production check's report that names
  * one, whatever its verdict). Which step the task then runs is the workflow's to decide. The
- * report of the retro after a close is a completion of a `done` issue with that rating and the
- * summary alone: no verdict (`RETRO_VERDICT_UNEXPECTED`), no commit (`RETRO_COMMIT_UNEXPECTED`),
- * no report, no `wakeAt` and no `returnTo`. The report of the retro beside the merge
+ * report of the retro after a close is a completion of a `done` issue with the summary and, where
+ * given, that rating: no verdict (`RETRO_VERDICT_UNEXPECTED`), no report, no `wakeAt` and no
+ * `returnTo`, and a `commit` in it is taken and ignored. The report of the retro beside the merge
  * (entry 20261201105125 (retro-beside-merge)) is the same completion of the implementer while its
  * issue stands in `merging` or `verifying` or is held from either, and a `commit` in it, which a
  * plugin of an earlier release sends, is taken and ignored. The daemon takes each
@@ -4200,8 +4219,9 @@ export const LegionDefectWithdrawResponse = z.object({
 });
 /** What plugin code takes the value of in one issue's record: `legion-phase-ops.ts` reads, for a
  * fieldless `handoff_complete` read for its claim, whether the claim serves a retro of no phase
- * (`completionRetroReport`), which sends a rated completion with no verdict as that retro's
- * report, and otherwise hands the issue's phase, its pull request, the phase of the claim's
+ * (`completionRetroReport`), which sends a completion with no verdict as that retro's report where
+ * it carries a rating, where the record names no completionPhase or where a root architect sends
+ * it, and otherwise hands the issue's phase, its pull request, the phase of the claim's
  * completion (`completionPhase`) and the claim's delivered task to `handoff-record.ts`, which
  * reads that phase to find the handoff record the completion reports, the issue's phase to tell a
  * phase the claim's run has left, and the pull request's state and head to let an implementer's
@@ -4251,6 +4271,12 @@ const ISSUE_RECORD_READS = [
   "workers{}.claim.state",
   "workers{}.claim.lastTurnStart",
   "workers{}.claim.lastTurnEnd",
+  "claims",
+  "claims{}.role",
+  "claims{}.claim",
+  "claims{}.claim.state",
+  "claims{}.claim.lastTurnStart",
+  "claims{}.claim.lastTurnEnd",
   "designGate",
   "designGate.currentVersion",
   "designGate.approvedVersion",

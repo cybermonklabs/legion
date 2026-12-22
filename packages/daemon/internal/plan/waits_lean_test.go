@@ -92,7 +92,7 @@ func assertWaitsAgreeWithLean(t *testing.T, p Plan) {
 	t.Helper()
 	needs := indexedNeeds(p.Tasks)
 	steps := fixtureWaitSteps(p)
-	input := resolveWaits(p.Tasks, needs, steps)
+	input := resolveWaits(p.Tasks, steps)
 	graph := newWaitGraph(p.Tasks, needs, input)
 	answer, err := waitslean.Copy.RoundTrip(0, encodeWaitInput(p.Tasks, needs, input))
 	if err != nil {

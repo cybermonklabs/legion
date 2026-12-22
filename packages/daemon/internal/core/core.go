@@ -7,6 +7,8 @@
 // carriage of a notice. A core stores no deadline or point of an obligation.
 package core
 
+import "slices"
+
 // Time is the runner's monotone time in milliseconds. Each event carries it; a core never reads a
 // clock.
 type Time int64
@@ -98,3 +100,9 @@ const (
 	// NothingToTell: the task's render found nothing left to say.
 	NothingToTell Withdrawal = "nothing_to_tell"
 )
+
+// CurrentAttestationPass reports whether an attestation passes at the input's current head
+// and the current plan still names that input at the attester's recorded step.
+func CurrentAttestationPass(verdict, sourceHead, passedHead, input string, plannedInputs func() []string) bool {
+	return verdict == "pass" && sourceHead == passedHead && slices.Contains(plannedInputs(), input)
+}

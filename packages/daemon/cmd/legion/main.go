@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"reflect"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -274,14 +273,13 @@ func pluginsLine(cfg config.Config) string {
 // NATS_DAEMON_SERVICE_TOKEN_FILE in its place, is set, never the token.
 // Right after it comes one line per loader warning (config.Config.Warnings) — a key the file
 // still sets that this daemon no longer reads, whether a project sets it or the file does at its
-// top level, and a project's `default_steps` that leave the work of its task with no step that
-// attests it — in the words boot logs it with: what the key or the steps would have been refused
-// for, and what to change. A deprecation is the first thing an operator reads that way, and the
-// exit stays 0, since such a key is ignored and such steps taken, never refused. Then one line per
-// warning boot logs of what the file configures that the daemon takes and warns of
-// (daemon.CheckStart): under kubernetes, an operator pod volume named as the slot volume of an
-// agent an issue's plan can name beside its role's own, such as `state-implementer-2`
-// (sandbox.PodVolumeWarnings), so the exit stays 0 there too.
+// top level — in the words boot logs it with: what the key would have been refused for, and what
+// to change. A deprecation is the first thing an operator reads that way, and the exit stays 0,
+// since such a key is ignored and never refused. Then one line per warning boot logs of what the
+// file configures that the daemon takes and warns of (daemon.CheckStart): under kubernetes, an
+// operator pod volume named as the slot volume of an agent an issue's plan can name beside its
+// role's own, such as `state-implementer-2` (sandbox.PodVolumeWarnings), so the exit stays 0
+// there too.
 // Then per project, in key order: one line naming its `production_check` and what the word
 // decides (productionCheckLine), so an operator reads back which projects open a production
 // check at a merge, one naming its `default_steps` (defaultStepsLine), so an operator reads back
@@ -991,6 +989,9 @@ const waitingLineNamedCap = 10
 // line counts the issues the memory line counted before any experiment was declared, the
 // issues whose `memoryGroup` is set.
 //
+// A default-plan draw whose issue selected an owner plan is also left out of that comparison.
+// The other experiments of that issue still count, and --json keeps the original draw.
+//
 // The list is built from the settings and not from `settings.projects.<KEY>.experiments` alone,
 // because the two keys a project declares an experiment with are carried apart there: a
 // deployment that writes the `memory` block and no `experiments` key — which is what this fleet
@@ -1048,7 +1049,7 @@ func experimentLines(settings api.Settings, project string, issues map[string]ap
 			continue
 		}
 		for _, assignment := range issue.Assignments {
-			if assignment.DrawnAt == nil {
+			if assignment.DrawnAt == nil || assignment.Plan == string(config.PlanGroupDefault) && assignment.OwnerPlanSelected {
 				continue
 			}
 			count(assignment.Experiment, armDraw{variant: assignment.Variant, mode: assignment.Mode})
@@ -1236,47 +1237,46 @@ type issueMergeWait struct {
 // that has stood longest, the smallest `headUpdatedAt`, because the wait an operator must act on
 // is the one a head has sat through, not the one the daemon last read.
 //
-// For an issue with tasks, each wait is paired with its merging task's pull request when that
-// task's MergeWait equals the issue's and its PullRequest is present. The merging task is the one
-// task no task needs (record.StoredPlan.MergingTask, plan.Sinks), chosen by its identity rather
-// than by head: two pull requests can share a head. Otherwise, for an issue with no plan rows or
-// one whose issue-level wait came from an earlier daemon, the wait is paired with the first pull
-// request of the issue's set (api.Issue.PullRequests) at its head, then the issue's `pullRequest`
-// where no member matches.
+// For an issue with tasks, each task's own wait (api.TaskView.MergeWait) is one wait, paired with
+// that task's own pull request, chosen by the task's identity rather than by head, since two pull
+// requests can share a head: a plan of several tasks that merge by themselves waits once for each.
+// Otherwise, for an issue with no plan rows or whose tasks carry no wait, as where the issue-level
+// wait came from an earlier daemon, the issue's wait is paired with the first pull request of the
+// issue's set (api.Issue.PullRequests) at its head, then the issue's `pullRequest` where no member
+// matches.
 func mergeWaits(issues map[string]api.Issue) []issueMergeWait {
 	var waits []issueMergeWait
 	for key, issue := range issues {
-		if issue.MergeWait != nil {
-			var pull *api.PullRequestView
-			if len(issue.Tasks) > 0 {
-				tasks := make([]plan.Task, len(issue.Tasks))
-				for i := range issue.Tasks {
-					task := &issue.Tasks[i]
-					tasks[i] = plan.Task{ID: task.ID, Needs: task.Needs}
-				}
-				if sinks := plan.Sinks(tasks); len(sinks) == 1 {
-					for i := range issue.Tasks {
-						task := &issue.Tasks[i]
-						if task.ID == sinks[0] && task.PullRequest != nil && reflect.DeepEqual(task.MergeWait, issue.MergeWait) {
-							pull = task.PullRequest
-							break
-						}
-					}
-				}
+		tasksWait := false
+		for i := range issue.Tasks {
+			task := &issue.Tasks[i]
+			if task.MergeWait == nil {
+				continue
 			}
+			pull := task.PullRequest
 			if pull == nil {
-				pull = issue.PullRequest
-				if i := slices.IndexFunc(issue.PullRequests, func(p api.SetPullRequestView) bool { return p.Head == issue.MergeWait.WaitsOn }); i >= 0 {
-					pull = &issue.PullRequests[i].PullRequestView
-				}
+				pull = setPullAt(issue, task.MergeWait.WaitsOn)
 			}
-			waits = append(waits, issueMergeWait{issue: key, wait: *issue.MergeWait, pull: pull, own: issue.PullRequest})
+			waits = append(waits, issueMergeWait{issue: key, wait: *task.MergeWait, pull: pull, own: issue.PullRequest})
+			tasksWait = true
+		}
+		if !tasksWait && issue.MergeWait != nil {
+			waits = append(waits, issueMergeWait{issue: key, wait: *issue.MergeWait, pull: setPullAt(issue, issue.MergeWait.WaitsOn), own: issue.PullRequest})
 		}
 	}
 	slices.SortFunc(waits, func(a, b issueMergeWait) int {
 		return cmp.Or(olderHead(a.wait.HeadUpdatedAt, b.wait.HeadUpdatedAt), cmp.Compare(a.issue, b.issue))
 	})
 	return waits
+}
+
+// setPullAt is the first pull request of issue's set (api.Issue.PullRequests) at head, else the
+// issue's own `pullRequest`.
+func setPullAt(issue api.Issue, head string) *api.PullRequestView {
+	if i := slices.IndexFunc(issue.PullRequests, func(p api.SetPullRequestView) bool { return p.Head == head }); i >= 0 {
+		return &issue.PullRequests[i].PullRequestView
+	}
+	return issue.PullRequest
 }
 
 // olderHead orders two rounds by the moment their head was last updated, oldest first, and sorts
@@ -1369,13 +1369,13 @@ type issueRound struct {
 	roles []string
 }
 
-// openRounds is every update round the state's issues have open, by issue and then round, each
-// with its claims in role order: a round is the daemon holding a process back from replacement
-// until its worker has pushed its work and answered.
+// openRounds is every update round the state's issues have open, by issue and then round:
+// a round holds a process back from replacement until its worker has pushed and answered.
+// Claims are in token order, or role order for a legacy state.
 func openRounds(issues map[string]api.Issue) []issueRound {
 	rounds := map[string]*issueRound{}
 	var keys []string
-	add := func(issue, role string, view api.ClaimView) {
+	add := func(issue, label string, view api.ClaimView) {
 		if view.UpdateRound == "" {
 			return
 		}
@@ -1384,7 +1384,7 @@ func openRounds(issues map[string]api.Issue) []issueRound {
 			rounds[key] = &issueRound{issue: issue, round: view.UpdateRound}
 			keys = append(keys, key)
 		}
-		named := role
+		named := label
 		if view.UpdateHead != "" {
 			// The head is the worker's own word, which nothing verifies, so it is quoted: a
 			// newline in it would otherwise forge a row of this summary (claims.go's
@@ -1393,14 +1393,7 @@ func openRounds(issues map[string]api.Issue) []issueRound {
 		}
 		rounds[key].roles = append(rounds[key].roles, named)
 	}
-	for key, issue := range issues {
-		if issue.Architect != nil {
-			add(key, string(legionclaim.RoleArchitect), *issue.Architect)
-		}
-		for _, role := range slices.Sorted(maps.Keys(issue.Workers)) {
-			add(key, string(role), issue.Workers[role].Claim)
-		}
-	}
+	eachStateClaim(issues, add)
 	slices.Sort(keys)
 	open := make([]issueRound, len(keys))
 	for i, key := range keys {
@@ -1444,24 +1437,36 @@ type claimCall struct {
 // instead.
 func openCalls(issues map[string]api.Issue) []claimCall {
 	var calls []claimCall
-	open := func(issue, role string, view api.ClaimView) {
+	open := func(issue, label string, view api.ClaimView) {
 		if view.State != string(supervise.StateWorking) || openCallWord(view.Step) == "" {
 			return
 		}
-		calls = append(calls, claimCall{issue: issue, role: role, step: *view.Step})
+		calls = append(calls, claimCall{issue: issue, role: label, step: *view.Step})
 	}
-	for key, issue := range issues {
-		if issue.Architect != nil {
-			open(key, string(legionclaim.RoleArchitect), *issue.Architect)
-		}
-		for _, role := range slices.Sorted(maps.Keys(issue.Workers)) {
-			open(key, string(role), issue.Workers[role].Claim)
-		}
-	}
+	eachStateClaim(issues, open)
 	slices.SortFunc(calls, func(a, b claimCall) int {
 		return cmp.Or(cmp.Compare(a.issue, b.issue), cmp.Compare(a.role, b.role))
 	})
 	return calls
+}
+
+// A legacy state has no token-keyed claims, so use its architect and workers instead.
+func eachStateClaim(issues map[string]api.Issue, visit func(issueKey, label string, view api.ClaimView)) {
+	for key, issue := range issues {
+		if len(issue.Claims) > 0 {
+			for _, token := range slices.Sorted(maps.Keys(issue.Claims)) {
+				entry := issue.Claims[token]
+				visit(key, string(entry.Role)+" "+string(token), entry.Claim)
+			}
+			continue
+		}
+		if issue.Architect != nil {
+			visit(key, string(legionclaim.RoleArchitect), *issue.Architect)
+		}
+		for _, role := range slices.Sorted(maps.Keys(issue.Workers)) {
+			visit(key, string(role), issue.Workers[role].Claim)
+		}
+	}
 }
 
 // openCallsSummary is the one line an operator reads for the agents in a tool call right now: how

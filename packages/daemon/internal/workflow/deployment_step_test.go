@@ -664,7 +664,7 @@ func TestAStepWhoseModelTheDeploymentLostStartsNothingAndTellsTheController(t *t
 			pool := migratedPool(t)
 			before := listingModels("m-a", "m-b")
 			root := stepRoot(t, pool, phase.Admitted)
-			planProbedOnModel(t, pool, before, root, "m-b", "implementer", "prober")
+			planProbedOnModel(t, pool, before, root, "m-b", plan.TypeTesting, "implementer", "prober")
 			move(t, pool, before, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			engine := listingModels(tc.models...)
 			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
@@ -778,9 +778,7 @@ func assertRefusedStartHandedBack(t *testing.T, pool *pgxpool.Pool, engine *Engi
 		t.Fatalf("the checker's starts of %s = %+v, want one, of step 2 of task a, on the refused start's obligation %+v at generation %d",
 			key, starts, refused, generation)
 	}
-	if task := taskOf(t, pool, engine, key); task.State != record.TaskRunning || task.Place != stepPlace(2) {
-		t.Fatalf("task a = %s at %+v, want it running at step 2", task.State, task.Place)
-	}
+	assertTask(t, tasksOf(t, pool, engine, key), "a", record.TaskRunning, stepPlace(2))
 	if errors := startErrorsOf(t, pool, key); len(errors) != 0 {
 		t.Fatalf("the start errors of %s after the checker started = %q, want none: the refusal no longer holds", key, errors)
 	}
@@ -806,8 +804,64 @@ func TestARefusedStartOfALostModelStartsOnceABootListsTheModelAgain(t *testing.T
 	}
 }
 
-// A boot restores each issue's owed start in its own savepoint. A failed write for one issue
-// must undo that issue's start without preventing the other issue from starting.
+// A boot keeps an owed start paused until the owner replaces the legacy plan without recorded needs.
+func TestBootLeavesARefusedStartOwedWhileThePlanHasTwoSinks(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := listingModels("m-a", "m-b")
+	held, refused := refusedCheckerAtStep2(t, pool)
+	control, controlRefused := refusedCheckerOn(t, pool, otherStepRoot(t, pool, "LEGION-210", 43, phase.Implementing), "impl-2")
+	seedSecondSink(t, pool, held.Key, held.Generation)
+
+	rebooted(t, pool)
+	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
+
+	assertRefusedStartHandedBack(t, pool, engine, control.Key, controlRefused, control.Generation)
+	heldForSinks(t, pool, engine, held.Key, "after boot", "")
+	if starts := roleStartsOf(t, pool, held.Key, "checker"); len(starts) != 0 {
+		t.Errorf("boot queued %d checker starts for the held issue, want none", len(starts))
+	}
+	if runs := openRunsNow(t, pool, held.Key); len(runs) != 0 {
+		t.Errorf("boot left %d open runs for the held issue, want none", len(runs))
+	}
+	if errors := startErrorsOf(t, pool, held.Key); !slices.Equal(errors, []string{checkerRefused(2)}) {
+		t.Errorf("the held issue's start errors after boot = %q, want the original refusal on obligation %+v", errors, refused)
+	}
+	if t.Failed() {
+		return
+	}
+
+	// z needs a, so its tester cannot start while a's checker still owes its report.
+	version := laterVersion(t, held.Key, held.Generation, 3,
+		givenTask(t, "Build the widget.", "implementer", "checker"),
+		keyed(t, "z", "Do z.", []string{"implementer", "tester"}, "a"))
+	version.Plan.Roles = []plan.PlanRole{{Name: "checker", Type: plan.TypeTesting, Model: "m-b"}}
+	mustTake(t, "the version that records z's need for a", applyFacts(t, pool, engine)("version-3", version))
+
+	if issue := issueOf(t, pool, engine, held.Key); record.HeldFor(issue, record.HoldPlanSinks) {
+		t.Fatalf("the version left %s held for its plan's sinks", held.Key)
+	}
+	assertRefusedStartHandedBack(t, pool, engine, held.Key, refused, held.Generation)
+	if runs := openRunsNow(t, pool, held.Key); len(runs) != 1 || runs[0].Ref.Place() != stepPlace(2).StepPlace("a") {
+		t.Fatalf("open runs after the version = %+v, want just task a's checker run at step 2", runs)
+	}
+}
+
+// One issue's hand-back that fails holds back neither another issue's hand-back nor the boot
+// (handBackRefusedStarts): the boot logs that issue's failure at ERROR and goes on with the next.
+// LEGION-208 and LEGION-210 each had the checker's start at step 2 refused under a deployment
+// that no longer defined the checker, and LEGION-208's hand-back is made to fail in one of two
+// ways: its kept owed start owes entry 5, which its open obligation does not name, so the core's
+// load refuses it before anything is written; or the clearing of its start error, the hand-back's
+// last write after the checker's start, fails as a statement, which aborts the transaction it runs
+// in. A boot under a deployment that defines the checker again applies: LEGION-210's checker
+// starts once, on its refused start's own obligation, and nothing of LEGION-208's failed
+// hand-back commits, so LEGION-208 holds no start of the checker and keeps its start error.
+//
+// The fault it catches is a hand-back failure that fails the boot fact, which then retries without
+// end while AwaitBoot holds every merge, close and check opening of the project, and a hand-back
+// that fails after it wrote run outside a savepoint of its own: its start would commit, or its
+// failed statement would fail every statement of the boot after it.
 func TestOneIssuesFailedHandBackHoldsBackNeitherAnotherIssuesNorTheBoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

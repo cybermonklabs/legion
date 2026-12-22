@@ -877,6 +877,10 @@ const (
 	verifyingOverVersion = 20261221042131
 )
 
+// planTaskAttestsVersion adds plan_tasks.attests, which the current plan reader needs even
+// when it reads a fixture from before this migration.
+const planTaskAttestsVersion = 20261221101726
+
 // carriedTaskAttestationsVersion is the version of 20261221181800_carried_task_attestations, which
 // adds issue_plans.carried_task_attestations: record's reads of a plan name it (planTaskAttestations),
 // so a fixture below it that reads a plan through record applies it with the two above
@@ -915,6 +919,28 @@ func migrateThroughKeepingTheAnswerRecords(t *testing.T, store *Store, version i
 // record's reads of a plan's tasks name it, so a fixture below it that reads through record applies
 // it first (applyVersion).
 const startFreshVersion = 20261222023602
+
+// taskMergerDebtsVersion names the migration that adds plan_tasks.merger_owed_entry and
+// plan_tasks.start_after_sign_off: record's reads of a plan's tasks name both, so a fixture below it
+// that reads through record applies it first (applyVersion).
+const taskMergerDebtsVersion = 20261222043544
+
+// claimServingRetroTaskVersion names the migration that adds claims.serving_retro_task, which the
+// store's read and write of every claim name; it reads no other table, so a fixture below it that
+// reads or writes a claim applies it alone (applyVersion, claimReadVersions). taskRetrosVersion
+// names 20261222033750_task_retros, which fills that column and moves each retro to its task.
+const (
+	claimServingRetroTaskVersion = 20261222033749
+	taskRetrosVersion            = 20261222033750
+)
+
+// planNeedsRecordedVersion names the migration that adds issue_plans.needs_unrecorded, and
+// taskStartedBaseVersion the one that adds plan_tasks.started_base: record's reads of a plan name
+// both, so a fixture below them that reads through record applies them first (applyVersion).
+const (
+	planNeedsRecordedVersion = 20261222060122
+	taskStartedBaseVersion   = 20261222064132
+)
 
 // phaseRowOf is the phases row of role on issue, read through st as the record reads a role's row
 // now where no run raised an entry (record.RoleRowNowRun over no runs: the row with the highest entry,

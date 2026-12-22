@@ -221,6 +221,11 @@ A failed test or review of its task sends the work back to the last implementati
 A failed step that does not attest sends the work back to the first implementation step before it.
 A failure report that names an earlier step of the same task with `return_to` uses that step instead.
 The change then runs the issue's steps after that step again, with testing before review in the default steps.
+
+If a pull request moves during acceptance and the merge waits for attestations, its architect can use `request_backward_move` to return the task to its earlier `testing` step.
+The tester reads the new head on the same branch and plan.
+The merge still needs evidence for that head.
+
 A conflicting head moves no phase (below).
 Red CI sends no work back: the review round and CI are separate rules.
 The round reads no check conclusion because the reviewer reads the code commit's checks before approval ([review signalling](#review-signalling)).
@@ -262,9 +267,18 @@ Otherwise it uses the step role's own claim.
 The shared key records identity, but does not implement arbitrary cross-role session reuse.
 This release refuses every join written with `+`, through the same plan check used by the
 project loader for `default_steps`. The grammar and stored plans retain their join marks.
-A plan can name several tasks and their `needs`. A task starts after the tasks it needs pass their
-steps. Each task has its own branch; a later task can join the work of its needed tasks for testing
-and review, and its attestation of their joined work gates the merge.
+A plan can name several tasks and their `needs`.
+A task starts after the tasks it needs pass their steps.
+Each task has its own branch; a later task can join the work of its needed tasks for testing and review.
+
+An integration task has testing or review steps and no implementation step.
+Its steps attest only the tasks it lists in `attests`, in the same form as `needs`.
+For example, a test task that needs `api` and `ui` can list only `api` in `attests`: the test still runs against the joined work of both tasks, but its result attests only `api`.
+Without `attests`, or with an empty `attests` (for example, `attests=""`), its steps attest no task: a need supplies the work and orders it, and makes no step attest that work or that work wait for a step.
+Legion ignores a reference that names no task in the plan, a task the integration task does not directly need, or a task with no implementation step, since a failure returns work to an implementation step.
+A testing or review step of a task with an implementation step attests its own task and ignores its `attests` list.
+The owner's acceptance attests no task.
+A run that started before task attestations keeps its original completion rules and does not use `attests`.
 
 An inline group, such as `:::plan_task{#f owner="architect"}`, starts a sub-owner for that task.
 The sub-owner gives the group's parts in the same plan, each with a `parent` reference such as `dispatch://PROJ-123/artifact/plan-md#b-f`.
@@ -316,22 +330,26 @@ A plan given before the issue's work starts, over a plan in force that only earl
 An issue whose owner gives it no plan, or an ordinary task with no steps, runs the project's default steps, `projects.<KEY>.default_steps` in `legion.yaml`.
 They are `planner implementer tester reviewer acceptance:owner` unless the project sets others.
 An inline group starts with its sub-owner instead, and a child reference with no listed steps runs no steps of its own.
-An issue whose work started before its owner gave it a plan keeps the default steps until the owner stops that task with `stop_task` and gives a plan whose one task replaces it.
+An issue whose work started before its owner gave it a plan also runs the default steps: a later version can change its task `default`, but not remove it once it has implementation work.
+A task has implementation work if it holds a branch, a pull request or a run of a step.
+Unmerged work that the record still attributes to the task from an earlier run also counts.
+A later version that removes such a task is refused with `PLAN_REFUSED` whatever the task's state,
+but done or left, with a reason that names the task and its work: removing that work needs a
+recorded disposition of it, which this release cannot take, so keep the task in the plan.
+A plan that waits for a parked child to restart or for another tree to release it is judged against the work that run would carry.
+Giving the same waiting version again as a different owner does not bypass the check.
 Set `default_steps` only once every daemon that reads the file runs a release that knows it: an
 earlier daemon refuses the whole file (`Unknown key "projects.<KEY>.default_steps"`).
 A version of `plan.md` that Dispatch serves as a stored file's bytes, one the document keeps from the file it was before a Markdown upload under `plan.md` made it the plan, is no plan: `register_plan` refuses it `409 PLAN_VERSION_STORED_FILE`, which names the version and asks for a version of the plan written as Markdown, and records nothing, never a plan with no tasks.
-An issue that leaves its tree, as an orphan admitted again as a root of its own does, takes no plan
-its earlier owner gave: at its first step Legion deletes that plan, logs
-`workflow: a plan of an earlier owner is not taken`, and tells the issue's architect once, in a
-`plan-not-taken` notice, which version it did not take and which plan the step runs instead, the
-new owner's or the default steps.
-An issue that a project's experiment drew into a group whose issues run the project's default
-steps (an arm's `plan: default`) runs the task `default`.
-Its owner can give a version that changes nothing but the text of that running task, which Legion
-takes as for any issue.
+When an issue enters another tree or starts again as its own root, its first step normally takes the new owner's plan or the default steps.
+If that selection would omit unmerged work from an earlier owner's plan, Legion keeps the earlier plan and tells the receiving owner why.
+If the first step's role or model is no longer available, Legion keeps the plan and holds the task until the owner can give it a runnable step.
+An arm with `plan: default` normally runs the task `default`.
+Legion keeps a plan that an older release ran in that group if switching to the default steps would omit unmerged work.
+Its owner can still give a version that changes only the text of a running task.
 Once the daemon records the issue, every other `register_plan` of its owner and every `stop_task`
 are answered `409 PLAN_NOT_TAKEN`, naming the group.
-A plan its owner or an earlier owner gave before the issue's first step is deleted at that step.
+At its first step the group passes over a plan that has no implementation work.
 Each version it deletes is logged as
 `workflow: a plan is not taken: the issue's group runs the project's default steps`.
 It is not logged as an earlier owner's plan.
@@ -508,7 +526,7 @@ Every issue that is not working now carries
 also stands in `admission.waiting` or `admission.blocked`, a stranded claim names it, or its next
 change's start waits for the head of the merge that change starts from, the newest merge of the run in the issue's own repository: an
 answered root reads `waiting`, a next change whose record names no merged head reads `waiting`
-until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from) or its start at the branch has run, and an issue at work whose worker runs, one `held` and a root whose ask a person has
+until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from), and an issue at work whose worker runs, one `held` and a root whose ask a person has
 not answered yet, which `waitingOn` answers for, read nothing. Neither does an issue the record
 does not hold in the workflow. So the daemon says why an issue stands where it does, and nobody has to
 work it out from the order.
@@ -977,12 +995,12 @@ for.
 
 ## The close
 
-After its merge, the issue stands in `verifying`, with the Dispatch status `testing`.
+After all of its tasks finish or are cancelled, a merged issue stands in `verifying`, with the Dispatch status `testing`.
 It holds no admission slot, no worker starts for the phase, and the move suspends no role.
 It stays there until all of these hold:
 
-- each check of its Verification document passes at a basis that counts for the recorded merge;
-- its [production check](#the-production-check) of that merge passes, where the project runs one;
+- each check of its Verification document passes at a basis that counts for the recorded merge; a `before_merge` check that names no repository or branch must pass at the final head of each task merge;
+- every required [production check](#the-production-check) of its actual merges passes;
 - no issue beneath it is in the workflow, and no open child beneath it;
 - no defect waits, and no next change is open.
 
@@ -1040,7 +1058,7 @@ For an open issue whose own pull request merged, it reports a missing `before_me
 The checks themselves can still hold the close until their required passes stand.
 
 If the owner stops the task and restarts it with a revised plan, the restarted work takes the eligible reports of its generation.
-This applies when the task keeps its ID or a new task replaces it.
+This applies when the task keeps its ID, or when a new task replaces a task with no implementation work.
 The same applies when a person's `todo` on a root held for a stopped task restarts it at its first step.
 Legion records which task carries each report.
 Each later start of that task's first step names those reports, including a start held for open children, a start that waited for the tasks it needs, and a start after the task is stopped and restarted again.
@@ -1089,10 +1107,12 @@ To fix a refusal, let the daemon reach GitHub's GraphQL endpoint, and give the i
 
 Each other task of a next change takes a branch name that no earlier generation of the issue gave, so its branch starts at the head of its base now, and not where an earlier generation left a branch of that name.
 
-Each role's start of a next change starts the working copy at the issue's branch with the final head the last pull request merged, which the start reads from the record, or from GitHub where the record names none.
-Where neither gives that head, the start waits: Legion starts no role and queues no task, and the owning architect is told once, by a `next-change-workspace` notice, which head is missing.
-The start runs again on its backoff, logging `outbox row waits` at INFO on its first attempt and at DEBUG after, and starts the role at the branch once the issue's merge is recorded with its head or GitHub answers one.
-`legion state --json` shows the wait in the issue's `why`, as `waiting`, until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or the start at the branch has run.
+Each phase task of a next change that works on the issue's own branch, `legion/<KEY>`, tells its role to start its working copy at that branch before it changes a file, with `legion working-copy --branch legion/<KEY> --base <base> --merged-head <head>`, where `<head>` is the final head the last pull request merged, which the start of the role reads from the record, or from GitHub where the record names none.
+The delivery of the task changes no working copy, and the command refuses to move a working copy that holds work origin does not hold.
+Where neither the record nor GitHub gives that head, the start waits: Legion starts no role and queues no task, and the owning architect is told once, by a `next-change-workspace` notice, which head is missing.
+The start runs again on its backoff, logging `outbox row waits` at INFO on its first attempt and at DEBUG after, and starts the role once the issue's merge is recorded with its head or GitHub answers one.
+`legion state --json` shows the wait in the issue's `why`, as `waiting`, until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot).
+A task of the change on a branch of its own, `legion/<KEY>.<part>`, is not told to start its working copy at `legion/<KEY>`: its task offers `legion working-copy --branch legion/<KEY>.<part>`, which makes that task's own working copy, as the task of any change on a branch of its own does.
 
 #### A next change without a pull request
 
@@ -1257,17 +1277,15 @@ runs its tree again as a new generation, from its architect.
 
 ## The production check
 
-Where your project asks for it, the close also waits for a production check:
+Where your project asks for it, the close waits for a production check of each merge:
 `projects.<KEY>.production_check` in `legion.yaml` takes `off` or `tester` and is `tester` by
 default.
-The check opens at the first read of the issue's checks after its merge that counts, where no issue
-beneath it is in the workflow.
-A read counts only when each check's basis counts for the recorded merge under [the close rules](#the-close).
-It opens at no read where a check fails or a defect waits.
+Legion opens the check when it takes the task's merge. Other tasks keep working while the check runs.
+An unfinished issue beneath it holds the check until that issue leaves the workflow.
 A next change opens its own production check when it merges, or when it ends
 [without a pull request](#a-next-change-without-a-pull-request) at the retained merge.
-The tester is handed it in its own session or, where the issue's plan had no tester step, a fresh
-one.
+Legion reuses the task's tester unless that agent wrote part of the change or an unfinished task needs it.
+If the task has no eligible tester, Legion starts a fresh one.
 A project that sets `off` opens no check, and its close waits for none.
 In such a project no role runs a check after the merge: at the merge, the owning architect is told
 each such check, and that it must have an eligible agent run it.

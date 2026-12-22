@@ -14,12 +14,15 @@ var (
 )
 
 const (
-	SavedStartPullVersion          = savedStartPullVersion
-	CoreAgentWaitVersion           = coreAgentWaitVersion
-	EndedUnmergedVersion           = endedUnmergedVersion
-	VerifyingOverVersion           = verifyingOverVersion
-	CarriedTaskAttestationsVersion = carriedTaskAttestationsVersion
-	StartFreshVersion              = startFreshVersion
+	SavedStartPullVersion           = savedStartPullVersion
+	CoreAgentWaitVersion            = coreAgentWaitVersion
+	EndedUnmergedVersion            = endedUnmergedVersion
+	VerifyingOverVersion            = verifyingOverVersion
+	PlanTaskAttestsVersion          = planTaskAttestsVersion
+	CarriedTaskAttestationsVersion  = carriedTaskAttestationsVersion
+	StartFreshVersion               = startFreshVersion
+	TaskMergerDebtsVersion          = taskMergerDebtsVersion
+	AuxiliaryAttestationRunsVersion = auxiliaryAttestationRunsVersion
 )
 
 const PullRequestDraftVersion = 20261212225005
@@ -27,3 +30,5 @@ const PullRequestDraftVersion = 20261212225005
 const AttestationBlockIdentityVersion = 20261221211005
 const SubWorkflowsVersion = 20261222034520
 const SubOwnerTasksVersion = 20261222052603
+const PlanNeedsRecordedVersion = planNeedsRecordedVersion
+const TaskStartedBaseVersion = taskStartedBaseVersion

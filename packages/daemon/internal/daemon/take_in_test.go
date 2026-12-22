@@ -31,7 +31,7 @@ const takeInPath = "/legion/v1/children/take-in"
 func newTakeInRig(t *testing.T, roots int, proxy func(*scratchDispatch) string, configure ...func(*tasksRig)) *tasksRig {
 	t.Helper()
 	bus := workflowNATS(t)
-	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: bus})
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: bus, env: createsStagedAttests})
 	proof := newLiveProofWith(t, bus, false, true)
 	r := newTasksPodRig(t, &proof, false)
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, roots, config.Project{}, nil)
@@ -106,6 +106,7 @@ func noRootLaunch(r *tasksRig, issue string) {
 }
 
 func TestArchitectTakesUnplannedChildAndRunsOnlyItsSelectedPlan(t *testing.T) {
+	t.Parallel()
 	r := newTakeInRig(t, 1, nil)
 	root := r.key
 	if status, body := r.registerPlan(r.document("plan.md", strings.Replace(planOf("implementer"), "#a ", "#parent ", 1)), 1); status != http.StatusOK {
@@ -216,6 +217,7 @@ func TestArchitectTakesUnplannedChildAndRunsOnlyItsSelectedPlan(t *testing.T) {
 }
 
 func TestTakeInAndIndependentAdmissionHaveOneReservation(t *testing.T) {
+	t.Parallel()
 	var attempts atomic.Int32
 	refusals := []struct {
 		status int
@@ -404,6 +406,7 @@ func TestTakeInAndIndependentAdmissionHaveOneReservation(t *testing.T) {
 }
 
 func TestTakeInRefusesLiveAndSilentArchitectsWithoutWriting(t *testing.T) {
+	t.Parallel()
 	for _, silent := range []bool{false, true} {
 		name := "live"
 		if silent {

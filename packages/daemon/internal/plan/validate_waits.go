@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/core/workflow/attesttarget"
 )
 
 type partWaitEvent struct {
@@ -49,7 +51,7 @@ func (g *partWaitGraph) waits(event, on int) {
 type partTaskWaits struct {
 	start, pass, finish, done int
 	attestingReports          []int
-	reportsTo, targetsDone    int
+	reportsTo                 int
 	workReports, buildReports int
 }
 
@@ -90,7 +92,6 @@ func newPartWaitGraph(tasks []Task, stepsOf func(Task) []WaitStep, partsOnly boo
 		// Work includes this task's needs and parts. A part inherits what its parent
 		// builds on, not the parent's work or the work of its siblings.
 		w.reportsTo = g.vertex(waitGroup, i, 0)
-		w.targetsDone = g.vertex(waitGroup, i, 0)
 		w.workReports = g.vertex(waitGroup, i, 0)
 		w.buildReports = g.vertex(waitGroup, i, 0)
 		g.waits(w.finish, w.buildReports)
@@ -141,31 +142,37 @@ func (g *partWaitGraph) stepWaits(steps []WaitStep, i int, w *partTaskWaits, las
 }
 
 func (g *partWaitGraph) needAndAttestationWaits(tasks []Task, at map[string]int, line []partTaskWaits, implements []bool) {
+	attestsAt := make([]int, len(tasks))
 	for i, w := range line {
+		task := tasks[i]
 		for _, report := range w.attestingReports {
 			g.waits(w.reportsTo, report)
 		}
 		if implements[i] {
 			g.waits(w.finish, w.reportsTo)
 			g.waits(w.workReports, w.reportsTo)
-			g.waits(w.targetsDone, w.done)
-		} else if len(w.attestingReports) != 0 {
-			g.waits(w.finish, w.targetsDone)
 		}
-		for _, id := range tasks[i].Needs {
+		if !implements[i] && len(w.attestingReports) != 0 {
+			targets := attesttarget.Direct(task.ID, false, task.Attests, task.Needs, func(id string) bool {
+				j, ok := at[id]
+				return ok && implements[j]
+			})
+			for _, id := range targets {
+				j := at[id]
+				attestsAt[j] = i + 1
+				target := line[j]
+				g.waits(target.reportsTo, w.reportsTo)
+				g.waits(w.finish, target.done)
+			}
+		}
+		for _, id := range task.Needs {
 			j, ok := at[id]
 			if !ok {
 				continue
 			}
 			need := line[j]
-			// An implementation task's attesters read only its own work, not its dependencies.
-			if !implements[i] {
-				g.waits(need.reportsTo, w.reportsTo)
-				g.waits(w.targetsDone, need.targetsDone)
-			}
-			attestsNeed := !implements[i] && implements[j] && len(w.attestingReports) != 0
 			until := need.pass
-			if need.done != need.finish && !attestsNeed {
+			if need.done != need.finish && attestsAt[j] != i+1 {
 				until = need.done
 			}
 			g.waits(w.start, until)

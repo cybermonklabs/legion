@@ -124,9 +124,9 @@ func (s *Store) ReopenTreeForRetro(ctx context.Context, project, tree string) (t
 }
 
 // AdmitClaim binds a new or reactivated claim to an open lifecycle and writes both in one short
-// globally serialized transaction. The caller receives the epoch it must carry through every later
-// launch; runtime work happens after this transaction commits. The project controller's claim
-// (`controller: daemon`) belongs to no tree, so it binds no lifecycle: it is written at epoch zero.
+// globally serialized transaction. A retry reads its issue's current tree under the serializer
+// that orders workflow moves. An operator-held lifetime only keeps claims bound to its epoch.
+// The project controller belongs to no tree: its claim is written at epoch zero.
 func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
 	controller := claim.IsController(c.Role, c.Issue, c.Tree)
 	if !controller {
@@ -136,6 +136,25 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 		if controller {
 			c.TreeEpoch = 0
 			return s.putClaim(ctx, tx, c)
+		}
+		if err := treelifecycle.Serialize(ctx, tx); err != nil {
+			return err
+		}
+		if supervise.FailedOrRetired(c.State) {
+			var tree string
+			err := tx.QueryRow(ctx, `select tree from issues where key = $1 and lower(project) = $2`, c.Issue, c.Project).Scan(&tree)
+			switch {
+			case err == nil && tree != c.Tree:
+				previous, _, err := treelifecycle.Read(ctx, tx, c.Project, c.Tree)
+				if err != nil {
+					return err
+				}
+				if previous.Epoch != c.TreeEpoch || !previous.HeldByOperator() {
+					c.Tree = tree
+				}
+			case err != nil && !errors.Is(err, pgx.ErrNoRows):
+				return fmt.Errorf("read the current tree of %s: %w", c.Issue, err)
+			}
 		}
 		epoch, err := treelifecycle.BindWork(ctx, tx, c.Project, c.Tree, c.Issue)
 		if err != nil {
@@ -420,22 +439,36 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 			join issues i on i.key = s.issue and i.generation = s.generation
 			where i.key = $2 and lower(i.project) = $1), `+
 			pods.AgentRolesCTE("role_steps"))+
-			(` select role, agent from agent_roles
+			(` select role, agent, '' as check_worker from agent_roles
 			union
-			select s.role, s.role from role_steps s
+			select s.role, s.role, '' from role_steps s
 			join plan_roles r on r.issue = s.issue and r.generation = s.generation and r.role = s.role `+
 				pods.AgentRoleJoinSQL("s")+
-				` where s.agent_key <> 'owner' and (s.agent = '' or `+pods.OfAnotherRoleSQL("s")+`)`),
+				` where s.agent_key <> 'owner' and (s.agent = '' or `+pods.OfAnotherRoleSQL("s")+`)
+			union all
+			select check_row.role, '', check_row.worker from production_checks check_row
+			join issues i on i.key = check_row.issue
+			where i.key = $2 and lower(i.project) = $1 and check_row.closed_at is null and check_row.worker <> ''`),
 			project, issue)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)
 		}
 		defer rows.Close()
 		agents := map[claim.Agent]claim.Role{}
+		var checkAgents map[claim.Agent]claim.Role
 		for rows.Next() {
-			var role, stored string
-			if err := rows.Scan(&role, &stored); err != nil {
+			var role, stored, worker string
+			if err := rows.Scan(&role, &stored, &worker); err != nil {
 				return nil, fmt.Errorf("%s: %w", what, err)
+			}
+			if worker != "" {
+				if _, name, ok := claim.Token(worker).Cut(); ok {
+					if checkAgents == nil {
+						checkAgents = make(map[claim.Agent]claim.Role)
+					}
+					checkAgents[name] = claim.Role(role)
+				}
+				continue
 			}
 			name := claim.Agent(stored)
 			// Reserved names use their step's canonical slot instead (record.PlaceAgents).
@@ -446,6 +479,33 @@ func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[clai
 		}
 		if err := rows.Err(); err != nil {
 			return nil, fmt.Errorf("%s: %w", what, err)
+		}
+		rows.Close()
+		if role := pods.ProductionCheckRole(ctx); role != "" {
+			var generation uint64
+			var count int
+			err = tx.QueryRow(ctx, `select i.generation, count(t.task) from issues i
+				left join plan_tasks t on t.issue = i.key and t.generation = i.generation
+				where i.key = $2 and lower(i.project) = $1 group by i.generation`, project, issue).Scan(&generation, &count)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return nil, fmt.Errorf("%s: %w", what, err)
+			}
+			// Size the reserve before any of several tasks merges, so a checker need
+			// not wait for pod replacement while another task is implementing there.
+			if count > 1 {
+				for slot := 1; count > 0; slot++ {
+					name := claim.CheckAgentName(generation, slot)
+					if _, used := agents[name]; !used && !pods.ClaimNameReserved(name, role) {
+						agents[name] = role
+						count--
+					}
+				}
+			}
+		}
+		for name, role := range checkAgents {
+			if _, planned := agents[name]; !planned {
+				agents[name] = role
+			}
 		}
 		return agents, nil
 	})

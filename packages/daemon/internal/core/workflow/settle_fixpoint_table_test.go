@@ -29,7 +29,7 @@ func sfPre(joined string, t Task, rows []Row, evidence []Attestation) State {
 	w := Task{ID: "w", Line: []LineStep{sfImplStep()}, At: 1, State: TaskRunning, PassedHead: "hw", JoinedHead: "hw",
 		JoinedInputs: []Input{{Key: "head:w", Head: "hw"}}, PullState: PullRequestMerged, PullHead: "hw"}
 	u := Task{ID: "u", Line: []LineStep{sfTestStep()}, At: 1, State: TaskRunning, Wait: WaitAttestation,
-		Needs: []string{"w"}, PassedHead: "hu", JoinedHead: joined, JoinedInputs: []Input{{Key: "w", Head: "hw"}},
+		Needs: []string{"w"}, AttestationTargets: []string{"w"}, PassedHead: "hu", JoinedHead: joined, JoinedInputs: []Input{{Key: "w", Head: "hw"}},
 		PullState: PullRequestMerged, PullHead: joined}
 	uPasses := Attestation{Task: "w", Attester: "u", Position: 1, Entry: 2, SourceHead: "hw", ReadHead: "ru",
 		Verdict: VerdictPass}
@@ -50,11 +50,16 @@ func sfPre(joined string, t Task, rows []Row, evidence []Attestation) State {
 // sfPassed is the copy's tA on line: t passed, its join current at u's and w's passed heads, its own
 // head read, the read comparing u at hu and w at hw.
 func sfPassed(line LineStep) Task {
-	return Task{ID: "t", Line: []LineStep{line}, At: 1, State: TaskPassed, Needs: []string{"u"},
+	t := Task{ID: "t", Line: []LineStep{line}, At: 1, State: TaskPassed, Needs: []string{"u"},
 		PassedHead: "h", JoinedHead: "h",
 		JoinedInputs:      []Input{{Key: "head:t", Head: "h"}, {Key: "u", Head: "hu"}, {Key: "w", Head: "hw"}},
 		ReadCompared:      []Input{{Key: "u", Head: "hu"}, {Key: "w", Head: "hw"}},
 		ReadComparedKnown: true}
+	if line.Attests {
+		t.Needs = []string{"u", "w"}
+		t.AttestationTargets = []string{"w"}
+	}
+	return t
 }
 
 // sfRead is the copy's tAs: t's join and read also hold u's pass of w, read at ru.
@@ -125,7 +130,7 @@ func TestSettleFixpointTable(t *testing.T) {
 			name: "attestation_releasable",
 			start: sfAfterEvent(sfPre("hu",
 				Task{ID: "t", Line: []LineStep{sfTestStep()}, At: 1, State: TaskRunning, Wait: WaitAttestation,
-					Needs: []string{"u"}, PassedHead: "h", JoinedHead: "h",
+					Needs: []string{"u", "w"}, AttestationTargets: []string{"w"}, PassedHead: "h", JoinedHead: "h",
 					JoinedInputs: []Input{{Key: "head:t", Head: "h"}, {Key: "u", Head: "hu"}, {Key: "w", Head: "hw"}}},
 				[]Row{{Task: "t", Place: 1, Role: Tester, Claim: "q", Commit: "h", Verdict: VerdictFail, Completed: 3}},
 				[]Attestation{{Task: "w", Attester: "t", Position: 1, Entry: 3, SourceHead: "hw", ReadHead: "rt",

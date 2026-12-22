@@ -589,9 +589,9 @@ func (e *Engine) askAtReopen(ctx context.Context, tx pgx.Tx, s TaskScope, pr rec
 // role on issue key, which the daemon's executor deletes in tx under the fact lock tx holds
 // (intake.SerializeFacts), so the end is ordered with every fact, the ready of each launch of the
 // role's claim among them (askAgainAtLaunch). token is the claim the executor's row reached: the
-// claim of the worker on the row's role's step as the executor read it when the row ran (the
-// daemon's workerToken). delivered says whether the row was delivered; told is the launch of that
-// claim the delivery reached, which the executor reads before the publish, and 0 for a row that
+// claim the row names, else its role's own (record.ClaimOrOwn). delivered says whether the row was
+// delivered; told is the launch of that claim the delivery reached, which the executor reads
+// before the publish, and 0 for a row that
 // ends undelivered; launch is the claim's launch as the executor reads it in tx, 0 where the claim
 // has failed or retired or the daemon holds none. It answers whether it sent the ask again.
 //
@@ -1117,9 +1117,9 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, key stri
 // messagePullRequest is the pull request of issue the merge-forward message msg is about, as
 // MergeForwardAt judges it: the issue's row of the repository and number msg names
 // (mergeForwardNamedPullRequest), none where that row is another issue's; for a message that
-// names no number, the row of the task whose ask is of msg's head, else the row of the task that
-// merges. Each is the pull request's row alone (record.Store.PullRequestRowByNumber,
-// TaskPullRequestRows and MergePullRequestRow).
+// names no number, the row of the task whose ask is of msg's head, else the row of the issue's one
+// task that merges, none where several do. Each is the pull request's row alone
+// (record.Store.PullRequestRowByNumber, TaskPullRequestRows and MergeRunPullRequestRow).
 func messagePullRequest(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, msg record.MergeForwardMessage) (*record.PullRequest, error) {
 	if msg.PullRequest > 0 {
 		return mergeForwardNamedPullRequest(ctx, tx, store.PullRequestRowByNumber, issue, msg)
@@ -1132,7 +1132,7 @@ func messagePullRequest(ctx context.Context, store record.Store, tx pgx.Tx, issu
 	if at >= 0 {
 		return &prs[at], nil
 	}
-	return store.MergeRunPullRequestRow(ctx, tx, issue.Key)
+	return store.MergeRunPullRequestRow(ctx, tx, issue.Key, "")
 }
 
 // mergeForwardNamedPullRequest is the pull request a merge-forward message msg of issue names: the
@@ -1175,9 +1175,9 @@ func agentTask(ctx context.Context, store record.Store, tx pgx.Tx, issue record.
 
 // agentRun is agentTask with the run the task was discovered from, the claim's open run at the
 // issue's generation, else its latest run there, an ended run included (record.Store.RunOfClaim),
-// and whether the claim runs one: that run names the pull request askAgain reads. The merging
-// task a claim that runs none is read on comes with no run, and a plan with no rows names no task
-// and no run.
+// and whether the claim runs one: that run names the pull request askAgain reads. A claim that runs
+// none is read on the plan's one task that merges by itself, with no run, and on no task where
+// several do; a plan with no rows names no task and no run.
 func agentRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, role claim.Role, token claim.Token) (string, record.Run, bool, error) {
 	if stored == nil {
 		return "", record.Run{}, false, nil
@@ -1185,19 +1185,17 @@ func agentRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 	if run, ran, err := claimRun(ctx, store, tx, issue, factClaim(issue, role, token)); err != nil || ran {
 		return run.Ref.Task().String(), run, ran, err
 	}
-	merging, _ := stored.MergingTask()
-	return merging, record.Run{}, false, nil
+	if merging := stored.MergingTasks(); len(merging) == 1 {
+		return merging[0], record.Run{}, false, nil
+	}
+	return "", record.Run{}, false, nil
 }
 
 // logTaskLeftPlan writes one Warn line through log, once the fact commits, of a reader of the
 // merge forward owed to or holding role's claim, token, that did nothing (did): the run that claim
-// runs, open or ended (agentRun), names task, which the plan of issue's run no longer holds, since
-// a later version removed it after the claim ran it (record.Store.DeleteTasks). That version also
-// closed the task's pull request and deleted its row (closeRemovedPullRequests), so nobody owes its
-// merge forward, and the reader asks, holds and tells nothing. It does not fail the fact: the boot
-// applies again each claim's ready and failure no daemon applied (the daemon's replayTerminal), so
-// a fact that failed for good would stop the daemon at every start. The line names the claim as
-// the fact's run names it (factClaim): a fact built without its claim names the role's own.
+// runs, open or ended (agentRun), names a task the plan no longer holds. A stored run may outlive
+// a version that removed its task under an older release. There is no task to ask for a merge
+// forward. A refusal here would stop the daemon each time its boot replays that stored fact.
 func logTaskLeftPlan(ctx context.Context, log *slog.Logger, issue record.Issue, role claim.Role, token claim.Token, task, did string) {
 	named := factClaim(issue, role, token)
 	pg.OnCommit(ctx, func() {

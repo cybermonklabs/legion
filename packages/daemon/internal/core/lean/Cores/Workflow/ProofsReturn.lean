@@ -69,6 +69,16 @@ theorem firstIndex_spec (id : String) : ∀ (ids : List String), id ∈ ids →
       obtain ⟨k, hk, hg⟩ := firstIndex_spec id xs hm
       exact ⟨k + 1, by simp [firstIndex, hx, hk], by simpa using hg⟩
 
+theorem firstIndex_mem {id : String} : ∀ {ids : List String} {k : Nat},
+    firstIndex id ids = some k → id ∈ ids
+  | [], _, h => by simp [firstIndex] at h
+  | x :: xs, _, h => by
+    by_cases he : x = id
+    · simp [he]
+    · cases hx : firstIndex id xs with
+      | none => simp [firstIndex, he, hx] at h
+      | some k => exact List.mem_cons_of_mem _ (firstIndex_mem hx)
+
 theorem taskIndex_found {tasks : List Task} {id : String} (h : id ∈ tasks.map (·.id)) :
     (taskIndex tasks id).2 = true ∧ (taskIndex tasks id).1 < tasks.length ∧
       (tasks.getD (taskIndex tasks id).1 default).id = id := by
@@ -169,6 +179,39 @@ theorem implementationInputs_mem (tasks : List Task) (t : Task) :
       exact List.mem_map_of_mem hu
   · exact hacc
 
+theorem taskOf_found_of_ids {a b : List Task} (h : a.map (·.id) = b.map (·.id)) (id : String) :
+    (taskOf a id).2 = (taskOf b id).2 := by
+  unfold taskOf
+  rw [taskIndex_of_ids id h]
+  cases taskIndex b id with
+  | mk i ok => cases ok <;> rfl
+
+theorem integrationAttestationTargets_congr {a b : List Task} {t u : Task}
+    (hids : a.map (·.id) = b.map (·.id)) (hn : t.needs = u.needs)
+    (ht : t.attestationTargets = u.attestationTargets)
+    (hi : ∀ id, implements (taskOf a id).1 = implements (taskOf b id).1) :
+    integrationAttestationTargets a t = integrationAttestationTargets b u := by
+  cases he : u.attestationTargets with
+  | none => simp only [integrationAttestationTargets, ht.trans he, he]
+  | some explicit =>
+    simp only [integrationAttestationTargets, ht.trans he, he, hn]
+    apply List.filter_congr
+    intro id _
+    rw [taskOf_found_of_ids hids id, hi id]
+
+theorem integrationAttestationTargets_mem {tasks : List Task} {t : Task} {id : String}
+    (h : id ∈ integrationAttestationTargets tasks t) : id ∈ tasks.map (·.id) := by
+  cases ht : t.attestationTargets with
+  | none => simp [integrationAttestationTargets, ht] at h
+  | some explicit =>
+    simp only [integrationAttestationTargets, ht, List.mem_filter, Bool.and_eq_true] at h
+    have hok := h.2.2.1
+    unfold taskOf at hok
+    rw [taskIndex_eq] at hok
+    cases hi : firstIndex id (tasks.map (·.id)) with
+    | none => simp [hi] at hok
+    | some k => exact firstIndex_mem hi
+
 theorem failedInputs_mem (s : State) (t : Task) (place entry : Int64) :
     ∀ x ∈ failedInputs s t place entry, x ∈ attestedInputs s t place := by
   unfold failedInputs
@@ -193,8 +236,7 @@ theorem failedInputs_found {s : State} {t : Task} {place entry : Int64} (himp : 
   simp only [himp, Bool.false_eq_true, ↓reduceIte] at ha
   repeat' split at ha
   all_goals first
-    | exact implementationInputs_mem s.tasks t x (List.mem_filter.mp ha).1
-    | exact implementationInputs_mem s.tasks t x ha
+    | exact integrationAttestationTargets_mem (List.mem_filter.mp ha).1
     | exact absurd ha (by simp)
 
 /-! ## What `enter` writes -/
@@ -896,14 +938,45 @@ theorem returnInput_moved (st : Stepping) (id : String) (why : FailedInput) :
 /-- The task `returnLacking`'s pass over `t` reads in the stepping `p`: the one of `t`'s id. -/
 abbrev lackingTask (p : Stepping) (t : Task) : Task := p.s.tasks.getD (taskIndex p.s.tasks t.id).1 default
 
+/-- The read of whether only merges of main lead from `head` to the head the task's own pull request holds
+(`readForward`): nothing where the step asked it already, else one effect of its kind. -/
+theorem readForward_eq (st : Stepping) (t : Task) (head : String) :
+    readForward st t head = st ∨ ∃ f : Effect, readForward st t head = (emit st f).2 ∧ f.kind = EffectReadForward := by
+  unfold readForward
+  dsimp only
+  split
+  · exact Or.inl rfl
+  · exact Or.inr ⟨_, rfl, rfl⟩
+
+/-- A property every emit keeps, `readForward` keeps. -/
+theorem readForward_of {P : Stepping → Prop} {st : Stepping} (h : P st)
+    (he : ∀ f : Effect, f.kind = EffectReadForward → P (emit st f).2) (t : Task) (head : String) :
+    P (readForward st t head) := by
+  rcases readForward_eq st t head with e | ⟨f, e, hk⟩
+  · rw [e]; exact h
+  · rw [e]; exact he f hk
+
+/-- `readForward` writes no task. -/
+theorem readForward_tasks (st : Stepping) (t : Task) (head : String) :
+    (readForward st t head).s.tasks = st.s.tasks :=
+  readForward_of (P := fun x => x.s.tasks = st.s.tasks) rfl (fun _ _ => rfl) t head
+
+/-- `readForward` writes no row. -/
+theorem readForward_rows (st : Stepping) (t : Task) (head : String) :
+    (readForward st t head).s.rows = st.s.rows :=
+  readForward_of (P := fun x => x.s.rows = st.s.rows) rfl (fun _ _ => rfl) t head
+
 /-- One pass of `returnLacking`'s loop: the task `t` returned by `returnMoved` where the pass returns it and it has an
-implementing place, or, where a task of `s0` verifies, held waiting for that verifying (`waitVerifying`); else rejoined
-by `rejoinAttester` where the pass rejoins it (LEGION's decision of 2026-12-17 08:05Z). -/
+implementing place, or held by `waitVerifying` when a task of `s0` verifies; else rejoined by `rejoinAttester` where
+its line is nonempty, which also holds the task while another verifies; else, where its pass waits for the read of
+whether only merges of main lead from its head to its pull request's head (`forwardWaits`), that read is asked
+(`readForward`). An empty line cannot be rejoined, so it may ask the read. -/
 def lackingStep (s0 : State) (t : Task) (p : Stepping) : Stepping :=
   if (returnsLacking s0 t && lastImplementation (lackingTask p t) != 0) = true then
     if aTaskVerifies s0.tasks = true then waitVerifying p (taskIndex p.s.tasks t.id).1
     else returnMoved p t.id (lackingWhy s0 t (lackingTask p t))
-  else if rejoinsUnread s0 t = true then rejoinAttester p (taskIndex p.s.tasks t.id).1
+  else if (rejoinsUnread s0 t && !(lackingTask p t).line.isEmpty) = true then rejoinAttester p (taskIndex p.s.tasks t.id).1
+  else if (forwardWaits s0 t).2 = true then readForward p t (forwardWaits s0 t).1
   else p
 
 theorem returnLacking_eq (st : Stepping) :
@@ -919,7 +992,9 @@ theorem returnLacking_eq (st : Stepping) :
     · split
       · rfl
       · rw [← returnInput_moved]
-    · split <;> rfl
+    · split
+      · rfl
+      · split <;> rfl
 
 /-- The return of the failed inputs, where some input failed and no task verifies, is their returns in turn after the
 tells of the inputs not on main (`toldFor`). While a task verifies the inputs are held instead

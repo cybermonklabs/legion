@@ -37,7 +37,7 @@ func mergeOwnPullRequest(rig *waitRig) {
 // generation, as the completion route applies it (intake.RetroReport).
 func reportRetro(rig *waitRig, retroClaim claim.Token, generation uint64) intake.Result {
 	return rig.fact(intake.RetroReport{Issue: waitRoot, Claim: retroClaim, Generation: generation,
-		PlanRating: record.PlanRating{Rating: 4, Reason: "The plan named each input."}})
+		PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan named each input."}})
 }
 
 // walkedMergeBesideTasks walks the root's one task m, `implementer reviewer`, the task of version 1
@@ -89,7 +89,7 @@ func walkedMergeBesideTasks(t *testing.T, others []planTask, mNeeds []string, pr
 		}
 		for _, task := range others {
 			rows = append(rows, record.PlanTask{Issue: key, Generation: gen, Task: task.id, PlanVersion: version.Version, BlockText: "Do " + task.id + ".",
-				Needs: task.needs, State: task.state, Place: task.place})
+				Needs: task.needs, Attests: task.attestsList(), State: task.state, Place: task.place})
 			for i, word := range task.steps {
 				role, agentKey, together := stepWord(word)
 				steps = append(steps, record.PlanStep{Issue: key, Generation: gen, Task: task.id, Position: i + 1, Role: role, AgentKey: agentKey,

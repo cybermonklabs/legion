@@ -26,11 +26,8 @@ import (
 // the workflow stores as the issue's newest read and judges the close on. It never runs inside a
 // fact's transaction, as the merge-queue read does not.
 //
-// Where the issue's merge snapshot names its pull request and is not complete
-// (record.Merge.Complete), it first reads that pull request from GitHub and applies the answer
-// (completeSnapshotFromGitHub), which fills the fields the snapshot lacks, and reads the issue
-// again, so the read below is made at the merge's final head and the close judged on it can
-// count it. That step is not part of the read's time.
+// It first completes any incomplete recorded merge from GitHub, including older task merges,
+// then reads the record again. The metadata calls are not part of the checks read's time.
 //
 // The read's time is the moment the row begins its first Dispatch call, so a read in flight across
 // an entry into verifying is not taken as one after it. Its generation comes from the last issue
@@ -38,10 +35,9 @@ import (
 // A waiting row may predate a next change; a generation change after that snapshot never relabels
 // the read. The read is:
 //   - the issue's results (dispatch.Client.IssueResults);
-//   - the results at the recorded merge's final head (IssueResultsAt, the record's Merge.Head),
-//     only where a due before_merge check that carries no ci_repo and names no branch has
-//     subjects and none is at that head in the merge's repository: another pull request supplies
-//     its subjects, but its pass cannot replace the recorded primary proof (needsReadAtHead);
+//   - the results at each actual merge's final head where an unscoped before_merge check's
+//     subjects lack that head (IssueResultsAt, ReadAtMergeHead). One merge's pass does not
+//     replace another merge's proof;
 //   - the issue's children (IssueChildren), which the close reads beside its record;
 //   - the Verification document's newest approved version and its latest version, each version's
 //     blocks as Dispatch reads them from its own text (Approval, ApprovedVersionBefore and
@@ -95,8 +91,23 @@ func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
 		log.Info(ended, "outcome", "unused", "phase", issue.Phase, "status", issue.Status, "change", issue.NextChange, "open_checks", 0)
 		return nil
 	}
-	if err == nil && issue != nil && issue.Merge.Merged() && !issue.Merge.Complete() && r.completeSnapshotFromGitHub(ctx, row, *issue) {
-		issue, err = r.recordedIssue(ctx, row.Issue)
+	var earlier []record.Merge
+	if err == nil && issue != nil && issue.Merge.Merged() {
+		earlier, err = r.recordedEarlierTaskMerges(ctx, *issue)
+		if err == nil {
+			recovered := !issue.Merge.Complete() && r.completeSnapshotFromGitHub(ctx, row, *issue, issue.Merge, false)
+			for _, merge := range earlier {
+				if !merge.Complete() && r.completeSnapshotFromGitHub(ctx, row, *issue, merge, true) {
+					recovered = true
+				}
+			}
+			if recovered {
+				issue, err = r.recordedIssue(ctx, row.Issue)
+				if err == nil && issue != nil {
+					earlier, err = r.recordedEarlierTaskMerges(ctx, *issue)
+				}
+			}
+		}
 	}
 	if err != nil {
 		err = fmt.Errorf("read the record of %s for the read of its checks: %w", row.Issue, err)
@@ -117,7 +128,7 @@ func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
 	}
 	generation := issue.Generation
 	readAt := r.now().UTC()
-	answer, readErr := r.readCloseChecks(ctx, *issue)
+	answer, readErr := r.readCloseChecks(ctx, *issue, earlier)
 	fact := intake.CloseChecksRead{Issue: row.Issue, Generation: generation, ReadAt: readAt}
 	if readErr != nil {
 		fact.Failure = storetext.FarSideError(readErr.Error())
@@ -366,28 +377,35 @@ func (r *outbox) makeFailedReadsDue(ctx context.Context, row record.OutboxRow) {
 	}
 }
 
-// completeSnapshotFromGitHub reads from GitHub the pull request that issue's incomplete merge
-// snapshot names (record.Merge.Complete), in the repository the snapshot names
-// (snapshotPullRequestOnGitHub), and applies the answer as one intake.MergeSnapshotRead fact of the
-// issue at the generation it was read at, with the head branch GitHub answers it from, which fills
-// the fields the snapshot lacks where GitHub answers that pull request merged, as one of the
-// issue's set, into no other issue's branch (workflow's mergeSnapshotRead). It answers whether the
-// fact applied, so the caller reads the issue again.
-// A read or an apply that fails is logged and answers false: the read of the checks goes on, with
-// the reads of the merge the incomplete snapshot leaves unread, and the close's own backoff reads
-// again (workflow's closeReadAgain), which makes this read again too.
-func (r *outbox) completeSnapshotFromGitHub(ctx context.Context, row record.OutboxRow, issue record.Issue) bool {
-	number := issue.Merge.Number
-	pull, repo, err := r.snapshotPullRequestOnGitHub(ctx, issue)
+func (r *outbox) recordedEarlierTaskMerges(ctx context.Context, issue record.Issue) ([]record.Merge, error) {
+	var earlier []record.Merge
+	var renames ghrepo.Renames
+	if r.repositories != nil {
+		renames = r.repositories.renames
+	}
+	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) (err error) {
+		earlier, err = record.EarlierTaskMergesOfRun(ctx, r.records, tx, issue, renames)
+		return err
+	})
+	return earlier, err
+}
+
+// completeSnapshotFromGitHub reads the metadata of a merge already recorded for the run.
+// The fact fills only missing fields; an earlier task merge does not replace the issue's
+// newest snapshot. A failed GitHub read leaves the missing evidence for the next close read.
+func (r *outbox) completeSnapshotFromGitHub(ctx context.Context, row record.OutboxRow, issue record.Issue, merge record.Merge, earlierTask bool) bool {
+	number := merge.Number
+	pull, repo, err := r.snapshotPullRequestOnGitHub(ctx, issue, merge)
 	if err != nil {
 		r.log.Warn("outbox close read could not read the pull request of an incomplete merge snapshot from GitHub; the checks are read without it",
 			"row", row.ID, "issue", row.Issue, "pullRequest", number, "error", err)
 		return false
 	}
-	fact := intake.MergeSnapshotRead{Issue: row.Issue, Generation: issue.Generation, Merged: pull.Merged, Branch: pull.Head.Ref,
+	fact := intake.MergeSnapshotRead{Issue: row.Issue, Generation: issue.Generation, Merged: pull.Merged, Branch: pull.Head.Ref, EarlierTask: earlierTask,
 		Merge: record.Merge{Number: number, Head: pull.Head.SHA, SHA: pull.MergeCommitSHA, Base: pull.Base.Ref, Repo: repo.String(),
 			MergedAt: pull.MergedAt.UTC()}}
-	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("merge-snapshot-read:%s:%d:%d", row.Issue, row.ID, row.Attempts+1), fact, r.handlers...); err != nil {
+	id := fmt.Sprintf("merge-snapshot-read:%s:%d:%d:%s:%d", row.Issue, row.ID, row.Attempts+1, merge.Repo, number)
+	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", id, fact, r.handlers...); err != nil {
 		r.log.Warn("outbox close read could not apply GitHub's answer for the pull request of an incomplete merge snapshot; the checks are read without it",
 			"row", row.ID, "issue", row.Issue, "pullRequest", number, "error", err)
 		return false
@@ -395,27 +413,22 @@ func (r *outbox) completeSnapshotFromGitHub(ctx context.Context, row record.Outb
 	return true
 }
 
-// snapshotPullRequestOnGitHub reads from GitHub the pull request issue's merge snapshot names: in
-// the repository the snapshot names, a linked pull request's of another repository among them, as
-// the implement App GitHub holds that repository under now, as the read of a link reads one
-// (pullRequestOnGitHubIn), and in the issue's own repository where the snapshot names none, a
-// snapshot a release before wrote of the issue's own pull request (pullRequestOnGitHub).
-func (r *outbox) snapshotPullRequestOnGitHub(ctx context.Context, issue record.Issue) (githubPullRequest, ghrepo.Repository, error) {
-	if issue.Merge.Repo == "" {
-		return r.pullRequestOnGitHub(ctx, issue, issue.Merge.Number)
+// snapshotPullRequestOnGitHub reads the named merge in its recorded repository. Old issue
+// snapshots that omit the repository refer to the issue's own pull request.
+func (r *outbox) snapshotPullRequestOnGitHub(ctx context.Context, issue record.Issue, merge record.Merge) (githubPullRequest, ghrepo.Repository, error) {
+	if merge.Repo == "" {
+		return r.pullRequestOnGitHub(ctx, issue, merge.Number)
 	}
-	recorded, err := ghrepo.Parse("the repository of "+issue.Key+"'s merge snapshot", issue.Merge.Repo)
+	recorded, err := ghrepo.Parse("the repository of "+issue.Key+"'s merge snapshot", merge.Repo)
 	if err != nil {
 		return githubPullRequest{}, ghrepo.Repository{}, err
 	}
-	return r.pullRequestOnGitHubIn(ctx, recorded, issue.Merge.Number)
+	return r.pullRequestOnGitHubIn(ctx, recorded, merge.Number)
 }
 
-// readCloseChecks reads Dispatch and directed ancestry for the captured issue snapshot.
-// Its primary-head supplement always uses the recorded merge's head. A read that fails after the
-// results answered answers them beside its error, so the failed read names the Verification
-// document they named.
-func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue) (record.CheckReadAnswer, error) {
+// readCloseChecks reads Dispatch and directed ancestry for the captured run's merges.
+// A failed supplemental read still carries the document the ordinary results named.
+func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue, earlier []record.Merge) (record.CheckReadAnswer, error) {
 	results, err := r.dispatch.IssueResults(ctx, issue.Key)
 	if err != nil {
 		return record.CheckReadAnswer{}, fmt.Errorf("read the results of %s: %w", issue.Key, err)
@@ -425,12 +438,31 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue) (recor
 	if r.repositories != nil {
 		facts.Renames = r.repositories.renames
 	}
-	if needsReadAtHead(results, facts) {
+	if needsReadAtHead(results, facts, issue.Merge) {
 		atHead, err := r.dispatch.IssueResultsAt(ctx, issue.Key, issue.Merge.Head)
 		if err != nil {
 			return record.CheckReadAnswer{Results: results}, fmt.Errorf("read the results of %s at its merge head %s: %w", issue.Key, issue.Merge.Head, err)
 		}
 		answer.AtMergeHead = &atHead
+	}
+	for _, merge := range earlier {
+		head := strings.ToLower(merge.Head)
+		if _, read := answer.AtEarlierMergeHeads[head]; read || !needsReadAtHead(results, facts, merge) {
+			continue
+		}
+		var atHead dispatch.IssueResults
+		if answer.AtMergeHead != nil && strings.EqualFold(merge.Head, issue.Merge.Head) {
+			atHead = *answer.AtMergeHead
+		} else {
+			atHead, err = r.dispatch.IssueResultsAt(ctx, issue.Key, merge.Head)
+			if err != nil {
+				return record.CheckReadAnswer{Results: results}, fmt.Errorf("read the results of %s at its merge head %s: %w", issue.Key, merge.Head, err)
+			}
+		}
+		if answer.AtEarlierMergeHeads == nil {
+			answer.AtEarlierMergeHeads = make(map[string]dispatch.IssueResults)
+		}
+		answer.AtEarlierMergeHeads[head] = atHead
 	}
 	children, err := r.dispatch.IssueChildren(ctx, issue.Key)
 	if err != nil {
@@ -529,9 +561,9 @@ func (r *outbox) readMergeAncestry(ctx context.Context, issue record.Issue, resu
 // needsReadAtHead says whether a check of results has subjects and is one the close judges by its
 // state at the recorded merge's final head (record.CloseFacts.ReadAtMergeHead), so that the state
 // at that head is read with ?at=.
-func needsReadAtHead(results dispatch.IssueResults, facts record.CloseFacts) bool {
+func needsReadAtHead(results dispatch.IssueResults, facts record.CloseFacts, merge record.Merge) bool {
 	for _, check := range results.Checks {
-		if len(check.PassStands.Subjects) > 0 && facts.ReadAtMergeHead(check) {
+		if len(check.PassStands.Subjects) > 0 && facts.ReadAtMergeHead(check, merge) {
 			return true
 		}
 	}

@@ -337,6 +337,16 @@ func TestCloseWaitOfEachCase(t *testing.T) {
 				f.Production = append([]ProductionCheck{*cwProduction(cwGeneration, cwEarlierSHA, "")}, f.Production...)
 			}),
 			want: CloseWait{Production: ProductionOpen}},
+		{name: "the newest merge passes but an earlier actual merge has no production check",
+			facts: with(passing(allPass), func(f *CloseFacts) {
+				f.ProductionMerges = []Merge{{Number: 6, Repo: cwRepo, SHA: cwEarlierSHA}}
+			}),
+			want: CloseWait{Production: ProductionOpening, ProductionMissing: []Merge{{Number: 6, Repo: cwRepo, SHA: cwEarlierSHA}}}},
+		{name: "both actual merges have production passes",
+			facts: with(passing(allPass), func(f *CloseFacts) {
+				f.ProductionMerges = []Merge{{Number: 6, Repo: cwRepo, SHA: cwEarlierSHA}}
+				f.Production = append(f.Production, *cwProduction(cwGeneration, cwEarlierSHA, CheckRecorded))
+			})},
 		{name: "row 9: no production check run and no Verification document",
 			facts: with(passing(CheckReadAnswer{Results: dispatch.IssueResults{Issue: "ACME-1"}}), func(f *CloseFacts) {
 				f.Production, f.ProductionOn = nil, false
@@ -964,36 +974,36 @@ func TestRepositoryApplicabilityUsesRecordedRepositoryMerges(t *testing.T) {
 		t.Fatal("the source's own bound ancestry did not count")
 	}
 	check.When = dispatch.CheckDefaultBranch
-	if _, fresh := facts.checkAtNewestMerge(check, CheckReadAnswer{}); fresh {
+	if _, fresh := facts.checkForClose(check, CheckReadAnswer{}); fresh {
 		t.Fatal("a source base with a different merge counted as the recorded merge")
 	}
 	// A different default branch uses Dispatch's containing-landing rule.
 	check.ComparedWith[1].Branch = "main"
-	if _, fresh := facts.checkAtNewestMerge(check, CheckReadAnswer{}); !fresh {
+	if _, fresh := facts.checkForClose(check, CheckReadAnswer{}); !fresh {
 		t.Fatal("a source default-branch landing was not counted")
 	}
 	before := cwBeforeMerge("source", cwSubject(cwOtherHead, 9, true, dispatch.PassStandsYes, "", "source-pass"))
 	before.CIRepo = check.CIRepo
 	before.PassStands.Subjects[0].Basis.Repo = cwLinkedRepo
-	if got, fresh := facts.checkAtMergeHead(before, nil); !fresh || got.State != CheckStatePass {
+	if got, fresh := facts.checkForClose(before, CheckReadAnswer{}); !fresh || got.State != CheckStatePass {
 		t.Fatalf("source head proof = %+v, %t", got, fresh)
 	}
 	before.PassStands.Subjects[0].Basis.Repo = cwRepo
-	if _, fresh := facts.checkAtMergeHead(before, nil); fresh {
+	if _, fresh := facts.checkForClose(before, CheckReadAnswer{}); fresh {
 		t.Fatal("a wrong-repository same-SHA subject counted at close")
 	}
 	for _, scope := range []string{"acme", "acme/..", "acme/missing"} {
 		before.CIRepo, check.CIRepo = scope, scope
-		if _, fresh := facts.checkAtMergeHead(before, nil); fresh {
+		if _, fresh := facts.checkForClose(before, CheckReadAnswer{}); fresh {
 			t.Errorf("scope %q borrowed a primary head", scope)
 		}
-		if _, fresh := facts.checkAtNewestMerge(check, CheckReadAnswer{}); fresh {
+		if _, fresh := facts.checkForClose(check, CheckReadAnswer{}); fresh {
 			t.Errorf("scope %q borrowed a primary branch", scope)
 		}
 	}
 	check.CIRepo = cwLinkedRepo
 	facts.Merges = nil
-	if _, fresh := facts.checkAtNewestMerge(check, CheckReadAnswer{}); fresh {
+	if _, fresh := facts.checkForClose(check, CheckReadAnswer{}); fresh {
 		t.Fatal("a missing recorded source merge counted")
 	}
 }
@@ -1006,11 +1016,11 @@ func TestRepositoryApplicabilityUsesRecordedRepositoryMerges(t *testing.T) {
 func TestAnIssueWithNoMergeHasNoProductionTerm(t *testing.T) {
 	t.Parallel()
 	facts := CloseFacts{Repo: cwRepo, Generation: cwGeneration, ProductionOn: true}
-	if got := productionTerm(facts); got != "" {
+	if got, _ := productionTerm(facts); got != "" {
 		t.Fatalf("the production term of an issue with no merge = %q, want none", got)
 	}
 	facts.Merge = cwMerge()
-	if got := productionTerm(facts); got != ProductionOpening {
+	if got, _ := productionTerm(facts); got != ProductionOpening {
 		t.Fatalf("control: the production term of a merged issue with no check = %q, want %q", got, ProductionOpening)
 	}
 }

@@ -18,9 +18,9 @@ import (
 // the current generation's pull requests have such a row. The issue's own merge, whose report may
 // name no merged_at, is written so at its report, and the merge of the issue's set that its checks
 // read, a linked pull request's included, at the move of the issue's merge into verifying
-// (workflow's keepMergeOfRun). Of a planned run's task pull requests,
-// callers give only the merge task's merge (StoredPlan.MergingTask); a sibling task's externally
-// merged pull request is no merge of the issue. A clear can delete several merged rows of
+// (workflow's keepMergeOfRun). Of a planned run's task pull requests, callers give only the merge of
+// a task that merges by itself (StoredPlan.MergesTask); a needed task's externally merged pull
+// request is no merge of the issue. A clear can delete several merged rows of
 // an issue at once, each standing until the delete, so it saves the merge of one alone, by a rule
 // that no read order changes (clearPullRequests), and its save is held to one more term
 // (putMergeSnapshot): it replaces a snapshot of another pull request only where the stored

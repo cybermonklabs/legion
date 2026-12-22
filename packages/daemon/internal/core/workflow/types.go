@@ -69,7 +69,6 @@ type State struct {
 	Generation  int64
 	Owner       string
 	Lingers     bool
-	MergerOwed  bool
 	Receipts    []MergerReceipt
 	Attests     bool
 	PartsOnly   bool
@@ -104,6 +103,7 @@ type State struct {
 	OpenRuns        []OpenRun
 	TreeWaits       bool
 	MergeCannotLand bool
+	MergerOwed      []MergerDebt
 
 	// AwaitingPerson says the issue's root waits on a person before its first step
 	// (record.Issue.Awaiting), and OwnState is the issue's own state (record.Issue.OwnState: "",
@@ -233,6 +233,11 @@ type Task struct {
 	// (takeMerge) and the one whose close's holds that move tells (EffectTellCloseHolds).
 	PullRepo   string
 	PullNumber int64
+	// Forward is the loader's answer to whether only merges of main lead from one pull request
+	// head to another. From is empty where no read answered.
+	Forward Forward
+	// AttestationTargets is the task's attests list: nil or empty attests no other task.
+	AttestationTargets []string
 }
 
 type LineStep struct {
@@ -262,8 +267,15 @@ type Run struct {
 	Reviewed  string
 	Phase     Phase
 
-	ReviewType bool
-	BeforeWait bool
+	ReviewType    bool
+	BeforeWait    bool
+	AuxiliaryRead *AuxiliaryRead `json:",omitempty"`
+}
+
+// AuxiliaryRead is the tested head and the exact input heads of an extra attesting run.
+type AuxiliaryRead struct {
+	Head   string
+	Inputs []Input
 }
 
 type Row struct {
@@ -295,12 +307,13 @@ type Applied struct {
 // Owed is a task owed to a claim and not yet delivered: the run it is for, and the effect that owed
 // it, whose id is also the episode of its obligation.
 type Owed struct {
-	Effect core.EffectID
-	Claim  string
-	Task   string
-	Place  int64
-	Role   string
-	Entry  int64
+	Effect    core.EffectID
+	Claim     string
+	Task      string
+	Place     int64
+	Role      string
+	Entry     int64
+	Auxiliary bool `json:",omitempty"`
 }
 
 // AgentOccupant is a running step's two agent identities, and the place on its task's line it runs
@@ -488,7 +501,6 @@ type Report struct {
 	GitHubUnread bool
 	Rating       int64
 	Reason       string
-	MustRate     bool
 	// OwnClaim says Claim is the role's own claim of the issue (claim.NewToken), which the scope of a
 	// report that names no task reads.
 	OwnClaim bool
@@ -639,6 +651,7 @@ type Effect struct {
 	AgentWait AgentWaitIdentity
 
 	Message Message
+	Forward ReadForward
 }
 
 // The results a move ends a run with, and the end of a run no move named.
@@ -668,6 +681,7 @@ type StepRecord struct {
 	Rating     int64
 	Reason     string
 	Generation int64
+	Auxiliary  bool `json:",omitempty"`
 }
 
 type Owe struct {
@@ -698,20 +712,28 @@ type Owe struct {
 	// Fresh says the start this owe makes retries its claim in a fresh session, as a retry asks: a
 	// start held for a busy agent keeps it, its release owes it so, and the sessions core reads it
 	// when it starts the agent.
-	Fresh bool
+	Fresh         bool
+	AuxiliaryRead *AuxiliaryRead `json:",omitempty"`
 }
 
 // Handoff is the report a next task carries: the record's word and version, its author's role and
 // session, the head, the verdict, the summary and the body.
 type Handoff struct {
-	Word    string
-	Version int64
-	Role    string
-	Session string
-	Head    string
-	Verdict string
-	Summary string
-	Body    string
+	Word      string
+	Version   int64
+	Role      string
+	Session   string
+	Head      string
+	Verdict   string
+	Summary   string
+	Body      string
+	Auxiliary *AuxiliaryHandoff `json:",omitempty"`
+}
+
+// AuxiliaryHandoff keeps the report link and phase needed to replay a return without an ordinary phase row.
+type AuxiliaryHandoff struct {
+	Phase  Phase
+	Record string
 }
 
 // Notice kinds.

@@ -272,11 +272,19 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 
 // signOffScope is the workflow core's judgement of the owner's sign-off of task, "" where the call
 // names none, on issue as the record holds it in tx (CoreEvents.JudgeSignOff, read and never
-// written), and where nothing refuses it the scope of the task the sign-off accepts.
+// written), and where nothing refuses it the scope of the task the sign-off accepts. A refusal
+// because that task's join is still pending writes one log line once the transaction commits.
 func (e *Engine) signOffScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, by claim.Token) (TaskScope, *intake.Refusal, error) {
 	refusal, accepted, err := e.coreEvents.JudgeSignOff(ctx, tx, issue.Key, task)
-	if err != nil || refusal != nil {
-		return TaskScope{}, refusal, err
+	if err != nil {
+		return TaskScope{}, nil, err
+	}
+	if refusal != nil {
+		if refusal.Code == "SIGNOFF_JOIN_WAITING" {
+			e.logOnCommit(ctx, "workflow: refused a sign-off of a task that waits for the join of its needs",
+				"issue", issue.Key, "tree", issue.Tree, "task", accepted, "code", refusal.Code)
+		}
+		return TaskScope{}, refusal, nil
 	}
 	s, err := e.scopeOf(ctx, tx, issue, accepted)
 	if err != nil {
@@ -294,22 +302,19 @@ func (e *Engine) signOffScope(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return s, nil, nil
 }
 
-// acceptedReport is the report the owner's acceptance on w, the walk of issue's run, accepts at
-// the acceptance place its task stands at, the place the workflow core signs off (its signedOffRow
-// and acceptedReport read the task's own place): the phases row of the step before that place
-// (acceptedRoleOn), or, where the acceptance is the task's first step, a row of no role stamped
-// with the issue alone, so the next step is told no report. A task that stands at no acceptance is
-// an error: the caller's task stands at accepting, so such a walk is a broken record.
-func (e *Engine) acceptedReport(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.PhaseRow, error) {
+// acceptedReport reads the report before this task's current acceptance. The boolean distinguishes
+// an acceptance at the first step from one whose prior step has not written a report.
+func (e *Engine) acceptedReport(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.PhaseRow, bool, error) {
 	place, ok := w.placeIn(phase.Accepting)
 	if !ok {
-		return record.PhaseRow{}, fmt.Errorf("accept %s: task %s of its line %v stands at no acceptance", issue.Key, w.Task, w.Line)
+		return record.PhaseRow{}, false, fmt.Errorf("accept %s: task %s of its line %v has no acceptance", issue.Key, w.Task, w.Line)
 	}
 	accepted, ok := acceptedRoleOn(w, place)
 	if !ok {
-		return record.PhaseRow{Issue: issue.Key}, nil
+		return record.PhaseRow{Issue: issue.Key}, false, nil
 	}
-	return e.phaseRowOn(ctx, tx, issue, w, accepted)
+	report, err := e.phaseRowOn(ctx, tx, issue, w, accepted)
+	return report, true, err
 }
 
 // acceptedRoleOn is the role of the step the owner's acceptance at place, its place on w, accepts:

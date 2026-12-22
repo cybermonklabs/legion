@@ -28,10 +28,11 @@ import (
 // One case is different, so that a plan of one task goes on on the issue's branch: where the plan
 // holds this task alone and the generation gave each name it gave to the one task of a plan of one
 // (plan_branches.one_task), the names the generation gave are not counted, and the task takes the
-// issue's branch again. That is the one task a later version of a plan of one task gives in place
-// of its stopped task, which goes on on the issue's branch and its pull request, as the task before
-// it did. Once the generation gave a name to a task of a plan of several, no name is given twice in
-// it, whatever its plan holds later.
+// issue's branch again. It serves a task that started on the issue's branch before tasks held
+// branches on their rows, and the one task of a plan of one whose task before it left the plan
+// under a release before this one: this release refuses a version that removes a task holding a
+// branch (workflow's compareVersion). Once the generation gave a name to a task of a plan of
+// several, no name is given twice in it, whatever its plan holds later.
 //
 // Every generation from the issue's newest next change on (issues.newest_next_change, the
 // generation that change opened, which the end of the change and a re-admission keep) also counts
@@ -131,21 +132,6 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	}
 	noteRecordWrite(ctx)
 	return branch, nil
-}
-
-// GaveBranchesToOneTask says whether each branch name the generation of issue gave went to the task
-// a plan of one held alone (plan_branches.one_task), true where it gave none: the rule by which
-// AssignTaskBranch counts no name the generation gave, and gives the issue's own branch again, to
-// the task a plan holds alone. A version that replaces the one task of a plan of one reads it
-// before the task it gives starts (the workflow's closeRemovedPullRequests), to know that task
-// goes on on the issue's branch and its pull request.
-func (s *Postgres) GaveBranchesToOneTask(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error) {
-	var alone bool
-	if err := tx.QueryRow(ctx, `select not exists (select 1 from plan_branches where issue = $1 and generation = $2 and not one_task)`,
-		issue, int64(generation)).Scan(&alone); err != nil {
-		return false, fmt.Errorf("read whether each branch %s gave at generation %d went to the one task of a plan of one: %w", issue, generation, err)
-	}
-	return alone, nil
 }
 
 // SetJoinResult writes what the end of a join of task of the plan of issue at generation found, in
@@ -306,11 +292,12 @@ func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string,
 	describe := fmt.Sprintf("keep the start of the step of task %s of %s at generation %d for after its wait", task, issue, generation)
 	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait_from = $4, start_report = $5, start_reason = $6, start_task = $7, start_moved_back = $8,
 		start_readmission = $9, start_pull_known = $10, start_pull_repo = $11, start_pull_number = $12, start_first = $13, agent_wait_effect = $18,
-		start_fresh = $19
+		start_fresh = $19, start_after_sign_off = $20
 		where issue = $1 and generation = $2 and task = $3 and state = $14 and step_wait in ($15, $16, $17)`,
 		issue, int64(generation), task, string(start.StepWaitFrom), start.StartReport, start.StartReason, start.StartTask, start.StartMovedBack,
 		readmissionColumn(start.Readmission), start.StartPull.Known, start.StartPull.Repo, start.StartPull.Number, start.StartFirst,
-		string(TaskRunning), string(StepWaitJoin), string(StepWaitAgent), string(StepWaitAttestation), start.AgentWaitEffect, start.StartFresh)
+		string(TaskRunning), string(StepWaitJoin), string(StepWaitAgent), string(StepWaitAttestation), start.AgentWaitEffect, start.StartFresh,
+		start.AfterSignOff)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
@@ -319,6 +306,30 @@ func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string,
 	}
 	noteRecordWrite(ctx)
 	return nil
+}
+
+// SetMergerOwed writes entry as the entry of the merger's run whose completion the taken merge of
+// task of the plan of issue at generation owes (PlanTask.MergerOwedEntry, 0 for none), and answers
+// whether any task of that generation still owes one, which the caller keeps as
+// Issue.MergerCompletionOwed. A run with no plan rows holds no task row: nothing is written, and the
+// answer is entry's alone, its one task's.
+func (s *Postgres) SetMergerOwed(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, entry int64) (bool, error) {
+	describe := fmt.Sprintf("write the merger's completion task %s of %s at generation %d owes", task, issue, generation)
+	if entry < 0 {
+		return false, fmt.Errorf("%s: entry %d names no run", describe, entry)
+	}
+	if _, err := tx.Exec(ctx, `update plan_tasks set merger_owed_entry = $4 where issue = $1 and generation = $2 and task = $3`,
+		issue, int64(generation), task, entry); err != nil {
+		return false, fmt.Errorf("%s: %w", describe, err)
+	}
+	var owed bool
+	if err := tx.QueryRow(ctx, `select $4::bigint > 0 or exists (select 1 from plan_tasks
+		where issue = $1 and generation = $2 and task <> $3 and merger_owed_entry > 0)`,
+		issue, int64(generation), task, entry).Scan(&owed); err != nil {
+		return false, fmt.Errorf("%s: %w", describe, err)
+	}
+	noteRecordWrite(ctx)
+	return owed, nil
 }
 
 // KeepStartAtNoAct writes reason and r as what the next start of task of the plan of issue at

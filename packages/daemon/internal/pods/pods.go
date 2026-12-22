@@ -5,6 +5,7 @@
 package pods
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -101,6 +102,7 @@ type IdleClaim struct {
 	WorkTask       string
 	WorkRole       claim.Role
 	WorkPhase      phase.Phase
+	WorkAuxiliary  bool
 	State          supervise.ClaimState
 	PluginContract int
 	// HasProcess is whether the claim's row still records a locator, the process its role was
@@ -240,31 +242,26 @@ type IdleRoot struct {
 }
 
 // PodWaitingStart is one start that waits for the issue's pod (StartWaitsForPodSQL), as the idle
-// view reads it: Role is the role of its step, Slot the slot its claim runs in (claim.Token.Slot),
-// the role's own where its row names no claim, and Branch the task branch it runs on, "" for the
-// issue's own. Two agents of one role (`implementer-2`, `implementer-3`) are two starts, and so are
-// two starts of one role on two task branches.
+// view reads it: Role is the role of its step, and Slot the slot its claim runs in
+// (claim.Token.Slot), the role's own where its row names no claim. Two agents of one role
+// (`implementer-2`, `implementer-3`) are two starts.
 type PodWaitingStart struct {
-	Role   claim.Role
-	Slot   claim.Agent
-	Branch string
+	Role claim.Role
+	Slot claim.Agent
 }
 
 // StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
 // because the issue's pod was built before the deployment defined its role (the outbox's
-// roleWaitsForItsPod), or because it is a start on a task's own branch and a daemon whose shim
-// cannot adopt that branch made the pod (taskBranchWaitsForItsPod), and operators read it there.
-// Every daemon reader of the wait tests the row's awaits_pod_since column (StartWaitsForPodSQL),
-// never this text.
+// roleWaitsForItsPod), and operators read it there. Every daemon reader of the wait tests the
+// row's awaits_pod_since column (StartWaitsForPodSQL), never this text.
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 
 // StartWaitsForPodSQL is the predicate of a start that waits for the issue's pod, built before the
-// deployment defined its role or, for a start on a task's own branch, by a daemon whose shim cannot
-// adopt that branch (StartWaitsForPodPrefix), over row, an SQL name of the outbox row: a supervise
-// start whose awaits_pod_since is set. record.Store.RetryOutbox sets that column when a try of
-// the row ends in a wait for the pod (runtime.ErrAwaitsPodUpdate) and clears it at every other
-// end of a try, and every write that resets the row's attempt clears it too, so the column alone
-// says the row waits so, from when.
+// deployment defined its role (StartWaitsForPodPrefix), over row, an SQL name of the outbox row: a
+// supervise start whose awaits_pod_since is set. record.Store.RetryOutbox sets that column when a
+// try of the row ends in a wait for the pod (runtime.ErrAwaitsPodUpdate) and clears it at every
+// other end of a try, and every write that resets the row's attempt clears it too, so the column
+// alone says the row waits so, from when.
 //
 // It is the one statement of that rule, and every reader of it embeds this text: the store's idle
 // view, for its Waiting and its WaitingStarts, and the release's boundary and teardown
@@ -476,6 +473,21 @@ func stepsColumn(key, generation, which, order string) string {
 			from task_steps t ` + AgentRoleJoinSQL("t") + `), '[]') end`)
 }
 
+type productionCheckRoleKey struct{}
+
+// WithProductionCheckRole tells the slot inventory which checker role the project enables.
+func WithProductionCheckRole(ctx context.Context, role claim.Role) context.Context {
+	if role == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, productionCheckRoleKey{}, role)
+}
+
+func ProductionCheckRole(ctx context.Context) claim.Role {
+	role, _ := ctx.Value(productionCheckRoleKey{}).(claim.Role)
+	return role
+}
+
 // ClaimNameReserved says whether name is another built-in role's canonical claim identity.
 // The exact name matters, not its prefix or the spelling of a numbered agent.
 func ClaimNameReserved(name claim.Agent, role claim.Role) bool {
@@ -597,18 +609,17 @@ type IdleView struct {
 	// row names, else its role's own (record.ClaimOrOwn), as the daemon's executor delivers it.
 	// Such a claim comes back only by a start or a resume, the operator's or the controller's,
 	// which brings a pod of its own (store's idleWaitingRow). A start that waits for the pod, built
-	// before its role or unable to adopt its task's branch (StartWaitsForPodSQL), is no such delivery
-	// either: the pod cannot run it, so it is counted in WaitingStarts instead. The rule reads only
-	// whether there is one, so the store reads only that.
+	// before its role (StartWaitsForPodSQL), is no such delivery either: the pod cannot run it, so
+	// it is counted in WaitingStarts instead. The rule reads only whether there is one, so the store
+	// reads only that.
 	Waiting bool
-	// WaitingStarts are the starts that wait for the issue's pod, each role, slot and task branch
-	// once, in the order their rows were queued (PodWaitingStart): built before the deployment
-	// defined their role or without their claim's slot, or, for a start on a task's own branch, by a
-	// daemon whose shim cannot adopt that branch (an outbox start row StartWaitsForPodSQL holds).
-	// Only the pod's update round or its release lets them start. The release of a pod no claim owns
-	// reads them for its notice of a held wait, which names what the pod lacks of each start, its
-	// role, its slot or its task branch, as the runtime reads the pod, and names no one cause of a
-	// start the runtime reads no lack of (internal/daemon's unownedPodWaiters).
+	// WaitingStarts are the starts that wait for the issue's pod, each role and slot once, in the
+	// order their rows were queued (PodWaitingStart): built before the deployment defined their role
+	// or without their claim's slot (an outbox start row StartWaitsForPodSQL holds). Only the pod's
+	// update round or its release lets them start. The release of a pod no claim owns reads them for
+	// its notice of a held wait, which names what the pod lacks of each start, its role or its slot,
+	// as the runtime reads the pod, and names no one cause of a start the runtime reads no lack of
+	// (internal/daemon's unownedPodWaiters).
 	WaitingStarts []PodWaitingStart
 	// HeldFor is the reason of the pod's running hold streak (store's pod_holds), "" for none.
 	HeldFor string

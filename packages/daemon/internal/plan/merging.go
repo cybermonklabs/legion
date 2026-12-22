@@ -4,10 +4,11 @@ import "slices"
 
 // Merging returns tasks that both select a merge and have work for it.
 func Merging(tasks []Task, implements func(Task) bool) []string {
-	return mergingWithWork(tasks, false, implements)
+	return MergingWithWork(tasks, false, implements)
 }
 
-func mergingWithWork(tasks []Task, partsOnly bool, implements func(Task) bool) []string {
+// MergingWithWork excludes implicit merges when the workflow contributes parts to its parent.
+func MergingWithWork(tasks []Task, partsOnly bool, implements func(Task) bool) []string {
 	needed := neededIDs(tasks)
 	parents := parentsWithParts(tasks)
 	var merging []string
@@ -52,6 +53,13 @@ func MergingIn(tasks []Task, partsOnly bool) []string {
 
 func mergesByItself(task Task, needed map[string]bool, partsOnly bool) bool {
 	return task.Merges || !partsOnly && !needed[task.ID]
+}
+
+// MergingOf is Merging of p's tasks, each typed by the steps it will run under d (RolesOf): the
+// tasks of a version that merge by themselves, as intake reads them.
+func MergingOf(p Plan, d Deployment, partsOnly bool) []string {
+	roles := RolesOf(p, d)
+	return MergingWithWork(p.Tasks, partsOnly, func(task Task) bool { return taskImplements(task, roles) })
 }
 
 // TaskMerges classifies one task from its own work and whether another task needs it.

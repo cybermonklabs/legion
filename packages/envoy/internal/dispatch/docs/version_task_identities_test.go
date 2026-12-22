@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"crypto/sha256"
 	"sync/atomic"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // rowsReturned counts the rows each statement on the pool it traces returned. The driver receives
@@ -28,7 +30,9 @@ func (r *rowsReturned) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.Tr
 // A task's identity reads back only through the versions that still hold it. At version 40, a
 // task first written at version 38 reads its first page, versions 32 to 39, rather than all 39
 // earlier versions; a task held since version 2 reads back to version 2 across pages of 8, 16 and
-// the 15 left, every earlier version once.
+// the 15 left, every earlier version once. Version 20 is stored as a delta of version 21, as the
+// versions accessor stores an earlier version (versions.TextOf), and the walk reads its text through
+// that delta: a walk that reads the stored markdown alone stops at it, and dates steady from 21.
 func TestATaskIdentityReadsOnlyTheHistoryItWalks(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -46,7 +50,15 @@ func TestATaskIdentityReadsOnlyTheHistoryItWalks(t *testing.T) {
 			t.Fatalf("seed version %d: %v", number, err)
 		}
 	}
-	_, listed, err := VersionBlocks(steady + "\n" + fresh)
+	sum := sha256.Sum256([]byte(steady))
+	if _, err := database.Pool.Exec(ctx, `
+		with delta_row as (update artifact_versions set markdown = null where artifact_id = $1 and number = 20 returning id)
+		insert into artifact_version_forms (version_id, text_form, delta_base, delta, text_sha256, text_length, schema_version)
+		select id, 2, 21, $2::jsonb, $3, $4, 1 from delta_row`,
+		artifactID, string(versions.Encode(steady, steady)), sum[:], len(steady)); err != nil {
+		t.Fatalf("store version 20 as a delta of version 21: %v", err)
+	}
+	_, listed, err := VersionBlocks(versions.Stored{Text: steady + "\n" + fresh})
 	if err != nil {
 		t.Fatalf("list the blocks of version 40: %v", err)
 	}

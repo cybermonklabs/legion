@@ -134,6 +134,14 @@ func (r *Reader) String() string {
 	return s
 }
 
+func (r *Reader) NonemptyString() string {
+	s := r.String()
+	if s == "" {
+		r.fail("leancodec: expected a nonempty string")
+	}
+	return s
+}
+
 // ReadList reads a count and that many elements with get; a count of 0 reads as nil.
 func ReadList[T any](r *Reader, get func(*Reader) T) []T {
 	n := r.Len()

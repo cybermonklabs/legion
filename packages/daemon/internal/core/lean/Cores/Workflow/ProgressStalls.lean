@@ -322,7 +322,8 @@ def gateInput : Task :=
 def gateMerge : Task :=
   { (default : Task) with
     id := "m", line := [reviewStep, mergeStep], «at» := 1, state := TaskRunning, wait := WaitAttestation,
-    needs := ["t"], joinedHead := "hm", joinedInputs := [{ key := "head:m", head := "hm" }, { key := "t", head := "h1" }],
+    needs := ["t"], attestationTargets := some ["t"], joinedHead := "hm",
+    joinedInputs := [{ key := "head:m", head := "hm" }, { key := "t", head := "h1" }],
     pullHead := "hm" }
 
 /-- `m`'s review completed and approved at its pull request's head `hm`, its evidence attesting `t` at `h0`, older than
@@ -369,7 +370,8 @@ def inputAgain : Task :=
 /-- Task `b`, `a`'s tester, is done, its work not on main; it joined `a` at `h0`. -/
 def doneTester : Task :=
   { (default : Task) with
-    id := "b", line := [testStep], «at» := 1, state := TaskDone, needs := ["a"], passedHead := "hb", joinedHead := "hb",
+    id := "b", line := [testStep], «at» := 1, state := TaskDone, needs := ["a"], attestationTargets := some ["a"],
+    passedHead := "hb", joinedHead := "hb",
     joinedInputs := [{ key := "a", head := "h0" }] }
 
 /-- `b`'s evidence attests `a` at `h0`. -/
@@ -405,11 +407,11 @@ theorem finishedAttester_stalls :
 /-! ## A pull request that moved after the pass (row: Pull request moved after the pass) -/
 
 /-- Task `a` implements, passed at `h1`, joined at `h1`, and the read of its own head `h1` stands; its own pull request
-is open at `h2`; its run stands. -/
+is closed at `h2`; its run stands. -/
 def movedTask : Task :=
   { (default : Task) with
     id := "a", line := [implStep], «at» := 1, state := TaskPassed, passedHead := "h1", joinedHead := "h1",
-    joinedInputs := [{ key := "head:a", head := "h1" }], pullState := PullRequestOpen, pullHead := "h2",
+    joinedInputs := [{ key := "head:a", head := "h1" }], pullState := PullRequestClosed, pullHead := "h2",
     readComparedKnown := true }
 
 def pullMoved : State :=
@@ -419,11 +421,11 @@ def pullMoved : State :=
 /-- **Stall: `PullMovedAfterPass`** (the classification's row "Pull request moved after the pass; review approved
 behind the head"; after-cutover PR: pull moved after its pass and the approval re-entry,
 `infra-6532/pull-moved-after-pass`). Task `a` passed at `h1` and the read of its own head stands, while its own pull
-request is open at `h2` (a push after the pass, which the engine's GitHub write records). The close changes nothing:
-`finishAttested` needs its pull request at its joined head (`passedHeadCurrent`), and #10082's `returnLacking` returns
-only a read that lacks an input or a head no read can serve (`returnsLacking`, `Step.lean:961-964`). Its read stands,
-so none is due, and it waits for no task. With the rule (`ProgressCloseCx.pullMoved_control` on b66fed97) the settle
-returns `a` to its implementation (M1). -/
+request stands closed at `h2`. The close changes nothing: `finishAttested` needs its pull request at its joined head or
+at a head to which only merges of main lead from it (`passedHeadCurrent`, `carriedTo`); the read of whether they do is
+asked, and a pass it finds stale is returned, only of an open pull request (`forwardDue`, `movedFrom`). Its
+read stands, so none is due, and it waits for no task. Of an open pull request the settle asks that read
+(`MergesOfMain.passed_unanswered_asks`). -/
 theorem pullMoved_stalls :
     Stalls pullMoved [] 300 [] [] movedTask ∧ factOf step pullMoved [] 300 [] [] = pullMoved ∧ Kept pullMoved ∧
       Close.PullMovedAfterPass pullMoved := by
@@ -481,13 +483,15 @@ def wDone : Task := { (default : Task) with
 
 /-- `v` tests `w`, does not read `t`, and is done. -/
 def vDone : Task := { (default : Task) with
-  id := "v", line := [testStep], «at» := 1, state := TaskDone, needs := ["w"], passedHead := "hv", joinedHead := "hv",
+  id := "v", line := [testStep], «at» := 1, state := TaskDone, needs := ["w"], attestationTargets := some ["w"],
+  passedHead := "hv", joinedHead := "hv",
   joinedInputs := [{ key := "head:v", head := "hv" }, { key := "w", head := "hw" }] }
 
 /-- `t` tests `w`, implements nothing, does not merge, and passed; the read of its own head stands, having compared
 `w` at `hw` and `v`'s attestation of `w` at `r`, and its join holds no `attestation:w:v:1`. -/
 def tD : Task := { (default : Task) with
-  id := "t", line := [testStep], «at» := 1, state := TaskPassed, needs := ["w"], passedHead := "h", joinedHead := "h",
+  id := "t", line := [testStep], «at» := 1, state := TaskPassed, needs := ["w"], attestationTargets := some ["w"],
+  passedHead := "h", joinedHead := "h",
   joinedInputs := [{ key := "head:t", head := "h" }, { key := "w", head := "hw" }],
   readCompared := [{ key := "attestation:w:v:1", head := "r" }, { key := "w", head := "hw" }],
   readComparedKnown := true }
@@ -527,7 +531,8 @@ theorem attestHeadScope_stalls :
 passed; the read of its own head stands, having compared `v` at `hv`, `w` at `hw` and `v`'s attestation of `w` at
 `r`, and its join holds no `attestation:w:v:1`. -/
 def tM : Task := { (default : Task) with
-  id := "t", line := [testStep, mergeStep], «at» := 2, state := TaskPassed, needs := ["w", "v"], passedHead := "h",
+  id := "t", line := [testStep, mergeStep], «at» := 2, state := TaskPassed, needs := ["w", "v"],
+  attestationTargets := some ["w"], passedHead := "h",
   joinedHead := "h",
   joinedInputs := [{ key := "head:t", head := "h" }, { key := "v", head := "hv" }, { key := "w", head := "hw" }],
   readCompared := [{ key := "attestation:w:v:1", head := "r" }, { key := "v", head := "hv" }, { key := "w", head := "hw" }],
@@ -566,7 +571,8 @@ written. It joined once, on `a` at `h1` (its joined head `h1`): the settle's rej
 attesting place. -/
 def unstoodWait : Task :=
   { (default : Task) with
-    id := "w", line := [testStep], «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["a"],
+    id := "w", line := [testStep], «at» := 1, state := TaskRunning, wait := WaitAttestation,
+    needs := ["a"], attestationTargets := some ["a"],
     joinedHead := "h1", joinedInputs := [{ key := "a", head := "h1" }], joinAttempt := 1 }
 
 def workUnstood : State :=
@@ -706,7 +712,8 @@ def w0 : Task := { (default : Task) with
 
 /-- `u` tests `w`, waits for its attestation, its own pull request merged at `hu`. -/
 def u0 : Task := { (default : Task) with
-  id := "u", line := [testStep], «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["w"],
+  id := "u", line := [testStep], «at» := 1, state := TaskRunning, wait := WaitAttestation,
+  needs := ["w"], attestationTargets := some ["w"],
   passedHead := "hu", joinedHead := "hu", joinedInputs := [{ key := "w", head := "hw" }],
   pullState := PullRequestMerged, pullHead := "hu" }
 

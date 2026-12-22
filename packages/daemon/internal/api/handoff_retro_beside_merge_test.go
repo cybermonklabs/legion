@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -50,7 +51,6 @@ func taskRetroRow(t *testing.T, h *harness, key string, run uint64, task string)
 func newRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 	t.Helper()
 	implementer, run := seedRetroBesideMergeClaim(t, h)
-	seedRetroStepRun(t, h, implementer.issue, run, "a", implementer.token)
 	implementer.worksTaskRetro(t, run, "a")
 	return implementer, run
 }
@@ -103,8 +103,7 @@ func seedRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 // or with the commit a plugin of the release before attaches there (it reads the implementer in
 // verifying as in its retro, as in merging), which is recorded nowhere, and the issue stays in
 // verifying. Each case is an issue of its own. The report of a retro after a close, whose issue is
-// done, is still refused RETRO_COMMIT_UNEXPECTED for a commit, with nothing applied and the retro
-// left open.
+// done, is taken with a commit too, and with no rating (TestARetroReportWithNoRatingIsTaken).
 func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 	const key = "LEGION-208"
 	const handoffID = "00000000-0000-0000-0000-000000000001"
@@ -121,7 +120,7 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 		{name: "held from merging as an earlier release held a failed merger: the rating, the commit and a report, refused",
 			held: true, commit: headSHA, handoff: true},
 		{name: "in verifying after its merge: the rating and no commit", merged: true},
-		{name: "in verifying after its merge: the rating and the commit a plugin of the release before sends", merged: true, commit: strings.Repeat("e", 40)},
+		{name: "in verifying after its merge: the rating and the commit a plugin of the release before sends", merged: true, commit: headSHA},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, engine, facts := newEntryHarness(t)
@@ -160,9 +159,9 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 				return
 			}
 			completion(t, h.complete(req))
-			want := intake.RetroReport{Issue: key, Claim: implementer.token, Generation: run, Task: "a",
-				PlanRating: record.PlanRating{Rating: retroRating, Reason: retroReason}}
-			if got := facts.recorded(); len(got) != 1 || got[0] != want {
+			want := ratedReport(key, implementer.token, run)
+			want.Task = "a"
+			if got := facts.recorded(); !oneRetroReport(got, want) {
 				t.Fatalf("facts = %#v, want the one report %#v", got, want)
 			}
 			if retro := taskRetroRow(t, h, key, run, "a"); retro.EndedAt == nil || retro.Outcome != record.RetroOutcomePassed || retro.EndedBy != record.RetroEndReport {
@@ -195,13 +194,13 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 		// is the run whose task the refusal's log line names (record.RetroTaskOf).
 		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			records := record.NewStore()
-			place := record.StepPlace{Task: "a", Kind: record.PlaceRetro}
-			retroRun, found, err := records.LatestRun(ctx, tx, key, place)
+			retroRun, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, run, "a"), record.TaskPlace{Kind: record.PlaceRetro},
+				record.RunStart{Claim: implementer.token, StartedAt: retroStepStartedAt, Record: func(record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: "a", Kind: record.PlaceRetro, Role: string(claim.RoleImplementer), Agent: string(implementer.token),
+						Generation: run, StartedAt: &retroStepStartedAt}
+				}})
 			if err != nil {
 				return err
-			}
-			if !found || retroRun.Mark != record.RunOpen {
-				return fmt.Errorf("the fixture has no open retro step run")
 			}
 			if _, _, err := records.EndRun(ctx, tx, retroRun.Ref, ""); err != nil {
 				return err
@@ -300,11 +299,11 @@ func TestEachRetroReportFollowsTheClaimsServedTask(t *testing.T) {
 	}
 	worker.worksTaskRetro(t, run, "")
 	refused(t, h.complete(retroReportBy(worker.grant(t))), http.StatusConflict, "RETRO_NOT_OPEN")
-	wantA := intake.RetroReport{Issue: key, Claim: worker.token, Generation: run, Task: "a",
-		PlanRating: record.PlanRating{Rating: retroRating, Reason: retroReason}}
-	wantB := wantA
+	wantA := ratedReport(key, worker.token, run)
+	wantA.Task = "a"
+	wantB := ratedReport(key, worker.token, run)
 	wantB.Task = "b"
-	if got := facts.recorded(); len(got) != 2 || got[0] != wantA || got[1] != wantB {
+	if got := facts.recorded(); len(got) != 2 || !reflect.DeepEqual(got, []intake.Fact{wantA, wantB}) {
 		t.Fatalf("facts = %#v, want the two distinct reports for a and b, in order", got)
 	}
 }

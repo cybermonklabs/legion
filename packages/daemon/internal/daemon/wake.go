@@ -790,17 +790,17 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 		return nil
 	}
 	if issue.Phase == phase.Accepting {
-		return r.armOwnerBackstop(ctx, issue)
+		if err := r.armOwnerBackstop(ctx, issue); err != nil {
+			return err
+		}
 	}
-	if !slices.ContainsFunc(issue.Running, issue.TakesWork) {
-		return nil
-	}
+	ordinary := issue.Phase != phase.Accepting && slices.ContainsFunc(issue.Running, issue.TakesWork)
 	released, err := r.trees.ReleasedClaimsIn(ctx, r.project, issue.Key)
 	if err != nil {
 		return err
 	}
 	for _, c := range released {
-		if err := r.armBackstop(ctx, issue, c); err != nil {
+		if err := r.armBackstop(ctx, issue, c, ordinary); err != nil {
 			return err
 		}
 	}
@@ -808,7 +808,7 @@ func (r *outbox) armBackstops(ctx context.Context, issue record.Issue) error {
 }
 
 // armBackstop arms c's own backstop while c works an open step and owes work.
-func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervise.Claim) error {
+func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervise.Claim, ordinary bool) error {
 	// The released-claim read carries no pending delivery, served entry or update round, which
 	// the run and the entry the claim serves are read from (getsBackstop,
 	// supervise.Claim.ServingAt), so the claim is read whole in the transaction that reads its
@@ -825,6 +825,9 @@ func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervis
 		return err
 	}); err != nil {
 		return fmt.Errorf("read whether %s's %s gets a backstop before arming one: %w", issue.Key, c.Role, err)
+	}
+	if !ordinary && !facts.WorkAuxiliary {
+		return nil
 	}
 	switch verdict {
 	case backstopNotStepsWorker:
@@ -955,9 +958,8 @@ func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, issue re
 // that run, its kind and role name a phase, and its step still stands at that phase
 // (record.Store.StepStands). works is false for a claim that works no such step: one whose step
 // has ended, one whose run is of an earlier run of the issue, and one that ran no step of it. It is
-// the one statement of that rule for the two readers that ask whether a claim works its issue now:
-// a released or pause-stopped claim's backstop (getsBackstop) and the background hold of another
-// claim's adoption of the issue's working copy (workflowRuntime.worksCurrentRun).
+// the statement of that rule for a released or pause-stopped claim's backstop (getsBackstop), which
+// asks whether a claim works its issue now.
 func openStepRun(ctx context.Context, records record.Store, tx pgx.Tx, issue string, generation uint64,
 	token claim.Token) (run record.Run, at phase.Phase, works bool, err error) {
 	run, found, err := records.RunOfClaim(ctx, tx, issue, generation, token)

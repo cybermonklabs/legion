@@ -202,8 +202,9 @@ func (e Events) SignOff(ctx context.Context, tx pgx.Tx, issue, key, task string)
 // JudgeSignOff is the core's judgement of the owner's sign-off of task of issue, "" where the call
 // names none, on the state the record holds in tx, loaded as the sign_off event's apply loads it,
 // its kept effects among it (corerun.Runner.StateIn), and never written
-// (workflow.SignOffJudgement, the judgement the sign_off event applies): its refusal, or else the
-// task it accepts.
+// (workflow.SignOffJudgement, the judgement the sign_off event applies): its refusal, nil where
+// none refuses it, and the task it judged: the task it accepts, or the task whose wait for the join
+// of its needs refuses it.
 func (e Events) JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string) (*intake.Refusal, string, error) {
 	state, err := e.runner.StateIn(ctx, tx, issue, Event(issue, workflow.NewSignOff(TimeOf(e.core.flow.Now()), task)))
 	if err != nil {
@@ -212,12 +213,23 @@ func (e Events) JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string)
 	if len(state.Issues) != 1 {
 		return nil, "", fmt.Errorf("judge the sign-off of %s: the load holds %d issues, want 1", issue, len(state.Issues))
 	}
-	s := state.Issues[0]
-	refusal, accepted := workflow.SignOffJudgement(s, task)
+	refusal, judged := workflow.SignOffJudgement(state.Issues[0], task)
 	if refusal != nil {
-		return refusalOf(*refusal), "", nil
+		return refusalOf(*refusal), judged, nil
 	}
-	return nil, accepted, nil
+	return nil, judged, nil
+}
+
+func (e Events) MergeGateJudgement(ctx context.Context, tx pgx.Tx, issue, task string) (ready, read bool, err error) {
+	state, err := e.runner.StateIn(ctx, tx, issue, Event(issue, workflow.NewSettle(TimeOf(e.core.flow.Now()))))
+	if err != nil {
+		return false, false, fmt.Errorf("judge the merge gate of %s task %s: %w", issue, task, err)
+	}
+	if len(state.Issues) != 1 {
+		return false, false, fmt.Errorf("judge the merge gate of %s task %s: load holds %d issues, want 1", issue, task, len(state.Issues))
+	}
+	ready, read = workflow.MergeGateJudgement(state.Issues[0], task)
+	return ready, read, nil
 }
 
 // refusalOf is the core's refusal r as the fact answers it.

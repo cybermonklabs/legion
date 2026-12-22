@@ -38,7 +38,7 @@ func tasksAndBranchesOf(prs []PullRequest) []string {
 func pullRequestForTest(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string) (*PullRequest, error) {
 	t.Helper()
 	if task == "" {
-		return NewStore().MergePullRequest(context.Background(), tx, issue)
+		return NewStore().MergePullRequest(context.Background(), tx, issue, "")
 	}
 	return NewStore().PullRequestOfTask(context.Background(), tx, taskOf(t, tx, issue, generation, task).ID)
 }
@@ -91,7 +91,7 @@ func TestTwoTasksOfOneIssueKeepTwoPullRequests(t *testing.T) {
 			t.Fatalf("the pull request of removed task c, which has none = %+v, %v, want none", got, err)
 		}
 		for _, want := range []PullRequest{b, alone} {
-			got, err := records.MergePullRequest(ctx, tx, want.Issue)
+			got, err := records.MergePullRequest(ctx, tx, want.Issue, "")
 			must(t, err)
 			if got == nil || got.Number != want.Number {
 				t.Fatalf("the merge pull request of %s = %+v, want #%d, the row of task %q", want.Issue, got, want.Number, want.Task)
@@ -241,7 +241,7 @@ func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
 	merge := func(what string, want *PullRequest) {
 		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) {
-			got, err := records.MergePullRequest(ctx, tx, planIssue)
+			got, err := records.MergePullRequest(ctx, tx, planIssue, "")
 			must(t, err)
 			if (got == nil) != (want == nil) || got != nil && got.Number != want.Number {
 				t.Fatalf("%s: the merge pull request = %+v, want %+v", what, got, want)
@@ -620,7 +620,7 @@ func TestALaterPullRequestOnATasksBranchKeepsTheMergeOfTheRowBesideIt(t *testing
 			t.Fatalf("the pull requests of %s = %+v, want a's #%d as it was, then b's merged #%d as it was and b's #%d beside it",
 				planIssue, every, a.Number, b.Number, later.Number)
 		}
-		merge, err := records.MergePullRequest(ctx, tx, planIssue)
+		merge, err := records.MergePullRequest(ctx, tx, planIssue, "")
 		must(t, err)
 		if merge == nil || merge.Number != b.Number || merge.State != PullRequestMerged {
 			t.Fatalf("the merge pull request of %s = %+v, want b's merged #%d", planIssue, merge, b.Number)

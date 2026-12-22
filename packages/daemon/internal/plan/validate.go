@@ -119,14 +119,14 @@ const recordForm = "is not of the form [a-z][a-z0-9-]* with at most 32 character
 // reasons bounds each kind apart, so no kind of cause pushes another out of the answer.
 type cause int
 
-// The kinds, in the order the checks find them. Some give one reason in a plan at most (its tasks
-// that no task needs, its tasks that merge, no task block); the others give one for each item.
+// The kinds, in the order the checks find them. Some give one reason in a plan at most (no task
+// block); the others give one for each item.
 const (
-	manySinks cause = iota
-	manyMerges
+	taskOwner cause = iota
+	taskPartOf
+	taskIssue
 	acceptanceNoKey
 	stepKey
-	noImplementer
 	readsBeforeImplementer
 	joinOff
 	joinRole
@@ -159,11 +159,11 @@ const (
 
 // causeWords is each kind as the reason that counts the rest of it names it.
 var causeWords = [causes]string{
-	manySinks:              "plans of more than one task that no task needs",
-	manyMerges:             "plans in which more than one task merges",
+	taskOwner:              "tasks that name owner",
+	taskPartOf:             "tasks that are a part of another task",
+	taskIssue:              "tasks that bind another issue's workflow",
 	acceptanceNoKey:        "steps that name acceptance with no key",
 	stepKey:                "steps that name a key this release does not take",
-	noImplementer:          "tasks with no step implementer that have a step of the type implementation",
 	readsBeforeImplementer: "testing or review steps before the last implementation step",
 	joinOff:                "joins of steps",
 	joinRole:               "joins of a step of a role but the tester and the reviewer",
@@ -915,7 +915,8 @@ func cycleFrom(needs [][]int, component, parent []int, task int) (path []int) {
 // Several tasks and their needs are supported: independent tasks run concurrently, and dependent
 // tasks start after their inputs pass their own steps, before attestation. A dependent task with
 // no implementation-type step may omit the implementer: Legion opens its pull request and its
-// owner does its retro. The one sink's work merges as the issue's.
+// owner does its retro. Each task that merges by itself (Merging) merges as its own pull request,
+// however many such tasks the plan holds.
 //
 // Other keys name the agents of their steps (AgentOf). Unjoined steps may otherwise appear in any
 // order. A task with no steps uses the project's defaults, which pass these same checks.
@@ -926,17 +927,7 @@ func Supported(p Plan, d Deployment) []Refusal {
 
 func supportedIn(p Plan, d Deployment, partsOnly bool) []Refusal {
 	var found reasons
-	if sinks := Sinks(p.Tasks); len(sinks) > 1 {
-		found.yet(manySinks, "", func() string {
-			return fmt.Sprintf("the plan has %d tasks that no task needs (%s), and this release allows only one such task.", len(sinks), listed(sinks))
-		})
-	}
 	roles := RolesOf(p, d)
-	if merging := mergingWithWork(p.Tasks, partsOnly, func(task Task) bool { return taskImplements(task, roles) }); len(merging) > 1 {
-		found.yet(manyMerges, "", func() string {
-			return fmt.Sprintf("the plan has %d tasks that merge (%s), and this release merges one task of an issue.", len(merging), listed(merging))
-		})
-	}
 	for _, task := range p.Tasks {
 		if !task.NamesSteps() {
 			continue
