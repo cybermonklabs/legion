@@ -55,7 +55,7 @@ func TestAStartANextChangeEndsStillStartsTheClaimTheProjectReleaseStopped(t *tes
 			check.Role = claim.RoleTester
 			putProductionCheck(t, rig.pool, rig.records, check)
 			look := supervise.CheckLook{Look: 1, OpenedAt: check.OpenedAt}
-			if why := record.WhyLookDoesNotHold(&root, &check, look, checkLookID); why != "" {
+			if why := record.WhyLookDoesNotHold(&root, &check, claim.RoleTester, look, checkLookID); why != "" {
 				t.Fatalf("the premise: before the next change the look of %s does not hold: %s", root.Key, why)
 			}
 			rig.enqueue(t, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleTester, Generation: root.Generation,
