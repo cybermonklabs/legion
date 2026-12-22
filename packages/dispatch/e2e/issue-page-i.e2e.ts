@@ -94,6 +94,7 @@ import {
   drawnRows,
   expectIssuePageDrawn,
   expectOpeningLanded,
+  expectViewDrawn,
   focusRow,
   focusThePage,
   nodeRow,
@@ -159,7 +160,7 @@ import {
   walkTabStops,
 } from "./scroll-box-stops";
 import { expect, test } from "./test";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -758,10 +759,11 @@ test("with no filter the page is the conversation, each node edited once, folded
     );
     const outline = await seededOutline(seeded);
     const specSlug = await primarySlug(seeded.key);
-    const settling = watchApiRequests(page);
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectLoadSettled(settling);
-    await expectIssuePageDrawn(page);
+    const settling = await watchLoad(page);
+    await expectNothingLater(page, settling, async () => {
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expectIssuePageDrawn(page);
+    });
     await expectOpeningLanded(page);
 
     // The outline's measure: at most 1000 px wide, the prototype's `#pane`, and centred in
@@ -1033,15 +1035,16 @@ test("a folded branch's line is its first line, cut at a word @phone @phone-only
     for (const width of ONE_LINE_WIDTHS) {
       // Every read of the load settles before the rows are measured: the comments and messages
       // come by reads of their own, and the phone's bullet reading below reads every row drawn.
-      const settling = watchApiRequests(page);
-      await openAt(
-        page,
-        { height: PHONE.height, width },
-        `/issues/${seeded.key}/conversation`,
-        true
-      );
-      await expectLoadSettled(settling);
-      await expectIssuePageDrawn(page);
+      const settling = await watchLoad(page);
+      await expectNothingLater(page, settling, async () => {
+        await openAt(
+          page,
+          { height: PHONE.height, width },
+          `/issues/${seeded.key}/conversation`,
+          true
+        );
+        await expectIssuePageDrawn(page);
+      });
       await expect(
         nodeRow(page, questionId).first(),
         `the open question draws no row at ${width} px`
@@ -1153,10 +1156,11 @@ test("a folded branch's line is its first line, cut at a word @phone @phone-only
 test("each node sits under the parent the model stores", async ({ browser }) => {
   test.setTimeout(180_000);
   await phase(browser, seedSpineCases, async (page, seeded) => {
-    const settling = watchApiRequests(page);
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectIssuePageDrawn(page);
-    await expectLoadSettled(settling);
+    const settling = await watchLoad(page);
+    await expectNothingLater(page, settling, async () => {
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expectIssuePageDrawn(page);
+    });
     await expectOpeningLanded(page);
     await unfoldInPage(page);
     const specSlug = (await getArtifact(seeded.specArtifactId)).slug;
@@ -1257,9 +1261,10 @@ test("each node sits under the parent the model stores", async ({ browser }) => 
     const verificationSlug = (await getArtifact(seeded.verificationArtifactId)).slug;
     const planSlug = (await getArtifact(seeded.planArtifactId)).slug;
     const slugs = new Set(((await getIssue(seeded.key)).artifacts ?? []).map((one) => one.slug));
-    const settling = watchApiRequests(page);
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectLoadSettled(settling);
+    const settling = await watchLoad(page);
+    await expectNothingLater(page, settling, () =>
+      gotoIssue(page, `/issues/${seeded.key}/conversation`)
+    );
     await expectOpeningLanded(page);
     await unfoldInPage(page);
     const rows = await drawnRows(page);
@@ -1343,10 +1348,11 @@ test("each node sits under the parent the model stores", async ({ browser }) => 
   // thread of `seedReplyNesting` is four levels deep - its head, the answer to it, the answer to
   // that answer, and a third answer under that - and `phase` opens it at 1440 by 900 px.
   await phase(browser, seedReplyNesting, async (page, seeded) => {
-    const settling = watchApiRequests(page);
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectIssuePageDrawn(page);
-    await expectLoadSettled(settling);
+    const settling = await watchLoad(page);
+    await expectNothingLater(page, settling, async () => {
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expectIssuePageDrawn(page);
+    });
     await expectOpeningLanded(page);
     await expect(nodeRow(page, seeded.head), "the thread's head draws no row").toHaveCount(1);
     // The thread's folds are opened by their fold controls alone: `unfoldEveryBranch` also
@@ -2612,12 +2618,13 @@ test("the caret Enter puts in a statement stays on screen while the editor draws
       .toBe(last);
     const reads = watchApiRequests(page);
     await page.keyboard.press("Enter");
-    await expect
-      .poll(() => caretInNode(page), { message: "Enter did not put the caret in the statement" })
-      .toBe(true);
     // Every read the editor makes of the names it draws has answered, so the words above the
     // caret have their last size.
-    await expectLoadSettled(reads);
+    await expectQueriesSettled(page, reads, () =>
+      expect
+        .poll(() => caretInNode(page), { message: "Enter did not put the caret in the statement" })
+        .toBe(true)
+    );
     await nextFrames(page);
     expect(
       await page.evaluate(
@@ -2823,10 +2830,13 @@ test("the children are one group of rows of the outline @phone", async ({ browse
       const at = `${size.width} px`;
       for (const preset of PRESET_ORDER) {
         // A view's body draws rows of its own shape, or nothing until its part fills its slot,
-        // so the page is waited for until it has stopped reading rather than for a row.
-        const traffic = watchApiRequests(page);
-        await openAt(page, size, presetPath(seeded.key, preset), true);
-        await expectLoadSettled(traffic);
+        // and its part loads and reads after the page's column: each view is waited for until it
+        // has drawn its own content, then until the page has nothing left to do.
+        const traffic = await watchLoad(page);
+        await expectNothingLater(page, traffic, async () => {
+          await openAt(page, size, presetPath(seeded.key, preset), true);
+          await expectViewDrawn(page, preset);
+        });
         expect(
           await childrenSection(page).count(),
           `the ${PRESET_NAMES[preset]} view draws a children's section above the outline at ${at}`
@@ -3072,15 +3082,14 @@ test("a thread read on the outline is read in the Inbox", async ({ browser }) =>
         (row) => row.thread_id === seeded.head
       );
     await expect.poll(unread, { message: "the agent's reply left the thread read" }).toBe(true);
-
-    await page.clock.install();
     // The page opens at 1440 by 900 with the thread folded, since it holds no open question.
     // The load is let settle first, so the tree the span reads and the one opened after it hold
     // every node the reads draw, and no branch drawn late is left shut by the opening.
-    const settling = watchApiRequests(page);
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectIssuePageDrawn(page);
-    await expectLoadSettled(settling);
+    const settling = await watchLoad(page);
+    await expectNothingLater(page, settling, async () => {
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expectIssuePageDrawn(page);
+    });
     await expectOpeningLanded(page);
     await expect(nodeRow(page, seeded.head), "the thread's head draws no row").toHaveCount(1);
     // A mark's absence is the claim, so the wait is a span of the page's clock: twice the dwell
@@ -3533,7 +3542,9 @@ test("a body opens on focus and nothing opens on hover", async ({ browser }) => 
       await nodeBodies(page).count(),
       "a body is drawn with the keyboard focus on no control"
     ).toBe(0);
-    await expectLoadSettled(settling);
+    await expectQueriesSettled(page, settling, () =>
+      expect(outlineRows(page).first()).toBeVisible()
+    );
     // The rests below wait out a page timer, the delay a card opens after elsewhere
     // (`REF_PREVIEW_OPEN_DELAY_MS`), so the page's own clock spends them, as the hover rows of
     // `pictures.e2e.ts` spend it, and the clock is the page's from here, for the walks alone,
@@ -4341,9 +4352,10 @@ test("the chain is reachable and only gaps that tell a node apart are drawn", as
     const latest = results.find((one) => one.block_id === seeded.checks.passed)?.results?.[0];
     expect(latest, "the seed recorded no result against the check that serves r1").toBeDefined();
 
-    const settling = watchApiRequests(page);
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectLoadSettled(settling);
+    const settling = await watchLoad(page);
+    await expectNothingLater(page, settling, () =>
+      gotoIssue(page, `/issues/${seeded.key}/conversation`)
+    );
     await expectOpeningLanded(page);
     await unfoldEveryBranch(page);
 

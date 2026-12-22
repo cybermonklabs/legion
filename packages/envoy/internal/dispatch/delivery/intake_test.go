@@ -85,6 +85,7 @@ func copyTuning(from *intakeTuning) *intakeTuning {
 		maxAckPending:           from.maxAckPending,
 		ackLanding:              from.ackLanding,
 		stopBudget:              from.stopBudget,
+		takeDeadline:            from.takeDeadline,
 		clock:                   from.clock,
 		callClock:               from.callClock,
 		headWriteMaxDeliveries:  from.headWriteMaxDeliveries,
