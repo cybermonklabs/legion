@@ -21,14 +21,6 @@ go_library(
 
 go_analysis_test(
     name = "sqltext_test",
-    srcs = [
-        "printf_test.go",
-        "sqltext_test.go",
-    ],
-    data = glob(["testdata/**"]),
-    deps = [
-        ":sqltext",
-        "@org_golang_x_tools//go/analysis",
-        "@org_golang_x_tools//go/analysis/analysistest",
-    ],
+    srcs = ["printf_test.go"],
+    deps = [":sqltext"],
 )

@@ -612,6 +612,9 @@ receipt_is() {
     echo false
   fi
 }
+# receipts <output>: how many PR_TEXT_RECEIPT lines the run printed, so a run that must print none
+# is told from one that printed one.
+receipts() { grep -c '^PR_TEXT_RECEIPT ' <<< "$1" || true; }
 
 finish_self_log() {
   local suite_status=0
