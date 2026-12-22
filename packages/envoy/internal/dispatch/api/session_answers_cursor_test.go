@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 )
@@ -39,13 +40,13 @@ func (f *answersFixture) answersRead(t *testing.T, session, query string) *httpt
 }
 
 // changesAfter is session's read after cursor, which must answer 200.
-func (f *answersFixture) changesAfter(t *testing.T, session, cursor string) model.SessionAnswersChanges {
+func (f *answersFixture) changesAfter(t *testing.T, session, cursor string) displaymodel.SessionAnswersChanges {
 	t.Helper()
 	response := f.answersRead(t, session, "?after="+url.QueryEscape(cursor))
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s answers after %s: status=%d body=%s", session, cursor, response.Code, response.Body.String())
 	}
-	return decodeBody[model.SessionAnswersChanges](t, response)
+	return decodeBody[displaymodel.SessionAnswersChanges](t, response)
 }
 
 // requireAnswersRefusal fails unless response is status with code.
@@ -121,8 +122,8 @@ func TestAReadWithNoAfterAnswersAsBefore(t *testing.T) {
 	if got, want := members(t, plain), []string{"cursor", "items", "session_id", "since", "total"}; !slices.Equal(got, want) {
 		t.Fatalf("a read with no query answers the members %v, want %v", got, want)
 	}
-	hostAnswer := decodeBody[model.SessionAnswersResponse](t, host)
-	plainAnswer := decodeBody[model.SessionAnswersResponse](t, plain)
+	hostAnswer := decodeBody[displaymodel.SessionAnswersResponse](t, host)
+	plainAnswer := decodeBody[displaymodel.SessionAnswersResponse](t, plain)
 	if hostAnswer.Total != 2 || plainAnswer.Total != 2 || !reflect.DeepEqual(hostAnswer.Items, plainAnswer.Items) {
 		t.Fatalf("the host's read lists %+v (total %d), the plain read %+v (total %d), want the two comments in each",
 			hostAnswer.Items, hostAnswer.Total, plainAnswer.Items, plainAnswer.Total)
@@ -145,9 +146,9 @@ func TestAnAfterReadAnswersWhatAPersonWroteSinceTheCursor(t *testing.T) {
 	}
 
 	// requireOnly fails unless changes names exactly the one item want, as a full read lists it.
-	requireOnly := func(changes model.SessionAnswersChanges, kind, id string) {
+	requireOnly := func(changes displaymodel.SessionAnswersChanges, kind, id string) {
 		t.Helper()
-		var listed *model.SessionAnswer
+		var listed *displaymodel.SessionAnswerWithTrees
 		for _, item := range f.list(t, answersSession, "").Items {
 			if item.Kind == kind && item.ID == id {
 				listed = &item
@@ -275,7 +276,7 @@ func TestAnAfterReadAtACutAnswersNoChange(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("an after read at a cut: status=%d body=%s", response.Code, response.Body.String())
 	}
-	changes := decodeBody[model.SessionAnswersChanges](t, response)
+	changes := decodeBody[displaymodel.SessionAnswersChanges](t, response)
 	if changes.Cursor != full.Cursor || changes.Changed == nil || len(changes.Changed) != 0 || changes.Removed == nil || len(changes.Removed) != 0 {
 		t.Fatalf("an after read at a cut answers %s, want no change and the cursor %q", response.Body.String(), full.Cursor)
 	}
@@ -300,7 +301,7 @@ func outcomeAfterFollowUp(t *testing.T, followUp, outcome string) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("full read: status=%d body=%s", response.Code, response.Body.String())
 	}
-	full := decodeBody[model.SessionAnswersResponse](t, response)
+	full := decodeBody[displaymodel.SessionAnswersResponse](t, response)
 	requireCommandAnswer(t, full.Items, deferred, "not_known")
 	if full.Cursor == "" {
 		t.Fatalf("the full read carries no cursor: %s", response.Body.String())
@@ -313,7 +314,7 @@ func outcomeAfterFollowUp(t *testing.T, followUp, outcome string) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("after read: status=%d body=%s", response.Code, response.Body.String())
 	}
-	requireCommandAnswer(t, decodeBody[model.SessionAnswersChanges](t, response).Changed, deferred, "ran")
+	requireCommandAnswer(t, decodeBody[displaymodel.SessionAnswersChanges](t, response).Changed, deferred, "ran")
 }
 
 // A follow-up that records a command's outcome is named on the read after the cursor.
@@ -329,7 +330,7 @@ func TestAnAfterReadCarriesTheOutcomeALegacyFollowUpShows(t *testing.T) {
 }
 
 // itemOf is the item of kind and id in items, failing unless there is one.
-func itemOf(t *testing.T, items []model.SessionAnswer, kind, id string) model.SessionAnswer {
+func itemOf(t *testing.T, items []displaymodel.SessionAnswerWithTrees, kind, id string) displaymodel.SessionAnswerWithTrees {
 	t.Helper()
 	for _, item := range items {
 		if item.Kind == kind && item.ID == id {
@@ -337,7 +338,7 @@ func itemOf(t *testing.T, items []model.SessionAnswer, kind, id string) model.Se
 		}
 	}
 	t.Fatalf("no %s %s in %+v", kind, id, items)
-	return model.SessionAnswer{}
+	return displaymodel.SessionAnswerWithTrees{}
 }
 
 // B reads by the issue's route the answer to A's ask, as answered_an_ask, and a person's reply in
