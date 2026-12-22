@@ -198,9 +198,10 @@ func TestDeliverSubjectIsNotStored(t *testing.T) {
 }
 
 // A relay frame is a stored message's bytes with the relay's headers, so a message that fits the
-// server's max payload alone can make a frame past it, which nats.go refuses before sending.
-// Publish names that refusal ErrTooLarge, an ErrRefused, with the frame's size, headers included,
-// and the limit. The connection stays up and still sends a frame at the limit.
+// server's max payload alone can make a frame past it. Publish refuses it before sending, as
+// ErrTooLarge, an ErrRefused, in the words of a refusal made on a message's own data and headers
+// (pastMaxPayload, sizeText): the frame's size, headers included, and the limit. The connection
+// stays up and still sends a frame at the limit.
 func TestPublishNamesAFramePastTheMaxPayloadTooLarge(t *testing.T) {
 	t.Parallel()
 	_, consumers := sessionConsumersOnStream(t)
@@ -217,7 +218,7 @@ func TestPublishNamesAFramePastTheMaxPayloadTooLarge(t *testing.T) {
 	if !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) {
 		t.Fatalf("publish of a frame one byte past the max payload = %v, want ErrTooLarge, an ErrRefused", err)
 	}
-	if want := fmt.Sprintf("a frame of %d bytes, headers included, against the server's max payload of %d bytes", limit+1, limit); !strings.Contains(err.Error(), want) {
+	if want := sizeText(limit+1, limit); !strings.Contains(err.Error(), want) {
 		t.Fatalf("publish error = %q, want it to say %q", err, want)
 	}
 	if !consumers.client.Connection().IsConnected() {
@@ -2543,8 +2544,7 @@ func TestListedConsumersAreKeptWhenARestartWouldChangeNothing(t *testing.T) {
 			t.Fatalf("the list holds no consumer for %s (%d listed)", id, len(listed))
 		}
 	}
-	// The start carries the floor it kept the consumer at, StartSeq-1, as every other start does,
-	// so the relay drops what it passed at or below that floor (cmd/listener relayPassedSet.prune);
+	// The start carries the floor it kept the consumer at, StartSeq-1, as every other start does;
 	// the stream's last sequence, the held session's message; and the consumer as listed.
 	var start SessionConsumerStart
 	var ok bool
@@ -4222,24 +4222,27 @@ func deleteOnceBack(ctx context.Context, consumers *SessionConsumers, sessionID 
 	return deleted, err
 }
 
-func TestGitHubWildcardNarrowingCountsOnlyTheCICopyPassedOver(t *testing.T) {
+func TestGitHubWildcardNarrowingCountsOnlyNamedKindsPassedOver(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
 	consumers.SetNarrowed(func(string, map[string]uint64, bool) {})
 	const prefix = "notifications.github.acme.widgets"
 	const ci = prefix + ".ci.>"
+	const eventStream = prefix + ".stream.>"
 	for _, subject := range []string{prefix + ".pr.7", prefix + ".stream.7.read", prefix + ".ci.workflow_job.completed"} {
 		publishStored(t, owner, subject, subject)
 	}
 	info := &jetstream.ConsumerInfo{Config: jetstream.ConsumerConfig{FilterSubject: prefix + ".>"}}
-	filters := contracts.GithubTopicWithoutCI(prefix + ".>")
+	filters := contracts.GithubSessionTopics(prefix + ".>")
 	for _, row := range []struct {
 		name    string
 		filters []string
 		want    map[string]uint64
 	}{
-		{"without a CI follow", filters, map[string]uint64{ci: 1}},
-		{"with a CI follow", append(slices.Clone(filters), prefix+".ci.workflow_job.>"), map[string]uint64{}},
+		{"no explicit follow", filters, map[string]uint64{ci: 1, eventStream: 1}},
+		{"with a stream follow", append(slices.Clone(filters), eventStream), map[string]uint64{ci: 1}},
+		{"with a partial CI follow", append(slices.Clone(filters), prefix+".ci.workflow_job.>"), map[string]uint64{eventStream: 1}},
+		{"with both follows", append(slices.Clone(filters), prefix+".ci.workflow_job.>", eventStream), map[string]uint64{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			got, err := consumers.passedOverBy(testwait.Context(t), "s-ci-narrowing", info, row.filters, 1)

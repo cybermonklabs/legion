@@ -31,14 +31,14 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-// relayForgottenTokensKept is how many reply tokens of a message's copies a forget dropped the
-// record keeps, the newest: a reply to one of them counts in the record once and moves no
-// acknowledgement (onReply). Each rewind or restart at the ack floor sends the session its
-// unacknowledged messages again under new tokens, up to the consumer's MaxAckPending of them, so
-// keeping every copy's token for the relay's life would grow without bound across a stalled
-// session's rewinds; a session that wakes answers the copies it read, the newest among them, and
-// one answer is all a receipt needs. No identity is dropped for this: only the tokens of its
-// older copies.
+// relayForgottenTokensKept is how many reply tokens of a message's copies, and of the notices
+// sent in their place, a forget dropped the record keeps, the newest: a reply to one of them
+// counts in the record once and moves no acknowledgement (onReply). Each rewind or restart at the
+// ack floor sends the session its unacknowledged messages again under new tokens, up to the
+// consumer's MaxAckPending of them, so keeping every copy's token for the relay's life would grow
+// without bound across a stalled session's rewinds; a session that wakes answers the copies it
+// read, the newest among them, and one answer is all a receipt needs. No identity is dropped for
+// this: only the tokens of its older copies and notices.
 const relayForgottenTokensKept = 4
 
 // relayDoneRangesBound is how many done ranges of one stream a relay's record holds before the
@@ -118,10 +118,14 @@ type relayPositions struct {
 
 // relayReceipt is all a forgotten token needs to count a late reply. It retains neither the
 // frame's payload-bearing acker nor its run; release still owns the complete forgotten frames.
+// notice marks the token of a frame's too-large notice (relayFrame.noticeReply), whose answers
+// count no receipt or completion: the notice's publish counted the message's refusal, and a nak
+// of it counts as a nak (onReply).
 type relayReceipt struct {
 	sessionID string
 	relay     *relayRecord
 	identity  *relayIdentity
+	notice    bool
 }
 
 // relayConsumerFloor is what a registration's consumer call read of a session consumer it found
@@ -163,8 +167,8 @@ type relayIdentity struct {
 	// settled is set once the record let the message go: its completion, or a refusal the relay
 	// acknowledged.
 	settled bool
-	// forgotten is the reply tokens of its copies a forget dropped, oldest first, at most
-	// relayForgottenTokensKept (sessionRelays.forgotten).
+	// forgotten is the reply tokens of its copies, and of the notices sent in their place, a forget
+	// dropped, oldest first, at most relayForgottenTokensKept (sessionRelays.forgotten).
 	forgotten []string
 }
 
@@ -600,8 +604,9 @@ func (m *sessionRelays) retireLocked(record *relayRecord, identity *relayIdentit
 
 // replyCountedLocked counts reply in the message's relay record. A received, or a done with no
 // received before it, is the message's receipt, and a done its completion; a nak is the session's
-// nak. A reply the socket bridge wrote itself for a frame the edge withholds (withheld, its
-// reason beside it) is a refusal and none of those; its done lets the message go.
+// nak. A reply the socket bridge wrote itself for a frame the edge withholds, and a session's
+// answer other than a nak to a too-large notice (withheld, its reason beside it; onReply), is a
+// refusal and none of those; its done lets the message go.
 func (m *sessionRelays) replyCountedLocked(record *relayRecord, identity *relayIdentity, reply string, withheld bool, reason string) {
 	if record == nil || record.ended {
 		return
@@ -677,9 +682,10 @@ func (m *sessionRelays) refuse(run *relayRun, streamID string, msg bus.SessionMe
 	}
 }
 
-// forgottenLocked keeps token, the reply token of frame, which a forget dropped, so a
-// reply to it still counts once in its relay's record: for a message the record has not settled,
-// and only the newest relayForgottenTokensKept of its copies.
+// forgottenLocked keeps token, the reply token of frame, which a forget dropped, and the token of
+// the frame's too-large notice where one went out, so a reply to either still counts once in its
+// relay's record: for a message the record has not settled, and only the newest
+// relayForgottenTokensKept of its tokens.
 func (m *sessionRelays) forgottenLocked(token string, frame *relayFrame) {
 	identity := frame.identity
 	if frame.relay == nil || frame.relay.ended || identity == nil || identity.settled {
@@ -690,6 +696,10 @@ func (m *sessionRelays) forgottenLocked(token string, frame *relayFrame) {
 	}
 	m.forgotten[token] = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: identity}
 	identity.forgotten = append(identity.forgotten, token)
+	if notice := frame.noticeToken(); notice != "" {
+		m.forgotten[notice] = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: identity, notice: true}
+		identity.forgotten = append(identity.forgotten, notice)
+	}
 	if drop := len(identity.forgotten) - relayForgottenTokensKept; drop > 0 {
 		for _, old := range identity.forgotten[:drop] {
 			delete(m.forgotten, old)
