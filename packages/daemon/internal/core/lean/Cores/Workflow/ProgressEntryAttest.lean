@@ -287,7 +287,7 @@ theorem passRecorded_view (st : Stepping) (ti : Nat) :
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> rfl
+  · split <;> rfl
   · rfl
 
 /-- Where `passAttested`'s first part changed no wait, the task waited for nothing. -/
@@ -296,7 +296,7 @@ theorem passRecorded_wait (st : Stepping) (ti : Nat) :
   unfold SettleFrame.passRecorded
   dsimp only
   split
-  · split <;> split <;> split <;> intro h <;> simp at h
+  · split <;> intro h <;> simp at h
   · intro h
     simpa using h
 

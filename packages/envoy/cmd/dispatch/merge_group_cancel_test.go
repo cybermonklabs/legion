@@ -42,9 +42,7 @@ import (
 // Each process logs the cancel's start line with the entry, the cancel App's ID and the build
 // commit. Across both processes the cancel logs one decision line for each run an event judged and
 // one outcome line for each event, and each process one request line for each request the fake
-// answered it as the cancel App, with the rate headers it answered with. Both processes start with
-// the lease pool's reservations exactly its 36 connections: a process whose reservations were not
-// (store.LeaseCallers.Complete) refuses to serve.
+// answered it as the cancel App, with the rate headers it answered with.
 func TestMergeGroupCancelInTwoDispatchProcesses(t *testing.T) {
 	t.Parallel()
 	run := startGroupCancelRun(t, true, groupCancelProcesses...)

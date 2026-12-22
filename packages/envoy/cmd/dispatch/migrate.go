@@ -91,27 +91,32 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	env := releasePassEnv{
 		Database: database, Build: build,
 		HoldDecisionsStep: boot.HoldDecisionsStep, DecisionStep: docs.NewDecisionStep(database, buildCommit, nil),
-		ParentStatusRule: boot.ParentStatusRule, ProjectOwnerFallback: boot.ProjectOwnerFallback,
-		DashboardTimeout: dashboardPublishTimeout, FailOnPruneError: true,
+		ProjectOwnerFallback: boot.ProjectOwnerFallback,
+		DashboardTimeout:     dashboardPublishTimeout, FailOnPruneError: true,
 	}
-	if boot.ParentStatusRule {
-		callers, err := database.Pool.Leases()
-		if err != nil {
-			return fmt.Errorf("%s: open the lease pool: %w", readiness.PassParentStatusFix, err)
-		}
-		env.ParentStatusLeases, err = callers.For("parent status fix")
-		if err != nil {
-			return fmt.Errorf("%s: reserve a lease connection: %w", readiness.PassParentStatusFix, err)
-		}
+	// A key that no project has refuses the run before any pass, as it refuses a server's start.
+	rule, err := api.NewParentStatusRule(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ParentStatusRuleProjects)
+	if err != nil {
+		return fmt.Errorf("%s: %w", readiness.PassParentStatusRepair, err)
+	}
+	if rule.On() {
+		// Each reopen of the repair restores asks as a person's reopen does, so it writes with
+		// what that path reads of the serving process's API dependencies: the document service,
+		// the broker, the server's origins, by which a restored ask's references are read, and
+		// The Spec's form, by which a restored approval request is judged.
 		broker := events.NewBroker()
 		documents, origins := newDocumentService(boot, serverURL, docs.Deps{
 			Store: database, Events: broker, BuildCommit: buildCommit,
 		})
 		defer func() { _ = documents.Shutdown(context.Background()) }()
-		if _, err := api.NewSpecForm(boot.SpecRoots, origins, documents); err != nil {
-			return fmt.Errorf("%s: read the roots of The Spec: %w", readiness.PassParentStatusFix, err)
+		form, err := api.NewSpecForm(boot.SpecRoots, origins, documents)
+		if err != nil {
+			return fmt.Errorf("%s: read the roots of The Spec: %w", readiness.PassParentStatusRepair, err)
 		}
-		env.ParentStatusDeps = api.Deps{Store: database, Docs: documents, Events: broker}
+		env.ParentStatusDeps = api.Deps{
+			Store: database, Docs: documents, Events: broker, ParentStatusRule: rule,
+			Origins: origins, SpecForm: form, TestHooksEnabled: boot.TestHooksEnabled,
+		}
 	}
 	for _, pass := range releasePasses {
 		if pass.Name == readiness.PassDashboardAssets {

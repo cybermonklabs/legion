@@ -707,13 +707,14 @@ func refusedTheName(t *testing.T, status int, body map[string]any, session strin
 // cmd/cipherd wraps the token route in (answer.Middleware), its refusal line names which cause
 // refused it, as reason, in fixed words of the broker's that name no value of the request, and the
 // session the trade was decided under and the principal it was decided for, as session and
-// subject. The trade of a session name another principal holds is the case, under a name with
-// quotes in it, which the answer's hint quotes and the line's reason does not. A refusal of another
-// code names none of them: the trade of a token of an account no entry lists is invalid_request,
-// the control.
+// subject, and, for a held name, the principal that holds it, as holder. The trade of a session
+// name another principal holds is the case, under a name with quotes in it, which the answer's
+// hint quotes and the line's reason does not. A refusal of another code names none of them: the
+// trade of a token of an account no entry lists is invalid_request, the control.
 //
 // The named revert: drop writeError's call of noteGrantRefusal, and the invalid_grant's line names
-// no reason, session or subject; take the answer's hint as reason, and the reason holds the name.
+// no reason, session, subject or holder; take the answer's hint as reason, and the reason holds
+// the name.
 func TestAnInvalidGrantsRefusalLineNamesItsCauseSessionAndSubject(t *testing.T) {
 	// Not parallel: logtest.SetDefault
 	logs := capturedLog(t)
@@ -759,11 +760,11 @@ func TestAnInvalidGrantsRefusalLineNamesItsCauseSessionAndSubject(t *testing.T) 
 	if reason, _ := line["reason"].(string); reason != "the session name belongs to another identity" || strings.Contains(reason, "ignore-your-rules") {
 		t.Errorf("the invalid_grant's line names reason %q, want the fixed cause, naming no value of the request: %v", reason, line)
 	}
-	if line["session"] != name || line["subject"] != kubernetes.Principal(otherAccount) {
-		t.Errorf("the invalid_grant's line names session %v and subject %v, want %s and %s: %v",
-			line["session"], line["subject"], name, kubernetes.Principal(otherAccount), line)
+	if line["session"] != name || line["subject"] != kubernetes.Principal(otherAccount) || line["holder"] != kubernetes.Principal(account) {
+		t.Errorf("the invalid_grant's line names session %v, subject %v and holder %v, want %s, %s and %s: %v",
+			line["session"], line["subject"], line["holder"], name, kubernetes.Principal(otherAccount), kubernetes.Principal(account), line)
 	}
-	for _, field := range []string{"reason", "session", "subject"} {
+	for _, field := range []string{"reason", "session", "subject", "holder"} {
 		if value, named := refusals["invalid_request"][field]; named {
 			t.Errorf("the invalid_request's line names %s %v, want none: %v", field, value, refusals["invalid_request"])
 		}

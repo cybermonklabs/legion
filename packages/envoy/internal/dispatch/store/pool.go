@@ -566,10 +566,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     (api.RunEmbeddingProjectKeyFill).
 //   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
 //   - search-items-fill: the search items fill (api.RunSearchItemsFill).
-//   - parent-status-fix: R25's one-time fix of parents' statuses (api.RunParentStatusFix).
-//   - retire-plain-refresh-tokens, restore-decided-wordings and fill-review-content-hashes: the
-//     three sequential boot repairs (bootRepairJobs in cmd/dispatch), which share R25's fix's
-//     caller.
+//   - parent-status-repair-once-ready, retire-plain-refresh-tokens, restore-decided-wordings and
+//     fill-review-content-hashes: the four sequential boot repairs (bootRepairJobs in
+//     cmd/dispatch), which share one caller.
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
 //   - merge-window: the merge window's evaluator (mergewindow.Run).
 //
@@ -617,19 +616,18 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // The Legion state intake (legion.Intake) is three of those callers - its durable's consumer
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
-// hold two more, the CI verify loop one more, R25's boot fix one more, the reference forms drain
-// one more, the per-issue Legion facts one more, the merge window reconcile one more, the merge
-// window's evaluator one more, the search items fill one more, the meaning vector fill one more,
-// the check states settler one more and the HNSW freeze one more. The three sequential boot
-// repairs take R25's fix's caller and add none: a step-off process finishes the fix before it
-// starts them, and a step-on process does not run the fix. The HNSW freeze also opens one direct
-// work connection (HNSWFreezeConnections), so a serving process opens at most 128 connections
-// (ConnectionsPerProcess, including healthRetirementAllowance taken from sharedPoolSize). Three
-// such processes need 384 connections against the Dispatch deployment's configured 800. A tier
-// with max_connections=500 and three reserved slots admits three processes at that ceiling, not
-// four: 4*128=512 exceeds 497. A tier with 800 admits six (768 of 797), not seven. Count serving,
-// surge and terminating pods and other clients together, and read SHOW max_connections before
-// changing a deployment's replica or roll limits.
+// hold two more, the CI verify loop one more, the reference forms drain one more, the per-issue
+// Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
+// more, the search items fill one more, the meaning vector fill one more, the check states settler
+// one more, the HNSW freeze one more and the four sequential boot repairs one more. The parent
+// status repair before a process serves uses issue owner locks instead of a lease. The HNSW freeze also opens one
+// direct work connection (HNSWFreezeConnections), so a serving process opens at most 128
+// connections (ConnectionsPerProcess, including healthRetirementAllowance taken from
+// sharedPoolSize). Three such processes need 384 connections against the Dispatch deployment's
+// configured 800. A tier with max_connections=500 and three reserved slots admits three processes
+// at that ceiling, not four: 4*128=512 exceeds 497. A tier with 800 admits six (768 of 797), not
+// seven. Count serving, surge and terminating pods and other clients together, and read SHOW
+// max_connections before changing a deployment's replica or roll limits.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop

@@ -21,7 +21,7 @@ const (
 	middleVersion = 136
 	middleMissing = "migration 0136_dashboard_assets"
 	newerVersion  = 99991231235959
-	noParentRow   = "delete from parent_status_fix"
+	noRepair      = "delete from release_pass_receipts where pass = 'parent-status-repair'"
 	noDecisions   = "delete from release_pass_receipts where pass = 'decisions-phase-1'"
 	noCounts      = "delete from release_pass_receipts where pass = 'version-counts-fill'"
 )
@@ -48,8 +48,9 @@ func TestReadinessNamesEachIncompletePrerequisite(t *testing.T) {
 		{name: "decisions receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'decisions-phase-1'`, missing: "pass decisions-phase-1"},
 		{name: "old writer added an ask after the receipt", change: unmarkedAsk},
 		{name: "decisions step held", change: noDecisions, configure: func(build *readiness.Build) { build.HoldDecisionsStep = true }},
-		{name: "parent status fix required", change: noParentRow, missing: "pass parent-status-fix"},
-		{name: "parent status fix not required", change: noParentRow, configure: func(build *readiness.Build) { build.ParentStatusRule = false }},
+		{name: "parent status repair receipt absent", change: noRepair, missing: "pass parent-status-repair"},
+		{name: "parent status repair receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'parent-status-repair'`, missing: "pass parent-status-repair"},
+		{name: "parent status repair not required", change: noRepair, configure: func(build *readiness.Build) { build.ParentStatusRepair = false }},
 		{name: "ownerless project", change: `
 			alter table projects disable trigger projects_owner_from_default;
 			insert into projects (key, name, default_assignee) values ('OTHER', 'Other Project', 'unregistered')`, missing: "pass project-owners"},
@@ -90,8 +91,9 @@ func TestReadinessNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
 	for _, migration := range versions {
 		want = append(want, "migration "+strings.TrimSuffix(migration.Name, ".up.sql"))
 	}
-	want = append(want, "pass document-search-fill", "pass session-titles-fill", "pass version-counts-fill", "pass issue-sessions-fill", "pass decisions-phase-1", "pass parent-status-fix", "pass project-owners", "assets")
-	requireMissing(t, database, readiness.Build{ReleaseBuild: "release", DashboardBuild: "dashboard", ParentStatusRule: true}, want...)
+	want = append(want, "pass document-search-fill", "pass session-titles-fill", "pass version-counts-fill", "pass issue-sessions-fill",
+		"pass decisions-phase-1", "pass parent-status-repair", "pass project-owners", "assets")
+	requireMissing(t, database, readiness.Build{ReleaseBuild: "release", DashboardBuild: "dashboard", ParentStatusRepair: true}, want...)
 }
 
 func TestReadinessAcceptsMigrationsANewerBuildAdded(t *testing.T) {
@@ -127,10 +129,10 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 	t.Helper()
 	database := storetest.Open(t)
 	build := readiness.Build{
-		ReleaseBuild:     "release",
-		DashboardBuild:   "dashboard",
-		DashboardAssets:  []string{"assets/main.js", "assets/style.css"},
-		ParentStatusRule: true,
+		ReleaseBuild:       "release",
+		DashboardBuild:     "dashboard",
+		DashboardAssets:    []string{"assets/main.js", "assets/style.css"},
+		ParentStatusRepair: true,
 	}
 	exec(t, database, `insert into dashboard_builds (build, entry, owner_lock_protocol) values ('dashboard', 'assets/main.js', $1)`,
 		store.OwnerLockProtocol)
@@ -138,14 +140,13 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 		update document_search_backfill set done = true;
 		delete from session_titles_backfill;
 		delete from issue_sessions_fill;
-		insert into parent_status_fix (unlinked, moved) values (0, 0);
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'owner');
 		insert into dashboard_assets (path, content, size, sha256)
 			select path, ''::bytea, 0, sha256(''::bytea)
 			from unnest(array['assets/main.js', 'assets/style.css', 'assets/other.js']) as paths(path);
 		insert into dashboard_build_assets (build, path)
 			values ('dashboard', 'assets/main.js'), ('dashboard', 'assets/style.css')`)
-	for _, pass := range []string{readiness.PassVersionCountsFill, readiness.PassDecisionsPhase1} {
+	for _, pass := range []string{readiness.PassVersionCountsFill, readiness.PassDecisionsPhase1, readiness.PassParentStatusRepair} {
 		if err := readiness.RecordPassReceipt(t.Context(), database.Pool, pass, build.ReleaseBuild); err != nil {
 			t.Fatal(err)
 		}

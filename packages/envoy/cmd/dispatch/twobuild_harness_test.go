@@ -3,18 +3,23 @@
 // tree). The earlier build boots first and writes rows through its own API
 // (seedThroughTheEarlierBuild in twobuild_seed_test.go), then the candidate runs migrate over those
 // rows on the same database (laneDatabase), which is the SQL half of the rule in
-// internal/dispatch/store/README.md. The upgrade and rollback rows also serve from the
-// earlier build during the step. Each pair shares a NATS server and signing key and drives the
-// other build's clients: the CLI (twobuild_cli_test.go), the stored documents and the document
+// internal/dispatch/store/README.md; or the previous build alone migrated the database, and the
+// candidate's migrate step runs this tree's migrations there (previousOnlyDatabase). The upgrade
+// and rollback rows also serve from the earlier build during the step. Each pair shares a NATS
+// server and signing key and drives the other build's clients: the CLI (twobuild_cli_test.go), the
+// stored documents and the document
 // socket (twobuild_documents_test.go), the messages and subscription settings on the bus
 // (twobuild_messages_test.go), what the page admission does while the previous build's process
 // is live and once it has left the registry (twobuild_transition_test.go), what the previous
 // build does with a read-only personal token this tree mints (twobuild_read_token_test.go), the
-// routes a personal token holding p0 keeps on each build (twobuild_p0_token_test.go), the
-// block rows each build writes for a comment or a message whose body starts with U+FEFF
-// (twobuild_item_blocks_test.go), and the board moves between equal neighbours beside a release
-// that takes its project's rank lock first (twobuild_ranks_across_projects_test.go). This file is
-// the harness every twobuild_*_test.go starts its builds with.
+// routes a personal token holding p0 keeps on each build (twobuild_p0_token_test.go), the block
+// rows each build writes for a comment or a message whose body starts with U+FEFF
+// (twobuild_item_blocks_test.go), every version each build stored read back through the other,
+// the versions of a database the previous build alone migrated among them
+// (twobuild_versions_test.go, on previousOnlyDatabase), and the board moves between equal
+// neighbours beside a release that takes its project's rank lock first
+// (twobuild_ranks_across_projects_test.go). This file is the harness every twobuild_*_test.go
+// starts its builds with.
 //
 // The previous build is a directory packages/envoy/scripts/build-dispatch-build.sh writes, named by
 // DISPATCH_PREVIOUS_BUILD. The suite skips only when that variable is unset; a directory it names
@@ -44,6 +49,8 @@
 // tag (TaggedFilter in tools/bazelci/configurations/tagged.go) takes a tag only in its bare form
 // and refuses a file whose constraint names it any other way. It holds no test, so it adds none to
 // any tag's filter.
+// The pairs only this suite's rows start (newTwoBuilds and the constructors under it) are in
+// twobuild_pairs_test.go, under the suite's tag, so the untagged build compiles none of them.
 //
 // Rows normally call t.Parallel first. They resolve every shared database template before
 // reserving with dispatchSlots.reserve the maximum number of Dispatch processes they run at
@@ -212,46 +219,6 @@ type twoBuilds struct {
 	// of this tree's current side (twoBuildCurrentSource), the unstamped same-source control
 	// (newTwoBuildsOf). Its migrate step prepares the lane's database (laneDatabaseAfter).
 	executable twoBuildExecutable
-}
-
-// newTwoBuilds opens the previous build, the database and the NATS server, and starts nothing.
-// newRankFirstBuilds is the same with the rank-first build as the earlier one.
-func newTwoBuilds(t *testing.T) *twoBuilds {
-	t.Helper()
-	return newTwoBuildsOf(t, openPreviousBuild(t))
-}
-
-func newRankFirstBuilds(t *testing.T) *twoBuilds {
-	t.Helper()
-	return newTwoBuildsOf(t, openRankFirstBuild(t))
-}
-
-// newTwoBuildsOf's pair runs on the lane's database for build (laneDatabaseAfter), and fails the
-// test unless build booted on it first (requireEarlierBuildFirst).
-func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
-	t.Helper()
-	current := twoBuildCurrentBeside(t, build)
-	b := &twoBuilds{
-		dispatchPair: newPairOn(t, laneDatabaseAfter(t, build, current)),
-		build:        build,
-		executable:   current,
-	}
-	requireEarlierBuildFirst(t, b.database, build.commit)
-	return b
-}
-
-// twoBuildCurrentBeside keeps the current server unstamped beside the same-source build.
-// Otherwise the rolling index tick's AnotherBuild check sees the same registered commit and
-// bypasses the paths that a rolling release needs. The unstamped server still records its
-// current-build receipt and names the same-source control.
-func twoBuildCurrentBeside(t *testing.T, build previousBuild) twoBuildExecutable { //nolint:unused // used by the twobuild rows
-	t.Helper()
-	if _, commit := twoBuildCurrentSource(t); build.commit != commit {
-		return currentTwoBuildExecutable(t)
-	}
-	current := unstampedTwoBuildExecutable(t, "same-source-pair")
-	keepTwoBuildCurrentBuild(t, "envoy-dispatch", current.path, twoBuildServerBuilder("cmdtest.Build"), current.input.Directory, current.input.CheckoutCommit)
-	return current
 }
 
 // laneDatabaseAfter is the lane's database for build, the earlier side, and current, this tree's

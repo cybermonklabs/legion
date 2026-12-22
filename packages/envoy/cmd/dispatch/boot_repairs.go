@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // bootRepairRetry is the issue-ask repair's wait between startup attempts and the first wait
@@ -31,16 +32,37 @@ type bootRepairDeps struct {
 	canRevoke   bool
 	issueLeases duty.Leases
 	retry       time.Duration
+	// repairParentStatuses is whether the parent status repair runs here: in a step-on process,
+	// whose boot runs no release pass. A step-off boot runs it before it serves
+	// (parentStatusReleasePass).
+	repairParentStatuses bool
 }
 
 type bootRepairJob struct {
 	name     string
 	periodic bool
+	// skip, where set, reports before the job's lease is taken that this process has nothing for
+	// the job to do, which then counts as finished.
+	skip func(*bootRepairDeps) bool
 	// run reports whether the job needs no more attempts on this process.
 	run func(context.Context, *bootRepairDeps) bool
 }
 
 var bootRepairJobs = [...]bootRepairJob{
+	// The parent status repair (api.RunParentStatusRepairAtBoot), once a step-on process's gate
+	// has opened: migrate's run repaired what stood before the rollout, and until the last process
+	// of the earlier DISPATCH_PARENT_STATUS_RULE_PROJECTS stops it can close a newly listed issue
+	// over an open one, which the next start repairs. It writes rows and runs no DDL, and gates no
+	// readiness: the release pass of the same repair does.
+	{name: "parent-status-repair-once-ready", skip: func(deps *bootRepairDeps) bool {
+		return !deps.repairParentStatuses || !deps.ParentStatusRule.On()
+	}, run: func(ctx context.Context, deps *bootRepairDeps) bool {
+		err := api.RunParentStatusRepairAtBoot(poolguard.WithTransactionTracking(ctx), deps.Deps)
+		if err != nil && ctx.Err() != context.Canceled {
+			slog.Error("dispatch: run the parent status repair once the readiness gate opened", "error", err)
+		}
+		return err == nil
+	}},
 	{name: "retire-plain-refresh-tokens", run: func(ctx context.Context, deps *bootRepairDeps) bool {
 		failed, err := retirePlainRefreshTokens(ctx, deps.people)
 		return err == nil && (failed == 0 || !deps.canRevoke)
@@ -78,6 +100,9 @@ func startBootRepairs(ctx context.Context, workers *sync.WaitGroup, leases duty.
 	// Boot pass with retries.
 	workers.Go(func() {
 		runBootRepairs(ctx, clock.Real(), deps.retry, func(job bootRepairJob) bool {
+			if job.skip != nil && job.skip(deps) {
+				return true
+			}
 			return tryBootRepair(ctx, leases, job, deps)
 		})
 	})
