@@ -523,7 +523,7 @@ func (b *Bridge) exchange(ctx context.Context, n int, request func(i int) error,
 		return fmt.Errorf("tsbridge: %w", err)
 	}
 	// Ending the process ends a read or a write that waits on it.
-	unwatch := context.AfterFunc(ctx, func() { _ = b.cmd.Process.Kill() })
+	unwatch := context.AfterFunc(ctx, func() {})
 	written := make(chan error, 1)
 	go func() {
 		var err error
