@@ -31,18 +31,20 @@ import (
 // that names a commit answers from the stored row.
 
 // wholeCommitListDowns are the rollbacks of the three migrations that mark the rows a whole read
-// wrote, 20261220230602 among them, which takes trust from the rows no whole read wrote, in the
-// order an operator runs them; rollBackTheWholeCommitList runs them to stand a database where the
-// release before served.
+// wrote, 20261220230602 among them, which takes trust from the rows no whole read wrote, led by
+// that of 20261221041105, which changes 20261220230602's trigger function, in the order an
+// operator runs them; rollBackTheWholeCommitList runs them to stand a database where the release
+// before served.
 var wholeCommitListDowns = []string{
+	"migrations/20261221041105_pull_request_incomplete_stamp.down.sql",
 	"migrations/20261220230603_delivery_pull_requests_whole_read.down.sql",
 	"migrations/20261220230602_pull_request_heads_whole_read.down.sql",
 	"migrations/20261220230601_commit_pull_reads_whole_answer.down.sql",
 }
 
-// rollBackTheWholeCommitList runs the down files of 20261220230603, 20261220230602 and
-// 20261220230601 on database, in that order, so its schema stands as the release before those
-// migrations served it.
+// rollBackTheWholeCommitList runs the down files of 20261221041105, 20261220230603,
+// 20261220230602 and 20261220230601 on database, in that order, so its schema stands as the
+// release before those migrations served it.
 func rollBackTheWholeCommitList(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, name := range wholeCommitListDowns {

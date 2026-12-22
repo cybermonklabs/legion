@@ -35,7 +35,7 @@ A row left incomplete before migration `20261221041105` added the stamp holds no
 
 `read_id` names the read a line is part of, and only these lines carry it:
 Delivery's `dispatch delivery: a pull request head is attributed without its commit messages` and `dispatch delivery: a pull request's history read met a rate limit`, where that read has an id;
-Delivery's `dispatch delivery: a read stamps a pull request head it could not complete`, with the `repo`, the `number` and the `cause`, which a read writes where it stamps a pull request's head row incomplete with its own id for a cause other than its history read;
+Delivery's `dispatch delivery: a read stamps a pull request head it could not complete`, with the `repo`, the `number` and the `cause`, which a read writes where it stamps a pull request's head row incomplete with its own id for a cause other than its history read; a read-only caller's read stamps only its own answer, so no stored row holds that stamp;
 and the merge window reconcile's summary lines, `dispatch: merge window refresh` and `dispatch: merge window reconcile pass`, with their pass's id.
 The id is a results read's `log_id`, the id a merge bot gate read makes, a result's record's `log_id`, an intake's GitHub delivery id, or the id of a delivery reconcile pass, which its close step shares, or of a merge window refresh or reconcile pass.
 An `earlier_log_id` is one of these ids, so the lines that carry it as `log_id` or `read_id` are that earlier read's.

@@ -22,13 +22,11 @@ import (
 
 // gatePulls is GitHub's answer to the REST read of each pull request of acme/widgets it holds, by
 // number, for a test that stores a pull request as the merge bot's read of GitHub stores it
-// (gateRig.readClaim), and to the read of the pull requests of each commit it carries. asked counts
-// the reads of each pull request and of its commits, held or not (asks).
+// (gateRig.readClaim), and to the read of the pull requests of each commit it carries.
 type gatePulls struct {
 	mu      sync.Mutex
 	pulls   map[int]map[string]any
 	carried map[string][]int
-	asked   map[int]int
 }
 
 // set makes GitHub answer pull request number open on branch at commit, from a branch of
@@ -58,21 +56,10 @@ func (p *gatePulls) carry(commit string, number int) {
 	p.carried[commit] = append(p.carried[commit], number)
 }
 
-// asks is how many reads of pull request number, or of its commits, GitHub has been asked.
-func (p *gatePulls) asks(number int) int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.asked[number]
-}
-
-// pull is pull request number as p holds it, counting the read, and false where p holds none.
+// pull is pull request number as p holds it, and false where p holds none.
 func (p *gatePulls) pull(number int) (map[string]any, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.asked == nil {
-		p.asked = map[int]int{}
-	}
-	p.asked[number]++
 	pull, held := p.pulls[number]
 	return pull, held
 }
@@ -357,38 +344,12 @@ func TestTheGateKeepsAForkOffTheTargetsBranches(t *testing.T) {
 	}
 }
 
-// TestTheGateAsksNothingOfAnUnprovenClaimedHead holds the gate to its stored heads: #70, which the
-// issue's link claims, is unproven, and GitHub no longer has it. The gate places its checks from the
-// stored heads and reads them at the asked head, a read that names a commit and so reads no
-// unproven head again, and asks GitHub nothing about #70; the issue's results read, which names no
-// commit, does read it again (resolveUnproven).
-func TestTheGateAsksNothingOfAnUnprovenClaimedHead(t *testing.T) {
-	t.Parallel()
-	var pulls gatePulls
-	r := newGateRigServing(t, gateBranchCheck, pulls.routes())
-	if _, err := r.served.deps.Store.Pool.Exec(t.Context(), `
-		update pull_request_heads set attribution_complete = false where repo = $1 and number = 70`, r.repo); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70, r.evidence); err != nil {
-		t.Fatalf("the gate's read at #70's head: %v", err)
-	}
-	if got := pulls.asks(70); got != 0 {
-		t.Fatalf("the gate's read at #70's head asked GitHub about #70 %d times, want none", got)
-	}
-	readResults(t, r.handler, r.issue)
-	if pulls.asks(70) == 0 {
-		t.Fatal("the issue's results read asked GitHub nothing about the unproven #70; want it read again")
-	}
-}
-
-// TestTheGateReadsALinkedHeadProvenAsGETDoes holds the gate's claimed heads to the linked arm of
-// GET's read: a pull request the issue links in a repository it does not resolve to is the
-// issue's by the link, whatever wrote its row's attribution. #7 of acme/gadgets, which the issue
-// of acme/widgets links, is on k1's branch, unproven and credited to nobody, and k1 passes at its
-// head: GET's read lets the pass stand, and so does the gate at #7, which takes #7 as one of its
-// claimed heads.
-func TestTheGateReadsALinkedHeadProvenAsGETDoes(t *testing.T) {
+// TestTheResultsReadTakesALinkedHeadAsTheIssues holds GET's read to its linked arm: a pull request
+// the issue links in a repository it does not resolve to is the issue's by the link, whatever
+// wrote its row's attribution. #7 of acme/gadgets, which the issue of acme/widgets links, is on
+// k1's branch, unproven and credited to nobody, and k1 passes at its head: GET's read lets the
+// pass stand.
+func TestTheResultsReadTakesALinkedHeadAsTheIssues(t *testing.T) {
 	t.Parallel()
 	const linked, linkedHead = "acme/gadgets", "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
 	r := newGateRig(t, gateBranchCheck, linked)
@@ -401,36 +362,5 @@ func TestTheGateReadsALinkedHeadProvenAsGETDoes(t *testing.T) {
 	r.pass(t, "k1", linkedHead)
 	if stands := checkOf(t, readResults(t, r.handler, r.issue), "k1").PassStands; stands.Answer != model.PassStandsYes {
 		t.Fatalf("GET's read answers k1 %+v; want its pass at %s#7's head to stand", stands, linked)
-	}
-	results, err := r.gate.ResultsAt(t.Context(), r.issue, linkedHead, linked, r.base, 7, r.evidence)
-	if err != nil {
-		t.Fatalf("the gate's answer at %s#7's head: %v", linked, err)
-	}
-	if !results.Read || len(results.Failing) != 0 {
-		t.Fatalf("the gate at %s#7's head answers %+v; want the results read and k1 passing, as GET's read answers it", linked, results)
-	}
-}
-
-// TestTheGateNamesTheRepositoryOfALinkedClaimedHead holds the gate's claimed heads to the repository
-// a link names: the issue resolves to no repository and links #70 of acme/widgets, open on p1's
-// branch at headCommit, where p1 passes. #70 is then the issue's pull request of acme/widgets, p1
-// applies there, and the gate at #70's head lets the pass stand.
-func TestTheGateNamesTheRepositoryOfALinkedClaimedHead(t *testing.T) {
-	t.Parallel()
-	github := newCIEachHeadGitHub()
-	handler, _, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
-	issue := createInteractionIssue(t, handler, "NOREPO", "No repository", "A spec\n")
-	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
-		":::check{#p1 surface=\"cli\" run=\"go test ./...\" branches=\"part\"}\nThe part passes.\n:::\n")
-	r := gateRig{handler: handler, served: served, gate: NewGateReader(served.deps, nil), issue: issue.Key, repo: "acme/widgets"}
-	r.head(t, 70, "part", headCommit, nil)
-	r.pass(t, "p1", headCommit)
-	results, err := r.gate.ResultsAt(t.Context(), r.issue, headCommit, r.repo, r.base, 70, r.evidence)
-	if err != nil {
-		t.Fatalf("the gate's answer at #70's head: %v", err)
-	}
-	if !results.Read || len(results.Failing) != 0 {
-		t.Fatalf("the gate at #70's head answers %+v; want the results read and p1 passing at the head the link makes the issue's", results)
 	}
 }

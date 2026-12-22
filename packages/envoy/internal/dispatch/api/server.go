@@ -1682,19 +1682,17 @@ func trackTransactions(handler http.HandlerFunc) http.HandlerFunc {
 }
 
 // routeContext is the request context of a row of the route table, made in one copy of the
-// request: transaction tracking, as trackTransactions marks it, and every call to GitHub the row
-// makes tagged as the API's (GitHubCaller), as TagGitHubCalls tags it. The results read's
-// check-run reads are tagged narrower (resultsCaller, deriveCIResults).
+// request: transaction tracking, as trackTransactions marks it, and the API's caller kind
+// (GitHubCaller), as TagGitHubCalls tags it.
 func routeContext(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		handler(w, r.WithContext(githubrate.WithCaller(poolguard.WithTransactionTracking(r.Context()), GitHubCaller)))
 	}
 }
 
-// GitHubCaller is the caller kind of every call to GitHub a row of the route table makes
-// (githubrate.WithCaller), which the rate reading and the GitHub series on /metrics count the
-// process's own calls by, unless a narrower kind tags the call, as the results read's check-run
-// reads (resultsCaller) and every history read (accesslog.HistoryCaller) are tagged.
+// GitHubCaller is the caller kind (githubrate.WithCaller) routeContext tags each row of the route
+// table with, which the rate reading and the GitHub series on /metrics count the process's own
+// calls by.
 const GitHubCaller = "api"
 
 // GitHubProxyCaller is the caller kind of every call to GitHub the GitHub proxy makes

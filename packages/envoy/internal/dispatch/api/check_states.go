@@ -716,13 +716,12 @@ type checkStateExpiry struct {
 // checkStateSubject is one head the settler computes states at: a commit (head) of a repository
 // (repo, lower-cased, so two spellings of one repository that differ in case alone are one
 // subject), with each open pull request of the issue at it now (isFormer false) or that was at it
-// (isFormer true), in number order. current is whether an open pull request is at it now, and
-// unproven whether one of those pull requests is unproven (delivery.AttributedHead.Proven).
+// (isFormer true), in number order, each with whether it is unproven. current is whether an open
+// pull request is at it now.
 type checkStateSubject struct {
 	repo, head   string
 	pullRequests []checkStatePullRequest
 	current      bool
-	unproven     bool
 }
 
 // compute reads what the states of issue are computed from and computes them, reading nothing of
@@ -763,16 +762,19 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	// subject's own state takes its own run alone, so another repository's pass at the commit
 	// never makes a subject whose own run has not ended yes.
 	type subjectCI struct {
-		checks []displaymodel.CheckBlock
-		cis    map[string]checkStateCI
+		checks   []displaymodel.CheckBlock
+		cis      map[string]checkStateCI
+		unproven map[string]bool
 	}
 	reads := make([]subjectCI, len(subjects))
 	derived := map[string]map[string][]displaymodel.CheckResult{} // check block id, then commit
 	for index, subject := range subjects {
 		applicable := make(map[string]bool, len(checks))
+		unproven := map[string]bool{}
 		for _, pr := range subject.pullRequests {
 			for _, id := range checkapply.ChecksForPR(doc, subject.repo, pr.branch) {
 				applicable[id] = true
+				unproven[id] = unproven[id] || pr.unproven
 			}
 		}
 		var scoped, ciChecks []displaymodel.CheckBlock
@@ -785,7 +787,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 				ciChecks = append(ciChecks, check)
 			}
 		}
-		reads[index].checks = scoped
+		reads[index].checks, reads[index].unproven = scoped, unproven
 		cis, expiry, err := checkStatesCIAt(ctx, c.ciRecords, checkStateHead{repo: subject.repo, sha: subject.head, checks: ciChecks, pullRequests: subject.pullRequests})
 		if err != nil && !ciReadSettles(err) {
 			computed.retry = true
@@ -819,7 +821,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			check := placed[scoped.BlockID]
 			read, proved := reads[index].cis[check.BlockID]
 			head.checks = append(head.checks, check.BlockID)
-			head.states = append(head.states, stateAtSubject(check, subject, read, proved, derived[check.BlockID][subject.head]))
+			head.states = append(head.states, stateAtSubject(check, subject, reads[index].unproven[check.BlockID], read, proved, derived[check.BlockID][subject.head]))
 		}
 		computed.heads = append(computed.heads, head)
 	}
@@ -831,10 +833,12 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 // (proved), and the result its run derived counting at the subject's commit. A pass and a fail
 // meet at the commit (passAndFailCommits) over every result that stands there, the results each
 // subject's run at the commit derived (derivedThere) among them, and a commit where they meet is
-// unknown for pass_and_fail naming the newest of each, whichever subject's run derived it. A
-// subject one of whose pull requests is unproven (checkStateSubject.unproven) is unknown for
-// read_failed instead, whatever its results.
-func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, read checkStateCI, proved bool, derivedThere []displaymodel.CheckResult) checkStateAt {
+// unknown for pass_and_fail naming the newest of each, whichever subject's run derived it.
+// unproven is whether a pull request of the subject that check applies to is unproven, and makes
+// the state unknown for read_failed instead, whatever its results; a pull request check does not
+// apply to is no subject of check in the results route (headBases), so its proof leaves check's
+// state alone.
+func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, unproven bool, read checkStateCI, proved bool, derivedThere []displaymodel.CheckResult) checkStateAt {
 	met := check
 	met.Results = append(slices.Clone(check.Results), derivedThere...)
 	conflicted := passAndFailCommits(met)
@@ -852,7 +856,7 @@ func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, re
 	number := subject.pullRequests[0].number
 	basis := model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: subject.repo, Commit: subject.head, PullRequest: &number}
 	state := subjectState(own, basis, conflicted, ci)
-	if subject.unproven {
+	if unproven {
 		state = model.PassStandsSubject{Answer: model.PassStandsUnknown, Reason: model.PassSubjectReasonReadFailed}
 	}
 	at := checkStateAt{
@@ -991,11 +995,12 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 			grouped[key] = subject
 			order = append(order, key)
 		}
-		subject.unproven = subject.unproven || unproven[pullKey{strings.ToLower(repo), number}]
 		if slices.ContainsFunc(subject.pullRequests, func(pr checkStatePullRequest) bool { return pr.number == number }) {
 			return
 		}
-		subject.pullRequests = append(subject.pullRequests, checkStatePullRequest{number: number, branch: branch, isFormer: isFormer})
+		subject.pullRequests = append(subject.pullRequests, checkStatePullRequest{
+			number: number, branch: branch, isFormer: isFormer, unproven: unproven[pullKey{strings.ToLower(repo), number}],
+		})
 		subject.current = subject.current || !isFormer
 	}
 	var repos, branches []string

@@ -125,8 +125,10 @@ var _ = declareRoute(routeDecl{
 		"unknown unless another branch places the result.\n\n" +
 		"A branch check lists its own bases and those of repositories with linked merged work, even before " +
 		"any result names a linked commit. Each linked basis names its repository in repo. A result's own " +
-		"repository is the one Dispatch took its commit to be of when the result was recorded, where that is " +
-		"a repository of the issue's pull requests other than the issue's own, and else the issue's own. " +
+		"repository is the one Dispatch took its commit to be of when the result was recorded, where that was " +
+		"a repository of the issue's pull requests other than the issue's own, even once the issue has no pull " +
+		"request there, as after its link is removed. Every other result's own repository is the issue's own, " +
+		"as is a result whose recorded repository is the one Dispatch now resolves the issue to. " +
 		"Without ?at=, where Dispatch resolves the issue to a repository, each result, before_merge results " +
 		"included, uses only the bases of its own repository.\n\n" +
 		"compared_nothing gives the reason a check has no bases. no_pull_request_or_branch means there is no " +

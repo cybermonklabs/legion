@@ -27,22 +27,21 @@ type gateOpenHeads struct {
 	number int
 }
 
-func (g *gateOpenHeads) forIssue(ctx context.Context, s *server, issue string, broad []delivery.AttributedHead, answers delivery.HeadAnswers) ([]delivery.AttributedHead, error) {
+func (g *gateOpenHeads) forIssue(ctx context.Context, s *server, issue string, broad []delivery.AttributedHead) ([]delivery.AttributedHead, error) {
 	var broadOpen []int
 	for _, h := range broad {
 		if h.Open && strings.EqualFold(h.Repo, g.repo) {
 			broadOpen = append(broadOpen, h.Number)
 		}
 	}
-	return delivery.MergeBotClaimedHeads(ctx, s.deps.Store.Pool, g.repo, issue, g.number, broadOpen, answers)
+	return delivery.MergeBotClaimedHeads(ctx, s.deps.Store.Pool, g.repo, issue, g.number, broadOpen)
 }
 
 // heads is broad, the issue's attributed heads, with its open heads of g's repository replaced by
-// the explicit claims (forIssue), on which answers are laid. The comparison reader's heads of a
-// gate read and the gate's read of the asked pull request's stored head
-// (GateReader.resultsOfChecks) both come from it.
-func (g *gateOpenHeads) heads(ctx context.Context, s *server, issue string, broad []delivery.AttributedHead, answers delivery.HeadAnswers) ([]delivery.AttributedHead, error) {
-	claimed, err := g.forIssue(ctx, s, issue, broad, answers)
+// the explicit claims (forIssue). The comparison reader's heads of a gate read and the gate's read
+// of the asked pull request's stored head (GateReader.resultsOfChecks) both come from it.
+func (g *gateOpenHeads) heads(ctx context.Context, s *server, issue string, broad []delivery.AttributedHead) ([]delivery.AttributedHead, error) {
+	claimed, err := g.forIssue(ctx, s, issue, broad)
 	if err != nil {
 		return nil, err
 	}
@@ -52,8 +51,7 @@ func (g *gateOpenHeads) heads(ctx context.Context, s *server, issue string, broa
 	return append(broad, claimed...), nil
 }
 
-// attributedHeads shares one read per issue and head generation. A read that failed, the gate's
-// read of the claims among it, is met as a cause each time it fails; none is kept.
+// attributedHeads shares one read per issue and head generation.
 func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string) ([]delivery.AttributedHead, error) {
 	if c.headGeneration != c.fills.generation {
 		c.clearHeadComparisons()
@@ -67,8 +65,7 @@ func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string)
 		return heads, err
 	}
 	if c.gateHeads != nil {
-		if heads, err = c.gateHeads.heads(ctx, c.server, issueKey, heads, c.answers); err != nil {
-			c.met(readCause{key: causeKey{dependency: dependencyIssueHeads, issue: issueKey}, err: err})
+		if heads, err = c.gateHeads.heads(ctx, c.server, issueKey, heads); err != nil {
 			return nil, err
 		}
 	}

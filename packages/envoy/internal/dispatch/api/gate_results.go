@@ -81,7 +81,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 	if slices.ContainsFunc(atHead, func(check displaymodel.CheckBlock) bool { return check.When == docs.CheckWhenBeforeMerge }) {
 		heads, err := g.s.deps.Attributor.HeadsAttributedTo(ctx, g.s.deps.Store.Pool, issueKey, delivery.HeadAnswers{})
 		if err == nil {
-			heads, err = claims.heads(ctx, g.s, issueKey, heads, delivery.HeadAnswers{})
+			heads, err = claims.heads(ctx, g.s, issueKey, heads)
 		}
 		if err == nil {
 			err = g.faults["stored heads"]

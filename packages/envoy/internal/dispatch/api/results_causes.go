@@ -10,7 +10,7 @@ import (
 )
 
 // results_causes.go holds a results read's causes (readCause). answer serves a check the causes its
-// answer met (met, capture) and those its CI or a subject's CI was left unread for (ciCauses), where
+// answer met (met, capture) and those deriveCIResults kept for the check's CI (ciCauses), where
 // restsOnNotKnownRead holds for the check. Once every check is answered the read writes one line
 // per cause it served (writeCauses), at Info, through its own logger (resultsLog), with the checks
 // the cause served. A cause that rests on an earlier read names that read where the claim, the hold

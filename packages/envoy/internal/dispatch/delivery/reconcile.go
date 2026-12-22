@@ -654,11 +654,10 @@ func (r *Reconcile) reconcilePartialPullRequests(ctx context.Context) error {
 // reconcilePullRequestHeads reads the pull request heads ListStalePullRequestHeads hands it, at
 // most PullRequestHeadBatch of them a pass: the rows a write left unread (UpsertPullRequestHead
 // lists those writes) and the rows a rule older than this build's judged, once per rule version
-// (AttributionRuleVersion). ListStalePullRequestHeads states what reaches a row without this pass
-// and the pass's limits. A row this pass moves from one issue to another records that move on both
-// issues, through the broker handed to the refresh (UpsertPullRequestHead). A rate limit stops the
-// batch and fails the pass, as every other GitHub step's does; any other per-row failure is logged
-// and leaves the row for the next pass.
+// (AttributionRuleVersion). A row this pass moves from one issue to another records that move on
+// both issues, through the broker handed to the refresh (UpsertPullRequestHead). A rate limit stops
+// the batch and fails the pass, as every other GitHub step's does; any other per-row failure is
+// logged and leaves the row for the next pass.
 func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time) error {
 	stale, err := ListStalePullRequestHeads(ctx, r.pool, PullRequestHeadBatch)
 	if err != nil {

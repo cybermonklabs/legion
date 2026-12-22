@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const (
@@ -142,6 +144,58 @@ func TestTheSettlerUnionsTheChecksOfPullRequestsAtOneCommit(t *testing.T) {
 	writeSettlerBranchHead(t, rig, ciJobRepository, 1, settlerPartBranch, formerA, formerC, formerSecond(20))
 	settleOwed(t, rig)
 	requireSettlerCheckSet(t, rig, formerA, "p", "w")
+}
+
+// The results route leaves out a pull request a check does not apply to before it reads proof, so
+// the unproven #2, on a branch p does not name, must not hold p's pass at the shared commit unknown.
+func TestTheSettlerReadsAnUnprovenPullRequestOnlyForTheChecksThatApplyToIt(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, settlerApplicabilityChecks)
+	writeSettlerBranchHead(t, rig, ciJobRepository, 1, settlerPartBranch, "", formerA, formerSecond(0))
+	storeUnprovenHead(t, rig.database, ciJobRepository, 2, "open", formerA, rig.issue)
+	storedResult(t, rig, "p", "tester", "pass", formerA, "")
+	settleOwed(t, rig)
+	requireSettlerCheckSet(t, rig, formerA, "p", "w")
+	for _, want := range []struct{ check, state, reason string }{
+		{"p", "yes", ""},
+		{"w", "unknown", "read_failed"},
+	} {
+		row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, formerA, want.check)
+		if !held || row.state != want.state || row.reason != want.reason {
+			t.Fatalf("state of %s at the shared head = %+v, held %v, want %s/%s", want.check, row, held, want.state, want.reason)
+		}
+	}
+}
+
+// No published state shows this rule: r applies only to pull requests of its ci_repo, so where it
+// holds a state at the commit, a pull request it applies to there is itself a basis in its scope,
+// and where every such basis is unproven, so is that pull request, which makes r unknown anyway.
+// The issue resolves to no repository, so the result's commit alone matches each basis there, and
+// only r's scope keeps the proven head of ciJobRepository from making the commit known.
+func TestTheSettlerPlacesAResultByTheBasesInItsChecksScopeAlone(t *testing.T) {
+	t.Parallel()
+	const other = "acme/other"
+	repo := other
+	check := displaymodel.CheckBlock{BlockID: "r", CIRepo: other, Results: []displaymodel.CheckResult{
+		{ID: "r-pass", Verdict: "pass", Role: "tester", CommitSHA: formerA, CommitRepo: &repo},
+	}}
+	for _, row := range []struct {
+		name            string
+		inScopeUnproven bool
+		answer, reason  string
+	}{
+		{"the head in scope unproven", true, model.CommitUnknown, model.ReasonReadFailed},
+		{"the head in scope proven", false, model.CommitAtBasis, ""},
+	} {
+		placement := checkStatesPlacement{bases: []checkStateBasis{
+			{repo: ciJobRepository, head: formerA},
+			{repo: other, head: formerA, unproven: row.inScopeUnproven},
+		}}
+		stands := placement.place([]displaymodel.CheckBlock{check}, nil)["r"].Results[0].CommitStands
+		if stands == nil || stands.Answer != row.answer || stands.Reason != row.reason {
+			t.Fatalf("%s: r's pass at the commit stands %+v, want %s/%s", row.name, stands, row.answer, row.reason)
+		}
+	}
 }
 
 func TestTheSettlerPassesNoCheckWhoseCIRepoIsNoRepository(t *testing.T) {

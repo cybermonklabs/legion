@@ -316,10 +316,10 @@ func GitHubTransport(base http.RoundTripper) http.RoundTripper {
 	return gitHubTransport{base: cmp.Or(base, http.DefaultTransport)}
 }
 
-// HistoryCaller is the caller kind (githubrate.WithCaller) of the calls a pull request's history
-// read makes for its history (delivery's fetchCommitMessagesWithToken): its commit list's pages,
-// its read of the pull request and its comparison's pages. The requests of HistoryCaller a request
-// sends are its line's github_history_calls, beside github_calls, which counts them too.
+// HistoryCaller is the caller kind (githubrate.WithCaller) of a pull request's history read;
+// delivery's historyCaller says which of the read's requests carry it. The requests of
+// HistoryCaller a request sends are its line's github_history_calls, beside github_calls, which
+// counts them too.
 const HistoryCaller = "commit_history"
 
 type gitHubTransport struct {
@@ -998,15 +998,15 @@ func closedRecorder(w http.ResponseWriter) *recorder {
 // the client closed the connection, half-closed its side (a read that meets the end of the
 // stream), or reset the stream, or a deadline set on the connection ran out. A client that gives
 // up waiting - a page at its own deadline, a proxy at its timeout - closes the same way, so a 499
-// says the client left, and its line's elapsed_ms says how long it waited. No Dispatch route
-// leaves a deadline set on its connection past the end of the body while its handler works (api's
-// readFor), and Dispatch shuts down without closing a connection under a request (cmd/dispatch's
-// shutdown). A cancel that Dispatch makes - a handler's own context, the server's lifetime -
-// leaves it live. w is the writer a handler was given: the walk follows each layer's Unwrap, as
-// http.ResponseController does. A Part answers for the request it is a part of and marks nothing:
-// the request's own handler marks it, on its goroutine, once its parts are done. A writer this
-// package did not wrap, or one that hides what it wraps (api.keyedAnswer, whose answer a key
-// keeps), reports false.
+// says the client left; its line's elapsed_ms runs to the handler's return, which can come after
+// the client left. No Dispatch route leaves a deadline set on its connection past the end of the
+// body while its handler works (api's readFor), and Dispatch shuts down without closing a
+// connection under a request (cmd/dispatch's shutdown). A cancel that Dispatch makes - a handler's
+// own context, the server's lifetime - leaves it live. w is the writer a handler was given: the
+// walk follows each layer's Unwrap, as http.ResponseController does. A Part answers for the
+// request it is a part of and marks nothing: the request's own handler marks it, on its goroutine,
+// once its parts are done. A writer this package did not wrap, or one that hides what it wraps
+// (api.keyedAnswer, whose answer a key keeps), reports false.
 func MarkClosedByClient(w http.ResponseWriter) bool {
 	return markClosedByClient(w) != nil
 }
@@ -1216,10 +1216,8 @@ const (
 	// none records zero.
 	fieldGitHubCalls = "github_calls"
 
-	// fieldGitHubHistoryCalls counts those of github_calls a pull request's history read sent
-	// (HistoryCaller): its commit list's pages, its read of the pull request and its comparison's
-	// pages (delivery's fetchCommitMessagesWithToken). It is written right after github_calls, and
-	// only on the line of a request that sent one.
+	// fieldGitHubHistoryCalls counts those of github_calls whose context carries HistoryCaller. It
+	// is written right after github_calls, and only on the line of a request that sent one.
 	fieldGitHubHistoryCalls = "github_history_calls"
 
 	// fieldReadShape is the form NoteReadShape recorded for a route that reads in more than one

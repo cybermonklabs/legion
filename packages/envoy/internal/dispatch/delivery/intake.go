@@ -7,7 +7,7 @@
 // five minutes catches the delivery timeline up. A pull request's head row is not caught up that
 // way: the head pass reads only the rows a write left unread (UpsertPullRequestHead lists those
 // writes), so a missed `pull_request` event reaches the row at that pull request's next event
-// (ListStalePullRequestHeads states the limits). A head row write that did not land at all is
+// (ListStalePullRequestHeads). A head row write that did not land at all is
 // handed back to NATS for a bounded number of redeliveries instead (ErrHeadNotStored,
 // Intake.deliver, headWriteMaxDeliveries), and so is the record of a merge group event of a
 // repository the merge-group cancel acts on (errMergeGroupNotRecorded), which is written before the

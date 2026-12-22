@@ -1,10 +1,10 @@
 -- 20261220230603_delivery_pull_requests_whole_read.down.sql
 --
 -- The rollback an operator runs by hand on a lasting image rollback, with no process of the release
--- that carries 20261220230603 serving, before the down files of 20261220230602 and
--- 20261220230601: it restores delivery_pull_requests as it stood before the up file, with
--- delivery_pull_requests_changed and delivery_pull_requests_attribution_unread as 20261215043907
--- left them, and neither the trigger, its function nor the marker column. It locks
+-- that carries 20261220230603 serving, after the down file of 20261221041105 and before those of
+-- 20261220230602 and 20261220230601: it restores delivery_pull_requests as it stood before the
+-- up file, with delivery_pull_requests_changed and delivery_pull_requests_attribution_unread as
+-- 20261215043907 left them, and neither the trigger, its function nor the marker column. It locks
 -- delivery_pull_requests alone, so it never holds one table's lock while it waits for another's,
 -- and a writer of the release before that runs beside it closes no lock cycle with it. It deletes
 -- the migration's version row last, so the next boot of a release that carries it applies it

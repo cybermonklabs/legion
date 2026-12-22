@@ -235,8 +235,11 @@ type comparisonReader struct {
 	// unproven head or merge it read again or did not read for a refusal (refusedRecently).
 	// unprovenCause answers from it.
 	unprovenCauses map[mergeRow]readCause
-	// ciCauses is, by check block id, the causes deriveCIResults left the check's CI or a subject of
-	// it unread for.
+	// ciCauses is, by check block id, the causes deriveCIResults kept for the check's CI: where it
+	// cannot tell which merged pull request merged last (unordered), every cause its read of the
+	// heads met (the check's comparison's, or at a named commit ciHeadSetsOf's); else, for each head
+	// whose CI it left unread, the cause of each unproven row there (unprovenCause) or of the failed
+	// read of its check runs.
 	ciCauses map[string][]readCause
 	// mergeCauses is the causes each answer of merges met (mergeOn), by its key.
 	mergeCauses map[[3]string][]readCause
@@ -469,8 +472,8 @@ const noDefaultBranchNamed = ""
 // same words in a new spelling. A result at the compared commit under an older wording is both,
 // and one word for both would hide which of the two a reader is looking at.
 //
-// Where restsOnNotKnownRead holds for the answered check, the causes its answer met, and those its
-// CI or a subject's CI was left unread for (ciCauses), are served to it (serve).
+// Where restsOnNotKnownRead holds for the answered check, the causes its answer met, and those
+// deriveCIResults kept for its CI (ciCauses), are served to it (serve).
 func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) {
 	causes := c.capture(func() {
 		compared := c.comparedWith(ctx, *check)
@@ -549,11 +552,11 @@ func (c *comparisonReader) prefetchDefaultBranch(ctx context.Context, check disp
 	}
 }
 
-// fetchSideBySide runs fetch for each index below count, at most limit at once, the computation's
-// cap of calls (server.callSlots), each on a hold mark of its own. It fetches no index refused
-// answers true for, which it asks at the index's start, before the pool guard; none the pool guard
-// refuses; and none once ctx has ended. Where ended is not nil, it is called for each index once
-// its fetch has returned or the index was passed over, so a caller can use each fetch as it lands.
+// fetchSideBySide runs fetch for each index below count, at most limit at once, each on a hold
+// mark of its own. It fetches no index refused answers true for, which it asks at the index's
+// start, before the pool guard; none the pool guard refuses; and none once ctx has ended. Where
+// ended is not nil, it is called for each index once its fetch has returned or the index was passed
+// over, so a caller can use each fetch as it lands.
 func fetchSideBySide(ctx context.Context, limit, count int, refused func(index int) bool, fetch func(ctx context.Context, index int), ended func(index int)) {
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(limit)
@@ -978,14 +981,14 @@ func (c *comparisonReader) readThroughKey(ctx context.Context, result displaymod
 }
 
 // commitPullRead is one planned pure fetch and its outcome. Only learn's walk may apply it, and
-// keepFetched where the request ended before the walk finished its read-through of the pair
-// (askedPulls): before the walk reached it, while the walk waited for it to land, or while the
-// walk's store of it was under way. issue is the issue of the result the fetch was planned for,
-// whose read-through the walk would have applied it to first; order is that fetch's place in the
-// plan; and whole is whether the fetch returned before the context it ran on ended, so no part of
-// it was cut short by that end, though a fetch the read's GitHub deadline cut returns whole, with
-// the deadline's error. landed is closed once the fetch has written pulls, err, fetched and whole,
-// or was passed over unfetched, and none of the four is read before.
+// keepFetched where the request ended and discover finished no read-through of the pair
+// (askedPulls), as where the walk had not reached the pair, waited for its fetch to land, could
+// not read its stored heads or was storing it. issue is the issue of the result the fetch was
+// planned for, whose read-through the walk would have applied it to first; order is that fetch's
+// place in the plan; and whole is whether the fetch returned before the context it ran on ended,
+// so no part of it was cut short by that end, though a fetch the read's GitHub deadline cut
+// returns whole, with the deadline's error. landed is closed once the fetch has written pulls,
+// err, fetched and whole, or was passed over unfetched, and none of the four is read before.
 type commitPullRead struct {
 	repo, sha, issue string
 	order            int
@@ -1489,9 +1492,8 @@ func (c *comparisonReader) onNamedBranch(
 // Where planning fetches the commit's pull requests (prefetchCommitPulls), it waits for that fetch
 // to land, or for the request's end, before it reads the stored heads and before it takes the
 // claim, so the stored heads it reads follow the fetch and it holds no claim on the pair while the
-// fetch runs. It holds no connection while it waits, which the fetches' own mark relies on. A pair
-// planning did not plan, or whose fetch landed unfetched, it reads through itself (discover), under
-// the same call slots.
+// fetch runs. A pair planning did not plan, or whose fetch landed unfetched, it reads through
+// itself (discover), under the same call slots.
 //
 // It asks GitHub only where GitHub's answer can repair the result, since listCheckResults
 // places every result of every check and the Verification tab reads them all again on every
@@ -1541,9 +1543,10 @@ func (c *comparisonReader) onNamedBranch(
 // read-through or an earlier one of the pair (askedPulls), or, after the read-through, the commit
 // still holds a row unattributed for the result's issue (delivery.StoredHead.Unattributed). The
 // causes of that last are the history read of each pull request GitHub's answer holds at the commit
-// whose attribution this read left incomplete (commitDiscovery.incomplete), or, where there is
-// none, each such row, naming the read that left it so where the row holds its stamp
-// (unattributedCauses).
+// whose attribution this read-through's own discover left incomplete (commitDiscovery.incomplete),
+// or, where there is none, each such row, naming the read that left it so where the row holds its
+// stamp (unattributedCauses). A read-through after an earlier one of the pair (askedPulls) runs no
+// discover of its own, so the causes of that last it names are the rows.
 //
 // Two tests cost nothing and bound the rest. A deployment holding no App key can ask nothing.
 // A repository Dispatch cannot see is the unknown answer whatever GitHub would say, and the

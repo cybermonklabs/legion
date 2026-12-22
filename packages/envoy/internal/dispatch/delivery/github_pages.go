@@ -24,9 +24,8 @@ const githubPageAttempts = 3
 // githubPageAttempts leaves room for. A page GitHub keeps timing out on costs its caller those
 // 3 s beside the tries themselves.
 //
-// The REST transport (githubapp.Client.buildREST) applies the attempt's deadline
-// from callTimeout, and the GitHub deadline ctx carries, where it carries one (WithGitHubDeadline),
-// bounds each attempt and each wait between them; this file adds no deadline of its own.
+// The GitHub deadline ctx carries, where it carries one (WithGitHubDeadline), bounds each attempt
+// and each wait between them; this file adds no deadline of its own.
 const githubPageRetryWait = time.Second
 
 // githubPageBackoff is the wait before each retry of a page, read by the attempt just made
@@ -50,18 +49,11 @@ type pageClock interface {
 // githubapp.Client.Read would, so a caller's own status handling (a 404 that means "gone", a
 // rate limit) is unchanged.
 //
-// token is the caller's. Every read of more than two requests asks githubapp for a token before
-// each page, never once for the whole read (ListWorkflowRuns, ListWorkflowRunJobs, the merged-PR
-// search, fetchCommitMessagesWithToken): githubapp.Client.Token hands back a cached token until
-// five minutes (tokenExpirySlack) before it expires, and one page can take githubPageAttempts
-// attempts of githubapp.RequestTimeout (20 s) and the waits between them, about 63 s, so five slow
-// pages can outlast what a cached token has left; a walk whose visit reconciles between its pages,
-// or a history of many pages, can outlast a fresh token's hour too. A read of one or two requests
-// (FetchWorkflowRun, FetchPullRequest) takes one token, which lasts it: two requests take at most
-// about two minutes.
+// token is the caller's: a read of more than two requests asks for one before each page, since a
+// token taken once for the whole read can expire within it.
 //
-// Each try runs in a held scope of the pass's attempt (askGitHubPage), and the wait before each
-// try asked again is on waits, the caller's clock (pageClock).
+// Each try runs in a held scope of the attempt ctx carries (askGitHubPage), and the wait before
+// each try asked again is on waits, the caller's clock (pageClock).
 func readGitHubPage(ctx context.Context, waits pageClock, client *githubapp.Client, token, path string) ([]byte, int, http.Header, error) {
 	return askGitHubPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, error) {
 		return client.Read(asked, token, path)
@@ -179,7 +171,7 @@ func askGitHub[Answer any](ctx context.Context, ask func(context.Context) (Answe
 type gitHubDeadlineKey struct{}
 
 // WithGitHubDeadline is ctx carrying stop as the deadline of its GitHub calls (GitHubCall, which
-// says how each ends). ctx itself goes on, so the read's database reads and writes run after stop.
+// says how each ends). stop does not end ctx itself.
 func WithGitHubDeadline(ctx, stop context.Context) context.Context {
 	return context.WithValue(ctx, gitHubDeadlineKey{}, stop)
 }
@@ -245,10 +237,10 @@ func (e *gitHubStoppedError) Unwrap() []error { return []error{e.cause, e.err} }
 // names the deadline (GitHubCall's done); a page whose last try GitHub answered with a status, a
 // 502 or 504 before a retry wait that the deadline ended, answers that status with no error.
 //
-// Each try runs in a held scope of the pass's attempt (githubreads.Hold): the failures the client
-// notes on a try asked again are dropped, since the page's outcome is the try it returns, and that
-// try's notes are kept. A page GitHub answers 502 once and then reads is no failure of the pass,
-// and one it answers 502 every try is the last try's 502.
+// Each try runs in a held scope of the attempt ctx carries, where it carries one
+// (githubreads.Hold): the failures the client notes on a try asked again are dropped, since the
+// page's outcome is the try it returns, and that try's notes are kept. So a page GitHub answers
+// 502 once and then reads notes no failure, and one it answers 502 every try notes the last try's.
 func askGitHubPage(ctx context.Context, waits pageClock, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
 	meter := historyMeterOf(ctx)
 	call, done := GitHubCall(ctx)

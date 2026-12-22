@@ -11,16 +11,17 @@
 -- commit_pull_reads_whole_answer, clears the pair's marker on any update that leaves it as it
 -- was, such as the release before's upsert.
 --
--- Each of the three changes one table in a transaction of its own, so none holds one table's lock
--- while it waits for another's: the release before's writers take these tables, and a pull
--- request's advisory lock, in orders that would close a cycle with a migration that held two, and
--- Postgres ends such a cycle with 40P01 after deadlock_timeout, before the runner's lock_timeout.
--- The column is nullable with no default, a change to the catalog alone; the alter table takes
--- ACCESS EXCLUSIVE on commit_pull_reads, which the runner's transaction holds to the commit.
+-- Each of the three changes one of these tables in a transaction of its own, so none holds two of
+-- them: the release before's writers take these tables, and a pull request's advisory lock, in
+-- orders that would close a cycle with a migration that held two, and Postgres ends such a cycle
+-- with 40P01 after deadlock_timeout, before the runner's lock_timeout. A trigger that fires in
+-- one of them may take a weaker lock on another table (20261220230602 says which). The column is
+-- nullable with no default, a change to the catalog alone; the alter table takes ACCESS EXCLUSIVE
+-- on commit_pull_reads, which the runner's transaction holds to the commit.
 --
 -- An image rollback leaves the column and the trigger, and the release before reads neither. The
 -- .down.sql restores the schema before this migration; an operator runs it on a lasting rollback,
--- after the down files of 20261220230603 and 20261220230602.
+-- after the down files of 20261221041105, 20261220230603 and 20261220230602.
 alter table commit_pull_reads add column answered_whole_at timestamptz;
 
 create function commit_pull_reads_whole_answer() returns trigger language plpgsql as $$
