@@ -119,7 +119,9 @@ These mutations change only the judge's in-memory capture.
 Staging's `t-tree-close` runs the control.
 The single-node operations do not run it.
 
-A release need not match the pinned commit, but it must accept every listed release control and honor the same receipt contract.
+The controls checkout can differ from the release used for the tmux rehearsals.
+It must still accept every listed control and honor the same receipt contract.
+Fix any fixture or mutation that fails before its behavioral assertion, then rerun the control; a plan refusal, build failure, or timeout does not prove the mutation was caught.
 The separate readers controls are not part of this run.
 
 Each release row requires exit zero and `checks/control-<name>/control.json` with the matching control name and behavioral assertion, `complete: true`, and a positive integer `failing_status` from the changed run.
