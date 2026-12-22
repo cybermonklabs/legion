@@ -97,11 +97,14 @@ async function answer(request: WorkerRequest): Promise<string> {
 const port = parentPort;
 if (port === null) throw new Error("envoy-session-worker.ts runs only as a worker thread");
 port.on("message", async (request: WorkerRequest) => {
+  console.error(`[dbg wk-harness ${performance.now().toFixed(1)}] recv ${request.id} ${request.kind}`);
   let reply: WorkerReply;
   try {
     reply = { id: request.id, address: await answer(request) };
   } catch (error) {
     reply = { id: request.id, error: error instanceof Error ? error.message : String(error) };
   }
+  console.error(`[dbg wk-harness ${performance.now().toFixed(1)}] reply ${JSON.stringify(reply)}`);
   port.postMessage(reply);
+  console.error(`[dbg wk-harness ${performance.now().toFixed(1)}] posted ${request.id}`);
 });

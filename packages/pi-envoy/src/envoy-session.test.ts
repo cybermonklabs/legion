@@ -126,6 +126,8 @@ beforeAll(() => {
   writeTranscript(lane2.file, lane2.id, lane.file);
   writeTranscript(other.file, other.id, A.file);
   worker = new Worker(path.join(import.meta.dir, "..", "test", "envoy-session-worker.ts"));
+  worker.on("exit", (code) => console.error(`[dbg test ${performance.now().toFixed(1)}] worker exit ${code}`));
+  worker.on("error", (error) => console.error(`[dbg test ${performance.now().toFixed(1)}] worker error ${error}`));
 });
 
 afterAll(async () => {
@@ -225,6 +227,7 @@ function onWorkerThread(task: WorkerTask): Promise<string> {
   const request: WorkerRequest = { ...task, id: ++sentToWorker };
   const { promise, resolve, reject } = Promise.withResolvers<string>();
   const answered = (message: WorkerReply): void => {
+    console.error(`[dbg test ${performance.now().toFixed(1)}] worker message ${JSON.stringify(message)} for ${request.id}`);
     if (message.id !== request.id) return;
     stop();
     if ("error" in message) reject(new Error(message.error));

@@ -81,6 +81,10 @@ const MAIN_THREAD_RESOLVER = Symbol.for("legion.pi-envoy.envoy-session.main-thre
  */
 const CHANNEL = "legion.pi-envoy.envoy-session";
 
+function dbg(...parts: unknown[]): void {
+  console.error(`[dbg ${isMainThread ? "main" : "worker"} ${performance.now().toFixed(1)}]`, ...parts);
+}
+
 /**
  * How long a worker thread's subagent waits for the main thread's answer. The main thread answers
  * between its other work, far sooner than this. With no answer by then, the main thread is
@@ -289,6 +293,7 @@ async function waitForDirectResult(
   const waiter = Promise.withResolvers<string>();
   waiters.set(requestID, waiter);
   const timer = setTimeout(() => {
+    dbg("timer fired", requestID, timeoutMessage);
     waiters.delete(requestID);
     waiter.reject(new Error(timeoutMessage));
   }, timeoutMs);
@@ -407,9 +412,13 @@ async function handleWorkerDirectRequest(
   links: WorkerDirectLinks
 ): Promise<void> {
   const { childID, kind, linkID, requestID } = request;
+  dbg("main got", kind, requestID, linkID.slice(0, 8), links.has(linkID) ? (links.get(linkID) === null ? "null" : "link") : "none");
   const binding = links.get(linkID);
   let link = binding ?? undefined;
-  if (link !== undefined && (link.childID !== childID || !link.target.open())) return;
+  if (link !== undefined && (link.childID !== childID || !link.target.open())) {
+    dbg("main early return: child or closed", requestID);
+    return;
+  }
   let result: DirectResult;
   try {
     // A resumed worker gets a fresh link and attaches to any alias the parent kept for it.
@@ -439,10 +448,17 @@ async function handleWorkerDirectRequest(
     result = directError(error);
   }
   // Closing can race a registration. Never post its answer through a disposed channel.
-  if (link !== undefined && links.get(linkID) !== link) return;
-  if (kind === "direct-address" && link !== undefined && !link.target.open()) return;
+  if (link !== undefined && links.get(linkID) !== link) {
+    dbg("main early return: link replaced", requestID);
+    return;
+  }
+  if (kind === "direct-address" && link !== undefined && !link.target.open()) {
+    dbg("main early return: target closed", requestID);
+    return;
+  }
   const channel = link?.channel ?? workerDirectChannel(linkID);
   try {
+    dbg("main posts direct-result", requestID, JSON.stringify(result));
     channel.postMessage({ kind: "direct-result", requestID, ...result });
   } finally {
     if (link === undefined) {
@@ -507,6 +523,7 @@ export function createWorkerDirectReplyLink(
     }
   };
   channel.addEventListener("message", (event) => {
+    dbg("worker link got", JSON.stringify(event.data).slice(0, 120));
     void receive(event.data);
   });
   const request = (kind: WorkerDirectRequest["kind"]): WorkerDirectRequest => {
@@ -514,6 +531,7 @@ export function createWorkerDirectReplyLink(
   };
   const ask = (kind: "direct-address" | "direct-close", timeoutMs: number) => {
     const message = request(kind);
+    dbg("worker asks", kind, message.requestID, linkID.slice(0, 8));
     return waitForDirectResult(
       pending,
       message.requestID,
@@ -536,12 +554,14 @@ export function createWorkerDirectReplyLink(
         : Promise.reject(new Error("the worker reply link closed")),
     close: () =>
       (closing ??= (async () => {
+        dbg("worker closing link", linkID.slice(0, 8));
         rejectDirectWaiters(pending);
         try {
           await ask("direct-close", WORKER_CLOSE_MS);
         } finally {
           discovery.close();
           channel.close();
+          dbg("worker closed link channels", linkID.slice(0, 8));
         }
       })()),
   };
