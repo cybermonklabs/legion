@@ -333,6 +333,33 @@ func TestAHandBackEndsWithinTheStopGrace(t *testing.T) {
 	}
 }
 
+// A hand-back drains no further than a gate this release can write (gateDrainCap), so a gate
+// opened far ahead, which no Dispatch of this release wrote, does not hold the exit for as long as
+// its until names. Here the bucket's gate is open for an hour and the hand-back's drain ends
+// within gateOpenFor of now, not an hour on.
+func TestAHandBackDrainsNoFurtherThanAGateThisReleaseCanWrite(t *testing.T) {
+	t.Parallel()
+	h := newHandoff(t, "")
+	session, _ := leaseSessionOf(t, h)
+	epoch, err := fence(t.Context(), session, gateFenceBoundary)
+	if err != nil {
+		t.Fatalf("fence: %v", err)
+	}
+	hour := time.Now().Add(time.Hour)
+	if _, err := redeliver.WriteGate(h.state, h.hook, redeliver.GateState{Until: hour, Holder: "a gate no Dispatch of this release wrote", Epoch: epoch}, 0); err != nil {
+		t.Fatalf("open the gate for an hour: %v", err)
+	}
+	began := time.Now()
+	report, err := handBackEarlierSweep(t.Context(), session, h.carry, "test", epoch, func(time.Duration) {})
+	if err != nil {
+		t.Fatalf("hand back: %v", err)
+	}
+	if drained := report.drainedUntil.Sub(began); drained > gateOpenFor {
+		t.Fatalf("the hand-back over a gate open until %s drains until %s, %s on; want no further than gateOpenFor %s, what a gate this release writes asks",
+			hour.Format(time.RFC3339), report.drainedUntil.Format(time.RFC3339), drained, gateOpenFor)
+	}
+}
+
 // leaseSessionOf is the earlier sweep's lease taken on a connection of the test's own, and the
 // release of that connection, which gives the lock back, once.
 func leaseSessionOf(t *testing.T, h *handoff) (*pgxpool.Conn, func()) {
@@ -606,9 +633,11 @@ func TestAHolderThatCannotOpenTheGateGivesTheLeaseUp(t *testing.T) {
 		return bus.KeyValue{}, errors.New("the bucket cannot be opened")
 	}
 	first := startGateCarrying(t, h, &broken, nil)
-	testwait.Until(t, "the first gate to hold the lease", func() (string, bool) {
-		held, err := duty.LeaseHeld(t.Context(), h.pool, earlierSweepLease)
-		return first.logs.String(), err == nil && held
+	// The fence lands in the same transaction as the take, so the loop below, which reads the fence
+	// as it waits, starts once the fence is up rather than once the lock is taken.
+	testwait.Until(t, "the first gate to hold the lease and fence the earlier sweep", func() (string, bool) {
+		served, err := duty.PeriodServed(t.Context(), h.pool, earlierSweepLease, time.Now().Add(time.Hour), earlierSweepPeriod)
+		return first.logs.String(), err == nil && served
 	})
 	second := startGate(t, h, nil)
 	for end := time.Now().Add(40 * time.Second); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {

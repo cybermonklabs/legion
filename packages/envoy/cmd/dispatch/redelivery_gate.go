@@ -110,6 +110,14 @@ const (
 	gateGiveUpWait = 3 * gateTakeRetry
 )
 
+// gateDrainCap is the latest a hand-back drains to: what a gate opened for gateOpenFor right now
+// would ask for, 28 s from now (gateDrainMargin says how that is built). A gate open longer than
+// that was written by no Dispatch of this release, so draining to it protects no request the
+// listener could have sent and would hold the exit for as long as its until names.
+func gateDrainCap() time.Time {
+	return redeliver.GateState{Until: time.Now().Add(gateOpenFor)}.LastStrikeBy().Add(gateDrainMargin)
+}
+
 const (
 	takeEarlierSweepLease = `select pg_try_advisory_lock($1, hashtext($2))`
 	freeEarlierSweepLease = `select pg_advisory_unlock($1, hashtext($2))`
@@ -484,6 +492,11 @@ type handedBack struct {
 // after, and start a request while that until is more than 25 s ahead, so only that until bounds
 // when its request and the strike after it end. A gate a lost holder closed earlier keeps that
 // until as its LastUntil, so a hand-back over it waits on it too.
+//
+// It waits no longer than gateDrainCap, what a gate this release wrote right now would ask for: a
+// gate opened past gateOpenFor was written by neither this release nor the build before it, which
+// wrote no gate at all, so waiting out its until would hold the exit for as long as that until
+// names and protect no request this release's listener could have sent.
 func handBackEarlierSweep(ctx context.Context, session leaseSession, carry *holdCarry, holder string, epoch int64, wait func(time.Duration)) (handedBack, error) {
 	var report handedBack
 	openCtx, cancel := context.WithTimeout(ctx, gateStatementTimeout)
@@ -503,6 +516,9 @@ func handBackEarlierSweep(ctx context.Context, session leaseSession, carry *hold
 		report.closed = true
 		if last := closed.LastStrikeBy(); !last.IsZero() {
 			report.drainedUntil = last.Add(gateDrainMargin)
+			if cap := gateDrainCap(); report.drainedUntil.After(cap) {
+				report.drainedUntil = cap
+			}
 			if d := time.Until(report.drainedUntil); d > 0 {
 				wait(d)
 			}
