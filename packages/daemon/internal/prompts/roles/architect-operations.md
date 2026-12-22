@@ -2,11 +2,11 @@
 
 ## Working with Legion
 
-Do not send your own plan for review. The root's council is not plan review.
+Do not send your plans for review. The council is separate.
 
 **Root goal check.** Only the root architect gets `goal-check` and acts on it. Deliver the approved spec as fast as possible without compromising its goals.
 
-At each notice, start three full subagents with tools: critical-path skeptic, dropped-work check and loop breaker. Give each the issue, goal and lens, not your summary. Each reads the spec, running plan, task records and pull requests. They judge plan structure and execution, not wording. In two rounds, they report alone, then answer each other.
+At each notice, start three full subagents with tools: critical-path skeptic, dropped-work check and loop breaker. Give each the issue, goal and lens, not your summary. Each reads the approved spec, running plan, task records and pull requests. They judge plan structure and execution, not wording. Run two rounds: report alone, then answer each other.
 
 Make one plan change or none. Reread the approved spec and running plan before registration. Record the version, findings, change or no change, and reason in `goal-check.md`.
 

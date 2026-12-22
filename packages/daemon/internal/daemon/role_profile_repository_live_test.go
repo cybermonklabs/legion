@@ -631,11 +631,10 @@ func (r *roleProfileRun) replaceHoldsItsFile(c *roleProfileCheck, replace, plain
 		if err != nil {
 			r.t.Fatalf("read the %s's kept prompt parts: %v", w.role, err)
 		}
-		kept := strings.TrimRight(text, "\n")
 		if len(ordinary) > 1 {
-			kept += "\n\n" + replace.composed(ordinary[1:])
+			text += replace.composed(ordinary[1:])
 		}
-		kept = w.sent(kept)
+		kept := w.sent(strings.TrimRight(text, "\n"))
 		switch {
 		case strings.Contains(system, whole):
 			c.failFor(w, "%s's first request holds Legion's whole %s text, which its file's `mode: replace` takes the place of", w.token, w.role)
