@@ -348,8 +348,8 @@ claims_json() { legion_cli claims list --json --operator-token-file "$work/opera
 
 # ---- Oh My Pi profiles ----------------------------------------------------------------------------
 # b0 and b2: each build's own pi-envoy and pi-legion, packed as the release packs them, the profile
-# each daemon's boot gate reads and its launches run. noask: b0's pair with the plugin's ask for its
-# task suppressed (the PR 1 control), pinned on the control agents. older: the released pair named by
+# each daemon's boot gate reads and its launches run. noask0 and noask2: b0's and b2's pairs with
+# the plugin's ask and reminders taken out (plant_noask), pinned on the control agents. older: the released pair named by
 # --older, pinned on the older-plugin agent. Each tree is exported and its dependencies installed
 # outside the checkout, so the run writes nothing into it; with --bin-cache the export of a commit
 # is kept there and read again by the next run (the packing reads it and writes elsewhere).
@@ -396,21 +396,53 @@ make_profiles() {
   local profile pkg version answer
   mkdir -p "$work/tmp" "$work/npm" "$work/xdg/config" "$work/xdg/data" "$work/xdg/cache"
   HOME_REAL=$HOME make_omp_home "$omp_home" >>"$evidence/logs/omp-home.log" 2>&1 || fail "make_omp_home failed"
-  for profile in b0 b2 noask older; do profile_models "$profile"; done
-  export_tree "$b0_tree"
-  install_pair b0 "$src_dir"
+  for profile in b0 b2 noask0 noask2 older; do profile_models "$profile"; done
   # The control of both PRs, an agent that never asks: readTaskOf, the plugin's one read of
   # claims/task, answers nothing without asking, and armReminder arms nothing, so the plugin
   # neither asks for its task nor reminds its agent, and its reports name no next reminder (a
   # reported wake would explain the agent's quiet to an old daemon's silence sweep,
   # ReportExplainsQuiet). Such an agent between turns without its task is what the old sweep sent
-  # a task to unasked (control B on B0), and what B2 leaves without one (control A).
+  # a task to unasked (control B on B0, profile noask0 from B0's tree), and what B2 leaves without
+  # one (control A, profile noask2 from B2's tree: each speaks its own daemon's contract).
   # The tree with its installed dependencies is gigabytes of small files: a reflink copy shares
   # their blocks (each write after it is the copy's own), where the filesystem has reflinks.
-  cp -a --reflink=auto "$src_dir" "$work/src-noask"
+  export_tree "$b0_tree"
+  install_pair b0 "$src_dir"
+  cp -a --reflink=auto "$src_dir" "$work/src-noask0"
+  plant_noask "$work/src-noask0"
+  install_pair noask0 "$work/src-noask0"
   export_tree "$b2_tree"
   install_pair b2 "$src_dir"
-  python3 - "$work/src-noask/packages/pi-shared/src/phase-reminder.ts" <<'EOF' || fail "the no-ask control could not be planted"
+  cp -a --reflink=auto "$src_dir" "$work/src-noask2"
+  plant_noask "$work/src-noask2"
+  install_pair noask2 "$work/src-noask2"
+  for pkg in pi-envoy pi-legion; do
+    [ "$pkg" = pi-envoy ] && version=$older_envoy_version || version=$older_legion_version
+    # npm finds its node beside its own real path, not beside a link to it.
+    (cd "$work/npm" && npm_dir=$(dirname "$(readlink -f "$realbin/npm")") &&
+      "${scrubbed[@]}" HOME="$work/npm" PATH="$npm_dir:/usr/bin:/bin" "$npm_dir/npm" pack -q "@sjawhar/$pkg@$version" >>"$evidence/logs/npm-pack.log" 2>&1) ||
+      fail "npm pack @sjawhar/$pkg@$version failed; see $evidence/logs/npm-pack.log"
+    mkdir -p "$work/plugins/older/$pkg"
+    tar xzf "$work/npm/sjawhar-$pkg-$version.tgz" -C "$work/plugins/older/$pkg" --strip-components=1
+    omp_in older plugin install "$work/plugins/older/$pkg" >>"$evidence/logs/install-older.log" 2>&1 ||
+      fail "omp plugin install of $pkg@$version into profile older failed"
+  done
+  for profile in b0 b2 noask0 noask2 older; do
+    note "profile $profile: pi-legion $(jq -r .version "$omp_home/.omp/profiles/$profile/plugins/node_modules/@sjawhar/pi-legion/package.json") contract $(contract_of "$profile")"
+  done
+  [ "$(contract_of older)" -lt "$(contract_of b0)" ] && [ "$(contract_of older)" -lt "$(contract_of b2)" ] ||
+    fail "the older pair's contract $(contract_of older) is not below b0's $(contract_of b0) and b2's $(contract_of b2): PR 2 would not read it as an older plugin"
+  # A daemon relaunches a session whose plugin speaks another contract than its own, so at the swap
+  # B2 relaunches what B0 launched when the two differ; issue Y, whose agents case A and case B
+  # read, is opened on B2 alone for that reason.
+  note "B0's plugin speaks contract $(contract_of b0), B2's $(contract_of b2)"
+  answer=$(omp_in b0 -p 'Reply with the single word ok' 2>>"$evidence/logs/omp-check.log") || fail "one omp turn under profile b0 failed; see $evidence/logs/omp-check.log"
+  note "one omp turn under profile b0 answered: $answer"
+}
+
+# plant_noask TREE: the no-ask control in TREE's phase-reminder.ts (make_profiles says what it is).
+plant_noask() {
+  python3 - "$1/packages/pi-shared/src/phase-reminder.ts" <<'EOF' || fail "the no-ask control could not be planted in $1"
 import re, sys
 path = sys.argv[1]
 text = open(path).read()
@@ -426,29 +458,6 @@ for pattern, line in plants:
     text = head.sub(lambda m: m.group(1) + line, text)
 open(path, "w").write(text)
 EOF
-  install_pair noask "$work/src-noask"
-  for pkg in pi-envoy pi-legion; do
-    [ "$pkg" = pi-envoy ] && version=$older_envoy_version || version=$older_legion_version
-    # npm finds its node beside its own real path, not beside a link to it.
-    (cd "$work/npm" && npm_dir=$(dirname "$(readlink -f "$realbin/npm")") &&
-      "${scrubbed[@]}" HOME="$work/npm" PATH="$npm_dir:/usr/bin:/bin" "$npm_dir/npm" pack -q "@sjawhar/$pkg@$version" >>"$evidence/logs/npm-pack.log" 2>&1) ||
-      fail "npm pack @sjawhar/$pkg@$version failed; see $evidence/logs/npm-pack.log"
-    mkdir -p "$work/plugins/older/$pkg"
-    tar xzf "$work/npm/sjawhar-$pkg-$version.tgz" -C "$work/plugins/older/$pkg" --strip-components=1
-    omp_in older plugin install "$work/plugins/older/$pkg" >>"$evidence/logs/install-older.log" 2>&1 ||
-      fail "omp plugin install of $pkg@$version into profile older failed"
-  done
-  for profile in b0 b2 noask older; do
-    note "profile $profile: pi-legion $(jq -r .version "$omp_home/.omp/profiles/$profile/plugins/node_modules/@sjawhar/pi-legion/package.json") contract $(contract_of "$profile")"
-  done
-  [ "$(contract_of older)" -lt "$(contract_of b0)" ] ||
-    fail "the older pair's contract $(contract_of older) is not below b0's $(contract_of b0): PR 2 would not read it as an older plugin"
-  # Each daemon refuses and relaunches a session on another contract than its own, so a B2 on
-  # another contract than B0 would relaunch every pane B0 launched at the swap.
-  [ "$(contract_of b0)" = "$(contract_of b2)" ] ||
-    fail "B0's plugin speaks contract $(contract_of b0) and B2's $(contract_of b2): the swap would relaunch every pane B0 launched"
-  answer=$(omp_in b0 -p 'Reply with the single word ok' 2>>"$evidence/logs/omp-check.log") || fail "one omp turn under profile b0 failed; see $evidence/logs/omp-check.log"
-  note "one omp turn under profile b0 answered: $answer"
 }
 
 # ---- the scenario's reads ---------------------------------------------------------------------------
@@ -609,7 +618,7 @@ write_omp_wrapper
 # Controls first. Issue X on B0, whose silence sweep runs at worker_silence_minutes (6):
 #   x-wrong   the faults file drops x-ghost's first task, a task no plan has: x-wrong's first task
 #             reaches its agent (the wrong-target control of the seam).
-#   x-silent  first task withheld, on the noask profile, whose plugin neither asks for its task nor
+#   x-silent  first task withheld, on the noask0 profile, whose plugin neither asks for its task nor
 #             reminds its agent nor reports a next reminder: it falls silent, and B0's sweep sends
 #             it its task unsolicited once worker_silence_minutes pass, so case B's
 #             no-unsolicited-delivery assertion fails on B0. (A plugin that reminds is never silent
@@ -622,7 +631,7 @@ plan_x=$(plan_of "$(task_block x-wrong 'Reply with one line that says TASK-RECEI
   "$(task_block x-silent 'Reply with one line that says TASK-RECEIVED x-silent, and call no tool.')" "$(task_block x-join 'Join.' x-wrong x-silent)")
 create_issue "single-node controls" "$plan_x"
 issue_x=$opened_key
-pin_silent="{issue:\"$issue_x\",plan_task:\"x-silent\",pi_legion:\"noask\",pi_envoy:\"noask\",contract:$(contract_of noask),omp_profile:\"noask\"}"
+pin_silent="{issue:\"$issue_x\",plan_task:\"x-silent\",pi_legion:\"noask0\",pi_envoy:\"noask0\",contract:$(contract_of noask0),omp_profile:\"noask0\"}"
 write_faults "{drop_first_task:[{issue:\"$issue_x\",plan_task:\"x-ghost\"},{issue:\"$issue_x\",plan_task:\"x-silent\"}],plugin_pins:[$pin_silent]}"
 register_plan_and_gate
 for task in x-wrong x-silent; do until_true 1200 "$task's claim to have a session" launched "$issue_x" "$task"; done
@@ -631,43 +640,24 @@ x_launch=$SECONDS
 until [ "$(prompts_of x-silent)" -ge 1 ] || [ $((SECONDS - x_launch)) -ge $(((silence_minutes + 20) * 60)) ]; do sleep 15; done
 snapshot x-after-silence
 
-# Issue Y, opened on B0 with the plugin's first timer far off (LEGION_STALL_RESUME_MS is the
-# daemon's, which it passes to each pane it launches), so no y agent asks before B2 serves:
-#   y-wait    declares a wait of --wait-minutes, then ends its turn
-#   y-drop    first task dropped; its plugin asks claims/task (case A)
-#   y-noask   first task dropped, pinned to noask (control A on B2)
-# y-wait's wait gives all of Y's admission slot back (blockers.waitsOf reads a declared wait by
-# issue). Issue Z, opened beside it, holds its slot:
-#   z-old     first task dropped, pinned to the older pair (case C): B2's boot step writes a start
-#             row, which needs the issue's slot, so the older-plugin agent stands in an issue that
-#             is not released for another agent's wait.
-begin open-y
+# Issue Z on B0 (the older-plugin case), then B0 again (its control), then the swap to B2:
+#   z-old     first task dropped, pinned to the older pair (case C). B2's boot step gives an older
+#             plugin's worker its task as a start row, which needs the issue's admission slot, so
+#             z-old stands in an issue of its own that no other agent's wait releases.
+begin open-z
 daemon_stop
 silence_minutes=30
-export LEGION_STALL_RESUME_MS=1200000
-daemon_start daemon_b0_y "$legion_b0" b0
-plan_y=$(plan_of "$(task_block y-wait "Call the legion tool with {\"op\":\"declare_wait\",\"waiting_on\":\"single-node wait check\",\"wake_at\":\"<the output of: date -u -d '+$wait_minutes minutes' +%Y-%m-%dT%H:%M:%SZ>\"}. Then end your turn.")" \
-  "$(task_block y-drop 'Reply with one line that says TASK-RECEIVED y-drop, and call no tool.')" \
-  "$(task_block y-noask 'Reply with one line that says TASK-RECEIVED y-noask, and call no tool.')" \
-  "$(task_block y-join 'Join.' y-wait y-drop y-noask)")
-create_issue "single-node plugin ask" "$plan_y"
-issue_y=$opened_key
-pin_noask="{issue:\"$issue_y\",plan_task:\"y-noask\",pi_legion:\"noask\",pi_envoy:\"noask\",contract:$(contract_of noask),omp_profile:\"noask\"}"
-drops_y="{issue:\"$issue_x\",plan_task:\"x-silent\"},{issue:\"$issue_y\",plan_task:\"y-drop\"},{issue:\"$issue_y\",plan_task:\"y-noask\"}"
-write_faults "{drop_first_task:[$drops_y],plugin_pins:[$pin_silent,$pin_noask]}"
-register_plan_and_gate
-for task in y-wait y-drop y-noask; do until_true 1200 "$task's claim to have a session" launched "$issue_y" "$task"; done
-y_launch_at=$(date -u +%s)
+daemon_start daemon_b0_z "$legion_b0" b0
 plan_z=$(plan_of "$(task_block z-old 'Reply with one line that says TASK-RECEIVED z-old, and call no tool.')" "$(task_block z-join 'Join.' z-old)")
 create_issue "single-node older plugin" "$plan_z"
 issue_z=$opened_key
-note "issue $issue_z holds z-old, the older-plugin agent, alone: B2's boot step gives an older plugin's worker its task as a start row, which needs the issue's admission slot, so a worker of an issue released for another agent's wait (as y-wait's wait releases $issue_y) waits for that slot by design; Z holds its slot"
+note "issue $issue_z holds z-old, the older-plugin agent, alone: B2's boot step gives an older plugin's worker its task as a start row, which needs the issue's admission slot, so a worker of an issue released for another agent's wait waits for that slot by design; Z holds its slot"
 pin_old="{issue:\"$issue_z\",plan_task:\"z-old\",pi_legion:\"@sjawhar/pi-legion@$older_legion_version\",pi_envoy:\"@sjawhar/pi-envoy@$older_envoy_version\",contract:$(contract_of older),omp_profile:\"older\"}"
-write_faults "{drop_first_task:[$drops_y,{issue:\"$issue_z\",plan_task:\"z-old\"}],plugin_pins:[$pin_silent,$pin_noask,$pin_old]}"
+write_faults "{drop_first_task:[{issue:\"$issue_x\",plan_task:\"x-silent\"},{issue:\"$issue_z\",plan_task:\"z-old\"}],plugin_pins:[$pin_silent,$pin_old]}"
 register_plan_and_gate
 until_true 1200 "z-old's claim to have a session" launched "$issue_z" z-old
-until_true 900 "y-wait to declare its wait" sh -c "grep -hF '\"wait: declared\"' '$evidence'/logs/daemon_*.log | grep -qF '$(claim_of "$issue_y" y-wait)'"
-snapshot y-declared
+sleep 60
+snapshot z-launched
 
 # Case C's control: B0 again, with no boot step for an older plugin's session.
 begin control-c
@@ -676,16 +666,44 @@ daemon_start daemon_b0_restart "$legion_b0" b0
 sleep 120
 snapshot c-control-b0-restart
 
-# The swap: B2 on the same store, state directory and port; the panes keep running. z-old is no
-# longer pinned or dropped, so B2's boot step may give it its task.
+# The swap: B2 on the same store, state directory and port; the panes keep running, and B2
+# relaunches each one whose plugin speaks another contract than its own. z-old is no longer pinned
+# or dropped, so B2's boot step may give it its task.
 begin swap-b2
-old_claim=$(claim_of "$issue_z" z-old) old_session=$(session_of "$old_claim") drop_claim=$(claim_of "$issue_y" y-drop) drop_session=$(session_of "$drop_claim")
-write_faults "{drop_first_task:[$drops_y],plugin_pins:[$pin_noask]}"
+old_claim=$(claim_of "$issue_z" z-old) old_session=$(session_of "$old_claim")
+write_faults "{drop_first_task:[{issue:\"$issue_x\",plan_task:\"x-silent\"}],plugin_pins:[]}"
 daemon_stop
-unset LEGION_STALL_RESUME_MS
+silence_minutes=6
 daemon_start daemon_b2 "$legion_b2" b2
 snapshot b2-booted
-until [ "$(prompts_of y-drop)" -ge 1 ] && [ "$(prompts_of z-old)" -ge 1 ] || [ $(($(date -u +%s) - y_launch_at)) -ge 1800 ]; do sleep 20; done
+# Case C's outcome: z-old's task from B2's boot step, within 20 minutes of the swap (a miss is the
+# verdict's, not the run's end).
+z_swap=$SECONDS
+until [ "$(prompts_of z-old)" -ge 1 ] || [ $((SECONDS - z_swap)) -ge 1200 ]; do sleep 20; done
+snapshot b2-booted-z
+
+# Issue Y, opened on B2 alone, so its agents are B2's launches and no swap touches them:
+#   y-wait    declares a wait of --wait-minutes, then ends its turn
+#   y-drop    first task withheld; its plugin asks claims/task (case A)
+#   y-noask   first task withheld, pinned to noask2 (B2's tree): never asks (control A)
+# y-wait's wait gives all of Y's admission slot back (blockers.waitsOf reads a declared wait by
+# issue): the ask must still answer y-drop.
+begin open-y
+plan_y=$(plan_of "$(task_block y-wait "Call the legion tool with {\"op\":\"declare_wait\",\"waiting_on\":\"single-node wait check\",\"wake_at\":\"<the output of: date -u -d '+$wait_minutes minutes' +%Y-%m-%dT%H:%M:%SZ>\"}. Then end your turn.")" \
+  "$(task_block y-drop 'Reply with one line that says TASK-RECEIVED y-drop, and call no tool.')" \
+  "$(task_block y-noask 'Reply with one line that says TASK-RECEIVED y-noask, and call no tool.')" \
+  "$(task_block y-join 'Join.' y-wait y-drop y-noask)")
+create_issue "single-node plugin ask" "$plan_y"
+issue_y=$opened_key
+pin_noask="{issue:\"$issue_y\",plan_task:\"y-noask\",pi_legion:\"noask2\",pi_envoy:\"noask2\",contract:$(contract_of noask2),omp_profile:\"noask2\"}"
+write_faults "{drop_first_task:[{issue:\"$issue_x\",plan_task:\"x-silent\"},{issue:\"$issue_y\",plan_task:\"y-drop\"},{issue:\"$issue_y\",plan_task:\"y-noask\"}],plugin_pins:[$pin_noask]}"
+register_plan_and_gate
+for task in y-wait y-drop y-noask; do until_true 1200 "$task's claim to have a session" launched "$issue_y" "$task"; done
+y_launch_at=$(date -u +%s)
+drop_claim=$(claim_of "$issue_y" y-drop) drop_session=$(session_of "$drop_claim")
+until_true 900 "y-wait to declare its wait" sh -c "grep -hF '\"wait: declared\"' '$evidence'/logs/daemon_*.log | grep -qF '$(claim_of "$issue_y" y-wait)'"
+snapshot y-declared
+until [ "$(prompts_of y-drop)" -ge 1 ] || [ $(($(date -u +%s) - y_launch_at)) -ge 1800 ]; do sleep 20; done
 snapshot b2-asked
 wake_at=$((y_launch_at + wait_minutes * 60))
 # Case B is judged on the record a minute before the time y-wait's wait named: what reached it

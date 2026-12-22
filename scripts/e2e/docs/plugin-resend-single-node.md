@@ -26,7 +26,7 @@ My Pi profile.
 |---|---|---|
 | b0 | B0 tree's pi-envoy and pi-legion, packed as a release packs them | B0's boot gate and launches |
 | b2 | B2 tree's pair | B2's boot gate and launches |
-| noask | b0's pair with the plugin's task read and its reminders removed from `phase-reminder.ts`: it never asks, never reminds, reports no next reminder | the control agents x-silent and y-noask (pinned) |
+| noask0, noask2 | b0's and b2's pairs with the plugin's task read and its reminders removed from `phase-reminder.ts`: they never ask, never remind, report no next reminder | x-silent on B0 (noask0) and y-noask on B2 (noask2), pinned; each speaks its own daemon's contract |
 | older | the released pair `--older` names (npm), contract below the claim-task entry | the older-plugin agent z-old (pinned) |
 
 ## Cases, controls first
@@ -34,16 +34,16 @@ My Pi profile.
 | Verdict | Issue, daemon | Required |
 |---|---|---|
 | wrong-tgt | X, B0 | a drop of a task no plan has leaves x-wrong's first task to reach its agent |
-| control-B | X, B0 (silence 6 min) | FAILS: x-silent, on noask (silent: no ask, no reminder, no reported wake), gets its task from the old silence sweep with no ask |
+| control-B | X, B0 (silence 6 min) | FAILS: x-silent, on noask0 (silent: no ask, no reminder, no reported wake), gets its task from the old silence sweep with no ask |
 | control-C | Z, B0 restarted | FAILS: z-old (older plugin, task dropped) still has no task after B0 boots again |
-| case-C | Z, B2 | B2's boot gives z-old its task on the current plugin; Z holds its slot (a start needs it), unlike Y, which y-wait's wait released |
-| case-A | Y, B2 | y-drop's plugin asks, the daemon answers its step's resume task (D4) although y-wait's wait released Y's slot, and the same session takes the task |
-| control-A | Y, B2 | FAILS: y-noask, which never asks, has no task past the former silence deadline |
-| case-B | Y, B2 | no task because of silence; y-wait has one prompt of its task until the time its wait named |
+| case-C | Z, B2 after the swap | B2's boot gives z-old its task on the current plugin; Z holds its slot (a start needs it) |
+| case-A | Y, opened on B2 | y-drop's plugin asks, the daemon answers its step's resume task (D4) although y-wait's wait released Y's slot, and the same session takes the task |
+| control-A | Y, opened on B2 | FAILS: y-noask, which never asks, has no task past the former silence deadline |
+| case-B | Y, opened on B2 | no task because of silence; y-wait has one prompt of its task until a minute before the time its wait named |
 
-The plugin's first timer is `LEGION_STALL_RESUME_MS`, which each daemon passes from its own
-environment to the panes it launches: the run sets 20 minutes while issue Y's agents launch under
-B0, so they first ask under B2.
+Issue Y is opened after the swap, so its agents are B2's own launches: a daemon relaunches a
+session whose plugin speaks another contract than its own, which B2 does to B0's launches when
+the two builds' plugins differ (PR 2 raises the contract).
 
 ## Evidence
 
