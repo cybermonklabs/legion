@@ -1,0 +1,91 @@
+{"version":"18.18.6"}
+{"pattern":"^\\c1$","flags":"","command":"\\c1","compiles":true,"block":true}
+{"pattern":"^\\c1$","flags":"","command":"c1","compiles":true,"block":false}
+{"pattern":"^\\c_$","flags":"","command":"\u001f","compiles":true,"block":false}
+{"pattern":"^\\c_$","flags":"","command":"\\c_","compiles":true,"block":true}
+{"pattern":"^\\c[$","flags":"","command":"\u001b","compiles":false,"block":false}
+{"pattern":"^\\c[$","flags":"","command":"\\c[","compiles":false,"block":false}
+{"pattern":"^k","flags":"i","command":"K","compiles":true,"block":false}
+{"pattern":"σ","flags":"i","command":"ς","compiles":true,"block":true}
+{"pattern":"\\bx","flags":"i","command":"Kx","compiles":true,"block":true}
+{"pattern":"^[a-z]$","flags":"i","command":"K","compiles":true,"block":false}
+{"pattern":"^s$","flags":"i","command":"ſ","compiles":true,"block":false}
+{"pattern":"^ß$","flags":"i","command":"ẞ","compiles":true,"block":false}
+{"pattern":"^echo .$","flags":"","command":"echo 😀","compiles":true,"block":false}
+{"pattern":"^echo ..$","flags":"","command":"echo 😀","compiles":true,"block":true}
+{"pattern":"\\uD83D","flags":"","command":"echo 😀","compiles":true,"block":true}
+{"pattern":"^echo [^a]$","flags":"","command":"echo 😀","compiles":true,"block":false}
+{"pattern":"^echo \\S$","flags":"","command":"echo 😀","compiles":true,"block":false}
+{"pattern":"^echo .{2}$","flags":"","command":"echo 😀","compiles":true,"block":true}
+{"pattern":"^😀$","flags":"","command":"😀","compiles":true,"block":true}
+{"pattern":"^[😀]$","flags":"","command":"😀","compiles":true,"block":false}
+{"pattern":"^[😀]{2}$","flags":"","command":"😀","compiles":true,"block":true}
+{"pattern":"^*cat ","flags":"","command":"cat x","compiles":false,"block":false}
+{"pattern":"cat\\b+","flags":"","command":"cat x","compiles":false,"block":false}
+{"pattern":"(?=c)*cat","flags":"","command":"cat","compiles":true,"block":true}
+{"pattern":"(?=c){2}cat","flags":"","command":"cat","compiles":true,"block":true}
+{"pattern":"(?i)^CAT ","flags":"","command":"cat x","compiles":false,"block":false}
+{"pattern":"(?i:^CAT )","flags":"","command":"cat x","compiles":true,"block":true}
+{"pattern":"(?#c)cat","flags":"","command":"cat","compiles":false,"block":false}
+{"pattern":"(?>cat)","flags":"","command":"cat","compiles":false,"block":false}
+{"pattern":"(?'n'a)","flags":"","command":"a","compiles":false,"block":false}
+{"pattern":"(?(1)a|b)","flags":"","command":"b","compiles":false,"block":false}
+{"pattern":"(?n:a)","flags":"","command":"a","compiles":false,"block":false}
+{"pattern":"^[a-z-[aeiou]]$","flags":"","command":"b","compiles":true,"block":false}
+{"pattern":"^[a-z-[aeiou]]$","flags":"","command":"b]","compiles":true,"block":true}
+{"pattern":"^[[:alpha:]]","flags":"","command":"a]","compiles":true,"block":true}
+{"pattern":"^[[:alpha:]]","flags":"","command":"[","compiles":true,"block":false}
+{"pattern":"^a{,2}$","flags":"","command":"a{,2}","compiles":true,"block":true}
+{"pattern":"^a{$","flags":"","command":"a{","compiles":true,"block":true}
+{"pattern":"^[\\d-z]$","flags":"","command":"-","compiles":true,"block":true}
+{"pattern":"^\\1$","flags":"","command":"\u0001","compiles":true,"block":true}
+{"pattern":"^\\1(a)$","flags":"","command":"a","compiles":true,"block":true}
+{"pattern":"^\\k<n>$","flags":"","command":"k<n>","compiles":true,"block":true}
+{"pattern":"^\\u{2}$","flags":"","command":"uu","compiles":true,"block":true}
+{"pattern":"^\\x4$","flags":"","command":"x4","compiles":true,"block":true}
+{"pattern":"^\\u12$","flags":"","command":"u12","compiles":true,"block":true}
+{"pattern":"^\\8$","flags":"","command":"8","compiles":true,"block":true}
+{"pattern":"^[\\b]$","flags":"","command":"\b","compiles":true,"block":true}
+{"pattern":"^\\0$","flags":"","command":"\u0000","compiles":true,"block":true}
+{"pattern":"(?s:a.b)","flags":"","command":"a\nb x","compiles":true,"block":true}
+{"pattern":"(?m:^b)","flags":"","command":"a\rb","compiles":true,"block":true}
+{"pattern":"(?m:b$)","flags":"","command":"b\rc","compiles":true,"block":true}
+{"pattern":"(?-i:a)","flags":"i","command":"A","compiles":true,"block":false}
+{"pattern":"(?i-s:a.b)","flags":"s","command":"A\nB","compiles":true,"block":false}
+{"pattern":"(?ims:a)","flags":"","command":"a","compiles":true,"block":true}
+{"pattern":"(?x:a)","flags":"","command":"a","compiles":false,"block":false}
+{"pattern":"^[\\\\d-z]$","flags":"","command":"e","compiles":true,"block":true}
+{"pattern":"^[\\c1]$","flags":"","command":"\u0011","compiles":true,"block":true}
+{"pattern":"(?<=a)*b","flags":"","command":"ab","compiles":false,"block":false}
+{"pattern":"(?<!a)+b","flags":"","command":"b","compiles":false,"block":false}
+{"pattern":"^[\\w-\\d]$","flags":"","command":"-","compiles":true,"block":true}
+{"pattern":"^[\\d-]$","flags":"","command":"-","compiles":true,"block":true}
+{"pattern":"^[-\\d]$","flags":"","command":"-","compiles":true,"block":true}
+{"pattern":"^\\c","flags":"","command":"\\c","compiles":true,"block":true}
+{"pattern":"^a\\cJb$","flags":"","command":"a\nb","compiles":true,"block":true}
+{"pattern":"^[\\cJ]$","flags":"","command":"\n","compiles":true,"block":false}
+{"pattern":"\\x4g","flags":"","command":"x4g","compiles":true,"block":true}
+{"pattern":"^\\u00e9$","flags":"","command":"é","compiles":true,"block":true}
+{"pattern":"^\\x41$","flags":"i","command":"a","compiles":true,"block":true}
+{"pattern":"^(?<n>a)\\k<n>$","flags":"","command":"aa","compiles":true,"block":true}
+{"pattern":"^\\k<n>(?<n>a)$","flags":"","command":"a","compiles":true,"block":true}
+{"pattern":"^k$","flags":"i","command":"k","compiles":true,"block":true}
+{"pattern":"^[^k]$","flags":"i","command":"K","compiles":true,"block":true}
+{"pattern":"^\\W$","flags":"i","command":"K","compiles":true,"block":true}
+{"pattern":"^.$","flags":"i","command":"K","compiles":true,"block":true}
+{"pattern":"READ","flags":"y","command":"READ x","compiles":true,"block":true}
+{"pattern":"a)(b","flags":"y","command":"ab","compiles":false,"block":false}
+{"pattern":"^cat.notes","flags":"s","command":"cat\nnotes","compiles":true,"block":true}
+{"pattern":"^b","flags":"m","command":"a\rb","compiles":true,"block":true}
+{"pattern":"^b","flags":"m","command":"a b","compiles":true,"block":true}
+{"pattern":"b$","flags":"m","command":"b\rc","compiles":true,"block":true}
+{"pattern":"^x.y$","flags":"","command":"x y","compiles":true,"block":false}
+{"pattern":"^[.$^]\\.$","flags":"","command":"x; $.","compiles":true,"block":true}
+{"pattern":"\\bcat","flags":"","command":"écat","compiles":true,"block":true}
+{"pattern":"\\Bcat","flags":"","command":"écat","compiles":true,"block":false}
+{"pattern":"^\\Acat","flags":"","command":"Acat","compiles":true,"block":true}
+{"pattern":"^\\p{L}$","flags":"","command":"p{L}","compiles":true,"block":true}
+{"pattern":"^[\\P]$","flags":"","command":"P","compiles":true,"block":true}
+{"pattern":"^echo 😀+$","flags":"","command":"echo 😀","compiles":true,"block":true}
+{"pattern":"^k$","flags":"i","command":"K","compiles":true,"block":true}
+{"pattern":"^[\\c_]$","flags":"","command":"\u001f","compiles":true,"block":true}

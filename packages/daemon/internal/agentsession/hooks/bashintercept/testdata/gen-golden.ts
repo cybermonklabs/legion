@@ -59,6 +59,26 @@ if (commands.length === 0 || new Set(commands).size !== commands.length)
   throw new Error("Expected a nonempty corpus without duplicates");
 
 console.log(JSON.stringify({ version }));
+if (Bun.argv.includes("--configured")) {
+  for (const row of readFileSync(join(import.meta.dir, "configured-corpus.jsonl"), "utf8")
+    .trimEnd()
+    .split("\n")) {
+    const [pattern, flags, command] = JSON.parse(row) as [string, string, string];
+    let compiles = true;
+    try {
+      new RegExp(pattern, flags);
+    } catch {
+      compiles = false;
+    }
+    const { block } = checkBashInterception(
+      command,
+      ["read"],
+      [{ pattern, flags, tool: "read", message: "Read instead." }]
+    );
+    console.log(JSON.stringify({ pattern, flags, command, compiles, block }));
+  }
+  process.exit(0);
+}
 for (const command of commands) {
   const segments = extractFlatShellCommandSegments(command);
   const rest = extractLeadingCdTarget(command)?.rest;

@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "check.go",
         "hook.go",
+        "regex.go",
         "rules.go",
         "segments.go",
     ],

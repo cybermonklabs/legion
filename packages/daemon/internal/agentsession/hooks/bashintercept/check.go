@@ -24,34 +24,40 @@ func Check(command string, tools []string, rules []Rule) (block bool, message, t
 	if rules == nil {
 		rules = Default
 	}
-	message, tool, _ = check(context.Background(), command, tools, compileRules(rules, regexp2.DefaultMatchTimeout))
+	compiled, _ := compileRules(rules, regexp2.DefaultMatchTimeout, false)
+	message, tool, _ = check(context.Background(), command, tools, compiled)
 	return message != "", message, tool
 }
 
-func compileRules(rules []Rule, timeout time.Duration) []compiledRule {
+func compileRules(rules []Rule, timeout time.Duration, strict bool) ([]compiledRule, error) {
 	compiled := make([]compiledRule, 0, len(rules))
-	for _, rule := range rules {
-		if re := compileRule(rule); re != nil {
+	for i, rule := range rules {
+		re, err := compileRule(rule)
+		if err != nil && strict {
+			return nil, fmt.Errorf("rule %d for %q: %w", i+1, rule.Tool, err)
+		}
+		if re != nil {
 			re.MatchTimeout = timeout
 			compiled = append(compiled, compiledRule{regex: re, foldASCII: strings.ContainsRune(rule.Flags, 'i'), tool: rule.Tool, message: rule.Message})
 		}
 	}
-	return compiled
+	return compiled, nil
 }
 
-func compileRule(rule Rule) *regexp2.Regexp {
-	if validateRegexDialect(rule) != nil {
-		return nil
+func compileRule(rule Rule) (*regexp2.Regexp, error) {
+	pattern, err := translateRegex(rule)
+	if err != nil {
+		return nil, err
 	}
 	opts := regexp2.RegexOptions(regexp2.ECMAScript)
 	var seen uint32
 	for _, flag := range rule.Flags {
 		if flag < 'a' || flag > 'z' {
-			return nil
+			return nil, nil
 		}
 		bit := uint32(1) << (flag - 'a')
 		if seen&bit != 0 {
-			return nil
+			return nil, nil
 		}
 		seen |= bit
 		switch flag {
@@ -60,176 +66,21 @@ func compileRule(rule Rule) *regexp2.Regexp {
 		case 'm', 's', 'y': // Applied to the pattern below, rather than with regexp2 options.
 		case 'd', 'g': // Indices and global match state do not affect a boolean test at index zero.
 		default:
-			return nil
+			return nil, nil
 		}
 	}
-	rule.Pattern = jsPattern(rule.Pattern, seen&(1<<('s'-'a')) != 0, seen&(1<<('m'-'a')) != 0)
-	re, err := regexp2.Compile(rule.Pattern, opts)
+	re, err := regexp2.Compile(pattern, opts)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	if seen&(1<<('y'-'a')) != 0 {
 		// Check the unwrapped pattern first, so the wrapper cannot repair unmatched groups.
-		re, err = regexp2.Compile(`\A(?:`+rule.Pattern+`)`, opts)
+		re, err = regexp2.Compile(`\A(?:`+pattern+`)`, opts)
 		if err != nil {
-			return nil
+			return nil, nil
 		}
 	}
-	return re
-}
-
-func validateRegexDialect(rule Rule) error {
-	if strings.ContainsAny(rule.Flags, "uv") {
-		return fmt.Errorf("flags %q use JavaScript Unicode regex syntax that regexp2 cannot reproduce", rule.Flags)
-	}
-	fold := strings.ContainsRune(rule.Flags, 'i')
-	inClass := false
-	for i := 0; i < len(rule.Pattern); i++ {
-		ch := rule.Pattern[i]
-		rest := rule.Pattern[i+1:]
-		if fold && ch >= utf8.RuneSelf {
-			return fmt.Errorf("non-ASCII literals with flag i are not supported")
-		}
-		switch {
-		case ch == '\\' && len(rest) > 0:
-			escaped := rest[0]
-			if fold && (escaped >= utf8.RuneSelf || strings.ContainsRune("kxu0123456789", rune(escaped))) {
-				return fmt.Errorf("escape \\%c with flag i is not supported", escaped)
-			}
-			if !inClass && (escaped == 'b' || escaped == 'B') && isQuantifier(rest[1:]) {
-				return fmt.Errorf("quantified assertion")
-			}
-			i++
-		case inClass:
-			inClass = ch != ']'
-		case ch == '[':
-			inClass = true
-		case (ch == '^' || ch == '$') && isQuantifier(rest):
-			return fmt.Errorf("quantified assertion")
-		case ch == '(' && strings.HasPrefix(rest, "?"):
-			if len(rest) < 2 || !strings.ContainsRune(":=!<", rune(rest[1])) {
-				return fmt.Errorf("unsupported group or inline regex flags")
-			}
-		}
-	}
-	return nil
-}
-
-func isQuantifier(s string) bool {
-	return s != "" && (strings.ContainsRune("*+?", rune(s[0])) || s[0] == '{' && len(s) > 1 && s[1] >= '0' && s[1] <= '9')
-}
-
-func hexPrefix(s string, n int) bool {
-	if len(s) < n {
-		return false
-	}
-	for _, c := range s[:n] {
-		if !strings.ContainsRune("0123456789abcdefABCDEF", c) {
-			return false
-		}
-	}
-	return true
-}
-
-func asciiLetter(c byte) bool {
-	return c|32 >= 'a' && c|32 <= 'z'
-}
-
-func hasNamedGroup(pattern string) bool {
-	for i := strings.Index(pattern, "(?<"); i >= 0; i = strings.Index(pattern, "(?<") {
-		pattern = pattern[i+3:]
-		if len(pattern) > 0 && pattern[0] != '=' && pattern[0] != '!' {
-			return true
-		}
-	}
-	return false
-}
-
-func jsPattern(pattern string, dotAll, multiline bool) string {
-	const nonLineEnd = `[^\n\r\u2028\u2029]`
-	const anyChar = `[\s\S]`
-	var b strings.Builder
-	last := 0
-	inClass := false
-	for i := 0; i < len(pattern); i++ {
-		start := i
-		var replacement string
-		switch ch := pattern[i]; {
-		case ch == '\\' && i+1 < len(pattern):
-			i++
-			switch escaped := pattern[i]; escaped {
-			case 'c':
-				if i+1 == len(pattern) || !asciiLetter(pattern[i+1]) {
-					replacement = `\\c`
-				}
-			case 'k':
-				if !hasNamedGroup(pattern) {
-					replacement = "k"
-				}
-			case 'x', 'u':
-				n := 2
-				if escaped == 'u' {
-					n = 4
-				}
-				if !hexPrefix(pattern[i+1:], n) {
-					replacement = pattern[i : i+1]
-				}
-			case 'A', 'G', 'z', 'Z', 'p', 'P', 'a', 'e':
-				// These are identity escapes in non-Unicode JavaScript, not regexp2 operators.
-				replacement = pattern[i : i+1]
-			case 'b':
-				if !inClass {
-					replacement = `(?:(?<=\w)(?!\w)|(?<!\w)(?=\w))`
-				}
-			case 'B':
-				if !inClass {
-					replacement = `(?:(?<=\w)(?=\w)|(?<!\w)(?!\w))`
-				} else {
-					replacement = "B"
-				}
-			}
-		case ch >= utf8.RuneSelf:
-			r, size := utf8.DecodeRuneInString(pattern[i:])
-			i += size - 1
-			if r > 0xffff {
-				hi, lo := utf16.EncodeRune(r)
-				replacement = fmt.Sprintf(`\u%04X\u%04X`, hi, lo)
-			}
-		case inClass && ch == '[':
-			replacement = `\[`
-		case inClass && ch == '-':
-			leftSet := i >= 2 && pattern[i-2] == '\\' && strings.ContainsRune("dDsSwW", rune(pattern[i-1]))
-			rightSet := i+2 < len(pattern) && pattern[i+1] == '\\' && strings.ContainsRune("dDsSwW", rune(pattern[i+2]))
-			if leftSet || rightSet || i+1 < len(pattern) && pattern[i+1] == '[' {
-				replacement = `\-`
-			}
-		case inClass:
-			inClass = ch != ']'
-		case ch == '[':
-			inClass = true
-		case ch == '.':
-			replacement = nonLineEnd
-			if dotAll {
-				replacement = anyChar
-			}
-		case ch == '^':
-			if multiline {
-				replacement = `(?<!` + nonLineEnd + `)`
-			}
-		case ch == '$' && multiline:
-			replacement = `(?!` + nonLineEnd + `)`
-		}
-		if replacement != "" {
-			b.WriteString(pattern[last:start])
-			b.WriteString(replacement)
-			last = i + 1
-		}
-	}
-	if last == 0 {
-		return pattern
-	}
-	b.WriteString(pattern[last:])
-	return b.String()
+	return re, nil
 }
 
 func check(ctx context.Context, command string, tools []string, rules []compiledRule) (message, tool string, err error) {

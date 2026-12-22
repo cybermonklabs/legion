@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/hooks/bashintercept/check.go
 +++ b/packages/daemon/internal/agentsession/hooks/bashintercept/check.go
-@@ -303,3 +303,3 @@
+@@ -154,3 +154,3 @@
  	for _, segment := range Segments(command) {
 -		if segment.PipedStdin {
 +		if false && segment.PipedStdin {

@@ -15,11 +15,14 @@ import (
 const matchTimeout = time.Second
 
 var (
-	defaultRules    = compileRules(Default, matchTimeout)
-	configuredRules atomic.Pointer[[]compiledRule]
+	defaultRules, defaultRulesErr = compileRules(Default, matchTimeout, true)
+	configuredRules               atomic.Pointer[[]compiledRule]
 )
 
 func init() {
+	if defaultRulesErr != nil {
+		panic(defaultRulesErr)
+	}
 	hooks.RegisterGo("bash-interceptor", hooks.GoFunc(run))
 }
 
@@ -30,12 +33,10 @@ func Configure(rules []Rule) error {
 		configuredRules.Store(nil)
 		return nil
 	}
-	for i, rule := range rules {
-		if err := validateRegexDialect(rule); err != nil {
-			return fmt.Errorf("rule %d for %q: %w", i+1, rule.Tool, err)
-		}
+	compiled, err := compileRules(rules, matchTimeout, true)
+	if err != nil {
+		return err
 	}
-	compiled := compileRules(rules, matchTimeout)
 	configuredRules.Store(&compiled)
 	return nil
 }
