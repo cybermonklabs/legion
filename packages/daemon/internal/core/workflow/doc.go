@@ -110,13 +110,14 @@
 //     a fact that has fallen since: a write of its passed head at another head than the one
 //     PassedHeadOnMain was read at (a pass, the end of a hold as work on main) drops the fact and
 //     sets WasOnMain, which nothing clears (record.PlanTask.WasOnMain keeps it). The return rule
-//     reads it (neverReturns: on main, or WasOnMain), each rule that would send the task's own work
-//     back: a move back of the task is refused (BACKWARD_REFUSED), and so is a failure that would
+//     reads it (neverReturns: on main, or WasOnMain) where it would send back the work that was on
+//     main: a move back of the task is refused (BACKWARD_REFUSED), and so is a failure that would
 //     return its work (both FAILED_INPUTS_ON_MAIN refusals of rule 3); a failure that names it
-//     among other inputs does not return it (To return the inputs), and neither does the settle's
-//     last pass. So do the tells that would name such a return: the tell of its failed head to the
-//     tasks that need it and the late review's (late_review). The settle's rejoin of a task that
-//     implements nothing reads the fact alone.
+//     among other inputs does not return it (To return the inputs). So do the tells that would name
+//     such a return: the tell of its failed head to the tasks that need it and the late review's
+//     (late_review). A rule that sends back only the task's current head, not the one that was on
+//     main, reads the fact alone: the settle's last pass and a rejection of its review; so does the
+//     settle's rejoin of a task that implements nothing.
 //     Forward is Dispatch's answer, of the branch-ranked pull request's newest forward-merge observation, to
 //     whether only merges of main lead From one head To another (record.PullRequest.ForwardRead,
 //     the conflict worker's base_merges_only): Carries where they do, whatever each changes; From ""
@@ -964,9 +965,8 @@
 //   - Where Lingers is false, each running task whose Wait is join, JoinUnqueued and not
 //     AgentHeldByChildren is joined again (join, Carried) at its JoinAttempt, with the Role, Place
 //     and Phase of its step at At, and JoinUnqueued becomes false.
-//   - Where Attests and Lingers is false, each task of the state this pass begins with whose work a
-//     return takes back (not neverReturns: its work is not on main, a merge into another issue's
-//     branch being no merge of its work, and it holds no WasOnMain), that passed or
+//   - Where Attests and Lingers is false, each task of the state this pass begins with whose work is
+//     not on main (a merge into another issue's branch is no merge of its work), that passed or
 //     merges and waits for attestation at the merge's gate, that has an implementation step and
 //     that is in one of three cases returns as To return the inputs returns an input: at its last
 //     implementation step, running, its Pass raised, entered moved back, its start owed or held

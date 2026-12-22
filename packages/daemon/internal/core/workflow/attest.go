@@ -313,14 +313,16 @@ func passedAt(t Task, head string) Task {
 }
 
 // neverReturns says whether no return takes t's work back (R7): its work is on main (onMain), or
-// was before a fact that showed it fell (WasOnMain). The return rule reads it, each rule that would
-// send t's own work back: a move back of t is refused (backwardGuard), and so is a current failure
-// that would send it back (ownOnMainFailure) or that names only such tasks (onMainFailure); a
-// failure that names t among others leaves it (revocable), and the settle's last pass does not
-// return it (returnsLacking). So do the tells that would name a return of t: the tell of its failed
-// head to the tasks that need it (returnAttested) and the late review's (tellLateReview). Every
-// other rule of merged work reads onMain alone, the settle's rejoin of a task that implements
-// nothing (rejoinsUnread), which runs an attester's step again, among them.
+// was before a fact that showed it fell (WasOnMain). The return rule reads it where the rule would
+// send back the work that was on main: a move back of t is refused (backwardGuard), and so is a
+// current failure that would send it back (ownOnMainFailure) or that names only such tasks
+// (onMainFailure); a failure that names t among others leaves it (revocable). So do the tells that
+// would name a return of t: the tell of its failed head to the tasks that need it (returnAttested)
+// and the late review's (tellLateReview). A rule that sends back only t's current head, which is
+// not the head that was on main, reads onMain alone (CHECK 2026-12-22 16:48Z): the settle's return
+// of a task whose read lacks an input (returnsLacking) and a rejection of its review
+// (rejectedAttestation, rejectionTell); so does every other rule of merged work, the settle's
+// rejoin of a task that implements nothing (rejoinsUnread) among them.
 func neverReturns(t Task) bool {
 	return onMain(t) || t.WasOnMain
 }
