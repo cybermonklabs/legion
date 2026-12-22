@@ -7,11 +7,10 @@ import "slices"
 // once (DriftDeclarations) as one the pod's roles keep working under, which drains, or one they
 // cannot, which breaks. Breaking drift can open an update round, and so can a kind a start waits on
 // (DriftKind.StartWaits) although it drains: a role the pod was built without, whose start or claim
-// waits until the pod is replaced; the task-branch adoption it was built without, which a start on a
-// task's own branch waits on the same way. Both normally use the opening limits. Any other kind
-// that drains leaves the pod on its old configuration until the usual release or close replaces
-// it, and the next pod is built from the configuration then. A kind no declaration names breaks,
-// since nothing shows its roles can keep working under it.
+// waits until the pod is replaced, which normally uses the opening limits. Any other kind that
+// drains leaves the pod on its old configuration until the usual release or close replaces it, and
+// the next pod is built from the configuration then. A kind no declaration names breaks, since
+// nothing shows its roles can keep working under it.
 type DriftKind string
 
 // The kinds of drift, one per facet PodDrift reads (the Sandbox runtime's podShapeDrift,
@@ -22,7 +21,9 @@ type DriftKind string
 // and launcher leave a workspace read's merged heads out where the issue's record names a merged
 // head (internal/daemon's repositoryDrift and mergedHeadsDrift). The exchange identity is two kinds:
 // the drift under which a launch into the pod is refused until a round replaces it, and every
-// other drift of it.
+// other drift of it. A GitHub owner a pod lacks is two kinds too: one the pod's slot's App reaches
+// although the pod was made under the narrowed-github-credentials window, whose gh volumes held
+// only the task's owners, and every other owner the daemon newly serves.
 const (
 	DriftImage                  DriftKind = "image"
 	DriftResources              DriftKind = "resources"
@@ -42,6 +43,7 @@ const (
 	DriftGhOwner                DriftKind = "gh_owner"
 	DriftGhRepositoryDir        DriftKind = "gh_repository_dir"
 	DriftGhNoPairs              DriftKind = "gh_no_pairs"
+	DriftGhNarrowedOwner        DriftKind = "gh_narrowed_owner"
 	DriftFloor                  DriftKind = "floor"
 	DriftRepository             DriftKind = "repository"
 	DriftMergedHeads            DriftKind = "merged_heads"
@@ -49,9 +51,9 @@ const (
 
 // DriftDeclaration is one kind's answer, whether a pod's roles keep working under it, with the
 // reason that answers it. StartWaits is whether a start waits on drift of the kind: the pod cannot
-// run the start's role or lacks task-branch adoption for a start on a task's own branch. Such drift
-// can open an update round although the pod's roles keep working (Drains); the sweep still applies
-// the opening limits, and the round's read of the workspace keeps a pod that holds work.
+// run the start's role. Such drift can open an update round although the pod's roles keep working
+// (Drains); the sweep still applies the opening limits, and the round's read of the workspace keeps
+// a pod that holds work.
 type DriftDeclaration struct {
 	Kind       DriftKind
 	Drains     bool
@@ -86,10 +88,8 @@ var driftDeclarations = []DriftDeclaration{
 		"built with, and every one of them keeps working in it. A role the deployment defined since, or an " +
 		"agent the issue's plan named since under a name no role has (its slot, PlanSlotsDrift), cannot start " +
 		"in it: a start with a row waits on that row (roleWaitsForItsPod), and a launch with no row is refused " +
-		"with a wait that names the pod and is charged nothing (AwaitsPodUpdate); neither writes anything. A " +
-		"start on a task's own branch waits on its row the same way where the pod records a contract below the " +
-		"task-branch adoption entry, or none, since the pod's shim cannot adopt that branch " +
-		"(taskBranchWaitsForItsPod). So the drift opens a round only where such a start, or a start or a claim " +
+		"with a wait that names the pod and is charged nothing (AwaitsPodUpdate); neither writes anything. " +
+		"So the drift opens a round only where a start or a claim " +
 		"of such a role, waits, or where the plan names such an agent, and that round, whose read keeps a pod " +
 		"that holds work, asks each role to push first."},
 	{Kind: DriftLeakCheck, Drains: true, Reason: "A pod keeps the leak check its install was made under, and a kept pod's " +
@@ -119,12 +119,16 @@ var driftDeclarations = []DriftDeclaration{
 		"which the kubelet refreshes in place, and a directory the pod holds that the daemon no longer " +
 		"serves costs nothing."},
 	{Kind: DriftGhRepositoryDir, Reason: "A repository directory in the gh volume is the layout from before " +
-		"contract 152 (version.go's entry 152): its token reaches that one repository where an owner's " +
-		"directory names each of the claim's repositories of that owner, so the pod's pushes to the rest fail."},
+		"contract 152; the current layout uses installation-wide owner directories."},
 	{Kind: DriftGhNoPairs, Reason: "A gh Secret projection with no pairs file is the layout from before " +
 		"contract 152 (version.go's entry 152): its wrappers answer a moved repository with the old " +
 		"owner's token, a push GitHub refuses, and the deployment repository records pods with no " +
 		"renames file whose pushes failed with 403."},
+	{Kind: DriftGhNarrowedOwner, Reason: "A pod made from the narrowed-github-credentials entry up to the " +
+		"installation-wide-github-credentials entry projects a gh directory only for each owner of its task's " +
+		"repositories, and the projection is fixed for the pod's life: a role whose App now reaches another " +
+		"owner holds no token for it, so its reads and pushes of that owner's repositories fail until the " +
+		"pod is replaced."},
 	{Kind: DriftFloor, Reason: "A pod made by a daemon below the floor runs a launcher, a shim, a " +
 		"workspace-init, a gh wrapper or an Oh My Pi this daemon can no longer serve."},
 	{Kind: DriftRepository, Reason: "A pod clones the repository it was built from into the issue's " +

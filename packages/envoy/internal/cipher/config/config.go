@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net"
 	"net/netip"
@@ -605,15 +606,9 @@ type Config struct {
 	// BROKER_PROJECT_REPOSITORIES_URL: the base URL of the Dispatch the broker asks which
 	// repositories a project's issues resolve to (GET /api/v2/access/projects/{key}/repositories,
 	// internal/cipher/projectrepos), an absolute http(s) URL, read without the slashes it ends in.
-	// It is a setting of its own, apart from BROKER_PROJECT_ACCESS_URL, because Dispatch admits that
-	// route to the broker's own machine identity alone. Two readers ask it: an edge listener's GET
-	// /v1/project-repositories, which relays its answer, and the request machine, which holds each
-	// request and release of a GitHub profile whose repositories are the project form
-	// (policy.RepositoriesProject) to the repositories it answers for the projects the requesting
-	// credential names. Set with BROKER_PROJECT_REPOSITORIES_TOKEN_FILE or not at all: with
-	// neither, every edge listener's read of a project's repositories is 503 REPOSITORIES_UNKNOWN,
-	// and every request and release of a project-form profile is refused 503
-	// PROJECT_ACCESS_UNAVAILABLE, since nothing can say which repositories it may name.
+	// It is separate from BROKER_PROJECT_ACCESS_URL. An edge listener's GET
+	// /v1/project-repositories relays its answer. Set it with BROKER_PROJECT_REPOSITORIES_TOKEN_FILE
+	// or not at all; without both, the edge listener receives 503 REPOSITORIES_UNKNOWN.
 	ProjectRepositoriesURL string
 	// BROKER_PROJECT_REPOSITORIES_TOKEN_FILE: the file holding the broker's own projected
 	// ServiceAccount token for Dispatch's audience, which the broker presents on every read at
@@ -1010,7 +1005,7 @@ type Config struct {
 	// (internal/cipher/identity/boot's Load): BROKER_K8S_OIDC_ISSUER, BROKER_K8S_OIDC_AUDIENCE,
 	// BROKER_EXCHANGE_K8S_AUDIENCE, BROKER_EXCHANGE_K8S_ISSUER, BROKER_EXCHANGE_ACCOUNTS,
 	// BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS,
-	// BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS and BROKER_POD_REGISTRATION_AUDIENCE (the kubernetes
+	// BROKER_EXCHANGE_ISSUE_CREATE_PODS and BROKER_POD_REGISTRATION_AUDIENCE (the kubernetes
 	// provider);
 	// BROKER_GOOGLE_OIDC_ISSUER, BROKER_GOOGLE_OIDC_AUDIENCE, BROKER_VM_SERVICES,
 	// BROKER_VM_PROJECTS, BROKER_VM_INSTANCES, BROKER_VM_EXCHANGE_ACCOUNTS,
@@ -1071,8 +1066,8 @@ type Config struct {
 	// step-downs of ENVOY_NOTIFICATIONS and its consumers and subscribes its own inbox
 	// (natsgrant.StepDown): its entry takes no machine id and refuses -, a deployment may list
 	// more than one, each its own account, and a client asks for one with the CONNECT user
-	// stepdown (natscred.StepDownUser) where every other kind's is asked for with the user service,
-	// so its account may also hold one entry of another kind; ossv-find is the OSS Verify
+	// stepdown (natscred.StepDownUser), so its account may also hold an entry for the default
+	// CONNECT user service; ossv-find is the OSS Verify
 	// find-index runner, whose grant reads the info of its one durable of ENVOY_NOTIFICATIONS,
 	// ossv-find-builder, pulls its messages and acknowledges them, creates no consumer and
 	// subscribes its own inbox (natsgrant.OSSVFind); ossv-find-consumers is the Job that makes
@@ -1091,6 +1086,11 @@ type Config struct {
 	// durables has not acknowledged, whose grant reads those durables' infos and the two streams'
 	// stored messages one at a time and subscribes its own inbox (natsgrant.ConsumerAge): its entry
 	// takes no machine id and refuses -;
+	// consumer-drill, the one job that manages the drill durable and reads the notification
+	// stream (natsgrant.ConsumerDrill); its entry takes no machine id and requires *;
+	// capture-read, which reads stored messages and the state of ENVOY_NOTIFICATIONS and
+	// its clickhouse-notifications consumer (natsgrant.CaptureRead): it takes no machine id,
+	// requires * and a Kubernetes ServiceAccount, and uses the CONNECT user capture-read;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
@@ -1375,6 +1375,15 @@ var removedVars = []struct{ name, reason string }{
 	{"BROKER_AIRLOCK_RULES_FILE", "replaced by BROKER_PROFILES_FILE"},
 	{"BROKER_FAKE_SECRETS_FILE", "the memory store replaced the fake secrets file: set BROKER_SECRETS_STORE=memory and BROKER_MEMORY_SECRETS_FILE to the file, whose secrets drop kms_key_id"},
 	{"BROKER_LEASE_TEST_SECONDS", "its place is BROKER_TEST_SECOND, which only a broker built with -tags cipher_test_time_unit (the tests' build) takes; a local stack's broker is an ordinary build, so it runs on BROKER_LEASE_SECONDS and the floor that setting is held to"},
+}
+
+// ignoredVars are environment variables the broker no longer reads and still starts with, logging
+// a WARN line that names each one set. A setting is here, not in removedVars, while a deployment
+// may still set it: its release and the deployment change that takes it out land in either order,
+// and a broker of either release must start under either configuration. The change after that
+// deployment change moves the setting to removedVars.
+var ignoredVars = []struct{ name, reason string }{
+	{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS", "replaced by BROKER_EXCHANGE_ISSUE_CREATE_PODS, <account>=<pod name> pairs: an account listed in the old setting holds no issue-create"},
 }
 
 // NATSCallout is the NATS auth service's settings: Config.NATS documents each.
@@ -2437,8 +2446,8 @@ func natsEntriesNaming(quoted []string) string {
 // It refuses the account where BROKER_API_ACCOUNTS names it as a caller; where an identity
 // provider's exchange settings name it (boot.Settings.Mentions: BROKER_EXCHANGE_ACCOUNTS,
 // BROKER_EXCHANGE_READ_ACCOUNTS and BROKER_EXCHANGE_JOB_ACCOUNTS, so a setting a provider adds is
-// refused here with no change to this function; a BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS entry
-// marks a BROKER_EXCHANGE_ACCOUNTS entry, whose refusal is its); where a BROKER_NATS_SERVICES
+// refused here with no change to this function; BROKER_EXCHANGE_ISSUE_CREATE_PODS names a pod of
+// a BROKER_EXCHANGE_ACCOUNTS entry, whose refusal is its); where a BROKER_NATS_SERVICES
 // entry names it; where a BROKER_POD_REGISTRARS entry names it as the registrar or as the pod
 // account; where either side of a BROKER_SESSION_ACCOUNT_PAIRS pair names it; and where a
 // BROKER_SESSION_HANDOVERS entry names it as its to or its from. It refuses each whatever issuer
@@ -3269,6 +3278,11 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("%s is removed; %s", removed.name, removed.reason)
 		}
 	}
+	for _, ignored := range ignoredVars {
+		if getenv(ignored.name) != "" {
+			slog.Warn("broker: a removed setting is set, and the broker ignores it", "setting", ignored.name, "reason", ignored.reason)
+		}
+	}
 	if err := databasePlaceholderNamed(getenv("BROKER_DATABASE_URL")); err != nil {
 		return Config{}, err
 	}
@@ -4041,15 +4055,6 @@ func signInIssuerOK(issuer string) bool {
 		return host == "localhost" || err == nil && netaddr.Canonical(addr).IsLoopback()
 	}
 	return false
-}
-
-// secretValue reads NAME_FILE (trimmed contents) ahead of NAME; a set-but-unreadable or blank
-// file is an error naming both, never a fallback.
-func secretValue(getenv func(string) string, name string) (string, error) {
-	if path := getenv(name + "_FILE"); path != "" {
-		return secretFile(name+"_FILE", path)
-	}
-	return getenv(name), nil
 }
 
 // secretFile reads the trimmed contents of path, the file the variable setting names; an

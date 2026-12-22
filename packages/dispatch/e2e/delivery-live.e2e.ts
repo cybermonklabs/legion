@@ -356,8 +356,7 @@ test("each delta carries only what changed", async ({ browser }) => {
   }
 });
 
-// @pr: Live delivery: a reconnect after every socket is dropped, which must leave the page equal to the GET answer.
-test("after every socket is dropped, the page resumes and equals the GET answer @pr", async ({
+test("after every socket is dropped, the page resumes and equals the GET answer", async ({
   browser,
 }) => {
   await seedDeliveryFixture();

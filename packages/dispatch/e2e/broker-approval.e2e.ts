@@ -131,8 +131,7 @@ async function states(state: string): Promise<string[]> {
   );
 }
 
-// @pr: Sign-in and tokens: a live broker session reaches the record's page with no sign-in, and one Approve grants the credential.
-test("from the Inbox, a live broker session lands on the record's page with no sign-in, and one Approve grants it @pr", async ({
+test("from the Inbox, a live broker session lands on the record's page with no sign-in, and one Approve grants it", async ({
   browser,
 }, testInfo) => {
   requireRealBroker();
@@ -176,8 +175,7 @@ test("from the Inbox, a live broker session lands on the record's page with no s
   }
 });
 
-// @pr: Sign-in and tokens: a lapsed session signs in once and comes back to the same record's page.
-test("from the Inbox, a lapsed broker session signs in once and returns to the same record's page @pr", async ({
+test("from the Inbox, a lapsed broker session signs in once and returns to the same record's page", async ({
   browser,
 }, testInfo) => {
   requireRealBroker();
@@ -303,8 +301,7 @@ async function hostileSibling(request: SeededRequest): Promise<{ origin: string;
   return { origin: `http://127.0.0.1:${address.port}`, server };
 }
 
-// @pr: Sign-in and tokens: the approval route must refuse a sibling origin's form, credentialed fetch and frame.
-test("a page on a sibling origin cannot decide the record with a form, a credentialed fetch, or a frame @pr", async ({
+test("a page on a sibling origin cannot decide the record with a form, a credentialed fetch, or a frame", async ({
   browser,
 }, testInfo) => {
   requireRealBroker();
@@ -391,8 +388,7 @@ test("a page on a sibling origin cannot decide the record with a form, a credent
   }
 });
 
-// @pr: Sign-in and tokens: signed in as the wrong person, the record's page offers only the switch, which signs in its approver.
-test("signed in as another person, the record's page offers only the switch, which signs in its approver @pr", async ({
+test("signed in as another person, the record's page offers only the switch, which signs in its approver", async ({
   browser,
 }, testInfo) => {
   requireRealBroker();
