@@ -17,6 +17,7 @@ import (
 // TestJoinDeliveryTimesFromPublish: a receipt that carries the stream's store time gets a delivery
 // latency from publish; one whose frame carried no readable Envoy-Stored-At gets none.
 func TestJoinDeliveryTimesFromPublish(t *testing.T) {
+	const msNs = int64(time.Millisecond)
 	writes := []writeRec{{Marker: 1, Kind: kindComment, Issue: "LGA-1", InWindow: true, Sent: 990 * msNs, Arrival: 1000 * msNs, Response: 1100 * msNs, Status: 201}}
 	commits := []commitRow{{EventID: 10, Type: "comment.created", Marker: 1, CommitNs: 1050 * msNs}}
 	receipts := []receipt{
@@ -24,7 +25,7 @@ func TestJoinDeliveryTimesFromPublish(t *testing.T) {
 		{EventID: 10, Recv: 1400 * msNs, Published: 1060 * msNs},
 		{EventID: 10, Recv: 1300 * msNs},
 	}
-	got := joinDelivery(writes, commits, receipts, map[string]int{"LGA-1": 3}, 10)
+	got, _ := (deliveryJoin{writes: writes, commits: commits, receipts: receipts, watchers: map[string]int{"LGA-1": 3}, durationS: 10}).join()
 	if got.DeliveryMsFromPublish.N != 2 || got.DeliveryMsFromPublish.P50 != 140 || got.DeliveryMsFromPublish.Max != 340 {
 		t.Errorf("delivery from publish %+v, want n 2, p50 140, max 340", got.DeliveryMsFromPublish)
 	}
