@@ -794,7 +794,8 @@ func (b *bridge) takeSought() {
 // publishReceipts), until the take record of that echo or result is durable, or until the step
 // ends with neither (clearStep). A take recorded unsynced already (recordUnsynced), as at its
 // bound (expireSyncWait), waits for nothing: its attempt's one transcript_unread line is recorded,
-// so a later line of it held for that line would wait for one that is owed or sent already.
+// so a later line of it held for that line would wait for one that is owed or sent already, and
+// evidence that comes later is told on a taken line of its own (takeRecords).
 func (b *bridge) awaitsEcho(a JournalAttempt) bool {
 	if s := b.attempts[a]; s != nil && s.unsynced {
 		return false
@@ -823,9 +824,11 @@ func (b *bridge) clearStep() {
 // answer or line carries that report, at this start and after a restart, unless the take was
 // recorded unsynced before, as at its bound (expireSyncWait): such a take waits for no evidence
 // (awaitsEcho), so its line, and any later answer of its attempt, carries the report only where
-// this record is durable before it goes out. Only the client of a person's Send that takes receipts
-// reads that report. Once a sync covers the row nothing reads the evidence, and a take record after
-// the ack of the take's settled line would owe that line again (receiptsOwed).
+// this record is durable before it goes out, and the late take record beside this one owes its
+// client a taken line that carries the report all the same (takeRecords). Only the client of a
+// person's Send that takes receipts reads that report. Once a sync covers the row nothing reads the
+// evidence, and a take record after the ack of the take's settled line would owe that line again
+// (receiptsOwed).
 func (b *bridge) provesRowTake(d delivery, evidence string) {
 	if !d.receipts || d.message == "" {
 		return
@@ -842,10 +845,18 @@ func (b *bridge) provesRowTake(d delivery, evidence string) {
 }
 
 // takeRecords is the take record of d on evidence (JournalTake), naming the row its take rests on
-// where that is not its own (takeRows).
+// where that is not its own (takeRows), and, where evidence other than that row proves the take of
+// an attempt recorded unsynced already (recordUnsynced, recordUntold), the late take record that
+// owes its client a taken line (JournalLateTake): the attempt's transcript_unread answer or line
+// goes out once on its connection, with the report the journal holds then, so one that went out
+// before this take carries no report of it.
 func (b *bridge) takeRecords(d delivery, evidence string) []JournalRecord {
 	a := JournalAttempt{ID: d.id, UUID: d.uuid}
-	return []JournalRecord{{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: evidence, RowFound: evidence == JournalEvidenceRow, Row: b.takeRows[a]}}
+	records := []JournalRecord{{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: evidence, RowFound: evidence == JournalEvidenceRow, Row: b.takeRows[a]}}
+	if s := b.attempts[a]; s != nil && s.unsynced && evidence != JournalEvidenceRow {
+		records = append(records, JournalRecord{Kind: JournalLateTake, ID: d.id, UUID: d.uuid})
+	}
+	return records
 }
 
 // holdUndecided keeps d, a delivery of an undecided frame, owned, records its undecided mark, and

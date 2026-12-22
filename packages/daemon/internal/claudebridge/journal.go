@@ -247,7 +247,13 @@ const (
 	// it (publishReceipts). A take's settled line stays owed, and goes out once a sync covers the
 	// row, which for a row no sync can cover never happens.
 	JournalUnsynced JournalKind = "unsynced"
-	// JournalLateTake is an attempt whose client is owed a taken line: ID and UUID.
+	// JournalLateTake is an attempt whose client is owed a taken line: ID and UUID. It is a take that
+	// evidence other than its row, its echo or a result naming it alone, proved after the attempt
+	// was recorded unsynced (takeRecords), so the attempt's transcript_unread answer or line may
+	// have gone out with no report of the take, and nothing else tells its client of it. The line
+	// goes out only on a receipts connection that reads it, and not once the attempt's settled line
+	// goes out (publishReceipts); an ack of that settled line retires it too, since the written
+	// receipt its client posts at that line replaces the taken one.
 	JournalLateTake JournalKind = "late_take"
 	// JournalWordsMatched is a card or a person's Send the first-start rule refused because a row
 	// of it holds the message's words, which was never written (refuseByWords): ID, UUID,
@@ -539,12 +545,12 @@ func (j *Journal) CaptureStarted(captureID string, before uint64) bool {
 	})
 }
 
-// JournalReceipt is a settled, refused or transcript_unread line the plugin has not acknowledged
-// yet. Count is the refusal number for a refused line, and zero for any other. Reason is the error
-// a refused or transcript_unread line carries where its record names one, Drop the lasting drop a
-// refused line names where its record names one (InboxAnswer.Drop), and Outcome the code of a
-// refused line's record, codeSuperseded where it is a superseded answer and "" for any other.
-// Journal.Receipts sets the three; no ack names any of them.
+// JournalReceipt is a settled, refused, transcript_unread or taken line the plugin has not
+// acknowledged yet. Count is the refusal number for a refused line, and zero for any other. Reason
+// is the error a refused or transcript_unread line carries where its record names one, Drop the
+// lasting drop a refused line names where its record names one (InboxAnswer.Drop), and Outcome the
+// code of a refused line's record, codeSuperseded where it is a superseded answer and "" for any
+// other. Journal.Receipts sets the three; no ack names any of them.
 type JournalReceipt struct {
 	Attempt JournalAttempt
 	Of      string
@@ -808,8 +814,9 @@ func parseJournal(data []byte) ([]journalEntry, error) {
 // receiptsOwed reads the receipt obligations entries hold. A delivery handed over, or held behind
 // undecided input (JournalHeld), with receipt_required that an owed or undecided record marks,
 // before or after its take, owes the plugin a line for each take (settled), refused record
-// (refused) and unsynced record (transcript_unread) of it that no later ack of that line answers;
-// so does a delivery whose owed mark carries receipt_required itself, a line marked row_seen
+// (refused), unsynced record (transcript_unread) and late take record (taken) of it that no later
+// ack of that line answers; an ack of its settled line answers its taken line too. So does a
+// delivery whose owed mark carries receipt_required itself, a line marked row_seen
 // (oweSeen), and one whose undecided mark does, a line that waits with a restart's owed attempts
 // (holdWithOwed). A take whose settled line an ack answered owes it again where a later owed mark
 // carries receipt_required itself: the line came again while that ack was not durable, so its
@@ -853,9 +860,14 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 			receipt.Of, receipt.Count = JournalAckRefused, r.Count
 		case JournalUnsynced:
 			receipt.Of = JournalAckUnsynced
+		case JournalLateTake:
+			receipt.Of = JournalAckTaken
 		case JournalAck:
 			receipt.Of, receipt.Count = r.Of, r.Count
 			delete(owed, receipt)
+			if r.Of == JournalAckSettled {
+				delete(owed, JournalReceipt{Attempt: receipt.Attempt, Of: JournalAckTaken})
+			}
 			continue
 		default:
 			continue
@@ -1251,7 +1263,7 @@ func recordsOf(entries []journalEntry) []JournalRecord {
 	return records
 }
 
-// Receipts are the settled, refused and transcript_unread lines the durable records owe the
+// Receipts are the settled, refused, transcript_unread and taken lines the durable records owe the
 // plugin, in record order: what the bridge writes on each receipts connection until each ack.
 func (j *Journal) Receipts() []JournalReceipt {
 	j.mu.Lock()
