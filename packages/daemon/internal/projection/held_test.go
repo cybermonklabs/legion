@@ -207,6 +207,7 @@ func TestEveryIssueInTheWorkflowHasAPlace(t *testing.T) {
 		{Issue: "LEGION-151", Reason: record.HeldRootAwaitingPerson, HeldBy: []string{"LEGION-150"}},
 		{Issue: "LEGION-161", Reason: record.HeldDesignGate, HeldBy: []string{"LEGION-160"}},
 		{Issue: "LEGION-1611", Reason: record.HeldAwaitingPlan},
+		{Issue: "LEGION-1612", Reason: record.HeldTakingIn, HeldBy: []string{"LEGION-170"}},
 		{Issue: "LEGION-171", Reason: record.HeldDispatchBlocker, HeldBy: []string{"LEGION-900"}},
 		{Issue: "LEGION-172", Reason: record.HeldAtWork},
 		{Issue: "LEGION-174", Reason: record.HeldUnclassified},

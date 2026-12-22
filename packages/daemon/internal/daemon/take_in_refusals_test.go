@@ -23,6 +23,7 @@ import (
 )
 
 func TestRefusedTakeInStillLetsIndependentAdmissionPromote(t *testing.T) {
+	t.Parallel()
 	r := newTakeInRig(t, 2, nil)
 	root, other := r.key, r.issues[1].key
 	child := newTakeInChild(r)
@@ -38,6 +39,7 @@ func TestRefusedTakeInStillLetsIndependentAdmissionPromote(t *testing.T) {
 }
 
 func TestTakeInKeepsAPlanFromAnotherTree(t *testing.T) {
+	t.Parallel()
 	r := newTakeInRig(t, 2, nil)
 	root, other := r.key, r.issues[1].key
 	child := newTakeInChild(r)
@@ -82,6 +84,7 @@ func TestTakeInKeepsAPlanFromAnotherTree(t *testing.T) {
 }
 
 func TestPendingTakeInSettlesWhenDispatchRefuses(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, code                string
 		closeSource, closeTarget  bool

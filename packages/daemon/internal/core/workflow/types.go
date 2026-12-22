@@ -234,6 +234,7 @@ type Task struct {
 	PullRepo           string
 	PullNumber         int64
 	AttestationTargets []string
+	Forward            Forward
 }
 
 type LineStep struct {
@@ -647,6 +648,7 @@ type Effect struct {
 	AgentWait AgentWaitIdentity
 
 	Message Message
+	Forward ReadForward
 }
 
 // The results a move ends a run with, and the end of a run no move named.

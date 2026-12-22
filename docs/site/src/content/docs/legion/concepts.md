@@ -221,6 +221,11 @@ A failed test or review of its task sends the work back to the last implementati
 A failed step that does not attest sends the work back to the first implementation step before it.
 A failure report that names an earlier step of the same task with `return_to` uses that step instead.
 The change then runs the issue's steps after that step again, with testing before review in the default steps.
+
+If a pull request moves during acceptance and the merge waits for attestations, its architect can use `request_backward_move` to return the task to its earlier `testing` step.
+The tester reads the new head on the same branch and plan.
+The merge still needs evidence for that head.
+
 A conflicting head moves no phase (below).
 Red CI sends no work back: the review round and CI are separate rules.
 The round reads no check conclusion because the reviewer reads the code commit's checks before approval ([review signalling](#review-signalling)).

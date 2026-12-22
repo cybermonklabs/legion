@@ -260,6 +260,7 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 		record.RetroBound{Generation: waitGeneration},
 		record.WaitDue{ID: "wait-208"},
 		record.OrdinaryStatusWrite("testing", "retro", ""),
+		record.TakeInWrite{Operation: "take-in-208", Architect: implementer},
 		record.MessagePost{Body: "A message on the issue."},
 		record.Notice{Kind: "phase-finished", Role: claim.RoleArchitect, Summary: "The merge is done."},
 		record.ControllerNotice{Kind: "worker-died", Role: claim.RoleArchitect, Reason: "the architect's claim failed"},
