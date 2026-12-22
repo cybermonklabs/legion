@@ -262,13 +262,15 @@ func newReadBarrier(t *testing.T, target string, runners int) string {
 // dispatch_records_public, bus_freshness, and the GitHub use views github_use_hourly,
 // github_refused_hourly, github_quota and github_holds); each project's visibility; the sets of
 // public projects and private repositories those views read; githubUseEngine, which it reads
-// through github_use_hourly and github_refused_hourly; and the timeline's tables and views, each view
-// of which it reads through its public view. events.github_rate's malformed count,
-// events.github_rate_malformed, names no project, and legion_reader reads it.
+// through github_use_hourly and github_refused_hourly; the deployment's repository list,
+// code_repositories, which can name private projects and repositories and has no view; and the
+// timeline's tables and views, each view of which it reads through its public view.
+// events.github_rate's malformed count, events.github_rate_malformed, names no project, and
+// legion_reader reads it.
 var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", "dispatch_events_history", "dispatch_records", "project_visibility", "project_visibility_ranked", "public_projects",
 	"private_repositories", "legion_state_events", "legion_worker_events", "github_deliveries", "envoy_delivery_ends",
 	"ci_jobs", "ci_runs", "ci_markers", "github_rate", "github_rate_hour_cells", "github_rate_stream_hours", "github_rate_stream_days",
-	"github_rate_hour_callers", "github_rate_listed_callers", "github_rate_holds", "github_rate_readings", githubUseEngine,
+	"github_rate_hour_callers", "github_rate_listed_callers", "github_rate_holds", "github_rate_readings", githubUseEngine, "code_repositories",
 	"issue_facts", "pull_request_credit_events", "pull_request_credits", "project_default_assignees",
 	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows"}, timelineViews)
 
@@ -320,8 +322,8 @@ func sampleArguments(t *testing.T, store *telemetrytest.Store) (map[string]strin
 // migrations, a parameterized view with a sample value for each parameter (sampleArguments);
 // legion_reader reads each but readerWithheld, the views among them, and is refused each of
 // readerWithheld (ACCESS_DENIED), each refusal's control being legion_dispatch_reader's answer to
-// the same query. A view with a parameter no sample stands for fails the test, so no view goes
-// unread: the control is a view of the test's own with such a parameter. legion_dispatch_reader
+// the same query. The migrations load no row of the repository list. A view with a parameter no
+// sample stands for fails the test, so no view goes unread: the control is a view of the test's own with such a parameter. legion_dispatch_reader
 // reads under Dispatch's read limits, which a query can lower, cannot raise, and cannot take away
 // by setting one to 0, which ClickHouse reads as no limit; a read past a limit fails, and no query
 // of it runs on more than 2 threads. Each limit's control is the same query as legion_reader, which
@@ -350,7 +352,10 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	}
 	for _, table := range tables {
 		read := "SELECT count() FROM events." + table + arguments[table]
-		store.Query(t, telemetrytest.DispatchReader, read)
+		count := store.Query(t, telemetrytest.DispatchReader, read)
+		if table == "code_repositories" && count != "0" {
+			t.Errorf("the migration populated the repository list: %s rows", count)
+		}
 		if !slices.Contains(readerWithheld, table) {
 			store.Query(t, telemetrytest.Reader, read)
 			continue
