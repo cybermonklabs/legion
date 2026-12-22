@@ -10504,7 +10504,7 @@ def Valid : Prop := Taken s r ∧ Current s r
 /-- R2's positive guarantee: a report the rules take as current is placed (doc.go rule 9a), of an active place of its
 task and of the task's own current run there, since `Judged` excludes `OtherPlace`. -/
 theorem valid_placed {s : State} {r : Report} (h : Valid s r) : Placed s r :=
-  Classical.byContradiction fun hp => h.1.1.2.2.2 ⟨h.2, hp⟩
+  Classical.byContradiction fun hp => h.1.1.2.2.2 ⟨h.2.2, hp⟩
 
 /-- Rule 17, the phases that move on (doc.go:534-541), with LEGION's ruling of 2026-12-18 15:40Z that a completion at a
 merged pull request's head applies whichever branch it merged into, and the review round approved (doc.go:744-746). -/
