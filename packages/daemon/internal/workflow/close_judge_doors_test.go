@@ -317,6 +317,7 @@ var closeDoorSites = map[string]string{
 	"moveTask: MoveTask(state)":                                 "stored task move from the engine",
 	"putStanding: PutStanding":                                  "persist the phase selected by the engine",
 	"PutTaskStanding: putScopeWithFinish":                       "route the core's task completion through the same writer as arrive",
+	"workflowcore.Load: OwnState: string(issue.OwnState)":       "n: copy the stored standing into the core input, without writing the issue",
 	"workflowcore.Save: PutTaskStanding":                        "derive the issue standing after the core's task move",
 	"workflowcore.Save: WriteIssue":                             "clear an owed merger completion without completing a task",
 	"workflowcore.saveTasks: MoveTask(record.TaskRunning)":      "a task held for its children does not finish",
