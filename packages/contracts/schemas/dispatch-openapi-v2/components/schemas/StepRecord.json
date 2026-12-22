@@ -41,6 +41,12 @@
         "string"
       ]
     },
+    "fix_checks": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "generation": {
       "format": "int64",
       "type": "integer"
