@@ -32,6 +32,7 @@ def roundtrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
   | 4 => marked TableEvent b
   | 5 => marked TableEffect b
   | 6 => marked Highest b
+  | 7 => marked OutageRow b
   | _ => none
 
 end Daemon.TableLink

@@ -26,8 +26,8 @@ theorem skips_outage_breaks_workflow_outage_item_holds : ¬ WorkflowOutageHolds 
         some true := by decide
     rw [hx] at hm
     simpa using hm
-  obtain ⟨⟨x', hx', -, hne, -⟩, -⟩ :=
-    (h defaultLimits delivering outageDue owedTable_inv hinv).2.1 x rfl rfl rfl hx hat
+  obtain ⟨⟨x', hx', -, hne, -, -⟩, -⟩ :=
+    (h defaultLimits delivering outageDue owedTable_inv hinv).1 x rfl rfl rfl hx hat
   have hout : (find? owedID (stepSkipsOutage defaultLimits delivering outageDue).1.table.entries).map
       (·.outage) = some 0 := by decide
   have hx'' : find? owedID (stepSkipsOutage defaultLimits delivering outageDue).1.table.entries = some x' := hx'

@@ -284,7 +284,10 @@ func TestTheOutboxsFirstSweepFiresTheDuePointsOfItsProjectsObligations(t *testin
 	putOutboxIssue(t, rig.pool, record.NewStore(), record.Issue{Key: other, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Project: "OTHER", Tree: other, Title: "other", Phase: phase.Planning, Generation: 1, Status: "in_progress"})
 	if _, err := rig.pool.Exec(ctx, `insert into core_obligation_tables (core, project, state) values ($1, 'OTHER', '{}')`, workflowcore.Name); err != nil {
-		t.Fatalf("keep the obligation table of project OTHER: %v", err)
+		t.Fatalf("keep the outage row of project OTHER: %v", err)
+	}
+	if _, err := rig.pool.Exec(ctx, `insert into core_issue_tables (core, project, issue, state) values ($1, 'OTHER', $2, '{}')`, workflowcore.Name, other); err != nil {
+		t.Fatalf("keep the obligation table of %s: %v", other, err)
 	}
 	enqueueOutbox(t, rig.pool, record.NewStore(), mustOutboxRow(t, other, record.CorePoint{Core: workflowcore.Name, Project: "OTHER", ID: 1, Due: 1,
 		Obligation: record.ObligationRef{Kind: "step", Subject: other + "/default/1/implementer/1", Episode: 1}, Point: "work"}, time.UnixMilli(1)))
@@ -327,9 +330,10 @@ func TestTheOutboxsFirstSweepFiresTheDuePointsOfItsProjectsObligations(t *testin
 	if err := rig.pool.QueryRow(ctx, `select count(*) from outbox where kind = 'core_point' and issue = $1`, other).Scan(&left); err != nil {
 		t.Fatal(err)
 	}
-	if left != 1 || coreKeySpent(t, rig.pool, other, "point:OTHER:1") {
+	otherKey := "point:OTHER:step:1:work:" + other + "/default/1/implementer/1"
+	if left != 1 || coreKeySpent(t, rig.pool, other, otherKey) {
 		t.Fatalf("the outbox left %d points of %s, and spent its point's key: %v; want its point left whole for the daemon of project OTHER",
-			left, other, coreKeySpent(t, rig.pool, other, "point:OTHER:1"))
+			left, other, coreKeySpent(t, rig.pool, other, otherKey))
 	}
 }
 

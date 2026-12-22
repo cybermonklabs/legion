@@ -2,9 +2,14 @@ import Cores.Core
 
 /-!
 The exact copy of the obligation table of `internal/core/daemon/table.go`: `Limits`, `Entry`,
-`Highest`, `Table`, `TableEvent`, `TableEffect` and `StepTable`, field for field and rule for rule,
-with the same `Int64` arithmetic, the same list order and the same string words. Each definition is
-structurally recursive, so `decide` evaluates a concrete sequence.
+`Highest`, `OutageRow`, `Table`, `TableEvent`, `TableEffect` and `StepTable`, field for field and
+rule for rule, with the same `Int64` arithmetic, the same list order and the same string words. Each
+definition is structurally recursive, so `decide` evaluates a concrete sequence.
+
+The table is one issue's (INFRA-3570 plan v155, p-tree-core, split per issue as LEGION agreed on
+2026-12-19 at 03:39:44Z): its entries, its Highest rows and the counter its effects take their ids
+from, beside the project's one outage row, which the step reads and writes only at an outage point
+and at the end of an entry that joined an item (`TableSpec.OutageFrame`).
 -/
 
 namespace Daemon
@@ -63,16 +68,31 @@ structure Highest where
   episode : Int64
 deriving DecidableEq, Repr, Inhabited
 
-structure Table where
-  entries : List Entry
-  highest : List Highest
-  outage : Int64
-  lastOutage : Int64
+/-- `OutageRow`: the project's outage item. `item` is the item open now, 0 none; `lastItem` the
+last item opened; `members` the identities of the open obligations, of every issue of the project,
+in `item`, in the order they joined; `lastEffect` the counter `outage_join` and `outage_end` take
+their ids from, which every issue's join and end share, so Dispatch's key (project, item, effect)
+names one write. -/
+structure OutageRow where
+  item : Int64
+  lastItem : Int64
+  members : List ID
   lastEffect : EffectID
 deriving DecidableEq, Repr, Inhabited
 
+def OutageRow.empty : OutageRow := { item := 0, lastItem := 0, members := [], lastEffect := 0 }
+
+/-- `Table`: one issue's open obligations in the order they opened, the Highest of each kind and
+subject in the order first opened, the counter of its effects, and the project's outage row. -/
+structure Table where
+  entries : List Entry
+  highest : List Highest
+  lastEffect : EffectID
+  outage : OutageRow
+deriving DecidableEq, Repr, Inhabited
+
 def Table.empty : Table :=
-  { entries := [], highest := [], outage := 0, lastOutage := 0, lastEffect := 0 }
+  { entries := [], highest := [], lastEffect := 0, outage := OutageRow.empty }
 
 def pointWork : String := "work"
 def pointAlert : String := "alert"
@@ -121,10 +141,11 @@ def removeAll (id : ID) : List Entry → List Entry
   | [] => []
   | e :: es => if e.id = id then removeAll id es else e :: removeAll id es
 
-/-- Whether an entry is in outage item `item`. -/
-def anyIn (item : Int64) : List Entry → Bool
-  | [] => false
-  | e :: es => e.outage = item || anyIn item es
+/-- `NeedsOutage`: whether the step of `e` on `t` may read or write the outage row: `e` is the point
+event of an outage point, or `t` holds an entry in an item, whose end leaves the item. The runner
+locks the outage row only where it holds. -/
+def needsOutage (t : Table) (e : TableEvent) : Bool :=
+  (e.kind == "point" && e.point == pointOutage) || t.entries.any (fun x => x.outage != 0)
 
 /-- The highest episode of `k` and `s` the table opened, from the first matching row. -/
 def highestOf (k s : String) : List Highest → Option Int64
@@ -144,8 +165,14 @@ def above (hs : List Highest) (id : ID) : Bool :=
   | some h => decide (h < id.episode)
   | none => true
 
+/-- `emit`: an effect of the issue takes the next id of the issue's counter. -/
 def emit (t : Table) (effs : List TableEffect) (a : TableEffect) : Table × List TableEffect :=
   ({ t with lastEffect := t.lastEffect + 1 }, effs ++ [{ a with id := t.lastEffect + 1 }])
+
+/-- `emitOutage`: `outage_join` and `outage_end` take the next id of the outage row's counter. -/
+def emitOutage (t : Table) (effs : List TableEffect) (a : TableEffect) : Table × List TableEffect :=
+  ({ t with outage := { t.outage with lastEffect := t.outage.lastEffect + 1 } },
+    effs ++ [{ a with id := t.outage.lastEffect + 1 }])
 
 def openID (o : Core.Open) : ID := ⟨o.kind, o.subject, o.episode⟩
 
@@ -174,14 +201,18 @@ def stepOpen (l : Limits) (t : Table) (at_ : Time) (o : Core.Open) : Table × Li
       emit r.1 r.2 { kind := "ask_point", ref := e.id, point := pointOutage, at_ := e.outagePoint }
   else (t, [])
 
-/-- `prune`: removes `id`'s entries; where that leaves no entry in the open outage item, the item
-ends. -/
-def prune (t : Table) (id : ID) : Table × List TableEffect :=
+/-- `prune`: removes `id`'s entries, `x` the first. Where `x` joined an item, `id` leaves the
+item's members, and where that leaves the open item no member, the item ends. Where `x` joined no
+item, the step neither reads nor writes the outage row. -/
+def prune (t : Table) (id : ID) (x : Entry) : Table × List TableEffect :=
   let t := { t with entries := removeAll id t.entries }
-  if t.outage = 0 ∨ anyIn t.outage t.entries = true then (t, [])
+  if x.outage = 0 then (t, [])
   else
-    let r := emit t [] { kind := "outage_end", item := t.outage }
-    ({ r.1 with outage := 0 }, r.2)
+    let t := { t with outage := { t.outage with members := t.outage.members.filter (· != id) } }
+    if t.outage.item = 0 ∨ t.outage.members ≠ [] then (t, [])
+    else
+      let r := emitOutage t [] { kind := "outage_end", item := t.outage.item }
+      ({ r.1 with outage := { r.1.outage with item := 0 } }, r.2)
 
 /-- A Close or Moot of `id` with no entry: late at or below its Highest, refused above it. -/
 def stepUnheld (t : Table) (id : ID) : Table × List TableEffect :=
@@ -194,7 +225,7 @@ def stepClose (t : Table) (c : Core.Close) : Table × List TableEffect :=
   if validOutcome c.kind c.outcome = false then emit t [] { kind := "refuse_close", ref := closeID c }
   else
     match find? (closeID c) t.entries with
-    | some _ => prune t (closeID c)
+    | some x => prune t (closeID c) x
     | none => stepUnheld t (closeID c)
 
 /-- A Moot by no withdrawing event is refused and changes nothing; one by a withdrawing event ends
@@ -202,16 +233,16 @@ its entry, or with none is late or refused as a Close is. -/
 def stepMoot (t : Table) (m : Core.Moot) : Table × List TableEffect :=
   if withdrawing m.by_ then
     match find? (mootID m) t.entries with
-    | some _ => prune t (mootID m)
+    | some x => prune t (mootID m) x
     | none => stepUnheld t (mootID m)
   else emit t [] { kind := "refuse_moot", ref := mootID m }
 
-/-- The outage item a joining entry takes: the open one, else the next, never 0. -/
-def nextOutage (t : Table) : Table :=
-  if t.outage = 0 then
-    let n := if t.lastOutage + 1 = 0 then 1 else t.lastOutage + 1
-    { t with lastOutage := n, outage := n }
-  else t
+/-- The item a joining entry takes: the open one, else the next, never 0. -/
+def nextItem (o : OutageRow) : OutageRow :=
+  if o.item = 0 then
+    let n := if o.lastItem + 1 = 0 then 1 else o.lastItem + 1
+    { o with lastItem := n, item := n }
+  else o
 
 def stepPoint (t : Table) (at_ : Time) (id : ID) (p : String) : Table × List TableEffect :=
   match find? id t.entries with
@@ -223,9 +254,10 @@ def stepPoint (t : Table) (at_ : Time) (id : ID) (p : String) : Table × List Ta
       emit { t with entries := put id { e with alerted := true } t.entries } []
         { kind := "issue_alert", ref := id }
     else if p = pointOutage ∧ at_ ≥ e.outagePoint ∧ e.outage = 0 then
-      let t := nextOutage t
-      emit { t with entries := put id { e with outage := t.outage } t.entries } []
-        { kind := "outage_join", ref := id, item := t.outage }
+      let o := nextItem t.outage
+      emitOutage { t with entries := put id { e with outage := o.item } t.entries,
+                          outage := { o with members := o.members ++ [id] } } []
+        { kind := "outage_join", ref := id, item := o.item }
     else (t, [])
   | none => (t, [])
 

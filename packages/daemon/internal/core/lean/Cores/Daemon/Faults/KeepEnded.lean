@@ -16,7 +16,8 @@ def keepEndedClose : TableEvent := closeEvent 2000 ⟨"step", "LEG-7", 3, "deliv
 
 theorem keep_ended_breaks_obligation_kept : ¬ Kept stepKeepEnded := by
   rintro ⟨hkept, -⟩
-  have hx : find? task (stateAt stepKeepEnded defaultLimits keepEndedRun 1).entries =
+  have hx : find? task (stateAt stepKeepEnded defaultLimits
+      (alone stepKeepEnded defaultLimits keepEndedRun) 1).entries =
       some (newEntry defaultLimits 1000 121000 (deliver task)) := by decide
   have hgone := (hkept defaultLimits _ keepEndedClose task _ hx).2 (by decide)
   revert hgone
@@ -24,9 +25,11 @@ theorem keep_ended_breaks_obligation_kept : ¬ Kept stepKeepEnded := by
 
 /-- The control: at the same Close the copy removes the entry, where the fault keeps it. -/
 theorem keep_ended_valid :
-    find? task (stepTable defaultLimits (stateAt stepTable defaultLimits keepEndedRun 1)
+    find? task (stepTable defaultLimits
+      (stateAt stepTable defaultLimits (alone stepTable defaultLimits keepEndedRun) 1)
       keepEndedClose).1.entries = none ∧
-    (find? task (stepKeepEnded defaultLimits (stateAt stepKeepEnded defaultLimits keepEndedRun 1)
+    (find? task (stepKeepEnded defaultLimits
+      (stateAt stepKeepEnded defaultLimits (alone stepKeepEnded defaultLimits keepEndedRun) 1)
       keepEndedClose).1.entries).isSome = true := by
   decide
 

@@ -1,14 +1,16 @@
 // Package daemon is the daemon's composed step. It gives each event to the core that owns it and
-// holds the one table of obligations that every core opens, closes and withdraws through the effects
+// holds the tables of obligations that every core opens, closes and withdraws through the effects
 // Open, Close and Moot of internal/core. Like every core it reads no clock, database, network or
 // random source and starts no goroutine; the runner applies each event and carries out its effects.
 //
 // # The obligation table
 //
 // An obligation is work the daemon owes, named by its ID: the kind, the subject and the episode the
-// core gave it. The table holds each open obligation as an Entry, and for each kind and subject the
-// highest episode it opened (Highest). StepTable applies one TableEvent to the Table. Time is the
-// runner's monotone time in milliseconds, carried by each event.
+// core gave it. Its issue is its subject before the first "/". Each issue has its own Table: its open
+// obligations, each an Entry, for each kind and subject the highest episode it opened (Highest), and
+// the counter its effects take their ids from; beside it lies the project's one OutageRow, which
+// every issue of the project shares. StepTable applies one TableEvent to one issue's Table and the
+// outage row in it. Time is the runner's monotone time in milliseconds, carried by each event.
 //
 //   - Open at t makes one entry, created at t, when its episode is above the Highest of its kind and
 //     subject, or none was opened; its episode becomes that Highest. An Open at or below it makes
@@ -20,8 +22,8 @@
 //   - A point event at or after its point, of an entry, acts once: the work point answers
 //     AtWorkPoint; the alert point answers IssueAlert, which writes the entry on its issue and posts
 //     one alert, tells no agent, the controller included, and comes whatever the owner's turns read;
-//     and the outage point puts the entry in the open outage item, opening the next item where none
-//     is open.
+//     and the outage point puts the entry in the project's open outage item, opening the next item
+//     where none is open, and appends it to the item's members.
 //   - The owner is never told at the work point itself. The composed step gives AtWorkPoint to the
 //     core that opened the entry, applies the Close or Moot that core answers, and then gives the
 //     table an owner check; an owner check of an entry whose work point came tells its owner, once.
@@ -29,16 +31,20 @@
 //   - A Close must have an outcome valid for its kind; invalid outcomes are refused. Notice
 //     obligations have no valid Close: they end only by withdrawal in this slice, since no event
 //     carries a notice until the session feed returns with the stop route. Other entries end by a
-//     valid Close or a withdrawing Moot. When the last entry of an outage ends, the item ends. A
-//     valid Close or withdrawing Moot of an unheld ID is late at or below its Highest and refused
-//     above it. An invalid Moot is refused.
+//     valid Close or a withdrawing Moot. An entry that ends after it joined an item leaves the item's
+//     members; when the open item has no member left, of any issue, the item ends. A valid Close or
+//     withdrawing Moot of an unheld ID is late at or below its Highest and refused above it. An
+//     invalid Moot is refused.
 //   - The table takes no restart: no field lives only in memory, and the runner tells no core that
 //     it started again.
 //
 // No event moves an entry's deadline or a point, and no event lowers a Highest, so an episode that
 // ended is never opened again. Every list keeps the order of its appends, StepTable returns nil for
-// each list it empties and for no effects, and an effect's ID is minted from the table: the next
-// effect takes LastEffect+1.
+// each list it empties and for no effects, and an effect's ID is minted from a counter: OutageJoin
+// and OutageEnd take the outage row's LastEffect+1, so the outage ids stay unique in the project
+// whichever issue joins or ends, and every other effect takes its issue's LastEffect+1. The step
+// reads and writes the outage row only where NeedsOutage holds: at an outage point, and at the end
+// of an entry that joined an item.
 package daemon
 
 import (
@@ -130,15 +136,37 @@ type Highest struct {
 	Episode int64
 }
 
-// Table is one project's open obligations in the order they opened, and the Highest of each kind
-// and subject in the order first opened. Outage is the outage item open now, 0 none; LastOutage the
-// last item opened.
+// OutageRow is the project's outage item. Item is the item open now, 0 none; LastItem the last item
+// opened; Members the identities of the open obligations, of every issue of the project, in Item,
+// in the order they joined; LastEffect the counter OutageJoin and OutageEnd take their ids from,
+// which every issue's join and end share, so Dispatch's key (project, item, effect) names one write.
+type OutageRow struct {
+	Item       int64
+	LastItem   int64
+	Members    []ID
+	LastEffect core.EffectID
+}
+
+// Table is one issue's open obligations in the order they opened, the Highest of each kind and
+// subject in the order first opened, the counter its effects take their ids from, and the project's
+// outage row.
 type Table struct {
 	Entries    []Entry
 	Highest    []Highest
-	Outage     int64
-	LastOutage int64
 	LastEffect core.EffectID
+	Outage     OutageRow
+}
+
+// NeedsOutage says whether the step of e on t may read or write the outage row: e is the point event
+// of an outage point, or t holds an entry in an item, whose end leaves the item. The runner locks the
+// outage row only where it holds.
+func (t Table) NeedsOutage(e TableEvent) bool {
+	return e.Kind == TablePoint && e.Point == PointOutage || inItem(t.Entries)
+}
+
+// inItem says whether an entry of entries joined an outage item.
+func inItem(entries []Entry) bool {
+	return slices.ContainsFunc(entries, func(x Entry) bool { return x.Outage != 0 })
 }
 
 // Point names one of an entry's three points.
@@ -264,9 +292,17 @@ type stepping struct {
 	effects []TableEffect
 }
 
+// emit answers e with the next id of the issue's counter.
 func (st *stepping) emit(e TableEffect) {
 	st.t.LastEffect++
 	e.ID = st.t.LastEffect
+	st.effects = append(st.effects, e)
+}
+
+// emitOutage answers e, an OutageJoin or OutageEnd, with the next id of the outage row's counter.
+func (st *stepping) emitOutage(e TableEffect) {
+	st.t.Outage.LastEffect++
+	e.ID = st.t.Outage.LastEffect
 	st.effects = append(st.effects, e)
 }
 
@@ -340,26 +376,35 @@ func (st *stepping) open(l Limits, at core.Time, o core.Open) {
 // end applies a Close, or a Moot by a withdrawing event, of id: it prunes id's entry; with none, the
 // event is late at or below id's Highest and refused above it.
 func (st *stepping) end(id ID) {
-	switch {
-	case st.find(id) >= 0:
-		st.prune(id)
-	case st.above(id):
+	if i := st.find(id); i >= 0 {
+		st.prune(id, st.t.Entries[i])
+	} else if st.above(id) {
 		st.emit(TableEffect{Kind: RefuseEnd, Ref: id})
 	}
 }
 
-// prune removes id's entries; where that leaves no entry in the open outage item, the item ends.
-func (st *stepping) prune(id ID) {
+// prune removes id's entries, x the first. Where x joined an item, id leaves the item's members, and
+// where that leaves the open item no member, the item ends. Where x joined no item, the step neither
+// reads nor writes the outage row.
+func (st *stepping) prune(id ID, x Entry) {
 	entries := slices.DeleteFunc(slices.Clone(st.t.Entries), func(e Entry) bool { return e.ID == id })
 	if len(entries) == 0 {
 		entries = nil
 	}
 	st.t.Entries = entries
-	if st.t.Outage == 0 || slices.ContainsFunc(entries, func(e Entry) bool { return e.Outage == st.t.Outage }) {
+	if x.Outage == 0 {
 		return
 	}
-	st.emit(TableEffect{Kind: OutageEnd, Item: st.t.Outage})
-	st.t.Outage = 0
+	members := slices.DeleteFunc(slices.Clone(st.t.Outage.Members), func(m ID) bool { return m == id })
+	if len(members) == 0 {
+		members = nil
+	}
+	st.t.Outage.Members = members
+	if st.t.Outage.Item == 0 || len(members) != 0 {
+		return
+	}
+	st.emitOutage(TableEffect{Kind: OutageEnd, Item: st.t.Outage.Item})
+	st.t.Outage.Item = 0
 }
 
 func (st *stepping) point(at core.Time, id ID, p Point) {
@@ -378,17 +423,18 @@ func (st *stepping) point(at core.Time, id ID, p Point) {
 		st.put(i, e)
 		st.emit(TableEffect{Kind: IssueAlert, Ref: id})
 	case p == PointOutage && at >= e.OutagePoint && e.Outage == 0:
-		if st.t.Outage == 0 {
+		if st.t.Outage.Item == 0 {
 			// 0 names no item, also once the count passes the last int64.
-			st.t.LastOutage++
-			if st.t.LastOutage == 0 {
-				st.t.LastOutage = 1
+			st.t.Outage.LastItem++
+			if st.t.Outage.LastItem == 0 {
+				st.t.Outage.LastItem = 1
 			}
-			st.t.Outage = st.t.LastOutage
+			st.t.Outage.Item = st.t.Outage.LastItem
 		}
-		e.Outage = st.t.Outage
+		e.Outage = st.t.Outage.Item
 		st.put(i, e)
-		st.emit(TableEffect{Kind: OutageJoin, Ref: id, Item: e.Outage})
+		st.t.Outage.Members = append(slices.Clone(st.t.Outage.Members), id)
+		st.emitOutage(TableEffect{Kind: OutageJoin, Ref: id, Item: e.Outage})
 	}
 }
 

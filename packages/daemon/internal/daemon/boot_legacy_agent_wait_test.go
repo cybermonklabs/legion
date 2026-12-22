@@ -16,6 +16,7 @@ import (
 	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -23,6 +24,30 @@ import (
 // legacyAgentWaitsMigration is the migration that gives each wait for an agent an earlier release
 // kept the workflow core's held start (store migration 20261218200127_legacy_agent_waits).
 const legacyAgentWaitsMigration = 20261218200127
+
+// legacyWaitsDeploy is a database of the test's own as the deploy of legacyAgentWaitsMigration finds
+// it: every embedded migration below that version applied, each as Store.Migrate applies it
+// (storeWithholding), and the deploy's migrations, that one and each above it, in version order,
+// which the test applies once it seeded the waits (applyMigrationsByHand). The migrations above it
+// change what it wrote: 20261219041602_core_issue_tables splits the project table it opens each
+// held start in into the tables of the issues.
+func legacyWaitsDeploy(t *testing.T) (*store.Store, []migrations.Migration) {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	var deploy []migrations.Migration
+	var versions []int
+	for _, migration := range all {
+		if migration.Version >= legacyAgentWaitsMigration {
+			deploy = append(deploy, migration)
+			versions = append(versions, migration.Version)
+		}
+	}
+	st, _ := storeWithholding(t, "legion_legacy_waits", versions...)
+	return st, deploy
+}
 
 // A wait for an agent that an earlier release wrote on a step's row, with no start obligation of
 // the workflow core's behind it (plan_tasks.agent_wait_effect 0, as 20261217084907 left every
@@ -69,7 +94,8 @@ func TestALegacyWaitForAnAgentStartsItsStepOnceTheAgentIsFreeAfterTheMigration(t
 
 func legacyAgentWaitStartsAfterTheMigration(t *testing.T, kept bool) {
 	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
+	st, deploy := legacyWaitsDeploy(t)
+	pool := st.Pool()
 	records := record.NewStore()
 	const key = "LEGION-208"
 	project, err := claim.ProjectToken("LEGION")
@@ -144,9 +170,7 @@ func legacyAgentWaitStartsAfterTheMigration(t *testing.T, kept bool) {
 		t.Fatalf("y's row waits for %q with mark %d before the migration, want its agent with mark 0: the case is not seeded", stepWait, mark)
 	}
 
-	if _, err := pool.Exec(ctx, migrationSQL(t, legacyAgentWaitsMigration)); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	applyMigrationsByHand(t, st, deploy)
 	stepWait, mark := wait()
 	if stepWait != string(record.StepWaitAgent) || mark <= 0 {
 		t.Fatalf("y's row waits for %q with mark %d after the migration, want its agent with a mark above 0", stepWait, mark)
@@ -165,6 +189,16 @@ func legacyAgentWaitStartsAfterTheMigration(t *testing.T, kept bool) {
 	if opened != 1 || points != 3 || minted < mark {
 		t.Fatalf("the migration opened %d start obligations of y's wait at episode %d with %d points, minted %d; want one, its three points, minted at or above it",
 			opened, mark, points, minted)
+	}
+	var held int
+	if err := pool.QueryRow(ctx, `select count(*) from core_issue_tables t,
+		jsonb_array_elements(coalesce(nullif(t.state->'Entries', 'null'), '[]')) e
+		where t.core = $1 and t.project = 'LEGION' and t.issue = $2 and e->'ID'->>'Kind' = 'start' and e->'ID'->>'Subject' = $3
+		and (e->'ID'->>'Episode')::bigint = $4`, workflowcore.Name, key, key+"/y/1/tester/agent-wait", mark).Scan(&held); err != nil {
+		t.Fatalf("read %s's obligation table: %v", key, err)
+	}
+	if held != 1 {
+		t.Fatalf("%s's obligation table holds y's held start %d times after the deploy's migrations, want once", key, held)
 	}
 
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
@@ -249,13 +283,12 @@ func seedLegacyRetroWait(t *testing.T, pool *store.Pool, records *record.Postgre
 
 func legacyRetroWaitStartsAfterTheMigration(t *testing.T) {
 	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
+	st, deploy := legacyWaitsDeploy(t)
+	pool := st.Pool()
 	records := record.NewStore()
 	const key = "LEGION-209"
 	seedLegacyRetroWait(t, pool, records, key)
-	if _, err := pool.Exec(ctx, migrationSQL(t, legacyAgentWaitsMigration)); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	applyMigrationsByHand(t, st, deploy)
 	wait := func() (string, int64) {
 		t.Helper()
 		var stepWait string
@@ -310,7 +343,8 @@ func legacyRetroWaitStartsAfterTheMigration(t *testing.T) {
 // and its transaction leaves the wait as it was.
 func legacyBesideMergeRetroWaitIsRefused(t *testing.T) {
 	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
+	st, _ := legacyWaitsDeploy(t)
+	pool := st.Pool()
 	records := record.NewStore()
 	const key = "LEGION-210"
 	seedLegacyRetroWait(t, pool, records, key)

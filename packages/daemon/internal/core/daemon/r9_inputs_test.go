@@ -152,9 +152,11 @@ func TestFixedSeedsReachEveryTableR9Input(t *testing.T) {
 	seen := map[string]bool{}
 	for _, start := range starts {
 		for _, seed := range comparisonSeeds {
-			l, evs := sequence(seed, start)
+			l, ins := sequence(seed, start)
 			tab := start
-			for _, e := range evs {
+			for _, in := range ins {
+				tab.Outage = in.Row
+				e := in.Event
 				id := refOf(e)
 				entry, held := find(tab, id)
 				switch e.Kind {

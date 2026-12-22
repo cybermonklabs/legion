@@ -15,12 +15,15 @@ type stepFn func(daemon.Limits, daemon.Table, daemon.TableEvent) (daemon.Table, 
 // alert_once states it: a step tells the controller; an alert names a
 // recipient, or answers anything but the alert point event of an open entry not yet alerted, at or
 // after that point; or an entry open at its alert point event is alerted other than once in the run.
-func alertBreaks(step stepFn, l daemon.Limits, start daemon.Table, evs []daemon.TableEvent) []string {
+// Each event of the issue run ins steps the table beside its outage row.
+func alertBreaks(step stepFn, l daemon.Limits, start daemon.Table, ins []tableInput) []string {
 	var breaks []string
 	alerts := map[daemon.ID]int{}
 	due := map[daemon.ID]bool{}
 	tab := start
-	for i, e := range evs {
+	for i, in := range ins {
+		tab.Outage = in.Row
+		e := in.Event
 		entry, held := find(tab, e.Ref)
 		atAlert := e.Kind == daemon.TablePoint && e.Point == daemon.PointAlert && held && e.At >= entry.AlertPoint
 		if atAlert {

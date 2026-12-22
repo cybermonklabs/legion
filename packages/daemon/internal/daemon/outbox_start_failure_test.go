@@ -60,6 +60,9 @@ func TestOwedStartFailureIsVisibleDuringItsRealRetry(t *testing.T) {
 		if _, err := tx.Exec(ctx, `insert into core_obligation_tables(core,project,state) values ('workflow','LEGION','{}'::jsonb)`); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `insert into core_issue_tables(core,project,issue,state) values ('workflow','LEGION',$1,'{}'::jsonb)`, issue.Key); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `insert into core_live_obligations(core,project,issue,generation,kind,subject,episode) values ('workflow','LEGION',$1,1,$2,$3,$4)`, issue.Key, ref.Kind, ref.Subject, ref.Episode)
 		return err
 	}); err != nil {

@@ -19,10 +19,12 @@ def moveDeadlineRun : List TableEvent :=
 
 theorem move_deadline_breaks_obligation_kept : ¬ Kept stepMoveDeadline := by
   rintro ⟨hkept, -⟩
-  have hx : find? task (stateAt stepMoveDeadline defaultLimits moveDeadlineRun 1).entries =
+  have hx : find? task (stateAt stepMoveDeadline defaultLimits
+      (alone stepMoveDeadline defaultLimits moveDeadlineRun) 1).entries =
       some (newEntry defaultLimits 1000 121000 (deliver task)) := by decide
   have hmoved : find? task (stepMoveDeadline defaultLimits (stateAt stepMoveDeadline defaultLimits
-      moveDeadlineRun 1) (pointEvent 121000 task pointWork)).1.entries =
+      (alone stepMoveDeadline defaultLimits moveDeadlineRun) 1)
+      (pointEvent 121000 task pointWork)).1.entries =
       some { newEntry defaultLimits 1000 121000 (deliver task) with
         deadline := 2021001, workDue := true } := by decide
   rcases (hkept defaultLimits _ (pointEvent 121000 task pointWork) task _ hx).1 with
@@ -34,7 +36,19 @@ theorem move_deadline_breaks_obligation_kept : ¬ Kept stepMoveDeadline := by
   · rw [hmoved] at hnone
     cases hnone
 
+/-- The control: after `task`'s work point the copy keeps its deadline 2021000, and the fault moves
+it to 2021001. -/
+theorem move_deadline_control :
+    (find? task (stateAt stepTable defaultLimits (alone stepTable defaultLimits moveDeadlineRun)
+      2).entries).map (·.deadline) = some 2021000 ∧
+    (find? task (stateAt stepMoveDeadline defaultLimits
+      (alone stepMoveDeadline defaultLimits moveDeadlineRun) 2).entries).map (·.deadline) =
+      some 2021001 := by
+  decide
+
 /-- info: 'Daemon.Faults.move_deadline_breaks_obligation_kept' depends on axioms: [propext] -/
 #guard_msgs in #print axioms move_deadline_breaks_obligation_kept
+/-- info: 'Daemon.Faults.move_deadline_control' depends on axioms: [propext] -/
+#guard_msgs in #print axioms move_deadline_control
 
 end Daemon.Faults

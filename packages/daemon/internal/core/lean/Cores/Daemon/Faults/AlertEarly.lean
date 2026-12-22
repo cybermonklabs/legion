@@ -24,7 +24,9 @@ def stepAlertEarly (l : Limits) (t : Table) (e : TableEvent) : Table × List Tab
   else stepTable l t e
 
 /-- `task`'s obligation, opened at 1000, whose alert point is 2001000. -/
-def holding : Table := stateAt stepAlertEarly defaultLimits [openEvent 1000 (deliver task)] 1
+def holding : Table :=
+  stateAt stepAlertEarly defaultLimits
+    (alone stepAlertEarly defaultLimits [openEvent 1000 (deliver task)]) 1
 /-- A point event of its alert point 1000 ms before the point. -/
 def earlyAlert : TableEvent := pointEvent 2000000 task pointAlert
 

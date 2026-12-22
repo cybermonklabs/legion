@@ -23,8 +23,10 @@ def toController (a : TableEffect) : TableEffect :=
 def stepTellController (l : Limits) (t : Table) (e : TableEvent) : Table × List TableEffect :=
   ((stepTable l t e).1, (stepTable l t e).2.map toController)
 
-/-- `task`'s obligation, opened at 1000, at its alert point 2001000. -/
-def holding : Table := stateAt stepTable defaultLimits [openEvent 1000 (deliver task)] 1
+/-- `task`'s obligation, opened at 1000, at its alert point 2001000; the issue alone in its
+project. -/
+def holding : Table :=
+  stateAt stepTable defaultLimits (alone stepTable defaultLimits [openEvent 1000 (deliver task)]) 1
 def alertDue : TableEvent := pointEvent 2001000 task pointAlert
 
 theorem tell_controller_breaks_alert_once : ¬ AlertOnce stepTellController := by

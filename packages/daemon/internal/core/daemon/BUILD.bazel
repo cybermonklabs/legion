@@ -20,6 +20,7 @@ go_test(
         "alert_test.go",
         "generate_test.go",
         "lean_test.go",
+        "outage_frame_test.go",
         "r9_inputs_test.go",
         "table_names_field_test.go",
         "table_test.go",

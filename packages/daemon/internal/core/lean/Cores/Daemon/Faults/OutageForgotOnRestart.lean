@@ -10,8 +10,10 @@ namespace Daemon.Faults
 
 open Daemon.Witness
 
+/-- No item open, no member, and no entry in an item. -/
 def clearOutage (t : Table) : Table :=
-  { t with outage := 0, entries := t.entries.map fun x => { x with outage := 0 } }
+  { t with outage := { t.outage with item := 0, members := [] },
+           entries := t.entries.map fun x => { x with outage := 0 } }
 
 def stepForgetOnRestart (l : Limits) (t : Table) (e : TableEvent) : Table × List TableEffect :=
   if e.kind = "restart" then (clearOutage t, []) else stepTable l t e
@@ -23,26 +25,32 @@ def forgetRun : List TableEvent :=
 
 /-- After the event of the restart's word the entry is still open and in no item. -/
 theorem forgot_on_restart_breaks_outage_item_holds : ¬ OutageHolds stepForgetOnRestart := by
-  rintro ⟨-, -, hstays, -⟩
-  have := hstays defaultLimits forgetRun 1 (pointEvent 2011000 task pointOutage)
-    (newEntry defaultLimits 1000 121000 (deliver task)) rfl rfl rfl (by decide) (by decide) 3
+  rintro ⟨-, hstays, -⟩
+  have := hstays defaultLimits (alone stepForgetOnRestart defaultLimits forgetRun) 1 OutageRow.empty
+    (pointEvent 2011000 task pointOutage) (newEntry defaultLimits 1000 121000 (deliver task))
+    (by decide) rfl rfl (by decide) (by decide) 3
     (newEntry defaultLimits 1000 121000 (deliver task)) (by decide) (by decide)
-  exact this.1 (by decide)
+  exact this (by decide)
 
 /-- The event of the restart's word, which the table does not take, changes the entry it keeps. -/
 theorem forgot_on_restart_breaks_obligation_kept : ¬ Kept stepForgetOnRestart := by
   rintro ⟨-, -, -, -, -, -, huntaken⟩
-  have := huntaken defaultLimits (stateAt stepForgetOnRestart defaultLimits forgetRun 2)
+  have := huntaken defaultLimits
+    (stateAt stepForgetOnRestart defaultLimits (alone stepForgetOnRestart defaultLimits forgetRun) 2)
     (restartWord 2011500) (by decide)
   revert this
   decide
 
-/-- The control: after the same event the copy keeps the entry in item 1, and item 1 open. -/
+/-- The control: after the same event the copy keeps the entry in item 1, and item 1 open with it
+its member. -/
 theorem forgot_on_restart_valid :
-    (find? task (stateAt stepTable defaultLimits forgetRun 3).entries).map (·.outage) = some 1 ∧
-    (stateAt stepTable defaultLimits forgetRun 3).outage = 1 ∧
-    (find? task (stateAt stepForgetOnRestart defaultLimits forgetRun 3).entries).map (·.outage) =
-      some 0 := by
+    (find? task (stateAt stepTable defaultLimits (alone stepTable defaultLimits forgetRun)
+      3).entries).map (·.outage) = some 1 ∧
+    (stateAt stepTable defaultLimits (alone stepTable defaultLimits forgetRun) 3).outage.item = 1 ∧
+    (stateAt stepTable defaultLimits (alone stepTable defaultLimits forgetRun) 3).outage.members =
+      [task] ∧
+    (find? task (stateAt stepForgetOnRestart defaultLimits
+      (alone stepForgetOnRestart defaultLimits forgetRun) 3).entries).map (·.outage) = some 0 := by
   decide
 
 /--

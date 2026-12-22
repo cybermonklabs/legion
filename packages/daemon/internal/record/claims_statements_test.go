@@ -34,8 +34,8 @@ import (
 // an implementer of its own, implementer-2, the name NameAgents gives a second agent of the role.
 // Each step whose start was delivered has its open run, a stop ended its run, and each key holds
 // its name, as PutPlan, StartRun and StopTask write them. The workflow core's obligation table of
-// the first issue's project is the lock a start failure's fence takes before it reads the claim
-// (RecordLiveStartFailure).
+// the first issue is the lock a start failure's fence takes before it reads the claim
+// (RecordLiveStartFailure), beside its project's outage row.
 // recordSeed adds slot and session fixtures and kept rows held by a claim of another tree. The
 // kept rows make both ClaimKeptDecisions plans execute their claims lookup.
 const recordSeed = `insert into slots (issue, index, admitted_at) values ('LEGION-7', 0, now());
@@ -90,6 +90,7 @@ insert into parked_decisions (issue, ref, decision, actor, at, held_by_claim, he
 insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version, held_by_claim, held_by_delivery)
 	values ('LEGION-5', 'spec', '', 1, 2, 'legion-legion-legion-1-architect', 'plan-delivery');
 insert into core_obligation_tables (core, project, state) values ('workflow', 'LEGION', '{}');
+insert into core_issue_tables (core, project, issue, state) values ('workflow', 'LEGION', 'LEGION-7', '{}');
 analyze`
 
 // recordFixture is a store over a sealed database of pgplan.ClaimsFixture and recordSeed.

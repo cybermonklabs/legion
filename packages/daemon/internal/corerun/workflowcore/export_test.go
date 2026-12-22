@@ -56,6 +56,17 @@ type ComposedCore = composedCore
 // Composed is the adapter Runner drives over c.
 func Composed(c Core) ComposedCore { return composedCore{Core: c, step: stepWorkflow} }
 
+// StepWorkflow is the composed step of every production runner (stepWorkflow).
+var StepWorkflow = stepWorkflow
+
+// ComposedWith is the adapter Runner drives over c, but stepping with step in place of the
+// production composed step (stepWorkflow): a control of TestTwoIssuesMintTheSameIdAndBothDeliver
+// plants a fault in the step this way. Owed identities are bound from step's output as in
+// production (bindOwedIdentities).
+func ComposedWith(c Core, step func(composed.WorkflowState, composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect)) ComposedCore {
+	return composedCore{Core: c, step: step}
+}
+
 // SettleSubject is the task whose pull request a Settle loads as the state's (settleSubject).
 var SettleSubject = settleSubject
 

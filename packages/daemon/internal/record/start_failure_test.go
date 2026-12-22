@@ -33,7 +33,20 @@ func TestStartFailureIsFencedByTheLiveEpisodeAndClaim(t *testing.T) {
 			values ('workflow','LEGION',$1,$2,$3,$4,$5),('workflow','LEGION',$6,$7,$8,$9,$10)`,
 			a.Issue, int64(a.Generation), a.Kind, a.Subject, a.Episode, b.Issue, int64(b.Generation), b.Kind, b.Subject, b.Episode)
 		must(t, err)
-		written, err := records.RecordLiveStartFailure(ctx, tx, token, a, 3, "actual A failure")
+		// With the claim and the live obligation in place, an issue with no obligation table to lock
+		// records nothing, and answers no error.
+		written, err := records.RecordLiveStartFailure(ctx, tx, token, a, 3, "no table")
+		must(t, err)
+		if written {
+			t.Fatal("a start of an issue with no obligation table recorded its failure")
+		}
+		if _, found, err := records.StartFailure(ctx, tx, a.Project, a.Issue, int64(a.Generation), a.Episode); err != nil || found {
+			t.Fatalf("an issue with no obligation table holds a failure: found=%t err=%v", found, err)
+		}
+		_, err = tx.Exec(ctx, `insert into core_issue_tables(core,project,issue,state) values ('workflow','LEGION',$1,'{}'::jsonb),('workflow','LEGION',$2,'{}'::jsonb)`,
+			a.Issue, b.Issue)
+		must(t, err)
+		written, err = records.RecordLiveStartFailure(ctx, tx, token, a, 3, "actual A failure")
 		must(t, err)
 		if !written {
 			t.Fatal("the live claim's exact episode did not record its actual failure")

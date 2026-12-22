@@ -53,10 +53,12 @@ def heldStartPoint : WorkflowEvent :=
 
 def deliveredStep : WorkflowEvent := workflowCoreEvent Faults.WorkflowStart.issueKey (NewDelivered 905100 10)
 
-def oneRun : List WorkflowEvent :=
-  [Faults.WorkflowStart.implemented, Faults.WorkflowStart.testedB, heldStartPoint, deliveredStep]
+/-- The run, each event beside the outage row the step before it wrote. -/
+def oneRun : List (OutageRow × WorkflowEvent) :=
+  wfThreaded stepWorkflow defaultLimits start0
+    [Faults.WorkflowStart.implemented, Faults.WorkflowStart.testedB, heldStartPoint, deliveredStep]
 
-def held (evs : List WorkflowEvent) (k : Nat) : List ID :=
+def held (evs : List (OutageRow × WorkflowEvent)) (k : Nat) : List ID :=
   (wfStateAt stepWorkflow defaultLimits start0 evs k).table.entries.map (·.id)
 
 /-- From the empty table and an issue owing nothing: `a`'s implementer report holds `a`'s testing
@@ -98,8 +100,9 @@ theorem await_agent_routed :
 
 def availableB : WorkflowEvent := workflowCoreEvent Faults.WorkflowStart.issueKey (NewAgentAvailable 6100 3)
 
-def availableRun : List WorkflowEvent :=
-  [Faults.WorkflowStart.implemented, Faults.WorkflowStart.testedB, availableB]
+def availableRun : List (OutageRow × WorkflowEvent) :=
+  wfThreaded stepWorkflow defaultLimits start0
+    [Faults.WorkflowStart.implemented, Faults.WorkflowStart.testedB, availableB]
 
 /-- From the empty table: once `b`'s tester passed, the agent-available fact of the generation
 finds `shared-tester` free; the core closes `a`'s held start `started`, owes the step and opens it;
@@ -222,9 +225,9 @@ open, `b` opens item 2, which is then the last opened. -/
 theorem workflow_outage_new_item_coverage :
     joinItems (stepWorkflow defaultLimits Faults.WorkflowStart.initial outageA).2 = [("outage_join", taskA, 1)] ∧
     joinItems (stepWorkflow defaultLimits afterA reportA).2 = [("outage_end", default, 1)] ∧
-    (ended.table.outage, ended.table.lastOutage) = (0, 1) ∧
+    (ended.table.outage.item, ended.table.outage.lastItem) = (0, 1) ∧
     joinItems (stepWorkflow defaultLimits ended outageB).2 = [("outage_join", taskB, 2)] ∧
-    (stepWorkflow defaultLimits ended outageB).1.table.lastOutage = 2 := by
+    (stepWorkflow defaultLimits ended outageB).1.table.outage.lastItem = 2 := by
   decide +kernel
 
 end Daemon.WorkflowWitness

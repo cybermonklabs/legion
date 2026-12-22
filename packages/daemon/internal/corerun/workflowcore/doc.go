@@ -53,8 +53,8 @@
 //     reviewed head and the reviews. A row's failed tasks and rating have no column: the evidence
 //     keeps the one, the rate_retro carrier writes the other.
 //   - Applied: none is loaded; the runner answers a spent key before the step. Owed: each open
-//     step obligation of the issue in the project's obligation table (core_obligation_tables, the
-//     one store of an obligation), in episode order, its claim read from the owe_task or owe_entry
+//     step obligation of the issue in the issue's obligation table (core_issue_tables, the one
+//     store of an obligation), in episode order, its claim read from the owe_task or owe_entry
 //     effect kept as the owed task's detail (owedOn). LastEffect: core_subjects.minted.
 //
 // # How each effect is carried
@@ -79,4 +79,14 @@
 //   - late_review, read_attestations, join: the reviewer's report to the input's worker; the ancestry
 //     read unless queued already; the join's task_branch row and the start it holds.
 //   - refuse: answered in the result (AnswerOf). open, close and moot: kept for the composed step.
+//
+// # The composed step's tables
+//
+// The composed step's Table is one issue's obligation table beside its project's outage row
+// (internal/core/daemon). Each issue's table is a row of core_issue_tables, which every apply to
+// the issue locks first (LockComposition) and writes with its runner time; the project's outage row
+// is the state of its core_obligation_tables row, which an apply reads again under its lock, last,
+// only where its step may read or write it (composed.NeedsOutage: an outage point, or the end of an
+// obligation in an outage item), and writes only where the step changed it. A point is queued on
+// the issue of its obligation, and its event applies under that issue's lock (PointEvent).
 package workflowcore

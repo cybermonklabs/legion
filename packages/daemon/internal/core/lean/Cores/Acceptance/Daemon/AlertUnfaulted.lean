@@ -56,13 +56,13 @@ theorem drop_outage_holds : WorkflowOutageHolds dropAlert := by
   intro l s e hinv hoinv
   obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := workflow_outage_item_holds l s e hinv hoinv
   rw [drop_fst]
-  refine ⟨h1, fun x hp hk hpo hx hat => ?_, fun f hf => h3 f (mem_drop hf), h4,
-    fun f hf => h5 f (mem_drop hf), fun h0 hin hout => ?_, h7⟩
-  · obtain ⟨hin, hjoin⟩ := h2 x hp hk hpo hx hat
+  refine ⟨fun x hp hk hpo hx hat => ?_, fun f hf => h2 f (mem_drop hf), h3,
+    fun f hf => h4 f (mem_drop hf), fun h0 hsub hin hout => ?_, h6, h7⟩
+  · obtain ⟨hin, hjoin⟩ := h1 x hp hk hpo hx hat
     refine ⟨hin, fun h0 => ?_⟩
     obtain ⟨g, hg, g1, g2, g3, g4⟩ := hjoin h0
     exact ⟨g, mem_drop' hg (by rw [g2]; decide), g1, g2, g3, g4⟩
-  · obtain ⟨g, hg, g1, g2, g3⟩ := h6 h0 hin hout
+  · obtain ⟨g, hg, g1, g2, g3⟩ := h5 h0 hsub hin hout
     exact ⟨g, mem_drop' hg (by rw [g2]; decide), g1, g2, g3⟩
 
 theorem filter_keep : ∀ fs : List WorkflowEffect,
@@ -91,16 +91,17 @@ theorem drop_no_notice : WorkflowNoNotice dropAlert := by
   rw [drop_fst]
   exact workflow_opens_no_notice l s e
 
-theorem wfRunOf_drop (l : Limits) : ∀ (s : WorkflowState) (evs : List WorkflowEvent),
+theorem wfRunOf_drop (l : Limits) : ∀ (s : WorkflowState) (evs : List (OutageRow × WorkflowEvent)),
     wfRunOf dropAlert l s evs = wfRunOf stepWorkflow l s evs
   | _, [] => rfl
-  | s, e :: es => wfRunOf_drop l (stepWorkflow l s e).1 es
+  | s, (o, e) :: es => wfRunOf_drop l (stepWorkflow l (s.withOutage o) e).1 es
 
-theorem wfStateAt_drop (l : Limits) (s0 : WorkflowState) (evs : List WorkflowEvent) (k : Nat) :
-    wfStateAt dropAlert l s0 evs k = wfStateAt stepWorkflow l s0 evs k := wfRunOf_drop l _ _
+theorem wfStateAt_drop (l : Limits) (s0 : WorkflowState) (evs : List (OutageRow × WorkflowEvent))
+    (k : Nat) : wfStateAt dropAlert l s0 evs k = wfStateAt stepWorkflow l s0 evs k :=
+  wfRunOf_drop l _ _
 
-theorem wfEffectsAt_drop (l : Limits) (s0 : WorkflowState) (evs : List WorkflowEvent) (i : Nat)
-    (a : WorkflowEffect) (ha : a ∈ wfEffectsAt dropAlert l s0 evs i) :
+theorem wfEffectsAt_drop (l : Limits) (s0 : WorkflowState) (evs : List (OutageRow × WorkflowEvent))
+    (i : Nat) (a : WorkflowEffect) (ha : a ∈ wfEffectsAt dropAlert l s0 evs i) :
     a ∈ wfEffectsAt stepWorkflow l s0 evs i := by
   unfold wfEffectsAt at ha ⊢
   split at ha
@@ -109,10 +110,10 @@ theorem wfEffectsAt_drop (l : Limits) (s0 : WorkflowState) (evs : List WorkflowE
   · simp at ha
 
 theorem drop_deadline_met : WorkflowDeadlineMet dropAlert := by
-  intro l s0 evs i j a ev h0 ha hp hk hpt hij hj hevp hevk hevref hevpt hlo hhi
+  intro l s0 evs i j a o ev h0 ha hp hk hpt hij hj hevp hevk hevref hevpt hlo hhi
   simp only [wfStateAt_drop]
-  exact workflow_deadline_met l s0 evs i j a ev h0 (wfEffectsAt_drop l s0 evs i a ha) hp hk hpt hij hj
-    hevp hevk hevref hevpt hlo hhi
+  exact workflow_deadline_met l s0 evs i j a o ev h0 (wfEffectsAt_drop l s0 evs i a ha) hp hk hpt
+    hij hj hevp hevk hevref hevpt hlo hhi
 
 theorem drop_satisfies_others :
     WorkflowCreated dropAlert ∧ WorkflowKept dropAlert ∧ WorkflowOwnerTold dropAlert ∧

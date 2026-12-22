@@ -30,9 +30,10 @@ def twiceRun : List TableEvent :=
    pointEvent 2001100 task pointAlert]
 
 theorem alert_twice_breaks_alert_once : ¬ AlertOnce stepAlertTwice := by
-  rintro ⟨-, -, h3⟩
-  obtain ⟨k, -, -, h0⟩ := h3 defaultLimits twiceRun 2 (pointEvent 2001100 task pointAlert)
-    { newEntry defaultLimits 1000 121000 (deliver task) with alerted := true } rfl rfl rfl
+  rintro ⟨-, -, h3, -⟩
+  obtain ⟨k, -, -, h0⟩ := h3 defaultLimits (alone stepAlertTwice defaultLimits twiceRun) 2
+    OutageRow.empty (pointEvent 2001100 task pointAlert)
+    { newEntry defaultLimits 1000 121000 (deliver task) with alerted := true } (by decide) rfl rfl
     (by decide) (by decide)
   by_cases hk : k = 1
   · subst hk
@@ -46,9 +47,11 @@ theorem alert_twice_breaks_alert_once : ¬ AlertOnce stepAlertTwice := by
 /-- Control: on the same run the copy alerts the issue at the first event and not at its repeat,
 and this step alerts it at both. -/
 theorem alert_twice_control :
-    (List.range 3).map (fun i => alertsOf task (effectsAt stepTable defaultLimits twiceRun i)) =
+    (List.range 3).map (fun i => alertsOf task
+        (effectsAt stepTable defaultLimits (alone stepTable defaultLimits twiceRun) i)) =
       [0, 1, 0] ∧
-    (List.range 3).map (fun i => alertsOf task (effectsAt stepAlertTwice defaultLimits twiceRun i)) =
+    (List.range 3).map (fun i => alertsOf task
+        (effectsAt stepAlertTwice defaultLimits (alone stepAlertTwice defaultLimits twiceRun) i)) =
       [0, 1, 1] := by
   decide
 

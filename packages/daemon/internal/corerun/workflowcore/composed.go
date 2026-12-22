@@ -26,10 +26,11 @@ func Event(issue string, event workflow.Event) composed.WorkflowEvent {
 	return composed.WorkflowCoreEvent(issue, event)
 }
 
-// composedCore adapts the owner's composed workflow step. Its project state is locked and stored
-// once per project, not once per issue. step is that composed step (stepWorkflow, or RunnerUnder's
-// under its limits); its output's owed identities are bound (bindOwedIdentities) whatever step
-// produced it.
+// composedCore adapts the owner's composed workflow step. Each issue's obligation table is locked
+// and stored once per issue (core_issue_tables), beside the project's one outage row
+// (core_obligation_tables), which an apply locks only where its step may read or write it
+// (composed.NeedsOutage). step is that composed step (stepWorkflow, or RunnerUnder's under its
+// limits); its output's owed identities are bound (bindOwedIdentities) whatever step produced it.
 type composedCore struct {
 	Core
 	step func(composed.WorkflowState, composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect)
@@ -53,14 +54,28 @@ func (c composedCore) project(ctx context.Context, tx pgx.Tx, subject string) (s
 	return issue.Project, nil
 }
 
-// LockComposition takes the project barrier and then the project row before the runner locks its
-// subject. The barrier is the fact's own where the apply runs in a fact or in the runner's own
-// transaction (treelock.Ensure); a transaction store.TransactScoped did not open is refused
+// IssueTable is the saved state of one issue's obligation table (core_issue_tables.state): the
+// issue's part of composed.Table, its entries, its Highest rows and the counter its effects take
+// their ids from, without the project's outage row, which core_obligation_tables keeps.
+type IssueTable struct {
+	Entries    []composed.Entry
+	Highest    []composed.Highest
+	LastEffect core.EffectID
+}
+
+// LockComposition takes the project barrier and then the obligation table of subject, an issue,
+// before the runner locks the subject, and answers the runner time of the table's last apply. The
+// barrier is the fact's own where the apply runs in a fact or in the runner's own transaction
+// (treelock.Ensure); a transaction store.TransactScoped did not open is refused
 // (treelock.ErrNotRunner), so no apply of the core skips the pool's fact gate. A project with no
-// row gets one whose table mints its effects, and so its points, above every point id the runner
-// spent for the project: a point is applied once by its key (point:<project>:<id>), and the
-// runner's spent keys outlive the table (the way back of 20261217084904 drops the table alone), so
-// a table started at 0 would ask points whose keys are already spent, which then fire nothing.
+// outage row gets the empty row; an issue with no table gets an empty one whose counter starts at
+// the outage row's, which store migration 20261219041602_core_issue_tables started at the project
+// table's LastEffect, so the issue's effects take ids above every id the project table minted
+// before the split.
+//
+// The outage row is the last lock an apply takes (ComposedStep), and SELECT ... FOR NO KEY
+// UPDATE, so the foreign keys of an issue table's and a live obligation's insert, which hold the
+// row FOR KEY SHARE, never wait on it.
 func (c composedCore) LockComposition(ctx context.Context, tx pgx.Tx, subject string) (core.Time, error) {
 	if err := treelock.Ensure(ctx, tx); err != nil {
 		return 0, fmt.Errorf("take the project barrier for the composed fact: %w", err)
@@ -69,24 +84,48 @@ func (c composedCore) LockComposition(ctx context.Context, tx pgx.Tx, subject st
 	if err != nil {
 		return 0, err
 	}
-	var held bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from core_obligation_tables where core = $1 and project = $2)`, Name, project).Scan(&held); err != nil {
-		return 0, fmt.Errorf("read the project obligation table: %w", err)
+	empty, err := json.Marshal(composed.OutageRow{})
+	if err != nil {
+		return 0, fmt.Errorf("encode the empty outage row: %w", err)
 	}
-	if !held {
-		prefix := "point:" + project + ":"
-		if _, err := tx.Exec(ctx, `insert into core_obligation_tables (core, project, state)
-			select $1, $2, jsonb_build_object('Table', jsonb_build_object('LastEffect', coalesce(max(substr(key, length($3) + 1)::bigint), 0)))
-			from core_events where core = $1 and left(key, length($3)) = $3 and substr(key, length($3) + 1) ~ '^[0-9]+$'
-			on conflict (core, project) do nothing`, Name, project, prefix); err != nil {
-			return 0, fmt.Errorf("create the project obligation table: %w", err)
-		}
+	if _, err := tx.Exec(ctx, `insert into core_obligation_tables (core, project, state) values ($1, $2, $3)
+		on conflict (core, project) do nothing`, Name, project, empty); err != nil {
+		return 0, fmt.Errorf("create the outage row of %s: %w", project, err)
 	}
 	var now core.Time
-	if err := tx.QueryRow(ctx, `select now from core_obligation_tables where core = $1 and project = $2 for update`, Name, project).Scan(&now); err != nil {
-		return 0, fmt.Errorf("lock the project obligation table: %w", err)
+	lock := func() error {
+		return tx.QueryRow(ctx, `select now from core_issue_tables where core = $1 and project = $2 and issue = $3 for update`,
+			Name, project, subject).Scan(&now)
+	}
+	err = lock()
+	if errors.Is(err, pgx.ErrNoRows) {
+		if err := createIssueTable(ctx, tx, project, subject); err != nil {
+			return 0, err
+		}
+		err = lock()
+	}
+	if err != nil {
+		return 0, fmt.Errorf("lock the obligation table of %s: %w", subject, err)
 	}
 	return now, nil
+}
+
+// createIssueTable creates the empty obligation table of issue, its counter at the outage row's of
+// project, unless another transaction created it first.
+func createIssueTable(ctx context.Context, tx pgx.Tx, project, issue string) error {
+	outage, err := readOutage(ctx, tx, project, false)
+	if err != nil {
+		return err
+	}
+	body, err := json.Marshal(IssueTable{LastEffect: outage.LastEffect})
+	if err != nil {
+		return fmt.Errorf("encode the new obligation table of %s: %w", issue, err)
+	}
+	if _, err := tx.Exec(ctx, `insert into core_issue_tables (core, project, issue, state) values ($1, $2, $3, $4)
+		on conflict (core, project, issue) do nothing`, Name, project, issue, body); err != nil {
+		return fmt.Errorf("create the obligation table of %s: %w", issue, err)
+	}
+	return nil
 }
 
 // At gives the composed step the event at runner time at, and answers the source time the event
@@ -102,6 +141,10 @@ func (composedCore) At(event composed.WorkflowEvent, at core.Time) (composed.Wor
 	return event, source
 }
 
+// Load reads subject's obligation table, which LockComposition locked, beside the project's outage
+// row, which it reads without a lock: a step that may read or write that row reads it again under
+// its lock first (ComposedStep), a step that may not leaves it as it is (composed.NeedsOutage), and
+// SaveAt writes the row only where the step changed it.
 func (c composedCore) Load(ctx context.Context, tx pgx.Tx, subject string, event composed.WorkflowEvent,
 	kept corerun.Kept[composed.WorkflowEffect],
 ) (composed.WorkflowState, error) {
@@ -109,10 +152,19 @@ func (c composedCore) Load(ctx context.Context, tx pgx.Tx, subject string, event
 	if err != nil {
 		return composed.WorkflowState{}, err
 	}
-	state, err := c.readProject(ctx, tx, project)
+	table, found, err := readIssueTable(ctx, tx, project, subject)
 	if err != nil {
 		return composed.WorkflowState{}, err
 	}
+	if !found {
+		return composed.WorkflowState{}, fmt.Errorf("%s has no obligation table: the apply did not lock its composition", subject)
+	}
+	outage, err := readOutage(ctx, tx, project, false)
+	if err != nil {
+		return composed.WorkflowState{}, err
+	}
+	state := composed.WorkflowState{Table: composed.Table{Entries: table.Entries, Highest: table.Highest, LastEffect: table.LastEffect,
+		Outage: outage}}
 	if event.Part == composed.PartWorkflow && event.Issue != subject {
 		return composed.WorkflowState{}, fmt.Errorf("event of %s cannot apply to %s", event.Issue, subject)
 	}
@@ -155,6 +207,15 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
 		}
 		keepReport(ctx, event.Issue, event.Workflow.At, event.Workflow.Report, site, sited)
 	}
+	if composed.NeedsOutage(state, event) {
+		project, err := c.project(ctx, tx, subject)
+		if err != nil {
+			return composed.WorkflowState{}, nil, err
+		}
+		if state.Table.Outage, err = readOutage(ctx, tx, project, true); err != nil {
+			return composed.WorkflowState{}, nil, err
+		}
+	}
 	next, effects := c.step(state, event)
 	if err := c.bindOwedIdentities(ctx, tx, subject, state, next, effects); err != nil {
 		return composed.WorkflowState{}, nil, err
@@ -162,8 +223,12 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
 	return next, effects, nil
 }
 
-// SaveAt persists the project table, the issue state, the live projection of each obligation and
-// the cancellation of ended points in the same transaction as the effects.
+// SaveAt persists the issue's obligation table and its time, the project's outage row where the
+// step changed it, the issue state, the live projection of each obligation and the cancellation of
+// ended points in the same transaction as the effects. Every entry of the issue's table is an
+// obligation of the issue (its subject before the first "/"): the core of an issue opens only its
+// own, and no step moves one, so one of another issue would be saved where no apply of its own
+// issue reads it, and is refused.
 func (c composedCore) SaveAt(ctx context.Context, tx pgx.Tx, subject string, at core.Time, was, next composed.WorkflowState) error {
 	project, err := c.project(ctx, tx, subject)
 	if err != nil {
@@ -175,6 +240,12 @@ func (c composedCore) SaveAt(ctx context.Context, tx pgx.Tx, subject string, at 
 	before, after := was.Issues[0], next.Issues[0]
 	if before.Issue != subject || after.Issue != subject {
 		return fmt.Errorf("the composed step changed the loaded issue")
+	}
+	for _, entry := range next.Table.Entries {
+		if issue := issueOf(entry.ID.Subject); issue != subject {
+			return fmt.Errorf("the obligation %s/%s episode %d of %s cannot be kept in the obligation table of %s",
+				entry.ID.Kind, entry.ID.Subject, entry.ID.Episode, issue, subject)
+		}
 	}
 	if err := c.Core.Save(ctx, tx, subject, before, after); err != nil {
 		return err
@@ -225,16 +296,39 @@ func (c composedCore) SaveAt(ctx context.Context, tx pgx.Tx, subject string, at 
 			return fmt.Errorf("remove ended obligation points: %w", err)
 		}
 	}
-	stored := next
-	stored.Issues = nil
-	body, err := json.Marshal(stored)
+	body, err := json.Marshal(IssueTable{Entries: next.Table.Entries, Highest: next.Table.Highest, LastEffect: next.Table.LastEffect})
 	if err != nil {
-		return fmt.Errorf("encode the composed project state: %w", err)
+		return fmt.Errorf("encode the obligation table of %s: %w", subject, err)
 	}
-	if _, err := tx.Exec(ctx, `update core_obligation_tables set state = $3, now = $4 where core = $1 and project = $2`, Name, project, body, at); err != nil {
-		return fmt.Errorf("save the composed project state: %w", err)
+	saved, err := tx.Exec(ctx, `update core_issue_tables set state = $4, now = $5 where core = $1 and project = $2 and issue = $3`,
+		Name, project, subject, body, at)
+	if err != nil {
+		return fmt.Errorf("save the obligation table of %s: %w", subject, err)
+	}
+	if saved.RowsAffected() != 1 {
+		return fmt.Errorf("save the obligation table of %s: the apply holds no table of it", subject)
+	}
+	if sameOutage(was.Table.Outage, next.Table.Outage) {
+		return nil
+	}
+	if body, err = json.Marshal(next.Table.Outage); err != nil {
+		return fmt.Errorf("encode the outage row of %s: %w", project, err)
+	}
+	if _, err := tx.Exec(ctx, `update core_obligation_tables set state = $3 where core = $1 and project = $2`, Name, project, body); err != nil {
+		return fmt.Errorf("save the outage row of %s: %w", project, err)
 	}
 	return nil
+}
+
+// issueOf is the issue of an obligation's subject: the subject before its first "/".
+func issueOf(subject string) string {
+	issue, _, _ := strings.Cut(subject, "/")
+	return issue
+}
+
+// sameOutage says whether a and b are the same outage row, an empty Members list equal to none.
+func sameOutage(a, b composed.OutageRow) bool {
+	return a.Item == b.Item && a.LastItem == b.LastItem && slices.Equal(a.Members, b.Members) && a.LastEffect == b.LastEffect
 }
 
 func (composedCore) Minted(state composed.WorkflowState) core.EffectID {
@@ -350,6 +444,9 @@ func (c composedCore) carryTable(ctx context.Context, tx pgx.Tx, project, subjec
 		return c.Core.flow.Enqueue(ctx, tx, issue, record.CoreOutage{Project: project, Action: "join", Item: effect.Item,
 			Effect: int64(effect.ID), Obligation: ref, LastError: lastError})
 	case composed.OutageEnd:
+		// The end goes on the issue whose obligation opened the item (core_outage_origins), so one
+		// lane carries the item's join and its end in order. That issue may be another tree's than
+		// the issue whose close ended the item: the outage item is the project's.
 		var issue string
 		if err := tx.QueryRow(ctx, `select issue from core_outage_origins where core = $1 and project = $2 and item = $3`,
 			Name, project, effect.Item).Scan(&issue); err != nil {
@@ -389,40 +486,59 @@ func (c composedCore) startErrorOf(ctx context.Context, tx pgx.Tx, project strin
 	return issue, text, found, nil
 }
 
-func (c composedCore) readProject(ctx context.Context, tx pgx.Tx, project string) (composed.WorkflowState, error) {
+// readIssueTable is the obligation table of issue of project (core_issue_tables), as SaveAt writes
+// it, and false where the issue has none.
+func readIssueTable(ctx context.Context, tx pgx.Tx, project, issue string) (IssueTable, bool, error) {
 	var body []byte
-	if err := tx.QueryRow(ctx, `select state from core_obligation_tables where core = $1 and project = $2`, Name, project).Scan(&body); err != nil {
-		return composed.WorkflowState{}, err
+	err := tx.QueryRow(ctx, `select state from core_issue_tables where core = $1 and project = $2 and issue = $3`,
+		Name, project, issue).Scan(&body)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return IssueTable{}, false, nil
 	}
-	state, err := decodeProjectState(body)
 	if err != nil {
-		return composed.WorkflowState{}, fmt.Errorf("decode the composed project state: %w", err)
+		return IssueTable{}, false, fmt.Errorf("read the obligation table of %s: %w", issue, err)
 	}
-	return state, nil
+	var table IssueTable
+	if err := decodeRow(body, &table); err != nil {
+		return IssueTable{}, false, fmt.Errorf("decode the obligation table of %s: %w", issue, err)
+	}
+	return table, true, nil
 }
 
-// decodeProjectState reads body, a project's saved composed state: its obligation table and no
-// issue state, as SaveAt writes it. A field that state does not hold is refused, not dropped, so a
-// state saved in another shape (the delivery route's Workflow, Delivery, Notices and Publishes)
-// never reads as an empty table.
-func decodeProjectState(body []byte) (composed.WorkflowState, error) {
+// readOutage is the outage row of project (core_obligation_tables), as SaveAt writes it; lock takes
+// the row FOR NO KEY UPDATE, until the apply's transaction ends.
+func readOutage(ctx context.Context, tx pgx.Tx, project string, lock bool) (composed.OutageRow, error) {
+	query := `select state from core_obligation_tables where core = $1 and project = $2`
+	if lock {
+		query += ` for no key update`
+	}
+	var body []byte
+	if err := tx.QueryRow(ctx, query, Name, project).Scan(&body); err != nil {
+		return composed.OutageRow{}, fmt.Errorf("read the outage row of %s: %w", project, err)
+	}
+	var row composed.OutageRow
+	if err := decodeRow(body, &row); err != nil {
+		return composed.OutageRow{}, fmt.Errorf("decode the outage row of %s: %w", project, err)
+	}
+	return row, nil
+}
+
+// decodeRow reads body, a row's saved state, into v. A field v does not hold is refused, not
+// dropped, so a row saved in another shape (the project table of the release before the split per
+// issue, its Table and Issues, among them) never reads as an empty table or an outage row with no
+// item open.
+func decodeRow(body []byte, v any) error {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
-	var state composed.WorkflowState
-	if err := decoder.Decode(&state); err != nil {
-		return composed.WorkflowState{}, err
-	}
-	if len(state.Issues) != 0 {
-		return composed.WorkflowState{}, fmt.Errorf("project state contains issue state")
-	}
-	return state, nil
+	return decoder.Decode(v)
 }
 
-// PointEvent is the event of point p, read under its project's and its issue's locks: the table's
-// point event of p's obligation, carrying p's due time as its source time, the time it fell due,
-// which the runner stores beside the runner time it applies it at. A point whose obligation the
-// project's table holds no more (closed or mooted since the point was asked) answers false: its row
-// finishes with nothing done.
+// PointEvent is the event of point p, read under the lock of its issue's obligation table: the
+// table's point event of p's obligation, carrying p's due time as its source time, the time it fell
+// due, which the runner stores beside the runner time it applies it at. A point whose obligation
+// the issue's table holds no more (closed or mooted since the point was asked) answers false: its
+// row finishes with nothing done. A point of an obligation of another issue than the one its row is
+// queued on is refused: its issue's table is not the one locked.
 func (c composedCore) PointEvent(ctx context.Context, tx pgx.Tx, p corerun.Point) (composed.WorkflowEvent, bool, error) {
 	row, err := c.Core.issue(ctx, tx, p.Issue)
 	if err != nil {
@@ -431,12 +547,16 @@ func (c composedCore) PointEvent(ctx context.Context, tx pgx.Tx, p corerun.Point
 	if row.Project != p.Project {
 		return composed.WorkflowEvent{}, false, fmt.Errorf("point project %s does not own issue %s", p.Project, p.Issue)
 	}
-	state, err := c.readProject(ctx, tx, p.Project)
+	if issue := issueOf(p.Subject); issue != p.Issue {
+		return composed.WorkflowEvent{}, false, fmt.Errorf("point %s of %s/%s episode %d is an obligation of %s, queued on %s",
+			p.Point, p.Kind, p.Subject, p.Episode, issue, p.Issue)
+	}
+	table, _, err := readIssueTable(ctx, tx, p.Project, p.Issue)
 	if err != nil {
 		return composed.WorkflowEvent{}, false, err
 	}
 	ref := composed.ID{Kind: p.Kind, Subject: p.Subject, Episode: p.Episode}
-	if !slices.ContainsFunc(state.Table.Entries, func(entry composed.Entry) bool { return entry.ID == ref }) {
+	if !slices.ContainsFunc(table.Entries, func(entry composed.Entry) bool { return entry.ID == ref }) {
 		return composed.WorkflowEvent{}, false, nil
 	}
 	return composed.WorkflowTableEvent(composed.PointEvent(p.Due, ref, composed.Point(p.Point))), true, nil

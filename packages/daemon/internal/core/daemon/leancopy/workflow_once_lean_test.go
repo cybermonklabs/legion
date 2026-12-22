@@ -16,7 +16,8 @@ const (
 var (
 	workflowOnce = leanlink.NewTheorems("../../lean", "Cores.Daemon.WorkflowOnce",
 		"Daemon.workflow_effect_ids", "Daemon.workflow_acts_once",
-		routeWitness+"workflow_effect_ids_coverage", routeWitness+"workflow_acts_once_coverage")
+		routeWitness+"workflow_effect_ids_coverage", routeWitness+"workflow_acts_once_coverage",
+		routeWitness+"workflow_outage_ids_coverage")
 	workflowWitnesses = leanlink.NewTheorems("../../lean", "Cores.Daemon.WorkflowWitnesses",
 		routeWitness+"one_run_each_kind", routeWitness+"await_agent_routed",
 		routeWitness+"agent_available_routed",
@@ -33,7 +34,29 @@ var (
 	routeTellTwice = leanlink.NewTheorems("../../lean", "Cores.Daemon.Faults.RouteTellTwice",
 		"Daemon.Faults.RouteTellTwice.tell_twice_breaks_workflow_acts_once",
 		"Daemon.Faults.RouteTellTwice.tell_twice_control")
+	routeEndsOtherItem = leanlink.NewTheorems("../../lean", "Cores.Daemon.Faults.RouteEndsOtherItem",
+		"Daemon.Faults.RouteEndsOtherItem.ends_other_item_breaks_workflow_outage_frame",
+		"Daemon.Faults.RouteEndsOtherItem.ends_other_item_control")
+	routeOutageFromIssue = leanlink.NewTheorems("../../lean", "Cores.Daemon.Faults.RouteOutageFromIssue",
+		"Daemon.Faults.RouteOutageFromIssue.outage_from_issue_breaks_workflow_effect_ids",
+		"Daemon.Faults.RouteOutageFromIssue.outage_from_issue_control")
 )
+
+func TestLean_workflow_outage_ids_coverage(t *testing.T) {
+	workflowOnce.Check(t, routeWitness+"workflow_outage_ids_coverage")
+}
+func TestLean_ends_other_item_breaks_workflow_outage_frame(t *testing.T) {
+	routeEndsOtherItem.Check(t, "Daemon.Faults.RouteEndsOtherItem.ends_other_item_breaks_workflow_outage_frame")
+}
+func TestLean_ends_other_item_control(t *testing.T) {
+	routeEndsOtherItem.Check(t, "Daemon.Faults.RouteEndsOtherItem.ends_other_item_control")
+}
+func TestLean_outage_from_issue_breaks_workflow_effect_ids(t *testing.T) {
+	routeOutageFromIssue.Check(t, "Daemon.Faults.RouteOutageFromIssue.outage_from_issue_breaks_workflow_effect_ids")
+}
+func TestLean_outage_from_issue_control(t *testing.T) {
+	routeOutageFromIssue.Check(t, "Daemon.Faults.RouteOutageFromIssue.outage_from_issue_control")
+}
 
 func TestLean_workflow_effect_ids(t *testing.T) {
 	workflowOnce.Check(t, "Daemon.workflow_effect_ids")

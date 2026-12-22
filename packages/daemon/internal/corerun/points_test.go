@@ -58,11 +58,12 @@ func openObligation(t *testing.T, pool *pgxpool.Pool, p corerun.Point) {
 	}
 }
 
-// spent is how many times the key of p is spent (core_events).
+// spent is how many times the key of p is spent (core_events): the key names p's obligation and
+// which of its points p is, point:<project>:<kind>:<episode>:<point>:<subject>.
 func spent(t *testing.T, pool *pgxpool.Pool, p corerun.Point) int {
 	t.Helper()
 	return count(t, pool, `select count(*) from core_events where core = 'tally' and subject = $1 and key = $2`,
-		p.Issue, fmt.Sprintf("point:%s:%d", p.Project, p.ID))
+		p.Issue, fmt.Sprintf("point:%s:%s:%d:%s:%s", p.Project, p.Kind, p.Episode, p.Point, p.Subject))
 }
 
 func pointRunner(pool *pgxpool.Pool, adapter pointTally, c *clocktest.Fake) *corerun.Runner[tallyState, tallyEvent, tallyEffect] {
@@ -70,9 +71,9 @@ func pointRunner(pool *pgxpool.Pool, adapter pointTally, c *clocktest.Fake) *cor
 }
 
 // DeliverPoint applies a point once, as the outbox's core-point lane hands it the row that carries
-// it: the point's event applies under the key point:<project>:<id>, and the same point handed again,
-// as a second run of the row after a lease that lapsed mid-apply hands it, applies nothing and
-// answers false.
+// it: the point's event applies under the key point:<project>:<kind>:<episode>:<point>:<subject>,
+// and the same point handed again, as a second run of the row after a lease that lapsed mid-apply
+// hands it, applies nothing and answers false.
 func TestDeliverPointAppliesAPointOnce(t *testing.T) {
 	t.Parallel()
 	pool := pointPool(t)
@@ -87,6 +88,37 @@ func TestDeliverPointAppliesAPointOnce(t *testing.T) {
 	}
 	if got, keys := total(t, pool, "s"), spent(t, pool, p); got != 1 || keys != 1 {
 		t.Fatalf("after the point twice the total is %d and its key is spent %d times; want 1 and 1", got, keys)
+	}
+}
+
+// A point's key names its obligation and which of its points it is, not the id of the effect that
+// asked it, which a core mints in each subject's table and so may mint again for another
+// obligation: the work points of two obligations asked under one id each apply, and the work point
+// of the first again under another id applies nothing. A key of the effect's id answers the second
+// obligation's point as the first's repeat, and fires nothing.
+func TestDeliverPointKeysAPointByItsObligationAndPoint(t *testing.T) {
+	t.Parallel()
+	pool := pointPool(t)
+	first := tallyPoint("s", 1)
+	second := first
+	second.Subject = "s/b"
+	again := first
+	again.ID = 7
+	openObligation(t, pool, first)
+	openObligation(t, pool, second)
+	runner := pointRunner(pool, pointTally{}, clocktest.New(epoch))
+	for _, p := range []corerun.Point{first, second} {
+		if delivered, err := runner.DeliverPoint(t.Context(), p); err != nil || !delivered {
+			t.Fatalf("DeliverPoint of the work point of %s, asked as effect %d = %v, %v; want true, nil", p.Subject, p.ID, delivered, err)
+		}
+	}
+	if delivered, err := runner.DeliverPoint(t.Context(), again); err != nil || delivered {
+		t.Fatalf("DeliverPoint of the work point of %s again, asked as effect %d = %v, %v; want false, nil: its key is spent",
+			again.Subject, again.ID, delivered, err)
+	}
+	if got, keys := total(t, pool, "s"), spent(t, pool, first)+spent(t, pool, second); got != 2 || keys != 2 {
+		t.Fatalf("after the two obligations' work points and the first's again the total is %d and their keys are spent %d times; want 2 and 2",
+			got, keys)
 	}
 }
 
@@ -133,6 +165,7 @@ func TestAFailedPointLeavesAnEarlierCommittedPointDone(t *testing.T) {
 	t.Parallel()
 	pool := pointPool(t)
 	first, failing := tallyPoint("s", 1), tallyPoint("s", 2)
+	failing.Point = "alert"
 	openObligation(t, pool, first)
 	runner := pointRunner(pool, pointTally{fail: failing.ID}, clocktest.New(epoch))
 	if delivered, err := runner.DeliverPoint(t.Context(), first); err != nil || !delivered {

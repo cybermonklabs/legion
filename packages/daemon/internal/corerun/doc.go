@@ -52,7 +52,9 @@
 //     queued, in the apply that asks it, as an outbox row due at the point's runner time
 //     (record.CorePoint, which its adapter writes). The outbox's core-point lane hands the row to
 //     DeliverPoint at that time, which applies the point's event (Core.PointEvent) under the key
-//     point:<project>:<id>: the row's lease keeps two daemons from running it at once, and the key
+//     point:<project>:<kind>:<episode>:<point>:<subject>, naming the point's obligation and which
+//     of its points it is (an effect id names no point, since a core may mint the same id in two
+//     subjects' tables): the row's lease keeps two daemons from running it at once, and the key
 //     keeps a second run, after a lease that lapsed mid-apply, from applying it twice. The outbox's
 //     first sweep after a boot runs every row that came due while the daemon was down, so such a
 //     point is delivered once, at that run's runner time, carrying the time it was due.

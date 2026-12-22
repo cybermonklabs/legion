@@ -10,9 +10,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-// Reload owes what the project's obligation table holds open, not what core_effects keeps: the
-// kept owe_task is only the owed task's detail (its claim). An obligation the table no longer
-// holds is owed by nobody, even with its detail still kept.
+// Reload owes what the issue's obligation table holds open, not what core_effects keeps: the kept
+// owe_task is only the owed task's detail (its claim). An obligation the table no longer holds is
+// owed by nobody, even with its detail still kept.
 func TestReloadOwesOnlyWhatTheObligationTableHolds(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
@@ -26,8 +26,8 @@ func TestReloadOwesOnlyWhatTheObligationTableHolds(t *testing.T) {
 		t.Fatalf("with the obligation open the issue owes %+v, want %+v", owed, want)
 	}
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update core_obligation_tables set state = jsonb_set(state, '{Table,Entries}', '[]'::jsonb)
-			where core = 'workflow' and project = 'LEGION'`)
+		_, err := tx.Exec(ctx, `update core_issue_tables set state = jsonb_set(state, '{Entries}', '[]'::jsonb)
+			where core = 'workflow' and project = 'LEGION' and issue = $1`, issueKey)
 		return err
 	})
 	if kept := r.keptIDs(); len(kept) != 1 || kept[0] != owe.ID {

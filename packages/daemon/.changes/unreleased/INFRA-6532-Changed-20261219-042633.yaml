@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+    The workflow core's obligation table is kept per issue, not per project: each issue's open
+    obligations, its highest episodes and the counter of its effect ids are a row of
+    `core_issue_tables`, which only an apply to that issue locks and writes, and the project's
+    one outage item (its open item, the obligations of every issue in it, and the counter that
+    numbers each outage join and end) stays in `core_obligation_tables`, which an apply locks only at
+    an outage point or at the end of an obligation in the item. Effect ids now repeat across issues;
+    the outage writes keep ids of their own, so Dispatch still keeps each by (project, item, effect).
+    A point applies once under the key `point:<project>:<kind>:<episode>:<point>:<subject>`, which
+    names its obligation and the point, in place of `point:<project>:<id>`. Store migration
+    20261219041602_core_issue_tables splits each project table, every counter starting above the
+    ids it minted, and drops `core_obligation_tables.now`; its way back joins the issue tables into
+    the project table again, its counter above every id minted since, and must run before the way
+    back of 20261218200127_legacy_agent_waits. Queued `core_point` rows stay both ways.
+time: 2026-12-19T04:26:33Z
+custom:
+    Issue: INFRA-6532

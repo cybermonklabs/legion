@@ -217,6 +217,15 @@ func generateWorkflow(seed uint64) (daemon.Limits, daemon.WorkflowState, []daemo
 	g := &wfGen{r: r, a: rand.New(rand.NewPCG(seed, seed^0x6533)), at: core.Time(1_700_000_000_000 + r.Int64N(1_000_000))}
 	g.l = genLimits(r)
 	start := wfOnMain(g.agentWaits(g.start()), rand.New(rand.NewPCG(seed, seed^0x6539)))
+	// The project's outage row, which the seed picks so the draws stay as they were: none open; an
+	// open item only other issues' obligations joined; or counters at their edge, where the item count
+	// skips 0 and the outage ids wrap.
+	switch seed % 4 {
+	case 1:
+		start.Table.Outage = daemon.OutageRow{Item: 3, LastItem: 3, Members: foreignMembers, LastEffect: 40}
+	case 2:
+		start.Table.Outage = daemon.OutageRow{LastItem: -1, LastEffect: math.MaxInt64 - 1}
+	}
 	g.s = start
 	n := 120 + r.IntN(120)
 	evs := make([]daemon.WorkflowEvent, 0, n)
@@ -1083,6 +1092,7 @@ func wfNonNil[T any](xs []T) []T {
 func wfEmptyForNil(l daemon.Limits, s daemon.WorkflowState, e daemon.WorkflowEvent) (daemon.WorkflowState, []daemon.WorkflowEffect) {
 	next, effects := daemon.StepWorkflow(l, s, e)
 	next.Table.Entries, next.Table.Highest = wfNonNil(next.Table.Entries), wfNonNil(next.Table.Highest)
+	next.Table.Outage.Members = wfNonNil(next.Table.Outage.Members)
 	next.Issues = wfNonNil(slices.Clone(next.Issues))
 	for i := range next.Issues {
 		is := &next.Issues[i]

@@ -105,7 +105,8 @@ func TestEndingAnObligationClearsOnlyItsOwnStartFailure(t *testing.T) {
 // runs once its lane lists it (outboxPoints, as the outbox runs it): the work point's event applies
 // at the runner's time, the obligation's owner is told once, and the row is gone. A second row of
 // the same point, as one run again after its lease lapsed mid-apply, applies nothing more: the key
-// point:<project>:<id> is spent.
+// point:<project>:<kind>:<episode>:<point>:<subject>, which names the obligation and the point, is
+// spent.
 func TestAPointRowDueInThePastTellsTheOwnerOnce(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
@@ -425,7 +426,7 @@ func restartKeepsUnknownEffect(r *rig, report workflow.Report, f *runnerFault) e
 		return fmt.Errorf("%w: after its result the store holds entry %+v (open %t), points %+v, live rows %+v and kept %+v; want the obligation ended",
 			errNotOnce, ended.entry, ended.open, ended.points, ended.live, ended.kept)
 	}
-	state := r.projectState()
+	table := r.table()
 
 	r.clock.Set(wall(repeat + limits.Turn + limits.Runner))
 	repeated, err := runner.Apply(r.t.Context(), issueKey, workflowcore.DeliveredKey(owed), workflowcore.Event(issueKey, workflow.NewDelivered(0, owed)))
@@ -435,8 +436,8 @@ func restartKeepsUnknownEffect(r *rig, report workflow.Report, f *runnerFault) e
 	if err := r.holding(id).same(ended); err != nil {
 		return fmt.Errorf("%w: the repeated result changed the store: %w", errNotOnce, err)
 	}
-	if after := r.projectState(); !reflect.DeepEqual(after, state) {
-		return fmt.Errorf("%w: the repeated result changed the project state from %+v to %+v", errNotOnce, state, after)
+	if after := r.table(); !reflect.DeepEqual(after, table) {
+		return fmt.Errorf("%w: the repeated result changed the issue's table from %+v to %+v", errNotOnce, table, after)
 	}
 	return nil
 }
@@ -729,14 +730,29 @@ func (r *rig) acts(id composed.ID) acts {
 	return a
 }
 
+// obligationPoint is one point of an obligation as its core_point row holds it: the id of the
+// effect that asked it, its due time, which point it is, and the obligation (Kind, Subject,
+// Episode).
 type obligationPoint struct {
-	ID    core.EffectID
-	Due   core.Time
-	Point string
+	ID      core.EffectID
+	Due     core.Time
+	Point   string
+	Kind    string
+	Subject string
+	Episode int64
 }
 
-// key is the key the runner applies p's event under (corerun.Runner.DeliverPoint).
-func (p obligationPoint) key() string { return fmt.Sprintf("point:LEGION:%d", p.ID) }
+// key is the key the runner applies p's event under (corerun.Runner.DeliverPoint, pointKey).
+func (p obligationPoint) key() string {
+	return pointKey(rigProject, composed.ID{Kind: p.Kind, Subject: p.Subject, Episode: p.Episode}, composed.Point(p.Point))
+}
+
+// pointKey is the key the runner applies the event of point p of obligation id of project under
+// (corerun.Runner.DeliverPoint): it names the obligation and the point, never the effect that asked
+// it, whose id another issue's table mints too.
+func pointKey(project string, id composed.ID, p composed.Point) string {
+	return fmt.Sprintf("point:%s:%s:%d:%s:%s", project, id.Kind, id.Episode, p, id.Subject)
+}
 
 // soleSweep is the latest runner time inside the runner's allowance after points[i] at which it alone
 // of points is due: r after it, or 1 ms before the next point where that comes sooner. The alert
@@ -795,7 +811,8 @@ type holding struct {
 func (r *rig) holding(id composed.ID) holding {
 	r.t.Helper()
 	h := holding{
-		points: collect[obligationPoint](r, `select (payload->>'id')::bigint, (payload->>'due')::bigint, payload->>'point' from outbox
+		points: collect[obligationPoint](r, `select (payload->>'id')::bigint, (payload->>'due')::bigint, payload->>'point',
+			payload->'obligation'->>'kind', payload->'obligation'->>'subject', (payload->'obligation'->>'episode')::bigint from outbox
 			where kind = 'core_point' and project = 'LEGION' and payload @> jsonb_build_object('core', $1::text,
 				'obligation', jsonb_build_object('kind', $2::text, 'subject', $3::text, 'episode', $4::bigint))
 			order by 2, 1`, workflowcore.Name, id.Kind, id.Subject, id.Episode),
@@ -807,7 +824,7 @@ func (r *rig) holding(id composed.ID) holding {
 		starts: collect[queuedStart](r, `select id, payload::text from outbox
 			where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' order by id`, issueKey),
 	}
-	for _, entry := range r.projectState().Table.Entries {
+	for _, entry := range r.table().Entries {
 		if entry.ID == id {
 			h.entry, h.open = entry, true
 		}
@@ -900,12 +917,12 @@ func losing(statement string) func(*rig) {
 }
 
 // resumeAtLastApply is the clock of a runner that does not count its downtime: started again, it
-// reads the runner time of the project's last apply as now.
+// reads the runner time of the last apply to the issue's table as now.
 func resumeAtLastApply(r *rig) corerun.Clock {
 	r.t.Helper()
 	var last core.Time
-	if err := r.pool.QueryRow(r.t.Context(), `select now from core_obligation_tables where core = $1 and project = 'LEGION'`,
-		workflowcore.Name).Scan(&last); err != nil {
+	if err := r.pool.QueryRow(r.t.Context(), `select now from core_issue_tables where core = $1 and project = $2 and issue = $3`,
+		workflowcore.Name, rigProject, issueKey).Scan(&last); err != nil {
 		r.t.Fatal(err)
 	}
 	return stoppedClock(wall(last))

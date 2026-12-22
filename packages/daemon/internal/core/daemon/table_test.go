@@ -269,12 +269,13 @@ func tableCases() []tableCase {
 		outageCase(other),
 		{
 			name:    "the outage item count skips zero when it wraps",
-			control: "an outage item numbered 0, which names none",
-			start:   Table{Entries: open.Entries, Highest: hi, LastOutage: -1, LastEffect: 3},
+			control: "an outage item numbered 0, which names none, or a join that takes the issue's id",
+			start:   Table{Entries: open.Entries, Highest: hi, LastEffect: 3, Outage: OutageRow{LastItem: -1, LastEffect: 20}},
 			steps: []tableStep{
 				{PointEvent(outagePoint, task, PointOutage),
-					Table{Entries: []Entry{with(entryAt(task), func(e *Entry) { e.Outage = 1 })}, Highest: hi, Outage: 1, LastOutage: 1, LastEffect: 4},
-					[]TableEffect{{ID: 4, Kind: OutageJoin, Ref: task, Item: 1}}},
+					Table{Entries: []Entry{with(entryAt(task), func(e *Entry) { e.Outage = 1 })}, Highest: hi, LastEffect: 3,
+						Outage: OutageRow{Item: 1, LastItem: 1, Members: []ID{task}, LastEffect: 21}},
+					[]TableEffect{{ID: 21, Kind: OutageJoin, Ref: task, Item: 1}}},
 			},
 		},
 		untilCase(),
@@ -294,8 +295,9 @@ func tableCases() []tableCase {
 	}
 }
 
-// outageCase: two entries join outage item 1 at their outage points; the item ends when its last
-// entry ends, and a later outage point opens item 2.
+// outageCase: two entries join outage item 1 at their outage points, each appended to its members;
+// the item ends when its last member ends, and a later outage point opens item 2. The outage effects
+// take the outage row's ids, and the issue's counter stays where it was.
 func outageCase(other ID) tableCase {
 	third := ID{Kind: "notice", Subject: issue, Episode: 9}
 	hs := highest(other, third)
@@ -303,24 +305,91 @@ func outageCase(other ID) tableCase {
 	two := with(entryAt(other), func(e *Entry) { e.Outage = 1 })
 	return tableCase{
 		name:    "each entry open at its outage point joins the open outage item, which ends when none of it is open",
-		control: "an outage item that ends while an entry of it is open, or an entry that misses its item",
-		start:   Table{Entries: []Entry{entryAt(task), entryAt(other), entryAt(third)}, Highest: hs, LastEffect: 9},
+		control: "an outage item that ends while an entry of it is open, an entry that misses its item or its members, or an outage effect of the issue's id",
+		start:   Table{Entries: []Entry{entryAt(task), entryAt(other), entryAt(third)}, Highest: hs, LastEffect: 9, Outage: OutageRow{LastEffect: 40}},
 		steps: []tableStep{
 			{PointEvent(outagePoint, task, PointOutage),
-				Table{Entries: []Entry{one, entryAt(other), entryAt(third)}, Highest: hs, Outage: 1, LastOutage: 1, LastEffect: 10},
-				[]TableEffect{{ID: 10, Kind: OutageJoin, Ref: task, Item: 1}}},
+				Table{Entries: []Entry{one, entryAt(other), entryAt(third)}, Highest: hs, LastEffect: 9,
+					Outage: OutageRow{Item: 1, LastItem: 1, Members: []ID{task}, LastEffect: 41}},
+				[]TableEffect{{ID: 41, Kind: OutageJoin, Ref: task, Item: 1}}},
 			{PointEvent(outagePoint+1, other, PointOutage),
-				Table{Entries: []Entry{one, two, entryAt(third)}, Highest: hs, Outage: 1, LastOutage: 1, LastEffect: 11},
-				[]TableEffect{{ID: 11, Kind: OutageJoin, Ref: other, Item: 1}}},
+				Table{Entries: []Entry{one, two, entryAt(third)}, Highest: hs, LastEffect: 9,
+					Outage: OutageRow{Item: 1, LastItem: 1, Members: []ID{task, other}, LastEffect: 42}},
+				[]TableEffect{{ID: 42, Kind: OutageJoin, Ref: other, Item: 1}}},
 			{closing(outagePoint+2, task, "delivered"),
-				Table{Entries: []Entry{two, entryAt(third)}, Highest: hs, Outage: 1, LastOutage: 1, LastEffect: 11}, nil},
+				Table{Entries: []Entry{two, entryAt(third)}, Highest: hs, LastEffect: 9,
+					Outage: OutageRow{Item: 1, LastItem: 1, Members: []ID{other}, LastEffect: 42}}, nil},
 			{mooting(outagePoint+3, other, core.EntrySuperseded),
-				Table{Entries: []Entry{entryAt(third)}, Highest: hs, LastOutage: 1, LastEffect: 12},
-				[]TableEffect{{ID: 12, Kind: OutageEnd, Item: 1}}},
+				Table{Entries: []Entry{entryAt(third)}, Highest: hs, LastEffect: 9, Outage: OutageRow{LastItem: 1, LastEffect: 43}},
+				[]TableEffect{{ID: 43, Kind: OutageEnd, Item: 1}}},
 			{PointEvent(outagePoint+4, third, PointOutage),
-				Table{Entries: []Entry{with(entryAt(third), func(e *Entry) { e.Outage = 2 })}, Highest: hs, Outage: 2, LastOutage: 2, LastEffect: 13},
-				[]TableEffect{{ID: 13, Kind: OutageJoin, Ref: third, Item: 2}}},
+				Table{Entries: []Entry{with(entryAt(third), func(e *Entry) { e.Outage = 2 })}, Highest: hs, LastEffect: 9,
+					Outage: OutageRow{Item: 2, LastItem: 2, Members: []ID{third}, LastEffect: 44}},
+				[]TableEffect{{ID: 44, Kind: OutageJoin, Ref: third, Item: 2}}},
 		},
+	}
+}
+
+// The issues of a project share its one outage row: an entry joins the item another issue's entry
+// opened, the end of an entry leaves the item open while another issue's member is in it, and the end
+// of its last member, of any issue, ends it. Each issue's effects take its own counter, so the ids of
+// two issues repeat, while the outage effects take the row's and stay unique in the project. Each
+// step starts from its issue's table beside the row the step before left.
+func TestTheIssuesShareTheOutageRow(t *testing.T) {
+	t.Parallel()
+	foreign := ID{Kind: "step", Subject: "LEG-8/a", Episode: 1}
+	mine, theirs := highest(task), highest(foreign)
+	joined := func(id ID, item int64) Entry { return with(entryAt(id), func(e *Entry) { e.Outage = item }) }
+	tables := map[string]Table{
+		issue:   {Entries: []Entry{entryAt(task)}, Highest: mine, LastEffect: 3},
+		"LEG-8": {Entries: []Entry{entryAt(foreign)}, Highest: theirs, LastEffect: 3},
+	}
+	row := OutageRow{LastItem: 4, LastEffect: 7}
+	for i, st := range []struct {
+		name    string
+		issue   string
+		event   TableEvent
+		table   Table
+		effects []TableEffect
+	}{
+		{"LEG-8's entry opens item 5", "LEG-8", PointEvent(outagePoint, foreign, PointOutage),
+			Table{Entries: []Entry{joined(foreign, 5)}, Highest: theirs, LastEffect: 3,
+				Outage: OutageRow{Item: 5, LastItem: 5, Members: []ID{foreign}, LastEffect: 8}},
+			[]TableEffect{{ID: 8, Kind: OutageJoin, Ref: foreign, Item: 5}}},
+		{"LEG-7's entry joins the item LEG-8 holds", issue, PointEvent(outagePoint+1, task, PointOutage),
+			Table{Entries: []Entry{joined(task, 5)}, Highest: mine, LastEffect: 3,
+				Outage: OutageRow{Item: 5, LastItem: 5, Members: []ID{foreign, task}, LastEffect: 9}},
+			[]TableEffect{{ID: 9, Kind: OutageJoin, Ref: task, Item: 5}}},
+		{"LEG-7's alert takes LEG-7's id, which LEG-8's next alert takes too", issue, PointEvent(alertPoint+30_000, task, PointAlert),
+			Table{Entries: []Entry{with(joined(task, 5), func(e *Entry) { e.Alerted = true })}, Highest: mine, LastEffect: 4,
+				Outage: OutageRow{Item: 5, LastItem: 5, Members: []ID{foreign, task}, LastEffect: 9}},
+			[]TableEffect{{ID: 4, Kind: IssueAlert, Ref: task}}},
+		{"LEG-8's alert takes LEG-8's id", "LEG-8", PointEvent(alertPoint+30_000, foreign, PointAlert),
+			Table{Entries: []Entry{with(joined(foreign, 5), func(e *Entry) { e.Alerted = true })}, Highest: theirs, LastEffect: 4,
+				Outage: OutageRow{Item: 5, LastItem: 5, Members: []ID{foreign, task}, LastEffect: 9}},
+			[]TableEffect{{ID: 4, Kind: IssueAlert, Ref: foreign}}},
+		{"LEG-8's entry ends and the item stays open for LEG-7's", "LEG-8", closing(outagePoint+2, foreign, "delivered"),
+			Table{Highest: theirs, LastEffect: 4, Outage: OutageRow{Item: 5, LastItem: 5, Members: []ID{task}, LastEffect: 9}}, nil},
+		{"LEG-7's entry, the last member, ends and the item ends", issue, mooting(outagePoint+3, task, core.EntrySuperseded),
+			Table{Highest: mine, LastEffect: 4, Outage: OutageRow{LastItem: 5, LastEffect: 10}},
+			[]TableEffect{{ID: 10, Kind: OutageEnd, Item: 5}}},
+	} {
+		start := tables[st.issue]
+		start.Outage = row
+		given := cloneTable(start)
+		got, effects := StepTable(DefaultLimits(), start, st.event)
+		if !reflect.DeepEqual(start, given) {
+			t.Fatalf("step %d (%s) changed the table StepTable was given", i+1, st.name)
+		}
+		if !reflect.DeepEqual(got, st.table) {
+			t.Errorf("after step %d (%s) the table is\n%s\nwant\n%s", i+1, st.name, encoded(got), encoded(st.table))
+		}
+		if !reflect.DeepEqual(effects, st.effects) {
+			t.Errorf("step %d (%s) emitted\n%s\nwant\n%s", i+1, st.name, encoded(effects), encoded(st.effects))
+		}
+		row = st.table.Outage
+		st.table.Outage = OutageRow{}
+		tables[st.issue] = st.table
 	}
 }
 
@@ -404,6 +473,7 @@ func TestTheDefaultBudgetIsThirtyOneMinutesFortySeconds(t *testing.T) {
 func cloneTable(t Table) Table {
 	t.Entries = slices.Clone(t.Entries)
 	t.Highest = slices.Clone(t.Highest)
+	t.Outage.Members = slices.Clone(t.Outage.Members)
 	return t
 }
 

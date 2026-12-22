@@ -266,22 +266,28 @@ func (s *Postgres) RecordRefusedStart(ctx context.Context, tx pgx.Tx, project, i
 }
 
 // RecordLiveStartFailure records a real start failure only while both the claim's persisted start
-// and the composed table still name the exact episode. The project lock precedes the claim and
-// projection locks, matching the composed runner's ordering.
+// and the composed table still name the exact episode. The lock of the obligation table of the
+// obligation's issue (core_issue_tables) precedes the claim and projection locks, matching the
+// composed runner's ordering (workflowcore's LockComposition). An issue with no obligation table
+// holds no live obligation, so it records nothing.
 func (s *Postgres) RecordLiveStartFailure(ctx context.Context, tx pgx.Tx, token claim.Token, identity supervise.StartObligation, launchGeneration uint64, lastErr string) (bool, error) {
 	if !identity.Valid() || launchGeneration == 0 || launchGeneration > maxInt64 {
 		return false, fmt.Errorf("record start failure: incomplete obligation or launch identity")
 	}
 	var locked int
-	if err := tx.QueryRow(ctx, `select 1 from core_obligation_tables where core='workflow' and project=$1 for update`,
-		identity.Project).Scan(&locked); err != nil {
-		return false, fmt.Errorf("lock obligation table of %s: %w", identity.Project, err)
+	err := tx.QueryRow(ctx, `select 1 from core_issue_tables where core='workflow' and project=$1 and issue=$2 for update`,
+		identity.Project, identity.Issue).Scan(&locked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("lock the obligation table of %s: %w", identity.Issue, err)
 	}
 	var encoded []byte
 	var state string
 	var hasProcess bool
 	var storedGeneration int64
-	err := tx.QueryRow(ctx, `select start_obligation, state, locator is not null, generation from claims where token=$1 for update`,
+	err = tx.QueryRow(ctx, `select start_obligation, state, locator is not null, generation from claims where token=$1 for update`,
 		string(token)).Scan(&encoded, &state, &hasProcess, &storedGeneration)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil

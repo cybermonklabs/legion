@@ -24,18 +24,30 @@ def toldEarly : TableEffect := { id := 4, kind := "owner_notice", ref := task, t
 theorem tell_before_work_point_breaks_owner_told_at_check :
     ¬ OwnerToldAtCheck stepTellBeforeWorkPoint := by
   intro h
-  obtain ⟨-, -, -, -, ⟨-, -, i, ep, hi, hep, hpoint, -⟩, -⟩ :=
-    h defaultLimits earlyCheckRun 1 toldEarly (by decide) rfl
+  obtain ⟨-, -, -, -, -, ⟨-, -, i, _, ep, hi, hep, hpoint, -⟩, -⟩ :=
+    h defaultLimits (alone stepTellBeforeWorkPoint defaultLimits earlyCheckRun) 1 toldEarly
+      (by decide) rfl
   obtain rfl : i = 0 := by omega
-  have hopen : earlyCheckRun[0]? = some (openEvent 1000 (deliver task)) := rfl
+  have hopen : (alone stepTellBeforeWorkPoint defaultLimits earlyCheckRun)[0]? =
+      some (OutageRow.empty, openEvent 1000 (deliver task)) := by decide
   rw [hopen] at hep
   cases hep
   revert hpoint
+  decide
+
+/-- The control: at the owner check before `task`'s work point the copy answers nothing, where the
+fault tells the architect. -/
+theorem tell_before_work_point_control :
+    effectsAt stepTable defaultLimits (alone stepTable defaultLimits earlyCheckRun) 1 = [] ∧
+    effectsAt stepTellBeforeWorkPoint defaultLimits
+      (alone stepTellBeforeWorkPoint defaultLimits earlyCheckRun) 1 = [toldEarly] := by
   decide
 
 /--
 info: 'Daemon.Faults.tell_before_work_point_breaks_owner_told_at_check' depends on axioms: [propext, Quot.sound]
 -/
 #guard_msgs in #print axioms tell_before_work_point_breaks_owner_told_at_check
+/-- info: 'Daemon.Faults.tell_before_work_point_control' depends on axioms: [propext] -/
+#guard_msgs in #print axioms tell_before_work_point_control
 
 end Daemon.Faults

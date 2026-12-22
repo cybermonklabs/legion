@@ -3,6 +3,7 @@ package corerun
 import (
 	"context"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -83,8 +84,8 @@ type Core[S, E, F any] interface {
 	// Carry hands f to its durable queue in tx, the apply's own transaction, at the apply's time.
 	Carry(ctx context.Context, tx pgx.Tx, subject string, at core.Time, f F) error
 	// PointEvent turns point p, which the core asked for, into an event for its step, once the
-	// runner holds the point's project and issue locks. A point whose obligation has ended answers
-	// false: nothing is due.
+	// runner holds the locks of the point's issue (LockComposition's and the subject's). A point
+	// whose obligation has ended answers false: nothing is due.
 	PointEvent(ctx context.Context, tx pgx.Tx, p Point) (E, bool, error)
 	// OpenFact answers ctx carrying what the rules the daemon holds each whole apply to keep while
 	// the apply loads, saves and carries, as the workflow engine holds the end of a step's run to a
@@ -97,9 +98,10 @@ type Core[S, E, F any] interface {
 
 // Point is one point of an obligation the core asked for, as the outbox row that carries it holds
 // it whole (record.CorePoint, which the outbox's core-point lane runs at the point's time): the
-// Dispatch project whose obligation table holds the obligation, the issue the point is of, the id
-// of the effect that asked it, the point's identity in its project, its runner time, the obligation
-// (Kind, Subject, Episode), and which of its points it is.
+// Dispatch project of the obligation, the issue the point is of, whose obligation table holds the
+// obligation, the id of the effect that asked it, which that table minted and another issue's table
+// may mint too, its runner time, the obligation (Kind, Subject, Episode), and which of its points it
+// is.
 type Point struct {
 	Project string
 	Issue   string
@@ -109,6 +111,14 @@ type Point struct {
 	Subject string
 	Episode int64
 	Point   string
+}
+
+// key is the key DeliverPoint applies p's event under,
+// point:<project>:<kind>:<episode>:<point>:<subject>: it names p's obligation and which of its
+// points p is, so p alone spends it, whatever id the effect that asked p took. The subject comes
+// last, so a subject that holds a colon makes no other point's key.
+func (p Point) key() string {
+	return "point:" + p.Project + ":" + p.Kind + ":" + strconv.FormatInt(p.Episode, 10) + ":" + p.Point + ":" + p.Subject
 }
 
 // ErrPointNotYetDue is DeliverPoint's refusal of a point whose runner time the runner's time has

@@ -35,30 +35,34 @@ theorem noNotice : WorkflowNoNotice forgetIssues := by
 theorem forwards : WorkflowForwards forgetIssues := by
   simpa only [WorkflowForwards, forgetIssues] using workflow_forwards
 
-theorem inv (l : Limits) (s0 : WorkflowState) (h0 : s0.table = Table.empty)
-    (evs : List WorkflowEvent) : ∀ k, Inv (wfStateAt forgetIssues l s0 evs k).table
-  | 0 => by simpa only [wfStateAt, List.take_zero, wfRunOf, h0] using inv_empty
+theorem inv (l : Limits) (s0 : WorkflowState) (h0 : s0.table.issuePart = Table.empty.issuePart)
+    (evs : List (OutageRow × WorkflowEvent)) : ∀ k, Inv (wfStateAt forgetIssues l s0 evs k).table
+  | 0 => inv_of_issuePart h0
   | k + 1 => by
     cases hk : evs[k]? with
     | none => rw [wfStateAt_none _ _ _ _ _ hk]; exact inv l s0 h0 evs k
-    | some e =>
-      rw [wfStateAt_succ _ _ _ _ _ e hk]
-      exact workflow_keeps_inv l _ e (inv l s0 h0 evs k)
+    | some p =>
+      obtain ⟨o, e⟩ := p
+      rw [wfStateAt_succ _ _ _ _ _ o e hk]
+      exact workflow_keeps_inv l ((wfStateAt forgetIssues l s0 evs k).withOutage o) e
+        (inv_withOutage o (inv l s0 h0 evs k))
 
-theorem gone_from (l : Limits) (s0 : WorkflowState) (evs : List WorkflowEvent) (id : ID)
-    (m : Nat) (hg : Gone (wfStateAt forgetIssues l s0 evs m).table id) :
+theorem gone_from (l : Limits) (s0 : WorkflowState) (evs : List (OutageRow × WorkflowEvent))
+    (id : ID) (m : Nat) (hg : Gone (wfStateAt forgetIssues l s0 evs m).table id) :
     ∀ n, Gone (wfStateAt forgetIssues l s0 evs (m + n)).table id
   | 0 => hg
   | n + 1 => by
     rw [← Nat.add_assoc]
     cases hk : evs[m + n]? with
     | none => rw [wfStateAt_none _ _ _ _ _ hk]; exact gone_from l s0 evs id m hg n
-    | some e =>
-      rw [wfStateAt_succ _ _ _ _ _ e hk]
-      exact route_gone l _ e id (gone_from l s0 evs id m hg n)
+    | some p =>
+      obtain ⟨o, e⟩ := p
+      rw [wfStateAt_succ _ _ _ _ _ o e hk]
+      exact route_gone l ((wfStateAt forgetIssues l s0 evs (m + n)).withOutage o) e id
+        (gone_withOutage o (gone_from l s0 evs id m hg n))
 
-theorem track (l : Limits) (s0 : WorkflowState) (h0 : s0.table = Table.empty)
-    (evs : List WorkflowEvent) (id : ID) (x : Entry) (m : Nat) (P : Entry → Prop)
+theorem track (l : Limits) (s0 : WorkflowState) (h0 : s0.table.issuePart = Table.empty.issuePart)
+    (evs : List (OutageRow × WorkflowEvent)) (id : ID) (x : Entry) (m : Nat) (P : Entry → Prop)
     (hP : ∀ y y', y'.fixed = y.fixed → (y.outage ≠ 0 → y'.outage = y.outage) → P y → P y')
     (hstart : Gone (wfStateAt forgetIssues l s0 evs m).table id ∨
       ∃ y, find? id (wfStateAt forgetIssues l s0 evs m).table.entries = some y ∧
@@ -71,33 +75,39 @@ theorem track (l : Limits) (s0 : WorkflowState) (h0 : s0.table = Table.empty)
     rw [← Nat.add_assoc]
     cases hk : evs[m + n]? with
     | none => rw [wfStateAt_none _ _ _ _ _ hk]; exact track l s0 h0 evs id x m P hP hstart n
-    | some e =>
-      rw [wfStateAt_succ _ _ _ _ _ e hk]
+    | some p =>
+      obtain ⟨o, e⟩ := p
+      rw [wfStateAt_succ _ _ _ _ _ o e hk]
       rcases track l s0 h0 evs id x m P hP hstart n with hg | ⟨y, hy, hfix, hPy⟩
-      · exact Or.inl (route_gone l _ e id hg)
-      · rcases route_persist l _ e (inv l s0 h0 evs (m + n)) id y hy with
+      · exact Or.inl (route_gone l ((wfStateAt forgetIssues l s0 evs (m + n)).withOutage o) e id
+          (gone_withOutage o hg))
+      · rcases route_persist l ((wfStateAt forgetIssues l s0 evs (m + n)).withOutage o) e
+          (inv_withOutage o (inv l s0 h0 evs (m + n))) id y hy with
           ⟨y', hy', hfix', hout⟩ | hg
         · exact Or.inr ⟨y', hy', hfix'.trans hfix, hP y y' hfix' hout hPy⟩
         · exact Or.inl hg
 
 /-- The registered run-level deadline law is also blind to discarded workflow state. -/
 theorem deadline : WorkflowDeadlineMet forgetIssues := by
-  intro l s0 evs i j a ev h0 ha hp hk hpt hij hj hevp hevk hevref hevpt hlo hhi
+  intro l s0 evs i j a o ev h0 ha hp hk hpt hij hj hevp hevk hevref hevpt hlo hhi
   unfold wfEffectsAt at ha
   split at ha
-  · rename_i ei hei
-    rcases route_ask_outage l _ ei (inv l s0 h0 evs i) a ha hp hk hpt with hg | ⟨x0, hx0, hpt0, hdl⟩
+  · rename_i oi ei hei
+    rcases route_ask_outage l ((wfStateAt forgetIssues l s0 evs i).withOutage oi) ei
+        (inv_withOutage oi (inv l s0 h0 evs i)) a ha hp hk hpt with hg | ⟨x0, hx0, hpt0, hdl⟩
     · left
       intro k hk'
-      change Gone (forgetIssues l (wfStateAt forgetIssues l s0 evs i) ei).1.table a.table.ref at hg
-      rw [← wfStateAt_succ _ _ _ _ _ ei hei] at hg
+      change Gone (forgetIssues l ((wfStateAt forgetIssues l s0 evs i).withOutage oi) ei).1.table
+        a.table.ref at hg
+      rw [← wfStateAt_succ _ _ _ _ _ oi ei hei] at hg
       have := gone_from l s0 evs a.table.ref (i + 1) hg (k - (i + 1))
       rw [show i + 1 + (k - (i + 1)) = k by omega] at this
       exact this.1
     · right
-      change find? a.table.ref (forgetIssues l (wfStateAt forgetIssues l s0 evs i) ei).1.table.entries =
+      change find? a.table.ref
+        (forgetIssues l ((wfStateAt forgetIssues l s0 evs i).withOutage oi) ei).1.table.entries =
         some x0 at hx0
-      rw [← wfStateAt_succ _ _ _ _ _ ei hei] at hx0
+      rw [← wfStateAt_succ _ _ _ _ _ oi ei hei] at hx0
       refine ⟨x0, hx0, ?_, ?_⟩
       · rw [← Int64.sub_add_cancel x0.deadline l.runner, ← hdl, hpt0]
         exact hhi
@@ -107,14 +117,16 @@ theorem deadline : WorkflowDeadlineMet forgetIssues := by
         have hj1 : Gone (wfStateAt forgetIssues l s0 evs (j + 1)).table a.table.ref ∨
             ∃ y, find? a.table.ref (wfStateAt forgetIssues l s0 evs (j + 1)).table.entries = some y ∧
               y.fixed = x0.fixed ∧ y.outage ≠ 0 := by
-          rw [wfStateAt_succ _ _ _ _ _ ev hj]
+          rw [wfStateAt_succ _ _ _ _ _ o ev hj]
           rcases htoj with hg | ⟨y, hy, hfix, -⟩
-          · exact Or.inl (route_gone l _ ev a.table.ref hg)
+          · exact Or.inl (route_gone l ((wfStateAt forgetIssues l s0 evs j).withOutage o) ev
+              a.table.ref (gone_withOutage o hg))
           · have hat : y.outagePoint ≤ ev.table.at_ := by
               have hop : y.outagePoint = x0.outagePoint := congrArg (fun f => f.2.2.2.2.2.1) hfix
               rw [hop, hpt0]; exact hlo
             rw [← hevref] at hy ⊢
-            obtain ⟨y', hy', hfix', hout⟩ := route_outage_lands l _ ev y hevp hevk hevpt hy hat
+            obtain ⟨y', hy', hfix', hout⟩ := route_outage_lands l
+              ((wfStateAt forgetIssues l s0 evs j).withOutage o) ev y hevp hevk hevpt hy hat
             exact Or.inr ⟨y', hy', hfix'.trans hfix, hout⟩
         intro k hk'
         have htok := track l s0 h0 evs a.table.ref x0 (j + 1) (fun y => y.outage ≠ 0)

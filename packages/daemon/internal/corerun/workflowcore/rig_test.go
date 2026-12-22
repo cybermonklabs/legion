@@ -1,6 +1,7 @@
 package workflowcore_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -169,24 +171,64 @@ func workflowEffects(effects []composed.WorkflowEffect) []workflow.Effect {
 	return selected
 }
 
-// projectState reads exactly what the runner committed for this project.
-func (r *rig) projectState() composed.WorkflowState {
+// table reads exactly what the runner committed of the rig's issue's obligation table (tableOf).
+func (r *rig) table() composed.Table {
+	r.t.Helper()
+	return r.tableOf(issueKey)
+}
+
+// tableOf reads exactly what the runner committed of issue's obligation table: the issue's row
+// (core_issue_tables), whose state holds no field but its entries, Highest rows and counter, beside
+// the project's outage row (outageRow).
+func (r *rig) tableOf(issue string) composed.Table {
+	r.t.Helper()
+	var body []byte
+	if err := r.pool.QueryRow(r.t.Context(), `select state from core_issue_tables where core = $1 and project = $2 and issue = $3`,
+		workflowcore.Name, rigProject, issue).Scan(&body); err != nil {
+		r.t.Fatalf("read the obligation table of %s: %v", issue, err)
+	}
+	var stored struct {
+		Entries    []composed.Entry
+		Highest    []composed.Highest
+		LastEffect core.EffectID
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&stored); err != nil {
+		r.t.Fatalf("decode the obligation table of %s: %v", issue, err)
+	}
+	return composed.Table{Entries: stored.Entries, Highest: stored.Highest, LastEffect: stored.LastEffect, Outage: composed.OutageRow(r.outageRow())}
+}
+
+// outageRow is the project's outage row (core_obligation_tables) as a test compares it.
+type outageRow composed.OutageRow
+
+// equal says whether o is want, an empty Members list equal to none.
+func (o outageRow) equal(want composed.OutageRow) bool {
+	return o.Item == want.Item && o.LastItem == want.LastItem && slices.Equal(o.Members, want.Members) && o.LastEffect == want.LastEffect
+}
+
+// outageRow reads exactly what the runner committed of the rig project's outage row, whose state
+// holds no field but the row's.
+func (r *rig) outageRow() outageRow {
 	r.t.Helper()
 	var body []byte
 	if err := r.pool.QueryRow(r.t.Context(), `select state from core_obligation_tables where core = $1 and project = $2`,
-		workflowcore.Name, "LEGION").Scan(&body); err != nil {
-		r.t.Fatal(err)
+		workflowcore.Name, rigProject).Scan(&body); err != nil {
+		r.t.Fatalf("read the outage row of %s: %v", rigProject, err)
 	}
-	var state composed.WorkflowState
-	if err := json.Unmarshal(body, &state); err != nil {
-		r.t.Fatal(err)
+	var row composed.OutageRow
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&row); err != nil {
+		r.t.Fatalf("decode the outage row of %s: %v", rigProject, err)
 	}
-	return state
+	return outageRow(row)
 }
 
 func (r *rig) requireTableEntry(id composed.ID, open bool) {
 	r.t.Helper()
-	table := r.projectState().Table
+	table := r.table()
 	found := false
 	for _, entry := range table.Entries {
 		if entry.ID == id {
