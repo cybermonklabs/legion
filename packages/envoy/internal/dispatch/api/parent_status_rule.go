@@ -217,22 +217,14 @@ func (step issueWriteStep) changesParent() bool {
 	return step.reparent && !stringPointersEqual(step.parentBefore, step.parentAfter)
 }
 
-// movesUnderAParent reports whether the step puts the issue under a new parent.
-func (step issueWriteStep) movesUnderAParent() bool {
-	return step.changesParent() && step.parentAfter != nil
-}
-
-// closesUnder reports whether step closes an issue of a project the rule holds in, which
-// parentStatusConflictOf judges against each open issue below it (openBelow).
-func (rule ParentStatusRule) closesUnder(step issueWriteStep) bool {
-	return step.changesStatus() && *step.statusAfter == "done" && rule.holds(step.project)
-}
-
-// checks reports whether parentStatusConflictOf reads anything for step under the rule: a close
-// of an issue of a project the rule holds in (closesUnder), or, while the rule holds in some
-// project, a move under a new parent, whose chain it reads (closedUnderTheRule).
-func (rule ParentStatusRule) checks(step issueWriteStep) bool {
-	return rule.closesUnder(step) || (rule.On() && step.movesUnderAParent())
+// reach is what parentStatusConflictOf judges of step under the rule: closes, that the step
+// closes an issue of a project the rule holds in, which it judges against each open issue below
+// it (openBelow); and moves, that the step puts the issue under a new parent while the rule holds
+// in some project, whose chain it reads (closedUnderTheRule).
+func (rule ParentStatusRule) reach(step issueWriteStep) (closes, moves bool) {
+	closes = step.changesStatus() && *step.statusAfter == "done" && rule.holds(step.project)
+	moves = rule.On() && step.changesParent() && step.parentAfter != nil
+	return closes, moves
 }
 
 // issueWritePlanOfPatch is the plan of a PATCH: one step, from the status and the parent of its
@@ -502,10 +494,11 @@ func parentStatusConflictOf(ctx context.Context, q queryer, plan issueWritePlan,
 	}
 	var closes, moves []issueWriteStep
 	for _, step := range plan.steps {
-		if rule.closesUnder(step) {
+		closing, moving := rule.reach(step)
+		if closing {
 			closes = append(closes, step)
 		}
-		if step.movesUnderAParent() {
+		if moving {
 			moves = append(moves, step)
 		}
 	}

@@ -400,7 +400,7 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 		pod:  new(wantDenied("STATUS_WRITE_NOT_PERMITTED"))},
 	// The parent-status rule holds in matrixIssues alone, so no step of a write in
 	// matrixIssuesUnruled meets it: not a status change's later step, whose own check reads only
-	// what the rule holds in (ParentStatusRule.checks), and not the plan's check. A move under the
+	// what the rule holds in (ParentStatusRule.reach), and not the plan's check. A move under the
 	// done parent goes on to the wait-path check of its parent link, which only the write reads.
 	{tool: "dispatch_issue_update", state: "children-closed-where-the-rule-does-not-hold",
 		targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledParent)}, policy: map[string]any{"status": "done", "include_children": true},

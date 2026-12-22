@@ -269,7 +269,7 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 		"of WriteSeed); and no statement deletes an issue (Census.Undeleted), so each listed document has both until the write ends",
 		Facts: Facts{
 			Code: map[string]string{
-				"api.server.writeIssueAttempt":     "6992611134f8a887",
+				"api.server.writeIssueAttempt":     "73e76cb368f5a872",
 				"api.server.prepareRestoration":    "78252c9abb6a44d2",
 				"api.server.planReopenAbove":       "8df44dd40d7e4c1d",
 				"api.lockPatchOwnersAndParent":     "5bf2b1ae2b1a0596",

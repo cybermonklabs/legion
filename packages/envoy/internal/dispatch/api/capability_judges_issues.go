@@ -318,7 +318,7 @@ func reopenAboveAskStatesAtCall(ctx context.Context, q queryer, rule ParentStatu
 // judgeIssueStatusChange judges the status change of the issue key input asks for as
 // changeIssueStatusFrom makes it: its writer, its body, then its plan, checked as the write checks
 // it (planStatusChangeOn), on q's one snapshot. The plan's conflict refuses it. A step whose own
-// check of the parent-status rule reads anything (ParentStatusRule.checks) is at-call but where it
+// check of the parent-status rule reads anything (ParentStatusRule.reach) is at-call but where it
 // is the first, since that check reads what the steps before it wrote (parentStatusConflictOf);
 // the first step's is judged. A step that closes or reopens an issue whose document work can
 // refuse is at-call (issueAskStatesAtCall), a reopen's with that of each closed issue the rule
@@ -354,7 +354,7 @@ func (s *server) judgeIssueStatusChange(ctx context.Context, q queryer, caller r
 		}
 	}
 	for index, step := range plan.steps {
-		if s.deps.ParentStatusRule.checks(step.issueWriteStep) {
+		if closes, moves := s.deps.ParentStatusRule.reach(step.issueWriteStep); closes || moves {
 			if index > 0 {
 				return ruleAtCallOf(apicode.ParentStatusConflict,
 					"each step of a status change checks the parent-status rule on what the steps before it wrote, which only the call itself writes"), nil
