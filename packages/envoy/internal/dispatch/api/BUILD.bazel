@@ -1,8 +1,8 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
+load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load(":counted-walk.bzl", "counted_walk_binary")  # keep
 
 # gazelle:build_tags basebuild
 
@@ -45,6 +45,7 @@ go_library(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/boardrank",
         "//packages/envoy/internal/dispatch/bytelru",
+        "//packages/envoy/internal/dispatch/checkapply",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/decisionread",
@@ -157,17 +158,15 @@ DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 # group holds it leaves it out of its -test.run.
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
-# The two walks of the list of terms whose plain build counts each walk's statements in a counted
-# test binary (spec_form_terms_counted_test.go, countedWalkBinary): they run in
-# api_norace_counted_test, in the sandbox, in the binary :counted_walk_binary builds.
+# The two walks of the list of terms count each walk's statements in api_counted_walk_binary
+# (spec_form_terms_counted_test.go). They run in api_norace_counted_test, in the sandbox.
 NORACE_COUNTED = [
     "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
     "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
 ]
 
-# The packages the counted test binary counts the statements of (go test -coverpkg): the same list
-# as countedWalkPackages in spec_form_terms_counted_test.go, which a counted test compares with the
-# DISPATCH_COUNTED_WALK_COVERPKG api_norace_counted_test gives it, so the two cannot drift apart.
+# The packages whose statements the binary counts. The walks check the profile against
+# countedWalkPackages in spec_form_terms_counted_test.go.
 COUNTED_WALK_PACKAGES = [
     "github.com/sjawhar/envoy/internal/dispatch/api",
     "slices",
@@ -272,11 +271,14 @@ go_test(
         "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
+        # TestEveryCredentialKindHasAnAuthLabel reads package identity's source for its Login methods.
+        "//packages/envoy/internal/dispatch/identity:go_files",  # keep
         "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
         # key_cases_test.go reads the shared key cases.
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
         # inbox_dismissed_narrowing_test.go reads two of explaintest's captured plans.
         "//packages/envoy/internal/explaintest:testdata/bitmap_recheck.json",  # keep
         "//packages/envoy/internal/explaintest:testdata/verbose_buffers.json",  # keep
@@ -367,6 +369,7 @@ go_test(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/benchtime",
+        "//packages/envoy/internal/dispatch/checkapply",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
@@ -427,6 +430,7 @@ go_test(
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
+        "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/specform",
@@ -440,6 +444,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest/listseed",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/units16cases",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
@@ -483,6 +488,7 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testexec",
         "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
@@ -708,13 +714,8 @@ go_test_part(
     tags = _API_PART_TAGS,
 )
 
-# The walks of the list of terms (NORACE_COUNTED) on the plain binary (shared) and api_test's
-# Postgres: each runs the counted test binary :counted_walk_binary builds
-# (DISPATCH_COUNTED_WALK_BINARY, spec_form_terms_counted_test.go) from the plain test's declared
-# source tree (:counted_go_srcs), and builds none: a build from the test's empty Go cache takes most of the
-# deadline. With no build of its own, its process tree (the test binary, the counted runs it
-# starts, and its Postgres server and backends, about half of it) measured at most 974 MB, so it
-# reserves 1,200 MB; :counted_walk_binary's build reserves its own (counted-walk.bzl).
+# The walks use the prebuilt counted binary and read no checkout files at run time: the store's
+# migrations are embedded. The process tree, including PostgreSQL, measured at most 974 MB.
 # keep
 go_test_part(
     name = "api_norace_counted_test",
@@ -723,39 +724,35 @@ go_test_part(
         "-test.run",
         anchored(NORACE_COUNTED),
     ],
-    data = [
-        ":counted_go_srcs",
-        ":counted_walk_binary",
-    ],
+    data = [":api_counted_walk_binary"],
     deadline = 480,
     env = _API_ENV | {
-        "DISPATCH_COUNTED_WALK_BINARY": "$(rlocationpath :counted_walk_binary)",
-        "DISPATCH_COUNTED_WALK_COVERPKG": ",".join(COUNTED_WALK_PACKAGES),
+        "DISPATCH_COUNTED_WALK_BINARY": "$(rlocationpath :api_counted_walk_binary)",
     },
     shared = True,
     tags = ["resources:memory:1200"],
-    tools = ["source_tree"],
 )
 
-# The counted test binary api_norace_counted_test runs (counted-walk.bzl): this package's test
-# binary with coverage counters in COUNTED_WALK_PACKAGES, built once by an action Bazel caches.
-counted_walk_binary(
-    name = "counted_walk_binary",
+# The plain test's sources and those of every package it imports in this repository.
+# keep
+go_srcs(
+    name = "counted_go_srcs",
+    testonly = True,
+    deps = [":api_norace_test"],
+)
+
+# The counted test binary of the walks of the list of terms (NORACE_COUNTED): this package's test
+# binary with coverage counters in the packages spec_form_terms_counted_test.go's
+# countedWalkPackages names. Bazel builds it in one action from counted_go_srcs and //:go_work.
+# In run 50632657562 the old in-test compile was still linking when the test deadline stopped it.
+go_coverage_test_binary(
+    name = "api_counted_walk_binary",
     testonly = True,
     srcs = [
         ":counted_go_srcs",
         "//:go_work",
     ],
     coverpkg = COUNTED_WALK_PACKAGES,
-)
-
-# The plain test's sources and those of every package it imports in this repository
-# (bazel/go/srcs.bzl). The counted binary's build reads the same files its test declares.
-# keep
-go_srcs(
-    name = "counted_go_srcs",
-    testonly = True,
-    deps = [":api_norace_test"],
 )
 
 # The mention sender's claim model and its SQL rules, in //go:build !race files, alone on a runner,
