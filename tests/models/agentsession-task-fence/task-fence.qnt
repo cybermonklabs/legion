@@ -85,8 +85,12 @@ module taskFence {
   run recoveryAfterTakeoverTest =
     init.then(oldCreate).then(expire).then(takeOver).then(oldDeliver)
       .expect(child.writer == 1 and task == absent)
-      .then(recover).then(recover)
+      .then(recover)
       .expect(child.writer == 1 and task.writer == 2)
+
+  run deliveredTaskNotReplacedTest =
+    init.then(oldCreate).then(oldDeliver).then(expire).then(takeOver).then(recover)
+      .expect(task.writer == 1)
 
   run expiredCreateTest =
     init.then(expire).then(oldCreate)
