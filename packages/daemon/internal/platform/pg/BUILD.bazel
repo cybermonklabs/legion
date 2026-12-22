@@ -5,6 +5,8 @@ _SOURCE_WALK = [
     "TestNoSQLOutsidePlatformPgTakesAnAdvisoryLock",
 ]
 
+_TYPE_WALK = ["TestNoFileOutsidePlatformPgOpensAConnection"]
+
 go_library(
     name = "pg",
     srcs = [
@@ -13,12 +15,17 @@ go_library(
         "codecs.go",
         "commit.go",
         "counts.go",
+        "dial.go",
         "doc.go",
         "keys.go",
         "locks.go",
+        "migrate.go",
         "open.go",
         "pool.go",
         "retry.go",
+        "session.go",
+        "session_retry.go",
+        "sessionstore.go",
         "statement.go",
         "tx.go",
     ],
@@ -26,6 +33,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/fault",
+        "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/treelock",
         "//packages/envoy/poolguard",
@@ -50,10 +58,13 @@ go_test(
         "keys_test.go",
         "lock_boundary_test.go",
         "lock_options_test.go",
+        "open_boundary_test.go",
         "query_refusal_test.go",
         "retry_test.go",
         "rewriter_test.go",
         "row_test.go",
+        "session_retry_test.go",
+        "session_test.go",
         "statement_args_test.go",
         "statement_test.go",
         "tx_test.go",
@@ -61,7 +72,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_SOURCE_WALK),
+        anchored(_SOURCE_WALK + _TYPE_WALK),
     ],  # keep
     embed = [":pg"],
     services = ["postgres"],
@@ -77,6 +88,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@org_golang_x_tools//go/packages",
     ],
 )
 
@@ -102,4 +114,31 @@ go_test_part(
     ],
     tags = [],
     tools = ["source_tree_git"],
+)
+
+# The connection-open scan loads every package of the daemon module and everything it imports from
+# source with the declared go and module proxy (the go tool, with //:go_work), in the tree of the
+# files declared here (source_tree, testcheckout), as storetext_source_walk_test does:
+# //packages/daemon:tree, every file under packages/daemon, and //packages/envoy:go_tree, the Envoy
+# sources the daemon imports. It opens no database, so it starts none of pg_test's services. So it
+# runs in the sandbox, which denies it the network, and its passes are cached.
+# keep
+go_test_part(
+    name = "pg_type_walk_test",
+    timeout = "long",
+    of = "pg_test",
+    args = [
+        "-test.run",
+        anchored(_TYPE_WALK),
+    ],
+    data = [
+        "//packages/daemon:tree",
+        "//packages/envoy:go_tree",
+    ],
+    services = [],
+    tags = [],
+    tools = [
+        "go",
+        "source_tree",
+    ],
 )
