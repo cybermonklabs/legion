@@ -64,7 +64,7 @@ func (r *addressingRig) architect(issue string, state supervise.ClaimState, sess
 	if session != "" {
 		c.SessionFile = "/sessions/" + session + ".jsonl"
 	}
-	if err := r.st.PutClaim(r.ctx, c); err != nil {
+	if _, err := r.st.PutClaim(r.ctx, c); err != nil {
 		r.t.Fatalf("record the architect claim of %s %s: %v", issue, state, err)
 	}
 }

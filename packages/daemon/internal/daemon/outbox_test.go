@@ -4688,11 +4688,11 @@ func (s *outboxClaimStore) refuse(err error) {
 // PutClaim writes c as the store does (store.PutClaim): it keeps the row's pod replacement hold
 // only for the locator it was taken for, and keeps or ends the row's message mark by the store's
 // rule, never setting it from c (supervisetest.WrittenMark).
-func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) error {
+func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) (bool, error) {
 	s.mu.Lock()
 	if s.refused != nil {
 		defer s.mu.Unlock()
-		return s.refused
+		return false, s.refused
 	}
 	if s.claims == nil {
 		s.claims = map[claim.Token]supervise.Claim{}
@@ -4709,17 +4709,17 @@ func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) error 
 	if hook != nil {
 		hook(c)
 	}
-	return nil
+	return c.Over, nil
 }
 
-func (s *outboxClaimStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
+func (s *outboxClaimStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, bool, error) {
 	return s.Holds.ReleaseWith(ctx, s.PutClaim, c, holds)
 }
 
 // AdmitClaim writes c and answers it with the message mark its row holds after the write, as the
 // store does (store.AdmitClaim).
 func (s *outboxClaimStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
-	if err := s.PutClaim(ctx, c); err != nil {
+	if _, err := s.PutClaim(ctx, c); err != nil {
 		return supervise.Claim{}, err
 	}
 	s.mu.Lock()
@@ -4777,21 +4777,26 @@ func (s *outboxClaimStore) PutDelivery(_ context.Context, token claim.Token, del
 	return nil
 }
 
-func (s *outboxClaimStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) error {
-	if err := s.PutClaim(ctx, c); err != nil {
-		return err
+func (s *outboxClaimStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
+	over, err := s.PutClaim(ctx, c)
+	if err != nil {
+		return false, err
 	}
-	return s.PutDelivery(ctx, c.Token, d)
+	if err := s.PutDelivery(ctx, c.Token, d); err != nil {
+		return false, err
+	}
+	return over, nil
 }
 
-func (s *outboxClaimStore) RetireDelivery(ctx context.Context, c supervise.Claim, _ string) error {
-	if err := s.PutClaim(ctx, c); err != nil {
-		return err
+func (s *outboxClaimStore) RetireDelivery(ctx context.Context, c supervise.Claim, _ string) (bool, error) {
+	over, err := s.PutClaim(ctx, c)
+	if err != nil {
+		return false, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.deliveries, c.Token)
-	return nil
+	return over, nil
 }
 
 // MarkDeliveryRan sets Ran on the delivery the row holds under id and writes nothing else,
@@ -4857,10 +4862,12 @@ func newOutboxSupervisor(t *testing.T, project, stateDir string) (*supervisor, *
 }
 
 // A closed tree set back to todo runs again. Its linger expiry ended every claim's session, each
-// claim queued with its session kept, and removed the workspaces; admission re-admits the root, and
-// the architect's start must provision the workspace again and relaunch the kept session. Before,
-// the start met a claim the close had ended and finished having done nothing: the tree held a slot,
-// in_progress, with no architect.
+// claim queued with its session kept, and removed the workspaces. The root is done by then, so its
+// architect's claim is over (supervise.ClaimOver), which the close's own write of it tells its
+// machine, and the supervisor lets that machine go. Admission re-admits the root, and the
+// architect's start must build the claim's machine again from its row, provision the workspace again
+// and relaunch the kept session. Before, the start met a claim the close had ended and finished
+// having done nothing: the tree held a slot, in_progress, with no architect.
 func TestAClosedTreeSetBackToTodoRelaunchesItsArchitect(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -4872,12 +4879,14 @@ func TestAClosedTreeSetBackToTodoRelaunchesItsArchitect(t *testing.T) {
 	// takes its closed shape only afterwards.
 	putOutboxIssue(t, pool, records, root)
 	sup, runtime := newOutboxSupervisor(t, "legion", t.TempDir())
+	trees := outboxTreeStore(t, pool, root.Key)
+	onTheClaimsStore(sup, trees, false)
 	provisioned, removed := 0, 0
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
 	runner := &outbox{
 		dispatchProject: "LEGION",
-		pool:            pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, root.Key), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
+		pool:            pool, records: records, supervisor: sup, trees: trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		githubAPI: newBranchGitHub(t, nil, branchExists).url,
 		dispatch:  &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}}, handlers: []intake.Handler{engine, admission},
 		now: func() time.Time { return time.Now().Add(time.Hour) }, log: quietLogger(),
@@ -4916,9 +4925,14 @@ func TestAClosedTreeSetBackToTodoRelaunchesItsArchitect(t *testing.T) {
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the linger effects: %v", err)
 	}
-	if got := machine.Claim().State; got != supervise.StateQueued || removed != 1 {
-		t.Fatalf("after linger expiry the architect is %s with %d workspace removals, want queued and one", got, removed)
+	if got := machine.Claim(); !supervise.ClaimOver(&got) || removed != 1 {
+		t.Fatalf("after linger expiry the architect is %s with over %t and %d workspace removals, want queued and over, and one", got.State, got.Over, removed)
 	}
+	machine.Wait()
+	testwait.Eventually(t, "the machine of the over architect to leave the supervisor", func() bool {
+		_, held := sup.Machine(token)
+		return !held
+	})
 
 	// The root closed with no merge in its record: a person's confirmation that its work never
 	// merged (D17) is what lets the todo take today's re-admission.
@@ -4935,7 +4949,11 @@ func TestAClosedTreeSetBackToTodoRelaunchesItsArchitect(t *testing.T) {
 			t.Fatalf("run the re-admission effects: %v", err)
 		}
 	}
-	got := machine.Claim()
+	restarted, held := sup.Machine(token)
+	if !held || restarted == machine {
+		t.Fatalf("re-admission did not rebuild the evicted architect %s", token)
+	}
+	got := restarted.Claim()
 	if got.State != supervise.StateLaunching || provisioned != 2 {
 		t.Fatalf("re-admitted architect is %s after %d provisions, want launching on a provisioned workspace", got.State, provisioned)
 	}

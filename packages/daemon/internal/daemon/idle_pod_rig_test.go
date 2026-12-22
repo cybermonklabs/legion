@@ -248,10 +248,10 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 	waits := issue.Phase == phase.AwaitingChildren
 	if waits {
 		stored.Pending = nil
-		if err := st.PutClaim(ctx, stored); err != nil {
+		if _, err := st.PutClaim(ctx, stored); err != nil {
 			t.Fatalf("seed the idle implementer: %v", err)
 		}
-	} else if err := st.PutClaimAndDelivery(ctx, stored, pending); err != nil {
+	} else if _, err := st.PutClaimAndDelivery(ctx, stored, pending); err != nil {
 		t.Fatalf("seed the idle implementer: %v", err)
 	}
 	if _, err := sup.restore(ctx, []supervise.Claim{stored}); err != nil {
@@ -435,7 +435,7 @@ func (r *idleRig) queuedRole(t *testing.T, role claim.Role) *supervise.Machine {
 		Role: role, TreeEpoch: 1, Generation: 1, ServingGeneration: 1,
 		State:   supervise.StateQueued,
 		Session: "ses-" + string(role), SessionFile: "/tmp/" + string(role) + ".jsonl", PluginContract: api.DaemonAPIVersion()}
-	if err := r.st.PutClaim(ctx, stored); err != nil {
+	if _, err := r.st.PutClaim(ctx, stored); err != nil {
 		t.Fatalf("seed the queued %s: %v", role, err)
 	}
 	if _, err := r.sup.restore(ctx, []supervise.Claim{stored}); err != nil {

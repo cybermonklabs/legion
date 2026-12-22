@@ -22,7 +22,7 @@ func TestTheUpgradeRecordsTheStartAStopEndedOfAClaim(t *testing.T) {
 	block := wayBackOf(t, stoppedStartRowVersion, "the start a stop ended")
 	held := tmuxClaim("legion-LEGION-209-implementer")
 	held.StoppedStartRow = 41
-	if err := st.PutClaim(ctx, held); err != nil {
+	if _, err := st.PutClaim(ctx, held); err != nil {
 		t.Fatal(err)
 	}
 	if err := runWayBack(t, st, block); err != nil {
@@ -38,7 +38,7 @@ func TestTheUpgradeRecordsTheStartAStopEndedOfAClaim(t *testing.T) {
 	c := tmuxClaim("legion-LEGION-210-implementer")
 	for _, row := range []int64{57, 0} {
 		c.StoppedStartRow = row
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatal(err)
 		}
 		got, found, err := st.ReadClaim(ctx, c.Token)

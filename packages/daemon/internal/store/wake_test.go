@@ -58,7 +58,7 @@ func TestAListenersReportReadsItsClaimByTokenAndBySessionInAnyState(t *testing.T
 	store := migratedStore(t)
 	ctx := context.Background()
 	openRunningTree(t, store)
-	if err := store.PutClaim(ctx, supervise.Claim{Token: podToken, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+	if _, err := store.PutClaim(ctx, supervise.Claim{Token: podToken, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, Session: "session-1",
 		State: supervise.StateQueued, PluginContract: 47}); err != nil {
 		t.Fatalf("seed the queued claim: %v", err)

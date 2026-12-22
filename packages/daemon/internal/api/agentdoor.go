@@ -205,7 +205,6 @@ func (s *server) ambiguousRoleClaims(ctx context.Context, issue string, role cla
 	}
 	var tokens []string
 	for _, c := range claims {
-		// #8921 port: leaves out a claim once it is over (follow-up commit on this rehearsal)
 		if c.Role == role && !supervise.ClaimOver(&c) {
 			tokens = append(tokens, string(c.Token))
 		}

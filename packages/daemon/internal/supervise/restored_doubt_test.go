@@ -2368,7 +2368,7 @@ func TestAStoppedClaimDropsALeftPhaseTaskInDoubtForANewerStart(t *testing.T) {
 		t.Helper()
 		h := newBareHarness(t)
 		h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return holds.Load(), nil }
-		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 			t.Fatal(err)
 		}
 		h.start(queuedClaim())
@@ -2424,7 +2424,7 @@ func TestAStoppedClaimDropsALeftPhaseTaskInDoubtForANewerStart(t *testing.T) {
 		holds.Store(true)
 		h := newBareHarness(t)
 		h.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return holds.Load(), nil }
-		if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 			t.Fatal(err)
 		}
 		h.start(queuedClaim())

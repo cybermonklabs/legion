@@ -123,26 +123,28 @@ func (s *Store) ReopenTreeForRetro(ctx context.Context, project, tree string) (t
 }
 
 // AdmitClaim binds a new or reactivated claim to an open lifecycle and writes both in one short
-// globally serialized transaction. A retry reads its issue's current tree under the serializer
-// that orders workflow moves. An operator-held lifetime only keeps claims bound to its epoch.
-// The project controller belongs to no tree: its claim is written at epoch zero.
+// globally serialized transaction. A retry — a failed claim, or a queued one whose session ended —
+// reads its issue's current tree under the serializer that orders workflow moves. An operator-held
+// lifetime only keeps claims bound to its epoch. The project controller belongs to no tree: its
+// claim is written at epoch zero.
 //
-// It answers the claim as written, with the message mark its row holds after the write
-// (claims.message_mark_at), which the write's own statement answers (upsertClaim's returning). The
-// write never sets that mark from the claim it is sent (putClaim): it ends it where the write moves
-// the row into queued from another state, and keeps one a wake made on a row already queued, so
-// the caller takes the row's mark rather than guess which of the two the row held (supervise's
-// revive).
+// It answers the claim as written, with what the write left on the row (putClaim): the over mark
+// (supervise.Claim.Over), so a claim admitted queued on an issue that has left the workflow is
+// over at once; and the message mark (claims.message_mark_at). The write never sets that mark from
+// the claim it is sent: it ends it where the write moves the row into queued from another state,
+// and keeps one a wake made on a row already queued, so the caller takes the row's mark rather
+// than guess which of the two the row held (supervise's revive).
 func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
 	controller := claim.IsController(c.Role, c.Issue, c.Tree)
 	if !controller {
 		ctx = pg.InClass(ctx, pg.ClassFacts)
 	}
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		// write is the claim's write, whose own statement answers the mark the row holds after it.
+		// write is the claim's write, whose own statement answers the over mark and the message mark
+		// the row holds after it.
 		write := func() error {
-			mark, err := s.putClaim(ctx, tx, c)
-			c.MessageMarkAt = mark
+			written, err := s.putClaim(ctx, tx, c)
+			c.Over, c.MessageMarkAt = written.over, written.mark
 			return err
 		}
 		if controller {
@@ -152,7 +154,8 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
 		}
-		if supervise.RunsNothingState(c.State) {
+		// A new or never-launched claim keeps the tree it was given (supervise.Claim.Launched).
+		if c.State == supervise.StateFailed || (c.State == supervise.StateQueued && c.Launched()) {
 			var tree string
 			err := tx.QueryRow(ctx, `select tree from issues where key = $1 and lower(project) = $2`, c.Issue, c.Project).Scan(&tree)
 			switch {

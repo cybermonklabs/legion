@@ -134,10 +134,10 @@ func TestEveryClaimOfAProjectIsOneStatementThroughItsIndex(t *testing.T) {
 	f := newPlanFixture(t, pgplan.ProjectFixture)
 	want := projectTokens(t, f.st, "legion", "token")
 	reads := map[string]func(project string) ([]supervise.Claim, error){
-		"EveryClaimOfProject": func(project string) ([]supervise.Claim, error) { return f.st.EveryClaimOfProject(ctx, project) },
-		"EveryClaimOfProjectTx": func(project string) (claims []supervise.Claim, err error) {
+		"projectClaimsForTest": func(project string) ([]supervise.Claim, error) { return f.st.projectClaimsForTest(ctx, project) },
+		"projectClaimsTxForTest": func(project string) (claims []supervise.Claim, err error) {
 			err = f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				claims, err = f.st.EveryClaimOfProjectTx(ctx, tx, project)
+				claims, err = projectClaimsTxForTest(ctx, tx, project)
 				return err
 			})
 			return claims, err
@@ -174,10 +174,10 @@ func TestEveryClaimOfAProjectIsOneStatementThroughItsIndex(t *testing.T) {
 	one := newPlanFixture(t, pgplan.ProjectFixture, `delete from claims where project <> 'legion' and token <> 'legion-other-other-1-implementer'`,
 		"analyze claims")
 	for name, read := range map[string]func() ([]supervise.Claim, error){
-		"EveryClaimOfProject": func() ([]supervise.Claim, error) { return one.st.EveryClaimOfProject(ctx, "legion") },
-		"EveryClaimOfProjectTx": func() (claims []supervise.Claim, err error) {
+		"projectClaimsForTest": func() ([]supervise.Claim, error) { return one.st.projectClaimsForTest(ctx, "legion") },
+		"projectClaimsTxForTest": func() (claims []supervise.Claim, err error) {
 			err = one.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				claims, err = one.st.EveryClaimOfProjectTx(ctx, tx, "legion")
+				claims, err = projectClaimsTxForTest(ctx, tx, "legion")
 				return err
 			})
 			return claims, err
@@ -366,6 +366,37 @@ func TestTheBootsDatabaseReadsAreOneStatementEach(t *testing.T) {
 	}
 }
 
+// The census of legacy Sandbox locators counts live claims only, as the daemon start reads only
+// those (LiveClaims): a claim queued on an issue that left the workflow for good, done, in triage
+// or in the icebox, is over, and its legacy locator is not counted; while the issue is in backlog,
+// which keeps it in the workflow, the queued claim is live and its locator is counted.
+func TestLegacySandboxCensusIgnoresOverClaims(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, tc := range []struct {
+		status string
+		over   bool
+	}{{"done", true}, {"triage", true}, {"icebox", true}, {"backlog", false}} {
+		t.Run(tc.status, func(t *testing.T) {
+			t.Parallel()
+			dsn := migratedStoreTemplate.Clone(t, "legion_store_over_legacy_"+tc.status)
+			seedDatabase(t, dsn, legacySeed)
+			st := meteredStore(t, dsn, pgplan.New(t, "claims"))
+			legacy, err := st.HasLegacySandboxClaims(ctx, "legion")
+			if err != nil || !legacy {
+				t.Fatalf("live legacy locator: found=%t err=%v, want true", legacy, err)
+			}
+			seedDatabase(t, dsn, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+				values ('LEGION-7', 'LEGION-7', 'LEGION', 'issue 7', 'done', 1, '`+tc.status+`', 'r7', 1);
+				update claims set state = 'queued' where token = 'legion-legion-legion-7-implementer'`)
+			legacy, err = st.HasLegacySandboxClaims(ctx, "legion")
+			if err != nil || legacy == tc.over {
+				t.Fatalf("queued legacy locator of an issue in %s: found=%t err=%v, want %t", tc.status, legacy, err, !tc.over)
+			}
+		})
+	}
+}
+
 // overDisagreements is how many claims hold an over that is not their state's and their issue's:
 // queued, of an issue done, in triage or in the icebox.
 func overDisagreements(t *testing.T, st *Store) int {
@@ -421,7 +452,7 @@ func TestOverIsAQueuedClaimOfAnIssueThatLeftTheWorkflow(t *testing.T) {
 		values ('LEGION-500', 'LEGION-500', 'LEGION', 'a root', 'implementing', 1, 'in_progress', 'z', 1)`)
 	c := tmuxClaim("legion-legion-legion-500-implementer")
 	c.Issue, c.Tree = "LEGION-500", "LEGION-500"
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	execAll(t, st, `update issues set status = 'done', phase = 'done' where key = 'LEGION-500'`)
@@ -429,7 +460,7 @@ func TestOverIsAQueuedClaimOfAnIssueThatLeftTheWorkflow(t *testing.T) {
 		t.Fatal("a running claim of a done issue is over, want it live until its session ends")
 	}
 	c.State, c.Locator = supervise.StateQueued, nil
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	if !over(c.Token) || live(c.Token) {
@@ -442,7 +473,7 @@ func TestOverIsAQueuedClaimOfAnIssueThatLeftTheWorkflow(t *testing.T) {
 		t.Fatal("after the re-admission of its issue the queued claim is over, want it live")
 	}
 	c.State, c.Generation = supervise.StateLaunching, 2
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	if over(c.Token) {
@@ -552,7 +583,7 @@ func TestTheMigrationIndexesTheWidestTokenADispatchKeyMakes(t *testing.T) {
 	migrateClaimsAtHead(t, st)
 	meter := pgplan.New(t, "claims")
 	read := meteredStore(t, dsn, meter)
-	claims, err := read.EveryClaimOfProject(ctx, project)
+	claims, err := read.projectClaimsForTest(ctx, project)
 	if err != nil {
 		t.Fatal(err)
 	}

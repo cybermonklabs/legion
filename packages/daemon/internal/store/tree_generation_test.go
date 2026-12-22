@@ -98,7 +98,7 @@ func putRunClaim(t *testing.T, st *Store, key string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutClaim(context.Background(), supervise.Claim{Token: token, Project: "acme", Tree: runRoot, Issue: key, Role: claim.RoleArchitect,
+	if _, err := st.PutClaim(context.Background(), supervise.Claim{Token: token, Project: "acme", Tree: runRoot, Issue: key, Role: claim.RoleArchitect,
 		TreeEpoch: 1, Generation: 1, State: supervise.StateQueued}); err != nil {
 		t.Fatalf("record the claim of %s: %v", key, err)
 	}

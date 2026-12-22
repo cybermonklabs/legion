@@ -668,7 +668,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.Close()
 		return err
 	}
-	s.supervisor.keepRetiredMachines = o.keepRetiredMachines
+	s.supervisor.keepOverMachines = o.keepOverMachines
+	// A write of an issue's standing that moves the over mark of its claims reaches the supervisor
+	// from now on (workflowRuntime.overMoved): before the boot's listing, which can move it, and
+	// before the restore, which the supervisor's answer waits for.
+	if workflow != nil {
+		workflow.overSupervisor.Store(s.supervisor)
+	}
 	if o.bootSupervisor != nil {
 		o.bootSupervisor(s.supervisor)
 	}

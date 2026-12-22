@@ -224,7 +224,7 @@ func (r *controllerSweepLive) known() []runtime.Known {
 // claim is live in every state, since it is of no issue.
 func (r *controllerSweepLive) putClaim(state supervise.ClaimState) {
 	r.t.Helper()
-	if err := r.st.PutClaim(r.ctx, supervise.Claim{
+	if _, err := r.st.PutClaim(r.ctx, supervise.Claim{
 		Token: r.token, Project: r.project, Role: claim.RoleController, Generation: 1, State: state,
 		BootTokenHash: supervise.HashBootToken(r.bootToken),
 	}); err != nil {

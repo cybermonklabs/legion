@@ -430,7 +430,8 @@ func (s *keptForgetStore) tellingFailed(row int64) bool {
 type keptClaimStore struct{ *store.Store }
 
 func (s keptClaimStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
-	if err := s.PutClaim(ctx, c); err != nil {
+	over, err := s.PutClaim(ctx, c)
+	if err != nil {
 		return supervise.Claim{}, err
 	}
 	stored, found, err := s.ReadClaim(ctx, c.Token)
@@ -440,7 +441,7 @@ func (s keptClaimStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supe
 	if !found {
 		return supervise.Claim{}, fmt.Errorf("admit claim %s: the store holds no row after its write", c.Token)
 	}
-	c.MessageMarkAt = stored.MessageMarkAt
+	c.Over, c.MessageMarkAt = over, stored.MessageMarkAt
 	return c, nil
 }
 

@@ -18,9 +18,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A claim the controller stops while its launch waits keeps that launch's place: its retry puts
-// the launch back ahead of the later one, and the launch, once it goes, clears the saved place.
-func TestAStoppedClaimKeepsItsWaitingLaunchPlace(t *testing.T) {
+// A claim the controller stops while its launch waits keeps that launch's place, also once its
+// machine has left the supervisor. Its issue is done when the stop lands, so the stop's own write
+// leaves the claim over (queued, its issue out of the workflow for good: supervise.ClaimOver) and
+// the supervisor lets its machine go; a machine built again from its row, twice, leaves the same
+// way. Once the issue is back in the workflow, the claim's retry puts the launch back ahead of the
+// later one from the place the row kept, and the launch, once it goes, clears the saved place.
+func TestAnEvictedStoppedClaimKeepsItsWaitingLaunchPlace(t *testing.T) {
 	t.Parallel()
 	r := newPacingLive(t, time.Now())
 	priority := liveDispatchPriority{own: new(2), resolved: new(2)}
@@ -37,9 +41,21 @@ func TestAStoppedClaimKeepsItsWaitingLaunchPlace(t *testing.T) {
 	}
 	controller := &p0StartLive{liveProof: r.liveProof}
 	controller.registerController()
+	r.setIssueStatus(stopped.issue, "done")
 	r.controllerAction(controller, "/legion/v1/agents/stop", stopped)
 	r.awaitClaimState(stopped.key.claim, supervise.StateQueued)
 	stopped.waiting = false
+	r.wantOver(stopped.key.claim)
+	r.awaitEvicted(stopped.key.claim, "the stopped claim's machine to leave the supervisor")
+	for range 2 {
+		_, release, found, err := r.supervisor().MachineOf(context.Background(), stopped.key.claim)
+		if err != nil || !found {
+			t.Fatalf("reload stopped claim: found=%t err=%v", found, err)
+		}
+		release()
+		r.awaitEvicted(stopped.key.claim, "the reloaded stopped machine to leave the supervisor")
+	}
+	r.setIssueStatus(stopped.issue, "in_progress")
 	r.checkpoint("stopped launch absent")
 	r.controllerAction(controller, "/legion/v1/agents/retry", stopped)
 	stopped.waiting, stopped.kept = true, true
@@ -59,6 +75,10 @@ func TestAStoppedClaimKeepsItsWaitingLaunchPlace(t *testing.T) {
 	})
 }
 
+// A claim the controller stops while its launch waits keeps that launch's place across a restart
+// of the daemon. Its issue is done when the stop lands, so the claim is over and its machine leaves
+// the supervisor before the daemon stops; the issue is back in the workflow before the next boot,
+// which builds the claim's machine from its row with the place the row kept.
 func TestAStoppedClaimKeepsItsWaitingLaunchPlaceAcrossDaemonRestart(t *testing.T) {
 	t.Parallel()
 	r := newPacingLive(t, time.Now())
@@ -76,10 +96,14 @@ func TestAStoppedClaimKeepsItsWaitingLaunchPlaceAcrossDaemonRestart(t *testing.T
 	}
 	controller := &p0StartLive{liveProof: r.liveProof}
 	controller.registerController()
+	r.setIssueStatus(stopped.issue, "done")
 	r.controllerAction(controller, "/legion/v1/agents/stop", stopped)
 	r.awaitClaimState(stopped.key.claim, supervise.StateQueued)
 	stopped.waiting = false
+	r.wantOver(stopped.key.claim)
+	r.awaitEvicted(stopped.key.claim, "the stopped claim's machine to leave the supervisor")
 	r.d.stop()
+	r.setIssueStatus(stopped.issue, "in_progress")
 	rebindHeldPorts(t, &r.cfg)
 	issue := r.root(203, priority)
 	row = r.catchUp(issue)
@@ -380,8 +404,37 @@ func (r *pacingLive) awaitClaimState(token claim.Token, state supervise.ClaimSta
 	})
 }
 
-// stoppedByController is the controller's stop of w's claim, which retires it and takes its wake
-// out of the line until its retry.
+// setIssueStatus writes issue's status in SQL alone, which moves the over mark of its queued claims
+// (the store's issues_status_changes_move_claims_over) and tells the daemon nothing: a claim written
+// queued after the issue left the workflow for good is over by its own write, and one the daemon
+// next reads is read as the store holds it.
+func (r *pacingLive) setIssueStatus(issue, status string) {
+	r.t.Helper()
+	if _, err := r.st.Pool().Exec(context.Background(), `update issues set status = $2 where key = $1`, issue, status); err != nil {
+		r.t.Fatalf("set the status of %s to %s: %v", issue, status, err)
+	}
+}
+
+// wantOver fails unless the store holds token's claim over (supervise.ClaimOver).
+func (r *pacingLive) wantOver(token claim.Token) {
+	r.t.Helper()
+	c, found, err := r.st.ClaimOfProject(context.Background(), r.project, token)
+	if err != nil || !found || !supervise.ClaimOver(&c) {
+		r.t.Fatalf("the stored claim %s is %s with over %t (found %t, %v), want it queued and over", token, c.State, c.Over, found, err)
+	}
+}
+
+// awaitEvicted waits for the booted daemon's supervisor to hold no machine of token's claim.
+func (r *pacingLive) awaitEvicted(token claim.Token, what string) {
+	r.t.Helper()
+	testwait.Eventually(r.t, what, func() bool {
+		_, found := r.supervisor().supervisedMember(token)
+		return !found
+	})
+}
+
+// stoppedByController is the controller's stop of w's claim, which ends its session, leaving it
+// queued, and takes its wake out of the line until its retry.
 func (r *pacingLive) stoppedByController(controller *p0StartLive, w *pacingWake) {
 	r.t.Helper()
 	r.controllerAction(controller, "/legion/v1/agents/stop", w)

@@ -41,7 +41,7 @@ func TestTheLaunchGateBindsAnAutomaticLaunchOfNoPlanTaskByItsClaimsHistory(t *te
 	c.Tree, c.Issue, c.Role, c.Generation = issue, issue, editor, 1
 	c.State, c.Locator, c.LaunchFrom = supervise.StateLaunching, nil, supervise.AutomaticLaunch()
 	c.Start = supervise.StartWork{Phase: phase.Step, Generation: 1}
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatalf("record the automatic launch: %v", err)
 	}
 	exec(`insert into step_starts (issue, generation, task, kind, place, starts, claim, run, entry, branch, role) values

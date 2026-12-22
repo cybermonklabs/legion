@@ -112,7 +112,7 @@ func newClaimBuildRig(t *testing.T) *claimBuildRig {
 			Generation: 1, ServingGeneration: 1, TreeEpoch: 1, State: supervise.StateIdle,
 			Session: fmt.Sprintf("ses-build-%d", i), SessionFile: fmt.Sprintf("/sessions/build-%d.jsonl", i),
 			PluginContract: api.DaemonAPIVersion(), Locator: pluginTestLocator(token)}
-		if err := st.PutClaim(r.ctx, c); err != nil {
+		if _, err := st.PutClaim(r.ctx, c); err != nil {
 			t.Fatalf("seed the daemon's idle claim: %v", err)
 		}
 		r.idle = append(r.idle, c)

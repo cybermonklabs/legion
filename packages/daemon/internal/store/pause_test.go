@@ -40,7 +40,7 @@ func seedPauseClaims(t *testing.T, st *Store) {
 		{Token: "legion-infra-infra-5-implementer", Project: "infra", Tree: "INFRA-5", Issue: "INFRA-5",
 			Role: claim.RoleImplementer, Generation: 1, State: supervise.StateIdle},
 	} {
-		if err := st.PutClaim(context.Background(), c); err != nil {
+		if _, err := st.PutClaim(context.Background(), c); err != nil {
 			t.Fatalf("seed claim %s: %v", c.Token, err)
 		}
 	}

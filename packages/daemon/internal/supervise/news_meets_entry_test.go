@@ -238,7 +238,7 @@ func TestAResentEntryTaskRecordsTheNewsItsOwnPromptCarried(t *testing.T) {
 	h.deps.DesignNews = answer.answer
 	c := rootClaim()
 	h.token = c.Token
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)

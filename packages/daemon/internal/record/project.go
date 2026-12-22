@@ -66,6 +66,15 @@ func OutOfWorkflow(status string) bool {
 	return slices.Contains(OutOfWorkflowStatuses, status)
 }
 
+// LeftWorkflowForGood says whether a Dispatch status takes an issue out of the workflow for good:
+// done, triage or icebox, the out-of-workflow statuses (OutOfWorkflow) but backlog, which parks an
+// issue for a while. A queued claim of an issue in one of them is over (supervise.Claim.Over): the
+// store's issues_left_workflow spells the same three in SQL (migration
+// 20261222043505_claims_over), and its triggers mark the claims as the status moves.
+func LeftWorkflowForGood(status string) bool {
+	return status == DoneStatus || status == "triage" || status == "icebox"
+}
+
 // EndChildRule is how an architect ends a child, in the short form that the daemon's refusals
 // and notices carry (dispatch://INFRA-3178 R6). The daemon takes the owning architect's done,
 // backlog, icebox or triage on a child as it takes a person's move (workflow's

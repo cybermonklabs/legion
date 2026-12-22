@@ -243,7 +243,7 @@ func TestTheRemovalOfAWorkingCopyWaitsForTheStopOfItsStepAndForAnyDeliveryOnItsB
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	if err := st.PutClaim(ctx, machine.Claim()); err != nil {
+	if _, err := st.PutClaim(ctx, machine.Claim()); err != nil {
 		t.Fatalf("record the implementer's claim: %v", err)
 	}
 	if err := rig.runner.execute(ctx, row); !errors.Is(err, wait.ErrWaiting) || len(rig.removed) != 0 {

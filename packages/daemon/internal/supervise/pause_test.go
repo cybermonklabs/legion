@@ -82,7 +82,7 @@ func pauseHarness(t *testing.T, c Claim, tune ...func(*Deps)) (*harness, *pauseF
 	for _, set := range tune {
 		set(&h.deps)
 	}
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)

@@ -581,7 +581,7 @@ func (r *handoffRecordsLive) completionHeadClaims(key string) map[claim.Role]sup
 		r.t.Fatalf("seed the completed runs of %s: %v", key, err)
 	}
 	for role, c := range claims {
-		if err := r.st.PutClaim(ctx, c); err != nil {
+		if _, err := r.st.PutClaim(ctx, c); err != nil {
 			r.t.Fatalf("write %s's retained %s claim: %v", key, role, err)
 		}
 	}

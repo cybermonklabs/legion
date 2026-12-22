@@ -71,7 +71,7 @@ func holderClaimsReadEachClaimsOwnStart(t *testing.T) {
 	own := rootToken(claim.RoleImplementer)
 	second := secondAgentClaimToken(t, claim.RoleImplementer)
 	for _, token := range []claim.Token{own, second} {
-		if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+		if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle}); err != nil {
 			t.Fatalf("seed claim %s: %v", token, err)
 		}
@@ -193,7 +193,7 @@ func pauseStopsReachSecondClaim(t *testing.T) {
 			own, second := rootToken(claim.RoleImplementer), secondAgentClaimToken(t, claim.RoleImplementer)
 			put := func(token claim.Token, state supervise.ClaimState) {
 				t.Helper()
-				if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+				if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 					Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: state}); err != nil {
 					t.Fatalf("seed the %s claim %s: %v", state, token, err)
 				}
@@ -256,7 +256,7 @@ func issueStopFencesWaitsForSecondClaim(t *testing.T) {
 		token claim.Token
 		state supervise.ClaimState
 	}{{own, supervise.StateQueued}, {second, supervise.StateWorking}} {
-		if err := st.PutClaim(ctx, supervise.Claim{Token: c.token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+		if _, err := st.PutClaim(ctx, supervise.Claim{Token: c.token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: c.state}); err != nil {
 			t.Fatalf("seed the %s claim %s: %v", c.state, c.token, err)
 		}
@@ -292,7 +292,7 @@ func pendingTreeClaimsWaitsForSecondClaim(t *testing.T) {
 		t.Fatalf("admit the second claim %s: %v", second.Token, err)
 	}
 	bound.State = supervise.StateQueued
-	if err := st.PutClaim(ctx, bound); err != nil {
+	if _, err := st.PutClaim(ctx, bound); err != nil {
 		t.Fatalf("end the own claim's session %s: %v", own.Token, err)
 	}
 	lifecycle, reserved, err := st.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)

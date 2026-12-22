@@ -125,7 +125,7 @@ func seedLeftAlone(t *testing.T, r *mainPathRig, index int, row leftAloneClaim) 
 	}); err != nil {
 		t.Fatalf("seed the slot and the phases row of %s: %v", row.issue, err)
 	}
-	if err := r.trees.PutClaim(r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: row.tree, Issue: row.issue,
+	if _, err := r.trees.PutClaim(r.ctx, supervise.Claim{Token: token, Project: "legion", Tree: row.tree, Issue: row.issue,
 		Role: row.role, Generation: 1, State: row.state}); err != nil {
 		t.Fatalf("record the %s claim of %s: %v", row.role, row.issue, err)
 	}

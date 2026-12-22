@@ -27,9 +27,9 @@ type refusedOnceStore struct {
 	armed atomic.Bool
 }
 
-func (s *refusedOnceStore) PutClaim(ctx context.Context, c supervise.Claim) error {
+func (s *refusedOnceStore) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
 	if s.armed.CompareAndSwap(true, false) {
-		return &pgconn.PgError{Code: "23514", Message: `new row for relation "claims" violates check constraint "claims_state_check"`,
+		return false, &pgconn.PgError{Code: "23514", Message: `new row for relation "claims" violates check constraint "claims_state_check"`,
 			Severity: "ERROR", ConstraintName: "claims_state_check"}
 	}
 	return s.Store.PutClaim(ctx, c)

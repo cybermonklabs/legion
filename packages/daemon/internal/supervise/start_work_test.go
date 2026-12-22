@@ -63,7 +63,7 @@ func TestASpawnOfWorkTheIssueLeftStartsNoProcess(t *testing.T) {
 			holds, asked := tc.holds, 0
 			h := newBareHarness(t)
 			stepStandsAnswering(&holds, &asked)(&h.deps)
-			if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 				t.Fatal(err)
 			}
 			h.start(queuedClaim())
@@ -109,7 +109,7 @@ func TestAStartOfAnEndedSessionForWorkTheIssueLeftResumesNoSession(t *testing.T)
 			stepStandsAnswering(&holds, nil)(&h.deps)
 			suspended := queuedClaim()
 			suspended.State, suspended.Generation, suspended.Session, suspended.SessionFile = StateQueued, 1, session, sessionFile
-			if err := h.store.PutClaim(h.ctx, suspended); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, suspended); err != nil {
 				t.Fatal(err)
 			}
 			h.start(suspended)
@@ -153,7 +153,7 @@ func TestARetryOfWorkTheIssueLeftLeavesTheFailedClaimAsItWas(t *testing.T) {
 			failed := queuedClaim()
 			failed.State, failed.Generation, failed.Session, failed.SessionFile = StateFailed, 1, session, sessionFile
 			failed.Failure, failed.FailureCause = "launch failures ran out", CauseNeverRegistered
-			if err := h.store.PutClaim(h.ctx, failed); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, failed); err != nil {
 				t.Fatal(err)
 			}
 			h.start(failed)
@@ -476,7 +476,7 @@ func TestAStartRetriedAfterTheSessionStoreFailedJudgesItsWorkAgain(t *testing.T)
 			stepStandsAnswering(&holds, nil)(&h.deps)
 			suspended := queuedClaim()
 			suspended.State, suspended.Generation, suspended.Session, suspended.SessionFile = StateQueued, 1, session, sessionFile
-			if err := h.store.PutClaim(h.ctx, suspended); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, suspended); err != nil {
 				t.Fatal(err)
 			}
 			h.start(suspended)
@@ -544,7 +544,7 @@ func TestAStartsNextTryAfterAFailedTryJudgesItsWorkAgain(t *testing.T) {
 				holds := true
 				h := newBareHarness(t)
 				stepStandsAnswering(&holds, nil)(&h.deps)
-				if err := h.store.PutClaim(h.ctx, request.claim()); err != nil {
+				if _, err := h.store.PutClaim(h.ctx, request.claim()); err != nil {
 					t.Fatal(err)
 				}
 				h.start(request.claim())
@@ -723,7 +723,7 @@ func TestABootRelaunchWhoseReadFailedIsTriedAgainAtTheProbeInterval(t *testing.T
 			released := queuedClaim()
 			released.State, released.Generation, released.Start, released.Pending = StateLaunching, 1, startOfPhase, tc.task
 			released.LaunchFrom = WorkflowLaunch(7)
-			if err := h.store.PutClaim(h.ctx, released); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, released); err != nil {
 				t.Fatal(err)
 			}
 			if tc.task != nil {
@@ -830,7 +830,7 @@ func TestABootRelaunchThatFailsRecordsItsOriginalObligation(t *testing.T) {
 			released.Generation, released.Start = 1, startOfPhase
 			released.Start.Obligation = tc.identity
 			released.RelaunchOwedAt, released.LaunchFrom = epoch, AutomaticLaunch()
-			if err := h.store.PutClaim(h.ctx, released); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, released); err != nil {
 				t.Fatal(err)
 			}
 			h.start(released)

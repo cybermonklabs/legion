@@ -105,7 +105,7 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 	token := claim.Token("legion-legion-legion-208-planner")
 	stored := supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, TreeEpoch: 1, Issue: issue.Key, Role: claim.RolePlanner,
 		State: supervise.StateLaunching, Generation: 1, Session: "saved-planner", SessionFile: "/legion/sessions/planner.jsonl"}
-	if err := st.PutClaim(ctx, stored); err != nil {
+	if _, err := st.PutClaim(ctx, stored); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "close", intake.DispatchIssue{Key: issue.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed", Status: "done", Title: issue.Title, Rank: "U"}, engine); err != nil {
@@ -130,7 +130,7 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 	runner = newRunner(restarted)
 	// The stored role's orderly stop completes independently of the runtime watch population.
 	stored.State = supervise.StateQueued
-	if err := st.PutClaim(ctx, stored); err != nil {
+	if _, err := st.PutClaim(ctx, stored); err != nil {
 		t.Fatal(err)
 	}
 	clock = clock.Add(time.Minute)
@@ -151,7 +151,7 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 		t.Fatalf("close started tree cleanup: live=%t, err=%v", live, err)
 	}
 	stored.State = supervise.StateQueued
-	if err := st.PutClaim(ctx, stored); err != nil {
+	if _, err := st.PutClaim(ctx, stored); err != nil {
 		t.Fatal(err)
 	}
 	clock = clock.Add(2 * time.Hour)
@@ -697,7 +697,7 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 		children[i].suspended = stopped[i]
 	}
 	for _, c := range append(seeded, stopped...) {
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1036,6 +1036,7 @@ func checkReopenedMembers(t *testing.T) {
 		Linger: time.Hour, Clock: func() time.Time { return clock }}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
 	trees := outboxTreeStore(t, pool, root.Key)
+	onTheClaimsStore(sup, trees, false)
 	runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup,
 		trees: trees, tokens: outboxTokens{}, stateDir: t.TempDir(),
 		githubAPI: newBranchGitHub(t, nil, branchExists).url, notices: &outboxPublisher{},
@@ -1107,24 +1108,26 @@ func checkReopenedMembers(t *testing.T) {
 		t.Fatal(err)
 	}
 	run("the linger's close of the tree")
-	// The supervisor of this door keeps its claims in a stand-in store of its own
-	// (outboxClaimStore), so the two roles that ran leave no claim row behind. Each is
-	// written to the record here, in the state the close left it: the claim row is the
-	// durable record that a role has run, which a re-admission reads to decide which of a
-	// member's sessions to bring back (admit's startMidPhaseMembers), and it survives the
-	// close and the new generation.
+	// The claim row each role's machine wrote is the durable record that the role has run, which a
+	// re-admission reads to decide which of a member's sessions to bring back (admit's
+	// startMidPhaseMembers), and it survives the close and the new generation. A queued claim leaves
+	// the supervisor only once it is over (supervise.ClaimOver), and these are not: the member's own
+	// issue stays in the workflow, and its root is parked in backlog, which takes no issue out of the
+	// workflow for good. So each keeps its machine, and its row reads queued, not over, its session
+	// kept.
 	for _, tok := range []claim.Token{worker, earlier} {
 		machine, found := sup.Machine(tok)
 		if !found {
-			t.Fatalf("no machine for %s after the linger closed the tree", tok)
+			t.Fatalf("the queued claim %s, of a member whose issue stays in the workflow, has no machine after the linger closed the tree", tok)
 		}
 		machine.Wait()
-		stopped := machine.Claim()
-		if stopped.State != supervise.StateQueued || stopped.SessionFile == "" {
-			t.Fatalf("%s after the linger closed the tree = %s with session file %q, want it queued with its session kept", tok, stopped.State, stopped.SessionFile)
+		if held := machine.Claim(); held.State != supervise.StateQueued || held.SessionFile == "" || held.Over {
+			t.Fatalf("%s after the linger closed the tree = %s with over %t and session file %q, want it queued, not over, its session kept",
+				tok, held.State, held.Over, held.SessionFile)
 		}
-		if err := trees.PutClaim(ctx, stopped); err != nil {
-			t.Fatalf("record the queued claim of %s: %v", tok, err)
+		stopped, found, err := trees.ClaimOfProject(ctx, "legion", tok)
+		if err != nil || !found || stopped.State != supervise.StateQueued || stopped.Over || stopped.SessionFile == "" {
+			t.Fatalf("%s after close = %+v, found=%t err=%v; want its stored claim queued, not over, with its session", tok, stopped, found, err)
 		}
 	}
 
@@ -1184,7 +1187,10 @@ func checkReopenedMembers(t *testing.T) {
 		token   claim.Token
 		session string
 	}{{worker, "/tmp/implementer.jsonl"}, {earlier, "/tmp/planner.jsonl"}} {
-		machine, _ := sup.Machine(tc.token)
+		machine, found := sup.Machine(tc.token)
+		if !found {
+			t.Fatalf("re-admission did not restore %s", tc.token)
+		}
 		machine.Wait()
 		resumes := resumesOf(rt, tc.token)
 		if len(resumes) != 1 || resumes[0].Spec.ResumeSessionFile != tc.session {

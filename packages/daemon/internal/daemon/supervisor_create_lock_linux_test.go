@@ -249,7 +249,7 @@ func TestACreateOfASupervisedClaimDoesNotReadOrWriteTheStore(t *testing.T) {
 	r.sup.store, r.sup.deps.Store = st, st
 	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
 	c := supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester, State: supervise.StateQueued}
-	if err := st.PutClaim(r.ctx, c); err != nil {
+	if _, err := st.PutClaim(r.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	existing, release, found, err := r.sup.MachineOf(r.ctx, token)

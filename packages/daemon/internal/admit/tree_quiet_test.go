@@ -78,7 +78,7 @@ func TestAQuietTreeIsMeasuredFromItsFactsAndItsSteps(t *testing.T) {
 	}
 	putClaim := func(token claim.Token, issue, tree string, role claim.Role, state supervise.ClaimState) {
 		t.Helper()
-		if err := records.PutClaim(ctx, supervise.Claim{Token: token, Project: project, Tree: tree, Issue: issue,
+		if _, err := records.PutClaim(ctx, supervise.Claim{Token: token, Project: project, Tree: tree, Issue: issue,
 			Role: role, TreeEpoch: 1, Generation: 1, State: state}); err != nil {
 			t.Fatalf("record the %s claim of %q in state %s: %v", role, issue, state, err)
 		}

@@ -34,7 +34,7 @@ func TestAStretchOfRunningReportsKeepsTheMomentItBegan(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-213-implementer")
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
 	report := func(minute int, running bool) {
@@ -112,7 +112,7 @@ func TestAStretchOfRunningReportsKeepsTheMomentItBegan(t *testing.T) {
 
 	c.Generation++
 	c.State = supervise.StateLaunching
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatalf("record the launch that replaced the process: %v", err)
 	}
 	stretch("after the launch that replaced the process", false, time.Time{})

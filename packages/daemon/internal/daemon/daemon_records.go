@@ -89,11 +89,18 @@ import (
 // comes back from done, and a new root's publication for each unfinished member already recorded
 // under it: the merge bot reads that verdict, and only a change of the rows or of the tree moves
 // it. gateSteps is the deployment's gated steps that verdict is evaluated over.
+//
+// And it is where the supervisor learns that the over mark of an issue's claims moved: a
+// PutStanding that moves the issue's status into or out of the statuses that take it out of the
+// workflow for good (record.StandingWrite.OverMoved), whose own statement moves the mark, tells
+// overMoved the issue and whether it left once its transaction commits (the workflow's
+// overMoved, supervisor.overMoved). overMoved is nil where no supervisor runs.
 type projectRecords struct {
 	record.Store
 	project      string
 	wake         func(issue string, kind record.OutboxKind)
 	live         func()
+	overMoved    func(issue string, left bool)
 	catchUps     *catchUpPacing
 	gateSteps    []record.DesignStep
 	publishGates bool
@@ -116,44 +123,49 @@ func (s projectRecords) PutStanding(ctx context.Context, tx pgx.Tx, issue record
 }
 
 // PutStandingNotingGatewayClass writes issue through the records it wraps and, once tx commits,
-// wakes the lane of the gateway_class row the write queued, where it queued one, and asks for a
-// read of the live records. PutStanding writes through it, so a caller of either method runs both.
-func (s projectRecords) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue record.Issue, stands record.PhaseCopy) (string, error) {
+// wakes the lane of the gateway_class row the write queued, where it queued one, tells the
+// supervisor of a move of the over mark of the issue's claims, where the write moved it, and asks
+// for a read of the live records. PutStanding writes through it, so a caller of either method runs
+// all three.
+func (s projectRecords) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue record.Issue, stands record.PhaseCopy) (record.StandingWrite, error) {
 	var before *record.Issue
 	if s.publishGates {
 		var err error
 		if before, err = s.Store.Issue(ctx, tx, issue.Key); err != nil {
-			return "", err
+			return record.StandingWrite{}, err
 		}
 	}
-	gatewayKey, err := s.Store.PutStandingNotingGatewayClass(ctx, tx, issue, stands)
+	written, err := s.Store.PutStandingNotingGatewayClass(ctx, tx, issue, stands)
 	if err != nil {
-		return "", err
+		return record.StandingWrite{}, err
 	}
-	if gatewayKey != "" {
-		s.wakeOnCommit(ctx, record.OutboxRow{Issue: gatewayKey, Kind: record.OutboxKindGatewayClass})
+	if written.GatewayKey != "" {
+		s.wakeOnCommit(ctx, record.OutboxRow{Issue: written.GatewayKey, Kind: record.OutboxKindGatewayClass})
 	}
 	if s.publishGates && issue.Project == s.project && issue.DispatchStatus != record.DoneStatus &&
 		(before == nil || before.Tree != issue.Tree || before.DispatchStatus == record.DoneStatus) {
 		if err := record.QueueGatePublication(ctx, s, tx, s.gateSteps, issue, time.Now().UTC()); err != nil {
-			return "", err
+			return record.StandingWrite{}, err
 		}
 	}
 	if s.publishGates && before == nil && issue.Project == s.project && issue.Tree == issue.Key {
 		members, err := s.Store.TreeIssues(ctx, tx, issue.Key)
 		if err != nil {
-			return "", err
+			return record.StandingWrite{}, err
 		}
 		for _, member := range members {
 			if member.Key != issue.Key && member.DispatchStatus != record.DoneStatus {
 				if err := record.QueueGatePublication(ctx, s, tx, s.gateSteps, member, time.Now().UTC()); err != nil {
-					return "", err
+					return record.StandingWrite{}, err
 				}
 			}
 		}
 	}
+	if written.OverMoved {
+		s.overMovedOnCommit(ctx, issue.Key, record.LeftWorkflowForGood(issue.Status))
+	}
 	s.liveOnCommit(ctx)
-	return gatewayKey, nil
+	return written, nil
 }
 
 func (s projectRecords) ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) error {
@@ -207,6 +219,22 @@ func (s projectRecords) liveOnCommit(ctx context.Context) {
 		return
 	}
 	s.live()
+}
+
+// overMovedOnCommit tells overMoved issue, and whether it left the workflow for good, once the
+// transaction whose write moved the over mark of its claims commits (pg.OnCommit), so the
+// supervisor reads each mark as the store holds it; and at once for a write outside a commit
+// scope. A transaction that rolls back tells nothing, since it moved nothing.
+func (s projectRecords) overMovedOnCommit(ctx context.Context, issue string, left bool) {
+	if s.overMoved == nil {
+		return
+	}
+	tell := func() { s.overMoved(issue, left) }
+	if pg.CommitScoped(ctx) {
+		pg.OnCommit(ctx, tell)
+		return
+	}
+	tell()
 }
 
 // Issue is the record of key where it is a record of the daemon's project, and nil otherwise.

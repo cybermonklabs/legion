@@ -148,7 +148,7 @@ func (r *profileRig) run(tc profileCase) int {
 	if tc.unrecorded {
 		stored := r.store.load(r.token)
 		stored.LaunchProfile = ""
-		if err := r.store.PutClaim(r.ctx, stored); err != nil {
+		if _, err := r.store.PutClaim(r.ctx, stored); err != nil {
 			r.t.Fatal(err)
 		}
 	}
@@ -404,7 +404,7 @@ func TestAClaudeCodeProfileSwitchKeepsItsForgetAcrossAnEarlyLaunchRow(t *testing
 				}
 				stored.State = StateLaunching
 				NormalizeClaim(&stored)
-				if err := r.store.PutClaim(r.ctx, StoredClaim(stored)); err != nil {
+				if _, err := r.store.PutClaim(r.ctx, StoredClaim(stored)); err != nil {
 					t.Fatal(err)
 				}
 				r.restart()

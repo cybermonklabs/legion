@@ -79,10 +79,10 @@ type supervisor struct {
 	// (supervise.Deps.BootReconciled).
 	bootReconciled atomic.Bool
 
-	mu                  sync.RWMutex
-	stopped             bool
-	keepRetiredMachines bool // parity tests only; set before supervision starts
-	feeding             sync.WaitGroup
+	mu               sync.RWMutex
+	stopped          bool
+	keepOverMachines bool // parity tests only; set before supervision starts
+	feeding          sync.WaitGroup
 	// members contains only machines still supervised.
 	members sync.Map
 	// all is a copy-on-write snapshot of supervised machines, in creation order.
@@ -254,7 +254,7 @@ func (s *supervisor) evict(machine *supervise.Machine) {
 }
 
 func (s *supervisor) evictLocked(token claim.Token, held *member) {
-	if s.keepRetiredMachines || held.pins != 0 || !held.machine.Evict() {
+	if s.keepOverMachines || held.pins != 0 || !held.machine.Evict() {
 		return
 	}
 	s.members.Delete(token)
@@ -268,6 +268,88 @@ func (s *supervisor) evictLocked(token claim.Token, held *member) {
 		s.all.Store(&next)
 	}
 	held.inbox.close()
+}
+
+// overMoved is the records' word, once a write of issue's standing committed, that the write moved
+// the issue into or out of the statuses that take it out of the workflow for good, and with them
+// the over mark of each queued claim of it (record.StandingWrite.OverMoved; the store's
+// issues_status_moves_claims_over): left is whether it left. It runs takeOverMove on a goroutine
+// of its own once the boot has restored its claims (restored), so a move the boot's listing
+// applies reaches the machines the restore built, and the writer's commit waits on no read.
+func (s *supervisor) overMoved(issue string, left bool) {
+	go func() {
+		select {
+		case <-s.restored:
+		case <-s.ctx.Done():
+			return
+		}
+		s.takeOverMove(pg.Worker(s.ctx, pg.ClassSupervise), issue, left)
+	}()
+}
+
+// takeOverMove has the machines of issue take the over mark its move left on each claim's row.
+//
+// Where the issue left, each machine of it the supervisor holds is posted supervise.OverMoved: it
+// rereads its row's mark, and one that is over leaves the supervisor once it is idle (evict). The
+// issue's machines are found by the claim each publishes (Published), which takes no machine's lock
+// and copies nothing, over every member: a move of an issue into or out of the workflow is rare
+// beside the claims held.
+//
+// Where the issue came back, no claim of it is over, and each gets its machine as the boot builds
+// one for every live claim (superviseLiveClaimsOf).
+func (s *supervisor) takeOverMove(ctx context.Context, issue string, left bool) {
+	if !left {
+		s.superviseLiveClaimsOf(ctx, issue)
+		return
+	}
+	s.everyMember(func(token claim.Token, held *member) bool {
+		if held.machine.Published().Issue == issue {
+			s.post(token, supervise.OverMoved{Claim: token})
+		}
+		return true
+	})
+}
+
+// superviseLiveClaimsOf pins the machine of each live claim of issue (not over; MachineOf), which
+// builds the machine of one the supervisor holds none of, evicted or never built while the claim was
+// over, as the boot would build it; has that machine decide supervise.OverMoved, so it takes the
+// mark its row holds; and only then releases the pin.
+//
+// A machine the supervisor still holds from while its claim was over, kept by a request's pin or a
+// decision under way, holds that stale mark until it decides the reread. Posted, the reread would
+// wait in the machine's queue, and the release of the request's last pin, or the end of the
+// decision, would evict the machine first and close the queue with the reread in it, leaving the
+// live claim with no machine. The pin this holds through the decision keeps the machine supervised
+// until its mark is the row's, after which it is no longer over and stays.
+//
+// A failed read, build or reread is logged, and that claim's machine is built, or takes its mark,
+// on demand, as an over claim's is.
+func (s *supervisor) superviseLiveClaimsOf(ctx context.Context, issue string) {
+	claims, err := s.store.IssueClaims(ctx, s.project, issue)
+	if err != nil {
+		s.log.Warn("supervise: the claims of an issue that came back into the workflow could not be read; each is supervised on demand",
+			"issue", issue, "error", err)
+		return
+	}
+	for _, c := range claims {
+		if c.Over {
+			continue
+		}
+		machine, release, found, err := s.MachineOf(ctx, c.Token)
+		if err != nil {
+			s.log.Warn("supervise: a live claim of an issue that came back into the workflow could not be supervised; it is supervised on demand",
+				"claim", c.Token, "issue", issue, "error", err)
+			continue
+		}
+		if !found {
+			continue
+		}
+		if err := machine.Handle(ctx, supervise.OverMoved{Claim: c.Token}); err != nil {
+			s.log.Warn("supervise: a live claim of an issue that came back into the workflow could not reread its over mark; it is supervised on demand",
+				"claim", c.Token, "issue", issue, "error", err)
+		}
+		release()
+	}
 }
 
 // ShownClaims is the set shown by the operator's unfiltered list.
@@ -357,11 +439,14 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		normalized = normalized || repaired || dropped
 		if normalized {
 			writing, endWriting := s.claimCall(ctx, restoreWriteCall(c.Token))
-			err := s.deps.Store.PutClaim(writing, supervise.StoredClaim(c))
+			over, err := s.deps.Store.PutClaim(writing, supervise.StoredClaim(c))
 			endWriting()
 			if err != nil {
 				return nil, err
 			}
+			// The machine is built over the mark the repair's write left, as every claim write's
+			// answer leaves it (supervise.Store).
+			c.Over = over
 			claims[i] = c
 		}
 		if enrollment != nil {

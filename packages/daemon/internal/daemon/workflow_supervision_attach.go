@@ -25,6 +25,15 @@ func (w *workflowRuntime) wakeOutbox(issue string, kind record.OutboxKind) {
 	}
 }
 
+// overMoved is the records' word that a write of issue's standing moved the over mark of its
+// claims (projectRecords.overMoved): it reaches the supervisor the boot stored (overSupervisor),
+// and nothing before then.
+func (w *workflowRuntime) overMoved(issue string, left bool) {
+	if sup := w.overSupervisor.Load(); sup != nil {
+		sup.overMoved(issue, left)
+	}
+}
+
 // enqueueOutbox writes outbox rows of issue, due now, in one transaction of its own, which owns
 // the commit hook that write registers (projectRecords, pg.OnCommit) so each row's lane is
 // woken as it commits — exactly as the re-hold of a notice does (reholdNotice). It is what

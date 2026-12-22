@@ -200,9 +200,9 @@ var claimsMethods = sync.OnceValues(func() ([]claimsMethod, error) {
 // that closure is the innermost daemon frame. A line that delegates to a shared sender names that
 // sender below:
 //   - queryClaims, readClaims, liveRead, (*Store).readClaimsOnly, (*Store).claimColumn and
-//     (*Store).claimWhere are store's generic claim readers, used by ClaimTx, EveryClaimOfProjectTx,
-//     LiveClaimsTx, TreeLiveClaims, IssueClaimsTx, IssuesClaimsTx, RecordClaimsTx, ClaimOfProjectTx,
-//     GrantClaim, ClaimsPage, ClaimIssue, ClaimRole, ReadClaim and ClaimByBootTokenHash;
+//     (*Store).claimWhere are store's generic claim readers, used by ClaimTx, LiveClaimsTx,
+//     TreeLiveClaims, IssueClaimsTx, IssuesClaimsTx, RecordClaimsTx, ClaimOfProjectTx, GrantClaim,
+//     ShownClaimsTx, ShownClaimsPage, ClaimIssue, ClaimRole, ReadClaim and ClaimByBootTokenHash;
 //   - record.holderClaims is HolderClaims' and HolderClaimsOfIssue's sender;
 //   - record.queryIssues is the sender of Issues, LiveIssues, IssuesOf, IssuesByKey, AncestorsOf,
 //     QueuedRootsUnder, UnfilledIssues, UnnamedIssues and PublicationIssues;

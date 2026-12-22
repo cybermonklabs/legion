@@ -82,7 +82,7 @@ func newLeftPodRig(t *testing.T, parked bool) *idleRig {
 		}
 		stored.Locator = &locator
 	}
-	if err := st.PutClaim(ctx, stored); err != nil {
+	if _, err := st.PutClaim(ctx, stored); err != nil {
 		t.Fatalf("seed the child's planner: %v", err)
 	}
 	if _, err := sup.restore(ctx, []supervise.Claim{stored}); err != nil {

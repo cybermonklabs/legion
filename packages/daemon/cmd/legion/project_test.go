@@ -171,7 +171,7 @@ func TestPauseCommands(t *testing.T) {
 	t.Run("pause, state, resume, state", func(t *testing.T) {
 		d := newPauseCommandDaemon(t)
 		// A live role of the project, whose stop the pause asks and waits on.
-		if err := d.store.PutClaim(context.Background(), supervise.Claim{Token: "legion-legion-legion-208-implementer",
+		if _, err := d.store.PutClaim(context.Background(), supervise.Claim{Token: "legion-legion-legion-208-implementer",
 			Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: legionclaim.RoleImplementer, Generation: 1,
 			State: supervise.StateIdle}); err != nil {
 			t.Fatalf("seed the implementer's claim: %v", err)

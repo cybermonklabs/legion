@@ -55,7 +55,7 @@ func newLookHarness(t *testing.T, initial Claim) (*harness, *lookFence) {
 	h.token = initial.Token
 	fence := &lookFence{}
 	h.deps.LookHolds = fence.holds
-	if err := h.store.PutClaim(h.ctx, initial); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, initial); err != nil {
 		t.Fatalf("seed claim: %v", err)
 	}
 	if initial.Pending != nil {

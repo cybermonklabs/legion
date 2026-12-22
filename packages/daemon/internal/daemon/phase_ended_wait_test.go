@@ -155,7 +155,7 @@ func TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce(t *testing.T) {
 			}
 			sup.store = st
 			token := mustClaimToken(t, "LEGION-208", claim.RoleTester)
-			if err := st.PutClaim(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+			if _, err := st.PutClaim(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
 				Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1, ServingGeneration: 1, State: supervise.StateQueued}); err != nil {
 				t.Fatalf("store the queued tester's claim: %v", err)
 			}

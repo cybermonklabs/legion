@@ -68,7 +68,7 @@ func TestARestartRetiresThePhaseTaskTheEndLeftOwed(t *testing.T) {
 			h := newBareHarness(t)
 			stored := queuedClaim()
 			stored.State, stored.Generation, stored.Session = tc.state, 1, session
-			if err := h.store.PutClaim(h.ctx, stored); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, stored); err != nil {
 				t.Fatal(err)
 			}
 			if err := h.store.PutDelivery(h.ctx, stored.Token, Delivery{ID: "outbox:30", Task: "carry the work on",

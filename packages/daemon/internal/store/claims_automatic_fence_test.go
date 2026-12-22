@@ -25,7 +25,7 @@ func TestAnAutomaticLaunchKeepsTheRoleAndEntryOfItsWork(t *testing.T) {
 	c.State, c.Locator, c.LaunchFrom = supervise.StateLaunching, nil, supervise.AutomaticLaunch()
 	c.Start = supervise.StartWork{Phase: phase.Implementing, Generation: 2, PlanTask: "a",
 		Fence: supervise.StartFence{Role: claim.RoleImplementer, Entry: 3}}
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatalf("record the automatic launch of the open run's task: %v", err)
 	}
 	reads := func(when string, want supervise.StartWork) {

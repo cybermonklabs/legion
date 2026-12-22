@@ -1448,7 +1448,7 @@ func TestARestartedClaimSendsAnUnnamedLegacyDeliveryOfItsBoundTask(t *testing.T)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			w := &workflowRuntime{pool: pool, records: records}
 			sup.deps.Store, sup.deps.StepStands, sup.deps.TaskText = st, w.stepStands, w.taskText
-			saved, err := st.EveryClaimOfProject(ctx, "legion")
+			saved, err := st.LiveClaims(ctx, "legion")
 			if err != nil || len(saved) != 1 || saved[0].Pending == nil || saved[0].Pending.ID != held.ID || saved[0].Pending.PlanTask != "" {
 				t.Fatalf("database before boot: %+v, %v; want claim %s holding the unnamed %+v", saved, err, token, held)
 			}
@@ -1526,7 +1526,7 @@ func checkRestartedClaimDeliveries(t *testing.T, cases ...restartedDeliveryCase)
 			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 			w := &workflowRuntime{pool: pool, records: records}
 			sup.deps.Store, sup.deps.StepStands, sup.deps.TaskText = st, w.stepStands, w.taskText
-			saved, err := st.EveryClaimOfProject(ctx, "legion")
+			saved, err := st.LiveClaims(ctx, "legion")
 			if err != nil || len(saved) != 1 || saved[0].Token != token || saved[0].Pending == nil ||
 				saved[0].Pending.ID != held.ID || saved[0].Pending.PlanTask != held.PlanTask || saved[0].Pending.Entry != held.Entry {
 				t.Fatalf("database before boot: %+v, %v; want claim %s holding %+v", saved, err, token, held)

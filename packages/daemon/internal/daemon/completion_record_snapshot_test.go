@@ -87,7 +87,7 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 				}})
 		return err
 	})
-	if err := r.claims.PutClaim(context.Background(), c); err != nil {
+	if _, err := r.claims.PutClaim(context.Background(), c); err != nil {
 		t.Fatal(err)
 	}
 
@@ -109,7 +109,7 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 	// change in one transaction, without changing the claim's immutable primary role. The retained
 	// snapshot must still name the testing run; a retro read outside it also changes false to true.
 	c.ServingGeneration, c.ServedEntry = 1, 2
-	if err := r.claims.PutClaim(context.Background(), c); err != nil {
+	if _, err := r.claims.PutClaim(context.Background(), c); err != nil {
 		t.Fatal(err)
 	}
 	r.commit(t, r.scoped, func(ctx context.Context, tx pgx.Tx, records record.Store) error {

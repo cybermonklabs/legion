@@ -45,7 +45,7 @@ func TestTheOwedWriteErrorsOfAnUnreachableDatabaseCarryNoSQLSTATE(t *testing.T) 
 	defer pool.Close()
 	s := &Store{pool: NewPool(pool)}
 
-	err = s.PutClaim(ctx, tmuxClaim("legion-LEGION-209-implementer"))
+	_, err = s.PutClaim(ctx, tmuxClaim("legion-LEGION-209-implementer"))
 
 	if err == nil {
 		t.Fatal("the claim write succeeded; nothing listens on 127.0.0.1:1, so it had no server to write to")

@@ -105,7 +105,7 @@ func (s *memoryClaims) Create(ctx context.Context, c supervise.Claim, _ string) 
 	if m, ok := s.machines[c.Token]; ok {
 		return m, func() {}, false, nil
 	}
-	if err := s.deps.Store.PutClaim(ctx, c); err != nil {
+	if _, err := s.deps.Store.PutClaim(ctx, c); err != nil {
 		return nil, nil, false, err
 	}
 	m, err := supervise.NewMachine(s.ctx, s.deps, c)
@@ -189,7 +189,7 @@ func (s *memoryClaims) Step(_ context.Context, token legionclaim.Token) (supervi
 // PutClaim writes c as the store does (store.PutClaim): it keeps the row's pod replacement hold
 // only for the locator it was taken for, and keeps or ends the row's message mark by the store's
 // rule, never setting it from c (supervisetest.WrittenMark).
-func (s *memoryClaims) PutClaim(_ context.Context, c supervise.Claim) error {
+func (s *memoryClaims) PutClaim(_ context.Context, c supervise.Claim) (bool, error) {
 	s.rowsMu.Lock()
 	defer s.rowsMu.Unlock()
 	row, stored := s.rows[c.Token]
@@ -200,17 +200,17 @@ func (s *memoryClaims) PutClaim(_ context.Context, c supervise.Claim) error {
 	c.MessageMarkAt = supervisetest.WrittenMark(row, stored, c)
 	c.BootTokenHash = slices.Clone(c.BootTokenHash)
 	s.rows[c.Token] = c
-	return nil
+	return c.Over, nil
 }
 
-func (s *memoryClaims) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
+func (s *memoryClaims) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, bool, error) {
 	return s.Holds.ReleaseWith(ctx, s.PutClaim, c, holds)
 }
 
 // AdmitClaim writes c and answers it with the message mark its row holds after the write, as the
 // store does (store.AdmitClaim).
 func (s *memoryClaims) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
-	if err := s.PutClaim(ctx, c); err != nil {
+	if _, err := s.PutClaim(ctx, c); err != nil {
 		return supervise.Claim{}, err
 	}
 	s.rowsMu.Lock()
@@ -256,11 +256,13 @@ func (s *memoryClaims) PutDelivery(context.Context, legionclaim.Token, supervise
 	return nil
 }
 
-func (s *memoryClaims) PutClaimAndDelivery(context.Context, supervise.Claim, supervise.Delivery) error {
-	return nil
+func (s *memoryClaims) PutClaimAndDelivery(context.Context, supervise.Claim, supervise.Delivery) (bool, error) {
+	return false, nil
 }
 
-func (s *memoryClaims) RetireDelivery(context.Context, supervise.Claim, string) error { return nil }
+func (s *memoryClaims) RetireDelivery(context.Context, supervise.Claim, string) (bool, error) {
+	return false, nil
+}
 
 // MarkDeliveryRan marks nothing: these rows keep no delivery.
 func (s *memoryClaims) MarkDeliveryRan(context.Context, legionclaim.Token, string) error { return nil }
@@ -1066,6 +1068,41 @@ func TestStateSummariesUseLegacyClaimsOnlyWithoutTokenEntries(t *testing.T) {
 	wantCalls := `agents in a tool call: 2 — LEGION-208 tester "bash legacy since 2026-12-01T00:00:00Z"; LEGION-209 implementer legion-legion-legion-209-implementer "bash current since 2026-12-01T00:00:00Z"`
 	if got := openCallsSummary(issues); got != wantCalls {
 		t.Errorf("call summary = %q, want %q", got, wantCalls)
+	}
+}
+
+// A daemon at the claim-words entry sends `inTurn` beside each claim's word, and the open-calls
+// line reads it alone: a running claim in a turn is an agent in its call, and a running claim
+// between turns is not, whatever step its record keeps. The two tests above pin the other reading,
+// an older daemon's, which sends no `inTurn` and whose stored `working` is the turn.
+func TestOpenCallsReadTheTurnAtTheClaimWordsEntry(t *testing.T) {
+	t.Parallel()
+	const token = "legion-legion-legion-209-implementer"
+	for _, tc := range []struct {
+		name, claim, want string
+	}{
+		{
+			name:  "a running claim in a turn",
+			claim: `"state":"running","inTurn":true`,
+			want:  `agents in a tool call: 1 — LEGION-209 implementer ` + token + ` "bash one since 2026-12-01T00:00:00Z"`,
+		},
+		{
+			name:  "a running claim between turns",
+			claim: `"state":"running","inTurn":false`,
+			want:  "agents in a tool call: none",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var issue api.Issue
+			if err := json.Unmarshal([]byte(`{"key":"LEGION-209","claims":{"`+token+`":{"role":"implementer","claim":{`+tc.claim+
+				`,"step":{"tool":"bash","callId":"one","startedAt":"2026-12-01T00:00:00Z"}}}}}`), &issue); err != nil {
+				t.Fatal(err)
+			}
+			if got := openCallsSummary(map[string]api.Issue{"LEGION-209": issue}); got != tc.want {
+				t.Errorf("call summary = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

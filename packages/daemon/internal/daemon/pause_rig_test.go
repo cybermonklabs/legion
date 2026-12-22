@@ -1030,29 +1030,6 @@ func (r *pauseDaemonRig) makeDue(kind record.OutboxKind, issues ...string) int {
 	return int(moved.RowsAffected())
 }
 
-// askStopAgain makes the `pause_stop` row of issue's role due now on both clocks that read it, as
-// makeDue does: the row of a claim that was in a turn when the pause asked its stop waits
-// pauseStopWait of the wall clock before it asks again (outbox.pauseStop), and this stands for
-// that wait having passed, so the stop's first ask after the turn's end comes now. It fails the
-// test unless exactly one row moved.
-func (r *pauseDaemonRig) askStopAgain(issue string, role claim.Role) {
-	r.t.Helper()
-	of := fmt.Sprintf("the pause_stop row of %s's %s", issue, role)
-	r.eventually("no lane to hold "+of, func() bool {
-		return r.count(`select count(*) from outbox where kind = 'supervise' and issue = $1 and payload->>'op' = 'pause_stop'
-			and payload->>'role' = $2 and lease_token <> ''`, issue, string(role)) == 0
-	})
-	moved, err := r.pool.Exec(r.ctx, `update outbox set next_at = least(now(), $3) - interval '1 minute'
-		where kind = 'supervise' and issue = $1 and payload->>'op' = 'pause_stop' and payload->>'role' = $2`,
-		issue, string(role), r.clock.Now().UTC())
-	if err != nil {
-		r.t.Fatalf("make %s due: %v", of, err)
-	}
-	if moved.RowsAffected() != 1 {
-		r.t.Fatalf("%d rows moved making %s due, want one", moved.RowsAffected(), of)
-	}
-}
-
 // later is the later of the test clock and the wall clock: the engine stamps the rows it queues
 // with the test clock, and the outbox judges a row due by the wall clock, so a read of what is
 // due at both moments reads it here.

@@ -57,7 +57,7 @@ func pacedHarnessOf(t *testing.T, c Claim) *harness {
 	h.pace = pacedDeps(wakeRate)
 	h.pace(&h.deps)
 	h.token = c.Token
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -332,7 +332,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		}
 		h.deps.WakePace = WakePace{Pacer: NewPacer(limiter, h.deps.Clock), Interval: interval, Rate: wakeRate, Burst: 1}
 		own := queuedClaim()
-		if err := h.store.PutClaim(h.ctx, own); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, own); err != nil {
 			t.Fatal(err)
 		}
 		h.start(own)

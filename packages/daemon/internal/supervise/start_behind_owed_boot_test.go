@@ -65,7 +65,7 @@ func TestAStartOfOtherWorkDoesNotRideOnAnOwedBootRelaunch(t *testing.T) {
 			c := wakeClaim(secondToken, StateQueued)
 			c.State, c.Generation, c.LastStartRow = StateLaunching, 1, 7
 			c.LaunchFrom, c.Start = WorkflowLaunch(7), parkedWork
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			deps := h.deps

@@ -717,6 +717,16 @@ type MessageMarked struct {
 	At    time.Time
 }
 
+// OverMoved is the daemon's word that a write of the claim's issue moved it into or out of the
+// statuses that leave the workflow for good (done, triage and icebox), and with it the over mark of
+// the claim's row, which no write of the claim's made (Claim.Over; the store's
+// issues_status_moves_claims_over). The claim takes the mark the store holds (rereadOver), and one
+// that is over leaves the supervisor once it is idle (Machine.Evict). It writes nothing to the
+// store, and every state takes it with none moving.
+type OverMoved struct {
+	Claim claim.Token
+}
+
 // SignOffMarked is the daemon's word that the merger's start the move into merging owes after the
 // owner's sign-off reached this claim: the outbox runs a start row that carries the sign-off's mark
 // (record.SuperviseRequest.AfterSignOff). Row, At and Entry are the mark the store holds once the
@@ -1059,6 +1069,7 @@ func (RequestCompact) isEvent()       {}
 func (CompactEnded) isEvent()         {}
 func (ResumePause) isEvent()          {}
 func (MessageMarked) isEvent()        {}
+func (OverMoved) isEvent()            {}
 func (SignOffMarked) isEvent()        {}
 func (PodSessionTaken) isEvent()      {}
 func (SessionConflict) isEvent()      {}
@@ -1134,6 +1145,7 @@ const (
 	onResumePause eventKind = "resume_pause"
 
 	onMessageMarked   eventKind = "message_marked"
+	onOverMoved       eventKind = "over_moved"
 	onSignOffMarked   eventKind = "sign_off_marked"
 	onPodSessionTaken eventKind = "pod_session_taken"
 	onSessionConflict eventKind = "session_conflict"
@@ -1223,6 +1235,8 @@ func kindOf(ev Event) eventKind {
 		return onResumePause
 	case MessageMarked:
 		return onMessageMarked
+	case OverMoved:
+		return onOverMoved
 	case SignOffMarked:
 		return onSignOffMarked
 	case PodSessionTaken:
@@ -1743,6 +1757,13 @@ func fillTable(t *builder) {
 	// none moves: a wake that waits in the pacing's second queue moves to the first, and nothing else
 	// changes. The claim takes the mark the store holds (markMessage).
 	t.row(onMessageMarked, "a wake for a waiting message marks the claim: its paced wake goes to the message queue", messageMarked,
+		nil, slices.Concat(live, processless)...)
+
+	// A move of the claim's issue into or out of the workflow moving the over mark of its row
+	// (OverMoved). The mark decides only whether the claim's machine may leave the supervisor, so
+	// every state takes the event and none moves: the claim takes the mark the store holds
+	// (rereadOver), and a queued claim marked over leaves once it is idle.
+	t.row(onOverMoved, "the claim's issue moved into or out of the workflow: the claim takes the over mark its row holds", overMoved,
 		nil, slices.Concat(live, processless)...)
 
 	// A taken registration changes no state. Stale incarnations and an inline success already

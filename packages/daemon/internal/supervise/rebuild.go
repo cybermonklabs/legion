@@ -72,8 +72,8 @@ func (m *Machine) refused() error {
 // sends: the refusal the decision met (refused), and, in the window after a read of the row that
 // landed (writesWait), errWritesWait. The policy owes that one (fault.ClaimWrite), so the
 // decision goes on over memory as it stands, and the first decision after the window makes the
-// write (repair). Every claim write asks it first: the writes through writeClaim, revive's
-// admission and ReleaseNames' release.
+// write (repair). Every claim write asks it first: the writes through writeClaim and
+// writeDelivery, revive's admission and ReleaseNames' release.
 //
 // The window holds back no claim write of a decision a person or the controller asked an end in
 // (asksAnEnd). It is the decision, not the end's own write: withheld answers by the event the
@@ -115,9 +115,29 @@ func asksAnEnd(ev Event) bool {
 	return false
 }
 
-// writeClaim is write for a claim write. It skips a write that withheld answers and makes every
-// other write as write does.
-func (m *Machine) writeClaim(ctx context.Context, call func(context.Context) error) error {
+// writeClaim is write for a write of the claim's row (Store.PutClaim, PutClaimAndDelivery,
+// RetireDelivery). It skips a write that withheld answers, makes every other write as write does,
+// and takes into memory the over mark a write that lands answers (Claim.Over): the mark the
+// store's trigger left in the write's own statement. A write that fails leaves memory's mark as it
+// was.
+func (m *Machine) writeClaim(ctx context.Context, call func(context.Context) (bool, error)) error {
+	if err := m.withheld(); err != nil {
+		return err
+	}
+	var over bool
+	err := m.write(ctx, func(ctx context.Context) (err error) {
+		over, err = call(ctx)
+		return err
+	})
+	if err == nil {
+		m.claim.Over = over
+	}
+	return err
+}
+
+// writeDelivery is writeClaim for a write of the claim's delivery alone (Store.PutDelivery,
+// MarkDeliveryRan), which leaves the claim's row, and its over mark, as they are.
+func (m *Machine) writeDelivery(ctx context.Context, call func(context.Context) error) error {
 	if err := m.withheld(); err != nil {
 		return err
 	}

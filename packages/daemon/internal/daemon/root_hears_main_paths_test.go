@@ -374,7 +374,7 @@ func (r *mainPathRig) takeTheTask() {
 // reads of it (record.Store.RoleRuns, SessionClaimsTree).
 func (r *mainPathRig) recordClaim() {
 	r.t.Helper()
-	if err := r.trees.PutClaim(r.ctx, r.machine().Claim()); err != nil {
+	if _, err := r.trees.PutClaim(r.ctx, r.machine().Claim()); err != nil {
 		r.t.Fatalf("persist the architect claim: %v", err)
 	}
 }

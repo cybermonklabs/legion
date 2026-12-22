@@ -1859,7 +1859,7 @@ func (d *daemon) state() api.State {
 
 // claims reads the operator's inventory in one request, so the rig's release waves
 // (idleWakeRig.awaitUnownedReleased) need no separate database read for each claim on every poll.
-// The inventory omits retired claims from closed trees. Use claim to read those claims by token.
+// The inventory omits over claims from closed trees. Use claim to read those claims by token.
 func (d *daemon) claims() []api.OperatorClaim {
 	d.t.Helper()
 	status, body := d.request(http.MethodGet, "/legion/v1/operator/claims", nil, true)
@@ -1873,7 +1873,7 @@ func (d *daemon) claims() []api.OperatorClaim {
 	return list.Claims
 }
 
-// claim is the operator's exact-token view, including a retired claim from an ended tree.
+// claim is the operator's exact-token view, including an over claim from an ended tree.
 func (d *daemon) claim(token claim.Token) api.OperatorClaim {
 	d.t.Helper()
 	status, body := d.request(http.MethodGet, "/legion/v1/operator/claims?token="+url.QueryEscape(string(token)), nil, true)

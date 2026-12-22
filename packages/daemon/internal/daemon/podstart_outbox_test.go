@@ -295,7 +295,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		// The pause opens a stop record for each live claim the database holds (store.Pause); the
 		// machines here keep their claims in memory, so the tester's row is written to the pause's
 		// database as it stands, launching with no process, as its machine wrote it.
-		if err := p.st.PutClaim(p.ctx, p.claim(claim.RoleTester, supervise.StateLaunching)); err != nil {
+		if _, err := p.st.PutClaim(p.ctx, p.claim(claim.RoleTester, supervise.StateLaunching)); err != nil {
 			t.Fatalf("store the tester's claim: %v", err)
 		}
 		held := p.pauseLegion()

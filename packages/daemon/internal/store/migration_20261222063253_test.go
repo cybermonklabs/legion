@@ -36,7 +36,7 @@ func TestTheUpgradeKeepsOldClaimWritesDistinguishableFromNewOnes(t *testing.T) {
 	writeOld("tester", "queued")
 	fresh := tmuxClaim("legion-legion-legion-210-implementer")
 	fresh.State, fresh.Locator = supervise.StateQueued, nil
-	if err := st.PutClaim(t.Context(), fresh); err != nil {
+	if _, err := st.PutClaim(t.Context(), fresh); err != nil {
 		t.Fatal(err)
 	}
 	const pairs = `select token || ' ' || quote_literal(launch_origin) || ' ' || launch_start_row::text from claims order by token`
@@ -91,7 +91,7 @@ func TestLaunchOriginAndStartRowRoundTripThroughTheClaimAndTheLateGate(t *testin
 		{supervise.StateQueued, time.Time{}, supervise.LaunchFrom{}},
 	} {
 		c.State, c.RelaunchOwedAt, c.LaunchFrom = tc.state, tc.owed, tc.pair
-		if err := st.PutClaim(t.Context(), c); err != nil {
+		if _, err := st.PutClaim(t.Context(), c); err != nil {
 			t.Fatal(err)
 		}
 		got, found, err := st.ReadClaim(t.Context(), c.Token)

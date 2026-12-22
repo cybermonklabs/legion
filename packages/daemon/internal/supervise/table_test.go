@@ -154,6 +154,7 @@ func samples(t *testing.T) map[string][]Event {
 		"ResumePause":          {ResumePause{}},
 		"CompactEnded":         {CompactEnded{}},
 		"MessageMarked":        {MessageMarked{}},
+		"OverMoved":            {OverMoved{}},
 		"SignOffMarked":        {SignOffMarked{}},
 		"PodSessionTaken":      {PodSessionTaken{}},
 		"SessionConflict":      {SessionConflict{}},
@@ -424,7 +425,7 @@ func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
 				t.Run(string(state)+"/"+string(kindOf(sample)), func(t *testing.T) {
 					h := newBareHarness(t)
 					c := fixture(state)
-					if err := h.store.PutClaim(h.ctx, c); err != nil {
+					if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 						t.Fatal(err)
 					}
 					if err := h.store.PutDelivery(h.ctx, c.Token, *c.Pending); err != nil {

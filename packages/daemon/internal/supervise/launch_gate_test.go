@@ -167,7 +167,7 @@ func TestAnIssueThatLeftTheWorkflowAfterTheLaunchCheckLaunchesNothing(t *testing
 			stepStandsAnswering(&holds, nil)(&h.deps)
 			h.store.setIssueStatus(queuedClaim().Issue, "in_progress")
 			h.deps.Store = &leavesAfterTheLaunchCheck{memStore: h.store, leave: tc.leave}
-			if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 				t.Fatal(err)
 			}
 			h.start(queuedClaim())
@@ -278,7 +278,7 @@ func TestABacklogMoveWhileALaunchsSpecIsBuiltLaunchesNothing(t *testing.T) {
 	stepStandsAnswering(&holds, nil)(&h.deps)
 	h.store.setIssueStatus(queuedClaim().Issue, "in_progress")
 	h.deps.Specs = &leavesWhileTheSpecIsBuilt{testSpecs: h.specs, store: h.store, leave: true}
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
@@ -301,7 +301,7 @@ func (s *earlierStartInLaunchRow) SpawnSpec(ctx context.Context, c Claim) (runti
 	// older, fenced launch at the same generation.
 	stored := s.store.load(c.Token)
 	stored.LaunchFrom, stored.StoppedStartRow = WorkflowLaunch(7), 7
-	if err := s.store.PutClaim(ctx, stored); err != nil {
+	if _, err := s.store.PutClaim(ctx, stored); err != nil {
 		return runtime.SpawnSpec{}, err
 	}
 	return s.testSpecs.SpawnSpec(ctx, c)
@@ -313,7 +313,7 @@ func TestTheLateGateDoesNotAdmitAnUnfencedMemoryCopyOfAStoredFencedLaunch(t *tes
 	h := newBareHarness(t)
 	stepStandsAnswering(&holds, nil)(&h.deps)
 	h.deps.Specs = &earlierStartInLaunchRow{testSpecs: h.specs, store: h.store}
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
@@ -444,15 +444,16 @@ type lostClaimWriteAnswer struct {
 	lose bool
 }
 
-func (s *lostClaimWriteAnswer) PutClaim(ctx context.Context, c Claim) error {
-	if err := s.Store.PutClaim(ctx, c); err != nil {
-		return err
+func (s *lostClaimWriteAnswer) PutClaim(ctx context.Context, c Claim) (bool, error) {
+	over, err := s.Store.PutClaim(ctx, c)
+	if err != nil {
+		return false, err
 	}
 	if s.lose {
 		s.lose = false
-		return unansweredCall("write the claim")
+		return false, unansweredCall("write the claim")
 	}
-	return nil
+	return over, nil
 }
 
 func TestAskedRetryTakesOverAPausedWrittenTry(t *testing.T) {

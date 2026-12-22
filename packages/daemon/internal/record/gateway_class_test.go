@@ -197,7 +197,8 @@ func TestAWriteThatMovesAnIssueToOrFromP0QueuesItsGatewayClassRow(t *testing.T) 
 					tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 					must(t, err)
 					defer func() { _ = tx.Rollback(ctx) }()
-					reportedKey, err = records.PutStandingNotingGatewayClass(ctx, tx, tc.after, PhaseCopy{Phase: phase.Admitted})
+					written, err := records.PutStandingNotingGatewayClass(ctx, tx, tc.after, PhaseCopy{Phase: phase.Admitted})
+					reportedKey = written.GatewayKey
 					must(t, err)
 					if tc.rollBack {
 						must(t, tx.Rollback(ctx))
@@ -251,6 +252,96 @@ func TestAWriteThatMovesAnIssueToOrFromP0QueuesItsGatewayClassRow(t *testing.T) 
 			}
 		}
 	})
+}
+
+// A write of an issue's standing says whether it moved the over mark of the issue's queued claims
+// (StandingWrite.OverMoved): whether it moved the issue's status into or out of done, triage and
+// icebox, the statuses that take an issue out of the workflow for good (LeftWorkflowForGood), a
+// first write of the issue counting as a move from no status. Backlog parks an issue in the
+// workflow, so a move into or out of it alone moves nothing, and neither does a move between two of
+// the three. The daemon's writer tells the claims' machines of a move once the write commits
+// (internal/daemon's projectRecords).
+//
+// Each case holds a queued claim of the issue before the write, whose mark the store's trigger
+// moves in the write's own statement (issues_status_moves_claims_over), so the answer is held to
+// what the store did: OverMoved is true exactly where that claim's mark moved. Both paths of the
+// write, state events off and on, read the status before the write in the read that locks the
+// issue's row (lockedIssueBeforeWrite), and both are run. The fault it catches is an answer read
+// from another rule than the trigger's: OutOfWorkflow, which counts backlog, fails the backlog
+// cases, and an answer that ignores the status before the write fails the first writes and the
+// moves between two of the three.
+func TestAStandingWriteSaysWhetherItMovedItsClaimsOverMark(t *testing.T) {
+	const testStateRun = "0d6b2f7e-4c1a-4b8e-9f3d-2a5e7c1b8d46"
+	for _, stateEvents := range []bool{false, true} {
+		mode := "state events off"
+		if stateEvents {
+			mode = "state events on"
+		}
+		t.Run(mode, func(t *testing.T) {
+			ctx := context.Background()
+			st := migratedStore(t)
+			records := NewStore()
+			if stateEvents {
+				records.PublishState(testStateRun, nil)
+			}
+			over := func(t *testing.T, token string) bool {
+				t.Helper()
+				var over bool
+				if err := st.Pool().QueryRow(ctx, `select over from claims where token = $1`, token).Scan(&over); err != nil {
+					t.Fatalf("read the over mark of %s: %v", token, err)
+				}
+				return over
+			}
+			for i, tc := range []struct {
+				name          string
+				before, after string
+				moved         bool
+			}{
+				{"to do to done", "todo", "done", true},
+				{"in progress to triage", "in_progress", "triage", true},
+				{"done to to do", "done", "todo", true},
+				{"icebox to backlog", "icebox", "backlog", true},
+				{"a first write at done", "", "done", true},
+				{"a first write at icebox", "", "icebox", true},
+				{"to do to in progress", "todo", "in_progress", false},
+				{"done to triage", "done", "triage", false},
+				{"backlog to to do", "backlog", "todo", false},
+				{"in progress to backlog", "in_progress", "backlog", false},
+				{"a first write at to do", "", "todo", false},
+				{"a first write at backlog", "", "backlog", false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					key := fmt.Sprintf("LEGION-%d", 301+i)
+					token := fmt.Sprintf("legion-legion-legion-%d-implementer", 301+i)
+					issue := issueFixture(key)
+					if tc.before != "" {
+						issue.Status = tc.before
+						inTx(t, st, func(tx pgx.Tx) { must(t, writeIssue(ctx, tx, records, issue)) })
+					}
+					if _, err := st.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session,
+						session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+						values ($1, 'legion', $2, $2, 'implementer', 1, 'ses-1', '', 'queued', 0, 0, 0, 0)`, token, key); err != nil {
+						t.Fatalf("store the queued claim of %s: %v", key, err)
+					}
+					before := over(t, token)
+					issue.Status = tc.after
+					var written StandingWrite
+					inTx(t, st, func(tx pgx.Tx) {
+						var err error
+						written, err = records.PutStandingNotingGatewayClass(ctx, tx, issue, PhaseCopy{Phase: phase.Admitted})
+						must(t, err)
+					})
+					after := over(t, token)
+					if written.OverMoved != tc.moved {
+						t.Errorf("the write answered OverMoved %t, want %t", written.OverMoved, tc.moved)
+					}
+					if (before != after) != tc.moved {
+						t.Errorf("the store moved the queued claim's mark from %t to %t, want it moved %t", before, after, tc.moved)
+					}
+				})
+			}
+		})
+	}
 }
 
 // Repeated triggers of one payload keep one row, at the earliest time any trigger requested.
