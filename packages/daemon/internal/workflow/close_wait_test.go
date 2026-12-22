@@ -488,18 +488,18 @@ func TestChecksCloseANewMergeFreeRunWithAnEarlierMergeSnapshot(t *testing.T) {
 	place := stepPlace(1)
 	seedTasks(t, rig.pool, waitRoot, changeGeneration,
 		planTask{id: "a", steps: []string{"acceptance:owner"}, agents: []claim.Agent{"owner"}, state: record.TaskDone, place: place},
-		planTask{id: "b", steps: []string{"acceptance:owner"}, agents: []claim.Agent{"owner"}, state: record.TaskDone, place: place})
+		planTask{id: "b", steps: []string{"acceptance:owner"}, agents: []claim.Agent{"owner"}, state: record.TaskWaiting})
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		_, err := record.NewStore().PutMergeSnapshot(t.Context(), tx, waitRoot, retained)
 		return err
 	})
-	issue := rig.issue(waitRoot)
 	if tasks := tasksOf(t, rig.pool, rig.engine, waitRoot); len(tasks) != 2 {
 		t.Fatalf("before verifying the plan holds %d tasks, want only its two named tasks", len(tasks))
 	}
-	applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-		return rig.engine.EnterVerifyingUnmerged(ctx, tx, issue)
-	})
+	firstStep(t, rig.pool, rig.engine, waitRoot)
+	signOff := rootsSignOff(t, rig.pool, rig.engine, waitRoot)
+	signOff.Task = "b"
+	mustTake(t, "the last named task's sign-off", rig.fact(signOff))
 	rig.stands(waitRoot, phase.Verifying, "testing")
 	if got := rig.issue(waitRoot).Merge; got != retained {
 		t.Fatalf("before the passing read, the issue holds merge %+v, want its earlier snapshot %+v", got, retained)
