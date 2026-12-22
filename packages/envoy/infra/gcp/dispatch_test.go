@@ -2782,6 +2782,21 @@ func TestDispatchInstanceRunsTheDatabaseVersion(t *testing.T) {
 	}
 }
 
+// The component's own instance carries the two database flags Dispatch needs of Cloud SQL:
+// cloudsql.enable_pg_textsearch on, which preloads pg_textsearch for Dispatch's migrations, and
+// pg_textsearch.compress_segments off, since pg_textsearch 1.5.1 cannot read a compressed posting
+// block near the end of a segment (timescale/pg_textsearch#584).
+func TestDispatchInstanceCarriesTheDatabaseFlagsDispatchNeeds(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	settings := m.One(t, "gcp:sql/databaseInstance:DatabaseInstance").Inputs.Mappable()["settings"].(map[string]any)
+	require.ElementsMatch(t, []any{
+		map[string]any{"name": "cloudsql.enable_pg_textsearch", "value": "on"},
+		map[string]any{"name": "pg_textsearch.compress_segments", "value": "off"},
+	}, settings["databaseFlags"])
+}
+
 // Dispatch itself trims one trailing slash off DISPATCH_AGENT_SECRETS_URL, so the component
 // renders the value as Dispatch reads it.
 func TestDispatchTrimsTheAgentSecretsUrlsTrailingSlash(t *testing.T) {
