@@ -122,7 +122,7 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // next why their write is safe, and whoever adds an entry writes the reason the entry above
 // theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Twenty entries take no owner lock - nine exceptions, since cmd/dispatch-seed's three loaders
+// Nineteen entries take no owner lock - eight exceptions, since cmd/dispatch-seed's three loaders
 // share one, the migration runners' five writers of their version tables share another, the
 // broker's hold store's five writers share a third and the baseline cut's two writers share a
 // fourth - and each says why. Everything else on the list holds the item's owner, which is what
@@ -235,11 +235,8 @@ var ItemRowWriters = map[string]map[string]string{
 		"reconcileAskBlocks": "the document's owner lock, which settlement holds (lockArtifactOwner)",
 	},
 	"internal/dispatch/docs/decided_wording.go": {
-		"restoreWordings": "none at boot, which is the boot restoration's exception: " +
-			"RestoreDecidedWordings runs it once at boot under the copy locks alone, holding no " +
-			"owner lock and no ask's row, and refuses the restoration when the rows moved under " +
-			"it (errDecidedWordingsMoved). Settlement's own call holds the document's owner lock " +
-			"(restoreDocumentDecidedWordings, lockArtifactOwner)",
+		"restoreWordings": "the ask's owner lock, taken by the leased pass (restoreDecidedWording) " +
+			"or held by the document settlement (restoreDocumentDecidedWordings, lockArtifactOwner)",
 	},
 	"internal/dispatch/docs/decision_restore.go": {
 		"moveRows": "the issue's owner lock, which the decisions step's restore takes first in the " +

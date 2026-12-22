@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { AgentEndEvent } from "@legion/pi-shared/pi-types";
+import { settled } from "@legion/test-fixtures/wait";
 import { clean, rig, SESSION } from "../test/turn-outcome-test-rig";
 
 const toolCall = () => ({ type: "toolCall", id: "call_1", name: "bash", arguments: {} });
@@ -72,18 +73,30 @@ test("the sequence counts this plugin's own turns, from one and in order, within
 // refused turn waits on the host's classifier before it is sent, so it can arrive after a later
 // clean one; what this holds is the number each turn took, whatever order the bodies came in.
 test("overlapping reports take their numbers in the order the turns ended", async () => {
-  const { report, runStarted, posted } = rig();
+  const classifierEntered = Promise.withResolvers<void>();
+  const releaseClassifier = Promise.withResolvers<boolean>();
+  const { report, runStarted, posted } = rig({
+    cyberPolicyRefusal: () => {
+      classifierEntered.resolve();
+      return releaseClassifier.promise;
+    },
+  });
 
   runStarted(SESSION);
   const refused = report(SESSION, { messages: [{ role: "assistant", stopReason: "error" }] });
-  runStarted(SESSION);
-  const answered = report(SESSION, clean);
-  await Promise.all([refused, answered]);
+  try {
+    await settled("the first refusal to reach the host classifier", classifierEntered.promise);
+    runStarted(SESSION);
+    await report(SESSION, clean);
+    expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([[2, "clean"]]);
+  } finally {
+    releaseClassifier.resolve(false);
+    await refused;
+  }
 
-  const numbered = posted.map((body) => [body.sequence, body.outcome]);
-  expect(numbered.toSorted(([a], [b]) => Number(a) - Number(b))).toEqual([
-    [1, "refused"],
+  expect(posted.map((body) => [body.sequence, body.outcome])).toEqual([
     [2, "clean"],
+    [1, "refused"],
   ]);
 });
 
@@ -289,7 +302,7 @@ test("a run stopped before appending a message posts its own outcome", async () 
 });
 
 // The host drops its saved end when a new run starts after a background-job wait
-// (`agent-session.ts:6999-7005`). An expired deadline can stop that run before it executes an
+// (`agent-session.ts:7138-7144`). An expired deadline can stop that run before it executes an
 // unanswered tool call, leaving the previous reply last. Its end is the new run's, not a
 // republication.
 test("a run after a job wait that appends no reply posts its own outcome", async () => {

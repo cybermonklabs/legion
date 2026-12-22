@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The tests of a reason that a re-admission left carried (record.CarriedNow), each reached through
@@ -37,7 +38,7 @@ const (
 // does, settles the pass it owes (settleOwedPasses), and answers its result.
 func rcApply(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string, fact intake.Fact) intake.Result {
 	t.Helper()
-	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "test", id, fact, admission.engine, admission)
+	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "test", id, fact, admission.engine, admission)
 	if err != nil {
 		t.Fatalf("apply %s: %v", id, err)
 	}

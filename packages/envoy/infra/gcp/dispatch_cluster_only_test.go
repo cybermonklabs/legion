@@ -171,10 +171,9 @@ type dispatchInput struct {
 // against DispatchArgs itself.
 func dispatchClusterOnlyRefusals() []dispatchInput {
 	return slices.Concat(dispatchSandboxTailnetGroup, dispatchSandboxSignInGroup, dispatchCancelAppGroup, []dispatchInput{
-		{"outsideOrigin", func(a *gcp.DispatchArgs) { a.OutsideOrigin = dispatchOutsideOrigin }},
-		{"signInOutside", func(a *gcp.DispatchArgs) { a.SignInOutside = true }},
-		{"signInPasskey", func(a *gcp.DispatchArgs) { a.SignInPasskey = true }},
 		{"signInWorkspaceDomains", func(a *gcp.DispatchArgs) { a.SignInWorkspaceDomains = []string{"example.net"} }},
+		{"migrateStep", func(a *gcp.DispatchArgs) { a.MigrateStep = true }},
+		{"migrateDeadlineSeconds", func(a *gcp.DispatchArgs) { a.MigrateDeadlineSeconds = pulumi.IntRef(300) }},
 		{"parentStatusRuleProjects", func(a *gcp.DispatchArgs) { a.ParentStatusRuleProjects = []string{"ACME"} }},
 		{"issueCreateScope", func(a *gcp.DispatchArgs) { a.IssueCreateScope = true }},
 		{"nativeRemovalStep", func(a *gcp.DispatchArgs) { a.NativeRemovalStep = true }},
@@ -250,6 +249,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"proxyEphemeralStorage", func(a *gcp.DispatchArgs) { a.ProxyEphemeralStorage = pulumi.StringRef("1Gi") }},
 		{"pprofPort", func(a *gcp.DispatchArgs) { a.PprofPort = pulumi.IntRef(6060) }},
 		{"apiV1End", func(a *gcp.DispatchArgs) { a.ApiV1End = dispatchAPIV1End }},
+		{"eventStore", setEventStore},
 		{"priorityClassName", func(a *gcp.DispatchArgs) { a.PriorityClassName = pulumi.StringRef("example-priority") }},
 		{"appPdbMinAvailable", func(a *gcp.DispatchArgs) { a.AppPdbMinAvailable = pulumi.IntRef(1) }},
 		{"frontDoorPdbMinAvailable", func(a *gcp.DispatchArgs) { a.FrontDoorPdbMinAvailable = pulumi.IntRef(1) }},
@@ -329,6 +329,8 @@ func TestDispatchEveryInputIsLiveOrRefusedUnderClusterOnly(t *testing.T) {
 	// rbacSecurityGroup, which configures the cluster both modes make
 	// (TestDispatchSetsTheRbacSecurityGroup).
 	covered := []string{"clusterOnly", "region", "hostname", "deletionProtection", "regionalNetwork", "rbacSecurityGroup"}
+	// The resolver rejects retired inputs before deciding whether to build Dispatch.
+	covered = append(covered, "outsideOrigin", "signInOutside", "signInPasskey")
 	for _, row := range dispatchClusterOnlyRefusals() {
 		covered = append(covered, row.input)
 	}

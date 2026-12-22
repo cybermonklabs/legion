@@ -547,17 +547,15 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 			return model.Ask{}, false
 		}
 	}
-	// The person this credential acts for, where it holds the `person` scope, resolved here and
-	// not at the author check below: resolving a credential reads the store, and the pool
-	// refuses a second connection inside the transaction the next line opens
-	// (poolguard.ErrNestedAcquire). It is nil for every credential that is nobody's person.
+	// The person this credential acts for, where its act on another session's ask is theirs
+	// (actsAsPerson), resolved here and not at the author check below: resolving a credential reads
+	// the store, and the pool refuses a second connection inside the transaction the next line
+	// opens (poolguard.ErrNestedAcquire). It is nil for every other credential.
+	holdsPerson := s.callerHoldsScope(r, model.ScopePerson)
 	var asThePerson *model.Actor
-	if s.callerHoldsScope(r, model.ScopePerson) {
-		person, held := s.actingPerson(w, r)
+	if actsAsPerson(r, holdsPerson) {
+		person, held := s.personWithAgent(w, r, input.Actor)
 		if !held {
-			return model.Ask{}, false
-		}
-		if person, ok = actSessionFromBody(w, r, person, input.Actor); !ok {
 			return model.Ask{}, false
 		}
 		asThePerson = &person
@@ -612,16 +610,18 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	if actor.Kind == "session" && !ask.Author.SameAs(actor) {
 		// A session rewording its own ask is recorded as that session acting for its owner, as
 		// it always was, so nothing a session reads back of its own reword changes. Rewording
-		// somebody else's is the person's act, which needs the `person` scope: a credential of
-		// theirs that holds it is recorded as the person with the agent beside them, exactly as
-		// their browser's reword is recorded as them, and every other credential keeps the
-		// refusal.
-		if asThePerson == nil {
+		// somebody else's needs the `person` scope, and every other credential keeps the refusal.
+		// It is the person's act: a credential of theirs is recorded as the person with the agent
+		// beside them, exactly as their browser's reword is recorded as them, but for a person's
+		// pod's token, whose reword stays its session's (actsAsPerson).
+		if !holdsPerson {
 			writeError(w, r, apicode.NotAuthor,
 				"only the asking session, or a credential holding the person scope, may edit an ask")
 			return model.Ask{}, false
 		}
-		actor = *asThePerson
+		if asThePerson != nil {
+			actor = *asThePerson
+		}
 	}
 
 	wording := askWording{Question: input.Question, Options: input.Options, Multiple: input.Multiple}
@@ -651,6 +651,26 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 	s.storeDisplayTrees(r.Context(), ask.ID, texttrees.AskWrittenTexts(
 		texttrees.AskWrittenTexts(nil, ask.Question, ask.Options), previous.Question, previous.Options)...)
 	return ask, true
+}
+
+// actsAsPerson says whether a credential's act on another session's ask is recorded as the person
+// it acts for: one that holds the person scope (holdsPerson), but for a person's pod's token
+// (personPodRequest), which acts for its person without being that person, so its act stays its
+// session's, as refusePersonPodDecision refuses it the person's own decisions. A reword of another
+// session's ask (rewordAsk) and a resolve or a retract of one (askCloser) follow it.
+func actsAsPerson(r *http.Request, holdsPerson bool) bool {
+	return holdsPerson && !personPodRequest(r)
+}
+
+// personWithAgent is the person the request's credential acts for, with the agent that acted for
+// them beside them (actingPerson, and the session the body names, actSessionFromBody). ok is false
+// once it has written the refusal.
+func (s *server) personWithAgent(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {
+	person, ok := s.actingPerson(w, r)
+	if !ok {
+		return model.Actor{}, false
+	}
+	return actSessionFromBody(w, r, person, supplied)
 }
 
 // askWording is a rewording of an ask: the fields an edit names, nil for each it leaves as it
@@ -1554,14 +1574,12 @@ var (
 
 // readAskForTransition reads one ask for the transition about to be applied, after the caller took
 // its owner's lock (requireOpenOwner), and the ask's scope beside it (askScopeColumn), which the
-// transition's event names. It takes no row lock: every writer of an ask while requests
-// are served - a transition, an edit, an approval request, move or carry, a settlement, an anchor
-// refresh - holds its owner's lock first, so two transitions of the same ask, and a reply against
-// a transition, run one after the other, and the ask read here holds still until this transaction
-// ends. (The boot's restoration of decided wordings, docs.RestoreDecidedWordings, runs before the
-// server serves anything.) A transition reads the same row in a batch of its own reads
-// (readTransitionAsk). Beside the ask it reads, in the same statement, the document a write of
-// the ask would write (askDocument), whose refusal a caller that writes it answers (deletedError).
+// transition's event names. It takes no row lock: transitions, replies and all the other writers
+// of asks, including the leased wording restoration, take the owner lock first. The ask read here
+// holds still until this transaction ends. A transition reads the same row in a batch of its own
+// reads (readTransitionAsk). Beside the ask it reads, in the same statement, the document a write
+// of the ask would write (askDocument), whose refusal a caller that writes it answers
+// (deletedError).
 func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string) (model.Ask, *askDocument, string, error) {
 	var block, approval askDocument
 	var scope *string

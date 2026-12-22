@@ -620,7 +620,9 @@ filegroup(
     name = "files_fixtures_github_recorded_any",
     srcs = glob(["fixtures/github/recorded/*"]),
     visibility = [
+        "//packages/dispatch:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
+        "//packages/envoy/githubbody:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
         "//packages/envoy/internal/intake/intaketest:__pkg__",
         "//packages/envoy/internal/webhook:__pkg__",
@@ -1091,7 +1093,8 @@ sh_binary(
 # The releases the cacheable two-build targets of //packages/envoy/cmd/dispatch hold, each the
 # directory build-dispatch-build.sh writes for the commit dispatch-build-pins.txt pins: the previous
 # release, which release-envoy-listener.yaml's release_publish moves on the branch release-pin, the
-# first-rollout release, the keyed-write rollback build, the rank-first build and the base release.
+# first-rollout release, the keyed-write rollback build, the rank-first build, the rollback floor and
+# the base release.
 # Each commit is fetched first, with its install and its Go modules (dispatch_release_source, the
 # one action that reads the network), and refused there unless it is a commit of main at or after
 # the floor release (FLOOR_COMMIT), then built from that alone with no network
@@ -1122,6 +1125,7 @@ sh_binary(
         ("previous", "PREVIOUS_RELEASE_COMMIT"),
         ("rank_first", "RANK_FIRST_COMMIT"),
         ("retry_rollback", "RETRY_ROLLBACK_COMMIT"),
+        ("rollback_floor", "ROLLBACK_FLOOR_COMMIT"),
     ]
 ]
 

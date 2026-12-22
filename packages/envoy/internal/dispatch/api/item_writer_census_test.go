@@ -74,7 +74,7 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"writeMessages": itemRowNoOwnerLock,
 	},
 	"internal/dispatch/api/broadcasts.go":       {"writeBroadcast": itemRowNoOwnerLock},
-	"internal/dispatch/docs/decided_wording.go": {"restoreWordings": itemRowNoOwnerLock},
+	"internal/dispatch/docs/decided_wording.go": {"restoreWordings": itemRowCallersTransaction},
 	"internal/cipher/natshold/store.go": {
 		"DeleteCohort": itemRowNoOwnerLock,
 		"Move":         itemRowNoOwnerLock,

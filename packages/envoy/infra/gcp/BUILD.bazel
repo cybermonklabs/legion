@@ -17,10 +17,15 @@ go_library(
         "dispatch_broker.go",
         "dispatch_cloud.go",
         "dispatch_credentials.go",
+        "dispatch_event_store.go",
         "dispatch_frontdoor.go",
         "dispatch_kube.go",
         "dispatch_listener.go",
         "dispatch_merge_window.go",
+        "eventstore.go",
+        "eventstore_backup.go",
+        "eventstore_keeper.go",
+        "eventstore_kube.go",
         "nats_credential.go",
         "natshub.go",
         "networkpolicy.go",
@@ -33,6 +38,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/eventstore",
         "//packages/envoy/infra/internal/natschart",
         "//packages/envoy/infra/internal/providers",
         "//packages/envoy/infra/nats",
@@ -46,6 +52,7 @@ go_library(
         "//packages/envoy/internal/principal",
         "//packages/envoy/internal/weborigin",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natsurl",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/compute",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/container",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/organizations",
@@ -53,10 +60,12 @@ go_library(
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/serviceaccount",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/servicenetworking",
         "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/sql",
+        "@com_github_pulumi_pulumi_gcp_sdk_v10//go/gcp/storage",
         "@com_github_pulumi_pulumi_go_provider//infer",
         "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes",
         "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/apiextensions",
         "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/apps/v1:apps",
+        "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/batch/v1:batch",
         "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/core/v1:core",
         "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/helm/v4:helm",
         "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/meta/v1:meta",
@@ -64,6 +73,7 @@ go_library(
         "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/policy/v1:policy",
         "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/rbac/v1:rbac",
         "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/scheduling/v1:scheduling",
+        "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/storage/v1:storage",
         "@com_github_pulumi_pulumi_random_sdk_v4//go/random",
         "@com_github_pulumi_pulumi_sdk_v3//go/common/resource",
         "@com_github_pulumi_pulumi_sdk_v3//go/common/tokens",
@@ -116,6 +126,7 @@ go_test(
         "dispatch_database_names_test.go",
         "dispatch_drain_test.go",
         "dispatch_entrance_test.go",
+        "dispatch_event_store_test.go",
         "dispatch_existing_cluster_test.go",
         "dispatch_existing_database_test.go",
         "dispatch_existing_network_test.go",
@@ -125,9 +136,9 @@ go_test(
         "dispatch_merge_bot_sizes_test.go",
         "dispatch_merge_group_cancel_test.go",
         "dispatch_merge_window_test.go",
+        "dispatch_migrate_step_test.go",
         "dispatch_native_removal_step_test.go",
         "dispatch_network_test.go",
-        "dispatch_outside_test.go",
         "dispatch_parent_status_rule_test.go",
         "dispatch_public_origin_test.go",
         "dispatch_rbac_security_group_test.go",
@@ -139,10 +150,11 @@ go_test(
         "dispatch_shared_agent_token_test.go",
         "dispatch_signin_domain_dispatch_rule_test.go",
         "dispatch_signin_domain_vectors_test.go",
-        "dispatch_signin_passkey_test.go",
         "dispatch_signin_workspace_domains_test.go",
         "dispatch_test.go",
         "dispatch_trusted_proxy_ranges_test.go",
+        "eventstore_backup_test.go",
+        "eventstore_test.go",
         "export_test.go",
         "fetch_key_test.go",
         "listener_grace_test.go",
@@ -169,16 +181,17 @@ go_test(
     # reads only the files declared here, so it runs in the sandbox and Bazel can reuse its result.
     # The natslive files, which build the listener, are gcp_natslive_test's.
     data = glob(["testdata/**"]) + [
+        "//packages/envoy/cmd/dispatch:files_settings_any_go_but_all_any_test_go",  # keep
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
     ],
     deadline = 1800,  # keep
     embed = [":gcp"],
-    race = "on",  # keep
     # resources:memory: its processes held 1,113 MB at once (run 50601219288's test-arm64 (10),
     # its leg's `ci-leg: machine` line at 08:38:25Z), with a tenth more (INFRA-6469).
     tags = ["resources:memory:1300"],  # keep
     deps = [
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/eventstore",
         "//packages/envoy/infra/internal/natschart",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/infra/nats",

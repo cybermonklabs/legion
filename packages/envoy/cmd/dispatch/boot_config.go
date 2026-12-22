@@ -1,6 +1,7 @@
 package main
 
 import (
+	"log/slog"
 	"net/netip"
 	"time"
 
@@ -20,6 +21,8 @@ import (
 
 type bootConfig struct {
 	DatabaseURL string
+	// MigrateStep makes the server wait for release work instead of running it at boot.
+	MigrateStep bool
 	// AgentTokens is DISPATCH_AGENT_TOKEN parsed: every value the API accepts as the shared agent
 	// token, the first the current one. Nil when the setting is unset or empty: the API then
 	// accepts no shared agent token.
@@ -30,8 +33,9 @@ type bootConfig struct {
 	ProjectOwnerFallback string
 	// ParentStatusRuleProjects is DISPATCH_PARENT_STATUS_RULE_PROJECTS: the keys of the projects
 	// the parent-status rule holds in (parentStatusRuleProjects). main makes the rule from them
-	// (api.NewParentStatusRule), which refuses a key that no project has, builds the server with
-	// it, and runs its repair at the start (api.RunParentStatusRepairAtBoot). Empty is the rule off.
+	// (api.NewParentStatusRule), which refuses a key that no project has, and builds the server with
+	// it; its repair (api.RunParentStatusRepairAtBoot) runs before a release serves and once a
+	// step-on process is ready. Empty is the rule off.
 	ParentStatusRuleProjects []string
 	// NewIssueLabel and NewIssueSession are DISPATCH_NEW_ISSUE_LABEL and
 	// DISPATCH_NEW_ISSUE_SESSION: the label an issue the search bar files from a person's typed
@@ -90,19 +94,19 @@ type bootConfig struct {
 	// (mergeBotBroker): the broker the merge bot's GitHub writes take their profiles from, zero for
 	// none.
 	MergeBotBroker brokertokens.Config
-	// MergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
-	// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID, the approval check whose run by that App is approval
-	// in a repository whose rules require it, as the window's evaluator judges
-	// (mergeWindowApprovalCheck); Name "" when unset, every repository then in review mode.
-	MergeWindowApprovalCheck mergewindow.ApprovalCheck
 	// MergeGroupCancels is DISPATCH_MERGE_GROUP_CANCELS, the repositories and workflow files the
 	// merge-group cancel acts on (mergeGroupCancels); empty turns the cancel off, and builds no
 	// cancel App client (mergeGroupCancelClient). It is apart from MergeWindowRepos.
 	MergeGroupCancels []mergecancel.Entry
 	// CancelApp is the merge-group cancel's own App, the DISPATCH_CANCEL_APP_* settings
 	// (cancelApp): set whenever MergeGroupCancels names an entry, and nil where no such setting is.
-	CancelApp      *auth.AppConfig
-	IdentityHeader string
+	CancelApp *auth.AppConfig
+	// MergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
+	// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID, the approval check whose run by that App is approval
+	// in a repository whose rules require it, as the window's evaluator judges
+	// (mergeWindowApprovalCheck); Name "" when unset, every repository then in review mode.
+	MergeWindowApprovalCheck mergewindow.ApprovalCheck
+	IdentityHeader           string
 	// IAPAudience is DISPATCH_IAP_AUDIENCE under DISPATCH_IDENTITY=iap: the audience
 	// Identity-Aware Proxy signs each request's assertion for, which the assertion's aud must
 	// name; empty under any other identity. IAPKeySetURL is where IAP's signing keys are read,
@@ -142,6 +146,10 @@ type bootConfig struct {
 	// for the server's own five seconds; only DISPATCH_TEST_ROUTE_ROSTER_TTL, under the test hooks,
 	// sets it.
 	RouteRosterTTL time.Duration
+	// CredentialCheck is how often a document socket and a live socket resolve their caller
+	// again, zero for the server's own one second; only DISPATCH_TEST_CREDENTIAL_CHECK, under the
+	// test hooks, sets it, so a test can show what a longer check leaves open.
+	CredentialCheck time.Duration
 	// ListenerTakeoverWindow is how long a sender keeps trying a listener that is being replaced,
 	// zero for the server's own twelve seconds; only DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW, under
 	// the test hooks, sets it.
@@ -237,14 +245,17 @@ type bootConfig struct {
 	// boot meets a locked or a slow table waits each bound out; resolveBootConfig refuses one below
 	// searchFillTableLockTimeoutFloor.
 	SearchFillLockTimeout time.Duration
+	// BootRepairRetry overrides the wait between boot repair attempts only under test hooks.
+	BootRepairRetry time.Duration
 	// SearchFillStandbyRetry replaces the keyword fill's interval between tries for its hold.
 	// Zero keeps the default of 10 s. Only DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY, under the
 	// test hooks, sets it, so an end-to-end test can watch for an unexpected fill over several retries.
 	SearchFillStandbyRetry time.Duration
-	// SearchIndexBackground has the boot read search_items as larger than searchIndexSyncLimit,
-	// whatever its size, so it leaves the search indexes to the background task
-	// (buildSearchIndexesAtBoot). Only DISPATCH_TEST_SEARCH_INDEX_BACKGROUND=1, under the test
-	// hooks, sets it, since no test can afford a table of that size.
+	// SearchIndexBackground has a step-off boot and envoy-dispatch migrate read search_items as
+	// larger than searchIndexSyncLimit, whatever its size, so they leave the search indexes to the
+	// serving process's background task (buildSearchIndexesWhereSmall). Only
+	// DISPATCH_TEST_SEARCH_INDEX_BACKGROUND=1, under the test hooks, sets it, since no test can
+	// afford a table of that size.
 	SearchIndexBackground bool
 	// SearchIndexRetry replaces the background build's interval between tries
 	// (api.SearchIndexBuildRetry, a minute), zero for that. Only DISPATCH_TEST_SEARCH_INDEX_RETRY,
@@ -357,7 +368,7 @@ type bootConfig struct {
 	ProofOrigins []string
 	// ServedOrigins is DISPATCH_SERVED_ORIGINS, the other addresses the server serves beside the
 	// canonical origin, and FormerOrigins is DISPATCH_FORMER_ORIGINS, the addresses it served
-	// before, each entry as weborigin.Parse returns it; nil for none (parseAddressLists,
+	// before, each entry as weborigin.Parse returns it; nil for none (parseOriginList,
 	// checkServedOrigins). The router answers by both (routes.AppContextOptions), every reader of a
 	// dashboard link reads a link at either as a reference (text.ServerOrigins: the document
 	// service, the API, the form of The Spec, rebuild-refs and the backfill commands), and the
@@ -477,17 +488,32 @@ type bootConfig struct {
 // A variable a release removed (removedSettings) refuses startup before anything else is read.
 // A retired setting warns without refusing the start (retiredSettings).
 //
-// It reads in three stages, in this order, and answers the first refusal: resolveBootCore, then
-// resolveBootTestSettings, which reads the core's TestHooksEnabled, then resolveBootFeatures,
+// It reads in three stages, in this order, collecting each refusal in problems: collectBootCore,
+// then collectBootTestSettings, which reads the core's TestHooksEnabled, then collectBootFeatures,
 // which reads the core's listen, database, signing-key, NATS, test-hook and sign-in settings.
+// With problems.firstOnly, as the boot reads it, collectBootConfig stops at the first refusal;
+// config check reads every one.
 func resolveBootConfig(env settingValues) (bootConfig, error) {
-	boot, err := resolveBootCore(env)
-	if err != nil {
+	if err := refuseRemovedSettings(env); err != nil {
 		return bootConfig{}, err
 	}
-	boot, err = resolveBootTestSettings(env, boot)
-	if err != nil {
+	warnRetiredSettings(env)
+	problems := settingProblems{logger: slog.Default(), firstOnly: true}
+	boot := collectBootConfig(env, &problems)
+	if err := problems.first(); err != nil {
 		return bootConfig{}, err
 	}
-	return resolveBootFeatures(env, boot)
+	return boot, nil
+}
+
+func collectBootConfig(env settingValues, problems *settingProblems) bootConfig {
+	boot := collectBootCore(env, problems)
+	if problems.stop() {
+		return boot
+	}
+	boot = collectBootTestSettings(env, boot, problems)
+	if problems.stop() {
+		return boot
+	}
+	return collectBootFeatures(env, boot, problems)
 }
