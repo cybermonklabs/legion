@@ -217,6 +217,7 @@ func TestReadyStartPreservesFirstStartSequence(t *testing.T) {
 			planTask{id: "a", steps: []string{"checker"}, agents: []claim.Agent{"checker-a"}, state: record.TaskWaiting},
 			planTask{id: "b", steps: []string{"checker"}, agents: []claim.Agent{"checker-b"}, state: record.TaskWaiting},
 			planTask{id: "finish", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+		loseCheckersModel(t, pool, root.Key)
 
 		firstStepRaw(t, pool, engine, root.Key)
 
@@ -248,6 +249,7 @@ func TestReadyStartPreservesFirstStartSequence(t *testing.T) {
 			planTask{id: "b", steps: []string{"checker"}, agents: []claim.Agent{"checker"}, needs: []string{"x"}, state: record.TaskWaiting},
 			planTask{id: "c", steps: []string{"tester:c"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting},
 			planTask{id: "x", steps: []string{"reviewer:x"}, agents: []claim.Agent{"rev-x"}, state: record.TaskRunning, place: stepPlace(1)})
+		loseCheckersModel(t, pool, root.Key)
 
 		taskMoves(t, pool, engine, root.Key, "x", TriggerReviewApproved, "")
 
