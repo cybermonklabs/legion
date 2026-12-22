@@ -44,10 +44,14 @@ func TestEntryMergeForwardUsesStoredRunsBeforeAskingAgain(t *testing.T) {
 			}, record.PlanRole{Issue: key, Generation: generation, PlanVersion: 2, Role: builder, Type: plan.TypeImplementation},
 				record.PlanRole{Issue: key, Generation: generation, PlanVersion: 2, Role: coder, Type: plan.TypeImplementation})
 			records := engine.store
+			// #42 stands on the branch the task's first start gives it (record.Store.AssignTaskBranch),
+			// so the entry reads it as the task's own pull request (scopePullRequest).
+			var branch string
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				ctx := t.Context()
 				id := storedTaskID(t, tx, records, key, generation, task)
-				if _, err := records.AssignTaskBranch(ctx, tx, id); err != nil {
+				var err error
+				if branch, err = records.AssignTaskBranch(ctx, tx, id); err != nil {
 					return err
 				}
 				if err := records.MoveTask(ctx, tx, id, stepPlace(1), record.TaskRunning); err != nil {
@@ -56,7 +60,7 @@ func TestEntryMergeForwardUsesStoredRunsBeforeAskingAgain(t *testing.T) {
 				return records.HoldTask(ctx, tx, id, record.HoldEscalated)
 			})
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: root.GitHubRepo, Number: 42,
-				Branch: claim.IssueBranch(key), Base: "main", HeadSHA: conflictHead, ConflictingHead: conflictHead, Failing: []string{},
+				Branch: branch, Base: "main", HeadSHA: conflictHead, ConflictingHead: conflictHead, Failing: []string{},
 				MergeForward: &record.MergeForward{Head: conflictHead, Base: "main", Role: coder, Phase: phase.Step,
 					Own: true, Why: record.ConflictCheckNotGreen, Checks: []string{"ci"}, AskedAt: firstConflictRead}})
 			if tc.endedRun {

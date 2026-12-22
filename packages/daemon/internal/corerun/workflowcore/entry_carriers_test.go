@@ -13,10 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The S7 entry carriers (INFRA-3570) at the adapter: the load gives the core every owner's sign-off
@@ -54,7 +54,7 @@ func (r *rig) besideTheMerge() {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	if err := store.Transact(pg.InClass(r.t.Context(), pg.ClassFacts), r.facts, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(r.t.Context(), r.facts, "open the tree lifecycle", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		_, err := treelifecycle.Open(ctx, tx, project, issueKey, treelifecycle.AuthorityWorkflow)
 		return err
 	}); err != nil {
