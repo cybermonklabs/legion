@@ -1088,6 +1088,8 @@ Dispatch identity the broker can issue").
 
 `legion.yaml` defines no role.
 The loader refuses a file that sets `roles`, so the daemon does not boot and `legion config check` exits 1, with the message `roles was replaced by the roles an issue's plan defines, each a plan_role block of its plan, and by a repository's role files, .legion/roles/<role>.md, each of which adds to or replaces one of Legion's roles in that repository's work or, for a name none of Legion's, defines a role of its own: remove roles from legion.yaml`.
+`role_prompt_files` is retired: the loader accepts a file that still sets it, reads no value from it and opens none of the files it names, and the daemon boots with one warning naming the key, which boot logs once and `legion config check` prints after its OK line.
+A role's prompt comes from the repository's `.legion/roles/<role>.md` or from a `plan_role` block of the issue's plan; remove the key from `legion.yaml`.
 A role beyond Legion's own comes from an issue's plan: a `plan_role` block names the role, its type and, where it names one, its model, and the block's text is the role's prompt ([Concepts](site/src/content/docs/legion/concepts.md), "The plan of an issue").
 It also comes from a role file of the issue's repository (below).
 A role's name is a word of `a-z`, `0-9` and `-` that starts with a letter, at most 32 characters, and a plan gives a role of its own none of the names Legion holds already (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`, `controller`, `sub-owner`, `acceptance` among them).

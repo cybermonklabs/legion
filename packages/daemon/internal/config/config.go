@@ -532,6 +532,7 @@ var warnedKeys = map[string]string{
 	"pod_update_notice_hours":    "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
 	"github_session_rest_budget": "legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
 	"controller_only_exchange":   "under dispatch_token_broker, which a daemon with a dispatch_url needs to boot, every session trades for a Dispatch credential of its own, so a setting that gave one to the daemon-launched controller alone has nothing left to do; remove controller_only_exchange from legion.yaml",
+	"role_prompt_files":          "no launch reads a deployment's role prompt files any more, and the daemon opens none of the files this key names: a repository's role file, .legion/roles/<role>.md, adds to or replaces one of Legion's roles in that repository's work, and a plan_role block of an issue's plan defines a role the plan names; remove role_prompt_files from legion.yaml",
 }
 
 // migrationKeys are the keys refused with a migration message, mapped to that message verbatim.
@@ -546,7 +547,6 @@ var migrationKeys = map[string]string{
 	"app_logins":        "app_logins is not a Legion setting: human approval of a pull request is the repository's own branch protection or CODEOWNERS rule, which Legion never reads or writes",
 	"worker_budget":     "worker_budget was replaced by worker_cap",
 	"roles":             "roles was replaced by the roles an issue's plan defines, each a plan_role block of its plan, and by a repository's role files, .legion/roles/<role>.md, each of which adds to or replaces one of Legion's roles in that repository's work or, for a name none of Legion's, defines a role of its own: remove roles from legion.yaml",
-	"role_prompt_files": "role_prompt_files was replaced by repository role files at .legion/roles/<role>.md for Legion's own roles, or by a plan_role block of an issue's plan for a role the plan defines: remove role_prompt_files from legion.yaml",
 }
 
 // gatesMergeMessage is readGates' refusal of `gates.merge`.
