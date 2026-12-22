@@ -713,7 +713,7 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 	go func() { done <- consumers.Run(run, rig.w.handlers...) }()
 	t.Cleanup(func() {
 		cancel()
-		if err := <-done; err != nil {
+		if err := testwait.Receive(t, "the intake consumers to stop", done); err != nil {
 			t.Error(err)
 		}
 	})

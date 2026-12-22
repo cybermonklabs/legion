@@ -546,7 +546,7 @@ func (r *dispatchBrokerRig) during(do func()) []proxyRecord {
 	r.t.Helper()
 	mark := r.proxy.count()
 	do()
-	records := r.proxy.since(mark)
+	records := r.proxy.since(r.t, mark)
 	for _, record := range records {
 		if record.Scheme == "DPoP" {
 			r.introspect(record.Token)
@@ -701,23 +701,24 @@ func (run rigRun) outcome() string {
 // as an Oh My Pi session's shell runs `dispatch` (handoff_records_live_test.go's cliOut).
 func (r *dispatchBrokerRig) command(role *rigRole, env []string, args ...string) rigRun {
 	r.t.Helper()
-	command, stdout, stderr := r.dispatchCommand(role, env, args...)
-	return r.ran(args, command.Run(), stdout, stderr)
+	run := r.dispatchCommand(nil, role, env, args...)
+	return r.ran(run, run.command.Run())
 }
 
-// commandIntrospecting runs the dispatch command as command does, and reads each broker token
-// that a request from mark on carries back at the broker's introspection while the command runs,
-// as soon as the request reaches the proxy. The broker names no session and no expiry of a token
-// that has expired, and a run longer than a token's life outlives the tokens it presented first,
-// so a reading after the run would find those expired. Introspect fails the test with t.Fatalf,
-// which must run on the test's goroutine, so the reads run here: another goroutine waits for the
-// command, and this one reads at each arrival the proxy signals and once more after the command
-// exits.
-func (r *dispatchBrokerRig) commandIntrospecting(mark int, role *rigRole, env []string, args ...string) rigRun {
+// commandIntrospecting runs the dispatch command as command does, under span, which the caller
+// sizes to its run, and reads each broker token that a request from mark on carries back at the
+// broker's introspection while the command runs, as soon as the request reaches the proxy. The
+// broker names no session and no expiry of a token that has expired, and a run longer than a
+// token's life outlives the tokens it presented first, so a reading after the run would find those
+// expired. Introspect fails the test with t.Fatalf, which must run on the test's goroutine, so the
+// reads run here: another goroutine waits for the command, and this one reads at each arrival the
+// proxy signals and once more after the command exits.
+func (r *dispatchBrokerRig) commandIntrospecting(mark int, span testwait.Span, role *rigRole, env []string, args ...string) rigRun {
 	r.t.Helper()
-	command, stdout, stderr := r.dispatchCommand(role, env, args...)
+	run := r.dispatchCommand([]testwait.Span{span}, role, env, args...)
+	command := run.command
 	if err := command.Start(); err != nil {
-		return r.ran(args, err, stdout, stderr)
+		return r.ran(run, err)
 	}
 	exited := make(chan error, 1)
 	go func() { exited <- command.Wait() }()
@@ -725,7 +726,7 @@ func (r *dispatchBrokerRig) commandIntrospecting(mark int, role *rigRole, env []
 	defer func() {
 		if !done {
 			_ = command.Process.Kill()
-			<-exited
+			testwait.Receive(r.t, "the dispatch command to exit after its kill", exited)
 		}
 	}()
 	next := mark
@@ -743,31 +744,48 @@ func (r *dispatchBrokerRig) commandIntrospecting(mark int, role *rigRole, env []
 		case err := <-exited:
 			done = true
 			read()
-			return r.ran(args, err, stdout, stderr)
+			return r.ran(run, err)
 		}
 	}
 }
 
-// dispatchCommand is the command that runs `bun packages/envoy-client/bin/dispatch.ts args...` in
-// env, from the role's home, and the buffers its standard output and standard error go to.
-func (r *dispatchBrokerRig) dispatchCommand(role *rigRole, env []string, args ...string) (*exec.Cmd, *bytes.Buffer, *bytes.Buffer) {
-	command := exec.Command(r.bun, append([]string{filepath.Join(r.root, "packages", "envoy-client", "bin", "dispatch.ts")}, args...)...)
+// dispatchRun is one run of `bun packages/envoy-client/bin/dispatch.ts args...`: the command, the
+// context that bounds it (testwait.Context: its end kills the command, and a second after it the
+// pipes a child of the command still holds are closed), and the buffers its standard output and
+// standard error go to.
+type dispatchRun struct {
+	args           []string
+	command        *exec.Cmd
+	bound          context.Context
+	stdout, stderr *bytes.Buffer
+}
+
+// dispatchCommand is the dispatch command with args in env, from the role's home, under
+// testwait.Context of spans.
+func (r *dispatchBrokerRig) dispatchCommand(spans []testwait.Span, role *rigRole, env []string, args ...string) dispatchRun {
+	bound := testwait.Context(r.t, spans...)
+	command := exec.CommandContext(bound, r.bun, append([]string{filepath.Join(r.root, "packages", "envoy-client", "bin", "dispatch.ts")}, args...)...)
+	command.WaitDelay = time.Second
 	command.Dir = role.home
 	command.Env = env
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
-	return command, &stdout, &stderr
+	return dispatchRun{args: args, command: command, bound: bound, stdout: &stdout, stderr: &stderr}
 }
 
-// ran is the run of the dispatch command with args that ended with err and printed stdout and
-// stderr. An error other than the command's own exit status fails the test.
-func (r *dispatchBrokerRig) ran(args []string, err error, stdout, stderr *bytes.Buffer) rigRun {
+// ran is the dispatch run call, which ended with err. A run its bound ended, and an error other
+// than the command's own exit status, fail the test.
+func (r *dispatchBrokerRig) ran(call dispatchRun, err error) rigRun {
 	r.t.Helper()
-	run := rigRun{stdout: stdout.String(), stderr: stderr.String()}
+	run := rigRun{stdout: call.stdout.String(), stderr: call.stderr.String()}
+	if call.bound.Err() != nil {
+		r.t.Fatalf("dispatch %s under bun did not exit before testwait.Context ended (%v); it printed:\n%s\n%s",
+			strings.Join(call.args, " "), err, run.stdout, run.stderr)
+	}
 	if err != nil {
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) {
-			r.t.Fatalf("run dispatch %s under bun: %v", strings.Join(args, " "), err)
+			r.t.Fatalf("run dispatch %s under bun: %v", strings.Join(call.args, " "), err)
 		}
 		run.code = exit.ExitCode()
 	}
@@ -951,9 +969,9 @@ func (r *dispatchBrokerRig) startClients(role *rigRole, env []string) *rigClient
 		case <-read:
 		case <-time.After(10 * time.Second):
 			_ = command.Process.Kill()
-			<-read
+			testwait.Receive(t, "the clients' driver's stdout reader to end after its kill", read)
 		}
-		_ = command.Wait()
+		testwait.Returns(t, "the clients' driver to exit", func() { _ = command.Wait() })
 	})
 	var ready struct {
 		Ready   bool   `json:"ready"`
@@ -1088,8 +1106,8 @@ func (p *recordingProxy) at(address string) http.Handler {
 		answer := &answerRecorder{ResponseWriter: w}
 		// The record lands on every way out of this handler. ReverseProxy, under an HTTP server,
 		// aborts the handler with panic(http.ErrAbortHandler) when an answer breaks off part way,
-		// so a landing after ServeHTTP would never run and every since() from its mark would wait
-		// for good. The deferred landing records what the proxy saw, and the panic goes on to the
+		// so a landing after ServeHTTP would never run and every landedSince() from its mark would
+		// wait for good. The deferred landing records what the proxy saw, and the panic goes on to the
 		// server as before.
 		defer func() {
 			record.Status = answer.status
@@ -1161,10 +1179,20 @@ func (p *recordingProxy) tokensFrom(index int) ([]string, int) {
 	return digests, len(p.records)
 }
 
-// since is every request recorded after the first mark, once each of them has landed. A caller
-// reads it after the writes it made returned, so each request of those writes has reached the
-// proxy and taken its place; only its answer can still be going out, and that ends.
-func (p *recordingProxy) since(mark int) []proxyRecord {
+// since is every request recorded after the first mark, once each of them has landed
+// (landedSince), waited for within testwait's span on t's goroutine. A caller reads it after the
+// writes it made returned, so each request of those writes has reached the proxy and taken its
+// place; only its answer can still be going out, and that ends.
+func (p *recordingProxy) since(t *testing.T, mark int) []proxyRecord {
+	t.Helper()
+	var records []proxyRecord
+	testwait.Returns(t, fmt.Sprintf("every request the proxy recorded from %d on to land", mark), func() { records = p.landedSince(mark) })
+	return records
+}
+
+// landedSince is every request recorded after the first mark, once each of them has landed, with
+// no bound of its own.
+func (p *recordingProxy) landedSince(mark int) []proxyRecord {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for p.inFlightFrom(mark) {
@@ -1743,7 +1771,7 @@ func TestEveryClientRenewsAndStopsOnARefusal(t *testing.T) {
 	}
 	command := r.command(role, env, "comment", "--issue", r.pIssue, "--body", "A comment of the dispatch command's own process, after the refusal.")
 	refused = append(refused, rigWrite{write: "dispatch comment, a process of its own", client: "the dispatch command", at: time.Since(start), ok: command.code == 0, outcome: command.outcome()})
-	after := r.proxy.since(mark)
+	after := r.proxy.since(t, mark)
 
 	report := r.report("K3: every client renews its token, and a refused renewal stops its writes")
 	var offsets []string
@@ -3018,9 +3046,10 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 
 	mark := r.proxy.count()
 	start := time.Now()
-	run := r.commandIntrospecting(mark, role, env, "proxy", "--socket", testtmp.Socket(t, "d.sock"), "--", python, client)
+	// The client reads for proxyReads, longer than the default span.
+	run := r.commandIntrospecting(mark, testwait.Span(proxyReads+testwait.DefaultSpan), role, env, "proxy", "--socket", testtmp.Socket(t, "d.sock"), "--", python, client)
 	wall := time.Since(start)
-	after := r.proxy.since(mark)
+	after := r.proxy.since(t, mark)
 
 	var got proxyClientRun
 	if written, err := os.ReadFile(filepath.Join(clientDir, "output.json")); err != nil {
@@ -3099,7 +3128,7 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 	marker := filepath.Join(r.dir, "proxy-control-ran")
 	controlMark := r.proxy.count()
 	control := r.command(role, r.environment(role, shared), "proxy", "--socket", testtmp.Socket(t, "d.sock"), "--", "touch", marker)
-	controlRecords := r.proxy.since(controlMark)
+	controlRecords := r.proxy.since(t, controlMark)
 	_, markerErr := os.Stat(marker)
 	controlRan := !errors.Is(markerErr, os.ErrNotExist)
 
@@ -3237,10 +3266,10 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 // The rig's proxy lands the record of a request whose answer breaks off part way through its body.
 // httputil.ReverseProxy, running under an HTTP server, aborts the handler with
 // http.ErrAbortHandler when it cannot copy the whole body, so a record landed only after
-// forward.ServeHTTP returns never lands, its request stays in flight, and since() waits for it
-// until the test's own -timeout. Dispatch whose connection drops mid-answer, or a client that
-// gives up while the answer is still going out, is that case. A table must name such a request
-// with what the proxy saw of it, and since() must return once the client's call has.
+// forward.ServeHTTP returns never lands, its request stays in flight, and landedSince waits for
+// it for good (since, to the end of its span). Dispatch whose connection drops mid-answer, or a
+// client that gives up while the answer is still going out, is that case. A table must name such
+// a request with what the proxy saw of it, and landedSince must return once the client's call has.
 func TestTheRigsProxyLandsARecordWhoseAnswerBreaksOff(t *testing.T) {
 	t.Parallel()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -3263,13 +3292,13 @@ func TestTheRigsProxyLandsARecordWhoseAnswerBreaksOff(t *testing.T) {
 		_ = answer.Body.Close()
 	}
 	read := make(chan []proxyRecord, 1)
-	go func() { read <- proxy.since(mark) }()
+	go func() { read <- proxy.landedSince(mark) }()
 	select {
 	case records := <-read:
 		if len(records) != 1 || records[0].Route != "/api/v1/whoami" {
-			t.Fatalf("since(%d) = %+v, want the one request to /api/v1/whoami", mark, records)
+			t.Fatalf("landedSince(%d) = %+v, want the one request to /api/v1/whoami", mark, records)
 		}
 	case <-time.After(10 * time.Second):
-		t.Fatalf("since(%d) still waits 10 s after the client's call returned: the record of a request whose answer broke off never lands, so every since() from that mark on waits until the test times out", mark)
+		t.Fatalf("landedSince(%d) still waits 10 s after the client's call returned: the record of a request whose answer broke off never lands, so every since() from that mark on waits out its span", mark)
 	}
 }
