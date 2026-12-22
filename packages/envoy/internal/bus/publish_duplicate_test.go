@@ -67,7 +67,7 @@ func TestPublishReportingDuplicateReportsTheStreamsVerdict(t *testing.T) {
 	}
 
 	// A caller-chosen key can name distinct events, so their own event ids name the stored
-	// envelopes (envelopeMsgID). Different event ids under one key are not duplicates; a second
+	// envelopes (StoredMsgID). Different event ids under one key are not duplicates; a second
 	// send of the same envelope is.
 	agent := envelope("fourth")
 	agent.Source = "agent"

@@ -110,7 +110,7 @@ The broker reads each typed secret’s value once for each new version or type, 
 
 - `cmd/listener` — per-machine listener service, which serves the webhook routes
 
-- `rolegeneration` — a role's holder generation in one Cloud Storage object, raised by `envoy-infra roles generation` (`infra/`); it sits outside `internal/` so that the `infra/` CLI and the role service can import one implementation, and its fake of Cloud Storage is `rolegeneration/rolegenerationtest`
+- `rolegeneration` — a role's holder generation in one Cloud Storage object, raised by `envoy-infra roles generation` (`infra/`); its fake of Cloud Storage is `rolegeneration/rolegenerationtest`
 
 - `docker/Dockerfile` — the Envoy image, including `event-jobs`; `docker/merge-window.Dockerfile` — the merge window's conflict worker, `envoy-merge-window`
 
@@ -190,8 +190,12 @@ vet `infra/` too (`infra/README.md`, "Changing the module").
 
 The Postgres-backed tests read `DISPATCH_TEST_DATABASE_URL` (Dispatch) and
 `BROKER_TEST_DATABASE_URL` (the secrets broker). Without them most of those tests skip, and
-`go test` still prints `ok`. `scripts/dev-postgres.sh` starts a pgvector Postgres and
-prints its URL, and `scripts/database-skips.sh` (`scripts/README.md`) reads one package's
+`go test` still prints `ok`. `scripts/dev-postgres.sh` starts a pgvector Postgres that allows
+10 prepared transactions (`-c max_prepared_transactions=10`), which the event horizon's tests
+need, and prints its URL; it refuses to reuse a `dispatch-pg` whose server allows fewer, with
+the commands that move its databases to a new container
+(`docs/site/src/content/docs/dispatch/server/local-postgres.md` at the repository root).
+`scripts/database-skips.sh` (`scripts/README.md`) reads one package's
 `go test -json` report and fails on any skip its table does not expect.
 
 Build tags hold the slow and live suites, which `go test ./...` does not build: among them

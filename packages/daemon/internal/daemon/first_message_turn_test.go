@@ -42,8 +42,7 @@ func TestAFirstMessageStartWaitsUntilItsMessageStartsATurn(t *testing.T) {
 	row := firstMessageRow(t, rig, token, time.Now())
 	row.ID = 903
 	row.CreatedAt = time.Now().UTC()
-	var waiting routineWaiting
-	if err := rig.runner.execute(context.Background(), row); !errors.As(err, &waiting) || !errors.Is(err, wait.ErrWaiting) {
+	if err := rig.runner.execute(context.Background(), row); !wait.OnlyRoutine(err) || !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("start before the message's turn = %v, want a routine wait (wait.ErrWaiting)", err)
 	}
 	machine, found := rig.runner.supervisor.Machine(token)

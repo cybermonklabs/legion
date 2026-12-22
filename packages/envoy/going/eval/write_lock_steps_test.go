@@ -56,7 +56,7 @@ const (
 // hold its fence row, its nodes, its rows or its tuples before the write makes them, and each step
 // is held as the table it writes: share mode, which conflicts with an insert's lock and with no
 // read. It is a document of the issue, as writeArtifacts writes one; a spec's version adds the
-// issue's task progress after every step here (docs.RecordTaskProgressMarkdown), which takes the
+// issue's task progress after every step here (docs.RecordTaskProgress), which takes the
 // issue's row and so is no step of the store.
 func TestTheSeedsStoreWritesTakeTheStoreLockOrder(t *testing.T) {
 	ctx := context.Background()
