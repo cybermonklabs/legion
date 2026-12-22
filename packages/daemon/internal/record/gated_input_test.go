@@ -8,7 +8,7 @@ import (
 // A task that attests an input that merges by itself reads it at the head its last step passed,
 // also while the input waits at its merge's gate, which waits for that attestation; a task that
 // needs the input and does not attest it waits for the merge. A merges by itself (implementer,
-// reviewer, acceptance); T, a tester alone, needs A and so attests it; B, an implementer, needs A.
+// reviewer, acceptance); T, a tester alone, needs A and names it in attests; B, an implementer, only needs A.
 // While A's last step is open neither joins it. With A's last step passed at its merge's gate, and
 // with A passed and not merged, T's join and its tester's completion read A at a1, and B's join
 // does not. Once A's merge was taken, which leaves A done, both read A at a1.
@@ -37,6 +37,7 @@ func TestAnAttesterJoinsAnInputThatWaitsAtItsMergesGate(t *testing.T) {
 				baseTask{"b", []string{"a"}, "legion/LEGION-208.b", []string{"implementer"}},
 				baseTask{"t", []string{"a"}, "legion/LEGION-208.t", []string{"tester"}})
 			p.TaskAttestations = true
+			p.Tasks[2].Attests = []string{"a"}
 			a := &p.Tasks[0]
 			a.Merges, a.State, a.StepWait, a.PassedHead = true, tc.state, tc.wait, "a1"
 			a.Place = TaskPlace{Kind: PlaceStep, Position: 3}
