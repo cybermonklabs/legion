@@ -25,75 +25,32 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// waitAcceptOutboxSweep is how often the walk's daemon sweeps its outbox lanes
-// (overrides.outboxSweep), so a row the walk brings due runs within it.
-const waitAcceptOutboxSweep = time.Second
-
-// waitAcceptWalk is one walk of this file: the owner's rig on a test clock, its issue in merging,
-// the merger in its merge step and the implementer in the retro beside the merge, each idle once
-// it has worked the task it was given.
+// waitAcceptWalk is one walk of this file: the walk of the retro beside the merge
+// (retroWaitWalk), its issue in merging, the retro's agent idle in the retro beside the merge, and
+// the merger idle in its merge step once it has worked the task it was given.
 type waitAcceptWalk struct {
-	r      *ownerStepsRig
-	clock  *hourClock
+	*retroWaitWalk
 	merger *stepClaimant
-	retro  *stepClaimant
 }
 
-// newWaitAcceptWalk walks an issue on the plan `implementer planner` to the planner's pass, which
-// moves it into merging, starts its merger and gives the implementer the retro beside the merge as
-// a task of no phase (TestAParallelRetroWaitsOnItsOwnRun's walk). Each agent takes its task and
-// ends its turn. Every outbox row the database writes is recorded (recordOutboxWrites), and each
-// wait_due row with the moment it was written due (recordWaitTimers).
+// newWaitAcceptWalk is newRetroWaitWalk (its rig, test clock, outbox sweep, record of every outbox
+// row written, and walk to the retro's agent taking the retro beside the merge), with the retro's
+// agent's turn ended and the merger's task taken in a turn it ends.
 func newWaitAcceptWalk(t *testing.T) *waitAcceptWalk {
 	t.Helper()
-	clock := &hourClock{}
-	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{},
-		func(r *ownerStepsRig) {
-			r.clock = clock
-			r.tune = func(o *overrides) { o.outboxSweep = waitAcceptOutboxSweep }
-		})
-	recordOutboxWrites(t, r.st.Pool())
-	recordWaitTimers(t, r.st.Pool())
-	r.givePlan("implementer", "planner")
-	r.openGate(phase.Implementing)
-	implementer := r.worker(claim.RoleImplementer)
-	implementer.take()
-	r.github.open("legion/"+r.key, r.number)
-	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Planning)
-	r.awaitLaunch(r.token(claim.RolePlanner))
-	r.runStep("planner", answerPass, phase.Merging)
-	retroTaskOfTheMerge(t, "implementer", implementer.take().Message)
-	implementer.endTurn()
-	merger := r.worker(claim.RoleMerger)
+	w := newRetroWaitWalk(t)
+	w.agent.endTurn()
+	merger := w.r.worker(claim.RoleMerger)
 	if task := merger.take().Message; !strings.Contains(task, "Phase: merging.") {
 		t.Fatalf("the merger's task = %q, want its task of the merging phase", task)
 	}
 	merger.endTurn()
-	return &waitAcceptWalk{r: r, clock: clock, merger: merger, retro: implementer}
-}
-
-// recordWaitTimers makes pool's database keep, for every wait_due row a committed transaction
-// writes, its wait id and the moment it was written due, in a table of its own (wait_due_written):
-// the outbox runs a row due at once within a sweep and deletes it (record.Postgres.FinishOutbox).
-func recordWaitTimers(t *testing.T, pool *store.Pool) {
-	t.Helper()
-	for _, statement := range []string{
-		`create table wait_due_written (id text, next_at timestamptz)`,
-		`create function record_wait_due_write() returns trigger language plpgsql as $$
-			begin if new.kind = 'wait_due' then insert into wait_due_written (id, next_at) values (new.payload->>'id', new.next_at); end if; return null; end $$`,
-		`create trigger record_wait_due_write after insert on outbox for each row execute function record_wait_due_write()`,
-	} {
-		if _, err := pool.Exec(context.Background(), statement); err != nil {
-			t.Fatalf("record the wait timers written: %v", err)
-		}
-	}
+	return &waitAcceptWalk{retroWaitWalk: w, merger: merger}
 }
 
 // declares is c's declaration of a wait on waitingOn until wakeAt through POST
@@ -206,7 +163,8 @@ func (w *waitAcceptWalk) timerWrittenDue(id string) time.Time {
 	t.Helper()
 	var timers int
 	var due *time.Time
-	if err := w.r.st.Pool().QueryRow(context.Background(), `select count(*), min(next_at) from wait_due_written where id = $1`, id).
+	if err := w.r.st.Pool().QueryRow(context.Background(), `select count(*), min(next_at) from outbox_written where issue = $1 and kind = $2 and payload->>'id' = $3`,
+		w.r.key, string(record.OutboxKindWaitDue), id).
 		Scan(&timers, &due); err != nil {
 		t.Fatalf("read the timers written of wait %s: %v", id, err)
 	}
@@ -245,23 +203,6 @@ func (w *waitAcceptWalk) runTimer(id string, at time.Time) {
 // waitTimeText is the line the task of the time of wait id opens with (workflow's waitDue).
 func waitTimeText(id string) string { return "The time of your wait " + id + " came." }
 
-// writtenTimeStarts is the payload of each start the daemon wrote for the time of wait id
-// (recordOutboxWrites), run or still queued.
-func (w *waitAcceptWalk) writtenTimeStarts(id string) []string {
-	t := w.r.t
-	t.Helper()
-	rows, err := w.r.st.Pool().Query(context.Background(), `select payload::text from outbox_written where issue = $1 and kind = $2 and payload->>'waitId' = $3 order by id`,
-		w.r.key, string(record.OutboxKindSupervise), id)
-	if err != nil {
-		t.Fatalf("read the starts written for wait %s: %v", id, err)
-	}
-	starts, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the starts written for wait %s: %v", id, err)
-	}
-	return starts
-}
-
 // sentTimeTask drains the prompts c's pane holds and answers whether one of them is the task of
 // the time of wait id.
 func sentTimeTask(c *stepClaimant, id string) bool {
@@ -287,7 +228,7 @@ func (w *waitAcceptWalk) requireStands(c *stepClaimant, id, after string) {
 	if told := w.owedWait(c); told == nil || told.ID != id {
 		t.Fatalf("after %s, %s's owed answer names the wait %+v, want %s", after, c.token, told, id)
 	}
-	if starts := w.writtenTimeStarts(id); len(starts) != 0 {
+	if starts := w.writtenStarts(id); len(starts) != 0 {
 		t.Fatalf("after %s, the daemon wrote the starts %v of the time of wait %s, want none", after, starts, id)
 	}
 	if sentTimeTask(c, id) {
@@ -299,7 +240,7 @@ func (w *waitAcceptWalk) requireStands(c *stepClaimant, id, after string) {
 // start, which reaches c's claim with the wait's next check, and brings that start due on the wall
 // clock: the workflow wrote it due on the test clock (retroWaitWalk.startComesDue). c's pane must
 // then be sent the task of that next check, and c's owed answer names no wait.
-func (w *waitAcceptWalk) timeComes(c *stepClaimant, id string) {
+func (w *waitAcceptWalk) timeCame(c *stepClaimant, id string) {
 	t := w.r.t
 	t.Helper()
 	var s storedAcceptWait
@@ -309,7 +250,7 @@ func (w *waitAcceptWalk) timeComes(c *stepClaimant, id string) {
 	}) || s.cause != "its time came" || s.by != "wait-due:"+id || s.claim != string(c.token) {
 		t.Fatalf("the wait %s at its time = %+v, want %s's wait ended by its timer, its time came", id, s, c.token)
 	}
-	starts := w.writtenTimeStarts(id)
+	starts := w.writtenStarts(id)
 	if len(starts) != 1 {
 		t.Fatalf("the starts written for the time of wait %s = %v, want one", id, starts)
 	}
@@ -384,7 +325,7 @@ func TestAWaitDueThirtySecondsAfterItsDeclarationIsTakenAndEndsAtItsTime(t *test
 	w.requireStands(w.merger, wait.ID, "its timer's run 20 seconds after the declaration")
 
 	w.runTimer(wait.ID, wait.DeclaredAt.Add(31*time.Second))
-	w.timeComes(w.merger, wait.ID)
+	w.timeCame(w.merger, wait.ID)
 }
 
 // The merger declares a wait whose wake time had passed a minute before the declaration. The route
@@ -405,7 +346,7 @@ func TestAWaitWhoseTimeHadPassedIsTakenAndIsDueAtOnce(t *testing.T) {
 	if due := w.timerWrittenDue(wait.ID); !due.Equal(wait.DeclaredAt) {
 		t.Fatalf("the timer of wait %s was written due at %s, want the declaration %s: its wake time %s had passed", wait.ID, due, wait.DeclaredAt, wakeAt)
 	}
-	w.timeComes(w.merger, wait.ID)
+	w.timeCame(w.merger, wait.ID)
 	if s := w.stored(wait.ID); !s.wakeAt.Equal(wakeAt) || s.kind != record.PlaceMerge {
 		t.Fatalf("the run of wait %s = %+v, want the merge run keeping the wake time %s the merger named", wait.ID, s, wakeAt)
 	}
@@ -422,7 +363,7 @@ func TestNewsAndTheTimeOfAWaitWhoseIDHoldsASlashEndExactlyThatWait(t *testing.T)
 	w := newWaitAcceptWalk(t)
 	seeded := w.clock.Now().UTC().Truncate(time.Second)
 	w.seed(w.merger, "news/for-a", seeded.Add(time.Hour))
-	w.seed(w.retro, "due/for-b", seeded.Add(10*time.Minute))
+	w.seed(w.agent, "due/for-b", seeded.Add(10*time.Minute))
 
 	for _, id := range []string{"news", "news/for-a/x"} {
 		if answer := w.news(w.merger, id); answer.Ended {
@@ -436,11 +377,11 @@ func TestNewsAndTheTimeOfAWaitWhoseIDHoldsASlashEndExactlyThatWait(t *testing.T)
 	if s := w.stored("news/for-a"); !s.ended || s.cause != "news reached the session" || s.by != "news:news/for-a" {
 		t.Fatalf("the merger's wait after its news = %+v, want news/for-a ended by that news", s)
 	}
-	w.requireStands(w.retro, "due/for-b", "the merger's news of news/for-a")
+	w.requireStands(w.agent, "due/for-b", "the merger's news of news/for-a")
 
 	w.runTimer("due/for-b", seeded.Add(10*time.Minute+time.Second))
-	w.timeComes(w.retro, "due/for-b")
-	if starts := w.writtenTimeStarts("news/for-a"); len(starts) != 0 {
+	w.timeCame(w.agent, "due/for-b")
+	if starts := w.writtenStarts("news/for-a"); len(starts) != 0 {
 		t.Fatalf("the daemon wrote the starts %v of the time of the merger's ended wait, want none", starts)
 	}
 }
@@ -458,29 +399,29 @@ func TestAnotherClaimsNewsAndTimeEndAndDeliverNothingOfAWaitTheirKeysCouldBeConf
 	w := newWaitAcceptWalk(t)
 	seeded := w.clock.Now().UTC().Truncate(time.Second)
 	w.seed(w.merger, "2-ci", seeded.Add(10*time.Minute))
-	w.seed(w.retro, "ci", seeded.Add(time.Hour))
+	w.seed(w.agent, "ci", seeded.Add(time.Hour))
 
 	for _, id := range []string{"2/ci", "ci"} {
 		if answer := w.news(w.merger, id); answer.Ended {
 			t.Fatalf("the merger's news of %q = %+v, want no wait ended: the merger holds no wait %q", id, answer, id)
 		}
-		w.requireStands(w.retro, "ci", "the merger's news of "+id)
+		w.requireStands(w.agent, "ci", "the merger's news of "+id)
 		w.requireStands(w.merger, "2-ci", "the merger's news of "+id)
 	}
 
 	w.runTimer("2-ci", seeded.Add(10*time.Minute+time.Second))
-	w.timeComes(w.merger, "2-ci")
-	w.requireStands(w.retro, "ci", "the time of the merger's wait")
+	w.timeCame(w.merger, "2-ci")
+	w.requireStands(w.agent, "ci", "the time of the merger's wait")
 
 	if answer := w.news(w.merger, "2-ci"); answer.Ended {
 		t.Fatalf("the merger's late news of its own 2-ci = %+v, want nothing ended: its time ended it", answer)
 	}
-	w.requireStands(w.retro, "ci", "the merger's late news of 2-ci")
+	w.requireStands(w.agent, "ci", "the merger's late news of 2-ci")
 
-	if answer := w.news(w.retro, "ci"); !answer.Ended {
+	if answer := w.news(w.agent, "ci"); !answer.Ended {
 		t.Fatalf("the retro's agent's news of its own ci = %+v, want its wait ended", answer)
 	}
-	if s := w.stored("ci"); !s.ended || s.cause != "news reached the session" || s.by != "news:ci" || s.claim != string(w.retro.token) {
+	if s := w.stored("ci"); !s.ended || s.cause != "news reached the session" || s.by != "news:ci" || s.claim != string(w.agent.token) {
 		t.Fatalf("the retro's agent's wait after its news = %+v, want ci ended by that news", s)
 	}
 }
