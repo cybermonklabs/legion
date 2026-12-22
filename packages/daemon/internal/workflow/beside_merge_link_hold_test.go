@@ -34,6 +34,9 @@ func TestALinkThatHoldsTheCloseStartsTheMergerWhenTheLastStepPassesAfterTheOwnMe
 			r := newRetroRig(t)
 			r.root(t, phase.Admitted)
 			seedStepsPlan(t, r.pool, key, 1, "implementer", "tester")
+			// The rig records #42 on the issue's own branch, so task a holds that branch as a recorded
+			// one: only an assigned branch makes a pull request a task's.
+			seedTaskBranch(t, r.pool, key, "a", claim.IssueBranch(key))
 			var named intake.PullRequestLink
 			if tc.link == "named" {
 				own := recordedPR(t, r.pool, key)
