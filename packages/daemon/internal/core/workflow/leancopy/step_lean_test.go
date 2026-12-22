@@ -6911,6 +6911,110 @@ func TestSettleDuplicateIDOutsideLeanAgreement(t *testing.T) {
 	})
 }
 
+func TestMigratedRetroKeepsItsOwedEntryThroughSettleAndDeliveryAgreeWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	s := caseReviewing(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "h2"},
+		workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2", Repo: "o/r", Number: 7,
+			MergeState: workflow.MergeStateClean}, false)
+	s.Applied = nil
+	s.Tasks[0].At = 5
+	claim := genClaim(workflow.Implementer)
+	s.Runs = append(s.Runs, caseRun("a", 5, workflow.Implementer, 2))
+	s.OpenRuns = []workflow.OpenRun{{Generation: s.Generation, Task: "a", Place: 5, Role: workflow.Implementer, Claim: claim, Entry: 2}}
+	s.Owed = []workflow.Owed{{Effect: 7, Claim: claim, Task: "a", Place: 5, Role: workflow.Implementer, Entry: 2}}
+	s.LastEffect = 8
+
+	const subject = "LEG-7/a/5/implementer/2"
+	settle := workflow.NewSettle(300)
+	t.Run("linger_still_ends_the_open_run", func(t *testing.T) {
+		lingering := s
+		lingering.Lingers = true
+		next, effects := workflow.Step(lingering, settle)
+		wantKinds(t, "settle while lingering", effects, workflow.EffectMoot, workflow.EffectEndStep)
+		if m, end := effects[0].Moot, effects[1].Step; m.Kind != workflow.ObligationStep ||
+			m.Subject != subject || m.Episode != 7 || m.By != core.RunEnd ||
+			end.Entry != 2 || end.Result != workflow.ResultStopped || len(next.Owed) != 0 || len(next.OpenRuns) != 0 {
+			t.Fatalf("linger must end the retro and moot episode 7: owed %+v, runs %+v, effects %+v", next.Owed, next.OpenRuns, effects)
+		}
+		if d, err := compareWithLean(leancopy.Copy, goWorkflow, lingering, []workflow.Event{settle}, nil); err != nil || d != nil {
+			t.Fatalf("copy comparison: difference=%v error=%v", d, err)
+		}
+	})
+
+	deliver := workflow.NewDelivered(400, 7)
+	events := []workflow.Event{settle, deliver, deliver}
+	states, effects := goAnswers(s, events)
+	if len(effects[0]) != 0 || !slices.Equal(states[0].Owed, s.Owed) || !slices.Equal(states[0].OpenRuns, s.OpenRuns) {
+		t.Fatalf("settle must keep the owed retro without a new start: owed %+v, runs %+v, effects %+v",
+			states[0].Owed, states[0].OpenRuns, effects[0])
+	}
+	wantKinds(t, "deliver the kept entry", effects[1], workflow.EffectClose)
+	wantClose := core.Close{Kind: workflow.ObligationStep, Subject: subject, Episode: 7, Outcome: core.Delivered}
+	if close := effects[1][0]; close.ID != 9 || close.Close != wantClose ||
+		len(states[1].Owed) != 0 || !slices.Equal(states[1].OpenRuns, s.OpenRuns) {
+		t.Fatalf("delivery must consume episode 7 and keep the open retro: owed %+v, runs %+v, effects %+v",
+			states[1].Owed, states[1].OpenRuns, effects[1])
+	}
+	if len(effects[2]) != 0 || !reflect.DeepEqual(states[2], states[1]) {
+		t.Fatalf("repeat delivery changed the workflow: effects %+v", effects[2])
+	}
+	if d, err := compareWithLean(leancopy.Copy, goWorkflow, s, events, nil); err != nil || d != nil {
+		t.Fatalf("copy comparison: difference=%v error=%v", d, err)
+	}
+}
+
+func TestTerminalChildWaitLeavesAnotherTasksAgentFreeAgreeWithLean(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	for _, phase := range []workflow.Phase{workflow.Retro, workflow.Merging} {
+		t.Run(string(phase), func(t *testing.T) {
+			s := agentWaitStart()
+			// The tester has passed, but the waiting reviewer has never entered its step.
+			s.Runs = s.Runs[:3]
+			s.MovedAt, s.LastEffect = 200, 4
+			s.Applied = []workflow.Applied{{Key: "tester-pass", Report: caseTestBody}}
+			s.Rows[2].Completed = 200
+			s.Tasks[0].Line[3].Agent = "shared"
+			waiter := &s.AgentWaiters[0]
+			waiter.Agent, waiter.Episode = "shared", 1
+			waiter.Start.Failed = workflow.FailedInput{}
+			waiter.Start.Report = workflow.Handoff{Word: "test", Version: 1, Role: workflow.Tester, Session: "s-tester",
+				Head: "h2", Verdict: workflow.VerdictPass, Summary: "tests pass", Body: caseTestBody}
+			implementer := genClaim(workflow.Implementer)
+			terminal := workflow.LineStep{Phase: phase, Role: workflow.Implementer, Claim: implementer, Agent: "shared"}
+			if phase == workflow.Merging {
+				terminal = workflow.LineStep{Phase: phase, Role: workflow.Merger, Claim: genClaim(workflow.Merger)}
+			}
+			s.Tasks = append(s.Tasks, workflow.Task{ID: "m", At: 2, State: workflow.TaskAwaitingChildren,
+				Line: []workflow.LineStep{
+					{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: implementer, Agent: "shared", Implements: true},
+					terminal,
+				}})
+			s.ChildrenWait = workflow.ChildrenWait{Owner: "m", Start: phase, Since: 150, Children: []string{"LEG-8"}}
+
+			events := []workflow.Event{workflow.NewAgentAvailable(300, s.Generation), workflow.NewAgentAvailable(400, s.Generation)}
+			states, effects := goAnswers(s, events)
+			wantKinds(t, "agent becomes available", effects[0], workflow.EffectClose, workflow.EffectOweTask, workflow.EffectOpen)
+			if started := effects[0][1].Owe; started.Task != "a" || started.Place != 4 || started.Role != workflow.Reviewer ||
+				started.Claim != genClaim(workflow.Reviewer) || started.Entry != 1 {
+				t.Fatalf("want only a/4/reviewer/1 to start, got %+v", effects[0])
+			}
+			next := states[0]
+			if next.Tasks[0].Wait != "" || len(next.AgentWaiters) != 0 || !reflect.DeepEqual(next.Tasks[1], s.Tasks[1]) ||
+				!reflect.DeepEqual(next.ChildrenWait, s.ChildrenWait) {
+				t.Fatalf("want the reviewer to start and m's terminal wait unchanged: tasks %+v, wait %+v", next.Tasks, next.ChildrenWait)
+			}
+			if len(effects[1]) != 0 || !reflect.DeepEqual(states[1], next) {
+				t.Fatalf("repeat agent-available changed the workflow: effects %+v", effects[1])
+			}
+			if d, err := compareWithLean(leancopy.Copy, goWorkflow, s, events, nil); err != nil || d != nil {
+				t.Fatalf("copy comparison: difference=%v error=%v", d, err)
+			}
+		})
+	}
+}
+
 func TestStepAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)

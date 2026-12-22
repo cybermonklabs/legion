@@ -137,17 +137,4 @@ def stepMovedWords (role issue now asked : String) : String :=
 def restartLingeringWords (tree role issue : String) : String :=
   s!"the tree {tree} is lingering after it left the workflow, so the operator's restart of the {role} of {issue} changed nothing"
 
-/-- Go's `retryHeldParentWords` (`intake.RetryOfHeldParent`, `RetryOfHeldParentUntilTreeRuns`): why a parent held
-before its retro is not retried, by the first hold on its acceptance, or, where none holds it, by its tree. -/
-def retryHeldParentWords (s : State) (t : Task) : String :=
-  let (hold, holds) := retroHoldOf s t
-  let before := (heldBefore t).1
-  if holds then
-    s!"{s.issue} waits before {before} while {(retroHoldTexts hold.code).1 ++ ": " ++ hold.names}. {heldParentRetroStarts} This retry changed nothing."
-  else
-    let waits :=
-      if s.lingers then s!"its tree {s.tree} lingers after its root left the workflow, and Legion starts {before} once the tree runs again"
-      else s!"its tree {s.tree} waits in the line to be opened, and Legion starts {before} once the tree runs"
-    s!"{s.issue} waits before {before}, and no issue holds it any longer: {waits}. This retry changed nothing."
-
 end Workflow

@@ -217,8 +217,7 @@ def Readmitted (s s' : State) : Prop :=
     WaitersReadAgain s s' ∧
     s' = { s with generation := s'.generation, runs := [], tasks := s'.tasks, mergerOwed := false,
                   outOfWorkflow := s'.outOfWorkflow, owner := s'.owner, lingers := s'.lingers,
-                  openChildren := s'.openChildren, beneath := s'.beneath, resting := s'.resting,
-                  treeWaits := s'.treeWaits, movedAt := s'.movedAt, told := s'.told,
+                  openChildren := s'.openChildren, beneath := s'.beneath, movedAt := s'.movedAt, told := s'.told,
                   childrenWait := s'.childrenWait, agentWaiters := s'.agentWaiters,
                   runningAgents := s'.runningAgents }
 
