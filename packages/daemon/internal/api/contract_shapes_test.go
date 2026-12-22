@@ -439,7 +439,8 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	whyWords := []WhyState{WhyClaimStopped, WhyWaiting, WhyBlocked, WhyUnlisted}
 	groupWords := []string{config.MemoryVariantMemory, config.MemoryVariantNone}
 	modeWords := []config.ExperimentMode{config.ExperimentOff, config.ExperimentOn, config.ExperimentRandom}
-	heldWords := record.HeldReasons
+	// accepted_ancestor is retired but still declared for older contracts, so a fixture carries it.
+	heldWords := append(slices.Clone(record.HeldReasons), "accepted_ancestor")
 	holdWords := []record.HoldReason{record.HoldEscalated, record.HoldTaskStopped, record.HoldForChildren, record.HoldPlanSinks}
 	roleWords := []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester,
 		claim.RoleReviewer, claim.RoleMerger}
