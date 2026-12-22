@@ -2597,6 +2597,7 @@ test("dry-run carries steps, environment and race into its Job", () => {
         spec: {
           securityContext: unknown;
           containers: {
+            image: string;
             securityContext: unknown;
             env: { name: string; value?: string }[];
             volumeMounts: { name: string; mountPath: string }[];
@@ -2615,6 +2616,9 @@ test("dry-run carries steps, environment and race into its Job", () => {
       };
     };
   };
+  expect(parsed.spec.template.spec.containers[0]?.image).toBe(
+    "ghcr.io/cybermonklabs/legion-worker@sha256:c9d5d67bc87299644ba26e40a5353bf85643e15437de120f9c2852298e01d6b9"
+  );
   expect(parsed.spec.backoffLimit).toBe(3);
   expect(parsed.spec.podFailurePolicy.rules).toEqual([
     { action: "Count", onPodConditions: [{ type: "DisruptionTarget" }] },
