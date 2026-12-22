@@ -42,15 +42,20 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	// A pull request that can change no more holds no completion: one closed without merging, or
 	// merged at another head, ends the hold as the refusal the completion would have had then. Where
 	// the task's work is on main, the hold ends by applying the task's step as work on main, so no
-	// task on main is sent back.
+	// task on main is sent back; where pr merged to main, its merge is the witness that keeps the
+	// task there.
 	case pr.State == PullRequestClosed || pr.State == PullRequestMerged && row.Commit != pr.Head:
 		if !s.Lingers {
 			entry, _ := entryRun(s.Runs, t.ID, t.At, step.Role)
 			ended, worked := endingOf(s, t, stands, row, entry)
 			if onMain(t) || mergedToMain(pr) {
 				word, _ := handoffOf(stands)
+				var merge PullRequestKey
+				if mergedToMain(pr) {
+					merge = PullRequestKey{Repo: pr.Repo, Number: pr.Number}
+				}
 				st.applyOnMain(at, ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
-					Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked, mainHead(t, pr))
+					Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked, mainHead(t, pr), merge)
 			} else {
 				st.endHold(ti, settledPullRequestWords(t.ID, row.Commit, pr), worked)
 			}
@@ -107,13 +112,20 @@ func mainHead(t Task, pr PullRequest) string {
 // applyOnMain ends the hold of a task whose work is on main by applying the task's step as work on
 // main (R7: no more work is asked of a merged task). The task at ti moves on as a report's move does,
 // and its passed head is the head on main. The completion's commit stays in the step
-// row and run end so the close's loader can read it as an unmerged head.
-func (st *stepping) applyOnMain(at core.Time, ti int, carried Handoff, ended Notice, worked StepRecord, head string) {
+// row and run end so the close's loader can read it as an unmerged head. Where the hold ends on the
+// merge of the task's own pull request to main (merge, named), the task keeps that merge as its
+// witness (TakenMerge) unless it holds one already: the head on main is one the loader computed no
+// ancestry at (PassedHeadOnMain falls there) and its branch can rank another pull request, so the
+// witness is the on-main fact that keeps the task from going back.
+func (st *stepping) applyOnMain(at core.Time, ti int, carried Handoff, ended Notice, worked StepRecord, head string, merge PullRequestKey) {
 	st.s.MovedAt = at
 	st.moveOn(ti, carried, ended, worked)
 	t := st.s.Tasks[ti]
 	t.PassedHeadOnMain = t.PassedHeadOnMain && head == t.PassedHead
 	t.PassedHead = head
+	if !takenOwnMerge(t) && merge.Repo != "" && merge.Number > 0 {
+		t.TakenMerge = merge
+	}
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 }
 
