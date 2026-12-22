@@ -216,6 +216,16 @@ structure LineStep where
   key : String := ""
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.TaskRef` (`types.go:130`): the selected task occurrence in another issue. -/
+structure TaskRef where
+  issue : String
+  block : String
+  task : String
+  deriving DecidableEq, Repr, Inhabited, BEq
+
+/-- `workflow.TaskRef.Key` (`types.go:138`): the input key, not the occurrence's identity. -/
+def TaskRef.key (r : TaskRef) : String := r.issue ++ "/" ++ r.task
+
 structure Task where
   id : String
   line : List LineStep
@@ -273,6 +283,17 @@ structure Task where
   waitingForNeeds : Bool := false
   recordLeft : Bool := false
   firstStepAvailability : String := ""
+  /-- `workflow.Task.Qualified` (`types.go:271`), in the order the task names them. -/
+  qualified : List TaskRef := []
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `workflow.QualifiedTask` (`types.go:146`): the needed task as its own issue reads it. -/
+structure QualifiedTask where
+  ref : TaskRef
+  task : Task
+  attests : Bool
+  sameRepository : Bool
+  mainRevision : String
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
@@ -500,6 +521,8 @@ structure State where
   /-- Go's `LostWorkers`: the points the core keeps of the lost workers of the issue's generation (`workerLostJudge`),
   in the order the core kept them. -/
   lostWorkers : List LostWorker := []
+  /-- `workflow.State.Qualified` (`types.go:124`), read in the same transaction as this issue. -/
+  qualified : List QualifiedTask := []
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.EventKind`. The restart (`EventRestart`, `NewRestart`) is gone: the core has no case for it, and the

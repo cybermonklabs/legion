@@ -166,7 +166,8 @@ that did not merge (`carriedUnmerged`). -/
 def joinIds (tasks : List Task) (t : Task) : List String :=
   (t.needs ++ implementationInputs tasks t).filter fun id => !carriedUnmerged (taskOf tasks id).1
 
-def joinInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
+/-- The local-input loop of `workflow.joinInputs` (`attest.go:395-407`). -/
+def joinLocalInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
   let mut inputs : List Input := []
   for id in joinIds tasks t do
     let (need, ok) := taskOf tasks id
@@ -176,6 +177,64 @@ def joinInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
     if t.needs.contains id && need.joinedHead != "" && need.joinedHead != need.passedHead then
       inputs := putInput inputs { key := "work:" ++ id, head := need.joinedHead }
   return (inputs, true)
+
+/-- `workflow.Merges` (`attest.go:905`). -/
+def merges (t : Task) : Bool :=
+  t.line.any fun step => step.phase == Merging
+
+/-- `workflow.qualifiedOf` (`ready.go:182`): match the full occurrence, including its block. -/
+def qualifiedOf (s : State) (ref : TaskRef) : Option QualifiedTask :=
+  s.qualified.find? fun need => need.ref == ref
+
+/-- One branch of `workflow.qualifiedInputs` (`attest.go:414`): `none` is not ready;
+`some none` is ready but a different repository contributes no input. -/
+def qualifiedInput (s : State) (ref : TaskRef) : Option (Option Input) := do
+  let need ← qualifiedOf s ref
+  if !need.sameRepository then return none
+  let merging := merges need.task
+  if !merging && !stepsPassed need.task then none
+  else
+    let head := if merging then need.mainRevision else need.task.passedHead
+    if head == "" then none else some (some { key := ref.key, head })
+
+def qualifiedInputs (s : State) (refs : List TaskRef) (inputs : List Input) : List Input × Bool :=
+  match refs with
+  | [] => (inputs, true)
+  | ref :: rest =>
+    match qualifiedInput s ref with
+    | none => ([], false)
+    | some none => qualifiedInputs s rest inputs
+    | some (some input) => qualifiedInputs s rest (putInput inputs input)
+
+/-- `workflow.joinInputs` (`attest.go:395`): local heads first, then the qualified heads. -/
+def joinInputs (s : State) (t : Task) : List Input × Bool :=
+  let (inputs, ready) := joinLocalInputs s.tasks t
+  if ready then qualifiedInputs s t.qualified inputs else ([], false)
+
+theorem qualifiedInputs_ready (s : State) (refs : List TaskRef) (inputs : List Input) :
+    (qualifiedInputs s refs inputs).2 = true ↔ ∀ ref ∈ refs, (qualifiedInput s ref).isSome = true := by
+  induction refs generalizing inputs with
+  | nil => simp [qualifiedInputs]
+  | cons ref rest ih =>
+    cases h : qualifiedInput s ref with
+    | none => simp [qualifiedInputs, h]
+    | some input => cases input <;> simp [qualifiedInputs, h, ih]
+
+theorem joinInputs_ready_iff (s : State) (t : Task) :
+    (joinInputs s t).2 = true ↔ (joinLocalInputs s.tasks t).2 = true ∧
+      ∀ ref ∈ t.qualified, (qualifiedInput s ref).isSome = true := by
+  unfold joinInputs
+  cases h : joinLocalInputs s.tasks t with
+  | mk inputs ready =>
+    cases ready <;> simp [qualifiedInputs_ready]
+
+theorem joinInputs_of_local_ready (s : State) (t : Task) (h : (joinLocalInputs s.tasks t).2 = true) :
+    joinInputs s t = qualifiedInputs s t.qualified (joinLocalInputs s.tasks t).1 := by
+  unfold joinInputs
+  cases j : joinLocalInputs s.tasks t with
+  | mk inputs ready =>
+    simp only [j] at h
+    simp [h]
 
 /-- Go's `completionInputs`: the inputs a completion of `t`'s step at `place` reads. A task that implements reads its
 joined inputs but the keys of what was read of them: an attestation head (`attestation:`), the head its own read covered
@@ -190,7 +249,7 @@ def completionInputs (s : State) (t : Task) (place : Int64) : List Input × Bool
           !("read:".toList.isPrefixOf «in».key.toList) then
         inputs := inputs ++ [«in»]
   else
-    let (joined, ready) := joinInputs s.tasks t
+    let (joined, ready) := joinInputs s t
     inputs := joined
     if !ready then
       return ([], false)
@@ -704,11 +763,20 @@ main (`standsOnMain`). -/
 def inputDone (need : Task) : Bool :=
   isDone need || standsOnMain need
 
-def inputsDone (tasks : List Task) (t : Task) : Bool :=
+def localInputsDone (tasks : List Task) (t : Task) : Bool :=
   t.needs.all fun id => (taskOf tasks id).2 && inputDone (taskOf tasks id).1
 
-def joinedCurrent (tasks : List Task) (t : Task) : Bool := Id.run do
-  let (inputs, ready) := joinInputs tasks t
+/-- `workflow.inputsDone` (`attest.go:1427`). A qualified pass can let a task start without
+letting it finish. -/
+def inputsDone (s : State) (t : Task) : Bool :=
+  localInputsDone s.tasks t && t.qualified.all fun ref =>
+    match qualifiedOf s ref with
+    | none => false
+    | some need => inputDone need.task
+
+/-- `workflow.joinedCurrent` (`attest.go:1442`). -/
+def joinedCurrent (s : State) (t : Task) : Bool := Id.run do
+  let (inputs, ready) := joinInputs s t
   if !ready then
     return false
   for «in» in inputs do
@@ -816,7 +884,7 @@ def neededAttestationHeads (s : State) (t : Task) : List Input := Id.run do
 ancestry read of `t`'s own head compares with it, the inputs its join takes now and the heads at which its inputs were
 attested (`neededAttestationHeads`), in key order; not ready while an input is running. -/
 def readInputs (s : State) (t : Task) : List Input × Bool := Id.run do
-  let (inputs, ready) := joinInputs s.tasks t
+  let (inputs, ready) := joinInputs s t
   if !ready then
     return ([], false)
   let mut inputs := inputs
@@ -853,8 +921,8 @@ change, so no read of it says otherwise: the settle returns `t` to its last impl
 `Step.lean`), unless it stands as on main (LEGION's decision of 2026-12-16 22:36Z, INFRA-3570; main's
 `workflow/attestation.go:216-229` at 22fa0ba1). -/
 def readLacksInput (s : State) (t : Task) : Bool :=
-  implements t && inputsDone s.tasks t && readStands s t &&
-    (!joinedCurrent s.tasks t || !containsAttestationHeads s t)
+  implements t && inputsDone s t && readStands s t &&
+    (!joinedCurrent s t || !containsAttestationHeads s t)
 
 /-- Go's `unreadable`, main's (`workflow/attestation.go:1037-1054` at 22fa0ba1): the read of `t`'s head is due but can
 never be asked: its needs are done and its join is ready (`readInputs`), no read of its own current head stands for
@@ -867,7 +935,7 @@ through the ordinary start (LEGION's decisions of 2026-12-17 06:33Z and 08:05Z),
 implements nothing, passed or waiting at the gate (`rejoinAttester`, 08:05Z; main's `:800-804`), unless it stands as on
 main (`returnLacking`, `Step.lean`). INFRA-3570. -/
 def unreadable (s : State) (t : Task) : Bool :=
-  inputsDone s.tasks t && (readInputs s t).2 && !readStands s t && !(latestRunAt s.runs t.id t.«at»).2
+  inputsDone s t && (readInputs s t).2 && !readStands s t && !(latestRunAt s.runs t.id t.«at»).2
 
 /-- Go's `queueAttestationRead`, main's (`workflow/attestation.go:1003-1027` at 22fa0ba1): the ancestry read of `t`'s
 head, asked where its needs are done and no read of its own current head stands for the inputs it needs now
@@ -875,7 +943,7 @@ head, asked where its needs are done and no read of its own current head stands 
 found every one or lacks one (`readLacksInput`). The read names the entry of `t`'s run at its place; where the current
 generation holds none, no read is asked (`unreadable`). -/
 def queueAttestationRead (st : Stepping) (s : State) (t : Task) : Stepping :=
-  if !inputsDone s.tasks t || readStands s t then st
+  if !inputsDone s t || readStands s t then st
   else
     let (run, ok) := latestRunAt s.runs t.id t.«at»
     if !ok then st
@@ -916,7 +984,7 @@ def finishPass (st : Stepping) : Stepping := Id.run do
       i := i + 1
       continue
     st := queueAttestationRead st round t
-    if !inputsDone round.tasks t || !joinedCurrent round.tasks t || !taskAttested round t.id ||
+    if !inputsDone round t || !joinedCurrent round t || !taskAttested round t.id ||
         !attesterCovered round t || !containsAttestationHeads round t || !passedHeadCurrent round t then
       i := i + 1
       continue
@@ -934,9 +1002,6 @@ def finishRounds : Nat → Stepping → Stepping
 
 def finishAttested (st : Stepping) : Stepping :=
   finishRounds (st.s.tasks.length + 1) st
-
-def merges (t : Task) : Bool :=
-  t.line.any fun step => step.phase == Merging
 
 def doneState (s : State) (t : Task) : TaskState :=
   if s.attests && !merges t then TaskPassed else TaskDone
@@ -958,7 +1023,7 @@ def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   for u in st.s.tasks do
     if u.id != t.id && !inputDone u then
       return (false, st)
-  return ((onMain t || (passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
+  return ((onMain t || (passedHeadCurrent st.s t && inputsDone st.s t && joinedCurrent st.s t &&
     taskAttested st.s t.id && attesterCovered st.s t && containsAttestationHeads st.s t)), st)
 
 /-- Go's `waitAttestation`: the task waits for its attestation. It withdraws the starts still owed at its place and

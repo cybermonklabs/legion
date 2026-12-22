@@ -688,7 +688,7 @@ def settlePass (st : Stepping) : Stepping := Id.run do
   let settled := st.s
   for t in settled.tasks do
     let (ti, _) := taskIndex st.s.tasks t.id
-    let (_, ready) := joinInputs settled.tasks t
+    let (_, ready) := joinInputs settled t
     -- A stale join rejoins an attester whose own work is on main too, as main's engine does
     -- (`workflow/attestation.go:672-677` at 3161ca6b; LEGION 2026-12-18 20:16Z): the rejoin runs its attesting step
     -- again and sends none of its merged work back, since it implements nothing (`MergedNeverBack.lean`). A first
@@ -696,7 +696,7 @@ def settlePass (st : Stepping) : Stepping := Id.run do
     -- (`«at» = 0`) waits for the engine's start (`workflow.startReady`), and this clause leaves it.
     if !implements t && ready &&
         (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-        !joinedCurrent settled.tasks t && t.«at» != 0 then
+        !joinedCurrent settled t && t.«at» != 0 then
       st := rejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»
@@ -722,7 +722,7 @@ def settlePass (st : Stepping) : Stepping := Id.run do
     -- A row that holds only the completion a rejoin kept holds no report on this join: the task is joined again,
     -- whatever a person decided, unless its reviewer's own approval decides it (`unreported`; LEGION's ruling (A),
     -- 2026-12-19 12:50:38Z, (2a)'s recovery widened).
-    if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
+    if !implements t && (rejected || unreported row || !joinedCurrent settled t) then
       st := rejoinAttester st ti
       continue
     -- A merged task's wait is not held for its review either: it moves on, and its gate opens on its own merge. A

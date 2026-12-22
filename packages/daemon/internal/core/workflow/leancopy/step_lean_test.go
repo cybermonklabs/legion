@@ -6772,6 +6772,74 @@ func TestStepAgreesWithLean_Ready(t *testing.T) {
 	}
 }
 
+func TestStepAgreesWithLean_QualifiedNeeds(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	ref := workflow.TaskRef{Issue: "LEG-8", Block: "b1@1", Task: "build"}
+	line := []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true}}
+	start := workflow.State{Issue: "LEG-7", Generation: 3, Tasks: []workflow.Task{
+		{ID: "build", State: workflow.TaskDone, Line: line},
+		{ID: "d", State: workflow.TaskRunning, WaitingForNeeds: true, Line: line, Qualified: []workflow.TaskRef{ref}},
+	}}
+	done := workflow.QualifiedTask{Ref: ref, Task: workflow.Task{ID: "build", State: workflow.TaskDone, Line: line}}
+	wrongBlock := done
+	wrongBlock.Ref.Block = "b1@2"
+	left := done
+	left.Task.RecordLeft = true
+	passed := done
+	passed.Task.State, passed.Attests = workflow.TaskPassed, true
+	stacked := done
+	stacked.Task.Line = append(slices.Clone(line), workflow.LineStep{Phase: workflow.Merging})
+	stacked.Task.PullState, stacked.Task.PullMergedIntoIssueBase = workflow.PullRequestMerged, true
+	onMain := stacked
+	onMain.Task.PullMergedIntoIssueBase = false
+	selection := workflow.NewReady(100, workflow.Ready{Generation: 3, Source: workflow.ReadyQualified})
+	for _, tc := range []struct {
+		name     string
+		needs    []workflow.QualifiedTask
+		ownState string
+		want     bool
+	}{
+		{name: "missing despite local namesake"},
+		{name: "recreated", needs: []workflow.QualifiedTask{wrongBlock}},
+		{name: "left the plan", needs: []workflow.QualifiedTask{left}},
+		{name: "passed on attesting plan", needs: []workflow.QualifiedTask{passed}, want: true},
+		{name: "merged into issue branch", needs: []workflow.QualifiedTask{stacked}},
+		{name: "merged to main", needs: []workflow.QualifiedTask{onMain}, want: true},
+		{name: "done issue holds selection", needs: []workflow.QualifiedTask{done}, ownState: "done"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := start
+			s.Qualified, s.OwnState = tc.needs, tc.ownState
+			_, effects := workflow.Step(s, selection)
+			if tc.want {
+				if len(effects) != 1 || effects[0].Kind != workflow.EffectStartReady ||
+					effects[0].Ready.Act != workflow.ReadyPrepare || effects[0].Ready.Task != "d" {
+					t.Fatalf("want exactly prepare:d, got %+v", effects)
+				}
+			} else if len(effects) != 0 {
+				t.Fatalf("want no start, got %+v", effects)
+			}
+			d, err := compareWithLean(leancopy.Copy, goWorkflow, s, []workflow.Event{selection}, nil)
+			if err != nil || d != nil {
+				t.Fatalf("qualified ready comparison: %v, %v", d, err)
+			}
+		})
+	}
+	ignoreQualified := func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+		original := s.Tasks
+		s.Tasks = slices.Clone(original)
+		s.Tasks[1].Qualified = nil
+		next, effects := workflow.Step(s, e)
+		next.Tasks = original
+		return next, effects
+	}
+	d, err := compareWithLean(leancopy.Copy, ignoreQualified, start, []workflow.Event{selection}, nil)
+	if err != nil || d == nil || d.event != 0 || d.field != "State.LastEffect" {
+		t.Fatalf("ignoring the missing qualified need must start d at event 0: %v, %v", d, err)
+	}
+}
+
 func TestStepAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)

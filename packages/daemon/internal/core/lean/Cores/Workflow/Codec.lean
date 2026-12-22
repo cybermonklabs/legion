@@ -223,6 +223,15 @@ instance : Wire LineStep where
     pure (⟨phase, role, claim, implements, attests, type, owner, agent, claimAgent, key⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
+instance : Wire TaskRef where
+  put x rest := Wire.put x.issue <| Wire.put x.block <| Wire.put x.task rest
+  get bs := do
+    let (issue, bs) ← Wire.get (α := String) bs
+    let (block, bs) ← Wire.get (α := String) bs
+    let (task, bs) ← Wire.get (α := String) bs
+    pure (⟨issue, block, task⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
 instance : Wire Task where
   put x rest := Wire.put x.id <| Wire.put x.line <| Wire.put x.at <| Wire.put x.state <|
     Wire.put x.pass <| Wire.put x.ownersRetro <| Wire.put x.retroHeldTold <|
@@ -232,7 +241,7 @@ instance : Wire Task where
     Wire.put x.retroHeldMovedBack <| Wire.put x.passedHeadOnMain <| Wire.put x.readCompared <|
     Wire.put x.readComparedKnown <| Wire.put x.pullRepo <| Wire.put x.pullNumber <|
     Wire.put x.endedUnmerged <| Wire.put x.waitingForNeeds <| Wire.put x.recordLeft <|
-    Wire.put x.firstStepAvailability rest
+    Wire.put x.firstStepAvailability <| Wire.put x.qualified rest
   get bs := do
     let (id, bs) ← Wire.get (α := String) bs
     let (line, bs) ← Wire.get (α := List LineStep) bs
@@ -263,10 +272,23 @@ instance : Wire Task where
     let (waitingForNeeds, bs) ← Wire.get (α := Bool) bs
     let (recordLeft, bs) ← Wire.get (α := Bool) bs
     let (firstStepAvailability, bs) ← Wire.get (α := String) bs
+    let (qualified, bs) ← Wire.get (α := List TaskRef) bs
     pure (⟨id, line, at_, state, pass, ownersRetro, retroHeldTold, needs, passedHead,
       joinedHead, joinedInputs, joinAttempt, wait, joinBlocked, joinUnqueued, pullState, pullHead, pullMergeForward,
       pullMergedIntoIssueBase, retroHeldMovedBack, passedHeadOnMain, endedUnmerged, readCompared,
-      readComparedKnown, pullRepo, pullNumber, waitingForNeeds, recordLeft, firstStepAvailability⟩, bs)
+      readComparedKnown, pullRepo, pullNumber, waitingForNeeds, recordLeft, firstStepAvailability, qualified⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Wire QualifiedTask where
+  put x rest := Wire.put x.ref <| Wire.put x.task <| Wire.put x.attests <|
+    Wire.put x.sameRepository <| Wire.put x.mainRevision rest
+  get bs := do
+    let (ref, bs) ← Wire.get (α := TaskRef) bs
+    let (task, bs) ← Wire.get (α := Task) bs
+    let (attests, bs) ← Wire.get (α := Bool) bs
+    let (sameRepository, bs) ← Wire.get (α := Bool) bs
+    let (mainRevision, bs) ← Wire.get (α := String) bs
+    pure (⟨ref, task, attests, sameRepository, mainRevision⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Run where
@@ -504,7 +526,7 @@ instance : Wire State where
     Wire.put x.agentWaiters <| Wire.put x.runningAgentsKnown <| Wire.put x.runningAgents <|
     Wire.put x.openRuns <| Wire.put x.treeWaits <| Wire.put x.mergeCannotLand <| Wire.put x.mergerOwed <|
     Wire.put x.awaitingPerson <|
-    Wire.put x.ownState <| Wire.put x.openStep <| Wire.put x.lostWorkers rest
+    Wire.put x.ownState <| Wire.put x.openStep <| Wire.put x.lostWorkers <| Wire.put x.qualified rest
   get bs := do
     let (issue, bs) ← Wire.get (α := String) bs
     let (tree, bs) ← Wire.get (α := String) bs
@@ -547,11 +569,12 @@ instance : Wire State where
     let (ownState, bs) ← Wire.get (α := String) bs
     let (openStep, bs) ← Wire.get (α := StepEntry) bs
     let (lostWorkers, bs) ← Wire.get (α := List LostWorker) bs
+    let (qualified, bs) ← Wire.get (α := List QualifiedTask) bs
     pure (⟨issue, tree, generation, owner, lingers, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles,
       outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, explicitPlan, openChildren, beneath, resting,
       linked, closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,
-      mergeCannotLand, mergerOwed, awaitingPerson, ownState, openStep, lostWorkers⟩, bs)
+      mergeCannotLand, mergerOwed, awaitingPerson, ownState, openStep, lostWorkers, qualified⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire AttestationRead where
@@ -1080,6 +1103,9 @@ instance : Mark LineStep where
     Mark.mark (p + 4) x.implements, Mark.mark (p + 5) x.attests, Mark.mark (p + 6) x.type,
     Mark.mark (p + 7) x.owner, Mark.mark (p + 8) x.agent, Mark.mark (p + 9) x.claimAgent, Mark.mark (p + 10) x.key⟩
 
+instance : Mark TaskRef where
+  mark p x := ⟨Mark.mark (p + 1) x.issue, Mark.mark (p + 2) x.block, Mark.mark (p + 3) x.task⟩
+
 instance : Mark Task where
   mark p x := ⟨Mark.mark (p + 1) x.id, Mark.mark (p + 2) x.line, Mark.mark (p + 3) x.at,
     Mark.mark (p + 4) x.state, Mark.mark (p + 5) x.pass,
@@ -1091,7 +1117,11 @@ instance : Mark Task where
     Mark.mark (p + 20) x.retroHeldMovedBack, Mark.mark (p + 21) x.passedHeadOnMain,
     Mark.mark (p + 26) x.endedUnmerged, Mark.mark (p + 22) x.readCompared, Mark.mark (p + 23) x.readComparedKnown,
     Mark.mark (p + 24) x.pullRepo, Mark.mark (p + 25) x.pullNumber, Mark.mark (p + 27) x.waitingForNeeds,
-    Mark.mark (p + 28) x.recordLeft, Mark.mark (p + 29) x.firstStepAvailability⟩
+    Mark.mark (p + 28) x.recordLeft, Mark.mark (p + 29) x.firstStepAvailability, Mark.mark (p + 30) x.qualified⟩
+
+instance : Mark QualifiedTask where
+  mark p x := ⟨Mark.mark (p + 1) x.ref, Mark.mark (p + 2) x.task, Mark.mark (p + 3) x.attests,
+    Mark.mark (p + 4) x.sameRepository, Mark.mark (p + 5) x.mainRevision⟩
 
 instance : Mark Run where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.role,
@@ -1179,7 +1209,7 @@ instance : Mark State where
     Mark.mark (p + 33) x.runningAgents, Mark.mark (p + 34) x.openRuns, Mark.mark (p + 35) x.treeWaits,
     Mark.mark (p + 36) x.mergeCannotLand, Mark.mark (p + 37) x.mergerOwed,
     Mark.mark (p + 38) x.awaitingPerson, Mark.mark (p + 39) x.ownState, Mark.mark (p + 40) x.openStep,
-    Mark.mark (p + 41) x.lostWorkers⟩
+    Mark.mark (p + 41) x.lostWorkers, Mark.mark (p + 42) x.qualified⟩
 
 instance : Mark AttestationRead where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.position, Mark.mark (p + 3) x.entry,

@@ -20,20 +20,34 @@ def needLets (s : State) (t need : Task) : Bool :=
   else if attestsInput s t need.id then isDone need || waitsAtMergeGate need || need.«at» > stepCount need
   else onMain need
 
+/-- `workflow.qualifiedLets` (`ready.go:175`): a task of another issue never attests this need. -/
+def qualifiedLets (need : QualifiedTask) : Bool :=
+  if merges need.task then onMain need.task
+  else isDone need.task || (need.attests && need.task.state == TaskPassed)
+
+/-- `workflow.qualifiedNeedsDone` (`ready.go:165`). -/
+def qualifiedNeedsDone (s : State) (t : Task) : Bool :=
+  t.qualified.all fun ref =>
+    match qualifiedOf s ref with
+    | none => false
+    | some need => !need.task.recordLeft && qualifiedLets need
+
+/-- `workflow.NeedsDone` (`ready.go:150`). -/
 def needsDone (s : State) (t : Task) : Bool :=
-  t.needs.all fun id =>
+  (t.needs.all fun id =>
     let (need, found) := taskOf s.tasks id
-    found && !need.recordLeft && needLets s t need
+    found && !need.recordLeft && needLets s t need) && qualifiedNeedsDone s t
 
 def readyTasks (s : State) : List Task :=
   (s.tasks.filter fun t => t.waitingForNeeds && needsDone s t).mergeSort fun a b => compare a.id b.id != .gt
 
 def restartWaits (s : State) (task : String) : Bool :=
   let (t, found) := taskOf s.tasks task
-  !found || !t.needs.isEmpty
+  !found || !t.needs.isEmpty || !t.qualified.isEmpty
 
 def readyHeld (s : State) (source : String) : Bool :=
-  aTaskVerifies s.tasks || (s.ownState == "done" && (source == "pass" || source == "completion"))
+  aTaskVerifies s.tasks ||
+    (s.ownState == "done" && (source == "pass" || source == "completion" || source == "qualified"))
 
 private def readyEffects (r : Ready) (opening : Bool) (last : Core.EffectID) : List Task → List Effect
   | [] => []
