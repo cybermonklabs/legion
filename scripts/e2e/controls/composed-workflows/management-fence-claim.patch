@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/workflow/take_over.go b/packages/daemon/internal/workflow/take_over.go
+--- a/packages/daemon/internal/workflow/take_over.go
++++ b/packages/daemon/internal/workflow/take_over.go
+@@ -201,7 +201,7 @@
+ 		return false, err
+ 	}
+ 	ending := false
+-	for i, token := range tokens {
++	for i, token := range tokens[:0] {
+ 		c := claims[token]
+ 		if c == nil || c.Session == "" {
+ 			continue

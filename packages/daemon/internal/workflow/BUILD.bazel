@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_test")
 load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
@@ -104,6 +105,7 @@ go_library(
         "superseding_approval.go",
         "table.go",
         "take_in.go",
+        "take_over.go",
         "task_copy.go",
         "tasks.go",
         "uncounted_runs.go",
@@ -145,6 +147,20 @@ go_library(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+)
+
+go_control_test(
+    name = "control_composed_workflows_forget_skipped",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":workflow",
+    patch = "//scripts:e2e/controls/composed-workflows/forget-skipped.patch",
+)
+
+go_control_test(
+    name = "control_composed_workflows_management_fence_claim",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":workflow",
+    patch = "//scripts:e2e/controls/composed-workflows/management-fence-claim.patch",
 )
 
 go_test(

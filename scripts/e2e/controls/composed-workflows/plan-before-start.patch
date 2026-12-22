@@ -1,7 +1,7 @@
 diff --git a/packages/daemon/internal/record/take_in.go b/packages/daemon/internal/record/take_in.go
 --- a/packages/daemon/internal/record/take_in.go
 +++ b/packages/daemon/internal/record/take_in.go
-@@ -56,9 +56,7 @@
+@@ -87,9 +87,7 @@
  		g := moved[t.Issue]
  		generation = &g
  	}
@@ -11,4 +11,4 @@ diff --git a/packages/daemon/internal/record/take_in.go b/packages/daemon/intern
 +	moved = map[string]uint64{}
  	tag, err := tx.Exec(ctx, `update take_ins set state = $2, generation = $3, moved = $4,
  		refusal_code = $5, refusal_message = $6,
- 		issues = case when $2 = 'taken' then array(select unnest(issues) union select jsonb_object_keys($4) order by 1) else issues end
+ 		issues = case when $2 <> 'taken' then issues when kind = 'takeover' then $7::text[]

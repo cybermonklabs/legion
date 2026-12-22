@@ -115,6 +115,13 @@ go_control_test(
     patch = "//scripts:e2e/controls/composed-workflows/silent-holder.patch",
 )
 
+go_control_test(
+    name = "control_composed_workflows_skip_acknowledgement",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":workflow",
+    patch = "//scripts:e2e/controls/composed-workflows/skip-acknowledgement.patch",
+)
+
 # The Go-against-Lean comparison of Acquire and TakenInMayStart (acquire_leancopy_test.go): the test
 # binary built with the tag leancopy and linked with the archive of Cores.Workflow.Acquire.Link.
 lean_go_tests(

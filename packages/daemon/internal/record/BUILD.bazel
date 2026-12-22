@@ -43,6 +43,7 @@ go_library(
         "late_counts.go",
         "launches.go",
         "line_before_rank.go",
+        "managers.go",
         "merge_history.go",
         "merge_reads.go",
         "merger_completion.go",
@@ -168,6 +169,13 @@ go_control_test(
 )
 
 go_control_test(
+    name = "control_composed_workflows_management_fence",
+    driver = "//scripts:e2e/composed-workflows.sh",
+    library = ":record",
+    patch = "//scripts:e2e/controls/composed-workflows/management-fence.patch",
+)
+
+go_control_test(
     name = "control_composed_workflows_plan_before_start",
     driver = "//scripts:e2e/composed-workflows.sh",
     library = ":record",
@@ -251,6 +259,7 @@ go_test(
         "launches_test.go",
         "live_issues_test.go",
         "main_test.go",
+        "managers_test.go",
         "many_issues_reads_test.go",
         "mark_test.go",
         "merge_forward_ask_test.go",
@@ -350,6 +359,7 @@ go_test(
         "step_starts_test.go",
         "store_stacked_merges_test.go",
         "store_test.go",
+        "take_in_test.go",
         "task_holds_test.go",
         "task_lookups_test.go",
         "tick_slots_notice_test.go",

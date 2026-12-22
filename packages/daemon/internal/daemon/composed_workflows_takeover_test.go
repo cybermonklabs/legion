@@ -261,9 +261,10 @@ func (r *composedTakeover) cli(shell cliShell, args ...string) string {
 	return string(out.stdout)
 }
 
-func (r *composedTakeover) createCLI(title string) string {
+func (r *composedTakeover) createCLI(title string, issueArgs ...string) string {
 	r.t.Helper()
-	out := r.cli(r.person, "issue", "--project", r.cfg.Project, "--title", title, "--spec", "# "+title+"\n\n"+title+".\n")
+	args := []string{"issue", "--project", r.cfg.Project, "--title", title, "--spec", "# " + title + "\n\n" + title + ".\n"}
+	out := r.cli(r.person, append(args, issueArgs...)...)
 	key, _, ok := strings.Cut(strings.TrimPrefix(out, "Created "), ":")
 	if !ok || !strings.HasPrefix(key, r.cfg.Project+"-") {
 		r.t.Fatalf("CLI did not create %q: %s", title, out)
@@ -324,9 +325,9 @@ func (r *composedTakeover) waitForCapacity(key string) api.State {
 	})
 }
 
-func (r *composedTakeover) admitCLI(title string) string {
+func (r *composedTakeover) admitCLI(title string, issueArgs ...string) string {
 	r.t.Helper()
-	key := r.createCLI(title)
+	key := r.createCLI(title, issueArgs...)
 	r.queueCLI(key)
 	r.waitState("admit "+key+" through Dispatch", func(s api.State) bool {
 		return slices.Contains(s.Admission.Active, key)
@@ -506,9 +507,23 @@ func (r *composedTakeover) awaitPlan(key string) {
 
 func (r *composedTakeover) selectPlan(tree, key string) {
 	r.t.Helper()
-	writer := cliShell{t: r.t, dir: r.t.TempDir(), base: r.baseURL, session: r.architects[tree].session, token: r.scratch.token}
-	r.cli(writer, "artifact", "--issue", key, "--name", "plan.md", "--content",
+	artifact := r.writeTakeoverPlan(tree, key,
 		":::plan_task{#"+takeoverTask+" steps=\"implementer\"}\nImplement the selected serialization path.\n:::\n")
+	status, result := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
+		GrantID: r.grant(tree), Issue: key, ArtifactID: artifact, Version: 1,
+	}, false)
+	var answer api.PlanRegisterResponse
+	if status != http.StatusOK || json.Unmarshal(result, &answer) != nil || len(answer.Plan.Tasks) != 1 ||
+		answer.Plan.Tasks[0].ID != takeoverTask || !slices.Equal(answer.Plan.Tasks[0].Steps, []string{"implementer"}) {
+		r.t.Fatalf("register_plan did not select the named step on %s: %d %s", key, status, result)
+	}
+	composedCapture(r.t, "takeover-selected-plan.json", answer)
+}
+
+func (r *composedTakeover) writeTakeoverPlan(tree, key, markdown string) string {
+	r.t.Helper()
+	writer := cliShell{t: r.t, dir: r.t.TempDir(), base: r.baseURL, session: r.architects[tree].session, token: r.scratch.token}
+	r.cli(writer, "artifact", "--issue", key, "--name", "plan.md", "--content", markdown)
 	var summary struct {
 		Documents []struct{ ID, Slug string } `json:"documents"`
 	}
@@ -522,15 +537,7 @@ func (r *composedTakeover) selectPlan(tree, key string) {
 	if artifact == "" {
 		r.t.Fatal("the architect's CLI did not write the child's plan")
 	}
-	status, result := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
-		GrantID: r.grant(tree), Issue: key, ArtifactID: artifact, Version: 1,
-	}, false)
-	var answer api.PlanRegisterResponse
-	if status != http.StatusOK || json.Unmarshal(result, &answer) != nil || len(answer.Plan.Tasks) != 1 ||
-		answer.Plan.Tasks[0].ID != takeoverTask || !slices.Equal(answer.Plan.Tasks[0].Steps, []string{"implementer"}) {
-		r.t.Fatalf("register_plan did not select the named step on %s: %d %s", key, status, result)
-	}
-	composedCapture(r.t, "takeover-selected-plan.json", answer)
+	return artifact
 }
 
 func (r *composedTakeover) noIndependentLaunch(key, tree string, want int) {

@@ -8,6 +8,7 @@ Run this proof in CI or a build Job, not in an issue pod:
 ```sh
 bash scripts/e2e/composed-workflows.sh --cases readers --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh --cases unplanned-takeover --evidence-dir DIR
+bash scripts/e2e/composed-workflows.sh --cases handover --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh --control remove-issue --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh --control drop-client-issue --evidence-dir DIR
 bash scripts/e2e/composed-workflows.sh \
@@ -29,7 +30,7 @@ Repository operations use `githubtest.GitRepository` and real Git.
 The public-admission fixture boots the full daemon without seeded issue, claim or progress rows.
 
 The stable case names are `readers,index,identity,needs,unplanned-takeover,handover,subset,upgrade,views,child-wait-defaults,disposition`.
-`readers` and `unplanned-takeover` are available.
+`readers`, `unplanned-takeover` and `handover` are available.
 A requested unknown, unavailable, duplicate, skipped, unmatched or incomplete case fails rather than reporting a partial pass.
 Each available case is one `TestComposedWorkflowsLive` subtest.
 When the command selects several cases, each gets its own broker and evidence subdirectory.
@@ -69,6 +70,31 @@ It verifies the actor on each status event and seeds no workflow, claim or plan 
 The daemon restarts with the stored Dispatch receipts queued for redelivery and an outbox row whose finish was lost.
 The proof checks one Dispatch receipt and one adopted generation for each accepted issue, one execution of the selected step, and one entry for each real capacity binding.
 `unplanned-takeover-complete.json` names the rows and records the migration counts, winning tree and replayed row.
+
+## Handing over planned work
+
+`handover` uses the same upgraded Dispatch and daemon stores as `unplanned-takeover`.
+It creates its issues, plans and question through the CLI, and registers and completes real steps through the daemon.
+
+- An independent root registers three tasks, commits work to its branch and records a tester's passing verdict.
+  The next reviewer cannot start, a dependent task remains unclaimed, and a question stays open.
+  A person parks the root and its architect's claim ends.
+  Another tree takes over the work under a new parent at the same generation.
+
+- A second root has a live architect and a worker in a confirmed step.
+  A request without the architect's acknowledgement returns HTTP 409 and changes no claim, record, reservation or Dispatch event.
+  The architect acknowledges the same operation and the taking tree keeps the existing parent.
+  The daemon restarts with the reservation held before the ownership write.
+  It restarts again after ownership changes, with the receipt pending replay.
+  It refuses the old manager's plan and acceptance, then accepts the worker's completion in the original session and attempt.
+  The environment moves into the taking tree at the same generation once the remaining owner step and the old claim end.
+  The new manager registers a version with an added task, which runs and reaches acceptance under a fresh architect session.
+
+The proof compares task positions, Git branch heads, step attempts, verdicts and open questions across the transfer.
+It requires one managing owner and no new branch, run, pod launch, claim or check pass from the transfer.
+The daemon keeps a temporary management row while the live workflow has open steps.
+`handover-complete.json` names the rows and records their operation, generation, receipt and step IDs.
+`producer-manifest.json` records the handover harness hash.
 
 ## Reader and writer capture
 
@@ -120,6 +146,7 @@ The control run's `producer-manifest.json` records that same revision.
 Commit source and patch changes before measuring a control: it does not copy working-tree edits or untracked files.
 `remove-issue` and `drop-client-issue` require the named reader assertion to fail.
 `exclusive-ownership`, `plan-before-start`, `silent-holder` and `live-manager` select the takeover case and require its named [assertion](control-patches.md#take-in-assertions) to fail.
+`fresh-adoption`, `management-fence`, `skip-acknowledgement` and `forget-skipped` select `handover` and require their named [assertions](control-patches.md#handover-assertions) to fail.
 Neither a build failure nor a fixture failure satisfies a control.
 The control installs the copy's dependencies with `bun install --frozen-lockfile`.
 A pull request that changes a patch, this driver or the code a patch applies to applies and builds that patch in the build graph, with no run ([control patches](control-patches.md)).
