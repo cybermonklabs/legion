@@ -110,3 +110,70 @@ func TestGateNoticeDoesNotCallCapturedHeadsMissingWithoutStandingRead(t *testing
 	const want = "task t of LEG-7 has no current ancestry read after its join. Check its inputs or stop the task."
 	gateNoticeOnce(t, s, want)
 }
+
+func TestMovedPassRejoinsBeforeUnchangedGateNotice(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		moved bool
+	}{
+		{name: "moved pass", moved: true},
+		{name: "unchanged pass"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := gateNoticeCapturedJoin(t)
+			gate := &s.Tasks[2]
+			gate.JoinedInputs = []Input{{Key: "head:t", Head: "h-old"}, {Key: "v", Head: "hv"}, {Key: "w", Head: "hw"}}
+			gate.ReadCompared = slices.Clone(gate.GateSnapshot.Compared)
+			gate.ReadComparedKnown = true
+			gate.PullState, gate.PullHead = PullRequestOpen, "h-old"
+			if tc.moved {
+				gate.PullHead = "h-moved"
+				gate.Forward = Forward{From: "h-old", To: "h-moved"}
+			}
+			if !gateSnapshotSame(s, *gate) || !readStands(s, *gate) || passMoved(s, *gate) != tc.moved {
+				t.Fatal("fixture must have an unchanged gate snapshot and the selected pass movement")
+			}
+			_, effects := Step(s, NewSettle(7))
+			join := slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectJoin && e.Join.Task == "t" })
+			notice := slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectNotice && e.Notice.Task == "t" })
+			if tc.moved && (!join || notice) || !tc.moved && (join || !notice) {
+				t.Fatalf("join=%t notice=%t effects=%+v; moved=%t", join, notice, effects, tc.moved)
+			}
+		})
+	}
+}
+
+func TestMovedPassWithBlockedWorkDoesNotTellStall(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		moved bool
+	}{
+		{name: "moved", moved: true},
+		{name: "unchanged"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := gateNoticeCapturedJoin(t)
+			gate := &s.Tasks[2]
+			gate.JoinedInputs = []Input{{Key: "head:t", Head: "h-old"}, {Key: "v", Head: "hv"}}
+			gate.ReadCompared = slices.Clone(gate.GateSnapshot.Compared)
+			gate.ReadComparedKnown = true
+			gate.PullState, gate.PullHead = PullRequestOpen, "h-old"
+			if tc.moved {
+				gate.PullHead = "h-moved"
+				gate.Forward = Forward{From: "h-old", To: "h-moved"}
+			}
+			if !gate.JoinBlocked || joinedCurrent(s.Tasks, *gate) || !gateSnapshotSame(s, *gate) ||
+				!readStands(s, *gate) || passMoved(s, *gate) != tc.moved {
+				t.Fatal("fixture must have a blocked join, missing work, the same snapshot and the selected pass movement")
+			}
+			_, effects := Step(s, NewSettle(7))
+			join := slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectJoin && e.Join.Task == "t" })
+			notice := slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectNotice && e.Notice.Task == "t" })
+			if tc.moved && (!join || notice) || !tc.moved && (join || !notice) {
+				t.Fatalf("join=%t notice=%t effects=%+v; moved=%t", join, notice, effects, tc.moved)
+			}
+		})
+	}
+}
