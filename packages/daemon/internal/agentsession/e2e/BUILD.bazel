@@ -131,7 +131,6 @@ go_test(
     images = CREDENTIAL_IMAGES,
     services = ["postgres"],
     tags = [
-        "no-remote-exec",
         "requires-docker",
         "x86_64",
     ],

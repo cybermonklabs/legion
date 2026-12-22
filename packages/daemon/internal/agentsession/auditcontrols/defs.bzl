@@ -35,7 +35,7 @@ _TESTS = {
                 "LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath :e2e_credential_guest)",
             },
             "services": ["postgres"],
-            "tags": ["no-remote-exec", "requires-docker", "x86_64"],
+            "tags": ["requires-docker", "x86_64"],
         },
         images = CREDENTIAL_IMAGES,
     ),
