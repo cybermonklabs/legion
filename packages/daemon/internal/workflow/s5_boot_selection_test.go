@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // S5 (INFRA-3570): the boot's sweep takes the merge of a task at its merge through the pull request
@@ -161,7 +162,7 @@ func TestBootTakesTheMergeRunsSelectionAndNotTheBranchRanking(t *testing.T) {
 						ranked, run.PullRequest, ran, tc.ranked, tc.selected)
 				}
 				status, mark := storedIssue(t, pool, root.Key).Status, lastOutboxID(t, pool)
-				if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+				if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 					t.Fatalf("apply the boot: %v", err)
 				}
 				if sibling.early {

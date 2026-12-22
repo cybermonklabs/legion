@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // S5 (INFRA-3570): each automatic take of a merge, which the workflow core chooses and the engine
@@ -221,7 +222,7 @@ func TestALingeringMembersMergeBeforeTheLastEndsItsTaskAndNotTheIssue(t *testing
 				Clock: func() time.Time { return mergeCloseNow }}, nil, testCore)
 			status, mark := storedIssue(t, pool, child.Key).Status, lastOutboxID(t, pool)
 			// GitHub's merge carries no time here: the tree's run started at stepClock, after this rig's clock.
-			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "github", "s5-merged-a",
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "github", "s5-merged-a",
 				intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge-a", HeadSHA: "head-a"}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply a's merge in the lingering tree: %v", err)
 			}
@@ -312,7 +313,7 @@ func TestBootRecheckTakesEachTasksSelectedMerge(t *testing.T) {
 			mark := lastOutboxID(t, pool)
 			// The boot applies with no pass of these tests' own before it: that pass reopens runs the
 			// release before left, and two tasks at their merges are this boot's to take.
-			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the boot: %v", err)
 			}
 			if b := mergeTaskState(t, pool, root, "b"); b != record.TaskDone {

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // S5 (INFRA-3570): the workflow core alone chooses a take's outcome, and the engine writes it by
@@ -136,7 +137,7 @@ func TestTheCloseIsReadOnlyOnceTheLastTakeStandsInVerifying(t *testing.T) {
 				issue, engine := tree.build(t, pool, sibling)
 				probe := &closeReadProbe{Store: engine.store, issue: issue.Key}
 				engine.store = probe
-				if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "github", "s5-route-merged-a",
+				if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "github", "s5-route-merged-a",
 					intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge-a", HeadSHA: "head-a"}, engine, admissionStub{}); err != nil {
 					t.Fatalf("apply a's merge: %v", err)
 				}

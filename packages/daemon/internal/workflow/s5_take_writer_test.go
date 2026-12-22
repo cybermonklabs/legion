@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // s5TakeTree is a tree the writer of a take writes in (writeTake, from takeCarried): a tree that
@@ -65,7 +66,7 @@ func s5WriteTake(t *testing.T, pool *pgxpool.Pool, engine *Engine, tree s5TakeTr
 		return engine.writeTake(ctx, tx, s, pr, tree.lingers, final)
 	}
 	var got s5Written
-	err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = engine.OpenFact(ctx)
 		issue, err := engine.store.Issue(ctx, tx, key)
 		if err != nil {
@@ -176,7 +177,7 @@ func TestAnEarlyTakeStartsEachTaskItMadeReadyOnce(t *testing.T) {
 			a.merges = true
 			s5Merges(t, pool, issue, a, s5Sibling{name: "b needs a", early: true, b: &planTask{id: "b", steps: []string{"implementer"},
 				agents: []claim.Agent{"implementer-2"}, needs: []string{"a"}, state: record.TaskWaiting}})
-			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "github", "s5-ready-merged-a",
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "github", "s5-ready-merged-a",
 				intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge-a", HeadSHA: "head-a"}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply a's merge: %v", err)
 			}
@@ -276,7 +277,7 @@ func TestAFinalTakeClearsTheMergeForwardOfEachTask(t *testing.T) {
 			if kept := pullRequestsOf(t, pool, issue.Key)[b.Number]; kept.ForwardRead == nil {
 				t.Fatalf("premise: b's pull request #%d holds no forward read before a's merge", b.Number)
 			}
-			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "github", "s5-cleared-merged-a",
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "github", "s5-cleared-merged-a",
 				intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 44, MergeSHA: "merge-a", HeadSHA: "head-a"}, engine, admissionStub{}); err != nil {
 				t.Fatalf("apply a's merge: %v", err)
 			}

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // S5 (INFRA-3570): an issue a person moved out of the workflow short of its close (backlog, icebox
@@ -104,7 +105,7 @@ func TestAnIssueAPersonMovedOutOfTheWorkflowTakesNoMergeAtALinkOrTheBoot(t *test
 				// The boot applies with no pass of these tests' own before it, as
 				// TestBootRecheckTakesEachTasksSelectedMerge applies it.
 				door = func() intake.Result {
-					result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{})
+					result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{})
 					if err != nil {
 						t.Fatalf("apply the boot: %v", err)
 					}

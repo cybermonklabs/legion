@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 const s5Issue = "LEGION-208"
@@ -538,7 +539,7 @@ func s5CheckTakeRollback(t *testing.T, planned, afterEvidence bool) {
 	own.HeadSHA = headOne
 	const event = "s5-merge-retry"
 	apply := func() (intake.Result, error) {
-		return intake.ApplyFact(t.Context(), countedFixturePool(r.pool), "github", event, own, engine, admissionStub{})
+		return intake.ApplyFact(t.Context(), testpg.ForProject(r.pool), "github", event, own, engine, admissionStub{})
 	}
 	const taskRow = `select state || '/' || coalesce(running_kind, '') from plan_tasks where issue = $1 and generation = 1 and task = 'a'`
 	taskBefore := textRows(t, r.pool, taskRow, s5Issue)
