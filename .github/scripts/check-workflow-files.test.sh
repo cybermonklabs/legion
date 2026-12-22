@@ -531,6 +531,7 @@ jobs:
     steps:
       - env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PAYLOAD: ${{ fromJSON(inputs.payload). secrets.PROPERTY_KEY }}
         run: echo work
 YAML
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'

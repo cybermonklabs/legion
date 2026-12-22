@@ -410,7 +410,8 @@ def check_call_permissions(path: Path, document: dict, jobs: dict) -> None:
 
 # Rule 8's secrets. One match of an expression's text: a quoted string, which is text and is passed
 # over, or the secrets context, in any casing, with the name it reads (`.NAME` or `['NAME']`) where
-# it reads one.
+# it reads one. A `secrets` after a `.`, with spaces between or none, is a property of another
+# value (`fromJSON(inputs.payload). secrets.KEY`), not the context, and secrets_read passes it over.
 SECRET_READ = re.compile(
     r"(?P<string>'(?:[^']|'')*')"
     r"|(?<![\w.-])secrets(?![\w-])"
@@ -434,8 +435,9 @@ def secrets_read(value: object) -> tuple[dict[str, str], bool]:
             stack.extend(item)
         elif isinstance(item, str):
             for _, start, end, _ in embedded_expressions(item):
-                for match in SECRET_READ.finditer(item[start:end]):
-                    if match.group("string") is not None:
+                body = item[start:end]
+                for match in SECRET_READ.finditer(body):
+                    if match.group("string") is not None or body[:match.start()].rstrip().endswith("."):
                         continue
                     name = match.group("dot")
                     if name is None and match.group("index") is not None:
@@ -1071,7 +1073,7 @@ print(
     f"mapping key as an alias, call at most {CALL_LIMIT} unique reusable workflows, set "
     f"JOB_TIMEOUT_MINUTES and STEP_TIMEOUT_MINUTES to the timeout-minutes they stand for, start "
     f"every Postgres service on {SETTINGS}'s command line with a step that reads it back, grant each workflow they call "
-    f"every scope it declares, pass it every secret it reads, write one condition in a job's name and in every `if:` beside it, "
+    f"every scope it declares, pass it every secret it reads (GITHUB_TOKEN and secrets it declares optional aside), write one condition in a job's name and in every `if:` beside it, "
     f"and {kept}"
 )
 print(
