@@ -289,39 +289,59 @@ func TestACutFileReadGoesBehindThePullRequestsNotYetTried(t *testing.T) {
 }
 
 // A pull request whose readiness answers its code owners unread has its changed files read before
-// those whose owners decide nothing yet, so a backlog of lower-numbered lists cannot keep its
-// readiness unread. #7 to #15 are all approved. #7 to #14 failed their required check, which
-// decides their readiness whatever their owners, and each lists 30 pages of five seconds, so the
-// eight take the pass's four minutes; #15's checks passed, and it changes no owned file. Fails where
-// the pass reads in number order alone: the end of the reads comes before #15, whose code owners
-// stay unread.
+// those whose owners decide nothing yet, of its own repository and of each the pass reads before
+// it, so a backlog of other lists cannot keep its readiness unread. #7 to #15 are approved in each
+// repository. #7 to #14 failed their required check, which decides their readiness whatever their
+// owners, and each lists 30 pages of five seconds, so acme/widgets' eight, whose turn comes first,
+// take the pass's four minutes; the waiting repository's #15 passed its checks and changes no owned
+// file, and any other #15 failed them. Fails where the pass reads in number order alone, or one
+// repository's lists only after the whole of another's: the end of the reads comes before the
+// waiting #15, whose code owners stay unread.
 func TestAnApprovedPullRequestWithNoOwnedFileIsJudgedAheadOfTheBacklog(t *testing.T) {
 	t.Parallel()
-	r, g := newSlowFilesReconcile(t, []string{"acme/widgets"}, 15, 5*time.Second, 7, 8, 9, 10, 11, 12, 13, 14)
-	red := cistore.State{Generation: 1, Checks: map[string]cistore.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "failure"}}}
-	ci := windowKeyedCI{cistore.Key("acme", "widgets", "15", "head-15"): windowGreenRecord}
-	for n := 7; n <= 14; n++ {
-		ci[cistore.Key("acme", "widgets", fmt.Sprint(n), fmt.Sprintf("head-%d", n))] = red
-	}
-	r.ci = ci
-	g.mu.Lock()
-	g.files[15] = []any{file("README.md", "")}
-	g.mu.Unlock()
-	if err := r.Pass(t.Context()); err != nil {
-		t.Fatalf("the pass failed: %v", err)
-	}
-	s, err := windowAttributor().LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	i := slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 15 })
-	if i < 0 {
-		t.Fatal("the snapshot holds no #15")
-	}
-	p := s.PullRequests[i]
-	requireOwners(t, "#15 after the pass", p, mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}, nil, false)
-	if ready := mergewindow.Ready(p, s.RequiredChecks, s.ApprovalCheck); !ready.Ready || ready.Unread != "" {
-		t.Fatalf("#15 is %+v after the pass; want it ready, approved with no owned file changed", ready)
+	for _, c := range []struct {
+		name, waiting string
+		repos         []string
+	}{
+		{"behind its own repository's backlog", "acme/widgets", []string{"acme/widgets"}},
+		{"behind an earlier repository's backlog", "acme/other", []string{"acme/widgets", "acme/other"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r, g := newSlowFilesReconcile(t, c.repos, 15, 5*time.Second, 7, 8, 9, 10, 11, 12, 13, 14)
+			red := cistore.State{Generation: 1, Checks: map[string]cistore.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "failure"}}}
+			ci := windowKeyedCI{}
+			for _, repo := range c.repos {
+				owner, name, _ := strings.Cut(repo, "/")
+				for n := 7; n <= 15; n++ {
+					state := red
+					if repo == c.waiting && n == 15 {
+						state = windowGreenRecord
+					}
+					ci[cistore.Key(owner, name, fmt.Sprint(n), fmt.Sprintf("head-%d", n))] = state
+				}
+			}
+			r.ci = ci
+			g.mu.Lock()
+			g.files[15] = []any{file("README.md", "")}
+			g.mu.Unlock()
+			if err := r.Pass(t.Context()); err != nil {
+				t.Fatalf("the pass failed: %v", err)
+			}
+			s, err := windowAttributor().LoadWindowSnapshot(t.Context(), r.pool, c.waiting, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 15 })
+			if i < 0 {
+				t.Fatalf("the snapshot of %s holds no #15", c.waiting)
+			}
+			p := s.PullRequests[i]
+			requireOwners(t, c.waiting+"#15 after the pass", p, mergewindow.ReviewRules{Approvals: 1, CodeOwners: true}, nil, false)
+			if ready := mergewindow.Ready(p, s.RequiredChecks, s.ApprovalCheck); !ready.Ready || ready.Unread != "" {
+				t.Fatalf("%s#15 is %+v after the pass; want it ready, approved with no owned file changed", c.waiting, ready)
+			}
+		})
 	}
 }
 
