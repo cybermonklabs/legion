@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"math"
-	"strings"
 	"testing"
 	"time"
 
