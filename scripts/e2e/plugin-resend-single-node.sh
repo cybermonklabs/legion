@@ -210,10 +210,15 @@ start_dispatch() {
   dispatch_base=http://127.0.0.1:$port_dispatch
   note "Dispatch: $svc/envoy-dispatch on $dispatch_base"
 }
-# person METHOD PATH [BODY]: the run's person's own Dispatch call (header identity).
+# person METHOD PATH [BODY]: the run's person's own Dispatch call (header identity); each call and
+# its answer are kept in logs/person-calls.log.
 person() {
-  curl -sS --fail-with-body --max-time 30 -X "$1" -H "@$work/dispatch-human-header" -H 'Content-Type: application/json' \
-    ${3:+--data "$3"} "$dispatch_base/api/v1/$2"
+  local answer status=0
+  answer=$(curl -sS --fail-with-body --max-time 30 -X "$1" -H "@$work/dispatch-human-header" -H 'Content-Type: application/json' \
+    ${3:+--data "$3"} "$dispatch_base/api/v1/$2" 2>&1) || status=$?
+  printf '%s %s %s status=%s %s\n' "$(date -u +%FT%TZ)" "$1" "$2" "$status" "${answer:0:2000}" >>"$evidence/logs/person-calls.log"
+  printf '%s\n' "$answer"
+  return "$status"
 }
 
 # The GitHub stand-in (githubtest/cmd/standin) in a process of its own, which outlives each daemon.
@@ -460,11 +465,17 @@ create_issue() {
   person PATCH "issues/$opened_key" '{"status":"todo"}' >/dev/null
 }
 register_plan_and_gate() {
-  local key=$opened_key session
+  local key=$opened_key session answer body try
   until_true 900 "the architect of $key to be live" sh -c "'$legion_b0' state --json --config '$work/legion.yaml' 2>/dev/null | jq -e --arg i '$key' '.issues[\$i].architect.session // empty' >/dev/null"
-  session=$(legion_cli state --json | jq -er --arg i "$key" '.issues[$i].architect.session')
-  person POST "issues/$key/messages" "$(jq -cn --arg s "$session" --arg body "Call the legion tool twice, in this order, and nothing else: first {\"op\":\"register_plan\",\"issue\":\"$key\",\"artifactId\":\"$opened_plan\",\"version\":1}, then {\"op\":\"register_gate\",\"issue\":\"$key\",\"artifactId\":\"$opened_spec\",\"version\":1}. Then end your turn." \
-    '{body:$body,target:("session:"+$s),delivery:"steer"}')" >/dev/null || fail "Dispatch did not take the message to $key's architect"
+  body="Call the legion tool twice, in this order, and nothing else: first {\"op\":\"register_plan\",\"issue\":\"$key\",\"artifactId\":\"$opened_plan\",\"version\":1}, then {\"op\":\"register_gate\",\"issue\":\"$key\",\"artifactId\":\"$opened_spec\",\"version\":1}. Then end your turn."
+  # A live claim's session may reach Dispatch's roster a little after the daemon records it: the
+  # message is tried for up to ten minutes, each refusal kept in logs/person-calls.log.
+  for try in $(seq 20); do
+    session=$(legion_cli state --json | jq -er --arg i "$key" '.issues[$i].architect.session')
+    answer=$(person POST "issues/$key/messages" "$(jq -cn --arg s "$session" --arg b "$body" '{body:$b,target:("session:"+$s),delivery:"steer"}')") && break
+    [ "$try" -lt 20 ] || fail "Dispatch did not take the message to $key's architect (session $session): $answer"
+    sleep 30
+  done
   note "issue $key: plan $opened_plan, spec $opened_spec, architect session $session"
 }
 # task_block ID TEXT [NEEDS...]: a plan_task block of one implementer step; each need is a block of
