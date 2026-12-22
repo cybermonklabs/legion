@@ -293,15 +293,16 @@ const backoffVirtualEnv = "AGENT_SECRETS_TEST_BACKOFF_VIRTUAL"
 // other value before it asks anything (backoff_test_hook.go).
 const helperPatienceEnv = "AGENT_SECRETS_TEST_HELPER_PATIENCE"
 
-// probePatienceEnv raises, in the test build, the budget of each read that asks a stand-in in the
-// test's own process whether the process has an identity: the helper probe's (identityDeadline)
-// and the metadata server's reads (googleidentity.StretchBoundsForTest). It takes a Go duration
-// above 0, and the build refuses any other value before it asks anything (backoff_test_hook.go).
-const probePatienceEnv = "AGENT_SECRETS_TEST_PROBE_PATIENCE"
+// peerPatienceEnv raises, in the test build, the budget of each wait on a peer a chain test stands
+// in for inside its own process: the helper probe (identityDeadline), the metadata server's reads
+// (googleidentity.StretchBoundsForTest) and each broker call and trade (clientTimeout,
+// cipherclient.StretchTimeoutsForTest). It takes a Go duration above 0, and the build refuses any
+// other value before it asks anything (backoff_test_hook.go).
+const peerPatienceEnv = "AGENT_SECRETS_TEST_PEER_PATIENCE"
 
 // backoffTag is the build tag of agent-secrets' hooked build, which adds backoff_test_hook.go to
 // its package: that file locks the main goroutine to the process's main thread, takes
-// waitLimitEnv, backoffVirtualEnv, helperPatienceEnv and probePatienceEnv, and records each
+// waitLimitEnv, backoffVirtualEnv, helperPatienceEnv and peerPatienceEnv, and records each
 // backoff where backoffLogEnv is set. No build of agent-secrets but this test's takes the tag.
 const backoffTag = "cipher_test_backoff"
 

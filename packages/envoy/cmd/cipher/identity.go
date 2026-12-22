@@ -74,7 +74,7 @@ const (
 )
 
 // identityDeadline bounds identity's one question to the helper, dial included. It is a variable
-// only so the test-only build (backoff_test_hook.go, AGENT_SECRETS_TEST_PROBE_PATIENCE) can give a
+// only so the test-only build (backoff_test_hook.go, AGENT_SECRETS_TEST_PEER_PATIENCE) can give a
 // stand-in helper in a loaded test process a longer budget; no other code sets it.
 var identityDeadline = 2 * time.Second
 
