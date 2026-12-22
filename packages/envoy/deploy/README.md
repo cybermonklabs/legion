@@ -175,16 +175,21 @@ The Slack app manifest is `packages/envoy/internal/intake/receiver/legion-app-ma
 
 ## Auto-deployer
 
-`scripts/autodeploy.sh` polls `main`, selects the newest published Dispatch
-image among its last 30 commits, creates a `pg_dump`, then pulls and starts
+`scripts/autodeploy.sh` polls `main` and deploys the commit whose image the `latest` tag names,
+reading the `org.opencontainers.image.revision` annotation from its index manifest.
+If the revision does not match one of the last 30 commits on `main`, the deployer logs the
+reason and leaves the running service unchanged.
+`release-envoy-listener.yaml` moves `latest` only for commits whose tree a passing CI run tested.
+The deployer creates a `pg_dump`, then pulls and starts
 only the `dispatch` service. It retains the ten newest pre-deploy dumps. Its
 defaults target the devbox; set `REPO`, `COMPOSE_PROJECT`, or `BACKUPS` to run
 against another checkout, Compose project, or dump directory.
 It skips a deployment when fetching fails or origin's `main` bookmark is missing or conflicted.
 
-It needs, on the host it runs on, a running Docker daemon, Docker with the Compose plugin (`docker
-compose version` must succeed), and `python3`, as does `scripts/up-dispatch.sh`. The tests need the
-same daemon and an anonymous pull from `ghcr.io/cybermonklabs/legion/ci`, where they take Compose
+Both the deployer and `scripts/up-dispatch.sh` need a running Docker daemon, the Compose plugin
+(`docker compose version` must succeed), and `python3`. The deployer also needs `docker buildx`
+to read `latest`'s revision with `imagetools inspect`. The tests need the same daemon and an
+anonymous pull from `ghcr.io/cybermonklabs/legion/ci`, where they take Compose
 2.12.2 from the repository's digest-pinned copy. `deploy/scripts/autodeploy_test.sh` runs one group
 of its cases per run, `autodeploy_test.sh <group>`, and `--groups` lists the groups; each group runs
 from a fresh fixture, as CI runs each in a process of its own (bazel/sh/harness.sh). Every group runs, from

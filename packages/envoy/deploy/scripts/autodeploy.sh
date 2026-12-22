@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Keeps the devbox Dispatch on the newest main commit with a published image.
+# Keeps the devbox Dispatch on the newest main commit whose image is `latest`.
 set -euo pipefail
 
 POLL="${POLL:-300}"
@@ -456,11 +456,11 @@ schema_label() {
   fi
 }
 
-# newest_published_main prints the newest of origin main's last 30 commits that has a published
-# image. Its caller reads it in a command substitution, so it logs why it prints none on file
-# descriptor 3.
+# newest_published_main prints the commit whose image `latest` names, when that commit is one of
+# origin main's last 30. Its caller reads it in a command substitution, so it logs why it prints
+# none on file descriptor 3.
 newest_published_main() {
-  local tip sha fetched
+  local tip sha fetched latest_sha
   # jj's fetch writes to standard error even when nothing changed, so what it wrote is logged
   # only when it failed, on the stop line itself.
   if ! fetched=$(jj -R "$REPO" git fetch 2>&1 >/dev/null); then
@@ -477,13 +477,27 @@ newest_published_main() {
     log "origin's main bookmark has no single unconflicted tip; not deploying" >&3
     return 1
   fi
+  # Follow `latest`: release-envoy-listener.yaml annotates it with the commit SHA it promotes,
+  # and moves it only for commits whose tree was tested by a passing CI run.
+  # imagetools' template reads the index's org.opencontainers.image.revision annotation,
+  # which `docker manifest inspect` drops.
+  if ! latest_sha=$(timeout 60 docker buildx imagetools inspect \
+    --format '{{index .Manifest.Annotations "org.opencontainers.image.revision"}}' "$IMAGE:latest" 2>/dev/null); then
+    log "could not read latest image" >&3
+    return 1
+  fi
+  if [[ -z "$latest_sha" ]]; then
+    log "latest image has no readable revision annotation" >&3
+    return 1
+  fi
+  # Verify the revision is on main's history.
   while IFS= read -r sha; do
-    if timeout 60 docker manifest inspect "$IMAGE:$sha" >/dev/null 2>&1; then
-      printf '%s\n' "$sha"
+    if [[ "$sha" == "$latest_sha" ]]; then
+      printf '%s\n' "$latest_sha"
       return 0
     fi
   done < <(jj --ignore-working-copy -R "$REPO" log -r "ancestors(commit_id(\"$tip\"), 30)" --no-graph -T 'commit_id ++ "\n"')
-  log "no published image among the last 30 main commits" >&3
+  log "latest image revision does not match any of the last 30 main commits" >&3
   return 1
 }
 
