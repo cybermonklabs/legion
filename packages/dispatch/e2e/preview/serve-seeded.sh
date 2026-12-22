@@ -39,14 +39,26 @@ label='[a-z]([a-z0-9-]*[a-z0-9])?'
 tls_name=${BASH_REMATCH[1]}
 [[ ${DISPATCH_AGENT_OIDC_ISSUER:-} == https://?* && $DISPATCH_AGENT_OIDC_ISSUER != "$DISPATCH_AGENT_OIDC_AUDIENCE" ]] ||
   refuse 'private TLS: need the tested HTTPS issuer for the projected worker token'
-for name in DISPATCH_AGENT_TLS_CERT_FILE DISPATCH_AGENT_TLS_KEY_FILE DISPATCH_AGENT_CHAT_TOKEN_FILE; do
-  path=${!name:-}
-  [[ $path == /* && -f $path && -r $path && -s $path && ! -w $path ]] ||
-    refuse "private TLS: $name must name a mounted read-only file"
+readonly tls_dir=/etc/s7a-private
+[[ -d $tls_dir && -r $tls_dir && -x $tls_dir && ! -w $tls_dir &&
+  $(realpath -e -- "$tls_dir" 2>/dev/null) == "$tls_dir" &&
+  $(stat -c '%u:%g:%a' -- "$tls_dir" 2>/dev/null) == 1000:1000:700 ]] &&
+  mountpoint -q -- "$tls_dir" || refuse 'private TLS: need the read-only mount of the private TLS directory'
+[[ ${DISPATCH_AGENT_TLS_CERT_FILE:-} == "$tls_dir/tls.crt" &&
+  ${DISPATCH_AGENT_TLS_KEY_FILE:-} == "$tls_dir/tls.key" ]] ||
+  refuse 'private TLS: certificate and key must come from the private TLS directory'
+for path in "$DISPATCH_AGENT_TLS_CERT_FILE" "$DISPATCH_AGENT_TLS_KEY_FILE"; do
+  [[ -f $path && ! -L $path && -r $path && -s $path && ! -w $path ]] ||
+    refuse 'private TLS: certificate and key must be readable regular files on the read-only mount'
 done
+path=${DISPATCH_AGENT_CHAT_TOKEN_FILE:-}
+[[ $path == /* && -f $path && -r $path && -s $path && ! -w $path ]] ||
+  refuse 'private TLS: DISPATCH_AGENT_CHAT_TOKEN_FILE must name a mounted read-only file'
 ca=()
 if [[ -n ${S7A_PRIVATE_TLS_CA_FILE:-} ]]; then
-  [[ $S7A_PRIVATE_TLS_CA_FILE == /* && -r $S7A_PRIVATE_TLS_CA_FILE ]] || refuse 'private TLS: cannot read the mounted CA file'
+  [[ $S7A_PRIVATE_TLS_CA_FILE == "$tls_dir/ca.crt" && -f $S7A_PRIVATE_TLS_CA_FILE &&
+    ! -L $S7A_PRIVATE_TLS_CA_FILE && -r $S7A_PRIVATE_TLS_CA_FILE && -s $S7A_PRIVATE_TLS_CA_FILE ]] ||
+    refuse 'private TLS: CA must be a readable regular file on the read-only mount'
   ca=(-CAfile "$S7A_PRIVATE_TLS_CA_FILE")
 fi
 

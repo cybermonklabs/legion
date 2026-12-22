@@ -1,5 +1,5 @@
 #!/bin/bash
-# Init container for the disposable S7a preview. The server mounts the same volume read-only.
+# Only this init container mounts the volume root. The server mounts its private child read-only.
 set +x
 set -euo pipefail
 umask 077
@@ -8,8 +8,8 @@ export PATH=/usr/bin:/bin LC_ALL=C OPENSSL_CONF=/dev/null
 refuse() { printf 'PREVIEW-TLS-FAILED %s\n' "$1" >&2; exit 2; }
 fail() { printf 'PREVIEW-TLS-FAILED %s\n' "$1" >&2; exit 1; }
 
-[[ $# == 2 ]] || refuse 'supply the exact TLS hostname and mounted TLS directory'
-readonly host=$1 tls=$2
+[[ $# == 2 ]] || refuse 'supply the exact TLS hostname and mounted TLS volume root'
+readonly host=$1 volume=$2
 [[ $EUID == 1000 && $(id -g) == 1000 ]] || refuse 'expected uid and gid 1000'
 label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
 [[ ${#host} -le 253 && $host =~ ^($label\.)+$label$ ]] || refuse 'expected one exact DNS hostname'
@@ -19,36 +19,64 @@ if ! [[ ${PREVIEW_DEADLINE:-} =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[
 fi
 (( deadline > EPOCHSECONDS )) || refuse 'the preview deadline has expired'
 
-[[ $tls == /etc/s7a-private && -d $tls && -w $tls && -r $tls && -x $tls &&
-  $(realpath -e -- "$tls" 2>/dev/null) == "$tls" ]] && mountpoint -q -- "$tls" ||
-  refuse 'expected the dedicated writable TLS mount'
-read -r owner group mode < <(stat -c '%u %g %a' -- "$tls" 2>/dev/null) || refuse 'cannot read TLS mount ownership'
-# The mount can be owned by the init user or by root with the pod's dedicated fsGroup.
-[[ ( $owner == 0 || $owner == 1000 ) && $group == 1000 && $mode =~ ^[0-7]{3,4}$ ]] &&
-  (( (8#$mode & 0002) == 0 )) || refuse 'insecure TLS mount ownership or permissions'
+[[ $volume == /etc/s7a-tls-volume && -d $volume && -w $volume && -r $volume && -x $volume &&
+  $(realpath -e -- "$volume" 2>/dev/null) == "$volume" ]] && mountpoint -q -- "$volume" ||
+  refuse 'expected the dedicated writable TLS volume root'
+volume_owner=$(stat -c '%u:%g' -- "$volume" 2>/dev/null) || refuse 'cannot read TLS volume ownership'
+[[ $volume_owner == 0:1000 || $volume_owner == 1000:1000 ]] || refuse 'unexpected TLS volume ownership'
 shopt -s dotglob nullglob
-contents=("$tls"/*)
-(( ${#contents[@]} == 0 )) || refuse 'the TLS mount is not empty'
+contents=("$volume"/*)
+(( ${#contents[@]} == 0 )) || refuse 'the TLS volume is not empty'
 
-stage=$(mktemp -d -- "$tls/.provision.XXXXXXXX") || fail 'could not create the private staging directory'
-readonly stage
+readonly tls=$volume/private
+stage='' stage_id=''
+mkdir -m 0700 -- "$tls" 2>/dev/null || refuse 'could not create a fresh private TLS directory'
+child_id=$(stat -c '%d:%i' -- "$tls" 2>/dev/null) || fail 'could not identify the new TLS directory'
+readonly child_id
 outputs=(ca.crt tls.crt tls.key)
 cleanup() {
   local result=$? name
   trap '' HUP INT TERM
-  if (( result != 0 )); then
-    for name in "${outputs[@]}"; do
-      if [[ $stage/$name -ef $tls/$name ]]; then rm -f -- "$tls/$name" || result=1; fi
-    done
+  if [[ $(stat -c '%d:%i' -- "$tls" 2>/dev/null) == "$child_id" ]]; then
+    if [[ -n $stage_id && $(stat -c '%d:%i' -- "$stage" 2>/dev/null) == "$stage_id" ]]; then
+      if (( result != 0 )); then
+        for name in "${outputs[@]}"; do
+          if [[ ! -L $tls/$name && $stage/$name -ef $tls/$name ]]; then
+            rm -f -- "$tls/$name" 2>/dev/null || result=1
+          fi
+        done
+      fi
+      rm -rf -- "$stage" 2>/dev/null || result=1
+    fi
+    if (( result != 0 )); then rmdir -- "$tls" 2>/dev/null || result=1; fi
   fi
-  rm -rf -- "$stage" || result=1
   exit "$result"
 }
 trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
-cd -- "$stage"
+
+# A setgid EmptyDir root can pass that bit to the new directory. Leave the root untouched.
+[[ -d $tls && ! -L $tls ]] || refuse 'expected a real private TLS directory'
+case $(stat -c '%u:%g:%a' -- "$tls" 2>/dev/null) in
+  1000:1000:700) ;;
+  1000:1000:2700) chmod g-s -- "$tls" 2>/dev/null || fail 'could not clear inherited setgid' ;;
+  *) refuse 'insecure private TLS directory ownership or permissions' ;;
+esac
+[[ $(stat -c '%d:%i:%u:%g:%a' -- "$tls" 2>/dev/null) == "$child_id:1000:1000:700" ]] ||
+  refuse 'private TLS directory must be owned by uid/gid 1000 and have mode 0700'
+cd -P -- "$tls" 2>/dev/null || fail 'could not enter the private TLS directory'
+[[ $PWD == "$tls" && $(stat -c '%d:%i' -- . 2>/dev/null) == "$child_id" ]] ||
+  refuse 'the private TLS directory changed'
+stage_name=$(mktemp -d -- .provision.XXXXXXXX 2>/dev/null) || fail 'could not create the private staging directory'
+stage=$tls/$stage_name
+stage_id=$(stat -c '%d:%i' -- "$stage_name" 2>/dev/null) || fail 'could not identify the private staging directory'
+readonly stage stage_id
+cd -P -- "./$stage_name" 2>/dev/null || fail 'could not enter the private staging directory'
+[[ $PWD == "$stage" && $(stat -c '%d:%i' -- . 2>/dev/null) == "$stage_id" &&
+  $(stat -c '%d:%i' -- .. 2>/dev/null) == "$child_id" ]] ||
+  fail 'the private staging directory changed'
 
 # OpenSSL's local CA database, requests and private CA key never leave this directory.
 cat > openssl.cnf <<EOF
@@ -104,7 +132,7 @@ fingerprint=${fingerprint//:/}
 
 # Publish without overwriting anything. If interrupted, cleanup removes only our own links.
 for name in "${outputs[@]}"; do
-  run 'publish a TLS output' ln -T -- "$name" "$tls/$name"
+  run 'publish a TLS output' ln -T -- "$name" "../$name"
 done
 printf 'PREVIEW-TLS-READY host=%s deadline=%s ca_sha256=%s\n' "$host" "$PREVIEW_DEADLINE" "${fingerprint,,}"
 cat -- ca.crt

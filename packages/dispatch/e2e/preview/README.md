@@ -24,10 +24,11 @@ Two Jobs on the MultiKueue manager, in the namespace `builds`, and one program r
 ## Disposable command-worker preview
 
 The disposable preview seeds synthetic issues from its image. It does not use the shared
-serving Job or the copy tool. The image build installs `serve-seeded.sh` and
-`dispatch-native-exec.sh` as executables under `/opt/s7a` and copies its verified
-`build-inputs.json` there. The server entrypoint is `/opt/s7a/serve-seeded.sh`; the
-worker still executes `/work/runtime/packages/envoy/dispatch-e2e agent` directly.
+serving Job or the copy tool. The image build installs `serve-seeded.sh`,
+`dispatch-native-exec.sh` and `provision-private-tls.sh` as executables under
+`/opt/s7a` and copies its verified `build-inputs.json` there. The server
+entrypoint is `/opt/s7a/serve-seeded.sh`. The worker runs
+`/work/runtime/packages/envoy/dispatch-e2e agent` directly.
 Run both from the image digest as user and group `1000`, with a read-only root
 filesystem. The image must have a passwd entry for user `1000` so `initdb` can
 run. Only the server needs a fresh writable mount at `/run/s7a-preview`.
@@ -37,11 +38,18 @@ expiry for any replacement), the receipt's `COMMIT` and `ARCHIVE_SHA256`,
 `PREVIEW_SERVICE=dispatch-preview.<namespace>`, and `PREVIEW_POD_IP` from the pod.
 Supply `DISPATCH_AGENT_LISTEN_ADDR=0.0.0.0:8767`, the tested projected-token
 `DISPATCH_AGENT_OIDC_ISSUER`, its dedicated HTTPS `DISPATCH_AGENT_OIDC_AUDIENCE`,
-and `DISPATCH_AGENT_NAMESPACE` and `DISPATCH_AGENT_SERVICE_ACCOUNT`. Mount the private
-certificate, key and scoped worker chat key read-only in this server alone; pass
-their paths in `DISPATCH_AGENT_TLS_CERT_FILE`, `DISPATCH_AGENT_TLS_KEY_FILE` and
-`DISPATCH_AGENT_CHAT_TOKEN_FILE`. The private TLS check uses system trust, or a
-read-only CA file at `S7A_PRIVATE_TLS_CA_FILE` for a separately issued test certificate.
+and `DISPATCH_AGENT_NAMESPACE` and `DISPATCH_AGENT_SERVICE_ACCOUNT`.
+
+Run `/opt/s7a/provision-private-tls.sh <hostname> /etc/s7a-tls-volume` as user
+and group `1000` with the original `PREVIEW_DEADLINE`. Only this init container
+mounts the fresh writable volume root. It creates a mode-`0700` directory named
+`private` with the public CA, leaf certificate and leaf key. Mount just the
+`private` subpath read-only at `/etc/s7a-private` in the server. Set
+`DISPATCH_AGENT_TLS_CERT_FILE` to `/etc/s7a-private/tls.crt`,
+`DISPATCH_AGENT_TLS_KEY_FILE` to `/etc/s7a-private/tls.key`, and
+`S7A_PRIVATE_TLS_CA_FILE` to `/etc/s7a-private/ca.crt` to verify the chain
+from this init container. Mount the scoped worker chat key read-only in the
+server separately and set `DISPATCH_AGENT_CHAT_TOKEN_FILE` to its path.
 The synthetic seed and sign-in checks do not need a live model provider.
 
 The image needs the approved archive's harness, Bun, compiled Dispatch and web
