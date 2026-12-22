@@ -137,6 +137,8 @@ go_tagged_test(
     of = "cistore_test",
     deadline = 2400,
     tag = "memory",
+    # Reserve room for both brokers and listener processes on shared CI runners.
+    tags = ["resources:memory:8000"],  # keep
 )
 
 # keep
