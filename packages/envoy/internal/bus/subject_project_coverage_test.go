@@ -26,11 +26,13 @@ var subjectProjectCensus = map[string][]string{
 	// cmd/listener sendHandler calls).
 	"notifications.agent.>": {"notifications.agent.>"},
 	// Dispatch's outbox (internal/dispatch/outbox envelope): an issue's, a document's and a
-	// project's events; and Dispatch's start (internal/dispatch/startup Subject).
+	// project's events, and the Legion records of a run of an issue (contracts.DispatchRecordSubject);
+	// and Dispatch's start (internal/dispatch/startup Subject).
 	"notifications.dispatch.>": {
 		"notifications.dispatch.issue.>",
 		"notifications.dispatch.document.>",
 		"notifications.dispatch.project.>",
+		"notifications.dispatch.record.>",
 		"notifications.dispatch.server.>",
 	},
 	// A repository's webhook events and the CI settlements derived from them.
