@@ -299,6 +299,10 @@ type PlanTask struct {
 	BlockText   string
 	Needs       []string
 	Merges      bool
+	// PullRequest is the existing pull request the task's work is (plan.Task.PullRequest), the
+	// issue's opened pull request (Issue.OpenedFor), the zero value for a task whose work Legion's
+	// agents make.
+	PullRequest plan.PullRequest
 	// StepsByDefault says that the block names no step, so the task's steps (PlanStep) are the
 	// default steps it runs (plan.StepsOf), not steps its block names: a later version is compared
 	// with the block as it was given, which names none (plan.ChangedTasks).

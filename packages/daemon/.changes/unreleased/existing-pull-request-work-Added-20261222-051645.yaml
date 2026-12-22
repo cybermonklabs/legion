@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+    A plan task can name an existing pull request of the issue's repository as its work
+    (`pull_request="owner/name#N"`), such as a bot's update of a dependency. The task runs with no
+    implementer: its steps read that pull request at its head in a working copy of the task's own,
+    checked out at its head branch, its own tester or reviewer attests it, the owner accepts it
+    and its merger merges it, and the daemon creates, resets, joins, opens or closes nothing on it.
+    An issue Dispatch opened for a pull request no issue owned runs, with no plan of its owner, the
+    project's default steps less every implementation step on that pull request. register_plan
+    refuses two tasks naming one pull request and a pull request of another repository than the
+    issue's, which this release cannot run.
+time: 2026-12-22T05:16:45Z
+custom:
+    Issue: INFRA-3570

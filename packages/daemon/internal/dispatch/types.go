@@ -497,6 +497,18 @@ type Issue struct {
 	// (intake.DetailLinks).
 	Links      []IssueLink
 	LinksKnown bool
+	// OpenedFor is the pull request for which Dispatch opened the issue, the zero value for an
+	// issue Dispatch opened for none.
+	OpenedFor OpenedFor
+}
+
+// OpenedFor is a pull request for which Dispatch opened an issue, because no issue owned it: the
+// issue's created_by is Dispatch's actor of those issues and exactly one of its external links is
+// that pull request's import URL (pullrequestissue.ParseImportURL), in the issue's repository.
+// Repo is lowercased, as Dispatch writes it; the zero value names none.
+type OpenedFor struct {
+	Repo   string
+	Number int64
 }
 
 // IssueChild is one direct child of an issue as Dispatch's read of its children lists it (its

@@ -215,6 +215,10 @@ type Task struct {
 	// (takeMerge) and the one whose close's holds that move tells (EffectTellCloseHolds).
 	PullRepo   string
 	PullNumber int64
+	// PullRequestWork says that t's work is the existing pull request for which Dispatch opened the
+	// issue (spec R30), named by PullRepo and PullNumber: its attesting steps attest t itself (R24),
+	// as a task's steps do where the task implements, and its PassedHead is that pull request's head.
+	PullRequestWork bool
 }
 
 type LineStep struct {

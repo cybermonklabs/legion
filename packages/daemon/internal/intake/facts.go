@@ -195,6 +195,9 @@ type DispatchIssue struct {
 	// links are replaced from an observation that named them alone.
 	Links      []PullRequestLink
 	LinksKnown bool
+	// OpenedFor is the pull request for which Dispatch opened the issue (dispatch.OpenedFor), read
+	// with the links: the zero value where the observation names none or does not name the links.
+	OpenedFor dispatch.OpenedFor
 	// Observed is a fact made from Dispatch's view of an issue the workflow did not record when the
 	// fact was prepared (ObservedIssue), not from one event, so no actor is known to have written
 	// its state. It reaches only an issue still unrecorded when it applies, and only while no later

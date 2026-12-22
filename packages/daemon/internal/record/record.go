@@ -114,6 +114,10 @@ type Issue struct {
 	// makes for the record addresses the repository GitHub serves it under now
 	// (ghrepo.Renames.Serving) rather than this field.
 	GitHubRepo string
+	// OpenedFor is the pull request for which Dispatch opened the issue, because no issue owned it
+	// (dispatch.OpenedFor), the zero value for an issue Dispatch opened for none. With no plan of its
+	// owner, the issue's default task has it as its work (spec R30).
+	OpenedFor plan.PullRequest
 	// RepoCorrection is the newest correction of the issue's repository, nil for a record no
 	// correction has reached, which is every record written before the correction existed. Only
 	// Store.CorrectIssueRepository writes it: what a worker's next task names beside the new

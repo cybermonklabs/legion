@@ -23,6 +23,7 @@ import (
 	"sync"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -169,6 +170,10 @@ type Task struct {
 	// or a heading's, which the version Dispatch gives holds no id of. The block is then a task at
 	// the top, and Validate refuses it.
 	MissingParent string
+	// PullRequest is `pull_request`: the existing pull request the task names as its work, the zero
+	// value where the block names none. Its steps read that pull request at its head, and no agent of
+	// the task makes the work (spec R30).
+	PullRequest PullRequest
 	// Merges is `merges`: true unless the block leaves the attribute out or writes `false`.
 	Merges bool
 	// Steps are the steps the block names, in order; none where its `steps` has no word or it has
@@ -181,6 +186,55 @@ type Task struct {
 
 // NamesSteps says whether t's block names a step at all.
 func (t Task) NamesSteps() bool { return len(t.Steps) > 0 }
+
+// PullRequest is a GitHub pull request named by its repository and number, as a task's
+// `pull_request` writes it, `<owner>/<name>#<number>`; the zero value names none.
+type PullRequest struct {
+	Repo   ghrepo.Repository
+	Number int64
+}
+
+// mostPullRequestNumber is the largest number a pull request reference takes, nine digits, the bound
+// Dispatch holds the number of a pull request it opens an issue for to.
+const mostPullRequestNumber = 999_999_999
+
+// pullRequestNumber is a pull request's number as a reference writes it: decimal, from 1, with no
+// leading zero.
+var pullRequestNumber = regexp.MustCompile(`^[1-9][0-9]{0,8}$`)
+
+// ParsePullRequest reads word, which must be exactly `<owner>/<name>#<number>`: the repository as
+// ghrepo.Parse reads one, and a number from 1 to 999999999 written in decimal with no leading zero.
+func ParsePullRequest(word string) (PullRequest, error) {
+	repository, number, found := strings.Cut(word, "#")
+	if !found || !pullRequestNumber.MatchString(number) {
+		return PullRequest{}, fmt.Errorf("pull_request %s must be <owner>/<name>#<number>, the number from 1 to %d", quoted(word), mostPullRequestNumber)
+	}
+	repo, err := ghrepo.Parse("pull_request", repository)
+	if err != nil {
+		return PullRequest{}, fmt.Errorf("pull_request %s must be <owner>/<name>#<number>: %w", quoted(word), err)
+	}
+	n, err := strconv.ParseInt(number, 10, 64)
+	if err != nil {
+		return PullRequest{}, fmt.Errorf("pull_request %s: %w", quoted(word), err)
+	}
+	return PullRequest{Repo: repo, Number: n}, nil
+}
+
+// IsZero says whether p names no pull request.
+func (p PullRequest) IsZero() bool { return p == PullRequest{} }
+
+// String is p as a reference writes it, `<owner>/<name>#<number>`, and "" for none.
+func (p PullRequest) String() string {
+	if p.IsZero() {
+		return ""
+	}
+	return p.Repo.String() + "#" + strconv.FormatInt(p.Number, 10)
+}
+
+// Same says whether p and q name one pull request: GitHub reads a repository's names without case.
+func (p PullRequest) Same(q PullRequest) bool {
+	return p.Number == q.Number && strings.EqualFold(p.Repo.String(), q.Repo.String())
+}
 
 // Sinks returns the sorted IDs of tasks that no task needs. A need is a task ID (FromBlocks).
 // Use Merging to find which tasks merge. A needed task that says it merges is in Merging but not

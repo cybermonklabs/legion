@@ -244,6 +244,15 @@ The task can also name other roles of the type `implementation`, before or after
 Steps of the types `testing` and `review` must follow the last implementation step.
 The architect does `acceptance:owner` in the `accepting` phase; a task may name it before its implementation and again later.
 Each sign-off completes the acceptance its task stands at, and `sign_off`'s `place` names that acceptance's step, so a sign-off of an earlier acceptance sent again later is refused `SIGNOFF_STALE_ENTRY`.
+A task can name an existing pull request of the issue's repository as its work, as in `:::plan_task{#bump pull_request="acme/widgets#41" steps="reviewer acceptance:owner"}`, such as a bot's update of a dependency.
+Dispatch writes `pull_request` from the block schema version its manifest names as the attribute's `creatable_since`, and refuses it before that.
+No agent of that task makes its work: its steps read the pull request at its head, in a working copy of the task's own checked out at the pull request's head branch, and its merger merges it.
+Legion writes nothing to that pull request's branch, and opens, closes or resets nothing.
+The task's own `tester` and `reviewer` steps attest the pull request; a plan that names no such step for it runs as written.
+Where such a step fails, the task goes on to its next step with the report, and the step runs again at the pull request's current head once the task's last step has passed.
+The task's `needs` gate its start, but their work is not joined into the pull request.
+This release refuses two tasks naming one pull request, and a pull request of a repository that is not the issue's.
+Where Dispatch opened the issue for a pull request no issue owned, and the owner gives no plan, the default task has that pull request as its work and runs the default steps less every step of the type `implementation`.
 The plan defines each of its roles in a `plan_role` block such as `:::plan_role{#prober type="testing" model="<a listed model>"}`, whose text is the role's prompt.
 Dispatch writes such a block from the block schema version that its manifest names as `plan_role`'s `creatable_since` and refuses one before that; Legion reads and runs each role a stored plan's blocks define.
 A step may also name a role the issue's repository defines with a role file, `.legion/roles/<role>.md`, which Legion adds to the roles the plan defines when it takes the plan (below).
