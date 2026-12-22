@@ -208,11 +208,7 @@ go_test_part(
     ],
     deadline = 900,
     env = {"LEGION_PREPUSH_FIXTURE": "$(rlocationpath //packages/daemon/cmd/legion:legion_prepush_fixture)"},
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
+    tags = ["x86_64"],
     # prepush_strace: the recorder the push step's harness runs (LEGION_PREPUSH_STRACE), declared
     # in place of a value the runner's environment had to supply.
     tools = [
