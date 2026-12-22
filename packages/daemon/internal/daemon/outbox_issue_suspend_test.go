@@ -34,6 +34,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -56,7 +58,7 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	pool := isolatedOutboxPool(t)
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +77,7 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 		t.Helper()
 		runtimeCtx, stopRuntime := context.WithCancel(ctx)
 		t.Cleanup(stopRuntime)
-		reopened, err := store.Open(ctx, pool.Config().ConnString())
+		reopened, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -212,8 +214,9 @@ type sandboxTeardowns struct {
 	sandboxes *sandbox.Runtime
 }
 
-func (r *sandboxTeardowns) SuspendIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error)) error {
-	return r.sandboxes.SuspendIssue(ctx, issue, tree, authorize)
+func (r *sandboxTeardowns) SuspendIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
+	settle ...func(context.Context, runtime.ActRead) error) error {
+	return r.sandboxes.SuspendIssue(ctx, issue, tree, authorize, settle...)
 }
 
 func (r *sandboxTeardowns) ReleaseIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
@@ -646,7 +649,7 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	pool := isolatedOutboxPool(t)
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1108,7 +1111,7 @@ func checkReopenedMembers(t *testing.T) {
 		if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: tok}); err != nil {
 			t.Fatalf("spawn the %s of %s: %v", role, issue, err)
 		}
-		machine.Wait()
+		testwait.Returns(t, "the "+string(role)+"'s machine's decisions in flight to end", machine.Wait)
 		if err := machine.Handle(ctx, supervise.RequestRegister{Claim: tok, Generation: machine.Claim().Generation,
 			Session: "ses-" + string(role), SessionFile: session}); err != nil {
 			t.Fatalf("register the %s of %s: %v", role, issue, err)
@@ -1204,14 +1207,14 @@ func checkReopenedMembers(t *testing.T) {
 		if !found {
 			t.Fatalf("re-admission did not restore %s", tc.token)
 		}
-		machine.Wait()
+		testwait.Returns(t, string(tc.token)+"'s machine's decisions in flight to end", machine.Wait)
 		resumes := resumesOf(rt, tc.token)
 		if len(resumes) != 1 || resumes[0].Spec.ResumeSessionFile != tc.session {
 			t.Fatalf("%s came back on %+v, want its kept session %s relaunched exactly once", tc.token, resumes, tc.session)
 		}
 	}
 	machine, _ := sup.Machine(worker)
-	machine.Wait()
+	testwait.Returns(t, "the implementer's machine's decisions in flight to end", machine.Wait)
 	if got := machine.Claim(); got.Pending == nil || got.Pending.Task != resume || got.Pending.Phase != carried.Phase {
 		t.Fatalf("the member's implementer holds %+v, want the phase's resume task carried by the row that waited for the slot", got.Pending)
 	}

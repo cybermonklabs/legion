@@ -20,8 +20,9 @@ The Job records the settings and the database's locale in `run.json`.
 The Job exports the database URL that `ci.yaml` exports as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, and `LEGION_E2E_PG_DSN`.
 The Job also runs CI's pg_stat server, `//bazel/postgres:server_pg_stat`: the same settings plus the arguments that target adds in `bazel/postgres/BUILD.bazel`, on port 5433, exported as `DISPATCH_PG_STAT_DATABASE_URL`.
 A step runs on the server that CI runs its tests on.
-A test runs on the pg_stat server where a `go_test_part` target of its package's `BUILD.bazel` at the commit sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
-The client splits a step that names tests of both servers into two steps, the pg_stat tests second, and `config.json` marks such a step with `"database": "pg_stat"`.
+A test runs on the pg_stat server where a `go_test_part` target of its package's `BUILD.bazel` in the tested tree sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
+The client splits a step that names tests of both servers into two steps, the pg_stat tests second, and `config.json` marks the second step with `"database": "pg_stat"`.
+For a whole-package step, the Job runs the two sets on their respective servers and reports their results under the same step number.
 The client refuses a step when such a target names no list it can read.
 The Job runs the worker image, whose `/var/run/legion/private` is the root-owned, empty mount point an issue pod binds each role's own private directory over.
 The Job mounts an empty directory of its own there, which its user can write, as a pod does: the leak guard of `legion gh`, of the relay and of the push step copies its check into that directory whenever it is there, and refuses where it cannot write it.
@@ -46,6 +47,10 @@ dir=$(mktemp -d)/prepush-strace && bash .github/actions/install-strace/install.s
     "gs://<bucket>/out/builds/prepush-strace/<inputs>/"
 ```
 
+The runner puts first on `PATH` the jj that the tested tree's `.github/ci-tools.yaml` pins (its `jj` row), as `.github/actions/install-jj` does on CI, so a test of the pinned jj (`fixturegit.PinnedJJ`) runs that binary whatever jj the worker image ships.
+The client reads the row from the tree the Job tests (`--ref` with `--patch`), fetches the binary with `.github/scripts/ci-tools.sh`, which holds it to the row's digest, and keeps one copy per digest under `out/builds/<project>/jj/<digest>/`.
+It refuses a copy there that records another SHA-256 than the row's digest, and the runner puts the copy on `PATH` only after the bytes it fetched match it.
+
 `LEGION_BUILD_JOB_SETTINGS` names an untracked JSON file with `bucket`, `labelDomain`, `managerKubeconfig`, `nodeSelector`, `owner` and `project`.
 The client needs `gcc`, `ldd`, `sha256sum` and `python3` for `install.sh --identity`, beside git, jq, kubectl and gcloud.
 The optional `namespace` defaults to `builds`.
@@ -59,7 +64,13 @@ scripts/e2e/daemon-go-job.sh --ref HEAD \
 
 Repeat `--step` to run steps in order in one pod.
 Each step is `<module directory>:<comma-separated packages>:<comma-separated top-level test names>`.
-One step is one argument, which Linux caps at 128 KiB, so a package with more test names than fit splits across several steps.
+A named step is one argument, which Linux caps at 128 KiB, so a longer explicit list must be split across steps.
+To run a whole package, use a quoted step such as `--step 'packages/envoy:./internal/dispatch/api:*'`.
+This form names one package, not a package pattern.
+The Job reads the inventory of tests, fuzz seeds and examples that `go test -list` reports on the tested checkout.
+It does not run benchmarks.
+It uses the default Go build or the race build with `--race`; tests that need a target-specific build tag are not in that inventory.
+It records those names in `run.json` even if one does not produce a result.
 The directory is relative to the repository root.
 The Job reads its staged inputs from the build bucket.
 A test that reads a file of another commit can still fetch it from GitHub.
@@ -81,8 +92,11 @@ If the Job cannot measure the cache misses, it warns and omits both fields.
 The client prints the count and list, or `Go module cache misses: not reported` if it cannot read them.
 Neither a cache miss nor missing cache data changes the verdict.
 The list shows downloads outside the staged cache, not a measurement of network traffic.
-The NATS server is the binary of the release tarball `.github/ci-tools.yaml` pins, which the client fetches with `.github/scripts/fetch-ci-tool.sh` and keeps under `out/builds/<project>/nats-server/<digest>/`.
-The client runs on x86_64 Linux, as the build nodes do, and needs `go`, and, unless `--no-nats` is set, PyYAML for `python3`, with which `.github/scripts/ci-tools.sh` reads the nats-server row.
+The NATS server is the binary of the release tarball the tested tree's `.github/ci-tools.yaml` pins, which the client fetches with `.github/scripts/fetch-ci-tool.sh` and keeps under `out/builds/<project>/nats-server/<digest>/`.
+The pod has no Docker, so where the tested tree holds `packages/envoy/internal/testnats/cmd/natsimage`, the runner builds that NATS image helper and sets `LEGION_TEST_NATS_IMAGE_HELPER` to it and `TESTNATS_SERVER_<release>` to the absolute path of that nats-server.
+The helper runs the release binary as a process and waits for the server to publish its listener URLs.
+The 2.15.4 tarball's nats-server is byte for byte the one the `nats:2.15.4` image of `.github/ci-images.yaml` carries.
+The client runs on x86_64 Linux, as the build nodes do, and needs `go`, and PyYAML for `python3`, with which `.github/scripts/ci-tools.sh` reads the jj row and, unless `--no-nats` is set, the nats-server row.
 Each copy the bucket shares records its SHA-256, and the Job checks each copy it fetches against the digest the client selected.
 The client sets Cloud Storage Custom-Time when it uploads or reuses a snapshot or Go module archive, so the bucket can expire objects by last use instead of creation.
 The cluster gives the build pod its regional bucket in `BUILD_IO_BUCKET`.
@@ -90,10 +104,10 @@ The snapshot and module copies in that bucket use `daemon-go-cache/<project>/` a
 A regional upload sets Custom-Time.
 Before downloading a regional snapshot or module archive, the pod tries to renew that generation's Custom-Time, then downloads the same generation.
 A failed upload or renewal does not prevent the pod from using verified bytes.
-The NATS server copy still uses its source object name followed by `.sha256-<digest>`.
+The NATS server and jj regional copies use their source object names followed by `.sha256-<digest>`.
 On a regional miss or digest mismatch, the pod reads the submitted generation from the source bucket.
 After a regional snapshot or module digest mismatch, the pod uses verified source bytes to replace the corrupt generation only if it is still live.
-If the submitted generation's download fails, the pod pins the current snapshot or module generation, verifies its bytes against the digest in the Job, and tries to renew that generation.
+If the submitted snapshot or module generation's download fails, the pod pins the current generation, verifies its bytes against the digest in the Job, and tries to renew that generation.
 The pod stops without a cache-miss marker if either source download succeeds but its digest differs.
 If neither source generation is readable before tests start, the pod writes a cache-miss marker.
 The client submits at most one replacement Job within the original wait limit, and only when the marker matches the Job's sole failed pod and Kubernetes reports that pod's cache-miss exit.
@@ -107,7 +121,7 @@ When NATS is enabled, the runner passes `-p 1` to each Go test step because pack
 `--env LEGION_NAME=value` exports a value to each step and records it in `run.json`.
 Do not pass credentials through `--env`.
 The values are stored in the Job specification, the bucket's input `config.json` and `run.json`, and the output directory's `job.yaml`, `config.json` and `run.json`.
-The runner owns `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL` and `LEGION_PREPUSH_STRACE`; `--env` refuses those names.
+The runner owns `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL`, `LEGION_PREPUSH_STRACE` and `LEGION_TEST_NATS_IMAGE_HELPER`; `--env` refuses those names.
 Tests may write files to `LEGION_GO_JOB_ARTIFACTS` for collection.
 `--image` selects a worker image by digest.
 `--timeout` sets the Go test timeout for each package's test binary (default `60m`).
@@ -121,6 +135,8 @@ The defaults come from the runs that took them, 2026-12-14 to 2026-12-20.
 Disk is their largest use, 17.6 GiB, plus a tenth, rounded up to a whole GiB.
 Memory is the pod's high-water mark: without `--race` it reached 28.6 GiB, which plus a tenth gives 32 GiB.
 Runs under `--race` reached the 32 GiB limit itself, so their unbounded peak is unmeasured, and they keep the 32 GiB they ran at.
+For a `--race` run of several hundred tests of `./internal/daemon` or `./cmd/legion`, pass `--memory 40Gi`: race runs of 669 to 693 of their tests reached up to 31.4 GiB on December 11–13.
+For large `./internal/store` runs such as the pause-hold test that used about 34 GiB, pass `--disk 48Gi`.
 A per-minute sample of memory can sit well below the peak: a run of all of `./internal/dispatch/api` at 14 GiB was killed for memory, though no sample showed more than 11.8 GiB.
 Some runs need more disk: from 2026-12-11 to 2026-12-13, a long store test wrote 33.9 GiB.
 When the test container runs out of memory, the kernel kills it, and the client prints the failed Job's reason, which names the container's exit code 137, and exits 3.
@@ -134,12 +150,16 @@ When Envoy cannot report the title, the Job uses `Daemon Go test Job`.
 `--out` must name a new or empty directory.
 The output directory holds the Job manifest, `config.json` (the configuration the Job reads), `run.json`, `step-<n>.log`, `step-<n>.stderr.log`, `verdict.tsv`, and `artifacts/`.
 The same run data, except the manifest, is copied to the bucket.
-The client prints `RESULT <name> pass|fail|skip|missing packages=<packages>` for each name and a final `VERDICT pass|fail|skip`.
+The client prints `RESULT <name> pass|fail|skip|missing packages=<packages> skipped_subtests=<count>` for each name and a final `VERDICT pass|fail|skip`.
+The count does not change the verdict; `run.json` records the nonzero counts by step and test.
 The verdict is fail when a named test failed or is missing, or a step's Go exit was nonzero.
 Otherwise it is skip when a named test skipped, and the line names each one: `VERDICT skip tests=<comma-separated names>`.
 The runner reads the top-level test events from `go test -json`.
-For each name, it reports the worst result among packages that emitted an event: fail, then skip, then pass.
-A name that appears in no listed package is missing.
+For a named step, the runner reports the worst result among packages that emitted an event: fail, then skip, then pass.
+A name that emitted no result is missing.
+A whole-package step requires one terminal result per inventoried test from Go's own package import path.
+An empty whole-package inventory or an extra, duplicate, or wrong-package result stops the Job without a verdict.
+The client checks the returned step and inventory before writing `verdict.tsv` to the output directory.
 The package list names the packages that emitted a result for that name.
 A nonzero Go exit makes the overall verdict fail even if every named test emitted a pass.
 The client waits for the Job to complete before it reports the final failed-pod count.
