@@ -192,7 +192,9 @@ type listenerCredential struct {
 	// bearer is the token envoy_token_file holds, sent as `Authorization: Bearer`; "" sends none.
 	bearer string
 	// transport, when set, presents the daemon's own broker token on each request in its place.
-	transport http.RoundTripper
+	transport       http.RoundTripper
+	controllerTopic string
+	daemonSession   string
 }
 
 // listenerCredentialOf is cfg's listener credential: the bearer envoyToken, which envoy_token_file
@@ -230,10 +232,15 @@ func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken str
 	if err != nil {
 		return listenerCredential{}, err
 	}
-	credential := listenerCredential{transport: cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport)}
+	role := string(claim.ControllerToken(project))
+	credential := listenerCredential{
+		transport:       cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport),
+		controllerTopic: notify.RoleTopicPrefix + role,
+		daemonSession:   dispatch.DaemonSession(cfg.Project),
+	}
 	lookup := credential.publisher(cfg.EnvoyURL).RoleHolder
 	err = bootprobe.Run(ctx, "Envoy listener role lookup under the daemon's broker token", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
-		_, _, err := lookup(ctx, string(claim.ControllerToken(project)))
+		_, _, err := lookup(ctx, role)
 		if refused := (*notify.RoleLookupRefused)(nil); errors.As(err, &refused) && fault.EnvoyBootLookup(refused.Status) == nil {
 			return nil
 		}
@@ -242,12 +249,12 @@ func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken str
 	if err != nil {
 		if !tradeTransient(err) {
 			return listenerCredential{}, fmt.Errorf("%s: the daemon's broker credential, a token of the session %s, cannot be traded again for the boot's role lookup at the Envoy listener at envoy_url %s: %w",
-				brokerReason(cfg), dispatch.DaemonSession(cfg.Project), cfg.EnvoyURL, err)
+				brokerReason(cfg), credential.daemonSession, cfg.EnvoyURL, err)
 		}
 		return listenerCredential{}, fmt.Errorf("envoy_token_file is unset, so the daemon presents its broker token to the Envoy listener at envoy_url %s, which does not answer it as the listener: %w; the listener must take broker tokens (ENVOY_AGENT_SECRETS_URL and the settings beside it), and envoy_url must be its ENVOY_PUBLIC_URL, the origin every proof names",
 			cfg.EnvoyURL, err)
 	}
-	log.Info(listenerCredentialLine, "credential", "broker", "session", dispatch.DaemonSession(cfg.Project))
+	log.Info(listenerCredentialLine, "credential", "broker", "session", credential.daemonSession)
 	return credential, nil
 }
 
@@ -278,7 +285,7 @@ func listenerUnanswered(err error) bool {
 // publisher is the daemon's client of the Envoy listener at envoyURL, presenting c.
 func (c listenerCredential) publisher(envoyURL string) *notify.HTTPPublisher {
 	if c.transport != nil {
-		return notify.NewWithTransport(envoyURL, c.transport)
+		return notify.NewWithTransport(envoyURL, c.transport, c.controllerTopic, c.daemonSession)
 	}
 	return notify.New(envoyURL, c.bearer)
 }

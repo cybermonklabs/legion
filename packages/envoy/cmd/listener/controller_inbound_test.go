@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -577,6 +578,89 @@ func TestAControllerTakesOnlyBoardRequestsFromItsProject(t *testing.T) {
 	rig.settle(s13ControllerRole)
 	if got := rig.envelopesOn(contracts.LegacyAgentSubject(s13ControllerSession)); len(got) != 5 {
 		t.Fatalf("the controller received %d board requests, want 5", len(got))
+	}
+}
+
+func TestAControllerBoardRequestSurvivesAnOlderForward(t *testing.T) {
+	t.Parallel()
+	rig := newHourRig(t)
+	l := rig.listeners[0]
+	caller := ciphertoken.Caller{Session: s13WorkerSession, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"ACME"}}
+	fields := roleMessage(s13ControllerRole, s13WorkerSession, "Triage the issue before planning.")
+	fields["payload"] = `{"board_request":"triage","issue":"ACME-12"}`
+	response := controllerInboundPost(t, l, "/v1/messages/publish", fields, &caller, false)
+	requireControllerInboundStatus(t, response, http.StatusAccepted, s13ControllerRole)
+	var kept contracts.Envelope
+	if err := json.Unmarshal(response.Body.Bytes(), &kept); err != nil {
+		t.Fatal(err)
+	}
+	claimRoles(t, l.harness.registry, s13ControllerSession, s13ControllerRole)
+	forward := (roleForward{item: kept, sessionID: s13ControllerSession}).forwarded()
+	msg := bus.SessionMessage{Subject: contracts.LegacyAgentSubject(s13ControllerSession), Data: marshalListenerEnvelope(t, forward)}
+	if err := controllerSessionFramePermission(t.Context(), l.harness.registry, s13ControllerSession, msg); err != nil {
+		t.Fatalf("an older keeper that carries no new headers lost the authorized board request: %v", err)
+	}
+}
+
+func TestAControllerInboxKeepsDeliberateDispatchFallbacks(t *testing.T) {
+	t.Parallel()
+	rig := newSessionConsumerRig(t)
+	claimRoles(t, rig.harness.registry, s13ControllerSession, s13ControllerRole)
+	inbox := contracts.LegacyAgentSubject(s13ControllerSession)
+	for _, tc := range []struct {
+		name, payload, reply string
+		refused              bool
+	}{
+		{"named mention", `{"type":"comment.created","actor":{"kind":"user"},"payload":{"mentions":[{"target":"session:ses_board_controller"}]}}`, "", false},
+		{"outbox marked reply", `{"type":"message.answered","actor":{"kind":"user"},"controller_contact":true}`, "parent", false},
+		{"unrelated previous follower reply", `{"type":"comment.created","actor":{"kind":"user"}}`, "parent", true},
+		{"agent on behalf of a person", `{"type":"comment.created","actor":{"kind":"user","act":{"session":"worker"}},"controller_contact":true}`, "parent", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: tc.name, Payload: &tc.payload}, inbox, tc.name)
+			item.InReplyTo = tc.reply
+			msg := bus.SessionMessage{Subject: inbox, Data: marshalListenerEnvelope(t, item)}
+			err := controllerSessionFramePermission(t.Context(), rig.harness.registry, s13ControllerSession, msg)
+			if tc.refused && !errors.Is(err, errControllerFrameRefused) || !tc.refused && err != nil {
+				t.Fatalf("frame permission = %v, want refusal %t", err, tc.refused)
+			}
+		})
+	}
+}
+
+func TestARefusedDaemonCopyAlreadyInTheInboxReturnsToItsSender(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRig(t)
+	inbox := contracts.LegacyAgentSubject(s13ControllerSession)
+	claimRoles(t, rig.harness.registry, s13ControllerSession, s13ControllerRole)
+	controller := startSessionStandIn(t, rig.url, s13ControllerSession, answerDone)
+	rig.subscribe(t, controllerInboundRegistration(t, s13ControllerSession, inbox))
+	item := listenerCopy(s13ControllerRole, "legion-daemon:ACME", "An old escalation")
+	const key = "legion-outbox:27:42"
+	item.Payload = `{"kind":"architect-escalation","origin":"daemon","key":"` + key + `"}`
+	item.DedupeKey = takenFrameDedupeKey(takenFrameDedupeKey(bus.PublishDedupePrefix+key, 1), 2)
+	frame := (roleForward{item: item, sessionID: s13ControllerSession}).forwarded()
+	msg := nats.NewMsg(inbox)
+	msg.Header.Set(receiptsWire, "true")
+	msg.Data = marshalListenerEnvelope(t, frame)
+	if _, err := rig.harness.client.JS().PublishMsg(msg); err != nil {
+		t.Fatal(err)
+	}
+	canary := storeControllerHumanFrame(t, rig.harness.client, inbox)
+	controller.noneBefore(t, canary)
+	reports, err := readStored(testwait.Context(t), rig.harness.client, bus.LegionReportSubject("ACME"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reports) != 1 {
+		t.Fatalf("the daemon's report subject holds %d messages, want one dead letter", len(reports))
+	}
+	var letter contracts.Envelope
+	if err := json.Unmarshal(reports[0].Data, &letter); err != nil {
+		t.Fatal(err)
+	}
+	if letter.SourceEventID != item.EventID || letter.SourceDedupeKey != key {
+		t.Fatalf("the report did not preserve the original event and key: %+v", letter)
 	}
 }
 

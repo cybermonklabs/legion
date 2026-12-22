@@ -169,9 +169,11 @@ type Publisher interface {
 
 // HTTPPublisher calls the Envoy listener's publish route.
 type HTTPPublisher struct {
-	baseURL string
-	token   string
-	client  *http.Client
+	baseURL         string
+	token           string
+	client          *http.Client
+	controllerTopic string
+	daemonSession   string
 }
 
 // New creates a publisher for one Envoy listener. token is the listener's bearer
@@ -187,11 +189,18 @@ func New(baseURL, token string) *HTTPPublisher {
 // its own. It follows no redirect: a 3xx is the listener's answer, read as every other answer that
 // is not the route's is, so the token and a proof of it are sent to the listener's URL and to no
 // URL a redirect names.
-func NewWithTransport(baseURL string, transport http.RoundTripper) *HTTPPublisher {
-	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), client: &http.Client{
-		Timeout: requestTimeout, Transport: transport,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+// It names the broker's daemon session on the daemon's controller topic so the listener can
+// return reports for those copies if it keeps them.
+func NewWithTransport(baseURL string, transport http.RoundTripper, controllerTopic, daemonSession string) *HTTPPublisher {
+	return &HTTPPublisher{
+		baseURL:         strings.TrimRight(baseURL, "/"),
+		controllerTopic: controllerTopic,
+		daemonSession:   daemonSession,
+		client: &http.Client{
+			Timeout: requestTimeout, Transport: transport,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	}
 }
 
 // Publish posts the listener envelope that preserves the outbox row's idempotent delivery key.
@@ -221,9 +230,7 @@ func (p *HTTPPublisher) Publish(ctx context.Context, topic, message string, payl
 //     unresponsive, and ErrNoHolder for any other state, gone among them.
 //   - 404 unclaimed or holder_lapsed is also what a listener that keeps nothing for a publish
 //     naming no source session answers a role no live session holds, since no notice of an expired
-//     copy could reach the sender; this publisher names none, so against such a listener this is
-//     the answer for every role with no live holder, read as above (ErrNoHolder or
-//     ErrHolderUnresponsive), and the caller is the message's keeper.
+//     copy could reach the sender. This answer leaves the caller as the message's keeper.
 //   - Every other answer is the error Publish makes of it.
 //
 // A repeat of the same dedupe key while its copy is still on the lane inside its hour is answered
@@ -257,10 +264,20 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 		return published{}, fmt.Errorf("encode notice payload for %s: %w", topic, err)
 	}
 	payloadText := string(encoded)
+	var sourceSession string
+	if topic == p.controllerTopic {
+		sourceSession = p.daemonSession
+	}
 	body, err := json.Marshal(listenerwire.PublishRequest{
-		MessageBody: listenerwire.MessageBody{Message: message, Payload: &payloadText, DedupeKey: dedupeKey, Handoff: new(false)},
-		Topic:       topic,
-		Keep:        &keep,
+		MessageBody: listenerwire.MessageBody{
+			SourceSession: sourceSession,
+			Message:       message,
+			Payload:       &payloadText,
+			DedupeKey:     dedupeKey,
+			Handoff:       new(false),
+		},
+		Topic: topic,
+		Keep:  &keep,
 	})
 	if err != nil {
 		return published{}, fmt.Errorf("encode notice for %s: %w", topic, err)

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,6 +35,7 @@ import (
 type listenerRequest struct {
 	method, path string
 	header       http.Header
+	body         []byte
 }
 
 // credentialListener stands in for the Envoy listener: every route the daemon calls answers as
@@ -49,9 +51,12 @@ func newCredentialListener(t *testing.T) *credentialListener {
 	t.Helper()
 	l := &credentialListener{}
 	l.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read the listener request: %v", err)
+		}
 		l.mu.Lock()
-		l.requests = append(l.requests, listenerRequest{method: r.Method, path: r.URL.Path, header: r.Header.Clone()})
+		l.requests = append(l.requests, listenerRequest{method: r.Method, path: r.URL.Path, header: r.Header.Clone(), body: body})
 		l.mu.Unlock()
 		written := strconv.FormatInt(time.Now().Add(-time.Second).UnixMilli(), 10)
 		switch {
@@ -208,6 +213,12 @@ func TestPublishPresentsTheDaemonsBrokerToken(t *testing.T) {
 			t.Fatalf("a daemon that holds the bearer logged %s, want no listener credential line", logged.String())
 		}
 		callListener(t, cfg, credentials.listener)
+		const topic = "notifications.role.legion-example-controller"
+		if _, err := credentials.listener.publisher(listener.URL).Publish(t.Context(), topic, "a notice", json.RawMessage(`{}`), "dedupe-2"); err != nil {
+			t.Fatalf("publish to the controller with the shared bearer: %v", err)
+		}
+		requests := listener.received()
+		requireListenerPublish(t, requests[len(requests)-1], topic, "a notice", `{}`, "dedupe-2", "")
 		for _, request := range listener.received() {
 			if got, proof := request.header.Get("Authorization"), request.header.Get("DPoP"); got != "Bearer envoy-bearer" || proof != "" {
 				t.Fatalf("%s %s carried Authorization %q and DPoP %q, want the file's bearer and no proof", request.method, request.path, got, proof)
@@ -343,30 +354,59 @@ func TestTheDaemonsListenerTokenIsItsOwnDaemonToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("settleCredentials: %v", err)
 	}
-	if _, err := credentials.listener.publisher(listener.URL).Publish(t.Context(), notify.RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, "dedupe-1"); err != nil {
-		t.Fatalf("publish: %v", err)
+	publisher := credentials.listener.publisher(listener.URL)
+	for _, tc := range []struct {
+		topic, message, payload, dedupeKey, sourceSession string
+	}{
+		{"notifications.role.legion-example-architect", "a notice", `{}`, "dedupe-1", ""},
+		{"notifications.role.legion-other-controller", "a notice", `{}`, "dedupe-2", ""},
+		{"notifications.role.legion-example-controller", "tree-stalled on EXAMPLE-1",
+			`{"kind":"tree-stalled","origin":"daemon","class":"wake","key":"legion-outbox:42:1234567890"}`,
+			"legion-outbox:42:1234567890", "legion-daemon:EXAMPLE"},
+	} {
+		t.Run(tc.topic, func(t *testing.T) {
+			if _, err := publisher.Publish(t.Context(), tc.topic, tc.message, json.RawMessage(tc.payload), tc.dedupeKey); err != nil {
+				t.Fatalf("publish: %v", err)
+			}
+			requests := listener.received()
+			request := requests[len(requests)-1]
+			token, found := strings.CutPrefix(request.header.Get("Authorization"), "DPoP ")
+			if !found || token == "" {
+				t.Fatal("the publish did not carry a broker token under DPoP")
+			}
+			requireDPoP(t, listener.URL, request, token)
+			requireListenerPublish(t, request, tc.topic, tc.message, tc.payload, tc.dedupeKey, tc.sourceSession)
+		})
 	}
-	// The boot reads the controller role first under the same token (listenerCredentialOf); the
-	// token read here is the publish's.
-	var publishes []listenerRequest
-	for _, request := range listener.received() {
-		if request.method == http.MethodPost {
-			publishes = append(publishes, request)
-		}
-	}
-	if len(publishes) != 1 {
-		t.Fatalf("the listener received %d publishes, want the one", len(publishes))
-	}
-	token, found := strings.CutPrefix(publishes[0].header.Get("Authorization"), "DPoP ")
-	if !found || token == "" {
-		t.Fatalf("the publish carried Authorization %q, want the broker's token under DPoP", publishes[0].header.Get("Authorization"))
-	}
-	requireDPoP(t, listener.URL, publishes[0], token)
 
+	requests := listener.received()
+	token, _ := strings.CutPrefix(requests[len(requests)-1].header.Get("Authorization"), "DPoP ")
 	read := rig.Introspect(t, token)
 	if !read.Active || read.Session != "legion-daemon:EXAMPLE" || read.ProjectScope != "named" || !slices.Equal(read.Projects, []string{"EXAMPLE"}) ||
 		!slices.Contains(strings.Fields(read.Scope), "legion-status") {
 		t.Fatalf("the broker reads the daemon's token as %+v, want an active token of the session legion-daemon:EXAMPLE, the named scope, the one project EXAMPLE and the scope word legion-status", read)
+	}
+}
+
+func requireListenerPublish(t *testing.T, request listenerRequest, topic, message, payload, dedupeKey, sourceSession string) {
+	t.Helper()
+	if request.method != http.MethodPost || request.path != "/v1/messages/publish" || request.header.Get("Content-Type") != "application/json" {
+		t.Fatalf("publish = %s %s (%s), want POST /v1/messages/publish (application/json)",
+			request.method, request.path, request.header.Get("Content-Type"))
+	}
+	want := map[string]any{
+		"topic": topic, "message": message, "payload": payload, "dedupe_key": dedupeKey,
+		"handoff": false, "keep": false,
+	}
+	if sourceSession != "" {
+		want["source_session"] = sourceSession
+	}
+	var got map[string]any
+	if err := json.Unmarshal(request.body, &got); err != nil {
+		t.Fatalf("decode publish body: %v", err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("publish body = %s, want %v", request.body, want)
 	}
 }
 

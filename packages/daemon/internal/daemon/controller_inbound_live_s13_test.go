@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -232,7 +233,7 @@ func (q *quietTreeIngress) check(r *controllerInboundRig) {
 	r.awaitInboundIdle(r.controller)
 	observer := r.observe(r.controller)
 	moved := time.Now().Add(-2 * time.Hour)
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: q.issue, Tree: q.issue, Repo: liveRepo, GitHubRepo: liveRepo, DefaultBranch: "main",
 			Project: r.cfg.Project, Title: "Quiet fixture tree", Rank: "U", Generation: 1,
@@ -282,6 +283,9 @@ func (q *quietTreeIngress) check(r *controllerInboundRig) {
 	post := sent.request
 	if !sent.broker || post.Topic != topic || post.DedupeKey != key || post.Keep == nil || *post.Keep {
 		t.Errorf("quiet-tree row %d was not a fresh daemon publish to %s: broker=%t request=%+v", rowID, topic, sent.broker, post)
+	}
+	if want := dispatch.DaemonSession(r.cfg.Project); post.SourceSession != want {
+		t.Errorf("the daemon's HTTP request names sender %q, want %q", post.SourceSession, want)
 	}
 	if post.Payload == nil {
 		t.Fatal("the quiet-tree publish contained no notice")
@@ -388,6 +392,20 @@ func checkHistoricalControllerNotice(r *controllerInboundRig) string {
 				t.Fatalf("read %s's keeper cursor: %v", role, err)
 			}
 			if cursor.Kept >= ack.Sequence {
+				return true
+			}
+		}
+		return false
+	})
+	reportTopic := "notifications.legion." + r.cfg.Project + ".reports"
+	r.await("the daemon's report with the historical event and original key", time.Minute, func() bool {
+		for _, stored := range r.nats.storedOn(reportTopic) {
+			var letter listenerwire.Envelope
+			if err := json.Unmarshal(stored.data, &letter); err != nil {
+				t.Fatal(err)
+			}
+			if letter.SourceEventID == event && letter.SourceDedupeKey == key {
+				t.Logf("dead letter for historical event %s preserves outbox key %s", event, key)
 				return true
 			}
 		}

@@ -65,6 +65,7 @@ type destination struct {
 	id                string
 	role              string
 	dedupeKey         string
+	controllerContact bool
 	mentionKeys       map[string]string
 	settledKeys       map[string]string
 	mentionStates     mentionHolds
@@ -111,7 +112,8 @@ func (d destination) key() string {
 
 type batchEvent struct {
 	pendingEvent
-	item contracts.Envelope
+	item                     contracts.Envelope
+	controllerContactPayload string
 	// delivered is the set of the event's published_destinations (publishedDestinationSet) and
 	// of its refused_destinations: every subject the event sends nothing to again.
 	// destinationsOf are every destination the event has; resolveErr is why the list ends short,
@@ -519,6 +521,12 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 		routed := send.event.item
 		if send.standIn != nil {
 			routed = *send.standIn
+		} else if send.dest.controllerContact {
+			if send.event.controllerContactPayload == "" {
+				contracts.MarkControllerContact(&routed)
+				send.event.controllerContactPayload = routed.Payload
+			}
+			routed.Payload = send.event.controllerContactPayload
 		}
 		routed.Topic = send.dest.subject
 		if send.dest.dedupeKey != "" {
@@ -600,7 +608,11 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 				send.state = lost
 				break
 			}
-			standIn := standInEnvelope(send.event.item)
+			base := send.event.item
+			if send.dest.controllerContact {
+				base.Payload = send.event.controllerContactPayload
+			}
+			standIn := standInEnvelope(base)
 			send.standIn = &standIn
 			issue(c)
 			return

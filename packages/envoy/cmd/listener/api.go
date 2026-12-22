@@ -1970,23 +1970,9 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				"no stream subject captures "+request.Topic+", so no session would receive it; publish to a notifications.team.<name> topic instead", "topic")
 			return
 		}
-		boardRequest := false
-		if project, controller := controllerProject(keepRole); controller {
-			role := contracts.ControllerRoleToken(strings.ToLower(project))
-			caller, proved := brokerCaller(r)
-			if request.SourceSession == "" && daemonCaller(r) && slices.Contains(caller.Projects, project) &&
-				controllerQuietTreePayload(item.Payload) {
-				// Older daemons omit their source session. Only their verified own
-				// credential can supply it, and only for this temporary notice.
-				item.SourceSession = caller.Session
-			}
-			boardRequest = controllerBoardRequest(project, role, item, proved && caller.Session == item.SourceSession &&
-				slices.Contains(caller.Projects, project) && !caller.Delegated)
-			if !boardRequest && !controllerDispatchContact(item) &&
-				!controllerQuietTree(project, role, item, daemonSendsAsItself(r, item)) {
-				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, controllerMessageRefusal(keepRole))
-				return
-			}
+		if project, controller := controllerProject(keepRole); controller && !admitControllerPublish(r, &item, project) {
+			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, controllerMessageRefusal(keepRole))
+			return
 		}
 		charge, admitted := d.senderLimit.admit(w, r, record, item)
 		if !admitted {
@@ -2023,7 +2009,6 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// (daemonSendsAsItself, bus.Keep.Receipts).
 			keep := bus.KeepFor(keepFor, item.DedupeKey)
 			keep.Receipts = daemonSendsAsItself(r, item)
-			keep.BoardRequest = boardRequest
 			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, role, arrived, warnings, keep)
 			return
 		}

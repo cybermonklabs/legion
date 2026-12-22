@@ -61,20 +61,7 @@ func (l *lookups) resolveCopyRoles(ctx context.Context, deps Deps, want *wanted)
 				l.controllerRoleNames = append(l.controllerRoleNames, role)
 			}
 		}
-		resolved = resolveRoles(ctx, deps, l.controllerRoleNames)
-		for _, role := range l.controllerRoleNames {
-			result := resolved[role]
-			if holder := result.resolution.Holder; holder != "" {
-				// A session need not be responsive to hold its claim.
-				if l.currentControllers.sessions == nil {
-					l.currentControllers.sessions = make(map[string]struct{})
-				}
-				l.currentControllers.sessions[holder] = struct{}{}
-			} else if result.err != nil {
-				l.currentControllers.unread = &unansweredRecipients{err: errors.Join(l.currentControllers.unread,
-					fmt.Errorf("read %s: %w", role, result.err))}
-			}
-		}
+		resolved = l.resolveControllerClaims(ctx, deps)
 	}
 	l.mergeControllerClaimsIntoFallback(ctx, deps, resolved)
 	readings := l.readings()
@@ -84,8 +71,29 @@ func (l *lookups) resolveCopyRoles(ctx context.Context, deps Deps, want *wanted)
 	return resolved
 }
 
+func (l *lookups) resolveControllerClaims(ctx context.Context, deps Deps) map[string]roleResolution {
+	if len(l.controllerRoleNames) == 0 {
+		return nil
+	}
+	resolved := resolveRoles(ctx, deps, l.controllerRoleNames)
+	for _, role := range l.controllerRoleNames {
+		result := resolved[role]
+		if holder := result.resolution.Holder; holder != "" {
+			// A session need not be responsive to hold its claim.
+			if l.currentControllers.sessions == nil {
+				l.currentControllers.sessions = make(map[string]struct{})
+			}
+			l.currentControllers.sessions[holder] = struct{}{}
+		} else if result.err != nil {
+			l.currentControllers.unread = &unansweredRecipients{err: errors.Join(l.currentControllers.unread,
+				fmt.Errorf("read %s: %w", role, result.err))}
+		}
+	}
+	return resolved
+}
+
 func (l *lookups) resolveAdditionalCopyRoles(ctx context.Context, deps Deps, resolved map[string]roleResolution, routed map[string]struct{}, readings []mentionDeliveries) map[string]roleResolution {
-	if len(l.currentControllers.sessions) == 0 && l.currentControllers.unread == nil {
+	if deps.RoleClaims == nil || deps.Sessions == nil {
 		return resolved
 	}
 	var names []string
@@ -103,8 +111,10 @@ func (l *lookups) resolveAdditionalCopyRoles(ctx context.Context, deps Deps, res
 		seen[role] = struct{}{}
 		names = append(names, role)
 	}
-	for role := range routed {
-		add(role)
+	if len(l.currentControllers.sessions) > 0 || l.currentControllers.unread != nil {
+		for role := range routed {
+			add(role)
+		}
 	}
 	for _, mentions := range readings {
 		for target := range mentions.targets.states {
@@ -143,6 +153,11 @@ func (m mentionDeliveries) sessionAddress(sessionID string, resolved map[string]
 		}
 	}
 	return m.targets, address, address != ""
+}
+
+func (m mentionDeliveries) addressesSession(sessionID string, resolved map[string]roleResolution) bool {
+	_, _, named := m.sessionAddress(sessionID, resolved)
+	return named
 }
 
 func (d *destinations) controllerSession(sessionID string) bool {
@@ -246,9 +261,6 @@ func commentReplyAuthor(event model.Event, look lookup) (string, error) {
 
 func loadHeldControllerPolicy(ctx context.Context, deps Deps, copies []fallbackCopy, events map[int64]fallbackEvent) *lookups {
 	l := &lookups{}
-	if deps.RoleClaims == nil || deps.Sessions == nil {
-		return l
-	}
 	want := &wanted{controllerCopies: true, routedRoles: make(map[string]struct{})}
 	for _, copy := range copies {
 		if role, ok := strings.CutPrefix(copy.destination, contracts.RoleTopicPrefix); ok {
@@ -258,16 +270,12 @@ func loadHeldControllerPolicy(ctx context.Context, deps Deps, copies []fallbackC
 	db := deps.Store.Pool
 	l.loadControllerProjects(ctx, db, want, deps)
 	l.resolveCopyRoles(ctx, deps, want)
-	if len(l.currentControllers.sessions) == 0 && l.currentControllers.unread == nil {
-		return l
-	}
 
 	var roots, asks []string
 	for _, copy := range copies {
-		session, ok := strings.CutPrefix(copy.destination, contracts.AgentTopicPrefix)
-		_, controller := l.currentControllers.sessions[session]
+		_, direct := strings.CutPrefix(copy.destination, contracts.AgentTopicPrefix)
 		event := events[copy.eventID].event
-		if !ok || (!controller && l.currentControllers.unread == nil) || !personWrote(event) {
+		if !direct || event.Type != "comment.created" || !personWrote(event) {
 			continue
 		}
 		if askID, err := uuid.Parse(payloadString(event.Payload, "ask_id")); err == nil {
@@ -292,44 +300,141 @@ func loadHeldControllerPolicy(ctx context.Context, deps Deps, copies []fallbackC
 	return l
 }
 
-func (l *lookups) heldCopyDestination(held fallbackCopy, event model.Event, mentions mentionDeliveries, resolved map[string]roleResolution) (destination, mentionTarget string, err error) {
+func (l *lookups) heldCopyDestination(held fallbackCopy, event model.Event, mentions mentionDeliveries, resolved map[string]roleResolution) (destination, mentionTarget string, contact bool, err error) {
 	destination = held.destination
+	person := personWrote(event)
 	d := destinations{controllers: l.currentControllers, copyRoles: resolved}
 	if role, ok := strings.CutPrefix(destination, contracts.RoleTopicPrefix); ok {
+		target := "role:" + role
+		_, named := mentions.targets.states[target]
 		if d.allowsRole(role, false) {
-			return destination, "", nil
+			return destination, "", person && named, nil
 		}
-		if personWrote(event) {
-			target := "role:" + role
-			if _, named := mentions.targets.states[target]; named {
-				return destination, target, nil
+		if person {
+			if named {
+				return destination, target, true, nil
 			}
 			if held.kind == sessionMentions && resolved[role].resolution.Holder == held.key {
 				if _, named := mentions.sessions.states[held.key]; named {
-					return contracts.LegacyAgentSubject(held.key), "", nil
+					return contracts.LegacyAgentSubject(held.key), "", true, nil
 				}
 			}
 		}
-		return "", "", d.controllerErr
+		return "", "", false, d.controllerErr
 	}
 	sessionID, ok := strings.CutPrefix(destination, contracts.AgentTopicPrefix)
-	if !ok || d.allowsSession(sessionID, false) {
-		return destination, "", nil
+	if !ok {
+		return destination, "", false, nil
 	}
-	if outcomes, key, named := mentions.sessionAddress(sessionID, resolved); personWrote(event) && named {
-		if outcomes.kind == targetMentions {
-			return destination, key, nil
+	allowed := d.allowsSession(sessionID, false)
+	if person {
+		if outcomes, key, named := mentions.sessionAddress(sessionID, resolved); named {
+			if !allowed && outcomes.kind == targetMentions {
+				return destination, key, true, nil
+			}
+			return destination, "", true, nil
 		}
-		return destination, "", nil
+		author, err := commentReplyAuthor(event, l)
+		if err != nil {
+			return "", "", false, err
+		}
+		if author != "" && author == sessionID {
+			return destination, "", true, nil
+		}
 	}
-	author, err := commentReplyAuthor(event, l)
+	if allowed {
+		return destination, "", false, nil
+	}
+	return "", "", false, d.controllerErr
+}
+
+func allowsExpiredRoleCopy(ctx context.Context, deps Deps, role, holder string, forNextHolder bool, item contracts.Envelope) (bool, error) {
+	addressedHolder := holder
+	if forNextHolder {
+		// A keep can outlive the current claim, so a session address cannot authorize it.
+		addressedHolder = ""
+	}
+	if controllerRole(role) {
+		return addressedRawRoleCopy(item, role, addressedHolder), nil
+	}
+	if holder == "" {
+		return true, nil
+	}
+	var found lookups
+	read, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	found.loadControllerProjects(read, deps.Store.Pool, &wanted{controllerCopies: true}, deps)
+	found.resolveControllerClaims(read, deps)
+	if _, controller := found.currentControllers.sessions[holder]; controller {
+		return addressedRawRoleCopy(item, role, addressedHolder), nil
+	}
+	if unread := found.currentControllers.unread; unread != nil {
+		// A failed claim read cannot turn automatic traffic into contact, or delay an explicit address.
+		if !addressedRawRoleCopy(item, role, addressedHolder) {
+			return false, unread
+		}
+	}
+	return true, nil
+}
+
+// A legacy literal address proves contact only for the role or concrete holder it names.
+func addressedRawRoleCopy(item contracts.Envelope, role, holder string) bool {
+	if item.Source != "dispatch" {
+		return false
+	}
+	var raw struct {
+		Type    string      `json:"type"`
+		Project string      `json:"project"`
+		Actor   model.Actor `json:"actor"`
+		Contact bool        `json:"controller_contact"`
+		Payload struct {
+			Target       string   `json:"target"`
+			NamedTargets []string `json:"named_targets"`
+			Mentions     []struct {
+				Target string `json:"target"`
+			} `json:"mentions"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal([]byte(item.Payload), &raw) != nil {
+		return false
+	}
+	claim, err := contracts.RoleClaimOf(role)
 	if err != nil {
-		return "", "", err
+		return false
 	}
-	if author != "" && author == sessionID {
-		return destination, "", nil
+	if raw.Type == model.ControllerFeedEventType {
+		return raw.Project == claim.Project && role != "" &&
+			claim.Role == contracts.ControllerRoleToken(strings.ToLower(raw.Project)) &&
+			raw.Actor.Kind == model.ControllerFeedActor.Kind && raw.Actor.ID == model.ControllerFeedActor.ID
 	}
-	return "", "", d.controllerErr
+	if !personWrote(model.Event{Actor: raw.Actor}) {
+		return false
+	}
+	if raw.Contact {
+		return true
+	}
+	addresses := func(target string) bool {
+		if name, ok := strings.CutPrefix(target, "role:"); ok {
+			named, err := contracts.RoleClaimOf(name)
+			return err == nil && named.Key == claim.Key
+		}
+		return holder != "" && target == "session:"+holder
+	}
+	switch raw.Type {
+	case "comment.created":
+		for _, mention := range raw.Payload.Mentions {
+			if addresses(mention.Target) {
+				return true
+			}
+		}
+		return false
+	case "message.created", "message.answered":
+		return addresses(raw.Payload.Target)
+	case "ask.answered":
+		return slices.ContainsFunc(raw.Payload.NamedTargets, addresses)
+	default:
+		return false
+	}
 }
 
 // Prefer a role that can forward or keep the answer to sending a second copy to its holder.

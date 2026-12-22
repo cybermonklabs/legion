@@ -1630,7 +1630,7 @@ func decideFallbackCopy(
 	if state == mentionSent {
 		return fallbackSettles, fallbackSend{}, nil
 	}
-	destination, target, err := controllerPolicy.heldCopyDestination(held, event.event, deliveries, resolved)
+	destination, target, controllerContact, err := controllerPolicy.heldCopyDestination(held, event.event, deliveries, resolved)
 	if err != nil {
 		return 0, fallbackSend{}, err
 	}
@@ -1662,6 +1662,9 @@ func decideFallbackCopy(
 	item, err := envelope(event.event, event.slug)
 	if err != nil {
 		return 0, fallbackSend{}, err
+	}
+	if controllerContact {
+		contracts.MarkControllerContact(&item)
 	}
 	item.Topic = destination
 	if key, ok := keys[held.key]; ok {

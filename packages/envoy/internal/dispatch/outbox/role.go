@@ -866,7 +866,7 @@ func (f *roleForward) keep(ctx context.Context, deps Deps, sender bus.Sender, it
 	go func() {
 		err := <-stored
 		if err == nil {
-			err = handOverKept(ctx, deps, sender, f.keptFor, item, keptAt, handed)
+			err = handOverKept(ctx, deps, sender, f.keptFor, item, keptAt, handed, f.keepAttempt > 1)
 		}
 		answer <- err
 	}()
@@ -987,8 +987,8 @@ var errHandoverProbeFailed = errors.New("the probe after the failed handover fou
 // unless a drain that read the cursor before this handover reaches the agent subject ahead of it.
 // A keep the outbox retried stamps the retry's own time, the stream having kept the copy the
 // first publish stored.
-func handOverKept(ctx context.Context, deps Deps, sender bus.Sender, role string, item contracts.Envelope, keptAt time.Time, handed *keptHandovers) error {
-	err := handOverKeptCopy(ctx, deps, sender, role, item, keptAt, handed)
+func handOverKept(ctx context.Context, deps Deps, sender bus.Sender, role string, item contracts.Envelope, keptAt time.Time, handed *keptHandovers, expiryRedo bool) error {
+	err := handOverKeptCopy(ctx, deps, sender, role, item, keptAt, handed, expiryRedo)
 	if err == nil || lostToContextEnd(ctx, err) {
 		return nil
 	}
@@ -1014,7 +1014,7 @@ func handOverKept(ctx context.Context, deps Deps, sender bus.Sender, role string
 // counts only for the holder it reached (keptHandovers.handedTo), and because a keep is made for
 // a role no live holder can take: the resolution that still finds none ends the handover on one
 // claim read rather than on the lane's two.
-func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role string, item contracts.Envelope, keptAt time.Time, handed *keptHandovers) error {
+func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role string, item contracts.Envelope, keptAt time.Time, handed *keptHandovers, expiryRedo bool) error {
 	if deps.KeptLanes == nil {
 		return nil
 	}
@@ -1029,6 +1029,12 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 	leads, seq, err := keptCopyLeadsTheLane(ctx, deps.KeptLanes, role, item, handed.handedTo(role, handover.holder))
 	if err != nil || !leads {
 		return err
+	}
+	if expiryRedo {
+		allowed, err := allowsExpiredRoleCopy(ctx, deps, role, handover.holder, false, item)
+		if err != nil || !allowed {
+			return err
+		}
 	}
 	stamped := keptAt.UnixMilli()
 	item.KeptAt = &stamped

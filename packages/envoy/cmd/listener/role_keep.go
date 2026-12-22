@@ -1798,17 +1798,13 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		}
 		claim := keptCopyClaimOf(head.cursor, stored.Sequence)
 		judged := judgeKeptRoleCopy(cfg, role, holder, entry, stored, claim, now, seen)
-		if judged.step == keptCopyForward {
-			project, named := controllerProject(role)
-			if !named && !controllerDispatchContact(judged.item) {
-				var err error
-				project, err = controllerClaimProject(ctx, cfg.registry, holder)
-				if err != nil {
-					result.end = roleKeepDrainFailed
-					return result, fmt.Errorf("read controller claims before forwarding to %s: %w", holder, err)
-				}
+		if _, named := controllerProject(role); !named && judged.step == keptCopyForward && !controllerDispatchContact(judged.item) {
+			project, err := controllerClaimProject(ctx, cfg.registry, holder)
+			if err != nil {
+				result.end = roleKeepDrainFailed
+				return result, fmt.Errorf("read controller claims before forwarding to %s: %w", holder, err)
 			}
-			if project != "" && !controllerStoredCopyAllowed(project, role, judged.item, stored.Keep) {
+			if project != "" && !controllerStoredCopyAllowed(project, role, holder, judged.item, stored.Keep) {
 				judged = keptControllerRefusal(cfg, role, stored, judged.item, judged.at, claim)
 			}
 		}
@@ -2299,6 +2295,9 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 			return endDrop(nil, keptRoleDrop{reason: deadLetterDeliveryMode})
 		}
 	}
+	if project, controller := controllerProject(role); controller && !controllerStoredCopyAllowed(project, role, holder, item, stored.Keep) {
+		return keptControllerRefusal(cfg, role, stored, item, at, claim)
+	}
 	if claim.kind == keptCopyExpiryClaimed || keptCopyExpired(at, stored) {
 		// The copy's age is its message's, from when it was first kept (keptCopyStart); whether a
 		// walk came late to it is judged from the copy's own store time, so a takeover's copy of a
@@ -2605,6 +2604,22 @@ const (
 func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.Envelope, dropped time.Time, drop keptRoleDrop) (contracts.Envelope, string) {
 	key := deadLetterKeyPrefix + role + "." + strconv.FormatUint(stored.Sequence, 10)
 	senderKey := keptCopyKey(item, stored.MsgID, role)
+	reportTopic, daemon := daemonReports(item, stored.Keep)
+	if daemon && drop.reason == deadLetterControllerPolicy {
+		// A second takeover can no longer recover the original key from the
+		// message ID. The authenticated daemon's notice also carries that key.
+		if project, controller := controllerProject(role); controller &&
+			item.SourceSession == ciphertoken.LegionDaemonSessionPrefix+project {
+			var notice struct {
+				Origin string `json:"origin"`
+				Key    string `json:"key"`
+			}
+			if json.Unmarshal([]byte(item.Payload), &notice) == nil && notice.Origin == "daemon" &&
+				strings.HasPrefix(notice.Key, "legion-outbox:") {
+				senderKey = notice.Key
+			}
+		}
+	}
 	text := strings.Join([]string{
 		"Envoy dropped a message that you published to role " + role + ".",
 		"The event ID of the message is " + item.EventID + ".",
@@ -2625,8 +2640,8 @@ func keptRoleDeadLetter(role string, stored bus.StoredMessage, item contracts.En
 		Payload:        text,
 		TraceID:        id.New(),
 	}
-	if topic, ok := daemonReports(item, stored.Keep); ok {
-		letter.Topic, letter.SourceDedupeKey = topic, senderKey
+	if daemon {
+		letter.Topic, letter.SourceDedupeKey = reportTopic, senderKey
 	}
 	return letter, key
 }

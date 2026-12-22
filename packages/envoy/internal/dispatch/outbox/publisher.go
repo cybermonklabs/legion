@@ -1171,7 +1171,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 // owned by the fallback pass.
 type destinations struct {
 	list           []destination
-	seen           map[string]struct{}
+	seen           map[string]int
 	actions        []mentionAction
 	delivered      map[string]struct{}
 	mentions       mentionDeliveries
@@ -1189,13 +1189,14 @@ func (d *destinations) add(subject, label, id string) {
 }
 
 func (d *destinations) addDestination(dest destination) {
-	if _, ok := d.seen[dest.subject]; ok {
+	if index, ok := d.seen[dest.subject]; ok {
+		d.list[index].controllerContact = d.list[index].controllerContact || dest.controllerContact
 		return
 	}
 	if _, ok := d.mentions.held[dest.subject]; ok {
 		return
 	}
-	d.seen[dest.subject] = struct{}{}
+	d.seen[dest.subject] = len(d.list)
 	d.list = append(d.list, dest)
 }
 
@@ -1222,10 +1223,11 @@ func (d *destinations) addSession(sessionID, label, id string, deliberate bool) 
 		return
 	}
 	d.addDestination(destination{
-		subject:   contracts.LegacyAgentSubject(sessionID),
-		label:     label,
-		id:        id,
-		dedupeKey: d.mentions.fallbackKeys[sessionID],
+		subject:           contracts.LegacyAgentSubject(sessionID),
+		label:             label,
+		id:                id,
+		dedupeKey:         d.mentions.fallbackKeys[sessionID],
+		controllerContact: deliberate || d.humanMention && d.mentions.addressesSession(sessionID, d.copyRoles),
 	})
 }
 
@@ -1276,6 +1278,7 @@ func (d *destinations) addWorkingSession(sessionID, label, id, visibilityProject
 		label:             label,
 		id:                id,
 		dedupeKey:         d.mentions.fallbackKeys[sessionID],
+		controllerContact: d.humanMention && d.mentions.addressesSession(sessionID, d.copyRoles),
 		visibilityProject: visibilityProject,
 		waiting:           hold == copyWaitsForAnUnnamedMention,
 	})
@@ -1348,7 +1351,7 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 // fallback copies. The publisher executes actions and selects again. Write answers do neither.
 func selectEventDestinations(item *batchEvent, look lookup) (_ *destinations, resultErr error) {
 	event := item.event
-	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
+	d := &destinations{seen: map[string]int{}, delivered: item.delivered}
 	var err error
 	if event.Type == "comment.created" && payloadHasMentions(event.Payload) {
 		commentID := payloadString(event.Payload, "id")
@@ -1365,7 +1368,7 @@ func selectEventDestinations(item *batchEvent, look lookup) (_ *destinations, re
 	}
 	if event.Type == model.ControllerFeedEventType {
 		role := contracts.ControllerRoleToken(strings.ToLower(event.Project))
-		d.addRole(role, "controller feed", role)
+		d.addRole(role, "controller feed", role, false)
 		return d, nil
 	}
 	routing := item.routing
@@ -1436,7 +1439,7 @@ func addRoute(d *destinations, route *string) error {
 	switch parsed.Kind {
 	case "role":
 		if d.allowsRole(parsed.ID, false) {
-			d.addRole(parsed.ID, "publish route", *route)
+			d.addRole(parsed.ID, "publish route", *route, false)
 		} else if holder := d.copyRoles[parsed.ID].resolution.Holder; holder != "" && d.humanMention {
 			// A mention of the holder does not address whoever takes the route's role next.
 			_, roleNamed := d.mentions.targets.states[*route]
@@ -1452,10 +1455,12 @@ func addRoute(d *destinations, route *string) error {
 	return nil
 }
 
-func (d *destinations) addRole(role, label, id string) {
+func (d *destinations) addRole(role, label, id string, deliberate bool) {
+	_, mentioned := d.mentions.targets.states["role:"+role]
 	d.addDestination(destination{subject: contracts.RoleTopicPrefix + role, label: label, id: id,
 		role: role, mentionKeys: d.mentions.fallbackKeys, settledKeys: d.mentions.settledKeys,
-		mentionStates: d.mentions.holds(), liveMention: d.mentions.anyLive()})
+		mentionStates: d.mentions.holds(), liveMention: d.mentions.anyLive(),
+		controllerContact: deliberate || d.humanMention && mentioned})
 }
 
 // addClaimantRoute delivers a person's answer, comment or untargeted message on an issue - and
@@ -1612,7 +1617,7 @@ func addAnswerParties(event model.Event, d *destinations) {
 				d.wanted.controllerCopies = true
 			}
 			if d.allowsRole(route.ID, deliberate) {
-				d.addRole(route.ID, "publish answer party route to", target)
+				d.addRole(route.ID, "publish answer party route to", target, deliberate)
 			}
 		}
 	}
@@ -1866,12 +1871,9 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 			if err != nil {
 				return err
 			}
-			var rootSession string
-			if d.wanted != nil || len(d.controllers.sessions) > 0 || d.controllers.unread != nil {
-				rootSession, err = commentReplyAuthor(event, look)
-				if err != nil {
-					return err
-				}
+			rootSession, err := commentReplyAuthor(event, look)
+			if err != nil {
+				return err
 			}
 			// A session that left the thread is reached by a mention of it alone: it is kept
 			// only where a mention of this comment decides its copy, which the mention rule then
@@ -1935,8 +1937,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 				return err
 			}
 			var rootSession string
-			if (event.Type == "message.created" || event.Type == "message.answered") && personWrote(event) &&
-				(d.wanted != nil || len(d.controllers.sessions) > 0 || d.controllers.unread != nil) {
+			if (event.Type == "message.created" || event.Type == "message.answered") && personWrote(event) {
 				root, found, err := look.rootMessageAuthor(inReplyTo)
 				if err != nil {
 					return err

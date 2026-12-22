@@ -28,6 +28,7 @@ func (p presentingTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 // bearer: the same four calls carry `Bearer <token>`.
 func TestNewWithTransportPresentsWhatItsTransportSets(t *testing.T) {
 	const presented = "DPoP daemon-broker-token"
+	const topic, session = "notifications.role.legion-example-controller", "legion-daemon:EXAMPLE"
 	var mu sync.Mutex
 	seen := map[string]string{}
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -80,7 +81,7 @@ func TestNewWithTransportPresentsWhatItsTransportSets(t *testing.T) {
 	}
 
 	t.Run("through the transport", func(t *testing.T) {
-		got := calls(t, NewWithTransport(listener.URL, presentingTransport{authorization: presented}))
+		got := calls(t, NewWithTransport(listener.URL, presentingTransport{authorization: presented}, topic, session))
 		if !maps.Equal(got, want(presented)) {
 			t.Fatalf("the listener saw %v, want every call carrying %q and nothing else", got, presented)
 		}
@@ -101,7 +102,7 @@ func TestNewWithTransportPresentsWhatItsTransportSets(t *testing.T) {
 			http.Redirect(w, r, elsewhere.URL+r.URL.Path, http.StatusTemporaryRedirect)
 		}))
 		t.Cleanup(redirecting.Close)
-		if _, err := NewWithTransport(redirecting.URL, presentingTransport{authorization: presented}).Publish(context.Background(),
+		if _, err := NewWithTransport(redirecting.URL, presentingTransport{authorization: presented}, topic, session).Publish(context.Background(),
 			RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, "dedupe-2"); err == nil {
 			t.Fatal("a publish the listener answered 307 succeeded, want the 307 read as the listener's refusal")
 		}

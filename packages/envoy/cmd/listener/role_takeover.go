@@ -799,18 +799,22 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 				others = append(others, frame.role)
 			}
 		case takenDirectCopy:
+			item := frame.envelope()
 			project, err := controllerClaimProject(ctx, cfg.registry, successor)
 			if err != nil {
 				return stop(err)
 			}
-			if project != "" && !controllerStoredCopyAllowed(project, "", frame.envelope(), message.Keep) {
+			if project != "" && !controllerStoredCopyAllowed(project, "", record.Previous, item, message.Keep) {
 				cfg.logger.Warn("listener left an unread message with its original session because its successor is a controller",
 					slog.String("session_id", record.Previous), slog.String("successor", successor),
 					slog.Uint64("sequence", message.Sequence))
 				next = message.Sequence + 1
 				continue
 			}
-			if err := handOverDirectFrame(ctx, cfg, record.Previous, successor, frame, message.Sequence); err != nil {
+			if project != "" && item.Source == "dispatch" && !controllerDispatchContact(item) {
+				contracts.MarkControllerContact(&item)
+			}
+			if err := handOverDirectFrame(ctx, cfg, record.Previous, successor, item, message.Sequence); err != nil {
 				return stop(err)
 			}
 			handed++

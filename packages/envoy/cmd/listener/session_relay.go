@@ -2834,6 +2834,10 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		m.endGiveBacks(sessionID, verdict)
 		if err := m.publishFrame(ctx, run, msg, streamID, gap, gapReason, owed); err != nil {
 			if errors.Is(err, errControllerFrameRefused) {
+				if err := m.reportRefusedControllerFrame(ctx, msg); err != nil {
+					m.logger.Warn("listener could not return a refused controller message", slog.Uint64("sequence", msg.StreamSeq), slog.String("error", err.Error()))
+					return relayRetry
+				}
 				if err := msg.Ack(); err != nil {
 					return relayRetry
 				}
@@ -3203,6 +3207,29 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 		m.framesMu.Unlock()
 	}
 	return err
+}
+
+func (m *sessionRelays) reportRefusedControllerFrame(ctx context.Context, msg bus.SessionMessage) error {
+	keep := bus.KeepOf(msg.Header)
+	if !keep.Receipts {
+		return nil
+	}
+	frame, err := readRoleFrame(msg.Data)
+	if err != nil || frame.role == "" {
+		return nil
+	}
+	item := frame.envelope()
+	if _, daemon := daemonReports(item, keep); !daemon {
+		return nil
+	}
+	stored := bus.StoredMessage{
+		Sequence: msg.StreamSeq, Time: msg.StoredAt, Keep: keep,
+		MsgID: msg.Header.Get(nats.MsgIdHdr),
+	}
+	letter, msgID := keptRoleDeadLetter(frame.role, stored, item, m.clk().Now(), keptRoleDrop{reason: deadLetterControllerPolicy})
+	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayReceiptPublishBound)
+	defer cancel()
+	return m.cfg.publishDeadLetter(ctx, letter.Topic, letter, msgID)
 }
 
 // sendFrame is the shared wire path for a pulled frame and its revalidated pause probes.

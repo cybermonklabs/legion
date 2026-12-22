@@ -203,12 +203,12 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 func routeTopics(t *testing.T, database *store.Store, event model.Event, add func(model.Event, routing, lookup, *destinations) error) []string {
 	t.Helper()
 	want := newWanted()
-	_ = add(event, routing{}, want, &destinations{seen: map[string]struct{}{}})
+	_ = add(event, routing{}, want, &destinations{seen: map[string]int{}})
 	found, err := loadLookups(context.Background(), database.Pool, want)
 	if err != nil {
 		t.Fatalf("read the lookups: %v", err)
 	}
-	d := &destinations{seen: map[string]struct{}{}}
+	d := &destinations{seen: map[string]int{}}
 	if err := add(event, routing{}, found, d); err != nil {
 		t.Fatalf("add the routes: %v", err)
 	}

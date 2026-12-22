@@ -326,6 +326,9 @@ type expiryRecord struct {
 //   - a holder that is not answering, or a resolution that failed, sends nothing: the row counts an
 //     attempt and backs off, as a batch's pending forward does, and is decided again when due.
 //
+// A legacy expiry notice may have no refusal flag, so redo checks the kept copy against
+// current controller claims before either send.
+//
 // A send's answer is read, counted and logged by the rule the fallback pass reads its own by
 // (awaitAnswer, judgeSend): a keep or a forward NATS refuses for good means the copy cannot be
 // kept again (recordCannotKeep, reason expired); a send the hold's deadline refused is released
@@ -423,6 +426,19 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 		}
 		resolution, err := resolveRole(ctx, deps, held.role)
 		forward := forwardOf(held.role, item, resolution, err, time.Now())
+		if err == nil {
+			allowed, policyErr := allowsExpiredRoleCopy(ctx, deps, held.role, resolution.Holder, forward.keptFor != "", item)
+			if policyErr != nil {
+				slog.Info("dispatch outbox: an expired copy waits for its holder's controller claims",
+					"event_id", held.eventID, "role", held.role, "holder", resolution.Holder, "error", policyErr)
+				fail(held)
+				continue
+			}
+			if !allowed {
+				cannot = append(cannot, cannotKeep{held: held, reason: model.RoleUndeliveredExpired})
+				continue
+			}
+		}
 		forward.settledKeys, forward.keepAttempt = item.MentionDedupeKeys, held.attempt+1
 		switch {
 		case forward.skip != "":

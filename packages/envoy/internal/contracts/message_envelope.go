@@ -1,6 +1,10 @@
 package contracts
 
-import "github.com/sjawhar/envoy/internal/id"
+import (
+	"encoding/json"
+
+	"github.com/sjawhar/envoy/internal/id"
+)
 
 // Message is what the sender of a message writes into its envelope: everything but the topic and
 // dedupe key it goes under, which the route sending it decides (MessageEnvelope,
@@ -77,4 +81,20 @@ func AgentSendEnvelope(targetSession, idempotencyKey string, m Message) Envelope
 		idempotencyKey = id.New()
 	}
 	return MessageEnvelope(m, LegacyAgentSubject(targetSession), AgentSendDedupeKey(targetSession, idempotencyKey))
+}
+
+// MarkControllerContact carries a decision the caller already made about this raw Dispatch copy.
+// It belongs in the payload because older forwarders preserve that payload, not new headers.
+func MarkControllerContact(item *Envelope) {
+	if item.Source != "dispatch" {
+		return
+	}
+	var event map[string]json.RawMessage
+	if json.Unmarshal([]byte(item.Payload), &event) != nil || event["type"] == nil ||
+		string(event["controller_contact"]) == "true" {
+		return
+	}
+	event["controller_contact"] = json.RawMessage("true")
+	payload, _ := json.Marshal(event)
+	item.Payload = string(payload)
 }

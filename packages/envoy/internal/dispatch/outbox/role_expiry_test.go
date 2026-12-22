@@ -206,7 +206,12 @@ func TestAnOutboxCopyRefusedByControllerPolicyDoesNotReopen(t *testing.T) {
 	ctx := context.Background()
 	rig := newRoleRig(t)
 	const role = "legion-acme-controller"
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	const issue = "T-1"
+	seedIssue(t, rig.database, issue, nil)
+	event := appendEvent(t, rig.database, rig.broker, model.Event{
+		IssueKey: new(issue), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: map[string]any{"mentions": []any{map[string]any{"target": "role:" + role}}},
+	})
 	item, err := envelope(event, "")
 	if err != nil {
 		t.Fatal(err)
@@ -237,6 +242,118 @@ func TestAnOutboxCopyRefusedByControllerPolicyDoesNotReopen(t *testing.T) {
 	rows := expiryRows(t, rig.database, event.ID, role)
 	if len(rows) != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryUndelivered {
 		t.Fatalf("the refusal did not settle delivery: %+v", rows)
+	}
+}
+
+func TestAnOldOutboxCopyRechecksControllerContactBeforeExpiryRedo(t *testing.T) {
+	const controller = "legion-tt-controller"
+	const alias = "expiry-alias"
+	const holder = "ses_controller_after_expiry"
+	person := model.Actor{Kind: "user", ID: "alice"}
+	for _, tc := range []struct {
+		name, role, want                               string
+		claim, claimUnderKeep, stamp, nameRole, acting bool
+	}{
+		{name: "vacant controller", role: controller, want: expiryUndelivered},
+		{name: "controller claims after expiry", role: controller, claim: true, want: expiryUndelivered},
+		{name: "controller holds alias after expiry", role: alias, claim: true, want: expiryUndelivered},
+		{name: "controller claims alias during a retry keep", role: alias, claimUnderKeep: true, want: expiryKept},
+		{name: "old explicit mention of the alias", role: alias, claim: true, nameRole: true, want: expiryForwarded},
+		{name: "raw deliberate copy to vacant controller", role: controller, stamp: true, want: expiryKept},
+		{name: "raw deliberate copy to claimed controller", role: controller, claim: true, stamp: true, want: expiryForwarded},
+		{name: "acting session cannot use address or stamp", role: controller, claim: true, nameRole: true, stamp: true, acting: true, want: expiryUndelivered},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newRoleRig(t)
+			const issue = "T-1"
+			seedIssue(t, rig.database, issue, nil)
+			author := person
+			if tc.acting {
+				author.Act = &model.ActorAct{Session: "ses_proxy"}
+			}
+			body := map[string]any{"reply_to": "8f14e45f-ceea-467a-9c1e-000000000001"}
+			if tc.nameRole {
+				body["mentions"] = []any{map[string]any{"target": "role:" + tc.role}}
+			}
+			event := appendEvent(t, rig.database, rig.broker, model.Event{
+				IssueKey: new(issue), Type: "comment.created", Actor: author, Payload: body,
+			})
+			item, err := envelope(event, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			item.Topic = contracts.RoleTopicPrefix + tc.role
+			if tc.stamp {
+				var raw map[string]json.RawMessage
+				if err := json.Unmarshal([]byte(item.Payload), &raw); err != nil {
+					t.Fatal(err)
+				}
+				raw["controller_contact"] = json.RawMessage("true")
+				stamped, err := json.Marshal(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				item.Payload = string(stamped)
+			}
+			copy := keepCopy(t, rig, tc.role, item)
+			if _, err := rig.database.Pool.Exec(t.Context(), `update events set published_at = now(), published_destinations = $2 where id = $1`,
+				event.ID, []string{contracts.RoleTopicPrefix + tc.role}); err != nil {
+				t.Fatal(err)
+			}
+			var recv *receiver
+			if tc.claim || tc.claimUnderKeep {
+				recv = rig.receiver(t, holder)
+			}
+			claim := func() {
+				rig.claim(t, controller, holder, session.SessionEntry{SelfSubscribed: true})
+				if tc.role != controller {
+					rig.claim(t, tc.role, holder, session.SessionEntry{SelfSubscribed: true})
+				}
+			}
+			deps := rig.deps()
+			if tc.claimUnderKeep {
+				deps = rig.publisherOn(claimedUnderTheKeep(rig.client, claim))
+			}
+			outbox := holding(t, deps)
+			expire(t, rig.client, tc.role, copy)
+			outbox.readKeptExpiries(t.Context(), unfenced{})
+			if rows := expiryRows(t, rig.database, event.ID, tc.role); len(rows) != 1 || rows[0].settled {
+				t.Fatalf("legacy expiry should reopen delivery before redo: %+v", rows)
+			}
+			if tc.claim {
+				claim()
+			}
+			outbox.keepExpiredCopiesAgain(t.Context(), unfenced{})
+			wantKept := 1
+			if tc.want == expiryKept {
+				wantKept++
+			}
+			lane := keptLane(t, rig.client, tc.role)
+			if len(lane) != wantKept {
+				t.Errorf("kept lane has %d copies, want %d", len(lane), wantKept)
+			} else if tc.want == expiryKept {
+				again := envelopeOf(t, lane[1])
+				if again.Payload != item.Payload || again.EventID != item.EventID || again.SourceEventID != item.SourceEventID ||
+					again.DedupeKey != item.DedupeKey || lane[1].MsgID != bus.KeptAttemptMsgID(item.DedupeKey, tc.role, 2) {
+					t.Errorf("second keep changed the event, payload or dedupe identity: %+v", again)
+				}
+			}
+			if tc.want == expiryForwarded {
+				forward := handedNow(t, recv, "expiry redo of deliberate controller contact")
+				if forward.Payload != item.Payload || forward.EventID != item.EventID ||
+					forward.SourceEventID != item.SourceEventID || forward.DedupeKey != contracts.RoleForwardDedupeKey(item, holder) {
+					t.Errorf("forward changed the event, payload or dedupe identity: %+v", forward)
+				}
+			} else if recv != nil {
+				if got := recv.receivedNow(t, rig.client); len(got) != 0 {
+					t.Errorf("controller received %d old copies, want none", len(got))
+				}
+			}
+			rows := expiryRows(t, rig.database, event.ID, tc.role)
+			if len(rows) != 1 || !rows[0].settled || rows[0].outcome == nil || *rows[0].outcome != tc.want {
+				t.Errorf("redo settled expiry as %+v, want %s", rows, tc.want)
+			}
+		})
 	}
 }
 

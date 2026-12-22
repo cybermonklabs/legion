@@ -293,12 +293,14 @@ func controllerMessageRefusal(target string) string {
 }
 
 type controllerDispatchAddress struct {
-	Target string `json:"target"`
+	Target  string `json:"target"`
+	Session string `json:"session_id"`
 }
 
 type controllerDispatchEvent struct {
 	Type    string `json:"type"`
 	Project string `json:"project"`
+	Contact bool   `json:"controller_contact"`
 	Actor   struct {
 		Kind string `json:"kind"`
 		ID   string `json:"id"`
@@ -339,7 +341,7 @@ func controllerDispatchContact(item contracts.Envelope) bool {
 
 // Raw Dispatch events need a separate check. The same outbox also stored older automatic
 // copies, so a person's authorship alone does not admit every raw event.
-func controllerDispatchCopy(item contracts.Envelope, project, role string) bool {
+func controllerDispatchCopy(item contracts.Envelope, project, role, session string) bool {
 	if controllerDispatchContact(item) {
 		return true
 	}
@@ -356,19 +358,24 @@ func controllerDispatchCopy(item contracts.Envelope, project, role string) bool 
 	if !event.person() {
 		return false
 	}
-	if role == "" {
-		// Dispatch resolves the author of a thread before it routes a raw reply to
-		// their inbox. That author is not repeated in the reply's event.
-		return (event.Type == "comment.created" || event.Type == "ask.answered") && item.InReplyTo != ""
+	if event.Contact {
+		return true
 	}
-	target := "role:" + role
+	addressed := func(target string) bool {
+		if roleName, ok := strings.CutPrefix(target, "role:"); ok {
+			return role != "" && store.RoleClaimKeyOf(roleName) == role
+		}
+		return session != "" && target == "session:"+session
+	}
 	switch event.Type {
 	case "comment.created":
-		return slices.ContainsFunc(event.Payload.Mentions, func(mention controllerDispatchAddress) bool { return mention.Target == target })
-	case "message.created":
-		return event.Payload.Target == target
+		return slices.ContainsFunc(event.Payload.Mentions, func(mention controllerDispatchAddress) bool {
+			return addressed(mention.Target) || session != "" && mention.Session == session
+		})
+	case "message.created", "message.answered":
+		return addressed(event.Payload.Target)
 	case "ask.answered":
-		return slices.Contains(event.Payload.NamedTargets, target)
+		return slices.ContainsFunc(event.Payload.NamedTargets, addressed)
 	default:
 		return false
 	}
@@ -387,6 +394,26 @@ func controllerQuietTree(project, role string, item contracts.Envelope, provedDa
 	}
 	topicRole, ok := roleOfLaneTopic(item.Topic)
 	return ok && topicRole == role && controllerQuietTreePayload(item.Payload)
+}
+
+const controllerBoardPublishPrefix = "envoy-controller-board."
+
+func admitControllerPublish(r *http.Request, item *contracts.Envelope, project string) bool {
+	role := contracts.ControllerRoleToken(strings.ToLower(project))
+	caller, proved := brokerCaller(r)
+	ownProject := proved && slices.Contains(caller.Projects, project)
+	if item.SourceSession == "" && ownProject && daemonCaller(r) && controllerQuietTreePayload(item.Payload) {
+		// An older daemon does not name a sender. Only the verified daemon
+		// credential can supply its name for the quiet-tree notice.
+		item.SourceSession = caller.Session
+	}
+	if controllerBoardRequest(project, role, *item, ownProject && caller.Session == item.SourceSession && !caller.Delegated) {
+		// Older keepers copy the envelope but rebuild its transport headers.
+		// The agent publish API does not take a caller's source event ID.
+		item.SourceEventID = controllerBoardPublishPrefix + item.SourceEventID
+		return true
+	}
+	return controllerDispatchContact(*item) || controllerQuietTree(project, role, *item, daemonSendsAsItself(r, *item))
 }
 
 // controllerBoardRequest is the only agent exception. The route supplies the authenticated
@@ -440,13 +467,13 @@ func controllerBoardRequest(project, role string, item contracts.Envelope, prove
 	}
 }
 
-func controllerStoredCopyAllowed(project, role string, item contracts.Envelope, keep bus.Keep) bool {
-	if controllerDispatchCopy(item, project, role) {
+func controllerStoredCopyAllowed(project, role, session string, item contracts.Envelope, keep bus.Keep) bool {
+	if controllerDispatchCopy(item, project, role, session) {
 		return true
 	}
 	controllerRole := contracts.ControllerRoleToken(strings.ToLower(project))
 	return role == controllerRole && (controllerQuietTree(project, role, item, keep.Receipts) ||
-		controllerBoardRequest(project, role, item, keep.BoardRequest))
+		controllerBoardRequest(project, role, item, strings.HasPrefix(item.SourceEventID, controllerBoardPublishPrefix)))
 }
 
 func controllerSessionFramePermission(ctx context.Context, registry *store.Registry, session string, msg bus.SessionMessage) error {
@@ -458,7 +485,7 @@ func controllerSessionFramePermission(ctx context.Context, registry *store.Regis
 		return err
 	}
 	frame, err := readRoleFrame(msg.Data)
-	if err != nil || !controllerStoredCopyAllowed(project, frame.role, frame.envelope(), bus.KeepOf(msg.Header)) {
+	if err != nil || !controllerStoredCopyAllowed(project, frame.role, session, frame.envelope(), bus.KeepOf(msg.Header)) {
 		return errControllerFrameRefused
 	}
 	return nil

@@ -459,8 +459,7 @@ func messageToSession(frame roleFrame, session string) bool {
 // replaced the other - and its answer is no error. A clustered stream's refusal of an id still in
 // process under another publish (bus.ErrDuplicateInProcess) is published again until the answer
 // names that publish's copy (publishPastInProcess).
-func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleFrame, seq uint64) error {
-	item := frame.envelope()
+func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, item contracts.Envelope, seq uint64) error {
 	handed := item
 	handed.Topic = contracts.LegacyAgentSubject(successor)
 	handed.DedupeKey = takenFrameDedupeKey(item.DedupeKey, seq)

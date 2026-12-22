@@ -48,9 +48,6 @@ type Keep struct {
 	// the kept copy, on each frame forwarded to a holder and on a takeover's copy of such a frame
 	// (KeptReceiptsHeader), so every later forward of the message owes a receipt too.
 	Receipts bool
-	// BoardRequest records a controller publish the listener admitted on the sender's
-	// project credential. A kept copy cannot recheck the original request's credential.
-	BoardRequest bool
 	// Receipt is the receipt a forwarded frame owes, which the session relay that sends the frame
 	// to the holder's session sends once that session answers the frame done (cmd/listener's
 	// settleOwedReceipt), on the sender's report subject (LegionReportSubject); zero for every
@@ -63,12 +60,11 @@ type Keep struct {
 // KeptReceiptKeyHeader and KeptReceiptRoleHeader carry the receipt a frame forwarded to a role's
 // holder owes (KeptReceipt). Each travels without changing the envelope.
 const (
-	KeptSinceHeader        = "Envoy-Keep-Since"
-	KeptReceiptsHeader     = "Envoy-Keep-Receipts"
-	KeptReceiptIDHeader    = "Envoy-Receipt-Id"
-	KeptReceiptKeyHeader   = "Envoy-Receipt-Key"
-	KeptReceiptRoleHeader  = "Envoy-Receipt-Role"
-	keptBoardRequestHeader = "Envoy-Keep-Board-Request"
+	KeptSinceHeader       = "Envoy-Keep-Since"
+	KeptReceiptsHeader    = "Envoy-Keep-Receipts"
+	KeptReceiptIDHeader   = "Envoy-Receipt-Id"
+	KeptReceiptKeyHeader  = "Envoy-Receipt-Key"
+	KeptReceiptRoleHeader = "Envoy-Receipt-Role"
 )
 
 // KeptReceipt is the receipt a frame forwarded to a role's holder owes the message's sender once
@@ -95,7 +91,7 @@ func KeepFor(keepFor time.Duration, key string) Keep {
 // where the headers name one with all three of its fields. With no usable keep time, it returns
 // the default keep and ignores the key.
 func KeepOf(header nats.Header) Keep {
-	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true", BoardRequest: header.Get(keptBoardRequestHeader) == "true"}
+	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true"}
 	if millis, err := strconv.ParseInt(header.Get(KeptSinceHeader), 10, 64); err == nil && millis > 0 {
 		keep.Since = time.UnixMilli(millis)
 	}
@@ -120,7 +116,7 @@ func (k Keep) header() nats.Header {
 			KeptKeepKeyHeader: {k.Key},
 		}
 	}
-	if k.Receipts || k.BoardRequest || k.Receipt.ID != "" || !k.Since.IsZero() {
+	if k.Receipts || k.Receipt.ID != "" || !k.Since.IsZero() {
 		if header == nil {
 			header = make(nats.Header, 5)
 		}
@@ -129,9 +125,6 @@ func (k Keep) header() nats.Header {
 		}
 		if k.Receipts {
 			header.Set(KeptReceiptsHeader, "true")
-		}
-		if k.BoardRequest {
-			header.Set(keptBoardRequestHeader, "true")
 		}
 		if k.Receipt.ID != "" {
 			header.Set(KeptReceiptIDHeader, k.Receipt.ID)

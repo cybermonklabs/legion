@@ -3,6 +3,7 @@ package outbox
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -99,6 +100,30 @@ func TestControllerOnlyGetsDeliberateOutboxCopies(t *testing.T) {
 			}
 			event := appendEvent(t, rig.database, rig.broker, model.Event{IssueKey: new(issue), Type: tc.kind, Actor: actor, Payload: tc.payload})
 			assertControllerCopyRecipients(t, rig, event, []string{holder, other}, map[string]string{role: holder, vacant: "", alias: holder}, tc.wantSessions, tc.wantRoles)
+			if slices.Contains(tc.wantSessions, holder) || slices.Contains(tc.wantRoles, role) {
+				assertRawControllerContact(t, lastControllerCopy(t, rig, holder), event.ID, true)
+			}
+			if slices.Contains(tc.wantRoles, vacant) {
+				copies := keptCopies(t, rig.client, vacant)
+				if len(copies) == 0 {
+					t.Fatal("no copy kept for the named role")
+				}
+				assertRawControllerContact(t, copies[len(copies)-1], event.ID, true)
+			}
+			if tc.name == "ask author hears a person answer" {
+				assertRawControllerContact(t, lastControllerCopy(t, rig, other), event.ID, false)
+			}
+			if tc.name == "root comment author overlaps route and claimant" {
+				stored, err := rig.client.JS().GetLastMsg(bus.Stream, contracts.LegacyDispatchIssueSubject(issue, event.Type))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var owner contracts.Envelope
+				if err := json.Unmarshal(stored.Data, &owner); err != nil {
+					t.Fatal(err)
+				}
+				assertRawControllerContact(t, owner, event.ID, false)
+			}
 		})
 	}
 }
@@ -110,8 +135,17 @@ func TestControllerClaimIsReadAtBothAudienceAndPublication(t *testing.T) {
 	const holder = "ses_controller_after_write"
 	const role = "legion-tt-controller"
 	seedIssue(t, rig.database, issue, new("session:"+holder))
+	person := model.Actor{Kind: "user", ID: "alice"}
+	root := seedComment(t, rig.database, issue, model.Actor{Kind: "session", ID: holder}, "I started this thread.", nil)
+	reply := appendEvent(t, rig.database, rig.broker, model.Event{
+		IssueKey: new(issue), Type: "comment.created", Actor: person,
+		Payload: map[string]any{"reply_to": root},
+	})
+	assertControllerCopyRecipients(t, rig, reply, []string{holder}, nil, []string{holder}, nil)
+	assertRawControllerContact(t, lastControllerCopy(t, rig, holder), reply.ID, true)
+
 	event := appendEvent(t, rig.database, rig.broker, model.Event{
-		IssueKey: new(issue), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
+		IssueKey: new(issue), Type: "issue.updated", Actor: person,
 	})
 	assertControllerWriteRecipients(t, rig, event, []string{holder}, nil)
 	rig.claimRegisteredAt(t, role, holder, session.LiveWindow+time.Second)
@@ -131,9 +165,10 @@ func TestControllerClaimAlsoFiltersHeldCommentCopies(t *testing.T) {
 	root := seedComment(t, rig.database, issue, controller, "The controller started this thread.", nil)
 	ask := seedAsk(t, rig.database, issue, controller, "The controller asked this question.")
 	expected := make(map[int64]bool)
+	contact := make(map[int64]bool)
 	for _, tc := range []struct {
 		session, replyTo, askID, target string
-		roleCopy, acting, wantsCopy    bool
+		roleCopy, acting, wantsCopy     bool
 	}{
 		{session: holder},
 		{session: holder, roleCopy: true},
@@ -159,6 +194,9 @@ func TestControllerClaimAlsoFiltersHeldCommentCopies(t *testing.T) {
 			Payload: map[string]any{"id": comment, "reply_to": tc.replyTo, "ask_id": tc.askID},
 		})
 		expected[e.ID] = tc.wantsCopy
+		if tc.wantsCopy {
+			contact[e.ID] = tc.session == holder
+		}
 		if _, err := rig.database.Pool.Exec(t.Context(), `update events set published_at = now() where id = $1`, e.ID); err != nil {
 			t.Fatal(err)
 		}
@@ -192,6 +230,32 @@ func TestControllerClaimAlsoFiltersHeldCommentCopies(t *testing.T) {
 	}
 	if got := storedCopies(t, rig.client, contracts.LegacyAgentSubject(other)); got != 1 {
 		t.Errorf("ordinary reader got %d held copies, want 1", got)
+	}
+	for id, count := range map[string]int{holder: 5, other: 1} {
+		seq := uint64(1)
+		for range count {
+			stored, err := rig.client.NextStoredMessage(t.Context(), contracts.LegacyAgentSubject(id), seq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			item := envelopeOf(t, stored)
+			var raw struct {
+				ID int64 `json:"id"`
+			}
+			if err := json.Unmarshal([]byte(item.Payload), &raw); err != nil {
+				t.Fatal(err)
+			}
+			want, ok := contact[raw.ID]
+			if !ok {
+				t.Fatalf("unexpected held copy %s", item.EventID)
+			}
+			assertRawControllerContact(t, item, raw.ID, want)
+			delete(contact, raw.ID)
+			seq = stored.Sequence + 1
+		}
+	}
+	if len(contact) != 0 {
+		t.Errorf("did not read the held copies of events %v", contact)
 	}
 }
 
@@ -246,7 +310,7 @@ func TestControllerMentionFallbackRequiresAPersonAndTheActualAddress(t *testing.
 	rig.claim(t, alias, holder, session.SessionEntry{Delivery: session.DeliveryConsumer})
 	for _, tc := range []struct {
 		name, route, target, session, attempt string
-		acting, want                         bool
+		acting, want                          bool
 	}{
 		{name: "failed session mention", route: "session:" + holder, target: "session:" + holder, session: holder, attempt: "failed", want: true},
 		{name: "abandoned session mention", route: "session:" + holder, target: "session:" + holder, session: holder, attempt: "abandoned", want: true},
@@ -290,18 +354,14 @@ func TestControllerMentionFallbackRequiresAPersonAndTheActualAddress(t *testing.
 			if got := storedCopies(t, rig.client, subject) - before; got != want {
 				t.Errorf("controller got %d copies, want %d", got, want)
 			}
-			if tc.want && tc.session != "" {
-				stored, err := rig.client.JS().GetLastMsg(bus.Stream, subject)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var item contracts.Envelope
-				if err := json.Unmarshal(stored.Data, &item); err != nil {
-					t.Fatal(err)
-				}
-				wantKey := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(comment, tc.target, "steer"))
-				if item.DedupeKey != wantKey {
-					t.Errorf("controller copy key = %q, want mention key %q", item.DedupeKey, wantKey)
+			if tc.want {
+				item := lastControllerCopy(t, rig, holder)
+				assertRawControllerContact(t, item, event.ID, true)
+				if tc.session != "" {
+					wantKey := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(comment, tc.target, "steer"))
+					if item.DedupeKey != wantKey {
+						t.Errorf("controller copy key = %q, want mention key %q", item.DedupeKey, wantKey)
+					}
 				}
 			}
 			var state string
@@ -391,6 +451,41 @@ func sortedRecipientIDs(ids []string) []string {
 	out := slices.Clone(ids)
 	slices.Sort(out)
 	return out
+}
+
+func lastControllerCopy(t *testing.T, rig *roleRig, sessionID string) contracts.Envelope {
+	t.Helper()
+	stored, err := rig.client.JS().GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(sessionID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var item contracts.Envelope
+	if err := json.Unmarshal(stored.Data, &item); err != nil {
+		t.Fatal(err)
+	}
+	return item
+}
+
+func assertRawControllerContact(t *testing.T, item contracts.Envelope, eventID int64, want bool) {
+	t.Helper()
+	var raw struct {
+		ID      int64           `json:"id"`
+		Contact json.RawMessage `json:"controller_contact"`
+	}
+	if err := json.Unmarshal([]byte(item.Payload), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if item.Source != "dispatch" || item.SourceEventID != fmt.Sprint(eventID) ||
+		item.EventID != fmt.Sprintf("dispatch-%d", eventID) || raw.ID != eventID {
+		t.Fatalf("raw frame has identity %s/%s/%s, payload id %d; want Dispatch event %d",
+			item.Source, item.SourceEventID, item.EventID, raw.ID, eventID)
+	}
+	if want && string(raw.Contact) != "true" {
+		t.Errorf("raw copy %s to %s lacks controller_contact:true", item.EventID, item.Topic)
+	}
+	if !want && raw.Contact != nil {
+		t.Errorf("automatic raw copy %s to %s carries controller_contact:%s", item.EventID, item.Topic, raw.Contact)
+	}
 }
 
 func assertControllerCopyRecipients(t *testing.T, rig *roleRig, event model.Event, sessions []string, roleHolders map[string]string, wantSessions, wantRoles []string) {
