@@ -9018,9 +9018,9 @@ theorem clause_holdsInputs (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ La
   have hc : Case.current s r = true := hv.2
   obtain ⟨-, -, k3, k4, -, -, katt⟩ := failBase_frame (t := t) hc ha
   have hr : (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).1 = true := by
-    obtain ⟨hg, hfe⟩ := returnAttested_guards katt himp hin hf
+    obtain ⟨hg, hfe, hown⟩ := returnAttested_guards himp hin hf
     unfold returnAttested
-    simp only [Id.run_pure, Id.run_bind, hg, hfe, Bool.false_eq_true, ↓reduceIte]
+    simp only [Id.run_pure, Id.run_bind, hg, hfe, hown, Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   have heq : returnAttested (failBase s t r) (Case.index s r) (carried s t r) =
       (true, (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2) := Prod.ext hr rfl
   obtain ⟨last, hYS, -⟩ := returnWork_returned_shape (rt := failRt s r) (reason := failReason s t r)
