@@ -80,6 +80,8 @@ Where the class's reclaim policy is `Delete`, the disk goes with the claim.
 
 - The tree's cleanup when its linger ends (`CleanupTree`), and the orphan sweep (`ReconcileOrphans`).
 
+- The project release ([Releasing a project's pods](releasing-a-projects-pods.md#releasing-a-projects-pods)), which ends each issue pod through `SuspendIssue`.
+
 - The reset (below).
 
 - A launch into a Sandbox of the other disk shape.
