@@ -722,7 +722,7 @@ theorem startReady_releases (s : State) (i : Nat) (r : OpenRun) (hi : i < s.task
     ⟨r, List.mem_append_right _ (List.mem_singleton_self _), hrt, hrp, hrg⟩⟩
 
 /-- **M9, a start that waits for its join**: the engine's start of an unstarted task whose needs are done, whose branch
-is not the issue's own or which needs another task (`joinsNeeds`, `workflow/line.go:616-619`), is the close's
+is not the issue's own or which needs another task (`startJoins`, `core/workflow/ready.go`), is the close's
 `CloseAct.readyJoin` (`EngineWrite.readyJoin`): the task stands at its first step, running, waiting for its join (M5),
 and the join's answer (`EngineWrite.joinAnswer`) ends the wait and leaves its start owed to the fact, which its
 hand-off or run gives. -/

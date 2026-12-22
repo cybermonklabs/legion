@@ -579,7 +579,7 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   /-- The start of a task its needs made ready that waits for the join of its needs (`startReady`,
   `workflow/tasks.go:96-222` at #10082's head 0d2156a2): `arrive` (`:185`, `workflow/engine_transition.go:381-510`)
   moves the task to its first step, running (`moveTask`, `workflow/line.go:532-537`), and, since its branch is not the
-  issue's own or it needs other tasks (`joinsNeeds`, `line.go:616-619`), writes its step's wait for its join and its next
+  issue's own or it needs other tasks (`startJoins`, `core/workflow/ready.go`), writes its step's wait for its join and its next
   join attempt (`record.WaitForJoin`, `line.go:539-546`, `record/plan_tasks.go:245-248`); the start then queues that
   attempt's `task_branch` row (`waitForJoin`, `workflow/effects_starts.go:137-138, 208-215`), so the loader reads the join
   queued (`JoinUnqueued` false, `corerun/workflowcore/load.go:245-251`), and keeps the start for after the join
@@ -705,7 +705,7 @@ inductive CloseAct : State → Act → Prop
   `pods/pods.go:389-391`): a task running at a step whose step waits for nothing. -/
   | snapshot (s : State) (ra : List AgentOccupant) : CloseAct s (.write { s with runningAgents := ra })
   /-- The start of a task its needs made ready, which needs no task and holds the issue's own branch, so waits for no
-  join (`joinsNeeds`, `workflow/line.go:616-619`): `arrive` (`workflow/tasks.go:185`,
+  join (`startJoins`, `core/workflow/ready.go`): `arrive` (`workflow/tasks.go:185`,
   `workflow/engine_transition.go:398`) moves it to its first step (place 1), running, waiting for nothing
   (`moveTask`, `line.go:532-537`); its start is handed off (`tasks.go:205` → `effects_starts.go:153`,
   `handOff`). -/

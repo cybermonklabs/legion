@@ -6719,6 +6719,63 @@ func TestChildWaitOwnerDoesNotReserveAgent(t *testing.T) {
 	t.Logf("reservation plant detected: %v", d)
 }
 
+func TestStepAgreesWithLean_Ready(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	line := []workflow.LineStep{{Phase: workflow.Planning, Role: workflow.Planner, Claim: "p"}}
+	start := workflow.State{Issue: "LEG-7", Generation: 3, LastEffect: 20,
+		OpenChildren: []workflow.OpenChild{{Key: "LEG-8", Status: "todo"}},
+		Tasks: []workflow.Task{
+			{ID: "a", State: workflow.TaskRunning, WaitingForNeeds: true, Line: line, FirstStepAvailability: workflow.FirstStepLost},
+			{ID: "b", State: workflow.TaskRunning, WaitingForNeeds: true, Line: line},
+		}}
+	selection := workflow.NewReady(100, workflow.Ready{Generation: 3, Source: workflow.ReadyGate, Trigger: "gate_work"})
+	first := workflow.ReadyFirstStart{Generation: 3, Task: "b", Place: 1, Source: workflow.ReadyVersion,
+		Trigger: "plan_given", Cause: "version adopted"}
+	stale := first
+	stale.Generation--
+	events := []workflow.Event{selection, workflow.NewReadyFirstStart(101, first), workflow.NewReadyFirstStart(102, stale)}
+	_, effects := goAnswers(start, events)
+	var got []workflow.ReadyAct
+	for _, fs := range effects {
+		for _, f := range fs {
+			got = append(got, f.Ready.Act)
+		}
+	}
+	if want := []workflow.ReadyAct{workflow.ReadyStop, workflow.ReadyPrepare, workflow.ReadyHold}; !slices.Equal(got, want) {
+		t.Fatalf("ready operations = %v, want %v", got, want)
+	}
+	if !effects[0][1].Ready.Opening || !slices.Equal(effects[1][0].Ready.Children, start.OpenChildren) {
+		t.Fatalf("ready operations lost the gate opening or the open child: %v", effects)
+	}
+	d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
+	if err != nil || d != nil {
+		t.Fatalf("ready comparison: %v, %v", d, err)
+	}
+	if effects[0][1].Ready.Join || !effects[1][0].Ready.Join {
+		t.Fatalf("prepare must not carry a join; held start on a task branch must: %v", effects)
+	}
+	issueBranch := start
+	issueBranch.Tasks = slices.Clone(start.Tasks)
+	issueBranch.Tasks[1].OnIssueBranch = true
+	issueBranch.OpenChildren = nil
+	_, direct := goAnswers(issueBranch, events)
+	if len(direct[1]) != 1 || direct[1][0].Ready.Act != workflow.ReadyStart || direct[1][0].Ready.Join {
+		t.Fatalf("a first start on the issue branch with no needs must start directly: %v", direct[1])
+	}
+	if d, err := compareWithLean(leancopy.Copy, goWorkflow, issueBranch, events, nil); err != nil || d != nil {
+		t.Fatalf("issue-branch ready comparison: %v, %v", d, err)
+	}
+	dropReady := func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+		next, effects := workflow.Step(s, e)
+		return next, slices.DeleteFunc(effects, func(f workflow.Effect) bool { return f.Kind == workflow.EffectStartReady })
+	}
+	d, err = compareWithLean(leancopy.Copy, dropReady, start, events, nil)
+	if err != nil || d == nil || d.event != 0 || !strings.HasPrefix(d.field, "effects") {
+		t.Fatalf("the missing ready effect must differ at event 0's effects: %v, %v", d, err)
+	}
+}
+
 func TestStepAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)

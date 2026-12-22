@@ -391,7 +391,7 @@ MODULES = {
     ],
     "Cores.Daemon.Workflow": [
         "Cores.Daemon.Table",
-        "Cores.Workflow.Step",
+        "Cores.Workflow.Ready",
     ],
     "Cores.Daemon.WorkflowFrame": [
         "Cores.Daemon.Faults.WorkflowStart",
@@ -650,6 +650,7 @@ MODULES = {
         "Cores.Workflow.PullRequestMergeWitness",
         "Cores.Workflow.PullRequestOwn",
         "Cores.Workflow.PullRequestRules",
+        "Cores.Workflow.Ready",
         "Cores.Workflow.ReportRuleSettle",
         "Cores.Workflow.RevokeRules",
         "Cores.Workflow.Rows.EnterExact",
@@ -1388,7 +1389,7 @@ MODULES = {
         "Cores.Workflow.Codec",
         "Cores.Workflow.Fact",
         "Cores.Workflow.Faults.Compare",
-        "Cores.Workflow.Step",
+        "Cores.Workflow.Ready",
     ],
     "Cores.Workflow.LoadedPlan": [
         "Cores.Workflow.Types",
@@ -1706,6 +1707,9 @@ MODULES = {
     "Cores.Workflow.PullRequestRules": [
         "Cores.Workflow.CaseRules",
         "Cores.Workflow.LoadedPlan",
+    ],
+    "Cores.Workflow.Ready": [
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.RejoinMono": [
         "Cores.Workflow.SettleAttest",

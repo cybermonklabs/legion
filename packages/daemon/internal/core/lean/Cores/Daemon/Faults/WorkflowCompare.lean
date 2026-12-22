@@ -14,7 +14,7 @@ namespace Daemon.Faults.WorkflowCompare
 def workPoint (l : Limits) (st : WorkflowRouting) (at_ : Core.Time) (ref : ID) : WorkflowRouting :=
   if ref.kind = Workflow.ObligationStep ∨ ref.kind = "start" then
     let (issue, cut) := Daemon.cut ref.subject
-    if cut then core l st issue (Workflow.NewWorkPoint at_ ref.kind ref.subject ref.episode) else st
+    if cut then core l st issue (Workflow.NewWorkPoint at_ ref.kind ref.subject ref.episode) Workflow.stepWithReady else st
   else st
 
 def tableEffect (l : Limits) (at_ : Core.Time) (st : WorkflowRouting) (f : TableEffect) : WorkflowRouting :=
@@ -31,7 +31,7 @@ def stepNoOwnerCheck (l : Limits) (s : WorkflowState) (e : WorkflowEvent) :
     WorkflowState × List WorkflowEffect :=
   let st : WorkflowRouting := { s, effects := [] }
   let st :=
-    if e.part = partWorkflow then core l st e.issue e.workflow
+    if e.part = partWorkflow then core l st e.issue e.workflow Workflow.stepWithReady
     else if e.part = partTable then table l st e.table
     else st
   (st.s, st.effects)
