@@ -168,7 +168,10 @@ func TestBacklogFreezeInIssuePod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := testwait.Context(t)
+	// ctx serves the whole proof, the runtime's calls among them, which live_rig_proof runs under
+	// -test.timeout=90m: the default span of five minutes would end the runtime's context before a
+	// slow pod start reached the move.
+	ctx := testwait.Context(t, testwait.Span(90*time.Minute))
 	secret, err := liveProvidersSecret(r.cfg, quietLogger())
 	if err != nil {
 		t.Fatal(err)
@@ -415,11 +418,17 @@ func configureFreezePodModel(t *testing.T, r *rig, client *kubernetes.Clientset,
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = client.CoreV1().ConfigMaps(ns).Delete(context.Background(), name, metav1.DeleteOptions{}) })
+	// The pod block already trusts the broker's CA and runs as the account the broker lets trade
+	// (firstMessagePodBroker); the model's files join it, as configureFirstMessagePodModel's do. A
+	// block put in their place would drop the CA and the account, and no pod could trade.
 	pod := &r.cfg.Runtime.Kubernetes.Pod
-	pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-backlog-freeze/overlay.yml"}
-	pod.Volumes = []corev1.Volume{{Name: "backlog-freeze-model", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: name}}}}}
-	pod.VolumeMounts = []corev1.VolumeMount{{Name: "backlog-freeze-model", MountPath: "/home/legion/.omp/profiles/legion/agent/models.yml", SubPath: "models.yml", ReadOnly: true},
-		{Name: "backlog-freeze-model", MountPath: "/etc/legion-backlog-freeze/overlay.yml", SubPath: "overlay.yml", ReadOnly: true}}
+	if pod.Env == nil {
+		pod.Env = map[string]string{}
+	}
+	pod.Env["PI_CONFIG_FILES"] = "/etc/legion-backlog-freeze/overlay.yml"
+	pod.Volumes = append(pod.Volumes, corev1.Volume{Name: "backlog-freeze-model", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: name}}}})
+	pod.VolumeMounts = append(pod.VolumeMounts, corev1.VolumeMount{Name: "backlog-freeze-model", MountPath: "/home/legion/.omp/profiles/legion/agent/models.yml", SubPath: "models.yml", ReadOnly: true},
+		corev1.VolumeMount{Name: "backlog-freeze-model", MountPath: "/etc/legion-backlog-freeze/overlay.yml", SubPath: "overlay.yml", ReadOnly: true})
 }
 
 // ---- the model stand-in -------------------------------------------------------------------------
