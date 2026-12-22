@@ -155,22 +155,21 @@ func walksOf(key string, stored *record.StoredPlan) []Walk {
 	if stored == nil {
 		return []Walk{todaysWalk()}
 	}
-	merging, _ := stored.MergingTask()
 	walks := make([]Walk, len(stored.Tasks))
 	for at, task := range stored.Tasks {
-		walks[at] = walkOfTask(key, stored, task, merging)
+		walks[at] = walkOfTask(key, stored, task)
 	}
 	return walks
 }
 
-// walkOfTask is the walk of task, a task of stored, the plan of the issue keyed key, whose task
-// that merges is merging (record.StoredPlan.MergingTask), "" for none, on the line its run's record
-// says the run walks (record.StoredPlan.RetroBesideMerge, walkLine). Each step runs as the phase
-// of its role (plan.RunsAs), so two steps of roles the deployment defines both run as step, at two
-// places of the line.
-func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, merging string) Walk {
+// walkOfTask is the walk of task, a task of stored, the plan of the issue keyed key, which merges
+// where it merges by itself (record.StoredPlan.MergesTask), on the line its run's record says the
+// run walks (record.StoredPlan.RetroBesideMerge, walkLine). Each step runs as the phase of its role
+// (plan.RunsAs), so two steps of roles the deployment defines both run as step, at two places of
+// the line.
+func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask) Walk {
 	w := Walk{Stored: true, Task: task.Task, ID: task.ID, Branch: task.BranchOf(key), Text: task.BlockText, Steps: stored.Steps[task.Task], Needs: task.Needs,
-		Merges: task.Task == merging, State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
+		Merges: stored.MergesTask(task.Task), State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
 		HoldReason: task.HoldReason, HoldOriginUnknown: task.HoldOriginUnknown, VerifyingOver: task.VerifyingOver, Wait: task.StepWait,
 		WaitSince: task.StepWaitSince, JoinAttempt: task.JoinAttempt, Version: stored.Version, TaskAttestations: stored.TaskAttestations,
 		Roles: stored.Roles}
@@ -611,14 +610,14 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 // verifyingOver is the task the issue's verifying stands over once the move of task to place
 // leaves its own state verifying (moveTask): the task the merge's move takes into verifying at its
 // merge (closeMerged, enterVerifying), whose work merged, and for the end of a next change with no
-// pull request, whose moves leave each task where it stands (endChange), the change's merging task
-// (record.StoredPlan.MergingTask), or task where the plan holds no one such task.
+// pull request, whose moves leave each task where it stands (endChange), the change's one task that
+// merges by itself (record.StoredPlan.MergingTasks), or task where the plan holds no one such task.
 func verifyingOver(stored *record.StoredPlan, task string, place record.TaskPlace) string {
 	if place.Kind == record.PlaceMerge {
 		return task
 	}
-	if merging, ok := stored.MergingTask(); ok {
-		return merging
+	if merging := stored.MergingTasks(); len(merging) == 1 {
+		return merging[0]
 	}
 	return task
 }

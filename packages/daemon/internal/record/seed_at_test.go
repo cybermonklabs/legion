@@ -127,8 +127,7 @@ func seedEntryRun(ctx context.Context, tx pgx.Tx, records Store, key string, rol
 	}
 	task := stored.Tasks[0]
 	steps := stored.Steps[task.Task]
-	merging, merges := stored.MergingTask()
-	place, placed := RunPlaceAt(role, task.Task, task.Place, steps, merges && merging == task.Task, StandsAtOf(issue.Phase, issue.Hold))
+	place, placed := RunPlaceAt(role, task.Task, task.Place, steps, stored.MergesTask(task.Task), StandsAtOf(issue.Phase, issue.Hold))
 	if !placed {
 		return Run{}, fmt.Errorf("%s: it works no open run, and task %s gives it no step", describe, task.Task)
 	}
@@ -276,13 +275,12 @@ func seedTasks(ctx context.Context, tx pgx.Tx, records Store, issue Issue, at ph
 	if s.state != TaskDone {
 		return issue, nil
 	}
-	merging, _ := stored.MergingTask()
 	for _, task := range stored.Tasks {
 		if task.State == TaskDone || task.State == TaskLeft {
 			continue
 		}
 		place := task.Place
-		if task.Task == merging {
+		if stored.MergesTask(task.Task) {
 			place = TaskPlace{Kind: PlaceMerge}
 		}
 		if err := records.MoveTask(ctx, tx, task.ID, place, TaskDone); err != nil {
@@ -323,8 +321,7 @@ func seedOwnedWait(issue Issue, stored *StoredPlan, at phase.Phase) (Issue, erro
 func seedTask(ctx context.Context, tx pgx.Tx, records Store, issue Issue, stored *StoredPlan, s seedStanding) error {
 	task := stored.Tasks[0]
 	steps := stored.Steps[task.Task]
-	merging, _ := stored.MergingTask()
-	merges := task.Task == merging
+	merges := stored.MergesTask(task.Task)
 	var place TaskPlace
 	if s.from != "" {
 		line := Line(steps, merges)

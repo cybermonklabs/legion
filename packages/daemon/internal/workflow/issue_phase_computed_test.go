@@ -378,7 +378,7 @@ func TestTheStepRoleAnIssueReadsStandsWhereItsTasksPutIt(t *testing.T) {
 		aSteps []string
 		a      record.TaskPlace
 		// needs are the tasks a needs: b, where a is the plan's one task no task needs, the one that
-		// merges (record.StoredPlan.MergingTask), whose line alone holds a retro and a merge.
+		// merges (record.StoredPlan.MergesTask), whose line alone holds a retro and a merge.
 		needs []string
 		// b is b's place, where b runs; b waits at no act where it is none.
 		b record.TaskPlace

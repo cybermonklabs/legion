@@ -517,7 +517,8 @@ func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec 
 // task with a run never borrows a sibling's pull request. An ended run keeps the pull request it
 // held while open, except that a custom review step before its task's implementer may follow that
 // task's own later pull request after its headless run ends. A claim with no run at that generation
-// reads the issue's merge pull request (record.Store.MergePullRequestRow). pr is nil where the store
+// reads the merge pull request of the issue's one task that merges (record.Store.MergePullRequestRow
+// of no task, none where several tasks merge). pr is nil where the store
 // records no pull request. While no pull request is recorded, a role of type review that the
 // deployment or the issue's plan defines (the plan's type decides for a name both define) reviews
 // no head at its own step before its task's implementer step, where its claim runs no run, and for
@@ -560,7 +561,7 @@ func (w *workflowRuntime) runReviewPR(ctx context.Context, tx pgx.Tx, issue stri
 	}
 	if !ran {
 		if held != nil {
-			if pr, err = w.records.MergePullRequestRow(ctx, tx, issue); err != nil {
+			if pr, err = w.records.MergePullRequestRow(ctx, tx, issue, ""); err != nil {
 				return nil, false, err
 			}
 		}
@@ -602,7 +603,7 @@ func (w *workflowRuntime) runReviewPR(ctx context.Context, tx pgx.Tx, issue stri
 // issue whose merge pull request is open (api's reviewAssign); an assignment written while issue
 // had none is not read once that pull request opens and merges.
 func (w *workflowRuntime) assignedReviewPR(ctx context.Context, tx pgx.Tx, issue string, selected *record.PullRequest) (pr *record.PullRequest, assigned bool, err error) {
-	own, err := w.records.MergePullRequestRow(ctx, tx, issue)
+	own, err := w.records.MergePullRequestRow(ctx, tx, issue, "")
 	if err != nil || (own != nil && own.State == record.PullRequestOpen) {
 		return selected, false, err
 	}

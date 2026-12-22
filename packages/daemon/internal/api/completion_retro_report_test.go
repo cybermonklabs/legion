@@ -29,10 +29,11 @@ func completionRetroPhaseRun(t *testing.T, h *harness, worker liveClaim) {
 		if err != nil {
 			return err
 		}
-		task, found := stored.MergingTask()
-		if !found {
+		merging := stored.MergingTasks()
+		if len(merging) != 1 {
 			t.Fatal("the retained retro phase has no stored task")
 		}
+		task := merging[0]
 		_, err = records.StartRun(ctx, tx, storedTaskID(t, tx, records, worker.issue, issue.Generation, task),
 			record.TaskPlace{Kind: record.PlaceRetro}, record.RunStart{Claim: worker.token, StartedAt: retroStepStartedAt,
 				Entry: record.RunEntry{Entry: 1}, Record: func(record.StepRef) record.StepRecord {

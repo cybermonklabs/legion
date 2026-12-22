@@ -43,9 +43,9 @@ func TestEachRouteIntoVerifyingNamesOneTask(t *testing.T) {
 		rig.seedChild(waitChild, phase.Merging, "retro")
 		approvedGate(t, rig, waitChild)
 		rig.mergeChild()
-		merging, ok := planOf(t, rig, waitChild, waitGeneration).MergingTask()
+		merging := planOf(t, rig, waitChild, waitGeneration).MergingTasks()
 		got := verifyingOverOf(t, rig, waitChild, waitGeneration)
-		if child := rig.issue(waitChild); child.Phase != phase.Verifying || !ok || !slices.Equal(got, []string{merging}) {
+		if child := rig.issue(waitChild); child.Phase != phase.Verifying || len(merging) != 1 || !slices.Equal(got, merging) {
 			t.Errorf("after its merge %s stands in %s and the record names %v as the task its verifying stands over; want verifying over %q alone",
 				waitChild, child.Phase, got, merging)
 		}

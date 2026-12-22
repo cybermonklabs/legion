@@ -658,9 +658,8 @@ func (p Plan) WriterOf(task string) Giver {
 // step for a role the deployment defines, then Legion's own retro and merge where the task
 // merges, which no plan names. Each step of a join has its phase too, so `tester+reviewer` is
 // testing then reviewing on the line, and no phase stands for the join: it stands at the phase of
-// its first step. The work of an issue merges once, at the end of the one task no task needs
-// (Sinks), so that task alone has a retro and a merge, and a task another task needs is done at
-// its last step.
+// its first step. Each task that merges by itself (Merging) ends its line with its own retro and
+// merge, and a task that does not merge is done at its last step.
 func Line(steps []Step, merges bool) []phase.Phase {
 	line := make([]phase.Phase, 0, len(steps)+2)
 	for _, step := range steps {
@@ -717,8 +716,8 @@ var movesBack = sync.OnceValue(func() map[string]bool {
 	choose = func(steps []Step) {
 		p := Plan{Tasks: []Task{{ID: DefaultTask, Steps: steps}}}
 		if len(steps) > 0 && len(Refusals(p, d)) == 0 {
-			// The plan's one task is the one no task needs, so it merges, and its line ends with
-			// the retro and the merge; a task another task needs walks the same line without them.
+			// The plan's one task merges, so its line ends with the retro and the merge; a task
+			// that does not merge walks the same line without them.
 			line := Line(steps, true)
 			for at, from := range line {
 				for _, to := range line[:at] {

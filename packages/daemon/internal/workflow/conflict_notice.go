@@ -223,13 +223,9 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 		if err != nil {
 			return err
 		}
-		var merging string
-		if stored != nil {
-			merging, _ = stored.MergingTask()
-		}
 		var owed []record.PullRequest
 		for _, pr := range prs {
-			if ofAgentTask(pr, task, merging) && conflictNoticeOwed(s, &pr) {
+			if ofAgentTask(pr, task, stored) && conflictNoticeOwed(s, &pr) {
 				owed = append(owed, pr)
 			}
 		}
@@ -293,13 +289,13 @@ func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner r
 	return nil
 }
 
-// ofAgentTask says whether pr, a pull request of an issue's set, is of the agent working task, of
-// the plan whose task that merges is merging ("" for none, and for a run with no plan rows): a
-// pull request of task (record.PullRequest.Task), and one no task holds, a link of the issue, for
-// the agent of the task that merges, which works the issue's links. A run with no plan rows reads
-// task "" and holds no task's pull request, so each of its set is its agent's.
-func ofAgentTask(pr record.PullRequest, task, merging string) bool {
-	return pr.Task == task || pr.Task == "" && task == merging
+// ofAgentTask says whether pr, a pull request of an issue's set, is of the agent working task of
+// stored, the issue's plan (nil for a run with no plan rows): a pull request of task
+// (record.PullRequest.Task), and one no task holds, a link of the issue, for the agent of the task
+// that works the issue's links (record.StoredPlan.WorksLinks). A run with no plan rows reads task ""
+// and holds no task's pull request, so each of its set is its agent's.
+func ofAgentTask(pr record.PullRequest, task string, stored *record.StoredPlan) bool {
+	return pr.Task == task || pr.Task == "" && stored.WorksLinks(task)
 }
 
 // ConflictNoticeEnded records the confirmed recipient and catches a ready that arrived while
