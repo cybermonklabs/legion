@@ -126,7 +126,7 @@ func heldAtItsMerge(t *testing.T, overRun bool) *rig {
 // A task held for its children at its merge, on the line of the retro beside the merge, whose own
 // pull request merged to main, is released by the settle once nothing holds it, and the release
 // takes that merge: no merger starts and the task stands at its merge, verifying or done. Save
-// leaves the release, which raised the task's TakenMerge, to the take (deferTake), which claims it.
+// leaves the release, which stands the task verifying at its merge, to the take (deferTake), which claims it.
 //
 // The fault it catches is the queued starts making that release before the take's carrier claims
 // it: the settle ends an over run first (endOverRuns), whose carrier runs the queued starts
@@ -179,8 +179,9 @@ func TestAHeldTasksReleaseTakesItsMergeBehindTheEndOfAnOverRun(t *testing.T) {
 // The release of the task held at its merge takes the merge also behind a carrier that is not early:
 // here an ancestry read (read_inputs) the step emits ahead of the take, whose carrier runs the
 // queued starts first (Core.Carry). The release Save left to the take is still there for it, so no
-// merger starts and the task stands at its merge. The step raises the task's TakenMerge, as the
-// core's every take does: Save reads the take from it. Without deferTake the queued starts make the
+// merger starts and the task stands at its merge. The step stands the task in verifying at its
+// merge and raises its TakenMerge, as the core's take does: Save reads the take from that state
+// (tookMerge). Without deferTake the queued starts make the
 // release first and the take fails, as behind the end of an over run.
 func TestAHeldTasksReleaseTakesItsMergeBehindARead(t *testing.T) {
 	t.Parallel()

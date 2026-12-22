@@ -243,10 +243,10 @@ func recordRowOf(phases []record.PhaseRow, issue string, l line, at int64, role 
 // write on a task the move left held or stopped. A move into a running step at another place whose
 // step waits for nothing is its carrier's (owe_task), which enters the place through the engine's
 // own move (deferMove), else written as any move where no carrier enters it. The movement of the
-// core's take of a merge, the one step that raises the task's TakenMerge (the task done or verifying
-// at its merge, moved there from another place, released there from a hold for its children before
-// its retro, or standing there running or held), is the take's carrier's alone (take_merge,
-// deferTake); the taken merge is marked first (keepTakenMerge). Any other release of a
+// core's take of a merge (tookMerge: the task done or verifying at its merge, moved there from
+// another place, released there from a hold for its children before its retro, or standing there
+// running or held) is the take's carrier's alone (take_merge, deferTake). A rise of the task's
+// TakenMerge, its witness that its work is on main, is marked first (keepTakenMerge). Any other release of a
 // task held before its retro for its children (the settle's releaseHeldRetro: held for them, then
 // running or verifying at the same place) writes the task free of its hold here, and leaves the rest
 // of the release, the issue's status and write among it, to the carrier of its start (deferRelease,
@@ -284,12 +284,12 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		// at its place, waiting for its join or not, writes it running there first.
 		starts := l.task.State == record.TaskWaiting && task.State == workflow.TaskRunning && (task.Wait != before.Wait || task.At != before.At)
 		waitEnded := false
-		take := task.TakenMerge != before.TakenMerge && task.TakenMerge != (workflow.PullRequestKey{})
-		if take {
+		if task.TakenMerge != before.TakenMerge && task.TakenMerge != (workflow.PullRequestKey{}) {
 			if err := c.keepTakenMerge(ctx, tx, issue, task.ID, before.TakenMerge, task.TakenMerge); err != nil {
 				return "", err
 			}
 		}
+		take := tookMerge(before, task)
 		if task.At != before.At || task.State != before.State || starts {
 			var err error
 			switch {
@@ -387,11 +387,23 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 	return standing, nil
 }
 
-// keepTakenMerge marks taken, the merge task took in this step, on issue's generation
-// (record.TakenMergeSource, takenMergeKey), in the apply that writes the take, so a failed apply keeps no
-// mark and the next Load reads the task's evidence back (takenMerges). The same mark again is the
-// same evidence. A task that took another merge on this generation, was, fails the apply: a task
-// takes its merge once.
+// tookMerge says whether the step took task's merge: the core's takeMerge is the one step that
+// stands a task done or verifying at a merge place of its line (a task that merges nothing stands
+// done at no merge place), so task stands so now and did not before. A rise of its TakenMerge does
+// not tell: the task keeps the earlier merge of its own pull request to main as its witness
+// (keepWitness) in a step that takes nothing, and a take keeps such a witness and raises nothing.
+func tookMerge(before, task workflow.Task) bool {
+	done := func(t workflow.Task) bool { return t.State == workflow.TaskDone || t.State == workflow.TaskVerifying }
+	return done(task) && !done(before) && task.At >= 1 && task.At <= int64(len(task.Line)) &&
+		task.Line[task.At-1].Phase == workflow.Merging
+}
+
+// keepTakenMerge marks taken, the witness task keeps in this step that its work is on main (the merge
+// it took, or the earlier merge of its own pull request to main), on issue's generation
+// (record.TakenMergeSource, takenMergeKey), in the apply that writes the step, so a failed apply keeps
+// no mark and the next Load reads the task's evidence back (takenMerges). The same mark again is the
+// same evidence. A task that kept another witness on this generation, was, fails the apply: the core
+// keeps a task's first witness and never writes a second one.
 func (c Core) keepTakenMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, was, taken workflow.PullRequestKey) error {
 	if was != (workflow.PullRequestKey{}) {
 		return fmt.Errorf("keep the merge %s#%d that task %s of %s took: it took %s#%d on generation %d already",

@@ -626,7 +626,8 @@ func takenMergeKey(issue record.Issue, task string, merge workflow.PullRequestKe
 	return fmt.Sprintf("%s:%d:%s:%s#%d", issue.Key, issue.Generation, task, merge.Repo, merge.Number)
 }
 
-// takenMerges is the merge each task of issue's generation took (takenMergeKey), by task, read once
+// takenMerges is the witness each task of issue's generation keeps that its work is on main
+// (takenMergeKey: the merge it took, or the earlier merge of its own pull request to main), by task, read once
 // for the generation. Two marks of one task are a record no apply writes, and fail the load.
 func takenMerges(ctx context.Context, tx pgx.Tx, issue record.Issue) (map[string]workflow.PullRequestKey, error) {
 	prefix := fmt.Sprintf("%s:%d:", issue.Key, issue.Generation)
@@ -657,7 +658,7 @@ func takenMerges(ctx context.Context, tx pgx.Tx, issue record.Issue) (map[string
 }
 
 // mergeInputs gives each task of tasks, one per line of lines, what the core's take of its merge
-// reads (S5, INFRA-3570): the merge it took on the issue's generation (TakenMerge, takenMerges); the
+// reads (S5, INFRA-3570): its witness on the issue's generation that its work is on main (TakenMerge, takenMerges); the
 // phase it stands at as the record holds it (MergeNoticePhase, record.StandingOfTask; the issue's
 // own phase for a run with no plan rows), which only the words of the early merge notice read; and
 // the pull request the run at its present place selected (DepartingPull), by the rule every reader

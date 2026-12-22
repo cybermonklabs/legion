@@ -86,6 +86,9 @@ func TestAnOwnMergeObservationTakesOnlyItsMergingTask(t *testing.T) {
 		name, cause string
 		change      func(*State, *PullRequest)
 		takes       bool
+		// witness: the own merge to main observed outside the merge place keeps o/r#7 as the
+		// task's witness that its work is on main, with no take (earlyOwnMerge).
+		witness bool
 	}{
 		{name: "own merge", cause: CauseMerge, takes: true},
 		{name: "own merge at a batch's trigger", cause: CauseMergeBatch, takes: true},
@@ -101,10 +104,10 @@ func TestAnOwnMergeObservationTakesOnlyItsMergingTask(t *testing.T) {
 		}},
 		{name: "before its merge", cause: CauseMerge, change: func(s *State, _ *PullRequest) {
 			s.Tasks[0].At, s.OpenRuns = 5, nil
-		}},
+		}, witness: true},
 		{name: "held with no known place", cause: CauseMerge, change: func(s *State, _ *PullRequest) {
 			s.Tasks[0].At, s.Tasks[0].State, s.OpenRuns = 0, TaskHeld, nil
-		}},
+		}, witness: true},
 		{name: "stacked", cause: CauseMerge, change: func(s *State, pr *PullRequest) {
 			pr.MergedIntoIssueBase, s.PullRequest.MergedIntoIssueBase, s.Tasks[0].PullMergedIntoIssueBase = true, true, true
 			s.Tasks[0].DepartingPull.MergedIntoIssueBase = true
@@ -117,7 +120,7 @@ func TestAnOwnMergeObservationTakesOnlyItsMergingTask(t *testing.T) {
 		{name: "the gate's own event of the stored merge", cause: ""},
 		{name: "already verifying", cause: CauseMerge, change: func(s *State, _ *PullRequest) {
 			s.Tasks[0].State, s.OpenRuns = TaskVerifying, nil
-		}},
+		}, witness: true},
 		{name: "taken early while its issue runs", cause: CauseMergeRecheck, change: func(s *State, _ *PullRequest) {
 			s.Tasks[0].State, s.Tasks[0].TakenMerge, s.OpenRuns = TaskDone, s5Key7, nil
 		}},
@@ -141,9 +144,13 @@ func TestAnOwnMergeObservationTakesOnlyItsMergingTask(t *testing.T) {
 				if before.At != after.At || before.State != after.State {
 					t.Errorf("unrelated task b changed from %s at %d to %s at %d", before.State, before.At, after.State, after.At)
 				}
-				if a.State != s.Tasks[0].State || a.At != s.Tasks[0].At || a.TakenMerge != s.Tasks[0].TakenMerge {
+				taken := s.Tasks[0].TakenMerge
+				if tc.witness {
+					taken = s5Key7
+				}
+				if a.State != s.Tasks[0].State || a.At != s.Tasks[0].At || a.TakenMerge != taken {
 					t.Errorf("without a take, a is %s at %d with taken merge %+v; want %s at %d with %+v", a.State, a.At, a.TakenMerge,
-						s.Tasks[0].State, s.Tasks[0].At, s.Tasks[0].TakenMerge)
+						s.Tasks[0].State, s.Tasks[0].At, taken)
 				}
 				return
 			}
@@ -184,8 +191,8 @@ func TestAnOwnMergeObservationTakesOnlyItsMergingTask(t *testing.T) {
 		if !slices.Equal(effectKinds(effects), []EffectKind{EffectTellCloseHolds}) || effects[0].Merge != s5Key7 {
 			t.Fatalf("held own merge emitted %+v; want only tell_close_holds of o/r#7", effects)
 		}
-		if a := held.Tasks[0]; a.State != TaskRunning || a.At != 6 || a.TakenMerge != (PullRequestKey{}) {
-			t.Fatalf("held own merge left a %s at %d with taken merge %+v; want it running at its merge, nothing taken", a.State, a.At, a.TakenMerge)
+		if a := held.Tasks[0]; a.State != TaskRunning || a.At != 6 || a.TakenMerge != s5Key7 {
+			t.Fatalf("held own merge left a %s at %d with taken merge %+v; want it running at its merge, nothing taken, o/r#7 kept as its witness", a.State, a.At, a.TakenMerge)
 		}
 		held.CloseHeld = false
 		next, effects := s5Step(t, held, s5MergeFact(CauseMergeRecheck, held.PullRequest))
@@ -348,9 +355,16 @@ func TestTakeKeepsEvidenceWhenTheSelectedMergeDiffersFromBranchRanking(t *testin
 				}
 				if tc.stacked || tc.closeHeld && !tc.siblingRunning {
 					s5RequireNoTake(t, effects)
-					if a.State != TaskRunning || a.At != 6 || a.TakenMerge != (PullRequestKey{}) || onMain(a) {
-						t.Errorf("held or stacked selection left a %s at %d with taken merge %+v and onMain=%t; want it at its merge without on-main evidence",
-							a.State, a.At, a.TakenMerge, onMain(a))
+					// A held take keeps the selected merge as the task's witness without taking it, so
+					// no move back returns its work on main (R7, R12); a stacked selection is no merge
+					// of its work and keeps none.
+					witness, onMainWant := s5Key7, true
+					if tc.stacked {
+						witness, onMainWant = PullRequestKey{}, false
+					}
+					if a.State != TaskRunning || a.At != 6 || a.TakenMerge != witness || onMain(a) != onMainWant {
+						t.Errorf("held or stacked selection left a %s at %d with taken merge %+v and onMain=%t; want it at its merge with taken merge %+v and onMain=%t",
+							a.State, a.At, a.TakenMerge, onMain(a), witness, onMainWant)
 					}
 					if hold := slices.IndexFunc(effects, func(f Effect) bool { return f.Kind == EffectTellCloseHolds }); tc.closeHeld != (hold >= 0) ||
 						hold >= 0 && effects[hold].Merge != s5Key7 {

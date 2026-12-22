@@ -19,7 +19,7 @@ func lateReportState(completed, aMerged bool) State {
 	if aMerged {
 		a.PullState = PullRequestMerged
 	}
-	c := Task{ID: "c", Line: []LineStep{review, merge}, At: 1, State: TaskRunning, Needs: []string{"a"},
+	c := Task{ID: "c", Line: []LineStep{review, merge}, At: 1, State: TaskRunning, Needs: []string{"a"}, AttestationTargets: []string{"a"},
 		Wait: WaitAttestation, JoinedHead: "c1", JoinedInputs: []Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1,
 		PullState: PullRequestOpen, PullHead: "c1"}
 	row := Row{Task: "c", Place: 1, Role: Reviewer, Record: "rec-rev",
