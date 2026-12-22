@@ -182,10 +182,9 @@ func (a *Admission) HoldReasonOf(key string) string {
 }
 
 // ChildStartHistory distinguishes an issue filed in Triage from an issue moved back there after starting or pausing.
-// The daemon's side is the issue's `phase`: legion_current's row, as the intake keeps it now, and
-// the rows legion_observations holds from before the intake stopped writing that table, so a phase
-// the issue left before then still counts. A phase the issue took and left after then counts only
-// through the issue's own status events.
+// The daemon's side is the issue's `phase`: legion_current's row, and each row legion_observations
+// holds, the history the intake appends every change it writes to, so a phase the issue took and
+// left still counts.
 func ChildStartHistory(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, project, key string, inFlight []string) (started, paused bool, err error) {
