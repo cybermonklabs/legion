@@ -32,13 +32,16 @@ const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
  *  needed because several callers start the same default listing with the same config path and
  *  the same empty environment, and nothing else in the command tells them apart.
  *
- *  `extra` is where a caller names the projects or the grep whose selection it is reading. It goes before
- *  `--list` because Playwright reads the `--list` of `--grep --list` as that option's value. */
+ *  `extra` names the projects or grep to list. It goes before `--list` because Playwright
+ *  reads the `--list` of `--grep --list` as that option's value.
+ *  `reporters` are loaded alongside JSON, which stays first so stdout is still the listing.
+ *  The population test passes the shard reporter so it lists the same split as the layout job. */
 export async function listing(
   from: string,
   configPath: string,
   environment: Record<string, string>,
-  extra: readonly string[] = []
+  extra: readonly string[] = [],
+  reporters: readonly string[] = []
 ): Promise<Listing> {
   const { code, named, stderr, stdout } = await runBounded({
     argv: [
@@ -49,7 +52,7 @@ export async function listing(
       configPath,
       ...extra,
       "--list",
-      "--reporter=json",
+      `--reporter=${["json", ...reporters].join(",")}`,
     ],
     bound: "listing",
     cwd: dispatchPackage,

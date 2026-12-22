@@ -223,9 +223,6 @@ import Cores.Workflow.Faults.S6RetryStartsHeld
 import Cores.Workflow.Faults.S6FreshDropped
 import Cores.Workflow.Faults.S6LostWorkerSilent
 import Cores.Workflow.Faults.S6CountedTwice
-import Cores.Workflow.SignOffJoined
-import Cores.Workflow.Faults.SignOffRefused
-import Cores.Workflow.Faults.SignOffJoinedReplaces
 import Cores.Workflow.LoadedPlan
 import Cores.Workflow.SettleFixpoint
 import Cores.Workflow.Witnesses.SettleAgain

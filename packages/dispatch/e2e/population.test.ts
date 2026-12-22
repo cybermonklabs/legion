@@ -3,13 +3,21 @@
 // the ones its runner selects, is a check reading a population that is not the suite. These tests
 // hold the index to this package's spec files, to the lane projects of
 // .github/scripts/dispatch-browser-shard-suite.sh, and to the projects each step target's own
-// runner names.
+// runner names. Playwright's listings also hold the layout shards to the rows they partition.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { verifiedGithubSpecs } from "./configurations";
+import { rowLimit } from "./__tests__/bounded-subprocess";
+import { listing, projectArguments } from "./__tests__/playwright-listing";
+import {
+  type ListedRow,
+  nestingLayoutProjectName,
+  nestingLayoutSpecs,
+  rowsOfListing,
+  verifiedGithubSpecs,
+} from "./configurations";
 import { specFiles } from "./no-browser-rows";
 
 /** packages/dispatch, the directory the index names paths from. */
@@ -161,6 +169,8 @@ const suiteScript = readFileSync(
 );
 const scripts = readScripts(join(packageDir, "package.json"));
 const buildFile = readFileSync(join(packageDir, "BUILD.bazel"), "utf8");
+const layoutProject = /^_LAYOUT_PROJECT = "([^"]+)"$/mu.exec(buildFile)?.[1];
+const layoutParts = Number(/^_LAYOUT_PARTS = ([1-9][0-9]*)$/mu.exec(buildFile)?.[1]);
 
 test("the index holds targets and specs, so a count over it counts something", () => {
   expect(
@@ -263,7 +273,7 @@ test("each target's projects are the ones its runner selects", () => {
     let expected: string[];
     // The layout lane's project is explicit in its Bazel target's command.
     if (lane === "layout") {
-      expected = ["chromium-layout"];
+      expected = [nestingLayoutProjectName];
       if (target.stack !== "real") faults.push(`${target.label} must run a real stack`);
     } else if (lane !== undefined) expected = suiteProjects(suiteScript, lane, target.stack);
     else if (project !== undefined) expected = [project.slice("e2e-project:".length)];
@@ -314,6 +324,65 @@ test("each target's projects are the ones its runner selects", () => {
       "change them there to match the runner"
   ).toEqual([]);
 });
+
+test(
+  "the layout shards together list every nesting-layout row once, and no other group lists one",
+  async () => {
+    expect(layoutProject).toBe(nestingLayoutProjectName);
+    expect(layoutParts).toBeGreaterThan(1);
+    const parts = Array.from({ length: layoutParts }, (_, index) => index + 1);
+    const layoutTargets = population.targets.filter((target) =>
+      target.tags.includes("e2e-lane:layout")
+    );
+    expect(layoutTargets.map((target) => target.label).sort()).toEqual(
+      parts.map((part) => `//packages/dispatch:e2e_layout_shard_${part}`).sort()
+    );
+
+    const fileOf = (row: ListedRow) => (row.file.startsWith("e2e/") ? row.file : `e2e/${row.file}`);
+    const rowKey = (row: ListedRow) => JSON.stringify([row.project, fileOf(row), row.title]);
+    const inLayoutFile = (row: ListedRow) => nestingLayoutSpecs.test(row.file);
+    const list = (args: string[] = [], reporters: string[] = []) =>
+      listing(import.meta.url, "e2e/playwright.config.ts", {}, args, reporters);
+    const [defaultListing, fullListing, shards] = await Promise.all([
+      list(),
+      list(
+        projectArguments([
+          ...suiteProjects(suiteScript, "full", "real"),
+          ...suiteProjects(suiteScript, "full", "stub"),
+        ])
+      ),
+      Promise.all(
+        parts.map((part) => {
+          const target = layoutTargets.find(
+            (target) => target.label === `//packages/dispatch:e2e_layout_shard_${part}`
+          );
+          if (target === undefined) throw new Error(`no layout shard ${part} in the population`);
+          return list(
+            [...projectArguments(target.projects), `--shard=${part}/${layoutParts}`, ...target.specs],
+            ["./e2e/shard-reporter.ts"]
+          ).then(rowsOfListing);
+        })
+      ),
+    ]);
+    const rows = rowsOfListing(defaultListing);
+    const layout = rows.filter((row) => row.project === nestingLayoutProjectName);
+    expect(layout.length).toBeGreaterThan(0);
+    expect(layout.filter((row) => !inLayoutFile(row)).map(rowKey)).toEqual([]);
+    const files = [...new Set(layout.map(fileOf))].sort();
+    for (const target of layoutTargets) expect([...target.specs].sort(), target.label).toEqual(files);
+    const expected = layout.map(rowKey).sort();
+    expect(new Set(expected).size).toBe(expected.length);
+    expect(rows.filter(inLayoutFile).map(rowKey).sort()).toEqual(expected);
+    for (const shard of shards) expect(shard.length).toBeGreaterThan(0);
+    expect(shards.flat().map(rowKey).sort()).toEqual(expected);
+    expect(
+      rowsOfListing(fullListing)
+        .filter((row) => inLayoutFile(row) || row.project === nestingLayoutProjectName)
+        .map(rowKey)
+    ).toEqual([]);
+  },
+  rowLimit("listing")
+);
 
 // A target whose data names a spec the config runs only under an environment variable, and whose
 // command never sets it, never runs that spec: the index would still give the spec that target, so

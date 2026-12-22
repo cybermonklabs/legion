@@ -813,27 +813,31 @@
 // most one round more than the tasks. A task one round's moves made finishable, rejoinable or
 // releasable is settled in the same settle, so one more settle with nothing between moves nothing.
 //
-// A PullRequest event p at time t changes nothing where p is not Own: p is Own where its pull request
-// is the task's own, the one PullRequest holds (PullRequest is held, its State not empty, and p's pull
-// request has its Repo and its Number). Otherwise PullRequest becomes p's, the row the record holds
-// after its handler's write, and T, the task p.Task names, is judged where it stands in implementing,
-// its steps not passed (a passed task holds no completion, on main or not, and its event moves
-// nothing), and row, the row of the step T stands at (that step's role's row at T's place, as the
-// settle reads it), holds a completion (a Commit or a Record): where PullRequest is closed without
-// merging (a reopen is a new pull request), or merged (into any branch) at another head than row's
-// Commit, and the tree does not linger, the event ends the hold: where T's work is on main (T on
-// main, or PullRequest merged to main), T moves on as a report's move does, carrying row's
-// report at the head on main, and its PassedHead is that head, PassedHeadOnMain kept only where that
-// head was already its PassedHead (the loader computes the fact at the passed head), the held Commit
-// staying in row and in the run's end for the close's unmerged heads (no more work is
-// asked of a merged task); else T, its Wait cleared and its Pass+1, enters its place again moved
-// back with no report, its start owed with the words of the refusal the completion would have had
-// (closed without merging, or naming the merged head), and row's run ends failed, returned to T's
-// place. Else at p's Head equal to row's Commit, T moves on as a report's move does, carrying row's
-// report under the implement word, telling Owner phase-finished and ending row's run, where the tree
-// does not linger and PullRequest lets an implementation move or is merged, and MovedAt is t; at
-// another head, where p.Tells and PullRequest is open, notice (pull-request-missing) to Owner. While
-// the tree lingers, nothing ends a hold. Anything else changes nothing more.
+// A PullRequest event at time t changes nothing unless the loaded pull request has a nonempty
+// State and the same Repo and Number as the event's row (OwnsPullRequest). The event carries no
+// ownership flag. For a match, PullRequest becomes the event's row. The event names task T; if T
+// is missing or passed, it causes no move or effect. Only a running task can release a completion.
+// For a group, when the tree does not linger and T has no wait, the event scans active implementing
+// members in group order. It checks a member's own completed row if the group has not taken that
+// member's report. The first report the group takes settles it; if none is taken, the group settles
+// after the scan. The settle can release only agent waits already present in the event's input.
+// Outside a group, only a running task standing at implementing checks its own step's row.
+//
+// A checked row must hold a Commit or a Record. If the pull request closed without merging or
+// merged at a different head than the row's Commit, and the tree does not linger, the event ends
+// the hold. If T's work is on main (T is on main or the pull request merged to main), the completion
+// applies as work on main: the head on main becomes PassedHead and PassedHeadOnMain is kept only
+// if that head was already PassedHead. The held Commit remains in the row and the run's end.
+// Otherwise the run ends failed, returned to its own place. A serial task clears Wait, raises
+// Pass, and re-enters before ending that run. A group member ends its run before re-entering
+// that member alone, using the open run's exact identity if present. In both cases the start is
+// moved back, carrying the refusal reason and no report.
+//
+// If the event's Head instead matches the row's Commit, a pull request that lets implementation
+// move or is merged lets the completion move, unless the tree lingers. A serial task carries the
+// row's report, ends the run, tells the owner the phase finished, and sets MovedAt to t. A group
+// takes the member's report through its own settle. At a different head, if the pull request is
+// open and the event's Tells is true, notice (pull-request-missing) tells the owner.
 //
 // A Settle at time t settles the issue's own objects, in this order:
 //
@@ -930,15 +934,17 @@
 // task no task of the state is, and a named task that stands elsewhere are refused
 // TASK_NOT_AT_PHASE; with no task named, none at the acceptance is refused
 // SIGNOFF_OUTSIDE_ACCEPTING, naming where the issue stands, and two or more there TASK_REQUIRED,
-// naming them. Then the first of the three holds on the acceptance, in their order, refuses it with
-// its code, naming what holds it and, on its line, the start a held acceptance goes back to. A
-// refusal emits one refuse, 409, and changes nothing but LastEffect. Otherwise the task's acceptance
-// row completes at t, keeping a completion it holds, and the attestation settle
-// runs on that state, each of its rounds beginning with the Settle's sign-off pass, so the sign-off
-// and the Settle move a task by one rule, an acceptance that is the task's first step included.
+// naming them. If the selected task waits for its join, refuse SIGNOFF_JOIN_WAITING before
+// checking the three holds. Otherwise the first hold, in their order, refuses it with its code,
+// naming what holds it and, on its line, the start a held acceptance goes back to. A
+// refusal emits one refuse, 409, and changes nothing but LastEffect. Otherwise, for a serial
+// acceptance, its row completes at t, keeping a completion it holds, and the attestation settle
+// runs. Each round begins with the Settle's sign-off pass, so the event and the settle move the
+// task by one rule, an acceptance that is the task's first step included.
 // A joined acceptance completes the row at its active member's place and records the head it
-// signed. The group takes it as that member's report. It moves only after every active member
-// reports on one head; a stale acceptance starts a new visit that needs a new sign-off.
+// signed. The group takes it as that member's report and waits for every active member's report.
+// When the group has a head, each report must match it exactly. A forward read does not carry
+// a member's report to a new head. A stale acceptance starts a new visit that needs a new sign-off.
 //
 // A task stands done when passed or done, verifying, held when held for any cause,
 // awaiting_children, else at the phase of its place (admitted at none), and an admitted task in

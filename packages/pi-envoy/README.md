@@ -396,20 +396,20 @@ streams, moves to that place once the journal holds it.
 ## A `task` subagent
 
 A `task` subagent runs its own instance of this extension inside its parent's process.
-When it runs on the main thread, it can use `envoy_subscribe`, `envoy_unsubscribe` and `envoy_list` for its own topic subscriptions.
-The parent's listener registration carries those topics, but a matching event reaches the
-subagent's conversation, not the parent's unless the parent also follows it.
-The subagent's subscriptions end when its session shuts down.
+The instance skips session registration on start and switch; it has no Envoy identity or relay
+subject of its own. On the main thread it can use `envoy_subscribe`, `envoy_unsubscribe` and
+`envoy_list` for its own topic subscriptions. The parent's listener registration carries those
+topics, but a matching event reaches the subagent's conversation, not the parent's unless the
+parent also follows it. The subagent's subscriptions end when its session shuts down.
 
-The subagent opens no relay subject and has no Envoy identity of its own.
-Its reply address is its parent's session, found through the sessions each top-level instance
-publishes under `Symbol.for("legion.pi-envoy.envoy-session")` (`src/envoy-session.ts`).
+The subagent's reply address is its parent's session, found through the sessions each top-level
+instance publishes under `Symbol.for("legion.pi-envoy.envoy-session")` (`src/envoy-session.ts`).
 The host's roster records the id the main session of the tree had when the subagent was spawned
 or restored (`history.rootSessionId`). Each top-level session's record keeps the ids it has held
 in this process, so the subagent's reply address follows its parent through a `/fork`, `/new` or
-resume. If the roster does not identify a recorded session, the extension walks the subagent's
-transcript path to a transcript the parent holds now or held before a switch. Otherwise the
-subagent has no reply address.
+resume. If the roster has no matching root id, the extension walks the subagent's transcript
+path to a transcript the parent holds now or held before a switch. If neither lookup identifies
+the parent, including when two sessions still match, the subagent has no reply address.
 
 Oh My Pi can run a subagent on a worker thread, by default once nine or more run at once.
 A worker has its own `globalThis`, so the subagent asks the main thread for the reply address over

@@ -36,6 +36,7 @@ E2E_OTHER_STEP_SPECS = [
 
 # The complete nesting-layout specs, which the `chromium-layout` project alone selects
 # (configurations.ts's nestingLayoutSpecs), run in parts apart from the other spec groups.
+# e2e/population.test.ts holds those parts to the project's listed rows.
 E2E_LAYOUT_SPECS = [
     "e2e/deep-layout.e2e.ts",
     "e2e/margin-ask-layout.e2e.ts",

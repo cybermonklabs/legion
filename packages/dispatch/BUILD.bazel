@@ -272,17 +272,20 @@ bun_test(
 # The population index's own test (e2e/population.bzl writes the index; the macro call is at the
 # end of this file): every spec file of this package is in the index with a target or a reason,
 # the index's targets and specs agree both ways, each target carries one identity, and each
-# target's projects are the ones its own runner selects. It declares the index, the shard suite
-# script and this package's files, which are what it reads.
+# target's projects are the ones its own runner selects. The layout listings also need the
+# built contracts and the cross-package fixtures the specs load.
 bun_test(
     name = "population_test",
     srcs = ["e2e/population.test.ts"],
-    before = _SAME_TEST_SCRIPT,
+    before = _SAME_TEST_SCRIPT + "cd packages/dispatch && bun run build:contracts\n",
     bun_args = ["e2e/population.test.ts"],
     data = _LANE_DATA + [
         ":e2e_population",
         "//.github/scripts:dispatch-browser-shard-suite.sh",
+        "//packages/claude-envoy:reads_dispatch",
+        "//packages/contracts:reads_dispatch_harness",
     ],
+    overlay = API_GENERATED,
     script = "test:harness",
 )
 

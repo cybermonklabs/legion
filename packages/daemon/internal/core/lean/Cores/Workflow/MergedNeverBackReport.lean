@@ -490,8 +490,9 @@ theorem pr_facts {s : State} (hc : Rows.Contract s) {id : String}
     stepAt_ok_of_standing hs (by decide) (by decide) (by decide) (by decide) (by decide),
     hc.2.2 _ (Rows.getD_mem hti)⟩
 
-/-- An own pull request event settles a grouped task through its members. On the serial path, only the standing
-implementation of a running task can move on. A refusal can return the task only where its work is not on main. -/
+/-- An own pull request event does not move a task whose steps have passed. It settles a grouped task through its
+members. On the serial path, only a running task at its implementation step can move on. A hold ends as a refusal
+only where the task's work is not on main; when the work is on main, the hold ends as work on main. -/
 theorem mout_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s) :
     MOut s (pullRequestEvent s t p) := by
   have hN := hc.1
