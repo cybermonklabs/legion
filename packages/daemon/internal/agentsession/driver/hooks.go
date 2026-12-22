@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/hooks"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 )
 
@@ -396,11 +397,19 @@ func (s *session) runHook(p hookPoint, h hooks.Spec) (event.Event, hooks.Decisio
 	}
 	inputContext := hooks.InputCtx{Session: s.id, Root: s.head.Spec.Root, Parent: s.head.Spec.Parent,
 		Agent: s.head.Spec.Agent, Turn: p.turn, Cwd: cwd, Tools: s.allowed, Source: p.subject, LastMessage: p.last, Call: p.call}
+	if p.call != nil && s.workspace != nil {
+		switch p.call.Name {
+		case tools.Bash, tools.Read, tools.Write, tools.Edit, tools.ApplyPatch:
+			inputContext.ToolEnv = s.toolEnv()
+		}
+	}
 	input := hooks.Input(p.kind, inputContext)
 	env := hooks.Env{ProjectDir: cwd, PluginRoot: h.Source.Root, PluginData: h.Source.DataDir,
 		Session: s.id, Root: s.head.Spec.Root, Parent: s.head.Spec.Parent, HookID: h.ID}
 	var output hooks.Output
-	if placement == hooks.PlacementDriver {
+	if placement == hooks.PlacementDriver && h.ToolProcesses {
+		output = hooks.Output{Exit: -1, StartFailed: true, Stderr: []byte("tool script inspection needs a bound executor")}
+	} else if placement == hooks.PlacementDriver {
 		output = hooks.Run(s.ctx(), h, input, env, cwd, nil)
 	} else {
 		ex, err := s.d.cfg.Executor(s.ctx(), s.workspace.ExecutorID)
@@ -424,13 +433,17 @@ func (s *session) runHook(p hookPoint, h hooks.Spec) (event.Event, hooks.Decisio
 	}
 	d := hooks.Parse(p.kind, h, output)
 	key := p.key(h)
-	hash := sha256.Sum256(input)
+	digest := output.InputSHA256
+	if digest == "" {
+		hash := sha256.Sum256(input)
+		digest = hex.EncodeToString(hash[:])
+	}
 	fact, err := event.New(event.KindHookRan, event.AuthorDriver, event.HookRan{
 		HookID: h.ID, Source: event.HookSource{Kind: h.Source.Kind, Name: h.Source.Name},
 		Event: string(p.kind), Matcher: h.Matcher, CallID: key.call, Turn: p.turn, TriggerSeq: p.trigger,
 		Subject: p.subject, Placement: event.Placement(placement), Status: d.Status, Verdict: d.Verdict,
 		Reason: d.Reason, Context: d.Context, ExitCode: output.Exit, DurationMS: output.Duration.Milliseconds(),
-		Stdout: event.ValidText(output.Stdout), StderrTail: event.ValidText(output.Stderr), InputSHA256: hex.EncodeToString(hash[:]), Ignored: d.Ignored,
+		Stdout: event.ValidText(output.Stdout), StderrTail: event.ValidText(output.Stderr), InputSHA256: digest, Ignored: d.Ignored,
 	})
 	return fact, d, err
 }

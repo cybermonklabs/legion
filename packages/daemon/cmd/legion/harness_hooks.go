@@ -147,7 +147,12 @@ func runHarnessHooks(ctx context.Context, f harnessHooksFlags, stdout, stderr io
 	var decisions []hooks.Decision
 	for _, s := range hooks.Match(ext.Hooks, ev, subject) {
 		env := hooks.Env{ProjectDir: cwd, PluginRoot: s.Source.Root, PluginData: s.Source.DataDir, Session: session, Root: session, HookID: s.ID}
-		out := hooks.Run(ctx, s, input, env, cwd, nil)
+		var out hooks.Output
+		if s.ToolProcesses {
+			out = hooks.Output{Exit: -1, StartFailed: true, Stderr: []byte("tool script inspection needs a bound executor")}
+		} else {
+			out = hooks.Run(ctx, s, input, env, cwd, nil)
+		}
 		d := hooks.Parse(ev, s, out)
 		decisions = append(decisions, d)
 		if err := printJSONLine(stdout, harnessHookLine{

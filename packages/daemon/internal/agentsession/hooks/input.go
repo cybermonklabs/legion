@@ -45,6 +45,8 @@ type InputCtx struct {
 	LastMessage string
 	// Call is the call of a tool event.
 	Call *Call
+	// ToolEnv is the workspace tool environment as data, never the hook process environment.
+	ToolEnv map[string]string
 }
 
 // hookInput is the JSON a hook reads on stdin: Claude Code's common fields and its events' own
@@ -52,22 +54,23 @@ type InputCtx struct {
 // Codex's turn_id, and the harness's legion_tools. There is no transcript_path: the harness keeps
 // no transcript file.
 type hookInput struct {
-	SessionID            string          `json:"session_id"`
-	AgentID              string          `json:"agent_id,omitempty"`
-	AgentType            string          `json:"agent_type,omitempty"`
-	Cwd                  string          `json:"cwd"`
-	HookEventName        Event           `json:"hook_event_name"`
-	PermissionMode       string          `json:"permission_mode"`
-	TurnID               string          `json:"turn_id,omitempty"`
-	ToolName             string          `json:"tool_name,omitempty"`
-	ToolInput            json.RawMessage `json:"tool_input,omitempty"`
-	ToolUseID            string          `json:"tool_use_id,omitempty"`
-	ToolResponse         json.RawMessage `json:"tool_response,omitempty"`
-	MCPServer            *mcpServerRef   `json:"mcp_server,omitempty"`
-	StopHookActive       *bool           `json:"stop_hook_active,omitempty"`
-	LastAssistantMessage *string         `json:"last_assistant_message,omitempty"`
-	Source               string          `json:"source,omitempty"`
-	LegionTools          *[]string       `json:"legion_tools,omitempty"`
+	SessionID            string             `json:"session_id"`
+	AgentID              string             `json:"agent_id,omitempty"`
+	AgentType            string             `json:"agent_type,omitempty"`
+	Cwd                  string             `json:"cwd"`
+	HookEventName        Event              `json:"hook_event_name"`
+	PermissionMode       string             `json:"permission_mode"`
+	TurnID               string             `json:"turn_id,omitempty"`
+	ToolName             string             `json:"tool_name,omitempty"`
+	ToolInput            json.RawMessage    `json:"tool_input,omitempty"`
+	ToolUseID            string             `json:"tool_use_id,omitempty"`
+	ToolResponse         json.RawMessage    `json:"tool_response,omitempty"`
+	MCPServer            *mcpServerRef      `json:"mcp_server,omitempty"`
+	StopHookActive       *bool              `json:"stop_hook_active,omitempty"`
+	LastAssistantMessage *string            `json:"last_assistant_message,omitempty"`
+	Source               string             `json:"source,omitempty"`
+	LegionTools          *[]string          `json:"legion_tools,omitempty"`
+	LegionToolEnv        *map[string]string `json:"legion_tool_env,omitempty"`
 }
 
 type mcpServerRef struct {
@@ -97,6 +100,9 @@ func Input(ev Event, c InputCtx) []byte {
 			in.ToolName = HookName(c.Call.Name)
 			in.ToolInput = ToolInput(c.Call.Name, c.Call.Args)
 			in.ToolUseID = c.Call.ID
+			if c.ToolEnv != nil {
+				in.LegionToolEnv = &c.ToolEnv
+			}
 			server, ok := c.Call.Server, c.Call.Server != ""
 			if !ok {
 				server, ok = mcpServer(c.Call.Name)

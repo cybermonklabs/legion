@@ -24,6 +24,7 @@
           {
             "type": "command",
             "command": "bun",
+            "legionToolProcesses": true,
             "args": [
               "${CLAUDE_PLUGIN_ROOT}/bin/omp-guard.ts",
               "--guards",

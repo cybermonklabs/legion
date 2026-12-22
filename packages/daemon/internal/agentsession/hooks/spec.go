@@ -88,6 +88,8 @@ type Spec struct {
 	// BlockOnFailure is the handler's onFailure "block": a failed run does what exit 2 does on its
 	// event (Parse). Every PreToolUse spec acts so whatever it sets.
 	BlockOnFailure bool
+	// ToolProcesses requests an executor-side snapshot of the separate tool user's held scripts.
+	ToolProcesses bool
 }
 
 func (s Spec) deadline() time.Duration {
@@ -100,17 +102,18 @@ func (s Spec) deadline() time.Duration {
 // handler is one hook handler as a Claude Code configuration writes it: the fields the harness
 // reads, and those it refuses.
 type handler struct {
-	Type        string          `json:"type"`
-	Command     string          `json:"command"`
-	Args        []string        `json:"args"`
-	Name        string          `json:"name"`
-	Timeout     *float64        `json:"timeout"`
-	Placement   Placement       `json:"legionPlacement"`
-	If          json.RawMessage `json:"if"`
-	Async       bool            `json:"async"`
-	AsyncRewake bool            `json:"asyncRewake"`
-	Shell       string          `json:"shell"`
-	OnFailure   string          `json:"onFailure"`
+	Type          string          `json:"type"`
+	Command       string          `json:"command"`
+	Args          []string        `json:"args"`
+	Name          string          `json:"name"`
+	Timeout       *float64        `json:"timeout"`
+	Placement     Placement       `json:"legionPlacement"`
+	If            json.RawMessage `json:"if"`
+	Async         bool            `json:"async"`
+	AsyncRewake   bool            `json:"asyncRewake"`
+	Shell         string          `json:"shell"`
+	OnFailure     string          `json:"onFailure"`
+	ToolProcesses bool            `json:"legionToolProcesses"`
 }
 
 type matcherGroup struct {
@@ -217,6 +220,12 @@ func newSpec(src Source, ev Event, m string, index int, h handler) (Spec, []stri
 	default:
 		refused = append(refused, "type "+h.Type)
 	}
+	if h.ToolProcesses {
+		if ev != PreToolUse || s.Type != TypeCommand || s.Placement != PlacementExecutor {
+			refused = append(refused, "legionToolProcesses requires an executor-side PreToolUse command")
+		}
+		s.ToolProcesses = true
+	}
 	if h.Timeout != nil {
 		// Compared in seconds, so a huge timeout cannot overflow a Duration, and a tiny one is no
 		// zero, which deadline reads as unset.
@@ -251,6 +260,9 @@ func newSpec(src Source, ev Event, m string, index int, h handler) (Spec, []stri
 	command := s.Command
 	if s.Type == TypeLegion {
 		command = s.GoName
+	}
+	if s.ToolProcesses {
+		command += "\x00legionToolProcesses"
 	}
 	s.ID = specID(src, ev, m, index, command, s.Args)
 	return s, refused

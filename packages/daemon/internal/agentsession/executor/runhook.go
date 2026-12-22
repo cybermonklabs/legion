@@ -1,14 +1,20 @@
 package executor
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"os/exec"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/hooks"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
@@ -45,7 +51,56 @@ func (e *Executor) RunHook(ctx context.Context, cmd RunHook) (hooks.Output, erro
 		return hooks.Output{}, fmt.Errorf("executor: hook %s is not a command hook", cmd.Hook.ID)
 	}
 	cmd.Env.ProjectDir = e.cfg.Workdir
+	if cmd.Hook.ToolProcesses {
+		timeout := cmd.Hook.Timeout
+		if timeout <= 0 || timeout > hooks.MaxTimeout {
+			timeout = hooks.MaxTimeout
+		}
+		scope, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		input, err := e.withHeldScripts(scope, cmd.Input)
+		if err != nil {
+			return hooks.Output{}, fmt.Errorf("inspect tool scripts: %w", err)
+		}
+		output := hooks.Run(scope, cmd.Hook, input, cmd.Env, e.cfg.Workdir, nil)
+		output.InputSHA256 = fmt.Sprintf("%x", sha256.Sum256(input))
+		return output, nil
+	}
 	return hooks.Run(ctx, cmd.Hook, cmd.Input, cmd.Env, e.cfg.Workdir, nil), nil
+}
+
+func (e *Executor) withHeldScripts(ctx context.Context, input []byte) ([]byte, error) {
+	scripts := json.RawMessage("[]")
+	if user := e.cfg.User; user != nil {
+		identity, err := json.Marshal(user)
+		if err != nil {
+			return nil, err
+		}
+		cmd := exec.CommandContext(ctx, e.cfg.Toolwrap, toolwrap.ModeInspectScripts)
+		cmd.Env = []string{}
+		cmd.Stdin = bytes.NewReader(identity)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+		cmd.WaitDelay = procgroup.WaitDelay
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		raw, err := cmd.Output()
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s", err, stderr.Bytes())
+		}
+		scripts = bytes.TrimSpace(raw)
+		if !bytes.HasPrefix(scripts, []byte("[")) || !json.Valid(scripts) {
+			return nil, fmt.Errorf("script probe did not return a JSON array")
+		}
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(input, &object); err != nil {
+		return nil, err
+	}
+	if object == nil {
+		return nil, fmt.Errorf("hook input is not a JSON object")
+	}
+	object["legion_tool_scripts"] = scripts
+	return json.Marshal(object)
 }
 
 func (c *Client) RunHook(ctx context.Context, cmd RunHook) (hooks.Output, error) {
