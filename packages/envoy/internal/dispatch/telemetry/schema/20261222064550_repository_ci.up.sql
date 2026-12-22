@@ -538,8 +538,9 @@ FROM (
 WHERE merged_at >= {since:DateTime64(3, 'UTC')} AND merged_at < {until:DateTime64(3, 'UTC')};
 
 -- INFRA-4858's R5 counts that the store's records give: each double run of a job whose 90th
--- percentile on pull requests is over 10 minutes; each run started by hand (workflow_dispatch) of a
--- workflow file that ran on a pull request in the window; each pull-request run that a label
+-- percentile on pull requests is over 10 minutes; each run started by hand (workflow_dispatch) in
+-- the window of a workflow file that the store holds a pull-request run of, whenever it ran; each
+-- pull-request run that a label
 -- started (trigger labeled or unlabeled); and each job of a run on a push to the default branch.
 -- With each, its runner-minutes. R5 holds the last two to lists the store does not hold: the label
 -- count to the repositories of cilists.py's LABEL_REPOS, and the push count to the jobs off its
@@ -560,7 +561,8 @@ FROM (
     UNION ALL
     SELECT 'run by hand of a pull-request workflow', count(), toUInt64(ifNull(sum(m.minutes), 0))
     FROM runs AS r LEFT JOIN run_minutes AS m ON m.run_id = r.run_id AND m.run_attempt = r.run_attempt
-    WHERE r.event = 'workflow_dispatch' AND r.path IN (SELECT path FROM runs WHERE kind = 'pull_request')
+    WHERE r.event = 'workflow_dispatch' AND r.path IN (
+        SELECT path FROM events.ci_runs WHERE repository = lower({repository:String}) AND event IN ('pull_request', 'pull_request_target'))
     UNION ALL
     SELECT 'run a label started', count(), toUInt64(ifNull(sum(m.minutes), 0))
     FROM runs AS r LEFT JOIN run_minutes AS m ON m.run_id = r.run_id AND m.run_attempt = r.run_attempt
@@ -591,43 +593,42 @@ FROM (
     GROUP BY path, name
 );
 
--- Completeness that the store's records give, for each hour of run attempts: the run attempts held,
--- those GitHub's delivery says completed, those of them with no job held, those whose every held
--- job completed, and that share of the completed runs that hold a job; the jobs held that no held
+-- Completeness that the store's records give, for each hour that holds a run attempt, a job no held
+-- run attempt names, or a marker: the run attempts held, those GitHub's delivery says completed,
+-- those of them with no job held, those whose every held job completed, and that share of the
+-- completed runs that hold a job; the jobs held that no held
 -- run attempt names; and the CI lane's markers, the deliveries too large to store whole, received
 -- in the hour. A completed run whose held job never completed lost that job's last delivery. What
 -- GitHub's delivery log lists is not compared: the redelivery sweep publishes no listing, so no
 -- figure says which deliveries GitHub sent that the store does not hold.
 CREATE OR REPLACE VIEW events.repository_ci_completeness
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT lower({repository:String}) AS repository, h.hour AS hour, runs, completed_runs, jobless_runs, runs_all_jobs_ended,
+SELECT lower({repository:String}) AS repository, hour, sum(run) AS runs, sum(completed) AS completed_runs,
+    sum(jobless) AS jobless_runs, sum(all_jobs_ended) AS runs_all_jobs_ended,
     if(completed_runs - jobless_runs = 0, NULL, toNullable(runs_all_jobs_ended / (completed_runs - jobless_runs))) AS share_all_jobs_ended,
-    ifNull(o.orphan_jobs, 0) AS orphan_jobs, ifNull(m.markers, 0) AS markers
+    sum(orphan) AS orphan_jobs, sum(marker) AS markers
 FROM (
-    SELECT toStartOfHour(r.attempt_at) AS hour, count() AS runs, countIf(r.status = 'completed') AS completed_runs,
-        countIf(r.status = 'completed' AND ifNull(j.jobs, 0) = 0) AS jobless_runs,
-        countIf(r.status = 'completed' AND ifNull(j.jobs, 0) > 0 AND j.open_jobs = 0) AS runs_all_jobs_ended
+    SELECT toDateTime(toStartOfHour(r.attempt_at), 'UTC') AS hour, toUInt64(1) AS run, toUInt64(r.status = 'completed') AS completed,
+        toUInt64(r.status = 'completed' AND ifNull(j.jobs, 0) = 0) AS jobless,
+        toUInt64(r.status = 'completed' AND ifNull(j.jobs, 0) > 0 AND j.open_jobs = 0) AS all_jobs_ended,
+        toUInt64(0) AS orphan, toUInt64(0) AS marker
     FROM events.repository_ci_runs(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')}) AS r
     LEFT JOIN (
         SELECT run_id, run_attempt, count() AS jobs, countIf(status != 'completed') AS open_jobs
         FROM events.repository_ci_jobs(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})
         GROUP BY run_id, run_attempt
     ) AS j ON j.run_id = r.run_id AND j.run_attempt = r.run_attempt
-    GROUP BY hour
-) AS h
-LEFT JOIN (
-    SELECT toStartOfHour(assumeNotNull(created_at)) AS hour, count() AS orphan_jobs
+    UNION ALL
+    SELECT toDateTime(toStartOfHour(assumeNotNull(created_at)), 'UTC'), 0, 0, 0, 0, 1, 0
     FROM events.ci_jobs FINAL
     WHERE repository = lower({repository:String}) AND created_at >= {since:DateTime64(3, 'UTC')} AND created_at < {until:DateTime64(3, 'UTC')}
         AND (run_id, run_attempt) NOT IN (SELECT run_id, run_attempt FROM events.ci_runs WHERE repository = lower({repository:String}))
-    GROUP BY hour
-) AS o ON o.hour = h.hour
-LEFT JOIN (
-    SELECT toStartOfHour(received_at) AS hour, uniqExact(delivery_id) AS markers
-    FROM events.ci_markers
+    UNION ALL
+    SELECT toDateTime(toStartOfHour(received_at), 'UTC'), 0, 0, 0, 0, 0, 1
+    FROM events.ci_markers FINAL
     WHERE repository = lower({repository:String}) AND received_at >= {since:DateTime64(3, 'UTC')} AND received_at < {until:DateTime64(3, 'UTC')}
-    GROUP BY hour
-) AS m ON m.hour = h.hour;
+)
+GROUP BY hour;
 
 -- The rows legion_reader reads of the views above: none before Dispatch's first snapshot, and none
 -- of a repository a project not marked public names, as events.ci_jobs_public keeps them.

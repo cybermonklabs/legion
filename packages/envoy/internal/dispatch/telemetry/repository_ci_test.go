@@ -32,7 +32,9 @@ const repositoryCIVersion = 20261222064550
 // edit was received 100 ms after the push. In acme/later, head 6666 of pull request 31 has a CI run
 // its push started on 2026-12-10 and another a label started on 2026-12-12, on a self-hosted pool
 // whose label names no cores and a GitHub-hosted runner; on 2026-12-12 CI also ran by hand, and a
-// push's Lint run completed while its job's last delivery says it is still running.
+// push's Lint run completed while its job's last delivery says it is still running. Its workflow
+// Check ran on pull request 32 on 2026-12-10 and by hand on 2026-12-12; on 2026-12-12 the store
+// also holds a job of a run it does not hold, and a marker.
 const repositoryCIFixture = `INSERT INTO events.ci_runs (repository, run_id, run_attempt, action, action_rank, status, conclusion, name, path, event, head_branch, head_sha, pull_requests, created_at, run_started_at, updated_at, delivery_id, received_at, written_at) VALUES
 ('acme/widgets', 100, 1, 'completed', 3, 'completed', 'success', 'CI', '.github/workflows/ci.yml', 'pull_request', 'work', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', [7], '2026-12-10 10:00:00', '2026-12-10 10:00:05', '2026-12-10 10:26:05', 'r100', '2026-12-10 10:26:05', now64(3)),
 ('acme/widgets', 101, 1, 'completed', 3, 'completed', 'success', 'PR title', '.github/workflows/pr-title.yml', 'pull_request_target', 'work', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', [7], '2026-12-10 10:00:02', '2026-12-10 10:00:03', '2026-12-10 10:00:45', 'r101', '2026-12-10 10:00:45', now64(3)),
@@ -99,12 +101,17 @@ INSERT INTO events.ci_runs (repository, run_id, run_attempt, action, action_rank
 ('acme/later', 2200, 1, 'completed', 3, 'completed', 'success', 'CI', '.github/workflows/ci.yml', 'pull_request', 'later', '6666666666666666666666666666666666666666', [31], '2026-12-10 09:00:01', '2026-12-10 09:00:02', '2026-12-10 09:10:05', 'r2200', '2026-12-10 09:10:05', now64(3)),
 ('acme/later', 2201, 1, 'completed', 3, 'completed', 'success', 'CI', '.github/workflows/ci.yml', 'pull_request', 'later', '6666666666666666666666666666666666666666', [31], '2026-12-12 09:00:01', '2026-12-12 09:00:02', '2026-12-12 09:10:05', 'r2201', '2026-12-12 09:10:05', now64(3)),
 ('acme/later', 2202, 1, 'completed', 3, 'completed', 'success', 'CI', '.github/workflows/ci.yml', 'workflow_dispatch', 'main', '7777777777777777777777777777777777777777', [], '2026-12-12 10:00:00', '2026-12-12 10:00:01', '2026-12-12 10:05:05', 'r2202', '2026-12-12 10:05:05', now64(3)),
-('acme/later', 2203, 1, 'completed', 3, 'completed', 'success', 'Lint', '.github/workflows/lint.yml', 'push', 'main', '7777777777777777777777777777777777777777', [], '2026-12-12 10:00:00', '2026-12-12 10:00:01', '2026-12-12 10:02:00', 'r2203', '2026-12-12 10:02:00', now64(3));
+('acme/later', 2203, 1, 'completed', 3, 'completed', 'success', 'Lint', '.github/workflows/lint.yml', 'push', 'main', '7777777777777777777777777777777777777777', [], '2026-12-12 10:00:00', '2026-12-12 10:00:01', '2026-12-12 10:02:00', 'r2203', '2026-12-12 10:02:00', now64(3)),
+('acme/later', 2210, 1, 'completed', 3, 'completed', 'success', 'Check', '.github/workflows/check.yml', 'pull_request', 'check', '8888888888888888888888888888888888888888', [32], '2026-12-10 10:00:00', '2026-12-10 10:00:01', '2026-12-10 10:01:00', 'r2210', '2026-12-10 10:01:00', now64(3)),
+('acme/later', 2211, 1, 'completed', 3, 'completed', 'success', 'Check', '.github/workflows/check.yml', 'workflow_dispatch', 'main', '7777777777777777777777777777777777777777', [], '2026-12-12 13:00:00', '2026-12-12 13:00:01', '2026-12-12 13:01:00', 'r2211', '2026-12-12 13:01:00', now64(3));
 INSERT INTO events.ci_jobs (repository, run_id, run_attempt, job_id, action, action_rank, status, conclusion, name, workflow_name, head_branch, head_sha, labels, runner_name, created_at, started_at, completed_at, delivery_id, received_at, written_at, runner_group_name, default_branch, steps, steps_read) VALUES
 ('acme/later', 2200, 1, 22001, 'completed', 4, 'completed', 'success', 'ci-ok', 'CI', 'later', '6666666666666666666666666666666666666666', ['linux-ci-lane'], 'linux-ci-lane-runner-a', '2026-12-10 09:00:05', '2026-12-10 09:00:10', '2026-12-10 09:10:00', 'j22001', '2026-12-10 09:10:00', now64(3), 'Default', 'main', [], 1),
 ('acme/later', 2201, 1, 22011, 'completed', 4, 'completed', 'success', 'ci-ok', 'CI', 'later', '6666666666666666666666666666666666666666', ['ubuntu-24.04'], 'GitHub Actions 31', '2026-12-12 09:00:05', '2026-12-12 09:00:10', '2026-12-12 09:10:00', 'j22011', '2026-12-12 09:10:00', now64(3), 'GitHub Actions', 'main', [], 1),
 ('acme/later', 2202, 1, 22021, 'completed', 4, 'completed', 'success', 'ci-ok', 'CI', 'main', '7777777777777777777777777777777777777777', ['ubuntu-24.04'], 'GitHub Actions 32', '2026-12-12 10:00:05', '2026-12-12 10:00:10', '2026-12-12 10:05:00', 'j22021', '2026-12-12 10:05:00', now64(3), 'GitHub Actions', 'main', [], 1),
-('acme/later', 2203, 1, 22031, 'in_progress', 3, 'in_progress', '', 'lint', 'Lint', 'main', '7777777777777777777777777777777777777777', ['ubuntu-24.04'], 'GitHub Actions 33', '2026-12-12 10:00:05', '2026-12-12 10:00:10', NULL, 'j22031', '2026-12-12 10:00:10', now64(3), 'GitHub Actions', 'main', [], 1);`
+('acme/later', 2203, 1, 22031, 'in_progress', 3, 'in_progress', '', 'lint', 'Lint', 'main', '7777777777777777777777777777777777777777', ['ubuntu-24.04'], 'GitHub Actions 33', '2026-12-12 10:00:05', '2026-12-12 10:00:10', NULL, 'j22031', '2026-12-12 10:00:10', now64(3), 'GitHub Actions', 'main', [], 1),
+('acme/later', 2299, 1, 22991, 'completed', 4, 'completed', 'success', 'lost', 'Lost', 'main', '7777777777777777777777777777777777777777', ['ubuntu-24.04'], 'GitHub Actions 34', '2026-12-12 11:00:05', '2026-12-12 11:00:10', '2026-12-12 11:01:00', 'j22991', '2026-12-12 11:01:00', now64(3), 'GitHub Actions', 'main', [], 1);
+INSERT INTO events.ci_markers (repository, delivery_id, event, object_id, action, head_sha, body_bytes, reason, received_at, written_at) VALUES
+('acme/later', 'm1', 'workflow_job', 22992, 'completed', '7777777777777777777777777777777777777777', 2000000, 'too large to publish whole', '2026-12-12 12:00:01', now64(3));`
 
 // repositoryCIDay is the window of the fixture's day, the arguments of a read of a view.
 const repositoryCIDay = "repository = 'Acme/Widgets', since = '2026-12-10 00:00:00', until = '2026-12-11 00:00:00'"
@@ -385,14 +392,23 @@ func TestRepositoryCIHeadsKeepTheirPushRunsAndStartWhateverTheWindow(t *testing.
 // hand of CI and its run a label started on 2026-12-12. R7: the longest ended run of each job, Slow's
 // 3,598 s allowing 60 minutes, and the merge queue's longest wait, 1,260 s, allowing 45. Completeness:
 // acme/later's 10:00 hour holds two completed runs, one of whose jobs never completed, so half of
-// them hold every job ended. Control: with cancelled jobs among the ended runs, the cancelled apply
-// job's 21,600 s sets a ceiling of 360 minutes.
+// them hold every job ended, and its 11:00 hour holds only a job of a run it does not hold and its
+// 12:00 hour only a marker. Check ran by hand on 2026-12-12 and on a pull request on 2026-12-10
+// alone, so it is a pull-request workflow in a read of 2026-12-12 to 2026-12-19. Controls: with
+// cancelled jobs among the ended runs, the cancelled apply job's 21,600 s sets a ceiling of 360
+// minutes; with a pull-request workflow read from the window's runs alone, Check's run by hand is
+// not counted; and with the hours of the run attempts alone, the orphan job's and the marker's
+// hours are gone.
 func TestRepositoryCIPricesListCountsCeilingsAndCompleteness(t *testing.T) {
 	store := migratedStore(t)
 	store.StopReader(t)
 	loadRepositoryCIFixture(t, store)
 	query := func(sql string) string { return store.Query(t, telemetrytest.DispatchReader, sql) }
 	const later12 = "repository = 'acme/later', since = '2026-12-12 00:00:00', until = '2026-12-13 00:00:00'"
+	const completeness = "SELECT hour, runs, completed_runs, jobless_runs, runs_all_jobs_ended, ifNull(toString(share_all_jobs_ended), 'null'), orphan_jobs, markers FROM events.repository_ci_completeness(" + later12 + ") ORDER BY hour"
+	const wantCompleteness = "2026-12-12 09:00:00\t1\t1\t0\t1\t1\t0\t0\n2026-12-12 10:00:00\t2\t2\t0\t1\t0.5\t0\t0\n" +
+		"2026-12-12 11:00:00\t0\t0\t0\t0\tnull\t1\t0\n2026-12-12 12:00:00\t0\t0\t0\t0\tnull\t0\t1\n2026-12-12 13:00:00\t1\t1\t1\t0\tnull\t0\t0"
+	const handRuns = "SELECT items FROM events.repository_ci_r5_counts(repository = 'acme/later', since = '2026-12-12 00:00:00', until = '2026-12-19 00:00:00') WHERE figure = 'run by hand of a pull-request workflow'"
 	for _, check := range []struct{ name, sql, want string }{
 		{"prices", "SELECT runner_kind, price_class, jobs, runner_minutes, dollars_per_minute, dollars FROM events.repository_ci_runner_minutes(" + repositoryCIDay + ") ORDER BY runner_kind, price_class",
 			"GitHub-hosted larger\tlinux-16core\t1\t60\t0.042\t2.52\nGitHub-hosted standard\tlinux-2core\t10\t85\t0.006\t0.51\nnot collected\tlinux-2core\t1\t5\t0.006\t0.03\nself-hosted\tlinux-4core\t3\t377\t0.012\t4.524"},
@@ -401,12 +417,11 @@ func TestRepositoryCIPricesListCountsCeilingsAndCompleteness(t *testing.T) {
 		{"R5", "SELECT figure, items, runner_minutes FROM events.repository_ci_r5_counts(" + repositoryCIDay + ") ORDER BY figure",
 			"double run over 10 minutes\t2\t6\njob on a push to the default branch\t3\t361\nrun a label started\t0\t0\nrun by hand of a pull-request workflow\t0\t0"},
 		{"R5 of acme/later", "SELECT figure, items, runner_minutes FROM events.repository_ci_r5_counts(" + later12 + ") ORDER BY figure",
-			"double run over 10 minutes\t0\t0\njob on a push to the default branch\t1\t0\nrun a label started\t1\t10\nrun by hand of a pull-request workflow\t1\t5"},
+			"double run over 10 minutes\t0\t0\njob on a push to the default branch\t1\t0\nrun a label started\t1\t10\nrun by hand of a pull-request workflow\t2\t5"},
 		{"R7", "SELECT path, name, longest_seconds, job_id, r7_ceiling_minutes FROM events.repository_ci_ceilings(" + repositoryCIDay + ") WHERE name IN ('build', 'slow', 'apply') ORDER BY path, name",
 			".github/workflows/ci.yml\tbuild\t1200\t2001\t45\n.github/workflows/slow.yml\tslow\t3598\t1201\t60"},
 		{"R7 of the queue", "SELECT max_seconds, r7_ceiling_minutes FROM events.repository_ci_wait_summary(" + repositoryCIRequired + ") WHERE kind = 'merge_group'", "1260\t45"},
-		{"completeness", "SELECT hour, runs, completed_runs, jobless_runs, runs_all_jobs_ended, share_all_jobs_ended FROM events.repository_ci_completeness(" + later12 + ") ORDER BY hour",
-			"2026-12-12 09:00:00\t1\t1\t0\t1\t1\n2026-12-12 10:00:00\t2\t2\t0\t1\t0.5"},
+		{"completeness", completeness, wantCompleteness},
 	} {
 		if got := query(check.sql); got != check.want {
 			t.Errorf("%s:\n%s\nwant:\n%s", check.name, got, check.want)
@@ -418,6 +433,23 @@ func TestRepositoryCIPricesListCountsCeilingsAndCompleteness(t *testing.T) {
 		t.Errorf("control: with cancelled jobs among the ended runs, the apply job reads %q, want 21600 s and 360 minutes", got)
 	} else {
 		t.Log("control: with cancelled jobs among the ended runs, the cancelled apply job sets a ceiling of 360 minutes")
+	}
+	if got := query(handRuns); got != "2" {
+		t.Errorf("runs by hand of a pull-request workflow in 2026-12-12 to 2026-12-19: %s, want 2, Check's among them", got)
+	}
+	replaceRepositoryCIView(t, store, "repository_ci_r5_counts",
+		"r.path IN (\n        SELECT path FROM events.ci_runs WHERE repository = lower({repository:String}) AND event IN ('pull_request', 'pull_request_target'))",
+		"r.path IN (SELECT path FROM runs WHERE kind = 'pull_request')")
+	if got := query(handRuns); got != "1" {
+		t.Errorf("control: with a pull-request workflow read from the window's runs alone, the runs by hand are %s, want 1", got)
+	} else {
+		t.Log("control: with a pull-request workflow read from the window's runs alone, Check's run by hand on 2026-12-12 is not counted")
+	}
+	replaceRepositoryCIView(t, store, "repository_ci_completeness", "GROUP BY hour", "GROUP BY hour HAVING sum(run) > 0")
+	if got := query(completeness); got == wantCompleteness || strings.Contains(got, "11:00:00") || strings.Contains(got, "12:00:00") {
+		t.Errorf("control: with the hours of the run attempts alone, completeness reads:\n%s\nwant no 11:00 or 12:00 hour", got)
+	} else {
+		t.Log("control: with the hours of the run attempts alone, the hour of the orphan job and the hour of the marker are gone")
 	}
 }
 
