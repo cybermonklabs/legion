@@ -439,7 +439,9 @@ func populatedRecord(s *seeding) {
 		if pr.Repo == "zeta/tools" {
 			pr.Base = "release/v7.1"
 		}
-		s.in("the pull request of "+pr.Issue, func(ctx context.Context, tx pgx.Tx) error { return s.records.PutPullRequest(ctx, tx, pr) })
+		s.in("the pull request of "+pr.Issue, func(ctx context.Context, tx pgx.Tx) error {
+			return s.records.PutPullRequest(ctx, tx, pr, record.PullRequestWritePut)
+		})
 	}
 	// LEGION-207's check opened before the release that records the project's `production_check`
 	// role, so it keeps the implementer; look 2 is open, woken by the Dispatch issue.deployed that

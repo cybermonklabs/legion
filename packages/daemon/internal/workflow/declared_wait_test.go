@@ -84,6 +84,66 @@ func inFactTx(t *testing.T, pool *pgxpool.Pool, write func(ctx context.Context, 
 	}
 }
 
+func TestWaitingRunsAreReconciledOnlyInTheHeldTrees(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	const treeA = "LEGION-208"
+	issueB := seedSilence(t, pool, aSilentTester())
+	rootA := issueB
+	rootA.Key, rootA.Tree = treeA, treeA
+	seedAt(t, pool, rootA, phase.Testing)
+	memberA := rootA
+	memberA.Key, memberA.Parent = "LEGION-210", new(treeA)
+	seedAt(t, pool, memberA, phase.Testing)
+	runA := seedEntry(t, pool, memberA.Key, claim.RoleTester, record.RunEntry{Entry: 1}, silenceStep())
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	runB := claimRunOf(t, pool, issueB.Key, 1, silenceToken(t, claim.RoleTester))
+	runB = declareWaitOn(t, pool, engine, runB, "ses", "wait-b", silenceClock())
+	inFactTx(t, pool, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.PutRunWait(ctx, tx, runA.Ref, runA.Claim, record.RunWait{
+			ID: "wait-a", WaitingOn: "the remote check", Session: "ses",
+			DeclaredAt: silenceClock(), WakeAt: silenceClock().Add(time.Hour), TakenEntry: runA.Entry.Entry,
+		}); err != nil {
+			return err
+		}
+		for _, run := range []record.Run{runA, runB} {
+			if _, ended, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+				return err
+			} else if !ended {
+				t.Fatalf("fixture did not end the open run of %s", run.Ref.Issue())
+			}
+		}
+		return nil
+	})
+	reconciler := WaitReconciler{Engine: engine}
+	facts := testpg.ForProject(pool)
+	result, err := intake.ApplyFact(t.Context(), facts, "test", "settle-tree-a",
+		intake.WorkerSilent{Issue: treeA, Role: claim.RoleTester, Generation: 1, LastStep: silenceStep(), Bound: silenceBound},
+		reconciler)
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("settle the fact of %s: result %+v, error %v", treeA, result, err)
+	}
+	if wait := runWaitOf(t, pool, runB.Ref).Wait; wait == nil || wait.ID != "wait-b" || wait.EndedAt != nil {
+		t.Fatalf("settling %s changed the wait in unheld tree %s: %+v", treeA, issueB.Tree, wait)
+	}
+	if wait := runWaitOf(t, pool, runA.Ref).Wait; wait == nil || wait.ID != "wait-a" || wait.EndedAt == nil || wait.EndCause != "run ended" {
+		t.Fatalf("settling %s did not end the wait of its member %s: %+v", treeA, memberA.Key, wait)
+	}
+
+	if err := store.TransactScoped(t.Context(), facts, "settle without a tree key", treelock.None(), reconciler.SettleFact); err != nil {
+		t.Fatal(err)
+	}
+	if wait := runWaitOf(t, pool, runB.Ref).Wait; wait == nil || wait.ID != "wait-b" || wait.EndedAt != nil {
+		t.Fatalf("settling without a tree key changed the wait in %s: %+v", issueB.Tree, wait)
+	}
+
+	inFactTx(t, pool, reconciler.SettleFact)
+	if wait := runWaitOf(t, pool, runB.Ref).Wait; wait == nil || wait.ID != "wait-b" || wait.EndedAt == nil || wait.EndCause != "run ended" {
+		t.Fatalf("exclusive settlement did not end the wait in %s: %+v", issueB.Tree, wait)
+	}
+}
+
 // seedSilence and applySilence drive the same stored run and sweep fact as the ordinary repair.
 func TestADeclaredWaitStopsSilenceRepairUntilSessionNewsEndsIt(t *testing.T) {
 	t.Parallel()

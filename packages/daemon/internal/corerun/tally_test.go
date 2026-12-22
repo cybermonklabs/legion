@@ -169,7 +169,7 @@ func (tally) Carry(ctx context.Context, tx pgx.Tx, subject string, at core.Time,
 	return nil
 }
 
-// tallyPool is a migrated database with the tally core's own tables.
+// tallyPool is a migrated database with the tally core's tables and issue trees for its test subjects.
 func tallyPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	pool := testpg.ClonePool(t, "legion_corerun_test")
@@ -177,6 +177,12 @@ func tallyPool(t *testing.T) *pgxpool.Pool {
 		create table corerun_tallies (subject text primary key, total bigint not null);
 		create table corerun_queue (subject text not null, id bigint not null, at bigint not null, primary key (subject, id))`); err != nil {
 		t.Fatalf("create the tally core's tables: %v", err)
+	}
+	if _, err := pool.Exec(t.Context(), `
+		insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		select subject, $1::text || '-' || subject, $1, subject, 'implementing', 1, 'in_progress', 'U', 1
+		from unnest(array['a', 'b', 's']) as subjects(subject)`, testpg.Project); err != nil {
+		t.Fatalf("seed the tally subjects' issue trees: %v", err)
 	}
 	return pool
 }

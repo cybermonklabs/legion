@@ -363,9 +363,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		return err
 	}
-	// Every write the daemon runs under the project barrier names this project's barrier
-	// (treelock.Take), and `fact_scope: serial` makes every one of them take it exclusive.
-	st.Pool().UseProject(cfg.Project)
+	// fact_scope: serial makes every scoped transaction take the project barrier exclusively.
 	treelock.UseSerial(cfg.FactScope == config.FactScopeSerial)
 	// The project's hold is the first thing after the open, before the claims check, the
 	// migrations and the boot's record: a live daemon of the project on this database is waited for
@@ -897,6 +895,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		if o.supervising != nil {
 			o.supervising(s.supervisor, func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error) {
 				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact,
+					append([]intake.Handler{workflowcore.Completion(workflow.runner, eventID)}, workflow.handlers...)...)
+			})
+		}
+		if o.applyOn != nil {
+			o.applyOn(func(ctx context.Context, pool store.TxPool, source, eventID string, fact intake.Fact) (intake.Result, error) {
+				return intake.ApplyFact(ctx, pool, source, eventID, fact,
 					append([]intake.Handler{workflowcore.Completion(workflow.runner, eventID)}, workflow.handlers...)...)
 			})
 		}

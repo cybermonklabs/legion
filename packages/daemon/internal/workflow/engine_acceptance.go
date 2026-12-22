@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // endChildrenFirst is what the refusals over children, sign_off's and close_root's while an issue
@@ -32,8 +34,55 @@ const endChildWords = record.StatusNotTakenYet + " " + record.EndChildRule
 
 // endRootWords is who ends a root whose merge moves nothing, a merge into another issue's branch
 // (record.PullRequest.MergedIntoIssueBase): the end of the notice of that merge
-// (otherIssueBaseReason) and of a carried root's task in merging (writeCarriedPhase).
+// (otherIssueBaseReason) and of a carried root's task in merging (writeCarriedPhase). A merge into
+// a join branch ends with joinMergeWords instead.
 const endRootWords = "A person closes the root issue. `close_root` refuses it once its phase has started."
+
+// joinMergeWords is what a merge into a join branch, the issue's own, a task's or another issue's,
+// means for the issue's end: its change is on no base of the issue, so the merge ends nothing, and
+// only a later merge that carries the task's branch to the default branch takes the change there.
+// It ends the notice of that merge (otherIssueBaseReason), a carried root's task in merging
+// (writeCarriedPhase) and the retro beside such a merge (retroStackedMergeTask), in place of the
+// words that end a root or a child.
+const joinMergeWords = "This change is on no base of the issue, so do not end the issue for this merge: the change reaches the default branch only by a later merge that carries the task's branch to the default branch."
+
+// mergeEnding is how the words of a merge that moves no phase end: the notice of that merge
+// (otherIssueBaseReason) and a carried root's task in merging after it (writeCarriedPhase) both
+// end by it (mergeEndingOf, words).
+type mergeEnding int
+
+const (
+	// endChild: a child's architect ends it with its own status write (endChildWords).
+	endChild mergeEnding = iota
+	// endRoot: a person closes the root (endRootWords).
+	endRoot
+	// noEndJoin: the merge put the change on a join branch, no base of the issue, so the issue is
+	// not to be ended for it (joinMergeWords).
+	noEndJoin
+)
+
+// mergeEndingOf is the ending of the words of a merge into base of a root (root) or a child:
+// noEndJoin for a join branch (claim.JoinedBranch), else endRoot or endChild.
+func mergeEndingOf(base string, root bool) mergeEnding {
+	switch {
+	case claim.JoinedBranch(base) != base:
+		return noEndJoin
+	case root:
+		return endRoot
+	}
+	return endChild
+}
+
+// words is the sentence the ending is said with.
+func (m mergeEnding) words() string {
+	switch m {
+	case noEndJoin:
+		return joinMergeWords
+	case endRoot:
+		return endRootWords
+	}
+	return endChildWords
+}
 
 // childrenLeave is what the awaiting-children notice (awaitingChildrenNotice) and the
 // children-first notice (ChildrenFirstNotice) say of ending a child: a child of another project is
@@ -213,9 +262,21 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil {
 		return nil, err
 	}
-	rows := mirrored[issue.Key]
+	// ChildOpen rejects these statuses without consulting the child's own record.
+	rows := slices.DeleteFunc(mirrored[issue.Key], func(row record.DispatchIssueRow) bool {
+		return row.Status == record.DoneStatus || row.Status == "icebox"
+	})
 	if len(rows) == 0 {
 		return nil, nil
+	}
+	// The mirror names the dependencies. Before reading their standing, verify the take
+	// covered the children the mirror lists now, including children that run in other trees.
+	keys := make([]string, 0, len(rows))
+	for _, row := range rows {
+		keys = append(keys, row.Key)
+	}
+	if err := treelock.ProjectReadOfIssues(ctx, tx, keys...); err != nil {
+		return nil, err
 	}
 	if members == nil {
 		if members, err = e.treeMembers(ctx, tx, issue); err != nil {

@@ -163,7 +163,7 @@ func seedRenamedCapture(t *testing.T, pool *store.Pool, pr record.PullRequest) {
 			Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing); err != nil {
 			return err
 		}
-		if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+		if err := records.PutPullRequest(ctx, tx, pr, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: pr.Issue, Role: claim.RoleImplementer, Claim: "implement-claim"})

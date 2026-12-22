@@ -182,7 +182,9 @@ func unwithdrawn(t *testing.T, pool *pgxpool.Pool) *pgxpool.Pool {
 	owed := *pr.MergeForward
 	owed.Withdrawn = false
 	pr.MergeForward = &owed
-	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().PutPullRequest(t.Context(), tx, pr) })
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutPullRequest(t.Context(), tx, pr, record.PullRequestWritePut)
+	})
 	return pool
 }
 

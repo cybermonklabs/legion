@@ -190,7 +190,7 @@ func (r WaitReconciler) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Resu
 func (r WaitReconciler) OpenFact(ctx context.Context) context.Context { return ctx }
 
 func (r WaitReconciler) SettleFact(ctx context.Context, tx pgx.Tx) error {
-	runs, err := r.Engine.store.WaitingRuns(ctx, tx, r.Engine.cfg.Project)
+	runs, err := r.Engine.store.WaitingRunsInScope(ctx, tx, r.Engine.cfg.Project)
 	if err != nil {
 		return err
 	}

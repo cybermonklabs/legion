@@ -115,6 +115,74 @@ func TestARowOutboxWaitingAnswersIsClaimedOnlyOnceItsWriterEnds(t *testing.T) {
 	}
 }
 
+// A writer that finds the same stacked carry read waiting (StackedCarryReadWaiting) queues none and
+// relies on it running after its change commits, as a writer of OutboxWaiting does: the read holds
+// the row until the writer ends, and a lane's claim waits for that commit. A read that asks of
+// another head is no such read.
+func TestAStackedCarryReadFoundWaitingIsClaimedOnlyOnceItsWriterEnds(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	read := StackedCarryRead{Repo: "acme/widgets", Branch: "legion/ACME-1", Base: "legion/ACME-0.b",
+		After: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC), Commit: "merge-43", Number: 45, Head: "head-45"}
+	var id int64
+	inTx(t, st, func(tx pgx.Tx) {
+		row, err := NewOutboxRow("ACME-1", read, time.Now().UTC())
+		must(t, err)
+		id, err = records.EnqueueID(ctx, tx, row)
+		must(t, err)
+	})
+	writer, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+	must(t, err)
+	defer func() { _ = writer.Rollback(ctx) }()
+	other := read
+	other.Head = "head-47"
+	if found, err := records.StackedCarryReadWaiting(ctx, writer, "ACME-1", other); err != nil || found {
+		t.Fatalf("a read of another head waits = %t, %v; want none", found, err)
+	}
+	if found, err := records.StackedCarryReadWaiting(ctx, writer, "ACME-1", read); err != nil || !found {
+		t.Fatalf("the queued, unleased read of ACME-1 waits = %t, %v; want it found", found, err)
+	}
+	claimHeldBy(t, st, id, "the writer that found it waiting")
+	must(t, writer.Commit(ctx))
+	if claimed, err := claimRow(st, id); err != nil || !claimed {
+		t.Fatalf("a lane's claim of row %d once its writer committed = claimed %t, error %v; want it claimed", id, claimed, err)
+	}
+}
+
+func TestStackedCarryWaitingCoalescesOnlyReadableRows(t *testing.T) {
+	t.Parallel()
+	const issue = "ACME-1"
+	read := StackedCarryRead{Repo: "acme/widgets", Branch: "legion/ACME-1", Base: "legion/ACME-0.b",
+		After: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC), Commit: "merge-43", Number: 45, Head: "head-45"}
+	for _, tc := range []struct {
+		name, lane, extra string
+		want              bool
+	}{
+		{"ordinary", "documents", `{}`, true},
+		{"unknown-key", "documents", `{"extension":"future"}`, true},
+		{"alias", "documents", `{"HEAD":"head-45"}`, false},
+		{"unknown-lane", "future-documents", `{}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, st, records := t.Context(), migratedStore(t), NewStore()
+			row, err := NewOutboxRow(issue, read, time.Now().UTC())
+			must(t, err)
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.Enqueue(ctx, tx, row))
+				_, err := tx.Exec(ctx, `update outbox set payload = payload || $2::jsonb, lane = $3
+					where issue = $1 and kind = 'stacked_carry_read'`, issue, tc.extra, tc.lane)
+				must(t, err)
+				got, err := records.StackedCarryReadWaiting(ctx, tx, issue, read)
+				if err != nil || got != tc.want {
+					t.Errorf("queued read exists = %t, %v; want %t", got, err, tc.want)
+				}
+			})
+		})
+	}
+}
+
 // claimRow is a lane's claim of row id (ClaimRow) on a connection of its own, which waits at most
 // a second for the row's lock: whether it claimed the row, and the claim's error.
 func claimRow(st *store.Store, id int64) (bool, error) {

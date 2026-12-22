@@ -403,7 +403,7 @@ func seedLinks(t *testing.T, pool *store.Pool, issue string, links []record.Pull
 			return err
 		}
 		for _, row := range rows {
-			if err := records.PutPullRequest(ctx, tx, row); err != nil {
+			if err := records.PutPullRequest(ctx, tx, row, record.PullRequestWritePut); err != nil {
 				return err
 			}
 		}
@@ -540,7 +540,9 @@ func TestTheDaemonReadsEachPullRequestInItsOwnRepository(t *testing.T) {
 		first := time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC)
 		linked := linkedPullRow("CAPTURE-1", linkedDeploy, 86, "fix/deploy", "linked-head")
 		linked.ConflictRead = &record.ConflictRead{Head: "linked-head", Base: "main", At: first}
-		if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error { return record.NewStore().PutPullRequest(ctx, tx, linked) }); err != nil {
+		if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return record.NewStore().PutPullRequest(ctx, tx, linked, record.PullRequestWritePut)
+		}); err != nil {
 			t.Fatalf("record the first read: %v", err)
 		}
 		row := record.OutboxRow{ID: 2, Issue: "CAPTURE-1"}
@@ -1026,7 +1028,7 @@ func TestAChildMergedWhileTheBootReadsItsLinksWaitsInMergingForTheRead(t *testin
 					return err
 				}
 				return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-2", Repo: "acme/widgets", Number: 87,
-					Branch: "legion/CAPTURE-2", Base: "main", HeadSHA: "own-head", Failing: []string{}, Generation: 1})
+					Branch: "legion/CAPTURE-2", Base: "main", HeadSHA: "own-head", Failing: []string{}, Generation: 1}, record.PullRequestWritePut)
 			}); err != nil {
 				t.Fatalf("seed CAPTURE-2 in %s under CAPTURE-1: %v", tc.at, err)
 			}

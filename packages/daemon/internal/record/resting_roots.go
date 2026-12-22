@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // RestingRoot is a root whose design-gate step rests on an ancestor's approval in its generation
@@ -79,8 +80,14 @@ func RestingRootsOn(ctx context.Context, tx pgx.Tx, store Store, ancestors []str
 	for _, gate := range gates {
 		keys = append(keys, gate.Issue)
 	}
-	// The gates come in issue order, so each root's key is a run that Compact leaves once.
-	rows, err := store.IssuesByKey(ctx, tx, slices.Compact(keys))
+	// The gates come in issue order, so Compact leaves one key per root. The
+	// ancestor guard protects the gate rows; each root's current phase is a
+	// different dependency and must be read under that root's scope.
+	keys = slices.Compact(keys)
+	if err := treelock.ProjectReadOfIssues(ctx, tx, keys...); err != nil {
+		return nil, err
+	}
+	rows, err := store.IssuesByKey(ctx, tx, keys)
 	if err != nil {
 		return nil, err
 	}

@@ -88,7 +88,7 @@ var RenameTables = []RenameTable{RenameTableIssues, RenameTablePullRequests, Ren
 // name: a row of a kind of the release before names none, and means its issue's repository.
 var renamedPayloadKinds = builtSQL("'" + strings.Join([]string{string(OutboxKindMergeQueueRead), string(OutboxKindMergeQueueRemoval),
 	string(OutboxKindConflictConfirm), string(OutboxKindMergeForward),
-	string(OutboxKindPullRequestLinkRead), string(OutboxKindPullRequestBranchRead)}, "', '") + "'")
+	string(OutboxKindPullRequestLinkRead), string(OutboxKindPullRequestBranchRead), string(OutboxKindStackedCarryRead)}, "', '") + "'")
 
 // renamedOutboxRows is the outbox rows of issue $1 whose payload names the old name $2.
 var renamedOutboxRows = builtSQL(`issue = $1 and kind in (` + string(renamedPayloadKinds) + `) and lower(payload->>'repo') = lower($2)`)
@@ -204,6 +204,9 @@ type RenameCollision struct {
 	Branch string
 	Number int
 }
+
+var renameIssueRepositoryOutboxSQL builtSQL = `update outbox set payload = jsonb_set(payload, '{repo}', to_jsonb($3::text))
+			where ` + renamedOutboxRows + ` and outbox.id = any($4) and ` + outboxReadable
 
 // RenameIssueRepository writes to over from, compared without case, on each column of issue's
 // rows that holds a repository name: its record's repository and GitHub's spelling of it, its pull
@@ -331,8 +334,7 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 			next_change_follows_repo = case when lower(next_change_follows_repo) = lower($2) then $3 else next_change_follows_repo end
 			where key = $1 and (lower(merge_repo) = lower($2) or lower(next_change_follows_repo) = lower($2))`, rename},
 		{RenameTablePullRequestLinks, "update pull_request_links set repo = $3 where issue = $1 and lower(repo) = lower($2)", rename},
-		{RenameTableOutbox, `update outbox set payload = jsonb_set(payload, '{repo}', to_jsonb($3::text))
-			where ` + string(renamedOutboxRows) + ` and outbox.id = any($4) and ` + string(outboxReadable), []any{issue, from, to, locked.IDs}},
+		{RenameTableOutbox, string(renameIssueRepositoryOutboxSQL), []any{issue, from, to, locked.IDs}},
 		{RenameTableReviewAssignments, "update review_assignments set repo = $3 where issue = $1 and lower(repo) = lower($2)", rename},
 	} {
 		tag, err := tx.Exec(ctx, write.sql, write.args...)

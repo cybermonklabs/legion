@@ -50,7 +50,7 @@ func (r *stepRecordsRig) seedReplaced(draft int, created createdIssue, spec stri
 		}
 		pr := stepRecordsPullRequest(r.key, draft)
 		pr.Base = claim.IssueBranch(r.key) + "-ci-base"
-		return r.records.PutPullRequest(ctx, tx, pr)
+		return r.records.PutPullRequest(ctx, tx, pr, record.PullRequestWritePut)
 	}); err != nil {
 		r.t.Fatalf("record %s as an earlier daemon left it: %v", r.key, err)
 	}

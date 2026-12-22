@@ -72,7 +72,7 @@ func TestDescribeFileLimitsTheHeadRead(t *testing.T) {
 // slot of the content Import copied.
 func TestTitlesListsTheColumnOrTheContentsTitle(t *testing.T) {
 	t.Parallel()
-	conn := connect(t)
+	conn, dsn := connect(t)
 	ctx := context.Background()
 	if titled, err := Titles(ctx, conn); err != nil || len(titled) != 0 {
 		t.Fatalf("Titles before any table = %v, %v; want none", titled, err)
@@ -83,7 +83,7 @@ func TestTitlesListsTheColumnOrTheContentsTitle(t *testing.T) {
 	if _, err := Import(ctx, conn, "/s/b.jsonl", []byte(describedSession), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := testSession(conn).Exec(ctx, "UPDATE omp_session_files SET title = 'Renamed', title_source = 'user' WHERE path = '/s/b.jsonl'"); err != nil {
+	if _, err := connectFor(t, dsn).Exec(ctx, "UPDATE omp_session_files SET title = 'Renamed', title_source = 'user' WHERE path = '/s/b.jsonl'"); err != nil {
 		t.Fatal(err)
 	}
 	titled, err := Titles(ctx, conn)
@@ -100,7 +100,7 @@ func TestTitlesListsTheColumnOrTheContentsTitle(t *testing.T) {
 
 func TestTitlesLimitsTheHeadToBytesAcrossParts(t *testing.T) {
 	t.Parallel()
-	conn := connect(t)
+	conn, _ := connect(t)
 	ctx := context.Background()
 	const path = "/s/long-head.jsonl"
 	// The row ends one byte before the limit. The part starts with the newline of the

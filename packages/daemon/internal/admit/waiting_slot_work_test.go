@@ -194,7 +194,7 @@ func TestReturningASlotStopsNothing(t *testing.T) {
 			// once its work is on a branch GitHub holds (the workflow's transition table).
 			if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: waiter,
 				Repo: "acme/widgets", Number: 42, Branch: "legion/" + waiter, HeadSHA: "head", CheckedHead: "head",
-				Failing: []string{}}); err != nil {
+				Failing: []string{}}, record.PullRequestWritePut); err != nil {
 				t.Fatalf("seed the pull request of %s: %v", waiter, err)
 			}
 		})

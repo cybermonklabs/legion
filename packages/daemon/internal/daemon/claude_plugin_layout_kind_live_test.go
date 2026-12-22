@@ -346,7 +346,7 @@ func (r *layoutCaptureRun) seed(number int, configured bool) claim.Token {
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue, Repo: repo,
 			Number: number, Branch: claim.IssueBranch(issue), HeadSHA: repositoriesGitHubHead, Base: "master",
-			MergeState: record.MergeStateClean, Failing: []string{}}); err != nil {
+			MergeState: record.MergeStateClean, Failing: []string{}}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		steps := r.cfg.Projects[r.project].RunsByDefault()

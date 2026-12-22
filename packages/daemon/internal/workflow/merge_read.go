@@ -566,6 +566,13 @@ func (e *Engine) closedHistoryMove(ctx context.Context, tx pgx.Tx, issue record.
 	if err := e.WriteIssue(ctx, tx, kept); err != nil {
 		return true, err
 	}
+	// The keep returns the record to done from a status under which no merge carried a wait of the
+	// issue (openStackedChecks) and no stacked carry read decided anything (stackedCarryRead).
+	if issue.Status != record.DoneStatus {
+		if err := e.carryStandingWaits(ctx, tx, kept); err != nil {
+			return true, err
+		}
+	}
 	// Only a retro's agent is kept here, since a move that is no done starts and runs no retro
 	// (retroAtClose). Nothing here stops a claim, so a check of a merge its read could not confirm
 	// goes on with its look.

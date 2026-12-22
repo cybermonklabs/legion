@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -81,4 +82,29 @@ func LockReadable(ctx context.Context, tx pgx.Tx, candidates string, args ...any
 		return Locked{}, fmt.Errorf("read locked outbox rows: %w", err)
 	}
 	return result, nil
+}
+
+// UpsertForIssue inserts one outbox row. The statement takes kind, issue, payload,
+// due time, lane and readable IDs, in that order. Its conflict update must require
+// both an admitted ID and the readable-row predicate.
+func UpsertForIssue(ctx context.Context, tx pgx.Tx, statement, kind, issue, payload string, nextAt time.Time, lane string) (bool, error) {
+	for retry := false; ; retry = true {
+		locked, err := LockReadable(ctx, tx, "kind = $1 and issue = $2", kind, issue)
+		if err != nil || len(locked.Refused) != 0 || retry && len(locked.IDs) == 0 {
+			return false, err
+		}
+		tag, err := tx.Exec(ctx, statement, kind, issue, payload, nextAt, lane, locked.IDs)
+		if err != nil {
+			return false, err
+		}
+		if tag.RowsAffected() != 0 {
+			return true, nil
+		}
+		if retry || len(locked.IDs) != 0 {
+			return false, nil
+		}
+		// A concurrent insert won the unique key. PostgreSQL holds its row lock
+		// even when DO UPDATE changes nothing. Read and decode that row now
+		// before allowing this transaction's update to touch it.
+	}
 }

@@ -216,7 +216,7 @@ func (r *pauseRig) putPullRequest(state record.PullRequestState, ask *record.Mer
 	pr := record.PullRequest{State: state, Issue: pauseIssue, Repo: "acme/widgets", Number: 42, Branch: "legion/" + pauseIssue,
 		HeadSHA: "c0de", Failing: []string{}, MergeForward: ask}
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.pauses.records.PutPullRequest(r.ctx, tx, pr)
+		return r.pauses.records.PutPullRequest(r.ctx, tx, pr, record.PullRequestWritePut)
 	}); err != nil {
 		r.t.Fatalf("record the pull request of %s: %v", pauseIssue, err)
 	}

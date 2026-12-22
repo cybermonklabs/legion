@@ -523,14 +523,14 @@ func (r *rigDaemon) seedAt(rank string, seq int64, spec string) {
 					return err
 				}
 			}
-			if err := r.records.PutPullRequest(ctx, tx, *base); err != nil {
+			if err := r.records.PutPullRequest(ctx, tx, *base, record.PullRequestWritePut); err != nil {
 				return err
 			}
 		}
 		pull := stepRecordsPullRequest(r.key, r.number)
 		pull.Repo = issue.Repo
 		pull.HeadSHA = r.world.head
-		return r.records.PutPullRequest(ctx, tx, pull)
+		return r.records.PutPullRequest(ctx, tx, pull, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("seed %s: %v", r.key, err)
 	}

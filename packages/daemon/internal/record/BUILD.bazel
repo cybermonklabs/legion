@@ -84,6 +84,7 @@ go_library(
         "processed_under.go",
         "project.go",
         "pull_request_links.go",
+        "pull_request_write.go",
         "quiet.go",
         "record.go",
         "record_claims.go",
@@ -169,7 +170,11 @@ go_library(
 # The census of the copy's writers reads every production Go file of the daemon: it is
 # record_copy_writers_test's, whose data is //packages/daemon:tree; record_test skips it, so a
 # change to the daemon outside this package's data reaches that part alone.
-COPY_WRITERS = ["TestEveryWriterOfTheCopyIsAReading"]
+COPY_WRITERS = [
+    "TestEveryWriterOfTheCopyIsAReading",
+    "TestOnlyPutPullRequestNamesAPullRequestWrite",
+    "TestOnlyTheEngineWritePathCallsPutPullRequest",
+]
 
 # The tests that read the outbox statements of every production Go file of the daemon, store's
 # among them: record_source_walk_test's, whose data is //packages/daemon:tree; record_test skips
@@ -332,6 +337,7 @@ go_test(
         "pull_request_key_test.go",
         "pull_request_merged_kept_test.go",
         "pull_request_tasks_test.go",
+        "put_pull_request_callers_test.go",
         "put_standing_test.go",
         "ready_descendant_test.go",
         "recent_claim_cost_test.go",

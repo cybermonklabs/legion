@@ -73,7 +73,7 @@ func seedRenameRecords(t *testing.T, pool *store.Pool, project string, seeds ...
 					number = 7
 				}
 				if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: seed.key, Repo: seed.repo, Number: number,
-					Branch: seed.branch, HeadSHA: "head", State: record.PullRequestMerged}); err != nil {
+					Branch: seed.branch, HeadSHA: "head", State: record.PullRequestMerged}, record.PullRequestWritePut); err != nil {
 					return err
 				}
 			}

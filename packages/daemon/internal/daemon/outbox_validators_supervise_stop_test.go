@@ -130,7 +130,7 @@ func staleSuperviseStopCases(t *testing.T) {
 		s.watch(runner)
 		row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.SuperviseRequest{Op: "retire_look", Tree: tree,
 			Role: claim.RoleTester, CheckLook: 1, CheckOpenedAt: time.Now().Add(-time.Hour)}, time.Now()))
-		s.run(t, runner, pool, row, "this daemon supervises no claim of the check's role")
+		s.run(t, runner, pool, row, "the store holds no claim of the check's role")
 		oneLine(t, &s, "outbox look retirement finished without acting: the store holds no claim of the check's role")
 	})
 
@@ -141,7 +141,7 @@ func staleSuperviseStopCases(t *testing.T) {
 		s.watch(runner)
 		row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.SuperviseRequest{Op: "retire_task", Tree: tree,
 			Role: claim.RoleImplementer, Generation: 1, Phase: phase.Implementing, Entry: 1}, time.Now()))
-		s.run(t, runner, pool, row, "this daemon supervises no claim of its role")
+		s.run(t, runner, pool, row, "the store holds no claim of its role")
 	})
 
 	t.Run("a suspend with no machine, whose stored claim may not run", func(t *testing.T) {
@@ -236,7 +236,7 @@ func staleSuperviseStopCases(t *testing.T) {
 		s.watch(runner)
 		row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, "LEGION-208",
 			record.SuperviseRequest{Op: "tree_close", Tree: tree, Role: claim.RoleTester, Generation: 1, Linger: 1}, time.Now()))
-		s.run(t, runner, pool, row, "this daemon supervises no claim of its role")
+		s.run(t, runner, pool, row, "the store holds no claim of its role")
 	})
 }
 

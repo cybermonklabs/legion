@@ -17,7 +17,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-func TestMain(m *testing.M) { os.Exit(testpg.Main("legion_treelock_test", m.Run)) }
+func TestMain(m *testing.M) {
+	os.Exit(testpg.Main("legion_treelock_test", func() int { return testwait.Run(m) }))
+}
 
 // runnerHeld is ctx carrying a held record of one transaction of project, opened at iso, marked as
 // the runner's: the test's own transaction stands for one store.TransactScoped opened.
@@ -459,10 +461,12 @@ func TestABarrierTakeInATransactionTheRunnerDidNotOpenIsRefused(t *testing.T) {
 	pool := testpg.CloneStore(t, "legion_treelock_test").Pool()
 	ctx := context.Background()
 	takes := map[string]func(context.Context, pgx.Tx) error{
-		"Take":          func(ctx context.Context, tx pgx.Tx) error { return treelock.Take(ctx, tx, treelock.Exclusive()) },
-		"Ensure":        treelock.Ensure,
-		"RequireTrees":  func(ctx context.Context, tx pgx.Tx) error { return treelock.RequireTrees(ctx, tx, "A") },
-		"RequireIssues": func(ctx context.Context, tx pgx.Tx) error { return treelock.RequireIssues(ctx, tx, "TEST-1") },
+		"Take":         func(ctx context.Context, tx pgx.Tx) error { return treelock.Take(ctx, tx, treelock.Exclusive()) },
+		"Ensure":       treelock.Ensure,
+		"RequireTrees": func(ctx context.Context, tx pgx.Tx) error { return treelock.RequireTrees(ctx, tx, "A") },
+		"RequireIssues": func(ctx context.Context, tx pgx.Tx) error {
+			return treelock.RequireIssues(ctx, tx, testpg.Project+"-1")
+		},
 		"a joined runner's write": func(ctx context.Context, tx pgx.Tx) error {
 			return store.TransactScoped(ctx, pool, "joined", treelock.Exclusive(), func(context.Context, pgx.Tx) error { return nil })
 		},
@@ -587,4 +591,49 @@ func TestRequireIssuesActsAsRequireTreesUnderAnExclusiveHold(t *testing.T) {
 			t.Fatalf("RequireIssues of an unrecorded issue under a shared hold: %v, want LGT03", err)
 		}
 	})
+}
+
+func TestAnExclusiveFactCannotReadAnotherProjectsTreeWithoutItsBarrier(t *testing.T) {
+	t.Parallel()
+	pool := testpg.CloneStore(t, "legion_treelock_test").Pool()
+	pool.UseProject("LEGION")
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('BET-2', 'BET-1', 'BET', 'foreign issue', 'implementing', 1, 'in_progress', 'A', 1),
+			('LEGION-1', 'LEGION-1', 'LEGION', 'local issue', 'implementing', 1, 'in_progress', 'A', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.TransactScoped(ctx, pool, "read issues while holding one tree", treelock.ForIssues("LEGION-1"), func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectReadOfIssues(ctx, tx, "LEGION-1"); err != nil {
+			t.Fatalf("read of the held tree refused: %v", err)
+		}
+		if err := treelock.ProjectReadOfIssues(ctx, tx, "BET-2"); !errors.Is(err, treelock.ErrNeedsExclusive) {
+			t.Fatalf("shared read of the unheld tree = %v, want ErrNeedsExclusive", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	attempts := 0
+	if err := store.TransactScoped(ctx, pool, "read a foreign issue to decide local work", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		attempts++
+		if err := treelock.ProjectReadOfIssues(ctx, tx, "BET-2"); err != nil {
+			return err
+		}
+		var held bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from pg_locks
+			where pid = pg_backend_pid() and locktype = 'advisory' and classid = 1208004
+			and objid = hashtext('BET')::oid and mode = 'ExclusiveLock' and granted)`).Scan(&held); err != nil {
+			return err
+		}
+		if !held {
+			t.Error("a read-only decision on BET-2 ran without BET's project barrier")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 2 {
+		t.Errorf("the read-only decision took %d attempts, want the missing-project refusal and one retry", attempts)
+	}
 }

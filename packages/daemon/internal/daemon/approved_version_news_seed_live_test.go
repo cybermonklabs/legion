@@ -236,7 +236,7 @@ func (r *versionNewsLive) seedTree(ctx context.Context, tx pgx.Tx, engine *workf
 			if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
 				State: record.PullRequestOpen, Issue: member.key, Repo: r.repo, Number: member.pr, Branch: "legion/" + member.key,
 				HeadSHA: versionNewsHead(member.key), Base: "main", Failing: []string{},
-			}); err != nil {
+			}, record.PullRequestWritePut); err != nil {
 				return nil, err
 			}
 		}

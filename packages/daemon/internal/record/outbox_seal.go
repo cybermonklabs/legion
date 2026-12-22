@@ -36,6 +36,7 @@ func (CloseRead) outboxPayload()                {}
 func (CloseWaitPublish) outboxPayload()         {}
 func (MergeRead) outboxPayload()                {}
 func (ForwardMergeRead) outboxPayload()         {}
+func (StackedCarryRead) outboxPayload()         {}
 func (CheckWakeDue) outboxPayload()             {}
 func (CheckLook) outboxPayload()                {}
 func (CheckBound) outboxPayload()               {}

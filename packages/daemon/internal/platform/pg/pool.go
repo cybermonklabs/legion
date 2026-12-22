@@ -487,14 +487,17 @@ func (p *Pool) BeginRaw(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 //
 // xid is the id a write's opening batch read, which its savepoints keep; "" in a read-only
 // transaction. opened is the command tag of each first statement it declared (WithFirst).
+// Only a typed opener that counts no-write transactions sets writeTracker; its savepoints share it.
 type storeTx struct {
 	pgx.Tx
-	conn      *pgxpool.Conn
-	handout   *handout
-	handedOut time.Time
-	readOnly  bool
-	xid       string
-	opened    []CommandTag
+	conn         *pgxpool.Conn
+	handout      *handout
+	handedOut    time.Time
+	readOnly     bool
+	xid          string
+	opened       []CommandTag
+	wrote        bool
+	writeTracker *bool
 }
 
 func (t *storeTx) Begin(ctx context.Context) (pgx.Tx, error) {
@@ -502,7 +505,7 @@ func (t *storeTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &storeTx{Tx: savepoint, handout: t.handout, readOnly: t.readOnly, xid: t.xid}, nil
+	return &storeTx{Tx: savepoint, handout: t.handout, readOnly: t.readOnly, xid: t.xid, writeTracker: t.writeTracker}, nil
 }
 
 // CountsInFacts is whether the connection the transaction was handed counts in the facts class,

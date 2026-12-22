@@ -2388,6 +2388,7 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindCloseRead:        false,
 		record.OutboxKindMergeRead:        false,
 		record.OutboxKindForwardMergeRead: false,
+		record.OutboxKindStackedCarryRead: false,
 		// Records write the history of work to Dispatch, not to a role.
 		record.OutboxKindStepRecord:        false,
 		record.OutboxKindPlanRecord:        false,
@@ -3581,7 +3582,7 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing}, Generation: 1, Status: "in_progress"}
 	putOutboxIssue(t, pool, records, issue)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 114, Branch: "legion/LEGION-208", HeadSHA: "f8f30933", Failing: []string{}, State: record.PullRequestOpen})
+		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 114, Branch: "legion/LEGION-208", HeadSHA: "f8f30933", Failing: []string{}, State: record.PullRequestOpen}, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("put the pull request: %v", err)
 	}
@@ -3739,7 +3740,7 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 				// The settlement is the head's own, which the approval reads nothing of; GitHub's
 				// merge state for it is clean, which an approval of it advances on.
 				return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 118, Branch: "legion/LEGION-208", HeadSHA: head, CheckedHead: head, Failing: []string{}, State: record.PullRequestOpen,
-					Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
+					Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}, record.PullRequestWritePut)
 			}); err != nil {
 				t.Fatalf("put the pull request: %v", err)
 			}
@@ -4616,11 +4617,22 @@ type outboxFactHandler struct {
 	err      error
 }
 
-func (h *outboxFactHandler) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+func (h *outboxFactHandler) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.recorded = append(h.recorded, fact)
-	return intake.Result{}, h.err
+	err := h.err
+	h.mu.Unlock()
+	note := func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.recorded = append(h.recorded, fact)
+	}
+	if err == nil && pg.CommitScoped(ctx) {
+		pg.OnCommit(ctx, note)
+	} else {
+		// An explicit handler fault can be observed as an attempt, not a commit.
+		note()
+	}
+	return intake.Result{}, err
 }
 
 func (h *outboxFactHandler) facts() []intake.Fact {

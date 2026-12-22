@@ -131,7 +131,7 @@ func TestAPullRequestKeepsItsConflictReadAndMergeForwardFrom20261119003157(t *te
 		MergeForward: &record.MergeForward{Head: "h6", Base: "main", Phase: phase.Accepting, Why: "merge-next",
 			AskedAt: firstRead.Add(-time.Hour), Landed: "h7"}}
 	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutPullRequest(ctx, tx, written)
+		return record.NewStore().PutPullRequest(ctx, tx, written, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("write a pull request with a first conflicting read and an ask to merge forward: %v", err)
 	}
@@ -144,7 +144,7 @@ func TestAPullRequestKeepsItsConflictReadAndMergeForwardFrom20261119003157(t *te
 
 	written.ConflictRead, written.MergeForward = nil, nil
 	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutPullRequest(ctx, tx, written)
+		return record.NewStore().PutPullRequest(ctx, tx, written, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("write the pull request with neither: %v", err)
 	}

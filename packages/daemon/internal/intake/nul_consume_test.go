@@ -54,7 +54,7 @@ func TestAReviewWhoseBodyHoldsNULIsAppliedOnceWithAReplacementCharacter(t *testi
 	// for GitHub's answer: the issue stays in reviewing with the decision on its reviewer's row.
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: nulIssue, Repo: nulRepo,
-			Number: nulNumber, Branch: "legion/" + nulIssue, Base: "main", HeadSHA: nulHead})
+			Number: nulNumber, Branch: "legion/" + nulIssue, Base: "main", HeadSHA: nulHead}, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("seed the pull request of %s: %v", nulIssue, err)
 	}

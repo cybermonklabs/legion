@@ -529,7 +529,7 @@ func (r *idleWakeRig) seed(name, key string, index int, parent string) idleRigIs
 		return r.records.PutPullRequest(ctx, tx, record.PullRequest{
 			Issue: key, Repo: liveRepo, Number: idleRigPullNumber(key), Branch: "legion/" + key,
 			HeadSHA: idleRigHead(key), HeadUpdatedAt: time.Now().Add(-time.Hour).UTC(), State: record.PullRequestOpen,
-		})
+		}, record.PullRequestWritePut)
 	}); err != nil {
 		r.t.Fatalf("record issue %s: %v", key, err)
 	}

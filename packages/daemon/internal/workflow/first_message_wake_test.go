@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -9,10 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func TestAFirstKeptMessageStartsTheAbsentFutureRoleWithoutWork(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the real lock hook captures the first kept message's take.
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
 		t.Run(string(role), func(t *testing.T) {
 			rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
@@ -24,8 +26,19 @@ func TestAFirstKeptMessageStartsTheAbsentFutureRoleWithoutWork(t *testing.T) {
 			})
 			token := wakeToken(t, role)
 			fact := intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), Report: "first-message", Kept: true, At: wakeAt}
+			var took [][]string
+			restore := treelock.UseHooks(treelock.Hooks{AfterTake: func(_ context.Context, scope treelock.Scope, roots []string) error {
+				if scope.Kind == treelock.KindTrees {
+					took = append(took, slices.Clone(roots))
+				}
+				return nil
+			}})
+			defer restore()
 			// The same report replay must not queue a second process.
 			rig.apply("first-message", fact)
+			if len(took) != 1 || !slices.Equal(took[0], []string{"LEGION-208"}) {
+				t.Fatalf("kept wake for absent %s took trees %v, want just the recorded issue's tree", role, took)
+			}
 			rig.apply("first-message-replayed", fact)
 			starts := wakeStarts(t, rig.pool)
 			if len(starts) != 1 || starts[0].Role != role || starts[0].Task != "" {

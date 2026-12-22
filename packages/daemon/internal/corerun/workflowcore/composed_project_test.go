@@ -3,6 +3,7 @@ package workflowcore_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // twoConcurrentIssues creates two genuine report obligations on distinct
@@ -129,5 +132,80 @@ func TestConcurrentIssuesShareOneProjectOutageAcrossRestart(t *testing.T) {
 	}
 	if n, err := r.daemon().Sweep(t.Context()); err != nil || n != 0 {
 		t.Fatalf("second sweep = %d, %v; want no duplicate points", n, err)
+	}
+}
+
+// The last obligation ends the outage on its original issue, even when that
+// issue's own obligation ended earlier. An apply that holds only the last
+// obligation's tree must return the scope refusal rather than write to the
+// origin or wait on its issue row.
+func TestEndingAnOutageRequiresItsOriginsTree(t *testing.T) {
+	t.Parallel()
+	r, second := twoConcurrentIssues(t)
+	ctx := t.Context()
+	r.clock.Advance(2010 * time.Second)
+	if n, err := r.daemon().Sweep(ctx); err != nil || n != 6 {
+		t.Fatalf("deliver both obligations' points = %d, %v; want 6, nil", n, err)
+	}
+	var origin string
+	if err := r.pool.QueryRow(ctx, `select issue from core_outage_origins where core = $1 and project = $2`,
+		workflowcore.Name, rigProject).Scan(&origin); err != nil {
+		t.Fatal(err)
+	}
+	last := second
+	if origin == second {
+		last = issueKey
+	} else if origin != issueKey {
+		t.Fatalf("the outage origin is %q, want one of the two test issues", origin)
+	}
+
+	runner := r.runner()
+	delivered := workflow.NewDelivered(0, 1)
+	if _, err := runner.Apply(ctx, origin, "deliver-origin", workflowcore.Event(origin, delivered)); err != nil {
+		t.Fatal(err)
+	}
+	state := r.projectState()
+	if state.Table.Outage == 0 || len(state.Table.Entries) != 1 {
+		t.Fatalf("after delivering the origin, the table is %+v, want the other obligation still in the outage", state.Table)
+	}
+	const key = "deliver-last"
+	event := workflowcore.Event(last, delivered)
+	holder, err := r.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	var locked string
+	if err := holder.QueryRow(ctx, `select i.key from issues i join core_outage_origins o on o.issue = i.key
+		where i.key = $1 and o.core = $2 and o.project = $3 for update of i, o`,
+		origin, workflowcore.Name, rigProject).Scan(&locked); err != nil {
+		t.Fatal(err)
+	}
+	abort := errors.New("roll back without retrying to observe the shared attempt")
+	var refusal error
+	if err := store.TransactScoped(ctx, r.facts, "test an uncovered outage origin", treelock.ForIssues(last), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local lock_timeout = '1s'`); err != nil {
+			return err
+		}
+		_, refusal = runner.ApplyIn(ctx, tx, last, key, event)
+		return abort
+	}); !errors.Is(err, abort) || !errors.Is(refusal, treelock.ErrNeedsExclusive) {
+		t.Fatalf("ending the outage under the last issue's tree answered %v (outer: %v), want the scope refusal", refusal, err)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := r.count(`select count(*) from core_events where key = $1`, key); n != 0 {
+		t.Fatalf("the refused apply spent %d events, want none", n)
+	}
+	const ends = `select count(*) from outbox where kind = 'core_outage' and payload->>'action' = 'end'`
+	if n := r.count(ends); n != 0 {
+		t.Fatalf("the refused apply left %d outage ends, want none", n)
+	}
+	if _, err := runner.Apply(ctx, last, key, event); err != nil {
+		t.Fatal(err)
+	}
+	if n := r.count(ends+` and issue = $1`, origin); n != 1 {
+		t.Fatalf("the standalone apply that can retry queued %d outage ends on the origin, want one", n)
 	}
 }

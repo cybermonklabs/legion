@@ -148,6 +148,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/contracts:fixtures/capability-redaction.json",  # keep
     "//packages/daemon/internal/api:state_golden_test.go",  # keep
     "//packages/daemon/internal/dispatch:testdata/issue-row/no-route-status-writes-v2.json",  # keep
+    "//packages/daemon/internal/intake:all_files",  # keep
     "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
     "//packages/daemon/internal/intake:files_testdata_dispatch_resolved_any",  # keep
     "//packages/daemon/internal/intake:testdata/dispatch-events/scratch-status-walk.json",  # keep
@@ -204,6 +205,7 @@ go_test(
         "exclusive-if-local",
         "x86_64",
     ],  # keep
+    tools = ["tmux"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/alertline",
@@ -292,6 +294,7 @@ go_test(
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testnkeys",
+        "//packages/daemon/internal/testoutbox",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/claimseed",
         "//packages/daemon/internal/testpg/pgplan",
@@ -393,6 +396,8 @@ go_test_part(
 )
 
 # Like every group, it runs daemon_test's race binary (shared), with daemon_test's tags and data.
+# Every race group declares tmux. A daemon boot resolves it before installing the fake runtime,
+# and rebalancing can move a boot test to a different group.
 # keep
 go_test_part(
     name = "daemon_group1_test",
@@ -403,6 +408,7 @@ go_test_part(
     ],
     deadline = 1800,
     shared = True,
+    tools = ["tmux"],
 )
 
 # keep
@@ -420,6 +426,7 @@ go_test_part(
         "exclusive-if-local",
         "x86_64",
     ],
+    tools = ["tmux"],
 )
 
 # Groups 3 to 5, from daemon_test's own tests (test_groups.bzl, deal_test_groups.py, which deals
@@ -440,6 +447,7 @@ go_test_part(
         "exclusive-if-local",
         "x86_64",
     ],
+    tools = ["tmux"],
 )
 
 # keep
@@ -457,6 +465,7 @@ go_test_part(
         "exclusive-if-local",
         "x86_64",
     ],
+    tools = ["tmux"],
 )
 
 # keep
@@ -474,6 +483,7 @@ go_test_part(
         "exclusive-if-local",
         "x86_64",
     ],
+    tools = ["tmux"],
 )
 
 # The kept-decision property test, apart from daemon_test's other tests: it alone reads

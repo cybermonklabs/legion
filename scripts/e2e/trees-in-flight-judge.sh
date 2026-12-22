@@ -8,14 +8,16 @@
 # daemon booted in, which starts before S, is allowed) or starts at or after E; a line that lacks a
 # consumer, each of the --consumers names, else the legion-go-<project>-dispatch, -github and -wake
 # groups of the one project the lines name; a consumer group with no whole-number applied, which is
-# never read as 0; fewer than 1,380 distinct minutes; a prefixLagSeconds above 300; an exclusive wait
-# above 5 s; no peak of 2 or more; and a whole hour [S + k h, S + (k + 1) h) in which one of those
-# consumers applied nothing (the sum of its applied over the hour's lines is 0). A line counts in the
-# hour its minute starts in, so a fact applied in the first seconds of hour k + 1 can fill hour k,
-# never more than one minute's line; the boot minute counts in hour 0. An empty log is UNKNOWN. It
-# prints one verdict line and exits 0 for PASS, 1 otherwise.
+# never read as 0; a line whose exclusiveByType is not an object of whole-number counts (`{}` when no
+# fact committed as an exclusive operation that minute); fewer than 1,380 distinct minutes; a
+# prefixLagSeconds above 300; an exclusive wait above 5 s; no peak of 2 or more; and a whole hour
+# [S + k h, S + (k + 1) h) in which one of those consumers applied nothing (the sum of its applied
+# over the hour's lines is 0). A line counts in the hour its minute starts in, so a fact applied in
+# the first seconds of hour k + 1 can fill hour k, never more than one minute's line; the boot minute
+# counts in hour 0. An empty log is UNKNOWN. It prints one verdict line and exits 0 for PASS, 1
+# otherwise.
 set -euo pipefail
-revision= from= to= consumers=
+revision='' from='' to='' consumers=''
 while [ "$#" -gt 0 ]; do
   [ "$#" -ge 2 ] || { echo 'FAIL: option requires a value' >&2; exit 2; }
   case "$1" in
@@ -74,6 +76,8 @@ result=$(jq -sr --arg revision "$revision" --argjson from_s "$from_s" --argjson 
       ([$lines[] | .consumers as $c | $expected.list[] | select(. as $e | $c | keys | any(matches($e)) | not) | .label] | first) as $lacking |
       # The first consumer group with no whole-number applied: {minute, name}.
       ([$lines[] | .minute as $m | .consumers | to_entries[] | select(.value.applied | whole | not) | {minute: $m, name: .key}] | first) as $no_applied |
+      # The minute of the first line whose exclusiveByType is not an object of whole-number counts.
+      ([$lines[] | select(.exclusiveByType | type == "object" and all(.[]; whole) | not) | .minute] | first) as $no_exclusive |
       # Each expected consumer'"'"'s applied summed by hour, over the lines inside the window, counting
       # only whole-number applied values; the first {label, k} whose sum is 0.
       ([$lines[] | select(outside | not) | {k: hour, consumers}]) as $inside |
@@ -86,6 +90,7 @@ result=$(jq -sr --arg revision "$revision" --argjson from_s "$from_s" --argjson 
         (if any($lines[]; outside) then "minute outside range" else empty end),
         (if $lacking != null then "a minute line lacks \($lacking)" else empty end),
         (if $no_applied != null then "the minute line of \($no_applied.minute) has no whole-number applied for \($no_applied.name)" else empty end),
+        (if $no_exclusive != null then "the minute line of \($no_exclusive) has no exclusiveByType object of whole-number counts" else empty end),
         (if ([$lines[].minute] | unique | length) < 1380 then "fewer than 1380 distinct minutes" else empty end),
         (if any($lines[]; any(.consumers[]; .prefixLagSeconds > 300)) then "prefix lag exceeds 300 seconds" else empty end),
         (if any($lines[]; .exclusiveWaitMaxSeconds > 5 or .exclusiveWaitingOldestSeconds > 5) then "exclusive wait exceeds 5 seconds" else empty end),

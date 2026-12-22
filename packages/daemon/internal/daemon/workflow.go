@@ -197,6 +197,7 @@ type workflowRuntime struct {
 	// dropConsumedEvent is overrides.dropConsumedEvent, taken at attach: the facts of the intake
 	// consumers the workflow's handlers skip (consumerHandlers). nil, in production, skips none.
 	dropConsumedEvent func(intake.Fact) bool
+	afterFactHandlers func(context.Context, intake.Fact)
 	// bootID disambiguates this boot's synthetic Dispatch consumer position facts from another
 	// boot's, or another project's daemon: processed_events is keyed only on (source, event_id),
 	// shared by every project's daemon in the database, and a stream recreated by a later boot
@@ -681,7 +682,9 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 			return false, fmt.Errorf("the start failure names project %s, not this daemon's project", identity.Project)
 		}
 		var written bool
-		err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		scope := treelock.ForClaims(string(token))
+		scope.Issues = []string{identity.Issue}
+		err := store.TransactScoped(ctx, w.pool, "record a live start failure", scope, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
 			written, err = w.records.RecordLiveStartFailure(ctx, tx, token, identity, launch, text)
 			return err

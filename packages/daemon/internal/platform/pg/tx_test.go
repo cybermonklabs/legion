@@ -3,6 +3,7 @@ package pg
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -160,5 +161,36 @@ func TestASavepointThatFailsRollsBackItsRowsAndItsHooks(t *testing.T) {
 	}
 	if n := probeRows(t, pool); n != 2 || len(hooks) != 1 || hooks[0] != "kept" {
 		t.Fatalf("rows = %d, hooks = %v, want 2 and only the kept savepoint's hook", n, hooks)
+	}
+}
+
+// OnCommitOnce runs the first hook of a key once at the commit, whatever later registrations of an
+// equal key the transaction makes; a savepoint that fails forgets the keys it registered with its
+// hooks, so a later registration of that key runs. The control: OnCommit in place of
+// OnCommitOnce runs both registrations of "a".
+func TestOnCommitOnceRunsOneHookPerKeyAndForgetsAFailedSavepointsKeys(t *testing.T) {
+	t.Parallel()
+	pool, _ := tracedPool(t, "legion_pg_commit_once")
+	ctx := poolguard.WithTransactionTracking(context.Background())
+	planted := errors.New("planted")
+	var hooks []string
+	err := pool.Write(ctx, func(ctx context.Context, tx Tx) error {
+		OnCommitOnce(ctx, "a", func() { hooks = append(hooks, "a first") })
+		OnCommitOnce(ctx, "a", func() { hooks = append(hooks, "a again") })
+		cut := tx.Savepoint(ctx, func(ctx context.Context, tx Tx) error {
+			OnCommitOnce(ctx, "b", func() { hooks = append(hooks, "b cut") })
+			return planted
+		})
+		if !errors.Is(cut, planted) {
+			t.Errorf("the failing savepoint = %v, want the planted error", cut)
+		}
+		OnCommitOnce(ctx, "b", func() { hooks = append(hooks, "b after the cut") })
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"a first", "b after the cut"}; !slices.Equal(hooks, want) {
+		t.Fatalf("hooks = %v, want %v", hooks, want)
 	}
 }

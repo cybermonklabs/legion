@@ -94,7 +94,7 @@ func TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue(t *testing.T) {
 		Project: testProject, Title: "LEGION-208", Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "acme/widgets",
-			Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", CheckedHead: "head", Failing: []string{}})
+			Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head", CheckedHead: "head", Failing: []string{}}, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("record the pull request: %v", err)
 	}
@@ -586,7 +586,7 @@ func owedIssue(t *testing.T, h *harness) {
 		Project: testProject, Title: "LEGION-208", Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress"})
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "acme/widgets",
-			Number: 42, Branch: "legion/LEGION-208", Base: "main", HeadSHA: headSHA, CheckedHead: headSHA, Failing: []string{}})
+			Number: 42, Branch: "legion/LEGION-208", Base: "main", HeadSHA: headSHA, CheckedHead: headSHA, Failing: []string{}}, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("record the pull request: %v", err)
 	}
@@ -632,7 +632,7 @@ func recordMergeForward(t *testing.T, h *harness, asked record.MergeForward) {
 	pr.MergeForward = &asked
 	ctx := context.Background()
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutPullRequest(ctx, tx, *pr)
+		return record.NewStore().PutPullRequest(ctx, tx, *pr, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("record the merge forward %+v: %v", asked, err)
 	}

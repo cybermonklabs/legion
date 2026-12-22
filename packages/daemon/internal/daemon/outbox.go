@@ -569,14 +569,11 @@ func (r *outbox) heldTopic(topic string) (claim.Token, bool) {
 
 // RunOnce drains every row of the project due now, in the order the lanes would run them within
 // one issue (next_at, then id), on the caller's goroutine: the tests' synchronous drain. Production
-// runs the lanes (Run, outbox_lanes.go), which this never starts. Each row is claimed by id as its
-// turn comes (runRow), so a row another runner has leased since the list is skipped; and the list
-// is made once, so a row that a listed row's finish makes claimable — an issue's second status
-// write, once its first is done — runs on the next drain, as it did when the drain claimed a batch.
-// Each lane's rows in the list stop at the first unreadable row (readableHead). A lane that
-// another runner owns is left to it (runsLane). A runner without a broker publisher leaves
-// controller publications queued (excepted).
-//
+// runs the lanes (Run, outbox_lanes.go), which this never starts. Each row is claimed by id.
+// A missed claim discards that lane's remaining candidates and refreshes its unreadable counts,
+// but runs no new candidates. The other lanes keep their turn. Each lane's list stops at the
+// first unreadable row (readableHead). Another runner's lanes and controller publications without
+// a broker publisher are left queued.
 func (r *outbox) RunOnce(ctx context.Context) error {
 	if r.log == nil {
 		r.log = slog.Default()
@@ -584,7 +581,8 @@ func (r *outbox) RunOnce(ctx context.Context) error {
 	if r.pool == nil || r.records == nil {
 		return errors.New("outbox requires Postgres and its record store")
 	}
-	rows, err := r.listDue(ctx, "", "", r.excepted(), r.now().UTC())
+	except, now := r.excepted(), r.now().UTC()
+	rows, err := r.listDue(ctx, "", "", except, now)
 	if err != nil {
 		return fmt.Errorf("list due outbox rows: %w", err)
 	}
@@ -615,9 +613,21 @@ func (r *outbox) RunOnce(ctx context.Context) error {
 		if !runs[row.ID] {
 			continue
 		}
-		// A claim that fails is logged by runRow and its row left for the next drain, as a lane leaves
-		// it for the next wake or sweep.
-		_ = r.runRow(ctx, row)
+		if err := r.runRow(ctx, row); err == errOutboxListStale || err == errOutboxClaimedUnreadable {
+			key := record.LaneKey{Issue: row.Issue, Lane: record.EffectiveLane(row)}
+			for _, stale := range byLane[key] {
+				delete(runs, stale.ID)
+			}
+			if err == errOutboxClaimedUnreadable {
+				continue
+			}
+			fresh, err := r.listDue(ctx, key.Issue, key.Lane, except, now)
+			if err != nil {
+				r.log.Error("outbox could not refresh a lane after a missed claim", "issue", key.Issue, "lane", key.Lane, "error", err)
+				continue
+			}
+			r.readableHead(key, fresh)
+		}
 	}
 	return nil
 }
@@ -6265,7 +6275,7 @@ func (r *outbox) seedPendingBasis(ctx context.Context, row record.OutboxRow, pay
 		return err
 	}
 	fact := intake.PendingBasisRead{Issue: row.Issue, Step: payload.Step, Generation: payload.Generation, RegisteredAt: payload.RegisteredAt,
-		ArtifactID: payload.ArtifactID, BasisArtifactID: payload.BasisArtifactID, BasisVersion: payload.BasisVersion, Ask: payload.Ask, Read: read}
+		ArtifactID: payload.ArtifactID, BasisArtifactID: payload.BasisArtifactID, BasisVersion: payload.BasisVersion, Ask: payload.Ask, Read: read, Ancestor: payload.Ancestor}
 	found := basisReadFound(read) + carryFound(opens, payload.BasisVersion)
 	id := fmt.Sprintf("pending-basis:%s:%d:%s:%s:%d:%s:%d:%s", row.Issue, payload.Generation, payload.Step, payload.Ask, payload.RegisteredAt.UnixMicro(),
 		payload.BasisArtifactID, payload.BasisVersion, found)

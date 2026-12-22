@@ -81,7 +81,8 @@ func TestAReleaseArmsNoBackstopForTheWorkerAMergeForwardOfItsOwnTaskHolds(t *tes
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: "acme/widgets",
 			Number: 45, Branch: branch, Base: "main", HeadSHA: "head-b", Failing: []string{},
 			MergeForward: &record.MergeForward{Head: "head-b", Base: "main", Phase: phase.Step, Role: claim.RoleImplementer,
-				Why: record.ConflictCheckNotGreen}})
+				Why: record.ConflictCheckNotGreen}}, record.PullRequestWritePut)
+
 	}); err != nil {
 		t.Fatalf("seed the plan and b's pull request of %s: %v", issue.Key, err)
 	}

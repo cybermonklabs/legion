@@ -41,10 +41,10 @@ func TestAWriteReadBeforeTheMergeLeavesAMergedPullRequestAsItWas(t *testing.T) {
 				Failing: []string{}, State: record.PullRequestOpen}
 			inTx(t, st, func(tx pgx.Tx) {
 				seedAt(t, tx, issue, phase.Merging)
-				must(t, records.PutPullRequest(t.Context(), tx, merged))
+				must(t, records.PutPullRequest(t.Context(), tx, merged, record.PullRequestWritePut))
 				before, err := records.PullRequestByNumber(t.Context(), tx, "acme/widgets", 7)
 				must(t, err)
-				must(t, records.PutPullRequest(t.Context(), tx, stale))
+				must(t, records.PutPullRequest(t.Context(), tx, stale, record.PullRequestWritePut))
 				got, err := records.PullRequestByNumber(t.Context(), tx, "acme/widgets", 7)
 				must(t, err)
 				if before == nil || got == nil || got.State != before.State || got.MergedIntoIssueBase != before.MergedIntoIssueBase ||

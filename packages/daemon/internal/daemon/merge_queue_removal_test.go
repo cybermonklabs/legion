@@ -223,6 +223,15 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 	closedFirst := rig.seed(t, phase.Merging, supervise.StateSuspended, false)
 	rig.oweNews(t, owed)
 	rig.boot(t)
+	checkRemovalLog := func(t *testing.T, issue dequeueIssue, msg, reason string, merging bool, reads float64) {
+		t.Helper()
+		lines := rig.logged(t, msg, issue.key)
+		if len(lines) != 1 || lines[0]["reason"] != reason || lines[0]["merging_at_head"] != merging ||
+			lines[0]["merge_queue_reads"] != reads {
+			t.Fatalf("%s: removal lines %v, want one with reason %q, merging_at_head %t and merge_queue_reads %g",
+				issue.key, lines, reason, merging, reads)
+		}
+	}
 
 	t.Run("a released merger is woken and told once its session holds the role", func(t *testing.T) {
 		issue := woken
@@ -239,6 +248,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		})
 		rig.told(t, issue, false)
 		rig.readsWere(t, issue, reads, 1)
+		checkRemovalLog(t, issue, dequeueReadQueued, "CI_FAILURE", true, 1)
 		rig.wokenOnce(t, issue)
 		if stands := rig.phase(t, issue.key); stands != phase.Merging {
 			t.Fatalf("%s stands in %s after the removal, want %s: the merger decides what a removal means, and the daemon moves no phase for it",
@@ -425,7 +435,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 					return err
 				}
 				pr.Number += 1000
-				return rig.records.PutPullRequest(ctx, tx, *pr)
+				return rig.records.PutPullRequest(ctx, tx, *pr, record.PullRequestWritePut)
 			}); err != nil {
 				t.Fatalf("replace %s's pull request with another: %v", issue.key, err)
 			}
@@ -466,6 +476,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		if queued := rig.logged(t, dequeueReadQueued, issue.key); len(queued) != 0 {
 			t.Fatalf("the workflow queued the read %v, want none: GitHub's reason says the pull request merged", queued)
 		}
+		checkRemovalLog(t, issue, dequeueByMerge, "MERGE", true, 0)
 		if written := outboxWrites(t, rig.pool, issue.key, record.OutboxKindMergeQueueRead); written != 0 {
 			t.Fatalf("%d merge-queue read rows of %s were written, want none", written, issue.key)
 		}
@@ -497,6 +508,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		if taken := rig.logged(t, dequeueMergeTaken, issue.key); len(taken) != 1 {
 			t.Fatalf("the workflow logged %v for the removal, want one line that it applied the merge the event reports", taken)
 		}
+		checkRemovalLog(t, issue, dequeueMergeTaken, "MERGE", true, 0)
 		if written := outboxWrites(t, rig.pool, issue.key, record.OutboxKindMergeQueueRead); written != 0 {
 			t.Fatalf("%d merge-queue read rows of %s were written, want none", written, issue.key)
 		}
@@ -540,6 +552,7 @@ func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 		rig.await(t, "the workflow's drop of the removal", func() bool {
 			return len(rig.logged(t, dequeueReadDropped, issue.key)) == 1
 		})
+		checkRemovalLog(t, issue, dequeueReadDropped, "MERGE", false, 0)
 		if applied := rig.logged(t, dequeueMergeTaken, issue.key); len(applied) != 0 {
 			t.Fatalf("the workflow applied the removal's merge %v after the closed, want nothing applied", applied)
 		}
@@ -669,7 +682,7 @@ func (r *dequeueRig) seed(t *testing.T, stands phase.Phase, merger supervise.Cla
 	}
 	seedWorkflowTree(t, r.cfg.PostgresDSN, r.project, startedAgainIssue(r.cfg, key, key, stands), claims...)
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutPullRequest(ctx, tx, openPullRequest(issue)); err != nil {
+		if err := r.records.PutPullRequest(ctx, tx, openPullRequest(issue), record.PullRequestWritePut); err != nil {
 			return err
 		}
 		if !gateClosed {
@@ -711,7 +724,7 @@ func (r *dequeueRig) seedUnderSecondRoot(t *testing.T, lingering bool) dequeueIs
 	seedWorkflowTree(t, r.cfg.PostgresDSN, r.project, root, merger)
 	putOutboxIssue(t, r.pool, r.records, startedAgainIssue(r.cfg, key, rootKey, phase.Merging))
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutPullRequest(context.Background(), tx, openPullRequest(issue))
+		return r.records.PutPullRequest(context.Background(), tx, openPullRequest(issue), record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("record the pull request of %s: %v", key, err)
 	}
@@ -813,7 +826,7 @@ func (r *dequeueRig) recordPullRequest(t *testing.T, issue dequeueIssue, change 
 			return fmt.Errorf("the record holds no pull request for %s", issue.key)
 		}
 		change(pr)
-		return r.records.PutPullRequest(ctx, tx, *pr)
+		return r.records.PutPullRequest(ctx, tx, *pr, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("record the pull request of %s: %v", issue.key, err)
 	}

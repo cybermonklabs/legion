@@ -7,6 +7,7 @@ go_library(
         "answer_questions.go",
         "answer_tool_calls.go",
         "capabilities.go",
+        "census.go",
         "claim_agent.go",
         "claim_indexes.go",
         "claim_pod_replacement_hold.go",

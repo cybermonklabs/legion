@@ -305,22 +305,46 @@ func repairDatabase(t *testing.T, prefix string) (string, *pgx.Conn) {
 	return dsn, admin
 }
 
-// tracedConn is a Conn opened from dsn as ConnectURL opens one (pg.DialSessionStore), with trace as
-// its tracer, and closed when the test ends, so each connection the client opens in place of one is
-// the client's own reopen (pg.SessionStoreConn.Reopen) and carries the tracer too. It sends in the
-// query mode ConnectURL gives a connection (clientMode), not one written here again, so it sends as
-// the client does whatever mode ConnectURL sets, and the pooled cases of
-// TestTheClientHoldsUnderEveryLeftSetting fail where ConnectURL stops setting that mode. A test
-// reaches the connection it holds now through raw.
+func TestConnectURLUsesDescribeExec(t *testing.T) {
+	t.Parallel()
+	testdb.RequireUnderBazel(t)
+	address, err := url.Parse(testdb.PlainDatabase(t, "legion_session_query_mode"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := address.Query()
+	query.Set("default_query_exec_mode", "cache_statement")
+	address.RawQuery = query.Encode()
+	dsn := address.String()
+	want := pgx.QueryExecModeDescribeExec
+
+	t.Run("public connection", func(t *testing.T) {
+		ctx := context.Background()
+		conn, err := ConnectURL(ctx, dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close(ctx) }()
+		if got := conn.c.Config().DefaultQueryExecMode; got != want {
+			t.Fatalf("ConnectURL query mode = %v, want %v", got, want)
+		}
+	})
+	t.Run("traced fixture", func(t *testing.T) {
+		if got := raw(tracedConn(t, dsn, &tracer{})).Config().DefaultQueryExecMode; got != want {
+			t.Fatalf("traced fixture query mode = %v, want %v", got, want)
+		}
+	})
+}
+
+// tracedConn uses the same dial as ConnectURL and adds trace. A reopen carries the tracer to the
+// replacement, which raw can read.
 func tracedConn(t *testing.T, dsn string, trace *tracer) *Conn {
 	t.Helper()
-	mode := clientMode(t, dsn)
 	config, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	config.Tracer = trace
-	config.DefaultQueryExecMode = mode
 	c, err := pg.DialSessionStore(context.Background(), config, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -328,19 +352,6 @@ func tracedConn(t *testing.T, dsn string, trace *tracer) *Conn {
 	conn := &Conn{c: c}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	return conn
-}
-
-// clientMode is the query mode ConnectURL gives a connection to dsn: it opens one, reads the mode
-// from the connection's configuration, and closes it.
-func clientMode(t *testing.T, dsn string) pgx.QueryExecMode {
-	t.Helper()
-	ctx := context.Background()
-	conn, err := ConnectURL(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = conn.Close(ctx) }()
-	return conn.c.Config().DefaultQueryExecMode
 }
 
 // testLogin is a login of the test's own, signed in with a password of its own that the test draws

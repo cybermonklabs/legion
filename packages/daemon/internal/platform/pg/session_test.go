@@ -89,6 +89,16 @@ func TestEachSessionFormCountsInTheClassItDeclares(t *testing.T) {
 // (Reopen) counts in again, with a wait of its own; a live connection is not opened again.
 func TestASessionStoreReopenCountsTheReplacementAndItsWait(t *testing.T) {
 	t.Parallel()
+	t.Run("after observing closure", func(t *testing.T) {
+		checkSessionStoreReopen(t, true)
+	})
+	t.Run("reopen accounts for closure itself", func(t *testing.T) {
+		checkSessionStoreReopen(t, false)
+	})
+}
+
+func checkSessionStoreReopen(t *testing.T, observeClosed bool) {
+	t.Helper()
 	pool := classPool(t, 1)
 	ctx := context.Background()
 	conn, err := DialSessionStore(ctx, pool.Config().ConnConfig, pool.Counts())
@@ -112,10 +122,12 @@ func TestASessionStoreReopenCountsTheReplacementAndItsWait(t *testing.T) {
 		_ = tx.Rollback(ctx)
 		t.Fatal("a transaction opened on the ended connection")
 	}
-	if !conn.IsClosed() {
-		t.Fatal("pgx did not close the connection the server ended")
+	if observeClosed {
+		if !conn.IsClosed() {
+			t.Fatal("pgx did not close the connection the server ended")
+		}
+		wantOnlyClass(t, pool, ClassSessions, 0)
 	}
-	wantOnlyClass(t, pool, ClassSessions, 0)
 	if err := conn.Reopen(ctx); err != nil {
 		t.Fatal(err)
 	}

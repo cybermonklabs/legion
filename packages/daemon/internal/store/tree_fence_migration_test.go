@@ -18,12 +18,13 @@ import (
 const (
 	treeFenceVersion    = 20261222035058
 	treeFenceLockBudget = 15 * time.Second
-	treeFenceTriggers   = 84
+	treeFenceTriggers   = 2 * 84 // one row and one statement trigger per fenced table
 )
 
-// fenceWriterStore is a store of a database of its own, migrated through every migration but the
-// tree fence, which it answers, and another session's transaction that holds a row lock on
-// listener_reports, the last table the fence locks: another project's writer on a shared database.
+// fenceWriterStore opens a database at the migration immediately before the tree fence. It
+// returns the unapplied fence and another project's transaction holding a row lock on
+// listener_reports, the last table the fence locks. It leaves later migrations unapplied
+// because they can replace triggers the test needs to count and roll back.
 func fenceWriterStore(t *testing.T) (*Store, migrations.Migration, pgx.Tx) {
 	t.Helper()
 	ctx := context.Background()
@@ -40,9 +41,11 @@ func fenceWriterStore(t *testing.T) (*Store, migrations.Migration, pgx.Tx) {
 	}
 	var fence migrations.Migration
 	for _, migration := range all {
-		if migration.Version == treeFenceVersion {
-			fence = migration
-			continue
+		if migration.Version >= treeFenceVersion {
+			if migration.Version == treeFenceVersion {
+				fence = migration
+			}
+			break
 		}
 		if _, err := st.apply(ctx, migration); err != nil {
 			t.Fatalf("apply %s: %v", migration.Name, err)
@@ -73,7 +76,7 @@ func fenceTriggers(t *testing.T, st *Store) int {
 	t.Helper()
 	var count int
 	if err := st.Pool().QueryRow(context.Background(),
-		`select count(*) from pg_trigger where tgname like '%\_tree\_fence'`).Scan(&count); err != nil {
+		`select count(*) from pg_trigger where tgname like '%\_tree\_fence' or tgname like '%\_truncate\_fence'`).Scan(&count); err != nil {
 		t.Fatalf("count the fence triggers: %v", err)
 	}
 	return count
@@ -109,6 +112,10 @@ func TestTheTreeFenceMigrationWaitsOutAWriterWithinItsBudget(t *testing.T) {
 	t.Logf("the fence migration created its triggers %s after it began, beside a writer that held listener_reports for %s", elapsed, held)
 	if got := fenceTriggers(t, st); got != treeFenceTriggers {
 		t.Errorf("the fence migration created %d fence triggers, want %d", got, treeFenceTriggers)
+	}
+	execAll(t, st, wayBackOf(t, treeFenceVersion, "tree fence"))
+	if got := fenceTriggers(t, st); got != 0 {
+		t.Errorf("the way back left %d fence triggers, want none", got)
 	}
 }
 

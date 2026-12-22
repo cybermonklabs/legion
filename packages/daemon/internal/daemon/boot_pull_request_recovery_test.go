@@ -100,7 +100,7 @@ func testBootPullRequestRecovery(t *testing.T, mode bootRead) {
 				}
 				if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "acme/widgets", Number: i + 1,
 					Branch: claim.IssueBranch(key), Base: "main", HeadSHA: "head", HeadUpdatedAt: at.Add(-time.Minute),
-					State: record.PullRequestOpen, Failing: []string{}}); err != nil {
+					State: record.PullRequestOpen, Failing: []string{}}, record.PullRequestWritePut); err != nil {
 					return err
 				}
 			}

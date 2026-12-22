@@ -233,7 +233,7 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 			pr := bindingEndsPullRequest(t, pool, 42)
 			pr.MergeForward = &record.MergeForward{Head: binding.Head, Base: "main", Role: claim.RoleImplementer}
 			inTx(t, pool, func(tx pgx.Tx) {
-				if err := record.NewStore().PutPullRequest(t.Context(), tx, pr); err != nil {
+				if err := record.NewStore().PutPullRequest(t.Context(), tx, pr, record.PullRequestWritePut); err != nil {
 					t.Fatalf("record the outstanding merge-forward request: %v", err)
 				}
 			})

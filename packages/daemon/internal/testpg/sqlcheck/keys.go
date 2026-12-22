@@ -124,7 +124,7 @@ func (lv *level) keysIn(node any, targets []*relation) map[*relation]statementKe
 		case "ANY_SUBLINK":
 			if name := nodeNames(link["operName"]); len(name) == 0 || slices.Equal(name, []string{"="}) {
 				if r, column := lv.column(link["testexpr"], targets); r != nil && r.keyOf(column) != (statementKeys{}) {
-					if j, err := judgeStatement(asMap(link["subselect"]), lv.inner()); err == nil && !j.read && oneBoundOutput(j) {
+					if j, err := judgeStatement(asMap(link["subselect"]), lv.inner(), false); err == nil && !j.read && oneBoundOutput(j) {
 						keys[r] = keys[r].and(r.keyOf(column))
 					}
 				}
@@ -241,7 +241,9 @@ func oneBoundOutput(j judged) bool {
 	return len(j.bound) == 1 && j.bound[0]
 }
 
-// keyOf reports whether a relation's column identifies one issue/tree or part of a pull request.
+// keyOf reports whether a relation's column identifies one issue/tree or part of a repository key.
+// The submitted_reviews partial unique index pairs review_id with lower(repo); an equality on
+// review_id only matches rows in that index.
 func (r *relation) keyOf(column string) statementKeys {
 	switch r.table {
 	case "core_subjects", "core_events", "core_effects":
@@ -253,6 +255,8 @@ func (r *relation) keyOf(column string) statementKeys {
 		return statementKeys{column: true}
 	case column == "repo":
 		return statementKeys{repo: true}
+	case r.table == "submitted_reviews" && column == "review_id":
+		return statementKeys{repoPart: true}
 	case column == "number" || column == "branch":
 		return statementKeys{repoPart: true}
 	}
@@ -385,7 +389,7 @@ func (lv *level) boundValue(node any) bool {
 			if link := asMap(typed["SubLink"]); link != nil {
 				switch link["subLinkType"] {
 				case "EXPR_SUBLINK", "ARRAY_SUBLINK":
-					j, err := judgeStatement(asMap(link["subselect"]), lv.inner())
+					j, err := judgeStatement(asMap(link["subselect"]), lv.inner(), false)
 					own := err == nil && !j.read && oneBoundOutput(j)
 					reads, unbound = reads || own, unbound || !own
 				}

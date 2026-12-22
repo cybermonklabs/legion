@@ -279,7 +279,8 @@ func TestTaskAttestationReadsReadTheJoinedHeadAfterBranchDeletion(t *testing.T) 
 					return err
 				}
 				return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: taskBranchIssue.Key, Repo: taskBranchIssue.Repo,
-					Number: 42, Branch: branch, Base: aBranch, HeadSHA: prHead, State: tc.state})
+					Number: 42, Branch: branch, Base: aBranch, HeadSHA: prHead, State: tc.state}, record.PullRequestWritePut)
+
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -526,7 +527,7 @@ func TestTheAncestryReadReadsTheHeadOfThePassPastAMergeOfMain(t *testing.T) {
 						Answer: &dispatch.ForwardMergeAnswer{Read: true, Base: r.github.Head(t, "main"), From: head, To: moved,
 							BaseMergesOnly: new(tc.move == "merge"), ConflictMerges: []string{}}}
 				}
-				return r.records.PutPullRequest(ctx, tx, pr)
+				return r.records.PutPullRequest(ctx, tx, pr, record.PullRequestWritePut)
 			}); err != nil {
 				t.Fatal(err)
 			}

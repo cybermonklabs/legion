@@ -238,9 +238,10 @@ func TestARenamedAwayRowStillFindsItsMerge(t *testing.T) {
 		}
 		for _, put := range []error{
 			r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: mnwRoot, Repo: from, Number: 7, Branch: "release/shared", Base: "main",
-				HeadSHA: "h7", State: record.PullRequestClosed, Failing: []string{}}),
+				HeadSHA: "h7", State: record.PullRequestClosed, Failing: []string{}}, record.PullRequestWritePut),
+
 			r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: mnwHolder, Repo: liveRepo, Number: 7, Branch: "release/shared", Base: "main",
-				HeadSHA: "h9", State: record.PullRequestMerged, Failing: []string{}}),
+				HeadSHA: "h9", State: record.PullRequestMerged, Failing: []string{}}, record.PullRequestWritePut),
 		} {
 			if put != nil {
 				return put
