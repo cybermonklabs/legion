@@ -6,4 +6,4 @@ work=$(mktemp -d)
 git archive "$rev" | tar -x -C "$work"
 cp scripts/e2e/lib/live-rig-grants.go "$work/packages/envoy/infra/"
 cd "$work/packages/envoy/infra"
-GOWORK=off go run ./live-rig-grants.go legion-rig | python3 -c 'import json, sys; a=json.load(sys.stdin); a["revision"]=sys.argv[1]; print(json.dumps(a,indent=2))' "$rev"
+GOWORK=off go run -mod=mod ./live-rig-grants.go legion-rig | python3 -c 'import json, sys; a=json.load(sys.stdin); a["revision"]=sys.argv[1]; print(json.dumps(a,indent=2))' "$rev"
