@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // TestMain takes out of the test process every variable that could lead a git to a workspace,
@@ -50,5 +51,5 @@ func runWithTempDirs(m *testing.M) int {
 	}
 	defer os.RemoveAll(harness)
 	PrepushHarnessDir = harness
-	return m.Run()
+	return testwait.Run(m)
 }
