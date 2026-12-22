@@ -96,8 +96,12 @@ type transacted struct {
 }
 
 func (r *commitRig) transact(ctx context.Context, write func(context.Context, pgx.Tx) error) <-chan transacted {
+	return transactAsync(ctx, r.pool, write)
+}
+
+func transactAsync(ctx context.Context, pool BeginPool, write func(context.Context, pgx.Tx) error) <-chan transacted {
 	done := make(chan transacted, 1)
-	go func() { err := Transact(ctx, r.pool, write); done <- transacted{err: err, at: time.Now()} }()
+	go func() { err := Transact(ctx, pool, write); done <- transacted{err: err, at: time.Now()} }()
 	return done
 }
 func returned(t *testing.T, done <-chan transacted) transacted {
@@ -319,11 +323,22 @@ func TestAnOutcomeStillInProgressIsUnknownUntilItEnds(t *testing.T) {
 	if err := open.Commit(ctx); err != nil {
 		t.Fatalf("commit the direct transaction: %v", err)
 	}
-	reading, stop = context.WithTimeout(ForConcurrentWorker(ctx), outcomeReadBound)
-	defer stop()
-	if got, err := readOutcome(reading, rig.pool, xid); got != outcomeCommitted || err != nil {
-		t.Fatalf("readOutcome of a committed transaction = %d, %v; want outcomeCommitted", got, err)
-	}
+	retries := ForConcurrentWorker(testwait.Context(t))
+	testwait.Eventually(t, "the committed transaction's outcome", func() bool {
+		reading, stop := context.WithTimeout(retries, outcomeReadBound)
+		defer stop()
+		got, err := readOutcome(reading, rig.pool, xid)
+		if got == outcomeUnknown && errors.Is(err, context.DeadlineExceeded) {
+			return false
+		}
+		if got == outcomeAborted {
+			t.Fatal("readOutcome reported aborted for the committed transaction")
+		}
+		if got != outcomeCommitted || err != nil {
+			t.Fatalf("readOutcome of a committed transaction = %d, %v; want outcomeCommitted", got, err)
+		}
+		return true
+	})
 }
 
 // A transaction still in progress when its reply is lost, which then aborts: the outcome is
@@ -495,78 +510,118 @@ func TestACommitWhoseOutcomeIsKnownRunsNoUncertaintyHook(t *testing.T) {
 	}
 }
 
+// settlementPool puts only the first status read through the fault proxy. If that
+// read times out, the watcher cannot trigger the held-reply signal on its own read.
+type settlementPool struct {
+	*testPool
+	observer *pgxpool.Pool
+	read     atomic.Bool
+}
+
+func (p *settlementPool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	if options.AccessMode == pgx.ReadOnly && p.read.Swap(true) {
+		return p.observer.BeginTx(ctx, options)
+	}
+	return p.testPool.BeginTx(ctx, options)
+}
+
+func statusQueryTimedOut(err error, held <-chan struct{}) bool {
+	if !errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	select {
+	case <-held:
+		return false
+	default:
+		return true
+	}
+}
+
+// measureHeldOutcomeRead retries only a setup timeout before the fault is met.
+// Each attempt owns its fixture, so a late hook or proxy fault cannot carry over.
+func measureHeldOutcomeRead(t *testing.T, attempt func(*testing.T) bool) {
+	t.Helper()
+	testwait.Eventually(t, "a status read to reach the COMMIT whose reply is withheld", func() bool {
+		measured := false
+		ok := t.Run("attempt", func(t *testing.T) { measured = attempt(t) })
+		return measured || !ok
+	})
+}
+
 func TestAnOutcomeReadWhoseCommitReplyIsWithheldEndsAtItsBound(t *testing.T) {
 	t.Parallel()
 	t.Run("the read", func(t *testing.T) {
-		rig := newCommitRig(t)
-		ctx := context.Background()
-		tx, err := rig.observer.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin: %v", err)
-		}
-		xid, err := insertProbe(ctx, tx, 1)
-		if err != nil {
-			t.Fatalf("insert: %v", err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit: %v", err)
-		}
-		fired := rig.fault.HoldReply("pg_xact_status", time.Hour)
-		reading, cancel := context.WithTimeout(ForConcurrentWorker(poolguard.WithTransactionTracking(context.Background())), outcomeReadBound)
-		defer cancel()
-		start := time.Now()
-		got, err := readOutcome(reading, rig.pool, xid)
-		elapsed := time.Since(start)
-		testdb.Met(t, fired)
-		if got != outcomeCommitted || err != nil {
-			t.Fatalf("readOutcome = %v, %v; want committed: the status was read before the COMMIT", got, err)
-		}
-		t.Logf("the read returned after %s", elapsed)
-		// A COMMIT given the grace a caller's commit has ends at outcomeReadBound plus
-		// commitReplyBound; half that grace over the read's own bound leaves a loaded runner room
-		// and still tells the two apart.
-		if bound := outcomeReadBound + commitReplyBound/2; elapsed > bound {
-			t.Fatalf("readOutcome returned after %s, want at most %s: its COMMIT has no grace", elapsed, bound)
-		}
+		measureHeldOutcomeRead(t, func(t *testing.T) bool {
+			rig := newCommitRig(t)
+			ctx := context.Background()
+			tx, err := rig.observer.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			xid, err := insertProbe(ctx, tx, 1)
+			if err != nil {
+				t.Fatalf("insert: %v", err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatalf("commit: %v", err)
+			}
+			fired := rig.fault.HoldReply("pg_xact_status", time.Hour)
+			reading, cancel := context.WithTimeout(ForConcurrentWorker(poolguard.WithTransactionTracking(context.Background())), outcomeReadBound)
+			defer cancel()
+			start := time.Now()
+			got, err := readOutcome(reading, rig.pool, xid)
+			elapsed := time.Since(start)
+			if got == outcomeUnknown && statusQueryTimedOut(err, fired) {
+				return false
+			}
+			testdb.Met(t, fired)
+			t.Logf("the read returned after %s", elapsed)
+			// A COMMIT given the grace a caller's commit has ends at outcomeReadBound plus
+			// commitReplyBound; half that grace over the read's own bound leaves a loaded runner room
+			// and still tells the two apart.
+			if bound := outcomeReadBound + commitReplyBound/2; elapsed > bound {
+				t.Fatalf("readOutcome returned after %s, want at most %s: its COMMIT has no grace", elapsed, bound)
+			}
+			if got != outcomeCommitted || err != nil {
+				t.Fatalf("readOutcome = %v, %v; want committed: the status was read before the COMMIT", got, err)
+			}
+			return true
+		})
 	})
 	t.Run("the settlement", func(t *testing.T) {
-		testwait.Eventually(t, "a status read to reach the COMMIT whose reply is withheld", func() bool {
-			setupTimedOut := false
-			ok := t.Run("attempt", func(t *testing.T) {
-				rig := newCommitRig(t)
-				log := captureLog(t, rig.pool)
-				parent := poolguard.WithTransactionTracking(context.Background())
-				child, cancel := context.WithCancel(parent)
-				defer cancel()
-				fired := rig.fault.HoldReply(commitMatch, time.Hour)
-				done := rig.transact(child, rig.write)
-				testdb.Met(t, fired)
-				rig.waitVisible(t)
-				held := rig.fault.HoldReply("pg_xact_status", time.Hour)
-				cancelled := time.Now()
-				cancel()
-				got := returned(t, done)
-				var unknown *outcomeUnknownError
-				if errors.As(got.err, &unknown) && errors.Is(unknown.status, context.DeadlineExceeded) {
-					// A timed-out status query did not exercise the held COMMIT reply.
-					setupTimedOut = true
-					return
-				}
-				testdb.Met(t, held)
-				if got.err != nil {
-					t.Fatalf("Transact = %v, want nil: the store said the transaction committed", got.err)
-				}
-				rig.wantHooks(t, 1)
-				if n := logged(log, lostReplyCommitted); n != 1 {
-					t.Fatalf("the log holds %d lines %q, want 1", n, lostReplyCommitted)
-				}
-				elapsed := got.at.Sub(cancelled)
-				t.Logf("Transact returned %s after the cancel", elapsed)
-				if elapsed > CommitSettleBound+500*time.Millisecond {
-					t.Fatalf("Transact returned %s after the cancel, want at most %s", elapsed, CommitSettleBound+500*time.Millisecond)
-				}
-			})
-			return !ok || !setupTimedOut
+		measureHeldOutcomeRead(t, func(t *testing.T) bool {
+			rig := newCommitRig(t)
+			pool := &settlementPool{testPool: rig.pool, observer: rig.observer}
+			log := captureLog(t, rig.pool)
+			parent := poolguard.WithTransactionTracking(context.Background())
+			child, cancel := context.WithCancel(parent)
+			defer cancel()
+			fired := rig.fault.HoldReply(commitMatch, time.Hour)
+			done := transactAsync(child, pool, rig.write)
+			testdb.Met(t, fired)
+			rig.waitVisible(t)
+			held := rig.fault.HoldReply("pg_xact_status", time.Hour)
+			cancelled := time.Now()
+			cancel()
+			got := returned(t, done)
+			var unknown *outcomeUnknownError
+			if errors.As(got.err, &unknown) && statusQueryTimedOut(unknown.status, held) {
+				return false
+			}
+			testdb.Met(t, held)
+			elapsed := got.at.Sub(cancelled)
+			t.Logf("Transact returned %s after the cancel", elapsed)
+			if elapsed > CommitSettleBound+500*time.Millisecond {
+				t.Fatalf("Transact returned %s after the cancel, want at most %s", elapsed, CommitSettleBound+500*time.Millisecond)
+			}
+			if got.err != nil {
+				t.Fatalf("Transact = %v, want nil: the store said the transaction committed", got.err)
+			}
+			rig.wantHooks(t, 1)
+			if n := logged(log, lostReplyCommitted); n != 1 {
+				t.Fatalf("the log holds %d lines %q, want 1", n, lostReplyCommitted)
+			}
+			return true
 		})
 	})
 }
