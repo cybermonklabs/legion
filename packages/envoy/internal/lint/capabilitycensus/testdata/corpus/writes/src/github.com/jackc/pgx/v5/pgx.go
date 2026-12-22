@@ -42,9 +42,20 @@ type Tx interface {
 	Exec(ctx context.Context, sql string, args ...any) (CommandTag, error)
 	Query(ctx context.Context, sql string, args ...any) (Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) Row
+	CopyFrom(ctx context.Context, tableName Identifier, columnNames []string, rowSrc CopyFromSource) (int64, error)
 	Commit(ctx context.Context) error
 	Rollback(ctx context.Context) error
 	Conn() *Conn
+}
+
+// Identifier is a table's name a copy writes, its schema's coming first.
+type Identifier []string
+
+// CopyFromSource is the rows a copy writes.
+type CopyFromSource interface {
+	Next() bool
+	Values() ([]any, error)
+	Err() error
 }
 
 // Conn is a connection: its PgConn is the connection beneath it.

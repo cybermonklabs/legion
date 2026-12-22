@@ -201,6 +201,92 @@ func setStepActor(ctx context.Context, q queryer, key string) error {
 	return nil
 }
 
+// A session-wide SET on the check's transaction: the statement calls no function, yet sets the
+// session as set_config does, past the transaction's end.
+// corpus: writes/set-statement
+func setStepActorStatement(ctx context.Context, q queryer) error {
+	_, err := q.Exec(ctx, `set dispatch.actor = 'judge'`)
+	return err
+}
+
+// A session-wide RESET on the check's transaction, which sets the session back past the
+// transaction's end and calls no function.
+// corpus: writes/reset-statement
+func resetStepActor(ctx context.Context, q queryer) error {
+	_, err := q.Exec(ctx, `reset dispatch.actor`)
+	return err
+}
+
+// A PREPARE on the check's transaction, whose prepared statement the session keeps past the
+// transaction's end.
+// corpus: writes/prepare-statement
+func prepareStepLookup(ctx context.Context, q queryer) error {
+	_, err := q.Exec(ctx, `prepare step_lookup as select key from steps where key = $1`)
+	return err
+}
+
+// A LISTEN on the check's transaction, which leaves the session listening once it commits.
+// corpus: writes/listen-statement
+func listenStepEvents(ctx context.Context, q queryer) error {
+	_, err := q.Exec(ctx, `listen step_events`)
+	return err
+}
+
+// An insert on the check's transaction into a temporary table, which a read-only transaction
+// still writes.
+// corpus: writes/temp-table-insert
+func noteStepScratch(ctx context.Context, q queryer) error {
+	_, err := q.Exec(ctx, `insert into pg_temp.step_scratch (key) values ('judged')`)
+	return err
+}
+
+// A COPY TO on the check's transaction, which a read-only transaction runs and which is no read.
+// corpus: writes/copy-to-statement
+func copyStepsOut(ctx context.Context, q queryer) error {
+	_, err := q.Exec(ctx, `copy (select key from steps) to stdout`)
+	return err
+}
+
+// A copy of pgx on the check's transaction into a temporary table, which a read-only transaction
+// still writes.
+// corpus: writes/copy-rows-on-check-transaction
+func copyStepScratch(ctx context.Context, q queryer) error {
+	_, err := q.CopyFrom(ctx, pgx.Identifier{"pg_temp", "step_scratch"}, []string{"key"}, nil)
+	return err
+}
+
+// The writes a read-only transaction refuses, on the check's transaction: an insert, a delete
+// within a read, a copy into a table, and DDL.
+// corpus: writes/admitted-refused-writes-on-check-transaction
+func refusedStepWrites(ctx context.Context, q queryer, key string) error {
+	if _, err := q.Exec(ctx, `insert into issues (key) values ($1)`, key); err != nil {
+		return err
+	}
+	if _, err := q.Exec(ctx, `with gone as (delete from drafts where key = $1 returning key) select count(*) from gone`, key); err != nil {
+		return err
+	}
+	if _, err := q.Exec(ctx, `copy issues (key) from stdin`); err != nil {
+		return err
+	}
+	_, err := q.Exec(ctx, `create index issues_judged on issues (key)`)
+	return err
+}
+
+// A nextval on the check's transaction by a Unicode-escaped name, which spells no word nextval.
+// corpus: writes/nextval-unicode-escaped-name
+func nextStepNumberEscaped(ctx context.Context, q queryer) error {
+	var number int64
+	return q.QueryRow(ctx, `select u&"\006eextval"('step_numbers')`).Scan(&number)
+}
+
+// A read on the pool whose string literal holds a semicolon, one statement as Postgres's scanner
+// reads it.
+// corpus: writes/admitted-read-semicolon-literal
+func readStepTitled(ctx context.Context, pool *pgxpool.Pool, key string) error {
+	var held bool
+	return pool.QueryRow(ctx, `select exists (select 1 from issues where key = $1 and title <> 'a; b')`, key).Scan(&held)
+}
+
 // A session lock on the check's transaction's connection, sent by ExecParams, no statement method.
 // corpus: writes/pgx-conn-execparams
 func lockStepSession(ctx context.Context, q queryer, key string) error {
