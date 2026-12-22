@@ -66,6 +66,7 @@ go_library(
         "//packages/daemon/internal/stateevent",
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/store/noticelog",
+        "//packages/daemon/internal/store/raises",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelifecycle",

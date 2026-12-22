@@ -371,6 +371,7 @@ go_test(
         "merged_into_issue_base_closes_no_task_test.go",
         "merged_new_work_test.go",
         "merger_owed_beside_read_test.go",
+        "message_rows_test.go",
         "move_back_targets_test.go",
         "move_reason_test.go",
         "news_only_architect_test.go",

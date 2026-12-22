@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "raises",
+    srcs = [
+        "identity.go",
+        "raises.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/store/raises",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/platform/pg",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
