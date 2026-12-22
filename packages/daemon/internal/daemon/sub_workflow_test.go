@@ -101,6 +101,10 @@ func TestStagedChildBindingFencesAnOldStartAndReplaysItsOutcome(t *testing.T) {
 				return r.st.Pool().QueryRow(t.Context(), `select id from outbox where issue=$1 and kind='supervise'
 					and payload->>'op'='start' and payload->>'role'='architect' and payload->>'tree'=$1`, child).Scan(&oldStart) == nil
 			})
+			var originalGeneration uint64
+			if err := r.st.Pool().QueryRow(t.Context(), `select generation from issues where key=$1`, child).Scan(&originalGeneration); err != nil {
+				t.Fatal(err)
+			}
 			p := tasksPlan{order: []string{"f"}, issues: map[string]string{"f": child}}
 			doc := r.document("plan.md", r.planText(p))
 			readStatus := func(version int) (int, string, stagedWorkflowAnswer) {
@@ -192,12 +196,13 @@ func TestStagedChildBindingFencesAnOldStartAndReplaysItsOutcome(t *testing.T) {
 				})
 			} else {
 				noRootLaunch(r, child)
-				managed := r.d.state().Issues[child]
-				var startTree string
-				err := r.st.Pool().QueryRow(t.Context(), `select payload->>'tree' from outbox where id=$1`, oldStart).Scan(&startTree)
-				if managed.Tree != parent || startTree != parent || err != nil {
-					t.Fatalf("committed child %s belongs to %s and its original pending start %d names %s (%v); both must name %s before any launch",
-						child, managed.Tree, oldStart, startTree, err, parent)
+				var tree, hierarchyParent string
+				var generation uint64
+				err := r.st.Pool().QueryRow(t.Context(), `select tree, coalesce(parent, ''), generation from issues where key=$1`, child).
+					Scan(&tree, &hierarchyParent, &generation)
+				if err != nil || tree != parent || hierarchyParent != "" || generation != originalGeneration {
+					t.Fatalf("committed child %s belongs to tree %s, parent %q, generation %d (%v); want tree %s, no Dispatch parent and generation %d before any launch",
+						child, tree, hierarchyParent, generation, err, parent, originalGeneration)
 				}
 			}
 			owner.endTurn()
@@ -248,6 +253,9 @@ func TestStagedChildBindingFencesAnOldStartAndReplaysItsOutcome(t *testing.T) {
 			if got := r.issueLaunches(child); len(got) != 1 || r.claims[childOwner].tree != parent {
 				t.Fatalf("child %s has launches %v and architect in tree %s after replay; want one launch and tree %s",
 					child, got, r.claims[childOwner].tree, parent)
+			}
+			if r.workflowCount(`select count(*) from claims where token=$1 and last_start_row=$2`, childOwner, oldStart) != 0 {
+				t.Fatalf("the independent start row %d reached the bound child's architect", oldStart)
 			}
 			noRootLaunch(r, child)
 			r.checkSubOwnerPrompt(childOwner)
