@@ -137,8 +137,8 @@ func TestSearchTaskCommentWireIsOptionalAndAdditive(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestSearchTaskCommentOriginFailureDrawsAsMainAndWarns(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	database := storetest.Open(t)
 	// The window and the headline PostgreSQL wrote for this source on pinned main. ts_headline
 	// writes the comment as a space, so the scanner sets the headline back into the window and

@@ -114,13 +114,10 @@
 #      which bazel/ci_tools.bzl's ci_tools_archive, their one reader, holds them to when it
 #      fetches them, not this gate.
 #      The Quint rows pin the evaluator and Apalache releases that Quint looks for.
-#      Every other row is its own pin, but for the -aarch64 rows below.
-#      A row whose name ends in `-aarch64` is the arm64 build of the row named without that
-#      suffix, and carries that row's `version`, so it answers to that row's pin: the jobs on
-#      ubuntu-24.04-arm install the one and the jobs on ubuntu-24.04 the other, and they are one
-#      release of one tool. Such a row with no row of its base name is refused too, since it then
-#      answers to no pin at all. The bun rows are left to the .bun-version clause above, which
-#      holds all three of them, aarch64 one included, to one pin.
+#      Every other base row is its own pin. The `-aarch64`, `-darwin-amd64`, and
+#      `-darwin-arm64` rows carry their base row's version. A platform variant with no
+#      base row is refused because it answers to no pin. Bun names its variants as its
+#      release assets do, and the .bun-version clause above holds them to one pin.
 #      Each refusal names both values and both files, and the uv, pulumi-docker and helm ones
 #      name which of the two to move.
 #
@@ -356,8 +353,8 @@ MEMBER_FIELDS = ("primary_member", "mirror_member", "npm_member", "second_member
 # A version as this gate reads one inside a member: a dotted run of digits, 1.2, 0.13.5 or
 # 2026.8.12. What that shape can and cannot see is stated with rule 1 in the header.
 VERSION_TOKEN = re.compile(r"\d+(?:\.\d+)+")
-# The suffix of a row that is the arm64 build of the row named without it (rule 2).
-ARM64_SUFFIX = "-aarch64"
+# Each platform variant carries the version of the row named without its suffix (rule 2).
+PLATFORM_SUFFIXES = ("-aarch64", "-darwin-amd64", "-darwin-arm64")
 
 
 def one_of(words: tuple[str, ...]) -> str:
@@ -897,8 +894,8 @@ if pulumitest_text is not None:
             f"and the pulumi-docker row of {CI_TOOLS} carries what it pins"
         )
 
-# The rows by name, which the -aarch64 clause below reads the base row of. A name two rows share
-# is refused by rule 1, and the first of them is the one kept here.
+# The rows by name, for the platform variant check below. Rule 1 refuses duplicate
+# names; only the first row of each name is kept here.
 rows_by_name: dict[str, dict] = {}
 for row in readable:
     rows_by_name.setdefault(str(row["name"]).strip(), row)
@@ -1126,22 +1123,21 @@ for row in readable:
                 f"release binary, so one of the two admits bytes the other refuses: move this "
                 f"row's digest to the ARG's value, or the ARG to the row's."
             )
-    if name.endswith(ARM64_SUFFIX) and not name.startswith("bun-"):
-        base_name = name[: -len(ARM64_SUFFIX)]
+    platform_suffix = next((suffix for suffix in PLATFORM_SUFFIXES if name.endswith(suffix)), "")
+    if platform_suffix and not name.startswith("bun-"):
+        base_name = name[: -len(platform_suffix)]
         base = rows_by_name.get(base_name)
         if base is None:
             problems.append(
-                f"{CI_TOOLS}:{key_line(row, 'name')}: the {name} row is the arm64 build of a "
-                f"{base_name} row this file does not hold. An -aarch64 row carries the version of "
-                f"the row of its base name, which is what holds it to a pin, so this one answers to "
-                f"none: add the {base_name} row beside it, or name this row after the tool it is."
+                f"{CI_TOOLS}:{key_line(row, 'name')}: the {name} row is a platform variant of the "
+                f"{base_name} row, which this file does not hold. Add the base row or correct "
+                f"the variant's name."
             )
         elif version != str(base["version"]).strip():
             problems.append(
                 f"{CI_TOOLS}:{key_line(row, 'version')}: the {name} row's version is {version} and "
-                f"the {base_name} row's is {str(base['version']).strip()}. The jobs on "
-                f"ubuntu-24.04-arm install this row and the jobs on ubuntu-24.04 that one, and "
-                f"they are one release of one tool: move the two rows together."
+                f"the {base_name} row's is {str(base['version']).strip()}. They are builds of "
+                f"the same release: move the two rows together."
             )
 
 # ---------------------------------------------------------------- rule 3: the addresses

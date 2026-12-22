@@ -19,7 +19,7 @@ link-pages-2.txt: The same `gh api -i` command with `&page=2`.
 check-suites-recorded.json: `gh api 'repos/cybermonklabs/legion/commits/91933da61a4a1d0c4633ec1a75b61a0bd5dbab54/check-suites?per_page=100'`, its free text neutral as above.
 statuses-recorded.json: `gh api 'repos/cybermonklabs/legion/commits/91933da61a4a1d0c4633ec1a75b61a0bd5dbab54/status'`, its free text neutral as above; no statuses were posted to this commit.
 statuses-example.json: Scrubbed `combined-commit-status` from the same GitHub OpenAPI description; it contains two statuses.
-github-names.json: Repository spellings and verdicts written from refs.ParseGitHubRepo and GitHub's documented name limits; not a captured answer.
+github-names.json: Repository spellings and verdicts written from refs.ParseGitHubRepo and GitHub's documented name limits; not a captured answer. An accepted spelling is written as the rule stores it, in lower case and with no `.git`, because refs' test compares the owner and name the rule answers with it. `my-org/repo.name_x-1`, `012345678901234567890123456789012345678/x` and the 100-digit name under `acme` are each the only accepted name of their kind here or in refs' repository name table (an `_` in a repository's own name, an owner that starts with a digit and a repository's own name that starts with a digit), so a name rule that drops that kind fails on them.
 
 These constructed responses use headers from `gh api -i /rate_limit`. None is a capture of a live rate limit.
 rate-limit-primary-403.txt: GitHub's documented exhausted-budget response with status 403 and a reset.
