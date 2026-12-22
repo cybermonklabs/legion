@@ -51,8 +51,8 @@ func TestTheLanesAreTwoPoolsAtTheSizesTheBudgetGivesThem(t *testing.T) {
 }
 
 // From the moment Close begins, a slot of either lane is refused, also while the close of the
-// targeted lane's pool waits for a slot that holds one of its connections: the bulk lane's pool,
-// which Close has not reached yet, opens no connection for it.
+// targeted lane's pool waits for a slot that holds one of its connections: the bulk lane takes no
+// new slot that the close would then wait for.
 func TestASlotAskedForWhileTheLanesCloseIsRefused(t *testing.T) {
 	t.Parallel()
 	lanes := NewGraphQLLanes(storetest.Open(t).Pool, store.Budget{})
@@ -66,19 +66,27 @@ func TestASlotAskedForWhileTheLanesCloseIsRefused(t *testing.T) {
 		lanes.Close()
 		close(closed)
 	}()
-	testwait.Eventually(t, "the lanes' close to begin", func() bool {
-		lanes.mu.Lock()
-		defer lanes.mu.Unlock()
-		return lanes.closed
+	// A slot asked for as the close begins can open its lane's pool just before and meet the pool's
+	// close at its acquire, which refuses it with an error of the pool's own; the next slot is
+	// refused at the open (store.ErrPoolClosed).
+	var last error
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the last bulk slot asked for answered %v", last)
+		}
 	})
-	if bulk, err := lanes.TakeGraphQLSlot(ctx, 8, true); !errors.Is(err, store.ErrPoolClosed) {
-		if bulk != nil {
+	testwait.Eventually(t, "a bulk slot refused with store.ErrPoolClosed while the targeted lane's close waits", func() bool {
+		bulk, err := lanes.TakeGraphQLSlot(ctx, 8, true)
+		if err == nil {
 			bulk()
 		}
-		t.Errorf("a bulk slot asked for while the targeted lane's close waits: %v, want store.ErrPoolClosed", err)
-	}
-	if stat := lanes.pools[graphQLBulkLane].Stat(); stat != nil {
-		t.Errorf("the bulk lane's pool opened %d connections after the close began, want it never opened", stat.TotalConns())
+		last = err
+		return errors.Is(err, store.ErrPoolClosed)
+	})
+	select {
+	case <-closed:
+		t.Fatal("the lanes' close returned while the targeted slot still held its connection")
+	default:
 	}
 	release()
 	testwait.Receive(t, "the lanes' close once the targeted slot is released", closed)

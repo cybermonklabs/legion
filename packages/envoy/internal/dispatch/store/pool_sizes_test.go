@@ -16,10 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The pools a serving process's budget scales, as the server declares them (cmd/dispatch's
-// budgetedPools), and the connections it opens outside them whatever its budget: the health
-// probe's and the registry's pools, the HNSW freeze's direct connection, the five production
-// listeners and the test hooks' listener.
+// A subset of the pools a serving process's budget scales (cmd/dispatch's budgetedPools), in its
+// order: all but the two GitHub GraphQL lanes, which package ratelimit declares. And the
+// connections a process opens outside them whatever its budget: the health probe's and the
+// registry's pools, the HNSW freeze's direct connection, the five production listeners and the test
+// hooks' listener.
 var (
 	testBudgetedPools = []Purpose{
 		SharedPurpose, testRoomsPurpose, testRoomAppendsPurpose, testLeasePurpose, testOutboxPurpose,

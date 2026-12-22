@@ -97,7 +97,9 @@ var healthPurpose = store.Purpose{Name: "health probe", Size: healthPoolSize, Ap
 
 // budgetedPools are the pools of a serving process that a test process's connection budget scales
 // (store.NewBudget), at production's sizes: the shared pool and every purpose pool but the health
-// probe's and the listener pool, whose connections no budget scales (budgetFixed).
+// probe's and the listener pool, whose connections no budget scales (budgetFixed). Their order
+// breaks NewBudget's ties for a connection the rounding leaves: of two pools that give up as much,
+// the one listed first takes it, the bulk GraphQL lane before the targeted one.
 var budgetedPools = []store.Purpose{
 	store.SharedPurpose, docs.RoomsPurpose, docs.RoomAppendsPurpose, leasePurpose, outbox.PoolPurpose,
 	docs.CompactionPurpose, texttreefill.PoolPurpose, events.HorizonPurpose,

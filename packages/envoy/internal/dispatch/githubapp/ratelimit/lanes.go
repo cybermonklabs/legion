@@ -44,13 +44,11 @@ var graphQLLaneNames = [...]string{"targeted", "bulk"}
 type GraphQLLanes struct {
 	// pools are the lanes' pools, by lane, each opened at its first slot.
 	pools [2]*store.PurposePool
-	// mu guards the local gates, the holders, the wait counter and closed, and is held over each
-	// open of a lane's pool, so no pool opens once Close has begun.
+	// mu guards the local gates, the holders and the wait counter.
 	mu      sync.Mutex
 	slots   map[graphQLSlotKey]chan struct{}
 	holders [2][GraphQLLanePoolSize]int64
 	waits   *metrics.Counter
-	closed  bool
 }
 
 // NewGraphQLLanes declares the two lanes' pools beside base, at the sizes budget gives them
@@ -62,16 +60,11 @@ func NewGraphQLLanes(base *store.Pool, budget store.Budget) *GraphQLLanes {
 	}}
 }
 
-// Close closes both lanes' pools, each once every connection of it in use has come back; a slot
-// asked for from the moment it begins is refused (store.ErrPoolClosed), in either lane, while the
-// close of the other lane's pool still waits.
+// Close closes both lanes' pools together (store.ClosePurposePools): a slot of either lane asked
+// for from the moment it begins is refused (store.ErrPoolClosed), and it returns once every
+// connection of each in use has come back.
 func (l *GraphQLLanes) Close() {
-	l.mu.Lock()
-	l.closed = true
-	l.mu.Unlock()
-	for _, pool := range l.pools {
-		pool.Close()
-	}
+	store.ClosePurposePools(l.pools[:]...)
 }
 
 // RegisterMetrics exposes observations of a full lane at connection acquisition.
@@ -155,13 +148,7 @@ func (l *GraphQLLanes) TakeGraphQLSlot(ctx context.Context, installation int64, 
 	if bulk {
 		lane = graphQLBulkLane
 	}
-	l.mu.Lock()
-	if l.closed {
-		l.mu.Unlock()
-		return nil, store.ErrPoolClosed
-	}
 	pool, err := l.pools[lane].Open()
-	l.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}

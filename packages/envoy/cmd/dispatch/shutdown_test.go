@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -1597,6 +1598,59 @@ func TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering(t *
 	default:
 	}
 	requireSaysTheDatabaseStoppedAnswering(t, logged.String(), "closePool did not say it gave up")
+}
+
+// closePool closes every owner's pools at once: while a feature pool's close waits for a
+// connection still held, a GitHub GraphQL slot asked for is refused, and closePool returns only
+// once that connection is back.
+func TestClosingThePoolRefusesEveryOwnersWorkWhileOneCloseWaits(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	feature := store.NewPurposePool(database.Pool, store.Purpose{Name: "held feature", Size: 1})
+	t.Cleanup(feature.Close)
+	opened, err := feature.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := opened.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(held.Release)
+	t.Cleanup(release)
+	lanes := ratelimit.NewGraphQLLanes(database.Pool, store.Budget{})
+	t.Cleanup(lanes.Close)
+	pools := processPools{shared: database.Pool, features: []*store.PurposePool{feature}, githubLanes: lanes, health: healthPoolOf(t, database)}
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		closePool(pools, shutdownProbes(0))
+	}()
+	// A slot asked for as the close begins can open its lane's pool just before and meet the pool's
+	// close at its acquire, which refuses it with an error of the pool's own; the next slot is
+	// refused at the open (store.ErrPoolClosed).
+	var last error
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the last GraphQL slot asked for answered %v", last)
+		}
+	})
+	testwait.Eventually(t, "a GraphQL slot refused with store.ErrPoolClosed while the feature pool's close waits", func() bool {
+		slot, err := lanes.TakeGraphQLSlot(ctx, 7, true)
+		if err == nil {
+			slot()
+		}
+		last = err
+		return errors.Is(err, store.ErrPoolClosed)
+	})
+	select {
+	case <-returned:
+		t.Fatal("closePool returned while the feature pool's connection was still held")
+	default:
+	}
+	release()
+	testwait.Receive(t, "closePool's return once the feature pool's connection is back", returned)
 }
 
 // databaseRelay forwards Dispatch's database connections to the test's Postgres until frozen, and

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -128,11 +129,10 @@ func shutdownProbes(probe time.Duration) silenceBounds {
 }
 
 // processPools are the database pools a server process opens, which its shutdown waits on and
-// closes in order (closePool): the document service's own (docs.Service.ClosePools), the purpose
-// pools main declares beside the shared pool for the process's features (the listener, outbox and
-// event horizon pools), the GitHub GraphQL lanes' (githubLanes, ratelimit.GraphQLLanes.Close) and
-// the lease pool's callers (leases, store.LeaseCallers.Close), then the shared pool, then the
-// health probe's, last, so the probe answers while the others close.
+// closes (closePool): the document service's own (docs.Service.ClosePools), the purpose pools main
+// declares beside the shared pool for the process's features (features), the GitHub GraphQL
+// lanes' (githubLanes, ratelimit.GraphQLLanes.Close), the lease pool's callers (leases,
+// store.LeaseCallers.Close), the shared pool and the health probe's.
 type processPools struct {
 	shared      *store.Pool
 	documents   *docs.Service
@@ -334,34 +334,35 @@ func waitUntilIdle(drained <-chan struct{}, pools processPools, bounds silenceBo
 
 // closePool closes the process's pools and returns once they have closed, or once the database
 // has stopped answering. It closes the document service's pools, the feature pools, the GitHub
-// GraphQL lanes' and the lease pool first, then the shared pool, and the health probe's last, once
-// every other pool has closed, so the probe answers while they close. waitUntilIdle saw no
-// connection in use, but work shutdown does not stop can take one after that - ygo's persistence
-// worker compacting a room as it exits, which takes its connection with no deadline - and a close
-// waits for every connection in use to come back. So the close waits by waitUntilIdle's rule: for
-// as long as the database answers, and no longer once silentProbes probes in a row have failed
-// with no connection taken back meanwhile, when Dispatch exits with the close still waiting.
-// bounds times those probes and the pause before each, on bounds.clock, as it does
-// waitUntilIdle's. At the serving exit deadline the lease pool's close detaches sessions held by
-// cancelled lease callbacks (store.LeaseCallers.Close), but every close still joins ordinary
-// connections.
+// GraphQL lanes' and the lease pool at once, each owner's refusing new work from the moment its
+// close begins, so none takes work while another waits for a held connection; then the shared
+// pool, and the health probe's last, once every other pool has closed, so the probe answers while
+// they close. waitUntilIdle saw no connection in use, but work shutdown does not stop can take one
+// after that - ygo's persistence worker compacting a room as it exits, which takes its connection
+// with no deadline - and a close waits for every connection in use to come back. So the close
+// waits by waitUntilIdle's rule: for as long as the database answers, and no longer once
+// silentProbes probes in a row have failed with no connection taken back meanwhile, when Dispatch
+// exits with the close still waiting. bounds times those probes and the pause before each, on
+// bounds.clock, as it does waitUntilIdle's. At the serving exit deadline the lease pool's close
+// detaches sessions held by cancelled lease callbacks (store.LeaseCallers.Close), but every close
+// still joins ordinary connections.
 func closePool(pools processPools, bounds silenceBounds) {
 	closed := make(chan struct{})
 	// Per-process shutdown worker.
 	go func() {
 		defer close(closed)
+		var owners sync.WaitGroup
 		if pools.documents != nil {
-			pools.documents.ClosePools()
+			owners.Go(pools.documents.ClosePools)
 		}
-		for _, pool := range pools.features {
-			pool.Close()
-		}
+		owners.Go(func() { store.ClosePurposePools(pools.features...) })
 		if pools.githubLanes != nil {
-			pools.githubLanes.Close()
+			owners.Go(pools.githubLanes.Close)
 		}
 		if pools.leases != nil {
-			pools.leases.Close()
+			owners.Go(pools.leases.Close)
 		}
+		owners.Wait()
 		pools.shared.Close()
 	}()
 	silent := silence{bounds: bounds}

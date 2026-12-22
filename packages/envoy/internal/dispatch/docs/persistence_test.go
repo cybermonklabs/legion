@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // docsTestParallelism is how many of this package's tests run at once when the command line names
@@ -576,6 +577,55 @@ func TestLoadAfterClosingThePoolErrors(t *testing.T) {
 	if _, err := versioned.Load(context.Background(), artifactID); !errors.Is(err, store.ErrPoolClosed) {
 		t.Fatalf("load after closing a used store: %v, want store.ErrPoolClosed", err)
 	}
+}
+
+// A store's close refuses a load and an append from the moment it begins, also while the close of
+// its compaction pool waits for a compaction's held connection: the rooms pool and the
+// room-appends pool, the one an append asks first (appendRoomTx), take no new work that the close
+// would then wait for.
+func TestAStoresCloseRefusesALoadAndAnAppendWhileACompactionHoldsIt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before")
+	versioned := testVersioned(t, database)
+	compaction, err := versioned.pools.compaction.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := compaction.Acquire(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(held.Release)
+	testcleanup.Add(t, release)
+	closed := make(chan struct{})
+	go func() {
+		versioned.Close()
+		close(closed)
+	}()
+	// A load asked for as the close begins can open the rooms pool just before and meet its close at
+	// the acquire, which refuses it with an error of the pool's own; the next load is refused at the
+	// open (store.ErrPoolClosed).
+	var last error
+	testcleanup.Add(t, func() {
+		if t.Failed() {
+			t.Logf("the last load asked for answered %v", last)
+		}
+	})
+	testwait.Eventually(t, "a load refused with store.ErrPoolClosed while the compaction pool's close waits", func() bool {
+		_, last = versioned.Load(context.Background(), artifactID)
+		return errors.Is(last, store.ErrPoolClosed)
+	})
+	if _, err := versioned.pools.roomAppends.Open(); !errors.Is(err, store.ErrPoolClosed) {
+		t.Errorf("an append's pool asked for while the compaction pool's close waits: %v, want store.ErrPoolClosed", err)
+	}
+	select {
+	case <-closed:
+		t.Fatal("the store's close returned while a compaction still held its connection")
+	default:
+	}
+	release()
+	testwait.Receive(t, "the store's close once the compaction's connection is released", closed)
 }
 
 // testVersioned is NewPgVersioned(database) for a test: the store's document pools close once t

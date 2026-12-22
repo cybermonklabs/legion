@@ -339,6 +339,20 @@ func TestTheSeededStoreHoldsTheSeed(t *testing.T) {
 		}
 	}
 
+	// Two events of one owner at one time are numbered in the order the seed queued them, as a
+	// server that wrote them one by one numbered them: DEMO-16's file export-timeout-log, queued
+	// with the issue and document events, and its comment c03, both at 2026-11-15T09:00:00Z.
+	tied, err := database.Pool.Query(ctx, `
+		select type from events where issue_key = 'DEMO-16' and created_at = '2026-11-15T09:00:00Z' order by seq
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	order, err := pgx.CollectRows(tied, pgx.RowTo[string])
+	if want := []string{"artifact.created", "comment.created"}; err != nil || !slices.Equal(order, want) {
+		t.Errorf("DEMO-16's events at 2026-11-15T09:00:00Z read %v by seq (%v), want %v", order, err, want)
+	}
+
 	// A reopen follows the latest version of each document of its issue (the reopen route's
 	// docs.Service.FollowClosedIssueVersions), so each closed issue reopens, its empty spec too.
 	for _, issue := range seed.Issues {
@@ -502,8 +516,8 @@ func TestTheSeededHistoriesHoldTheirEventsNumbers(t *testing.T) {
 
 // An owner's events are numbered by the time Postgres stores for each, the microsecond pgx writes,
 // which cuts the nanoseconds below it off: two events stored at different microseconds are
-// numbered by their time whichever was queued first, and two stored at one microsecond latest
-// queued first.
+// numbered by their time whichever was queued first, and two stored at one microsecond in the
+// order they were queued, earliest first.
 func TestTheSeedNumbersEventsByTheMicrosecondPostgresStores(t *testing.T) {
 	t.Parallel()
 	second := time.Date(2026, 11, 16, 11, 2, 0, 0, time.UTC)
@@ -514,9 +528,10 @@ func TestTheSeedNumbersEventsByTheMicrosecondPostgresStores(t *testing.T) {
 		past []time.Duration
 		want []int
 	}{
-		{"0.6 and 1.1 µs, stored at 0 and 1 µs", []time.Duration{600, 1100}, []int{1, 2}},
-		{"1.4 and 1.6 µs, both stored at 1 µs", []time.Duration{1400, 1600}, []int{2, 1}},
-		{"two seconds, queued later first", []time.Duration{2 * time.Second, time.Second}, []int{2, 1}},
+		{"1.1 and 0.6 µs, stored at 1 and 0 µs", []time.Duration{1100, 600}, []int{2, 1}},
+		{"1.6 and 1.4 µs, both stored at 1 µs", []time.Duration{1600, 1400}, []int{1, 2}},
+		{"one second, twice", []time.Duration{time.Second, time.Second}, []int{1, 2}},
+		{"two seconds, then one", []time.Duration{2 * time.Second, time.Second}, []int{2, 1}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			events := make([]seedEvent, len(row.past))

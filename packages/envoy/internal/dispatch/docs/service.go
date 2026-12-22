@@ -1200,7 +1200,7 @@ var shutdownServiceHook func(*Service)
 // endpoint.
 func New(deps Deps) *Service {
 	if deps.Store != nil && deps.Dedicated == nil {
-		panic("docs.New: Deps.Dedicated is required with a Store: it dials the room sync's NOTIFY sender from the process's listener pool (cmd/dispatch passes a dial of store.Dedicated on its own, a test storetest.Dedicated)")
+		panic("docs.New: Deps.Dedicated is required with a Store: it dials the room sync's NOTIFY sender from the process's listener pool (cmd/dispatch passes a dial of store.Dedicated on its own, going/eval's seed one on its seed's listener pool, a test storetest.Dedicated)")
 	}
 	settle := deps.Settle
 	if settle <= 0 {
@@ -1571,15 +1571,14 @@ func (s *Service) RoomPoolStats() (rooms, roomAppends *pgxpool.Stat) {
 }
 
 // ClosePools closes the purpose pools New declared itself (Service.owned) - the document pools of
-// the store it built, and the event horizon pool where Deps gave none - each once
-// every connection of it in use has come back. A pool the caller handed it is the caller's to
-// close. Shutdown calls it once its drain is done; a caller that drains with Drain, so that the
-// requests it still serves keep reading documents, calls it once nothing it serves can use them,
-// before the shared pool closes (cmd/dispatch's closePool). Closing twice does nothing more.
+// the store it built, and the event horizon pool where Deps gave none - together
+// (store.ClosePurposePools): none takes new work once the close begins, and it returns once every
+// connection of each in use has come back. A pool the caller handed it is the caller's to close.
+// Shutdown calls it once its drain is done; a caller that drains with Drain, so that the requests
+// it still serves keep reading documents, calls it once nothing it serves can use them, before the
+// shared pool closes (cmd/dispatch's closePool). Closing twice does nothing more.
 func (s *Service) ClosePools() {
-	for _, pool := range s.owned {
-		pool.Close()
-	}
+	store.ClosePurposePools(s.owned...)
 }
 
 // poolFigures is stat as PoolFigures; nil, a pool not opened yet, is all zeros.

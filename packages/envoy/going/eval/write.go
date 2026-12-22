@@ -881,16 +881,16 @@ func (w *seedWriter) writeEvents(ctx context.Context) error {
 // eventSeqs numbers each owner's events in the order they happened, as a server that wrote them
 // one by one would have numbered them: the writers go kind by kind (issues, asks, comments,
 // messages), so a comment can be queued before an earlier message. Events of one owner stored at
-// the same time are numbered latest queued first. The times are compared as Postgres stores them:
-// pgx writes a time with its nanoseconds below the microsecond cut off
-// (store/microsecond_ceiling.go).
+// the same time are numbered in the order they were queued, earliest first, as the writers queued
+// them one by one. The times are compared as Postgres stores them: pgx writes a time with its
+// nanoseconds below the microsecond cut off (store/microsecond_ceiling.go).
 func eventSeqs(events []seedEvent) []int {
 	order := make([]int, len(events))
 	for i := range order {
 		order[i] = i
 	}
 	slices.SortFunc(order, func(a, b int) int {
-		return cmp.Or(events[a].at.Truncate(time.Microsecond).Compare(events[b].at.Truncate(time.Microsecond)), cmp.Compare(b, a))
+		return cmp.Or(events[a].at.Truncate(time.Microsecond).Compare(events[b].at.Truncate(time.Microsecond)), cmp.Compare(a, b))
 	})
 	seqs := make([]int, len(events))
 	last := map[string]int{}

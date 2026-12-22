@@ -367,19 +367,37 @@ func (p *PurposePool) Stat() *pgxpool.Stat {
 
 // Close closes the pool and returns once every connection in use has come back; Open refuses from
 // the moment it begins (ErrPoolClosed). A pool never opened has nothing to close, and a second
-// Close does nothing.
+// Close does nothing. An owner of several pools closes them together (ClosePurposePools).
 func (p *PurposePool) Close() {
+	ClosePurposePools(p)
+}
+
+// ClosePurposePools closes pools and returns once every connection of each in use has come back.
+// Each refuses from the moment the close begins, before the close waits on any of them: Open
+// answers ErrPoolClosed, and the opened pools' closes run at once, each refusing an Acquire as it
+// begins (pgxpool.Pool.Close), also one on a pool its caller opened earlier. So while one pool's
+// close waits for a held connection the others take no new work: a shutdown that closes an
+// owner's pools starts nothing it would then wait for.
+func ClosePurposePools(pools ...*PurposePool) {
+	var closing sync.WaitGroup
+	for _, p := range pools {
+		if pool := p.refuse(); pool != nil {
+			closing.Go(pool.Close)
+		}
+	}
+	closing.Wait()
+}
+
+// refuse marks p closed, so that Open refuses from now on, and answers the pool its close waits
+// on: nil where it never opened or an earlier close took it.
+func (p *PurposePool) refuse() *pgxpool.Pool {
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.closed {
-		p.mu.Unlock()
-		return
+		return nil
 	}
 	p.closed = true
-	pool := p.pool
-	p.mu.Unlock()
-	if pool != nil {
-		pool.Close()
-	}
+	return p.pool
 }
 
 // SharedPurpose is the shared pool in the terms a test process's connection budget scales pools

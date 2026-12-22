@@ -69,11 +69,11 @@ func newDocumentPools(database *store.Store, budget store.Budget) documentPools 
 	}
 }
 
-// close closes the three pools, each once every connection of it in use has come back.
+// close closes the three pools together (store.ClosePurposePools): none takes a load, an append or
+// a compaction once the close begins, and it returns once every connection of each in use has come
+// back.
 func (d documentPools) close() {
-	d.compaction.Close()
-	d.roomAppends.Close()
-	d.rooms.Close()
+	store.ClosePurposePools(d.compaction, d.roomAppends, d.rooms)
 }
 
 // PgVersioned persists a room's Yjs V1 updates in Dispatch's Postgres store.
