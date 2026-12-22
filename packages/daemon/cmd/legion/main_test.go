@@ -1307,24 +1307,48 @@ func TestConfigCheckRefusesAPathWithoutTheLauncherDirectoryFirst(t *testing.T) {
 
 // `legion start` logs each of the configuration's warnings once as it boots, before any other
 // work it does with the file: the start below is refused for a team another legion holds, which
-// is read after the lines are logged, so both are in its log.
+// is read after the lines are logged, so both are in its log. A file that still sets
+// role_prompt_files, naming a file that is not there, logs one more warning, which names the key
+// and the two places a role's prompt comes from; the same file without the key logs none.
 func TestStartLogsEachConfigurationWarningOnceAsItBoots(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState); it runs `legion start` in this process, which replaces the process's default logger.
 	legions := legionState(t)
-	config := projectsConfig(t, twoProjectsWithDeploys)
 	claim(t, legions, registry.Entry{
 		Team: "DEMO", ConfigPath: "/srv/legion.yaml", PID: runningLegion(t), Port: 13370,
 		Bind: "127.0.0.1", StartedAt: time.Now().UTC(),
 	})
 
-	var errb bytes.Buffer
-	if code := start(context.Background(), config, &errb); code != 1 {
-		t.Fatalf("exit code = %d, want 1 (the team is held); stderr %q", code, errb.String())
-	}
-	for _, key := range []string{"DEMO", "OTHER"} {
-		line := strings.TrimSuffix(deploysIgnoredLine(key), "\n")
-		if count := strings.Count(errb.String(), line); count != 1 {
-			t.Errorf("the boot log carries %s's warning %d times, want once: %s", key, count, errb.String())
+	for _, retired := range []string{"", "role_prompt_files: {planner: ./planner.md}\n"} {
+		var errb bytes.Buffer
+		if code := start(context.Background(), projectsConfig(t, twoProjectsWithDeploys+retired), &errb); code != 1 {
+			t.Fatalf("exit code = %d, want 1 (the team is held); stderr %q", code, errb.String())
+		}
+		for _, key := range []string{"DEMO", "OTHER"} {
+			line := strings.TrimSuffix(deploysIgnoredLine(key), "\n")
+			if count := strings.Count(errb.String(), line); count != 1 {
+				t.Errorf("the boot log carries %s's warning %d times, want once: %s", key, count, errb.String())
+			}
+		}
+		var notices []string
+		for line := range strings.Lines(errb.String()) {
+			var record struct{ Level, Msg string }
+			if json.Unmarshal([]byte(line), &record) == nil && record.Level == "WARN" && strings.Contains(record.Msg, "role_prompt_files") {
+				notices = append(notices, record.Msg)
+			}
+		}
+		if retired == "" {
+			if len(notices) != 0 {
+				t.Errorf("the boot of a file without role_prompt_files warned %q, want no warning naming it", notices)
+			}
+			continue
+		}
+		if len(notices) != 1 {
+			t.Fatalf("the boot log carries %d warnings naming role_prompt_files, want one: %s", len(notices), errb.String())
+		}
+		for _, named := range []string{".legion/roles/<role>.md", "plan_role"} {
+			if !strings.Contains(notices[0], named) {
+				t.Errorf("the boot's warning %q does not name %q", notices[0], named)
+			}
 		}
 	}
 }
@@ -1589,19 +1613,21 @@ func TestConfigCheckNamesTheBrokenKey(t *testing.T) {
 	}
 }
 
-// max_fix_attempts and controller_only_exchange are the other kind: settings that no longer exist
-// and that the daemon accepts all the same, since nothing reads them and a refusal here would stop
-// a deployment over a word in a file. `legion config check` exits 0 and prints one warning line,
-// naming the key, after Config OK and before the project's production-check line and the
-// capability gaps; the warning's words are the loader's own (config's warnedKeys). The refused
-// keys of TestConfigCheckNamesTheBrokenKey (worker_cap, resync_interval_seconds) are the control
-// that the two kinds stay apart.
+// max_fix_attempts, controller_only_exchange and role_prompt_files are the other kind: settings
+// that no longer exist and that the daemon accepts all the same, since nothing reads them and a
+// refusal here would stop a deployment over a word in a file. `legion config check` exits 0 and
+// prints one warning line, naming the key, after Config OK and before the project's
+// production-check line and the capability gaps; the warning's words are the loader's own
+// (config's warnedKeys). role_prompt_files names a file that is not there, which nothing reads.
+// The refused keys of TestConfigCheckNamesTheBrokenKey (worker_cap, resync_interval_seconds) are
+// the control that the two kinds stay apart.
 func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState).
 	legionState(t)
 	for _, key := range []struct{ name, line string }{
 		{"max_fix_attempts", "max_fix_attempts: 3\n"},
 		{"controller_only_exchange", "controller_only_exchange: true\n"},
+		{"role_prompt_files", "role_prompt_files: {planner: ./planner.md}\n"},
 	} {
 		config, marker := workflowConfig(t, 13370, key.line)
 
@@ -2430,34 +2456,6 @@ func TestStopRunsNoPrivateKeyCommand(t *testing.T) {
 	code := run(context.Background(), []string{"legion", "stop", "--config", config}, &out, &errb)
 	if code != 1 || !strings.Contains(errb.String(), "no legion is registered for DEMO") {
 		t.Fatalf("legion stop = %d, stderr %q, want 1 naming the unregistered team", code, errb.String())
-	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatalf("the private_key_command ran (marker stat: %v)", err)
-	}
-}
-
-func TestStartRefusesDeploymentRolePromptOverrides(t *testing.T) {
-	// Not parallel: workflowConfig sets environment variables of the whole process.
-	binary := buildLegion(t)
-	path, marker := workflowConfig(t, 13370, "")
-	if output, err := exec.CommandContext(t.Context(), binary, "config", "check", "--config", path).CombinedOutput(); err != nil {
-		t.Fatalf("config check without the retired setting: %v, output %q", err, output)
-	}
-	appendTo(t, path, "role_prompt_files: {planner: planner.md}\n")
-	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "planner.md"), []byte("Plan the next step.\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, args := range [][]string{{"start"}, {"config", "check"}, {"probe-boot"}} {
-		cmd := exec.CommandContext(t.Context(), binary, append(args, "--config", path)...)
-		output, err := cmd.CombinedOutput()
-		if err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 {
-			t.Errorf("%v: %v, output %q; want exit 1", args, err, output)
-		}
-		for _, named := range []string{"role_prompt_files", ".legion/roles/<role>.md", "plan_role"} {
-			if !bytes.Contains(output, []byte(named)) {
-				t.Errorf("%v: output %q does not name %q", args, output, named)
-			}
-		}
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("the private_key_command ran (marker stat: %v)", err)

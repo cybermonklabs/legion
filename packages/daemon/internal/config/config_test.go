@@ -2579,29 +2579,6 @@ func TestLoadRefusesTheRolesSettingNamingWhatReplacesIt(t *testing.T) {
 	}
 }
 
-func TestLoadRefusesTheRolePromptFilesSettingNamingWhatReplacesIt(t *testing.T) {
-	t.Parallel()
-	for _, value := range []string{"{planner: planner.md}", "{}", "null", "planner.md"} {
-		path := writeConfigFile(t, minimalFile+"role_prompt_files: "+value+"\n")
-		if err := os.WriteFile(filepath.Join(filepath.Dir(path), "planner.md"), []byte("Plan the work.\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		_, err := Load(path, noEnv)
-		if err == nil {
-			t.Errorf("Load with role_prompt_files: %s succeeded, want a refusal", value)
-			continue
-		}
-		for _, named := range []string{"role_prompt_files", "plan_role", ".legion/roles/<role>.md"} {
-			if !strings.Contains(err.Error(), named) {
-				t.Errorf("Load with role_prompt_files: %s refused with %q, which does not name %q", value, err, named)
-			}
-		}
-	}
-	if _, err := Load(writeConfigFile(t, minimalFile), noEnv); err != nil {
-		t.Errorf("Load without role_prompt_files: %v, want the file to load", err)
-	}
-}
-
 // A hook may not name the architect among its roles, beside a role it may name. The refusal is a
 // hookRoleRefusal: the key that names the role, the first hook's `roles`, and the role it names,
 // the architect, read as values rather than as the words of its sentence.
