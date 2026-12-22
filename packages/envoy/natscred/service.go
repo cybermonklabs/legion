@@ -14,16 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// ServiceUser is the CONNECT user a service presents beside its platform identity token as the
-// password, which is how the auth service tells a service's credential from a session's. It asks
-// for the service's account's entry of BROKER_NATS_SERVICES of any kind but stepdown, and never
-// for a stepdown entry (StepDownUser).
+// ServiceUser selects an account's default BROKER_NATS_SERVICES entry when the client presents
+// its platform identity token as the CONNECT password.
 const ServiceUser = "service"
 
-// StepDownUser is the CONNECT user a client presents beside its platform identity token to ask for
-// its account's stepdown entry of BROKER_NATS_SERVICES, whose grant is natsgrant.StepDown
-// (StepDown). One account may hold a stepdown entry and an entry of another kind, and the user
-// names which: StepDownUser the stepdown entry, ServiceUser the other.
+// StepDownUser selects an account's stepdown entry and its natsgrant.StepDown grant, separately
+// from the default entry.
 const StepDownUser = "stepdown"
 
 // ClickHouseUser is the CONNECT user ClickHouse's NATS reader, Redpanda Connect, presents beside

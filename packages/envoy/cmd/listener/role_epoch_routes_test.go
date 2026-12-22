@@ -431,12 +431,12 @@ func epochRouteEffects() []epochRouteEffect {
 	}
 }
 
-// requireRefused fails the row unless effect's answer refused role superseded and wrote nothing
+// requireEpochRefused fails the row unless effect's answer refused role superseded and wrote nothing
 // for it: the leader holds standing, the claim the effect's write would have been made over, at
 // its revision, so no claim, no marker and no mark was written, and the role's lane topic is not
 // reported removed. Where laneStays, the holder's record still carries that lane topic; a row in
 // which another session took the role leaves it off, since that grant took it.
-func requireRefused(t *testing.T, effect epochRouteEffect, rig *epochRouteRig, answer epochRouteAnswer, role string, standing store.RoleClaim, laneStays bool) {
+func requireEpochRefused(t *testing.T, effect epochRouteEffect, rig *epochRouteRig, answer epochRouteAnswer, role string, standing store.RoleClaim, laneStays bool) {
 	t.Helper()
 	requireSuperseded(t, effect.id, answer, role)
 	if after := epochLeaderClaim(t, rig.registry, role); !reflect.DeepEqual(after, standing) {
@@ -495,7 +495,7 @@ func runEpochRouteRows(t *testing.T, effect epochRouteEffect) {
 
 		answer := effect.send(t, rig, map[string]uint64{role: before.HolderEpoch() - 1}, false, role)
 
-		requireRefused(t, effect, rig, answer, role, before, true)
+		requireEpochRefused(t, effect, rig, answer, role, before, true)
 	})
 
 	t.Run("a second role at its epoch and an ordinary topic go on beside the refused role in one request", func(t *testing.T) {
@@ -506,7 +506,7 @@ func runEpochRouteRows(t *testing.T, effect epochRouteEffect) {
 
 		answer := effect.send(t, rig, map[string]uint64{role: refused.HolderEpoch() - 1, second: goesOn.HolderEpoch()}, true, role, second)
 
-		requireRefused(t, effect, rig, answer, role, refused, true)
+		requireEpochRefused(t, effect, rig, answer, role, refused, true)
 		effect.committed(t, rig, answer, second, goesOn)
 		effect.ordinaryWent(t, rig, answer)
 	})
@@ -559,7 +559,7 @@ func runEpochRouteRows(t *testing.T, effect epochRouteEffect) {
 
 		answer := effect.send(t, rig, map[string]uint64{role: before.HolderEpoch()}, false, role)
 
-		requireRefused(t, effect, rig, answer, role, landed(), false)
+		requireEpochRefused(t, effect, rig, answer, role, landed(), false)
 	})
 
 	t.Run("b the holder's own process claims again between the read and the write: not superseded, today's checks on the new grant", func(t *testing.T) {
@@ -605,7 +605,7 @@ func runEpochRouteRows(t *testing.T, effect epochRouteEffect) {
 		if takenBack.HolderSessionID != epochRouteHolder || takenBack.HolderEpoch() <= before.HolderEpoch() {
 			t.Fatalf("UNKNOWN: the claim taken back is %+v, not the holder's at an epoch above %d, so the row tests nothing", takenBack, before.HolderEpoch())
 		}
-		requireRefused(t, effect, rig, answer, role, takenBack, true)
+		requireEpochRefused(t, effect, rig, answer, role, takenBack, true)
 	})
 
 	t.Run("d as a with the copy a direct get reaches one write behind the leader: superseded", func(t *testing.T) {
@@ -621,7 +621,7 @@ func runEpochRouteRows(t *testing.T, effect epochRouteEffect) {
 		answer := effect.send(t, rig, map[string]uint64{role: before.HolderEpoch()}, false, role)
 
 		requireCopyBehind(t, rig.registry, epochRouteHolder, epochRouteOther)
-		requireRefused(t, effect, rig, answer, role, landed(), false)
+		requireEpochRefused(t, effect, rig, answer, role, landed(), false)
 	})
 
 	t.Run("e released and claimed again, then the effect from before the release while the direct copy holds the marker: superseded", func(t *testing.T) {
@@ -630,7 +630,7 @@ func runEpochRouteRows(t *testing.T, effect epochRouteEffect) {
 		before := rig.seed(t, role)
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if _, err := rig.registry.Remove(ctx, epochRouteHolder, []string{epochLane(role)}, store.RoleReleaseAuthority{ClientInstanceID: holdingProcess}); err != nil {
+		if _, err := rig.registry.Remove(ctx, epochRouteHolder, []string{epochLane(role)}, store.RoleReleaseAuthority{ClientInstanceID: holdingProcess}, nil); err != nil {
 			t.Fatalf("release %s: %v", role, err)
 		}
 		if released := epochLeaderClaim(t, rig.registry, role); !reflect.DeepEqual(released, store.RoleClaim{}) {
@@ -647,7 +647,7 @@ func runEpochRouteRows(t *testing.T, effect epochRouteEffect) {
 
 		answer := effect.send(t, rig, map[string]uint64{role: before.HolderEpoch()}, false, role)
 
-		requireRefused(t, effect, rig, answer, role, claimedAgain, true)
+		requireEpochRefused(t, effect, rig, answer, role, claimedAgain, true)
 	})
 }
 
@@ -763,7 +763,7 @@ func runEdgeUnsubscribeOfAnotherProjectsRole(t *testing.T) {
 			HolderEpochs:     map[string]uint64{role: before.HolderEpoch() - 1},
 		})
 
-		requireRefused(t, epochRouteEffect{id: "the edge's release"}, rig, answer, role, before, true)
+		requireEpochRefused(t, epochRouteEffect{id: "the edge's release"}, rig, answer, role, before, true)
 	})
 }
 

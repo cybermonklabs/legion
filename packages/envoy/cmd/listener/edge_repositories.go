@@ -361,7 +361,7 @@ func (e *edgeRepositories) standing(projects []string) (repositories []string, c
 // (contracts.SanitizeSubjectSegment), so acme/a.b and acme/a_b publish on one subject, and an
 // answer naming one must not admit the other's events.
 func (e *edgeRepositories) relayVerdict(projects []string, subject string, data []byte) frameVerdict {
-	owner, name, named, err := githubevent.Repository(data)
+	owner, name, named, err := githubevent.Repository(subject, data)
 	if err != nil {
 		return frameKeyWithheld(err)
 	}
@@ -376,27 +376,6 @@ func (e *edgeRepositories) relayVerdict(projects []string, subject string, data 
 		return frameVerdict{action: frameDrop, reason: withheldNotInProject, answered: true}
 	}
 	return frameAnswerUnknownVerdict()
-}
-
-// githubSubjectRepository is the owner and name a GitHub subject or topic names, its third and
-// fourth tokens, and false for one that names no single repository: fewer tokens, or a wildcard
-// or an empty token in either place.
-func githubSubjectRepository(subject string) (owner, name string, ok bool) {
-	rest, found := strings.CutPrefix(subject, contracts.GithubTopicPrefix)
-	if !found {
-		return "", "", false
-	}
-	tokens := strings.SplitN(rest, ".", 3)
-	if len(tokens) < 2 || !isRepositoryToken(tokens[0]) || !isRepositoryToken(tokens[1]) {
-		return "", "", false
-	}
-	return tokens[0], tokens[1], true
-}
-
-// isRepositoryToken reports whether token names one owner or one name: neither empty nor a
-// wildcard.
-func isRepositoryToken(token string) bool {
-	return token != "" && token != "*" && token != ">"
 }
 
 // repositoryAmong reports whether one of repositories, each owner/name as Dispatch answers it,

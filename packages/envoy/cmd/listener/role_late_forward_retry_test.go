@@ -554,7 +554,7 @@ func TestAKeptKeyConflictDoesNotBlockTheNextCopy(t *testing.T) {
 	if err != nil || !head.left {
 		t.Fatalf("read the second role's kept copy: head=%+v err=%v", head, err)
 	}
-	if _, err := walkKeptRole(ctx, cfg, lane, a, liveRoleActEntry, head, rig.clock.Now); err != nil {
+	if _, err := walkKeptRole(ctx, cfg, lane, a, liveRoleActEntry, head, rig.clock.Now, reportsInline); err != nil {
 		t.Fatalf("a permanent key conflict stopped the drain: %v", err)
 	}
 	if n := pastForwards(t, rig, contracts.LegacyAgentSubject(a)); n != 0 {

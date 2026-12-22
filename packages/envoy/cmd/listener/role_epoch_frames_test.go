@@ -13,6 +13,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -550,13 +551,13 @@ func TestEveryRoleMessageToAHolderCarriesTheEpochOfItsClaim(t *testing.T) {
 		t.Cleanup(resumeForward)
 		delivery := *rig.deps.delivery
 		forward := delivery.forwardRole
-		delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+		delivery.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 			fails := false
 			if subject == agentA && item.PayloadSummary == message {
 				failOnce.Do(func() { fails = true })
 			}
 			if !fails {
-				return forward(subject, item, msgID, timeout, keep)
+				return forward(ctx, subject, item, msgID, timeout, keep)
 			}
 			close(failing)
 			<-resume

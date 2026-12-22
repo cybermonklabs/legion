@@ -46,6 +46,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
@@ -168,7 +169,7 @@ func newE2ERig(t *testing.T) *e2eRig {
 	rig.issuer = e2eStartIssuer(t, rig.atServed, rig.atCanonical)
 	rig.dispatchBin = os.Getenv(e2eDispatchBinEnv)
 	if rig.dispatchBin == "" {
-		rig.dispatchBin = cmdtest.Build(t, "envoy-dispatch")
+		rig.dispatchBin = cmdtest.Build(t, "envoy-dispatch", serverTag)
 	}
 	t.Logf("envoy-dispatch: %s; sign-in issuer: %s", rig.dispatchBin, rig.issuer)
 	return rig
@@ -623,7 +624,7 @@ func e2eDispatchCLI(t *testing.T) (bun, cli string) {
 			t.Fatal(err)
 		}
 	}
-	bun, err := exec.LookPath("bun")
+	bun, err := hosttool.Path("bun")
 	if err != nil {
 		t.Fatalf("bun runs the dispatch command: %v", err)
 	}

@@ -98,6 +98,7 @@
       "!packages/contracts/fixtures/github-envelopes/**",
       "!packages/contracts/fixtures/role-notices/**",
       "!packages/daemon/internal/githubtest/testdata/captured/**",
+      "!packages/daemon/internal/modelfake/testdata/captured/**",
       "!packages/envoy/internal/githubtest/testdata/access-tokens-216.json",
       "!packages/envoy/internal/githubtest/testdata/app-closed-event.json",
       "!packages/envoy/internal/githubtest/testdata/check-suites-recorded.json",
@@ -188,9 +189,7 @@
         "!packages/envoy-client/src/__tests__/session-reply-grant.test.ts",
         "!packages/pi-envoy/extensions/envoy.test.ts",
         "!packages/pi-legion/extensions/legion-phase-stall-omp.test.ts",
-        "!packages/pi-legion/scripts/skill-scenarios/model-standin.test.ts",
-        "!scripts/e2e/lib/dispatch-thread-pages.test.ts",
-        "!scripts/sessions/__tests__/message-wait.test.ts"
+        "!packages/pi-legion/scripts/skill-scenarios/model-standin.test.ts"
       ],
       "plugins": ["./.github/biome/no-test-sleep.grit"]
     },

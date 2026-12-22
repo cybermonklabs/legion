@@ -133,10 +133,12 @@ func newStoredNoticeRig(t *testing.T) *storedNoticeRig {
 	if err != nil {
 		t.Fatalf("the architect token of INFRA-12: %v", err)
 	}
-	if _, _, err := sup.Create(t.Context(), supervise.Claim{Token: token, Project: "infra", Tree: "INFRA-12", Issue: "INFRA-12",
-		Role: claim.RoleArchitect, State: supervise.StateWorking, Session: "ses_infra_architect"}, ""); err != nil {
+	_, release, _, err := sup.Create(t.Context(), supervise.Claim{Token: token, Project: "infra", Tree: "INFRA-12", Issue: "INFRA-12",
+		Role: claim.RoleArchitect, State: supervise.StateWorking, Session: "ses_infra_architect"}, "")
+	if err != nil {
 		t.Fatalf("create the architect claim of INFRA-12: %v", err)
 	}
+	t.Cleanup(release)
 	logs := &syncBuffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
 	r := &storedNoticeRig{t: t, pool: isolatedOutboxPool(t), url: url, admin: admin, stream: stream, logs: logs, clock: time.Now()}
@@ -346,7 +348,7 @@ func readStateOf(line map[string]any) (string, bool) {
 // rowOf is the outbox row c's body names by its dedupe key.
 func rowOf(t *testing.T, c storedNoticeCase) int64 {
 	t.Helper()
-	row, ok := record.ParseOutboxKey(c.body(t).DedupeKey)
+	row, _, ok := record.ParseOutboxKey(c.body(t).DedupeKey)
 	if !ok {
 		t.Fatalf("%s names no outbox row by its dedupe key %q", c.Name, c.body(t).DedupeKey)
 	}

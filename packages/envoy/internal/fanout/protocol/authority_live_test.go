@@ -630,6 +630,57 @@ func TestAGitHubSourceIsDecidedByTheRepositoryItsEventNames(t *testing.T) {
 	})
 }
 
+// A CI-kind copy (notifications.github.<owner>.<repo>.ci.>) carries GitHub's own payload, which
+// names its repository in a raw repository object and no normalized repo, so fan-out reads it by
+// the CI kind's rule of githubevent.Repository: acme/site_io's workflow_job copy, whose subject's
+// repository tokens are acme.site_io, reaches cA, which follows the CI kind of the subject's key
+// and whose scope lists A, the project acme/site_io's set holds, and is withheld outside_projects
+// from cB, which lists B alone. Control: the same payload on a pull request's subject of the same
+// key names no repository by the normalized repo rule every other GitHub event takes, and is
+// withheld not_in_project from both, as every CI-kind copy was before fan-out read the CI kind.
+func TestACIKindCopyIsDecidedByTheRepositoryItsGitHubPayloadNames(t *testing.T) {
+	const ciSubject, prSubject = "notifications.github.acme.site_io.ci.workflow_job.completed", "notifications.github.acme.site_io.pr"
+	const ciTopic = "notifications.github.acme.site_io.ci.>"
+	const payload = `{"action":"completed","workflow_job":{"id":7},"repository":{"full_name":"acme/site_io","name":"site_io","owner":{"login":"acme"}}}`
+	scopes := map[string]protocol.Scope{"cA": scope(publicProject), "cB": scope(privateProject)}
+	names := slices.Sorted(maps.Keys(scopes))
+	want := map[string]map[string]string{
+		ciSubject: {"cA": "copied", "cB": string(protocol.WithheldOutsideProjects)},
+		prSubject: {"cA": string(protocol.WithheldNotInProject), "cB": string(protocol.WithheldNotInProject)},
+	}
+	synctest.Test(t, func(t *testing.T) {
+		p := onePartition(t, protocol.Config{})
+		contexts := map[string]string{}
+		for i, name := range names {
+			contexts[ctxID(i+1)] = name
+			step(t, p, newContext(t, "ses_"+name, ctxID(i+1), scopes[name]).registerAt(uint64(i+1), t0.Add(-time.Hour), nil, ciTopic, prSubject))
+		}
+		log := newAuthorityLog(t)
+		step(t, p, log.change(3, at(0), "acme", "site_io", publicProject))
+		for _, rec := range log.pass(4, at(0), []string{publicProject, privateProject}, nil) {
+			step(t, p, rec)
+		}
+		for i, subject := range []string{ciSubject, prSubject} {
+			result := step(t, p, githubEvent(t, uint64(6+i), subject, at(10+i), payload))
+			if result.Pending != nil {
+				t.Fatalf("the copy on %s is held for %+v, want it decided at once", subject, *result.Pending)
+			}
+			got := map[string]string{}
+			for _, w := range result.Withheld {
+				got[contexts[w.Context]] += string(w.Reason)
+			}
+			for _, w := range result.Writes {
+				if w.Kind == protocol.WriteCopy {
+					got[contexts[w.Context]] += "copied"
+				}
+			}
+			if !maps.Equal(got, want[subject]) {
+				t.Errorf("the copy on %s made %v, want %v", subject, got, want[subject])
+			}
+		}
+	})
+}
+
 // A validation record decides nothing, on the newest position of a key's subject or of the pass
 // subject: stepped, it leaves each project's set and the partition's newest pass as they were, so
 // a GitHub source after it is copied under the set of the record it names and fresh by the pass

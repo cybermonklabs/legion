@@ -95,15 +95,16 @@ func passRead(rec listenerwire.CatchupPassRecord) map[string]bool {
 }
 
 // eventRepository is the repository a GitHub source's event itself names (AuthorityRepository),
-// read from its stored envelope's payload.repo by the exact keys the session's plugin reads
-// (githubevent.Repository), never from its subject: a subject writes a dot in a name as an
-// underscore, so acme/a.b and acme/a_b publish on one subject and share its key. Where it reads
-// none, it answers why the source is withheld from every context that follows it, with no marker:
-// not_in_project for an event that names no repository, or one whose key is not the subject's, so
-// that no record of the subject's key can list it; ambiguous_key or prototype_key for one that
-// names its payload or repo under keys its readers disagree on.
+// read from its stored envelope's payload by the exact keys the session's plugin reads, the CI
+// kind's by GitHub's own repository object (githubevent.Repository), never from its subject: a
+// subject writes a dot in a name as an underscore, so acme/a.b and acme/a_b publish on one subject
+// and share its key. Where it reads none, it answers why the source is withheld from every context
+// that follows it, with no marker: not_in_project for an event that names no repository, or one
+// whose key is not the subject's, so that no record of the subject's key can list it;
+// ambiguous_key or prototype_key for one that names its payload or repository under keys its
+// readers disagree on.
 func eventRepository(src Source, cls Classification) (string, WithheldReason) {
-	owner, name, named, err := githubevent.Repository(src.Data)
+	owner, name, named, err := githubevent.Repository(src.Subject, src.Data)
 	switch {
 	case errors.Is(err, githubevent.ErrPrototypeKey):
 		return "", WithheldPrototypeKey

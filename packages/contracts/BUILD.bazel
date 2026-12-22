@@ -1,5 +1,5 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_output", "bun_script_test", "bun_test")
-load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
+load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED", "all_files")  # keep
 
 # The Go files the package's tests and gen-go.ts --check hold the generators to: the committed
 # outputs and the Go side's tables, each read by relative path.
@@ -175,6 +175,7 @@ filegroup(
         # The stop control's stream fixture that web/src/features/agent-view/conversation.test.ts
         # imports, which the web lane runs and the dashboard's typecheck compiles.
         "fixtures/agent-stream-stop.json",
+        "fixtures/rendered-answers.json",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
@@ -197,6 +198,7 @@ filegroup(
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
         "fixtures/envoy-session-no-interests.json",
+        "fixtures/github-ci-follow.json",
         # The session notices the real dead-letter builder writes, which
         # src/__tests__/transport.test.ts reads.
         "fixtures/role-notices/session.json",
@@ -236,7 +238,6 @@ filegroup(
         "fixtures/capability-redaction.json",
         "fixtures/capability-redaction-plugin-report.json",
         "fixtures/daemon-notice/controller-wake.json",
-        "fixtures/whole-plan-refusals.json",
     ],
     visibility = ["//packages/pi-legion:__pkg__"],
 )
@@ -297,14 +298,15 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The inventory the consumer packages' own scans read through envoy-client:test_support, the
-# daemon's dispatch_test reads beside its scan of //packages/daemon:tree, and the envoy api tests
-# read beside their scan of //packages/envoy.
+# This package's go_files and its aggregates (bazel/go/defs.bzl, all_files).
+all_files()
+
+# The inventory the consumer packages' own scans read through envoy-client:test_support, and the
+# envoy api tests read beside their scan of //packages/envoy.
 # keep
 exports_files(
     ["testdata/approval-readers.json"],
     visibility = [
-        "//packages/daemon/internal/dispatch:__pkg__",
         "//packages/envoy-client:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
@@ -399,6 +401,12 @@ exports_files(
     visibility = [
         "//packages/envoy/going/chips:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["fixtures/shown-values.json"],
+    visibility = ["//packages/envoy/going/eval:__pkg__"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -501,6 +509,17 @@ exports_files(
 # keep
 exports_files(
     [
+        "fixtures/github-ci-follow.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/store:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
         "fixtures/whole-plan-refusals.json",
     ],
     visibility = [
@@ -549,7 +568,6 @@ exports_files(
         "fixtures/dispatch-frame-property.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envoy-session-no-interests.json",
-        "fixtures/legion-wake-envelopes.json",
     ],
     visibility = [
         "//packages/envoy/cmd/listener:__pkg__",

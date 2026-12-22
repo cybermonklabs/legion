@@ -124,6 +124,12 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		{"natsReplicas 4", func(a *A) { a.NatsReplicas = pulumi.IntRef(4) }, "natsReplicas", []string{"natsReplicas 4 must be from 1 to 3"}},
 		{"a negative natsReplicas", func(a *A) { a.NatsReplicas = pulumi.IntRef(-1) }, "natsReplicas", []string{"natsReplicas -1"}},
 		{"streamMaxBytes 0", func(a *A) { a.StreamMaxBytes = pulumi.IntRef(0) }, "streamMaxBytes", []string{"streamMaxBytes 0 must be at least 1"}},
+		{"an empty notificationsRetention", func(a *A) { a.NotificationsRetention = str("") }, "notificationsRetention",
+			[]string{`notificationsRetention "" must be "limits" or "interest" (ENVOY_NOTIFICATIONS_RETENTION); leave it unset for limits`}},
+		{"notificationsRetention workqueue", func(a *A) { a.NotificationsRetention = str("workqueue") }, "notificationsRetention",
+			[]string{`notificationsRetention "workqueue" must be "limits" or "interest"`}},
+		{"notificationsRetention in another case", func(a *A) { a.NotificationsRetention = str("Interest") }, "notificationsRetention",
+			[]string{`notificationsRetention "Interest" must be "limits" or "interest"`}},
 
 		{"maxFileStoreGb 0", func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(0) }, "maxFileStoreGb", []string{"maxFileStoreGb 0 must be at least 1"}},
 		{"maxFileStoreGb equal to the default disk", func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(10) }, "maxFileStoreGb",
@@ -231,6 +237,8 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		}, "tailnetIdentity.googleServiceAccount", []string{"tailnetIdentity.googleServiceAccount"}},
 		{"natsReplicas without a listener", func(a *A) { withoutTailnet(a).NatsReplicas = pulumi.IntRef(3) }, "natsReplicas",
 			[]string{"natsReplicas is given without a session listener (listener or tailnet.listener)"}},
+		{"notificationsRetention without a listener", func(a *A) { withoutTailnet(a).NotificationsRetention = str("interest") }, "notificationsRetention",
+			[]string{"notificationsRetention is given without a session listener (listener or tailnet.listener)", "ENVOY_NOTIFICATIONS_RETENTION"}},
 		{"a tailnet service name with an uppercase letter", func(a *A) { a.Tailnet.ServiceName = "Envoy-hub" }, "tailnet.serviceName",
 			[]string{`tailnet.serviceName "Envoy-hub"`}},
 		{"a tailnet DNS name outside ts.net", func(a *A) { a.Tailnet.TailnetDnsName = "example.com" }, "tailnet.tailnetDnsName",
@@ -382,9 +390,16 @@ func clusteredSeedRows() []clusteredSeedRow {
 		{"natsCpu", "natsCpu", "natsCpu", func(a *A, s string) { a.NatsCpu = str(s) }},
 		{"natsMemory", "natsMemory", "natsMemory", func(a *A, s string) { a.NatsMemory = str(s + "Gi") }},
 		{"priorityClassName", "priorityClassName", "priorityClassName", func(a *A, s string) { a.PriorityClassName = str("envoy-" + strings.ToLower(s)) }},
+		{"notificationsRetention", "notificationsRetention", "notificationsRetention", func(a *A, s string) { a.NotificationsRetention = str("interest-" + s) }},
 		{"clientNamespaces", "clientNamespaces[1]", "clientNamespaces", func(a *A, s string) { a.ClientNamespaces[1] = strings.ToLower(s) }},
 		{"monitorNamespaces", "monitorNamespaces[0]", "monitorNamespaces", func(a *A, s string) { a.MonitorNamespaces = []string{splitSeed(s, "-")} }},
 		{"metricsNamespaces", "metricsNamespaces[0]", "metricsNamespaces", func(a *A, s string) { a.MetricsNamespaces = []string{s} }},
+		{"websocket.hostname", "websocket.hostname", "websocket.hostname", func(a *A, s string) {
+			a.Websocket = &gcp.ClusteredHubWebsocketArgs{Hostname: s, TLSSecretName: "nats-websocket-tls"}
+		}},
+		{"websocket.tlsSecretName", "websocket.tlsSecretName", "websocket.tlsSecretName", func(a *A, s string) {
+			a.Websocket = &gcp.ClusteredHubWebsocketArgs{Hostname: "nats.internal.example", TLSSecretName: s}
+		}},
 		{"a user's machine id", "users[0].machineId", "users[0].machineId", func(a *A, s string) { a.Users[0].MachineID = str("host-" + s) }},
 		{"a user's Dispatch machine id", "users[2].dispatchMachineId", "users[2].dispatchMachineId", func(a *A, s string) {
 			a.Users[2].DispatchMachineID = str(splitSeed(s, " "))
@@ -516,7 +531,8 @@ func TestClusteredNatsHubHasASeedRowForEveryStringInput(t *testing.T) {
 			case reflect.TypeFor[int](), reflect.TypeFor[*int](), reflect.TypeFor[bool](), reflect.TypeFor[*bool]():
 				continue
 			case reflect.TypeFor[*gcp.ClusteredHubTailnetArgs](), reflect.TypeFor[*gcp.ClusteredHubListenerArgs](), reflect.TypeFor[*nats.AuthCalloutArgs](),
-				reflect.TypeFor[*gcp.ClusteredHubRouteAuthorizationArgs](), reflect.TypeFor[*gcp.TailnetIdentityArgs](), reflect.TypeFor[*gcp.ClusteredHubCatchupArgs]():
+				reflect.TypeFor[*gcp.ClusteredHubRouteAuthorizationArgs](), reflect.TypeFor[*gcp.TailnetIdentityArgs](), reflect.TypeFor[*gcp.ClusteredHubWebsocketArgs](),
+				reflect.TypeFor[*gcp.ClusteredHubCatchupArgs]():
 				names = append(names, stringFields(f.Type.Elem(), prefix+name+".")...)
 				continue
 			case reflect.TypeFor[gcp.ClusteredHubCatchupIdentityArgs]():

@@ -89,9 +89,13 @@ type listenerDeliveryHandlerConfig struct {
 	edge *edgeGrant
 	// forwardRole publishes a role-lane envelope to the holder's agent subject under msgID, its
 	// Nats-Msg-Id when not empty, and returns the wait for its outcome; main.go wires
-	// startRoleForward(client, clock.Real()). The forward counts as delivered once the stream acknowledges
-	// storing it, which is what its wait returns the acknowledgement for: the sequence of the copy
-	// the stream holds under msgID, and Duplicate where an earlier forward stored it. The wait's
+	// startRoleForward(client, clock.Real()). The forward carries the values of its ctx, none of its
+	// cancellation or deadline: a kept lane's walk marks it as made under the role's guard
+	// (bus.WithLockHeld), so a forward the walk makes while the connection is down sends nothing
+	// and answers bus.ErrRequestLostWithConnection at once, unsent (bus.RequestUnsent). The forward
+	// counts as delivered once the stream acknowledges storing it, which is what its wait returns
+	// the acknowledgement for: the sequence of the copy the stream holds under msgID, and
+	// Duplicate where an earlier forward stored it. The wait's
 	// error wraps errEarlierAttemptInProcess (earlierAttemptInProcess) when the stream refused a
 	// send of the forward as still in process under an earlier forward under msgID and timeout
 	// ended, or a later send failed, before an answer named that forward's copy: a forward under
@@ -608,8 +612,10 @@ func deliveryExceptionEnvelope(item contracts.Envelope, reason, recipientSession
 // copy reaches a session's consumer whenever that session comes back. No message on an agent
 // subject raises one: the session's own consumer delivers it (agentSubjectDelivery).
 //
-// It runs inside a delivery handler, which has no request deadline of its own, so it keeps the
-// publish's own bound and carries the original payload whatever its size.
+// It keeps the publish's own bound, which waits for a connection that is down, and carries the
+// original payload whatever its size: it runs inside a delivery handler, which has no request
+// deadline of its own, or in a report of the kept lane's walk, which runs off the role's keep guard
+// so that wait is not made with the guard held (keptCopyVerdict.publishes, keptRoleGuard.owe).
 func publishDeliveryException(client *bus.Client, item contracts.Envelope, reason, recipientSession string) error {
 	exception, err := deliveryExceptionEnvelope(item, reason, recipientSession, 0)
 	if err != nil {
@@ -667,7 +673,11 @@ type deliveryOutcome struct {
 // applyDeliveryOutcome performs the bookkeeping every delivery attempt
 // shares — metrics, duration, logging, exception publication, and
 // attempt/dedupe cache updates — and reports whether the attempt should be
-// retried (NAKed).
+// retried (NAKed). The exception's publish waits for a connection that is down
+// within its own bound (publishDeliveryException), so a caller that holds a
+// lock would hold it across that wait: the kept lane's walk, which holds the
+// role's keep guard, runs a report that publishes off that guard
+// (keptCopyVerdict.publishes, keptRoleGuard.owe).
 func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, outcome deliveryOutcome) bool {
 	if outcome.recordAttempt {
 		cfg.attemptCache.Record(item.DedupeKey, outcome.sessionID)
