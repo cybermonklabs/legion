@@ -13,17 +13,21 @@
 -- converted. A claim a release stopped is left a plain suspension by the daemon. The outbox rows of
 -- the release's role stop are deleted, since no executor of this release runs them. A cancelled
 -- release's resume of a claim it stopped loses its mark `releaseResume`, which this release
--- neither writes nor decodes, and stays the plain start that is that claim's one wake. The mark
--- of an idle release in flight is deleted where its teardown neither committed
+-- neither writes nor decodes, and stays the plain start that is that claim's one wake. The mark of
+-- an idle release in flight is deleted where its teardown neither committed
 -- (issue_releases.committed) nor recorded the release (no pod_releases row names it): that
--- release took no pod, so every row it queued (the ids from its first_row to its last_row: its
--- role stops, its workspace check, its teardown) is deleted with it, and nothing holds the issue's
--- starts behind it. Each claim it stopped that still stands suspended by it (named in
--- issue_releases.suspended, `released`) is given one start, the start that release's own resume
--- would have been, unless a start of that claim is queued already: op start on the claim's tree
--- and role, the claim named where it is not the role's own token, at the issue's start generation
--- (claim.StartGeneration: the tree's run for the tree's architect, the issue's generation for every
--- other role). It brings the role back where it stands, and the pause holds it until its resume.
+-- release took no pod, so every row it queued (its workspace check, its role stops and its
+-- teardown, each of the issue with an id from its first_row to its last_row) is deleted with it,
+-- and nothing holds the issue's starts behind it; a row of another kind that took an id in that
+-- range is no row of the release and stays. Each claim it stopped that still stands suspended by
+-- it (named in issue_releases.suspended, `released`) is given one start, the start that release's
+-- own resume would have been, unless a start of that claim is queued already: op start on the
+-- issue's tree and the claim's role, the claim named where it is not the role's own token, at the
+-- issue's start generation (claim.StartGeneration: the tree's run for the tree's architect, the
+-- issue's generation for every other role). The tree is the issue's, not the claim's: a claim can
+-- still name a tree its issue left, which the start re-points, and the start executor refuses a
+-- start whose tree is not its issue's. It brings the role back where it stands, and the pause holds
+-- it until its resume.
 -- A mark whose teardown committed or recorded the release is kept, with its queued teardown row,
 -- and gives no start: the runtime may have taken the pod already, and this release's teardown
 -- (internal/daemon's releaseIssue), which acts on such a mark whatever rule wrote it, finishes the
@@ -145,14 +149,15 @@
 -- commit;
 delete from outbox o using issue_releases m
   where o.issue = m.issue and o.id between m.first_row and m.last_row
+  and (o.kind in ('issue_bundle', 'issue_release') or (o.kind = 'supervise' and o.payload->>'op' = 'release'))
   and m.kind <> 'unowned' and not m.committed
   and not exists (select 1 from pod_releases p where p.issue_release_id = m.id);
 update outbox set payload = payload - 'releaseResume' where kind = 'supervise' and (payload ? 'releaseResume');
 insert into outbox (kind, issue, payload, attempts, next_at, last_error)
   select 'supervise', c.issue,
-    jsonb_strip_nulls(jsonb_build_object('op', 'start', 'tree', c.tree, 'role', c.role,
+    jsonb_strip_nulls(jsonb_build_object('op', 'start', 'tree', i.tree, 'role', c.role,
       'claim', nullif(c.token, 'legion-' || c.project || '-' || lower(c.issue) || '-' || c.role),
-      'generation', case when c.role = 'architect' and c.issue = c.tree and coalesce(i.tree_generation, 0) <> 0
+      'generation', case when c.role = 'architect' and c.issue = i.tree and coalesce(i.tree_generation, 0) <> 0
         then i.tree_generation else i.generation end)),
     0, now(), ''
   from issue_releases m
