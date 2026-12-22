@@ -175,9 +175,14 @@ func TestWindowHoldsOnlyConflictsAboveIt(t *testing.T) {
 		verdicts := mergewindow.Evaluate(s, answer(s)).Heads
 		requireKind(t, verdicts, 1, mergewindow.Free, freeTitle(1))
 		head, _ := verdictOf(t, verdicts, 1)
-		if !strings.Contains(head.Summary, "no Dispatch issue for this pull request") ||
-			!strings.Contains(head.Summary, "issues in other repositories need a link to the pull request") {
-			t.Fatalf("check summary does not explain how to link an issue in another repository:\n%s", head.Summary)
+		const command = "dispatch issue-update --issue KEY --external-link URL"
+		if !strings.Contains(head.Summary, "a repository other than acme/widgets, add #1's URL as an external link on the Dispatch issue") ||
+			!strings.Contains(head.Summary, command) {
+			t.Errorf("#1's check does not explain how to link an issue in another repository:\n%s", head.Summary)
+		}
+		ranked, _ := verdictOf(t, verdicts, 2)
+		if strings.Contains(ranked.Summary, command) {
+			t.Errorf("#2 already has an issue, but its check gives link advice:\n%s", ranked.Summary)
 		}
 	})
 	// In a repository whose rules require the deployment's approval check (check mode), approval
