@@ -99,11 +99,16 @@ func (r *outbox) stopForBacklog(ctx context.Context, row record.OutboxRow, effec
 // while Dispatch stops it in backlog, itself or through an issue above it
 // (record.Issue.WantsBacklogStop), or while its stop has not yet returned through admission
 // (BacklogAt): R36 of dispatch://INFRA-3570/spec lets no such write happen while the issue is
-// stopped, so the row waits on its backoff (wait.Errorf) and acts once the issue is back. what names
-// the row's work. It answers nil for an issue no backlog stops.
+// stopped, so the row waits on its backoff (a routine wait.Errorf) and acts once the issue is back.
+// what names the row's work. It answers nil for an issue no backlog stops, and for one out of the
+// workflow (record.InWorkflow): a person's done while an issue above it stands in backlog leaves
+// the issue's ancestor bit as it was (the engine's ObserveBacklog keeps the done's own
+// transition), and Dispatch tells no done issue when that ancestor returns, so the bit can stay
+// set for good. The record keeps the status of its phase through a backlog, so an issue a backlog
+// stops is still in the workflow here.
 func backlogWait(issue record.Issue, what string) error {
-	if !issue.WantsBacklogStop() && issue.BacklogAt == nil {
+	if !issue.WantsBacklogStop() && issue.BacklogAt == nil || !record.InWorkflow(issue) {
 		return nil
 	}
-	return wait.Errorf("%s of %s waits for the issue's return from Dispatch backlog", what, issue.Key)
+	return routineWaiting{err: wait.Errorf("%s of %s waits for the issue's return from Dispatch backlog", what, issue.Key)}
 }
