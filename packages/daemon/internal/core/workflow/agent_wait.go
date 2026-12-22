@@ -169,7 +169,10 @@ func invalidAgentWait(s State, w AgentWaiter) core.Withdrawal {
 	if !ok {
 		return core.TaskWithdrawn
 	}
-	t := s.Tasks[ti]
+	return invalidAgentWaitAt(s, s.Tasks[ti], w)
+}
+
+func invalidAgentWaitAt(s State, t Task, w AgentWaiter) core.Withdrawal {
 	if tookReport(t, w.Place) || !memberStanding(t, w.Place) && (t.Wait != WaitAgent || t.At != w.Place) {
 		return core.EntrySuperseded
 	}

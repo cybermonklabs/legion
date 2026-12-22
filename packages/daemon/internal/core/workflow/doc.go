@@ -422,11 +422,14 @@
 // valid, nothing changes: a start found busy again opens no second wait, and its one start
 // obligation stays open under its kind, subject and episode. A task in a join wait does not take
 // the hand-off. For a joined group, first end runs already over at its active places, using the
-// run-over rule of SettleStart without forcing a standing sibling to restart. If the task waits,
-// then moot matching-role owes as entry superseded at members that otherwise re-enter. A taken
-// report, current owned wait, surviving run or an owe
-// of a different role puts that member outside this withdrawal. Then start or hold each member
-// not already started. Only owing a worker in this hand-off clears the task's wait.
+// run-over rule of SettleStart without forcing a standing sibling to restart. If the task waits
+// and at least two active members have no taken report, moot a current owned head wait whose
+// report is untaken and whose wait would be invalid without the task wait. Then moot owes
+// at untaken active members that name a different role than their planned step. Both withdrawals
+// are entry superseded. If the task waits, then moot matching-role owes as entry superseded
+// at members that otherwise re-enter. A taken report, current owned wait, surviving run or
+// remaining owe of a different role puts that member outside this last withdrawal. Then start or
+// hold each member not already started. Only owing a worker in this hand-off clears the task's wait.
 //
 // For a task outside a group, where the step's agent is
 // free (the busy rule of a move's entry, under the agent the start runs as: the line's names, but

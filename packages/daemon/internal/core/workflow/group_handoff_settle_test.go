@@ -3,6 +3,8 @@ package workflow
 import (
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
 func TestGroupedHandOffSettlesOldSiblingRunsBeforeRestarting(t *testing.T) {
@@ -64,7 +66,7 @@ func TestGroupedHandOffSettlesOldSiblingRunsBeforeRestarting(t *testing.T) {
 	}
 }
 
-func TestGroupedHandOffKeepsOwesOfASkippedMember(t *testing.T) {
+func TestGroupedHandOffReplacesBothOwesOfAnUntakenMember(t *testing.T) {
 	t.Parallel()
 	owes := []Owed{
 		{Effect: 4, Task: "a", Place: 2, Role: Reviewer, Claim: "r", Entry: 1},
@@ -76,10 +78,33 @@ func TestGroupedHandOffKeepsOwesOfASkippedMember(t *testing.T) {
 			{Role: Reviewer, Phase: Reviewing, Claim: "r", Agent: "y", Together: true},
 		}}}}
 	next, effects := Step(s, NewAwaitAgent(200, Owe{Task: "a", Place: 1, Role: Tester, Phase: Testing, Claim: "t"}))
-	if len(next.Owed) != 3 || !slices.Equal(next.Owed[:2], owes) || next.Owed[2].Place != 1 {
-		t.Fatalf("hand-off owes = %+v, want both old sibling owes kept and only one new owe at the lead", next.Owed)
+	wantOwed := []Owed{
+		{Effect: 8, Task: "a", Place: 1, Role: Tester, Claim: "t", Entry: 1},
+		{Effect: 10, Task: "a", Place: 2, Role: Reviewer, Claim: "r", Entry: 1},
 	}
-	if len(effects) != 2 || effects[0].Kind != EffectOweTask || effects[1].Kind != EffectOpen {
-		t.Fatalf("hand-off effects = %+v, want only the lead's owe and open", effects)
+	if !slices.Equal(next.Owed, wantOwed) {
+		t.Fatalf("hand-off owes = %+v, want only the new owes %+v", next.Owed, wantOwed)
+	}
+	wantKinds := []EffectKind{EffectMoot, EffectMoot, EffectOweTask, EffectOpen, EffectOweTask, EffectOpen}
+	if len(effects) != len(wantKinds) {
+		t.Fatalf("hand-off effects = %+v, want two withdrawals and both new starts", effects)
+	}
+	for i, kind := range wantKinds {
+		if effects[i].Kind != kind || effects[i].ID != core.EffectID(6+i) {
+			t.Fatalf("effect %d = %+v, want %s with ID %d", i, effects[i], kind, 6+i)
+		}
+	}
+	wantMoots := []core.Moot{
+		{Kind: ObligationStep, Subject: "L-7/a/2/implementer/1", Episode: 5, By: core.EntrySuperseded},
+		{Kind: ObligationStep, Subject: "L-7/a/2/reviewer/1", Episode: 4, By: core.EntrySuperseded},
+	}
+	for i, m := range wantMoots {
+		if effects[i].Moot != m {
+			t.Fatalf("withdrawal %d = %+v, want %+v", i, effects[i].Moot, m)
+		}
+	}
+	lead, sibling := effects[2].Owe, effects[4].Owe
+	if lead.Place != 1 || lead.Role != Tester || sibling.Place != 2 || sibling.Role != Reviewer {
+		t.Fatalf("member starts = %+v and %+v, want tester at a/1 then reviewer at a/2", lead, sibling)
 	}
 }

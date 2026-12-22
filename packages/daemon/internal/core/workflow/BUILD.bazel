@@ -75,6 +75,7 @@ go_test(
         "own_head_read_table_test.go",
         "report_place_table_test.go",
         "resting_root_test.go",
+        "retained_key_handoff_test.go",
         "retro_busy_agent_test.go",
         "return_while_waiting_test.go",
         "review_round_table_test.go",

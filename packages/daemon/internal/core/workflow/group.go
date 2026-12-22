@@ -317,6 +317,31 @@ func (st *stepping) handGroup(ti int, start Owe) {
 		return r.Task == t.ID && slices.Contains(places, r.Place)
 	})
 	if t.Wait != "" {
+		// When two members can still answer, one can clear the hold while the other is
+		// skipped. Ignore a stale head wait or obsolete owed role only at this boundary.
+		untaken := 0
+		for _, p := range places {
+			if !tookReport(t, p) {
+				untaken++
+			}
+		}
+		if untaken >= 2 {
+			if !tookReport(t, t.At) {
+				idle := t
+				idle.Wait = ""
+				st.mootAgentWaits(func(w AgentWaiter) bool {
+					return w.Task == t.ID && w.Place == t.At && w.Generation == st.s.Generation && w.Episode != 0 &&
+						invalidAgentWaitAt(st.s, idle, w) != ""
+				}, core.EntrySuperseded)
+			}
+			st.mootOwed(func(o Owed) bool {
+				if o.Task != t.ID || !slices.Contains(places, o.Place) || tookReport(t, o.Place) {
+					return false
+				}
+				step, ok := stepAt(t, o.Place)
+				return ok && step.Role != o.Role
+			}, core.EntrySuperseded)
+		}
 		// A matching old owe cannot stand in for a member's new start after the hold.
 		// Withdraw it only if nothing else will make memberStarted skip that member.
 		s := st.s
