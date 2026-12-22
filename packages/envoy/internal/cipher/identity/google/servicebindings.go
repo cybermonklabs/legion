@@ -1,6 +1,10 @@
 package google
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+)
 
 // ServiceBindings is BROKER_VM_SERVICES parsed and nothing else: no issuer, audience or exchange
 // setting. Its entries keep each account and its text for the full loader's refusals, which still
@@ -26,6 +30,20 @@ func (b ServiceBindings) Services() []string {
 	}
 	slices.Sort(services)
 	return slices.Compact(services)
+}
+
+func (b ServiceBindings) MachineService(subject string) string {
+	var provider Provider
+	read, claimed := provider.ReadSubject(subject)
+	if !claimed || read.Kind != identity.SubjectMachine {
+		return ""
+	}
+	for _, entry := range b.entries {
+		if entry.account == read.Account.Address {
+			return entry.service
+		}
+	}
+	return ""
 }
 
 // LoadConfigWithServiceBindings is LoadConfig on bindings, the parse the policy descriptor read,
