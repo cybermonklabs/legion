@@ -104,7 +104,12 @@ type noticeJob struct {
 	// for its old text, but keep the core's original take-or-expiry deadline.
 	supersededCatchUp bool
 	liveOnly          bool
-	checksRed         *record.ChecksRedBasis
+	// wordsLost is a raise whose words an earlier process lost at its abrupt stop
+	// (carryLostRaise): its publish and its report to the controller are held, never made, and its
+	// role is started for nothing, so only Envoy's report of a copy published before the stop or the
+	// core's bound moves it on.
+	wordsLost bool
+	checksRed *record.ChecksRedBasis
 	// wakeMark is the pause the row was held by, which a start of its role wakes it under
 	// (wakeForDelivery).
 	wakeMark int64
@@ -160,11 +165,11 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 			return nil, fmt.Errorf("%s: the notice core holds %s, which this runner never raised: a raise of a held id is refused", job.what, id)
 		}
 		if raise {
-			// Under the core's lock no drop runs (record's lockNoticeDrops): a row a drop took
-			// before this raise is not raised, so the core holds no notice its row cannot carry.
+			// Under the core's lock no drop runs (record's lockNoticeDrops): a raise a drop took
+			// before this raise is not raised, so the core holds no notice its raise cannot carry.
 			var queued bool
-			if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where id = $1)`, row.ID).Scan(&queued); err != nil {
-				return nil, fmt.Errorf("read whether row %d is still queued: %w", row.ID, err)
+			if err := tx.QueryRow(ctx, `select exists (select 1 from message_raises where id = $1)`, row.ID).Scan(&queued); err != nil {
+				return nil, fmt.Errorf("read whether raise %d still stands: %w", row.ID, err)
 			}
 			if !queued {
 				return nil, errNoticeRowGone
@@ -336,7 +341,10 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 		case notice.Escalate:
 			var o notice.Outcome
 			var cause error
-			if keep, ok := r.noticeKeepAt(run, f); ok {
+			if job.wordsLost {
+				hold(f, wait.Errorf("%s", errWordsLost))
+				o = notice.Outcome{Kind: notice.Failed}
+			} else if keep, ok := r.noticeKeepAt(run, f); ok {
 				o, cause = r.escalate(ctx, row, job.escalation, job.key, keep)
 			} else {
 				r.log.Info(noticeKeepUnder(job, f).Error(), "row", row.ID, "issue", row.Issue)
@@ -345,7 +353,7 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 			progress.operation = noticePublishResult(row.Issue, o, cause)
 			outcome = &o
 		case notice.Start:
-			if job.supersededCatchUp || job.liveOnly || obsoleteChecks {
+			if job.supersededCatchUp || job.liveOnly || obsoleteChecks || job.wordsLost {
 				break
 			}
 			if job.startHold != nil {

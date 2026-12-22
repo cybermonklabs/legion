@@ -149,6 +149,9 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)
 	w.outbox.prepareHandover = w.prepareHandover
 	w.outbox.sweepEvery = w.outboxSweep
+	// The carrier drains its raises within the API's share of the stop's budget, so the stop's
+	// store close comes after the drain's last settle.
+	w.outbox.drainFor = drainOf(supervision.plan.stopBudget)
 	w.outbox.engine = w.engine
 	if w.engine != nil {
 		w.outbox.deployment = w.engine.Deployment()

@@ -91,17 +91,15 @@ func (r *outbox) applyNoticeReport(ctx context.Context, tx pgx.Tx, report intake
 			return fmt.Errorf("invalid held notice ID %q", ended)
 		}
 		var queued record.OutboxRow
-		err = tx.QueryRow(ctx, `select id, kind, issue, next_at from outbox where id = $1`, row).Scan(&queued.ID, &queued.Kind, &queued.Issue, &queued.NextAt)
+		err = tx.QueryRow(ctx, `select id, kind, issue from message_raises where id = $1`, row).Scan(&queued.ID, &queued.Kind, &queued.Issue)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("read the row of %s, which Envoy's %s ended: %w", ended, report.Kind, err)
+			return fmt.Errorf("read the raise of %s, which Envoy's %s ended: %w", ended, report.Kind, err)
 		}
-		if queued.NextAt.After(now) {
-			if _, err := r.records.ExpediteOutbox(ctx, tx, queued, now); err != nil {
-				return err
-			}
+		if _, err := r.records.ExpediteOutbox(ctx, tx, queued, now); err != nil {
+			return err
 		}
 	}
 	return nil

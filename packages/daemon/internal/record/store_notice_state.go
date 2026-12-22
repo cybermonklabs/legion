@@ -2,11 +2,14 @@ package record
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/store/raises"
 )
 
 const (
@@ -58,6 +61,22 @@ func SaveNoticeState(ctx context.Context, tx pgx.Tx, project string, body []byte
 	return nil
 }
 
+// ReadNoticeState is the project's notice state as tx reads it, without its lock, and nil where the
+// project has none: a read that decides nothing the core does, as the daemon's drain at its stop
+// reads which raises still owe the core an effect.
+func ReadNoticeState(ctx context.Context, tx pgx.Tx, project string) ([]byte, error) {
+	var body []byte
+	err := tx.QueryRow(ctx, `select state from core_obligation_tables where core = $1 and project = $2`,
+		noticeCoreName, project).Scan(&body)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the notice state of %s: %w", project, err)
+	}
+	return body, nil
+}
+
 // NoticeRaised reports whether the project state has raised this carrier row.
 func NoticeRaised(ctx context.Context, tx pgx.Tx, project string, row int64) (bool, error) {
 	var raised bool
@@ -69,12 +88,11 @@ func NoticeRaised(ctx context.Context, tx pgx.Tx, project string, row int64) (bo
 	return raised, nil
 }
 
-// lockNoticeDrops takes the share lock before a drop checks which notice rows have been raised.
+// lockNoticeDrops takes the share lock before a drop checks which notice raises have been raised.
 // Initialize the state even if the first raise has not committed, so the first drop cannot miss it.
 func lockNoticeDrops(ctx context.Context, tx pgx.Tx, issue string, ids []int64) error {
-	const projects = `select distinct project from outbox where
-		(id = any($1) or ($2 <> '' and issue = $2 and kind = 'notice' and payload->>'kind' = 'catch-up'))
-		and kind in ('notice','controller_notice','role_message','phase_ended','hook_prompt','cap_prompt','update_ask','merge_forward','merge_queue_removal')`
+	const projects = `select distinct project from message_raises where
+		id = any($1) or ($2 <> '' and issue = $2 and kind = 'notice' and sub_kind = 'catch-up')`
 	if _, err := tx.Exec(ctx, insertNoticeState+`select $3, project, '{}'::jsonb from (`+projects+`) p order by project`+keepNoticeState,
 		ids, issue, noticeCoreName); err != nil {
 		return fmt.Errorf("initialize notice state before dropping rows: %w", err)
@@ -86,30 +104,38 @@ func lockNoticeDrops(ctx context.Context, tx pgx.Tx, issue string, ids []int64) 
 	return nil
 }
 
-const notNoticeRaised = `not exists (select 1 from core_obligation_tables core
-	where core.core = '` + noticeCoreName + `' and core.project = outbox.project
-	and ` + raisedNoticeIDs + ` ? ('` + noticeIDPrefix + `' || outbox.id))`
+// notRaisedNotice is the predicate, over a row of table (outbox or message_raises), that the notice
+// core has not raised the notice of the row's id.
+func notRaisedNotice(table string) string {
+	return `not exists (select 1 from core_obligation_tables core
+	where core.core = '` + noticeCoreName + `' and core.project = ` + table + `.project
+	and ` + raisedNoticeIDs + ` ? ('` + noticeIDPrefix + `' || ` + table + `.id))`
+}
 
-// NoticeOutboxRows returns the extant carriers of ids, with the fields used to make them due.
+// NoticeOutboxRows returns the raises of ids still standing, with the fields used to make them due:
+// NextAt is the moment the carrier holds each due at, zero for one it holds no words of.
 func NoticeOutboxRows(ctx context.Context, tx pgx.Tx, ids []int64) (map[int64]OutboxRow, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := tx.Query(ctx, `select id, kind, issue, next_at from outbox where id = any($1)`, ids)
+	rows, err := tx.Query(ctx, `select id, kind, issue, created_at from message_raises where id = any($1)`, ids)
 	if err != nil {
-		return nil, fmt.Errorf("read the rows of the notices the core holds: %w", err)
+		return nil, fmt.Errorf("read the raises of the notices the core holds: %w", err)
 	}
 	defer rows.Close()
 	held := make(map[int64]OutboxRow, len(ids))
 	for rows.Next() {
 		var row OutboxRow
-		if err := rows.Scan(&row.ID, &row.Kind, &row.Issue, &row.NextAt); err != nil {
-			return nil, fmt.Errorf("read a row the notice core holds: %w", err)
+		if err := rows.Scan(&row.ID, &row.Kind, &row.Issue, &row.CreatedAt); err != nil {
+			return nil, fmt.Errorf("read a raise the notice core holds: %w", err)
+		}
+		if entry, ok := raises.Held(tx, row.ID); ok {
+			row.NextAt = entry.NextAt
 		}
 		held[row.ID] = row
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the rows of the notices the core holds: %w", err)
+		return nil, fmt.Errorf("read the raises of the notices the core holds: %w", err)
 	}
 	return held, nil
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/store/raises"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -184,40 +185,46 @@ func changesRequestKind(kind NoticeKind) bool {
 	}
 }
 
-// queuedChanges is every person's changes request the outbox holds on the selected issue or tree,
-// a row a runner has leased included, oldest first: each row ChangesRequest
-// accepts, read as the Notice it is (QueuedChanges). A row the select names that the rule refuses
-// is an error, since the two have drifted apart.
+// queuedChanges is every person's changes request the carrier holds on the selected issue or tree,
+// a raise a run holds included, oldest first: each raise ChangesRequest accepts, read as the Notice
+// it is (QueuedChanges). A raise the select names that the rule refuses is an error, since the two
+// have drifted apart. A raise whose words this process never had says no request, so it is none of
+// them: its fallback names it.
 func queuedChanges(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) ([]QueuedChanges, error) {
-	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox where `+by.relatedRows()+`
-		and ((kind = $2 and payload->>'kind' in ($3, $4))
-			or (kind = $5 and payload->>'kind' = $6 and payload->>'decision' = $7))
+	rows, err := tx.Query(ctx, `select id, kind, issue from message_raises where `+by.relatedRows()+`
+		and ((kind = $2 and sub_kind in ($3, $4))
+			or (kind = $5 and sub_kind = $6 and refs->>'decision' = $7))
 		order by id`, key, string(OutboxKindNotice), "design-changes-requested", "basis-changes-requested",
 		string(OutboxKindControllerNotice), string(ParkedDecisionNotice),
 		string(DecisionDesignChangesRequested))
 	if err != nil {
-		return nil, fmt.Errorf("read the changes requests the outbox holds: %w", err)
+		return nil, fmt.Errorf("read the changes requests the carrier holds: %w", err)
 	}
 	defer rows.Close()
 	var queued []QueuedChanges
 	for rows.Next() {
-		row, err := scanOutbox(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan a changes request the outbox holds: %w", err)
+		var row OutboxRow
+		if err := rows.Scan(&row.ID, &row.Kind, &row.Issue); err != nil {
+			return nil, fmt.Errorf("scan a changes request the carrier holds: %w", err)
 		}
+		entry, ok := raises.Held(tx, row.ID)
+		if !ok || entry.Payload == nil {
+			continue
+		}
+		row.Payload = entry.Payload
 		payload, err := DecodeOutboxPayload(row)
 		if err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+			return nil, fmt.Errorf("decode raise %d: %w", row.ID, err)
 		}
 		request, ok := ChangesRequest(payload)
 		if !ok {
-			return nil, fmt.Errorf("outbox row %d of kind %s holds no changes request by ChangesRequest's rule, "+
+			return nil, fmt.Errorf("raise %d of kind %s holds no changes request by ChangesRequest's rule, "+
 				"which the select of the changes requests must match", row.ID, row.Kind)
 		}
 		queued = append(queued, QueuedChanges{Row: row.ID, Kind: row.Kind, Issue: row.Issue, Notice: request})
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the changes requests the outbox holds: %w", err)
+		return nil, fmt.Errorf("read the changes requests the carrier holds: %w", err)
 	}
 	return queued, nil
 }

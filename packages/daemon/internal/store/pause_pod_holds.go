@@ -305,11 +305,11 @@ const owedRolesOfHold = `coalesce((select array_agg(distinct r.role order by r.r
 //   - no claim of the issue may still run in the pod (claimMayRun, the store's one statement of
 //     such a claim: a state outside suspended, failed and retired, or a locator still recorded);
 //   - no outbox row of the issue that a pause held is still queued (outbox.held_by_pause), of any
-//     kind. For a held row that the idle rules' waiting rows (idleWaitingRow) leave out — a start
-//     for news alone or one that waits for its slot, a kept role message whose claim is no claim
-//     this pod answers (heldMessageForNoClaimThisPodAnswers), and a row of a kind outside
-//     idleWaitingKinds, a role message among them — this is the one rule that keeps the pod; a
-//     held notice or a plain held start keeps it by both;
+//     kind, and no message of the issue the latest pause held still waits (pauseHeldRaise). For a
+//     held row or message that the idle rules' waiting rows leave out — a start for news alone or
+//     one that waits for its slot, a kept role message whose claim is no claim this pod answers
+//     (heldMessageForNoClaimThisPodAnswers), and a role message, a kind outside idleWaitingKinds —
+//     this is the one rule that keeps the pod; a held notice or a plain held start keeps it by both;
 //   - no resume of any pause still owes a role of the issue a launch (pauseOwesLaunch).
 //
 // Where nothing else needs the pod, pausePodNeededOnlyByRoles and pausePodRolesNeeded report the
@@ -330,19 +330,31 @@ func unusedPausePod(project, issue string) string {
 func pausePodNeededOnlyByClaims(project, issue string) string {
 	return `not exists (select 1 from project_pauses active where active.project = upper(` + project + `) and lower(active.project) = ` + project + ` and active.ended_at is null offset 0)
 		and not exists (select 1 from outbox o where o.issue = ` + issue + ` and o.held_by_pause is not null offset 0)
+		and not exists (select 1 from message_raises r where r.issue = ` + issue + ` and ` + pauseHeldRaise + ` offset 0)
 		and not exists (` + pauseOwesLaunch(project, issue) + ` and not exists (select 1 from claims oc
 			where oc.project = ` + project + ` and oc.issue = ` + issue + ` and oc.token = owed.claim offset 0) offset 0)`
 }
 
 // pausePodNeededOnlyByRoles is the predicate, over project (the claim token's spelling) and issue
 // as SQL expressions, of a pod that nothing outside role claims with no recorded process or owed
-// pause launches still needs: no pause of the project stands, no outbox row of the issue that a
-// pause held is still queued, and no claim of the issue records a process (locator is not null).
+// pause launches still needs: no pause of the project stands, no outbox row or raise of the issue
+// that a pause held is still queued, and no claim of the issue records a process (locator is not
+// null).
 func pausePodNeededOnlyByRoles(project, issue string) string {
 	return `not exists (select 1 from project_pauses active where active.project = upper(` + project + `) and lower(active.project) = ` + project + ` and active.ended_at is null offset 0)
 		and not exists (select 1 from outbox o where o.issue = ` + issue + ` and o.held_by_pause is not null offset 0)
+		and not exists (select 1 from message_raises r where r.issue = ` + issue + ` and ` + pauseHeldRaise + ` offset 0)
 		and not exists (select 1 from claims c where c.project = ` + project + ` and c.issue = ` + issue + ` and c.locator is not null offset 0)`
 }
+
+// pauseHeldRaise is the predicate, over a raise aliased r (internal/store/raises), of a message the
+// project's latest ended pause held: a raise of a kind a pause holds (record's pauseHolds, the kinds
+// it holds every row of, written out here as the store writes its own statements) raised before
+// that pause ended, which still waits. Which raise a resume found held is the carrier's, in memory,
+// as the rest of a raise's lane state is, so the store reads the pause's record in its place.
+const pauseHeldRaise = `r.kind in ('notice', 'phase_ended', 'hook_prompt', 'cap_prompt', 'role_message', 'update_ask',
+		'merge_forward', 'merge_queue_removal')
+	and r.created_at < (select max(p.ended_at) from project_pauses p where p.project = r.project)`
 
 // pausePodRolesNeeded is, over project (the claim token's spelling) and issue as SQL expressions,
 // each distinct role in role order that still needs the pod by a claim that may run without a

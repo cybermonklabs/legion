@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/store/raises"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
@@ -555,49 +556,71 @@ func (s *Postgres) countGiveUps(ctx context.Context, tx pgx.Tx, project string, 
 }
 
 // countIntakeGiveUp counts giveUp in project's intake-gave-up notice and answers that notice's
-// outbox id. It takes the project's transaction-scoped lock first, so the give-ups of the three
-// consumers, each in a transaction of its own, join one row rather than each opening one. The
-// notice it joins is the oldest of the project's that no publish has taken: no lease holds it and
-// no attempt has run it. Its count rises by one, and it names giveUp while it names fewer than
-// giveUpNoticeNames. A count raised in a row a publish took may never reach the controller: a
-// leased row is being published, and a row the outbox gave back to retry may have reached the
-// controller in the attempt that failed, while its retry publishes under the same key
-// (OutboxPublishKey), which Envoy does not deliver twice. So with no row left to join it opens one
-// on the project key, due giveUpNoticeDelay after now, counting and naming giveUp.
+// raise id. It takes the project's transaction-scoped lock first, so the give-ups of the three
+// consumers, each in a transaction of its own, join one raise rather than each opening one. The
+// notice it joins is the oldest of the project's that no publish has taken: no run of the carrier
+// holds it and no attempt has run it. The records it counts name that raise (notice_id, which
+// countGiveUps writes), and the notice's count and names are read from them each time it is
+// published (IntakeGaveUpNoticeOf), so a give-up joins its words without changing what the carrier
+// holds. The raise's row lock serializes the join with the carrier's claim of the raise, which
+// locks the row before it marks the raise held by its run, so a join either commits before that
+// claim, and the run reads the record it wrote, or reads the raise held and opens another. A count
+// raised in a notice a publish took may never reach the controller: a raise the carrier gave back to
+// retry may have reached the controller in the attempt that failed, while its retry publishes under
+// the same key (OutboxPublishKey), which Envoy does not deliver twice. So with no raise left to join
+// it opens one on the project key, due giveUpNoticeDelay after now, counting and naming giveUp.
 func (s *Postgres) countIntakeGiveUp(ctx context.Context, tx pgx.Tx, project string, giveUp NoticeGiveUp, now time.Time) (int64, error) {
 	if err := pg.TakeLock(ctx, tx, pg.KeyIntakeGiveUpNotice, project); err != nil {
 		return 0, fmt.Errorf("lock %s's intake-gave-up notice: %w", project, err)
 	}
-	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
-		where kind = '`+string(OutboxKindControllerNotice)+`' and project = $1 and payload->>'kind' = $2 and lease_until is null and attempts = 0
-		order by id limit 1 for update`, project, string(IntakeGaveUpNotice)))
-	if errors.Is(err, pgx.ErrNoRows) {
-		opened, err := NewOutboxRow(project, ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: []NoticeGiveUp{giveUp}}, now.Add(giveUpNoticeDelay))
-		if err != nil {
-			return 0, fmt.Errorf("open %s's intake-gave-up notice: %w", project, err)
+	rows, err := tx.Query(ctx, `select id from message_raises
+		where kind = '`+string(OutboxKindControllerNotice)+`' and project = $1 and sub_kind = $2
+		order by id for update`, project, string(IntakeGaveUpNotice))
+	if err != nil {
+		return 0, fmt.Errorf("read %s's intake-gave-up notice: %w", project, err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return 0, fmt.Errorf("read %s's intake-gave-up notice: %w", project, err)
+	}
+	for _, id := range ids {
+		if entry, ok := raises.Held(tx, id); ok && !entry.Running && entry.Attempts == 0 {
+			return id, nil
 		}
-		return s.EnqueueID(ctx, tx, opened)
 	}
+	opened, err := NewOutboxRow(project, ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: []NoticeGiveUp{giveUp}}, now.Add(giveUpNoticeDelay))
 	if err != nil {
-		return 0, fmt.Errorf("read %s's intake-gave-up notice: %w", project, err)
+		return 0, fmt.Errorf("open %s's intake-gave-up notice: %w", project, err)
 	}
-	payload, err := DecodeOutboxPayload(row)
+	return s.EnqueueID(ctx, tx, opened)
+}
+
+// IntakeGaveUpNoticeOf is project's intake-gave-up notice of raise id as the records it counts say
+// it (countIntakeGiveUp): the give-ups that name the raise, counted, and the first
+// giveUpNoticeNames of them named, oldest first.
+func IntakeGaveUpNoticeOf(ctx context.Context, tx pgx.Tx, project string, id int64) (ControllerNotice, error) {
+	rows, err := tx.Query(ctx, `select id, consumer, subject from intake_failures
+		where project = $1 and notice_id = $2 order by id`, project, id)
 	if err != nil {
-		return 0, fmt.Errorf("read %s's intake-gave-up notice: %w", project, err)
+		return ControllerNotice{}, fmt.Errorf("read the give-ups %s's intake-gave-up notice %d counts: %w", project, id, err)
 	}
-	notice, _ := payload.(ControllerNotice)
-	notice.Count++
-	if len(notice.GiveUps) < giveUpNoticeNames {
-		notice.GiveUps = append(notice.GiveUps, giveUp)
+	defer rows.Close()
+	notice := ControllerNotice{Kind: IntakeGaveUpNotice}
+	for rows.Next() {
+		var named NoticeGiveUp
+		if err := rows.Scan(&named.ID, &named.Consumer, &named.Subject); err != nil {
+			return ControllerNotice{}, fmt.Errorf("read the give-ups %s's intake-gave-up notice %d counts: %w", project, id, err)
+		}
+		notice.Count++
+		if len(notice.GiveUps) < giveUpNoticeNames {
+			named.Subject = storetext.Text(named.Subject)
+			notice.GiveUps = append(notice.GiveUps, named)
+		}
 	}
-	counted, err := NewOutboxRow(row.Issue, notice, row.NextAt)
-	if err != nil {
-		return 0, fmt.Errorf("count a give-up in %s's intake-gave-up notice %d: %w", project, row.ID, err)
+	if err := rows.Err(); err != nil {
+		return ControllerNotice{}, fmt.Errorf("read the give-ups %s's intake-gave-up notice %d counts: %w", project, id, err)
 	}
-	if _, err := tx.Exec(ctx, `update outbox set payload = $2 where id = $1`, row.ID, string(counted.Payload)); err != nil {
-		return 0, fmt.Errorf("count a give-up in %s's intake-gave-up notice %d: %w", project, row.ID, err)
-	}
-	return row.ID, nil
+	return notice, nil
 }
 
 // ClearIntakeFailure deletes project's open failure of the message consumer delivered at

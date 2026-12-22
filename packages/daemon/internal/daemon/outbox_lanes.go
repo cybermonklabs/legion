@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/raises"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -169,23 +170,31 @@ func (p *lanePermits) running() int {
 // restart drops the pool's connections) is logged and tried again at the next tick, so the runner
 // outlives the failure instead of ending with it. Once ctx ends it closes the registry, so no wake
 // starts a lane, and waits for every lane to return: a row mid-run ends and settles first
-// (runRow), so the daemon's stop is a real join. Every call a lane makes to GitHub counts as the
-// outbox's (callerOutbox).
+// (runRow), so the daemon's stop is a real join. A raise mid-run runs on the carrier's context
+// (carryContext), which outlives ctx by drainFor, and once the lanes have returned the carrier
+// drains the raises it can still deliver within what is left of it (drainRaises). Every call a lane
+// makes to GitHub counts as the outbox's (callerOutbox). Where this outbox runs the lanes of the
+// message kinds, the book wakes their lanes as each raise is handed to it.
 func (r *outbox) Run(ctx context.Context) {
 	ctx = githubrate.WithCaller(ctx, callerOutbox)
 	if r.log == nil {
 		r.log = slog.Default()
 	}
+	carrying, stopCarrying := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopCarrying()
 	r.mu.Lock()
 	if r.permits == nil {
 		r.permits = newLanePermits(laneBound(r.pool))
 		r.permits.observe = r.laneCount
 	}
-	r.running, r.laneCtx = true, ctx
+	r.running, r.laneCtx, r.carrying = true, ctx, carrying
 	if r.lanes == nil {
 		r.lanes = map[record.LaneKey]*outboxLane{}
 	}
 	r.mu.Unlock()
+	if r.book != nil && r.runsLane(record.LaneBoard) && r.runsLane(record.LaneRoleMessage) {
+		r.book.SetWake(func(issue, kind string) { r.wake(issue, record.OutboxKind(kind)) })
+	}
 	clock := r.timers()
 	poke := make(chan struct{}, 1)
 	for {
@@ -194,10 +203,20 @@ func (r *outbox) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			tick.Stop()
+			if r.drainFor > 0 {
+				drained := time.AfterFunc(r.drainFor, stopCarrying)
+				defer drained.Stop()
+			} else {
+				stopCarrying()
+			}
 			r.mu.Lock()
 			r.running = false
 			r.mu.Unlock()
 			r.wg.Wait()
+			r.drainRaises(carrying)
+			r.mu.Lock()
+			r.carrying = nil
+			r.mu.Unlock()
 			return
 		case <-poke:
 		}
@@ -247,6 +266,9 @@ func (r *outbox) wakeUnfinished(ctx context.Context) {
 		return
 	}
 	for _, key := range lanes {
+		r.wakeLane(key)
+	}
+	for _, key := range r.raiseLanes() {
 		r.wakeLane(key)
 	}
 }
@@ -449,8 +471,9 @@ func (r *outbox) drain(ctx context.Context, issue string, kinds []record.OutboxK
 	}
 }
 
-// listDue is the rows a lane may run at now, in their order, leasing none (record.Store.DueRows);
-// issue "" is every issue of the project, kinds nil every kind.
+// listDue is the rows a lane may run at now, in their order, leasing none (record.Store.DueRows),
+// with the raises of its kinds the carrier holds due among them (raisesDue); issue "" is every
+// issue of the project, kinds nil every kind.
 func (r *outbox) listDue(ctx context.Context, issue string, kinds []record.OutboxKind, now time.Time) ([]record.OutboxRow, error) {
 	var rows []record.OutboxRow
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -460,10 +483,15 @@ func (r *outbox) listDue(ctx context.Context, issue string, kinds []record.Outbo
 	}); err != nil {
 		return nil, err
 	}
-	return rows, nil
+	raised, err := r.raisesDue(ctx, issue, kinds, now)
+	if err != nil {
+		return nil, err
+	}
+	return mergeDue(rows, raised), nil
 }
 
-// nextDue is when the lane's next row comes due after now, if one does (record.Store.NextDue).
+// nextDue is when the lane's next row or raise comes due after now, if one does
+// (record.Store.NextDue, raiseNextDue).
 func (r *outbox) nextDue(ctx context.Context, issue string, kinds []record.OutboxKind, now time.Time) (time.Time, bool, error) {
 	var at time.Time
 	var ok bool
@@ -473,6 +501,9 @@ func (r *outbox) nextDue(ctx context.Context, issue string, kinds []record.Outbo
 		return err
 	}); err != nil {
 		return time.Time{}, false, err
+	}
+	if raised, later := r.raiseNextDue(issue, kinds, now); later && (!ok || raised.Before(at)) {
+		at, ok = raised, true
 	}
 	return at, ok, nil
 }
@@ -495,6 +526,9 @@ func (r *outbox) nextDue(ctx context.Context, issue string, kinds []record.Outbo
 // queue a second read (workflow's askCloseRead). The hold's retry fences on the listed token,
 // empty or a lapsed lease's, so a lease another runner took since the list is not cleared.
 func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
+	if r.book != nil && raises.IsMessage(string(listed.Kind)) {
+		return r.runRaise(ctx, listed)
+	}
 	if r.hold != nil && r.hold(listed) {
 		now := r.nowFor(listed.Kind)
 		nextAt, cause := now.Add(outboxHoldRecheck), errOutboxRowHeld

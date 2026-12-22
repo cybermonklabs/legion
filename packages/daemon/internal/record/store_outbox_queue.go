@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
+	"github.com/sjawhar/legion/daemon/internal/store/raises"
 )
 
 // EnqueueGatedSteps writes the one gated_steps_publish row of publish's project, whose issue
@@ -121,8 +122,11 @@ func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error 
 
 // EnqueueID inserts row and answers its id. It refuses a payload that is not JSON, writes row with
 // row.CreatedAt as its created_at, the column's own now() where row.CreatedAt is zero, and hands the
-// row to noticelog.Queued, which logs a notice once tx's transaction commits. A task_branch row
-// first takes the kept heads off the rows of its task it is newer than (supersedeTaskBranchHeads).
+// row to noticelog.Queued, which logs a notice once tx's transaction commits. A row of a message
+// kind (raises.IsMessage) is no outbox row: it is raised (raises.Insert), its identity written and
+// its words handed to the carrier once tx commits, due at row.NextAt, and the id answered is the
+// raise's. A task_branch row first takes the kept heads off the rows of its task it is newer than
+// (supersedeTaskBranchHeads).
 //
 // It keeps one unfinished gateway_class row per issue and payload under the unique partial index
 // outbox_gateway_class_payload_unique. A trigger of the same target and Sandbox uid moves that row
@@ -132,12 +136,20 @@ func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error 
 // lease stays that run's until it finishes. A gateway_class upsert answers the existing row's id
 // when it coalesces a trigger, including while that row runs under its lease.
 func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error) {
+	if !json.Valid(row.Payload) {
+		return 0, fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
+	}
+	if raises.IsMessage(string(row.Kind)) {
+		id, _, err := raises.Insert(ctx, tx, string(row.Kind), row.Issue, row.Payload, row.NextAt, row.CreatedAt)
+		if err != nil {
+			return 0, err
+		}
+		noticelog.Queued(ctx, id, string(row.Kind), row.Issue, row.Payload)
+		return id, nil
+	}
 	var createdAt *time.Time
 	if !row.CreatedAt.IsZero() {
 		createdAt = &row.CreatedAt
-	}
-	if !json.Valid(row.Payload) {
-		return 0, fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
 	}
 	if row.Kind == OutboxKindTaskBranch {
 		if err := supersedeTaskBranchHeads(ctx, tx, row); err != nil {
@@ -441,17 +453,34 @@ func (s *Postgres) DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, statu
 	return nil
 }
 
+// DropOutboxRow deletes row, an outbox row or a raise of a message kind, unless the notice core
+// has raised its notice, and answers whether it deleted it. A raise's words leave the carrier once
+// tx commits.
 func (s *Postgres) DropOutboxRow(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error) {
 	if err := lockNoticeDrops(ctx, tx, "", []int64{row.ID}); err != nil {
 		return false, err
 	}
-	tag, err := tx.Exec(ctx, "delete from outbox where id = $1 and kind = $2 and issue = $3 and "+notNoticeRaised, row.ID, string(row.Kind), row.Issue)
+	if raises.IsMessage(string(row.Kind)) {
+		tag, err := tx.Exec(ctx, "delete from message_raises where id = $1 and kind = $2 and issue = $3 and "+notRaisedNotice("message_raises"),
+			row.ID, string(row.Kind), row.Issue)
+		if err != nil {
+			return false, fmt.Errorf("delete %s raise %d for %s: %w", row.Kind, row.ID, row.Issue, err)
+		}
+		dropped := tag.RowsAffected() > 0
+		if dropped {
+			raises.ForgetOnCommit(ctx, tx, row.ID)
+		}
+		return dropped, nil
+	}
+	tag, err := tx.Exec(ctx, "delete from outbox where id = $1 and kind = $2 and issue = $3 and "+notRaisedNotice("outbox"), row.ID, string(row.Kind), row.Issue)
 	if err != nil {
 		return false, fmt.Errorf("delete %s outbox row %d for %s: %w", row.Kind, row.ID, row.Issue, err)
 	}
 	return tag.RowsAffected() > 0, nil
 }
 
+// DropOutboxRows deletes the outbox rows and the raises of ids whose notice the notice core has not
+// raised. The raises' words leave the carrier once tx commits.
 func (s *Postgres) DropOutboxRows(ctx context.Context, tx pgx.Tx, rows []int64) error {
 	if len(rows) == 0 {
 		return nil
@@ -459,9 +488,18 @@ func (s *Postgres) DropOutboxRows(ctx context.Context, tx pgx.Tx, rows []int64) 
 	if err := lockNoticeDrops(ctx, tx, "", rows); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, "delete from outbox where id = any($1) and "+notNoticeRaised, rows); err != nil {
+	if _, err := tx.Exec(ctx, "delete from outbox where id = any($1) and "+notRaisedNotice("outbox"), rows); err != nil {
 		return fmt.Errorf("delete the outbox rows %v: %w", rows, err)
 	}
+	dropped, err := tx.Query(ctx, "delete from message_raises where id = any($1) and "+notRaisedNotice("message_raises")+" returning id", rows)
+	if err != nil {
+		return fmt.Errorf("delete the raises %v: %w", rows, err)
+	}
+	ids, err := pgx.CollectRows(dropped, pgx.RowTo[int64])
+	if err != nil {
+		return fmt.Errorf("delete the raises %v: %w", rows, err)
+	}
+	raises.ForgetOnCommit(ctx, tx, ids...)
 	return nil
 }
 

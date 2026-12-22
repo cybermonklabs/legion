@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/store/raises"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -96,8 +97,16 @@ func (s *Postgres) RenewOutboxLease(ctx context.Context, tx pgx.Tx, id int64, le
 }
 
 // OutboxLeased is whether leaseToken still holds row id, a lease an enqueue marked queued again
-// (queuedAgainMark) included.
+// (queuedAgainMark) included. For a raise the carrier holds, it is whether the raise still stands
+// and a run of the carrier holds it.
 func (s *Postgres) OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error) {
+	if entry, ok := raises.Held(tx, id); ok {
+		var standing bool
+		if err := tx.QueryRow(ctx, "select exists(select 1 from message_raises where id = $1)", id).Scan(&standing); err != nil {
+			return false, fmt.Errorf("read whether raise %d still stands: %w", id, err)
+		}
+		return standing && entry.Running, nil
+	}
 	var leased bool
 	if err := tx.QueryRow(ctx, "select exists(select 1 from outbox where id = $1 and "+heldUnder("$2")+")", id, leaseToken).Scan(&leased); err != nil {
 		return false, fmt.Errorf("read the lease of outbox row %d: %w", id, err)
@@ -105,7 +114,12 @@ func (s *Postgres) OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseT
 	return leased, nil
 }
 
+// ExpediteOutbox makes row due at now where it is due later, and answers whether it was. A raise
+// the carrier holds is made due once tx commits (raises.ExpediteOnCommit).
 func (s *Postgres) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow, now time.Time) (bool, error) {
+	if raises.IsMessage(string(row.Kind)) {
+		return raises.ExpediteOnCommit(ctx, tx, row.ID, now), nil
+	}
 	tag, err := tx.Exec(ctx, "update outbox set next_at = $2 where id = $1 and next_at > $2", row.ID, now)
 	if err != nil {
 		return false, fmt.Errorf("expedite outbox row %d: %w", row.ID, err)
@@ -165,16 +179,27 @@ func finishLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (b
 }
 
 // FinishOutbox ends the run of row id that leaseToken holds (finishLease), and does nothing where
-// that lease no longer holds the row.
+// that lease no longer holds the row. A raise the carrier holds is finished (raises.Finish).
 func (s *Postgres) FinishOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error {
+	if _, ok := raises.Held(tx, id); ok {
+		_, err := raises.Finish(ctx, tx, id)
+		return err
+	}
 	_, err := finishLease(ctx, tx, id, leaseToken)
 	return err
 }
 
 // FinishLeasedOutbox is FinishOutbox that answers ErrOutboxLeaseLost where leaseToken no longer
-// holds the row, so the caller's transaction writes nothing beside a finish that did not happen.
+// holds the row, so the caller's transaction writes nothing beside a finish that did not happen. A
+// raise the carrier holds that another transaction finished or dropped first is such a finish.
 func (s *Postgres) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) error {
-	finished, err := finishLease(ctx, tx, id, leaseToken)
+	var finished bool
+	var err error
+	if _, ok := raises.Held(tx, id); ok {
+		finished, err = raises.Finish(ctx, tx, id)
+	} else {
+		finished, err = finishLease(ctx, tx, id, leaseToken)
+	}
 	if err != nil {
 		return err
 	}
@@ -216,6 +241,10 @@ func (s *Postgres) FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRo
 // one keeps the moment the first set, and any other end clears it. That column, and never the
 // text of lastErr, is what every reader of such a wait tests (pods.StartWaitsForPodSQL).
 func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error {
+	if _, ok := raises.Held(tx, id); ok {
+		raises.RetryOnCommit(ctx, tx, id, nextAt, storetext.FarSideError(lastErr))
+		return nil
+	}
 	if _, err := tx.Exec(ctx, `update outbox set attempts = attempts + 1, next_at = $3, last_error = $4,
 		awaits_pod_since = case when $5::timestamptz is null then null else coalesce(awaits_pod_since, $5::timestamptz) end,
 		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, storetext.FarSideError(lastErr), awaitsPodAt); err != nil {

@@ -13,9 +13,9 @@ import (
 )
 
 // checksRedFence checks the producer of a notice, not the availability of its recipient. A
-// superseded notice with no possible copy is no longer owed: remove the leased row and its
-// unstarted retry together. With any possible copy, stop new sends but leave the take or expiry
-// to the notice core. In particular, an interrupted HTTP publish is not evidence of no copy.
+// superseded notice with no possible copy is no longer owed: finish its raise and its unstarted
+// retry together. With any possible copy, stop new sends but leave the take or expiry to the
+// notice core. In particular, an interrupted HTTP publish is not evidence of no copy.
 func (r *outbox) checksRedFence(ctx context.Context, tx pgx.Tx, run *noticeRun, row record.OutboxRow, id string, basis record.ChecksRedBasis, raise bool) (stale, retired bool, err error) {
 	pr, err := r.records.PullRequestRowByNumber(ctx, tx, basis.Repo, basis.Number)
 	if err != nil {
@@ -45,8 +45,8 @@ func (r *outbox) beginChecksRedPublish(ctx context.Context, row record.OutboxRow
 		if !current(run.State, effect) || !slices.Contains(run.Owed, effect) {
 			return nil, nil
 		}
-		if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where id = $1 and lease_token = $2)`,
-			row.ID, row.LeaseToken).Scan(&currentEffect); err != nil || !currentEffect {
+		var err error
+		if currentEffect, err = r.records.OutboxLeased(ctx, tx, row.ID, row.LeaseToken); err != nil || !currentEffect {
 			return nil, err
 		}
 		attempt := run.Attempts[effect.ID]

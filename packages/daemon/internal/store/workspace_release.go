@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/store/raises"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -565,11 +566,11 @@ type NoReaderObservation struct {
 	Controller   NoReaderDelivery
 }
 
-// NoReaderDelivery is the record of one notice of an observation: its outbox row's id (OutboxID);
-// whether that row, or a copy of it the notice executor queued again (record.Notice.ResendOf), is
-// still queued (Queued), with the newest such row's attempts, last error and next attempt; and how
-// the row ended (Outcome, NoReaderDelivered or the reason it ended undelivered, "" while it has
-// not), with the moment of the delivery (DeliveredAt, zero for none).
+// NoReaderDelivery is the record of one notice of an observation: its raise's id (OutboxID);
+// whether that raise, or a copy of it the notice executor queued again (record.Notice.ResendOf), is
+// still queued (Queued), with the newest such raise's attempts, last error and next attempt as the
+// carrier holds them; and how the raise ended (Outcome, NoReaderDelivered or the reason it ended
+// undelivered, "" while it has not), with the moment of the delivery (DeliveredAt, zero for none).
 type NoReaderDelivery struct {
 	OutboxID    int64
 	Queued      bool
@@ -578,6 +579,18 @@ type NoReaderDelivery struct {
 	NextAt      time.Time
 	DeliveredAt time.Time
 	Outcome     string
+}
+
+// queuedAs records raise, the newest standing raise of the notice (0 for none), as still queued,
+// with its attempts, last error and next attempt as tx's database's carrier holds them.
+func (d *NoReaderDelivery) queuedAs(tx pgx.Tx, raise int64) {
+	if raise == 0 {
+		return
+	}
+	d.Queued = true
+	if entry, ok := raises.Held(tx, raise); ok {
+		d.Attempts, d.LastError, d.NextAt = entry.Attempts, entry.LastError, entry.NextAt
+	}
 }
 
 // WorkspaceReleaseRecords reads issue's records (WorkspaceReleaseRecordsTx) in a read-only
@@ -620,17 +633,17 @@ func readWorkspaceReleaseRecords(ctx context.Context, tx pgx.Tx, project, issue 
 		of, observed, confirmed, args = issue, ` and w.issue = $2`, ` and issue = $2`, append(args, issue)
 	}
 	byIssue := map[string]WorkspaceReleaseRecords{}
+	// A notice's attempts, last error and due moment are the carrier's, held in memory beside its
+	// raise (internal/store/raises); the raise's standing is its identity row.
 	rows, err := tx.Query(ctx, `select w.issue, w.pod_uid, w.operation, w.evidence, w.observed_at, w.last_read_at, w.last_evidence,
-		w.architect_outbox_id, a.id is not null, coalesce(a.attempts, 0), coalesce(a.last_error, ''), a.next_at,
-		w.architect_delivered_at, coalesce(w.architect_outcome, ''),
-		w.controller_outbox_id, c.id is not null, coalesce(c.attempts, 0), coalesce(c.last_error, ''), c.next_at,
-		w.controller_delivered_at, coalesce(w.controller_outcome, '')
+		w.architect_outbox_id, coalesce(a.id, 0), w.architect_delivered_at, coalesce(w.architect_outcome, ''),
+		w.controller_outbox_id, coalesce(c.id, 0), w.controller_delivered_at, coalesce(w.controller_outcome, '')
 		from workspace_no_reader_observations w
-		left join lateral (select o.id, o.attempts, o.last_error, o.next_at from outbox o
-			where o.issue = w.issue and (o.id = w.architect_outbox_id
-				or (o.kind = 'notice' and o.payload->>'resend_of' = w.architect_outbox_id::text))
-			order by o.id desc limit 1) a on true
-		left join outbox c on c.id = w.controller_outbox_id
+		left join lateral (select r.id from message_raises r
+			where r.issue = w.issue and (r.id = w.architect_outbox_id
+				or (r.kind = 'notice' and r.refs->>'resend_of' = w.architect_outbox_id::text))
+			order by r.id desc limit 1) a on true
+		left join message_raises c on c.id = w.controller_outbox_id
 		where w.project = $1`+observed+`
 		order by w.observed_at desc, w.pod_uid`, args...)
 	if err != nil {
@@ -645,15 +658,15 @@ func readWorkspaceReleaseRecords(ctx context.Context, tx pgx.Tx, project, issue 
 		var read observationOf
 		o := &read.observation
 		var operation string
-		var lastRead, architectNext, architectAt, controllerNext, controllerAt *time.Time
+		var architectRaise, controllerRaise int64
+		var lastRead, architectAt, controllerAt *time.Time
 		err := row.Scan(&read.issue, &o.PodUID, &operation, &o.Evidence, &o.ObservedAt, &lastRead, &o.LastEvidence,
-			&o.Architect.OutboxID, &o.Architect.Queued, &o.Architect.Attempts, &o.Architect.LastError, &architectNext,
-			&architectAt, &o.Architect.Outcome,
-			&o.Controller.OutboxID, &o.Controller.Queued, &o.Controller.Attempts, &o.Controller.LastError, &controllerNext,
-			&controllerAt, &o.Controller.Outcome)
+			&o.Architect.OutboxID, &architectRaise, &architectAt, &o.Architect.Outcome,
+			&o.Controller.OutboxID, &controllerRaise, &controllerAt, &o.Controller.Outcome)
 		o.Operation, o.LastReadAt = PodReleaseAct(operation), orZero(lastRead)
-		o.Architect.NextAt, o.Architect.DeliveredAt = orZero(architectNext), orZero(architectAt)
-		o.Controller.NextAt, o.Controller.DeliveredAt = orZero(controllerNext), orZero(controllerAt)
+		o.Architect.DeliveredAt, o.Controller.DeliveredAt = orZero(architectAt), orZero(controllerAt)
+		o.Architect.queuedAs(tx, architectRaise)
+		o.Controller.queuedAs(tx, controllerRaise)
 		return read, err
 	})
 	if err != nil {

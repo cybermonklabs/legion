@@ -3,11 +3,14 @@ package record
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/store/raises"
 )
 
 // The writer of this release's one-time rename pass: the daemon writes
@@ -133,6 +136,9 @@ func RenameCandidates(ctx context.Context, tx pgx.Tx, project, from string, keys
 		{RenameTableOutbox, `select o.issue, o.payload->>'repo', ''::text from outbox o join issues i on i.key = o.issue
 			where i.project = $1 and o.kind in (` + string(renamedPayloadKinds) + `) and lower(o.payload->>'repo') = lower($2)
 			and ($3::text[] is null or o.issue = any($3))`},
+		{RenameTableOutbox, `select r.issue, r.refs->>'repo', ''::text from message_raises r join issues i on i.key = r.issue
+			where i.project = $1 and r.kind in (` + string(renamedRaiseKinds) + `) and lower(r.refs->>'repo') = lower($2)
+			and ($3::text[] is null or r.issue = any($3))`},
 		{RenameTableReviewAssignments, `select a.issue, a.repo, ''::text from review_assignments a join issues i on i.key = a.issue
 			where i.project = $1 and lower(a.repo) = lower($2) and ($3::text[] is null or a.issue = any($3))`},
 		{RenameTableCloseComments, `select c.issue, c.repo, ''::text from close_comments c join issues i on i.key = c.issue
@@ -325,10 +331,55 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 		}
 		written.Rows[write.table] = int(tag.RowsAffected())
 	}
+	renamed, err := renameRaises(ctx, tx, issue, from, to)
+	if err != nil {
+		return RenameWrite{}, err
+	}
+	written.Rows[RenameTableOutbox] += renamed
 	moved, err := renameCloseComments(ctx, tx, issue, from, to)
 	if err != nil {
 		return RenameWrite{}, err
 	}
 	written.Rows[RenameTableCloseComments] = moved
 	return written, nil
+}
+
+// renamedRaiseKinds is each message kind whose payload names the repository of its pull request,
+// which a raise's identity names too (raises.Refs.Repo), as the SQL list the rename's reads and
+// writes name.
+var renamedRaiseKinds = builtSQL("'" + string(OutboxKindMergeQueueRemoval) + "', '" + string(OutboxKindMergeForward) + "'")
+
+// renameRaises writes to over from on issue's raises that name from as their pull request's
+// repository, in their identity now and in the words the carrier holds once tx commits, and
+// answers how many it wrote.
+func renameRaises(ctx context.Context, tx pgx.Tx, issue, from, to string) (int, error) {
+	rows, err := tx.Query(ctx, `update message_raises set refs = jsonb_set(refs, '{repo}', to_jsonb($3::text))
+		where issue = $1 and kind in (`+string(renamedRaiseKinds)+`) and lower(refs->>'repo') = lower($2) returning id`, issue, from, to)
+	if err != nil {
+		return 0, fmt.Errorf("write %s over %s on the raises of %s: %w", to, from, issue, err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return 0, fmt.Errorf("write %s over %s on the raises of %s: %w", to, from, issue, err)
+	}
+	for _, id := range ids {
+		raises.AmendOnCommit(ctx, tx, id, func(e *raises.Entry) {
+			if e.Payload == nil {
+				return
+			}
+			var words map[string]json.RawMessage
+			if json.Unmarshal(e.Payload, &words) != nil {
+				return
+			}
+			named, err := json.Marshal(to)
+			if err != nil {
+				return
+			}
+			words["repo"] = named
+			if renamed, err := json.Marshal(words); err == nil {
+				e.Payload = renamed
+			}
+		})
+	}
+	return len(ids), nil
 }

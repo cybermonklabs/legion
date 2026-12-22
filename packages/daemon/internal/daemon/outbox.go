@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/raises"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -343,13 +344,24 @@ type outbox struct {
 	// runner (workflowRuntime.startGatewayClassLane), so each lane has one runner. nil runs every
 	// lane, as every outbox a test builds by hand does.
 	runs func(record.OutboxLane) bool
-	// The lane registry (outbox_lanes.go). mu guards running, laneCtx and lanes; running is true
-	// between Run's start and its stop, laneCtx is Run's context, which every lane runs under, and
-	// lanes is each live lane by its key. wg counts the lane goroutines, so Run returns only once
-	// every lane has.
+	// book is the carrier's memory of the raises of the outbox's database (internal/store/raises):
+	// their words and their lanes' state, which the lanes run beside their rows (outbox_raises.go).
+	// nil, in an outbox a test builds by hand with no pool, runs no raise.
+	book *raises.Book
+	// drainFor is how long a signal's stop gives the carrier's drain (drainRaises) from the moment
+	// the lanes' context ends: the API's own drain's share of the stop's budget (drainOf), set by the
+	// daemon's attach. Zero, in every outbox a test builds by hand, drains nothing: the carrier's
+	// context ends with the lanes'.
+	drainFor time.Duration
+	// The lane registry (outbox_lanes.go). mu guards running, laneCtx, carrying and lanes; running
+	// is true between Run's start and its stop, laneCtx is Run's context, which every lane runs
+	// under, carrying is the context a raise runs on (carryContext), which lives past laneCtx until
+	// the drain ends, and lanes is each live lane by its key. wg counts the lane goroutines, so Run
+	// returns only once every lane has.
 	mu        sync.Mutex
 	running   bool
 	laneCtx   context.Context
+	carrying  context.Context
 	lanes     map[record.LaneKey]*outboxLane
 	laneCount func(int)
 	permits   *lanePermits
@@ -429,12 +441,16 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 	if log == nil {
 		log = slog.Default()
 	}
-	return &outbox{
+	r := &outbox{
 		pool: pool, records: records, dispatch: client, notices: publisher, supervisor: supervisor, trees: trees, tokens: tokens,
 		handlers: handlers, owedDelivered: owedDelivered, corePoint: corePoint, coreNow: coreNow, gatedSteps: gatedSteps, controllerLaunched: controllerLaunched,
 		project: project, dispatchProject: dispatchProject, stateDir: stateDir, githubAPI: githubAPI, repositories: repositories,
 		log: log, now: time.Now, clock: supervise.RealClock{}, acts: acts,
 	}
+	if pool != nil {
+		r.book = raises.BookOf(pool)
+	}
+	return r
 }
 
 // publish and publishKeptNotice both reject a role publish while the supervised claim does not
@@ -3362,8 +3378,21 @@ func roleWorkerTx(ctx context.Context, tx pgx.Tx, records record.Store, project,
 }
 
 // controllerNotice keeps operational alerts off Envoy. The registered controller alone may take
-// an explicit report to it; a parked decision still belongs to its issue's architect.
+// an explicit report to it; a parked decision still belongs to its issue's architect. An
+// intake-gave-up notice says the give-ups the records that name its raise count, read now
+// (record.IntakeGaveUpNoticeOf), since a give-up joins the notice by naming its raise.
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
+	if payload.Kind == record.IntakeGaveUpNotice {
+		counted, err := store.ReadOnly(ctx, r.pool, "read the give-ups the intake-gave-up notice counts", func(ctx context.Context, tx pgx.Tx) (record.ControllerNotice, error) {
+			return record.IntakeGaveUpNoticeOf(ctx, tx, r.dispatchProject, row.ID)
+		})
+		if err != nil {
+			return err
+		}
+		if counted.Count > 0 {
+			payload.Count, payload.GiveUps = counted.Count, counted.GiveUps
+		}
+	}
 	class, _ := record.ControllerNoticeClass(payload.Kind)
 	if class == record.ClassAlert {
 		// The key names the row's created_at as well as its id, for the reason

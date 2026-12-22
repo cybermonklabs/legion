@@ -165,6 +165,43 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return owedStep{step: step, run: runs[open], task: task}, true, nil
 }
 
+// OwnerStepNoticeOf is the owner-step notice of issue's run told, as its one writer (tellOwner)
+// writes it now: the owner's acceptance issue stands in, with the task a resumed agent of the step
+// is told, while that acceptance's run at the issue's generation is the run told names and has no
+// end; false otherwise. The daemon's boot rebuilds with it the words of an owner-step raise an
+// earlier daemon lost at its abrupt stop, whose identity names the run (internal/daemon's
+// rebuildRaise); unlike owedOwnersStep it reads past the queued owner-step, which is that raise.
+func (e *Engine) OwnerStepNoticeOf(ctx context.Context, tx pgx.Tx, key string, told record.NoticeStep) (record.Notice, bool, error) {
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil || !record.InWorkflow(*issue) {
+		return record.Notice{}, false, err
+	}
+	s, err := e.standingScope(ctx, tx, *issue)
+	if err != nil {
+		return record.Notice{}, false, err
+	}
+	step, ok := ownersAcceptance(s)
+	if !ok {
+		return record.Notice{}, false, nil
+	}
+	runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return record.Notice{}, false, err
+	}
+	open := slices.IndexFunc(runs, func(run record.Run) bool {
+		return run.Ref.Place() == step.place && run.Ref.Generation() == issue.Generation && run.Ref.Notice() == told
+	})
+	if open < 0 {
+		return record.Notice{}, false, nil
+	}
+	task, err := e.resumeTaskOn(ctx, tx, s, nil, taskPull{})
+	if err != nil {
+		return record.Notice{}, false, err
+	}
+	run := step.place.Notice(runs[open].Ref.Starts())
+	return record.Notice{Kind: record.OwnerStepNotice, Role: claim.Role(step.role), Phase: step.at, Reason: task, OwnerStep: &run}, true, nil
+}
+
 // toldThisSession is the one rule of whether an owner-step of the run owed names already reached
 // the owner of issue as its claim is ready now at launch (record.Run.OwnerTold, read with the run
 // in this transaction, which the outbox writes as the listener takes the notice): published to the

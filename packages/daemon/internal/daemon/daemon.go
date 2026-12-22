@@ -933,9 +933,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	defer halting()
 	failed := make(chan error, 1)
 	lived := make(chan error, 1)
-	// The settle's four steps (the restore of the held catch-ups, the replay of unapplied launch
-	// rows, replayLaunches, the replay of terminal facts, replayTerminal, and the recovery of the
-	// late counts, recoverLateCounts) run on ctx, each on a bound of its own: starting carries no
+	// The settle's five steps (the carrier's recovery of the raises an earlier daemon left,
+	// recoverRaises, which comes first since the restore of the held catch-ups reads the catch-ups
+	// it rebuilds, the restore of the held catch-ups, the replay of unapplied launch rows,
+	// replayLaunches, the replay of terminal facts, replayTerminal, and the recovery of the late
+	// counts, recoverLateCounts) run on ctx, each on a bound of its own: starting carries no
 	// deadline, and each fails the boot. The restore, replayLaunches and replayTerminal are bounded
 	// as each read and fact of a replay is: each waits at most replayAcquire for a connection of the
 	// pool, and each transaction it opens runs at most bootTimeout from the moment it holds one
@@ -943,12 +945,17 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// plan.heldCatchUpsRestore). Each replay takes that bound per read and per fact, since one
 	// budget would end it on the number of facts no daemon applied. recoverLateCounts runs one
 	// transaction on context.WithTimeout(ctx, bootTimeout), which counts its budget from before the
-	// wait for a connection. All four are boot steps run one after another on start's goroutine
+	// wait for a connection. All five are boot steps run one after another on start's goroutine
 	// after the claims' restore, so they share one hold mark (a sequential flow).
 	var settle func() error
 	if workflow != nil {
 		settle = func() error {
 			settling := pg.Track(ctx, pg.ClassBoot)
+			if workflow.outbox != nil {
+				if err := workflow.outbox.recoverRaises(settling); err != nil {
+					return fmt.Errorf("carry the raises an earlier daemon left: %w", err)
+				}
+			}
 			restoring, cancelRestoring := plan.heldCatchUpsRestore(settling)
 			err := workflow.catchUps.restore(restoring, workflow.records, cfg.Project)
 			cancelRestoring()

@@ -14,20 +14,22 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/store/raises"
 )
 
 // ControllerNoticePending reads the project's unpublished notices of this kind, narrowed to one
 // issue when the caller named one and to one claim of that issue when it named a role or a claim
-// as well: a claim token to the rows that name it (Notice.Claim), and a role with no token to that
-// role's rows that name no claim, which are its own claim's, a row the release before wrote among
-// them. It is the same read every way, with the issue, the role and the claim as more terms that
-// an empty string leaves out, so a project-wide wake's answer is what it always was.
+// as well: a claim token to the raises that name it (Notice.Claim), and a role with no token to
+// that role's raises that name no claim, which are its own claim's, a raise the release before
+// wrote among them. It is the same read every way, with the issue, the role and the claim as more
+// terms that an empty string leaves out, so a project-wide wake's answer is what it always was. A
+// published notice's raise is finished and deleted, so any raise it finds is still to publish.
 func (s *Postgres) ControllerNoticePending(ctx context.Context, tx pgx.Tx, project string, kind NoticeKind, issue string, role claim.Role, token claim.Token) (bool, error) {
 	var pending bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox
-		where kind = '`+string(OutboxKindControllerNotice)+`' and project = $1 and payload->>'kind' = $2
-		and ($3 = '' or issue = $3) and ($4 = '' or payload->>'role' = $4)
-		and (($4 = '' and $5 = '') or coalesce(payload->>'claim', '') = $5))`,
+	if err := tx.QueryRow(ctx, `select exists (select 1 from message_raises
+		where kind = '`+string(OutboxKindControllerNotice)+`' and project = $1 and sub_kind = $2
+		and ($3 = '' or issue = $3) and ($4 = '' or role = $4)
+		and (($4 = '' and $5 = '') or claim = $5))`,
 		project, string(kind), issue, string(role), string(token)).Scan(&pending); err != nil {
 		return false, fmt.Errorf("read whether %s has a %s controller notice pending: %w", project, kind, err)
 	}
@@ -49,9 +51,9 @@ func (s *Postgres) ControllerNoticesPending(ctx context.Context, tx pgx.Tx, proj
 	if len(issues) == 0 {
 		return nil, nil
 	}
-	rows, err := tx.Query(ctx, `select distinct issue from outbox
-		where kind = $1 and project = $2 and payload->>'kind' = $3
-		and issue = any($4) and ($5 = '' or payload->>'role' = $5)`,
+	rows, err := tx.Query(ctx, `select distinct issue from message_raises
+		where kind = $1 and project = $2 and sub_kind = $3
+		and issue = any($4) and ($5 = '' or role = $5)`,
 		string(OutboxKindControllerNotice), project, string(kind), issues, string(role))
 	if err != nil {
 		return nil, fmt.Errorf("read which of %v have a %s controller notice pending: %w", issues, kind, err)
@@ -71,15 +73,15 @@ func (s *Postgres) ControllerNoticesPending(ctx context.Context, tx pgx.Tx, proj
 	return pending, nil
 }
 
-// OwnerStepPending reads whether issue's outbox still holds an unpublished owner-step of the run
-// step names. A published row is finished and deleted, so any such row is one still to publish. An
+// OwnerStepPending reads whether issue still holds an unpublished owner-step raise of the run step
+// names. A published raise is finished and deleted, so any such raise is one still to publish. An
 // owner-step of another run of the place, or of another place, is not that telling: the executor
 // finishes it undelivered when it runs (the daemon's ownerStepRuns).
 func (s *Postgres) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (bool, error) {
 	var pending bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3
-		and payload->'ownerStep'->>'task' = $4 and payload->'ownerStep'->>'kind' = $5
-		and (payload->'ownerStep'->>'place')::int = $6 and (payload->'ownerStep'->>'starts')::bigint = $7)`,
+	if err := tx.QueryRow(ctx, `select exists (select 1 from message_raises where kind = $1 and issue = $2 and sub_kind = $3
+		and refs->'ownerStep'->>'task' = $4 and refs->'ownerStep'->>'kind' = $5
+		and (refs->'ownerStep'->>'place')::int = $6 and (refs->'ownerStep'->>'starts')::bigint = $7)`,
 		string(OutboxKindNotice), issue, string(OwnerStepNotice), step.Task, step.Kind, step.Place, step.Starts).Scan(&pending); err != nil {
 		return false, fmt.Errorf("read whether %s has an owner-step of %s/%s/%d run %d pending: %w", issue, step.Task, step.Kind, step.Place, step.Starts, err)
 	}
@@ -95,26 +97,26 @@ func (s *Postgres) PersonHandoverPending(ctx context.Context, tx pgx.Tx, issue s
 	return pending, nil
 }
 
-// QueuedMergeForwardAsk is Store.QueuedMergeForwardAsk: a delivered or ended row has left the
-// outbox, so any merge-forward row of the ask's step, role and head still there is queued.
+// QueuedMergeForwardAsk is Store.QueuedMergeForwardAsk: a delivered or ended raise is finished and
+// deleted, so any merge-forward raise of the ask's step, role and head still standing is queued.
 func (s *Postgres) QueuedMergeForwardAsk(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, head string) (bool, error) {
 	var queued bool
-	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2
-		and payload->>'step' = $3 and payload->>'role' = $4 and payload->>'head' = $5)`,
+	if err := tx.QueryRow(ctx, `select exists(select 1 from message_raises where kind = $1 and issue = $2
+		and sub_kind = $3 and role = $4 and refs->>'head' = $5)`,
 		string(OutboxKindMergeForward), issue, string(MergeForwardAsk), string(role), head).Scan(&queued); err != nil {
 		return false, fmt.Errorf("read the queued merge-forward asks of %s: %w", issue, err)
 	}
 	return queued, nil
 }
 
-// QueuedConflictNotice is Store.QueuedConflictNotice: a delivered or ended row has left the
-// outbox, so any role_message row to owner whose conflict names the same generation, phase, pull
-// request and head still there is queued, whatever launch it was sent at.
+// QueuedConflictNotice is Store.QueuedConflictNotice: a delivered or ended raise is finished and
+// deleted, so any role_message raise to owner whose conflict names the same generation, phase, pull
+// request and head still standing is queued, whatever launch it was sent at.
 func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue string, owner claim.Token, conflict ConflictDelivery) (bool, error) {
 	var queued bool
-	if err := tx.QueryRow(ctx, `select exists(select 1 from outbox where kind = $1 and issue = $2 and payload->>'role' = $3
-		and payload->'conflict'->>'generation' = $4 and payload->'conflict'->>'phase' = $5
-		and payload->'conflict'->>'repo' = $6 and payload->'conflict'->>'number' = $7 and payload->'conflict'->>'head' = $8)`,
+	if err := tx.QueryRow(ctx, `select exists(select 1 from message_raises where kind = $1 and issue = $2 and role = $3
+		and refs->'conflict'->>'generation' = $4 and refs->'conflict'->>'phase' = $5
+		and refs->'conflict'->>'repo' = $6 and refs->'conflict'->>'number' = $7 and refs->'conflict'->>'head' = $8)`,
 		string(OutboxKindRoleMessage), issue, string(owner), strconv.FormatUint(conflict.Generation, 10), string(conflict.Phase),
 		conflict.Repo, strconv.Itoa(conflict.Number), conflict.Head).Scan(&queued); err != nil {
 		return false, fmt.Errorf("read the queued conflict notices of %s: %w", issue, err)
@@ -235,17 +237,16 @@ func (s *Postgres) OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, ki
 	return queued, nil
 }
 
-// OlderRoleMessageQueued says whether the outbox still holds a role_message row of issue for role,
-// other than a conflict notice, older than row id, due, running or backing off. Role messages reach
-// a role in the order they were made (internal/daemon's roleMessage): each retries on its own
-// backoff, so a newer one can come due first. A conflict notice keeps its own lane of rules
-// (internal/daemon's conflictRoleMessage) and is not ordered with them. An issue's rows all have
-// its project, and outbox_issue serves the read.
+// OlderRoleMessageQueued says whether issue still holds a role_message raise for role, other than a
+// conflict notice, older than raise id, due, running or backing off. Role messages reach a role in
+// the order they were made (internal/daemon's roleMessage): each retries on its own backoff, so a
+// newer one can come due first. A conflict notice keeps its own lane of rules (internal/daemon's
+// conflictRoleMessage) and is not ordered with them.
 func (s *Postgres) OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue, role string, id int64) (bool, error) {
 	var queued bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox
+	if err := tx.QueryRow(ctx, `select exists (select 1 from message_raises
 		where issue = $1 and id < $3 and kind = `+sqlText(string(OutboxKindRoleMessage))+`
-			and payload->>'role' = $2 and payload->'conflict' is null)`,
+			and role = $2 and refs->'conflict' is null)`,
 		issue, role, id).Scan(&queued); err != nil {
 		return false, fmt.Errorf("read whether an older role message of %s for %s is still queued: %w", issue, role, err)
 	}
@@ -266,21 +267,25 @@ func (s *Postgres) TaskBranchQueued(ctx context.Context, tx pgx.Tx, issue string
 	return queued, nil
 }
 
-// OldestRoleMessage is the oldest role_message row of issue for role, other than a conflict
-// notice and row except, the outbox still holds, and whether it holds one: the one the order of
-// role messages lets run once except, a role message that finishes, is gone
-// (OlderRoleMessageQueued). except is read past because a finish may write before its delete.
-// outbox_issue serves the read.
+// OldestRoleMessage is the oldest role_message raise of issue for role, other than a conflict
+// notice and raise except, still standing, and whether there is one: the one the order of role
+// messages lets run once except, a role message that finishes, is gone (OlderRoleMessageQueued).
+// except is read past because a finish may write before its delete. Its NextAt is the moment the
+// carrier holds it due at, zero for one it holds no words of.
 func (s *Postgres) OldestRoleMessage(ctx context.Context, tx pgx.Tx, issue, role string, except int64) (OutboxRow, bool, error) {
-	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
+	var row OutboxRow
+	err := tx.QueryRow(ctx, `select id, kind, issue, created_at from message_raises
 		where issue = $1 and id <> $3 and kind = `+sqlText(string(OutboxKindRoleMessage))+`
-			and payload->>'role' = $2 and payload->'conflict' is null
-		order by id limit 1`, issue, role, except))
+			and role = $2 and refs->'conflict' is null
+		order by id limit 1`, issue, role, except).Scan(&row.ID, &row.Kind, &row.Issue, &row.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OutboxRow{}, false, nil
 	}
 	if err != nil {
 		return OutboxRow{}, false, fmt.Errorf("read the oldest role message of %s for %s: %w", issue, role, err)
+	}
+	if entry, ok := raises.Held(tx, row.ID); ok {
+		row.NextAt = entry.NextAt
 	}
 	return row, true, nil
 }
@@ -458,26 +463,55 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 }
 
 // PauseHeldRows is every row of project's issues that the project's open pause holds at now
-// (outboxPauseFree negated) and that is due and under no live lease, by next_at then id: what the
-// state lists under the pause (decision 25 of dispatch://INFRA-3759). It is the lanes' own rule
-// read back, so what it lists is exactly what the lanes hold for the pause, and it lists nothing
-// while no pause is open. A row not yet due waits on its own time and is listed once it comes
-// due; a row a lane leased before the pause runs to its end and is not listed. project is the
+// (outboxPauseFree negated) and that is due and under no live lease, and every raise of a kind a
+// pause holds that the carrier holds due and no run holds (pauseHeldRaises), by next_at then id:
+// what the state lists under the pause (decision 25 of dispatch://INFRA-3759). It is the lanes' own
+// rule read back, so what it lists is exactly what the lanes hold for the pause, and it lists
+// nothing while no pause is open. A row not yet due waits on its own time and is listed once it
+// comes due; a row a lane leased before the pause runs to its end and is not listed. project is the
 // Dispatch key.
 func (s *Postgres) PauseHeldRows(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]PauseHeldRow, error) {
-	return pauseHeldRows(ctx, tx, string(pauseHeldRowsSQL), project, now)
+	held, err := pauseHeldRows(ctx, tx, string(pauseHeldRowsSQL), project, now)
+	if err != nil {
+		return nil, err
+	}
+	raised, err := pauseHeldRaises(ctx, tx, project, now, 0)
+	if err != nil {
+		return nil, err
+	}
+	return byDue(append(held, raised...)), nil
 }
 
 // MarkPauseHeldRows is PauseHeldRows for the resume of pause, the project's open pause, run in
 // the resume's own transaction before it ends that pause (store's ResumeRequest.MarkHeld): the
 // one statement that lists the rows the pause holds writes pause on each of them
-// (OutboxRow.HeldByPause), so the rows it marks are the rows the resume logs as released, and
-// each carries the pause when it runs after the resume, whatever its kind or due time. No lane
+// (OutboxRow.HeldByPause), and the raises it holds take the same mark
+// (message_raises.held_by_pause), so the rows it marks are the rows the resume logs as released,
+// and each carries the pause when it runs after the resume, whatever its kind or due time. No lane
 // runs a held row before that statement or between it and the resume's commit: the pause stands
 // until that commit, and its rule holds every such row. A restart while the project is paused
 // changes nothing of it, since the marks are written by the resume alone.
 func (s *Postgres) MarkPauseHeldRows(ctx context.Context, tx pgx.Tx, project string, pause int64, now time.Time) ([]PauseHeldRow, error) {
-	return pauseHeldRows(ctx, tx, string(markPauseHeldRowsSQL), project, now, pause)
+	held, err := pauseHeldRows(ctx, tx, string(markPauseHeldRowsSQL), project, now, pause)
+	if err != nil {
+		return nil, err
+	}
+	raised, err := pauseHeldRaises(ctx, tx, project, now, pause)
+	if err != nil {
+		return nil, err
+	}
+	return byDue(append(held, raised...)), nil
+}
+
+// byDue is rows by next_at then id, the order the lanes run them in.
+func byDue(rows []PauseHeldRow) []PauseHeldRow {
+	slices.SortStableFunc(rows, func(x, y PauseHeldRow) int {
+		if c := x.NextAt.Compare(y.NextAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(x.ID, y.ID)
+	})
+	return rows
 }
 
 // pauseHeldRows runs statement, PauseHeldRows' or MarkPauseHeldRows', with now as $1, project as
@@ -510,20 +544,78 @@ func pauseHeldRows(ctx context.Context, tx pgx.Tx, statement, project string, no
 	return held, nil
 }
 
+// pauseHeldRaiseKinds is the message kinds a pause holds (pauseHolds), as the store spells them.
+var pauseHeldRaiseKinds = func() []string {
+	var held []string
+	for _, hold := range pauseHolds {
+		if hold.op == "" && raises.IsMessage(string(hold.kind)) {
+			held = append(held, string(hold.kind))
+		}
+	}
+	return held
+}()
+
+// pauseHeldRaises is the raises of project's issues that the project's open pause holds at now:
+// each raise of a kind a pause holds while an open pause names the project, that the carrier holds
+// due at now and no run holds, the lanes' own rule read back. A pause above 0 is the resume's mark,
+// which the carrier's entry of each takes once tx commits: it is the lane's state, held in memory
+// as the rest of it is, and a start of the raise's role wakes it under that pause.
+func pauseHeldRaises(ctx context.Context, tx pgx.Tx, project string, now time.Time, pause int64) ([]PauseHeldRow, error) {
+	token, err := claim.ProjectToken(project)
+	if err != nil {
+		return nil, fmt.Errorf("list the raises %s's pause holds: %w", project, err)
+	}
+	rows, err := tx.Query(ctx, `select id, kind, issue, role, claim, created_at from message_raises
+		where project = $1 and kind = any($2)
+			and exists (select 1 from project_pauses pause where pause.project = $1 and pause.ended_at is null)
+		order by id`, project, pauseHeldRaiseKinds)
+	if err != nil {
+		return nil, fmt.Errorf("list the raises %s's pause holds: %w", project, err)
+	}
+	defer rows.Close()
+	held := []PauseHeldRow{}
+	var marked []int64
+	for rows.Next() {
+		var row PauseHeldRow
+		var role, named string
+		if err := rows.Scan(&row.ID, &row.Kind, &row.Issue, &role, &named, &row.CreatedAt); err != nil {
+			return nil, fmt.Errorf("list the raises %s's pause holds: %w", project, err)
+		}
+		entry, ok := raises.Held(tx, row.ID)
+		if !ok || entry.Running || entry.NextAt.After(now) {
+			continue
+		}
+		row.Payload, row.NextAt, row.Attempts, row.LastError, row.HeldByPause = entry.Payload, entry.NextAt, entry.Attempts, entry.LastError, entry.HeldByPause
+		if pause > 0 {
+			row.HeldByPause = pause
+			marked = append(marked, row.ID)
+		}
+		row.Claim = pauseHeldClaim(token, row.OutboxRow, role, claim.Token(named))
+		row.WaitedSeconds = max(0, int64(now.Sub(row.NextAt).Seconds()))
+		held = append(held, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list the raises %s's pause holds: %w", project, err)
+	}
+	for _, id := range marked {
+		raises.AmendOnCommit(ctx, tx, id, func(e *raises.Entry) { e.HeldByPause = pause })
+	}
+	return held, nil
+}
+
 // pauseHeldClaim is the claim a held row is for, where the row names one, and "" where it names
 // none (PauseHeldRow). project is the project token, role the payload's `role` and named its
-// `claim`. A start, a phase-ended message, a hook's words, an update ask and a merge forward's
-// message are for the claim they name, which their writer names wherever it is not the role's own
-// token, and otherwise for the role's own claim on the row's own issue, as the executors read it
-// (ClaimOrOwn, SuperviseRequest.ClaimOf); a message for a released agent names that role too.
-// The merge-queue message goes to the issue's merger, whose token its executor builds (the
-// daemon's mergeQueueRemoval); a role message names the claim's token itself
-// (record.RoleMessage.Role); and a kept prompt to an agent of a task names the claim it carries,
-// the worker on that agent's step, which can be another role's claim
-// (record.CapPrompt.Claim, the daemon's capPrompt).
+// `claim`, as a raise's identity holds them. A start, a phase-ended message, a hook's words, an
+// update ask and a merge forward's message are for the claim they name, which their writer names
+// wherever it is not the role's own token, and otherwise for the role's own claim on the row's own
+// issue, as the executors read it (ClaimOrOwn, SuperviseRequest.ClaimOf). The merge-queue message
+// goes to the issue's merger, whose token its executor builds (the daemon's mergeQueueRemoval); a
+// role message names the claim's token itself (record.RoleMessage.Role); and a kept prompt to an
+// agent of a task names the claim it carries, the worker on that agent's step, which can be another
+// role's claim (record.CapPrompt.Claim, the daemon's capPrompt).
 func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Token) claim.Token {
 	switch row.Kind {
-	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward, OutboxKindAgentMessage:
+	case OutboxKindSupervise, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindUpdateAsk, OutboxKindMergeForward:
 		if named != "" {
 			return named
 		}
@@ -535,11 +627,7 @@ func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Toke
 		}
 		return ""
 	case OutboxKindCapPrompt:
-		payload, err := DecodeOutboxPayload(row)
-		if err != nil {
-			return ""
-		}
-		return payload.(CapPrompt).Claim
+		return named
 	default:
 		return ""
 	}
@@ -550,19 +638,27 @@ func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Toke
 	return token
 }
 
+// WaitingNotices is every notice raise of project the carrier holds due after now, by id, with its
+// words: a held catch-up the wake pacing has not let out, and a notice that waits on its backoff or
+// on Envoy's answer. A raise whose words this process never had is none of them.
 func (s *Postgres) WaitingNotices(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]OutboxRow, error) {
-	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
-		where kind = '`+string(OutboxKindNotice)+`' and next_at > $1 and project = $2 order by id`, now, project)
+	rows, err := tx.Query(ctx, `select id, kind, issue, created_at from message_raises
+		where kind = '`+string(OutboxKindNotice)+`' and project = $1 order by id`, project)
 	if err != nil {
 		return nil, fmt.Errorf("list waiting notices: %w", err)
 	}
 	defer rows.Close()
 	waiting := []OutboxRow{}
 	for rows.Next() {
-		row, err := scanOutbox(rows)
-		if err != nil {
+		var row OutboxRow
+		if err := rows.Scan(&row.ID, &row.Kind, &row.Issue, &row.CreatedAt); err != nil {
 			return nil, fmt.Errorf("list waiting notices: %w", err)
 		}
+		entry, ok := raises.Held(tx, row.ID)
+		if !ok || entry.Lost || !entry.NextAt.After(now) {
+			continue
+		}
+		row.Payload, row.NextAt, row.Attempts, row.LastError, row.HeldByPause = entry.Payload, entry.NextAt, entry.Attempts, entry.LastError, entry.HeldByPause
 		waiting = append(waiting, row)
 	}
 	if err := rows.Err(); err != nil {

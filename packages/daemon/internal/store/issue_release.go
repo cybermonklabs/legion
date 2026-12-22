@@ -411,7 +411,8 @@ func (s *Store) IssueReleaseStop(ctx context.Context, project, issue string, row
 			// before its role, are no work the pod was given (idleWaitingRow): the idle rule's
 			// Waiting leaves them out too.
 			if err := tx.QueryRow(ctx, `select exists (
-				select 1 from outbox where issue = $1 and `+string(idleWaitingRow)+` and (id < $3 or id > $4))`,
+				select 1 from outbox where issue = $1 and `+string(idleWaitingRow)+` and (id < $3 or id > $4))
+				or exists (select 1 from message_raises where issue = $1 and `+string(idleWaitingRaise)+` and (id < $3 or id > $4))`,
 				issue, idleWaitingKinds, mark.first, mark.last).Scan(&overtaken); err != nil {
 				return err
 			}

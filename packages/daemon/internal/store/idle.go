@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
+	"github.com/sjawhar/legion/daemon/internal/store/raises"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -55,7 +56,7 @@ type builtSQL string
 // letter or the notice core's bound (the daemon's runNotice), and holds the pod for that wait only
 // while its claim is one this pod answers (idleWaitingRow).
 var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prompt", "cap_prompt", "update_ask", "merge_queue_read",
-	"merge_queue_removal", "conflict_confirm", "merge_forward", "pull_request_link_read", "pull_request_branch_read", "agent_message"}
+	"merge_queue_removal", "conflict_confirm", "merge_forward", "pull_request_link_read", "pull_request_branch_read"}
 
 // idleWaitingRow is the predicate, over the outbox with idleWaitingKinds as $2, of a row that
 // waits for a role of the pod, and so holds the pod and cancels its release at the boundary
@@ -101,8 +102,15 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 // start of a role the release recorded, with a wake since the mark (wakeStartRow, IssueRelease).
 // That start waits for the teardown and starts the role in the pod that comes back.
 var idleWaitingRow = builtSQL(`kind = any($2) and not (kind = 'supervise' and coalesce(payload->>'news', '') = 'true')
-	and not (` + slotWaitingStart + `)
-	and not (` + heldMessageForNoClaimThisPodAnswers + `) and not ` + pods.StartWaitsForPodSQL("outbox"))
+	and not (` + slotWaitingStart + `) and not ` + pods.StartWaitsForPodSQL("outbox"))
+
+// idleWaitingRaise is the idle rule over a raise (internal/store/raises), which the statement names
+// `message_raises`, with idleWaitingKinds as $2: a message to a role of the pod is no outbox row
+// but a raise, and it holds the pod and cancels its release as the row it was did, but a kept role
+// message for no claim this pod answers (heldMessageForNoClaimThisPodAnswers). Each read of the
+// rule reads it over both tables, so a row and a raise that wait for a role of the pod are one
+// rule's.
+var idleWaitingRaise = builtSQL(`kind = any($2) and not (` + heldMessageForNoClaimThisPodAnswers + `)`)
 
 // slotWaitingStart is the predicate, over an outbox row the statement names `outbox`, of a worker
 // start marked as waiting for its issue's admission slot (record.SuperviseRequest.NeedsSlot, which
@@ -115,31 +123,31 @@ var idleWaitingRow = builtSQL(`kind = any($2) and not (kind = 'supervise' and co
 const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and coalesce(payload->>'needsSlot', '') = 'true'
 	and not exists (select 1 from slots where slots.issue = outbox.issue)`
 
-// heldMessageForNoClaimThisPodAnswers is the predicate, over an outbox row the statement names
-// `outbox`, of a kept role message with no claim on the issue that runs, is starting, or was
-// suspended by an idle release, of the one claim the row is for. For a kept prompt to an agent of a
-// task (record.CapPrompt) that is the claim the row carries and its executor publishes to
-// (`outbox.payload->>'claim'`, record.CapPrompt.Claim, the daemon's capPrompt): the worker on the
+// heldMessageForNoClaimThisPodAnswers is the predicate, over a raise the statement names
+// `message_raises`, of a kept role message with no claim on the issue that runs, is starting, or
+// was suspended by an idle release, of the one claim the raise is for. For a kept prompt to an
+// agent of a task (record.CapPrompt) that is the claim the raise carries and its executor publishes
+// to (`message_raises.claim`, record.CapPrompt.Claim, the daemon's capPrompt): the worker on the
 // agent's step when the prompt was written, which can be another role's claim, as the planner's can
 // work the implementer's step. A later change of the role's run does not move it, and the pause's
-// read of the row names the same claim (record's pauseHeldClaim). For a hook prompt and a
+// read of the raise names the same claim (record's pauseHeldClaim). For a hook prompt and a
 // phase-ended message it is the claim the daemon's executor delivers it to (record.ClaimOrOwn):
-// the claim the row names (record.HookPrompt.Claim, record.PhaseEnded.Claim), which a writer
+// the claim the raise names (record.HookPrompt.Claim, record.PhaseEnded.Claim), which a writer
 // names wherever it is not the role's own token, else the role's own claim, whose token names the
 // role's own agent (claim.NewToken, `legion-<project>-<issue, lower case>-<role>`), whatever role
 // that claim is on now. A claim takes the role of each step its agent runs, so a claim on the
-// row's role need not be the claim the row reaches: a row whose role's own claim has failed holds
-// no pod, though a keyed agent's claim on that role runs. The claims it reads are the issue's own
-// project's, the project the issue's key names, in the spelling claims.project holds
-// (claim.ProjectToken of a Dispatch key): `c.project = lower(split_part(outbox.issue, '-', 1))`,
-// the part of the key the outbox's own scope reads (record's dueRowsSQL, claim.KeyOfProject).
+// raise's role need not be the claim the raise reaches: a raise whose role's own claim has failed
+// holds no pod, though a keyed agent's claim on that role runs. The claims it reads are the issue's
+// own project's, the project the issue's key names, in the spelling claims.project holds
+// (claim.ProjectToken of a Dispatch key): `c.project = lower(split_part(message_raises.issue, '-',
+// 1))`, the part of the key the outbox's own scope reads (record's dueRowsSQL, claim.KeyOfProject).
 // Another project's operator spawn can make a claim of the issue under that project's token,
-// which this pod does not answer, so such a claim holds no pod. The idle rule leaves such a row out
-// (idleWaitingRow).
+// which this pod does not answer, so such a claim holds no pod. The idle rule leaves such a raise
+// out (idleWaitingRaise).
 const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'cap_prompt', 'phase_ended') and not exists (select 1 from claims c
-	where c.issue = outbox.issue and c.project = lower(split_part(outbox.issue, '-', 1))
-		and c.token = coalesce(outbox.payload->>'claim',
-			'legion-' || c.project || '-' || lower(outbox.issue) || '-' || (outbox.payload->>'role'))
+	where c.issue = message_raises.issue and c.project = lower(split_part(message_raises.issue, '-', 1))
+		and c.token = coalesce(nullif(message_raises.claim, ''),
+			'legion-' || c.project || '-' || lower(message_raises.issue) || '-' || message_raises.role)
 		and (c.state not in ('suspended', 'failed', 'retired') or (c.state = 'suspended' and c.suspended_by = 'released')))`
 
 // retroHoldsPod is the predicate, over an issue row aliased i, of a pod a retro Legion runs after
@@ -663,8 +671,11 @@ func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, r
 // outbox gave it: the ids of a release's own rows are the range its mark is read against
 // (IssueReleaseStop), and a resume a cancel queues takes its id from the same sequence, above every
 // row of the release it ends. A pause's stop rows and its notices are queued through it too
-// (queuePauseStopRow, queuePauseNotice). Each row is handed to noticelog.Queued, which writes the
-// line `outbox notice queued` of a row of kind notice once the caller's transaction commits.
+// (queuePauseStopRow, queuePauseNotice). A row of a message kind (raises.IsMessage) is no outbox
+// row: it is raised (raises.Insert), its identity written and its words handed to the carrier once
+// the caller's transaction commits, and the id answered, which the same sequence gives, is the
+// raise's. Each row is handed to noticelog.Queued, which writes the line `outbox notice queued` of
+// a row of kind notice once the caller's transaction commits.
 //
 // project is the caller's project, its Dispatch key or its claim token's spelling, and a row keyed
 // by an issue of another project is refused (claim.KeyOfProject): only that project's daemon runs
@@ -677,7 +688,13 @@ func insertOutboxRow(ctx context.Context, tx pgx.Tx, project, issue string, row 
 		return 0, fmt.Errorf("queue the %s row of %s for project %s: %w", row.Kind, issue, project, claim.ErrKeyOfAnotherProject)
 	}
 	var id int64
-	if err := tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+	if raises.IsMessage(row.Kind) {
+		raised, _, err := raises.Insert(ctx, tx, row.Kind, issue, row.Payload, time.Time{}, time.Time{})
+		if err != nil {
+			return 0, fmt.Errorf("queue the %s row of %s: %w", row.Kind, issue, err)
+		}
+		id = raised
+	} else if err := tx.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
 		values ($1, $2, $3, 0, now(), '', '') returning id`, row.Kind, issue, string(row.Payload)).Scan(&id); err != nil {
 		return 0, fmt.Errorf("queue the %s row of %s: %w", row.Kind, issue, err)
 	}
@@ -1354,7 +1371,8 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	// comes from the check itself: a pending report ends it before the look-bound row runs.
 	// A left pod's workspace check remains the outbox kind of the earlier workspace save.
 	if err := tx.QueryRow(ctx, `select
-		exists (select 1 from outbox where issue = $1 and `+string(idleWaitingRow)+`),
+		exists (select 1 from outbox where issue = $1 and `+string(idleWaitingRow)+`)
+			or exists (select 1 from message_raises where issue = $1 and `+string(idleWaitingRaise)+`),
 		exists (select 1 from outbox where issue = $1 and kind = 'supervise'
 			and payload->>'op' in ('suspend', 'issue_close', 'tree_close', 'release')),
 		exists (select 1 from outbox where issue = $1 and kind = 'issue_suspend'),
