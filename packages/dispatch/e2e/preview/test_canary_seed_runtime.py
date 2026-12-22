@@ -26,6 +26,27 @@ class CanarySeedRuntimeTest(unittest.TestCase):
             source = b'fixture Legion source\n'
             dependency = b'fixture installed workspace dependency\n'
             store = 'node_modules/.bun/fixture@1/node_modules/fixture/index.js'
+            source_inputs = {
+                '.bun-version': b'1.3.14\n',
+                'packages/daemon/docker/worker.Dockerfile': b'ARG NODE_VERSION=24.13.0\n',
+                'packages/envoy/cmd/dispatch/main.go': source,
+            }
+            checkout = run / 'source'
+            checkout.mkdir()
+            env = {'PATH': os.defpath, 'HOME': str(run), 'GIT_CONFIG_NOSYSTEM': '1'}
+
+            def git(*args):
+                return subprocess.check_output(['git', *args], cwd=checkout, env=env, text=True).strip()
+
+            git('init', '-q', '--object-format=sha1')
+            for name, data in source_inputs.items():
+                path = checkout / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+            git('add', '--', *source_inputs)
+            git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                'commit', '-qm', 'Synthetic source', '--no-gpg-sign')
+            head = git('rev-parse', 'HEAD')
             links = {
                 '.preview/home/.bun/bin/bunx': 'bun',
                 'node_modules/fixture': '.bun/fixture@1/node_modules/fixture',
@@ -36,9 +57,7 @@ class CanarySeedRuntimeTest(unittest.TestCase):
                 '.preview/node/bin/node': ELF + b'fixture Node',
             }
             inputs = {
-                '.bun-version': b'1.3.14\n',
-                'packages/daemon/docker/worker.Dockerfile': b'ARG NODE_VERSION=24.13.0\n',
-                'packages/envoy/cmd/dispatch/main.go': source,
+                **source_inputs,
                 '.preview/links.json': json.dumps(links).encode(),
                 **executables,
             }
@@ -58,12 +77,13 @@ class CanarySeedRuntimeTest(unittest.TestCase):
                 archive.add(library, arcname='usr/lib/fixture.so')
             inputs['.preview/system.tar'] = overlay.read_bytes()
 
-            def finalize():
+            def finalize(expected_head=head):
                 # job.sh invokes sh -c in the staged input directory under umask 077.
                 # Invoke the staged shell entry through Bash; its executable bit is not a route input.
                 return subprocess.run(
-                    ['sh', '-c', 'umask 077; exec bash "$@"', 'seed', str(ENTRY), 'finalize', str(runtime)],
-                    cwd=run, env={'PATH': os.defpath, 'HOME': str(run)}, stdin=subprocess.DEVNULL,
+                    ['sh', '-c', 'umask 077; exec bash "$@"', 'seed', str(ENTRY), 'finalize',
+                     str(runtime), str(checkout), expected_head],
+                    cwd=run, env=env, stdin=subprocess.DEVNULL,
                     capture_output=True, text=True, timeout=10,
                 )
 
@@ -77,10 +97,32 @@ class CanarySeedRuntimeTest(unittest.TestCase):
             path.parent.mkdir(parents=True)
             path.write_bytes(dependency)
             inputs[store] = dependency
+
+            wrong_head = finalize('0' * 40)
+            self.assertNotEqual(wrong_head.returncode, 0, wrong_head.stdout)
+            self.assertIn('source HEAD', wrong_head.stderr)
+            self.assertFalse(manifest.exists())
+
+            staged_source = runtime / 'packages/envoy/cmd/dispatch/main.go'
+            staged_source.write_bytes(b'replaced source\n')
+            wrong_source = finalize()
+            self.assertNotEqual(wrong_source.returncode, 0, wrong_source.stdout)
+            self.assertIn('packages/envoy/cmd/dispatch/main.go', wrong_source.stderr)
+            self.assertFalse(manifest.exists())
+            staged_source.write_bytes(source)
+
+            node = runtime / '.preview/node/bin/node'
+            node.chmod(0o644)
+            non_executable = finalize()
+            self.assertNotEqual(non_executable.returncode, 0, non_executable.stdout)
+            self.assertIn('.preview/node/bin/node', non_executable.stderr)
+            self.assertFalse(manifest.exists())
+            node.chmod(0o755)
+
             accepted = finalize()
             self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
             self.assertEqual(list(output.iterdir()), [runtime])
-            self.assertEqual(set(run.iterdir()), {output, library})
+            self.assertEqual(set(run.iterdir()), {output, library, checkout})
             for name, data in inputs.items():
                 self.assertEqual((runtime / name).read_bytes(), data, name)
             for name, target in links.items():

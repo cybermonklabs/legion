@@ -23,6 +23,16 @@ Two Jobs on the MultiKueue manager, in the namespace `builds`, and one program r
 
 ## Disposable command-worker preview
 
+Before sealing the disposable seed, run
+`bash build-canary-seed.sh finalize <runtime> <source-checkout> <expected-head>`
+with `finalize_canary_seed.py` and `command_worker_canary.py` beside the script.
+Use a private, finished tree named `runtime` and a separate Legion checkout at
+the full commit pinned by the reviewed workflow. Keep the runtime unchanged
+from finalization through sealing. Finalization checks the staged source,
+executable files, links and existing package overlay, then creates
+`.preview/contents.sha256`. It does not build or archive the runtime. Run the
+sealer only if finalization succeeds.
+
 The disposable preview seeds synthetic issues from its image. It does not use the shared
 serving Job or the copy tool. The image build installs `serve-seeded.sh`,
 `dispatch-native-exec.sh` and `provision-private-tls.sh` as executables under
