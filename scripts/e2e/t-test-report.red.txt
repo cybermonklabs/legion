@@ -26,6 +26,7 @@ go packages/envoy/internal/dispatch/api ^(TestV2RouteTour|TestV2RouteTourRefusal
 go packages/envoy/cmd/dispatch ^TestEveryGitHubCallerCountsUnderItsOwnKind$/^default_repository_ids_fill$ packages/envoy/cmd/dispatch/github_callers_test.go
 go packages/envoy/internal/dispatch/testreport ^(TestAFormerRepositoryIDCannotDecideOrVetoAtTheSameNamedCommit|TestAnEmptyInventoryOfAFormerRepositoryIDDoesNotRemoveADeclaration|TestAnUnpinnedBasisUsesTheIssuingProjectsRepositoryPin)$ packages/envoy/internal/dispatch/testreport/report_test.go packages/envoy/internal/dispatch/testreport/main_test.go
 go packages/envoy/internal/dispatch/delivery ^TestApplyingGitHubAuthorityFillsOnlyTheRepositoriesItNames$ packages/envoy/internal/dispatch/delivery/github_authority_test.go
+go packages/envoy/internal/dispatch/delivery ^TestAuthorityDeliveryReturnsWhileRepositoryConfirmationWaits$ packages/envoy/internal/dispatch/delivery/github_authority_test.go
 go packages/envoy/internal/contracts ^TestGitHubAuthorityPublishesInstallationAccessGrants$ packages/envoy/internal/contracts/github_authority_event_test.go
 go packages/daemon/internal/intake ^(TestCheckStateEventTakesEachTestCase|TestATestReportEventHasTheIssuesChecksReadAgain)$ packages/daemon/internal/intake/decode_check_state_test.go packages/daemon/internal/intake/decode_result_test.go
 go packages/daemon/internal/intake ^TestEveryDispatchFactIsReadBackBeforeItApplies$/^test_report.recorded$ packages/daemon/internal/intake/dispatch_readback_inventory_test.go packages/daemon/internal/intake/dispatch_readback_rig_test.go

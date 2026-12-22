@@ -9,10 +9,12 @@ import (
 	"strconv"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -306,8 +308,18 @@ func TestApplyingGitHubAuthorityFillsOnlyTheRepositoriesItNames(t *testing.T) {
 			fake.handle("GET /repos/acme/other", func(w http.ResponseWriter, _ *http.Request) {
 				fmt.Fprint(w, `{"id":3131,"full_name":"acme/other","owner":{"id":13}}`)
 			})
+			var changes []store.GitHubAuthorityChange
+			tuning := tuningFor(t)
+			tuning.scheduleRepositoryIDs = func(change store.GitHubAuthorityChange) { changes = append(changes, change) }
 			in := &Intake{pool: pool, github: fake.newTestClient(), events: events.NewBroker(),
-				attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+				attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuning}}
+			refresh := func() {
+				t.Helper()
+				for _, change := range changes {
+					specresults.RefreshDefaultRepositoryIDs(ctx, pool, in.github, tuning.log, change)
+				}
+				changes = nil
+			}
 			envelope := authorityTestEnvelope(t, "default-repository-confirmation", "publicized")
 			if row.payload != "" {
 				envelope.Payload = row.payload
@@ -316,6 +328,7 @@ func TestApplyingGitHubAuthorityFillsOnlyTheRepositoriesItNames(t *testing.T) {
 				if _, err := in.route(ctx, nil, envelope); err != nil {
 					t.Fatal(err)
 				}
+				refresh()
 				var count int
 				if err := pool.QueryRow(ctx, `select count(*) from project_default_repo_ids`).Scan(&count); err != nil || count != 0 {
 					t.Fatalf("GitHub 404 left %d pins, err %v; want none", count, err)
@@ -327,14 +340,15 @@ func TestApplyingGitHubAuthorityFillsOnlyTheRepositoriesItNames(t *testing.T) {
 				if _, err := in.route(ctx, nil, envelope); err != nil {
 					t.Fatal(err)
 				}
-				if got := widgetReads.Load(); got != 1 {
-					t.Fatalf("the same delivery triggered another repository read: %d total", got)
+				if len(changes) != 0 || widgetReads.Load() != 1 {
+					t.Fatalf("the same delivery queued another refresh: %d queued, %d total reads", len(changes), widgetReads.Load())
 				}
 				envelope = authorityTestEnvelope(t, "default-repository-confirmation-retry", "publicized")
 			}
 			if handled, err := in.route(ctx, nil, envelope); handled || err != nil {
 				t.Fatalf("route authority event: handled=%v err=%v", handled, err)
 			}
+			refresh()
 			var widgets, owner, other int64
 			if err := pool.QueryRow(ctx, `select
 				coalesce((select repo_id from project_default_repo_ids where project = 'WIDGETS'), 0),
@@ -350,5 +364,88 @@ func TestApplyingGitHubAuthorityFillsOnlyTheRepositoriesItNames(t *testing.T) {
 				t.Fatalf("authority event confirmed widgets=%d owner=%d other=%d, want 3130/13/%d", widgets, owner, other, wantOther)
 			}
 		})
+	}
+}
+
+func TestAuthorityDeliveryReturnsWhileRepositoryConfirmationWaits(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedProjectRepository(t, ctx, pool, "WIDGETS", "Widgets", "acme/widgets")
+	fake := newFakeGitHub(t)
+	bootRead, eventRead, unblock := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	defer func() {
+		select {
+		case <-unblock:
+		default:
+			close(unblock)
+		}
+	}()
+	var reads atomic.Int64
+	fake.handle("GET /repos/acme/widgets", func(w http.ResponseWriter, r *http.Request) {
+		if reads.Add(1) == 1 {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			close(bootRead)
+			return
+		}
+		close(eventRead)
+		select {
+		case <-r.Context().Done():
+			return
+		case <-unblock:
+		}
+		fmt.Fprint(w, `{"id":3130,"full_name":"acme/widgets","owner":{"id":13}}`)
+	})
+	client, tuning := fake.newTestClient(), tuningFor(t)
+	fill := specresults.NewDefaultRepositoryIDsFill(pool, client, tuning.log)
+	workerCtx, cancel := context.WithCancel(ctx)
+	workerDone := make(chan struct{})
+	go func() { defer close(workerDone); fill.Run(workerCtx) }()
+	defer func() { cancel(); <-workerDone }()
+	select {
+	case <-bootRead:
+	case <-time.After(5 * time.Second):
+		t.Fatal("boot pass did not try the unconfirmed repository")
+	}
+	in := &Intake{pool: pool, github: client, events: events.NewBroker(), attributor: NewAttributor(),
+		heldDurable: heldDurable{tuning: tunedBy([]IntakeOption{WithDefaultRepositoryIDsFill(fill.Schedule)})}}
+	envelope := authorityTestEnvelope(t, "confirm-in-background", "publicized")
+	returned := make(chan error, 1)
+	go func() {
+		_, err := in.route(ctx, nil, envelope)
+		returned <- err
+	}()
+	select {
+	case <-eventRead:
+	case <-time.After(5 * time.Second):
+		t.Fatal("authority event did not cause a repository read")
+	}
+	select {
+	case err := <-returned:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("authority delivery waited for GitHub confirmation")
+	}
+	if got := len(invalidatedEvents(t, ctx, pool)); got != 1 {
+		t.Fatalf("background read began before the authority event committed: %d stored events", got)
+	}
+	close(unblock)
+	deadline := time.After(5 * time.Second)
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		var id int64
+		if err := pool.QueryRow(ctx, `select coalesce((select repo_id from project_default_repo_ids where project = 'WIDGETS'), 0)`).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		if id == 3130 {
+			return
+		}
+		select {
+		case <-deadline:
+			t.Fatal("background refresh did not pin the repository")
+		case <-tick.C:
+		}
 	}
 }

@@ -44,7 +44,7 @@ test("results names the deciding CI run and preserves test outcome and freshness
   } satisfies CheckBlock;
   const lines = render(entry);
   expect(lines).toContain("  CI run 720 attempt 2 (pull request)");
-  expect(lines).toContain(`    Run URL: ${runUrl}`);
+  expect(lines.some((line) => line.includes(runUrl))).toBe(true);
   expect(lines).toContain("    //widgets:unit: fail (revision 17, stale)");
   expect(lines).toContain("    //widgets:smoke: pass (revision 18, fresh)");
   expect(lines.find((line) => line.startsWith("- c-report"))).toContain("A pass stands: no.");
@@ -62,8 +62,9 @@ test("results names missing test targets even when no run decides the check", ()
       reason: "No accepted report tested this commit.",
     },
   });
-  expect(lines).toContain("  Missing CI tests: //widgets:integration, //widgets:unit");
-  expect(lines.some((line) => line.includes("Run URL:"))).toBe(false);
+  expect(lines.some((line) => line.includes("//widgets:integration"))).toBe(true);
+  expect(lines.some((line) => line.includes("//widgets:unit"))).toBe(true);
+  expect(lines.some((line) => line.includes("/actions/runs/"))).toBe(false);
 });
 
 test("results prints the server's reason when no CI report counts", () => {

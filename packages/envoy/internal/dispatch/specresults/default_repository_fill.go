@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -23,6 +24,76 @@ const (
 	defaultRepositoryReadBackoff  = 200 * time.Millisecond
 	defaultRepositoryReadBound    = 15 * time.Second
 )
+
+// DefaultRepositoryIDsFill runs the boot pass and coalesces authority changes that
+// arrive during a pass. A restart's boot pass recovers any unconfirmed projects.
+type DefaultRepositoryIDsFill struct {
+	db     *store.Pool
+	client *githubapp.Client
+	log    *slog.Logger
+	wake   chan struct{}
+	mu     sync.Mutex
+	all    bool
+	ids    map[int64]struct{}
+	names  map[string]struct{}
+}
+
+func NewDefaultRepositoryIDsFill(db *store.Pool, client *githubapp.Client, log *slog.Logger) *DefaultRepositoryIDsFill {
+	return &DefaultRepositoryIDsFill{db: db, client: client, log: log, wake: make(chan struct{}, 1)}
+}
+
+// Schedule takes no database or GitHub reads and never waits for the worker.
+func (f *DefaultRepositoryIDsFill) Schedule(change store.GitHubAuthorityChange) {
+	if f.client == nil || (!change.EveryRepository && len(change.RepositoryIDs) == 0 && len(change.Repositories) == 0) {
+		return
+	}
+	f.mu.Lock()
+	if change.EveryRepository {
+		f.all, f.ids, f.names = true, nil, nil
+	} else if !f.all {
+		if len(change.RepositoryIDs) != 0 && f.ids == nil {
+			f.ids = make(map[int64]struct{}, len(change.RepositoryIDs))
+		}
+		for _, id := range change.RepositoryIDs {
+			f.ids[id] = struct{}{}
+		}
+		if len(change.Repositories) != 0 && f.names == nil {
+			f.names = make(map[string]struct{}, len(change.Repositories))
+		}
+		for _, name := range change.Repositories {
+			f.names[name] = struct{}{}
+		}
+	}
+	f.mu.Unlock()
+	select {
+	case f.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Run makes one boot pass, then reads again only on an authority wake.
+func (f *DefaultRepositoryIDsFill) Run(ctx context.Context) {
+	RefreshDefaultRepositoryIDs(ctx, f.db, f.client, f.log, store.GitHubAuthorityChange{EveryRepository: true})
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-f.wake:
+			f.mu.Lock()
+			all, ids, names := f.all, f.ids, f.names
+			f.all, f.ids, f.names = false, nil, nil
+			f.mu.Unlock()
+			change := store.GitHubAuthorityChange{EveryRepository: all}
+			for id := range ids {
+				change.RepositoryIDs = append(change.RepositoryIDs, id)
+			}
+			for name := range names {
+				change.Repositories = append(change.Repositories, name)
+			}
+			RefreshDefaultRepositoryIDs(ctx, f.db, f.client, f.log, change)
+		}
+	}
+}
 
 func FetchRepositoryIDs(ctx context.Context, client *githubapp.Client, repository string) (RepositoryIDs, error) {
 	owner, name, _ := strings.Cut(repository, "/")

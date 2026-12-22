@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // intakeTuning is what one intake times its work by, the logger it writes its lines to, and the
@@ -24,6 +25,8 @@ import (
 // clock is the intake's own (heldDurable.holdClock), beside it. A test of this package moves a fake
 // past such a span rather than shortening it.
 type intakeTuning struct {
+	scheduleRepositoryIDs func(store.GitHubAuthorityChange)
+
 	// messageTimeout bounds one handler's own work (Intake.deliver) and one job read
 	// (JobIntake.fire) on the intake's clock (heldDurable.clock): intakeMessageTimeout.
 	messageTimeout time.Duration
@@ -183,6 +186,11 @@ type IntakeOption func(*intakeTuning)
 // own waits give up.
 func WithTakeDeadline(deadline clock.Deadline) IntakeOption {
 	return func(tuning *intakeTuning) { tuning.takeDeadline = deadline }
+}
+
+// WithDefaultRepositoryIDsFill sends committed authority changes to the boot fill worker.
+func WithDefaultRepositoryIDsFill(schedule func(store.GitHubAuthorityChange)) IntakeOption {
+	return func(tuning *intakeTuning) { tuning.scheduleRepositoryIDs = schedule }
 }
 
 // tunedBy is production's tuning (newIntakeTuning) with options applied.

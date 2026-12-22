@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
+	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -32,6 +33,9 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			stopIntakesOnExit(cancel, waitIntakes)
 		}
 	}()
+	fill := specresults.NewDefaultRepositoryIDsFill(database.Pool, appCtx.GitHub(), slog.Default())
+	fillDone := make(chan struct{})
+	go func() { defer close(fillDone); fill.Run(ctx) }()
 	// LEGION-567: the delivery timeline's 5-minute GitHub-App reconcile runs regardless of NATS
 	// (it never touches it); the NATS consumer that catches events between reconcile passes needs
 	// a client, exactly like the outbox (startOutbox). Both take the event broker: each writes
@@ -91,7 +95,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// Held duties with a woken settings cache. A test process ends each intake's try to
 		// take its durable at its own give-up (DISPATCH_TEST_INTAKE_TAKE_DEADLINE).
 		takeDeadline := delivery.WithTakeDeadline(boot.IntakeTakeDeadline)
-		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels, takeDeadline)
+		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, state.windowRecords, boot.MergeGroupCancels, takeDeadline, delivery.WithDefaultRepositoryIDsFill(fill.Schedule))
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
 			os.Exit(1)
@@ -118,6 +122,11 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		}
 	} else {
 		slog.Info("dispatch: no NATS client — the delivery intakes and the Legion state intake are idle; the delivery reconcile alone still runs")
+	}
+	waitDeliveries := waitIntakes
+	waitIntakes = func() {
+		waitDeliveries()
+		<-fillDone
 	}
 	state.reconcile = reconcile
 	state.waitIntakes = waitIntakes

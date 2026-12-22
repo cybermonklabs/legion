@@ -47,12 +47,7 @@ func runDispatch(startup *startupState) {
 	startup.startStoreLoops()
 	startup.startGitHubLoops()
 	waitIntakes := startup.startDelivery()
-	if startup.natsClient != nil {
-		// A stop before serving (the admission wait in serve, below) returns without shutdown, and
-		// a panic before serving unwinds past it, so the intakes are stopped here too; after
-		// shutdown has waited for them, this returns at once.
-		defer stopIntakesOnExit(startup.cancel, waitIntakes)
-	}
+	defer stopIntakesOnExit(startup.cancel, waitIntakes)
 	startup.prepareServer()
 	startup.startLateBackgroundLoops()
 	startup.serve()

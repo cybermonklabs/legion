@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -87,7 +86,9 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 		"delivery_guid", event.Delivery, "kind", event.Kind, "action", event.Action, "repository_ids", event.RepositoryIDs,
 		"every_repository", event.EveryRepository, "installation_id", event.InstallationID, "github_user_id", event.GitHubUserID,
 		"generations_moved", ended.Repositories, "connections_ended", ended.Connections)
-	specresults.RefreshDefaultRepositoryIDs(ctx, in.pool, in.github, in.tuning.log, change)
+	if schedule := in.tuning.scheduleRepositoryIDs; schedule != nil {
+		schedule(change)
+	}
 	return nil
 }
 
