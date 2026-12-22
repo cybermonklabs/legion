@@ -1336,3 +1336,38 @@ func TestOAuthRefusedAfterRefreshNamesLogin(t *testing.T) {
 		t.Fatalf("the tool ran %d times, want 1: the refused attempts never reach it", len(calls))
 	}
 }
+
+func TestManagerShutdownCancelsOpeningConnection(t *testing.T) {
+	t.Parallel()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+	m := newManager(t, Options{})
+	spec := httpSpec("blocked", server.URL+"/mcp")
+	spec.StartupTimeout = time.Minute
+	listed := make(chan ServerTools, 1)
+	go func() { listed <- m.List(t.Context(), ConnKey{Server: spec.Name}, spec) }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the MCP initialize request did not reach the server")
+	}
+	done := make(chan struct{})
+	go func() { m.Shutdown(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("manager shutdown waited for the opening connection's startup deadline")
+	}
+	if got := testwait.Receive(t, "the cancelled MCP connection", listed); got.Status != StatusUnavailable {
+		t.Fatalf("List on the cancelled connection returned %s", got.Status)
+	}
+}

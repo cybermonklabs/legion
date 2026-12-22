@@ -95,6 +95,8 @@ type Manager struct {
 	client *mcp.Client
 	base   http.RoundTripper
 	idle   time.Duration
+	ctx    context.Context
+	cancel context.CancelFunc
 
 	mu      sync.Mutex
 	conns   map[connKey]*conn
@@ -112,9 +114,11 @@ func NewManager(o Options) *Manager {
 	if t, ok := http.DefaultTransport.(*http.Transport); ok {
 		base = t.Clone()
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	return &Manager{
 		o:   o,
 		log: log,
+		ctx: ctx, cancel: cancel,
 		// No capability: the harness answers no elicitation, sampling or roots request.
 		client: mcp.NewClient(&mcp.Implementation{Name: "legion-harness", Version: "1"},
 			&mcp.ClientOptions{Logger: log, Capabilities: &mcp.ClientCapabilities{}}),
@@ -269,6 +273,7 @@ func (m *Manager) closeConnections(k *ConnKey) error {
 	m.mu.Lock()
 	if k == nil {
 		m.stopped = true
+		m.cancel()
 	}
 	var closing []*conn
 	for key, c := range m.conns {
@@ -364,7 +369,7 @@ func (m *Manager) oauthServer(ctx context.Context, s ServerSpec) (*oauthServer, 
 // connect opens c for s within s's startup timeout, and closes ready.
 func (m *Manager) connect(c *conn, s ServerSpec) {
 	defer close(c.ready)
-	ctx, cancel := context.WithTimeout(context.Background(), startupTimeout(s))
+	ctx, cancel := context.WithTimeout(m.ctx, startupTimeout(s))
 	defer cancel()
 	var transport mcp.Transport
 	switch s.Type {

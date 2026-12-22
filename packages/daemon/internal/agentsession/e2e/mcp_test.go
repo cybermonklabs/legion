@@ -644,6 +644,7 @@ func TestChildMCPServerSettings(t *testing.T) {
 		{"mcp-child-identical", "peer", ""},
 		{"mcp-child-repointed", "other", "different MCP server"},
 		{"mcp-child-missing", "missing", "no MCP server"},
+		{"mcp-child-default", "missing", ""},
 	} {
 		t.Run(tc.rule, func(t *testing.T) {
 			r := newRig(t, together)
@@ -670,9 +671,16 @@ func TestChildMCPServerSettings(t *testing.T) {
 				return
 			}
 			if len(children) != 1 {
-				t.Fatalf("identical MCP settings did not grant the child its tool: %v", children)
+				t.Fatalf("the child was not created: %v", children)
 			}
 			r.waitTurnEnd(children[0], 1)
+			if tc.rule == "mcp-child-default" {
+				_, names := modelTools(t, mcpRequests(t, r, "mcp-default-child-turn", 1)[0])
+				if slices.ContainsFunc(names, func(name string) bool { return strings.HasPrefix(name, "mcp__") }) {
+					t.Fatalf("the child was offered an MCP server it does not have: %v", names)
+				}
+				return
+			}
 			calls := mcpLines(t, record, testserver.KindCall)
 			if len(calls) != 1 || calls[0].Meta[legionacp.KeySessionID] != children[0].String() {
 				t.Fatalf("the child did not call its MCP tool: %+v", calls)
@@ -699,5 +707,60 @@ func TestACPClientMCPConnectionErrorKeepsURLPrivate(t *testing.T) {
 	}
 	if bytes.Contains(ev.Body, []byte(marker)) {
 		t.Fatal("the session checkpoint disclosed the client's MCP query credential")
+	}
+	t.Run("call_after_server_stops", func(t *testing.T) {
+		r := newRig(t, together)
+		srv := testserver.New(nil, testserver.A)
+		remote := httptest.NewServer(srv.Handler())
+		defer remote.Close()
+		r.startAll()
+		c := r.dial()
+		sid := openMCP(t, r, c, "", acp.McpServer{Http: &acp.McpServerHttpInline{
+			Name: "dispatch", Type: "http", Url: remote.URL + "/mcp?key=" + marker,
+		}})
+		c.prompt(sid, "e2e-resume", "").wait(t, 15*time.Second)
+		checkpoint := decode[event.Checkpoint](t, r.waitEvent(sid, "the first checkpoint", event.KindCheckpoint, nil))
+		if checkpoint.WindowHead == nil || !slices.ContainsFunc(checkpoint.WindowHead.Tools, func(t event.ToolSpec) bool { return t.Name == "mcp__dispatch__a" }) {
+			t.Fatal("the client MCP server did not list its tool before it stopped")
+		}
+		remote.Close()
+		c.prompt(sid, "e2e-mcp-dispatch", "").wait(t, 15*time.Second)
+		events := r.events(sid)
+		call := mcpPlan(t, events, "mcp__dispatch__a")
+		ev, result, ok := resultOf(t, events, call)
+		if !ok || !result.Result.IsError {
+			t.Fatal("the stopped server did not return an MCP tool error")
+		}
+		if bytes.Contains(ev.Body, []byte(marker)) || bytes.Contains(ev.Raw, []byte(marker)) {
+			t.Fatal("the tool result disclosed the client's MCP query credential")
+		}
+	})
+}
+
+func TestChildMCPServerPrefix(t *testing.T) {
+	r := newRig(t, together)
+	server := binary(t, "mcptestserver")
+	record := filepath.Join(r.workDir, "nested-mcp.jsonl")
+	r.harnessConfig = r.file("mcp.yaml", fmt.Sprintf(`harness:
+  extensions:
+    mcp_servers:
+      a:
+        command: %q
+        args: ["--tools", "echo"]
+      a__b:
+        command: %q
+        args: ["--record", %q, "--tools", "echo"]
+`, server, server, record))
+	r.startAll()
+	c := r.dial()
+	sid := r.session(c)
+	c.prompt(sid, "e2e-mcp-prefix-child", "").wait(t, 15*time.Second)
+	children, err := r.log.Children(r.ctx, sid)
+	if err != nil || len(children) != 1 {
+		t.Fatalf("the narrower MCP server grant did not create a child: %v, %v", children, err)
+	}
+	r.waitTurnEnd(children[0], 1)
+	if calls := mcpLines(t, record, testserver.KindCall); len(calls) != 1 || calls[0].Meta[legionacp.KeySessionID] != children[0].String() {
+		t.Fatalf("the child did not call the granted MCP server: %+v", calls)
 	}
 }

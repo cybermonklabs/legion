@@ -199,7 +199,7 @@ func planMCP(s *session, item event.Item) (event.ToolPlanned, bool) {
 	return event.ToolPlanned{CallID: item.CallID, Name: item.Name, Args: args, Placement: t.Placement, EndsTurn: ends}, true
 }
 
-func (s *session) checkChildMCPServers(def agentdef.Definition, names []string) error {
+func (s *session) checkChildMCPServers(def agentdef.Definition, names []string, namedTools bool) error {
 	if !slices.ContainsFunc(names, func(name string) bool { return s.mcpTool(name) != nil }) {
 		return nil
 	}
@@ -217,18 +217,19 @@ func (s *session) checkChildMCPServers(def agentdef.Definition, names []string) 
 		if tool == nil {
 			continue
 		}
-		parent := s.mcpServer(tool.Server)
 		found := false
 		for _, child := range servers {
 			if !strings.HasPrefix(name, mcpclient.ModelName(child.Name, "")) {
 				continue
 			}
-			if parent == nil || !mcpclient.SameServer(*parent, child) {
+			if parent := s.mcpServer(child.Name); parent == nil || !mcpclient.SameServer(*parent, child) {
 				return fmt.Errorf("the child definition would give %q a different MCP server (%q)", name, child.Name)
 			}
-			found = true
+			if child.Name == tool.Server {
+				found = true
+			}
 		}
-		if !found {
+		if namedTools && !found {
 			return fmt.Errorf("the child definition has no MCP server %q for tool %q", tool.Server, name)
 		}
 	}
@@ -286,6 +287,9 @@ func runMCP(s *session, plan event.ToolPlanned) (bool, error) {
 		defer span.End()
 		defer cancel()
 		out, callErr := s.d.mcpManager.Call(ctx, key, server, tool, plan.Args, meta)
+		if server.Source.Kind == mcpclient.SourceClient && out.Result == nil && len(out.Raw) == 0 && callErr != nil {
+			callErr = fmt.Errorf("the client-supplied MCP server %q gave no answer (%s)", server.Name, out.Status)
+		}
 		ev, chunks, err := executor.MCPResult(event.AuthorDriver, plan.CallID, out, callErr)
 		select {
 		case done <- mcpCallResult{core.CallID(plan.CallID), ev, chunks, err}:

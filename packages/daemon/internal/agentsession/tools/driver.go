@@ -60,12 +60,13 @@ type Session interface {
 // narrowed to the parent's, its recursion limit, one less than the parent's, and whether it
 // outlives its parent's close.
 type Child struct {
-	Key      string
-	Agent    string
-	Task     string
-	Tools    []string
-	Depth    int
-	Detached bool
+	Key        string
+	Agent      string
+	Task       string
+	Tools      []string
+	NamedTools bool
+	Depth      int
+	Detached   bool
 }
 
 // Env is the session a driver-side call runs for: the tools it holds and its recursion limit.
@@ -107,7 +108,7 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, callID, na
 		if err != nil {
 			return refuse(err)
 		}
-		id, err := s.StartChild(ctx, Child{Key: callID, Agent: a.Agent, Task: a.Task, Tools: granted, Depth: env.Depth - 1, Detached: a.Detached})
+		id, err := s.StartChild(ctx, Child{Key: callID, Agent: a.Agent, Task: a.Task, Tools: granted, NamedTools: a.Tools != nil, Depth: env.Depth - 1, Detached: a.Detached})
 		if err != nil {
 			return event.CallToolResult{}, err
 		}

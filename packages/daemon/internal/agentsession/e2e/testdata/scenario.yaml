@@ -76,6 +76,31 @@ rules:
           - name: task
             input: {agent: missing, task: e2e-mcp-stdio, tools: ["mcp__stdio__*"]}
       - text: child checked
+  - name: mcp-child-default
+    match: e2e-mcp-child-default
+    steps:
+      - calls:
+          - name: task
+            input: {agent: missing, task: e2e-mcp-default-child-turn}
+      - text: child checked
+  - name: mcp-default-child-turn
+    match: e2e-mcp-default-child-turn
+    steps:
+      - text: child worked without MCP
+  - name: mcp-prefix-call
+    match: e2e-mcp-prefix-call
+    steps:
+      - calls:
+          - name: mcp__a__b__echo
+            input: {text: nested server}
+      - text: nested server checked
+  - name: mcp-prefix-child
+    match: e2e-mcp-prefix-child
+    steps:
+      - calls:
+          - name: task
+            input: {agent: worker, task: e2e-mcp-prefix-call, tools: ["mcp__a__b__echo"]}
+      - text: child checked
   - name: mcp-task
     match: e2e-mcp-task
     steps:
