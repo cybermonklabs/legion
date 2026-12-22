@@ -176,7 +176,9 @@ func TestAReadyStartOfAPlanOfOneTaskReadsThePlanTwice(t *testing.T) {
 // task that merges), version 2 adds f (`implementer:f`, needing g, which z now needs in place of g
 // and k), changes g's steps to `tester:g reviewer:gr` and removes k, none of which has started:
 // Legion takes it, f and g wait, g with its two steps, and k is gone, never started. Version 3
-// changes the steps of the running a and is refused with the one reason that names a, and a keeps
+// makes the step a runs now a tester's, a role of another phase than its implementer, and is
+// refused with the one reason that names a (plan.RunningChange takes a change of only the steps a
+// running task has not started, and of who runs its running step's next attempt in the same phase), and a keeps
 // the steps it started with: its review approved, a is done at step 2, its last. g, whose need is
 // done, starts and runs its changed steps, its tester's pass moving it to its new review; no tester
 // of k ever starts.
@@ -215,10 +217,10 @@ func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
 	}
 
 	result := apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
-		keyed(t, "a", "", []string{"implementer:a", "tester:at"}), fBlock, gChanged, zBlock))
+		keyed(t, "a", "", []string{"tester:at", "reviewer:ar"}), fBlock, gChanged, zBlock))
 
 	if want := intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("a")}); !reflect.DeepEqual(result.Refusal, want) {
-		t.Fatalf("version 3, which changes the steps of the running a, = %+v, want refused with the one reason of a, %+v", result.Refusal, want)
+		t.Fatalf("version 3, which changes the step the running a runs now, = %+v, want refused with the one reason of a, %+v", result.Refusal, want)
 	}
 	if got := stepWords(t, pool, engine, root.Key, "a"); !slices.Equal(got, []string{"implementer:a", "reviewer:ar"}) {
 		t.Fatalf("task a's steps after version 3 was refused = %v, want the steps it started with", got)

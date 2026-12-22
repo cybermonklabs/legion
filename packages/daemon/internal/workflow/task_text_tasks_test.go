@@ -358,9 +358,11 @@ func TestTheNewTextOfOneOfTwoTasksReachesItsMoveBack(t *testing.T) {
 	holdsText(t, "returned implementer of a", lastStart(t, pool, root.Key, claim.RoleImplementer), aNow, aWas)
 }
 
-// A version that changes the text of one running task and the steps of another is refused whole
-// and writes nothing: while a and b run (twoRunning), a version that changes a's text and adds a
-// review to b's steps is refused with the one reason of b, and the plan, its versions, the issue
+// A version that changes the text of one running task and the step another runs now is refused
+// whole and writes nothing: while a and b run (twoRunning), a version that changes a's text and
+// makes b's running first step a tester's, a role of another phase than b's planner, is refused
+// with the one reason of b (a later version may change only the steps a running task has not
+// started, and who runs its running step's next attempt in the same phase: plan.RunningChange), and the plan, its versions, the issue
 // and the outbox stand as they stood, so the task a's implementer holds is sent with a's old text.
 //
 // The fault it catches is a refusal that writes part of the version (its control: planGiven writing
@@ -375,7 +377,7 @@ func TestAVersionThatChangesOneTasksTextAndAnotherRunningTasksStepsWritesNothing
 	held := heldTaskOf(t, pool, engine, root.Key, "a", claim.RoleImplementer)
 	before := planStandingOf(t, pool, engine, root.Key, root.Generation)
 
-	result := applyFacts(t, pool, engine)("version-2", twoTasks(t, root, 2, aNow, "Do b.", append(slices.Clone(bSteps), "reviewer:rb"), "Do c."))
+	result := applyFacts(t, pool, engine)("version-2", twoTasks(t, root, 2, aNow, "Do b.", []string{"tester:bt", "implementer:b"}, "Do c."))
 
 	if want := intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("b")}); !reflect.DeepEqual(result.Refusal, want) {
 		t.Fatalf("the version that changes a's text and b's steps = %+v, want refused with the one reason of b, %+v", result.Refusal, want)

@@ -57,8 +57,10 @@ func stepWords(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task strin
 // agent's, version 2 adds f (`implementer`, needing nothing, which z now needs in place of k),
 // changes g's steps to `implementer reviewer` and removes k, neither of which has started: Legion
 // takes it, f runs in the same transaction, g waits with its two steps, and k is gone, never
-// started. Version 3 changes the steps of the running a and is refused with the one reason that
-// names a, and a keeps the steps it started with: its implementation passes, on stepRoot's #42 on
+// started. Version 3 makes the step a runs now a tester's, a role of another phase than its
+// implementer, and is refused with the one reason that names a (a later version may change only
+// the steps a running task has not started, and who runs its running step's next attempt in the
+// same phase: plan.RunningChange), and a keeps the steps it started with: its implementation passes, on stepRoot's #42 on
 // the issue's branch, which a holds, and its review approved, a is done at step 2, its last. g,
 // whose need is done, starts on a branch of its own and runs its changed steps, its implementation,
 // on g's own pull request, moving it to its new review under its own reviewer; no tester ever
@@ -98,10 +100,10 @@ func TestALaterVersionAddsChangesAndRemovesTasks(t *testing.T) {
 	}
 
 	result := apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
-		keyed(t, "a", "", []string{"implementer:a", "tester:at"}), fBlock, gChanged, zBlock))
+		keyed(t, "a", "", []string{"tester:at", "reviewer:ar"}), fBlock, gChanged, zBlock))
 
 	if want := intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("a")}); !reflect.DeepEqual(result.Refusal, want) {
-		t.Fatalf("version 3, which changes the steps of the running a, = %+v, want refused with the one reason of a, %+v", result.Refusal, want)
+		t.Fatalf("version 3, which changes the step the running a runs now, = %+v, want refused with the one reason of a, %+v", result.Refusal, want)
 	}
 	if got := stepWords(t, pool, engine, root.Key, "a"); !slices.Equal(got, []string{"implementer:a", "reviewer:ar"}) {
 		t.Fatalf("task a's steps after version 3 was refused = %v, want the steps it started with", got)
