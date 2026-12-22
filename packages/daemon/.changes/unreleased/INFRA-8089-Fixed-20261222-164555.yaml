@@ -19,8 +19,11 @@ body: |-
 
     A git read of the guard's that dies with that line, such as rename detection in a partial
     clone under `GIT_NO_LAZY_FETCH=1`, now names the object it lacks: `git <command> found
-    <id> missing`. The guard's git reads run under `LC_ALL=C`, so that git writes that line
-    untranslated.
+    <id> missing`. The reads that can die with that line run under `LC_ALL=C`, so that git writes
+    it untranslated: the guard's `cat-file --batch` and `--batch-check` reads, its read of an
+    annotated tag, its walk of a push's commits and its listing of a commit's or a tree's files.
+    Every other git the guard runs keeps the push's own locale, the reread of a push's sources
+    among them, since git's push resolves a source such as `HEAD^{/^a.b}` in that locale.
 time: 2026-12-22T16:45:55Z
 custom:
     Issue: INFRA-8089

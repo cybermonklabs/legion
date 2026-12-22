@@ -19,8 +19,10 @@ How each was made:
     `git clone --quiet --no-checkout --origin origin --filter=blob:none file://<bare> <clone>`, so
     it lacks every blob.
   - Each command ran in a fresh copy of that clone. It ran under fixtureenv.Isolated's environment
-    with GIT_NO_LAZY_FETCH=1 added. Its argv is the file argv, and its standard input is the file
-    stdin.
+    with GIT_NO_LAZY_FETCH=1 added; 20-tagRecords-lacked-blob ran with what the guard adds for
+    that read as well: LC_ALL=C, GIT_TERMINAL_PROMPT=0, GIT_ASKPASS and SSH_ASKPASS naming
+    `false`, SSH_ASKPASS_REQUIRE=force and an empty LEGION_GH_RUN_BY_REAL_GH. Its argv is the file
+    argv, and its standard input is the file stdin.
   - Blob ids are the same in both gits' answers, since both repositories hold the same files.
     Commit ids differ, as each repository was committed at its own time; only
     12-fileLines-renamed names one.
@@ -33,6 +35,7 @@ The answers:
                               file, whose rename detection reads two blobs the clone lacks.
   13-batch-lacked-blob        the file batch's cat-file --batch asked for a blob the clone lacks,
                               its standard input closed after the question.
+  20-tagRecords-lacked-blob   Guard.tagRecords' read of the type of a blob the clone lacks.
 
 git 2.43.0 exits 128 with `fatal: could not fetch <id> from promisor remote` at the first object
 that a pack from the promisor names, having answered each line before it. For an id that no pack

@@ -9,16 +9,20 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
-	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+// promisedBlob is the blob of prefetchPush's push that each answer of testdata/promisor-answers
+// asks for first: one that the clone lacks and a pack from its promisor names.
+const promisedBlob = "1fbc390ba5d0f7dc602d3a995f5424ff424eba07"
 
 // promisorAnswer is one answer a git gave to a read of the guard's, captured as
 // testdata/promisor-answers/README says: the command, its standard input, what it wrote on its
 // standard output and its standard error, and its exit status.
 type promisorAnswer struct {
+	name                  string
 	argv                  []string
 	stdin, stdout, stderr string
 	exit                  int
@@ -40,6 +44,7 @@ func readPromisorAnswer(t *testing.T, name string) promisorAnswer {
 		t.Fatalf("answer %s's exit status: %v", name, err)
 	}
 	return promisorAnswer{
+		name:  name,
 		argv:  strings.Split(strings.TrimSuffix(read("argv"), "\n"), "\n"),
 		stdin: read("stdin"), stdout: read("stdout"), stderr: read("stderr"), exit: exit,
 	}
@@ -48,10 +53,17 @@ func readPromisorAnswer(t *testing.T, name string) promisorAnswer {
 // answeringGit writes into dir a git that answers as answers did. It answers the path of a log
 // that gets the first line of each standard input the git is handed.
 //
-// An answer whose git wrote nothing and failed died at the first line it read. It answers every
-// run of its argv whose first line is that line, since git answers each line before it reads the
-// next. Every other answer answers only a run of its argv and its whole standard input. A run that
-// no answer answers fails with exit 99.
+// The git answers only under LC_ALL=C, the locale the guard gives a read whose failure it reads
+// (untranslated), since git writes the line the guard reads untranslated only there. An answer
+// answers a run of its argv, compared argument by argument, whose first line of standard input is
+// the answer's first line. An answer whose git wrote nothing and failed died at that line, since
+// git answers each line before it reads the next: the git writes the answer's standard error and
+// exits with its status. Every other answer is one line of standard output for each line of
+// standard input, as cat-file writes them, and the git writes each line of it once it has read the
+// line it answers, so a reader that waits for an answer before it asks again (blobBatch) is
+// answered too; once its input has ended where the answer's did, it writes the answer's standard
+// error and exits with its status. A run that no answer answers, or whose input then parts from
+// the answer's, fails with exit 99.
 func answeringGit(t *testing.T, dir string, answers ...promisorAnswer) (asked string) {
 	t.Helper()
 	files := t.TempDir()
@@ -62,27 +74,61 @@ func answeringGit(t *testing.T, dir string, answers ...promisorAnswer) (asked st
 			t.Fatal(err)
 		}
 	}
-	var died, whole strings.Builder
+	var serves strings.Builder
 	for i, answer := range answers {
 		at := filepath.Join(files, strconv.Itoa(i))
 		write(at+".stdin", answer.stdin)
 		write(at+".stdout", answer.stdout)
 		write(at+".stderr", answer.stderr)
-		reply := fmt.Sprintf("cat %s; cat %s >&2; exit %d", shQuote(at+".stdout"), shQuote(at+".stderr"), answer.exit)
-		argv := shQuote(strings.Join(answer.argv[1:], " "))
-		if answer.stdout == "" && answer.exit != 0 {
-			first, _, _ := strings.Cut(answer.stdin, "\n")
-			fmt.Fprintf(&died, "if [ \"$*\" = %s ] && [ \"$first\" = %s ]; then %s; fi\n", argv, shQuote(first), reply)
-			continue
+		lines := strings.Count(answer.stdin, "\n")
+		var serve string
+		switch {
+		case answer.stdout == "" && answer.exit != 0:
+		case answer.exit == 0 && lines > 0 && strings.HasSuffix(answer.stdin, "\n") &&
+			strings.HasSuffix(answer.stdout, "\n") && strings.Count(answer.stdout, "\n") == lines:
+			serve = fmt.Sprintf("serve %s %s; ", shQuote(at+".stdin"), shQuote(at+".stdout"))
+		default:
+			t.Fatalf("answer %s neither died writing nothing nor wrote a line for each line it was handed, so the stand-in git cannot serve it", answer.name)
 		}
-		fmt.Fprintf(&whole, "if [ \"$*\" = %s ] && cmp -s \"$in\" %s; then rm -f \"$in\"; %s; fi\n", argv, shQuote(at+".stdin"), reply)
+		first, _, _ := strings.Cut(answer.stdin, "\n")
+		test := fmt.Sprintf(`[ "$#" -eq %d ]`, len(answer.argv)-1)
+		for j, arg := range answer.argv[1:] {
+			test += fmt.Sprintf(` && [ "${%d}" = %s ]`, j+1, shQuote(arg))
+		}
+		fmt.Fprintf(&serves, "if %s && [ \"$first\" = %s ]; then %scat %s >&2; exit %d; fi\n",
+			test, shQuote(first), serve, shQuote(at+".stderr"), answer.exit)
 	}
-	writeProgram(t, dir, "git", `IFS= read -r first || first=
+	writeProgram(t, dir, "git", `ended=
+IFS= read -r first || ended=1
 printf '%s\n' "$first" >> `+shQuote(asked)+`
-`+died.String()+`in=$(mktemp) || exit 99
-{ [ -z "$first" ] || printf '%s\n' "$first"; cat; } > "$in"
-`+whole.String()+`rm -f "$in"
-echo "no captured answer answers git $*" >&2
+if [ "${LC_ALL-}" != C ]; then
+	echo "git ran under LC_ALL=${LC_ALL-}, where its captured answers were written under LC_ALL=C" >&2
+	exit 99
+fi
+# serve IN OUT reads the rest of the standard input, its first line read already, against the lines
+# of IN, and writes the line of OUT that answers each once it has read it.
+serve() {
+	exec 3<"$1" 4<"$2"
+	line=$first
+	while IFS= read -r want <&3; do
+		if [ -n "$ended" ]; then
+			echo "git's input ended where its captured answer was handed $want" >&2
+			exit 99
+		fi
+		if [ "$line" != "$want" ]; then
+			echo "git was handed $line where its captured answer was handed $want" >&2
+			exit 99
+		fi
+		IFS= read -r answer <&4
+		printf '%s\n' "$answer"
+		IFS= read -r line || ended=1
+	done
+	if [ -z "$ended" ]; then
+		echo "git was handed $line past the end of what its captured answer was handed" >&2
+		exit 99
+	fi
+}
+`+serves.String()+`echo "no captured answer answers git $*" >&2
 exit 99
 `)
 	return asked
@@ -98,13 +144,14 @@ func askedLines(t *testing.T, asked string) []string {
 	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 }
 
-// answeringGuard is a guard whose git answers as answers did (answeringGit), and the log of what
-// that git was asked.
+// answeringGuard is a guard whose git answers as answers did (answeringGit), whose caller runs in a
+// UTF-8 locale, so that the git answers only a read the guard runs untranslated, and the log of
+// what that git was asked.
 func answeringGuard(t *testing.T, answers ...promisorAnswer) (*Guard, string) {
 	t.Helper()
 	bin := t.TempDir()
 	asked := answeringGit(t, bin, answers...)
-	return New(Options{Env: append(fixtureenv.Isolated(t.TempDir()), pathWith(bin))}), asked
+	return New(Options{Env: append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "LC_ALL=C.UTF-8")}), asked
 }
 
 // The prefetch lists the blobs a partial clone lacks (Guard.lackedObjects) from either answer that
@@ -158,77 +205,83 @@ func TestATipThePartialCloneLacksIsReadMissingFromEitherGitsAnswer(t *testing.T)
 	for _, name := range []string{"git-2.47.3/07-commitTips-lacked-blob", "git-2.43.0/07-commitTips-lacked-blob"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			answer := readPromisorAnswer(t, name)
-			tip := strings.Fields(answer.stdin)[0]
-			guard, _ := answeringGuard(t, answer)
-			not, objects, missing, err := guard.commitTips(bound(t), t.TempDir(), []string{tip}, fetchesNothing)
+			guard, _ := answeringGuard(t, readPromisorAnswer(t, name))
+			not, objects, missing, err := guard.commitTips(bound(t), t.TempDir(), []string{promisedBlob}, fetchesNothing)
 			if err != nil {
 				t.Fatalf("the read of a tip the clone lacks failed: %v", err)
 			}
-			if not != "" || objects != nil || !slices.Equal(missing, []string{tip}) {
-				t.Errorf("the read answered exclusions %q, objects %q and missing %q, want %s missing alone", not, objects, missing, tip)
+			if not != "" || objects != nil || !slices.Equal(missing, []string{promisedBlob}) {
+				t.Errorf("the read answered exclusions %q, objects %q and missing %q, want %s missing alone", not, objects, missing, promisedBlob)
 			}
 		})
 	}
 }
 
-// A batch whose git dies for want of the blob it was asked answers that blob missing at once. This
-// is git 2.43.0's answer under GIT_NO_LAZY_FETCH=1 (13-batch-lacked-blob), and the batch answers as
-// git 2.47.3's does, then quotes what git wrote on its standard error. It does so also behind the
+// The file batch (blobBatch) answers a blob the clone lacks missing at once, from either git's
+// answer under GIT_NO_LAZY_FETCH=1 (13-batch-lacked-blob). git 2.47.3 answers "<id> missing" and
+// waits for the next question; git 2.43.0 dies for want of the blob, and the batch answers as git
+// 2.47.3's does, then quotes what git wrote on its standard error. It does so also behind the
 // tests' recording git (recordingGit), as in TestAPushUnderNoLazyFetchFetchesNothing. That program
 // keeps git's standard output open after git has died, while it waits for the guard to close git's
 // standard input, so the end of git's output never comes.
 func TestABatchWhoseGitDiesLackingTheBlobAnswersItMissingAtOnce(t *testing.T) {
 	t.Parallel()
-	answer := readPromisorAnswer(t, "git-2.43.0/13-batch-lacked-blob")
-	blob := strings.TrimSpace(answer.stdin)
-	want := `git cat-file answered "` + blob + ` missing" for blob ` + blob +
-		"\ngit cat-file wrote on its standard error: " + strings.TrimSpace(answer.stderr)
-	for _, recorded := range []bool{false, true} {
-		t.Run(fmt.Sprintf("recorded=%t", recorded), func(t *testing.T) {
-			t.Parallel()
-			bin := t.TempDir()
-			answeringGit(t, bin, answer)
-			if recorded {
-				outer := t.TempDir()
-				recordingGit(t, outer, filepath.Join(bin, "git"), filepath.Join(t.TempDir(), "calls"))
-				bin = outer
-			}
-			guard := New(Options{Env: append(fixtureenv.Isolated(t.TempDir()), pathWith(bin))})
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			started := time.Now()
-			batch, err := guard.startGit(ctx, t.TempDir(), "cat-file", "--batch")
-			if err != nil {
-				t.Fatal(err)
-			}
-			read := &blobBatch{gitBatch: batch}
-			_, _, _, err = read.text(blob, 1<<20, false)
-			err = read.close(err)
-			if took := time.Since(started); took > 10*time.Second {
-				t.Errorf("the read took %s, want it to end once git has died", took.Round(time.Millisecond))
-			}
-			if err == nil || err.Error() != want {
-				t.Errorf("the read of a blob the clone lacks answered %v, want %q", err, want)
-			}
-		})
+	missing := `git cat-file answered "` + promisedBlob + ` missing" for blob ` + promisedBlob
+	for _, tc := range []struct {
+		name, want string
+	}{
+		{"git-2.47.3/13-batch-lacked-blob", missing},
+		{"git-2.43.0/13-batch-lacked-blob", missing + "\ngit cat-file wrote on its standard error: " +
+			"warning: lazy fetching disabled; some objects may not be available\n" +
+			"fatal: could not fetch " + promisedBlob + " from promisor remote"},
+	} {
+		for _, recorded := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/recorded=%t", tc.name, recorded), func(t *testing.T) {
+				t.Parallel()
+				bin := t.TempDir()
+				answeringGit(t, bin, readPromisorAnswer(t, tc.name))
+				if recorded {
+					outer := t.TempDir()
+					recordingGit(t, outer, filepath.Join(bin, "git"), filepath.Join(t.TempDir(), "calls"))
+					bin = outer
+				}
+				guard := New(Options{Env: append(fixtureenv.Isolated(t.TempDir()), pathWith(bin), "LC_ALL=C.UTF-8")})
+				ctx := testwait.Context(t)
+				batch, err := guard.startGit(ctx, t.TempDir(), "cat-file", "--batch")
+				if err != nil {
+					t.Fatal(err)
+				}
+				read := &blobBatch{gitBatch: batch}
+				_, _, _, err = read.text(promisedBlob, 1<<20, false)
+				if ctx.Err() != nil {
+					t.Errorf("the read ended only with its context (%v), want it to end once git has answered", context.Cause(ctx))
+				}
+				err = read.close(err)
+				if err == nil || err.Error() != tc.want {
+					t.Errorf("the read of a blob the clone lacks answered %v, want %q", err, tc.want)
+				}
+			})
+		}
 	}
 }
 
-// A git that dies for want of an object the clone lacks fails naming that object missing. Both
-// gits die so in 12-fileLines-renamed, the listing of a commit whose rename detection reads two
-// blobs the clone lacks.
+// The listing of a commit's files (Guard.fileLines) whose git dies for want of a blob the clone
+// lacks fails naming that blob missing. Both gits die so in 12-fileLines-renamed, the listing of a
+// commit whose rename detection reads two blobs the clone lacks, a44a51a9… first.
 func TestAGitThatDiesLackingAnObjectNamesItMissing(t *testing.T) {
 	t.Parallel()
+	const want = "git diff-tree found a44a51a9c34245cf3e93a883a73ddd444d011863 missing: " +
+		"warning: lazy fetching disabled; some objects may not be available\n" +
+		"fatal: could not fetch a44a51a9c34245cf3e93a883a73ddd444d011863 from promisor remote"
 	for _, name := range []string{"git-2.47.3/12-fileLines-renamed", "git-2.43.0/12-fileLines-renamed"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			answer := readPromisorAnswer(t, name)
+			// The commit listed is the answer's own: each git's repository committed it at its own
+			// time.
+			commit := answer.argv[len(answer.argv)-1]
 			guard, _ := answeringGuard(t, answer)
-			_, err := guard.git(bound(t), t.TempDir(), answer.argv[1+len(gitPins):]...)
-			said := strings.TrimSpace(answer.stderr)
-			lacked := strings.Fields(said[strings.LastIndex(said, "\n")+1:])[4]
-			want := "git diff-tree found " + lacked + " missing: " + said
+			err := guard.fileLines(bound(t), t.TempDir(), "commit", commit, 1, func(Record) error { return nil })
 			if err == nil || err.Error() != want {
 				t.Errorf("the listing answered %v, want %q", err, want)
 			}
@@ -236,19 +289,22 @@ func TestAGitThatDiesLackingAnObjectNamesItMissing(t *testing.T) {
 	}
 }
 
-// The type of a push's object (Guard.tagRecords) is read with lazy fetch off. An object the clone
-// does not hold is answered missing, the answer that a listing of it gets from each git (as in
-// TestThePrefetchListsTheLackedBlobsFromEitherGitsAnswer). git 2.47.3's `cat-file -t` of such an
-// object exits 128 with `fatal: git cat-file: could not get object info` instead.
+// The type of a push's object (Guard.tagRecords) is read with lazy fetch off, and an object the
+// clone lacks is answered missing from either git's answer to that read
+// (20-tagRecords-lacked-blob): git 2.47.3 answers "<id> missing", and git 2.43.0 dies with `fatal:
+// could not fetch <id> from promisor remote`. git 2.47.3's `cat-file -t` of such an object exits
+// 128 with `fatal: git cat-file: could not get object info` instead.
 func TestThePushOfAnObjectTheCloneLacksIsAnsweredMissing(t *testing.T) {
 	t.Parallel()
-	home := t.TempDir()
-	repo := filepath.Join(t.TempDir(), "repo")
-	fixturegit.Isolated(t, home).Run(t.TempDir(), fixturegit.InitWorkTree(repo, "main")...)
-	lacked := strings.TrimSpace(readPromisorAnswer(t, "git-2.47.3/05-lackedObjects-unknown").stdin)
-	guard := New(Options{Env: fixtureenv.Isolated(home)})
-	_, _, err := guard.tagRecords(bound(t), repo, lacked, map[string]bool{}, func(Record) error { return nil })
-	if want := `git cat-file answered "` + lacked + ` missing" for object ` + lacked; err == nil || err.Error() != want {
-		t.Errorf("the read of the type of an object the clone lacks answered %v, want %q", err, want)
+	const want = `git cat-file answered "` + promisedBlob + ` missing" for object ` + promisedBlob
+	for _, name := range []string{"git-2.47.3/20-tagRecords-lacked-blob", "git-2.43.0/20-tagRecords-lacked-blob"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			guard, _ := answeringGuard(t, readPromisorAnswer(t, name))
+			_, _, err := guard.tagRecords(bound(t), t.TempDir(), promisedBlob, map[string]bool{}, func(Record) error { return nil })
+			if err == nil || err.Error() != want {
+				t.Errorf("the read of the type of an object the clone lacks answered %v, want %q", err, want)
+			}
+		})
 	}
 }

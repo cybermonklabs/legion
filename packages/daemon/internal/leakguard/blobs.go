@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,17 +40,17 @@ type gitBatch struct {
 }
 
 // batchStderr is a batch's git's standard error as exec's copy writes it. A git that dies for want
-// of the object it was asked (promisorLacked) ends the read of its answer as it writes that line,
-// not at the end of its standard output. A program that runs git and outlives it can hold that
-// output open, as the tests' recording git does while it waits for the end of git's standard
-// input, which the batch holds open until close; the read would then wait for its bound.
+// of the object it was asked (diedLacking) ends the read of its answer as it writes that line, at
+// once. Any other death ends the read where git's standard output ends, which is at git's exit
+// where git alone holds that output; a program that runs git and outlives it can hold it open, and
+// the read then ends at its bound.
 type batchStderr struct {
 	mu   sync.Mutex
 	said bytes.Buffer
-	// asked is the object the batch's last question named (blobBatch.ask), and died ends the read
-	// of its answer.
+	// asked is the object the batch's last question named (blobBatch.ask), and pipe the reading
+	// end of git's standard output (gitBatch.pipe), which a death for want of it closes.
 	asked string
-	died  func()
+	pipe  *io.PipeReader
 }
 
 func (s *batchStderr) Write(p []byte) (int, error) {
@@ -59,7 +58,7 @@ func (s *batchStderr) Write(p []byte) (int, error) {
 	defer s.mu.Unlock()
 	s.said.Write(p)
 	if s.lackedAsked() {
-		s.died()
+		_ = s.pipe.CloseWithError(errors.New("git died for want of the object asked"))
 	}
 	return len(p), nil
 }
@@ -79,7 +78,8 @@ func (s *batchStderr) lacked() bool {
 }
 
 func (s *batchStderr) lackedAsked() bool {
-	return s.asked != "" && slices.Equal(promisorLackedIn(s.said.String()), []string{s.asked})
+	lacked, ok := diedLacking(s.said.String())
+	return ok && lacked == s.asked
 }
 
 func (s *batchStderr) String() string {
@@ -98,9 +98,9 @@ func (g *Guard) startGit(ctx context.Context, dir string, args ...string) (*gitB
 	ctx, stop := context.WithCancel(ctx)
 	pipe, into := io.Pipe()
 	batch := &gitBatch{program: args[0], in: in, asks: asks, out: bufio.NewReader(pipe), pipe: pipe, stop: stop, ran: make(chan error, 1)}
-	batch.stderr.died = func() { _ = pipe.CloseWithError(errors.New("git died for want of the object asked")) }
+	batch.stderr.pipe = pipe
 	go func() {
-		_, err := g.gitFed(ctx, child{dir: dir, stdin: asks, stdout: into, stderr: &batch.stderr}, nil, args...)
+		_, err := g.gitFed(ctx, child{dir: dir, env: untranslated, stdin: asks, stdout: into, stderr: &batch.stderr}, nil, args...)
 		// A read past the last thing git wrote meets git's own failure, where it failed.
 		_ = into.CloseWithError(err)
 		batch.ran <- err

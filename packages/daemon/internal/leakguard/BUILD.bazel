@@ -24,6 +24,7 @@ go_library(
         "gh_private_names_graphql.go",
         "gh_private_names_graphql_proof.go",
         "gh_private_names_history.go",
+        "gitfailure.go",
         "graphql.go",
         "held.go",
         "install.go",

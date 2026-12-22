@@ -27,12 +27,13 @@ import (
 //	git cat-file --batch-check=%(objecttype)  (sha on its standard input, Guard.batchCheck)
 //	git cat-file tag <sha>
 //
-// each run in dir and fetching nothing (fetchesNothing), as the reads of what dir has are. An
-// object the clone lacks fails the read, quoting git's answer for it, "<sha> missing". It
-// answers too the object the chain ends at, sha itself where sha names no tag, and its type, kind,
-// which Guard.pushRecords reads where it is a blob or a tree; and neither where that object is in
-// read, or the chain ends at a tag in read. An error of emit stops the read and is the answer. A
-// tag whose object is no object id fails the read, so git is never handed a revision expression.
+// each run in dir, fetching nothing (fetchesNothing), as the reads of what dir has are, and
+// untranslated (untranslated). An object the clone lacks fails the read, quoting git's answer for
+// it, "<sha> missing". It answers too the object the chain ends at, sha itself where sha names no
+// tag, and its type, kind, which Guard.pushRecords reads where it is a blob or a tree; and neither
+// where that object is in read, or the chain ends at a tag in read. An error of emit stops the read
+// and is the answer. A tag whose object is no object id fails the read, so git is never handed a
+// revision expression.
 func (g *Guard) tagRecords(ctx context.Context, dir, sha string, read map[string]bool, emit func(Record) error) (kind, object string, err error) {
 	if read[sha] {
 		return "", "", nil
@@ -48,7 +49,7 @@ func (g *Guard) tagRecords(ctx context.Context, dir, sha string, read map[string
 	}
 	for kind == "tag" && !read[sha] {
 		read[sha] = true
-		out, err := g.gitFed(ctx, child{dir: dir, env: fetchesNothing}, nil, "cat-file", "tag", sha)
+		out, err := g.gitFed(ctx, child{dir: dir, env: slices.Concat(fetchesNothing, untranslated)}, nil, "cat-file", "tag", sha)
 		if err != nil {
 			return "", "", err
 		}
