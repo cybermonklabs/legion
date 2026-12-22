@@ -273,7 +273,6 @@ func (a accountIdentity) Describe() string {
 	return "the Google identity token of " + a.account
 }
 
-// register drops the previous session even if its replacement cannot be made.
 func (s *AccountSession) register(ctx context.Context) (*accountSession, error) {
 	s.current = nil
 	s.registrations++

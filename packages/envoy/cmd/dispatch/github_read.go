@@ -36,7 +36,8 @@ func configureResultsGitHub(env settingValues, boot *bootConfig) error {
 	if boot.GitHubAPIBase != "" && !cipherclient.TrustedBrokerURL(boot.GitHubAPIBase) {
 		return errors.New("broker-backed GitHub comparison reads require DISPATCH_GITHUB_API_BASE to name an https URL, or http on a loopback host")
 	}
-	source, err := brokertokens.NewRepositoryReader(boot.AgentSecretsURL, boot.AgentSecretsTokenFile, cipher.TokenFileSetting, service, profile, repo)
+	identity := cipherclient.ProjectedToken{Path: boot.AgentSecretsTokenFile, Setting: cipher.TokenFileSetting}
+	source, err := brokertokens.NewRepositoryReader(boot.AgentSecretsURL, identity, service, profile, repo)
 	if errors.Is(err, cipherclient.ErrInvalidPodService) {
 		return fmt.Errorf("%s: %w", gitHubReadServiceSetting, err)
 	}

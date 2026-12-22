@@ -15,7 +15,7 @@ import (
 
 // NewRepositoryReader holds one direct installation token for repository. Building the source
 // makes no broker call: result reads must be able to fail without holding up Dispatch's boot.
-func NewRepositoryReader(brokerURL, tokenFile, tokenSetting, service, profile, repository string) (githubapp.RepositoryTokenSource, error) {
+func NewRepositoryReader(brokerURL string, identity cipherclient.ProjectedToken, service, profile, repository string) (githubapp.RepositoryTokenSource, error) {
 	if profile == "" {
 		return nil, errors.New("a GitHub comparison reader needs a broker profile")
 	}
@@ -23,7 +23,6 @@ func NewRepositoryReader(brokerURL, tokenFile, tokenSetting, service, profile, r
 	if err != nil {
 		return nil, err
 	}
-	identity := cipherclient.ProjectedToken{Path: tokenFile, Setting: tokenSetting}
 	session, err := cipherclient.NewAccountSession(cipherclient.AccountSessionConfig{
 		Broker:     cipheraddr.New(brokerURL),
 		PodToken:   identity,
@@ -33,7 +32,6 @@ func NewRepositoryReader(brokerURL, tokenFile, tokenSetting, service, profile, r
 	if err != nil {
 		return nil, err
 	}
-	// Only the local file is checked at startup. Login and renewals read the current projection.
 	if _, _, err := identity.ReadPodIdentity(context.Background()); err != nil {
 		return nil, err
 	}

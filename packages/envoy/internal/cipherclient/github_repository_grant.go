@@ -11,7 +11,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/fold"
 )
 
 // GitHubRepositoryTarget is the request location for exactly one GitHub repository.
@@ -21,11 +23,12 @@ type GitHubRepositoryTarget struct {
 }
 
 func NewGitHubRepositoryTarget(repository string) (GitHubRepositoryTarget, error) {
-	owner, name, ok := strings.Cut(strings.ToLower(repository), "/")
+	repository = fold.ASCII(repository)
+	owner, name, ok := githubname.SplitEntry(repository)
 	if !ok {
 		return GitHubRepositoryTarget{}, errors.New("the GitHub target must name one repository as owner/name")
 	}
-	locations, err := record.TargetLocations([]string{"github"}, []string{owner + "/" + name})
+	locations, err := record.TargetLocations([]string{"github"}, []string{repository})
 	if err != nil {
 		return GitHubRepositoryTarget{}, err
 	}
@@ -33,7 +36,7 @@ func NewGitHubRepositoryTarget(repository string) (GitHubRepositoryTarget, error
 }
 
 func (t GitHubRepositoryTarget) Matches(owner, name string) bool {
-	return len(t.locations) == 1 && strings.EqualFold(t.owner, owner) && strings.EqualFold(t.name, name)
+	return len(t.locations) == 1 && fold.EqualASCII(t.owner, owner) && fold.EqualASCII(t.name, name)
 }
 
 // GitHubInstallation is a broker-released GitHub installation token and its usable lifetime.
@@ -75,7 +78,7 @@ func (s *AccountSession) GitHubRepositoryGrant(ctx context.Context, profile stri
 	}
 	var installation GitHubInstallation
 	for account, got := range value.Installations {
-		if !strings.EqualFold(account, target.owner) || got.ID <= 0 || strings.TrimSpace(got.Token) == "" {
+		if !fold.EqualASCII(account, target.owner) || got.ID <= 0 || strings.TrimSpace(got.Token) == "" {
 			return GitHubInstallation{}, errors.New("the broker did not release a token for the target account's installation")
 		}
 		installation = got

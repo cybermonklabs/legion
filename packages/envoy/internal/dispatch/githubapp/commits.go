@@ -167,7 +167,7 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 		return false, fmt.Errorf("decode the comparison of %s/%s %s...%s: %w", owner, repo, branch, sha, ShownErr(err))
 	}
 	holds := comparison.Status == "behind" || comparison.Status == "identical"
-	if c.repositoryTokens != nil && status == http.StatusOK {
+	if c.repositoryTokens != nil {
 		if id := accesslog.LogID(ctx); id != "" {
 			slog.InfoContext(ctx, "dispatch: broker-backed GitHub comparison answered",
 				"log_id", id, "repository", owner+"/"+repo, "base", branch, "head", sha, "holds", holds)

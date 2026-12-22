@@ -54,6 +54,30 @@ func TestGitHubComparisonReaderValidatesTheProjectedIdentityAtBoot(t *testing.T)
 	}
 }
 
+func TestGitHubComparisonReaderRefusesUnicodeRepositoryAliasAtBoot(t *testing.T) {
+	t.Parallel()
+	settings := map[string]string{
+		"DISPATCH_GITHUB_READ_BROKER_PROFILE":       comparisonTestProfile,
+		"DISPATCH_GITHUB_READ_BROKER_SERVICE":       comparisonTestService,
+		"DISPATCH_AGENT_SECRETS_URL":                "http://127.0.0.1:1",
+		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "projected-token", comparisonPodToken("example-reader")),
+	}
+	t.Run("Unicode alias is refused", func(t *testing.T) {
+		settings["DISPATCH_GITHUB_READ_REPOSITORY"] = "example/\u212ait"
+		boot, err := resolveBootConfig(bootEnvironment(settings))
+		if err == nil || !strings.Contains(err.Error(), "repository name") || boot.ResultsGitHubTokenSource != nil {
+			t.Fatalf("Unicode repository alias: boot error = %v, reader configured = %v; want a repository-name refusal", err, boot.ResultsGitHubTokenSource != nil)
+		}
+	})
+	t.Run("ASCII uppercase is accepted", func(t *testing.T) {
+		settings["DISPATCH_GITHUB_READ_REPOSITORY"] = "EXAMPLE/KIT"
+		boot, err := resolveBootConfig(bootEnvironment(settings))
+		if err != nil || boot.ResultsGitHubTokenSource == nil {
+			t.Fatalf("ASCII uppercase repository: boot error = %v, reader configured = %v; want a reader", err, boot.ResultsGitHubTokenSource != nil)
+		}
+	})
+}
+
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_GITHUB_READ_BROKER_PROFILE": func(t *testing.T) {
 		refusedWith(t, map[string]string{"DISPATCH_GITHUB_READ_REPOSITORY": "example/widgets"}, "DISPATCH_GITHUB_READ_BROKER_PROFILE")

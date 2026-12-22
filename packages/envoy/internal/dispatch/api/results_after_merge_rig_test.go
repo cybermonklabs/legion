@@ -184,8 +184,6 @@ func afterMergePull(issue string, number int, head, headRef, base, merge, merged
 	}
 }
 
-// afterMergeRig serves Dispatch against a GitHub fixture that answers main as its default
-// branch and holds every commit asked about.
 type afterMergeRig struct {
 	handler  http.Handler
 	database *store.Store
