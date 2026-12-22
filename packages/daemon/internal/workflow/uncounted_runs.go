@@ -37,7 +37,7 @@ import (
 // at a step with no open run (endSinksHold), the starts the hold deferred among them, and a step the
 // release before started, which then starts again at its next entry. Nor does the step of a running
 // task a later version gave a need its join has not yet joined (record.PlanTask.JoinsNeeds): that
-// step waits for the need and then the join of its needs (joinNewNeeds). It answers how many runs
+// step waits for the need and then the join of its needs (joinNewNeeds), whose end starts it. It answers how many runs
 // it opened. The daemon runs it at each boot, before any
 // fact applies (internal/daemon's openUncountedRuns).
 func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) {

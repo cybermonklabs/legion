@@ -1108,6 +1108,8 @@ type Store interface {
 	// MarkJoinsNeeds writes whether task's next step waits for its needs and joins them
 	// (Postgres.MarkJoinsNeeds).
 	MarkJoinsNeeds(ctx context.Context, tx pgx.Tx, task TaskID, joins bool) error
+	// TaskJoinQueued says whether a join of task for attempt is queued (Postgres.TaskJoinQueued).
+	TaskJoinQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, attempt int) (bool, error)
 	// OpenRuns is every open run of each of issues, in one read: what the end of a step's run reads
 	// of the issues one fact touched (workflow's settleRuns).
 	OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)

@@ -67,7 +67,7 @@ func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) err
 // on the same branch with the same needs or not; and one whose start at its task's place is held
 // by its issue's wait on open Dispatch children (record.StartHeldByChildren), whose join and start
 // wait for ReturnFromChildren; and one of a task whose step waits for a need a later version gave
-// it (record.PlanTask.JoinsNeeds), whose join is not queued yet (joinHeldNeeds).
+// it (record.PlanTask.JoinsNeeds) that is not done, whose join is not queued yet (joinHeldNeeds).
 func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoined) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || issue.Generation != fact.Generation {
@@ -85,7 +85,7 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 		return e.attestationJoined(ctx, tx, *issue, stored, joined, fact)
 	}
 	if joined.State != record.TaskRunning || joined.StepWait != record.StepWaitJoin || joined.JoinAttempt != fact.Attempt ||
-		joined.BranchOf(issue.Key) != fact.Branch || !slices.Equal(joined.Needs, fact.Needs) || joined.JoinsNeeds {
+		joined.BranchOf(issue.Key) != fact.Branch || !slices.Equal(joined.Needs, fact.Needs) || joined.JoinsNeeds && !needsDone(stored, joined) {
 		e.logOnCommit(ctx, "workflow: the end of a join the task's step does not wait for changes nothing", "issue", issue.Key, "task", fact.Task,
 			"state", joined.State, "wait", joined.StepWait, "branch", joined.BranchOf(issue.Key), "needs", joined.Needs,
 			"joined_branch", fact.Branch, "joined_needs", fact.Needs, "attempt", joined.JoinAttempt, "joined_attempt", fact.Attempt)
@@ -123,6 +123,26 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 	}
 	if err := e.store.SetStepWait(ctx, tx, issue.Key, issue.Generation, fact.Task, record.StepWaitNone, nil); err != nil {
 		return intake.Result{}, err
+	}
+	// A join a later version's new need made for a running task's next step ends the mark, and
+	// hands back the start of that step that the workflow core still owes, where the core moved the
+	// task there (record.WithJoinedStart). A start the core never owed, one the engine's own move
+	// made, starts below as a first start after its join does.
+	if joined.JoinsNeeds {
+		if err := e.store.MarkJoinsNeeds(ctx, tx, joined.ID, false); err != nil {
+			return intake.Result{}, err
+		}
+		if err := e.coreEvents.HandBack(record.WithJoinedStart(ctx, issue.Key, fact.Task), tx, issue.Key); err != nil {
+			return intake.Result{}, err
+		}
+		run, ran, err := e.store.LatestRun(ctx, tx, issue.Key, before.walk.stepPlaceOf(before.walk.Place))
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if ran && run.Mark == record.RunOpen && run.Ref.Generation() == issue.Generation {
+			e.logOnCommit(ctx, "workflow: a task's join of a new need ended, and the core started its held step", "issue", issue.Key, "task", fact.Task)
+			return intake.Result{}, nil
+		}
 	}
 	// The task is read again on the issue as it stands now, so that its running steps hold the
 	// step whose wait just ended.

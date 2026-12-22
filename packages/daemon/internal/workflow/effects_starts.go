@@ -220,7 +220,7 @@ func (e *Engine) waitForJoin(ctx context.Context, tx pgx.Tx, s TaskScope, role c
 			"place", placeWords(w.Place), "role", role, "needs", w.Needs)
 		return nil
 	}
-	if err := e.queueJoin(ctx, tx, issue, s.plan, w.Task, w.JoinAttempt); err != nil {
+	if err := e.queueJoin(ctx, tx, issue, w.Task, w.JoinAttempt); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a step waits for the join of its task's needs", "issue", issue.Key, "tree", issue.Tree, "task", w.Task,

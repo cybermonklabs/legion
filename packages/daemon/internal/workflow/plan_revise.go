@@ -316,7 +316,7 @@ func (e *Engine) markNewNeeds(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 func (e *Engine) joinHeldNeeds(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan) error {
 	for _, row := range stored.Tasks {
 		if row.JoinsNeeds && row.State == record.TaskRunning && row.StepWait == record.StepWaitJoin && needsDone(stored, row) {
-			if err := e.queueJoin(ctx, tx, issue, stored, row.Task, row.JoinAttempt); err != nil {
+			if err := e.queueJoin(ctx, tx, issue, row.Task, row.JoinAttempt); err != nil {
 				return err
 			}
 		}
@@ -325,14 +325,11 @@ func (e *Engine) joinHeldNeeds(ctx context.Context, tx pgx.Tx, issue record.Issu
 }
 
 // queueJoin queues the join of the needs of task of stored, the task_branch row of attempt
-// (record.TaskBranch), and clears the task's mark of a need a later version gave it that its join
-// had not yet joined (record.PlanTask.JoinsNeeds), so the join is queued once.
-func (e *Engine) queueJoin(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, attempt int) error {
-	if err := e.enqueue(ctx, tx, issue.Key, record.TaskBranch{Generation: issue.Generation, Task: task, Attempt: attempt}); err != nil {
+// (record.TaskBranch), once: a join already queued for that attempt is not queued again.
+func (e *Engine) queueJoin(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, attempt int) error {
+	queued, err := e.store.TaskJoinQueued(ctx, tx, issue.Key, issue.Generation, task, attempt)
+	if err != nil || queued {
 		return err
 	}
-	if row, ok := stored.TaskOf(task); ok && row.JoinsNeeds {
-		return e.store.MarkJoinsNeeds(ctx, tx, row.ID, false)
-	}
-	return nil
+	return e.enqueue(ctx, tx, issue.Key, record.TaskBranch{Generation: issue.Generation, Task: task, Attempt: attempt})
 }

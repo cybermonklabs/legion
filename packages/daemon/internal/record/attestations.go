@@ -472,6 +472,39 @@ func (s *Postgres) Attestations(ctx context.Context, tx pgx.Tx, issue string, ge
 	})
 }
 
+// TaskJoinQueued says whether the outbox holds a join of task of issue at generation for attempt
+// (TaskBranch, not an attestation read).
+func (s *Postgres) TaskJoinQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, attempt int) (bool, error) {
+	var queued bool
+	err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = 'task_branch'
+		and coalesce(payload->>'readAttestations', 'false') <> 'true' and (payload->>'generation')::bigint = $2
+		and payload->>'task' = $3 and (payload->>'attempt')::int = $4)`,
+		issue, int64(generation), task, attempt).Scan(&queued)
+	if err != nil {
+		return false, fmt.Errorf("read whether the join of task %s of %s is queued: %w", task, issue, err)
+	}
+	return queued, nil
+}
+
+// joinedStartKey marks a context as the hand-back of the start of one task after the join of a
+// need a later version gave it ended (WithJoinedStart).
+type joinedStartKey struct{ issue, task string }
+
+// WithJoinedStart marks ctx as the hand-back of the start of task of issue that the workflow core
+// still owes and that waited for the join of a need a later version gave the task: the core's
+// hand-back delivers that start too, though the engine recorded no error against it (the
+// workflow's taskJoined).
+func WithJoinedStart(ctx context.Context, issue, task string) context.Context {
+	return context.WithValue(ctx, joinedStartKey{issue: issue, task: task}, true)
+}
+
+// JoinedStart says whether ctx is the hand-back of task of issue's start after its join
+// (WithJoinedStart).
+func JoinedStart(ctx context.Context, issue, task string) bool {
+	marked, _ := ctx.Value(joinedStartKey{issue: issue, task: task}).(bool)
+	return marked
+}
+
 func (s *Postgres) TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, issue string, read TaskBranch) (bool, error) {
 	var queued bool
 	err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = 'task_branch'
