@@ -209,7 +209,7 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 // the pass of the need's last step. A need carried from an ended change whose work did not merge
 // (CarriedUnmerged) stands as that change left it, passed.
 func (p *StoredPlan) PassedFor(task string, need PlanTask) bool {
-	if need.CarriedUnmerged() || !p.TaskMerges(need) || p.MergedByItself(need) {
+	if need.CarriedUnmerged() || p.MergedByItself(need) || !p.TaskMerges(need) {
 		return need.State.StepsPassed()
 	}
 	return p.attests(task, need.Task) && (need.State.StepsPassed() || p.AtMergeGate(need))

@@ -494,11 +494,9 @@ func (e *Engine) PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Is
 	return err
 }
 
-// StartReady starts each task of issue's plan that waits and whose needs are done (startReady),
-// once the workflow core moved task past its last step, a step of role: the start the engine's own
-// move of a task past its last step makes after it (transition), on the trigger a completion of
-// role's would be (coreTrigger), naming task as what made the tasks ready. An issue the move put in
-// done starts nothing, since that move leaves the workflow instead.
+// StartReady starts waiting tasks whose needs are ready after task passes its last step, whether
+// it moves on or waits at its merge gate. The start uses the trigger of a completion by role.
+// A move that leaves the issue done starts nothing.
 func (e *Engine) StartReady(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role) error {
 	if issue.Phase == phase.Done {
 		return nil

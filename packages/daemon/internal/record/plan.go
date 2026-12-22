@@ -747,12 +747,11 @@ func (p StoredPlan) JoinOf(issue Issue, task PlanTask) (Join, error) {
 	return join, nil
 }
 
-// MergedByItself says whether need's own work is on its issue's default branch by its own merge in
-// the running change: it merges by itself (TaskMerges), and the take of that merge left it done
-// (the workflow core's takeMerge). A task carried from an ended change whose work did not merge
-// (EndedUnmerged) did not.
-func (p StoredPlan) MergedByItself(need PlanTask) bool {
-	return !need.EndedUnmerged && need.State == TaskDone && p.TaskMerges(need)
+// MergedByItself reads the take recorded on the task: taking its merge leaves it done at the
+// merge place, rather than done at the last step. A later plan version may change whether the
+// task would merge today, but does not change where it finished.
+func (StoredPlan) MergedByItself(need PlanTask) bool {
+	return !need.EndedUnmerged && need.State == TaskDone && need.Place.Kind == PlaceMerge
 }
 
 // Implements reports whether the task has a step of type implementation: the step that opens the

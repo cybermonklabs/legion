@@ -115,13 +115,14 @@ func TestTheBaseOfATaskThatNeedsATaskThatMergesByItself(t *testing.T) {
 	for _, tc := range []struct {
 		name            string
 		state           TaskState
+		place           TaskPlace
 		merges, carried bool
 		c, e, f         string
 	}{
-		{"before the merge", TaskRunning, true, false, aBranch, eJoin, bBranch},
-		{"merged", TaskDone, true, false, "main", eJoin, bBranch},
-		{"control: done, merging nothing by itself", TaskDone, false, false, aBranch, eJoin, bBranch},
-		{"carried from a change that did not merge it", TaskDone, true, true, "main", bBranch, bBranch},
+		{"before the merge", TaskRunning, TaskPlace{Kind: PlaceMerge}, true, false, aBranch, eJoin, bBranch},
+		{"merged", TaskDone, TaskPlace{Kind: PlaceMerge}, true, false, "main", eJoin, bBranch},
+		{"control: done, merging nothing by itself", TaskDone, TaskPlace{Kind: PlaceStep, Position: 1}, false, false, aBranch, eJoin, bBranch},
+		{"carried from a change that did not merge it", TaskDone, TaskPlace{Kind: PlaceStep, Position: 1}, true, true, "main", bBranch, bBranch},
 	} {
 		stored := basePlan(
 			baseTask{"a", nil, aBranch, []string{"implementer"}},
@@ -130,7 +131,8 @@ func TestTheBaseOfATaskThatNeedsATaskThatMergesByItself(t *testing.T) {
 			baseTask{"e", []string{"a", "b"}, "legion/LEGION-208.e", []string{"implementer"}},
 			baseTask{"f", []string{"b"}, "legion/LEGION-208.f", []string{"implementer"}},
 			baseTask{"z", []string{"c", "e", "f"}, "legion/LEGION-208.z", []string{"implementer"}})
-		stored.Tasks[0].State, stored.Tasks[0].Merges, stored.Tasks[0].EndedUnmerged = tc.state, tc.merges, tc.carried
+		a := &stored.Tasks[0]
+		a.State, a.Place, a.Merges, a.EndedUnmerged = tc.state, tc.place, tc.merges, tc.carried
 		for task, want := range map[string]string{"a": "main", "c": tc.c, "e": tc.e, "f": tc.f, "z": "main"} {
 			if got, err := stored.BaseOf(issue, task); err != nil || got != want {
 				t.Errorf("%s: BaseOf(%s) = %q, %v; want %q", tc.name, task, got, err, want)

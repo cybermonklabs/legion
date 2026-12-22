@@ -157,7 +157,11 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 			return err
 		}
 		if !ready {
-			return e.waitAttestation(ctx, tx, s, trigger, handoff)
+			entered, err := e.waitAttestation(ctx, tx, &s, trigger, handoff)
+			if err != nil || !entered {
+				return err
+			}
+			return e.startReady(ctx, tx, s.issue, s.plan, trigger, fmt.Sprintf("task %s passed its last step", w.Task))
 		}
 	}
 	if trigger == TriggerReviewApproved && pr != nil && handoff.Decision != nil && e.cfg.SlotRule.OrMain().BindsPastReview {
