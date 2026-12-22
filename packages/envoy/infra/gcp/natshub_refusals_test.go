@@ -245,10 +245,42 @@ func TestNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			err:   []string{`users[1]: daemon and permissions are both set`},
 		},
 		{
+			name:  "a user naming both a machine id and clickHouse",
+			input: "users",
+			edit:  func(a *gcp.NatsHubArgs) { a.Users[0].ClickHouse = true },
+			err:   []string{"users[0]: machineId and clickHouse are both set; name one"},
+		},
+		{
+			name:  "a user naming both a listener machine id and clickHouse",
+			input: "users",
+			edit:  func(a *gcp.NatsHubArgs) { a.Users[3].ClickHouse = true },
+			err:   []string{"users[3]: listenerMachineId and clickHouse are both set; name one"},
+		},
+		{
+			name:  "a user naming both Dispatch and clickHouse",
+			input: "users",
+			edit:  func(a *gcp.NatsHubArgs) { a.Users[2].ClickHouse = true },
+			err:   []string{"users[2]: dispatchMachineId and clickHouse are both set; name one"},
+		},
+		{
+			name:  "a user naming both daemon and clickHouse",
+			input: "users",
+			edit: func(a *gcp.NatsHubArgs) {
+				a.Users[0].MachineID, a.Users[0].Daemon, a.Users[0].ClickHouse = nil, true, true
+			},
+			err: []string{"users[0]: daemon and clickHouse are both set; name one"},
+		},
+		{
+			name:  "a user naming both clickHouse and permissions",
+			input: "users",
+			edit:  func(a *gcp.NatsHubArgs) { a.Users[1].ClickHouse = true },
+			err:   []string{"users[1]: clickHouse and permissions are both set; name one"},
+		},
+		{
 			name:  "a user naming neither a machine id nor permissions",
 			input: "users",
 			edit:  func(a *gcp.NatsHubArgs) { a.Users[1].Permissions = nil },
-			err:   []string{`users[1]: name machineId, for its host's permission set, listenerMachineId, for a listener's own user, dispatchMachineId, for Dispatch's, daemon, for the daemon's, or permissions`},
+			err:   []string{`users[1]: name machineId, for its host's permission set, listenerMachineId, for a listener's own user, dispatchMachineId, for Dispatch's, daemon, for the daemon's, clickHouse, for the event store's reader's, or permissions`},
 		},
 		{
 			name:  "a user with an empty machine id",
@@ -419,13 +451,15 @@ func TestNatsHubRefusesMachineIdsWhoseDurablesCollide(t *testing.T) {
 func TestNatsHubTakesGitHubWebhookBesideAListenerMachineIdAlone(t *testing.T) {
 	t.Parallel()
 	_, daemonKey := testnats.User(t)
+	_, readerKey := testnats.User(t)
 	for _, row := range []struct {
 		kind string
 		user int
-	}{{"machineId", 0}, {"permissions", 1}, {"dispatchMachineId", 2}, {"daemon", 4}} {
+	}{{"machineId", 0}, {"permissions", 1}, {"dispatchMachineId", 2}, {"daemon", 4}, {"clickHouse", 5}} {
 		t.Run("refused beside "+row.kind, func(t *testing.T) {
 			args := exampleArgs()
-			args.Users = append(args.Users, gcp.NATSUserArgs{Name: "example-daemon", NKey: daemonKey, Daemon: true})
+			args.Users = append(args.Users, gcp.NATSUserArgs{Name: "example-daemon", NKey: daemonKey, Daemon: true},
+				gcp.NATSUserArgs{Name: "clickhouse", NKey: readerKey, ClickHouse: true})
 			args.Users[row.user].GitHubWebhook = true
 			input := fmt.Sprintf("users[%d].githubWebhook", row.user)
 			requireMachineIDRefusal(t, args, input, input+" is set beside "+row.kind+
@@ -629,7 +663,7 @@ func TestNatsHubPassesOnCoresSeedRefusalOfUsers(t *testing.T) {
 		}, "users[1]: machineId and permissions are both set; name one", "users"},
 		{"a seed as the name of a user naming neither", func(a *gcp.NatsHubArgs) {
 			a.Users[1].Name, a.Users[1].Permissions = lower, nil
-		}, "users[1]: name machineId, for its host's permission set, listenerMachineId, for a listener's own user, dispatchMachineId, for Dispatch's, daemon, for the daemon's, or permissions", "users"},
+		}, "users[1]: name machineId, for its host's permission set, listenerMachineId, for a listener's own user, dispatchMachineId, for Dispatch's, daemon, for the daemon's, clickHouse, for the event store's reader's, or permissions", "users"},
 		{"a seed as the name of a user with an empty machine id", func(a *gcp.NatsHubArgs) {
 			a.Users[0].Name, a.Users[0].MachineID = seed, pulumi.StringRef("")
 		}, "users[0].machineId is empty", "users[0].machineId"},
