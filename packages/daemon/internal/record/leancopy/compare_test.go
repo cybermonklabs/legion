@@ -416,9 +416,9 @@ func reached(seen map[string]bool, f record.CloseFacts, w record.CloseWait) {
 		mark("counted at applicable subjects", w.Done() && c.When == dispatch.CheckBeforeMerge &&
 			len(c.Branches) == 0 && strings.TrimSpace(c.CIRepo) == "" && len(c.PassStands.Subjects) > 0 &&
 			c.PassStands.Reason != dispatch.PassStandsReasonNotYetDue &&
-			!slices.ContainsFunc(c.ComparedWith, func(b dispatch.CheckBasis) bool {
+			!slices.ContainsFunc(c.ComparedWith, func(b CheckBasis) bool {
 				return strings.EqualFold(b.Commit, f.Merge.Head)
-			}) && !slices.ContainsFunc(c.PassStands.Subjects, func(s dispatch.PassStandsSubject) bool {
+			}) && !slices.ContainsFunc(c.PassStands.Subjects, func(s PassStandsSubject) bool {
 			return strings.EqualFold(s.Basis.Commit, f.Merge.Head)
 		}))
 	}
