@@ -554,6 +554,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
     Before enabling this setting in production, run `legion/checks/daemon-release-read.sh` in `theorem-labs/agent-infra` with a commit that no released daemon holds.
     The control must end with `K of N members failed`, with `K` greater than zero.
     Then run the same check with the merge commit of [the daemon's pull-request reader (#11898)](https://github.com/cybermonklabs/legion/pull/11898) and require `all N members passed`.
+    Confirm that every Dispatch process serves schema 20 or later before enabling the setting.
     To disable new writes, turn the setting off and restart Dispatch with the same image; every stored `pull_request` stays readable and an edit can keep it.
     While the setting is on or any plan holds a `pull_request`, roll Dispatch back only to schema 20 or later.
     A build below 20 answers `409 DOC_NEWER_CONTENT` for those plans, and no editor page is writable while it serves alongside a process with the setting on.

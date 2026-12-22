@@ -84,10 +84,13 @@ export function manifestOf(process: DispatchProcess): BlockSchema {
   return { ...manifest, types: manifest.types ?? [] };
 }
 
-/** The schema admission query sent by a raw reader of this manifest's document room. */
-export function schemaQuery(manifest: BlockSchema): URLSearchParams {
+/** The schema admission query sent by a raw peer using this manifest. */
+export function schemaQuery(
+  manifest: BlockSchema,
+  creatable = schemaCreatable(manifest)
+): URLSearchParams {
   return new URLSearchParams({
-    schema_creatable: String(schemaCreatable(manifest)),
+    schema_creatable: String(creatable),
     schema_version: String(manifest.version),
   });
 }
@@ -259,7 +262,8 @@ async function probeIn(
   );
   await page.goto(PROBE_PAGE);
   const manifest = manifestOf(process);
-  const query = schemaQuery(manifest);
+  // The observer sends authentication and SyncStep1 only. It creates no document elements.
+  const query = schemaQuery(manifest, 1);
   const socketPath = `/ws/doc/${encodeURIComponent(artifactId)}?${query}`;
   const token = frameOf(artifactId, MessageType.Auth, (encoder) => {
     writeVarUint(encoder, 0);

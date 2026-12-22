@@ -9,6 +9,7 @@ body: |-
   `theorem-labs/agent-infra` against a commit no released daemon holds. The control must end
   with `K of N members failed`, with `K` greater than zero. Then run it with the merge commit
   of the daemon's pull-request reader (#11898) and require `all N members passed`.
+  Confirm that every Dispatch process serves schema 20 or later before enabling the setting.
   To stop new writes, turn the setting off and restart Dispatch. Stored `pull_request` values
   stay readable and an edit can keep them. Do not downgrade a daemon below the reader while
   any plan holds one: the old daemon would start new work beside the pull request it names.

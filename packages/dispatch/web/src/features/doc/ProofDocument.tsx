@@ -103,7 +103,7 @@ import { createPendingWaiter } from "./pending-waiter";
 import { refocusWhenSettled } from "./refocus-when-settled";
 import { RequirementMarks } from "./requirement-marks";
 import { DocumentRuntime } from "./runtime";
-import { compiledBlockSchema, compiledSchemaCreatable } from "./schema";
+import { liveEditorSchema } from "./schema";
 import { readLineText, useSpecMarks } from "./spec-marks";
 import { type AskBlockHost, type ServedAsk, servedAskOfBlock } from "./typed-block-drawing";
 import { VersionView } from "./VersionView";
@@ -988,6 +988,7 @@ export function ProofDocument({
       return;
     }
 
+    const { schema, creatable } = liveEditorSchema();
     let mounted = true;
     let document: DocumentConnection | undefined;
     let editor: EditorHandle | undefined;
@@ -1254,8 +1255,8 @@ export function ProofDocument({
           if (syncWaitOver) setSyncGivenUp(true);
           const connection = connect(artifact.id, {
             deleteCount,
-            schemaCreatable: compiledSchemaCreatable,
-            schemaVersion: compiledBlockSchema.version,
+            schemaCreatable: creatable,
+            schemaVersion: schema.version,
             onAdmission: (readOnly) => {
               schemaReadOnlyRef.current = readOnly;
               setSchemaReadOnly(readOnly);
@@ -1405,7 +1406,7 @@ export function ProofDocument({
                   color: colorForLogin(userRef.current.login),
                   name: userRef.current.login,
                 },
-                blockSchema: compiledBlockSchema,
+                blockSchema: schema,
                 watchPicture: (route, onPicture) => watchPicturePath(queryClient, route, onPicture),
                 // The block the pane's thread hangs under: the node view it names publishes the
                 // host slot this page portals the thread into. A document's own page anchors no

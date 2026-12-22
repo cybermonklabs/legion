@@ -39,7 +39,7 @@ import { pendingNotice } from "./connection";
 import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
 import { type DocumentToolbar, ProofDocument } from "./ProofDocument";
 import { DocumentRuntime } from "./runtime";
-import { compiledSchemaCreatable } from "./schema";
+import { compiledBlockSchema } from "./schema";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -1528,33 +1528,67 @@ test("ProofDocument names a reload again for a schema's admission when a close a
   }
 });
 
-// During a release the process that answers the page can be of the other build, and its schema
-// route names that build's manifest, not the one this page's editor builds. So the page presents
-// the manifest it was built with: its version, and the highest version that reads every element
-// it creates (`compiledSchemaCreatable`), and it asks no server for a schema.
-test("ProofDocument connects with the schema it was built with and reads none from the server", async () => {
-  const realFetch = globalThis.fetch;
-  const schemaReads: string[] = [];
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const path = input.toString();
-    if (path.startsWith("/api/v1/schema/blocks")) {
-      schemaReads.push(path);
-      return Response.json({ ...manifest, version: manifest.version + 1 });
+// The page uses its own build's manifest, not the server's. The shell supplies only a creation
+// mode; an off, missing or unrecognized mode still lets the editor read a stored pull request.
+test.each([
+  [undefined, 18, 24],
+  ["off", 18, 24],
+  ["unexpected", 18, 24],
+  ["on", 20, 23],
+] as const)(
+  "ProofDocument uses shell mode %s to advertise R%s without fetching a schema",
+  async (mode, writerVersion, creatableSince) => {
+    const meta = document.createElement("meta");
+    meta.name = "dispatch-create-task-pull-request";
+    if (mode !== undefined) {
+      meta.content = mode;
+      document.head.append(meta);
     }
-    return realFetch(input, init);
-  }) as unknown as typeof fetch;
-  const { callbacks, connections, view } = renderProofDocument();
+    const realFetch = globalThis.fetch;
+    const schemaReads: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      if (url.includes("/api/v1/schema/blocks")) {
+        schemaReads.push(url);
+        return Response.json({ ...manifest, version: manifest.version + 1 });
+      }
+      return realFetch(input, init);
+    }) as unknown as typeof fetch;
 
-  try {
-    await waitFor(() => expect(connections).toHaveLength(1));
-    expect(callbacks[0]?.schemaVersion).toBe(manifest.version);
-    expect(callbacks[0]?.schemaCreatable).toBe(compiledSchemaCreatable);
-    expect(schemaReads).toEqual([]);
-  } finally {
-    view.unmount();
-    globalThis.fetch = realFetch;
+    const { admit, callbacks, connections, editors, sync, view } = renderProofDocument();
+    try {
+      await waitFor(() => expect(connections).toHaveLength(1));
+      expect(callbacks[0]?.schemaCreatable).toBe(writerVersion);
+      expect(callbacks[0]?.schemaVersion).toBe(23);
+      act(() => admit(false));
+      await sync();
+      await waitFor(() => expect(editors).toHaveLength(1));
+      expect(editors[0]?.access).toBe("edit");
+      expect(editors[0]?.options.blockSchema).toEqual({
+        ...compiledBlockSchema,
+        types: compiledBlockSchema.types.map((type) =>
+          type.name === "plan_task"
+            ? {
+                ...type,
+                attributes: {
+                  ...type.attributes,
+                  pull_request: { kind: "string", since: 20, creatable_since: creatableSince },
+                },
+              }
+            : type
+        ),
+      });
+      expect(
+        compiledBlockSchema.types.find(({ name }) => name === "plan_task")?.attributes.pull_request
+      ).toEqual({ kind: "string", since: 20, creatable_since: 23 });
+      expect(schemaReads).toEqual([]);
+    } finally {
+      view.unmount();
+      globalThis.fetch = realFetch;
+      meta.remove();
+    }
   }
-});
+);
 
 // The server admits every socket on a closed issue's document read-only, so that admission says
 // nothing about this editor's schema, and the document takes comments by quote through it. On an
