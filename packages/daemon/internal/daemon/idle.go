@@ -505,14 +505,12 @@ func (w *workflowRuntime) recordHoldAndTell(ctx context.Context, issue string, h
 	})
 }
 
-// heldSuspensions is each claim of view whose suspension holds (pods.IdleClaim.SuspensionHolds), as
-// `<role> (<state>)`: those the operator suspended, and those the project's controller suspended.
 func heldSuspensions(view pods.IdleView) (byOperator, byController []string) {
 	for _, c := range view.Claims {
 		if !c.SuspensionHolds() {
 			continue
 		}
-		held := fmt.Sprintf("%s (%s)", c.Role, c.State)
+		held := roundClaimName(c.Role, c.Token) + " (" + string(c.State) + ")"
 		if c.SuspendedBy == supervise.SuspendedByController {
 			byController = append(byController, held)
 		} else {
