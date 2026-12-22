@@ -4953,9 +4953,10 @@ reads. Dispatch applies the event schema in the background once its own migratio
 tries again every 5 minutes until the store answers, so it starts and serves whether the store
 does or not. It reaches the store's port 8123 through a `peers` entry naming the store's group
 (the store's `securityGroupId` output, port 8123), so the store needs Dispatch on a named network,
-with `listener`: a Dispatch on `tailnet` makes its own VPC, which the store's instance is not in. A
-`url` that is not `http` or `https` with a host, and a `schemaUser` that is blank or holds a space
-or a control character, are refused once they resolve, as Dispatch's own start refuses them.
+with `listener`: a Dispatch on `tailnet` makes its own VPC, which the store's instance is not in.
+Once they resolve, a `url` that Dispatch's start refuses (not `http` or `https` with a host, or
+holding a user name, a password, a query or a fragment) is refused, and so is a `schemaUser` that
+is blank or holds whitespace or a control character, which no login of the store holds.
 
 ### Outputs
 
@@ -5236,7 +5237,8 @@ a preview shows whether it changes. The units start again at each boot:
   `blkid` finds no filesystem on it and the whole volume reads as zeros, as `gcp:NatsHub` formats
   its data disk: the first boot of a new 100 GiB volume reads it for about 14 minutes at gp3's
   baseline throughput before ClickHouse starts. A volume it cannot prove empty or mount cleanly is
-  left unwritten, and its journal names the reason.
+  left unformatted and unmounted, and its journal names the reason; the unit tries again 30
+  seconds later.
 - `clickhouse.service` runs `image` with its data on the volume, publishing 8123 and 9000 on the
   instance's address, refusing to start while the volume is not mounted. Its `{replica}` macro is
   the component's name, which the next instance keeps with the volume.
@@ -5261,9 +5263,11 @@ exists, so a new release replaces no instance; set `amiId` to move to a new one.
 Dispatch applies the event schema over the HTTP port, from `aws:Dispatch`'s `eventStore`
 (`httpUrl`, `schemaUser`, `schemaPasswordSecretArn`), and reaches the port through a Dispatch
 `peers` entry naming the store's group (`securityGroupId`, port 8123), which adds the store's
-ingress rule and Dispatch's egress rule; or name Dispatch's task group in the store's `clients`.
-Do not do both: AWS refuses the duplicate rule. Either needs Dispatch on the store's network, which
-a Dispatch on `tailnet` is not: it makes its own VPC.
+ingress rule and Dispatch's egress rule: Dispatch's task group on a named network has no other
+egress to the store. That needs Dispatch on the store's network, which a Dispatch on `tailnet` is
+not: it makes its own VPC. `clients` and `ingressCidrBlocks` are for other callers, whose own
+groups let them out to ports 8123 and 9000; naming Dispatch's group there too is refused by AWS as
+a duplicate of the peer's rule.
 
 The reader reaches NATS at `natsUrls`, as the hub's `clickHouse` user, whose grant reads
 ClickHouse's two durables alone ([NATS authorization](#nats-authorization)): make its seed with
@@ -5282,8 +5286,8 @@ them but `clients` and `ingressCidrBlocks`.
 
 | Input | Default | What it is |
 | --- | --- | --- |
-| `image` | required | The ClickHouse server's image, by digest: `clickhouse/clickhouse-server@sha256:<digest>` of the release Legion's store tests run. |
-| `readerImage` | required | Redpanda Connect's image, by digest: `redpandadata/connect@sha256:<digest>`. |
+| `image` | required | The ClickHouse server's image, by digest: `clickhouse/clickhouse-server@sha256:<digest>` of the release Legion's store tests run. The instance pulls it with no registry login, so it must be public. |
+| `readerImage` | required | Redpanda Connect's image, by digest: `redpandadata/connect@sha256:<digest>`. Public, as `image`. |
 | `natsUrls` | required | The NATS servers the reader reads, as for `aws:WebhookListener`. |
 | `natsSeedSecretArn` | required | The full ARN of the Secrets Manager secret whose whole value is the seed of the hub's `clickHouse` user. |
 | `natsSecurityGroupId` | none | The NATS service's group: the component admits its instance there on 4222. Needs `vpcId` and `subnetId`. |
@@ -5292,7 +5296,7 @@ them but `clients` and `ingressCidrBlocks`.
 | `clients`, `ingressCidrBlocks` | none | `{key, securityGroupId}` groups and IPv4 CIDR blocks admitted on 8123 and 9000, as for `aws:NatsService`. Unset, the group admits nothing. |
 | `instanceType` | `m7g.large` | A Nitro type with at least 8 GiB of memory. |
 | `amiId` | the latest Amazon Linux 2023 | An Amazon Linux 2023 AMI of the type's architecture. |
-| `diskSizeGb` | `100` | The data volume's size, 10 to 16384 GiB. It grows in place; it never shrinks. |
+| `diskSizeGb` | `100` | The data volume's size, 10 to 16384 GiB. A larger size resizes the volume in place and replaces the instance, whose boot grows the filesystem to it; it never shrinks. |
 | `ssmSessions` | `false` | Attach `AmazonSSMManagedInstanceCore`, so an operator opens a shell on the instance with Session Manager. |
 | `permissionsBoundaryArn`, `iamPath`, `namePrefix` | none, `/`, none | What the instance's role takes, as for `aws:NatsService`. |
 | `region` | the provider's | The containers' `awslogs-region`, and the region the instance reads the reader's secrets in. |
@@ -5319,10 +5323,13 @@ holding an nkey seed. `natsUrls` is checked once it resolves, as the listener ch
 
 ### Replacing the instance, and removing the store
 
-A change of the user data (an image, a URL, a login's password, the component's files) replaces
-the instance: Pulumi stops it, detaches the volume, terminates it, then makes the new one, which
-attaches the same volume and interface. The store is down for those minutes; Dispatch tries its
-schema again every 5 minutes, and the reader's durables keep what it has not read.
+A change of the user data (an image, a URL, a login's password, the data volume's size, the
+component's files) replaces the instance: Pulumi stops it, detaches the volume, terminates it, then
+makes the new one, which attaches the same volume and interface. The store is down for those
+minutes; Dispatch tries its schema again every 5 minutes, and the reader's durables keep what it has
+not read. The user data is the cloud-config's gzipped bytes, which a release of envoy-infra built
+with a newer Go can change with no change of the cloud-config: `TestEventStoreUserDataMatchesItsGolden`
+pins them, so such a release says so in its changelog, and its first apply replaces the instance.
 
 The data volume is protected, so a destroy, or an update that would delete it, stops at it. To
 remove a store, run `pulumi state unprotect` on `<N>-data`'s URN; the destroy then leaves the

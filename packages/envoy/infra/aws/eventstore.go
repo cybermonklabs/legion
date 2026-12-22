@@ -42,8 +42,9 @@ const (
 // reader's seed. Every other input names an existing piece or sets a value; left out, the component
 // makes the piece or derives the value from its name (resolveEventStore).
 type EventStoreArgs struct {
-	// The ClickHouse server's image and the bus reader's (Redpanda Connect), each by digest: the
-	// instance pulls each again whenever its container starts, and a tag can move under it.
+	// The ClickHouse server's image and the bus reader's (Redpanda Connect), each by digest, which
+	// a tag would not hold: a new instance pulls each image anew. Each must be pullable with no
+	// registry login, since the instance runs Docker with none.
 	Image       string `pulumi:"image"`
 	ReaderImage string `pulumi:"readerImage"`
 
@@ -59,8 +60,9 @@ type EventStoreArgs struct {
 	// zone the data volume is made in, availabilityZone, or read through the provider when it is
 	// unset; neither, the component makes its own (newNetwork) and runs in its first private
 	// subnet. clients and ingressCidrBlocks are what its group admits on both of ClickHouse's
-	// ports, and nothing else is: Dispatch's task group goes here, or in a Dispatch peers entry
-	// naming the store's group.
+	// ports, and nothing else is. Dispatch reaches the store through a Dispatch peers entry naming
+	// the store's group, which also opens Dispatch's own egress to it: a client here must allow
+	// its own egress to the store.
 	VpcId             pulumi.StringInput `pulumi:"vpcId,optional"`
 	SubnetId          pulumi.StringInput `pulumi:"subnetId,optional"`
 	AvailabilityZone  pulumi.StringInput `pulumi:"availabilityZone,optional"`
@@ -136,7 +138,7 @@ func resolveEventStore(name string, args *EventStoreArgs) (eventStoreSettings, e
 	}
 	for _, in := range []struct{ input, image string }{{"image", args.Image}, {"readerImage", args.ReaderImage}} {
 		if !imageByDigest.MatchString(in.image) {
-			return eventStoreSettings{}, core.InputErrorf(in.input, "%s %q is not an image by digest, <repository>@sha256:<64 hex>: the instance pulls it again at each start of its container, and a tag can move under a running store", in.input, in.image)
+			return eventStoreSettings{}, core.InputErrorf(in.input, "%s %q is not an image by digest, <repository>@sha256:<64 hex>: a tag can move, and each new instance pulls the image anew", in.input, in.image)
 		}
 	}
 	for _, in := range []struct {
@@ -156,9 +158,10 @@ func resolveEventStore(name string, args *EventStoreArgs) (eventStoreSettings, e
 	if args.AvailabilityZone != nil && args.SubnetId == nil {
 		return eventStoreSettings{}, core.InputErrorf("availabilityZone", "availabilityZone is the zone of subnetId, which is not given: the component's own network places its subnet itself")
 	}
-	// The store's group admits only the sources named here, so a store reached only through a
-	// Dispatch peers entry names none: no named network needs one, as a task group's does.
-	if err := validateTaskIngress(0, nil, args.Clients, args.IngressCidrBlocks, false); err != nil {
+	// A task group's rules for its sources, but two: the store's group admits no VPC CIDR of its
+	// own, so a block equal to the made network's duplicates no rule; and it may name no source,
+	// for a store Dispatch reaches through its peers entry alone. Hence one subnet and the VPC flag.
+	if err := validateTaskIngress(1, nil, args.Clients, args.IngressCidrBlocks, true); err != nil {
 		return eventStoreSettings{}, err
 	}
 	if args.AmiId != "" && !amiIdShape.MatchString(args.AmiId) {
@@ -297,6 +300,7 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 		return eventStoreHost{
 			name:           name,
 			volumeID:       string(v[0].(pulumi.ID)),
+			diskSizeGb:     s.diskSizeGb,
 			image:          args.Image,
 			readerImage:    args.ReaderImage,
 			readerEnv:      readerEnv,
@@ -331,16 +335,19 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 			HttpEndpoint: pulumi.String("enabled"), HttpTokens: pulumi.String("required"), HttpPutResponseHopLimit: pulumi.Int(1),
 		},
 		MaintenanceOptions: ec2.InstanceMaintenanceOptionsArgs{AutoRecovery: pulumi.String("default")},
+		// The root volume alone takes the instance's tags here: the data volume is a resource of its
+		// own, whose tags volumeTags would rewrite at each refresh.
 		RootBlockDevice: ec2.InstanceRootBlockDeviceArgs{
 			VolumeType: pulumi.String("gp3"), VolumeSize: pulumi.Int(eventStoreRootGb), Encrypted: pulumi.Bool(true),
-			DeleteOnTermination: pulumi.Bool(true),
+			DeleteOnTermination: pulumi.Bool(true), Tags: tags,
 		},
 		// cloud-init writes the files and enables the units once per instance, so a changed user data
-		// takes a new instance, which attaches the same volume and interface.
+		// takes a new instance, which attaches the same volume and interface. The user data names
+		// the data volume's size, so a larger one takes a new instance too, whose boot grows the
+		// filesystem to it.
 		UserDataBase64:          userData,
 		UserDataReplaceOnChange: pulumi.Bool(true),
 		Tags:                    tags,
-		VolumeTags:              tags,
 	}, withOpts(child, instanceOpts...)...)
 	if err != nil {
 		return nil, err
@@ -432,7 +439,7 @@ func eventStoreAmi(ctx *pulumi.Context, amiId, instanceType string, invoke pulum
 	}).(pulumi.StringOutput)
 	return ssm.LookupParameterOutput(ctx, ssm.LookupParameterOutputArgs{
 		Name: pulumi.Sprintf("/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-%s", arch),
-	}, invoke).Value()
+	}, invoke).InsecureValue()
 }
 
 // newEventStoreRole registers <name>-instance-role, the role the instance runs as, with

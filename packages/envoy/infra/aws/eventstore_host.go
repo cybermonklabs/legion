@@ -51,12 +51,13 @@ const (
 )
 
 // eventStoreHost is what the store's instance's cloud-config is built from: the component's name,
-// which is the server's {replica} macro; the data volume's id; the two images; the reader's
-// environment but its password; the secrets the instance reads before each start of the reader;
-// where the containers log; and the users file.
+// which is the server's {replica} macro; the data volume's id and size; the two images; the
+// reader's environment but its password; the secrets the instance reads before each start of the
+// reader; where the containers log; and the users file.
 type eventStoreHost struct {
 	name                       string
 	volumeID                   string
+	diskSizeGb                 int
 	image, readerImage         string
 	readerEnv                  []eventstore.EnvVar
 	seedSecret, passwordSecret string
@@ -143,8 +144,10 @@ func (h eventStoreHost) cloudConfig() (string, error) {
 	encoder.SetIndent(2)
 	if err := encoder.Encode(hostCloudConfig{
 		WriteFiles: files,
+		// The install is tried again a minute later, up to five times: runcmd runs once per
+		// instance, and a unit with no Docker never starts.
 		Runcmd: []string{
-			"dnf install -y docker diffutils e2fsprogs",
+			"for try in 1 2 3 4 5; do dnf install -y docker diffutils e2fsprogs && break; sleep 60; done",
 			"systemctl daemon-reload",
 			"systemctl enable --now --no-block docker.service " + strings.Join(names, " "),
 		},
@@ -176,8 +179,9 @@ func systemdUnit(lines ...string) string {
 }
 
 // dataUnit mounts the data volume once per boot, waiting for its attachment, which can come after
-// the instance has booted. It never times out, since the first mount of a new volume reads it
-// whole to prove it empty (mountDataScript).
+// the instance has booted, and for the device to show the volume's whole size. It never times out,
+// since the first mount of a new volume reads it whole to prove it empty (mountDataScript), and a
+// failed run is run again 30 seconds later.
 func (h eventStoreHost) dataUnit() string {
 	return systemdUnit(
 		"[Unit]",
@@ -187,7 +191,10 @@ func (h eventStoreHost) dataUnit() string {
 		"Type=oneshot",
 		"RemainAfterExit=yes",
 		"TimeoutStartSec=infinity",
-		"ExecStart="+eventStoreMountData+" "+eventStoreNVMePrefix+strings.ReplaceAll(h.volumeID, "-", "")+" "+eventStoreDataMount,
+		"ExecStart="+unitCommand(eventStoreMountData, eventStoreNVMePrefix+strings.ReplaceAll(h.volumeID, "-", ""),
+			eventStoreDataMount, strconv.Itoa(h.diskSizeGb)),
+		"Restart=on-failure",
+		"RestartSec=30",
 		"",
 		"[Install]",
 		"WantedBy=multi-user.target",
@@ -197,11 +204,12 @@ func (h eventStoreHost) dataUnit() string {
 // serverUnit runs ClickHouse with its data on the volume, publishing its HTTP and native ports on
 // the instance's address. config.d and users.d are mounted whole, as the eventstore package
 // requires, and the image's entrypoint writes no users file (SkipUserSetupEnv). Its {replica} is
-// the component's name, which the next instance keeps with the volume. It refuses to start unless
-// the data volume is mounted, rather than keep the store on the root volume beneath, and is stopped
-// with docker stop -t 120, since a server finishing its merges can take a while. Each start of it,
-// a restart after its container exited among them, restarts the access sync, whose container
-// joins the network namespace of the server's container that runs then.
+// the component's name, which the next instance keeps with the volume. Each start refuses while
+// the data volume is not mounted, rather than keep the store on the root volume beneath, so the
+// server starts within 10 seconds of the mount, whenever that comes. It is stopped with docker
+// stop -t 120, since a server finishing its merges can take a while. Each start of it, a restart
+// after its container exited among them, restarts the access sync, whose container joins the
+// network namespace of the server's container that runs then.
 func (h eventStoreHost) serverUnit() string {
 	return h.containerUnit("The event store's ClickHouse", eventStoreServer, eventStoreDataService,
 		[]string{"--network", eventStoreDockerNetwork,
@@ -214,7 +222,7 @@ func (h eventStoreHost) serverUnit() string {
 			"-v", eventStoreConfigDir + ":" + eventstore.ConfigDir + ":ro",
 			"-v", eventStoreUsersDir + ":" + eventstore.UsersDir + ":ro",
 			h.image},
-		[]string{"AssertPathIsMountPoint=" + eventStoreDataMount},
+		"ExecStartPre=/usr/bin/mountpoint -q "+eventStoreDataMount,
 		"ExecStartPre=/bin/sh -c '/usr/bin/docker network inspect "+eventStoreDockerNetwork+" >/dev/null 2>&1 || /usr/bin/docker network create "+eventStoreDockerNetwork+"'",
 		"ExecStartPost=/bin/systemctl restart --no-block "+eventStoreSyncService,
 		"ExecStop=/usr/bin/docker stop -t 120 "+eventStoreServer,
@@ -232,7 +240,6 @@ func (h eventStoreHost) syncUnit() string {
 			"-v", eventStoreScriptsDir + ":" + eventstore.ScriptsDir + ":ro",
 			"--entrypoint", "/bin/sh",
 			h.image, eventstore.ScriptsDir + "/" + eventstore.AccessSyncFile},
-		nil,
 		"ExecStop=/usr/bin/docker stop -t 10 "+eventStoreSync)
 }
 
@@ -250,19 +257,20 @@ func (h eventStoreHost) readerUnit() string {
 			"-v", eventStoreSeedFile + ":" + eventStoreSeedMount + ":ro",
 			"-v", eventStoreReaderDir + ":" + eventstore.ReaderConfigDir + ":ro",
 			h.readerImage}, eventstore.ReaderArgs()...),
-		nil,
-		"ExecStartPre="+eventStoreFetch+" "+h.seedSecret+" "+h.passwordSecret+" "+h.region,
+		"ExecStartPre="+unitCommand(eventStoreFetch, h.seedSecret, h.passwordSecret, h.region),
 		"TimeoutStartSec=600",
 		"ExecStop=/usr/bin/docker stop -t 40 "+eventStoreReader)
 }
 
 // containerUnit is a unit that runs one container, name, logging to the store's log group in a
-// stream of its own name, with run its docker run arguments after the log options, unitLines more
-// [Unit] lines and service its [Service] lines around its ExecStart, which comes after any
-// ExecStartPre among them. It requires docker and after, starts after both and the network, and is
-// restarted 10 seconds after its container exits. Each start first removes a container of its name
-// that an earlier start left, which would refuse the name.
-func (h eventStoreHost) containerUnit(description, name, after string, run, unitLines []string, service ...string) string {
+// stream of its own name, with run its docker run arguments after the log options and service its
+// [Service] lines around its ExecStart, which comes after any ExecStartPre among them. It requires
+// docker, and wants and starts after the network and after: wants, not requires, so a first start
+// of after that fails, as the data volume's mount before its attachment does, fails no start of
+// this unit for good. It is restarted 10 seconds after its container exits or a start fails. Each
+// start first removes a container of its name that an earlier start left, which would refuse the
+// name.
+func (h eventStoreHost) containerUnit(description, name, after string, run []string, service ...string) string {
 	exec := append([]string{
 		"/usr/bin/docker", "run", "--rm", "--name", name,
 		"--log-driver", "awslogs",
@@ -270,14 +278,16 @@ func (h eventStoreHost) containerUnit(description, name, after string, run, unit
 		"--log-opt", "awslogs-group=" + h.logGroup,
 		"--log-opt", "awslogs-stream=" + name,
 	}, run...)
-	lines := append([]string{
+	lines := []string{
 		"[Unit]",
 		"Description=" + description,
-		"Requires=docker.service " + after,
-		"Wants=network-online.target",
+		"Requires=docker.service",
+		"Wants=network-online.target " + after,
 		"After=docker.service network-online.target " + after,
-	}, unitLines...)
-	lines = append(lines, "", "[Service]", "ExecStartPre=-/usr/bin/docker rm -f "+name)
+		"",
+		"[Service]",
+		"ExecStartPre=-/usr/bin/docker rm -f " + name,
+	}
 	var rest []string
 	for _, l := range service {
 		if strings.HasPrefix(l, "ExecStartPre=") {
@@ -286,33 +296,52 @@ func (h eventStoreHost) containerUnit(description, name, after string, run, unit
 			rest = append(rest, l)
 		}
 	}
-	lines = append(lines, "ExecStart="+strings.Join(exec, " "))
+	lines = append(lines, "ExecStart="+unitCommand(exec...))
 	lines = append(lines, rest...)
 	return systemdUnit(append(lines, "Restart=always", "RestartSec=10", "", "[Install]", "WantedBy=multi-user.target")...)
 }
 
+// unitCommand is a command line of a unit's Exec lines, each argument as systemd reads it whole:
+// % and $ doubled, so systemd expands neither a specifier nor a variable in it, and an argument
+// holding a space, a quote or a backslash quoted, those two escaped. The component's name, the
+// images, the log group, the region and the secrets' ARNs reach these lines from the consumer.
+func unitCommand(args ...string) string {
+	quoted := make([]string, len(args))
+	for i, a := range args {
+		a = strings.NewReplacer("%", "%%", "$", "$$").Replace(a)
+		if strings.ContainsAny(a, " \t\"'\\") {
+			a = `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(a) + `"`
+		}
+		quoted[i] = a
+	}
+	return strings.Join(quoted, " ")
+}
+
 // mountDataScript mounts the data volume, run by /bin/sh at each boot. It waits up to 10 minutes
-// for the device, which appears once Pulumi attaches the volume. It formats the volume only when it
-// is proven empty end to end, as gcp:NatsHub formats its data disk: blkid finds no filesystem on it
-// (exit status 2) and cmp reads the whole device, blockdev's size of it, against /dev/zero,
-// stopping at the first byte that is not zero; on a new 100 GiB volume at gp3's baseline 125 MiB/s
-// that takes about 14 minutes, once. A volume blkid finds a filesystem on is not read: it is
-// checked with fsck.ext4 -p and mounted when fsck left no error it could not fix (exit status below
-// 4). Every other volume is left unmounted and unwritten, among them a filesystem whose first MiB or
-// primary superblock was zeroed, which still holds its files' blocks for mkfs.ext4's discard to
-// destroy. The script then prints one line naming the device and the reason, and nothing the volume
-// holds, and exits 1, so the server, which requires the mount, does not start.
+// for the device, which appears once Pulumi attaches the volume, to show the volume's size in GiB,
+// which a resize takes a moment to reach. It formats the volume only when it is proven empty end to
+// end, as gcp:NatsHub formats its data disk: blkid finds no filesystem on it (exit status 2) and cmp
+// reads the whole device, blockdev's size of it, against /dev/zero, stopping at the first byte that
+// is not zero; on a new 100 GiB volume at gp3's baseline 125 MiB/s that takes about 14 minutes,
+// once. A volume blkid finds a filesystem on is not read: it is checked with fsck.ext4 -p and
+// mounted when fsck left no error it could not fix (exit status below 4). Every other volume is left
+// unmounted and unformatted, among them a filesystem whose first MiB or primary superblock was
+// zeroed, which still holds its files' blocks for mkfs.ext4's discard to destroy. The script then
+// prints one line naming the device and the reason, and nothing the volume holds, and exits 1, so
+// the server, which needs the mount, does not start. Once mounted, the filesystem grows online to
+// the device's size: a larger volume takes a new instance, whose boot grows it.
 const mountDataScript = `#!/bin/sh
-# mount-data DEVICE MOUNT
+# mount-data DEVICE MOUNT SIZE_GIB
 set -u
 d=$1
 m=$2
+want=$(($3 * 1073741824))
 if mountpoint -q "$m"; then exit 0; fi
 tries=0
-until [ -b "$d" ]; do
+until [ -b "$d" ] && [ "$(blockdev --getsize64 "$d" 2>/dev/null || echo 0)" -ge "$want" ]; do
   tries=$((tries + 1))
   if [ "$tries" -gt 120 ]; then
-    echo "mount-data: $d is not attached after 10 minutes" >&2
+    echo "mount-data: $d is not attached at $3 GiB after 10 minutes" >&2
     exit 1
   fi
   sleep 5
@@ -337,6 +366,7 @@ if ! data_volume; then
   echo "mount-data: data volume $d left unmounted: $why" >&2
   exit 1
 fi
+resize2fs "$d" || echo "mount-data: resize2fs exited $? growing $d to $3 GiB" >&2
 mkdir -p "$m/clickhouse"
 `
 

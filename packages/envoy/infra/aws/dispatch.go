@@ -534,16 +534,27 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	return s, nil
 }
 
-// refuseEventStoreValues refuses eventStore's url and schemaUser, once they resolve, where
-// Dispatch's boot would refuse them (clickHouseConfig in packages/envoy/cmd/dispatch), so the apply
-// fails before it registers the task rather than every task failing as it starts. The URL is judged
-// trimmed, as the boot judges it, and never quoted, since it could carry a password.
+// refuseEventStoreValues refuses eventStore's url, once it resolves, where Dispatch's boot would
+// refuse it as DISPATCH_CLICKHOUSE_URL (httpURLSetting and credentialURLRefusal in
+// packages/envoy/cmd/dispatch), so the apply fails before it registers the task rather than every
+// task failing as it starts: not an http(s) URL with a host, or one holding a user name, a
+// password, a query or a fragment. A URL holding a password would also sit in the task definition's
+// plain environment. The URL is judged trimmed, as the boot judges it, and never quoted. It refuses
+// a schemaUser that is blank, which the boot refuses too, or that holds whitespace or a control
+// character, which no login of the store holds.
 func refuseEventStoreValues(storeURL, user string) error {
-	if u, err := url.Parse(strings.TrimSpace(storeURL)); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	raw := strings.TrimSpace(storeURL)
+	u, err := url.Parse(raw)
+	switch {
+	case err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "":
 		return core.InputErrorf("eventStore.url", "eventStore.url is not an http(s) URL with a host, such as http://<host>:8123, which Dispatch requires of DISPATCH_CLICKHOUSE_URL (not echoed)")
+	case u.User != nil || strings.Contains(raw, "@"):
+		return core.InputErrorf("eventStore.url", "eventStore.url holds a user name or a password, which Dispatch refuses in DISPATCH_CLICKHOUSE_URL: the schema user and its password are eventStore's own fields (not echoed)")
+	case u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#"):
+		return core.InputErrorf("eventStore.url", "eventStore.url holds a query or a fragment, which Dispatch refuses in DISPATCH_CLICKHOUSE_URL (not echoed)")
 	}
 	if user == "" || strings.ContainsFunc(user, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
-		return core.InputErrorf("eventStore.schemaUser", "eventStore.schemaUser %q is blank or holds whitespace or a control character: Dispatch trims DISPATCH_CLICKHOUSE_SCHEMA_USER and refuses it blank, and the store's users hold neither", user)
+		return core.InputErrorf("eventStore.schemaUser", "eventStore.schemaUser %q is blank or holds whitespace or a control character: Dispatch refuses DISPATCH_CLICKHOUSE_SCHEMA_USER blank, and no login of the store holds either", user)
 	}
 	return nil
 }

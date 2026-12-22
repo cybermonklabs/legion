@@ -1,6 +1,7 @@
 package aws_test
 
 import (
+	"net/url"
 	"testing"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -109,6 +110,12 @@ func TestDispatchEventStoreRefusesWhatDispatchsBootRefuses(t *testing.T) {
 	}{
 		{"a url with no scheme", "eventStore.url", func(e *envoyaws.DispatchEventStoreArgs) { e.Url = pulumi.String("10.0.0.10:8123") }},
 		{"a url of another scheme", "eventStore.url", func(e *envoyaws.DispatchEventStoreArgs) { e.Url = pulumi.String("tcp://10.0.0.10:9000") }},
+		// A password in the URL would sit in the task definition's plain environment.
+		{"a url with a password", "eventStore.url", func(e *envoyaws.DispatchEventStoreArgs) {
+			withPassword := url.URL{Scheme: "http", User: url.UserPassword("legion_schema", "example"), Host: "10.0.0.10:8123"}
+			e.Url = pulumi.String(withPassword.String())
+		}},
+		{"a url with a query", "eventStore.url", func(e *envoyaws.DispatchEventStoreArgs) { e.Url = pulumi.String("http://10.0.0.10:8123/?user=x") }},
 		{"a blank schema user", "eventStore.schemaUser", func(e *envoyaws.DispatchEventStoreArgs) { e.SchemaUser = pulumi.String(" ") }},
 		{"a schema user with a space", "eventStore.schemaUser", func(e *envoyaws.DispatchEventStoreArgs) { e.SchemaUser = pulumi.String("legion schema") }},
 	} {
@@ -118,6 +125,7 @@ func TestDispatchEventStoreRefusesWhatDispatchsBootRefuses(t *testing.T) {
 			row.mutate(args.EventStore)
 			_, err := runDefaultDispatch(t, args)
 			require.ErrorContains(t, err, "envoy-infra:aws:Dispatch dispatch: "+row.input+" ")
+			require.NotContains(t, err.Error(), "example@", "the URL is never quoted")
 		})
 	}
 }

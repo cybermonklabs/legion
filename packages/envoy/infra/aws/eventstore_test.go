@@ -70,7 +70,9 @@ func newStoreMocks() *pulumitest.Mocks {
 				"supportedArchitectures": resource.NewProperty([]resource.PropertyValue{resource.NewProperty("arm64")}),
 			}, nil
 		case "aws:ssm/getParameter:getParameter":
-			return resource.PropertyMap{"name": args.Args["name"], "value": resource.NewProperty(storeLatestAmi + "@" + args.Args["name"].StringValue())}, nil
+			// The provider marks value sensitive and answers the same text as insecureValue.
+			ami := resource.NewProperty(storeLatestAmi + "@" + args.Args["name"].StringValue())
+			return resource.PropertyMap{"name": args.Args["name"], "value": resource.MakeSecret(ami), "insecureValue": ami}, nil
 		}
 		return mockAnswer(args)
 	}
@@ -177,10 +179,14 @@ func storeCloudConfig(t *testing.T, children map[string]pulumitest.Registration)
 }
 
 // The instance's user data is the cloud-config the golden holds, which a change reviews whole: the
-// eventstore package's files, the reader's environment, the scripts and the units.
+// eventstore package's files, the reader's environment, the scripts and the units. Its gzipped bytes
+// are pinned too: a change of them alone, as a Go release's compressor can make, replaces every
+// store's instance, so it must show here first.
 func TestEventStoreUserDataMatchesItsGolden(t *testing.T) {
 	children, _ := mustRunStore(t, exampleStoreArgs())
 	require.Equal(t, readGolden(t, "eventstore-user-data.golden"), storeCloudConfig(t, children))
+	require.Equal(t, strings.TrimSpace(readGolden(t, "eventstore-user-data.gz.b64.golden")),
+		inputsOf(t, children, "example-store-instance")["userDataBase64"])
 	require.NotContains(t, inputsOf(t, children, "example-store-instance"), "userData")
 }
 
@@ -273,6 +279,7 @@ func TestEventStoreAmi(t *testing.T) {
 	require.Equal(t, latestArm64Ami, inputsOf(t, children, "example-store-instance")["ami"])
 	require.Equal(t, "m7g.large", inputsOf(t, children, "example-store-instance")["instanceType"])
 	require.Equal(t, []string{"ami"}, children["example-store-instance"].RPC.GetIgnoreChanges())
+	require.False(t, children["example-store-instance"].Inputs["ami"].IsSecret(), "a public AMI id is no secret in a preview")
 
 	args := minimalStoreArgs()
 	args.AmiId = "ami-0fedcba9876543210"
@@ -427,5 +434,16 @@ func TestEventStoreConstructTakesInputsFromAnotherResource(t *testing.T) {
 			require.Contains(t, instance.RPC.GetPropertyDependencies()["userDataBase64"].GetUrns(), string(upstream))
 			require.Equal(t, tc.dryRun, instance.Inputs["userDataBase64"].ContainsUnknowns())
 		})
+	}
+}
+
+// The store's group admits no VPC CIDR of its own, so the CIDR of the network it makes is a block a
+// consumer may name, and each port admits it.
+func TestEventStoreAdmitsTheWholeVpcByItsCidr(t *testing.T) {
+	args := minimalStoreArgs()
+	args.IngressCidrBlocks = []string{"10.0.0.0/16"}
+	children, _ := mustRunStore(t, args)
+	for _, port := range []string{"8123", "9000"} {
+		require.Equal(t, []any{"10.0.0.0/16"}, inputsOf(t, children, "example-store-sg-ingress-"+port+"-cidr-10-0-0-0-16")["cidrBlocks"])
 	}
 }
