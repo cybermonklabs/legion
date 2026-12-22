@@ -49,6 +49,7 @@ bun_test(
 bun_test(
     name = "git_index_ids_test",
     srcs = ["git-index-ids.test.ts"],
+    before = "git update-index --force-remove bazel/bun/testdata/git-index-payload.txt",
     data = ["testdata/git-index-payload.txt"],
     git_index = "ids",
     install = False,
