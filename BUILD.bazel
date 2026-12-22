@@ -52,6 +52,7 @@ tool_harness_test(
         ".github/workflows/release.yaml",
         ".github/workflows/release-envoy-infra.yaml",
         ".github/workflows/release-envoy-listener.yaml",
+        ".github/workflows/release-tree-tested.yaml",
     ],
     tools = ["pyyaml"],
 )
@@ -71,6 +72,7 @@ tool_harness_test(
         ".github/workflows/frontdoor-tailscale-image.yaml",
         ".github/workflows/release.yaml",
         ".github/workflows/release-envoy-listener.yaml",
+        ".github/workflows/release-tree-tested.yaml",
         ".github/workflows/worker-image.yaml",
         "//bazel:bazel_patterns.py",
         "//packages/daemon:release_worker_image_inputs",
@@ -79,6 +81,15 @@ tool_harness_test(
         "//scripts:daemon-contract-order.sh",
     ],
     tools = ["pyyaml"],
+)
+
+# keep
+tool_harness_test(
+    name = "release_tree_check_test",
+    size = "small",
+    src = ".github/scripts/release-tree-check.test.sh",
+    data = [".github/scripts/release-tree-check.sh"],
+    tools = ["jq"],
 )
 
 filegroup(
