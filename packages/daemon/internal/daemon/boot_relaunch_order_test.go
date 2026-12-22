@@ -185,6 +185,53 @@ func TestABootRelaunchesUnfinishedLaunchesInTheOrderTheirWorkWasOwed(t *testing.
 	r.wantNextTurn(n)
 }
 
+// The boot's relaunch launches nothing for a claim whose step's role or model the deployment no
+// longer defines: before it takes any place it asks the workflow of each launch
+// (supervision.lostLaunch, workflowRuntime.handLostLaunch), which hands that step's start to its
+// core's refusal, and posts no spawn for a claim it answers lost; every other claim relaunches as
+// before. Of two unfinished launches, the one owed longest is lost: it is not launched, and the
+// other takes the first turn and launches at once. The workflow is asked of both, with each claim's
+// issue and role. The control is the same boot with no claim lost, where the one owed longest takes
+// that turn instead. That the refusal is told once whichever of this ask and the workflow's own boot
+// comes first is the workflow's (TestABootRelaunchOfALostModelIsRefusedOnceWhicheverComesFirst).
+//
+// The fault it catches is a relaunch that asks nothing (skipLostLaunches answering its launches
+// whole, agents-b-red-tip-lost-launch-daemon.patch), which launches the lost claim.
+func TestABootRelaunchesNothingForAClaimOfALostRoleOrModel(t *testing.T) {
+	t.Parallel()
+	for _, lost := range []bool{true, false} {
+		name := "the claim owed longest is lost"
+		if !lost {
+			name = "control: no claim is lost"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newBootRig(t, 2, &outboxClaimStore{})
+			asked := map[claim.Token]string{}
+			r.s.lostLaunch = func(_ context.Context, issue string, role claim.Role, token claim.Token) (bool, error) {
+				asked[token] = issue + "/" + string(role)
+				return lost && token == r.claims[1].Token, nil
+			}
+
+			if refused := r.s.launchUnfinished(context.Background(), unfinishedOf(r.claims)); len(refused) != 0 {
+				t.Fatalf("the relaunch refused %v", refused)
+			}
+
+			for _, c := range r.claims {
+				if got, want := asked[c.Token], c.Issue+"/"+string(c.Role); got != want {
+					t.Fatalf("the workflow was asked of %s as %q, want %q", c.Token, got, want)
+				}
+			}
+			if lost {
+				r.wantSpawned(0)
+				return
+			}
+			r.wantSpawned(1)
+			r.wantWaitingAt(0, 1)
+		})
+	}
+}
+
 // A restart relaunches the charged deaths the previous daemon recorded ahead of the launches it
 // left unfinished, whatever their claims' work was owed: the relaunch of a role whose own process
 // died waits in the pacing's first queue (supervise.WakeQueue, dispatch://INFRA-5682 R2), and the

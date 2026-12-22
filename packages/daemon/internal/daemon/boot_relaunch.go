@@ -78,6 +78,10 @@ const (
 // charges no death, in the second, among that backlog in the order its work was owed. Its relaunch
 // is posted with its place as the death's replay (supervise.RecordedDeath.Place). The boot passes
 // them to its first pass alone; none is ever refused, so none is retried.
+//
+// Before any place is taken, a launch whose claim works a step whose role or model the deployment
+// no longer defines is handed to the workflow's refusal and launched not at all (skipLostLaunches),
+// so no launch of a lost role fails into a hold, and none of a lost model starts.
 func (s *supervision) launchUnfinished(ctx context.Context, waiting []claim.Token, deaths ...claim.Token) []claim.Token {
 	launches := make([]*bootRelaunch, 0, len(waiting)+len(deaths))
 	for _, token := range waiting {
@@ -108,6 +112,7 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting []claim.Toke
 			launches = append(launches, l)
 		}
 	}
+	launches = s.skipLostLaunches(ctx, launches)
 	s.placeRelaunches(launches)
 	var launching sync.WaitGroup
 	for _, l := range launches {
@@ -131,6 +136,33 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting []claim.Toke
 	}
 	launching.Wait()
 	return refused
+}
+
+// skipLostLaunches is launches without each whose claim works a step whose role or model the
+// deployment no longer defines: for each such launch the workflow hands the step's start to its
+// core, which refuses it once and holds nothing (lostLaunch), and the pass launches nothing for it.
+// A launch of a lost role could not build its spec, and one of a lost model would start on a model
+// the deployment no longer lists. The claim of an unfinished launch stays queued, released; the
+// claim of a recorded death keeps its record of that death. A read that fails relaunches the claim
+// as before, and is logged.
+func (s *supervision) skipLostLaunches(ctx context.Context, launches []*bootRelaunch) []*bootRelaunch {
+	if s.lostLaunch == nil {
+		return launches
+	}
+	return slices.DeleteFunc(launches, func(l *bootRelaunch) bool {
+		c := l.m.View().Claim
+		lost, err := s.lostLaunch(ctx, c.Issue, c.Role, l.token)
+		if err != nil {
+			s.log.Warn("supervise: could not judge whether a relaunch's step is of a role or model the deployment no longer defines; relaunching it",
+				"claim", l.token, "error", err)
+			return false
+		}
+		if lost {
+			s.log.Info("supervise: the boot relaunches nothing for a claim whose step's role or model the deployment no longer defines; its start is refused",
+				"claim", l.token)
+		}
+		return lost
+	})
 }
 
 // releaseUnfinishedClaim releases one unfinished launch on ctx, and reports how the release ended

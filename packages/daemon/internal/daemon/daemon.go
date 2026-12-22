@@ -669,6 +669,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		return err
 	}
 	s.supervisor.keepRetiredMachines = o.keepRetiredMachines
+	if workflow != nil {
+		s.lostLaunch = workflow.handLostLaunch
+	}
 	if o.bootSupervisor != nil {
 		o.bootSupervisor(s.supervisor)
 	}

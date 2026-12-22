@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -88,7 +89,8 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 // Every door that sends a step's work again comes here first: a retry of a held step (restart),
 // the boot's or a project resume's start of a queued owner (startQueuedOwners), the silence repair
 // (repairSilence), the ready of a launched claim (readyWorkerTask), admission's send of an owed
-// entry (SendOwedEntry) and the failure of a claim (claimFailed). The start is handed as every
+// entry (SendOwedEntry), the core's resend of an entry (SendOwedEntryOfStep), the boot's relaunch
+// of a claim (HandLostLaunch) and the failure of a claim (claimFailed). The start is handed as every
 // start the core did not owe is (start, handOff): its settle ends the step's open run, and the
 // core's door refuses the start (StartHandedStep, refuseLostStart), so no agent launches, the
 // start stays owed, the controller is told once and nothing is held. A start the core already owes
@@ -104,6 +106,30 @@ func (e *Engine) handLostStart(ctx context.Context, tx pgx.Tx, s TaskScope, role
 		return true, err
 	}
 	return true, e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: from}, pull)
+}
+
+// HandLostLaunch hands the start of the step token's claim of issue's role works to the workflow
+// core where the deployment no longer defines that step's role or model (handLostStart), and
+// answers whether it did. The daemon's boot relaunch of an unfinished launch or of a recorded
+// death asks it before it launches, and launches nothing where it answers true, so a relaunch of a
+// lost role fails into no hold and one of a lost model does not start, whether the boot's own fact
+// (startQueuedOwners) or this comes first: the second finds the start refused already
+// (CoreEvents.Refused) and hands nothing again. An issue the record does not hold, one out of the
+// workflow or held, and a role that works none of its issue's steps hand nothing. It runs in a
+// fact's transaction (OpenFact), whose settle hands the start to the core.
+func (e *Engine) HandLostLaunch(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, token claim.Token) (bool, error) {
+	stood, err := e.store.Issue(ctx, tx, issue)
+	if err != nil || stood == nil || record.OutOfWorkflow(stood.Status) {
+		return false, err
+	}
+	s, err := e.scopeOfRole(ctx, tx, *stood, role, token)
+	if err != nil {
+		return false, err
+	}
+	if s.at() == phase.Held || !slices.Contains(s.issue.RolesAt(s.standsAt()), role) {
+		return false, nil
+	}
+	return e.handLostStart(ctx, tx, s.of(role), role, s.workPhase(), taskPull{})
 }
 
 // SendOwedEntry sends role the work of the entry its run stands on, at that entry, for a claim
