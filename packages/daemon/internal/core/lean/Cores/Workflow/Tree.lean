@@ -80,8 +80,8 @@ def endChildRule : String :=
   "Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " ++
   "When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " ++
   "Do this before done, or at once after a done that you wrote first. " ++
-  "Write backlog or icebox only when a person asked for that move, or as the first step of a restart. " ++
-  "A restart is backlog, then rerun_child. " ++
+  "Backlog and icebox are a person's or the project's controller's stop: Dispatch refuses both from you, and only a person or the controller moves a child out of either. " ++
+  "To restart a child that has started, ask the controller with escalate, naming the child and why it must run again: the controller moves the child to icebox, and its todo then runs the child again. " ++
   "Say why in a dispatch comment. " ++
   "Write no status on a child that is already done, because a move out of done ends an open production check. " ++
   "After each move, read the child back (dispatch read --issue <KEY>). " ++
