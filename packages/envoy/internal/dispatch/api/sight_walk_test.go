@@ -358,7 +358,6 @@ var sightSnapshotResolves = map[string]string{
 	"GET /api/v2/agents/{session_id}/messages": "agentConversations reads the conversations and the grants in one snapshot (TestAgentReadsKeepTheVisibilitySnapshot)",
 	"GET /api/v1/me/replies":                   "readMyReplies reads the page, its total and the grants both use in one snapshot",
 	"GET /api/v2/me/threads":                   "readMyReplies reads the page, its total and the grants both use in one snapshot",
-	"GET /api/v2/asks":                         "listAsksV2 reads the asks and the grants it holds them to in one snapshot",
 }
 
 // seedEmptyProject builds EMPTY, a public project with one issue and one project document, their
