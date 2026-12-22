@@ -500,14 +500,12 @@ type Issue struct {
 	LinksKnown bool
 }
 
-// IssueChild is one direct child of an issue as Dispatch's read of its children lists it (its
-// model.IssueChild): its key and its status, the only fields of Dispatch's child it keeps, since
-// record.ChildOpen reads the status alone. The JSON names are Dispatch's own, which the read
-// decodes a child by, so the close's stored read (record.CheckRead.Answer) keeps a child as
-// Dispatch answered it.
+// IssueChild is a direct child and Dispatch's counts for its entire subtree, including itself.
 type IssueChild struct {
-	Key    string `json:"key"`
-	Status string `json:"status"`
+	Key          string `json:"key"`
+	Status       string `json:"status"`
+	SubtreeDone  int    `json:"subtree_done,omitempty"`
+	SubtreeTotal int    `json:"subtree_total,omitempty"`
 }
 
 // IssueLink is one external link of an issue as Dispatch's issue row read lists it (its
@@ -693,6 +691,10 @@ type Actor struct {
 }
 
 func (a Actor) Person() bool { return a.Kind == "user" }
+
+func (a Actor) ParentStatusReopen() bool {
+	return a.Kind == "system" && a.ID == "parent-status-rule"
+}
 
 // ByPerson is the one rule of who approved: whether a review that actor made, of kind, is a
 // person's. kind is the review's kind as Dispatch records it, nil only

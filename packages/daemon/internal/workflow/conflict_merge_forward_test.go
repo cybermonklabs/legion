@@ -1255,8 +1255,8 @@ func TestAConflictAfterTheReviewLandsThroughTheMerger(t *testing.T) {
 	}
 	// A move into implementing writes in_progress (PhaseStatus), so a status write of it is the
 	// trace of any phase handed back to the implementer.
-	if statuses := queuedStatuses(t, pool); slices.Contains(statuses, "in_progress") || !slices.Contains(statuses, "retro") || !slices.Contains(statuses, "testing") {
-		t.Fatalf("the run wrote the statuses %q, want retro and testing and never in_progress: no phase went back to the implementer", statuses)
+	if statuses := queuedStatuses(t, pool); !slices.Equal(statuses, []string{"retro"}) {
+		t.Fatalf("the run wrote the statuses %q, want retro alone: the merger owned the conflict and verification has not been read", statuses)
 	}
 	if pass := implementerPass(t, pool); pass != 0 {
 		t.Fatalf("the implementer counts %d moves back, want none", pass)

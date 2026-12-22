@@ -1,14 +1,21 @@
 package workflow
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // Each input of what a merged issue's close waits for has an event that judges the close again,
@@ -40,26 +47,64 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 		}
 		rig.mergeRoot()
 		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "todo"}}, passing("c-after", waitRootMerge)))
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "retro")
 		rig.ranOut(waitRoot, "close_read")
 		rig.fact(intake.DispatchIssue{Key: waitChild, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.updated", Status: "in_progress", Title: waitChild, Parent: waitRoot, Rank: "V"})
 		if got := rig.issue(waitChild).Phase; got != phase.Implementing {
 			t.Fatalf("the child stands at %s after the echo, want implementing: the fixture's own premise", got)
 		}
 		readsQueued(t, rig, 1)
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "retro")
 	})
 
-	t.Run("an unrecorded filed child, at the controller's tick", func(t *testing.T) {
+	t.Run("an unrecorded child's close is a cue without a tick", func(t *testing.T) {
 		rig := newWaitRig(t, "")
 		rig.seedRoot(phase.Merging, "retro")
 		rig.mergeRoot()
 		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "backlog"}}, passing("c-after", waitRootMerge)))
-		rig.stands(waitRoot, phase.Verifying, "testing")
+		rig.stands(waitRoot, phase.Verifying, "retro")
 		rig.ranOut(waitRoot, "close_read")
-		rig.fact(intake.ControllerTick{})
+		rig.fact(intake.DispatchIssue{Key: "LEGION-300", Seq: 2, Type: "issue.closed", Status: "done",
+			StatusChanged: true, Parent: waitRoot, CloseAncestors: []string{waitRoot}})
 		readsQueued(t, rig, 1)
-		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "icebox"}}, passing("c-after", waitRootMerge)))
+		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "done"}}, passing("c-after", waitRootMerge)))
+		closedOnChecks(t, rig, waitRoot)
+	})
+
+	t.Run("a foreign descendant's close is a cue without a tick", func(t *testing.T) {
+		rig := newWaitRig(t, "")
+		rig.seedRoot(phase.Merging, "retro")
+		rig.mergeRoot()
+		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "OTHR-300", Status: "backlog"}}, passing("c-after", waitRootMerge)))
+		rig.stands(waitRoot, phase.Verifying, "retro")
+		rig.ranOut(waitRoot, "close_read")
+		rig.fact(intake.ForeignIssue{Key: "OTHR-300", Seq: 2, Status: "done", CloseAncestors: []string{waitRoot}})
+		readsQueued(t, rig, 1)
+		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "OTHR-300", Status: "done"}}, passing("c-after", waitRootMerge)))
+		closedOnChecks(t, rig, waitRoot)
+	})
+
+	t.Run("an overdue child status event still cues a fresh read", func(t *testing.T) {
+		rig := newWaitRig(t, "")
+		rig.seedRoot(phase.Merging, "retro")
+		rig.mergeRoot()
+		const child = "LEGION-300"
+		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: child, Status: "backlog"}}, passing("c-after", waitRootMerge)))
+		rig.ranOut(waitRoot, "close_read")
+		if err := pgx.BeginFunc(t.Context(), rig.pool, func(tx pgx.Tx) error {
+			return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{
+				Key: child, Project: "LEGION", Seq: 3, Status: record.Carry("done"), Applied: true,
+			})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		got := rig.fact(intake.DispatchIssue{Key: child, Seq: 2, Type: "issue.closed", Status: "done",
+			StatusChanged: true, Parent: waitRoot, CloseAncestors: []string{waitRoot}})
+		if got.OutdatedBy != 3 {
+			t.Fatalf("the intake considered the close current instead of behind sequence 3: %+v", got)
+		}
+		readsQueued(t, rig, 1)
+		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: child, Status: "done"}}, passing("c-after", waitRootMerge)))
 		closedOnChecks(t, rig, waitRoot)
 	})
 
@@ -168,6 +213,93 @@ func TestEachEventJudgesTheCloseAgain(t *testing.T) {
 		rig.withdraw(waitRoot, defect, "same as the merged fix")
 		closedOnChecks(t, rig, waitRoot)
 	})
+}
+
+func TestAnUnrecordedChildMovingAwayWakesItsOldParent(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Merging, "retro")
+	rig.seedChild(waitChild, phase.Merging, "retro")
+	rig.mergeRoot()
+	rig.mergeChild()
+	const child, newParent = "LEGION-300", "LEGION-301"
+	rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "retro"}}, passing("c-root", waitRootMerge)))
+	rig.read(waitChild, answerOf(waitChild, []dispatch.IssueChild{{Key: child, Status: "backlog"}}, passing("c-child", waitChildMerge)))
+	for _, issue := range []string{waitChild, waitRoot} {
+		if got := rig.issue(issue).Phase; got != phase.Verifying {
+			t.Fatalf("%s stands at %s before the move, want verifying", issue, got)
+		}
+		rig.ranOut(issue, "close_read")
+	}
+
+	rig.fact(intake.DispatchIssue{Key: child, Seq: 2, Type: "issue.updated", Status: "backlog",
+		Parent: newParent, ParentChanged: true, CloseAncestors: []string{newParent}})
+	for _, issue := range []string{waitChild, waitRoot} {
+		if got := rig.rows(issue, "close_read"); got != 0 {
+			t.Fatalf("%s has %d close reads after the child's new-chain event, want none", issue, got)
+		}
+	}
+	const event = `{"id":303,"issue_key":"LEGION-209","seq":3,"notify":true,"type":"child.removed","payload":{"child_key":"LEGION-300"}}`
+	const subject = "notifications.dispatch.issue.LEGION.LEGION-209.child.removed"
+	js := testJetStream(t)
+	consumers, err := intake.OpenConsumers(t.Context(), js, countedFixturePool(rig.pool), intake.ConsumerSpec{
+		Project: "LEGION",
+		ReadDispatchEvent: func(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+			if key != waitChild || id != 303 {
+				return nil, false, fmt.Errorf("unexpected event read for %s/%d", key, id)
+			}
+			return json.RawMessage(event), true, nil
+		},
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "child removal"),
+		ReadDispatchIssueRow: func(_ context.Context, key string) (dispatch.Issue, error) {
+			switch key {
+			case waitChild:
+				return dispatch.Issue{Key: key, Parent: new(waitRoot)}, nil
+			case waitRoot:
+				return dispatch.Issue{Key: key}, nil
+			default:
+				return dispatch.Issue{}, fmt.Errorf("unexpected issue-row read for %s", key)
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(consumers.Close)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- consumers.Run(ctx, rig.engine, admissionStub{}) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := testwait.Receive(t, "the stream consumer to stop", done); err != nil {
+			t.Errorf("Run: %v", err)
+		}
+	})
+	consumer, err := js.Consumer(t.Context(), "ENVOY_NOTIFICATIONS", "legion-go-LEGION-dispatch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(map[string]any{
+		"event_id": "dispatch-303", "source": "dispatch", "source_event_id": "303", "topic": subject,
+		"dedupe_key": "dispatch-303", "issued_at": 1, "payload_summary": subject, "payload": event, "trace_id": "303",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ack, err := js.Publish(t.Context(), subject, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the child.removed event to be acknowledged", func() bool {
+		info, err := consumer.Info(t.Context())
+		return err == nil && info.AckFloor.Stream >= ack.Sequence
+	})
+	for _, issue := range []string{waitChild, waitRoot} {
+		rows := issueOutboxOf(t, rig.pool, issue, "close_read")
+		if len(rows) != 1 || rows[0].nextAt.After(rig.now) {
+			t.Errorf("%s has %d close reads after child.removed, want one due now: %+v", issue, len(rows), rows)
+		}
+	}
 }
 
 // readsQueued fails the test unless the root holds want close_read rows.

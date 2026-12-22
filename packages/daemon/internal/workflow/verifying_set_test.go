@@ -208,7 +208,7 @@ func TestTheCloseWaitsNoticeNamesTheMergeItsChecksRead(t *testing.T) {
 		t.Fatalf("premise: after the merge of #42 the merge snapshot of %s = %+v, want %s, made last", root.Key, got, linkedPR)
 	}
 	want := "Pull request sjawhar/legion#42 of " + root.Key + " merged. " + root.Key + " now waits in verifying for the checks of its goal at the merge of " +
-		linkedPR + ", the newest merge of its pull requests by GitHub's merge time, with the status testing."
+		linkedPR + ", the newest merge of its pull requests by GitHub's merge time."
 	if told := noticesOf(t, pool, root.Key, "close-waits"); len(told) != 1 || !strings.HasPrefix(told[0].Reason, want) {
 		t.Fatalf("the close-waits notices of %s are %+v, want one that opens %q", root.Key, told, want)
 	}
@@ -749,7 +749,7 @@ func TestAMergeAReleaseBeforeRecordedBeforeTheRunsStartMovesTheIssueAsOnMain(t *
 // again is read with nothing recorded of #43, which GitHub merged before the change's run began
 // (relinkedEarlierRunMerge). The root's architect then
 // writes done on the child: the done is set back, the child stays out of done, the root's
-// architect is told so (architectsDoneSetBack), and the set-back opens no check of #43.
+// architect is told so (setBackAndJudge), and the set-back opens no check of #43.
 //
 // The faults it catches: a read that records the child's merge of the run before; a door that lets
 // the owning architect's done stand on a next change (closesByChecks without record.OnNextChange),
@@ -860,6 +860,9 @@ func TestAReadThatFindsAClearedLinkOpenRecordsItAndItHoldsTheClose(t *testing.T)
 		t.Fatalf("after its merge %s is %+v, want it merged at merge-6990", linkedPR, pr)
 	}
 	closedDone(t, r.pool, child, "the merge of "+linkedPR)
+	if got := storedIssue(t, r.pool, child); got.Status != "retro" {
+		t.Fatalf("after the linked merge the child stands at %s, want the retro its merger chose, not the earlier todo observation", got.Status)
+	}
 	if got := storedIssue(t, r.pool, child).Merge; got.Repo != deployLink.Repo || got.Number != deployLink.Number {
 		t.Fatalf("after the merge of %s the merge snapshot of %s = %+v, want %s, made after #43's", linkedPR, child, got, linkedPR)
 	}

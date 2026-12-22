@@ -89,6 +89,12 @@ func statusChanged(typ string, changed []string) bool {
 	return typ == "issue.closed" || typ == "issue.updated" && slices.Contains(changed, "status")
 }
 
+// CuesAncestorsRead says whether an issue event changes what the close of each issue above it
+// reads, for a recorded child and a foreign one alike.
+func CuesAncestorsRead(typ string, statusChanged, parentChanged bool) bool {
+	return typ == "issue.created" || statusChanged || parentChanged
+}
+
 // FirstStatusChange is the first event of events, an issue's Dispatch event log after some
 // sequence as dispatch.Client.EventsAfter serves it, that changed the issue's status and that the
 // daemon made where byDaemon is true, or that it did not make where byDaemon is false

@@ -148,9 +148,6 @@ type envoyEnvelope struct {
 func decodeMessage(subject, project string, repositories []ghrepo.Repository, links *linkIndex, data []byte, rankWatch func(string, []string) bool) (decodedMessage, error) {
 	key, legacy, issueSubject := subjectforms.IssueEventKey(subject)
 	if issueSubject && !projectIssueKey(key, project) {
-		if rankWatch == nil {
-			return decodedMessage{LegacyName: legacy}, nil
-		}
 		return decodeWatchedForeignIssue(key, project, legacy, data, rankWatch), nil
 	}
 	var envelope envoyEnvelope
@@ -485,7 +482,7 @@ func decodeWatchedForeignIssue(key, daemon string, legacy bool, data []byte, wat
 	if envelope.valid() != nil || envelope.Source != "dispatch" {
 		return decoded
 	}
-	event, err := decodeForeignIssueEvent(key, []byte(envelope.Payload), watch)
+	event, err := decodeForeignIssueEvent(key, daemon, []byte(envelope.Payload), watch)
 	if err != nil || event.fact == nil {
 		return decoded
 	}
@@ -494,10 +491,7 @@ func decodeWatchedForeignIssue(key, daemon string, legacy bool, data []byte, wat
 	return decoded
 }
 
-// decodeForeignIssueEvent reads the rank fields of a delivered or stored foreign issue event.
-// The watch checks the event's own blockers. A stored event that cannot decode is a failed read,
-// while decodeWatchedForeignIssue ignores an undecodable delivery from another project.
-func decodeForeignIssueEvent(key string, payload []byte, watch func(string, []string) bool) (dispatchDecoded, error) {
+func decodeForeignIssueEvent(key, project string, payload []byte, watch func(string, []string) bool) (dispatchDecoded, error) {
 	var event struct {
 		ID       int64  `json:"id"`
 		Type     string `json:"type"`
@@ -507,6 +501,8 @@ func decodeForeignIssueEvent(key string, payload []byte, watch func(string, []st
 			Status       string   `json:"status"`
 			RankRevision *int64   `json:"rank_revision"`
 			Blockers     []string `json:"blocked_by"`
+			Ancestors    []string `json:"ancestors"`
+			Changed      []string `json:"changed"`
 		} `json:"payload"`
 	}
 	if err := json.Unmarshal(payload, &event); err != nil {
@@ -519,8 +515,17 @@ func decodeForeignIssueEvent(key string, payload []byte, watch func(string, []st
 	if event.ID <= 0 || event.IssueKey != key || event.Seq <= 0 || event.Payload.Status == "" {
 		return dispatchDecoded{}, fmt.Errorf("invalid Dispatch foreign issue event of %s", key)
 	}
-	if watch != nil && watch(key, event.Payload.Blockers) {
-		decoded.fact = ForeignIssue{Key: event.IssueKey, Seq: event.Seq, RankRevision: event.Payload.RankRevision, Status: event.Payload.Status, Blockers: event.Payload.Blockers}
+	var ancestors []string
+	if CuesAncestorsRead(event.Type, statusChanged(event.Type, event.Payload.Changed), slices.Contains(event.Payload.Changed, "parent")) {
+		for _, ancestor := range event.Payload.Ancestors {
+			if claim.KeyOfProject(project, ancestor) {
+				ancestors = append(ancestors, ancestor)
+			}
+		}
+	}
+	if len(ancestors) != 0 || watch != nil && watch(key, event.Payload.Blockers) {
+		decoded.fact = ForeignIssue{Key: event.IssueKey, Seq: event.Seq, RankRevision: event.Payload.RankRevision,
+			Status: event.Payload.Status, Blockers: event.Payload.Blockers, CloseAncestors: ancestors}
 	}
 	return decoded, nil
 }
@@ -627,15 +632,16 @@ func IsIssueEvent(typ string) bool {
 
 // dispatchFactTypes is every type of Dispatch event that decodeDispatchEvent can decode to a fact:
 // the issue events (issueEventTypes), a document's reviews, versions and digests, an ask's open,
-// close, hand-back and edit, a comment on an ask, an issue's claim and release, and a change of
-// what Dispatch computes for an issue's checks: a check's state at a head, a result's record and
-// retraction, a pull request reaching the issue or leaving it, and a deploy. An event of any other
-// type is no fact.
+// close, hand-back and edit, a comment on an ask, an issue's claim and release, a child's removal
+// from the issue, and a change of what Dispatch computes for an issue's checks: a check's state at
+// a head, a result's record and retraction, a pull request reaching the issue or leaving it, and a
+// deploy. An event of any other type is no fact.
 var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"artifact.approved", "artifact.changes_requested", "artifact.version", "artifact.digest",
 	"ask.opened", "ask.answered", "ask.resolved", "ask.handed_back", "ask.edited",
 	"comment.created", "comment.answered",
 	"issue.claimed", "issue.released",
+	"child.removed",
 	"check.state_changed",
 	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed", "deploy.recorded",
 })
@@ -653,6 +659,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			Status       string          `json:"status"`
 			Title        string          `json:"title"`
 			Parent       *string         `json:"parent"`
+			Ancestors    []string        `json:"ancestors"`
 			Rank         string          `json:"rank"`
 			RankRevision *int64          `json:"rank_revision"`
 			Priority     json.RawMessage `json:"priority"`
@@ -721,9 +728,22 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
-			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed)}, nil
+			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed),
+			CloseAncestors: issue.Ancestors, ParentChanged: slices.Contains(issue.Changed, "parent"),
+			ParentReopened: dispatch.Actor(event.Actor).ParentStatusReopen()}, nil
 	}
 	switch event.Type {
+	case "child.removed":
+		var payload struct {
+			ChildKey string `json:"child_key"`
+		}
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			return nil, fmt.Errorf("decode Dispatch child.removed payload: %w", err)
+		}
+		if !claim.IsIssueKey(payload.ChildKey) {
+			return nil, fmt.Errorf("Dispatch child.removed payload has no valid child_key")
+		}
+		return DispatchChildRemoved{CloseIssues: []string{event.IssueKey}}, nil
 	case "artifact.approved", "artifact.changes_requested":
 		// kind and carries_version are Dispatch's record of the review, each read as the raw value
 		// of its key, so an absent key reads apart from a present null (dispatch.DecodeReviewKind,

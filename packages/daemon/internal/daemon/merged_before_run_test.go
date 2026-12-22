@@ -107,8 +107,8 @@ func mergedBeforeItsRunToVerifying(t *testing.T, base string) (*doneByChecksRig,
 	})
 	r.awaitIssue(key, "the end of its retro", func(issue api.Issue) error {
 		switch {
-		case issue.Phase != phase.Verifying || issue.Status != "testing":
-			return fmt.Errorf("it stands in %s with status %s, want verifying with status testing", issue.Phase, issue.Status)
+		case issue.Phase != phase.Verifying:
+			return fmt.Errorf("it stands in %s, want verifying", issue.Phase)
 		case issue.Slot != nil:
 			return fmt.Errorf("it holds a slot %+v, want none in verifying", *issue.Slot)
 		}
@@ -146,6 +146,7 @@ func readsItsMergeAndOpensItsProductionCheck(r *doneByChecksRig, entered time.Ti
 	t.Helper()
 	key := r.key
 	r.awaitCloseRead(key, "the entry into verifying", entered, namesMerge(doneByChecksCheck, doneByChecksMergeCommit))
+	r.awaitIssue(key, "the counted read after the entry", inVerifying)
 	r.awaitCloseWaitDocument(key, "the first read after the entry", doneByChecksMergeCommit)
 	tester := r.worker(claim.RoleTester)
 	r.lookOf(tester, 1, stepRecordsWait)

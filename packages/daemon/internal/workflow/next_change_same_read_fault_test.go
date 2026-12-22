@@ -13,9 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/lockwaittest"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -121,13 +119,11 @@ func (s *sameReadFaultStore) OpenDefects(ctx context.Context, tx pgx.Tx, issue s
 	return s.Store.OpenDefects(ctx, tx, issue)
 }
 
-const sameReadExternalChild = "LEGION-301"
-
-func (s *sameReadFaultStore) Issue(ctx context.Context, tx pgx.Tx, key string) (*record.Issue, error) {
-	if key == sameReadExternalChild && s.fails("external_child_Issue") {
+func (s *sameReadFaultStore) PullRequestLinksOf(ctx context.Context, tx pgx.Tx, key string) ([]record.PullRequestLink, error) {
+	if key == waitRoot && s.fails("PullRequestLinksOf") {
 		return nil, s.err
 	}
-	return s.Store.Issue(ctx, tx, key)
+	return s.Store.PullRequestLinksOf(ctx, tx, key)
 }
 
 func (s *sameReadFaultStore) Defects(ctx context.Context, tx pgx.Tx, issue string) ([]record.Defect, error) {
@@ -185,9 +181,6 @@ func (s *sameReadFaultStore) Enqueue(ctx context.Context, tx pgx.Tx, row record.
 func sameReadFault(t *testing.T, after, call string) {
 	t.Helper()
 	rig := sameReadRig(t, true)
-	// This child is outside the root's TreeIssues, so the read also consults its Issue row.
-	seedIssue(t, rig.pool, record.Issue{Key: sameReadExternalChild, Tree: sameReadExternalChild, Project: "LEGION", Repo: waitRepo,
-		DefaultBranch: "main", GitHubRepo: waitRepo, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "V"})
 	beforeIssue, original := rig.issue(waitRoot), rig.defectRows(waitRoot)[0]
 	notices := len(noticesOfKind(t, rig.pool, waitRoot, "next-change"))
 	bootBefore(t, rig.pool, rig.engine)
@@ -196,8 +189,7 @@ func sameReadFault(t *testing.T, after, call string) {
 	fault := &sameReadFaultStore{Store: record.NewStore(), after: after, call: call, err: sentinel}
 	rig.engine.store = fault
 	rig.now = rig.now.Add(time.Minute)
-	answer := answerOf(waitRoot, []dispatch.IssueChild{{Key: sameReadExternalChild, Status: "done"}},
-		passing("c-after", waitRootMerge), failing("c-other", waitRootMerge))
+	answer := answerOf(waitRoot, nil, passing("c-after", waitRootMerge), failing("c-other", waitRootMerge))
 	fact := intake.CloseChecksRead{Issue: waitRoot, Generation: changeGeneration, ReadAt: rig.now, Answer: &answer}
 	const id = "retry-the-same-close-read"
 	_, err := intake.ApplyFact(t.Context(), countedFixturePool(rig.pool), "api", id, fact, rig.engine, admissionStub{})
@@ -258,7 +250,7 @@ func sameReadInitialErrors(t *testing.T) {
 }
 
 func sameReadRefreshErrors(t *testing.T) {
-	for _, call := range []string{"TreeIssues", "NewestCheckRead", "ProductionChecksOf", "OpenDefects", "external_child_Issue"} {
+	for _, call := range []string{"TreeIssues", "NewestCheckRead", "ProductionChecksOf", "OpenDefects", "PullRequestLinksOf"} {
 		t.Run(call, func(t *testing.T) { sameReadFault(t, "PutDefect", call) })
 	}
 }

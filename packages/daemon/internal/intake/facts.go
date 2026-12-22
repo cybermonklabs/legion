@@ -80,7 +80,11 @@ type DispatchIssue struct {
 	// daemon's own status write from a user's or an untyped actor's: a pending hand-over fence is
 	// consumed only by its daemon-authored todo event. It supplies neither PersonActor nor
 	// authority to confirm never-merged work.
-	DaemonActor bool
+	DaemonActor    bool
+	ParentReopened bool
+	// CloseAncestors is the chain in the event itself, independent of admission's ancestry read.
+	CloseAncestors []string
+	ParentChanged  bool
 	// PersonActor is the person who asked for the state the event shows: a Dispatch user actor's
 	// nonempty id as decoded, or the name a route's own write through the operator's grant gives
 	// (api's recordOwnStatusWrite). A later request of either takes over a request that waits for
@@ -1058,6 +1062,19 @@ type DispatchClaim struct {
 }
 
 func (f DispatchClaim) namedIssue() (string, bool) { return f.Key, true }
+
+// DispatchChildRemoved names the former parent first. Unlike an issue update, the removal
+// event carries no ancestor chain.
+type DispatchChildRemoved struct {
+	CloseIssues []string
+}
+
+func (f DispatchChildRemoved) namedIssue() (string, bool) {
+	if len(f.CloseIssues) == 0 {
+		return "", false
+	}
+	return f.CloseIssues[0], true
+}
 
 // DispatchCheckState is a check.state_changed event of a check's issue, with each field of its
 // payload (Dispatch's model.CheckStateChangedEventPayload): the state of Check, one of the issue's

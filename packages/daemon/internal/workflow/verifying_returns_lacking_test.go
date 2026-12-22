@@ -70,12 +70,12 @@ func TestVerifyingKeepsAPassedTaskWhoseReadLacksAnInput(t *testing.T) {
 
 			if merged {
 				mergeOwnPullRequest(rig)
-				rig.stands(waitRoot, phase.Verifying, "testing")
+				rig.stands(waitRoot, phase.Verifying, "retro")
 			}
 			mustTake(t, "m's retro report", reportRetro(rig, retroClaim, gen))
 			wantM := coreworkflow.TaskRunning
 			if merged {
-				rig.stands(waitRoot, phase.Verifying, "testing")
+				rig.stands(waitRoot, phase.Verifying, "retro")
 				if got := rig.issue(waitRoot).OwnState; got != record.IssueVerifying {
 					t.Fatalf("the issue's own state after the retro = %q, want verifying", got)
 				}
@@ -96,7 +96,7 @@ func TestVerifyingKeepsAPassedTaskWhoseReadLacksAnInput(t *testing.T) {
 				t.Fatalf("a after the retro and a settle = %+v, want passed, not returned, its own pull request open and not on main", a)
 			}
 			if merged {
-				rig.stands(waitRoot, phase.Verifying, "testing")
+				rig.stands(waitRoot, phase.Verifying, "retro")
 			}
 			if until := rig.issue(waitRoot).LingerUntil; until != nil {
 				t.Fatalf("the tree lingers until %s before a's read, and the settle returns nothing in a linger, whatever verifies", until)

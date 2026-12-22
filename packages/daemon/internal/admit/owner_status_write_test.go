@@ -688,8 +688,7 @@ func (r *ownerRig) readPasses(key string, number int) {
 
 // The owning architect's done on a child whose pull request merged is set back, as any other
 // session's write on the tree is: such a child closes by its checks or by a person (D16, door 7).
-// The child stays in verifying, the daemon writes its status back, and the architect is told
-// close-waits.
+// It stays at the merge's status until a counted read lets the workflow write testing.
 func TestTheOwningArchitectsDoneOnAChildWhosePullRequestMergedIsSetBack(t *testing.T) {
 	t.Parallel()
 	t.Run("waiting in verifying", func(t *testing.T) {
@@ -700,17 +699,31 @@ func TestTheOwningArchitectsDoneOnAChildWhosePullRequestMergedIsSetBack(t *testi
 		})
 		rig.pullRequest(ownerChild, 42, record.PullRequestOpen)
 		rig.merge(ownerChild, 42)
-		if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Verifying {
-			t.Fatalf("%s after its merge = phase %s, want verifying: this test proves nothing", ownerChild, got.Phase)
+		before := issue(t, rig.pool, ownerChild)
+		if before.Phase != phase.Verifying || before.Status != "retro" {
+			t.Fatalf("%s after its merge = phase %s, status %s, want verifying at retro", ownerChild, before.Phase, before.Status)
 		}
-		rig.write(ownerChild, record.DoneStatus, rootArchitect)
+		fact := rig.write(ownerChild, record.DoneStatus, rootArchitect)
+		rig.assertSetBack(before, record.DoneStatus, fact)
+		answer := record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: ownerChild, Checks: []dispatch.CheckBlock{{
+			BlockID: "c-after", When: dispatch.CheckAfterMerge,
+			ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: "merge-" + ownerChild}},
+			PassStands:   dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult},
+		}}}}
+		if result, err := intake.ApplyFact(t.Context(), countedFixturePool(rig.pool), "outbox", "counted-child-read", intake.CloseChecksRead{
+			Issue: ownerChild, Generation: 1, ReadAt: fixedNow.Add(time.Second), Answer: &answer,
+		}, rig.engine, rig.admission); err != nil || result.Refusal != nil {
+			t.Fatalf("read the checks of %s: %+v, %v", ownerChild, result.Refusal, err)
+		}
 		if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Verifying || got.Status != "testing" {
-			t.Fatalf("%s after its owner's done = phase %s, status %s, want it kept in verifying at testing", ownerChild, got.Phase, got.Status)
+			t.Fatalf("%s after a counted read = phase %s, status %s, want verifying at testing", ownerChild, got.Phase, got.Status)
 		}
-		var setBack int
-		if err := rig.pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'dispatch_status' and issue = $1
-			and payload->>'status' = 'testing' and payload->>'observedStatus' = 'done'`, ownerChild).Scan(&setBack); err != nil || setBack != 1 {
-			t.Fatalf("the set-back writes of %s = %d, %v; want one writing testing over the done", ownerChild, setBack, err)
+		want := []record.StatusWrite{
+			record.ReassertStatusWrite("retro", "done", fact.Seq),
+			record.OrdinaryStatusWrite("testing", "retro", ""),
+		}
+		if writes := payloadsOf[record.StatusWrite](rowsFor(effects(t, rig.pool), ownerChild)); !reflect.DeepEqual(writes, want) {
+			t.Fatalf("status writes for %s after the counted read = %+v, want %+v in order", ownerChild, writes, want)
 		}
 	})
 }

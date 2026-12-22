@@ -383,8 +383,8 @@ func TestALookThatEndsWithNoReportShowsItsNextLook(t *testing.T) {
 	})
 }
 
-// The daily notice names each term that holds the close, once each UTC day: two ticks in one day
-// tell once, and a tick the next day tells again. A term that no longer stands is not named.
+// The daily notice names the terms that still hold the close once each UTC day. A parent
+// waiting on an open Dispatch descendant gets the controller's parent-wait route instead.
 func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 	t.Parallel()
 	approval := &record.CheckApproval{Version: 1,
@@ -403,11 +403,14 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 			rig.read(waitRoot, answer)
 		}, "changed without a person's approval: c-after"},
 		{"beneath", "", func(t *testing.T, rig *waitRig) {
-			rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "in_progress"}}, passing("c-after", waitRootMerge)))
+			rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "done", SubtreeDone: 1, SubtreeTotal: 1}}, passing("c-after", waitRootMerge)))
 		}, waitChild + " beneath it is in the workflow"},
 		{"openChildren", "", func(t *testing.T, rig *waitRig) {
 			rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "backlog"}}, passing("c-after", waitRootMerge)))
-		}, "Its child LEGION-300 is open in Dispatch"},
+		}, ""},
+		{"open child also recorded beneath", "", func(t *testing.T, rig *waitRig) {
+			rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: waitChild, Status: "in_progress"}}, passing("c-after", waitRootMerge)))
+		}, ""},
 		{"a check without a pass", "", func(t *testing.T, rig *waitRig) {
 			rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
 		}, "Check c-after has no pass since"},
@@ -432,7 +435,7 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newWaitRig(t, tc.role)
 			rig.seedRoot(phase.Merging, "retro")
-			if tc.name == "beneath" {
+			if tc.name == "beneath" || tc.name == "open child also recorded beneath" {
 				rig.seedChild(waitChild, phase.Implementing, "in_progress")
 			}
 			rig.mergeRoot()
@@ -440,6 +443,14 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 			rig.fact(intake.ControllerTick{})
 			rig.fact(intake.ControllerTick{})
 			told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-standing")
+			if tc.says == "" {
+				rig.now = rig.now.Add(24 * time.Hour)
+				rig.fact(intake.ControllerTick{})
+				if got := noticesOfKind(t, rig.pool, waitRoot, "close-wait-standing"); len(told) != 0 || len(got) != 0 {
+					t.Fatalf("standing notices while the parent waits on its open child = %+v on the first day, %+v after the second; want none", told, got)
+				}
+				return
+			}
 			if len(told) != 1 || !strings.Contains(told[0].Reason, tc.says) {
 				t.Fatalf("close-wait-standing notices after two ticks in one day = %+v, want one saying %q", told, tc.says)
 			}
@@ -456,11 +467,11 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 		rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
 		rig.fact(intake.ControllerTick{})
 		rig.now = rig.now.Add(24 * time.Hour)
-		rig.read(waitRoot, answerOf(waitRoot, []dispatch.IssueChild{{Key: "LEGION-300", Status: "backlog"}}, passing("c-after", waitRootMerge)))
+		rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge), noResult("c-next", waitRootMerge)))
 		rig.fact(intake.ControllerTick{})
 		told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-standing")
-		if len(told) != 2 || strings.Contains(told[1].Reason, "c-after") || !strings.Contains(told[1].Reason, "LEGION-300") {
-			t.Fatalf("the second day's notice = %+v, want it to name LEGION-300 and not c-after, which passes now", told)
+		if len(told) != 2 || strings.Contains(told[1].Reason, "c-after") || !strings.Contains(told[1].Reason, "c-next") {
+			t.Fatalf("the second day's notice = %+v, want it to name c-next and not c-after, which passes now", told)
 		}
 	})
 }
@@ -593,8 +604,12 @@ func TestAProductionCheckDoesNotOpenAtAnUnreadReadOrAFail(t *testing.T) {
 		rig := newWaitRig(t, claim.RoleTester)
 		mergedRoot(t, rig)
 		rig.read(waitRoot, answerOf(waitRoot, nil, check("c-after", waitRootMerge, dispatch.PassStandsNo, dispatch.PassStandsReasonFail)))
-		if stored := rig.stored(waitRoot); stored.Unread != nil || len(stored.Checks) != 1 || stored.Checks[0].Reason != dispatch.PassStandsReasonFail {
-			t.Fatalf("the stored wait after the fail = %+v, want the read counted and c-after failed", stored)
+		// The read counted at generation 3: c-after's fail starts the next change, which carries it.
+		// The change's start is the entry of its own generation (CL-20), so the wait stored then is
+		// unread until the change's own read.
+		if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].kind != record.DefectKindCheck || rows[0].check != "c-after" ||
+			rows[0].carriedBy != changeGeneration {
+			t.Fatalf("the reasons after the fail = %+v, want c-after's fail carried by change %d", rows, changeGeneration)
 		}
 		if check := productionCheck(t, rig.pool, waitRoot); check != nil {
 			t.Fatalf("the check where a computed fail waits = %+v, want none", check)

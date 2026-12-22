@@ -915,11 +915,9 @@ func rootLogEvent(seq int64, writeID string) json.RawMessage {
 //     open. A request never starts a new run, and a newer todo after the
 //     boot re-asserts the running change's status with its generation and its change unchanged.
 //     With no retry, the todo is lost;
-//   - the root in verifying with testing, the todo its ended change started at written, marked, at
-//     20 and a comment at 30, which the listing shows: the write's own event at 20 applies and
-//     matches the identity while the retry reads the root's log, so the listing at 30 the retry
-//     prepares, naming the write at 20, reaches admission after the event. It is recorded at 30
-//     with the root's status kept: the root stays in verifying with testing, matched at 20;
+//   - the marked todo at 20 applies while the retry reads the root's log. The listing at 30
+//     still names that write, so it must not start another run or change the identity's match.
+//     The root stays in verifying and the todo is the status Dispatch shows.
 //   - a 5xx on the log of the child holding a close committed, with no identity, whose listing
 //     shows the testing the daemon wrote before the close: the boot leaves the child out, its
 //     record closed as it stood, though the record is out of the workflow, and the retry reads the
@@ -1036,9 +1034,9 @@ func TestTheRetryAfterTheBootTakesAnIssueTheListingLeftOutOnAServerError(t *test
 
 		retried(t, w)
 
-		if got := readIssue(t, w.pool, writeRoot); got.Phase != phase.Verifying || got.Status != "testing" || got.DispatchStatus != "todo" ||
+		if got := readIssue(t, w.pool, writeRoot); got.Phase != phase.Verifying || got.Status != "todo" || got.DispatchStatus != "todo" ||
 			got.LastDispatchSeq != 30 {
-			t.Fatalf("%s after the retry = %+v, want it in verifying with testing, Dispatch's todo recorded at 30", writeRoot, got)
+			t.Fatalf("%s after the retry = %+v, want it in verifying with the shown todo recorded at 30", writeRoot, got)
 		}
 		if got := writeMatchedAt(t, w.pool, rootWrite); got != 20 {
 			t.Fatalf("the identity %s is matched at %d after the retry, want the write's own 20", rootWrite, got)

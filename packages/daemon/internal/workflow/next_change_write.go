@@ -6,6 +6,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -118,16 +119,19 @@ func (e *Engine) ownNextChangeWrite(ctx context.Context, tx pgx.Tx, issue record
 }
 
 // recordOwnWrite records fact, an observation of the status of a next change's own todo write the
-// record has not applied, with no move of its status: the ancestors in verifying are asked to read
+// record has not applied, without moving the workflow: the ancestors in verifying are asked to read
 // their checks where it changes what Dispatch shows (askAncestorsReadOnShownChange), a request that
 // waits for its merge read hears it as dispatchIssue has every newer event heard
 // (pendingRequestEvent), the links it names are taken where it names them at all
-// (intake.DispatchIssue.LinksKnown, takeLinks), and the observation is written with the record's
-// status kept (keepStatus). Only the status is the write's own, so only the status is held back:
+// (intake.DispatchIssue.LinksKnown, takeLinks), and the observation is normally written with the
+// record's status kept (keepStatus). Only the status is the write's own, so only the status can be
+// held back:
 // the links are Dispatch's, which a newer observation names whole whatever its status does, and
 // once this one is recorded the sequence fence keeps every older event of the issue, and the links
 // it names, out of the record. Taking the links can move the issue on or write its row
 // (judgeMergeWait), so the record is read again before the observation is written over it.
+// A marked todo cannot start another run, but when verifying has no status write of its own,
+// later writes must observe that todo.
 func (e *Engine) recordOwnWrite(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
 	if err := e.askAncestorsReadOnShownChange(ctx, tx, issue, fact); err != nil {
 		return err
@@ -144,6 +148,16 @@ func (e *Engine) recordOwnWrite(ctx context.Context, tx pgx.Tx, issue record.Iss
 			return err
 		}
 		issue = *taken
+	}
+	if issue.Phase == phase.Verifying {
+		status, err := e.storedVerifyingStatus(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if status == "" {
+			// The identity and sequence fence matched this observation, not an earlier cached status.
+			issue.Status = fact.Status
+		}
 	}
 	return e.keepStatus(ctx, tx, issue, fact)
 }
