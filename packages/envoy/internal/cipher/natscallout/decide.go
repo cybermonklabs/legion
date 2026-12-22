@@ -386,9 +386,12 @@ func decideClickHouse(deps Deps, req Request) (Decision, error) {
 // client of the callout account only the publish and the subscribe of $SYS.REQ.USER.AUTH and
 // $SYS._INBOX.> (denyAuthCalloutSubjects, v2.15.4 server/auth_callout.go:630-638; nats-server
 // 2.15.1 took only the publish of the first), so such a grant would give a connection every other
-// system subject it names, and on a server before 2.15.3 the authorization requests too. And a
-// grant that opens a direction (natsgrant.OpenDirection): an empty allow list is every subject in
-// that direction, not none, whatever deny list stands beside it.
+// system subject it names, and on a server before 2.15.3 the authorization requests too. The one
+// system entry it passes is the publish of $SYS.REQ.USER.INFO written exactly so, by which
+// catch-up's catchup-answer user reads its own user's expiry; every other system entry, that
+// subject as a subscribe, under a wildcard or with a queue group among them, is refused beside it.
+// And a grant that opens a direction (natsgrant.OpenDirection): an empty allow list is every
+// subject in that direction, not none, whatever deny list stands beside it.
 func guard(grant natsgrant.Permissions) *Refusal {
 	if entry, named := natsgrant.NamesSystemSubject(grant); named {
 		return refuse(labelSystemSubject, "grant names a system subject: "+entry)

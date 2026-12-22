@@ -935,8 +935,10 @@ func TestAProofCapturedFromOneConnectionIsRefusedOnAnother(t *testing.T) {
 // answered with a refusal and no user. The server takes from a callout client only the
 // authorization subject and its replies (TestASessionCannotSubscribeTheAuthSubject), and nats-server
 // before 2.15.3 only the publish of the first, so a grant naming one would hand a connection the
-// other system subjects it names. The control row is the same grant without the system subject,
-// admitted, so the refusal is the subject's.
+// other system subjects it names. The one exception is the catchup-answer grant's publish of
+// $SYS.REQ.USER.INFO, which is admitted alone and refused beside any wider or other system entry.
+// The control row is the same grant without the system subject, admitted, so the refusal is the
+// subject's.
 func TestAGrantNamingASystemSubjectIsRefused(t *testing.T) {
 	t.Parallel()
 	issuer, err := nkeys.CreateAccount()
@@ -945,20 +947,30 @@ func TestAGrantNamingASystemSubjectIsRefused(t *testing.T) {
 	require.NoError(t, err)
 	userKey, err := user.PublicKey()
 	require.NoError(t, err)
+	const userInfo = "$SYS.REQ.USER.INFO"
+	answerPublish := []string{"envoy.live.session.>", userInfo}
+	answerSubscribe := []string{"_INBOX_envoy.catchup.a.>"}
 	for _, row := range []struct {
 		name      string
+		publish   []string
 		subscribe []string
 		refusal   string
 	}{
-		{"a subscribe to the authorization subject", []string{"_INBOX.>", "$SYS.REQ.USER.AUTH"}, "grant names a system subject: $SYS.REQ.USER.AUTH"},
-		{"a subscribe to every system subject", []string{"_INBOX.>", "$SYS.>"}, "grant names a system subject: $SYS.>"},
+		{"a subscribe to the authorization subject", []string{"_INBOX.>"}, []string{"_INBOX.>", "$SYS.REQ.USER.AUTH"}, "grant names a system subject: $SYS.REQ.USER.AUTH"},
+		{"a subscribe to every system subject", []string{"_INBOX.>"}, []string{"_INBOX.>", "$SYS.>"}, "grant names a system subject: $SYS.>"},
 		// nats-server reads the entry as > in the auth service's queue group, splitting at the tab
 		// (strings.Fields, server/client.go splitSubjectQueue).
-		{"every subject in the auth service's queue group, after a tab", []string{"_INBOX.>", ">\tenvoy-auth"}, "grant names a system subject: >\tenvoy-auth"},
-		{"control: the same grant without one", []string{"_INBOX.>"}, ""},
+		{"every subject in the auth service's queue group, after a tab", []string{"_INBOX.>"}, []string{"_INBOX.>", ">\tenvoy-auth"}, "grant names a system subject: >\tenvoy-auth"},
+		{"control: the same grant without one", []string{"_INBOX.>"}, []string{"_INBOX.>"}, ""},
+		{"the catchup-answer grant's publish of its own user's information", answerPublish, answerSubscribe, ""},
+		{"that grant beside every user request", append(slices.Clone(answerPublish), "$SYS.REQ.USER.>"), answerSubscribe, "grant names a system subject: $SYS.REQ.USER.>"},
+		{"that grant beside a subscribe to the user information subject", answerPublish, append(slices.Clone(answerSubscribe), userInfo), "grant names a system subject: " + userInfo},
+		{"that grant beside the publish of the authorization subject", append(slices.Clone(answerPublish), "$SYS.REQ.USER.AUTH"), answerSubscribe, "grant names a system subject: $SYS.REQ.USER.AUTH"},
+		{"that grant beside a server request", append(slices.Clone(answerPublish), "$SYS.REQ.SERVER.PING"), answerSubscribe, "grant names a system subject: $SYS.REQ.SERVER.PING"},
+		{"that grant beside a subscribe to every system subject", answerPublish, append(slices.Clone(answerSubscribe), "$SYS.>"), "grant names a system subject: $SYS.>"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			grant := natsgrant.Permissions{Publish: []string{"_INBOX.>"}, Subscribe: row.subscribe}
+			grant := natsgrant.Permissions{Publish: row.publish, Subscribe: row.subscribe}
 			encoded, err := encodeAnswer(issuer, Request{UserNkey: userKey, ServerID: "NSERVER"},
 				Decision{Name: "session/ses_a", Grant: grant, Expires: time.Now().Add(time.Hour)}, nil)
 			require.NoError(t, err)

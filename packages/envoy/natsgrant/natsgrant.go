@@ -1675,28 +1675,46 @@ func HoldProbe() Permissions {
 // service's authorization requests ($SYS.REQ.USER.AUTH) among them.
 const systemAccountPrefix = "$SYS"
 
+// userInfoSubject is the one system subject a grant may hold, as a publish written exactly so:
+// catch-up's catchup-answer user reads its own user's expiry by a request on it. Every account
+// imports it mapped to the requester's own user, and only the server the requester is connected
+// to answers it (nats-server v2.15.4 server/events.go 1403-1405, 2520-2521), so the request reads
+// no other user. A subscribe on it reads no user of its own, and a wildcard or a queue group makes
+// it another entry, so each of those is still named.
+const userInfoSubject = "$SYS.REQ.USER.INFO"
+
 // NamesSystemSubject returns the first entry of p, publish then subscribe, that can match a
 // system subject: one whose first token is $SYS, or a wildcard that a $SYS subject's first token
-// matches (* or >). A subscribe entry's queue group is not part of its subject, and the entry is
-// split as nats-server splits it (server/client.go, splitSubjectQueue: strings.Fields), at any
-// whitespace, so a tab or a no-break space before a queue group hides no subject from this.
+// matches (* or >), other than a publish of userInfoSubject exactly. A subscribe entry's queue
+// group is not part of its subject, and the entry is split as nats-server splits it
+// (server/client.go, splitSubjectQueue: strings.Fields), at any whitespace, so a tab or a no-break
+// space before a queue group hides no subject from this.
 // The auth service refuses any answer whose grant names one: the server takes from a callout
 // client only the publish of $SYS.REQ.USER.AUTH, so a grant naming a system subject would hand a
 // connection a subscribe the server does not take away.
 func NamesSystemSubject(p Permissions) (string, bool) {
-	for _, entries := range [...][]string{p.Publish, p.Subscribe} {
-		for _, entry := range entries {
-			fields := strings.Fields(entry)
-			if len(fields) == 0 {
-				continue
-			}
-			first, _, _ := strings.Cut(fields[0], ".")
-			if first == systemAccountPrefix || first == "*" || first == ">" {
-				return entry, true
-			}
+	for _, entry := range p.Publish {
+		if entry != userInfoSubject && reachesSystemSubject(entry) {
+			return entry, true
+		}
+	}
+	for _, entry := range p.Subscribe {
+		if reachesSystemSubject(entry) {
+			return entry, true
 		}
 	}
 	return "", false
+}
+
+// reachesSystemSubject is whether entry's subject, split from any queue group, can match a system
+// subject (NamesSystemSubject).
+func reachesSystemSubject(entry string) bool {
+	fields := strings.Fields(entry)
+	if len(fields) == 0 {
+		return false
+	}
+	first, _, _ := strings.Cut(fields[0], ".")
+	return first == systemAccountPrefix || first == "*" || first == ">"
 }
 
 // OpenDirection returns the first direction of p, "publish" then "subscribe", whose allow list is

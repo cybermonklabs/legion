@@ -331,6 +331,18 @@ The StatefulSet carries `config.kubernetes.io/depends-on` naming the chart's Con
 `<n>-config`, so Pulumi applies it only once the ConfigMap holding the new `nats.conf` and
 `auth.conf` is applied, and every restarted pod starts on them.
 
+The hub renders the settings that catch-up's margin M rests on, its bound on the time from a
+sending connection's expiry to the server's last read of its socket, rather than take the chart's
+defaults, which they equal: the nats container's liveness probe on `/healthz?js-enabled-only=true`
+every 30 seconds with a timeout of 5 and a failure threshold of 3, the pods'
+`terminationGracePeriodSeconds` of 60, nats-server's `write_deadline` of `10s`, and `debug` and
+`trace` off. A server that stays stalled is stopped within 95 seconds and killed within 60 more,
+a stall term of 155 seconds; a closing connection's flush takes at most two batches of the write
+deadline; and at debug or trace a server logs in a connection's expiry callback before it closes
+the connection. The component refuses a render whose stall term (period × failure threshold +
+timeout + grace) is above 155 seconds, whose write deadline is not 10 seconds, or that turns debug
+or trace on, as a `core.InputError` naming the chart setting.
+
 With `websocket`, the existing Secret `websocket.tlsSecretName` in the hub namespace holds
 `tls.crt` and `tls.key` for `websocket.hostname`, trusted by outside clients.
 NATS terminates TLS on port 8080 at `/`; the deployment supplies a private DNS record and a

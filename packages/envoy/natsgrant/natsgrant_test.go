@@ -1343,8 +1343,13 @@ func TestServiceMachineIDIsAnIDAnEntryCanName(t *testing.T) {
 // authorization subject among them, in either list and with or without a queue group, whatever
 // whitespace stands before the queue group: nats-server splits an entry with strings.Fields
 // (server/client.go, splitSubjectQueue), so a tab or a no-break space separates it as a space
-// does. And it finds none in any grant this package returns.
+// does. It passes one entry alone, the publish of $SYS.REQ.USER.INFO, exactly as written: that
+// subject with a queue group, after a tab, under a wildcard or as a subscribe is named, and so is
+// every other system entry of a grant that holds the exception. And it finds none in any grant
+// this package returns, none of which holds the exception either: the exception passes whichever
+// grant holds it, and no grant here is the catchup-answer user's.
 func TestNamesSystemSubject(t *testing.T) {
+	const userInfo = "$SYS.REQ.USER.INFO"
 	for _, entry := range []string{
 		"$SYS.REQ.USER.AUTH",
 		"$SYS.>",
@@ -1355,22 +1360,46 @@ func TestNamesSystemSubject(t *testing.T) {
 		">\tenvoy-auth",
 		"$SYS.REQ.USER.AUTH\tenvoy-auth",
 		">\u00a0envoy-auth",
+		"$SYS.REQ.USER.>",
+		"$SYS.REQ.USER.*",
+		"*.REQ.USER.INFO",
+		"$SYS.REQ.USER.INFO envoy-auth",
+		"$SYS.REQ.USER.INFO\tenvoy-auth",
+		"\t$SYS.REQ.USER.INFO",
+		"$SYS.REQ.SERVER.PING",
 	} {
 		for _, p := range []natsgrant.Permissions{
 			{Publish: []string{"_INBOX.>", entry}},
 			{Subscribe: []string{"notifications.envoy.deliver.ses_a", entry}},
+			{Publish: []string{"_INBOX.>", userInfo, entry}},
+			{Publish: []string{userInfo}, Subscribe: []string{"_INBOX_envoy.catchup.a.>", entry}},
 		} {
 			got, found := natsgrant.NamesSystemSubject(p)
 			require.True(t, found, "%q in %v", entry, p)
 			require.Equal(t, entry, got)
 		}
 	}
+	for _, p := range []natsgrant.Permissions{
+		{Subscribe: []string{"_INBOX_envoy.catchup.a.>", userInfo}},
+		{Publish: []string{userInfo}, Subscribe: []string{"_INBOX_envoy.catchup.a.>", userInfo}},
+	} {
+		got, found := natsgrant.NamesSystemSubject(p)
+		require.True(t, found, "a subscribe on %s in %v", userInfo, p)
+		require.Equal(t, userInfo, got)
+	}
+	answer := natsgrant.Permissions{
+		Publish:   []string{"envoy.live.session.>", userInfo},
+		Subscribe: []string{"_INBOX_envoy.catchup.a.>"},
+	}
+	entry, found := natsgrant.NamesSystemSubject(answer)
+	require.False(t, found, "the publish of %s alone names %q", userInfo, entry)
 	grants := grantTable(t)
 	grants["KVWrite"] = natsgrant.Permissions{Publish: natsgrant.KVWrite(bus.InterestBucket)}
 	for name, grant := range grants {
 		require.NotEmpty(t, slices.Concat(grant.Publish, grant.Subscribe), name)
 		entry, found := natsgrant.NamesSystemSubject(grant)
 		require.False(t, found, "%s names %q", name, entry)
+		require.NotContains(t, grant.Publish, userInfo, name)
 	}
 }
 

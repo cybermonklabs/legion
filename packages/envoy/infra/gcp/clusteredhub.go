@@ -410,6 +410,8 @@ type clusteredHubSettings struct {
 	listener *clusteredHubListener
 	// catchup is the resolved catch-up service, nil without catchup.
 	catchup *clusteredHubCatchup
+	// margin is the terms of the render catch-up's margin rests on, as checkHubMargin passed them.
+	margin clusteredHubMargin
 }
 
 // clusteredHubSize is each hub pod's volume, JetStream's file store within it, nats-server's
@@ -524,7 +526,8 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 // newClusteredHubSettings validates args and renders what the plain inputs alone decide. Every
 // refusal is a core.InputError naming the input, a seed in any plain string input first. Beside
 // privateProjects a session listener in the token mode that serves /v1 with no credential is
-// refused (openListenerBesidePrivateProjects), as the monitoring port open to a namespace is.
+// refused (openListenerBesidePrivateProjects), as the monitoring port open to a namespace is. A
+// render that breaks a term of catch-up's margin is refused naming the setting (checkHubMargin).
 func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, error) {
 	if input, ok := clusteredHubSeededInput(args); ok {
 		return clusteredHubSettings{}, core.InputErrorf(seedInput(input), "%w", core.SeedRefusal(input))
@@ -549,11 +552,15 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 			return clusteredHubSettings{}, core.InputErrorf(image.input, "%s %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>", image.input, image.ref)
 		}
 	}
+	if err := checkHubMargin(clusteredHubMarginSettings); err != nil {
+		return clusteredHubSettings{}, err
+	}
 	s := clusteredHubSettings{
 		name:        args.Name,
 		namespace:   args.Namespace,
 		serviceName: args.ServiceName,
 		serviceURL:  fmt.Sprintf("nats://%s:%d", clusterLocal(args.ServiceName, args.Namespace), natsPort),
+		margin:      clusteredHubMarginSettings,
 	}
 	s.images.nats, s.images.reloader, s.images.exporter = args.NatsImage, args.ReloaderImage, args.ExporterImage
 	if w := args.Websocket; w != nil {

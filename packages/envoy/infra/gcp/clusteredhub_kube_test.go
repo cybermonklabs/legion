@@ -10,11 +10,13 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats-server/v2/conf"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/natschart"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
@@ -131,9 +133,10 @@ func TestClusteredNatsHubBuildsItsOwnKubernetesProvider(t *testing.T) {
 // on a 10Gi claim holding at most 9Gi, no memory store, monitoring on 8222, auth.conf included
 // and held in the chart's ConfigMap, the three images by digest, the sizes, nats-server's
 // GOMEMLIMIT at 80% of its 2Gi (⌊1638.4⌋ MiB), the client Service with the nats port alone, one
-// server per zone, the session user's key on the pods, the budget, no nats-box, and the
-// StatefulSet applied after the ConfigMap envoy-nats-config in namespace envoy, so a pod a
-// session-user change rolls mounts the auth.conf naming the new session user.
+// server per zone, the session user's key on the pods, the budget, no nats-box, the StatefulSet
+// applied after the ConfigMap envoy-nats-config in namespace envoy, so a pod a session-user change
+// rolls mounts the auth.conf naming the new session user, and the settings catch-up's margin rests
+// on (TestTheHubRendersTheSettingsTheMarginRestsOn).
 func wantChartValues(authConf string) map[string]any {
 	ports := map[string]any{}
 	for _, port := range []string{"nats", "leafnodes", "websocket", "mqtt", "cluster", "gateway", "monitor", "profiling"} {
@@ -150,13 +153,17 @@ func wantChartValues(authConf string) map[string]any {
 				"memoryStore": map[string]any{"enabled": false},
 			},
 			"monitor": map[string]any{"enabled": true, "port": 8222.0},
-			"merge":   map[string]any{"$include": "auth.conf"},
+			"merge":   map[string]any{"$include": "auth.conf", "write_deadline": "10s", "debug": false, "trace": false},
 		},
 		"configMap": map[string]any{"merge": map[string]any{"data": map[string]any{"auth.conf": authConf}}},
 		"container": map[string]any{
 			"image":     map[string]any{"fullImageName": natsImage},
 			"resources": appResources("1", "2Gi"),
 			"env":       map[string]any{"GOMEMLIMIT": "1638MiB"},
+			"livenessProbe": map[string]any{
+				"httpGet":       map[string]any{"path": "/healthz?js-enabled-only=true"},
+				"periodSeconds": 30.0, "timeoutSeconds": 5.0, "failureThreshold": 3.0,
+			},
 		},
 		"reloader": map[string]any{
 			"image": map[string]any{"fullImageName": reloaderImage},
@@ -170,7 +177,8 @@ func wantChartValues(authConf string) map[string]any {
 		},
 		"service": map[string]any{"enabled": true, "name": "envoy-nats", "ports": ports},
 		"podTemplate": map[string]any{
-			"configChecksumAnnotation": false,
+			"configChecksumAnnotation":      false,
+			"terminationGracePeriodSeconds": 60.0,
 			"topologySpreadConstraints": map[string]any{"topology.kubernetes.io/zone": map[string]any{
 				"maxSkew": 1.0, "whenUnsatisfiable": "DoNotSchedule", "minDomains": 3.0,
 			}},
@@ -195,6 +203,66 @@ func TestClusteredNatsHubChartValues(t *testing.T) {
 	values := chartValues(t, runClusteredHub(t, clusteredArgs()))
 	require.Equal(t, wantChartValues(s.AuthConf), values)
 	require.NotEmpty(t, s.AuthConf)
+}
+
+// The hub renders the settings catch-up's margin M rests on rather than take the chart's defaults:
+// the nats container's liveness probe on /healthz?js-enabled-only=true every 30 seconds, with a
+// timeout of 5 and a failure threshold of 3, the pods' terminationGracePeriodSeconds of 60,
+// nats-server's write_deadline at 10 seconds, and neither debug nor trace logging.
+func TestTheHubRendersTheSettingsTheMarginRestsOn(t *testing.T) {
+	t.Parallel()
+	values := chartValues(t, runClusteredHub(t, clusteredArgs()))
+	require.Equal(t, "/healthz?js-enabled-only=true", dig(t, values, "container", "livenessProbe", "httpGet", "path"))
+	require.Equal(t, 30.0, dig(t, values, "container", "livenessProbe", "periodSeconds"))
+	require.Equal(t, 5.0, dig(t, values, "container", "livenessProbe", "timeoutSeconds"))
+	require.Equal(t, 3.0, dig(t, values, "container", "livenessProbe", "failureThreshold"))
+	require.Equal(t, 60.0, dig(t, values, "podTemplate", "terminationGracePeriodSeconds"))
+	require.Equal(t, "10s", dig(t, values, "config", "merge", "write_deadline"))
+	require.Equal(t, false, dig(t, values, "config", "merge", "debug"))
+	require.Equal(t, false, dig(t, values, "config", "merge", "trace"))
+}
+
+// A hub whose render breaks a term of catch-up's margin is refused before anything registers, as
+// a core.InputError naming the setting: a stall term, periodSeconds × failureThreshold +
+// timeoutSeconds + terminationGracePeriodSeconds, above 155 seconds, named by a setting above the
+// value M was derived from, a write deadline other than 10 seconds, and debug or trace logging.
+// The control row's stall term is 155 seconds from other terms, which renders.
+func TestAHubWhoseMarginTermsBreakIsRefused(t *testing.T) {
+	// Not parallel: gcp.RenderClusteredHubMargin changes the margin terms every hub of the package renders.
+	for _, row := range []struct {
+		name    string
+		edit    func(*gcp.ClusteredHubMargin)
+		setting string
+	}{
+		{"a liveness period of 60", func(m *gcp.ClusteredHubMargin) { m.LivenessPeriodSeconds = 60 }, "container.livenessProbe.periodSeconds"},
+		{"a liveness timeout of 6", func(m *gcp.ClusteredHubMargin) { m.LivenessTimeoutSeconds = 6 }, "container.livenessProbe.timeoutSeconds"},
+		{"a failure threshold of 4", func(m *gcp.ClusteredHubMargin) { m.LivenessFailureThreshold = 4 }, "container.livenessProbe.failureThreshold"},
+		{"a grace period of 120", func(m *gcp.ClusteredHubMargin) { m.TerminationGracePeriodSeconds = 120 }, "podTemplate.terminationGracePeriodSeconds"},
+		{"a grace period of 61", func(m *gcp.ClusteredHubMargin) { m.TerminationGracePeriodSeconds = 61 }, "podTemplate.terminationGracePeriodSeconds"},
+		{"a write deadline of 30s", func(m *gcp.ClusteredHubMargin) { m.WriteDeadline = 30 * time.Second }, "config.merge.write_deadline"},
+		{"a write deadline of 5s", func(m *gcp.ClusteredHubMargin) { m.WriteDeadline = 5 * time.Second }, "config.merge.write_deadline"},
+		{"debug logging", func(m *gcp.ClusteredHubMargin) { m.Debug = true }, "config.merge.debug"},
+		{"trace logging", func(m *gcp.ClusteredHubMargin) { m.Trace = true }, "config.merge.trace"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			gcp.RenderClusteredHubMargin(t, row.edit)
+			_, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
+			var refused *core.InputError
+			require.ErrorAs(t, err, &refused)
+			require.Equal(t, row.setting, refused.Input, "%v", err)
+			m, err := runClustered(t, "example-clustered-hub", clusteredArgs(), nil)
+			require.ErrorContains(t, err, "envoy-infra:gcp:ClusteredNatsHub example-clustered-hub: "+row.setting+" ")
+			require.Empty(t, m.Types(), "nothing registered")
+		})
+	}
+	t.Run("control: a stall term of 155 seconds from other terms", func(t *testing.T) {
+		gcp.RenderClusteredHubMargin(t, func(m *gcp.ClusteredHubMargin) {
+			m.LivenessPeriodSeconds, m.TerminationGracePeriodSeconds = 20, 90
+		})
+		values := chartValues(t, runClusteredHub(t, clusteredArgs()))
+		require.Equal(t, 20.0, dig(t, values, "container", "livenessProbe", "periodSeconds"))
+		require.Equal(t, 90.0, dig(t, values, "podTemplate", "terminationGracePeriodSeconds"))
+	})
 }
 
 func TestClusteredNatsHubWebsocketChartValues(t *testing.T) {
