@@ -85,7 +85,7 @@ A word of a settings channel goes to the service's environment alone, so the rea
 | `exec_with_env K=V… -- COMMAND…` | each word before `--` is exported | `packages/envoy/scripts/lib/exec-env.sh:50-56`, the export at `:111` |
 | `start_held` and `start_kept NAME … --setting K=V… -- COMMAND…` | the word after each `--setting` before `--` is exported | `lib/rig.sh:222-225`, `:291-293`, `_held_exec` at `:238-247`, `:267` |
 | `setting_flags K=V…` | each word becomes a `--setting` value of the array `setting_flags` | `lib/rig.sh:190-194` |
-| `isolated_exec KEEP K=V… -- COMMAND…` | each word before `--` is exported | `envoy-session-delivery.sh:607-617`, the export at `:614` |
+| `isolated_exec KEEP K=V… -- COMMAND…` | each word before `--` is exported | `envoy-session-delivery.sh:888-898`, the export at `:895` |
 | `isolated K=V… -- COMMAND…` | each word before `--` is exported | `nats-callout-sessions.sh:559-568`, the export at `:563` |
 
 A command is a settings channel only when the scan finds exactly one definition of its name, in the file the table cites.
@@ -161,7 +161,7 @@ The row that asks for no finding matches this table by file and finding, not by 
 
 | Site | Name | Why the value is no credential |
 | --- | --- | --- |
-| `scripts/e2e/claude-backend-tmux.sh:500` | `GH_TOKEN (through $run_gh)` | The word is wrapper-script text (`GH_TOKEN="$<var>" exec gh "$@"`), not a token: `run_gh` (`:497`) holds that text, which `single_quoted` quotes for `:499`'s bare `printf`. |
+| `scripts/e2e/lib/tmux-deployment.sh:180` | `GH_TOKEN (through $run_gh)` | The word is wrapper-script text (`GH_TOKEN="$<var>" exec gh "$@"`), not a token: `run_gh` (`:178`) holds that text, which `single_quoted` quotes for `:180`'s bare `printf`. |
 | `scripts/e2e/pack-memory-probe.sh:476` | `JJ_RANDOMNESS_SEED (through $label)` | `measure` shifts its arguments, so the reader reads them together and `label` carries the seed too; callers give `measure` fixed test randomness seeds, not credentials. |
 | `scripts/e2e/pack-memory-probe.sh:476` | `JJ_RANDOMNESS_SEED (through $@)` | `measure` gives its arguments to `python3 "$peak"`; its callers supply fixed test randomness seeds. |
 | `scripts/e2e/pack-memory-probe.sh:1512` | `JJ_RANDOMNESS_SEED` | `$((300 + n))`, where `n` counts the provision steps from `0` (`:1481`, `:1503`). |

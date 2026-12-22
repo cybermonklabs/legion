@@ -11,7 +11,10 @@
 // release's image (imageOf), with the NATS module's JetStream and debug and protocol trace, its
 // configuration at /etc/nats.conf when the start gives one, capped at one CPU and 512 MiB, its
 // server's log written to the start's Log file as it comes; a start answers once the server has
-// logged that it is ready, with the client and monitoring addresses it logged it bound.
+// logged that it is ready, with the client and monitoring addresses it logged it bound. A release
+// whose binary TESTNATS_SERVER_<release> names runs as a process of that binary instead (serverOf,
+// startProcess), with the same JetStream, trace, monitoring endpoint and configuration, on a
+// machine that has no Docker.
 //
 // The container runs on the Docker daemon's network (NetworkMode host), and its server binds its
 // client and monitoring ports on 127.0.0.1 and ports the kernel chooses there (-p -1, -m -1): a
@@ -79,9 +82,17 @@ var (
 
 func main() { os.Exit(helper.Run(startRelease)) }
 
-// startRelease runs a container of args' release through the Testcontainers NATS module, as the
-// package comment says, and answers once the server has logged that it is ready.
+// startRelease runs args' release as the package comment says: as a process of the binary serverOf
+// names for it, or else as a container through the Testcontainers NATS module. It answers after
+// the process publishes its ports or the container reports readiness.
 func startRelease(ctx context.Context, args helper.StartArgs, log *os.File) (helper.StartReply, func() error, error) {
+	binary, err := serverOf(args.Release)
+	if err != nil {
+		return helper.StartReply{}, nil, err
+	}
+	if binary != "" {
+		return startProcess(ctx, binary, args, log)
+	}
 	image, ok := imageOf(args.Release)
 	if !ok {
 		return helper.StartReply{}, nil, fmt.Errorf("no image of nats-server %s is declared; the releases are 2.10.29 and 2.15.4", args.Release)

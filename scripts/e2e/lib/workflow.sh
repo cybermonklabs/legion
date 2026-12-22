@@ -13,7 +13,8 @@
 #                  production's)
 #   dispatch_actor the session every proof-human write names as its actor, or empty when the
 #                  human header alone says who wrote (a scratch Dispatch's X-Dispatch-User)
-#   pg_container   the container holding the daemon's Postgres database
+#   pg_url         the daemon's Postgres server as a URL with no database (lib/tmux-deployment.sh's
+#                  start_postgres)
 # and defines note and fail (which exits), plus the runtime seam:
 #   assert_claim_endpoints ISSUE ROLE   fails the check when the claim's process could reach a
 #                                       service outside the rig; runs before every instruction
@@ -94,7 +95,12 @@ issue_worker_live() {
       and ($not_pane == "" or ($claim.locator.tmux.pane // "") != $not_pane)'
 }
 claim_token() { printf 'legion-%s-%s-%s' "${project,,}" "${1,,}" "$2"; }
-db_value() { docker exec "$pg_container" psql -U legion -d legion -tAc "$1"; }
+# db_value SQL prints what SQL reads from the daemon's database, one bare value a line: psql on
+# legion-testpg's cluster, through the DSN lib/tmux-deployment.sh's start_postgres built, as
+# start_postgres runs it.
+db_value() {
+  psql -X -w -tAq "$pg_url/legion?sslmode=disable" -c "$1"
+}
 
 # ---- driving the workflow -------------------------------------------------------------------------
 
@@ -325,7 +331,7 @@ close_run_pull_requests() {
 # version, and the head that report names, which the `legion` tool holds to be the commit the
 # workspace stands on, pushed to `legion/<issue>@origin`,
 # for the implementer's implementing round and which a planner's, a tester's or a reviewer's report
-# naming none leaves out; for retro and the merger the commit the workspace stands on — emptied
+# naming none leaves out; the merger's report names the pull request head GitHub merged — emptied
 # when that row's step runs again (for an issue with no plan rows, when the role's next phase
 # starts on its one row), and, on the implementer's one row of an issue with no plan rows, the
 # review rounds that requested changes (an issue with plan rows counts them on its task). The
