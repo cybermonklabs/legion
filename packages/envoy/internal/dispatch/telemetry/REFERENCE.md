@@ -44,10 +44,10 @@ Every view of the store runs as its definer, the login the migrations ran as (`D
 The private rule: a row that names a project reaches `legion_reader` only when the project is marked public, in `events.public_projects`: by the project's row of `events.project_visibility_ranked` (read with `FINAL`, which keeps the live row of a key) with the greatest (`event_id`, `is_snapshot`, `written_at`), leaving out each history row of an event that has a live stream row (see `events.public_projects`).
 A project the store holds no visibility of is left out until a row marks it public, so the window before Dispatch's first boot snapshot shows nothing of a private project.
 A Dispatch row of no project is left out of the Dispatch views; its `owner` and `parties` say who may read it. A daemon's or the listener's row of no project is kept.
-GitHub's and the CI lane's rows name a repository and no project: GitHub's payload names none, and no table of these lanes reads one. Their views keep a row only when its repository, `owner/name` in lower case, is none of `events.private_repositories`: the repositories of the projects not marked public, as Dispatch's newest snapshot of each project lists them. A project's repositories are those Dispatch counts as its own: its default repository (`projects.default_repo`) and each repository one of its issues names (`issues.repo`), the two every issue of the project resolves to. So a public project's repository and a repository of no project show, and a private project's repository does not, even where a public project names it too. Before Dispatch's first snapshot the store knows no project's repositories, so these views show no row. A repository set as a project's default, or named by one of its issues, after the last boot is unknown to the store until the next boot, and its rows show until then.
+GitHub's and the CI lane's rows name a repository and no project: GitHub's payload names none, and no table of these lanes reads one. Their views keep a row only when its repository, `owner/name` in lower case, is none of `events.private_repositories`: the repositories of the projects not marked public, as Dispatch's newest snapshot of each project lists them. GitHub's view reads a row's repository as `named_repository`, which takes the repository of a CI delivery's copy or marker from its payload, and keeps no row that names no repository. A project's repositories are those Dispatch counts as its own: its default repository (`projects.default_repo`) and each repository one of its issues names (`issues.repo`), the two every issue of the project resolves to. So a public project's repository and a repository of no project show, and a private project's repository does not, even where a public project names it too. Before Dispatch's first snapshot the store knows no project's repositories, so these views show no row. A repository set as a project's default, or named by one of its issues, after the last boot is unknown to the store until the next boot, and its rows show until then.
 At each boot, once the migrations apply, Dispatch reads every project's visibility and stores it as a snapshot row (`is_snapshot` 1, `telemetry.Run`). It reads them in one REPEATABLE READ, READ ONLY transaction, each project with Hp, the id of the newest of its `project.created` and `project.access_changed` events that transaction sees, 0 for none, as the row's `event_id`. Hp is the project's own, not the log's newest id: Dispatch's event ids are not in commit order, but each write of a project's visibility takes the project's lock before it takes its event's id, so the project's visibility events are in commit order, and a change the read did not see carries an id above Hp and outranks the snapshot when it lands.
 Two boots' snapshot rows of one project can share an `event_id`: a change of visibility made with no event between the boots (the SQL statement `internal/dispatch/access/store.go` supports) leaves Hp where it was. `written_at`, the store's clock at each insert, tells them apart, so the later boot's row decides even before ClickHouse merges the two.
-`events.bus_freshness` counts what the views keep: a Dispatch row of a project marked public, a daemon's or the listener's row that names a project marked public or names none, and a GitHub or CI row of a repository no project not marked public names. It carries no subject and no body, only counts and times for each stream, lane and minute, so a lane's rows of no project count: such a count says nothing of who may read them.
+`events.bus_freshness` counts what the views keep: a Dispatch row of a project marked public, a daemon's or the listener's row that names a project marked public or names none, and a GitHub or CI row of a repository no project not marked public names (a GitHub row that names no repository is not counted). It carries no subject and no body, only counts and times for each stream, lane and minute, so a lane's rows of no project count: such a count says nothing of who may read them.
 
 ## What a deployment must provide
 
@@ -195,7 +195,7 @@ Each event of a Legion daemon's worker lane: worker launches, prompts and their 
 ### events.github_deliveries
 
 GitHub's lane: one row for each webhook delivery, whatever subjects the listener published it under (a default-branch run's copy, a comment's mention copies), and one for each other message of the lane, such as a checks settlement Envoy makes.
-`legion_reader` reads them through `events.github_deliveries_public`, which keeps a row by its repository.
+`legion_reader` reads them through `events.github_deliveries_public`, which keeps a row by the repository it names (`named_repository`).
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -209,6 +209,7 @@ GitHub's lane: one row for each webhook delivery, whatever subjects the listener
 | `received_at` | `DateTime64(3, 'UTC')` | When Envoy's ingress took the delivery; GitHub's own times are in `payload`. |
 | `payload` | `String` | The listener's payload, JSON. |
 | `subject` | `String` | One subject it arrived on. |
+| `named_repository` | `String` | The repository the row names, which `events.github_deliveries_public` keeps or leaves out a row by: `repository` where it is set, else the payload's own, lower case: the `repository` string of a marker that stands for a CI delivery too large to store whole, or the `repository.full_name` of a CI delivery's copy, GitHub's body whole, neither of which has a `repo`. Empty where the payload names no repository, as an installation's or an App authorization's event does. Read at each insert by the column's `DEFAULT`; a part written before the column was added computes it from `payload` at each read until a merge writes it, or until `ALTER TABLE events.github_deliveries MATERIALIZE COLUMN named_repository` does. |
 | `project_key` | `String` | Always empty: the listener's payload names the repository (`repo`) and no project. |
 | `written_at` | `DateTime64(3, 'UTC')` | When the store wrote the row's bus row. |
 
@@ -625,7 +626,7 @@ Until ClickHouse merges the table under it, the view can hold an event twice: co
 
 ### events.github_deliveries_public
 
-`events.github_deliveries`' rows of a repository that no project not marked public names, a repository of no project among them; no row before Dispatch's first snapshot. `legion_reader` reads GitHub's lane here.
+`events.github_deliveries`' rows whose `named_repository` is set and is no repository of a project not marked public, a repository of no project among them; no row that names no repository, and no row before Dispatch's first snapshot. `legion_reader` reads GitHub's lane here.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -639,6 +640,7 @@ Until ClickHouse merges the table under it, the view can hold an event twice: co
 | `received_at` | `DateTime64(3, 'UTC')` | As `events.github_deliveries`. |
 | `payload` | `String` | As `events.github_deliveries`. |
 | `subject` | `String` | As `events.github_deliveries`. |
+| `named_repository` | `String` | As `events.github_deliveries`. |
 | `project_key` | `String` | As `events.github_deliveries`. |
 | `written_at` | `DateTime64(3, 'UTC')` | As `events.github_deliveries`. |
 
@@ -885,6 +887,10 @@ On the volume test's store of 7 million rows (2 CPUs, 1 GiB), a refresh of 2,000
 
 `legion_dispatch_reader` reads each view and table; `legion_reader` reads each view through its `_public` view, which keeps the rows of projects marked public.
 
+Migration `20261222030200_tree_facts` adds the `parent` column of `events.issue_facts` and makes `events.issue_roots` and `events.first_starts` and their `_public` views. `events.issue_roots(issues = 'ACME-%', at = '2026-12-19 00:00:00')` reads the tree as of a UTC timestamp, including issues already closed. `issues` is a `LIKE` pattern with a project prefix before its first hyphen. The pattern selects the issues to return, not the parents the view follows; a parent can be in another project.
+
+After Dispatch applies migration `20261222030200_tree_facts`, an agent fills the `parent` column for events already stored. Run only the `INSERT INTO events.issue_facts` statement from the live fill below, then only the statements for `events.issue_facts` from the history repair's (a) and (b). Run the repair's check afterward. Until the fill, older facts have an empty parent because `issue_facts` did not keep their payload. Each re-insert supplies the payload again and writes a later row of the same sort key and source rank, so `FINAL` keeps the new row. A live row still outranks a history row, and the deleted rows in (b) still hide copies under superseded keys.
+
 `TestTheTimelineReadsOneIssueInUnderASecond` holds one issue's timeline (`events.issue_timeline`) to INFRA-979 R6's bound, 1 s for one issue, each live per-issue view to `legion_dispatch_reader`'s limits, and each window view over a whole project to those limits and R6's 10 s, on the store the test fills and names.
 **R6's one issue's timeline is `events.issue_timeline`**: a reader of R6 reads no live per-issue view, and R6 does not bound them.
 
@@ -1036,6 +1042,7 @@ The facts of each Dispatch event of an issue that the timeline's views read, one
 | `issued_at` | `DateTime64(3, 'UTC')` | As `events.dispatch_events`. |
 | `payload` | `String` | `EPHEMERAL`: the event's payload as an insert gives it, from which the columns below are computed; kept nowhere, and a read gives `''`. |
 | `whole` | `Bool` | True for an `issue.created`, `issue.updated` or `issue.closed` that carries the whole issue. |
+| `parent` | `String` | The immediate parent's issue key in a whole event, or empty for a root or an event with no whole issue. |
 | `title` | `String` | The issue's title, in a whole event. |
 | `status` | `LowCardinality(String)` | The issue's status, in an `issue.*` event. |
 | `labels` | `Array(String)` | The issue's labels, in a whole event. |
@@ -1073,6 +1080,66 @@ The facts of each Dispatch event of an issue that the timeline's views read, one
 | `deploy_source` | `LowCardinality(String)` | A `deploy.recorded`'s source: `route` (`dispatch deploy`) or `delivery_run` (the delivery timeline's production run). |
 | `deploy_pull_request` | `UInt64` | An `issue.deployed`'s pull request number; 0 otherwise. |
 | `deploy_run_id` | `UInt64` | An `issue.deployed`'s production run id; 0 otherwise. |
+
+### events.issue_root_paths
+
+The shared tree query behind `events.issue_roots` and `events.issue_roots_public`. Only `legion_dispatch_reader` can read it directly. The public wrapper selects the public scope so a parent in a project not marked public neither appears nor contributes a link.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The matched issue's project. |
+| `issue_key` | `String` | The matched issue that has a whole fact at or before `at`. |
+| `parent` | `String` | The immediate parent in that fact, or empty. |
+| `root` | `String` | The last issue visited: the issue itself when it has no link to follow. |
+| `depth` | `UInt8` | Links followed before a missing parent, a repeated issue or 32 links. |
+
+### events.issue_roots
+
+The full tree, using the newest whole fact of each issue at or before `at`, by `(issued_at, event_id)`, from both the live and history stores.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.issue_root_paths`. |
+| `issue_key` | `String` | As `events.issue_root_paths`. |
+| `parent` | `String` | As `events.issue_root_paths`. |
+| `root` | `String` | As `events.issue_root_paths`. |
+| `depth` | `UInt8` | As `events.issue_root_paths`. |
+
+### events.issue_roots_public
+
+The tree of projects marked public. A public issue whose immediate parent is in another project not marked public has an empty `parent`. The walk stops at that edge even if another public ancestor is beyond it.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.issue_roots`. |
+| `issue_key` | `String` | As `events.issue_roots`. |
+| `parent` | `String` | As `events.issue_roots`, except that the view hides links to projects not marked public. |
+| `root` | `String` | The last public issue visited. |
+| `depth` | `UInt8` | The number of public links followed. |
+
+### events.first_starts
+
+The first fact with status `in_progress` for each issue, ordered by `(issued_at, event_id)`. An issue with no such fact has no row.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | The issue's project. |
+| `issue_key` | `String` | The issue's key. |
+| `at` | `DateTime64(3, 'UTC')` | When the first start was recorded in Dispatch. |
+| `actor_kind` | `LowCardinality(String)` | The kind of actor on that fact. |
+| `actor_id` | `String` | The actor on that fact. |
+
+### events.first_starts_public
+
+The first starts of projects marked public.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `project` | `LowCardinality(String)` | As `events.first_starts`. |
+| `issue_key` | `String` | As `events.first_starts`. |
+| `at` | `DateTime64(3, 'UTC')` | As `events.first_starts`. |
+| `actor_kind` | `LowCardinality(String)` | As `events.first_starts`. |
+| `actor_id` | `String` | As `events.first_starts`. |
 
 ### events.pull_request_credit_events
 
