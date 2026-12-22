@@ -761,7 +761,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "Reason": "",
         "Failed": {
@@ -831,7 +832,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "ReviewHead": "",
         "ReviewBody": ""
@@ -870,7 +872,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "Reason": "",
         "Failed": {
@@ -935,7 +938,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "ReviewHead": "",
         "ReviewBody": ""
@@ -974,7 +978,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "Reason": "",
         "Failed": {
@@ -1039,7 +1044,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "ReviewHead": "",
         "ReviewBody": ""
