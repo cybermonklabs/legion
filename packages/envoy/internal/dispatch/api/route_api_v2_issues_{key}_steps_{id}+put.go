@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}", Auth: authAny, Versions: onlyV2,
+		Sight: sightPath,
 		Description: "Write one run of one step of the issue's workflow, a bearer naming its session in actor: the Legion daemon writes it at the run's start and at its " +
 			"end under one id, the uuid it derives for the run. Each field the record does not hold yet is set and " +
 			"every field it holds is left, but returned_to, which only the write that sets the result sets, so a start and an end land in " +
@@ -23,7 +24,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"Before the airlock a bearer caller names its own session, so a caller whose credential proves no session " +
 			"and acts for no person, such as the shared token, can name the session of the issue's project's daemon. " +
 			stepAssigneeText + "A broker token that proves the session of the issue's " +
-			"project's daemon writes only while it holds legion-status. A closed issue takes a write too, and no write appends an issue event. Answers 200 the " +
+			"project's daemon writes only while it holds legion-status. " + stepEventText + " Answers 200 the " +
 			"record as it stands after the write, " + stepRecordText + "; a body every field of which the record " +
 			"holds as sent answers the record and writes nothing. A value outside its form is 400 STEP_INPUT naming " +
 			"the field, an id whose record is a run of another issue 409 STEP_OTHER_ISSUE, and a write that names no " +

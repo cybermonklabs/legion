@@ -849,9 +849,9 @@ func PutReport(w *leancodec.Writer, p workflow.Report) {
 	w.Bool(p.GitHubUnread)
 	w.Int64(p.Rating)
 	w.String(p.Reason)
-	w.Bool(p.MustRate)
 	w.Bool(p.OwnClaim)
 	PutAttestationRead(w, p.Read)
+	w.Int64(p.Place)
 }
 
 func GetReport(r *leancodec.Reader) workflow.Report {
@@ -860,8 +860,8 @@ func GetReport(r *leancodec.Reader) workflow.Report {
 		Verdict: r.String(), Summary: r.String(), ReturnTo: r.Int64(),
 		FailedTasks: leancodec.ReadList(r, (*leancodec.Reader).String), Body: r.String(),
 		Record: r.String(), Version: r.Int64(), Session: r.String(),
-		GitHubUnread: r.Bool(), Rating: r.Int64(), Reason: r.String(), MustRate: r.Bool(), OwnClaim: r.Bool(),
-		Read: GetAttestationRead(r)}
+		GitHubUnread: r.Bool(), Rating: r.Int64(), Reason: r.String(), OwnClaim: r.Bool(),
+		Read: GetAttestationRead(r), Place: r.Int64()}
 }
 
 func MarkReport(at int64, p workflow.Report) workflow.Report {
@@ -876,8 +876,8 @@ func MarkReport(at int64, p workflow.Report) workflow.Report {
 		Record:      leancodec.MarkString(at+15, p.Record), Version: leancodec.MarkInt64(at+16, p.Version),
 		Session: leancodec.MarkString(at+17, p.Session), GitHubUnread: leancodec.MarkBool(at+18, p.GitHubUnread),
 		Rating: leancodec.MarkInt64(at+19, p.Rating), Reason: leancodec.MarkString(at+20, p.Reason),
-		MustRate: leancodec.MarkBool(at+21, p.MustRate), OwnClaim: leancodec.MarkBool(at+22, p.OwnClaim),
-		Read: MarkAttestationRead(at+23, p.Read)}
+		OwnClaim: leancodec.MarkBool(at+21, p.OwnClaim),
+		Read:     MarkAttestationRead(at+22, p.Read), Place: leancodec.MarkInt64(at+23, p.Place)}
 }
 
 func PutAttestationRead(w *leancodec.Writer, a workflow.AttestationRead) {
@@ -1158,18 +1158,20 @@ func PutHandoff(w *leancodec.Writer, h workflow.Handoff) {
 	w.String(h.Verdict)
 	w.String(h.Summary)
 	w.String(h.Body)
+	w.String(h.Record)
 }
 
 func GetHandoff(r *leancodec.Reader) workflow.Handoff {
 	return workflow.Handoff{Word: r.String(), Version: r.Int64(), Role: r.String(), Session: r.String(),
-		Head: r.String(), Verdict: r.String(), Summary: r.String(), Body: r.String()}
+		Head: r.String(), Verdict: r.String(), Summary: r.String(), Body: r.String(), Record: r.String()}
 }
 
 func MarkHandoff(at int64, h workflow.Handoff) workflow.Handoff {
 	return workflow.Handoff{Word: leancodec.MarkString(at+1, h.Word), Version: leancodec.MarkInt64(at+2, h.Version),
 		Role: leancodec.MarkString(at+3, h.Role), Session: leancodec.MarkString(at+4, h.Session),
 		Head: leancodec.MarkString(at+5, h.Head), Verdict: leancodec.MarkString(at+6, h.Verdict),
-		Summary: leancodec.MarkString(at+7, h.Summary), Body: leancodec.MarkString(at+8, h.Body)}
+		Summary: leancodec.MarkString(at+7, h.Summary), Body: leancodec.MarkString(at+8, h.Body),
+		Record: leancodec.MarkString(at+9, h.Record)}
 }
 
 func PutNotice(w *leancodec.Writer, n workflow.Notice) {

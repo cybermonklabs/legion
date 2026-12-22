@@ -100,9 +100,9 @@
 # answering ENOSYS (openat2-enosys, a seccomp filter the tar stage compiles), and tar-options.sh's
 # fixed option-compatibility cases pass under ENOSYS. It prints the marker of the
 # tar-control stage, which runs the same checks on Debian's tar in the same build and shows that
-# they can fail, and whose bind mount is what makes BuildKit build that stage; the tar stage itself
-# runs GNU tar's test suite, the same checks and tar-stress.sh (2000 runs of extrac31's two-archive
-# case while 2 processes rename files) on the binary before the runtime stage copies it.
+# they can fail, and whose bind mount is what makes BuildKit build that stage. The tar stage runs
+# GNU tar's upstream suite; tar-checked checks the kernel and fallback paths. The installed-tar
+# gate also requires tar-stressed's rename stress result.
 # The second checks every binary runs on the base, proves jj accepts the image's git with a
 # network-free `jj git clone` of a scratch repository, and links the CodeGraph plugin into the
 # profile, which extracts Oh My Pi's natives from its binary; the third runs every toolchain
@@ -193,7 +193,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # archive of the gh release ARG GH_TOOL names (gh_<version>_linux_amd64.tar.gz of cli/cli). A pin
 # and its digest move in one commit: a bump of .omp-pin, ARG JJ_TOOL or ARG GH_TOOL that leaves its
 # digest fails the tools stage's sha256sum check in that change's own merge-group worker-image build.
-# Oh My Pi's was read at its 18.18.6-sami.20261219-064046 pin, jj's at its
+# Oh My Pi's was read at its 18.18.6-sami.20261221-233719 pin, jj's at its
 # 0.46.0-sami.20261221-085801 pin and gh's at 2.98.0, each as the `digest` GitHub's API gives
 # the release asset (`gh api repos/<owner>/<repo>/releases/tags/<tag> --jq '.assets[]'`), and
 # each equals the sha256 of the archive downloaded from the address the tools stage reads.
@@ -205,7 +205,7 @@ ARG GH_STACK_TOOL=github:github/gh-stack@0.3.0
 # at refs/heads/sami (`gh attestation verify <archive> --repo sjawhar/jj --source-digest
 # 47b1479f30b024a5d0e04f83d211bdd25ebe0515 --source-ref refs/heads/sami
 # --signer-workflow sjawhar/jj/.github/workflows/sami-build.yml`). A bump repeats those reads.
-ARG OMP_SHA256=15d1d8be6aafdcd2af81809f1675f0697c0bdfa033fb76cfb7ce0cbb9029d665
+ARG OMP_SHA256=1978e7862130e1062405c700f6a0c9d773132a8520246bca57c21d458247eda6
 ARG JJ_SHA256=50ad40054edc7e95d0f8048847befd703f920c0a867a8bd025b527024af59f90
 ARG GH_SHA256=3b8ac6b30336802fc1a858d7c084e11cdf24ac1a761ca90b68022d7d729208de
 # The SHA-256 of the linux-amd64 binary of the gh-stack release ARG GH_STACK_TOOL names (the release
@@ -934,7 +934,7 @@ RUN test -n "$LEGION_REVISION" \
     && ldflags="-X main.revision=${LEGION_REVISION} -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=${LEGION_CONTRACT_ORDER}" \
     && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then ldflags="$ldflags -X main.piLegionVersion=${PI_LEGION_VERSION} -X main.piEnvoyVersion=${PI_ENVOY_VERSION}"; fi \
     && CGO_ENABLED=0 go build -ldflags "$ldflags" -o /out/legion ./cmd/legion \
-    && CGO_ENABLED=0 go -C /src/packages/envoy build -o /out/agent-secrets ./cmd/cipher \
+    && CGO_ENABLED=0 go -C /src/packages/envoy build -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_REVISION}" -o /out/agent-secrets ./cmd/cipher \
     && CGO_ENABLED=0 go -C /src/tools build -o /out/legion-carry ./moves/cmd/legion-carry
 
 # ------------------------------------------------------------------------------------------------
@@ -1306,8 +1306,8 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 # the RUN prints only the last lines of a failed step and the failed tests' part of
 # tests/testsuite.log, so the log holds the series with each header, the flags, the suite's
 # result and every check.
-# The stage runs tar-stress.sh on the binary it built: extrac31's two-archive case 2000 times while
-# 2 processes rename files, on the builder's kernel, which must answer openat2 (as for
+# The tar-stressed stage runs tar-stress.sh on this binary: extrac31's two-archive case 2000 times
+# while 2 processes rename files, on the builder's kernel, which must answer openat2 (as for
 # tar-check.sh's kernel run). It fails the build on any "Resource temporarily unavailable", any
 # member not refused, or a change to the victim folder, and exits 3 if openat2 does not answer, or
 # if every run passed but no rename ran or a renamer stopped early or wrote no count. The number of
@@ -1315,8 +1315,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 # showed the race: in the stage's Alpine image on a GitHub-hosted runner, it printed "Resource
 # temporarily unavailable" 55 times in 2000 runs with 2 renamers, in about 9 seconds.
 # BuildKit keys the compile and upstream suite by the pinned builder, source pins, command,
-# patch script and patches. Main's CI cache exports just tar. The tar-checked stage below
-# still runs the kernel, ENOSYS and rename controls when the CI builder imports that cache.
+# patch script and patches. Main's CI cache exports just tar, not the downstream checks.
 # ghcr.io/cybermonklabs/legion/ci, the tar-build image (.github/tar-build/tar-build.Dockerfile,
 # built on alpine:3.24.4 with this stage's Alpine packages; .github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:50cf277aa7cece98e4b857322b723a7f6d258da610edadb5cc8d65dc67c38ec5 AS tar
@@ -1447,12 +1446,10 @@ FROM tar AS tar-checked
 RUN --mount=type=bind,source=packages/daemon/docker/tar/openat2-enosys.c,target=/tmp/tar/openat2-enosys.c \
     gcc -static -O2 -Wall -Wextra -Werror -o /out/openat2-enosys /tmp/tar/openat2-enosys.c
 RUN --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp/tar/tar-check.sh \
-    --mount=type=bind,source=packages/daemon/docker/tar/tar-stress.sh,target=/tmp/tar/tar-stress.sh \
     set -eu; \
     export OPENAT2_ENOSYS=/out/openat2-enosys; \
     sh /tmp/tar/tar-check.sh --imports /out/tar; \
     sh /tmp/tar/tar-check.sh /out/tar kernel tar-stage-kernel; \
-    sh /tmp/tar/tar-stress.sh /out/tar 2000 2 tar-stage-stress; \
     /out/openat2-enosys run sh /tmp/tar/tar-check.sh /out/tar enosys tar-stage-enosys
 
 # ------------------------------------------------------------------------------------------------
@@ -1711,6 +1708,16 @@ RUN install -d -m 0755 /etc/apt/keyrings \
     && install -d -m 0755 -o root -g root /var/run/legion /var/run/legion/gh /var/run/legion/private \
       /var/run/legion/state /var/run/legion/agent-secrets \
     && install -d -m 0700 -o 1000 -g 1000 /var/run/legion/watchman
+
+# ------------------------------------------------------------------------------------------------
+# The bind mounts make the stress check wait for Debian's install and the Go compile without
+# making either wait for the other. The installed-tar gate consumes only the empty success marker.
+FROM tar-checked AS tar-stressed
+RUN --mount=type=bind,from=runtime-base,source=/var/lib/dpkg/status,target=/tmp/debian-status \
+    --mount=type=bind,from=go,source=/out/legion-carry,target=/tmp/legion-carry \
+    --mount=type=bind,source=packages/daemon/docker/tar/tar-stress.sh,target=/tmp/tar/tar-stress.sh \
+    OPENAT2_ENOSYS=/out/openat2-enosys sh /tmp/tar/tar-stress.sh /out/tar 2000 2 tar-stage-stress \
+    && touch /out/stress-passed
 
 # ------------------------------------------------------------------------------------------------
 # debian-packages (build only): trixie's own dpkg-query over runtime-base's own database, one
@@ -2131,20 +2138,20 @@ RUN dpkg-divert --local --no-rename --divert /usr/libexec/tar.debian --add /usr/
 COPY --from=tar-checked --chown=0:0 --chmod=0755 /out/tar /usr/bin/tar
 # This gate checks `command -v tar` on the base's PATH because the image's ENV PATH is not set
 # here yet. The probe step checks the image's own PATH. The diversion keeps a later install of
-# Debian's tar package from replacing /usr/bin/tar. The gate sits right after the COPY because
-# everything it needs is already in place (the binary, the diversion, and runtime-base's gzip,
-# xz, bzip2, zstd and sha256sum), and this is the first layer of this stage to bind either check.
-# It reruns when a layer above it or either check changes. A build that changes a later layer
-# (the module cache, the toolchain step, the plugins) leaves it cached and does not rebuild the
-# tar stage. BuildKit reads the bind mounts by content, so a rerun of the tar stages that gives
-# the same files leaves it cached too. A rerun needs the tar-checked stage's /out, which
-# worker-image.yaml's final-image cache and the CI cache of the tar compile do not hold.
+# Debian's tar package from replacing /usr/bin/tar. Keep the gate before the per-commit Go binary
+# copies: the publishing cache can reuse it without materializing the intermediate tar stages.
+# Bind mounts are keyed by content, so the empty stress marker does not change with the Go binary.
+#
+# An uncached gate needs the intermediate tar checks, which neither the final-image cache nor
+# the CI tar compile archive supplies.
 USER 1000:1000
 RUN --mount=type=bind,from=tar-checked,source=/out,target=/tmp/tar/out \
     --mount=type=bind,from=tar-control,source=/out,target=/tmp/tar/control \
+    --mount=type=bind,from=tar-stressed,source=/out/stress-passed,target=/tmp/tar/stress-passed \
     --mount=type=bind,source=packages/daemon/docker/tar/tar-check.sh,target=/tmp/tar/tar-check.sh \
     --mount=type=bind,source=packages/daemon/docker/tar/tar-options.sh,target=/tmp/tar/tar-options.sh \
     set -eu; \
+    test -f /tmp/tar/stress-passed; \
     scratch="$(mktemp -d)"; export TMPDIR="$scratch" OPENAT2_ENOSYS=/tmp/tar/out/openat2-enosys; \
     resolved="$(readlink -f /usr/bin/tar)"; echo "tar: readlink -f /usr/bin/tar: $resolved"; test "$resolved" = /usr/bin/tar; \
     found="$(command -v tar)"; echo "tar: command -v tar: $found"; test "$found" = /usr/bin/tar; \
@@ -2163,7 +2170,8 @@ COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 RUN ln -s bun /usr/local/bin/bunx
 COPY --from=tools /opt/tools/jj /usr/local/bin/jj
 COPY --from=tools /opt/tools/watchman /usr/local/bin/watchman
-COPY --from=tools /opt/tools/gh /usr/local/bin/gh
+COPY --from=tools /opt/tools/gh /usr/local/libexec/gh-real
+COPY --chmod=0555 packages/daemon/docker/gh-stock.sh /usr/local/bin/gh
 # gh's extensions, root's like the rest of /opt/legion, so no role changes the copy its siblings
 # run: gh-stack, the `gh stack` extension ARG GH_STACK_TOOL pins. gh reads an extension only from
 # its own data directory, which in a pod is under the issue's scratch, so the shim links each one
@@ -2558,11 +2566,10 @@ RUN --mount=type=bind,source=packages/daemon/docker/kubectl/image-check/main.go,
     set -eu; scratch="$(mktemp -d)"; \
     GOCACHE="$scratch" GO111MODULE=off go run /tmp/kubectl-image-check.go; \
     rm -rf "$scratch"
-# gh in a pod is `legion gh`, first on the image PATH, which runs the real gh at /usr/local/bin/gh
-# (LEGION_GH_PATH, which every agent container is told) with GH_CONFIG_DIR at the gh directory of
-# the repository the command names, or of its owner where the bundle holds the repository none:
-# packages/daemon/docker/gh, the same script a tmux pane's launcher directory holds
-# (packages/daemon/internal/runtime/workerbin).
+# Legion's gh remains first on PATH. LEGION_GH_PATH points it at /usr/local/bin/gh,
+# which also serves direct callers. That launcher hides the Git cache include
+# for gh and its children and runs the binary at /usr/local/libexec/gh-real.
+# Legion still selects GH_CONFIG_DIR for the repository or owner before it runs gh.
 COPY --chmod=0755 packages/daemon/docker/gh /opt/legion/bin/gh
 # git in a pod is Legion's wrapper, first on the image PATH. It changes a commit and a push,
 # and runs every other command unchanged with the real git at /usr/bin/git, for every role.
@@ -2939,6 +2946,10 @@ for directory, dirs, files in os.walk("/", followlinks=False, onerror=walk_error
                         refuse("Chrome archive at " + path)
 print(f"browser-free image assertion: OK; {entries} entries, {elfs} ELF files ({elf_bytes} bytes), {archives} ZIP archives; no Chrome payload or downloaded browser cache")
 PY
+RUN --network=none \
+    --mount=type=tmpfs,target=/etc/git-cache \
+    --mount=type=bind,source=packages/daemon/docker/gh-routing_test.sh,target=/tmp/gh-routing_test.sh \
+    bash /tmp/gh-routing_test.sh
 USER 1000:1000
 # The Kubernetes runtime sets every container's command explicitly
 # (packages/daemon/internal/runtime/sandbox/manifest.go, podkind.go): the init container runs

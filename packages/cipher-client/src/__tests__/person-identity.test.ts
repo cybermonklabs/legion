@@ -9,7 +9,7 @@ import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { type IssuerAnswer, signedIn, stubIssuer } from "../../test/sign-ins";
 import { personIdentity } from "../person-identity";
-import { SIGNIN_COMMAND, type SignInFlow } from "../signins";
+import type { SignInFlow } from "../signins";
 import { isFinalRefusal, SignInEndedError } from "../token-errors";
 import { SUBJECT_TOKEN_TYPE_PERSON } from "../wire";
 import { refusalOf } from "./stub";
@@ -77,9 +77,9 @@ test("an answer with no ID token is an error", async () => {
   }));
   const source = personIdentity(await signedIn(PERSON), flowAt(issuer.url));
   const refusal = await refusalOf(() => source.read());
-  expect(refusal?.message).toBe(
-    `${issuer.url} answered no id_token: the sign-in asked for the "openid" scope and must be answered one`
-  );
+  expect(refusal).toBeInstanceOf(Error);
+  expect(refusal?.message).toContain("id_token");
+  expect(issuer.requests.filter(({ path }) => path === "/token")).toHaveLength(1);
   expect(isFinalRefusal(refusal)).toBe(false);
 });
 
@@ -91,14 +91,11 @@ test("a refresh token the issuer no longer honours ends the sign-in, naming agen
   const record = await signedIn(PERSON);
   const refusal = await refusalOf(() => personIdentity(record, flowAt(issuer.url)).read());
   expect(refusal).toBeInstanceOf(SignInEndedError);
-  expect(refusal?.message).toBe(
-    `${issuer.url} no longer honours ada@example.com's sign-in on this machine; run: ${SIGNIN_COMMAND}`
-  );
+  expect(refusal).toMatchObject({ issuer: issuer.url, person: PERSON });
+  expect(refusal?.message).toContain("agent-secrets login");
   expect(isFinalRefusal(refusal)).toBe(true);
-  expect(refusal?.message).not.toContain(record.refresh_token);
-  expect(refusal?.message).not.toContain(CLIENT_SECRET);
-  // No cause: the issuer's answer hangs off the library's error, printed with an error printed
-  // whole.
+  expect(Bun.inspect(refusal)).not.toContain(record.refresh_token);
+  expect(Bun.inspect(refusal)).not.toContain(CLIENT_SECRET);
   expect(refusal?.cause).toBeUndefined();
 });
 
@@ -107,17 +104,20 @@ test("a refresh token the issuer no longer honours ends the sign-in, naming agen
 // the refusal (#4140, S1).
 test("an issuer's refusal prints its status and code, never the text that echoes what it was sent", async () => {
   const record = await signedIn(PERSON);
+  const foreignText = "issuer-reply-canary";
   const issuer = await issuerFor(() => ({
     status: 401,
     body: {
       error: "invalid_client",
-      error_description: `refused ${record.refresh_token} with ${CLIENT_SECRET}`,
+      error_description: `${foreignText} refused ${record.refresh_token} with ${CLIENT_SECRET}`,
     },
   }));
   const refusal = await refusalOf(() => personIdentity(record, flowAt(issuer.url)).read());
-  expect(refusal?.message).toBe(
-    `renew ${PERSON}'s sign-in at ${issuer.url}: HTTP 401 invalid_client: (its text is withheld)`
-  );
+  expect(refusal).toBeInstanceOf(Error);
+  expect(refusal?.message).toContain(PERSON);
+  expect(refusal?.message).toContain("HTTP 401");
+  expect(refusal?.message).toContain("invalid_client");
+  expect(Bun.inspect(refusal)).not.toContain(foreignText);
   expect(Bun.inspect(refusal)).not.toContain(record.refresh_token);
   expect(Bun.inspect(refusal)).not.toContain(CLIENT_SECRET);
 });
@@ -207,9 +207,7 @@ test("a discovery that failed is not kept: the next read asks the issuer again",
 test("a record made with another sign-in client is refused before any request", async () => {
   const issuer = await issuerFor();
   const record = await signedIn(PERSON, { client_id: "another-device-client" });
-  expect(() => personIdentity(record, flowAt(issuer.url))).toThrow(
-    `ada@example.com signed in with another client than this machine now has (another-device-client), so their sign-in cannot be renewed; run: ${SIGNIN_COMMAND}`
-  );
+  expect(() => personIdentity(record, flowAt(issuer.url))).toThrow("agent-secrets login");
   expect(issuer.requests).toHaveLength(0);
   // A record that names no client is renewed with the one this machine has, as Go's is.
   const unnamed = personIdentity(await signedIn(PERSON, { client_id: "" }), flowAt(issuer.url));

@@ -40,8 +40,9 @@ func TestParseForWriteRefusesADocumentItsRenderingReadsBackOtherwise(t *testing.
 
 // Read-back refusals keep the writer's quoted text but log only a block and difference kind
 // or a refusal class, never the document text.
+//
+//nolint:paralleltest // it replaces the default logger with logtest.SetDefault.
 func TestARefusedWriteIsLoggedWithNoTextOfTheDocument(t *testing.T) {
-	// Not parallel: it replaces the default logger with logtest.SetDefault.
 	const address = "person-7@example.com"
 	logs := &logtest.Recorder{}
 	logtest.SetDefault(t, logs)

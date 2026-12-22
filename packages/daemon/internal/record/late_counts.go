@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // LateCountKept is the minimum age at which a late count may be dropped. On a later count or keep,
@@ -104,6 +105,9 @@ func (s *Postgres) DropStaleLateCounts(ctx context.Context, tx pgx.Tx, project s
 // locked for the rest of tx. A boot or a later count pass can then finish a count whose earlier
 // count transaction did not commit, without scanning counts that have no new totals.
 func (s *Postgres) PendingLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select pending.count from step_late_counts pending
 		where pending.project = $1 and exists (
 			select 1 from claim_launches launch where launch.claim = pending.agent

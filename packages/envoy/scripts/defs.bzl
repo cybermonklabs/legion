@@ -281,14 +281,19 @@ git -C "$work/history" merge-base --is-ancestor "$floor" "$commit" ||
 git -C "$work/repo" archive --format=tar "$commit" > "$out/source.tar"
 git -C "$work/repo" archive "$commit" | tar -x -C "$work/src"
 # The commit's install, each node_modules directory at its path from the root, which the build
-# extracts in place of `bun install` (build-dispatch-build.sh --node-modules).
-(cd "$work/src" && BUN_INSTALL_CACHE_DIR="$work/bun-cache" bun install --frozen-lockfile --ignore-scripts >&2)
+# extracts in place of `bun install` (build-dispatch-build.sh --node-modules). Without the
+# workspaces no part of a release reads: the agent plugins (pi-envoy, pi-legion, pi-shared,
+# claude-envoy, whose native Oh My Pi build alone is 366 MB) and the docs site. The whole install
+# was 1.5 GB. The root and every workspace the build reads stay, so the root's own dependencies
+# (spdx-expression-parse, prosemirror-model) resolve as before, and so does scripts/, whose
+# third-party-notices the web build's vite config imports (with its zod, since #10528).
+(cd "$work/src" && BUN_INSTALL_CACHE_DIR="$work/bun-cache" bun install --frozen-lockfile --ignore-scripts --filter '!./packages/pi-envoy' --filter '!./packages/pi-legion' --filter '!./packages/pi-shared' --filter '!./packages/claude-envoy' --filter '!./docs/site' >&2)
 (cd "$work/src" && find . -name node_modules -type d -prune -print | LC_ALL=C sort) > "$work/installs"
 tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf "$out/node_modules.tar" -C "$work/src" -T "$work/installs"
 # The commit's Go modules, through this repository's one downloader (bazel/go/module-proxy.sh),
 # which go_module_proxy runs over this tree: in its released mode, the workspace's choices and
-# each module's own, every kept zip pinned by an h1: line of the commit's own sums, read before
-# the download, and a zip they do not pin dropped.
+# those of each module go.work uses, every kept zip pinned by an h1: line of the commit's own
+# sums, read before the download, and a zip they do not pin dropped.
 bash "$downloader" "$go" "$pinned" "$work/src" "$out/goproxy" dispatch_release_source released
 """
 

@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "sqlcheck",
+    # It checks the statements a test's pools send, and testpg, which only tests may depend on,
+    # puts it on them.
+    testonly = True,
+    srcs = [
+        "calls.go",
+        "classify.go",
+        "columns.go",
+        "keys.go",
+        "levels.go",
+        "parse_cgo.go",
+        "parse_nocgo.go",
+        "plpgsql_cgo.go",
+        "plpgsql_nocgo.go",
+        "sqlcheck.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/treelock",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
+    ],
+)
+
+go_test(
+    name = "sqlcheck_test",
+    srcs = ["classify_test.go"],
+    embed = [":sqlcheck"],
+)

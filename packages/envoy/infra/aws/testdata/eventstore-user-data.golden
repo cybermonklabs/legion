@@ -1,0 +1,428 @@
+#cloud-config
+write_files:
+  - path: /etc/event-store/config.d/legion.xml
+    permissions: "0644"
+    content: |
+      <!--
+        Legion's event store: one ClickHouse server, on the image's own config.xml with these overrides.
+        The logs go to the console alone: a log file would fill the container's own disk.
+      -->
+      <clickhouse>
+          <logger>
+              <level>information</level>
+              <console>1</console>
+              <log remove="1"/>
+              <errorlog remove="1"/>
+          </logger>
+          <path>/var/lib/clickhouse/</path>
+          <!-- Clients reach the HTTP and native ports; the MySQL and PostgreSQL ports are closed. -->
+          <listen_host>0.0.0.0</listen_host>
+          <http_port>8123</http_port>
+          <tcp_port>9000</tcp_port>
+          <mysql_port remove="1"/>
+          <postgresql_port remove="1"/>
+          <!--
+            The Replicated database engine refuses to run without an interserver port. The server is the
+            database's one replica, which fetches parts from no other, so it names itself by loopback, an
+            address that never changes.
+          -->
+          <interserver_http_port>9009</interserver_http_port>
+          <interserver_http_host>127.0.0.1</interserver_http_host>
+          <!--
+            ClickHouse Keeper inside the server, a one-node ensemble: Legion's tables are Replicated, its
+            database is a Replicated one, and its access statements run ON CLUSTER events, the cluster
+            of that database, which needs distributed_ddl.
+          -->
+          <keeper_server>
+              <tcp_port>9181</tcp_port>
+              <server_id>1</server_id>
+              <log_storage_path>/var/lib/clickhouse/coordination/log</log_storage_path>
+              <snapshot_storage_path>/var/lib/clickhouse/coordination/snapshots</snapshot_storage_path>
+              <raft_configuration>
+                  <server>
+                      <id>1</id>
+                      <hostname>127.0.0.1</hostname>
+                      <port>9234</port>
+                  </server>
+              </raft_configuration>
+          </keeper_server>
+          <zookeeper>
+              <node>
+                  <host>127.0.0.1</host>
+                  <port>9181</port>
+              </node>
+          </zookeeper>
+          <distributed_ddl>
+              <path>/clickhouse/task_queue/ddl</path>
+          </distributed_ddl>
+          <macros>
+              <shard>01</shard>
+              <replica from_env="CLICKHOUSE_REPLICA"/>
+          </macros>
+          <!--
+            The roles and grants Legion's migrations make go to replicated storage, which Keeper holds,
+            so a replica added later has them; users.xml, with users.d, holds the logins.
+          -->
+          <user_directories replace="replace">
+              <replicated>
+                  <zookeeper_path>/clickhouse/access</zookeeper_path>
+              </replicated>
+              <users_xml>
+                  <path>users.xml</path>
+              </users_xml>
+          </user_directories>
+      </clickhouse>
+  - path: /etc/event-store/users.d/users.xml
+    permissions: "0644"
+    content: |
+      <!--
+        The event store's logins. Each password is held as its SHA-256 alone.
+        default is the image's administrator, with no password: it is reached over loopback alone, by
+        the access-sync sidecar and by an operator inside the server's pod.
+        A role users.d grants takes effect only when the server reads this file, and the roles are made
+        by Dispatch's first migration, after the server starts: so legion_connect holds legion_bus_writer's
+        grants itself, and the access-sync sidecar reloads this file once the roles exist.
+      -->
+      <clickhouse>
+          <users>
+              <default>
+                  <networks replace="replace">
+                      <ip>127.0.0.1</ip>
+                      <ip>::1</ip>
+                  </networks>
+                  <access_management>1</access_management>
+              </default>
+              <legion_schema>
+                  <password_sha256_hex>7ce100971f64e7001e8fe5a51973ecdfe1ced42befe7ee8d5fd6219506b5393c</password_sha256_hex>
+                  <networks>
+                      <ip>::/0</ip>
+                  </networks>
+                  <profile>default</profile>
+                  <quota>default</quota>
+                  <grants>
+                      <query>GRANT SELECT, INSERT, CREATE TABLE, CREATE VIEW, ALTER TABLE, ALTER VIEW, DROP TABLE, DROP VIEW ON events.* WITH GRANT OPTION</query>
+                      <query>GRANT CREATE ROLE, CLUSTER ON *.*</query>
+                      <query>GRANT ALTER ROLE ON legion_reader</query>
+                      <query>GRANT ALTER ROLE ON legion_dispatch_reader</query>
+                  </grants>
+              </legion_schema>
+              <legion_connect>
+                  <password_sha256_hex>7ce100971f64e7001e8fe5a51973ecdfe1ced42befe7ee8d5fd6219506b5393c</password_sha256_hex>
+                  <networks>
+                      <ip>::/0</ip>
+                  </networks>
+                  <profile>default</profile>
+                  <quota>default</quota>
+                  <grants>
+                      <query>GRANT INSERT, SELECT ON events.bus_in</query>
+                  </grants>
+              </legion_connect>
+              <legion_read>
+                  <password_sha256_hex>7ce100971f64e7001e8fe5a51973ecdfe1ced42befe7ee8d5fd6219506b5393c</password_sha256_hex>
+                  <networks>
+                      <ip>::/0</ip>
+                  </networks>
+                  <profile>default</profile>
+                  <quota>default</quota>
+                  <grants>
+                      <query>GRANT legion_reader</query>
+                  </grants>
+              </legion_read>
+              <legion_dispatch>
+                  <password_sha256_hex>7ce100971f64e7001e8fe5a51973ecdfe1ced42befe7ee8d5fd6219506b5393c</password_sha256_hex>
+                  <networks>
+                      <ip>::/0</ip>
+                  </networks>
+                  <profile>default</profile>
+                  <quota>default</quota>
+                  <grants>
+                      <query>GRANT legion_dispatch_reader</query>
+                  </grants>
+              </legion_dispatch>
+          </users>
+      </clickhouse>
+  - path: /etc/event-store/scripts/access-sync.sh
+    permissions: "0755"
+    content: |
+      #!/bin/sh
+      # access-sync: the event store's administrator, user default over loopback, every 30 s.
+      # It makes the database events while the server has none, before Dispatch's first migration,
+      # which needs it. It reloads users.xml once Legion's three roles exist and legion_read or
+      # legion_dispatch does not hold its role yet: users.d grants a role only when the server reads the
+      # file, and Dispatch's first migration makes the roles after the server starts.
+      set -u
+      q() {
+      	clickhouse-client --host 127.0.0.1 --port 9000 --user default --query "$1"
+      }
+      trap 'exit 0' TERM INT
+      while :; do
+      	if [ "$(q "SELECT count() FROM system.databases WHERE name = 'events'" 2>/dev/null)" = 0 ]; then
+      		q "CREATE DATABASE IF NOT EXISTS events ENGINE = Replicated('/clickhouse/databases/events', '{shard}', '{replica}')" &&
+      			echo "access-sync: created the database events"
+      	fi
+      	roles=$(q "SELECT count() FROM system.roles WHERE name IN ('legion_reader', 'legion_dispatch_reader', 'legion_bus_writer')" 2>/dev/null)
+      	held=$(q "SELECT count() FROM system.role_grants WHERE (user_name = 'legion_read' AND granted_role_name = 'legion_reader') OR (user_name = 'legion_dispatch' AND granted_role_name = 'legion_dispatch_reader')" 2>/dev/null)
+      	if [ "$roles" = 3 ] && [ "$held" != 2 ]; then
+      		q "SYSTEM RELOAD USERS" &&
+      			echo "access-sync: reloaded users.xml, since the roles exist and the read logins held $held of their 2 roles"
+      	fi
+      	# In the background, so a TERM ends the script at once rather than after the pause.
+      	sleep 30 &
+      	wait $!
+      done
+  - path: /etc/event-store/reader/redpanda-connect.yaml
+    permissions: "0644"
+    content: |
+      # Legion's event store reader: Redpanda Connect 4.123.0. It reads the bus through the two
+      # JetStream durables the listener and the CI lane declare, bound to them as they are (it creates
+      # and changes no stream and no durable), and inserts each message into events.bus_in, whose view
+      # writes it into events.bus with the store's own clock (REFERENCE.md). It acknowledges a message
+      # only once the insert, with every view under it, has returned, so the bus delivers again what a
+      # failed or unanswered insert did not store.
+      #
+      # It reads these environment variables; each is required, and only the HTTP address has a default:
+      #   LEGION_READER_NATS_URLS             the NATS servers, comma-separated (nats://host:4222,...)
+      #   LEGION_READER_NATS_NKEY_FILE        the path of a file holding its NATS user's nkey seed
+      #   LEGION_READER_CLICKHOUSE_ADDRESS    ClickHouse's native interface, host:port
+      #   LEGION_READER_CLICKHOUSE_USER       a ClickHouse user of the role legion_bus_writer
+      #   LEGION_READER_CLICKHOUSE_PASSWORD   that user's password, URL-safe: it goes into a DSN as it is
+      #   LEGION_READER_HTTP_ADDRESS          where it answers /ping, /ready and /metrics (0.0.0.0:4195)
+      #
+      # A durable that does not exist yet, such as clickhouse-ci before a deployment switches its CI lane
+      # on, fails that input's connect, which Redpanda Connect tries again at a pause that doubles from
+      # 100 ms to at most 1 s, with no end (benthos v4.86.0, the version connect v4.123.0's go.mod pins:
+      # internal/component/input/async_reader.go lines 50-53), logging "Failed to connect to ..." at
+      # each try (line 139); the other input reads on, and the stream is read with no restart once the
+      # durable appears.
+      input:
+        broker:
+          inputs:
+            - label: clickhouse_notifications
+              nats_jetstream:
+                urls: [ "${LEGION_READER_NATS_URLS}" ]
+                max_reconnects: -1
+                stream: ENVOY_NOTIFICATIONS
+                durable: clickhouse-notifications
+                bind: true
+                auth:
+                  nkey_file: "${LEGION_READER_NATS_NKEY_FILE}"
+              processors:
+                - mapping: 'meta legion_stream = "ENVOY_NOTIFICATIONS"'
+            - label: clickhouse_ci
+              nats_jetstream:
+                urls: [ "${LEGION_READER_NATS_URLS}" ]
+                max_reconnects: -1
+                stream: ENVOY_CI_EVENTS
+                durable: clickhouse-ci
+                bind: true
+                auth:
+                  nkey_file: "${LEGION_READER_NATS_NKEY_FILE}"
+              processors:
+                - mapping: 'meta legion_stream = "ENVOY_CI_EVENTS"'
+
+      # One insert at a time, of at most 100 messages or 100 ms of them, into events.bus_in. The table
+      # is a Null table the role legion_bus_writer may insert into and select from, not events.bus:
+      # sql_insert's clickhouse driver selects the columns from its table, LIMIT 0, when it connects
+      # (connect v4.123.0 internal/impl/sql/output_sql_insert.go lines 218-219, util.go lines 164-166),
+      # and a login that may not read the table never connects.
+      #
+      # read_timeout bounds each insert: the insert runs in a transaction with no deadline
+      # (output_sql_insert.go line 248, s.db.Begin()), and clickhouse-go, v2.49.0 by connect's go.mod,
+      # sets the connection's read deadline to read_timeout once it starts to read the server's answer
+      # (conn_process.go line 61, conn.go lines 472-473; the DSN parameter at clickhouse_options.go
+      # lines 297-302, 300 s when unset at lines 445-446). The server answers only once every view under
+      # events.bus_in has run, and a test holds one insert 2.5 s on purpose (telemetrytest's HoldAcks),
+      # so 60 s is a server that stopped answering: the batch fails, and the bus delivers it again.
+      output:
+        sql_insert:
+          driver: clickhouse
+          dsn: "clickhouse://${LEGION_READER_CLICKHOUSE_USER}:${LEGION_READER_CLICKHOUSE_PASSWORD}@${LEGION_READER_CLICKHOUSE_ADDRESS}/events?read_timeout=60s"
+          table: events.bus_in
+          columns: [ stream, subject, body ]
+          args_mapping: 'root = [ @legion_stream, @nats_subject, content().string() ]'
+          max_in_flight: 1
+          batching:
+            count: 100
+            period: 100ms
+
+      logger:
+        level: INFO
+        format: logfmt
+        add_timestamp: true
+
+      http:
+        enabled: true
+        address: "${LEGION_READER_HTTP_ADDRESS:0.0.0.0:4195}"
+
+      shutdown_timeout: 30s
+  - path: /etc/event-store/reader.env
+    permissions: "0644"
+    content: |
+      LEGION_READER_NATS_URLS=nats://example-bus.example-namespace.internal.example:4222
+      LEGION_READER_NATS_NKEY_FILE=/run/secrets/nats-seed
+      LEGION_READER_CLICKHOUSE_ADDRESS=clickhouse:9000
+      LEGION_READER_CLICKHOUSE_USER=legion_connect
+  - path: /etc/event-store/mount-data
+    permissions: "0755"
+    content: |
+      #!/bin/sh
+      # mount-data DEVICE MOUNT SIZE_GIB
+      set -u
+      d=$1
+      m=$2
+      want=$(($3 * 1073741824))
+      if mountpoint -q "$m"; then exit 0; fi
+      tries=0
+      until [ -b "$d" ] && [ "$(blockdev --getsize64 "$d" 2>/dev/null || echo 0)" -ge "$want" ]; do
+        tries=$((tries + 1))
+        if [ "$tries" -gt 120 ]; then
+          echo "mount-data: $d is not attached at $3 GiB after 10 minutes" >&2
+          exit 1
+        fi
+        sleep 5
+      done
+      data_volume() {
+        blkid -p "$d" >/dev/null; s=$?
+        if [ "$s" -eq 2 ]; then
+          size=$(blockdev --getsize64 "$d") || { why="blkid finds no filesystem on it, and blockdev --getsize64 exited $?"; return 1; }
+          cmp -s -n "$size" /dev/zero "$d"; s=$?
+          if [ "$s" -eq 1 ]; then why="blkid finds no filesystem on it, and it does not read as zeros to its end"; return 1; fi
+          if [ "$s" -ne 0 ]; then why="blkid finds no filesystem on it, and cmp exited $s reading it"; return 1; fi
+          mkfs.ext4 -m 0 -E lazy_itable_init=0,lazy_journal_init=0,discard "$d" || { why="mkfs.ext4 exited $?"; return 1; }
+        elif [ "$s" -ne 0 ]; then
+          why="blkid -p exited $s"; return 1
+        fi
+        fsck.ext4 -p "$d"; s=$?
+        if [ "$s" -ge 4 ]; then why="fsck.ext4 -p exited $s"; return 1; fi
+        mkdir -p "$m" || { why="mkdir exited $?"; return 1; }
+        mount -o noatime "$d" "$m" || { why="mount exited $?"; return 1; }
+      }
+      if ! data_volume; then
+        echo "mount-data: data volume $d left unmounted: $why" >&2
+        exit 1
+      fi
+      resize2fs "$d" || echo "mount-data: resize2fs exited $? growing $d to $3 GiB" >&2
+      mkdir -p "$m/clickhouse"
+  - path: /etc/event-store/fetch-reader-secrets
+    permissions: "0755"
+    content: |
+      #!/bin/sh
+      # fetch-reader-secrets SEED_SECRET PASSWORD_SECRET REGION
+      set -u
+      seed_secret=$1
+      password_secret=$2
+      region=$3
+      umask 077
+      mkdir -p /run/event-store || exit 1
+
+      fetch() {
+        attempt=1
+        until value=$(aws secretsmanager get-secret-value --region "$region" --secret-id "$1" --query SecretString --output text); do
+          if [ "$attempt" -ge 6 ]; then
+            echo "fetch-reader-secrets: nothing read from $1 after $attempt attempts" >&2
+            return 1
+          fi
+          attempt=$((attempt + 1))
+          sleep 10
+        done
+        case $value in
+        '' | *'
+      '*)
+          echo "fetch-reader-secrets: $1 is empty or holds more than one line" >&2
+          return 1
+          ;;
+        esac
+      }
+
+      fetch "$seed_secret" || exit 1
+      tmp=$(mktemp /run/event-store/nats-seed.XXXXXX) || exit 1
+      if ! { printf '%s\n' "$value" >"$tmp" && chown 10001:10001 "$tmp" && chmod 0400 "$tmp" && mv -f "$tmp" /run/event-store/nats-seed; }; then
+        rm -f "$tmp"
+        exit 1
+      fi
+      fetch "$password_secret" || exit 1
+      tmp=$(mktemp /run/event-store/reader.env.XXXXXX) || exit 1
+      if ! { printf 'LEGION_READER_CLICKHOUSE_PASSWORD=%s\n' "$value" >"$tmp" && mv -f "$tmp" /run/event-store/reader.env; }; then
+        rm -f "$tmp"
+        exit 1
+      fi
+  - path: /etc/systemd/system/event-store-data.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Mount the event store's data volume
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      TimeoutStartSec=infinity
+      ExecStart=/etc/event-store/mount-data /dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_vol0123456789abcdef0 /var/lib/event-store 100
+      Restart=on-failure
+      RestartSec=30
+
+      [Install]
+      WantedBy=multi-user.target
+  - path: /etc/systemd/system/clickhouse.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=The event store's ClickHouse
+      Requires=docker.service
+      Wants=network-online.target event-store-data.service
+      After=docker.service network-online.target event-store-data.service
+
+      [Service]
+      ExecStartPre=-/usr/bin/docker rm -f clickhouse
+      ExecStartPre=/usr/bin/mountpoint -q /var/lib/event-store
+      ExecStartPre=/bin/sh -c '/usr/bin/docker network inspect event-store >/dev/null 2>&1 || /usr/bin/docker network create event-store'
+      ExecStart=/usr/bin/docker run --rm --name clickhouse --log-driver awslogs --log-opt awslogs-region=example-region-1 --log-opt awslogs-group=/ec2/example-store --log-opt awslogs-stream=clickhouse --network event-store -p 8123:8123 -p 9000:9000 --ulimit nofile=262144:262144 -e CLICKHOUSE_REPLICA=example-store -e CLICKHOUSE_SKIP_USER_SETUP=1 -v /var/lib/event-store/clickhouse:/var/lib/clickhouse -v /etc/event-store/config.d:/etc/clickhouse-server/config.d:ro -v /etc/event-store/users.d:/etc/clickhouse-server/users.d:ro example.registry/clickhouse-server@sha256:1111111111111111111111111111111111111111111111111111111111111111
+      ExecStartPost=/bin/systemctl restart --no-block event-store-access-sync.service
+      ExecStop=/usr/bin/docker stop -t 120 clickhouse
+      TimeoutStopSec=150
+      Restart=always
+      RestartSec=10
+
+      [Install]
+      WantedBy=multi-user.target
+  - path: /etc/systemd/system/event-store-access-sync.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=The event store's access sync, which makes the events database and reloads its users
+      Requires=docker.service
+      Wants=network-online.target clickhouse.service
+      After=docker.service network-online.target clickhouse.service
+
+      [Service]
+      ExecStartPre=-/usr/bin/docker rm -f event-store-access-sync
+      ExecStart=/usr/bin/docker run --rm --name event-store-access-sync --log-driver awslogs --log-opt awslogs-region=example-region-1 --log-opt awslogs-group=/ec2/example-store --log-opt awslogs-stream=event-store-access-sync --network container:clickhouse -v /etc/event-store/scripts:/etc/legion/event-store:ro --entrypoint /bin/sh example.registry/clickhouse-server@sha256:1111111111111111111111111111111111111111111111111111111111111111 /etc/legion/event-store/access-sync.sh
+      ExecStop=/usr/bin/docker stop -t 10 event-store-access-sync
+      Restart=always
+      RestartSec=10
+
+      [Install]
+      WantedBy=multi-user.target
+  - path: /etc/systemd/system/event-store-reader.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=The event store's bus reader
+      Requires=docker.service
+      Wants=network-online.target clickhouse.service
+      After=docker.service network-online.target clickhouse.service
+
+      [Service]
+      ExecStartPre=-/usr/bin/docker rm -f event-store-reader
+      ExecStartPre=/etc/event-store/fetch-reader-secrets arn:aws:secretsmanager:example-region-1:000000000000:secret:example/event-store/nats-seed-AbCdEf arn:example:example-store-connect-password example-region-1
+      ExecStart=/usr/bin/docker run --rm --name event-store-reader --log-driver awslogs --log-opt awslogs-region=example-region-1 --log-opt awslogs-group=/ec2/example-store --log-opt awslogs-stream=event-store-reader --network event-store --user 10001:10001 --env-file /etc/event-store/reader.env --env-file /run/event-store/reader.env -v /run/event-store/nats-seed:/run/secrets/nats-seed:ro -v /etc/event-store/reader:/etc/legion/reader:ro example.registry/connect@sha256:2222222222222222222222222222222222222222222222222222222222222222 run /etc/legion/reader/redpanda-connect.yaml
+      TimeoutStartSec=600
+      ExecStop=/usr/bin/docker stop -t 40 event-store-reader
+      Restart=always
+      RestartSec=10
+
+      [Install]
+      WantedBy=multi-user.target
+runcmd:
+  - for try in 1 2 3 4 5; do dnf install -y docker diffutils e2fsprogs && break; sleep 60; done
+  - systemctl daemon-reload
+  - systemctl enable --now --no-block docker.service event-store-data.service clickhouse.service event-store-access-sync.service event-store-reader.service

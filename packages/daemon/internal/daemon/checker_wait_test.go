@@ -44,9 +44,10 @@ type checkerWaitClock struct {
 
 func (c *checkerWaitClock) Now() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) }
 
-// TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod boots the actual daemon,
-// listener, Dispatch, launchers and Sandbox runtime. Each route must independently wake a pod
-// after a real release. A queued start or a message mark cannot satisfy its receiver assertions.
+// The actual daemon, listener, Dispatch, launchers and Sandbox runtime keep the checking
+// session reachable between looks. A verifying issue keeps its pod; once the workflow has
+// left, each message route must independently wake a checker from a real release.
+// A queued start or a message mark cannot satisfy the receiver assertions.
 func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T) {
 	t.Parallel()
 	names := []string{"running-tree"}
@@ -140,7 +141,12 @@ func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T
 				}
 				checkerWaitUnchanged(t, rig, snapshot, stored)
 			}
-			for _, route := range []string{"role", "direct", "dispatch"} {
+			releasedRoutes := []string{"role", "direct", "dispatch"}
+			if standing == "verifying" {
+				checkerWaitHeld(t, rig, issue, workflow.IdleHoldVerifying.String())
+				releasedRoutes = nil
+			}
+			for _, route := range releasedRoutes {
 				before := rig.agents.role(issue.key, string(issue.role))
 				starts := rig.pods.starts(issue.pod)
 				rig.awaitReleased(issue)
