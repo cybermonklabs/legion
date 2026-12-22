@@ -7364,12 +7364,14 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 		s := ordered(5)
 		s.Tasks[0].State = workflow.TaskAwaitingChildren
 		s.OpenChildren = []workflow.OpenChild{{Key: "LEG-8", Status: "In progress"}}
-		event := workflow.NewBackward(200, workflow.Backward{Task: "a", Role: workflow.Architect,
+		// An architect's named-task route requires acceptance; the unnamed route reaches the child's wait.
+		event := workflow.NewBackward(200, workflow.Backward{Role: workflow.Architect,
 			To: workflow.Implementing, Generation: s.Generation, By: genOwner})
 		d, err := compareWithLean(leancopy.Copy, goWorkflow, s, []workflow.Event{event},
 			func(_ workflow.State, _ workflow.Event, next workflow.State, effects []workflow.Effect) {
 				wantKinds(t, "child wait", effects, workflow.EffectRefuse)
-				if next.Tasks[0].At != 5 || !strings.Contains(effects[0].Refuse.Words, "goes back to testing by itself") {
+				if next.Tasks[0].At != 5 || effects[0].Refuse.Code != "WAITING_ON_CHILDREN" ||
+					!strings.Contains(effects[0].Refuse.Words, "goes back to testing by itself") {
 					t.Fatalf("the child wait did not name the test after the coder: %+v", effects)
 				}
 			})
