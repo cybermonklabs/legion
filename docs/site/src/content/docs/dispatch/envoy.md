@@ -182,14 +182,29 @@ differ, it shows which top-level member differs. It is empty when a member's nam
 body is not a JSON object. Each successful
 CI observation store logs `github recorded` with
 `delivery`, `target_id`, `kind`, `repository`, `object_id`, `head_sha`, `status` and `conclusion`.
+A `check_run` or completed `check_suite` delivery that names no pull request (GitHub lists only
+open pull requests on a check run, so a run that ends or is rerun after its pull request merges
+names none) goes onto every record the listener already holds of that commit, under any spelling
+of the repository; it makes no record. Each record it changes logs one `github recorded` line with
+the same fields, plus `number`, that record's pull request, and `held="true"`; a record that
+already holds the run changes nothing and logs no line, and a record past its bounds keeps none
+of it: its refusal logs `github ci record refused` (or `github ci suite record refused`), the line
+the webhook-refused alarm counts. The delivery goes on to the commit's other records and then to
+any envelope and configured CI copy. While the listener's copy of the CI records cannot be served
+(until it has read them whole after a start, or after it has stopped following them for longer
+than its 2-minute stale bound), the delivery gets a 503 (`github ci record failed`, or
+`github ci suite record failed` for a suite) and publishes neither an envelope nor a CI copy.
+The redelivery sweep asks for it again.
 Body-derived string fields in these two lines are cut to their first 256 bytes before quoting;
 `member_digests` is not cut, since a cut list would leave members out.
 A delivery that finishes successfully logs `github delivery outcome` with `delivery`, `target_id`
 and `effect`: `published`, `ci-recorded` or `ignored`. A CI-branch outcome also has `records`, the
-number of successful stores, including zero when all observations were ignored. A stored CI copy
-makes the outcome `published` only for a `workflow_job` or `workflow_run`; for every other CI kind
-the outcome is what it is without the copy. A failed delivery
-logs no outcome, though it can have recorded or published some observations before the failure.
+number of successful stores, including zero when all observations were ignored. A check delivery
+that names no pull request is `published` if it publishes a regular envelope (such as a finished
+Actions job on the default branch). Otherwise it is `ci-recorded` with the `records` count if it
+changes any held records, or `ignored` if it changes none. A stored CI copy changes the outcome
+to `published` only for `workflow_job` and `workflow_run`. A failed delivery logs no outcome,
+though it may have recorded or published some observations before the failure.
 Fields in these lines are quoted except the numeric `records`.
 
 A failed delivery's line, `github publish failed: <error>` (or `refused`, `in process`, or a CI
@@ -393,9 +408,12 @@ back as bookkeeping alongside `thread_logins` and `references_changed`.
 | `notifications.envoy.exceptions.<topic>` | A delivery to `<topic>` that failed, or a role send the API refused `404` because nobody holds `<topic>`'s role, with the reason. |
 | `notifications.team.<name>` | A team topic you name, such as `notifications.team.deploy-squad.all`. The stream keeps it like every other notification topic, so it reaches each session subscribed to it once, from that session's own consumer, also one that was away or restarted, and a session that subscribes later gets nothing published before it followed. A publish through the listener is answered once the stream stored it. A publish to a `notifications.` topic no stream subject captures is refused by name, since nothing would store it for a session to read; so is a publish to a topic outside `notifications.`. For a subscription to such a `notifications.` topic, the listener answers 200, and nothing reaches the session on it until a stream subject captures it. |
 
-An agent subscribes with Envoy's `envoy_subscribe` tool, which stores the subscription in the
-listener. A subscription to `<subject>.>` also covers `<subject>` itself, so subscribing to a pull
-request's `.>` gets its lifecycle events as well as its comments and checks.
+The `envoy_subscribe` and `envoy_unsubscribe` tools add `notifications.` to a short topic before
+they send it to the listener. For example, `github.acme.widgets.pr.7.>` is sent as
+`notifications.github.acme.widgets.pr.7.>`. The listener registers only `notifications.` topics;
+a topic whose first token is a wildcard is not registered. A subscription to `<subject>.>` also
+covers `<subject>` itself, so subscribing to a pull request's `.>` gets its lifecycle events as
+well as its comments and checks.
 
 The listener's publish route (`POST /v1/messages/publish`) and send route
 (`POST /v1/messages/send`) take the sources `dispatch` and `github` from almost no caller, since a

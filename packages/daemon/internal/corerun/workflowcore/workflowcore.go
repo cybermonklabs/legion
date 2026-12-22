@@ -108,12 +108,16 @@ type Engine interface {
 	// CommentReviews is the project's `review_on_github: comment` (workflow.Config.CommentReviews),
 	// which the loader gives every pull request (workflow.PullRequest.CommentReviews).
 	CommentReviews() bool
+	// RepositoryRenames is the deployment's repository equivalence, under which Events.PullRequest
+	// finds the stored row of an event's pull request (storedPullRequest).
+	RepositoryRenames() ghrepo.Renames
 	// Enqueue queues payload for issue now, as the engine queues its own rows.
 	Enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error
-	// QueueTestingWait queues a row a testing move asks for, as the engine dates it: the read of the
-	// pull request it waits on (record.TestingHeadRead) or the bound of its wait
-	// (record.TestingWaitBound).
+	// QueueTestingWait queues a testing head read or a bound on its wait.
 	QueueTestingWait(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error
+	// ReadForward queues a read of whether only merges of main lead between
+	// these two heads, if the record does not already answer it.
+	ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, from, to string) error
 	// FactOpen says whether ctx carries one of the engine's facts already, a handler's.
 	FactOpen(ctx context.Context) bool
 	// AwaitChildren holds the start of start at the place the core moved task to on the issue's wait

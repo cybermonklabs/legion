@@ -155,6 +155,36 @@ describe("EnvoyClient", () => {
     });
   });
 
+  test("posts both wire subjects for a configured short team wildcard", async () => {
+    const recorded = recordFetch([
+      jsonResponse({
+        session_id: "ses_sender",
+        machine_id: "host-a",
+        dir: "/work",
+        topics: ["notifications.team.bridge", "notifications.team.bridge.>"],
+        delivery: CONSUMER,
+      }),
+    ]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+
+    await client.subscribe({
+      sessionID: "ses_sender",
+      directory: "/work",
+      topics: ["team.bridge.>"],
+      port: 0,
+      title: "Envoy QA",
+      driving: true,
+      delivery: DELIVERY_REQUEST,
+      plugin: PLUGIN,
+    });
+
+    expect(recorded.requests).toHaveLength(1);
+    expect(await recorded.requests[0]?.json()).toHaveProperty("topics", [
+      "notifications.team.bridge",
+      "notifications.team.bridge.>",
+    ]);
+  });
+
   test("a subscription without a client instance id carries no client_instance_id", async () => {
     const recorded = recordFetch([
       jsonResponse({
@@ -424,6 +454,42 @@ describe("EnvoyClient", () => {
     });
     await client.unsubscribe({ sessionID: "ses_sender", topics: [wildcard] });
 
+    expect(await recorded.requests[0]?.json()).toMatchObject({ topics: [base, wildcard] });
+    expect(await recorded.requests[1]?.json()).toEqual({
+      session_id: "ses_sender",
+      topics: [base, wildcard],
+    });
+  });
+
+  test("sends a short GitHub topic in its registered form for subscribe and unsubscribe", async () => {
+    const short = "github.acme.widgets.pr.7.>";
+    const wildcard = "notifications.github.acme.widgets.pr.7.>";
+    const base = "notifications.github.acme.widgets.pr.7";
+    const recorded = recordFetch([
+      jsonResponse({
+        session_id: "ses_sender",
+        machine_id: "host-a",
+        dir: "/work",
+        topics: [base, wildcard],
+        delivery: CONSUMER,
+      }),
+      new Response("ok"),
+    ]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+
+    const interest = await client.subscribe({
+      sessionID: "ses_sender",
+      directory: "/work",
+      topics: [short],
+      port: 0,
+      title: "",
+      driving: true,
+      delivery: DELIVERY_REQUEST,
+      plugin: PLUGIN,
+    });
+    await client.unsubscribe({ sessionID: "ses_sender", topics: [short] });
+
+    expect(interest.topics).toEqual([base, wildcard]);
     expect(await recorded.requests[0]?.json()).toMatchObject({ topics: [base, wildcard] });
     expect(await recorded.requests[1]?.json()).toEqual({
       session_id: "ses_sender",

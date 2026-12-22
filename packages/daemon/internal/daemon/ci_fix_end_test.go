@@ -98,7 +98,7 @@ func TestCIFixReturnsToAdmissionWhenTheCapIsFull(t *testing.T) {
 		got := state.Issues[r.key]
 		line := got.WaitingLine
 		return state.Admission.Cap == 1 && state.Issues[holder.Key].Slot != nil && got.Slot == nil &&
-			line != nil && line.Kind == string(record.LineReturning) && line.Reason != "" && line.Since != nil
+			line != nil && line.Kind == "returning" && line.Reason != "" && line.Since != nil
 	})
 	r.assertNoPendingFix(implementer)
 
@@ -162,7 +162,8 @@ func newCIFixEndRigAtCap(t *testing.T, verification string, cap int) *ciFixEndRi
 	})
 	mux.HandleFunc("/", tasks.serveGitHub)
 	tasks.githubURL = githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
-	dispatch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: broker, github: tasks.githubURL})
+	dispatch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: broker, github: tasks.githubURL,
+		env: []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}})
 	tasks.ownerStepsRig = seededOwnerStepsRig(t, proof, dispatch, 1, config.Project{}, nil)
 	tasks.cfg.AdmissionCap = cap
 	tasks.document("verification.md", verification)

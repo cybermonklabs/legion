@@ -1698,6 +1698,16 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		if _, err := tx.Exec(ctx, reopenCarriedWaitingTesters, issue, int64(to)); err != nil {
 			return fmt.Errorf("%s: reopen the tester reports that wait on check states and delete their pending attestations: %w", describe, err)
 		}
+		// Dispatch keys attestations by generation, so publish the carried verdicts under the new key.
+		carriedEvidence, err := s.Attestations(ctx, tx, issue, to)
+		if err != nil {
+			return fmt.Errorf("%s: %w", describe, err)
+		}
+		for _, a := range carriedEvidence {
+			if err := s.queueAttestationRecord(ctx, tx, a); err != nil {
+				return fmt.Errorf("%s: %w", describe, err)
+			}
+		}
 	}
 	noteRecordWrite(ctx)
 	return nil
@@ -2115,4 +2125,18 @@ func (s *planRolesScan) roles(issue string, generation uint64) []PlanRole {
 			Type: plan.Type(s.types[i]), Model: s.models[i], Prompt: s.prompts[i]}
 	}
 	return roles
+}
+
+// StepTypes is the type stored with each step of p, by task in step order (plan.StepTypes): the type
+// the engine judges the step's attestation at (AttestingStep), which the workflow judges a version
+// at for each step it keeps.
+func (p *StoredPlan) StepTypes() plan.StepTypes {
+	types := make(plan.StepTypes, len(p.Steps))
+	for task, steps := range p.Steps {
+		types[task] = make([]plan.Type, len(steps))
+		for i, step := range steps {
+			types[task][i] = step.Type
+		}
+	}
+	return types
 }

@@ -258,18 +258,23 @@ func TaskBranchIssue(branch string) (string, bool) {
 	return issue, true
 }
 
-// GithubCIObservations reads a check run or suite for each associated pull
-// request. A check run on a task branch without a pull request uses the
-// branch CI record. Neither emits a raw webhook envelope.
+// GithubCIObservations extracts one CI observation per associated pull request. A delivery
+// names a pull request through its pull_requests list or through the check suite's
+// refs/pull/<n>/head branch (githubCIHeadBranchPullRequest). A check run on a task branch
+// that names no pull request uses BranchCIRecord. The observations are folded into durable
+// per-head state, not raw webhook envelopes.
+//
+// GithubCIUnattributed maps a delivery that names no pull request for the records the
+// listener already holds of its commit. The rules both mappings apply, in githubCIObservationOf:
 //
 // A check_suite delivery whose action is requested or rerequested maps to none. GitHub sends it
 // to the App that owns the suite alone, to ask that App to run its checks: it is an instruction,
 // never a CI result, and the suite it carries is queued with no run. An App that never adds a run
 // leaves that suite queued for ever, and the CI store, which settles no head while a suite of its
-// record holds it (cistore's SettlementReady), would hold the head for ever. This mapping is the
-// one place a webhook's CI observations are built (the webhook route's only source of them), so
-// the CI store takes a check suite only once it completes, as Dispatch's CI reconcile records
-// only completed suites.
+// record holds it (cistore's SettlementReady), would hold the head for ever. These two mappings
+// are the one place a webhook's CI observations are built (the webhook route's only source of
+// them), so the CI store takes a check suite only once it completes, as Dispatch's CI reconcile
+// records only completed suites.
 //
 // A check suite the verdict App created (VerdictAppsOwnSuite) maps to nothing, in every action,
 // and the listener logs a line for each one left out, a requested suite's too.
@@ -282,9 +287,6 @@ func TaskBranchIssue(branch string) (string, bool) {
 func GithubCIObservations(event string, body map[string]any, verdictAppID string) []CIObservation {
 	numbers := githubCIPullRequests(event, body)
 	if len(numbers) == 0 {
-		// A check suite GitHub runs on a pull request's head carries that head's ref even when it
-		// lists no pull request, so the head branch attributes what pull_requests leaves
-		// unattributed (githubCIHeadBranchPullRequest).
 		number := githubCIHeadBranchPullRequest(event, body)
 		if number == "" {
 			branch := strings.TrimPrefix(nestedString(body, "check_run", "check_suite", "head_branch"), "refs/heads/")
@@ -295,28 +297,9 @@ func GithubCIObservations(event string, body map[string]any, verdictAppID string
 		}
 		numbers = []string{number}
 	}
-	owner, repo := githubRepo(body)
-	// The CI event name is also the key of its object in the body.
-	object := mapValue(body[event])
-	obs, ok := GithubCIObservation(event, object, owner, repo, numbers[0])
+	obs, ok := githubCIObservationOf(event, body, verdictAppID, numbers)
 	if !ok {
 		return nil
-	}
-	if VerdictAppsOwnSuite(obs, verdictAppID) {
-		log.Printf("ci: left out the verdict App's own check suite suite=%s app_id=%s action=%s repo=%s/%s sha=%s pr=%s",
-			obs.SuiteID, obs.AppID, stringValue(body["action"]), owner, repo, obs.SHA, strings.Join(numbers, ","))
-		return nil
-	}
-	if event == "check_suite" {
-		switch stringValue(body["action"]) {
-		case "requested", "rerequested":
-			return nil
-		}
-		if !GithubSuiteCanHold(obs.AppID) {
-			log.Printf("ci: left out a check suite whose App cannot hold a head suite=%s app_id=%s action=%s repo=%s/%s sha=%s pr=%s",
-				obs.SuiteID, obs.AppID, stringValue(body["action"]), owner, repo, obs.SHA, strings.Join(numbers, ","))
-			return nil
-		}
 	}
 	out := make([]CIObservation, 0, len(numbers))
 	for _, number := range numbers {
@@ -324,6 +307,49 @@ func GithubCIObservations(event string, body map[string]any, verdictAppID string
 		out = append(out, obs)
 	}
 	return out
+}
+
+// GithubCIUnattributed maps a check_run or check_suite delivery that names no pull request
+// (neither its pull_requests list nor a refs/pull/<n>/head head branch) to the observation
+// GithubCIObservations would map it to for a pull request, under the same verdict and suite
+// rules, with Number "": the listener records it onto the records it already holds of that commit
+// (cistore.Store.RecordHeld). ok is false where the delivery names a pull request, which
+// GithubCIObservations takes, and where it carries nothing recordable.
+func GithubCIUnattributed(event string, body map[string]any, verdictAppID string) (CIObservation, bool) {
+	if !githubCIEvent(event) {
+		return CIObservation{}, false
+	}
+	if len(githubCIPullRequests(event, body)) > 0 || githubCIHeadBranchPullRequest(event, body) != "" {
+		return CIObservation{}, false
+	}
+	return githubCIObservationOf(event, body, verdictAppID, nil)
+}
+
+func githubCIObservationOf(event string, body map[string]any, verdictAppID string, numbers []string) (CIObservation, bool) {
+	owner, repo := githubRepo(body)
+	// The CI event name is also the key of its object in the body.
+	object := mapValue(body[event])
+	obs, ok := GithubCIObservation(event, object, owner, repo, "")
+	if !ok {
+		return CIObservation{}, false
+	}
+	if VerdictAppsOwnSuite(obs, verdictAppID) {
+		log.Printf("ci: left out the verdict App's own check suite suite=%s app_id=%s action=%s repo=%s/%s sha=%s pr=%s",
+			obs.SuiteID, obs.AppID, stringValue(body["action"]), owner, repo, obs.SHA, strings.Join(numbers, ","))
+		return CIObservation{}, false
+	}
+	if event == "check_suite" {
+		switch stringValue(body["action"]) {
+		case "requested", "rerequested":
+			return CIObservation{}, false
+		}
+		if !GithubSuiteCanHold(obs.AppID) {
+			log.Printf("ci: left out a check suite whose App cannot hold a head suite=%s app_id=%s action=%s repo=%s/%s sha=%s pr=%s",
+				obs.SuiteID, obs.AppID, stringValue(body["action"]), owner, repo, obs.SHA, strings.Join(numbers, ","))
+			return CIObservation{}, false
+		}
+	}
+	return obs, true
 }
 
 // VerdictAppsOwnSuite reports whether an observation is a check suite the verdict App created,

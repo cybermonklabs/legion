@@ -17,27 +17,20 @@ import (
 func TestVFixWaitsForItsAgentOnAnotherTask(t *testing.T) {
 	for _, row := range []struct {
 		name      string
-		role      claim.Role
+		key       string
 		changes   bool
 		twoChecks bool
 	}{
-		{"9_review_requests_changes_during_wait", claim.RoleImplementer, true, false},
-		{"16_two_checked_failures_during_wait", claim.RoleImplementer, false, true},
-		{"17_keyed_agent_on_another_role", claim.RolePlanner, false, false},
+		{"9_review_requests_changes_during_wait", "r", true, false},
+		{"16_two_checked_failures_during_wait", "r", false, true},
+		{"17_keyed_agent_on_another_task", "k", false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			a := ciFixSteps()
-			a.steps[0] = "implementer:r"
-			// A declared key selects the same claim across roles unless its
-			// stored name is reserved for another role (e.g. "implementer").
-			a.agents[0] = "shared-r"
+			a.steps[0], a.agents[0] = "implementer:"+row.key, claim.Agent("shared-"+row.key)
 			b := planTask{
-				id: "b", steps: []string{string(row.role) + ":r", "tester:b"},
+				id: "b", steps: []string{"implementer:" + row.key, "tester:b"},
 				agents: []claim.Agent{a.agents[0], "tester-2"}, state: record.TaskWaiting,
-			}
-			if row.role == claim.RolePlanner {
-				b.steps = []string{"planner:r", "implementer:b", "tester:b-test"}
-				b.agents = []claim.Agent{a.agents[0], "implementer-2", "tester-2"}
 			}
 			z := planTask{id: "z", steps: []string{"tester:z"}, agents: []claim.Agent{"tester-3"}, needs: []string{"a", "b"}, state: record.TaskWaiting}
 			r := newCIFixFixture(t, a, b, z)
@@ -51,7 +44,7 @@ func TestVFixWaitsForItsAgentOnAnotherTask(t *testing.T) {
 					Needs: joined.Needs, Attempt: joined.JoinAttempt, Head: r.pulls["b"].HeadSHA,
 				}))
 			}
-			other := deliverStart(t, r.pool, r.issue.Key, "b", row.role)
+			other := deliverStart(t, r.pool, r.issue.Key, "b", claim.RoleImplementer)
 			if r.token(other) != r.token(r.implementation) || other.FreshSession {
 				t.Fatalf("task b did not occupy the original implementer's session: %+v versus %+v", other, r.implementation)
 			}
@@ -70,14 +63,11 @@ func TestVFixWaitsForItsAgentOnAnotherTask(t *testing.T) {
 				r.endReview("changes_requested")
 				r.noStarts("the review requested changes while the fix was waiting")
 			}
-			if run := taskRoleRun(t, r.pool, r.engine, r.issue.Key, "b", row.role); run.Entry.Entry != other.Entry || run.Claim != r.token(other) {
+			if run := taskRoleRun(t, r.pool, r.engine, r.issue.Key, "b", claim.RoleImplementer); run.Entry.Entry != other.Entry || run.Claim != r.token(other) {
 				t.Fatalf("task b lost its active attempt while the fix waited: %+v", run)
 			}
 
 			head := r.pulls["b"].HeadSHA
-			if row.role == claim.RolePlanner {
-				head = ""
-			}
 			r.taken(other, head, "pass", "other-task-finished-its-step", nil)
 			fix := r.takeFix()
 			if row.twoChecks && !strings.Contains(fix.Task, ciFixCheckOther) {

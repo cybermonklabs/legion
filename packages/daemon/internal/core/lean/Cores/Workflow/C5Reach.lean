@@ -315,8 +315,9 @@ theorem passRecorded_at (st : Stepping) (j : Nat) :
     (SettleFrame.passRecorded st j).1.«at» = (st.s.tasks.getD j default).«at» := by
   unfold SettleFrame.passRecorded
   dsimp only
-  repeat' split
-  all_goals rfl
+  split
+  · split <;> rfl
+  · rfl
 
 /-- `passAttested` keeps the place of the task it passes. -/
 theorem passAttested_at (st : Stepping) (j : Nat) (hj : j < st.s.tasks.length) :

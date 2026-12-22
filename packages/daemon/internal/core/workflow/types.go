@@ -249,11 +249,14 @@ type Task struct {
 	// (takeMerge) and the one whose close's holds that move tells (EffectTellCloseHolds).
 	PullRepo   string
 	PullNumber int64
-	// PullReadAt is when GitHub last answered a read of the task's own pull request at the head the
-	// record holds (record.PullRequest.StateReadAt): every move of that head clears it.
+	// PullReadAt is when GitHub last answered a read at the pull request's
+	// recorded head. A move of that head clears it.
 	PullReadAt core.Time
 	BranchHead string
 	CIFix      *CIFix
+	// Forward holds GitHub's answer to the read of whether only merges of
+	// main lead between the two heads, or an empty From if it gave no answer.
+	Forward Forward
 }
 
 type LineStep struct {
@@ -551,12 +554,12 @@ func NewAwaitAgent(at core.Time, start Owe) Event {
 
 const EventPullRequest EventKind = "pull_request"
 
-// PullRequestEvent is an opened, a reopen or a synchronize of a pull request, applied after its
-// handler's write of the record.
+// PullRequestEvent is an opened, a reopen, a synchronize, a merge or a close of a pull request,
+// applied after its handler's write of the record. Whether the pull request is the task's own is
+// the core's judgement, from State.PullRequest (State.OwnsPullRequest).
 type PullRequestEvent struct {
 	Task        string
 	PullRequest PullRequest
-	Own         bool
 	Tells       bool
 }
 
@@ -635,6 +638,7 @@ type Effect struct {
 
 	Message Message
 	Wait    TestingWait
+	Forward ReadForward
 }
 
 // The results a move ends a run with, and the end of a run no move named.
