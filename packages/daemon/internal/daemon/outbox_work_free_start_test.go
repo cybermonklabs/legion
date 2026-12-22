@@ -101,18 +101,24 @@ func TestAWorkFreeStartKeepsTheTaskOfTheRunItsFenceJudged(t *testing.T) {
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = claims
 	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
-	stored, moved := "", false
+	// The boundary runs once, at the first spawn spec: it reads the stored start, then ends a's run and
+	// opens b's. moved is set only once that write committed, and boundaryErr keeps any failure, since
+	// the outbox's lane does not return a row's error (RunOnce).
+	var stored string
+	var called, moved bool
+	var boundaryErr error
 	sup.deps.Specs = finalTaskFenceSpecs{base: sup.deps.Specs, after: func(ctx context.Context, _ supervise.Claim) error {
-		if moved {
+		if called {
 			return nil
 		}
-		moved = true
+		called = true
 		got, found, err := claims.ReadClaim(ctx, token)
 		if err != nil || !found {
-			return fmt.Errorf("read the stored start at its spawn spec: found=%t, error=%v", found, err)
+			boundaryErr = fmt.Errorf("read the stored start at its spawn spec: found=%t, error=%v", found, err)
+			return boundaryErr
 		}
 		stored = got.Start.PlanTask
-		return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		boundaryErr = store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 			if _, ended, err := records.EndRun(ctx, tx, runA.Ref, ""); err != nil || !ended {
 				return fmt.Errorf("end task a's run: ended=%t, error=%v", ended, err)
 			}
@@ -122,6 +128,8 @@ func TestAWorkFreeStartKeepsTheTaskOfTheRunItsFenceJudged(t *testing.T) {
 			_, err := openRun(ctx, tx, "b", now.Add(-time.Second))
 			return err
 		})
+		moved = boundaryErr == nil
+		return boundaryErr
 	}}
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key,
 		Role: role, State: supervise.StateQueued}, "")
@@ -135,8 +143,12 @@ func TestAWorkFreeStartKeepsTheTaskOfTheRunItsFenceJudged(t *testing.T) {
 		t.Fatalf("run the work-free start: %v", err)
 	}
 	machine.Wait()
-	if !moved {
-		t.Fatalf("the start's spawn spec was never built, so task a's run never ended there: the case's own premise")
+	if !moved || boundaryErr != nil {
+		t.Fatalf("the boundary at the spawn spec ran: %t, moved a's run to b's: %t, error %v; want it run once and moved: the case's own premise",
+			called, moved, boundaryErr)
+	}
+	if left := outboxRowsOfKind(t, pool, key, record.OutboxKindSupervise); left != 0 {
+		t.Fatalf("the work-free start left %d supervise rows, want its row finished, not retried", left)
 	}
 	if stored != "a" {
 		t.Errorf("the work-free start's launch stores plan task %q at its spawn spec, want %q, the task of the run its fence judged", stored, "a")
