@@ -318,7 +318,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/lens-kinds", class: noVersion, handler: "(*server).listLensKindsV2"},
 	// The v1 read's readLenses (answerLenses), with the whole-chain walk over lens graph_nodes; a result node reads check_results alone (refs.loadResultNodes).
 	{route: "GET /api/v2/lenses", class: versionMetadata, handler: "(*server).listLensesV2"},
-	{route: "GET /api/v2/limit-set", class: noVersion, handler: "(*server).getLimits"},
+	{route: "GET /api/v2/limit-set", class: noVersion, handler: "(*server).getLimitSet"},
 	{route: "GET /api/v2/machine-logins", class: noVersion, handler: "(*server).listMachineLoginsV2"},
 	{route: "GET /api/v2/me", class: noVersion, handler: "(*server).getMeV2"},
 	{route: "GET /api/v2/me/agent-tokens", class: noVersion, handler: "(*server).listAgentTokensV2"},
