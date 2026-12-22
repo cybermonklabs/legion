@@ -57,7 +57,8 @@ type CoreEvents interface {
 	// task moved where the core's sign-off pass moves it, in the fact's transaction.
 	SignOff(ctx context.Context, tx pgx.Tx, issue, key, task string) (*intake.Refusal, error)
 	// JudgeSignOff is the core's judgement of that sign-off on the record as tx holds it, read and
-	// never written: its refusal, or else the task it accepts.
+	// never written: its refusal, with the task a SIGNOFF_JOIN_WAITING refusal names, or else the
+	// task it accepts.
 	JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string) (*intake.Refusal, string, error)
 	// HandBack starts again, in the fact's transaction, each start of issue's steps the engine
 	// refused (refuseLostStart) that the core still owes, through StartStep with the refused start's
