@@ -488,6 +488,7 @@ var DispatchEventTypes = []string{
 	"comment.resolved",
 	"decision.kept",
 	"deploy.recorded",
+	"deploy.written",
 	"document.retired",
 	"github_repository.invalidated",
 	"handoff.recorded",
