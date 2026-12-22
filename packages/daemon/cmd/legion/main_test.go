@@ -3124,6 +3124,15 @@ func TestPlainStateCountsTheIssuesInEachDeclaredExperimentsArms(t *testing.T) {
 				"memory: 4 issues — 3 memory (random), 1 none (random)\n",
 		},
 		{
+			name:     "an issue that selected an owner plan is not counted under its default-plan draw",
+			declared: planLength + "," + memory,
+			issues: `{` + issue("LEGION-208", "implementing", drawn("memory", "memory"),
+				`{"experiment":"plan-length","variant":"short","mode":"random","drawnAt":"2026-10-25T10:00:00Z","plan":"default","ownerPlanSelected":true}`) +
+				`,` + child + `}`,
+			want: "plan-length: 1 issue — 1 long (random)\n" +
+				"memory: 2 issues — 2 memory (random)\n",
+		},
+		{
 			// Two experiments declared and an answer held for one: two lines, not one.
 			name:     "an experiment no issue holds",
 			declared: planLength + "," + memory,
