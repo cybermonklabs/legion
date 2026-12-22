@@ -190,6 +190,15 @@ func searchBM25OwnerFilter(projects searchProjectScope, viewer string) string {
 // searchBM25KindFilter keeps the rows of the kinds a search asks for, and nothing where it asks
 // for every kind. kinds is the set the search leaves out (parseSearchKinds).
 func searchBM25KindFilter(kinds searchKinds) string {
+	if test := searchBM25KindTest(kinds); test != "" {
+		return "\n     and " + test
+	}
+	return ""
+}
+
+// searchBM25KindTest is the test of a row's kind searchBM25KindFilter makes: none where the search
+// asks for every kind, false where it asks for none.
+func searchBM25KindTest(kinds searchKinds) string {
 	if kinds == 0 {
 		return ""
 	}
@@ -200,9 +209,9 @@ func searchBM25KindFilter(kinds searchKinds) string {
 		}
 	}
 	if len(asked) == 0 {
-		return "\n     and false"
+		return "false"
 	}
-	return "\n     and s.kind in (" + strings.Join(asked, ", ") + ")"
+	return "s.kind in (" + strings.Join(asked, ", ") + ")"
 }
 
 // searchBM25NameQuery is the optional name query after the viewer.
@@ -1315,8 +1324,18 @@ func searchBM25Matches(p searchBM25Params) string {
 // searchBM25Filters. The GIN index answers the words, in every project, so a row of another project
 // that holds a word still reaches the count, and costs it one comparison rather than the owner
 // probes and the visibility test.
+//
+// The kinds are tested `(...) is true`, as the label is, so Postgres proves from them no partial
+// index's predicate: the post index (store.SearchItemsPostSearchIndex) holds the comments, asks and
+// messages alone, which no search of the present reads (Store.MissingSearchIndexes leaves it out),
+// and a count of only those kinds read it, beside the table's key for the kinds, rather than
+// search_items_search.
 func searchBM25Counted(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
-	return searchBM25Label(projects) + ` and ` + searchBM25Matches(p) + searchBM25Filters(projects, kinds, p)
+	counted := searchBM25Label(projects) + ` and ` + searchBM25Matches(p) + searchBM25Filters(projects, 0, p)
+	if test := searchBM25KindTest(kinds); test != "" {
+		counted += "\n     and (" + test + ") is true"
+	}
+	return counted
 }
 
 // searchBM25CountSQL is the capped count of a search of the present, a statement of its own: the
