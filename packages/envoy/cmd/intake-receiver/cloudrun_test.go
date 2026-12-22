@@ -113,6 +113,7 @@ func TestBuiltReceiverCancelsFirstNATSConnectionOnSignal(t *testing.T) {
 	require.Less(t, time.Since(at), 4*time.Second)
 }
 
+//nolint:paralleltest // it asserts the second signal's one-second process exit bound.
 func TestBuiltReceiverSecondSignalEndsDrain(t *testing.T) {
 	server, url := testnats.Start(t)
 	intaketest.MakeStores(t, testnats.Connect(t, url))

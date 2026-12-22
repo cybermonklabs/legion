@@ -87,7 +87,7 @@ func runRemovingTheStandins(m *testing.M) int {
 			}
 		}
 	}()
-	return m.Run()
+	return testwait.Run(m)
 }
 
 // requireTmux is the tmux of this host, which a real-tmux test runs and a runtime of one is told
