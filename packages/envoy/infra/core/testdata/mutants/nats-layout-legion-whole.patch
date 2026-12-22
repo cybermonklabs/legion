@@ -3,9 +3,9 @@
 # must fail: TestEveryClosedListFamilyAndLegionLaneStillLands/undeclared-legion-lane
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -396,6 +396,7 @@
- 				listenerwire.LegionHandoffSubject("*", ">"),
+@@ -518,6 +518,7 @@
  				contracts.LegionNoticeTopicPrefix+"*"+contracts.ControllerNoticeSuffix,
+ 				bus.LegionReportSubject("*"),
  			)
 +			families = append(families, subject)
  		default:

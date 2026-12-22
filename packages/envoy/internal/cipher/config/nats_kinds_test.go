@@ -14,9 +14,9 @@ var natsgrantKinds = []string{
 	natsgrant.KindDispatch, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
 	natsgrant.KindMeasure, natsgrant.KindJSRead, natsgrant.KindProofFrontier, natsgrant.KindStepDown,
 	natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers, natsgrant.KindTopology, natsgrant.KindEdgeListener,
-	natsgrant.KindOperator, natsgrant.KindProbe, natsgrant.KindConsumerAge, natsgrant.KindCaptureRead,
-	natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindCatchupStore, natsgrant.KindCatchupAnswer,
-	natsgrant.KindCatchupCensus, natsgrant.KindIntakeReceiver,
+	natsgrant.KindOperator, natsgrant.KindProbe, natsgrant.KindConsumerAge, natsgrant.KindConsumerDrill,
+	natsgrant.KindCaptureRead, natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindCatchupStore,
+	natsgrant.KindCatchupAnswer, natsgrant.KindCatchupCensus, natsgrant.KindIntakeReceiver,
 }
 
 // kindsOutsideNatsgrant are the members of kinds whose string is no kind name natsgrant owns.
@@ -34,7 +34,7 @@ func TestEveryConfigKindIsANatsgrantKind(t *testing.T) {
 	kinds := []NATSServiceKind{
 		NATSDispatch, NATSListener, NATSWebhookListener, NATSDaemon, NATSMeasure, NATSJSRead, NATSProofFrontier,
 		NATSStepDown, NATSOSSVFind, NATSOSSVFindConsumers, NATSOperator, NATSProbe, NATSEdgeListener, NATSTopology,
-		NATSConsumerAge, NATSCaptureRead, NATSIntakeReceiver,
+		NATSConsumerAge, NATSConsumerDrill, NATSCaptureRead, NATSIntakeReceiver,
 	}
 	require.Empty(t, kindsOutsideNatsgrant(kinds))
 	require.Equal(t, []NATSServiceKind{"lsitener"}, kindsOutsideNatsgrant(append(kinds, "lsitener")))

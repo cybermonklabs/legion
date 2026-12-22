@@ -91,6 +91,12 @@
   },
   {
     "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.legion.p1.reports",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
     "operation": "core-publish",
     "subject": "notifications.role.p1.r1",
     "crosses": false
@@ -853,6 +859,31 @@
   },
   {
     "kind": "consumer-age",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+
+  {
+    "kind": "consumer-drill",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-drill",
+    "crosses": true
+  },
+  {
+    "kind": "consumer-drill",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-drill",
+    "crosses": true
+  },
+  {
+    "kind": "consumer-drill",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+    "crosses": true
+  },
+  {
+    "kind": "consumer-drill",
     "operation": "request",
     "subject": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
     "crosses": true

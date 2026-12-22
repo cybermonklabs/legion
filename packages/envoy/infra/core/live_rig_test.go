@@ -256,6 +256,7 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindOperator, "operator/-/*", natscred.ServiceUser, natsgrant.OperatorInbox},
 	{natsgrant.KindProbe, "probe/-/*", natscred.ServiceUser, ""},
 	{natsgrant.KindConsumerAge, "consumer-age/-/*", natscred.ServiceUser, natsgrant.ConsumerAgeInbox},
+	{natsgrant.KindConsumerDrill, "consumer-drill/-/*", natscred.ServiceUser, natsgrant.ConsumerDrillInbox},
 	{natsgrant.KindCaptureRead, "capture-read/-/*", natscred.CaptureReadUser, natsgrant.CaptureReadInbox},
 }
 

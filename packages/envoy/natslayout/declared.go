@@ -516,6 +516,7 @@ func clientsFamilies() []string {
 				contracts.LegionStateSubject("*"),
 				listenerwire.LegionHandoffSubject("*", ">"),
 				contracts.LegionNoticeTopicPrefix+"*"+contracts.ControllerNoticeSuffix,
+				bus.LegionReportSubject("*"),
 			)
 		default:
 			families = append(families, subject)
@@ -617,6 +618,7 @@ func placements(step Step, storeAccounts []string) []Placement {
 		natsgrant.KindDispatch, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
 		natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers,
 		natsgrant.KindTopology, natsgrant.KindEdgeListener, natsgrant.KindProbe, natsgrant.KindConsumerAge,
+		natsgrant.KindConsumerDrill,
 	} {
 		p = append(p, place(kind, natscred.ServiceUser, ClientsAccount))
 	}

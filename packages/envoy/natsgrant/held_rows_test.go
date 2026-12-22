@@ -112,6 +112,7 @@ func TestTheBarrierDenyRefusesNoLaneAClientPublishesToday(t *testing.T) {
 		"notifications.legion.PRIV.state",
 		"notifications.legion.PRIV.agents.a1",
 		"notifications.legion.PRIV.controller",
+		"notifications.legion.PRIV.reports",
 		"notifications.agent.ses_a",
 		"notifications.agent.PRIV.ses_a",
 		"notifications.role.architect",
