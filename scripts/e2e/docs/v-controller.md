@@ -22,7 +22,7 @@ It starts 80 minutes behind the wall clock, so the rows the engine stamps on it 
 The runtime answers whether it holds the issue's Sandbox, so the daemon runs its pod pass, every 200 ms.
 The test counts each pass by its first statement, and fails `UNKNOWN pod pass` when it counts none.
 
-The first test walks eight points in order.
+The first test walks six points in order.
 Each proof point prints `== <point>`, the issue's Dispatch status and the daemon's record of each claim of the issue (`GET /legion/v1/operator/claims`, what `legion claims list` reads), and `ok <point> (<s>s)`.
 The operator route serves the three session lifecycle words — starting, running and failed to start — and `queued` when no session runs.
 The first failure ends the test, and its sentence starts with the point's name.
@@ -35,8 +35,8 @@ The first failure ends the test, and its sentence starts with the point's name.
 | `quiet past the old sleep` | the clock moves past the old idle release's 10 minutes of quiet; after two pod passes and two sweeps, every claim keeps its process and runs |
 | `quiet past the old backstop` | the clock moves past the old backstop's 60 minutes more; every claim keeps its process, and a task sent again goes only to its own open step |
 | `ready task in another agent's turn` | `b`'s implementer completes inside a turn of its own; the first task of `b`'s reviewer reaches it within 10 s of its ready, while that turn is still open |
-| `backlog` | a person moves the issue to `backlog` in Dispatch; no claim has a process, each keeps its session, and its admission slot is free |
-| `todo` | a person moves the issue to `todo`; it returns to `in_progress` at the same generation with a slot, and the agents of the open steps resume their sessions |
+
+A person's move of the issue to `backlog` and back to `todo`, and the return of the open steps' agents to their sessions at the same generation, is Agents B's (#11585), and B's tests walk those two points.
 
 The registry test starts two open steps before each restart.
 Step 2 of task `a` alone uses `prober`.

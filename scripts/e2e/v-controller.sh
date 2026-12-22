@@ -20,7 +20,7 @@ test_name=TestTheDaemonKeepsOneSessionOnEachOpenStep
 registry_test=TestTheDaemonKeepsOpenStepsWhenADeploymentDropsARoleOrModel
 control_test=$test_name control_log=v-controller-daemon.log
 points=("two tasks at one time" "kill" "start again" "quiet past the old sleep" "quiet past the old backstop"
-  "ready task in another agent's turn" "backlog" "todo")
+  "ready task in another agent's turn")
 registry_points=("boot with missing role" "step due with missing role" "repair missing role"
   "boot with missing model" "step due with missing model" "repair missing model")
 ref='' control='' out=''
