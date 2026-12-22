@@ -28,12 +28,15 @@ func TestOnlyAPersonsOrTheControllersTodoMarksAReenteredChildReadmitted(t *testi
 	} {
 		t.Run(tc.who, func(t *testing.T) {
 			t.Parallel()
-			rig := newWaitRig(t, "")
-			rig.seedRoot(phase.Implementing, "in_progress")
-			parent := waitRoot
-			seedIssue(t, rig.pool, record.Issue{Key: waitChild, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
-				Title: waitChild, Parent: &parent, Phase: phase.Held, Hold: &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped},
-				Generation: waitGeneration, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 1})
+			// The child stands held with its one task stopped, as heldChild seeds it, at in_progress,
+			// so the todo moves its status.
+			rig := heldChild(t, stoppedBeforeItsFirstStep)
+			held := rig.issue(waitChild)
+			held.Status, held.DispatchStatus = "in_progress", "in_progress"
+			seedIssue(t, rig.pool, held)
+			if got := rig.issue(waitChild); got.Phase != phase.Held || got.Generation != waitGeneration {
+				t.Fatalf("premise: %s stands at generation %d in %s, want generation %d held", waitChild, got.Generation, got.Phase, waitGeneration)
+			}
 			todo := todoBy(tc.who, 2)
 			mustSpend(t, "the "+tc.who+"'s todo", rig.fact(todo))
 
