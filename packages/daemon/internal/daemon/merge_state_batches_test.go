@@ -268,7 +268,7 @@ func seedOnBase(t *testing.T, pool *store.Pool, key string, number int, base str
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets",
 			Number: number, Branch: "legion/" + key, Base: base, HeadSHA: fmt.Sprintf("head-%d", number), Failing: []string{},
-			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}); err != nil {
+			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		rows := []record.PhaseRow{{Issue: key, Role: claim.RoleImplementer, Claim: claim.Token("implement-" + key)}}

@@ -901,6 +901,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 					append([]intake.Handler{workflowcore.Completion(workflow.runner, eventID)}, workflow.handlers...)...)
 			})
 		}
+		if o.applyOn != nil {
+			o.applyOn(func(ctx context.Context, pool store.TxPool, source, eventID string, fact intake.Fact) (intake.Result, error) {
+				return intake.ApplyFact(ctx, pool, source, eventID, fact,
+					append([]intake.Handler{workflowcore.Completion(workflow.runner, eventID)}, workflow.handlers...)...)
+			})
+		}
 	}
 
 	// The daemon is ready: startedAt is that moment, which the state serves as `daemon.startedAt`

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The end of a step's run follows from the record, at one point every fact passes, so that no way
@@ -239,6 +240,13 @@ func (e *Engine) settleBeside(ctx context.Context, tx pgx.Tx, runs *factRuns, ow
 	isOwn := func(key string) bool { return settled[key] || slices.Contains(own, key) }
 	unrested := runs.unrested
 	runs.unrested = nil
+	// An ended rest may reach another tree without writing its issue. Do not load that
+	// tree or decide its held retros on a take that missed it.
+	if len(unrested) != 0 {
+		if err := treelock.ProjectReadOfIssues(ctx, tx, unrested...); err != nil {
+			return err
+		}
+	}
 	trees, err := e.treesOf(ctx, tx, slices.Concat(own, unrested))
 	if err != nil {
 		return err

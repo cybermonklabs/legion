@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // PutPullRequest writes pr whole, what it remembers of its settled heads with it, as the row of
@@ -20,7 +21,7 @@ import (
 // (nameRunsPullRequest, Run.PullRequest), so a run names the own pull request of its branch from
 // the first write of it, and a write of a linked pull request, of one onto another base or of one
 // of another repository never takes that place.
-func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest) error {
+func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest, kind PullRequestWrite) error {
 	if pr.readBy != "" {
 		return fmt.Errorf("put pull request %s#%d of %s: the record was read by %s, which loads none of what the pull request remembers of its settled heads; "+
 			"only PullRequestOfTask, PullRequestOfRun, PullRequestOfLatestRun, MergePullRequest, TaskPullRequests, PullRequestOnBranch, PullRequestByNumber and OpenPullRequestsOnBranch load the fence memory a write keeps",
@@ -101,7 +102,8 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	// column of such a write was read before the merge. A write that says merged, onto a row that
 	// merged, keeps where it merged (merged_into_issue_base).
 	var issue string
-	err = tx.QueryRow(ctx, `insert into pull_requests (issue, repo, number, branch, base, base_moved, head_sha, head_updated_at,
+	err = underPullRequestWrite(ctx, tx, kind, func() error {
+		return tx.QueryRow(ctx, `insert into pull_requests (issue, repo, number, branch, base, base_moved, head_sha, head_updated_at,
 		failing, cancelled, check_runs, generation, snapshot, statuses, pushes, head_moves,
 		head_run, review_seen, review_seen_at, state, checked_head, mergeability, merge_state, reviews_requested, head_checks,
 		null_mergeable_reads, null_mergeable_since, evidence_read_at, state_read_at, conflicting_head, merge_sha, conflict_read,
@@ -131,14 +133,15 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		stacked_check_after = case when excluded.state = 'merged' then pull_requests.stacked_check_after end
 		where pull_requests.state <> 'merged' or excluded.state = 'merged'
 		returning issue`,
-		pr.Issue, pr.Repo, pr.Number, pr.Branch, pr.Base, pr.BaseMoved, pr.HeadSHA, pr.HeadUpdatedAt,
-		failing, cancelled, checkRuns,
-		pr.Generation, pr.Snapshot, statuses, pushes, moves, run,
-		pr.ReviewSeen.ID, pr.ReviewSeen.SubmittedAt, pr.State, pr.CheckedHead,
-		pr.Mergeability, pr.MergeState, pr.ReviewsRequested, pr.HeadChecks, pr.NullMergeableReads, pr.NullMergeableSince, pr.EvidenceReadAt,
-		pr.StateReadAt,
-		pr.ConflictingHead, pr.MergeSHA, conflictRead, mergeForward, forwardRead, conflictNotice, mergedAt, pr.MergedIntoIssueBase, pr.MergedAsOwn, reviewDecision,
-	).Scan(&issue)
+			pr.Issue, pr.Repo, pr.Number, pr.Branch, pr.Base, pr.BaseMoved, pr.HeadSHA, pr.HeadUpdatedAt,
+			failing, cancelled, checkRuns,
+			pr.Generation, pr.Snapshot, statuses, pushes, moves, run,
+			pr.ReviewSeen.ID, pr.ReviewSeen.SubmittedAt, pr.State, pr.CheckedHead,
+			pr.Mergeability, pr.MergeState, pr.ReviewsRequested, pr.HeadChecks, pr.NullMergeableReads, pr.NullMergeableSince, pr.EvidenceReadAt,
+			pr.StateReadAt,
+			pr.ConflictingHead, pr.MergeSHA, conflictRead, mergeForward, forwardRead, conflictNotice, mergedAt, pr.MergedIntoIssueBase, pr.MergedAsOwn, reviewDecision,
+		).Scan(&issue)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		// A write read before the merge of a merged row: nothing was written, so no issue write is
 		// noted, and the settled heads and the runs' pull requests stay as they are.
@@ -298,18 +301,24 @@ func (s *Postgres) MarkPullRequestEndedWhileLeft(ctx context.Context, tx pgx.Tx,
 // requests in repo that the issue does not link and that stands open after it (open).
 func (s *Postgres) ReopenPullRequestsEndedWhileLeft(ctx context.Context, tx pgx.Tx, issue, repo string) (reopened, open []int, err error) {
 	describe := fmt.Sprintf("set open again the pull requests of %s on %s that ended while it worked on another repository", issue, repo)
-	rows, err := tx.Query(ctx, `update pull_requests set state = $3, merge_sha = '', merged_at = null, ended_while_left = false
-		where issue = $1 and lower(repo) = lower($2) and ended_while_left and not `+pullRequestLinked+`
-		returning number`, issue, repo, PullRequestOpen)
+	err = underPullRequestWrite(ctx, tx, pullRequestWriteLeftReopen, func() error {
+		rows, err := tx.Query(ctx, `update pull_requests set state = $3, merge_sha = '', merged_at = null, ended_while_left = false
+			where issue = $1 and lower(repo) = lower($2) and ended_while_left and not `+pullRequestLinked+`
+			returning number`, issue, repo, PullRequestOpen)
+		if err != nil {
+			return err
+		}
+		reopened, err = pgx.CollectRows(rows, pgx.RowTo[int])
+		if err == nil {
+			noteRowsWritten(ctx, rows.CommandTag())
+		}
+		return err
+	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", describe, err)
 	}
-	if reopened, err = pgx.CollectRows(rows, pgx.RowTo[int]); err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", describe, err)
-	}
-	noteRowsWritten(ctx, rows.CommandTag())
 	slices.Sort(reopened)
-	rows, err = tx.Query(ctx, `select number from pull_requests
+	rows, err := tx.Query(ctx, `select number from pull_requests
 		where issue = $1 and lower(repo) = lower($2) and state = $3 and not `+pullRequestLinked+` order by number`, issue, repo, PullRequestOpen)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the open pull requests of %s on %s: %w", issue, repo, err)
@@ -327,11 +336,16 @@ func (s *Postgres) ReopenPullRequestsEndedWhileLeft(ctx context.Context, tx pgx.
 // close the row holds is a late redelivery. Its caller reopens only a closed row (workflow's
 // reopenLeftRow), since GitHub never reopens a merge.
 func (s *Postgres) ReopenPullRequestEndedWhileLeft(ctx context.Context, tx pgx.Tx, repo string, number int, reopenedAt *time.Time) (bool, error) {
-	tag, err := tx.Exec(ctx, `update pull_requests set state = $3, merge_sha = '', merged_at = null, ended_while_left = false,
-		head_updated_at = greatest(head_updated_at, $4)
-		where lower(repo) = lower($1) and number = $2 and ended_while_left
-		and ($4::timestamptz is null or head_updated_at is null or head_updated_at <= $4)`,
-		repo, number, PullRequestOpen, reopenedAt)
+	var tag pgconn.CommandTag
+	err := underPullRequestWrite(ctx, tx, pullRequestWriteLeftReopen, func() error {
+		var err error
+		tag, err = tx.Exec(ctx, `update pull_requests set state = $3, merge_sha = '', merged_at = null, ended_while_left = false,
+			head_updated_at = greatest(head_updated_at, $4)
+			where lower(repo) = lower($1) and number = $2 and ended_while_left
+			and ($4::timestamptz is null or head_updated_at is null or head_updated_at <= $4)`,
+			repo, number, PullRequestOpen, reopenedAt)
+		return err
+	})
 	if err != nil {
 		return false, fmt.Errorf("set open again pull request %s#%d, which ended while its issue worked on another repository: %w", repo, number, err)
 	}

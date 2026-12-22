@@ -20,7 +20,7 @@ func renameFixture(t *testing.T, ctx context.Context, tx pgx.Tx, key, project, r
 	issue.Project, issue.Tree, issue.Parent, issue.Repo, issue.GitHubRepo = project, key, nil, repo, repo
 	must(t, writeIssue(ctx, tx, records, issue))
 	must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: key, Repo: prRepo, Number: number, Branch: branch, HeadSHA: "head",
-		State: PullRequestMerged}))
+		State: PullRequestMerged}, PullRequestWritePut))
 	opened := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	must(t, records.PutProductionCheck(ctx, tx, ProductionCheck{Issue: key, Project: project, Tree: key, Repo: repo, Number: 7,
 		OpenedAt: opened, BoundAt: opened.Add(time.Hour)}))
@@ -281,12 +281,12 @@ func TestARepositoryRenameDropsOnlyTheCollidingBranchsRow(t *testing.T) {
 			}
 		}
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: planIssue, Repo: from, Number: 8, Branch: "legion/LEGION-208.b",
-			HeadSHA: "head-b", State: PullRequestOpen}))
+			HeadSHA: "head-b", State: PullRequestOpen}, PullRequestWritePut))
 		holder := issueFixture("LEGION-2")
 		holder.Project, holder.Tree, holder.Parent, holder.Repo, holder.GitHubRepo = "LEGION", "LEGION-2", nil, to, to
 		must(t, writeIssue(ctx, tx, records, holder))
 		must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: "LEGION-2", Repo: to, Number: 8, Branch: "legion/LEGION-208.b",
-			HeadSHA: "head-holder", State: PullRequestOpen}))
+			HeadSHA: "head-holder", State: PullRequestOpen}, PullRequestWritePut))
 		for task, number := range map[string]int{"a": 7, "b": 8} {
 			place := StepPlace{Task: task, Kind: PlaceStep, Place: 1}
 			start := runStart(place, "legion-legion-legion-208-implementer", planGivenAt)
@@ -378,7 +378,7 @@ func TestARenameKeepsTheDeletedIssuesMerge(t *testing.T) {
 			if seed.state == PullRequestMerged {
 				pr.MergeSHA = sha
 			}
-			must(t, records.PutPullRequest(ctx, tx, pr))
+			must(t, records.PutPullRequest(ctx, tx, pr, PullRequestWritePut))
 		}
 	})
 	rename := func(t *testing.T) map[string]RenameWrite {
@@ -484,7 +484,7 @@ func TestRenameIssueRepositoryMergesAClearedPullRequestIntoTheRowTheNewNameHolds
 			issue.Tree, issue.Parent, issue.Repo, issue.GitHubRepo = seed.key, nil, seed.repo, seed.repo
 			must(t, writeIssue(ctx, tx, records, issue))
 			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: seed.key, Repo: seed.repo, Number: 42, Branch: "legion/" + seed.key,
-				HeadSHA: "head", HeadUpdatedAt: seed.clock, State: PullRequestClosed}))
+				HeadSHA: "head", HeadUpdatedAt: seed.clock, State: PullRequestClosed}, PullRequestWritePut))
 			_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
 			must(t, err)
 			// The clear stamps its row with its transaction's moment; the seed places each clear
@@ -570,7 +570,7 @@ func TestRenameIssueRepositoryMergesOnlyTheCollidingPullRequestAndFollowsTheLink
 		renameFixture(t, ctx, tx, "LEGION-1", "LEGION", from, from, "legion/LEGION-1", 7)
 		renameFixture(t, ctx, tx, "LEGION-2", "LEGION", to, "CYBERMONKLABS/legion", "legion/LEGION-2", 7)
 		other := settledPullRequest("LEGION-1", from, 8, "legion/LEGION-1.b")
-		must(t, records.PutPullRequest(ctx, tx, other))
+		must(t, records.PutPullRequest(ctx, tx, other, PullRequestWritePut))
 		must(t, records.ReplacePullRequestLinks(ctx, tx, "LEGION-1", []PullRequestLink{{Repo: from, Number: 9}, {Repo: "acme/gadgets", Number: 3}}))
 		for _, payload := range []OutboxPayload{MergeQueueRead{Repo: "Sjawhar/Legion", Number: 8, Head: "c0de"},
 			MergeQueueRead{Number: 8, Head: "c0de"}, MergeQueueRead{Repo: "acme/gadgets", Number: 3, Head: "c0de"}} {

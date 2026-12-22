@@ -4,12 +4,14 @@ go_library(
     name = "treelock",
     srcs = [
         "hooks.go",
+        "notree.go",
         "stats.go",
         "treelock.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/treelock",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/claim",
         "//packages/daemon/internal/fault",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

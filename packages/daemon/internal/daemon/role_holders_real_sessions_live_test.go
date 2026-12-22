@@ -390,7 +390,7 @@ func (r *rhrRun) seed() {
 			if s.pr != 0 {
 				if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
 					State: record.PullRequestOpen, Issue: s.key, Repo: liveRepo, Number: s.pr, Branch: "legion/" + s.key, HeadSHA: headCommit(s.key, "test round"), Failing: []string{},
-				}); err != nil {
+				}, record.PullRequestWritePut); err != nil {
 					return err
 				}
 			}

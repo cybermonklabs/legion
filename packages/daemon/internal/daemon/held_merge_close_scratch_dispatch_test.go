@@ -165,7 +165,7 @@ func seedHeldMergedChildRecord(t *testing.T, pool *store.Pool, records record.St
 			return err
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: child, Repo: repo, Number: number,
-			Branch: claim.IssueBranch(child), Base: "main", HeadSHA: "head-43", Failing: []string{}, MergeState: record.MergeStateClean}); err != nil {
+			Branch: claim.IssueBranch(child), Base: "main", HeadSHA: "head-43", Failing: []string{}, MergeState: record.MergeStateClean}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		project, err := claim.ProjectToken("LEGION")

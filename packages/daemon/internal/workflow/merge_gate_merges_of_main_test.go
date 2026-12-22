@@ -111,7 +111,7 @@ func TestAPendingMergingReadOfThePairDoesNotStopTheCarryRead(t *testing.T) {
 		}
 		merging.BaseBranch = pr.Base
 		pr.ForwardRead = &record.ForwardRead{ForwardMergeRead: merging}
-		if err := f.engine.store.PutPullRequest(ctx, tx, *pr); err != nil {
+		if err := f.engine.store.PutPullRequest(ctx, tx, *pr, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		return f.engine.enqueue(ctx, tx, f.issue.Key, merging)

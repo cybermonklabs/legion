@@ -731,6 +731,20 @@ func (s *Postgres) PendingStatusWrites(ctx context.Context, tx pgx.Tx, project s
 	return pending, nil
 }
 
+// PendingStatusWritesOf reads only the unfinished Dispatch status writes of issue, oldest first.
+func (s *Postgres) PendingStatusWritesOf(ctx context.Context, tx pgx.Tx, issue string) ([]OutboxRow, error) {
+	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
+		where kind = '`+string(OutboxKindDispatchStatus)+`' and issue = $1 order by id`, issue)
+	if err != nil {
+		return nil, fmt.Errorf("list pending Dispatch status writes of %s: %w", issue, err)
+	}
+	pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (OutboxRow, error) { return scanOutbox(row) })
+	if err != nil {
+		return nil, fmt.Errorf("read pending Dispatch status writes of %s: %w", issue, err)
+	}
+	return pending, nil
+}
+
 // scanOutbox reads one row of outboxColumns, then extra: the destinations of any columns the
 // statement selects after them. The three state columns are null on every row but a committed
 // state row's, and read as zero there (OutboxRow.StateSeq).

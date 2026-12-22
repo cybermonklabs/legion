@@ -78,7 +78,7 @@ func TestTheOwedAnswerOfOneTaskAtStepReadsTheHoldOfThatTasksPullRequestAlone(t *
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: 45,
 			Branch: branch, Base: "main", HeadSHA: "head-b", Failing: []string{},
-			MergeForward: &record.MergeForward{Head: "head-b", Base: "main", Phase: phase.Step, Role: claim.RoleImplementer, Why: record.ConflictCheckNotGreen}}); err != nil {
+			MergeForward: &record.MergeForward{Head: "head-b", Base: "main", Phase: phase.Step, Role: claim.RoleImplementer, Why: record.ConflictCheckNotGreen}}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		// The issue stands at step over its plan rows (recordtest.SeedAt): a write of the issue alone

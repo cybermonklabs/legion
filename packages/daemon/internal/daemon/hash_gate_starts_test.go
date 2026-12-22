@@ -259,7 +259,7 @@ func (r *startsRig) heldWake(role claim.Role) error {
 	if role == claim.RoleMerger {
 		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			return r.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: startsRoot,
-				Repo: "acme/widgets", Number: number, Branch: "legion/" + startsRoot, HeadSHA: head, Failing: []string{}})
+				Repo: "acme/widgets", Number: number, Branch: "legion/" + startsRoot, HeadSHA: head, Failing: []string{}}, record.PullRequestWritePut)
 		}); err != nil {
 			r.t.Fatalf("record the open pull request of %s: %v", startsRoot, err)
 		}

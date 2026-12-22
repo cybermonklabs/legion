@@ -289,6 +289,8 @@ type overrides struct {
 	// on it, so a test reads what the daemon does with an event it missed. nil, in production,
 	// drops nothing.
 	dropConsumedEvent func(intake.Fact) bool
+	// afterFactHandlers holds a consumed fact in tests after the workflow handlers ran.
+	afterFactHandlers func(context.Context, intake.Fact)
 	// failOutboxFinish answers whether the workflow's outbox's finish of row fails (outbox.finish):
 	// an error is the finish's failure, as a finish whose transaction did not commit fails, so the
 	// row is left leased and runs again once its lease lapses (outbox.settle); nil lets the finish
@@ -303,6 +305,8 @@ type overrides struct {
 	// through (pause_rig_test.go). A daemon with no workflow hands nothing. nil, in production, is
 	// nothing.
 	supervising func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
+	// applyOn gives the test the workflow's apply path on a separate pool.
+	applyOn func(func(context.Context, store.TxPool, string, string, intake.Fact) (intake.Result, error))
 	// bootSupervisor exposes the boot's supervisor to tests, including without a workflow.
 	bootSupervisor func(*supervisor)
 	// keepRetiredMachines disables eviction for parity tests.
@@ -685,6 +689,7 @@ type plan struct {
 	afterSignOffStatusWrite func(ctx context.Context, issue string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
+	afterFactHandlers       func(context.Context, intake.Fact)
 	failOutboxFinish        func(record.OutboxRow) error
 	// streamWaitBegan is overrides.streamWaitBegan; nil runs nothing.
 	streamWaitBegan func(claim.Token)
@@ -810,6 +815,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		pluginRelaunchable:    pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		release:    &projectRelease{},
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
+		afterFactHandlers:       o.afterFactHandlers,
 		outboxLaneCount:         o.outboxLaneCount,
 		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,
 		streamWaitBegan: o.streamWaitBegan, beforeDecision: o.beforeDecision, streamListen: o.streamListen,

@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // endChildrenFirst is what the refusals over children, sign_off's and close_root's while an issue
@@ -260,9 +262,21 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil {
 		return nil, err
 	}
-	rows := mirrored[issue.Key]
+	// ChildOpen rejects these statuses without consulting the child's own record.
+	rows := slices.DeleteFunc(mirrored[issue.Key], func(row record.DispatchIssueRow) bool {
+		return row.Status == record.DoneStatus || row.Status == "icebox"
+	})
 	if len(rows) == 0 {
 		return nil, nil
+	}
+	// The mirror names the dependencies. Before reading their standing, verify the take
+	// covered the children the mirror lists now, including children that run in other trees.
+	keys := make([]string, 0, len(rows))
+	for _, row := range rows {
+		keys = append(keys, row.Key)
+	}
+	if err := treelock.ProjectReadOfIssues(ctx, tx, keys...); err != nil {
+		return nil, err
 	}
 	if members == nil {
 		if members, err = e.treeMembers(ctx, tx, issue); err != nil {

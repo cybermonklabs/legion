@@ -259,6 +259,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		"4 1 " + reviewer + " open '" + reviewStart + "' ''",
 	}
 	fenceWayBack := wayBackOf(t, treeFenceVersion, "the tree write fence")
+	rollBackC3TreeLocks(t, store)
 	for run := 1; run <= 2; run++ {
 		execAll(t, store, fenceWayBack, wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease),
 			wayBackOf(t, noRoundCountVersion, noRoundCountRelease), wayBackOf(t, signOffTimeVersion, signOffTimeRelease),
@@ -280,6 +281,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	readsCommits("after the roll forward", testing3, testStart, testEnd)
 	readsCommits("after the roll forward", reviewing4, reviewStart, "")
 
+	rollBackC3TreeLocks(t, store)
 	execAll(t, store, fenceWayBack)
 	execAll(t, store, wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease))
 	execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease))

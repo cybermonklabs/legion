@@ -308,6 +308,10 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 			workflow.runBooted(pg.Worker(serving, pg.ClassSupervise), bootID)
 			return nil
 		})
+		group.Go(func() error {
+			logFactMinutes(serving, p.clock, workflow.consumers, cfg.Revision, s.log)
+			return nil
+		})
 	}
 	if keeper != nil {
 		group.Go(func() error {

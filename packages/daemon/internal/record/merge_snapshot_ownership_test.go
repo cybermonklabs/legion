@@ -71,7 +71,7 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 		{name: "PutPullRequest of another pull request on the branch", inserts: true, write: func(tx pgx.Tx, issue Issue, target PullRequest) error {
 			next := taskPullRequest(issue.Key, "not-the-stored-task", target.Branch, 10)
 			next.HeadUpdatedAt = at.Add(24 * time.Hour)
-			return records.PutPullRequest(ctx, tx, next)
+			return records.PutPullRequest(ctx, tx, next, PullRequestWritePut)
 		}},
 	} {
 		for _, tc := range []struct {
@@ -127,7 +127,7 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 						// Ownership comes from the issue's current plan, not the observation's task or
 						// its CI-settlement generation counter.
 						pr.Task, pr.Generation = "not-the-stored-task", 100
-						must(t, records.PutPullRequest(ctx, tx, pr))
+						must(t, records.PutPullRequest(ctx, tx, pr, PullRequestWritePut))
 					}
 				})
 				inTx(t, st, func(tx pgx.Tx) { must(t, action.write(tx, issue, tc.target)) })
@@ -205,7 +205,7 @@ func TestMergeSnapshotOwnershipUsesEachClearedIssuesGeneration(t *testing.T) {
 				pr := taskPullRequest(child.Key, task, branch, 41+i)
 				pr.State, pr.Base, pr.MergeSHA = PullRequestMerged, "main", "merge-"+task
 				pr.HeadUpdatedAt, pr.MergedAt = at, at
-				must(t, records.PutPullRequest(ctx, tx, pr))
+				must(t, records.PutPullRequest(ctx, tx, pr, PullRequestWritePut))
 				requests = append(requests, pr)
 			}
 		}

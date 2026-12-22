@@ -4,11 +4,14 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"reflect"
 	"strconv"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // admitTestParallelism is how many of this package's tests run at once when the command line
@@ -27,11 +30,17 @@ const admitTestParallelism = 4
 
 // TestMain sets this package's default -parallel (admitTestParallelism), drops the migrated
 // template migratedPool clones its databases from (testpg.Main) and shuts down testnats'
-// in-process servers (testnats.Main).
+// in-process servers (testnats.Main). Zero-value synthetic facts in the pass-rule tables
+// name no issue or claim; run them exclusive and exclude them from the fallback census.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(admitTestParallelism)); err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)
 	}
-	os.Exit(testpg.Main("legion_admit_test", func() int { return testnats.Main(m) }))
+	restore := intake.UseScopeOverride(func(fact intake.Fact) (treelock.Scope, bool) {
+		return treelock.Exclusive(), reflect.ValueOf(fact).IsZero()
+	})
+	code := testpg.Main("legion_admit_test", func() int { return testnats.Main(m) })
+	restore()
+	os.Exit(code)
 }

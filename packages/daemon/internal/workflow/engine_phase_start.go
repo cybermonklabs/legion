@@ -127,6 +127,8 @@ type moveStart struct {
 func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, move moveStart) error {
 	issue, w := s.issue, s.walk
 	if record.Accepted(issue) {
+		// End the waits under this same take, including any in other trees. If a waiting tree
+		// was not taken, endPendingOn refuses the attempt before reading the waiting root.
 		if err := e.endPendingOn(ctx, tx, issue.Key, movedAccepted(issue.Key, move.into)); err != nil {
 			return err
 		}

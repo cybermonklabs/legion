@@ -332,7 +332,7 @@ func (r *statesProof) seed() {
 				State: record.PullRequestOpen, Issue: issue.key, Repo: pull.repo, Number: pull.number, Branch: pull.branch,
 				HeadSHA: pull.head, Base: "main", Failing: []string{},
 				Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
-			}); err != nil {
+			}, record.PullRequestWritePut); err != nil {
 				return err
 			}
 			approved := 1

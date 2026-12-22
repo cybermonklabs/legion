@@ -246,7 +246,9 @@ func (rig *taskBranchRig) pullRequestsOnGitHub(t *testing.T, closing *closingGit
 		}
 		pr := record.PullRequest{Issue: taskBranchIssue.Key, Repo: "acme/widgets", Number: number, Branch: branch, Base: "main",
 			HeadSHA: head, Failing: []string{}, State: record.PullRequestOpen, MergeState: record.MergeStateClean}
-		if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error { return rig.records.PutPullRequest(ctx, tx, pr) }); err != nil {
+		if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return rig.records.PutPullRequest(ctx, tx, pr, record.PullRequestWritePut)
+		}); err != nil {
 			t.Fatalf("record pull request #%d: %v", number, err)
 		}
 	}

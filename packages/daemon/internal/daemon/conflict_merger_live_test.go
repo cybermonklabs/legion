@@ -161,7 +161,7 @@ func (r *conflictMergerLive) seed() {
 			HeadSHA: mergerAcceptedHead, Base: conflictBase, Failing: []string{}, CheckedHead: mergerAcceptedHead, Generation: 1,
 			CheckRuns:    []record.AttemptRun{{Name: conflictRequiredCheck, ID: 1, Head: mergerAcceptedHead, Conclusion: record.RunSucceeded}},
 			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
-		}); err != nil {
+		}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		return r.admit(ctx, tx, r.key)

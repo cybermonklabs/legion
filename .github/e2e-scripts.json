@@ -1042,6 +1042,14 @@
       "needs": "what its Job (scripts/e2e/admission-pass-load.yaml) gives it, one pod of 8 CPUs and 32 GiB in the build farm's builds namespace: PostgreSQL 18's server programs with pg_stat_statements, psql, tmux, jj, git, Go, tar and jq, and gcloud where LOAD_OUT_URL is set"
     },
     {
+      "script": "fallback-census.sh",
+      "needs": "scripts/e2e/daemon-go-job.sh and the project Go toolchain; package tests run in build Jobs"
+    },
+    {
+      "script": "fallback-census-judge.sh",
+      "needs": "fallback-census.sh census and result files, bash, and jq"
+    },
+    {
       "script": "next-change-reasons.sh",
       "needs": "an isolated external Job, never an issue pod: NEXT_CHANGE_REASONS_EXTERNAL=1, loopback PostgreSQL 18 with pgvector and database creation rights, separate real NATS client and monitoring endpoints, Go, Bun with this checkout's node_modules, git, jj >= 0.38, compiled gh, tmux, python3, curl, psql and awk; a supplied normal daemon binary or a released-image container sharing an absolute fixture directory and loopback networking"
     },

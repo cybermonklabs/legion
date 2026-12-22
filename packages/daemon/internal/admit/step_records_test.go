@@ -138,7 +138,7 @@ func seedAwaitingPullRequest(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{Issue: awaiting, Repo: "acme/widgets", Number: 5,
-			Branch: "legion/LEGION-5", HeadSHA: "head-5", Generation: 1, State: record.PullRequestOpen}); err != nil {
+			Branch: "legion/LEGION-5", HeadSHA: "head-5", Generation: 1, State: record.PullRequestOpen}, record.PullRequestWritePut); err != nil {
 			t.Fatalf("seed the pull request of %s: %v", awaiting, err)
 		}
 	})
@@ -157,7 +157,7 @@ func conflictReadOfAwaiting(t *testing.T, pool *pgxpool.Pool, _ *Admission, _ in
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{Issue: awaiting, Repo: "acme/widgets", Number: 5,
 			Branch: "legion/LEGION-5", Base: "main", HeadSHA: "head-5", Generation: 1, State: record.PullRequestOpen, Failing: []string{},
-			ConflictRead: &record.ConflictRead{Head: "head-5", Base: "main", At: awaitingFirstRead}}); err != nil {
+			ConflictRead: &record.ConflictRead{Head: "head-5", Base: "main", At: awaitingFirstRead}}, record.PullRequestWritePut); err != nil {
 			t.Fatalf("seed the pull request of %s with its first conflicting read: %v", awaiting, err)
 		}
 	})
@@ -195,7 +195,7 @@ func TestAHandedOverIssueEndsItsOldRun(t *testing.T) {
 	putIssue(t, pool, child)
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{Issue: child.Key, Repo: "acme/widgets", Number: 42,
-			Branch: "legion/LEGION-209", HeadSHA: "head-42", State: record.PullRequestOpen}); err != nil {
+			Branch: "legion/LEGION-209", HeadSHA: "head-42", State: record.PullRequestOpen}, record.PullRequestWritePut); err != nil {
 			t.Fatalf("seed open pull request: %v", err)
 		}
 		if _, err := treelifecycle.Open(testpg.Held(t, ctx), tx, "legion", root.Key, treelifecycle.AuthorityWorkflow); err != nil {

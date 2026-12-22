@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,32 +13,25 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// gateProbeBound is how long the carrier's probe waits for a shared request of the pool's fact gate
-// to show as waiting, a bound on the scheduler, not a wait the test needs to pass.
-const gateProbeBound = 10 * time.Second
-
-// gateCheckingEngine checks, while the real carrier runs, what the apply holds, from outside it: a
-// connection of its own is refused the project barrier shared and legion.apply_fact, the key every
-// exclusive holder takes after the barrier, which tells a lock the apply holds from a reentrant
-// take on the apply's own connection; and a shared request of the pool's fact gate waits. The real
-// engine still writes the outbox row afterward.
+// gateCheckingEngine checks the locks on a different connection while the real carrier runs.
 type gateCheckingEngine struct {
 	workflowcore.Engine
-	pool  *pgxpool.Pool
-	facts *store.Pool
-	seen  atomic.Int32
+	pool *pgxpool.Pool
+	seen atomic.Int32
 }
 
 func (c *gateCheckingEngine) Enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error {
@@ -46,62 +40,244 @@ func (c *gateCheckingEngine) Enqueue(ctx context.Context, tx pgx.Tx, issue strin
 		return err
 	}
 	defer func() { _ = other.Rollback(context.Background()) }()
-	var barrier, factLock bool
-	if err := other.QueryRow(ctx, `select pg_try_advisory_xact_lock_shared(1208004, hashtext($1)), pg_try_advisory_xact_lock(hashtext('legion.apply_fact'))`,
-		testpg.Project).Scan(&barrier, &factLock); err != nil {
+	var barrier, factLock, ownTree, otherTree bool
+	if err := other.QueryRow(ctx, `select pg_try_advisory_xact_lock_shared(1208004, hashtext($1)),
+		pg_try_advisory_xact_lock(hashtext('legion.apply_fact')),
+		pg_try_advisory_xact_lock(1208003, hashtext('tree/' || $2)),
+		pg_try_advisory_xact_lock(1208003, hashtext('tree/' || $3))`,
+		testpg.Project, issue, otherLockIssue).Scan(&barrier, &factLock, &ownTree, &otherTree); err != nil {
 		return err
 	}
-	if barrier || factLock {
-		return fmt.Errorf("while the composed carrier ran another connection took the barrier shared (%t) or legion.apply_fact (%t), want neither: the apply holds the barrier exclusive", barrier, factLock)
+	if !barrier || !factLock || ownTree {
+		return fmt.Errorf("composed carrier's independent probe took shared barrier=%t, global fact lock=%t, own tree=%t; want true, true, false",
+			barrier, factLock, ownTree)
 	}
-	probe, stop := context.WithCancel(ctx)
-	defer stop()
-	answered := make(chan error, 1)
-	go func() {
-		release, err := c.facts.FactGate(probe, false)
-		if err == nil {
-			release()
-		}
-		answered <- err
-	}()
-	var early error
-	passed := false
-	waited := testwait.Holds(gateProbeBound, time.Millisecond, func() bool {
-		select {
-		case early = <-answered:
-			passed = true
-			return true
-		default:
-			return c.facts.FactGateWaiting() > 0
-		}
-	})
-	if !waited || passed {
-		return fmt.Errorf("a shared request of the pool's fact gate did not wait while the composed carrier ran (it answered %v), want it held back: the apply holds the gate exclusive", early)
-	}
-	stop()
-	if err := <-answered; !errors.Is(err, context.Canceled) {
-		return fmt.Errorf("the held-back shared request of the pool's fact gate answered %v once its wait was cancelled, want context.Canceled", err)
+	if !otherTree {
+		return fmt.Errorf("the carrier held unrelated tree %s", otherLockIssue)
 	}
 	c.seen.Add(1)
 	return c.Engine.Enqueue(ctx, tx, issue, payload)
 }
 
-// A direct composed apply, outside any fact, waits in the pool's fact gate and takes the project
-// barrier exclusive before it takes the project and issue locks, as every writer of the workflow's
-// tables does (store.TransactScoped): otherwise a later run-end callback can deadlock against a
-// fact that took the locks in the reverse order, and nothing keeps it from writing beside a fact.
-func TestADirectComposedApplyHoldsTheFactGateAndTheExclusiveBarrier(t *testing.T) {
+const otherLockIssue = "LEGION-209"
+
+func seedLockTree(r *rig, key string) {
+	r.t.Helper()
+	recordtest.Seed(r.t, r.pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: key, Project: rigProject, Title: key, Phase: phase.Planning, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Planning)
+}
+
+func seedOtherRestingRoot(r *rig, ancestor string) {
+	r.t.Helper()
+	seedLockTree(r, otherLockIssue)
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: otherLockIssue, Step: record.DesignStepSpec, ArtifactID: "other-spec",
+			LatestVersion: 1, EverOpened: true, RestsOn: []string{ancestor}}); err != nil {
+			return err
+		}
+		roots, err := record.RestingRoots(ctx, tx, records, ancestor)
+		if err != nil {
+			return err
+		}
+		if len(roots) != 1 || roots[0].Key != otherLockIssue {
+			return fmt.Errorf("seeded resting roots on %s = %+v, want only %s", ancestor, roots, otherLockIssue)
+		}
+		return nil
+	})
+}
+
+func seedComposition(r *rig) {
+	r.t.Helper()
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `insert into core_obligation_tables (core, project, state) values ($1, $2, '{"Table":{}}')`,
+			workflowcore.Name, rigProject)
+		return err
+	})
+}
+
+func lockCheckingRunner(r *rig) (*workflowRunner, *gateCheckingEngine) {
+	r.t.Helper()
+	records := record.NewStore()
+	flow := &gateCheckingEngine{Engine: engine.New(records, engine.Config{Project: rigProject, Clock: func() time.Time { return epoch }}, slog.New(slog.DiscardHandler), workflowtest.Core),
+		pool: r.pool}
+	return workflowcore.Runner(r.facts, workflowcore.New(records, flow)).WithClock(r.clock), flow
+}
+
+// A direct composed apply holds the subject's tree while the carrier writes, not the exclusive
+// barrier or the global fact key.
+func TestADirectComposedApplyHoldsItsTreeWithoutTheExclusiveBarrier(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
-	records := record.NewStore()
-	flow := &gateCheckingEngine{Engine: engine.New(records, engine.Config{Project: "LEGION", Clock: func() time.Time { return epoch }}, slog.New(slog.DiscardHandler), workflowtest.Core),
-		pool: r.pool, facts: r.facts}
-	runner := workflowcore.Runner(r.facts, workflowcore.New(records, flow)).WithClock(r.clock)
+	seedComposition(r)
+	const otherAncestor = "LEGION-210"
+	seedLockTree(r, otherAncestor)
+	seedOtherRestingRoot(r, otherAncestor)
+	runner, flow := lockCheckingRunner(r)
 	if _, err := runner.Apply(t.Context(), issueKey, report.Key, workflowcore.Event(issueKey, workflow.NewReport(0, report))); err != nil {
 		t.Fatal(err)
 	}
 	if flow.seen.Load() == 0 {
-		t.Fatal("no real outbox carrier ran; the gate and the barrier were not checked")
+		t.Fatal("no real outbox carrier ran; the tree key was not checked")
+	}
+	if starts := r.starts(); len(starts) != 1 || starts[0].Obligation == nil {
+		t.Fatalf("starts = %+v, want the implementer's start carrying the owed obligation", starts)
+	}
+}
+
+func TestApplyInRefusesAnUnheldRestingRootOnTheSubject(t *testing.T) {
+	t.Parallel()
+	r, report := planned(t)
+	seedComposition(r)
+	seedOtherRestingRoot(r, issueKey)
+	runner := r.runner()
+	event := workflowcore.Event(issueKey, workflow.NewReport(0, report))
+
+	abort := errors.New("roll back without retrying the shared apply")
+	var refusal error
+	if err := store.TransactScoped(t.Context(), r.facts, "test an uncovered resting root", treelock.ForIssues(issueKey), func(ctx context.Context, tx pgx.Tx) error {
+		_, refusal = runner.ApplyIn(ctx, tx, issueKey, report.Key, event)
+		return abort
+	}); !errors.Is(err, abort) || !errors.Is(refusal, treelock.ErrNeedsExclusive) || !strings.Contains(refusal.Error(), "load the state:") {
+		t.Fatalf("apply holding only %s, with %s resting on it = %v (outer: %v); want a scope refusal while loading the state",
+			issueKey, otherLockIssue, refusal, err)
+	}
+
+	if err := store.TransactScoped(t.Context(), r.facts, "test a covered resting root", treelock.ForIssues(issueKey, otherLockIssue), func(ctx context.Context, tx pgx.Tx) error {
+		result, err := runner.ApplyIn(ctx, tx, issueKey, report.Key, event)
+		if err != nil {
+			return fmt.Errorf("apply holding both trees, without an exclusive retry: %v", err)
+		}
+		if !result.Spent || result.Repeat {
+			return fmt.Errorf("apply holding both trees = %+v, want the first application of the report", result)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestApplyInRequiresCoverageOfRelevantDispatchChildren(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name   string
+		tree   string
+		status string
+		open   bool
+	}{
+		{name: "open in the subject's tree", tree: issueKey, status: "todo", open: true},
+		{name: "open in another tree", tree: otherLockIssue, status: "todo", open: true},
+		{name: "open but known only to Dispatch", status: "todo", open: true},
+		{name: "unreleased in the backlog", status: "backlog", open: true},
+		{name: "shown done by Dispatch", tree: otherLockIssue, status: "done"},
+		{name: "shown in icebox by Dispatch", tree: otherLockIssue, status: "icebox"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			r, report := planned(t)
+			seedComposition(r)
+			if test.tree != "" {
+				parent := issueKey
+				recordtest.Seed(t, r.pool, record.Issue{Key: otherLockIssue, Repo: "sjawhar/legion", DefaultBranch: "main",
+					GitHubRepo: "sjawhar/legion", Tree: test.tree, Parent: &parent, Project: rigProject, Title: "child",
+					Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "V1", LastDispatchSeq: 1}, phase.Implementing)
+			}
+			r.openChild(otherLockIssue, test.status)
+			runner := r.runner()
+			event := workflowcore.Event(issueKey, workflow.NewReport(0, report))
+			scope := treelock.ForIssues(issueKey)
+			if test.open && test.tree != issueKey {
+				abort := errors.New("roll back the uncovered apply without retrying")
+				var refusal error
+				err := store.TransactScoped(t.Context(), r.facts, "test an uncovered Dispatch child", scope, func(ctx context.Context, tx pgx.Tx) error {
+					_, refusal = runner.ApplyIn(ctx, tx, issueKey, report.Key, event)
+					return abort
+				})
+				if !errors.Is(err, abort) || !errors.Is(refusal, treelock.ErrNeedsExclusive) || !strings.Contains(refusal.Error(), "load the state:") {
+					t.Fatalf("apply without the Dispatch child's coverage = %v (transaction: %v); want a scope refusal while loading", refusal, err)
+				}
+				scope.Resting = &treelock.RestingRef{ChildrenOf: []string{issueKey}}
+			}
+			if err := store.TransactScoped(t.Context(), r.facts, "test a covered Dispatch child", scope, func(ctx context.Context, tx pgx.Tx) error {
+				if err := treelock.ProjectRead(ctx); !errors.Is(err, treelock.ErrNeedsExclusive) {
+					return fmt.Errorf("the covered apply did not take a shared scope: project read = %v", err)
+				}
+				result, err := runner.ApplyIn(ctx, tx, issueKey, report.Key, event)
+				if err != nil {
+					return fmt.Errorf("apply with the Dispatch child's coverage, without an exclusive retry: %v", err)
+				}
+				if !result.Spent || result.Repeat {
+					return fmt.Errorf("apply with the Dispatch child's coverage = %+v, want the first application of the report", result)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			starts := r.starts()
+			if test.open {
+				if len(starts) != 0 {
+					t.Fatalf("starts = %+v, want none while the Dispatch child is open", starts)
+				}
+				if n := r.count(`select count(*) from issues where key = $1 and children_wait_children = array[$2]::text[]`, issueKey, otherLockIssue); n != 1 {
+					t.Fatalf("the applied report left %d waits naming child %s, want one", n, otherLockIssue)
+				}
+			} else if len(starts) != 1 || starts[0].Phase != phase.Implementing {
+				t.Fatalf("starts = %+v, want the implementer's start after the child closed in Dispatch", starts)
+			}
+		})
+	}
+}
+
+// A due work point tells its owner under the tree key, not under the old global fact key.
+func TestAComposedPointHoldsItsTreeWithoutTheExclusiveBarrier(t *testing.T) {
+	t.Parallel()
+	r, report := planned(t)
+	id, _ := opened(r, report)
+	work := r.holding(id).point(t, composed.PointWork)
+	r.clock.Set(wall(work.Due))
+	runner, flow := lockCheckingRunner(r)
+	if n, err := r.outboxPoints(runner, rigProject, wall(work.Due)); err != nil || n != 1 {
+		t.Fatalf("run the work point = %d, %v; want 1, nil", n, err)
+	}
+	if flow.seen.Load() == 0 || r.acts(id).owner != 1 {
+		t.Fatal("the work point did not enqueue an owner notice under the checked locks")
+	}
+}
+
+// A caller holding a different tree cannot reach the project row lock, even though the row is
+// already initialized. A caller holding the subject's tree can apply the same report.
+func TestApplyInRefusesAnUnheldTreeBeforeLockingComposition(t *testing.T) {
+	t.Parallel()
+	r, report := planned(t)
+	seedLockTree(r, otherLockIssue)
+	seedComposition(r)
+	runner := r.runner()
+	event := workflowcore.Event(issueKey, workflow.NewReport(0, report))
+	before := outboxCount(t, r.pool)
+	if err := store.TransactScoped(t.Context(), r.facts, "test an unrelated tree's apply", treelock.ForIssues(otherLockIssue), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := runner.ApplyIn(ctx, tx, issueKey, report.Key, event); !errors.Is(err, treelock.ErrNeedsExclusive) {
+			return fmt.Errorf("apply under the other tree: %v; want the scope refusal", err)
+		}
+		var now int64
+		return r.pool.QueryRow(ctx, `select now from core_obligation_tables where core = $1 and project = $2 for update nowait`,
+			workflowcore.Name, rigProject).Scan(&now)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n := r.count(`select count(*) from core_subjects where subject = $1`, issueKey); n != 0 || outboxCount(t, r.pool) != before {
+		t.Fatal("the refused apply left a subject row or changed the outbox")
+	}
+	if err := store.TransactScoped(t.Context(), r.facts, "test a covered subject's apply", treelock.ForIssues(issueKey), func(ctx context.Context, tx pgx.Tx) error {
+		result, err := runner.ApplyIn(ctx, tx, issueKey, report.Key, event)
+		if err != nil {
+			return fmt.Errorf("apply under the subject's tree, without an exclusive retry: %v", err)
+		}
+		if !result.Spent || result.Repeat {
+			return fmt.Errorf("the covered apply answered %+v, want the first application of the report", result)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -124,6 +300,15 @@ func TestAComposedApplyInAPlainTransactionIsRefusedWithNothingWritten(t *testing
 	}
 	if !errors.Is(refusal, treelock.ErrNotRunner) {
 		t.Fatalf("the apply in a plain transaction answered %v, want treelock.ErrNotRunner", refusal)
+	}
+	if err := testpg.TransactNoBarrierYet(t.Context(), r.facts, func(ctx context.Context, tx pgx.Tx) error {
+		_, refusal = runner.ApplyIn(ctx, tx, issueKey, report.Key, workflowcore.Event(issueKey, workflow.NewReport(0, report)))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(refusal, treelock.ErrNeedsExclusive) {
+		t.Fatalf("the apply in a runner-marked transaction with no take answered %v, want a scope refusal", refusal)
 	}
 	var events, subjects int
 	if err := r.pool.QueryRow(t.Context(), `select (select count(*) from core_events where key = $1), (select count(*) from core_subjects where subject = $2)`,

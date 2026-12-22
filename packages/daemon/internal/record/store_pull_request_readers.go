@@ -690,11 +690,11 @@ func (s *Postgres) OpenPullRequestRepositories(ctx context.Context, tx pgx.Tx, p
 // 20261204192929). It reads none of what each pull request remembers of its settled heads
 // (PullRequest.SettledHeads).
 func (s *Postgres) OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
-	}
 	if base == "" {
 		return nil, nil
+	}
+	if err := treelock.ProjectReadOfBase(ctx, repo, base); err != nil {
+		return nil, err
 	}
 	describe := fmt.Sprintf("list the open pull requests of %s on %s", repo, base)
 	rows, err := tx.Query(ctx, "select "+pullRequestColumns+` from pull_requests where lower(repo) = lower($1) and base = $2 and state = $3
@@ -716,11 +716,11 @@ const stackedMergesOnBaseSQL = "select " + pullRequestColumns + ` from pull_requ
 // without case, by issue key. It is one indexed lookup (pull_requests_stacked_on_base). It reads
 // none of what each pull request remembers of its settled heads (PullRequest.SettledHeads).
 func (s *Postgres) StackedMergesOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
-	}
 	if base == "" {
 		return nil, nil
+	}
+	if err := treelock.ProjectReadOfBase(ctx, repo, base); err != nil {
+		return nil, err
 	}
 	describe := fmt.Sprintf("list the merges into another issue's branch of %s on %s", repo, base)
 	rows, err := tx.Query(ctx, stackedMergesOnBaseSQL, repo, base)
@@ -731,7 +731,7 @@ func (s *Postgres) StackedMergesOnBase(ctx context.Context, tx pgx.Tx, repo, bas
 }
 
 func (s *Postgres) StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
+	if err := treelock.ProjectReadOfBase(ctx, repo, branch); err != nil {
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `select pr.issue, pr.branch, pr.stacked_check_after, pr.stacked_check_base from pull_requests pr

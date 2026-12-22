@@ -33,7 +33,7 @@ func TestARecordingThatClearsAHeldFailureAndADeleteOfItsReviewBothCommit(t *test
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, writeIssue(ctx, tx, NewStore(), issueFixture("LEGION-1")))
 		must(t, NewStore().PutPullRequest(ctx, tx, PullRequest{Issue: "LEGION-1", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-1",
-			HeadSHA: "b1", State: PullRequestOpen, Failing: []string{}, Cancelled: []string{}}))
+			HeadSHA: "b1", State: PullRequestOpen, Failing: []string{}, Cancelled: []string{}}, PullRequestWritePut))
 		must(t, KeepPullRequestFact(ctx, tx, KeptPullRequestFact{Project: "LEGION", Repo: "sjawhar/legion", Number: 42, Kind: "review", Source: "github",
 			EventID: "kept-review", StreamCreated: at.Add(-time.Hour), StreamSeq: 1, Fact: []byte(`{}`), KeptAt: at}, message))
 		must(t, tx.QueryRow(ctx, `select id from kept_pull_request_facts where event_id = 'kept-review'`).Scan(&reviewID))

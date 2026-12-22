@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -86,11 +87,7 @@ func (s *Postgres) PutStatusWriteAttempt(ctx context.Context, tx pgx.Tx, id Stat
 			id.Issue, id.WriteID, id.OutboxRow, id.ReadSeq, err)
 	}
 	// Nothing was written: the lease does not hold the row, or the row keeps another UUID. Which
-	// one is read from status_write_ids by its outbox row, which no key column binds, so under a
-	// tree scope the fact runs again exclusive (treelock.ProjectRead).
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return false, err
-	}
+	// one is read from status_write_ids by its outbox row, which keys the read to that row.
 	var other string
 	err = tx.QueryRow(ctx, `select write_id::text from status_write_ids
 		where outbox_row = $1::bigint and write_id <> $2::uuid and `+leaseHolds("$1", "$3"),
@@ -107,9 +104,6 @@ func (s *Postgres) PutStatusWriteAttempt(ctx context.Context, tx pgx.Tx, id Stat
 
 // StatusWriteOfRow is the identity of outbox row row's write, nil where the row kept none.
 func (s *Postgres) StatusWriteOfRow(ctx context.Context, tx pgx.Tx, row int64) (*StatusWriteID, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
-	}
 	id, err := scanStatusWriteID(tx.QueryRow(ctx, `select `+statusWriteIDColumns+` from status_write_ids where outbox_row = $1`, row))
 	if err != nil {
 		return nil, fmt.Errorf("read the status write of outbox row %d: %w", row, err)
@@ -120,9 +114,6 @@ func (s *Postgres) StatusWriteOfRow(ctx context.Context, tx pgx.Tx, row int64) (
 // StatusWriteByID is the identity whose UUID writeID names, nil where none does: a writeID that is
 // no UUID names none.
 func (s *Postgres) StatusWriteByID(ctx context.Context, tx pgx.Tx, writeID string) (*StatusWriteID, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
-	}
 	if _, err := uuid.Parse(writeID); err != nil {
 		return nil, nil
 	}

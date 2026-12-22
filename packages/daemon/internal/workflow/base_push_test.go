@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"slices"
 	"testing"
 
@@ -11,6 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // basePushPhases is the phase each issue seedBasePushTree records is in, which a push to a base
@@ -110,6 +113,33 @@ func TestABasePushMarksEveryOpenPullRequestOnThatBase(t *testing.T) {
 
 	assertBasesMoved(t, pool, map[string]string{"LEGION-208": "main-moved", "LEGION-209": "main-moved", "LEGION-210": "", "LEGION-211": ""})
 	assertPhasesLeftAsThey(t, pool)
+}
+
+func TestAnIssueBranchPushMovesItsBasedPullRequestUnderTheSharedScope(t *testing.T) {
+	// Not parallel: UseHooks applies to the process.
+	pool := migratedPool(t)
+	seedBasePushTree(t, pool)
+	seedInitializedWorkflowCore(t, pool, "LEGION")
+	const branch = "legion/LEGION-208"
+	if _, err := pool.Exec(t.Context(), `update pull_requests set base = $1 where issue = 'LEGION-209'`, branch); err != nil {
+		t.Fatal(err)
+	}
+	var takes []treelock.Kind
+	restore := treelock.UseHooks(treelock.Hooks{AfterTake: func(_ context.Context, scope treelock.Scope, _ []string) error {
+		takes = append(takes, scope.Kind)
+		return nil
+	}})
+	defer restore()
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "test", t.Name(),
+		intake.Push{Repo: "sjawhar/legion", Branch: branch, Before: "head-208", After: "new-base"}, engine, admissionStub{})
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("push: result %+v, error %v", result, err)
+	}
+	if !slices.Equal(takes, []treelock.Kind{treelock.KindTrees}) {
+		t.Errorf("issue-branch push took %v, want one shared take covering its base read", takes)
+	}
+	assertBasesMoved(t, pool, map[string]string{"LEGION-208": "", "LEGION-209": "new-base", "LEGION-210": "", "LEGION-211": ""})
 }
 
 // A push to a branch no pull request is recorded on - every push of the other automation a heard

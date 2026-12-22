@@ -649,7 +649,7 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 			if _, err := seedIssueAt(ctx, tx, raw, seed.issue, phase.Merging); err != nil {
 				return err
 			}
-			if err := raw.PutPullRequest(ctx, tx, seed.pr); err != nil {
+			if err := raw.PutPullRequest(ctx, tx, seed.pr, record.PullRequestWritePut); err != nil {
 				return err
 			}
 		}

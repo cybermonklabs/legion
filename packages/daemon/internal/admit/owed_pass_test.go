@@ -122,10 +122,13 @@ func seedRewritten(t *testing.T, pool *pgxpool.Pool) {
 
 // oweOnePass owes one pass on a: a push beside the handler that rewrites rewritten, which the
 // caller has seeded (seedRewritten), so the push wrote a record admission reads and the pass rule
-// owes its pass (oweWritten).
+// owes its pass (oweWritten). The push is to rewritten's own branch, so its scope holds rewritten's
+// tree (treelock.ForOwnIssueIfRecorded), where the planted handler writes; a push to a branch that
+// names no recorded pull request or issue takes no tree, and the planted write there trips the
+// write fence (the census at b8040fb4 counted 103 of them).
 func oweOnePass(t *testing.T, pool *pgxpool.Pool, a *Admission) {
 	t.Helper()
-	applyUnsettled(t, pool, "github", "the-push-before", intake.Push{Repo: "acme/widgets", Branch: "main", Before: "1111111", After: "2222222"},
+	applyUnsettled(t, pool, "github", "the-push-before", intake.Push{Repo: "acme/widgets", Branch: claim.IssueBranch(rewritten), Before: "1111111", After: "2222222"},
 		rewriteIssue{rewritten}, a)
 }
 

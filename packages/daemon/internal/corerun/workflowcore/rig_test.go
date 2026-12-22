@@ -112,7 +112,9 @@ func (r *rig) seedPullRequest(pr record.PullRequest) {
 	if pr.Failing == nil {
 		pr.Failing = []string{}
 	}
-	r.write(func(ctx context.Context, tx pgx.Tx) error { return record.NewStore().PutPullRequest(ctx, tx, pr) })
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPullRequest(ctx, tx, pr, record.PullRequestWritePut)
+	})
 }
 
 func (r *rig) write(write func(ctx context.Context, tx pgx.Tx) error) {

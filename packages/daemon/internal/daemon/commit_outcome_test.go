@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -77,15 +76,11 @@ func faultedStoreOf(t *testing.T, st *store.Store) (*store.Store, *testdb.Commit
 	return opened, fault
 }
 
-// openGuardedPool is the daemon's guarded pool on dsn, closed when the test ends.
+// openGuardedPool is the daemon's guarded pool on dsn, closed when the test ends; sqlcheck.Process
+// sees its statements (testpg.OpenPool).
 func openGuardedPool(t *testing.T, dsn string) *store.Pool {
 	t.Helper()
-	pool, err := pgxpool.New(context.Background(), dsn)
-	if err != nil {
-		t.Fatalf("open a pool: %v", err)
-	}
-	t.Cleanup(pool.Close)
-	return testpg.ForProject(pool).(*store.Pool)
+	return testpg.ForProject(testpg.OpenPool(t, dsn)).(*store.Pool)
 }
 
 // cancelWhileCommitting cancels a write that is still waiting for its commit's reply, and returns

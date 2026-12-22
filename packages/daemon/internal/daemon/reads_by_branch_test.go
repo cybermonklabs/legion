@@ -114,7 +114,7 @@ func seedTwoOnTheBranch(t *testing.T, pool *store.Pool) {
 	}
 	for _, pr := range twoOnTheBranchRecords() {
 		if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-			return records.PutPullRequest(ctx, tx, pr)
+			return records.PutPullRequest(ctx, tx, pr, record.PullRequestWritePut)
 		}); err != nil {
 			t.Fatalf("seed #%d: %v", pr.Number, err)
 		}

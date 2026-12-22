@@ -46,6 +46,9 @@ func fenceWriterStore(t *testing.T) (*Store, migrations.Migration, pgx.Tx) {
 			}
 			break
 		}
+		if migration.Version > treeFenceVersion {
+			continue
+		}
 		if _, err := st.apply(ctx, migration); err != nil {
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}

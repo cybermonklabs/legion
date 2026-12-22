@@ -87,18 +87,39 @@ func (s *Postgres) RunOfWait(ctx context.Context, tx pgx.Tx, issue, id string) (
 	return run, found, nil
 }
 
-// WaitingRuns reads declarations with no recorded end, including runs that have since ended.
-// The reconciler decides their current standing and records each end in the fact transaction.
+var waitingRunsSelect = `select ` + string(runColumns) + ` from step_starts
+	where declared_wait is not null and not (declared_wait ? 'endedAt')`
+
+// WaitingRuns reads the project's declarations with no recorded end, including runs that have
+// since ended. It requires an exclusive barrier when the transaction has taken a scope.
 func (s *Postgres) WaitingRuns(ctx context.Context, tx pgx.Tx, project string) ([]Run, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
-	runs, err := queryRuns(ctx, tx, `select `+string(runColumns)+` from step_starts
-		where declared_wait is not null and not (declared_wait ? 'endedAt')
+	runs, err := queryRuns(ctx, tx, waitingRunsSelect+`
 		and issue in (select key from issues where project = $1)
 		order by issue, task, kind, place, starts`, project)
 	if err != nil {
 		return nil, fmt.Errorf("read the waits of %s: %w", project, err)
+	}
+	return runs, nil
+}
+
+// WaitingRunsInScope gives settlement only the declarations in its held trees during a shared
+// take. A shared take with no tree keys has no waits to reconcile.
+func (s *Postgres) WaitingRunsInScope(ctx context.Context, tx pgx.Tx, project string) ([]Run, error) {
+	roots, shared := treelock.HeldTrees(ctx)
+	if !shared {
+		return s.WaitingRuns(ctx, tx, project)
+	}
+	if len(roots) == 0 {
+		return nil, nil
+	}
+	runs, err := queryRuns(ctx, tx, waitingRunsSelect+`
+		and issue in (select key from issues where project = $1 and tree = any($2))
+		order by issue, task, kind, place, starts`, project, roots)
+	if err != nil {
+		return nil, fmt.Errorf("read the waits of %s in held trees: %w", project, err)
 	}
 	return runs, nil
 }

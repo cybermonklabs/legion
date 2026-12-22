@@ -56,7 +56,7 @@ func newOwedAskRig(t *testing.T) *freshSessionRig {
 		// An ended run keeps the pull request it named while it was open.
 		if err := rig.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: rig.issue.Key,
 			Repo: "acme/widgets", Number: 86, Branch: "legion/" + rig.issue.Key, HeadSHA: owedAskHead, HeadUpdatedAt: time.Now(),
-			Failing: []string{}, CheckRuns: []record.AttemptRun{}, Base: "main", MergeForward: asked}); err != nil {
+			Failing: []string{}, CheckRuns: []record.AttemptRun{}, Base: "main", MergeForward: asked}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		_, err := seedIssueAt(ctx, tx, rig.records, rig.issue, phase.Testing)

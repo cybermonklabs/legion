@@ -1159,7 +1159,7 @@ func (l *roleProfileLeg) seed(c *roleProfileCheck) {
 			if err := records.PutPullRequest(ctx, tx, record.PullRequest{
 				State: record.PullRequestOpen, Issue: key, Repo: r.repo.String(), Number: number, Branch: "legion/" + key,
 				HeadSHA: r.head, Base: r.branch, Failing: []string{},
-			}); err != nil {
+			}, record.PullRequestWritePut); err != nil {
 				return err
 			}
 			if role.role == claim.RoleReviewer {

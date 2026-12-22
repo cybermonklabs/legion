@@ -180,7 +180,8 @@ func recordFirstMessagePullRequest(t *testing.T, r *rig, issue string, repo firs
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Repo: repo.name,
 			Number: firstMessagePullRequest, Branch: "legion/" + issue, HeadSHA: repo.head,
-			State: record.PullRequestOpen, Failing: []string{}})
+			State: record.PullRequestOpen, Failing: []string{}}, record.PullRequestWritePut)
+
 	}); err != nil {
 		t.Fatalf("record %s's pull request: %v", issue, err)
 	}

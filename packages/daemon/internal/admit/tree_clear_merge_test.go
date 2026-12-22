@@ -217,7 +217,7 @@ func treeClearMemberClosed(t *testing.T, pool *pgxpool.Pool, admission *Admissio
 			t.Fatalf("start the run of %s: %v", tcMember, err)
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: tcMember, Repo: "acme/widgets", Number: tcPull,
-			Branch: "legion/" + tcMember, Base: "main", HeadSHA: tcHead, Generation: 1, State: record.PullRequestOpen, Failing: []string{}}); err != nil {
+			Branch: "legion/" + tcMember, Base: "main", HeadSHA: tcHead, Generation: 1, State: record.PullRequestOpen, Failing: []string{}}, record.PullRequestWritePut); err != nil {
 			t.Fatalf("seed #%d of %s: %v", tcPull, tcMember, err)
 		}
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: tcMember, Role: claim.RoleMerger, Claim: roleToken(t, tcMember, claim.RoleMerger),

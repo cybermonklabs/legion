@@ -266,7 +266,7 @@ func (r *doneByChecksRig) mergedBeforeTheBoot(issue doneByChecksIssueSpec) {
 	row := stepRecordsPullRequest(r.key, issue.number)
 	row.HeadSHA, row.State, row.MergeSHA, row.Base, row.MergedAt = issue.head, record.PullRequestMerged, issue.mergedAs, issue.mergedBase, pull.mergedAt.UTC()
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutPullRequest(ctx, tx, row)
+		return r.records.PutPullRequest(ctx, tx, row, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("record the merged pull request #%d of %s: %v", issue.number, r.key, err)
 	}
@@ -379,7 +379,7 @@ func (r *doneByChecksRig) seedIssue(issue doneByChecksIssueSpec, created madeIss
 				return err
 			}
 		}
-		return r.records.PutPullRequest(ctx, tx, pull)
+		return r.records.PutPullRequest(ctx, tx, pull, record.PullRequestWritePut)
 	}); err != nil {
 		t.Fatalf("seed %s: %v", r.key, err)
 	}

@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // byReviewApp says whether login is the review App's bot (Config.ReviewAppLogin). With no login
@@ -54,8 +55,14 @@ func (e *Engine) issueForBranch(ctx context.Context, tx pgx.Tx, repo, branch str
 		return nil, nil
 	}
 	issue, err := e.store.Issue(ctx, tx, key)
-	if err != nil || issue == nil || !e.sameRepository(issue.GitHubRepo, repo) {
+	if err != nil || issue == nil {
 		return nil, err
+	}
+	if err := treelock.ProjectReadOfIssues(ctx, tx, issue.Key); err != nil {
+		return nil, err
+	}
+	if !e.sameRepository(issue.GitHubRepo, repo) {
+		return nil, nil
 	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -173,6 +180,12 @@ func (e *Engine) pullRequestUnder(ctx context.Context, tx pgx.Tx, repo string, r
 	if err != nil || pr == nil {
 		return nil, err
 	}
+	if treelock.NoTree(ctx) {
+		return nil, treelock.ErrConditionFailed
+	}
+	if err := treelock.ProjectReadOfIssues(ctx, tx, pr.Issue); err != nil {
+		return nil, err
+	}
 	return e.ownPullRequest(ctx, tx, pr, repo)
 }
 
@@ -188,6 +201,12 @@ func (e *Engine) pullRequestsUnder(ctx context.Context, tx pgx.Tx, repo string, 
 		return &prs, nil
 	})
 	if err != nil || found == nil {
+		return nil, err
+	}
+	if treelock.NoTree(ctx) {
+		return nil, treelock.ErrConditionFailed
+	}
+	if err := coverPullRequestRows(ctx, tx, *found); err != nil {
 		return nil, err
 	}
 	return e.ownPullRequests(ctx, tx, *found, repo)
@@ -209,12 +228,27 @@ func (e *Engine) ownPullRequests(ctx context.Context, tx pgx.Tx, prs []record.Pu
 	return own, nil
 }
 
+// coverPullRequestRows checks the scope before the caller relies on any of these rows' trees.
+func coverPullRequestRows(ctx context.Context, tx pgx.Tx, rows []record.PullRequest) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	issues := make([]string, len(rows))
+	for i, pr := range rows {
+		issues[i] = pr.Issue
+	}
+	return treelock.ProjectReadOfIssues(ctx, tx, issues...)
+}
+
 // ownPullRequest is pr where a GitHub fact that names repo applies to it: repo is pr's own
 // repository, as its row keeps GitHub's spelling and sameRepository compares it, and pr is its
 // issue's by that repository (record.HoldsPullRequest). It is nil otherwise.
 func (e *Engine) ownPullRequest(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, repo string) (*record.PullRequest, error) {
 	if !e.sameRepository(pr.Repo, repo) {
 		return nil, nil
+	}
+	if err := treelock.ProjectReadOfIssues(ctx, tx, pr.Issue); err != nil {
+		return nil, err
 	}
 	if pr.Linked {
 		return pr, nil

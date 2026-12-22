@@ -286,10 +286,10 @@ func (p *refusalProof) setUp() {
 	}
 	ctx := context.Background()
 	if err := store.Transact(ctx, p.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := p.records.PutPullRequest(ctx, tx, removed); err != nil {
+		if err := p.records.PutPullRequest(ctx, tx, removed, record.PullRequestWritePut); err != nil {
 			return err
 		}
-		return p.records.PutPullRequest(ctx, tx, conflicting)
+		return p.records.PutPullRequest(ctx, tx, conflicting, record.PullRequestWritePut)
 	}); err != nil {
 		p.fails("pull-requests", "record pull requests 86 and 87 of %s: %v", p.key, err)
 	}

@@ -97,7 +97,7 @@ func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
 		if err := p.records.PutPullRequest(ctx, tx, record.PullRequest{
 			State: record.PullRequestOpen, Issue: child.Key, Repo: liveRepo, Number: p.childPR,
 			Branch: mergeRun.Branch, HeadSHA: parentWaitsChildHead, Base: parentWaitsBase, Failing: []string{},
-		}); err != nil {
+		}, record.PullRequestWritePut); err != nil {
 			return err
 		}
 		childPull, err = p.records.PullRequestOfRun(ctx, tx, mergeRun.Ref)

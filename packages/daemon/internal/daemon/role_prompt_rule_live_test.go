@@ -391,7 +391,7 @@ func (r *rolePromptRuleLive) seed() {
 				if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
 					State: record.PullRequestOpen, Issue: seeded.issue, Repo: liveRepo, Number: ruleReviewPull, Branch: "legion/" + seeded.issue,
 					HeadSHA: ruleReviewHead, Base: "main", Failing: []string{},
-				}); err != nil {
+				}, record.PullRequestWritePut); err != nil {
 					return err
 				}
 			}

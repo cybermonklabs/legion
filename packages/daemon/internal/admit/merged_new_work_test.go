@@ -938,7 +938,7 @@ func mnwClosedChild(t *testing.T, pool *pgxpool.Pool, partial bool) {
 	if partial {
 		inTx(t, pool, func(tx pgx.Tx) {
 			if err := record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{Issue: mnwChild, Repo: "acme/widgets", Number: 12,
-				Branch: claim.IssueBranch(mnwChild), Base: "main", HeadSHA: "head-12", State: record.PullRequestClosed, Failing: []string{}}); err != nil {
+				Branch: claim.IssueBranch(mnwChild), Base: "main", HeadSHA: "head-12", State: record.PullRequestClosed, Failing: []string{}}, record.PullRequestWritePut); err != nil {
 				t.Fatalf("record the closed pull request of %s: %v", mnwChild, err)
 			}
 		})
@@ -1153,7 +1153,7 @@ func TestOnlyAPersonCanConfirmNeverMergedWork(t *testing.T) {
 		inTx(t, pool, func(tx pgx.Tx) {
 			if err := record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{Issue: mnwChild, Repo: "acme/widgets",
 				Number: mnwMerged.Number, Branch: claim.IssueBranch(mnwChild), Base: mnwMerged.Base, HeadSHA: mnwMerged.Head,
-				MergeSHA: mnwMerged.SHA, State: record.PullRequestMerged, Failing: []string{}}); err != nil {
+				MergeSHA: mnwMerged.SHA, State: record.PullRequestMerged, Failing: []string{}}, record.PullRequestWritePut); err != nil {
 				t.Fatalf("record the merged pull request of %s: %v", mnwChild, err)
 			}
 		})
@@ -1269,7 +1269,7 @@ func TestAMergeDecisionRejectsPossibleRenameLoss(t *testing.T) {
 			seed: func(t *testing.T, pool *pgxpool.Pool) {
 				inTx(t, pool, func(tx pgx.Tx) {
 					if err := record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{Issue: mnwChild, Repo: "acme/widgets", Number: 12,
-						Branch: claim.IssueBranch(mnwChild), Base: "main", HeadSHA: "head-12", State: record.PullRequestClosed, Failing: []string{}}); err != nil {
+						Branch: claim.IssueBranch(mnwChild), Base: "main", HeadSHA: "head-12", State: record.PullRequestClosed, Failing: []string{}}, record.PullRequestWritePut); err != nil {
 						t.Fatal(err)
 					}
 				})
@@ -1637,7 +1637,7 @@ func TestAStrandedChildsWaitingRequestKeepsItsAskerAtALateMerge(t *testing.T) {
 	inTx(t, pool, func(tx pgx.Tx) {
 		if err := record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{Issue: mnwChild, Repo: "acme/widgets",
 			Number: mnwMerged.Number, Branch: claim.IssueBranch(mnwChild), Base: mnwMerged.Base, HeadSHA: mnwMerged.Head,
-			State: record.PullRequestOpen, Failing: []string{}}); err != nil {
+			State: record.PullRequestOpen, Failing: []string{}}, record.PullRequestWritePut); err != nil {
 			t.Fatalf("record the open pull request of %s: %v", mnwChild, err)
 		}
 	})

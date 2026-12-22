@@ -19,7 +19,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // putPullRequest records pr and marks its issue moved where the write is news of the pull
@@ -133,7 +135,7 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 			}
 		}
 	}
-	if err := e.store.PutPullRequest(ctx, tx, pr); err != nil {
+	if err := e.store.PutPullRequest(ctx, tx, pr, record.PullRequestWriteMove); err != nil {
 		return err
 	}
 	if recording {
@@ -141,10 +143,41 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 			return err
 		}
 	}
+	if err := e.askMergeStateOfMove(ctx, tx, recorded, pr); err != nil {
+		return err
+	}
 	if recorded != nil && !pullRequestNews(*recorded, pr) {
 		return nil
 	}
 	return e.store.MarkIssueMoved(ctx, tx, pr.Issue, e.now())
+}
+
+// askMergeStateOfMove covers a base push that looked before this row moved onto its branch.
+// A read of the new base already has the evidence and must not ask itself again.
+func (e *Engine) askMergeStateOfMove(ctx context.Context, tx pgx.Tx, recorded *record.PullRequest, pr record.PullRequest) error {
+	if recorded == nil || e.cfg.ReadMergeState == nil {
+		return nil
+	}
+	if answered, _ := ctx.Value(mergeStateAnswerKey{}).(bool); answered {
+		return nil
+	}
+	moved := recorded.Base != "" && pr.Base != "" && recorded.Base != pr.Base
+	reopened := recorded.State == record.PullRequestClosed && pr.State == record.PullRequestOpen
+	if !moved && !reopened {
+		return nil
+	}
+	owed, _, err := e.mergeStateOwed(ctx, tx, &pr, causeMove)
+	if err == nil && owed {
+		e.askMergeStateRead(ctx, keyOf(pr))
+	}
+	return err
+}
+
+type mergeStateAnswerKey struct{}
+type mergeStateReadAsked PullRequestKey
+
+func (e *Engine) askMergeStateRead(ctx context.Context, pr PullRequestKey) {
+	pg.OnCommitOnce(ctx, mergeStateReadAsked(pr), func() { e.cfg.ReadMergeState(pr) })
 }
 
 // noteRecorded tells intake that this fact recorded pr as a new row, under both names of its pair
@@ -253,9 +286,16 @@ func (e *Engine) issueNameOf(issue record.Issue, repo string) string {
 // (ghrepo.Under), nil for none. It reads the row whole (record.Store.PullRequestByNumber), with
 // what it remembers of its settled heads.
 func (e *Engine) replacedPullRequest(ctx context.Context, tx pgx.Tx, repo string, number int) (*record.PullRequest, error) {
-	return ghrepo.Under(e.cfg.RepositoryRenames, repo, func(name string) (*record.PullRequest, error) {
+	pr, err := ghrepo.Under(e.cfg.RepositoryRenames, repo, func(name string) (*record.PullRequest, error) {
 		return e.store.PullRequestByNumber(ctx, tx, name, number)
 	})
+	if err != nil || pr == nil {
+		return pr, err
+	}
+	if err := treelock.ProjectReadOfIssues(ctx, tx, pr.Issue); err != nil {
+		return nil, err
+	}
+	return pr, nil
 }
 
 // pullRequestNews says whether the write of after over before is news of the pull request: the
@@ -723,6 +763,9 @@ func (e *Engine) pullRequestDraft(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	member, err := e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
 		return intake.Result{}, err
+	}
+	if member != nil && treelock.NoTree(ctx) {
+		return intake.Result{}, treelock.ErrConditionFailed
 	}
 	_, err = e.recordDraft(ctx, tx, fact.Repo, fact.Number, fact.Draft, fact.UpdatedAt, member)
 	return intake.Result{}, err
@@ -1292,12 +1335,34 @@ func (e *Engine) basePullRequestRow(ctx context.Context, tx pgx.Tx, repo, key, b
 	return e.ownPullRequest(ctx, tx, pr, repo)
 }
 
+// stackedBranchRows reads the rows of a branch and the issue named by the branch, if any.
+// The row reader checks each row's tree before returning it. Check the named issue as well:
+// the walk may rely on its having no row. With neither a row nor a named issue, no tree
+// key can protect that absence.
+func (e *Engine) stackedBranchRows(ctx context.Context, tx pgx.Tx, repo, branch string) ([]record.PullRequest, string, error) {
+	rows, err := e.pullRequestRowsOnBranchInEveryState(ctx, tx, repo, branch)
+	if err != nil {
+		return nil, "", err
+	}
+	key, named := claim.BranchIssue(branch)
+	switch {
+	case named:
+		err = treelock.ProjectReadOfIssues(ctx, tx, key)
+	case len(rows) == 0:
+		err = treelock.ProjectReadOfIssues(ctx, tx)
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	return rows, key, nil
+}
+
 // stackedBaseRow reads the earliest merge of branch after mergedAt. Where none is recorded, it reads
 // the issue's own pull request on an issue branch, else the first row in every state. Each read
 // passes over a merged row with no base, which no live merge carries from (openStackedChecks), so
 // a walk waits on branch rather than end there.
 func (e *Engine) stackedBaseRow(ctx context.Context, tx pgx.Tx, repo, branch string, mergedAt time.Time) (*record.PullRequest, error) {
-	recorded, err := e.pullRequestRowsOnBranchInEveryState(ctx, tx, repo, branch)
+	recorded, key, err := e.stackedBranchRows(ctx, tx, repo, branch)
 	if err != nil {
 		return nil, err
 	}
@@ -1314,7 +1379,7 @@ func (e *Engine) stackedBaseRow(ctx context.Context, tx pgx.Tx, repo, branch str
 	if carrier != nil {
 		return carrier, nil
 	}
-	if key, named := claim.BranchIssue(branch); named {
+	if key != "" {
 		own, err := e.basePullRequestRow(ctx, tx, repo, key, branch)
 		if err != nil {
 			return nil, err
@@ -1340,7 +1405,7 @@ func mergedWithNoBase(pr *record.PullRequest) bool {
 // carries nothing on, however its time orders against branch's other merges. It passes over a
 // merged row with no base too, which no live merge carries from (openStackedChecks).
 func (e *Engine) laterMergeOf(ctx context.Context, tx pgx.Tx, repo, branch string, after time.Time) (*record.PullRequest, error) {
-	recorded, err := e.pullRequestRowsOnBranchInEveryState(ctx, tx, repo, branch)
+	recorded, _, err := e.stackedBranchRows(ctx, tx, repo, branch)
 	if err != nil {
 		return nil, err
 	}
@@ -1501,6 +1566,9 @@ func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project strin
 			if !merged.MergedAt.After(wait.After) {
 				continue
 			}
+			if err := treelock.ProjectReadOfIssues(ctx, tx, wait.Issue); err != nil {
+				return err
+			}
 			issue, err := e.store.Issue(ctx, tx, wait.Issue)
 			if err != nil {
 				return err
@@ -1618,6 +1686,9 @@ func (e *Engine) carryIfAlreadyMerged(ctx context.Context, tx pgx.Tx, issue reco
 	if !ok {
 		return nil
 	}
+	if err := treelock.ProjectReadOfIssues(ctx, tx, key); err != nil {
+		return err
+	}
 	owner, err := e.store.Issue(ctx, tx, key)
 	if err != nil || owner == nil {
 		return err
@@ -1642,17 +1713,9 @@ func (e *Engine) carryIfAlreadyMerged(ctx context.Context, tx pgx.Tx, issue reco
 // repository, under its configured rename too, is read: a merge there holds nothing of a pull request
 // issue had in a repository it has since moved from.
 func (e *Engine) carryStandingWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	repos := []string{issue.GitHubRepo}
-	if other, ok := e.cfg.RepositoryRenames.Partner(issue.GitHubRepo); ok {
-		repos = append(repos, other.String())
-	}
-	var waits []record.StackedCheckWait
-	for _, repo := range repos {
-		of, err := e.store.StackedCheckWaitsOf(ctx, tx, issue.Key, repo)
-		if err != nil {
-			return err
-		}
-		waits = appendWaits(waits, of)
+	waits, err := e.stackedCheckWaitsOf(ctx, tx, issue.Key, issue.GitHubRepo)
+	if err != nil {
+		return err
 	}
 	for _, wait := range waits {
 		next, err := e.laterMergeOf(ctx, tx, issue.GitHubRepo, wait.Base, wait.After)
@@ -1669,6 +1732,22 @@ func (e *Engine) carryStandingWaits(ctx context.Context, tx pgx.Tx, issue record
 		}
 	}
 	return nil
+}
+
+func (e *Engine) stackedCheckWaitsOf(ctx context.Context, tx pgx.Tx, issue, repo string) ([]record.StackedCheckWait, error) {
+	repos := []string{repo}
+	if other, ok := e.cfg.RepositoryRenames.Partner(repo); ok {
+		repos = append(repos, other.String())
+	}
+	var waits []record.StackedCheckWait
+	for _, repo := range repos {
+		of, err := e.store.StackedCheckWaitsOf(ctx, tx, issue, repo)
+		if err != nil {
+			return nil, err
+		}
+		waits = appendWaits(waits, of)
+	}
+	return waits, nil
 }
 
 // stackedBasesCarriedBy is each branch whose stacked check waits merged's merge may carry:
@@ -1761,6 +1840,9 @@ func (e *Engine) waitingMergeCommit(ctx context.Context, tx pgx.Tx, repo string,
 		if err != nil {
 			return "", "", err
 		}
+		if err := coverPullRequestRows(ctx, tx, on); err != nil {
+			return "", "", err
+		}
 		merges = append(merges, on...)
 	}
 	var ownCommit string
@@ -1830,12 +1912,12 @@ func (e *Engine) stackedCarryRead(ctx context.Context, tx pgx.Tx, fact intake.St
 			"issue", fact.Issue, "base", fact.Base, "pullRequest", fact.Number)
 		return intake.Result{}, nil
 	}
-	waits, err := e.stackedCheckWaitsOn(ctx, tx, issue.Project, fact.Repo, fact.Base)
+	waits, err := e.stackedCheckWaitsOf(ctx, tx, fact.Issue, fact.Repo)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	at := slices.IndexFunc(waits, func(wait record.StackedCheckWait) bool {
-		return wait.Issue == fact.Issue && wait.Branch == fact.Branch && wait.After.Equal(fact.After)
+		return wait.Branch == fact.Branch && wait.Base == fact.Base && wait.After.Equal(fact.After)
 	})
 	if at < 0 {
 		e.logOnCommit(ctx, "workflow: a stacked carry read found the wait it was asked for moved or spent; it changes nothing",
@@ -1903,6 +1985,9 @@ func (e *Engine) closeOtherTasksCarriedBy(ctx context.Context, tx pgx.Tx, merged
 		for _, repo := range repos {
 			stacked, err := e.store.StackedMergesOnBase(ctx, tx, repo, base)
 			if err != nil {
+				return err
+			}
+			if err := coverPullRequestRows(ctx, tx, stacked); err != nil {
 				return err
 			}
 			for at := range stacked {
@@ -2396,7 +2481,7 @@ func (e *Engine) writeLeftRow(ctx context.Context, tx pgx.Tx, repo string, numbe
 	}
 	e.logOnCommit(ctx, "workflow: GitHub ended a pull request its issue left on another repository; the record writes the end on that row alone and tells nobody",
 		"issue", left.Issue, "issueRepo", issue.Repo, "pullRequest", prName(left.Repo, left.Number), "state", left.State)
-	if err := e.store.PutPullRequest(ctx, tx, *left); err != nil {
+	if err := e.store.PutPullRequest(ctx, tx, *left, record.PullRequestWriteLeftEnd); err != nil {
 		return true, err
 	}
 	return true, e.store.MarkPullRequestEndedWhileLeft(ctx, tx, left.Repo, left.Number)
@@ -2424,7 +2509,7 @@ func (e *Engine) reopenLeftRow(ctx context.Context, tx pgx.Tx, fact intake.PullR
 			return nil
 		}
 		left.HeadUpdatedAt = fact.UpdatedAt
-		return e.store.PutPullRequest(ctx, tx, *left)
+		return e.store.PutPullRequest(ctx, tx, *left, record.PullRequestWriteBack)
 	case record.PullRequestClosed:
 	default:
 		return nil

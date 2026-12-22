@@ -127,17 +127,35 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 		{"pull_request: a row moved from A to B", &trees, []string{settledHead(1),
 			`update pull_request_settled_heads set number = 2 where number = 1`}, false},
 		{"pull_request: a row deleted from B", &trees, []string{`delete from pull_requests where number = 2`}, false},
-		{"exclusive: a row", &trees, []string{`insert into listener_reports (project, ready_at) values ('TEST', now())`}, false},
+		{"exclusive: a row", &trees, []string{`insert into dispatch_issue_refills (project) values ('TEST')`}, false},
 		{"project release under a tree scope", &trees, []string{`insert into project_releases (project, started_at, bound_at) values ('test', now(), now())`}, false},
 		{"project release without a fence", nil, []string{`insert into project_releases (project, started_at, bound_at) values ('test', now(), now())`}, true},
 		{"open: a row", &trees, []string{`insert into processed_events (source, event_id) values ('github', 'e-1')`}, true},
+		{"open: the listener's ready report, under None()", &none, []string{`insert into listener_reports (project, ready_at) values ('TEST', now())`}, true},
 		{"outbox: a state_change row of B", &trees, []string{outboxRow("state_change", "B-1")}, true},
 		{"outbox: a supervise row of B", &trees, []string{outboxRow("supervise", "B-1")}, false},
 		{"outbox: a supervise row of A", &trees, []string{outboxRow("supervise", "A-1")}, true},
 		{"none: a row of A", &none, []string{`insert into issue_holds (issue, held_at) values ('A-1', now())`}, false},
 		{"none: a state_admission row", &none, []string{outboxRow("state_admission", "A-1")}, true},
+		// writeUnder's transaction is of testpg.Project's daemon, so its own notice is that key's.
+		{"none: the project's memory-guard-kill controller notice", &none, []string{controllerNoticeRow(testpg.Project, MemoryGuardKillNotice)}, true},
+		{"none: the project's tick controller notice", &none, []string{controllerNoticeRow(testpg.Project, TickNotice)}, false},
+		{"none: an issue's memory-guard-kill controller notice", &none, []string{controllerNoticeRow("B-1", MemoryGuardKillNotice)}, false},
+		// The project's own notice alone: not another project's key,
+		// and not the issue ''.
+		{"none: another project's memory-guard-kill controller notice", &none, []string{controllerNoticeRow("BET", MemoryGuardKillNotice)}, false},
+		{"none: a memory-guard-kill controller notice of the issue ''", &none, []string{controllerNoticeRow("", MemoryGuardKillNotice)}, false},
+		{"none: a memory-guard-kill controller notice of a project spelled TEST", &none, []string{controllerNoticeRow("TEST", MemoryGuardKillNotice)}, false},
+		// The pass is an insert's alone, of that one shape.
+		{"none: an update of the project's memory-guard-kill controller notice", &none, []string{controllerNoticeRow(testpg.Project, MemoryGuardKillNotice),
+			`update outbox set attempts = 1 where kind = 'controller_notice' and issue = '` + testpg.Project + `'`}, false},
+		{"none: a delete of the project's memory-guard-kill controller notice", &none, []string{controllerNoticeRow(testpg.Project, MemoryGuardKillNotice),
+			`delete from outbox where kind = 'controller_notice' and issue = '` + testpg.Project + `'`}, false},
+		{"none: a supervise row of the project", &none, []string{outboxRow("supervise", "TEST")}, false},
+		{"none: a row of another kind carrying a memory-guard-kill payload", &none, []string{`insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ('supervise', 'TEST', '{"kind": "memory-guard-kill"}', 0, now(), '')`}, false},
 		{"nothing taken: a row of B", nil, []string{`update issues set title = 'b.' where key = 'B-1'`}, true},
-		{"nothing taken: an exclusive row", nil, []string{`insert into listener_reports (project, ready_at) values ('TEST', now())`}, true},
+		{"nothing taken: an exclusive row", nil, []string{`insert into dispatch_issue_refills (project) values ('TEST')`}, true},
 	} {
 		if verdict := fenceVerdict(writeUnder(ctx, st, write.scope, "", write.writes...), write.passes); verdict != "" {
 			t.Errorf("%s: %s", write.name, verdict)
@@ -171,6 +189,34 @@ func TestTruncatingAFencedTableNeedsTheExclusiveBarrier(t *testing.T) {
 		if verdict := fenceVerdict(writeUnder(ctx, st, tc.scope, "", `truncate issue_holds`), tc.passes); verdict != "" {
 			t.Errorf("truncate issue_holds with %s: %s", tc.name, verdict)
 		}
+	}
+}
+
+func TestTruncatingAFencedTableRefusesUnderAProjectExclusiveBarrier(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	pool := st.Pool()
+	testpg.ForProject(pool)
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, fenceSeed+`;
+		insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+			values ('OTHER-1', 'OTHER-1', 'OTHER', 'other', 'implementing', 1, 'in_progress', 'A', 1);
+		insert into issue_holds (issue, held_at) values ('A-1', now()), ('OTHER-1', now())`); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	err := store.TransactScoped(ctx, pool, "truncate under one project's exclusive barrier", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		var fence string
+		if err := tx.QueryRow(ctx, `select current_setting('legion.fence', true)`).Scan(&fence); err != nil {
+			return err
+		}
+		if want := "exclusive:" + testpg.Project; fence != want {
+			return fmt.Errorf("held fence %q, want %q", fence, want)
+		}
+		_, err := tx.Exec(ctx, `truncate issue_holds`)
+		return err
+	})
+	if verdict := fenceVerdict(err, false); verdict != "" {
+		t.Fatal(verdict)
 	}
 }
 
@@ -211,12 +257,13 @@ func TestCoreRowsFollowTheirIssueAndProjectTablesStayOpen(t *testing.T) {
 // and a delivery inherited (design_news_inherited cascades from design_news_told, which cascades
 // from issues: two levels), a settled head of A's pull request (its key cascades on the pull
 // request's update and delete), issue A-2 of tree A holding a slot (a row of the exclusive class
-// that cascades from its issue), an outbox row of C-1, an issue with no record (the outbox has no
-// key to issues), and a plan of Z-9, an issue with no record: plan_steps cascades from plan_tasks,
-// which cascades from issue_plans, which has no key to issues, so the chain never reaches the row
-// that names a tree.
+// that cascades from its issue), issue A-3 of tree A with no children besides the ones each scratch
+// chain adds, an outbox row of C-1, an issue with no record (the outbox has no key to issues), and a
+// plan of Z-9, an issue with no record: plan_steps cascades from plan_tasks, which cascades from
+// issue_plans, which has no key to issues, so the chain never reaches the row that names a tree.
 const cascadeSeed = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
-	('A-2', 'A', 'TEST', 'a', 'implementing', 1, 'in_progress', 'A', 1);
+	('A-2', 'A', 'TEST', 'a', 'implementing', 1, 'in_progress', 'A', 1),
+	('A-3', 'A', 'TEST', 'a', 'implementing', 1, 'in_progress', 'A', 1);
 insert into slots (issue, index, admitted_at) values ('A-2', 0, now());
 insert into experiment_owner_plan_selections (issue_key, generation) values ('A-1', 1);
 insert into claim_capabilities (claim_token, generation, incarnation, locator, measured_at, reported_at, report) values
@@ -256,32 +303,32 @@ create trigger fence_cycle_a_tree_fence after insert or update or delete on fenc
 create trigger fence_cycle_b_tree_fence after insert or update or delete on fence_cycle_b
 	for each row execute function legion_tree_fence('issue', 'issue')`
 
-// argumentTables plants a scratch chain below issue A-1. The middle table's key cascades from
+// argumentTables plants a scratch chain below issue A-3. The middle table's key cascades from
 // issues, and the leaf's key cascades from that middle column. The leaf passes only if the middle
 // trigger guards the same column. A text trim of the rendered trigger arguments can change a name
 // that ends in 0 or a backslash.
 func argumentTables(column string) string {
 	quoted := `"` + column + `"`
 	return `create table fence_arg_mid (` + quoted + ` text not null primary key references issues (key) on delete cascade);
-insert into fence_arg_mid values ('A-1');
+insert into fence_arg_mid values ('A-3');
 create table fence_arg_leaf (issue text not null references fence_arg_mid (` + quoted + `) on delete cascade);
-insert into fence_arg_leaf values ('A-1');
+insert into fence_arg_leaf values ('A-3');
 create trigger fence_arg_mid_tree_fence after insert or update or delete on fence_arg_mid
 	for each row execute function legion_tree_fence('issue', '` + column + `');
 create trigger fence_arg_leaf_tree_fence after insert or update or delete on fence_arg_leaf
 	for each row execute function legion_tree_fence('issue', 'issue')`
 }
 
-// otherColumnTables plants below issue A-1 a scratch chain whose middle table has two columns
+// otherColumnTables plants below issue A-3 a scratch chain whose middle table has two columns
 // that each cascade from issues, col1 and col10, and a trigger that judges col10 alone, while
 // fence_arg_leaf's key cascades from col1: fence_arg_mid's trigger does not hold the issue class
 // over the column the leaf's key maps onto, so the leaf's row is refused. A trim of the rendered
 // arguments read the trigger's col10 as col1.
 const otherColumnTables = `create table fence_arg_mid (col1 text not null unique references issues (key) on delete cascade,
 	col10 text not null references issues (key) on delete cascade);
-insert into fence_arg_mid values ('A-1', 'A-1');
+insert into fence_arg_mid values ('A-3', 'A-3');
 create table fence_arg_leaf (issue text not null references fence_arg_mid (col1) on delete cascade);
-insert into fence_arg_leaf values ('A-1');
+insert into fence_arg_leaf values ('A-3');
 create trigger fence_arg_mid_tree_fence after insert or update or delete on fence_arg_mid
 	for each row execute function legion_tree_fence('issue', 'col10');
 create trigger fence_arg_leaf_tree_fence after insert or update or delete on fence_arg_leaf
@@ -348,19 +395,14 @@ func TestADeleteThatCascadesFromAHeldParentPasses(t *testing.T) {
 		{name: "a plan step of an issue with no record, under None()", scope: none, write: `delete from plan_steps where issue = 'Z-9'`, refuser: "plan_steps"},
 		{name: "an orphan of a key added NOT VALID, under A", scope: a, prepare: orphanTable, write: `delete from fence_orphans`, refuser: "fence_orphans"},
 		{name: "an orphan of a cycle of cascading keys, under A", scope: a, prepare: cycleTables, write: `delete from fence_cycle_a`, refuser: "fence_cycle_a"},
-		{name: "an issue of A, through a fenced table whose column ends in 0, under A", scope: a, prepare: argumentTables("col10"), write: `delete from issues where key = 'A-1'`, refuser: "fence_arg_leaf", passes: true},
-		{name: "an issue of A, through a fenced table whose column ends in a backslash, under A", scope: a, prepare: argumentTables(`col\`), write: `delete from issues where key = 'A-1'`, refuser: "fence_arg_leaf", passes: true},
-		{name: "an issue of A, through a key onto a column its fenced table's trigger does not judge, under A", scope: a, prepare: otherColumnTables, write: `delete from issues where key = 'A-1'`, refuser: "fence_arg_leaf"},
+		{name: "an issue of A, through a fenced table whose column ends in 0, under A", scope: a, prepare: argumentTables("col10"), write: `delete from issues where key = 'A-3'`, refuser: "fence_arg_leaf", passes: true},
+		{name: "an issue of A, through a fenced table whose column ends in a backslash, under A", scope: a, prepare: argumentTables(`col\`), write: `delete from issues where key = 'A-3'`, refuser: "fence_arg_leaf", passes: true},
+		{name: "an issue of A, through a key onto a column its fenced table's trigger does not judge, under A", scope: a, prepare: otherColumnTables, write: `delete from issues where key = 'A-3'`, refuser: "fence_arg_leaf"},
 		{name: "a pull request of A renamed, under A", scope: a, write: `update pull_requests set repo = 'acme/gadgets' where number = 1`, refuser: "pull_request_settled_heads"},
 	}
-	for _, write := range writes {
-		if verdict := cascadeVerdict(writeUnder(ctx, st, &write.scope, write.prepare, write.write), write); verdict != "" {
-			t.Errorf("%s: %s", write.name, verdict)
-		}
-	}
-
-	// Let the other tables through so a different child cannot satisfy the control.
-	const refuseCascade = `create or replace function legion_fence_cascades(relid oid, kind text, columns text[], seen oid[] default '{}')
+	// Replace the migrated function. Let other children through so only the named child
+	// can satisfy the control.
+	const refuseCascade = `create or replace function public.legion_fence_cascades(relid oid, kind text, columns text[], seen oid[] default '{}')
 		returns boolean language sql stable as 'select relid <> ''%s''::regclass'`
 	for _, write := range writes {
 		if !write.passes {
@@ -371,9 +413,17 @@ func TestADeleteThatCascadesFromAHeldParentPasses(t *testing.T) {
 			prepare = write.prepare + ";\n" + prepare
 		}
 		err := writeUnder(ctx, st, &write.scope, prepare, write.write)
+		if err != nil && (strings.HasPrefix(err.Error(), "prepare:") || strings.HasPrefix(err.Error(), "take:")) {
+			t.Fatalf("control: %s: %v", write.name, err)
+		}
 		write.passes = false
 		if verdict := cascadeVerdict(err, write); verdict != "" {
 			t.Errorf("control: %s: %s", write.name, verdict)
+		}
+	}
+	for _, write := range writes {
+		if verdict := cascadeVerdict(writeUnder(ctx, st, &write.scope, write.prepare, write.write), write); verdict != "" {
+			t.Errorf("%s: %s", write.name, verdict)
 		}
 	}
 }
@@ -414,6 +464,7 @@ var openTables = map[string]string{
 	"answer_spend":                "the answer loop's project-wide daily model spend",
 	"legacy_agent_waits_migrated": "the migration's rollback record, not read or written by facts",
 	"phase_completed_at_backfill": "the migration's rollback record, not read or written by facts",
+	"listener_reports":            "the project's listener-ready report; the greatest observation wins",
 }
 
 // Every table has both write-fence triggers or is listed in openTables. The read check uses
@@ -460,4 +511,11 @@ func TestEveryTableCarriesTheWriteFenceOrIsOpenWithAReason(t *testing.T) {
 			t.Errorf("openTables names %s (%s), which is not a table of the store", table, reason)
 		}
 	}
+}
+
+// controllerNoticeRow is a controller notice of kind for issue, which is the project's key for a
+// notice of the project's own.
+func controllerNoticeRow(issue string, kind NoticeKind) string {
+	return `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ('controller_notice', '` + issue + `', '{"kind": "` + string(kind) + `"}', 0, now(), '')`
 }

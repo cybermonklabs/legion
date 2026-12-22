@@ -55,7 +55,7 @@ func askedTaskPullRequests(t *testing.T, tx pgx.Tx, bMerges bool) (PullRequest, 
 			State: PullRequestOpen, Number: 42 + 3*i, HeadSHA: "head-" + task.Task,
 			MergeForward: &MergeForward{Head: "head-" + task.Task, Base: "main", Phase: phase.Step,
 				Role: claim.RoleImplementer, Why: ConflictCheckNotGreen}}
-		must(t, records.PutPullRequest(ctx, tx, pr))
+		must(t, records.PutPullRequest(ctx, tx, pr, PullRequestWritePut))
 		read, err := records.PullRequestOfTask(ctx, tx, id)
 		must(t, err)
 		if read == nil || read.Task != task.Task || read.Branch != branch {
@@ -206,7 +206,7 @@ func TestTheIdleMergeGateReadsThePullRequestItsEndedMergerRunNames(t *testing.T)
 			must(t, err)
 			first := PullRequest{Issue: issue.Key, Repo: issue.Repo, Branch: branch, Number: 41,
 				Base: "feature/widget", HeadSHA: "head-41", State: PullRequestOpen, Failing: []string{}}
-			must(t, records.PutPullRequest(ctx, tx, first))
+			must(t, records.PutPullRequest(ctx, tx, first, PullRequestWritePut))
 			const token claim.Token = "legion-legion-legion-208-merger"
 			if ran {
 				start := runStart(place.StepPlace("a"), token, planGivenAt)
@@ -217,7 +217,7 @@ func TestTheIdleMergeGateReadsThePullRequestItsEndedMergerRunNames(t *testing.T)
 			}
 			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: issue.Repo, Branch: branch,
 				Number: 42, Base: issue.DefaultBranch, HeadSHA: "head-42", MergeSHA: "merge-42",
-				State: PullRequestMerged, MergedAt: planGivenAt, Failing: []string{}}))
+				State: PullRequestMerged, MergedAt: planGivenAt, Failing: []string{}}, PullRequestWritePut))
 			ranked, err := records.MergePullRequestRow(ctx, tx, issue.Key)
 			must(t, err)
 			if ranked == nil || ranked.Number != 42 || !MergedInMerging(ranked, phase.Merging) {
@@ -242,7 +242,7 @@ func TestTheIdleMergeGateReadsThePullRequestItsEndedMergerRunNames(t *testing.T)
 				t.Fatalf("the merger's idle view reads entry %d, want entry 1 of the ended run", claims[0].RowEntry)
 			}
 			first.State, first.MergeSHA, first.MergedAt = PullRequestMerged, "merge-41", planGivenAt
-			must(t, records.PutPullRequest(ctx, tx, first))
+			must(t, records.PutPullRequest(ctx, tx, first, PullRequestWritePut))
 			must(t, FillIdleClaimsAt(ctx, records, tx, issue, phase.Merging, claims))
 			if !claims[0].MergedInMerging {
 				t.Fatal("the merger is still owed merging after its own pull request merged")

@@ -56,16 +56,16 @@
 //     keeps a second run, after a lease that lapsed mid-apply, from applying it twice. The outbox's
 //     first sweep after a boot runs every row that came due while the daemon was down, so such a
 //     point is delivered once, at that run's runner time, carrying the time it was due.
-//  4. One transaction. Apply locks the project and the subject, reads the key, loads the state,
+//  4. One transaction. Apply locks the project's composition and the subject, then reads the key,
+//     loads the state,
 //     runs the step, writes the next state and the subject's time and last minted id, deletes each
 //     kept effect the event names or an effect settles and keeps each kept one, then carries each
 //     carried effect into its durable queue, stores the spent key, and commits. Every kept effect is
 //     stored before the first carrier runs, so an apply of the same subject a carrier makes in the
 //     transaction loads the kept effects of the whole step beside the state it wrote. The Core opens
 //     its fact before the load (Core.OpenFact) and settles it after the last carrier
-//     (Core.SettleFact), in the same transaction. It joins a transaction already open on ctx
-//     (store.TransactScoped); otherwise the runner opens the transaction, after the pool's fact gate
-//     held exclusive (Pool.FactGate), with the project barrier held exclusive. An error anywhere
-//     rolls back everything of the apply.
+//     (Core.SettleFact), in the same transaction. Apply and DeliverPoint start with the subject's
+//     tree scope (store.TransactScoped); in a caller's transaction the held scope must cover the
+//     subject before the runner locks either row. An error rolls back everything of the apply.
 //  5. The composed step only. A Runner holds the one Core whose composed step it calls.
 package corerun
