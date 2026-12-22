@@ -149,11 +149,14 @@ theorem unready_not_returned {s : State} {t : Task} (hr : (readInputs s t).2 = f
   have hl : readLacksInput s t = false := by
     unfold readLacksInput
     simp [hs]
+  have hm : passMoved s t = false := by
+    unfold passMoved
+    simp [hs]
   constructor
   · unfold returnsLacking
-    simp [hl, hu]
+    simp [hl, hu, hm]
   · unfold rejoinsUnread
-    simp [hu]
+    simp [hu, hm]
 
 /-- The copy's settle waits for a task's join. -/
 theorem unread_waits_for_join : WaitsWhileJoinUnready returnLacking := by
@@ -172,24 +175,24 @@ theorem lackingInputs_mem (s : State) (t : Task) (i : Input) :
 
 /-- Main's rule over what a return carries to the start (`workflow/attestation.go:787-808` at 22fa0ba1): where the
 task's read lacks inputs, its joined head and each input it lacks (`lackingInputs`), which the start names for its
-implementer to merge; else no read can serve it, and the start says so: its passed head and that its step has no run in
-this generation. -/
+implementer to merge; else, where its pass did not go stale (`passMoved`), no read can serve it, and the start
+says so: its passed head and that its step has no run in this generation. -/
 def NamesLacking (why : State → Task → Task → FailedInput) : Prop :=
   ∀ s t u,
     (readLacksInput s t = true →
       (why s t u).lacking = lackingInputs s t ∧ (why s t u).unread = false ∧ (why s t u).head = u.joinedHead) ∧
-    (readLacksInput s t = false →
+    (readLacksInput s t = false → passMoved s t = false →
       (why s t u).unread = true ∧ (why s t u).lacking = [] ∧ (why s t u).head = u.passedHead)
 
 /-- The copy's return names what its head lacks. -/
 theorem start_names_lacking : NamesLacking lackingWhy := by
   intro s t u
-  refine ⟨fun h => ?_, fun h => ?_⟩
+  refine ⟨fun h => ?_, fun h hm => ?_⟩
   · unfold lackingWhy
     simp only [h, ↓reduceIte]
     refine ⟨?_, ?_, ?_⟩ <;> first | trivial | rfl
   · unfold lackingWhy
-    simp only [h, Bool.false_eq_true, ↓reduceIte]
+    simp only [h, hm, Bool.false_eq_true, ↓reduceIte]
     refine ⟨?_, ?_, ?_⟩ <;> first | trivial | rfl
 
 /-! ## Row 7b: no read at a merged gate -/

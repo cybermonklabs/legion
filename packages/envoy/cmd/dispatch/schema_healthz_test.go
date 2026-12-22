@@ -62,8 +62,9 @@ func TestAStoreSchemaAboveTheBuildAnswersHealthzOK(t *testing.T) {
 // and may no longer create those elements. The migration finds them by their since in the store,
 // so it names none: which element is newest changes with blocks.json. The numbers the row must
 // reach are the ones this build's own install of that store answers, read in the test's process.
+//
+//nolint:paralleltest // it installs pmdoc's process-wide block schema.
 func TestAReinstallRefreshesThisProcesssRegistryRow(t *testing.T) {
-	// Not parallel: it installs pmdoc's process-wide block schema.
 	ctx := context.Background()
 	database := storetest.Open(t)
 	server := startDispatchProcess(t, database.Pool.Config().ConnString())

@@ -66,10 +66,11 @@ func TestTwoMergingTasksEachGetACheckBeforeTheIssueCloses(t *testing.T) {
 		retro, retroStep := step(task, phase.Retro)
 		merger, merging := step(task, phase.Merging)
 		r.retroOf(retro, retroStep)
-		number, sha := publishProductionTestMerge(r, merging)
-		if status, body := r.complete(merger, api.HandoffCompleteRequest{Summary: "Merged task " + task, Commit: r.lasts[task]}); status != http.StatusOK {
-			t.Fatalf("complete %s's merge = %d %s, want 200", task, status, body)
+		head := r.repo.Head(t, merging.branch)
+		if status, body := r.complete(merger, api.HandoffCompleteRequest{Summary: "Ready to merge task " + task, Commit: head}); status != http.StatusOK {
+			t.Fatalf("complete %s's merger before merging head %s = %d %s, want 200", task, head, status, body)
 		}
+		number, sha := publishProductionTestMerge(r, merging)
 		merger.endTurn()
 		return tester, number, sha
 	}
@@ -128,6 +129,11 @@ func TestTwoMergingTasksEachGetACheckBeforeTheIssueCloses(t *testing.T) {
 	bCheck := look("b", bTester, bPR, bSHA)
 	if aPR == bPR || aSHA == bSHA {
 		t.Fatalf("the two merges share a pull request or commit")
+	}
+	if aCheck.Number == 0 && bCheck.Number == 0 {
+		r.waitPhase(phase.Done)
+		t.Logf("the issue closed after merges #%d and #%d without production checks", aPR, bPR)
+		return
 	}
 	if aCheck.Number == 0 || bCheck.Number == 0 {
 		return // The missing check is already reported; only existing looks can be completed.
