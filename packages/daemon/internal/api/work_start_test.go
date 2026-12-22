@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -78,7 +79,7 @@ func TestOnlyAnOwnersDesignCompletionStartsWork(t *testing.T) {
 				if err != nil || recorded == nil {
 					return err
 				}
-				if err := intake.SerializeFacts(ctx, tx); err != nil {
+				if err := testpg.TakeExclusive(ctx, tx); err != nil {
 					return err
 				}
 				issue, err := records.Issue(ctx, tx, key)
