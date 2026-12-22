@@ -133,6 +133,9 @@ func (s *session) runTool(call core.CallID) error {
 	if !ok {
 		return fmt.Errorf("run call %s: its tool_planned was not read", call)
 	}
+	if s.setupErr != nil {
+		return s.refuseTool(plan, s.setupErr.Error())
+	}
 	if s.extensionErr != nil {
 		return s.refuseTool(plan, s.extensionErr.Error())
 	}

@@ -259,7 +259,6 @@ func (s *session) resume() error {
 	}
 	s.refreshAllowed()
 	s.terminal = terminalReplies(loaded.Tail)
-	var rec executor.Reconciliation
 	var reconciled bool
 	var frontier int64
 	if len(s.extensionHooks) != 0 {
@@ -273,8 +272,7 @@ func (s *session) resume() error {
 			}
 			if s.missingHookFacts(p, matched) {
 				if !reconciled {
-					rec, err = s.reconcile()
-					if err != nil {
+					if _, err := s.reconcile(); err != nil {
 						return err
 					}
 					reconciled = true
@@ -288,11 +286,11 @@ func (s *session) resume() error {
 			return err
 		}
 	}
-	if !reconciled {
-		rec, err = s.reconcile()
-		if err != nil {
-			return err
-		}
+	// The earlier reconciliation, if any, fenced the executor before writing hook facts. It
+	// did not see calls whose plans or starts were still ahead in the replay.
+	rec, err := s.reconcile()
+	if err != nil {
+		return err
 	}
 	s.step(core.Recovered{Live: callIDs(rec.Live), Exited: callIDs(rec.Exited), Missing: callIDs(rec.Missing)})
 	if s.fed < s.hookHistory.writtenThrough {
@@ -670,6 +668,9 @@ func (s *session) at(seq int64) (core.State, facts) {
 
 // rebase moves the base to a checkpoint's covers_to_seq, which its new window opens at.
 func (s *session) rebase(coversTo int64) {
+	if coversTo <= s.origin.seq {
+		return
+	}
 	st, f := s.at(coversTo)
 	s.origin = snap{seq: coversTo, state: st, facts: f}
 	i := slices.IndexFunc(s.since, func(ev event.Event) bool { return ev.Seq > coversTo })

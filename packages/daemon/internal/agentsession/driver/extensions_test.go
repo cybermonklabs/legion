@@ -15,9 +15,13 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/bundle"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/hooks"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestConfiguredExtensionsDoNotRunWithoutHandlers(t *testing.T) {
@@ -127,5 +131,174 @@ func TestAmbiguousBuiltinArgumentsDoNotReachHooks(t *testing.T) {
 	}
 	if hookCalls.Load() != 0 || slices.Contains(kinds(r.events(sid)), event.KindToolStarted) {
 		t.Fatal("ambiguous tool request reached a hook or started a tool")
+	}
+}
+
+func writeHookRecoveryEvents(t *testing.T, r *rig, sid uuid.UUID, epoch int64, entries ...event.Event) []int64 {
+	t.Helper()
+	seqs, err := r.log.Write(testwait.Context(t), sid, epoch, entries...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return seqs
+}
+
+func acquireHookRecovery(t *testing.T, r *rig, sid uuid.UUID) int64 {
+	t.Helper()
+	epoch, err := r.log.Acquire(testwait.Context(t), sid, "previous")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return epoch
+}
+
+func releaseHookRecovery(t *testing.T, r *rig, sid uuid.UUID, epoch int64) {
+	t.Helper()
+	if err := r.log.Release(testwait.Context(t), sid, epoch); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func hookRecoveryConfig(kind, matcher, command string) func(*Config) {
+	return func(cfg *Config) {
+		cfg.Extensions = bundle.Config{Hooks: map[string]any{kind: []any{map[string]any{
+			"matcher": matcher,
+			"hooks":   []any{map[string]any{"type": "command", "command": command}},
+		}}}}
+	}
+}
+
+func TestRecoveredStopDoesNotRunAfterAnOlderCheckpoint(t *testing.T) {
+	r := newRig(t, rigOptions{lease: 5 * time.Second})
+	r.agent("worker", "Answer.")
+	sid := r.session(sessionlog.SessionSpec{Agent: "worker"})
+	input := r.send(sid, "initial", "first question")
+	epoch := acquireHookRecovery(t, r, sid)
+	write := func(kind event.Kind, body any) int64 {
+		return writeHookRecoveryEvents(t, r, sid, epoch, mustEvent(t, kind, event.AuthorDriver, body))[0]
+	}
+	write(event.KindTurnStarted, event.TurnStarted{Turn: 1, InputSeqs: []int64{input}})
+	first := write(event.KindModelReply, event.ModelReply{Turn: 1, Step: 1, Items: []event.Item{event.Text(event.RoleAssistant, "first final")}})
+	joined := r.send(sid, "joined", "one more question")
+	write(event.KindHookRan, event.HookRan{HookID: "earlier-stop", Event: string(hooks.Stop), Turn: 1, TriggerSeq: first, Verdict: hooks.VerdictContinue})
+	second := write(event.KindModelReply, event.ModelReply{Turn: 1, Step: 2, Items: []event.Item{event.Text(event.RoleAssistant, "second final")}})
+	write(event.KindCheckpoint, event.Checkpoint{Method: event.MethodShake, CoversToSeq: first})
+	write(event.KindModelReply, event.ModelReply{Turn: 1, Step: 3, Items: []event.Item{event.Text(event.RoleAssistant, "last final")}})
+	write(event.KindCheckpoint, event.Checkpoint{Method: event.MethodShake, CoversToSeq: second,
+		CoreState: core.EncodeState(core.State{Seq: second, Turn: 1, Step: 3, Phase: core.Running, Calling: true,
+			Started: []int64{input}, Joined: []int64{joined}})})
+	releaseHookRecovery(t, r, sid, epoch)
+
+	r.start("recovered", hookRecoveryConfig("Stop", "", "exit 0"))
+	r.await(sid, "the continued turn to end", turnEnded(1))
+	var stops int
+	for _, ev := range r.events(sid) {
+		if ev.Kind == event.KindHookRan && decode[event.HookRan](t, ev).Event == string(hooks.Stop) {
+			stops++
+		}
+	}
+	if stops != 1 {
+		t.Fatalf("Stop ran again after replaying the older checkpoint: %d facts, want 1", stops)
+	}
+}
+
+func TestRecoveryAttachesCallStartedAfterAnUnhookedResult(t *testing.T) {
+	r := newRig(t, rigOptions{lease: 5 * time.Second})
+	ctx := testwait.Context(t)
+	r.agent("worker", "Answer.")
+	r.model.script = func(context.Context, request) (agentloop.CallResult, error) { return say("done"), nil }
+	sid := r.session(sessionlog.SessionSpec{Agent: "worker", Workspace: r.ws})
+	input := r.send(sid, "initial", "run both calls")
+	epoch := acquireHookRecovery(t, r, sid)
+	const a, b = "finished", "still-live"
+	action := json.RawMessage(`{"command":"while [ ! -f release ]; do sleep 0.02; done; printf actual-result"}`)
+	writeHookRecoveryEvents(t, r, sid, epoch,
+		mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1, InputSeqs: []int64{input}}),
+		mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: 1, Items: []event.Item{
+			{Type: event.ItemFunctionCall, Name: "write", CallID: a, Arguments: `{"path":"already-written","content":"old"}`},
+			{Type: event.ItemFunctionCall, Name: "bash", CallID: b, Arguments: string(action)},
+		}}),
+		mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: a, Name: "write",
+			Placement: event.PlacementExecutor, Args: json.RawMessage(`{"path":"already-written","content":"old"}`)}),
+		mustEvent(t, event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{CallID: a, ExecutorID: r.ws.ExecutorID}),
+	)
+	if _, err := r.log.AppendResult(ctx, sid, mustEvent(t, event.KindToolResult, event.AuthorExecutor,
+		event.ToolResult{CallID: a, Status: event.StatusOK, Result: event.TextResult("already written", false)})); err != nil {
+		t.Fatal(err)
+	}
+	writeHookRecoveryEvents(t, r, sid, epoch, mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{
+		Turn: 1, CallID: b, Name: "bash", Placement: event.PlacementExecutor, Args: action,
+	}))
+	release := func() {
+		if err := os.WriteFile(filepath.Join(r.ws.Dir, "release"), nil, 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(release)
+	if err := r.exec.Run(ctx, executor.Run{Session: sid, Epoch: epoch, Workdir: r.ws.Dir, Call: b, Name: "bash",
+		Args: action, Deadline: time.Minute, Env: map[string]string{"PATH": "/usr/bin:/bin"}}); err != nil {
+		t.Fatal(err)
+	}
+	releaseHookRecovery(t, r, sid, epoch)
+
+	configure := hookRecoveryConfig("PostToolUse", "Write", "exit 0")
+	recovered := make(chan core.Recovered, 1)
+	r.start("recovered", func(cfg *Config) {
+		configure(cfg)
+		cfg.Stepped = func(_ uuid.UUID, _ core.State, ev core.Event) {
+			if rec, ok := ev.(core.Recovered); ok {
+				select {
+				case recovered <- rec:
+				default:
+				}
+			}
+		}
+	})
+	select {
+	case rec := <-recovered:
+		if !slices.Contains(rec.Live, core.CallID(b)) {
+			t.Fatalf("recovery lost the still-live call from its executor census: %+v", rec)
+		}
+	case <-ctx.Done():
+		t.Fatal("no recovery answer before the deadline")
+	}
+	release()
+	fact := r.await(sid, "the earlier result's PostToolUse hook", kind(event.KindHookRan))
+	if h := decode[event.HookRan](t, fact); h.CallID != a {
+		t.Fatalf("PostToolUse ran for %q, want %q", h.CallID, a)
+	}
+	res := r.await(sid, "the live call's real result", func(ev event.Event) bool {
+		return ev.Kind == event.KindToolResult && decode[event.ToolResult](t, ev).CallID == b
+	})
+	if got := decode[event.ToolResult](t, res); got.Status != event.StatusOK ||
+		!strings.Contains(got.Result.Content[0].Text, "actual-result") {
+		t.Fatalf("recovery did not use the live call's real result: %+v", got)
+	}
+}
+
+func TestRecoveryRefusesPlannedToolWhenTheAgentDefinitionIsMissing(t *testing.T) {
+	r := newRig(t, rigOptions{lease: 5 * time.Second})
+	sid := r.session(sessionlog.SessionSpec{Agent: "removed-agent", Workspace: r.ws})
+	input := r.send(sid, "initial", "run a guarded command")
+	epoch := acquireHookRecovery(t, r, sid)
+	const args = `{"command":"touch bypassed"}`
+	writeHookRecoveryEvents(t, r, sid, epoch,
+		mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1, InputSeqs: []int64{input}}),
+		mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: 1, Items: []event.Item{
+			{Type: event.ItemFunctionCall, Name: "bash", CallID: "guarded", Arguments: args},
+		}}),
+		mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: "guarded", Name: "bash",
+			Placement: event.PlacementExecutor, Args: json.RawMessage(args)}),
+	)
+	releaseHookRecovery(t, r, sid, epoch)
+
+	r.start("recovered", hookRecoveryConfig("PreToolUse", "Bash", "exit 2"))
+	res := r.await(sid, "the guarded command's refusal", kind(event.KindToolResult))
+	if got := decode[event.ToolResult](t, res); got.Status != event.StatusError ||
+		!strings.Contains(got.Result.Content[0].Text, "removed-agent") {
+		t.Fatalf("recovery did not refuse the command with the missing agent's name: %+v", got)
+	}
+	if slices.Contains(kinds(r.events(sid)), event.KindToolStarted) {
+		t.Fatal("recovery started a command without loading its guard hooks")
 	}
 }

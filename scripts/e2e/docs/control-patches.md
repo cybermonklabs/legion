@@ -15,7 +15,7 @@ The test runs in the test legs of `ci.yaml`, which select it from the graph like
 
 - A Go control: `go_control_test` of [`bazel/controls.bzl`](../../../bazel/controls.bzl), `control_<driver>_<control>` beside the `go_library` the patch mutates.
   It applies the patch to a copy of the package's sources and embedded files with `patch --batch --forward --fuzz=0 -p1`.
-  It takes no fuzz, as neither the drivers' `patch --fuzz=0` nor composed-workflows' `git apply` does, and `--forward`, which no driver passes, refuses a patch the package already holds rather than reversing it.
+  `--fuzz=0` requires the patch context to match; `--forward` refuses a patch the package already holds rather than reversing it.
   A patch that names a file the package does not hold, or that adds or removes a file, fails.
   The copy compiles against the archives of the package's dependencies that the graph already holds, so a run compiles the mutated package alone, not the binary the driver links.
 
@@ -48,10 +48,13 @@ A test that carries a patch it never applies names no patch, so the inventory fa
 | | `start-without-fenced-write` | `//packages/daemon/internal/agentsession/executor:control_simulation_start_without_fenced_write` |
 | | `act-before-saving`, `rerun-in-doubt` | `//packages/daemon/internal/agentsession/driver:control_simulation_*` |
 | | `result-after-cancel` | `//packages/daemon/internal/core/agentsession:control_simulation_result_after_cancel` |
-| [`packages/daemon/internal/agentsession/e2e/controls.sh`](../../../packages/daemon/internal/agentsession/e2e/controls.sh) | `driver-ignores-record`, `driver-keeps-history`, `driver-reads-whole-log` | `//packages/daemon/internal/agentsession/e2e:control_e2e_driver_*` |
+| [`packages/daemon/internal/agentsession/e2e/controls.sh`](../../../packages/daemon/internal/agentsession/e2e/controls.sh) | `driver-ignores-record`, `driver-keeps-history`, `driver-reads-whole-log`, `driver-drops-inherited-hooks`, `driver-ignores-hook-deny`, `driver-loads-workspace-hooks`, `driver-repeats-stop-hook`, `driver-reruns-hook` | `//packages/daemon/internal/agentsession/e2e:control_e2e_driver_*` |
 | | `driver-ignores-gone-executors` | `//packages/daemon/internal/agentsession/e2e:control_e2e_driver_ignores_gone_executors` |
 | | `executor-ignores-lost-records` | `//packages/daemon/internal/agentsession/e2e:control_e2e_executor_ignores_lost_records` |
 | | `authenticate-first-caller`, `log-permits-every-actor` | `//packages/daemon/internal/agentsession/e2e:control_e2e_authenticate_first_caller`, `//packages/daemon/internal/agentsession/e2e:control_e2e_log_permits_every_actor` |
+| | `executor-ignores-workspace` | `//packages/daemon/internal/agentsession/e2e:control_e2e_executor_ignores_workspace` |
+| | `gateway-ignores-forged-hooks`, `gateway-ignores-workspace` | `//packages/daemon/internal/agentsession/e2e:control_e2e_gateway_*` |
+| | `request-prepends-hook-text` | `//packages/daemon/internal/agentsession/e2e:control_e2e_request_prepends_hook_text` |
 
 The harness's patches sit beside `controls.sh` under `packages/daemon/internal/agentsession/e2e/controls/`, outside the directories the inventory reads, so the inventory does not count them; each has its control test all the same.
 

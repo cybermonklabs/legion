@@ -1,8 +1,8 @@
 --- a/packages/daemon/internal/agentsession/driver/session.go
 +++ b/packages/daemon/internal/agentsession/driver/session.go
-@@ -294,7 +294,7 @@
- 			return err
- 		}
+@@ -292,7 +292,7 @@
+ 	if err != nil {
+ 		return err
  	}
 -	s.step(core.Recovered{Live: callIDs(rec.Live), Exited: callIDs(rec.Exited), Missing: callIDs(rec.Missing)})
 +	s.step(core.Recovered{Missing: callIDs(slices.Concat(rec.Live, rec.Exited, rec.Missing))})

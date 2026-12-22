@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/driver/session.go
 +++ b/packages/daemon/internal/agentsession/driver/session.go
-@@ -683,6 +683,9 @@
+@@ -684,6 +684,9 @@
  // catchUp reads the log after the newest seq fed and feeds each event in order. While a model call
  // runs it feeds nothing, and a cancel or close request it reads cancels the call.
  func (s *session) catchUp() error {
