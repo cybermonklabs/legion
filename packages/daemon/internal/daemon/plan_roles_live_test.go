@@ -56,8 +56,9 @@ type planRolesLive struct {
 // issues of one project: the first walks its owner's plan, which defines prober and names
 // `implementer prober`; the second, the control, is given the same task with no role block; the
 // third is given prober on the model other-model, which the deployment does not list.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestPlanRolesLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	proof := newLiveProof(t, "scripts/e2e/plan-roles.sh")
 	proof.cfg.Models = []string{planProberModel}
