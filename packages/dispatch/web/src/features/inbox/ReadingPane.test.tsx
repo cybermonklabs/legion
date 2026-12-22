@@ -48,7 +48,12 @@ import { SendStoppedError } from "../writes/keyed-write";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
-import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
+import {
+  installInboxApiMocks,
+  issueAsk,
+  mockAskReads,
+  mockCommentThreadReads,
+} from "./inbox-fixture";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
 import { ReadingPane } from "./ReadingPane";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
@@ -2287,8 +2292,9 @@ test("an approval draws the ask card of a version answered with no reading", asy
 });
 
 // The pane reads the server's read of a version's asks, the owner's asks and the live text, only
-// for a version that holds an ask block, by the server's test of a text (docs.holdsAskOpener): it
-// holds `:ask{`. A plan document's version holds `:::plan_task{`, whose `ask{` opens no ask
+// for a version that holds an ask block, by the server's test of a text (pmdoc.HoldsWaitingOpener,
+// which looks for the opener mark of each type that waits on a person): it holds `:ask{` under the
+// shipped manifest. A plan document's version holds `:::plan_task{`, whose `ask{` opens no ask
 // block, so an approval of one starts neither read.
 test("an approval of a plan document's version starts neither the owner's asks read nor the live text read", async () => {
   await warmMarkdownRenderer();
@@ -3017,7 +3023,7 @@ test("Open page of the Reply thread of a question in no document opens the threa
 });
 
 test("Open page of a comment thread anchored in a project document opens the thread's own page at its section heading", async () => {
-  const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue([]);
+  const getComment = mockCommentThreadReads([]);
   const thread = threadRow({
     anchor: anchor(),
     document: { name: "spec.md", project: "CORE", slug: "spec" },
@@ -3045,7 +3051,7 @@ test("Open page of a comment thread anchored in a project document opens the thr
     );
   } finally {
     view.unmount();
-    listArtifactComments.mockRestore();
+    getComment.mockRestore();
   }
 });
 
@@ -3218,7 +3224,7 @@ async function paneBody(): Promise<HTMLElement> {
 }
 
 test("a comment thread on an issue shows the issue and the thread, with no document", async () => {
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockCommentThreadReads([]);
   const { view } = renderThread(threadRow({ issue: { key: "CORE-1", title: "Fix the thing" } }));
   try {
     const body = await paneBody();
@@ -3227,37 +3233,49 @@ test("a comment thread on an issue shows the issue and the thread, with no docum
     const pane = screen.getByTestId("inbox-pane");
     expect(within(pane).getByText("CORE-1")).toBeTruthy();
     expect(await openPage()).toHaveAttribute("href", "/issues/CORE-1?comment=comment-1");
-    await waitFor(() => expect(listComments).toHaveBeenCalled());
+    await waitFor(() => expect(getComment.mock.calls.map(([id]) => id)).toEqual(["comment-1"]));
   } finally {
     view.unmount();
-    listComments.mockRestore();
+    getComment.mockRestore();
   }
 });
 
-test("the thread's root shows its edit or deletion from the comment read", async () => {
+test("the thread's root appears once and shows its edit or deletion from the comment read", async () => {
   const root = rootComment("comment-1", "CORE-1");
-  const drawRoot = async (overrides: Partial<Comment>, check: (turn: HTMLElement) => void) => {
+  const drawRoot = async (
+    overrides: Partial<Comment>,
+    check: (turn: HTMLElement, pane: HTMLElement) => void
+  ) => {
     const thread = threadRow({ issue: { key: "CORE-1", title: "Fix the thing" } });
     const { view } = renderThread(thread, {
-      seed: (client) => client.setQueryData(["comments", "CORE-1"], [{ ...root, ...overrides }]),
+      seed: (client) =>
+        client.setQueryData(["comment", root.id], {
+          comment: { ...root, ...overrides },
+          replies: [],
+        }),
     });
     try {
       const body = await paneBody();
       const turn = body.querySelector<HTMLElement>('[data-inbox-thread-turn="comment-1"]');
       if (turn === null) throw new Error("the pane did not draw the root comment");
-      check(turn);
+      check(turn, screen.getByTestId("inbox-pane"));
     } finally {
       view.unmount();
     }
   };
+  const expectOneRoot = (turn: HTMLElement, pane: HTMLElement) => {
+    const message = within(turn).getByText(root.body, { exact: true });
+    expect(message).toBeVisible();
+    expect(within(pane).getAllByText(/The retry budget/)).toEqual([message]);
+  };
   const editedAt = "2026-10-12T00:20:00Z";
-  await drawRoot({ edited_at: editedAt }, (turn) => {
-    expect(turn).toHaveTextContent("The retry budget is too small.");
-    expect(turn).toHaveTextContent("· edited");
+  await drawRoot({ edited_at: editedAt }, (turn, pane) => {
+    expectOneRoot(turn, pane);
+    expect(within(turn).getByText(/· edited$/)).toBeVisible();
   });
-  await drawRoot({}, (turn) => {
-    expect(turn).toHaveTextContent("The retry budget is too small.");
-    expect(turn).not.toHaveTextContent("· edited");
+  await drawRoot({}, (turn, pane) => {
+    expectOneRoot(turn, pane);
+    expect(turn).not.toHaveTextContent("edited");
   });
   await drawRoot(
     {
@@ -3266,10 +3284,13 @@ test("the thread's root shows its edit or deletion from the comment read", async
       deleted_by: { id: "alice", kind: "user" },
       edited_at: editedAt,
     },
-    (turn) => {
-      expect(turn).toHaveTextContent("Deleted by alice");
-      expect(turn).not.toHaveTextContent("· edited");
-      expect(turn).not.toHaveTextContent("The retry budget");
+    (turn, pane) => {
+      const deletion = within(turn).getByText(/^Deleted by/);
+      expect(deletion).toBeVisible();
+      expect(deletion).toHaveTextContent("Deleted by alice");
+      expect(within(pane).getAllByText(/^Deleted by/)).toEqual([deletion]);
+      expect(turn).not.toHaveTextContent("edited");
+      expect(within(pane).queryByText(/The retry budget/)).not.toBeInTheDocument();
     }
   );
 });
@@ -3338,7 +3359,7 @@ test("an ask's thread shows the ask's own card", async () => {
 });
 
 test("a comment thread in a document opens that document at its block", async () => {
-  const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue([]);
+  const getComment = mockCommentThreadReads([]);
   const thread = threadRow({
     anchor: anchor(),
     document: { name: "spec.md", project: "CORE", slug: "spec" },
@@ -3354,7 +3375,7 @@ test("a comment thread in a document opens that document at its block", async ()
     expect(screen.getByTestId("inbox-pane").querySelector("[data-inbox-pane-fallback]")).toBeNull();
   } finally {
     view.unmount();
-    listArtifactComments.mockRestore();
+    getComment.mockRestore();
   }
 });
 
@@ -3362,7 +3383,7 @@ test("an orphaned anchor falls back to the thread alone, with its quote", async 
   // On the fake clock from before the first render, so the settle the pane starts there is a
   // timer this test moves the clock past rather than a wait of its own.
   jest.useFakeTimers();
-  const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue([]);
+  const getComment = mockCommentThreadReads([]);
   const thread = threadRow({
     anchor: anchor({ orphaned: true }),
     document: { name: "spec.md", project: "CORE", slug: "spec" },
@@ -3372,6 +3393,7 @@ test("an orphaned anchor falls back to the thread alone, with its quote", async 
     seed: (client) => seedDocument(client, document({ issue_key: null, versions: [version(1)] })),
   });
   try {
+    await tick(0);
     const body = await paneBody();
     expect(body).toHaveAttribute("data-inbox-pane-body", "document");
     expect(body.hasAttribute("data-inbox-pane-fallback")).toBe(true);
@@ -3386,12 +3408,12 @@ test("an orphaned anchor falls back to the thread alone, with its quote", async 
   } finally {
     realClock();
     view.unmount();
-    listArtifactComments.mockRestore();
+    getComment.mockRestore();
   }
 });
 
 test("a comment thread in a document does not fall back while earlier batches are drawn without its block, and falls back once the whole build finishes without it", async () => {
-  const listArtifactComments = spyOn(api, "listArtifactComments").mockResolvedValue([]);
+  const getComment = mockCommentThreadReads([]);
   const thread = threadRow({
     anchor: anchor(),
     document: { name: "spec.md", project: "CORE", slug: "spec" },
@@ -3437,7 +3459,7 @@ test("a comment thread in a document does not fall back while earlier batches ar
   } finally {
     build.resolve();
     view.unmount();
-    listArtifactComments.mockRestore();
+    getComment.mockRestore();
   }
 });
 
@@ -3511,7 +3533,7 @@ test("the next ask's card shows no answer refused on the ask before it, and its 
   }
 });
 
-/** A thread's root comment on `issueKey`, as the issue's comments read answers it. */
+/** A thread's root comment on `issueKey`, as the comment read answers it. */
 function rootComment(id: string, issueKey: string): Comment {
   return {
     ...commentDeliveryFields(),
@@ -3548,10 +3570,16 @@ test("the next thread's reply box shows no upload refused in the thread before i
     threadRow({ issue: { key: "CORE-1", title: "Fix the thing" }, unread: false }),
     {
       seed: (client) => {
-        client.setQueryData(["comments", "CORE-1"], [rootComment("comment-1", "CORE-1")]);
+        client.setQueryData(["comment", "comment-1"], {
+          comment: rootComment("comment-1", "CORE-1"),
+          replies: [],
+        });
         // The second thread's comments are read already, as they are once the reader has been
         // on its row, so the column draws its box at once, with no skeleton between the two.
-        client.setQueryData(["comments", "CORE-2"], [rootComment("comment-9", "CORE-2")]);
+        client.setQueryData(["comment", "comment-9"], {
+          comment: rootComment("comment-9", "CORE-2"),
+          replies: [],
+        });
       },
     }
   );
@@ -3599,10 +3627,16 @@ test("text typed and not sent in a thread's reply box waits there for the reader
   const first = threadRow({ issue: { key: "CORE-1", title: "Fix the thing" }, unread: false });
   const { rerender, view } = renderThread(first, {
     seed: (client) => {
-      client.setQueryData(["comments", "CORE-1"], [rootComment("comment-1", "CORE-1")]);
+      client.setQueryData(["comment", "comment-1"], {
+        comment: rootComment("comment-1", "CORE-1"),
+        replies: [],
+      });
       // The second thread's comments are read already, as they are once the reader has been on
       // its row, so the column draws its box at once, with no skeleton between the two.
-      client.setQueryData(["comments", "CORE-2"], [rootComment("comment-9", "CORE-2")]);
+      client.setQueryData(["comment", "comment-9"], {
+        comment: rootComment("comment-9", "CORE-2"),
+        replies: [],
+      });
     },
   });
   try {

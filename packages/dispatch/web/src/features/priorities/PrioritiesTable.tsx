@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PriorityRow } from "../../api/types";
 import {
   DataTable,
@@ -97,7 +97,14 @@ const ROW_TEXTS: readonly EditedText[] = ["description"];
  * columns pinned at the left, the data-table exception of the Layout rule in `web/src/AGENTS.md`,
  * then the pager).
  */
-export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): ReactNode {
+export function PrioritiesTable({
+  onReady,
+  rows,
+}: {
+  /** Called once the table and its New priority action are in the page. */
+  onReady: (table: HTMLElement) => void;
+  rows: readonly PriorityRow[];
+}): ReactNode {
   const { params, view, setFilters, setGrouping, setPagination, setSearch, setSorting } =
     useTableAddress(VIEW_ADDRESS);
   // On a desktop the title fills the box: it takes the width the other shown columns leave, so
@@ -117,6 +124,9 @@ export function PrioritiesTable({ rows }: { rows: readonly PriorityRow[] }): Rea
   const [dragging, setDragging] = useState<string>();
   const [openFilter, setOpenFilter] = useState<string>();
   const section = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (section.current !== null) onReady(section.current);
+  }, [onReady]);
   const newPriority = useNewPriority({ opener: () => newPriorityActionIn(section.current) });
   const items = useMemo(() => buildPriorityItems(rows), [rows]);
   const order = useMemo(() => items.map((item) => item.priority.id), [items]);

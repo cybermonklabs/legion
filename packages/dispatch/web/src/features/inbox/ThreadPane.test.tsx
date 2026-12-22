@@ -18,7 +18,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow } from "../threads/replies-fixture";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { RowDismissContext } from "./DismissControl";
-import { cardIssue, installInboxApiMocks } from "./inbox-fixture";
+import { cardIssue, installInboxApiMocks, mockCommentThreadReads } from "./inbox-fixture";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { ThreadPane } from "./ThreadPane";
 import { ThreadRowCard } from "./ThreadRowCard";
@@ -41,17 +41,17 @@ beforeAll(async () => {
 const mocks = installInboxApiMocks();
 
 let getArtifact: Mock<typeof api.getArtifact>;
-let listComments: Mock<typeof api.listComments>;
+let getComment: Mock<typeof api.getComment>;
 
 beforeEach(() => {
   getArtifact = spyOn(api, "getArtifact").mockRejectedValue(new Error("no document is read"));
-  // Comment and message bodies read their conversation separately from the head's issue.
-  listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  // The root read is separate from the issue read shared by the head and body.
+  getComment = mockCommentThreadReads([]);
 });
 
 afterEach(() => {
   getArtifact.mockRestore();
-  listComments.mockRestore();
+  getComment.mockRestore();
 });
 
 /** The document page's words for text that changed, as the pane draws them. */
@@ -229,9 +229,10 @@ for (const piece of [true, false]) {
   });
 
   test(`the reading pane reads the full root and its references with a ${piece ? "piece" : "whole"} row subject`, async () => {
-    listComments.mockResolvedValue([
-      rootComment("CORE-7", "CORE-1 ships Friday.\n\nRelease checklist."),
-    ]);
+    getComment.mockResolvedValue({
+      comment: rootComment("CORE-7", "CORE-1 ships Friday.\n\nRelease checklist."),
+      replies: [],
+    });
     const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(core1);
     const { view } = renderThread(<ThreadPane thread={subjectThread(piece)} />);
     try {
@@ -265,9 +266,10 @@ test("an issue comment keeps its root and quote under an issue-first card head",
     issue: { key: "CORE-1", title: "Retry budget" },
     priority: 0,
   };
-  listComments.mockResolvedValue([
-    { ...rootComment("CORE-1", "The retry budget"), anchor: thread.anchor ?? null },
-  ]);
+  getComment.mockResolvedValue({
+    comment: { ...rootComment("CORE-1", "The retry budget"), anchor: thread.anchor ?? null },
+    replies: [],
+  });
   const { view } = renderThread(<ThreadPane thread={thread} />);
   try {
     const pane = screen.getByTestId("inbox-pane");

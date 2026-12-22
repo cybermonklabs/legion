@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, type Mock, spyOn } from "bun:test";
 
 import { graphNode } from "../../__tests__/graph-fixture";
-import { api } from "../../api/client";
-import type { CredentialPendingRow, InboxRow, IssueDetails } from "../../api/types";
+import { ApiError, api } from "../../api/client";
+import type { CommentRead, CredentialPendingRow, InboxRow, IssueDetails } from "../../api/types";
 import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
 
 /** A full issue read for a card whose row doesn't already carry the head's fields. */
@@ -176,6 +176,17 @@ export function mockAskReads(rows: readonly InboxRow[]) {
       route_holder: null,
       route_status_reason: null,
     };
+  });
+}
+
+/** Answers the comment-thread reads by root id, not by issue or document. */
+export function mockCommentThreadReads(threads: readonly CommentRead[]) {
+  return spyOn(api, "getComment").mockImplementation(async (id) => {
+    const thread = threads.find(({ comment }) => comment.id === id);
+    if (thread === undefined) {
+      throw new ApiError(404, { code: "NOT_FOUND", error: `no comment ${id}` });
+    }
+    return thread;
   });
 }
 

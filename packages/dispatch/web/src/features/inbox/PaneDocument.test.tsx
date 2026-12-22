@@ -15,7 +15,7 @@ import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
-import { installInboxApiMocks } from "./inbox-fixture";
+import { installInboxApiMocks, mockCommentThreadReads } from "./inbox-fixture";
 import { ThreadPane } from "./ThreadPane";
 
 /**
@@ -34,7 +34,7 @@ installInboxApiMocks();
 
 let getArtifact: Mock<typeof api.getArtifact>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
-let listComments: Mock<typeof api.listComments>;
+let getComment: Mock<typeof api.getComment>;
 
 beforeEach(() => {
   getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id) => spec(id));
@@ -45,13 +45,13 @@ beforeEach(() => {
     unsettled: false,
     version: null,
   });
-  listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  getComment = mockCommentThreadReads([]);
 });
 
 afterEach(() => {
   getArtifact.mockRestore();
   getArtifactText.mockRestore();
-  listComments.mockRestore();
+  getComment.mockRestore();
 });
 
 /** A document of issue CORE-1. */

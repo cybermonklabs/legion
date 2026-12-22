@@ -24,7 +24,7 @@ import {
   INBOX_TIGHT_HEAD_QUERY,
 } from "../shell/useDialog";
 import { Inbox } from "./Inbox";
-import { cardIssue, issueAsk } from "./inbox-fixture";
+import { cardIssue, issueAsk, mockCommentThreadReads } from "./inbox-fixture";
 import { type InboxRoute, parseInboxSearch } from "./inbox-route";
 
 /** Opens the selection bar's More selection actions, where the phone layout's bar keeps the
@@ -286,7 +286,7 @@ export function inColumnsByDefault(): void {
 export function columnPickReadsByDefault(): void {
   let reads: { mockRestore(): void }[] = [];
   beforeEach(() => {
-    reads = [mockIssueReads(), spyOn(api, "listComments").mockResolvedValue([])];
+    reads = [mockIssueReads(), mockCommentThreadReads([])];
   });
   afterEach(() => {
     for (const read of reads) read.mockRestore();

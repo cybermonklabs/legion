@@ -434,22 +434,42 @@ export function PriorityTag({ priority }: { priority: PriorityView }): ReactNode
   );
 }
 
-/** A reference preview's read-only priority: its enclosing link owns every press. */
-export function PriorityBadge({ priority }: { priority: PriorityView }): ReactNode {
-  if (priority.level === null) return null;
+/** A read-only priority badge. A host that is not itself a link can link to the source issue. */
+export function PriorityBadge({
+  linkedSource = false,
+  priority,
+}: {
+  linkedSource?: boolean;
+  priority: PriorityView;
+}): ReactNode {
+  const { from, level } = priority;
+  if (level === null) return null;
+  const tone = priorityBadge[level];
+  const singleBadge = linkedSource && from === null;
+  const face = linkedSource
+    ? badgeSelectBadge
+    : "inline-flex shrink-0 items-center rounded-sm px-1 text-xs leading-5 font-semibold whitespace-nowrap";
+  const badge = (
+    <span
+      className={`${face} ${tone.bg} ${tone.text}`}
+      data-list-part={singleBadge ? "priority" : undefined}
+      data-list-form={singleBadge ? "badge" : undefined}
+    >
+      P{level}
+    </span>
+  );
+  if (singleBadge) return badge;
   return (
     <span
       className="inline-flex flex-wrap items-baseline"
       data-list-part="priority"
       data-list-form="badge"
     >
-      <span
-        className={`inline-flex shrink-0 items-center rounded-sm px-1 text-xs leading-5 font-semibold whitespace-nowrap ${priorityBadge[priority.level].bg} ${priorityBadge[priority.level].text}`}
-      >
-        P{priority.level}
-      </span>
-      {priority.from === null ? null : (
-        <span className={`ml-1 text-xs ${textMutedOnSurface}`}>{` · from ${priority.from}`}</span>
+      {badge}
+      {from === null ? null : linkedSource ? (
+        <PrioritySource className="ml-1 text-xs" from={from} />
+      ) : (
+        <span className={`ml-1 text-xs ${textMutedOnSurface}`}>{` · from ${from}`}</span>
       )}
     </span>
   );

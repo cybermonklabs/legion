@@ -1,5 +1,6 @@
 import { type MutationKey, useQuery } from "@tanstack/react-query";
 import {
+  memo,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -296,10 +297,11 @@ function ApprovalBody({
   // answered block's state, and who answered it and when, but not the words or the options
   // chosen: the server holds those on the ask alone, so the block's card reads them from here.
   // Both reads wait for the version and start only where it holds an ask block, by the test the
-  // server makes of a text before it reads its asks (docs.holdsAskOpener): whether it holds
-  // `:ask{`, which every ask block's opener holds from its fence's last colon on and the opener
-  // of a plan task, `:::plan_task{`, does not. `VersionView` reads the server's read only for an
-  // ask block of that version.
+  // server makes of a text before it reads its asks (pmdoc.HoldsWaitingOpener), which looks for
+  // the opener mark of each type that waits on a person: `:ask{` under the shipped manifest, which
+  // every ask block's opener holds from its fence's last colon on and the opener of a plan task,
+  // `:::plan_task{`, does not. `VersionView` reads the server's read only for an ask block of that
+  // version.
   const issueKey = artifact?.issue_key ?? null;
   const readsAsks =
     settled &&
@@ -552,7 +554,12 @@ function DecisionBody({
  * A decision's card stays mounted when the selection moves within its document so the editor
  * can place the next block without reconnecting. The head and writes follow the selected ask.
  */
-export function ReadingPane({ onAnswered, openTiming, row, viewer }: ReadingPaneProps): ReactNode {
+export const ReadingPane = memo(function ReadingPane({
+  onAnswered,
+  openTiming,
+  row,
+  viewer,
+}: ReadingPaneProps): ReactNode {
   useInboxOpenResult(openTiming, row.kind === "ask" ? row.ask : undefined, rowId(row), "ask");
   if (row.kind === "thread") {
     return (
@@ -574,4 +581,4 @@ export function ReadingPane({ onAnswered, openTiming, row, viewer }: ReadingPane
     return <DecisionBody {...flow} artifactId={subject.artifactId} blockId={subject.blockId} />;
   }
   return <CardBody {...flow} />;
-}
+});

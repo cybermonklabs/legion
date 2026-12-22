@@ -20,13 +20,16 @@ const REASONS = {
   8: "8. Which end of the thread the box sits at (`composerFirst`, from `useThreadOrder`) is the reader's thread order, which a pick in the Inbox's display menu changes for every reader on the page at once, and another tab's pick for this tab's readers (`useUserPreference`). A pick moves the box to the other end of the thread on screen, at the same thread and under the same send name (`threadSendKey`), so the box there holds what the box held, as the box drawn on the move to another row and back does; the shell draws no thread before it knows who is signed in, and another person is the sign-in file's row.",
   9: "9. An Agent row's box is drawn only while its session is in the live list; a session that leaves it and comes back unmounts and draws the box again at the same thread, as the move to another row and back does.",
   10: "10. A thread in a document is drawn inside the document's page where its block is found and beside it where the document fails or the block is gone (`ThreadPane`, `DocumentPane`, `ProofDocument`, keyed by the document); moving between the two draws the box afresh at the same thread, as the move to another row and back does, and a version or an admission that hides the document's page keeps the box mounted at its thread. Whether the document's editor shares the reader's presence (`ProofDocument`'s `awareness`: never in a pane, and not in the compact layout) is read as the editor is made, and it changes only the presence and cursors the editor shares and draws, so it moves no box.",
-  11: "11. A box answers its thread's root; a read that no longer holds the root draws no box, since there is no message left to answer, and a read that holds it again draws the box at the same thread, as the move to another row and back does.",
-  12: "12. The Inbox page draws one thread's reply box in `ReadingPane`, in the column or in the reading view that replaces the list. An Inbox drawer at any width draws the box only in its one open card (`OpenCardRow`). Closing that card or opening another row unmounts the box; reopening the thread restores its draft under the same `threadSendKey`. Resizing across the column's width, returning to the short rows, closing the drawer, leaving the Inbox route, or losing the selected row to an empty list, loading line or error can also unmount the box. The list stays mounted but hidden under the page's reading view; the drawer never uses that view.",
-  13: "13. Short rows contain no reply box. Below the split width, an open row draws the same `ReadingPane` under `PhoneReadingView`'s strip. Crossing the split width draws it afresh at the same thread, and `useSearchFocusAcrossLayouts` hands search focus to the new layout without touching a reply draft. The Inbox's header, filter chips, band headings and selection bar hold no reply box. Picking, focusing or scrolling a row, updating its address, and drawing the list beside the column change no thread's draft. If a row leaves while its box holds unsent words or focus, the reading column, reading view or open drawer card keeps its box, draft and focus and says the item left (`Inbox.reply-kept.test.tsx`). Otherwise the reading view closes and shows that notice. The app shell's forms are the sign-in file's.",
+  11: "11. A box answers its thread's root. A successful single-comment read supplies the root and replies together; a missing root is a failed read, which leaves no box (7). The box drawn when the root can be read again holds the same thread's draft.",
+  12: "12. The Inbox page draws the selected thread's box in `ReadingPane`: beside the list in `columns`, or in the reading view that replaces the list below the split width. At every width the drawer draws a box only in its one open card (`OpenCardRow`). Closing that card or opening another row unmounts the box. Crossing the split width, returning to the short list, closing the drawer (`InboxDrawer`), leaving the Inbox route (`/` or `/credentials/*`), or losing the selected row to an empty list, loading line or error can also unmount it. Reopening the thread restores its draft at the same `threadSendKey`. The list stays mounted but hidden under the page's reading view; the drawer never uses that view.",
+  13: "13. Short rows contain no reply box. Below the split width `PhoneReadingView` draws the same `ReadingPane` under its strip. On the list, `PhoneInboxBar` holds the search and puts the active filter chips in Filter; the first band has no heading over its first row. Crossing the split width draws the pane afresh at the same thread and `useSearchFocusAcrossLayouts` hands search focus to the new layout, which reads the same search words from the address (`filter.q`). The header, filter chips, band headings and selection bar contain no reply box. Drawing the bar's actions, focusing or scrolling rows, updating the address and its history entry (`inboxOverList`, `inboxDefaultPick`), and drawing the list beside the column do not change the draft's thread. If a row leaves without a press by the reader, the reading view closes and says \"This item left your Inbox.\" or \"This item left Done.\" (`onOpenRowLeft`, `ROW_LEFT_WORDS`) unless the box has unsent words or focus; in that case the reading column or view keeps the thread, box, draft and focus until the reader sends, picks another row, or goes Back below the split width (`paneRow`, `Inbox.reply-kept.test.tsx`). An open drawer card the reader's hand holds after its row leaves also keeps its box and shows the notice. The app shell's forms are the sign-in file's.",
   14: "14. A root its author deleted takes no reply (`409 POST_DELETED`), so no box is drawn under it, as the margin's card draws no reply composer there, and the box leaves the page as a read without the root takes it (11): a reply the reader kept for the thread - typed in the box, or a send refused or stopped - is drawn itself in its place, saying the comment was deleted, with Discard my draft and no Send (`KeptReplyToDeleted`); `ThreadBody.test.tsx`'s \"a comment thread whose root is deleted draws no box, and keeps the reply typed there\" holds it.",
   15: "15. In the reading column or reading view, the row keys select the next or previous row when there is one (`move`). When a step leaves a thread, its box goes off screen and its draft stays at that thread, as in the move to another row and back. With no column or reading view, the keys move focus only, except in Done: there a step to a row the window has not drawn scrolls the window to that row first, and then moves the focus to it, a scroll of the window as (16) says.",
   16: "16. Done's DismissedWindow draws a window over the loaded rows. A row keeps its own key; scrolling a card out unmounts its box, and scrolling back draws it at the same thread's send name, as moving to another row and back does. The count rules out an index past the loaded rows. Switching to or from Done is the row leaving the list, as in (13). The scroller and list offset change the window's placement, not a box's thread. While a reading view hides the page's short rows, the window keeps their measured sizes and offset instead of recording the hidden layout's zeros; these short rows contain no reply box.",
   17: "17. Done draws an answered ask whose thread the reader dismissed with that thread's body, through AnsweredPane or AnsweredCard. It is always an ask's thread, which draws AskThreadBody, never a comment, message or Agent reply box. Changing the answer draws the ask's own form rather than a thread box.",
+  18: "18. In the columns a step selects the row before its pane is drawn. `usePaneSelection` keeps the old pane and its box mounted until the current step's posted task draws the new pane and replaces the address. A newer pick or a different history entry discards that task. Leaving the pane unmounts the old box without moving its draft; opening the thread again restores it, as in the move to another row and back.",
+  19: "19. The wide Inbox listens for pane shortcuts before the key registry. It brings the selected pane up to date so the shortcut acts on that pane; it does not add a composer or move a draft between threads. A reader activating a control in the drawn pane still acts on that pane.",
+  20: "20. `useInboxOpenTiming` discards the timed press when the drawn row no longer matches it or the pane leaves, and does not start a second timing for the already drawn row. Neither operation opens a pane, mounts its box or changes its draft's name.",
 } as const;
 
 export const coverage: readonly CoverageEntry[] = [
@@ -56,10 +59,6 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · Escape in the field`),
     { row: `${HOST} · Cancel reply · cannot make: a standing box draws no Cancel reply` },
     { reason: REASONS[4] },
-    { reason: REASONS[11] }
-  ),
-  ...answers(
-    "CommentThreadBody | CommentThreadBody <MentionComposer mutationKey={threadSendKey(thread.thread_id)}> | conditional | !(root === undefined) ? …",
     { reason: REASONS[11] }
   ),
   ...answers(
@@ -509,7 +508,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[13] }
   ),
   ...answers(
-    "InboxBody | - | form | if (ownLeave || (paneSelection.id !== question && (taken || stepped) && pressMadeIn(noted.pane)))",
+    "InboxBody | - | form | if (ownLeave || (paneSelection.paneId !== question && (taken || stepped) && pressMadeIn(noted.pane)))",
     { reason: REASONS[13] }
   ),
   // The row hand-off reads the layout to choose where a focused row its own Send took away hands
@@ -528,13 +527,16 @@ export const coverage: readonly CoverageEntry[] = [
       reason: REASONS[13],
     }
   ),
-  ...answers("InboxBody | - | form | if (shownQuestion.current === paneSelection.id) return …", {
-    reason: REASONS[13],
-  }),
+  ...answers(
+    "InboxBody | - | form | if (shownQuestion.current === paneSelection.paneId) return …",
+    {
+      reason: REASONS[13],
+    }
+  ),
   // The end of a step's record (`readerStep`) once the column shows a question the step did not
   // select draws, hides and re-keys no box: it decides only whether the column's hand-off takes a
   // later selection for the reader's own step (`move`).
-  ...answers("InboxBody | - | form | if (readerStep.current?.to !== paneSelection.id)", {
+  ...answers("InboxBody | - | form | if (readerStep.current?.to !== paneSelection.paneId)", {
     reason: REASONS[15],
   }),
   ...answers("InboxBody | - | form | (keysOnShownRow) ? …", { reason: REASONS[13] }),
@@ -589,9 +591,7 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("InboxBody | - | form | if (id !== at && byId.has(id))", {
     reason: REASONS[13],
   }),
-  ...answers("InboxBody | - | form | (paneSelection.id === undefined) ? …", {
-    reason: REASONS[13],
-  }),
+  ...answers('InboxBody | - | form | if (mode !== "columns") return …', { reason: REASONS[19] }),
   ...answers('InboxBody | - | form | if (mode === "columns" && focusInPane()) return …', {
     reason: REASONS[13],
   }),
@@ -624,9 +624,10 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[13] }
   ),
   ...answers(
-    "usePaneSelection | - | form | if (!columns || selectedId === undefined || selectedId === handed) return …",
+    "usePaneSelection | - | form | if (!columns || paneId === undefined || paneId === handed) return …",
     { reason: REASONS[13] }
   ),
+  ...answers("usePaneSelection | - | form | if (row !== null)", { reason: REASONS[13] }),
   ...answers(
     "usePaneSelection | - | form | if (!columns && openId !== undefined && drawsAny(acted)) return …",
     { reason: REASONS[13] }
@@ -634,7 +635,7 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("usePaneSelection | - | form | if (!acted.has(openId)) return …", {
     reason: REASONS[13],
   }),
-  ...answers("usePaneSelection | - | form | if (!pane || openId === undefined) return …", {
+  ...answers("usePaneSelection | - | form | if (!pane || paneId === undefined) return …", {
     reason: REASONS[13],
   }),
   ...answers("usePaneSelection | - | form | (columns) ? …", { reason: REASONS[13] }),
@@ -651,9 +652,32 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[13] }
   ),
   ...answers(
-    "usePaneSelection | - | form | if (subject === undefined || rowId(subject.row) !== openId) return …",
+    "usePaneSelection | - | form | if (subject === undefined || rowId(subject.row) !== paneId) return …",
     { reason: REASONS[13] }
   ),
+  ...answers("usePaneSelection | - | form | (abandonedStep) ? …", { reason: REASONS[18] }),
+  ...answers("usePaneSelection | - | form | (columns && stepOnEntry) ? …", { reason: REASONS[18] }),
+  ...answers(
+    "usePaneSelection | - | form | if (!columns || !stepOnEntry || selectedId === paneId) return …",
+    { reason: REASONS[18] }
+  ),
+  ...answers("usePaneSelection | - | form | (current === picked) ? …", { reason: REASONS[18] }),
+  ...answers(
+    "usePaneSelection | - | form | if (selectedId !== filter.item && (!stepOnEntry || paneId === selectedId))",
+    { reason: REASONS[18] }
+  ),
+  ...answers("usePendingLanding | - | form | if (want.id !== openId) return …", {
+    reason: REASONS[13],
+  }),
+  ...answers(
+    "useInboxOpenTiming | - | form | if (slot.current?.id !== selectedId || paneRef.current === null)",
+    {
+      reason: REASONS[20],
+    }
+  ),
+  ...answers("useInboxOpenTiming | - | form | if (id === selectedId) return …", {
+    reason: REASONS[20],
+  }),
   ...answers("usePaneSelection | - | form | (kept) ? …", { reason: REASONS[13] }),
   ...answers("usePaneSelection | - | form | (selectedId === undefined) ? …", {
     reason: REASONS[13],

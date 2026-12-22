@@ -1,6 +1,6 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { useQuery } from "@tanstack/react-query";
-import { memo, type ReactNode, useMemo, useState } from "react";
+import { memo, type ReactNode, Suspense, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { prioritiesQuery } from "../../api/queries";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
@@ -10,13 +10,17 @@ import { QueryError } from "../../components/QueryError";
 import { issueProject } from "../../lib/issue-key";
 import { addressPath, copyAddress } from "../../lib/page-address";
 import { card, linkHoverText, linkText, textSecondaryOnCanvas } from "../../theme/shell-classes";
-import { IssuesTable } from "../project/IssuesTable";
-import { type AdvancesListing, useListingRead } from "../project/issues-table-data";
+import {
+  type AdvancesListing,
+  type ListingRead,
+  useListingRead,
+} from "../project/issues-table-data";
 import { selectIssues } from "../project/issues-table-model";
 import { buildProjectPath } from "../refs/page-routes";
 import { useKeymapScope } from "../shell/keymap";
 import { FIELD_CHIP, HEADING_BOX, InPlaceField } from "./InPlaceField";
 import { PriorityDescription } from "./PriorityDescription";
+import { PriorityIssuesTable } from "./PriorityIssuesTable";
 import { PriorityMargin } from "./PriorityMargin";
 import {
   buildPriorityItems,
@@ -99,8 +103,8 @@ export function PriorityPage(): ReactNode {
 /** The page of the priority `id`: its read, and the priority drawn once the read holds it. */
 function PriorityView({ id }: { id: string }): ReactNode {
   const priorities = useQuery(prioritiesQuery());
-  // The work under the priority, which its table lists: the table's open read and this one are
-  // one read (`useListingRead`), so the page sends its first page and its whole read once.
+  // Start the work read with the priorities read. The lazy table uses this same read, and
+  // mounting it after an error does not silently retry the request.
   const listing = useMemo<AdvancesListing>(() => ({ advances: id }), [id]);
   const work = useListingRead(listing, true, id !== "");
   // The keys every table is walked with (`j`, `k`, `x`, `o`, Enter), which a table registers
@@ -162,6 +166,7 @@ function PriorityView({ id }: { id: string }): ReactNode {
       listing={listing}
       owners={owners}
       titles={titles}
+      work={work}
     />
   );
 }
@@ -181,6 +186,7 @@ const PriorityShown = memo(function PriorityShown({
   listing,
   owners,
   titles,
+  work,
 }: {
   /** The keys of the work advancing the priority, by project. */
   byProject: ReadonlyMap<string, readonly string[]>;
@@ -190,6 +196,7 @@ const PriorityShown = memo(function PriorityShown({
   /** Every owner the priorities name, which the owner's field offers. */
   owners: readonly string[];
   titles: ReadonlyMap<string, string>;
+  work: ListingRead;
 }): ReactNode {
   const {
     description,
@@ -315,12 +322,15 @@ const PriorityShown = memo(function PriorityShown({
                 ))}
             </p>
           )}
-          <IssuesTable
-            layout={WORK_LAYOUT}
-            listing={listing}
-            priorityTitles={titles}
-            stateKey={WORK_PREFIX}
-          />
+          <Suspense fallback={<LoadingSkeleton label="Loading issues" />}>
+            <PriorityIssuesTable
+              layout={WORK_LAYOUT}
+              listing={listing}
+              openRead={work}
+              priorityTitles={titles}
+              stateKey={WORK_PREFIX}
+            />
+          </Suspense>
         </section>
       </div>
       <PriorityMargin id={id} />
