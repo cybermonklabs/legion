@@ -164,7 +164,7 @@ function Mark({ mark, foldExpanded }: { readonly mark: RowMark; readonly foldExp
     return (
       <svg aria-hidden="true" className="size-4 shrink-0 text-text-muted" viewBox="0 0 16 16">
         {foldExpanded === false && <circle className="fill-border" cx="8" cy="8" r="7.5" />}
-        <circle cx="8" cy="8" fill="currentColor" r={foldExpanded === undefined ? 2 : 3.5} />
+        <circle cx="8" cy="8" fill="currentColor" r="3.5" />
       </svg>
     );
   }
@@ -378,6 +378,7 @@ export function Row(props: RowProps) {
     ...host
   } = props;
   const message = rowMessage(status);
+  const typedMark = mark !== undefined && !("bullet" in mark);
   const hasHeading =
     title !== undefined ||
     mark !== undefined ||
@@ -417,17 +418,33 @@ export function Row(props: RowProps) {
             {fold === undefined ? (
               mark !== undefined && <Mark mark={mark} />
             ) : (
-              // On a phone the target is wider than the mark column, but ends before the words.
-              <button
-                aria-expanded={fold.expanded}
-                aria-label={fold.label}
-                className="flex h-6 w-[18px] shrink-0 cursor-pointer items-center justify-center rounded-sm max-[761px]:w-6"
-                data-design-focus=""
-                onClick={fold.onToggle}
-                type="button"
-              >
-                <Mark foldExpanded={fold.expanded} mark={mark ?? BULLET_MARK} />
-              </button>
+              <>
+                {/* On a phone the target reaches left of the mark column, not into the words. */}
+                <button
+                  aria-expanded={fold.expanded}
+                  aria-label={fold.label}
+                  className="flex h-6 w-[18px] shrink-0 cursor-pointer items-center justify-center rounded-sm max-[761px]:w-6"
+                  data-design-focus=""
+                  onClick={fold.onToggle}
+                  type="button"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={
+                      typedMark && !fold.expanded
+                        ? "inline-flex rounded-full shadow-[0_0_0_4px_var(--color-border)]"
+                        : "inline-flex"
+                    }
+                  >
+                    <Mark foldExpanded={fold.expanded} mark={mark ?? BULLET_MARK} />
+                  </span>
+                </button>
+                {typedMark && (
+                  <span className="sr-only">
+                    <Mark mark={mark} />
+                  </span>
+                )}
+              </>
             )}
           </div>
           <div className="col-start-2 row-start-1 min-w-0">
