@@ -86,6 +86,10 @@ const (
 	// frameAnswerUnknown withholds a GitHub frame for want of a fresh repository answer: the relay
 	// marks the session's gap and acknowledges it, the socket answers it nak, and it is sent again.
 	frameAnswerUnknown
+	// frameGiveBack hands the frame back with the relay's nak delay, uncounted, to be judged again
+	// at its redelivery: a frame of a private project a listener that is not an edge cannot yet
+	// place for its session (privateWithholds). Only that relay reaches it.
+	frameGiveBack
 )
 
 // frameVerdict is the edge's decision on one frame: its action, the metric label (reason) a
@@ -107,6 +111,7 @@ func frameHolds() frameVerdict              { return frameVerdict{action: frameH
 func frameAnswerUnknownVerdict() frameVerdict {
 	return frameVerdict{action: frameAnswerUnknown, reason: withheldAnswerUnknown}
 }
+func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} }
 
 // edgeFrameVerdict is whether the edge withholds from sessionID, whose token lists projects, a
 // frame of the message stored on subject with data, and why. Every field of data it judges by is
@@ -361,8 +366,9 @@ func exactFramePayload(data []byte) (json.RawMessage, bool, error) {
 // projects, and for such a direct message, each of which the rest of the rule then judges; the
 // verdict beside false is a drop, so a caller that ignores the bool withholds the frame. Every edge
 // token is an outside token, restricted to the projects it lists, and edgeFrameVerdict runs at the
-// edge alone (sessionRelays.edgeWithholds, relaySocket.forward), so a listener that is no edge one
-// hands a Dispatch frame on as before.
+// edge alone (sessionRelays.edgeWithholds, relaySocket.forward); a listener that is no edge one
+// reads a Dispatch frame's event project with the same readers for the private rule alone
+// (privateFrameProjects).
 func dispatchFrameWithheld(data []byte, sessionID string, projects []string, subject string) (frameVerdict, bool) {
 	source, _, err := exactFrameField(data, "source")
 	if err != nil {

@@ -79,7 +79,7 @@ func TestTheSessionsRouteAndItsGaugeKeepASessionLiveAtTheStaleEpisodesStart(t *t
 	// current time reports all three.
 	for _, target := range []string{"/v1/sessions", "/v1/sessions?ids=" + listed} {
 		answer := httptest.NewRecorder()
-		sessionsHandler(registry, sessions, nil).ServeHTTP(answer, httptest.NewRequest(http.MethodGet, target, nil))
+		sessionsHandler(registry, sessions, nil, nil).ServeHTTP(answer, httptest.NewRequest(http.MethodGet, target, nil))
 		var rows []listenerwire.SessionInfo
 		err := json.Unmarshal(answer.Body.Bytes(), &rows)
 		if answer.Code != http.StatusOK || err != nil || len(rows) != 1 || rows[0].SessionID != listed || string(rows[0].State) != string(session.Live) {

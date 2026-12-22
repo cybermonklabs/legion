@@ -7,8 +7,8 @@
  *  server as its `NATS_URLS`, which turns the server's outbox on, and e2e/fake-envoy.ts reads the
  *  frames the outbox publishes on `notifications.agent.>` off it and writes the role claims the
  *  outbox reads. One server per stack, as one Postgres per stack: natsd provisions the
- *  ENVOY_NOTIFICATIONS stream before Dispatch starts, and a stack's fake listener reads every
- *  session's frames, so two stacks on one bus would read each other's.
+ *  ENVOY_NOTIFICATIONS stream and private-projects topology bucket before Dispatch starts, and a
+ *  stack's fake listener reads every session's frames, so two stacks on one bus would read each other's.
  *
  *  The server is natsd (packages/envoy/internal/testnats/cmd/natsd): nats-server in one process,
  *  JetStream on, on a loopback address it claims for itself (127.0.0.1 off Linux), so no client of
@@ -147,7 +147,7 @@ export function stackBus(options: {
       if (signal?.aborted === true) interrupt();
       const running = supervisor.startPiped(
         "natsd",
-        [natsd, "-envoy-stream", "-p", "-1", "-store_dir", store],
+        [natsd, "-envoy-stream", "-private-projects", "-p", "-1", "-store_dir", store],
         stackDir,
         process.env
       );
