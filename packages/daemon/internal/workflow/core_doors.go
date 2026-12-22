@@ -118,7 +118,9 @@ func agentWaitEffectOf(owed record.ObligationRef) int64 {
 // task, pull selection and re-admission), with the marks of owed, the owe_task the workflow core
 // made of that wait once the agent was free (its agent_available), and its opening generation. Only
 // a step waits for its agent, so the role is the role of a step place. fresh, the held start's Fresh
-// (a retry's fresh session kept through the wait), starts the claim in a session of its own.
+// (a retry's fresh session kept through the wait), starts the claim in a session of its own. A
+// merger's start the owner's sign-off was owed carries that mark as the wait kept it
+// (record.WaitedStart.AfterSignOff), read once from the row and taken nowhere else.
 func (e *Engine) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, role claim.Role, owed record.ObligationRef,
 	obligationGeneration uint64, fresh bool,
 ) error {
@@ -135,6 +137,7 @@ func (e *Engine) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Is
 		"place", placeWords(s.walk.Place), "role", role, "agent", agents.name())
 	marks := owedStartMarks(owed, obligationGeneration)
 	marks.freshSession = fresh
+	marks.afterSignOff = row.AfterSignOff
 	return e.startWaited(ctx, tx, s, role, row.WaitedStart, marks)
 }
 

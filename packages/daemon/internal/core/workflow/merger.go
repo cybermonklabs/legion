@@ -3,26 +3,53 @@ package workflow
 import (
 	"cmp"
 	"fmt"
+	"slices"
 )
 
-// MergerReceipt is the receipt of a merger's completion taken in verifying while its issue owed it:
-// the Claim that sent it at Commit, the Generation it was of, and the Entry of the merger's run it
-// was recorded on.
+// MergerReceipt is the receipt of a merger's completion taken while its task owed it (MergerDebt):
+// the Claim that sent it at Commit, the Generation it was of, the Entry of the merger's run it was
+// recorded on, and the Task whose merge it completed ("" for a receipt a release before kept).
 type MergerReceipt struct {
 	Claim      string
 	Commit     string
 	Generation int64
 	Entry      int64
+	Task       string
 }
 
-// mergerCompleted keeps the receipt of r, the merger's completion taken in verifying on entry, the
-// merger's run. The receipt outlasts what a repeat of r could otherwise be judged on: the claim's
-// task, which the claim drops once its issue left merging, and the merger's row, which the next
-// change clears. The close is judged again, since a next change waits for this completion.
-func (st *stepping) mergerCompleted(r Report, entry Run) {
-	receipt := MergerReceipt{Claim: r.Claim, Commit: r.Commit, Generation: st.s.Generation, Entry: entry.Entry}
+// MergerDebt is the completion a task's merge owes its merger: the take of Task's merge found a run
+// of its merger given at Entry (takeMerge), and that run's completion has not landed. Each task that
+// merges owes its own, so the completion of one merge clears no other's.
+type MergerDebt struct {
+	Task  string
+	Entry int64
+}
+
+// owesMerger says whether task's merge still owes its merger's completion.
+func owesMerger(s State, task string) bool {
+	return slices.ContainsFunc(s.MergerOwed, func(d MergerDebt) bool { return d.Task == task })
+}
+
+// oweMerger keeps the debt of task's merge to its merger's run at entry, one per task.
+func (st *stepping) oweMerger(task string, entry int64) {
+	st.s.MergerOwed = put(st.s.MergerOwed, MergerDebt{Task: task, Entry: entry},
+		func(x, y MergerDebt) int { return cmp.Compare(x.Task, y.Task) })
+}
+
+// mergerCompleted keeps the receipt of r, the merger's completion of t's merge taken on entry, the
+// merger's run, and clears t's debt alone. The receipt outlasts what a repeat of r could otherwise be
+// judged on: the claim's task, which the claim drops once its task left merging, and the merger's
+// row, which the next change clears. The close is judged again, since a next change waits for this
+// completion.
+func (st *stepping) mergerCompleted(t Task, r Report, entry Run) {
+	st.s.MergerOwed = slices.DeleteFunc(slices.Clone(st.s.MergerOwed), func(d MergerDebt) bool { return d.Task == t.ID })
+	if len(st.s.MergerOwed) == 0 {
+		st.s.MergerOwed = nil
+	}
+	receipt := MergerReceipt{Claim: r.Claim, Commit: r.Commit, Generation: st.s.Generation, Entry: entry.Entry, Task: t.ID}
 	st.s.Receipts = put(st.s.Receipts, receipt, func(x, y MergerReceipt) int {
-		return cmp.Or(cmp.Compare(x.Claim, y.Claim), cmp.Compare(x.Commit, y.Commit), cmp.Compare(x.Generation, y.Generation), cmp.Compare(x.Entry, y.Entry))
+		return cmp.Or(cmp.Compare(x.Claim, y.Claim), cmp.Compare(x.Commit, y.Commit), cmp.Compare(x.Generation, y.Generation),
+			cmp.Compare(x.Entry, y.Entry), cmp.Compare(x.Task, y.Task))
 	})
 	st.emit(Effect{Kind: EffectJudgeClose})
 }
@@ -41,11 +68,27 @@ func (st *stepping) servesNoRun(t Task, r Report) (State, []Effect) {
 }
 
 // recoversByReceipt says whether r, a merger's report that serves no run, repeats the completion its
-// newest receipt says was taken in this generation while its task still waits in verifying.
+// newest receipt says was taken in this generation while the task whose merge it completed still
+// stands at its taken merge: in verifying, or done while another task of the issue is not done (it
+// still works, or the issue verifies over another merge). The receipt names that task; one a
+// release before kept names none, and r's task stands in for it.
 func recoversByReceipt(s State, r Report) bool {
-	ti, found := taskIndex(s.Tasks, r.Task)
-	g := newestReceipt(s.Receipts, r.Claim, r.Commit).Generation
-	return r.Serving == 0 && r.Role == Merger && found && standing(s.Tasks[ti]) == Verifying && g != 0 && g == s.Generation
+	receipt := newestReceipt(s.Receipts, r.Claim, r.Commit)
+	task := receipt.Task
+	if task == "" {
+		task = r.Task
+	}
+	ti, found := taskIndex(s.Tasks, task)
+	if r.Serving != 0 || r.Role != Merger || !found || receipt.Generation == 0 || receipt.Generation != s.Generation {
+		return false
+	}
+	switch standing(s.Tasks[ti]) {
+	case Verifying:
+		return true
+	case Done:
+		return slices.ContainsFunc(s.Tasks, func(u Task) bool { return u.State != TaskDone })
+	}
+	return false
 }
 
 // newestReceipt is the receipt of claim's completion at commit of the highest generation, then the

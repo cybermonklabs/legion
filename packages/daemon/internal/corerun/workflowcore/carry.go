@@ -485,7 +485,8 @@ func (c Core) keepAgentWait(ctx context.Context, tx pgx.Tx, subject string, f wo
 // (WaitedStart.StartFresh), where o is a retry's hold of that start again (the core's retry of a
 // start held for a busy agent that asks for a fresh session): the task's step waits for its agent at
 // o's place, so the carrier keeps that start with the new wait's mark rather than starting the step.
-// Every other await_agent is no such hold.
+// The retry's start carries no owner's sign-off mark (WaitedStart.AfterSignOff): that mark belongs to
+// the one start the sign-off was owed. Every other await_agent is no such hold.
 func (c Core) reheldStart(ctx context.Context, tx pgx.Tx, subject string, o workflow.Owe) (record.WaitedStart, bool, error) {
 	if !o.Fresh || o.FromAgentWait {
 		return record.WaitedStart{}, false, nil
@@ -499,7 +500,7 @@ func (c Core) reheldStart(ctx context.Context, tx pgx.Tx, subject string, o work
 		return record.WaitedStart{}, false, nil
 	}
 	kept := row.WaitedStart
-	kept.StartFresh = true
+	kept.StartFresh, kept.AfterSignOff = true, false
 	return kept, true, nil
 }
 

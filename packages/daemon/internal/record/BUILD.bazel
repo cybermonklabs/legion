@@ -251,6 +251,7 @@ go_test(
         "merge_forward_worker_test.go",
         "merge_history_test.go",
         "merge_snapshot_ownership_test.go",
+        "merger_debt_test.go",
         "mirror_parent_test.go",
         "news_holders_test.go",
         "next_change_start_head_test.go",
