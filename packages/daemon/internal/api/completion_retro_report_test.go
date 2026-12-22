@@ -593,7 +593,7 @@ func TestTheRetroDescriptorDoesNotAuthorizeTheNextCompletion(t *testing.T) {
 
 	t.Run("a retro task is served after a false descriptor was read", func(t *testing.T) {
 		h, _, _ := newEntryHarness(t)
-		worker, run := newRetroBesideMergeClaim(t, h)
+		worker, run := seedRetroBesideMergeClaim(t, h)
 		completionRetroPhaseRun(t, h, worker, claim.RoleImplementer)
 		machine := worker.worksTask(t, supervise.RequestDeliver{
 			ID: "outbox:phase-before-record-read", Task: "the preceding phase task",

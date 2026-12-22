@@ -130,7 +130,7 @@ func (f *completionRecords) Plan(_ context.Context, _ pgx.Tx, _ string, _ uint64
 	return f.plan, f.reading("plan")
 }
 
-func (f *completionRecords) RunOfClaim(_ context.Context, _ pgx.Tx, _ string, _ uint64, _ claim.Token) (record.Run, bool, error) {
+func (f *completionRecords) PhaseRunOfClaim(_ context.Context, _ pgx.Tx, _ string, _ uint64, _ claim.Token) (record.Run, bool, error) {
 	return f.run, f.run.Ref.Kind() != "", f.reading("run")
 }
 
@@ -542,7 +542,7 @@ func TestTheClaimedRecordNamesThePhaseOfTheRunItsStoredClaimRan(t *testing.T) {
 // implementer's run of generation 2 beside it reads implementing, and the record's own phase stays
 // implementing. The open runs are read back first through record.Store.OpenRuns, not the resolver
 // under test, so the case stands on the stale run the store holds. Its control:
-// record.Store.RunOfClaim's `generation = $3 and claim = $2` read as
+// record.Store.PhaseRunOfClaim's `generation = $3 and claim = $2` read as
 // `claim = $2 and (run = 'open' or generation = $3)`, under which the tester's record names
 // testing, the phase of its run of generation 1.
 func TestTheClaimedRecordNamesNoPhaseFromAnOpenRunOfAnEarlierGeneration(t *testing.T) {
@@ -582,18 +582,14 @@ func TestTheClaimedRecordNamesNoPhaseFromAnOpenRunOfAnEarlierGeneration(t *testi
 	wantCompletionRetroReport(t, current, "false")
 }
 
-// The retro Legion runs after a done issue's close is a task of no phase, and its implementer runs
-// no run at the generation, which the case reads back first: the claimed record names no
-// completionPhase, since no phase is guessed from the role or the done issue, and the independent
-// descriptor says the claim serves that retro, true with no phase, which routes the rated call to
-// its report. A caller below the entry reads neither key. The claim keeps its served marker once
-// the report is recorded, so the descriptor stays true and the rated replay is answered as already
-// recorded; the completion route decides each call again from its own snapshot.
+// A retro after a close keeps its step run but has no completion phase. The
+// independent descriptor routes the rating to the retro report and remains
+// true on replay. A caller below the entry reads neither key.
 func TestTheClaimedRecordDescribesTheRetroAfterACloseAndItsRatedReplay(t *testing.T) {
 	h, _, _ := newEntryHarness(t)
 	worker, _ := newRetroAfterCloseClaim(t, h)
-	if of, ran := runPhaseOf(t, h, worker.issue, worker.token); ran {
-		t.Fatalf("the retro's implementer runs a run of %s: this case proves nothing", of)
+	if of, ran := runPhaseOf(t, h, worker.issue, worker.token); !ran || of != phase.Retro {
+		t.Fatalf("the fixture's stored run has phase %q (found %t), want the retro's recorded step", of, ran)
 	}
 	handler := completionMetadataHandler(h, worker.issue)
 	current := recordNaming(t, handler, "192.0.2.1:1", worker.issue, worker.token, DaemonAPIVersion())

@@ -1130,6 +1130,8 @@ type Store interface {
 	// another (Postgres.RunOfClaim). It is the run a fact a claim reports is of, whose task is the
 	// fact's task.
 	RunOfClaim(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) (Run, bool, error)
+	// PhaseRunOfClaim excludes retros delivered without a phase while preserving retained retro turns.
+	PhaseRunOfClaim(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) (Run, bool, error)
 	// RunOfEntry reads the run of the claim's reported entry for role at generation, even when
 	// a newer run of that claim has started or the claim works another role at the same entry.
 	RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, role claim.Role, entry int64) (Run, bool, error)

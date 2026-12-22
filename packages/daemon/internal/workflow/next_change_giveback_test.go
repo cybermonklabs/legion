@@ -40,8 +40,9 @@ func TestADefectAVersionGivesBackJoinsTheOpenChange(t *testing.T) {
 		return err
 	})
 	rig.standIn(waitRoot, phase.Retro, "retro")
-	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"})
-	reported := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: "implementer-claim", Text: text, Head: headTwo})
+	worker := agentClaim(t, waitRoot, "impl-a")
+	seedRunAt(t, rig.pool, waitRoot, changeGeneration, record.StepPlace{Task: "a", Kind: record.PlaceRetro}, worker, record.RunEntry{}, rig.now, true)
+	reported := rig.fact(intake.DefectReport{Issue: waitRoot, Role: claim.RoleImplementer, By: worker, Text: text, Head: headTwo})
 	if reported.Refusal != nil || reported.Defect == nil {
 		t.Fatalf("the report in a's retro on the change = %+v, want it recorded", reported)
 	}
@@ -99,7 +100,7 @@ func TestADefectAVersionGivesBackJoinsTheOpenChange(t *testing.T) {
 	taskMoves(t, rig.pool, rig.engine, waitRoot, "c", TriggerImplementationReady, "")
 	taskMoves(t, rig.pool, rig.engine, waitRoot, "c", TriggerTesterPassed, "")
 	rig.stands(waitRoot, phase.Merging, "retro")
-	rig.changeMerges(waitRoot, 44, waitLaterMerge, headTwo)
+	rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: 44, MergeSHA: waitLaterMerge, HeadSHA: headTwo, MergedAt: rig.now})
 	rig.stands(waitRoot, phase.Verifying, "testing")
 	if row := defect("after the change merged"); row.carriedBy != changeGeneration || !row.merged {
 		t.Fatalf("defect %d after the change merged = %+v, want it carried by generation %d and merged", id, row, changeGeneration)
