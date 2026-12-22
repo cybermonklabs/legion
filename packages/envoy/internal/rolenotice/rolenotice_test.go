@@ -282,6 +282,9 @@ func TestEveryFieldAtOneMebibyteKeepsTheBodyWithin4096Bytes(t *testing.T) {
 				if !strings.Contains(b.letter.Payload, ref) {
 					t.Errorf("%s: the letter names no reference %s, the largest a line renders whole:\n%s", b.name, ref, b.letter.Payload)
 				}
+				if key := b.letter.SourceDedupeKey; b.letter.Topic != widestReport || escaped(t, key) != sourceKeyCap {
+					t.Errorf("%s: the letter goes to %q with source_dedupe_key %q, want the report subject and the key at exactly %d bytes", b.name, b.letter.Topic, key, sourceKeyCap)
+				}
 			}
 			t.Logf("the largest body is %d bytes", largest)
 		})

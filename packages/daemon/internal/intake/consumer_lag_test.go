@@ -166,9 +166,9 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 		}
 		started := clock.Now()
 		// The GitHub consumer, the one with a message waiting, is inside its read of that message
-		// while both its bounds are armed, and they are all that is armed once the Dispatch and
-		// wake consumers, with nothing waiting, have returned and ended theirs. A read context
-		// still pending is a Lag that has not answered, since lagOf ends it as it returns.
+		// while both its bounds are armed, and they are all that is armed once the Dispatch, wake
+		// and stored-notice consumers, with nothing waiting, have returned and ended theirs. A read
+		// context still pending is a Lag that has not answered, since lagOf ends it as it returns.
 		lags := answerOnceArmed(t, clock, "Lag",
 			fmt.Sprintf("the GitHub consumer's read armed at the oldest message's %s bound inside the consumer's %s", consumerOldestBound, consumerLagBound),
 			[]time.Time{started.Add(consumerOldestBound), started.Add(consumerLagBound)},
@@ -259,12 +259,12 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 	clock.Advance(consumerStallAfter + time.Second)
 
 	started := clock.Now()
-	// All three consumers are inside their reads of the oldest message at once when all six bounds
-	// are armed together: a Lag that read them one after another would never hold three reads.
+	// All four consumers are inside their reads of the oldest message at once when all eight bounds
+	// are armed together: a Lag that read them one after another would never hold four reads.
 	oldest, whole := started.Add(consumerOldestBound), started.Add(consumerLagBound)
 	lags := answerOnceArmed(t, clock, "Lag",
 		fmt.Sprintf("every consumer's read armed at once at the oldest message's %s bound inside the consumer's %s", consumerOldestBound, consumerLagBound),
-		[]time.Time{oldest, oldest, oldest, whole, whole, whole},
+		[]time.Time{oldest, oldest, oldest, oldest, whole, whole, whole, whole},
 		func() []ConsumerLag { return consumers.Lag(ctx) })
 	refused := "read the oldest waiting message: " + context.DeadlineExceeded.Error()
 	want := []ConsumerLag{
