@@ -1765,6 +1765,19 @@ func pendingRequests(ctx context.Context, q querier, enrollmentID string, sorted
 	})
 }
 
+// pendingOverlap reports whether a pending request of enrollmentID that this broker keeps holds
+// one of sorted: one pendingRequests finds that is not signed for another broker address
+// (signedForAnotherBroker), which Create ends rather than keeps. It reads on the pool with no
+// lock, so its answer is createChecked's reason to skip the profile check and no more: the locked
+// transaction reads again and decides.
+func (m *Machine) pendingOverlap(ctx context.Context, enrollmentID string, sorted []string) (bool, error) {
+	pending, err := pendingRequests(ctx, m.Store.Pool, enrollmentID, sorted)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(pending, func(p pendingRequestRow) bool { return !m.signedForAnotherBroker(p) }), nil
+}
+
 // sameLifetime answers whether a and b are the same lifetime, nil (until the session ends) only
 // beside nil.
 func sameLifetime(a, b *int) bool {
@@ -2009,11 +2022,11 @@ func liveGrantsLookup(more string) string {
 // chain's verdict reads the set the chain read.
 // For a successor request (CreateReplacing, replaces not "") the candidates are the live grants
 // that end later than replaces alone (successorLookupQuery). It answers every candidate its pool
-// lookup read, which lockForInsert does not read as new for a successor: the ones it handed over,
-// passed over or ended, and the ones it never reached because a candidate before them ended the
-// reuse, so that the request is decided afresh over them as an ordinary one is. A candidate only
-// the fenced lookup found is not among them, so lockForInsert reads for the reuse again and that
-// candidate gets its chain check.
+// lookup read, which lockForInsert does not read as new: the ones it handed over, passed over or
+// ended, and the ones it never reached because a candidate before them ended the reuse, so that the
+// request is decided afresh over them. A candidate only the fenced lookup found, or one an approval
+// made after it, is not among them, so lockForInsert reads for the reuse again and that candidate
+// gets its chain check.
 func (m *Machine) reuseLiveGrant(ctx context.Context, enr enrollmentRow, sorted []string, lifetime *int, named bool, set *policy.Set, target record.Target, facts projectFacts, narrowing *GitHubAppNarrowing, replaces string) (Request, bool, []liveMatch, error) {
 	query, args := reuseLookupQuery, []any{enr.ID, lifetime, named}
 	if replaces != "" {
@@ -2175,12 +2188,12 @@ candidates:
 	return "", nil
 }
 
-// maxReplaceReads bounds how often a successor request reads for its reuse (createChecked): each
-// read after the first follows a grant that appeared under its locks which its reuse could take,
-// one of its names, lifetime, target and github_app field that ends later than replaces (another
-// successor request of the same grant writes one), and the next read hands that grant back unless
-// a check refuses it.
-const maxReplaceReads = 3
+// maxReuseReads bounds how often a request reads for its reuse (createChecked): each read after
+// the first follows a grant that appeared under its locks which its reuse could take, one of its
+// names, lifetime, target and github_app field that an approval or another request wrote since its
+// last read (for a successor, one that ends later than replaces), and the next read hands that
+// grant back unless a check refuses it.
+const maxReuseReads = 3
 
 // rowQuerier is a querier that also reads one row, as the pool and a transaction both do.
 type rowQuerier interface {
@@ -2250,12 +2263,14 @@ func checkReplaced(ctx context.Context, q rowQuerier, enrollmentID, replaces str
 // Create is exempt from the age bound alone). It then takes the request's locks: the names'
 // (lockPendingNames), then the live enrollment's (lockLiveEnrollment). For a successor request it
 // then reads, on that transaction alone, whether replaces is still a live grant of the caller's
-// own (ErrReplacedGrantUnknown where it is not), and looks for a grant the request could reuse
-// that its reuse did not read (read): one of its target and github_app field that a request wrote
-// since. On finding one it rolls the transaction back and answers no transaction and no error, so
-// Create runs the reuse's checks on that grant outside the locks. Only those reads run under the
-// locks, so a request holds one connection while it holds them, and waits on no lock of its own:
-// the reuse's checks and the ends they write each open a transaction of their own.
+// own (ErrReplacedGrantUnknown where it is not). For every request it then looks for a grant the
+// request could reuse that its reuse did not read (read): one of its target and github_app field
+// that an approval or a request wrote since, as when the person approves an identical request
+// while this one runs its GitHub check. On finding one it rolls the transaction back and answers
+// no transaction and no error, so Create runs the reuse's checks on that grant outside the locks,
+// and the ask gets that grant rather than a second request for the same thing. Only those reads
+// run under the locks, so a request holds one connection while it holds them, and waits on no lock
+// of its own: the reuse's checks and the ends they write each open a transaction of their own.
 func (m *Machine) lockForInsert(ctx context.Context, set *policy.Set, enrollmentID string, sorted []string, lifetime *int, named bool, target record.Target, narrowing *GitHubAppNarrowing, replaces string, read []liveMatch) (*fencedTx, error) {
 	tx, err := m.beginFenced(ctx, set, false)
 	if err != nil {
@@ -2269,8 +2284,8 @@ func (m *Machine) lockForInsert(ctx context.Context, set *policy.Set, enrollment
 }
 
 // lockedForInsert is lockForInsert's work on tx, reporting whether the request may be written
-// under its locks. The names lock is the enrollment's and name's alone, so successors of grants for
-// other targets queue on it and write grants of those targets, which the reuse never takes
+// under its locks. The names lock is the enrollment's and name's alone, so requests for other
+// targets queue on it and write grants of those targets, which the reuse never takes
 // (reuseUnder): it reads again only for a grant of its own target and github_app field.
 func lockedForInsert(ctx context.Context, tx pgx.Tx, enrollmentID string, sorted []string, lifetime *int, named bool, target record.Target, narrowing *GitHubAppNarrowing, replaces string, read []liveMatch) (bool, error) {
 	if err := lockPendingNames(ctx, tx, enrollmentID, sorted); err != nil {
@@ -2279,13 +2294,14 @@ func lockedForInsert(ctx context.Context, tx pgx.Tx, enrollmentID string, sorted
 	if err := lockLiveEnrollment(ctx, tx, enrollmentID); err != nil {
 		return false, err
 	}
-	if replaces == "" {
-		return true, nil
+	query, args := reuseLookupQuery, []any{enrollmentID, lifetime, named}
+	if replaces != "" {
+		if _, _, err := replacedGrant(ctx, tx, enrollmentID, replaces); err != nil {
+			return false, err
+		}
+		query, args = successorLookupQuery, append(args, replaces)
 	}
-	if _, _, err := replacedGrant(ctx, tx, enrollmentID, replaces); err != nil {
-		return false, err
-	}
-	matches, err := matchingRequests(ctx, tx, successorLookupQuery, sorted, enrollmentID, lifetime, named, replaces)
+	matches, err := matchingRequests(ctx, tx, query, sorted, args...)
 	if err != nil {
 		return false, err
 	}
