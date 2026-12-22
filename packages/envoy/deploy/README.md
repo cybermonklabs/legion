@@ -117,6 +117,42 @@ Add `DISPATCH_SERVED_ORIGINS`, `DISPATCH_FORMER_ORIGINS` and `DISPATCH_TRUSTED_P
 - `scripts/install-docker-debian.sh` — Docker install helper for fresh hosts.
 - `scripts/read-secret.sh` — reads a secret from local SOPS-encrypted state.
 
+## Run a standalone hub with NATS keys
+
+Stock NATS Server can authenticate the Envoy listener and sessions directly, without Cipher or a
+NATS auth callout. This example runs both servers on loopback and admits no anonymous NATS client.
+
+1. Generate a NATS user key pair for the listener and one for each session with `nk -gen user -pubout`.
+   Save each private seed in its own owner-only file. In the [tested configuration](../../envoy-client/test/fixtures/standalone-nkey.conf),
+   replace the placeholders with the public keys, not the seeds, and save the result as `nats.conf`.
+   Replace `ses_a` and `ses_b` in the grants with the actual session IDs, one NATS subject token each
+   (no dots, wildcards, spaces or control characters). Update the grant if a session's ID changes.
+2. Start NATS with `nats-server -a 127.0.0.1 -c nats.conf -sd ./nats-data` and leave it running.
+3. Before starting the listener, create the [buckets it reads](#listener-configuration):
+
+   ```sh
+   NATS_NKEY_SEED_FILE=listener.seed envoy-infra buckets create --nats nats://127.0.0.1:4222 --replicas 1
+   ```
+
+4. After the bucket command succeeds, start the listener with its seed:
+
+   ```sh
+   ENVOY_MACHINE_ID=standalone NATS_URLS=nats://127.0.0.1:4222 \
+     NATS_NKEY_SEED_FILE=listener.seed envoy-listener
+   ```
+
+   The listener uses a NATS administrator key in this example. Do not share it with sessions.
+   Check that `curl -fsS http://127.0.0.1:9020/healthz` reports `healthy`.
+5. Set each session's `envoy.url` to `http://127.0.0.1:9020` and `envoy.natsUrls` to
+   `["nats://127.0.0.1:4222"]`. Set `NATS_NKEY_SEED_FILE` in each session's environment to its own
+   seed file, or supply its seed as `envoy.natsSeed`. Leave `envoy.natsAuth` and `NATS_AUTH` unset.
+   If the listener has `ENVOY_API_TOKEN`, give each session the matching `envoy.token`; that is
+   separate from the NATS key.
+
+The NATS grants limit direct reads of the delivery subjects. They do not bind a listener HTTP
+request to a session ID or enforce Dispatch private-project membership. The Envoy infrastructure's
+`privateProjects` mode requires an auth callout and does not allow static session users.
+
 ## Image
 
 The listener and Dispatch share the image built by `../docker/Dockerfile`. Its
