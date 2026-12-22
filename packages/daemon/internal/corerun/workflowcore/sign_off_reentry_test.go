@@ -134,14 +134,15 @@ func TestASignOffOfAnEarlierVisitDoesNotMoveATaskThatReentersTheAcceptance(t *te
 	}
 }
 
-// The save deletes the sign-off of an acceptance whose completion the step cleared (saveRows), as
-// the core's entry into the acceptance clears a sign-off of an earlier visit. The reentry above
-// cannot tell that deletion apart: the apply that enters the acceptance also starts the
-// acceptance's run, whose start clears the place's sign-off itself. Here the task default stands at
-// its acceptance, place 5, whose run is open, and the record holds the place's sign-off at
+// The save deletes the sign-off of an acceptance whose mark the step removed (saveSignOffs), as the
+// core's entry into the acceptance clears a sign-off of an earlier visit (clearAcceptance: the mark
+// leaves State.SignOffs and the row's completion, its synthetic view, is cleared with it). The
+// reentry above cannot tell that deletion apart: the apply that enters the acceptance also starts
+// the acceptance's run, whose start clears the place's sign-off itself. Here the task default stands
+// at its acceptance, place 5, whose run is open, and the record holds the place's sign-off at
 // generation 7; a step scripted over the adapter (carry) starts no run. A step that leaves the
-// acceptance's row keeps the sign-off, which is the control that nothing else of the apply deletes
-// it; a step that clears the row's completion deletes it.
+// acceptance's mark keeps the sign-off, which is the control that nothing else of the apply deletes
+// it; a step that clears the mark deletes it (S7: the save reads the marks, not the rows).
 func TestTheSaveDeletesTheSignOffOfAClearedAcceptance(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Accepting, nil)
@@ -166,6 +167,9 @@ func TestTheSaveDeletesTheSignOffOfAClearedAcceptance(t *testing.T) {
 		t.Fatalf("the issue loads the tasks %+v and the rows %+v, and the record holds %d sign-offs of place 5; want the task at its acceptance, 5, with the row %+v of the one sign-off: this case proves nothing",
 			loaded.Tasks, loaded.Rows, marks(), signed)
 	}
+	if !slices.ContainsFunc(loaded.SignOffs, func(m workflow.SignOffMark) bool { return m.Task == plan.DefaultTask && m.Place == 5 }) {
+		t.Fatalf("the issue loads the marks %+v; want the sign-off of place 5 among them: this case proves nothing", loaded.SignOffs)
+	}
 	r.carry("sign-off-save:unchanged", nil)
 	if n := marks(); n != 1 {
 		t.Fatalf("after a step that leaves the acceptance's row the record holds %d sign-offs of place 5, want the one it held: this case proves nothing", n)
@@ -176,6 +180,9 @@ func TestTheSaveDeletesTheSignOffOfAClearedAcceptance(t *testing.T) {
 				s.Rows[i].Completed = 0
 			}
 		}
+		s.SignOffs = slices.DeleteFunc(slices.Clone(s.SignOffs), func(m workflow.SignOffMark) bool {
+			return m.Task == plan.DefaultTask && m.Place == 5
+		})
 	})
 	if n := marks(); n != 0 {
 		t.Errorf("after a step that clears the acceptance's completion the record holds %d sign-offs of place 5, want none: the next load reads the cleared sign-off again", n)

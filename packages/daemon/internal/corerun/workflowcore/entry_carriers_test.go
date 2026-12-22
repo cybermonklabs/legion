@@ -218,10 +218,13 @@ func TestEntryObservationSpendsOnlyItsOccurrence(t *testing.T) {
 	if queued != 1 {
 		t.Errorf("after the entry the outbox holds %d merge-forward rows; want the merger's one ask", queued)
 	}
+	// A repeat answers the first apply's kept result (corerun's apply reads it back from core_events)
+	// and carries nothing again: the outbox keeps the one ask.
 	again := r.apply("fact-1:entry:0", entry)
-	if !again.Repeat || len(workflowEffects(again.Effects)) != 0 || asks() != queued {
-		t.Errorf("the same occurrence applied again: repeat %t, effects %v, %d merge-forward rows; want a repeat that selects nothing more",
-			again.Repeat, kindsOf(workflowEffects(again.Effects)), asks())
+	if !again.Repeat || !reflect.DeepEqual(kindsOf(workflowEffects(again.Effects)), kindsOf(workflowEffects(first.Effects))) ||
+		!reflect.DeepEqual(forward(workflowEffects(again.Effects)), forward(workflowEffects(first.Effects))) || asks() != queued {
+		t.Errorf("the same occurrence applied again: repeat %t, effects %v, %d merge-forward rows; want a repeat answering the first apply's %v and carrying nothing more",
+			again.Repeat, kindsOf(workflowEffects(again.Effects)), asks(), kindsOf(workflowEffects(first.Effects)))
 	}
 	distinct := r.apply("fact-2:entry:0", entry)
 	if distinct.Repeat {

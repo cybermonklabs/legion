@@ -74,6 +74,18 @@ func (r *recordedEntries) of(issue, task string) []recordedEntry {
 	return got
 }
 
+// at is each kept observation of issue's task at place: the walk to a merge also observes the task's
+// first start and each move before it, so a check of the entry into one place reads that place's.
+func (r *recordedEntries) at(issue, task string, place int64) []recordedEntry {
+	var got []recordedEntry
+	for _, seen := range r.of(issue, task) {
+		if seen.entry.Place == place {
+			got = append(got, seen)
+		}
+	}
+	return got
+}
+
 // recordEntries puts a recordedEntries before engine's door to the workflow core.
 func recordEntries(engine *Engine) *recordedEntries {
 	door := &recordedEntries{CoreEvents: engine.coreEvents}
@@ -113,13 +125,13 @@ func coreTaskOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task stri
 	return tasks[i]
 }
 
-// checkOneEntry fails t, and goes on, unless entries holds one observation of key's task, a move
-// into the place the core numbers its merge at generation, kept after each retro start of the issue
+// checkOneEntry fails t, and goes on, unless entries holds one observation of key's task at the place
+// the core numbers its merge, a move into it at generation, kept after each retro start of the issue
 // the outbox holds after mark (the retro was given before the observation).
 func checkOneEntry(t *testing.T, r *retroRig, entries *recordedEntries, key, task string, generation int64, mark int64) {
 	t.Helper()
 	merged := coreTaskOf(t, r.pool, r.engine, key, task)
-	seen := entries.of(key, task)
+	seen := entries.at(key, task, merged.At)
 	want := coreworkflow.EntryApplied{Generation: generation, Task: task, Place: merged.At, Kind: coreworkflow.EntryMove}
 	if len(seen) != 1 || seen[0].entry != want {
 		t.Errorf("the engine raised the entry observations %+v of %s's task %q; want the one %+v", seen, key, task, want)
@@ -607,7 +619,7 @@ func TestCoreMoveHasOneWriter(t *testing.T) {
 		if mergers := phaseStartsOf(supervisesSince(t, r.pool, key, retry), phase.Merging); len(mergers) != 1 || !mergers[0].ResendEntry {
 			t.Fatalf("the held merge's retry started the mergers %+v; want the entry sent again once", mergers)
 		}
-		if seen := entries.of(key, tasks[0].ID); len(seen) != 1 {
+		if seen := entries.at(key, tasks[0].ID, tasks[0].At); len(seen) != 1 {
 			t.Errorf("after the held merge's retry the engine raised the entry observations %+v; want still the one of the move", seen)
 		}
 		if retros := retroStartsOf(supervisesSince(t, r.pool, key, retry)); len(retros) != 0 {
