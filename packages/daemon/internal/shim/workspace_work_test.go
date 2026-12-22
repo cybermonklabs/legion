@@ -592,13 +592,22 @@ type workFixture struct {
 	root, home, remote, clone, ws string
 }
 
+func requireRepositoryTool(t *testing.T, name string) string {
+	t.Helper()
+	path, err := exec.LookPath(name)
+	if err != nil {
+		if os.Getenv("TEST_SRCDIR") != "" {
+			t.Fatalf("Bazel must provide %s: %v", name, err)
+		}
+		t.Skipf("%s is required: %v", name, err)
+	}
+	return path
+}
+
 func newWorkFixture(t *testing.T) *workFixture {
 	t.Helper()
-	for _, tool := range []string{"jj", "git"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("%s is required: %v", tool, err)
-		}
-	}
+	requireRepositoryTool(t, "git")
+	requireRepositoryTool(t, "jj")
 	root := t.TempDir()
 	located, err := workspace.Location(filepath.Join(root, "state"), ghrepo.MustParse("acme/widgets"), workIssue)
 	if err != nil {
