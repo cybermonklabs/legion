@@ -34,14 +34,15 @@ const (
 // cybermonklabs/oh-my-pi at the pinned tag); pi-legion classifies a refused turn with the host's
 // own `isCyberPolicyRefusal`, the classifier that sets that code (packages/pi-legion/src/turn-outcome.ts).
 const (
-	// codeCyberPolicy is OpenAI refusing the session's content for cybersecurity risk, or Oh My Pi
-	// holding the request because such a refusal earlier in the session still holds OpenAI's
-	// routes. Oh My Pi sends it with retryable false and with whatever status a gateway relayed the
-	// refusal under, a 503 or a 400 among them. It clears, as every model failure Oh My Pi falls
-	// back from does: the turn goes on in the same session on the next model of its chain, and the
-	// refused model waits out a fixed cooldown that only its time ends (no prompt, message or input
-	// ends it); the session goes back to that model once it is over. Oh My Pi's router keeps that
-	// cooldown and makes that return (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98).
+	// codeCyberPolicy is OpenAI refusing the session's content for cybersecurity risk. Oh My Pi
+	// sends it with retryable false and with whatever status a gateway relayed the refusal under, a
+	// 503 or a 400 among them. It clears, as every model failure Oh My Pi falls back from does: the
+	// refusal ends the request it answers, and that request's fallback walk goes on in the same
+	// session to a model of another family in its chain, where one is left, passing over every
+	// OpenAI model and every chat model whose family the catalog cannot tell; where none is left,
+	// the turn ends refused. Oh My Pi cools no route for the refusal and keeps nothing of it for any
+	// later request (RefusalWalk in packages/ai/src/refusal-walk.ts of cybermonklabs/oh-my-pi at the
+	// pinned tag).
 	// So it goes on the ladder whatever its status (classifyProviderError), on the result of a
 	// prompt's turn and on the report of a turn that ran none alike, and the cause names it, so the
 	// notice at providerErrorRunTold says which refusal the run is made of.
@@ -67,14 +68,16 @@ func promptRetryDelay(attempt int) time.Duration {
 }
 
 // providerErrored is a turn that ran and ended in a provider error. The task is kept whatever the
-// decision: it goes back unconfirmed under a new id, keeping its read mark, because the turn ran
-// and the agent read it. No prompt budget is charged — the policy waives OutcomeProviderError
-// (Charges), since chargePrompt retires and then fails a claim past Limits.PromptFailures, which
-// would fail every claim at once in a provider outage, and R2 forbids an attempt limit — so the
-// claim counts its own run of such turns instead, and a turn that ends with no error puts that run
-// back to zero (promptResulted).
+// decision: it goes back unconfirmed under its id, keeping its read mark, because the turn ran
+// and the agent read it. The error result ended the shim's record of the id (shimwire's Dedupe),
+// so the retry reaches Oh My Pi as a real prompt. No prompt budget is charged — the policy waives
+// OutcomeProviderError (Charges), since chargePrompt retires and then fails a claim past
+// Limits.PromptFailures, which would fail every claim at once in a provider outage, and R2 forbids
+// an attempt limit — so the claim counts its own run of such turns instead, and a turn that ends
+// with no error puts that run back to zero, unless the newest report the claim holds is a refused
+// report numbered after it (promptResulted).
 //
-// What that turn's confirmation told goes back to untold with it (takeBackPending, moveTelling),
+// What that turn's confirmation told goes back to untold with it (takeBackPending, untellBy),
 // so the re-sent task carries the abandoned session's sentence, the record of the last let-go, or
 // both, again. A provider error is a model call that failed — often the turn's first, whose model
 // never read the prompt — so the sentence may have reached nobody, and where an earlier call of
@@ -82,16 +85,23 @@ func promptRetryDelay(attempt int) time.Duration {
 //
 // The decision is made here, from this prompt's own result and nothing else
 // (dispatch://INFRA-956/comment/4fa88c00-3313-4008-8eea-d7f95a04e24d): the status the provider
-// answered, or Oh My Pi's class of the failure, either holds the issue (classifyProviderError) or
+// answered, or Oh My Pi's class of the failure, either fails the claim (classifyProviderError) or
 // the task goes to the same session again on the ladder. Oh My Pi's Retryable flag is logged and
 // read by nothing: the status and the class decide.
+//
+// A result whose turn report the Claude Code bridge numbered before a clean report of another turn
+// already in the claim's window (StreamPromptResult.TurnSequence, cleanTurnAfter) is in no run, as
+// such a refused report is (unpromptedTurnEnded): the provider answered that later turn, so the
+// run this error was part of has ended. Its error is classified all the same: one that can clear
+// keeps the task and sends it again on its own retry count, and one that cannot fails the claim.
 //
 // The cause is named once here and handed to whoever writes it down, since one failed turn has
 // one cause and the words are the same in the claim's failure, in the prompt the task goes
 // behind and in the notice at providerErrorRunTold.
 func (m *Machine) providerErrored(ctx context.Context, r StreamPromptResult) error {
+	beforeClean := r.TurnSequence != 0 && m.cleanTurnAfter(TurnOutcome{Generation: m.claim.Generation, Sequence: r.TurnSequence})
 	cause, failed, err := m.providerErrorTurnEnded(ctx, providerErrorTurn{
-		status: r.HTTPStatus, code: r.Code, model: r.Model,
+		status: r.HTTPStatus, code: r.Code, model: r.Model, beforeCleanTurn: beforeClean,
 		line:  "supervise: the turn this task's prompt ran ended in a provider error; the task is kept and sent again",
 		attrs: []any{"delivery", r.DeliveryID, "retryable", r.Retryable, "provider", r.Provider, "code", r.Code},
 		turn:  "this claim's turn",
@@ -150,8 +160,8 @@ func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome)
 // it named none), the warning line's message and its own attributes, the failure sentence's words
 // for the turn, the notice's words for what the daemon does now, what runs before a failure, if
 // anything, and whether the turn ran before a clean turn whose report has already arrived, which
-// keeps it out of the run (unpromptedTurnEnded). A turn-outcome report carries the class only for a
-// cyber-policy refusal.
+// keeps it out of the run (unpromptedTurnEnded, providerErrored). A turn-outcome report carries the
+// class only for a cyber-policy refusal.
 type providerErrorTurn struct {
 	status          int
 	code            string
@@ -171,9 +181,9 @@ type providerErrorTurn struct {
 // that ran before a clean turn whose report has arrived (t.beforeCleanTurn), the warning line,
 // then t.before, then the charge of runtime.OutcomeProviderError, which the one policy waives for
 // both kinds (chargePrompt, Charges), and, for an error that cannot clear, the claim's failure
-// under the word that classification gives, which holds the issue for its architect. It answers
-// the cause, and whether it failed the claim; what a turn whose error can clear does next is its
-// caller's.
+// under the word that classification gives; the workflow decides how to handle that failure. It
+// answers the cause, and whether it failed the claim; what a turn whose error can clear does next
+// is its caller's.
 func (m *Machine) providerErrorTurnEnded(ctx context.Context, t providerErrorTurn) (string, bool, error) {
 	class := classifyProviderError(t.status, t.code)
 	if !t.beforeCleanTurn {
@@ -213,8 +223,8 @@ func (m *Machine) providerErrorRunOver(line string, attrs ...any) bool {
 
 // providerErrorClass is one provider error as classifyProviderError decides it: cause, the words
 // that name what ended the turn, and fails, the word the claim fails under for an error that
-// cannot clear, so that the workflow holds the issue for its architect and the ladder sends
-// nothing again, and "" for one that can.
+// cannot clear, so that the claim fails, the workflow decides how to handle that failure, and the
+// ladder sends nothing again, and "" for one that can.
 type providerErrorClass struct {
 	cause string
 	fails FailureCause
@@ -225,10 +235,10 @@ type providerErrorClass struct {
 // counts toward the run whose sixth turn tells the controller.
 //
 // A cyber-policy refusal (codeCyberPolicy) is transient whatever its status, a
-// 400 among them: the plugin has already moved the session to the next model of
-// its chain, and the refused model's cooldown ends by its time alone. It is
-// named by its class, so a run of them tells the controller which refusal it is
-// made of.
+// 400 among them: Oh My Pi goes on with the refused turn on a model of its
+// chain that cannot be OpenAI's, where it holds one, and cools no route for it.
+// It is named by its class, so a run of them tells the controller which refusal
+// it is made of.
 func classifyProviderError(status int, code string) providerErrorClass {
 	f := fault.ProviderTurn(status, code, nil)
 	class := providerErrorClass{cause: f.Err.Error()}

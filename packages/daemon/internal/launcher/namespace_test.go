@@ -24,8 +24,9 @@ import (
 const namespaceHelperEnv = "LEGION_LAUNCHER_NAMESPACE_HELPER"
 
 // This helper runs the real launcher as PID 1, without a Docker daemon or a model process.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestLauncherPIDOneHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	if os.Getenv(namespaceHelperEnv) != "1" {
 		return
 	}
@@ -98,7 +99,7 @@ func runAsPIDOne(t *testing.T, helper string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := append(append([]string{}, prefix...), "/usr/bin/env", "-i", "PATH="+os.Getenv("PATH"), pidOneHelperEnv+"=1")
+	args := append(append([]string{}, prefix...), "/usr/bin/env", "-i", "PATH="+os.Getenv("PATH"), "GORACE="+os.Getenv("GORACE"), pidOneHelperEnv+"=1")
 	// The helper's -test.timeout ends helperDeadlineGap before this test's deadline, not reentry's
 	// reentryMargin: this test's own cleanups after a helper that gave up need that gap. The
 	// arguments are reentryUntil's, as every re-entry's are.
@@ -148,7 +149,7 @@ func namespaceRig(t *testing.T, grace time.Duration) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := append(append([]string{}, prefix...), "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "GOMAXPROCS=1",
+	args := append(append([]string{}, prefix...), "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "GOMAXPROCS=1", "GORACE="+os.Getenv("GORACE"),
 		namespaceHelperEnv+"=1", "LEGION_LAUNCHER_TEST_ADDRESS=tcp://"+listener.Addr().String(), "LEGION_LAUNCHER_TEST_TOKEN="+token,
 		"LEGION_LAUNCHER_TEST_PRIVATE="+g.private, "LEGION_LAUNCHER_TEST_GRACE="+grace.String(), self)
 	args = append(args, reentry(t, "TestLauncherPIDOneHelper")...)
@@ -226,7 +227,7 @@ func TestPIDOneLauncherReapsOrphansWhileRoleStaysResident(t *testing.T) {
 	// The role waits for the orphan to be reaped rather than for a count of its own: a loop of
 	// 500 × 0.01 s read a slow machine as a launcher that never reaped (the orphan still there
 	// after 5 s), and the wait for the marker this writes is the test binary's own
-	// (published → beforeDeadline). A launcher that never reaps leaves the marker unwritten, and
+	// (published → waitBound). A launcher that never reaps leaves the marker unwritten, and
 	// that wait fails by name.
 	script := `/bin/sh -c '/usr/bin/setsid /bin/sh -c '\''/bin/sleep 0.1; printf "%s ready\n" "$$" > "$ORPHAN"; exit 0'\'' &' 
 while [ ! -s "$ORPHAN" ]; do /bin/sleep 0.01; done

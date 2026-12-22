@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -306,13 +303,13 @@ func TestUploadNamingABaseBehindTheDocumentIsRefusedAndWritesNothing(t *testing.
 	}
 }
 
-// unguardedReplacementSample is the sample line of the no-token replacement counter in a /metrics
-// body, "" when the body holds none: the counter carries no label, so it has one series, which
-// appears with the first replacement it counts.
-func unguardedReplacementSample(t *testing.T, registry *metrics.Registry) string {
+// counterSampleLine is the sample line of the counter name, which carries no label, in registry's
+// /metrics body, "" when the body holds none: a HELP or TYPE line alone is no sample. Such a
+// counter has one series, which registration declares at 0 (registerUnguardedReplacements).
+func counterSampleLine(t *testing.T, registry *metrics.Registry, name string) string {
 	t.Helper()
 	for line := range strings.Lines(scrape(t, registry)) {
-		if strings.HasPrefix(line, unguardedReplacementsMetric+" ") {
+		if strings.HasPrefix(line, name+" ") {
 			return strings.TrimSpace(line)
 		}
 	}
@@ -355,15 +352,14 @@ func uploadFromClient(t *testing.T, handler http.Handler, issueKey string, body 
 // naming the live token is checked and taken and is not counted, and a first upload replaces
 // nothing and is not counted either.
 func TestUploadReplacingADocumentWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
-	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+	t.Parallel()
+	logs, logger := serverLog()
 	registry := metrics.New()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry})
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry, logger: logger})
 	issue := createArtifactIssue(t, handler)
 	artifactID := seedUploadedDocument(t, handler, issue.Key, "notes.md", "# Notes\n\nbefore\n")
-	if sample := unguardedReplacementSample(t, registry); sample != "" {
-		t.Fatalf("after a first upload the counter reads %q, want no replacement counted", sample)
+	if sample, want := counterSampleLine(t, registry, unguardedReplacementsMetric), unguardedReplacementsMetric+" 0"; sample != want {
+		t.Fatalf("after a first upload the counter reads %q, want %q: no replacement counted", sample, want)
 	}
 
 	for _, upload := range []struct {
@@ -394,7 +390,7 @@ func TestUploadReplacingADocumentWithNoTokenIsTakenCountedAndLogged(t *testing.T
 		t.Fatalf("the replacement naming the live token = %d (want 201), body=%s", guarded.Code, guarded.Body.String())
 	}
 
-	if sample, want := unguardedReplacementSample(t, registry), unguardedReplacementsMetric+" 2"; sample != want {
+	if sample, want := counterSampleLine(t, registry, unguardedReplacementsMetric), unguardedReplacementsMetric+" 2"; sample != want {
 		t.Fatalf("the counter reads %q, want %q: the two replacements naming no token, and not the one naming a token", sample, want)
 	}
 	var lines []string
@@ -607,7 +603,7 @@ func TestSecondUploadOfARacedNewNameIsAReplacement(t *testing.T) {
 	if after := uploadedVersionCount(t, database, artifactID); after != versionsBefore+1 {
 		t.Fatalf("the upload that lost the race left %d versions, want %d", after, versionsBefore+1)
 	}
-	if sample, want := unguardedReplacementSample(t, registry), unguardedReplacementsMetric+" 1"; sample != want {
+	if sample, want := counterSampleLine(t, registry, unguardedReplacementsMetric), unguardedReplacementsMetric+" 1"; sample != want {
 		t.Fatalf("the counter reads %q, want %q: the second upload is a replacement naming no token", sample, want)
 	}
 }

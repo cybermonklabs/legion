@@ -5,7 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRoute(routeDecl{
@@ -29,8 +29,9 @@ var _ = declareRoute(routeDecl{
 	// over. Its answer also carries the answered questions of other projects (other_projects).
 	// That leg holds them to the projects the caller may read (relatedOtherProjectsSQL), a read
 	// rule, which no write check of this table decides.
-	WriteClass: scopeProject,
+	WriteClass:     scopeProject,
+	DelegationRead: true,
 	Shape: routeShape{
-		Status: http.StatusOK, Response: model.Suggestions{}, Request: relatedRequest{},
+		Status: http.StatusOK, Response: displaymodel.Suggestions{}, Request: relatedRequest{},
 	},
 })

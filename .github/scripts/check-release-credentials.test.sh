@@ -2,7 +2,8 @@
 # Tests for `check-release-credentials.sh`: a job of the three release workflows, the Dispatch grant
 # backfill or the image candidate promoter that holds a
 # credential runs no dependency code, uses only allow-listed actions, restores no cache and holds
-# the deploy key only in the env of a step that runs the one push command (a release's push-tag);
+# the deploy key only in the env of a step that runs a push command (push-tag, or push-pin) and
+# nothing but release-push.sh's tag and push commands and an echo of a warning;
 # a job that runs dependency code holds no credential, packages: write among them, and ends in the
 # no-credential tripwire; every checkout persists no credential, and a checkout comes before the
 # step that runs release-push.sh;
@@ -20,7 +21,7 @@
 # workflows written green, and mutates one file.
 #
 # Run from anywhere: .github/scripts/check-release-credentials.test.sh
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_release_credentials_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -356,11 +357,13 @@ jobs:
         run: docker buildx imagetools create --tag x y
       - name: Tag release
         env:
+          VERSION: 1.0.0
           TAG: legion-envoy-v1.0.0
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
         run: |
-          git tag "$TAG"
+          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" tag "$VERSION" "$TAG"
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"
+          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "$TAG" || echo "::warning::release-pin was not moved to $TAG; re-run this job to move it"
 YAML
   cat > "$dir/release-envoy-infra.yaml" <<'YAML'
 name: Release envoy-infra
@@ -484,7 +487,7 @@ permissions: {}
 jobs:
   listener:
     if: >-
-      github.event.workflow_run.name == 'Release Envoy Listener' &&
+      github.event.workflow_run.path == '.github/workflows/release-envoy-listener.yaml' &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.head_branch != github.event.repository.default_branch &&
@@ -519,11 +522,11 @@ add_publish_step() {
   mutate "$1/$RELEASE" $'      - name: Publish to npm\n' "$2"$'      - name: Publish to npm\n' 1
 }
 
-# add_push_tag_step <root> <name> <run lines>: add_publish_step of a step that holds the deploy key,
-# whose `run:` is the given lines (each indented ten spaces, newline-ended) and then the push-tag
-# call that allows the key there, so the check's verdict rests on the lines alone.
-add_push_tag_step() {
-  add_publish_step "$1" "      - name: $2"$'\n        env:\n          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n          TAG: ${{ steps.handed.outputs.tag }}\n        run: |\n'"$3"$'          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"\n'
+# add_run_step <root> <name> <run lines>: add_publish_step of a step of the credentialed publish job
+# whose `run:` is the given lines (each indented ten spaces, newline-ended), holding no deploy key,
+# so the check's verdict rests on the lines alone.
+add_run_step() {
+  add_publish_step "$1" "      - name: $2"$'\n        run: |\n'"$3"
 }
 
 echo "case: the five workflows in a shape every rule passes"
@@ -794,7 +797,7 @@ mutate "$root/$RELEASE" $'          persist-credentials: false\n' $'          pe
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the site at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" 'ssh-key:'): job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'actions/checkout@$SHA' with.ssh-key; the deploy key may appear only as 'DEPLOY_KEY: \${{ secrets.DEPLOY_KEY }}' in the env of a step whose run calls release-push.sh push-tag\$")"
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" 'ssh-key:'): job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'actions/checkout@$SHA' with.ssh-key; the deploy key may appear only as 'DEPLOY_KEY: \${{ secrets.DEPLOY_KEY }}' in the env of a step whose run calls release-push.sh push-tag or push-pin, and nothing but release-push.sh tag, push-tag and push-pin and an echo of ::warning:: lines\$")"
 
 echo "case: the deploy key in a job-level env"
 root=$(fixture job-env-key)
@@ -816,6 +819,37 @@ mutate "$root/$RELEASE" $'          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}\n     
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the key" "$(contains "$out" "job 'pi_envoy_publish' names secrets.DEPLOY_KEY at step 'Push tag' env.OTHER_KEY;")"
+
+echo "case: the deploy-key step of release_publish runs a command beside its tag and pushes"
+# The green Tag release runs tag, push-tag and push-pin, the last behind || echo "::warning::…".
+# Any other command there runs with the key in its environment, and could push with it.
+pin_line=$'          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-pin "$TAG" || echo "::warning::release-pin was not moved to $TAG; re-run this job to move it"\n'
+root=$(fixture listener-raw-push)
+mutate "$root/$LISTENER" "$pin_line" "$pin_line"$'          git push --force "git@github.com:$GITHUB_REPOSITORY.git" "HEAD:refs/heads/some-branch"\n'
+run_check "$root"
+check "a raw git push beside them: exits 1" "$(is "$status" 1)"
+check "names the key in that step, at its line" \
+  "$(contains "$out" "^::error::$LISTENER:$(line_of "$root/$LISTENER" '^          DEPLOY_KEY:'): job 'release_publish' names secrets.DEPLOY_KEY at step 'Tag release' env.DEPLOY_KEY; ")"
+root=$(fixture listener-other-release-push)
+mutate "$root/$LISTENER" "$pin_line" "$pin_line"$'          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release "$TAG" "Envoy" assets/x.tar.gz\n'
+run_check "$root"
+check "another release-push.sh command beside them: exits 1, naming the key in that step" \
+  "$(is "$status|$(contains "$out" "job 'release_publish' names secrets.DEPLOY_KEY at step 'Tag release' env.DEPLOY_KEY; ")" '1|true')"
+root=$(fixture listener-echo-other)
+mutate "$root/$LISTENER" 'echo "::warning::release-pin' 'echo "release-pin'
+run_check "$root"
+check "an echo of anything but a ::warning:: line: exits 1, naming the key in that step" \
+  "$(is "$status|$(contains "$out" "job 'release_publish' names secrets.DEPLOY_KEY at step 'Tag release' env.DEPLOY_KEY; ")" '1|true')"
+root=$(fixture listener-tag-only)
+mutate "$root/$LISTENER" "$pin_line" ''
+mutate "$root/$LISTENER" $'          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"\n' ''
+run_check "$root"
+check "tag alone, with no push: exits 1, naming the key in that step" \
+  "$(is "$status|$(contains "$out" "job 'release_publish' names secrets.DEPLOY_KEY at step 'Tag release' env.DEPLOY_KEY; ")" '1|true')"
+root=$(fixture listener-pin-only)
+mutate "$root/$LISTENER" $'          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"\n' ''
+run_check "$root"
+check "tag and push-pin, with no push-tag: exits 0" "$(is "$status" 0)"
 
 echo "case: the deploy key named by index, secrets['DEPLOY_KEY']"
 root=$(fixture deploy-key-index-syntax)
@@ -1639,7 +1673,7 @@ check "exits 1" "$(is "$status" 1)"
 check "names the workflow's env for the build job at its line" \
   "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^  DEPLOY_KEY:'): job 'pi_envoy_build' runs dependency code (.*), but its text names secrets.DEPLOY_KEY; a build job holds no secret but GITHUB_TOKEN")"
 check "names the workflow's env for a credentialed job at its line" \
-  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^  DEPLOY_KEY:'): job 'pi_envoy_publish' names secrets.DEPLOY_KEY at the workflow's env.DEPLOY_KEY; the deploy key may appear only as 'DEPLOY_KEY: \${{ secrets.DEPLOY_KEY }}' in the env of a step whose run calls release-push.sh push-tag\$")"
+  "$(contains "$out" "^::error::$RELEASE:$(line_of "$root/$RELEASE" '^  DEPLOY_KEY:'): job 'pi_envoy_publish' names secrets.DEPLOY_KEY at the workflow's env.DEPLOY_KEY; the deploy key may appear only as 'DEPLOY_KEY: \${{ secrets.DEPLOY_KEY }}' in the env of a step whose run calls release-push.sh push-tag or push-pin, and nothing but release-push.sh tag, push-tag and push-pin and an echo of ::warning:: lines\$")"
 check "names the workflow's env for the other credentialed job too" \
   "$(contains "$out" "job 'pi_legion_publish' names secrets.DEPLOY_KEY at the workflow's env.DEPLOY_KEY;")"
 check "the plain job, credentialed through the workflow's env, must set cache-mode: none" \
@@ -1807,15 +1841,15 @@ check "names the command under the comment's trailing backslash" "$(contains "$o
 
 echo "case: a quote carries across newlines, so a # opening its second line is no comment"
 root=$(fixture quoted-newline)
-add_push_tag_step "$root" 'Install after a quoted note' $'          notes=\'Release notes:\n          # keep the toolchain pinned\' ; bun install --frozen-lockfile\n'
+add_run_step "$root" 'Install after a quoted note' $'          notes=\'Release notes:\n          # keep the toolchain pinned\' ; bun install --frozen-lockfile\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the command after the closing quote" "$(contains "$out" "step 'Install after a quoted note' runs 'bun'")"
 
 echo "case: an escaped space before a #, or a continuation gluing a # to a word, makes no comment"
 root=$(fixture escaped-hash)
-add_push_tag_step "$root" 'Escaped space' $'          echo a\\ #; bun install --frozen-lockfile\n'
-add_push_tag_step "$root" 'Glued hash' $'          echo a\\\n          #;bun install --frozen-lockfile\n'
+add_run_step "$root" 'Escaped space' $'          echo a\\ #; bun install --frozen-lockfile\n'
+add_run_step "$root" 'Glued hash' $'          echo a\\\n          #;bun install --frozen-lockfile\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the command after an escaped space and a #" "$(contains "$out" "step 'Escaped space' runs 'bun'")"
@@ -1823,15 +1857,15 @@ check "names the command after a glued #" "$(contains "$out" "step 'Glued hash' 
 
 echo "case: an odd run of backslashes before a newline continues the command"
 root=$(fixture odd-backslashes)
-add_push_tag_step "$root" 'Three backslashes' $'          printf \'x\' \\\\\\\n            bun\n'
+add_run_step "$root" 'Three backslashes' $'          printf \'x\' \\\\\\\n            bun\n'
 run_check "$root"
 check "exits 0: the bun on the next line is printf's argument" "$(is "$status" 0)"
 
 echo "case: a # inside a word, in \${#x} or in a string that resumes behind \$(…) is no comment"
 root=$(fixture hash-in-word)
-add_push_tag_step "$root" 'Resumed string' $'          echo "$(date) # not a comment"; bun install --frozen-lockfile\n'
-add_push_tag_step "$root" 'Length expansion' $'          echo ${#x}; bun install --frozen-lockfile\n'
-add_push_tag_step "$root" 'Hash mid-word' $'          echo a#b; bun install --frozen-lockfile\n'
+add_run_step "$root" 'Resumed string' $'          echo "$(date) # not a comment"; bun install --frozen-lockfile\n'
+add_run_step "$root" 'Length expansion' $'          echo ${#x}; bun install --frozen-lockfile\n'
+add_run_step "$root" 'Hash mid-word' $'          echo a#b; bun install --frozen-lockfile\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the command after a string that resumes behind \$(…)" "$(contains "$out" "step 'Resumed string' runs 'bun'")"
@@ -1840,15 +1874,15 @@ check "names the command after a#b" "$(contains "$out" "step 'Hash mid-word' run
 
 echo "case: a command name or a separator inside a string is text"
 root=$(fixture quoted-text)
-add_push_tag_step "$root" 'Quoted bun' $'          echo "bun install"\n'
-add_push_tag_step "$root" 'Quoted separator' $'          echo "a; bun install"\n'
+add_run_step "$root" 'Quoted bun' $'          echo "bun install"\n'
+add_run_step "$root" 'Quoted separator' $'          echo "a; bun install"\n'
 run_check "$root"
 check "exits 0: bun inside a string runs nothing" "$(is "$status" 0)"
 
 echo "case: a command substitution, by \$(…) or backticks, is a command of its own"
 root=$(fixture substitution)
-add_push_tag_step "$root" 'Dollar paren' $'          x=$(bun install)\n'
-add_push_tag_step "$root" 'Backticks' $'          y=`bun install`\n'
+add_run_step "$root" 'Dollar paren' $'          x=$(bun install)\n'
+add_run_step "$root" 'Backticks' $'          y=`bun install`\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the command inside \$(…)" "$(contains "$out" "step 'Dollar paren' runs 'bun'")"
@@ -1856,11 +1890,11 @@ check "names the command inside backticks" "$(contains "$out" "step 'Backticks' 
 
 echo "case: a redirection's target is not a command; the same path in command position is"
 root=$(fixture redirect-target)
-add_push_tag_step "$root" 'Write a file' $'          echo x > out/x.txt\n'
+add_run_step "$root" 'Write a file' $'          echo x > out/x.txt\n'
 run_check "$root"
 check "exits 0: out/x.txt behind > is a target" "$(is "$status" 0)"
 root=$(fixture redirect-command)
-add_push_tag_step "$root" 'Run the file' $'          out/x.txt\n'
+add_run_step "$root" 'Run the file' $'          out/x.txt\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the path in command position" "$(contains "$out" "step 'Run the file' runs 'out/x.txt'")"

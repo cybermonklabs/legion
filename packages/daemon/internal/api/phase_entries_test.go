@@ -116,7 +116,7 @@ func TestTheStateRouteServesThePhaseEntryNumbers(t *testing.T) {
 // A plugin below phaseEntriesContract is served no issue carrying either number: one built
 // before sjawhar/legion#2788 reads the state with a strict schema and would refuse the whole body
 // for a key it does not name, and one built after strips the keys, so the strip is what keeps the
-// numbers from a caller that did not ask for them. The route authenticates nobody, so it knows
+// numbers from a caller that did not ask for them. A credential shapes no answer, so it knows
 // that plugin by the pod the request came from: a caller whose pod's claims record a contract
 // below this one is served neither number, and a caller whose pod records this contract is served
 // both.

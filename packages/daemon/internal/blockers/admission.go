@@ -115,7 +115,8 @@ func AdmissionOf(issues []record.Issue, slots []record.Slot, rows map[string]Row
 	}
 }
 
-// admissionRank reports the last decision even when it cannot order the line now.
+// admissionRank reports the last decision, which orders the line while a fresh read is due, and
+// why that read is due.
 func admissionRank(facts record.LineFacts) record.AdmissionRank {
 	rank := record.AdmissionRank{Order: []string{}, Unread: facts.RankState.Unread}
 	decision := facts.RankState.Decision

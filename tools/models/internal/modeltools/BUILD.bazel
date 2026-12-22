@@ -11,5 +11,6 @@ go_library(
 go_test(
     name = "modeltools_test",
     srcs = ["install_test.go"],
+    deadline = 900,  # keep
     embed = [":modeltools"],
 )

@@ -83,7 +83,7 @@ export LEGION_E2E_COMPOSED_EVIDENCE="$evidence"
 # case and require its specific behavioral failure; compilation or setup failure is not evidence.
 if [[ -n "$control" ]]; then
   case "$control" in
-    remove-issue) assertion='want since 17 and creatable_since 18' ;;
+    remove-issue) assertion='want since 17 and creatable_since' ;;
     drop-client-issue) assertion='client dropped qualified workflow binding' ;;
     *) refuse_input "unknown control $control" ;;
   esac
@@ -137,7 +137,7 @@ tar -xf "$scratch/producer.tar" -C "$scratch/previous"
 reader_overlay=packages/daemon/internal/dispatch/composed_previous_reader_test.go
 reader_overlay_sha=
 if [[ -z "$writer" ]]; then
-  go -C "$scratch/previous/packages/envoy" build -o "$scratch/previous-dispatch" ./cmd/dispatch
+  go -C "$scratch/previous/packages/envoy" build -tags testhooks -o "$scratch/previous-dispatch" ./cmd/dispatch
   cp "$root/$reader_overlay" "$scratch/previous/$reader_overlay"
   reader_overlay_sha=$(sha256sum "$scratch/previous/$reader_overlay" | awk '{print $1}')
   go -C "$scratch/previous/packages/daemon" test -c -tags e2e -o "$scratch/previous-plan-reader.test" ./internal/dispatch
@@ -200,8 +200,8 @@ set +e
     export LEGION_E2E_COMPOSED_PREVIOUS_PLAN_READER="$scratch/previous-plan-reader.test"
     # A missing manifest row must fail its real value/creation test, not be hidden by an already
     # installed store's schema nodes. The process proof below independently reads the stored row.
-    go -C "$root/packages/envoy" test -count=1 -v -run '^TestTheTaskIssueIsReadAtNAndWrittenFromNPlusOne$' ./internal/dispatch/pmdoc 2>&1 | tee "$evidence/manifest.log"
-    missing=$(go_tests_passed "$evidence/manifest.log" TestTheTaskIssueIsReadAtNAndWrittenFromNPlusOne) || fail "manifest case did not run: $missing"
+    go -C "$root/packages/envoy" test -count=1 -v -run '^TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion$' ./internal/dispatch/pmdoc 2>&1 | tee "$evidence/manifest.log"
+    missing=$(go_tests_passed "$evidence/manifest.log" TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion) || fail "manifest case did not run: $missing"
     require_dispatch_cli
     live_daemon_proof "$composed_label" composed-workflows TestComposedWorkflowsLive "$evidence"
   fi

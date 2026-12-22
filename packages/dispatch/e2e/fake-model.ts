@@ -14,7 +14,7 @@ import { harnessPorts } from "./harness-ports";
 // `PUT /__fixture/rules` replaces the rules, `GET /__fixture/requests` answers every request since
 // the last reset, `PUT /__fixture/requests` forgets them, `PUT /__fixture/release` answers every
 // call a held reply keeps open, and `PUT /__fixture/reset` clears the rules and the requests and
-// answers the held calls, which `e2e/seed.ts` does before every row.
+// answers the held calls, which `e2e/reset.ts` does before every row.
 
 /** The protocol a request came in: Anthropic Messages, or OpenAI Chat Completions. */
 export type FakeModelProtocol = "anthropic" | "chat";

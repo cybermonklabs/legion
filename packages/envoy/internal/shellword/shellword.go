@@ -1,6 +1,6 @@
-// Package shellword quotes text as POSIX shell words, for the command lines the agent-secrets CLI
-// and its secret stores print for a person to run. It holds no store and no CLI state, so a
-// package that prints a command imports it without the secret-store seam.
+// Package shellword quotes text as POSIX shell words, for any caller that writes shell text: the
+// command lines the agent-secrets CLI and its secret stores print for a person to run, and the
+// scripts a test writes with a temporary path in them. It holds no state, so any package imports it.
 package shellword
 
 import (

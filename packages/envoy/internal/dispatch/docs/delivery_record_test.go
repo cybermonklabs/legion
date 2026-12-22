@@ -5,7 +5,8 @@ package docs
 // testdata/infra7452base/delivery_record_test.go.base, which a run of the head's shared tests on
 // the base tree copies in place of this file. This one records each delivery from the hook every
 // drain hands each entry to (commitHooks.afterClassDelivered), with the entry's commit note, and
-// the class each delivery queued from the hook queueUpdateClass runs (OnClassQueuedForTest). A
+// the class each delivery queued from the hook queueUpdateClass runs (OnClassQueuedForTest), and
+// answers whether each load's room has classified every commit it took (recordedLoad.classified). A
 // replay takes no position here (replayTakesAPosition). The room's tree read
 // (classifiedRoom.liveTree) has a body in each file too, since the two trees' Service.liveTree
 // take different arguments.
@@ -60,6 +61,12 @@ func recordDeliveries(t testing.TB, service *Service, artifactID string) *delive
 			state:     crdt.EncodeStateAsUpdateV1(doc, nil),
 			bootstrap: cloneLoggedUpdates(made),
 			stream:    doc.OpenUpdateLog(),
+			// The room's own deliver and log, which allClassified reads without waiting for a
+			// drain; a room with no rendering state has no drain to wait for.
+			classified: func() bool {
+				rendering := service.renderingOf(doc)
+				return rendering == nil || rendering.allClassified()
+			},
 		}
 		record.mu.Lock()
 		record.loaded = append(record.loaded, loaded)

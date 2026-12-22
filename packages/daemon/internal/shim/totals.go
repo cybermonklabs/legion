@@ -40,12 +40,9 @@ const (
 	maxWaitingReads = 16
 )
 
-var (
-	// refusedExited refuses a read once the harness has exited: the final totals answer it.
-	refusedExited = "the harness has exited, and its final totals follow"
-	// refusedWaiting refuses a read while maxWaitingReads others wait for the harness.
-	refusedWaiting = fmt.Sprintf("%d reads already wait for the harness", maxWaitingReads)
-)
+// refusedWaiting refuses a read while maxWaitingReads others wait for the harness. A read once the
+// harness has exited is refused shimwire.ModelTotalsExited: the final totals answer it.
+var refusedWaiting = fmt.Sprintf("%d reads already wait for the harness", maxWaitingReads)
 
 // totals is what the shim counted of its launch. Its zero value is ready. The pump counts, the
 // daemon's reads arrive on the connection's goroutine, and reap ends it, so it has a lock of its
@@ -148,7 +145,7 @@ func (t *totals) ask(readID string) (stateID, refusal string) {
 	defer t.mu.Unlock()
 	switch {
 	case t.exited:
-		return "", refusedExited
+		return "", shimwire.ModelTotalsExited
 	case len(t.pending) >= maxWaitingReads:
 		return "", refusedWaiting
 	}
@@ -194,7 +191,7 @@ func (t *totals) exit() ([]shimwire.ModelTotalsResult, shimwire.ModelTotalsFinal
 	t.exited = true
 	refused := make([]shimwire.ModelTotalsResult, 0, len(t.pending))
 	for _, readID := range t.pending {
-		refused = append(refused, shimwire.ModelTotalsResult{ID: readID, Error: refusedExited})
+		refused = append(refused, shimwire.ModelTotalsResult{ID: readID, Error: shimwire.ModelTotalsExited})
 	}
 	slices.SortFunc(refused, func(a, b shimwire.ModelTotalsResult) int { return cmp.Compare(a.ID, b.ID) })
 	t.pending = nil

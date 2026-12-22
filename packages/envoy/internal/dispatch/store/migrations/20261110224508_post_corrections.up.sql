@@ -1,4 +1,5 @@
 -- 20261110224508_post_corrections.up.sql
+-- replaces: 20261110224508_post_corrections.up.sql sha256:3bc7a28509f9403ecebd62ebe66fbe40fa74165fa1c607b3041a584be99c6fa1
 --
 -- The author of a comment or of an issue message replaces its body, or deletes it, and every
 -- body a replacement took the place of is kept. Six things the schema has no room for today:
@@ -22,7 +23,7 @@
 -- it and the time. One table serves both kinds, which is what a reader comparing a comment's
 -- history with a message's needs, and a polymorphic key cannot do that: two nullable columns
 -- with an exclusive check is this schema's own answer to one row with one owner of two kinds
--- (comments_one_owner, 0009_project_artifacts.up.sql:39). Each foreign key cascades, since a
+-- (comments_one_owner, 0009_project_artifacts.up.sql:45). Each foreign key cascades, since a
 -- history row is a part of its post and nothing without it. edited_at defaults to
 -- clock_timestamp() rather than now(), so two edits of one transaction order by it
 -- (0100_delivery_changes.up.sql:21 takes it for the same reason), and the id breaks a tie
@@ -77,7 +78,8 @@
 --
 -- The release before this one names none of the new columns and none of the new tables in any
 -- statement, and every statement it sends to comments, to messages and to artifact_versions goes
--- on working, so the deploy is a rolling one (cmd/dispatch/README.md, "Database migrations").
+-- on working, so the deploy is a rolling one
+-- (`internal/dispatch/store/README.md`).
 alter table comments add column deleted_at timestamptz, add column deleted_by jsonb;
 
 alter table messages add column edited_at timestamptz, add column deleted_at timestamptz, add column deleted_by jsonb;

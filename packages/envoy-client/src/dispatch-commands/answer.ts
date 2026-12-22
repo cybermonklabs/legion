@@ -36,9 +36,6 @@ async function askOwner(
   };
 }
 
-/** Why `dispatch answer` records no answer of an approval request. The person reviews the
- *  document on its page in Dispatch, which answers the request; the refusal names no command, so
- *  it hands an agent no write that AskGate does not review. */
 function approvalRefusal(ask: AskWithTrees): string {
   const what =
     ask.approval === undefined

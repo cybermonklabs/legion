@@ -12,9 +12,11 @@ import { ArtifactNotFound, ArtifactQueryStates } from "../artifacts/ArtifactQuer
 import { DeletedDocumentRoute } from "../artifacts/DeletedDocument";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
+import { KeptEditsNotFound } from "../kept-edits/KeptEdits";
 import { useCachedAgentText } from "../refs/AgentName";
 import { buildProjectPath, parseProjectPath } from "../refs/page-routes";
 import { ReferencedBy } from "../refs/ReferencedBy";
+import { usePageReadsPending } from "../refs/reference-reads-together";
 import { buildDispatchReference, documentRoute as documentReferenceRoute } from "../refs/routes";
 import { firstHighlightTerm } from "../search/search-model";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -104,6 +106,7 @@ export function DocumentPage(): ReactNode {
     }
   }, []);
   const artifact = useProjectArtifact(documentRoute);
+  usePageReadsPending(documentRoute !== undefined && artifact.isPending);
   // Quote reply and Define on words of a comment or an ask in the document's margin
   // (`threads/quote-reply.ts`).
   useSelectionBarKeys("document");
@@ -124,9 +127,11 @@ export function DocumentPage(): ReactNode {
   if (artifact.isPending || artifact.isError) {
     const notFoundLinkText = `Back to ${documentRoute.project} documents`;
     const notFoundTo = buildProjectPath({ kind: "documents", project: documentRoute.project });
+    const keptEdits = (
+      <KeptEditsNotFound owner={{ project: documentRoute.project }} slug={documentRoute.slug} />
+    );
     // A deleted document answers `410 ARTIFACT_DELETED`, which no read retries, so a reload of its
-    // address draws its deleted page at once, and a delete or a restore made here or by another
-    // session moves the page between the two as the document's read answers again.
+    // address draws its deleted page at once.
     return (
       <ArtifactQueryStates
         deleted={
@@ -136,7 +141,9 @@ export function DocumentPage(): ReactNode {
                 label="Document not found"
                 linkText={notFoundLinkText}
                 to={notFoundTo}
-              />
+              >
+                {keptEdits}
+              </ArtifactNotFound>
             }
             owner={{ project: documentRoute.project }}
             slug={documentRoute.slug}
@@ -144,6 +151,7 @@ export function DocumentPage(): ReactNode {
         }
         errorMessage="Could not load this document."
         loadingLabel="Loading document…"
+        notFoundBeside={keptEdits}
         notFoundLabel="Document not found"
         notFoundLinkText={notFoundLinkText}
         notFoundTo={notFoundTo}

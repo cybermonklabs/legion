@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -15,8 +16,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The owning architect's done on a child held with its task stopped, whose own pull request merged,
@@ -42,7 +45,7 @@ func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOver
 	const root, repo, number = "LEGION-9000", "acme/widgets", 43
 	seedHeldMergedChildRecord(t, pool, records, root, child, repo, number)
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, ProductionCheckBound: 48 * time.Hour}, quietLogger())
+		Linger: time.Hour, ProductionCheckBound: 48 * time.Hour}, quietLogger(), workflowtest.Core)
 	if _, err := intake.ApplyFact(ctx, pool, "github", "merged-43", intake.PullRequestMerged{Repo: repo, Number: number,
 		MergeSHA: "5555555555555555555555555555555555555555", HeadSHA: "head-43", MergedAt: time.Now()}, engine); err != nil {
 		t.Fatalf("apply the merge: %v", err)
@@ -68,7 +71,7 @@ func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOver
 		dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+child+"/messages", map[string]any{"body": "close-wait.md, version 1"}, nil)
 	}}
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine},
-		now: time.Now, log: quietLogger()}
+		now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	// The child's status rows and close-wait.md uploads run as the outbox's lanes run them: oldest
 	// first among those due (record's outboxInOrder holds a status row behind an older unfinished
 	// one and behind an older unfinished upload), each finished before the next is read; a row that
@@ -126,13 +129,14 @@ func seedHeldMergedChildRecord(t *testing.T, pool *store.Pool, records record.St
 	parent := root
 	roles := planwords.BuiltinRoles()
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: root, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: root, Project: "LEGION",
-			Title: root, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1}); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: root, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: root, Project: "LEGION",
+			Title: root, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing); err != nil {
 			return err
 		}
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: child, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: root, Project: "LEGION",
+		heldChild := record.Issue{Key: child, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: root, Project: "LEGION",
 			Title: child, Parent: &parent, Phase: phase.Held, Hold: &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped}, HandedOver: true,
-			Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "V", LastDispatchSeq: 1}); err != nil {
+			Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "V", LastDispatchSeq: 1}
+		if err := recordtest.WriteIssue(ctx, tx, records, heldChild); err != nil {
 			return err
 		}
 		version := record.PlanVersion{Issue: child, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -145,7 +149,18 @@ func seedHeldMergedChildRecord(t *testing.T, pool *store.Pool, records record.St
 		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
-		if _, err := records.AssignTaskBranch(ctx, tx, child, 1, "a"); err != nil {
+		stored, err := records.Plan(ctx, tx, child, 1)
+		if err != nil {
+			return err
+		}
+		task, ok := stored.TaskOf("a")
+		if !ok {
+			return fmt.Errorf("the plan of %s holds no task a", child)
+		}
+		if _, err := records.AssignTaskBranch(ctx, tx, task.ID); err != nil {
+			return err
+		}
+		if _, err := seedIssueAt(ctx, tx, records, heldChild, phase.Held); err != nil {
 			return err
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: child, Repo: repo, Number: number,

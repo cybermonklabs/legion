@@ -37,6 +37,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/hosttool"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -72,8 +74,9 @@ type planRatingsLive struct {
 // four issues of one project: three walk to done and rate their plans, and the fourth walks to
 // its retro, whose completion is refused until it rates the plan. The fourth goes no further than
 // merging, so the read by project lists the three alone.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newStepRecordsLive).
 func TestPlanRatingsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newStepRecordsLive).
 	l := &planRatingsLive{newStepRecordsLive(t, "scripts/e2e/plan-ratings.sh", 4, "plans-reader")}
 	keys := make([]string, 0, len(l.issues))
 	for _, issue := range l.issues {
@@ -328,20 +331,23 @@ func (l *planRatingsLive) readScript(issue string) (string, int) {
 }
 
 // personsDispatchPATH writes the `dispatch` command of the person's shell into the bin directory
-// of cliHome: root's CLI run under bun, as the installed command runs it. It writes it with
+// of cliHome: root's CLI run under bun, as the installed command runs it. The command names bun
+// by the path hosttool reads under the test's own HOME, since the shell runs it under the
+// person's home, where a version manager's shim of bun finds no version. It writes it with
 // execfile.Write, since the daemon forks panes while the shell runs it. It answers the PATH
 // setting that finds that command first.
 func personsDispatchPATH(t *testing.T, root, cliHome string) string {
 	t.Helper()
 	cli := dispatchCLI(root)
-	if strings.Contains(cli, "'") {
-		t.Fatalf("the checkout's path %s holds a quotation mark the dispatch wrapper cannot quote", root)
+	bun, err := hosttool.Path("bun")
+	if err != nil {
+		t.Fatalf("the dispatch command of the person's shell runs under bun: %v", err)
 	}
 	bin := filepath.Join(cliHome, "bin")
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := execfile.Write(filepath.Join(bin, "dispatch"), []byte("#!/bin/sh\nexec bun '"+cli+"' \"$@\"\n"), 0o700); err != nil {
+	if err := execfile.Write(filepath.Join(bin, "dispatch"), []byte("#!/bin/sh\nexec "+shellQuote(bun)+" "+shellQuote(cli)+" \"$@\"\n"), 0o700); err != nil {
 		t.Fatalf("write the dispatch command of the person's shell: %v", err)
 	}
 	return "PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")

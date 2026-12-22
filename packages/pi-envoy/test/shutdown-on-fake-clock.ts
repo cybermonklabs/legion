@@ -1,6 +1,5 @@
 // Times a `session_shutdown` handler on Bun's fake clock: `extensions/envoy.test.ts` times the
-// Envoy entry's through it. `extensions/askgate/askgate.test.ts` times the gate's with its own
-// `shutdownOnTestClock`, which also checks its row before each move of the clock.
+// Envoy entry's through it.
 import { jest } from "bun:test";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { HOST_SHUTDOWN_HANDLER_MS } from "../src/session-shutdown";

@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -125,6 +128,83 @@ func TestAReadThroughTheReviewerCountsItsLocalWorkspaceEdits(t *testing.T) {
 	}
 }
 
+// A deployment review role already reads the shared workspace, even when its plugin contract is
+// unrecorded. Its clean shim answer returns directly, without consulting the launcher.
+func TestACustomReviewRolesCleanWorkspaceReadNeedsNoFallback(t *testing.T) {
+	t.Parallel()
+	launcherHead, shimHead := strings.Repeat("a", 40), strings.Repeat("c", 40)
+	heads := []string{strings.Repeat("b", 40)}
+	for _, role := range []claim.Role{"security-reviewer", "critic"} {
+		t.Run(string(role), func(t *testing.T) {
+			deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
+			deployment.Roles[string(role)] = plan.RoleDef{Name: string(role), Type: plan.TypeReview}
+			g := newRig(t, nil, withWorkspaceRead(shimwire.WorkspaceWorkResult{OK: true, Head: launcherHead, Changed: true}),
+				withOptions(func(o *Options) { o.RoleApps.Deployed = appauth.DeploymentApps{role: appauth.Review} }),
+				withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}))
+			token, err := claim.NewToken(testProject, testTree, role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec := testSpec(t, token, role, testTree)
+			spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: deployment.CommitsInPhase(role, nil)}
+			loc := g.spawn(spec)
+			g.store.mu.Lock()
+			g.store.claims = []supervise.Claim{{Token: token, Project: testProject, Tree: testTree, Issue: testTree, Role: role, Locator: &loc}}
+			g.store.mu.Unlock()
+			shim := fake.NewConn()
+			shim.SetWorkspaceWork(runtime.WorkspaceWork{Head: shimHead})
+			g.conns.Register(token, shim)
+			work, err := g.r.WorkspaceWork(g.ctx, testTree, token, heads)
+			if err != nil || work.HoldsWork() || work.Head != shimHead || work.PodUID != loc.Sandbox.PodUID {
+				t.Fatalf("%s's workspace read = %+v, %v, want its clean shim answer in pod %s", role, work, err, loc.Sandbox.PodUID)
+			}
+			if got := shim.WorkspaceWorkReads(); len(got) != 1 || !slices.Equal(got[0].MergedHeads, heads) {
+				t.Fatalf("%s's shim was asked %+v, want one read that carries the merged heads %q", role, got, heads)
+			}
+			if sent := g.workspaceReadsSent(); len(sent) != 0 {
+				t.Fatalf("%s's pod's launcher was sent %+v, want no fallback read", role, sent)
+			}
+		})
+	}
+}
+
+// A legacy built-in reviewer's clean answer needs another reader of the shared workspace.
+// A deployment review role's shim is a valid fallback because it never used a private clone.
+func TestAReviewerFallbackCanReadThroughACustomReviewRolesShim(t *testing.T) {
+	t.Parallel()
+	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
+	deployment.Roles["critic"] = plan.RoleDef{Name: "critic", Type: plan.TypeReview}
+	g := newRig(t, nil, withOptions(func(o *Options) { o.RoleApps.Deployed = appauth.DeploymentApps{"critic": appauth.Review} }),
+		withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}))
+	reviewer := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
+	critic, err := claim.NewToken(testProject, testTree, "critic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	criticSpec := testSpec(t, critic, "critic", testTree)
+	criticSpec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: deployment.CommitsInPhase("critic", nil)}
+	criticLoc := g.spawn(criticSpec)
+	recordClaims(t, g, reviewer, criticLoc)
+	head := strings.Repeat("a", 40)
+	shared := fake.NewConn()
+	shared.SetWorkspaceWork(runtime.WorkspaceWork{Head: head, Changed: true})
+	g.conns.Register(critic, shared)
+	legacy := fake.NewConn()
+	legacy.SetWorkspaceWork(runtime.WorkspaceWork{Head: strings.Repeat("c", 40)})
+	g.conns.Register(otherToken, legacy)
+	heads := []string{strings.Repeat("b", 40)}
+	work, err := g.r.WorkspaceWork(g.ctx, testTree, otherToken, heads)
+	if err != nil || work.Head != head || !work.Changed || work.PodUID != reviewer.Sandbox.PodUID {
+		t.Fatalf("the reviewer fallback = %+v, %v, want the custom review role's shared work in pod %s", work, err, reviewer.Sandbox.PodUID)
+	}
+	if got := legacy.WorkspaceWorkReads(); len(got) != 1 {
+		t.Fatalf("the built-in reviewer's shim was asked %+v, want one read", got)
+	}
+	if got := shared.WorkspaceWorkReads(); len(got) != 1 || !slices.Equal(got[0].MergedHeads, heads) {
+		t.Fatalf("the custom review shim's reads = %+v, want one with the merged heads %q", got, heads)
+	}
+}
+
 // cannotRead is the error a role's connection answers a workspace read with where its shim was
 // built before the read, as internal/stream's Conn.WorkspaceWork answers it: an error that is
 // runtime.ErrShimCannotReadWorkspace and carries Oh My Pi's words (runtime.RefusalReason).
@@ -189,6 +269,47 @@ func TestAShimThatCannotReadFallsBackToItsPodsReadingLauncher(t *testing.T) {
 	}
 	if reads := launcherReads(g, workerToken); len(reads) != 1 || reads[0].Issue != testTree || reads[0].AllHeads || !slices.Equal(reads[0].MergedHeads, heads) {
 		t.Fatalf("the pod's launcher was sent %+v, want one read of %s with the ordinary scope and the merged heads %q", reads, testTree, heads)
+	}
+}
+
+// A legacy role shim's clean reply cannot prove there is no side head. The runtime asks the same
+// pod's launcher for its wider all-head read, keeping any work that read finds.
+func TestALegacyShimFallsBackToItsPodsAllHeadRead(t *testing.T) {
+	t.Parallel()
+	head := strings.Repeat("e", 40)
+	g := newRig(t, nil, withWorkspaceRead(shimwire.WorkspaceWorkResult{
+		OK: true, Head: head, Count: 1, Commits: []string{head}, AllHeads: true,
+	}))
+	loc := g.spawn(workerSpec(t))
+	recordClaims(t, g, loc)
+	conn := fake.NewConn()
+	conn.FailWorkspaceWork(runtime.ErrWorkspaceSideHeadsNotRead)
+	g.conns.Register(workerToken, conn)
+	heads := []string{strings.Repeat("b", 40)}
+	work, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken, heads)
+	if err != nil || work.Count != 1 || work.PodUID != loc.Sandbox.PodUID {
+		t.Fatalf("legacy shim fallback = %+v, %v; want the launcher's work in the same pod", work, err)
+	}
+	reads := launcherReads(g, workerToken)
+	if len(reads) != 1 || !reads[0].AllHeads || !slices.Equal(reads[0].MergedHeads, heads) {
+		t.Fatalf("launcher reads = %+v; want one all-head read with %q", reads, heads)
+	}
+}
+
+// A partial read from an old shim is not a no-reader decline: an operator confirmation must not
+// turn the shim's unexamined side heads into permission to release the pod.
+func TestALegacyShimWithoutAnAllHeadReaderIsNotANoReaderDecline(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	loc := g.spawn(workerSpec(t))
+	recordClaims(t, g, loc)
+	conn := fake.NewConn()
+	conn.FailWorkspaceWork(runtime.ErrWorkspaceSideHeadsNotRead)
+	g.conns.Register(workerToken, conn)
+
+	work, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken, nil)
+	if !errors.Is(err, runtime.ErrWorkspaceSideHeadsNotRead) || errors.Is(err, runtime.ErrNoWorkspaceReader) || work.HoldsWork() {
+		t.Fatalf("the partial read = %+v, %v; want an ordinary failed read, not a no-reader decline", work, err)
 	}
 }
 
@@ -370,6 +491,29 @@ func TestTheReviewerFallsBackToAnotherRolesShimNotItsClone(t *testing.T) {
 	for _, token := range []claim.Token{workerToken, otherToken} {
 		if reads := launcherReads(g, token); len(reads) != 0 {
 			t.Fatalf("the launcher of %s, which reads no workspace, was sent %+v", token, reads)
+		}
+	}
+}
+
+func TestRoundReadBudgetReachesTheFallbackShim(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	tester := g.spawn(workerSpec(t))
+	reviewer := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
+	recordClaims(t, g, tester, reviewer)
+	first, fallback := fake.NewConn(), fake.NewConn()
+	first.SetWorkspaceWork(runtime.WorkspaceWork{Head: strings.Repeat("a", 40)})
+	fallback.SetWorkspaceWork(runtime.WorkspaceWork{Head: strings.Repeat("b", 40), Changed: true})
+	g.conns.Register(otherToken, first)
+	g.conns.Register(workerToken, fallback)
+	ctx := runtime.WithWorkspaceReadBudget(g.ctx, 2*testSlowCommandTimeout)
+	work, err := g.r.WorkspaceWork(ctx, testTree, otherToken, nil)
+	if err != nil || !work.HoldsWork() {
+		t.Fatalf("the fallback read = %+v, %v; want the issue workspace's edit", work, err)
+	}
+	for _, conn := range []*fake.Conn{first, fallback} {
+		if reads := conn.WorkspaceWorkReads(); len(reads) != 1 || reads[0].Timeout != 2*testSlowCommandTimeout {
+			t.Fatalf("the shim was asked %+v, want one read with the round's budget", reads)
 		}
 	}
 }

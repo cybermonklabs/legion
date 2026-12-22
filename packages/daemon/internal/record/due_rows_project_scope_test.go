@@ -11,14 +11,12 @@ import (
 )
 
 // TestTheDueReadsProbeOnlyTheirOwnProject holds the due reads' per-issue probes (outboxInOrder's
-// earlier rows, outboxLaneFree's running row) to their own project under the statistics that once
-// sent them across projects: statistics in which every kind is a most common value, so the planner
-// believes no lifecycle row exists, and outbox_project_kind_due, whose predicate holds the
-// lifecycle kinds alone, answers `kind = 'issue_branch'` for nothing by skipping over its leading
-// project column. CI's analyze of the 50,003-row plan fixture sampled such statistics now and then,
-// and DueRows and HeldRows then probed every project's issue_branch, issue_release and lifecycle
-// rows for each start. Production holds the same statistics whenever lifecycle rows come after the
-// last analyze.
+// earlier rows, outboxLaneFree's running row) to their own project under the statistics that would
+// send a probe with no project equality across projects: statistics in which every kind is a most
+// common value, so the planner believes no lifecycle row exists, and outbox_project_kind_due, whose
+// predicate holds the lifecycle kinds alone, answers `kind = 'issue_branch'` for nothing by
+// skipping over its leading project column. Production holds such statistics whenever lifecycle
+// rows come after the last analyze.
 //
 // Here they come after it, so the plan depends on no sample. The analyze reads all 24,000 rows (a
 // sample of 300 times the default statistics target, 100, is the whole table) and finds two kinds at

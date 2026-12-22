@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Issue-pod roles use the local clone for repository files, trees, blobs, commits and comparisons,
+  reducing their use of the shared GitHub API budget.
+time: 2026-12-14T23:12:46Z
+custom:
+    Issue: INFRA-4192

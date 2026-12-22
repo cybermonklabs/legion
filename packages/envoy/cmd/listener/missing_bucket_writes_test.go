@@ -9,7 +9,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -71,15 +70,19 @@ func TestAWriteThatNeedsTheRoleBucketAnswers503WhileItIsMissing(t *testing.T) {
 // startListenerOnItsOwnAccount starts the listener as machine machineID on the test's own account
 // of the shared NATS server (testnats.URL), provisioned with every bucket it copies
 // (startListenerProcess), and waits for it to answer healthy. It returns the listener and a
-// JetStream context of the test's own on that account, which deletes and reads its buckets. A
-// test that fails logs the listener's output.
+// JetStream context of the test's own on that account, which deletes and reads its buckets and
+// waits for the server's answer to the test's give-up (testnats.MaxWait), not nats.go's 5 s. A
+// test that fails logs the listener's output. The listener holds its bounds
+// (heldBoundsListenerBinary): each row's control is a write the server answers, which a loaded
+// runner's server can answer past a production bound, such as the known-session record's 1 s,
+// and the 503 each row reads is the missing bucket's, which waits on no bound.
 func startListenerOnItsOwnAccount(t *testing.T, machineID string) (*listenerProcess, natsgo.JetStreamContext) {
 	t.Helper()
-	binary := cmdtest.Build(t, "envoy-listener")
+	binary := heldBoundsListenerBinary(t)
 	uri := testnats.URL(t)
 	conn := testnats.Connect(t, uri)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

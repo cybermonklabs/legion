@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -51,7 +50,7 @@ import (
 // the reason cmd/dispatch's older-build test reads its base the same way.
 func TestNoRouteOrFieldTheForkPointServedIsGone(t *testing.T) {
 	t.Parallel()
-	root := gitOutput(t, ".", "rev-parse", "--show-toplevel")
+	root := testbaseline.Git(t, ".", "rev-parse", "--show-toplevel")
 	commit := testbaseline.Commit(t)
 	base := decodeServedDocument(t, "the fork point's document", baselineOpenAPI(t, root, commit))
 	rendered := renderOpenAPI(t, apiV1)
@@ -412,11 +411,11 @@ func requestSchemas(t *testing.T, document []byte) map[string]bool {
 func baselineOpenAPI(t *testing.T, root, commit string) []byte {
 	t.Helper()
 	// Releases before the entry layout keep a complete document.
-	if gitOutput(t, root, "ls-tree", "--name-only", commit, "--", OpenAPIDocumentPath) != "" {
-		return []byte(gitOutput(t, root, "show", commit+":"+OpenAPIDocumentPath))
+	if testbaseline.Git(t, root, "ls-tree", "--name-only", commit, "--", OpenAPIDocumentPath) != "" {
+		return []byte(testbaseline.Git(t, root, "show", commit+":"+OpenAPIDocumentPath))
 	}
 	directory := openapifiles.Directory(OpenAPIDocumentPath)
-	archive := tar.NewReader(strings.NewReader(gitOutput(t, root, "archive", commit, "--", directory)))
+	archive := tar.NewReader(strings.NewReader(testbaseline.Git(t, root, "archive", commit, "--", directory)))
 	files := map[string][]byte{}
 	for {
 		header, err := archive.Next()
@@ -568,17 +567,4 @@ func schemaShape(t *testing.T, schema json.RawMessage) string {
 		t.Fatalf("encode a schema's shape: %v", err)
 	}
 	return string(shape)
-}
-
-// gitOutput runs one git command in dir and answers what it printed, trimmed, as
-// cmd/dispatch's older-build test reads the commit it builds.
-func gitOutput(t *testing.T, dir string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("git %s: %v", strings.Join(args, " "), err)
-	}
-	return strings.TrimSpace(string(out))
 }

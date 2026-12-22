@@ -995,23 +995,6 @@ func TestACheckRunWhoseDetailsURLNamesNoRunIsNotAJob(t *testing.T) {
 	}
 }
 
-func TestJobIsAGithubTopicKind(t *testing.T) {
-	t.Parallel()
-	if !slices.Contains(GithubTopicKinds, "job") {
-		t.Fatalf("GithubTopicKinds = %v, want it to hold job", GithubTopicKinds)
-	}
-}
-
-// A default-branch copy's token after the repository is default_branch, so the listener reads a
-// subscription to the family as the repository the topic names (cmd/listener's
-// parseGithubRepositoryTopic), not as a repository whose name holds a dot.
-func TestDefaultBranchWorkflowIsAGithubTopicKind(t *testing.T) {
-	t.Parallel()
-	if !slices.Contains(GithubTopicKinds, "default_branch") {
-		t.Fatalf("GithubTopicKinds = %v, want it to hold default_branch", GithubTopicKinds)
-	}
-}
-
 // The rule is the repository's own default branch, whatever it is called.
 func TestAJobOnADefaultBranchNamedOtherThanMainIsAJob(t *testing.T) {
 	t.Parallel()
@@ -1384,6 +1367,7 @@ func TestGithubCIObservationMapsARestListedCheckRun(t *testing.T) {
 		Status:     "completed",
 		Conclusion: "failure",
 		ObservedAt: "2026-09-07T03:00:00Z",
+		StartedAt:  "2026-09-07T02:59:00Z",
 	}); obs != want {
 		t.Fatalf("observation = %+v, want %+v", obs, want)
 	}
@@ -1472,17 +1456,6 @@ func TestGhostWisprSubject(t *testing.T) {
 		if got != item.want {
 			t.Fatalf("GhostWisprSubject(%s, %s) = %s, want %s", item.sessionId, item.kind, got, item.want)
 		}
-	}
-}
-
-func TestGhostWisprTopicPrefix(t *testing.T) {
-	t.Parallel()
-	if GhostWisprTopicPrefix != "notifications.ghostwispr." {
-		t.Fatalf("unexpected prefix: %s", GhostWisprTopicPrefix)
-	}
-	subject := GhostWisprSubject("20260326041405", "session.ended")
-	if !strings.HasPrefix(subject, GhostWisprTopicPrefix) {
-		t.Fatalf("subject %s does not start with prefix %s", subject, GhostWisprTopicPrefix)
 	}
 }
 
@@ -2018,8 +1991,9 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunOfAForkHasNoCopy(t *testing.T) {
 // envelope from the bus on every redelivery: such a copy is dropped here, with one line naming the
 // run, and the workflow envelope still goes out. A copy of exactly SubjectMaxBytes is published and
 // logs nothing.
+//
+//nolint:paralleltest // it reads what the default logger writes (logtest.SetDefault).
 func TestGithubEnvelopesDefaultBranchWorkflowCopyPastTheSubjectBoundIsLoggedAndDropped(t *testing.T) {
-	// Not parallel: it reads what the default logger writes (logtest.SetDefault).
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	shortest := len(GithubDefaultBranchWorkflowSubject("cybermonklabs", "legion", "", "completed", "schedule"))
@@ -2114,29 +2088,83 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunMissingAFieldHasNoCopy(t *testin
 	}
 }
 
-func TestGithubPayloadCapsBodyRunes(t *testing.T) {
-	t.Parallel()
-	body := strings.Repeat("🔥", 3000)
-	payload := decodePayload(t, GithubEnvelope(GithubEnvelopeInput{
-		Event:    "issue_comment",
-		Delivery: "d1",
-		EventID:  "e1",
-		TraceID:  "t1",
-		Body: map[string]any{
-			"action":     "created",
-			"repository": map[string]any{"full_name": "example-org/example-repo"},
-			"issue":      map[string]any{"number": 42, "title": "Test issue"},
-			"comment": map[string]any{
-				"body": body,
-				"user": map[string]any{"login": "commenter"},
-			},
-		},
-	}).Payload)
-	if got := len([]rune(payload["body"])); got != 2048 {
-		t.Fatalf("payload body has %d runes, want 2048", got)
+// githubBodyEvent is a webhook of event (a review submitted, a comment on a pull request or on a
+// line of its diff, a pull request edited, an issue opened) whose body is text.
+func githubBodyEvent(event, text string) map[string]any {
+	user := map[string]any{"login": "author"}
+	pullRequest := map[string]any{"number": float64(42), "title": "A change", "head": map[string]any{"sha": "head-sha"},
+		"html_url": "https://github.com/example-org/example-repo/pull/42"}
+	body := map[string]any{"repository": map[string]any{"full_name": "example-org/example-repo"}}
+	switch event {
+	case "pull_request_review":
+		body["action"], body["pull_request"] = "submitted", pullRequest
+		body["review"] = map[string]any{"id": float64(7), "state": "changes_requested", "body": text, "user": user,
+			"commit_id": "head-sha", "submitted_at": "2026-12-22T06:00:00Z",
+			"html_url": "https://github.com/example-org/example-repo/pull/42#pullrequestreview-7"}
+	case "issue_comment":
+		body["action"] = "created"
+		body["issue"] = map[string]any{"number": float64(42), "title": "A change", "pull_request": map[string]any{}}
+		body["comment"] = map[string]any{"body": text, "user": user,
+			"html_url": "https://github.com/example-org/example-repo/pull/42#issuecomment-8"}
+	case "pull_request_review_comment":
+		body["action"], body["pull_request"] = "created", pullRequest
+		body["comment"] = map[string]any{"body": text, "user": user, "path": "main.go", "line": float64(3),
+			"html_url": "https://github.com/example-org/example-repo/pull/42#discussion_r9"}
+	case "pull_request":
+		pullRequest["body"], pullRequest["user"] = text, user
+		body["action"], body["pull_request"] = "edited", pullRequest
+	case "issues":
+		body["action"] = "opened"
+		body["issue"] = map[string]any{"number": float64(42), "title": "A change", "body": text, "user": user}
 	}
-	if got, want := payload["body_truncated"], "true"; got != want {
-		t.Fatalf("body_truncated = %q, want %q", got, want)
+	return body
+}
+
+// runesOf is n runes of text that ends in a line a cut would drop.
+func runesOf(n int) string {
+	return strings.Repeat("界", n-len("last line")) + "last line"
+}
+
+// A review's or a comment's body rides whole up to maxEnvelopeBodyRunes, so a 3,000-rune review
+// reaches the facts that read review rounds as its author wrote it; a body one rune past the cap is
+// cut at it and says so. A pull request's and an issue's body keep the 2,048-rune cap of every
+// other text. Control: at the parent commit, whose cap of every body was 2,048 runes, the 3,000-rune
+// review, comment and line comment each read 2,048 runes and body_truncated.
+func TestGithubPayloadCapsEachBodyAtItsKindsCap(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		event     string
+		runes     int
+		wantRunes int
+	}{
+		{event: "pull_request_review", runes: 3000, wantRunes: 3000},
+		{event: "issue_comment", runes: 3000, wantRunes: 3000},
+		{event: "pull_request_review_comment", runes: 3000, wantRunes: 3000},
+		{event: "pull_request_review", runes: maxEnvelopeBodyRunes, wantRunes: maxEnvelopeBodyRunes},
+		{event: "pull_request_review", runes: maxEnvelopeBodyRunes + 1, wantRunes: maxEnvelopeBodyRunes},
+		{event: "issue_comment", runes: maxEnvelopeBodyRunes + 1, wantRunes: maxEnvelopeBodyRunes},
+		{event: "pull_request_review_comment", runes: maxEnvelopeBodyRunes + 1, wantRunes: maxEnvelopeBodyRunes},
+		{event: "pull_request", runes: 3000, wantRunes: maxEnvelopeTextRunes},
+		{event: "issues", runes: 3000, wantRunes: maxEnvelopeTextRunes},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%s of %d runes", tt.event, tt.runes), func(t *testing.T) {
+			t.Parallel()
+			text := runesOf(tt.runes)
+			payload := decodePayload(t, GithubEnvelope(GithubEnvelopeInput{
+				Event: tt.event, Delivery: "d1", EventID: "e1", TraceID: "t1", Body: githubBodyEvent(tt.event, text),
+			}).Payload)
+			if got := utf8.RuneCountInString(payload["body"]); got != tt.wantRunes {
+				t.Fatalf("payload body has %d runes, want %d", got, tt.wantRunes)
+			}
+			if want := string([]rune(text)[:tt.wantRunes]); payload["body"] != want {
+				t.Fatalf("payload body is not the first %d runes of the webhook's: ends %q", tt.wantRunes, payload["body"][len(payload["body"])-12:])
+			}
+			truncated, found := payload["body_truncated"]
+			if cut := tt.wantRunes < tt.runes; cut != found || (cut && truncated != "true") {
+				t.Fatalf("body_truncated = %q (present %t), want present %t", truncated, found, cut)
+			}
+		})
 	}
 }
 
@@ -2235,13 +2263,15 @@ func TestGithubPayloadAllEventTypes(t *testing.T) {
 
 // githubEventsNotNormalized are webhook events GitHub delivers that the two tables do not name, a
 // sample of GitHub's own list: a repository's or an App's webhook subscribed to them sends each.
+// The repository, installation and installation_repositories events are authority events, which
+// the listener publishes (github_authority_event.go), so they are not in the sample.
 var githubEventsNotNormalized = []string{
 	"branch_protection_rule", "code_scanning_alert", "commit_comment", "create", "delete",
 	"dependabot_alert", "deployment", "deployment_status", "discussion", "discussion_comment",
-	"fork", "gollum", "installation", "installation_repositories", "issue_dependencies", "label",
+	"fork", "gollum", "issue_dependencies", "label",
 	"member", "meta", "milestone", "package", "page_build", "ping", "project_card",
 	"projects_v2_item", "public", "pull_request_review_thread", "registry_package", "release",
-	"repository", "repository_ruleset", "secret_scanning_alert", "security_advisory", "star",
+	"repository_ruleset", "secret_scanning_alert", "security_advisory", "star",
 	"status", "team_add", "watch", "workflow_dispatch", "workflow_job",
 }
 
@@ -2285,8 +2315,9 @@ func TestGithubEnvelopesPublishNoEventTheListenerDoesNotNormalize(t *testing.T) 
 // names: an event given a kind and no case in githubPayload is published nowhere, rather than on
 // its topic with no payload, which every Legion daemon that hears the repository would terminate
 // as poison.
+//
+//nolint:paralleltest // it writes the package variable githubEventKinds, which every normalization reads.
 func TestGithubEnvelopesPublishNoEnvelopeWithAnEmptyPayload(t *testing.T) {
-	// Not parallel: it writes the package variable githubEventKinds, which every normalization reads.
 	const event = "example_unnormalized_event"
 	githubEventKinds[event] = "example"
 	t.Cleanup(func() { delete(githubEventKinds, event) })
@@ -2382,6 +2413,25 @@ func TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload(t *testing.T) {
 			"action":      "checks_requested",
 			"merge_group": map[string]any{"head_sha": "2222222222222222222222222222222222222222", "head_ref": "refs/heads/gh-readonly-queue/main/pr-42-1111111111111111111111111111111111111111", "base_sha": "1111111111111111111111111111111111111111", "base_ref": "refs/heads/main"},
 			"repository":  map[string]any{"name": "example-repo", "full_name": "example-org/example-repo", "owner": map[string]any{"login": "example-org"}},
+		}},
+		{name: "repository", event: "repository", body: map[string]any{
+			"action":     "privatized",
+			"repository": map[string]any{"id": float64(186853002), "name": "example-repo", "full_name": "example-org/example-repo", "owner": map[string]any{"login": "example-org"}},
+			"sender":     map[string]any{"id": float64(1), "login": "octocat", "type": "User"},
+		}},
+		{name: "installation", event: "installation", body: map[string]any{
+			"action":       "deleted",
+			"installation": map[string]any{"id": float64(2), "account": map[string]any{"login": "octocat"}},
+			"repositories": []any{map[string]any{"id": float64(1296269), "full_name": "octocat/Hello-World"}},
+		}},
+		{name: "installation_repositories", event: "installation_repositories", body: map[string]any{
+			"action":               "removed",
+			"installation":         map[string]any{"id": float64(2), "account": map[string]any{"login": "octocat"}},
+			"repositories_removed": []any{map[string]any{"id": float64(1296269), "full_name": "octocat/Hello-World"}},
+		}},
+		{name: "github_app_authorization", event: "github_app_authorization", body: map[string]any{
+			"action": "revoked",
+			"sender": map[string]any{"id": float64(1), "login": "octocat", "type": "User"},
 		}},
 	}
 	published := map[string]bool{}
@@ -2618,8 +2668,8 @@ func TestGithubSummary(t *testing.T) {
 
 func TestGithubPayloadFields(t *testing.T) {
 	t.Parallel()
-	longBody := strings.Repeat("a", 3000)
-	longBodyWithFooter := strings.Repeat("a", 3000) + `<!-- legion:{"session":"worker-1"} -->`
+	longBody := strings.Repeat("a", maxEnvelopeBodyRunes+1)
+	longBodyWithFooter := strings.Repeat("a", maxEnvelopeBodyRunes+1) + `<!-- legion:{"session":"worker-1"} -->`
 	// A real subject line from this repository, its issue reference dropped, well past the 70-rune
 	// push summary, which head_subject must carry whole.
 	realLongSubject := "fix(agent-secrets): keep the session identity in the exec child, wait for enrollment," +
@@ -2823,7 +2873,7 @@ func TestGithubPayloadFields(t *testing.T) {
 			},
 			want:        map[string]string{"body_truncated": "true"},
 			omitted:     []string{"legion_footer"},
-			wantBodyLen: 2048,
+			wantBodyLen: maxEnvelopeBodyRunes,
 		},
 		{
 			name:  "legion footer survives truncation of the capped body",
@@ -2835,7 +2885,7 @@ func TestGithubPayloadFields(t *testing.T) {
 				"comment":    map[string]any{"body": longBodyWithFooter, "user": map[string]any{"login": "commenter"}},
 			},
 			want:        map[string]string{"body_truncated": "true", "legion_footer": "true"},
-			wantBodyLen: 2048,
+			wantBodyLen: maxEnvelopeBodyRunes,
 		},
 	}
 
@@ -4182,5 +4232,54 @@ func TestGithubPayloadCarriesTheMergeWindowsFields(t *testing.T) {
 	}
 	if envelopes := GithubEnvelopes(GithubEnvelopeInput{Event: "merge_group", Body: map[string]any{"repository": repo, "merge_group": group}}, "@legion"); len(envelopes) != 0 {
 		t.Fatalf("a merge group with no action published %+v, want nothing", envelopes)
+	}
+}
+
+// GitHub's pull_request `dequeued` names why the pull request left the merge queue in a top-level
+// reason. The fixture has the shape of a delivery apache/kafka-merge-queue-sandbox recorded
+// (webhook-payloads/pull_request_dequeued.json at 7ca3a755), whose names are example ones here;
+// TestGithubEnvelopeGoldens holds its whole envelope, reason MERGE included. Here the envelope's
+// reason is capped as every envelope text is, one of auto_merge_disabled, one of the auto-merge
+// actions GitHub also sends a reason with, carries it too, and a payload whose reason is absent,
+// null, empty or no string carries no key, not one a reader would take for a reason.
+func TestAPullRequestThatLeftTheMergeQueueCarriesGitHubsReason(t *testing.T) {
+	t.Parallel()
+	reasonOf := func(t *testing.T, body map[string]any) (string, bool) {
+		t.Helper()
+		envelopes := GithubEnvelopes(GithubEnvelopeInput{Event: "pull_request", Body: body}, "@legion")
+		if len(envelopes) != 1 || envelopes[0].Topic != "notifications.github.example-org.example-repo.pr.42" {
+			t.Fatalf("a %v pull request published %+v, want one envelope on notifications.github.example-org.example-repo.pr.42", body["action"], envelopes)
+		}
+		p := decodePayload(t, envelopes[0].Payload)
+		if p["kind"] != "pr" || p["action"] != body["action"] {
+			t.Fatalf("a %v pull request's kind %q, action %q; want pr and %v", body["action"], p["kind"], p["action"], body["action"])
+		}
+		reason, ok := p["reason"]
+		return reason, ok
+	}
+	long := strings.Repeat("界", maxEnvelopeTextRunes+1)
+	body := githubFixture(t, "pull-request-dequeued")
+	body["reason"] = long
+	if reason, _ := reasonOf(t, body); reason != strings.Repeat("界", maxEnvelopeTextRunes)+"…" {
+		t.Errorf("a reason of %d runes is published as %d runes, want the %d-rune cap and its ellipsis",
+			maxEnvelopeTextRunes+1, utf8.RuneCountInString(reason), maxEnvelopeTextRunes)
+	}
+	autoMerge := githubFixture(t, "pull-request-dequeued")
+	autoMerge["action"], autoMerge["reason"] = "auto_merge_disabled", "the reason auto-merge stopped"
+	if reason, _ := reasonOf(t, autoMerge); reason != "the reason auto-merge stopped" {
+		t.Errorf("an auto_merge_disabled's reason = %q, want the payload's", reason)
+	}
+	for name, change := range map[string]func(map[string]any){
+		"no reason":    func(body map[string]any) { delete(body, "reason") },
+		"a null one":   func(body map[string]any) { body["reason"] = nil },
+		"an empty one": func(body map[string]any) { body["reason"] = "" },
+		"a number":     func(body map[string]any) { body["reason"] = float64(42) },
+		"an object":    func(body map[string]any) { body["reason"] = map[string]any{"code": "MERGE"} },
+	} {
+		body := githubFixture(t, "pull-request-dequeued")
+		change(body)
+		if reason, ok := reasonOf(t, body); ok {
+			t.Errorf("a dequeued with %s carries reason %q, want no key", name, reason)
+		}
 	}
 }

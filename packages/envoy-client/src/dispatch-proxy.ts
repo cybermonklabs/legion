@@ -297,7 +297,9 @@ function proxyServer(run: DispatchProxyRun, tally: Tally): Server {
       // close; `response.destroy()` would drop what is queued. A response queued behind an earlier
       // answer on a pipelined connection has no socket until its turn, so it is destroyed itself:
       // it drops what it holds, and the tool reads the earlier answer, whole or cut where the tool
-      // hung up on it, then the close, and nothing of this one.
+      // hung up on it, then the close, and nothing of this one. One whose turn has come while
+      // `giveBack` still holds its bytes (`HeldWhileQueued`) has queued nothing on the socket, so
+      // destroying the socket gives the tool the same.
       if (response.socket) response.socket.destroy();
       else response.destroy();
     });
@@ -423,7 +425,7 @@ function methodRefusal(method: string, path: string, key: string | undefined): s
   if ((DISPATCH_API_METHODS as readonly string[]).includes(method)) {
     const row = writeRoute(method, path);
     if (row !== undefined) {
-      return `${SENDS} ${method} ${quoted} is another write. Send it with dispatch ${row.commands[0]}. AskGate reviews that call if it gates the command.`;
+      return `${SENDS} ${method} ${quoted} is another write. Send it with dispatch ${row.commands[0]}.`;
     }
     if (!API_ROUTE_PATTERN.test(path)) {
       return `${SENDS} ${method} ${quoted} is another write, outside /api/v1, and no dispatch command sends it.`;
@@ -660,7 +662,10 @@ async function serve(
  * It writes the status line and the headers, flushes them, streams the body as it comes, and ends
  * the answer. A body that breaks off throws to {@link proxyServer}'s catch, which closes the
  * connection. Where the tool hangs up, `serve` stops the fetch, and the loop below ends by the same
- * throw or at the next chunk.
+ * throw or at the next chunk. A response queued behind an earlier answer on a pipelined connection
+ * holds its body bytes until two turns of the event loop after its own turn comes
+ * ({@link HeldWhileQueued}), so a body whose break-off was posted before its turn, while the hold
+ * was short of the response's high water mark, gives the tool nothing of it.
  */
 async function giveBack(answer: Response, response: ServerResponse): Promise<void> {
   response.writeHead(answer.status, answeredHeaders(answer.headers));
@@ -673,11 +678,112 @@ async function giveBack(answer: Response, response: ServerResponse): Promise<voi
   // first byte still has them sent. A response queued behind an earlier answer on a pipelined
   // connection has no socket yet, and this queues nothing for it.
   response.flushHeaders();
-  for await (const chunk of answer.body) {
-    if (response.destroyed) return;
-    if (!response.write(chunk)) await drained(response);
+  const held = response.socket === null ? new HeldWhileQueued(response) : undefined;
+  try {
+    for await (const chunk of answer.body) {
+      if (response.destroyed) return;
+      if (held?.holds(chunk)) {
+        // A hold at the response's high water mark reads no further until the hold lets go, as a
+        // queued response's writes stop there: the bytes waiting for the turn stay bounded.
+        if (held.full) await held.released;
+        continue;
+      }
+      if (!response.write(chunk)) await drained(response);
+    }
+  } catch (error) {
+    held?.drop();
+    throw error;
   }
+  // A whole body goes to the response at once, its turn come or not.
+  held?.release();
   response.end();
+}
+
+/**
+ * The body bytes of a response queued behind an earlier answer on a pipelined connection, held
+ * back from the response until two turns of the event loop after the response's turn comes.
+ *
+ * Bun's `node:http` writes what a queued response holds as soon as the earlier answer ends, and
+ * Bun's fetch can hold this answer's break-off by then without having shown it to the body: its
+ * HTTP thread posts one task per fetch to this thread and folds each later chunk, and the end, into
+ * that fetch's task while the task waits. So the earlier answer's task, posted before this answer
+ * broke off, can carry the earlier answer's end and start this one's turn ahead of the task that
+ * carries the break-off. Held two turns, a body whose break-off was posted before its turn throws
+ * before any of it is written, while `giveBack` still reads it, short of the high water mark; the
+ * tool reads the earlier answer, then the close, and nothing of this one. A body that reached the
+ * mark first is read no further until the hold lets go, and the tool reads it as one cut after its
+ * turn: its head, a start of the bytes Dispatch sent (at least what the hold had; Bun drops the
+ * bytes its stream still buffers when the break-off comes), then the close. The rest of a body
+ * still coming streams as it comes.
+ */
+class HeldWhileQueued {
+  readonly #response: ServerResponse;
+  readonly #chunks: Uint8Array[] = [];
+  #bytes = 0;
+  #holding = true;
+  readonly #settled = Promise.withResolvers<void>();
+
+  constructor(response: ServerResponse) {
+    this.#response = response;
+    // The wait rests on the order of tasks, not on time: every task posted to this thread before
+    // the turn comes runs before the hold lets go. Read at bun-v1.4.4:
+    // - `advanceResponsePipeline` (src/js/node/_http_server.ts:2927-3053) gives the queued response
+    //   its socket, emitting "socket", and writes what it holds: in the task that ends the earlier
+    //   answer, or after it, from that answer's "finish" once its bytes drain (:2940-2948) or from
+    //   a nextTick (:2839-2849). `FetchTasklet::callback`
+    //   (src/runtime/webcore/fetch/FetchTasklet.rs:2673-2685) folds a fetch's later chunks and end
+    //   into its task that waits, so that task can be the earlier answer's, posted before this
+    //   answer's break-off was.
+    // - `tick()` takes every posted task at its start (`tick_concurrent`, src/jsc/event_loop.rs:785,
+    //   with no cap) and runs each (src/runtime/dispatch.rs:773-811), then takes newly posted tasks
+    //   at most `CONCURRENT_REFILLS_PER_TICK` = 8 more times (event_loop.rs:766, :799-801,
+    //   :815-817) and returns; a setImmediate runs at the start of the `auto_tick` that follows
+    //   (src/runtime/jsc_hooks.rs:951), and every loop runs `tick()` then `auto_tick()`
+    //   (event_loop.rs:1141-1151, src/jsc/VirtualMachine.rs:4883-4888).
+    // So one setImmediate is not enough: a break-off posted after the 8th refill of the tick that
+    // gave this response its turn stays posted past that tick, and the setImmediate runs first.
+    // One set from inside it runs only at the next `auto_tick` but one, after a whole `tick()`
+    // whose uncapped first take runs every task posted before the turn. The test "Bun's order that
+    // a queued answer's hold rests on" fails where a tick takes more or fewer than eight refills,
+    // or a task it leaves posted no longer runs before the second setImmediate; "Bun's fetch folds
+    // later bytes and the end into an answer's waiting task" fails where the fetch stops folding.
+    response.once("socket", () => setImmediate(() => setImmediate(() => this.release())));
+    response.once("close", () => this.drop());
+  }
+
+  /** Whether it holds `chunk`, which it does until it is released or dropped. */
+  holds(chunk: Uint8Array): boolean {
+    if (!this.#holding) return false;
+    this.#chunks.push(chunk);
+    this.#bytes += chunk.byteLength;
+    return true;
+  }
+
+  /** Whether it holds as many bytes as the response buffers before it asks the writer to wait. */
+  get full(): boolean {
+    return this.#bytes >= this.#response.writableHighWaterMark;
+  }
+
+  /** Resolves once it is released or dropped. */
+  get released(): Promise<void> {
+    return this.#settled.promise;
+  }
+
+  /** Writes what it holds to the response, which sends it once the response's turn has come. */
+  release(): void {
+    if (!this.#holding) return;
+    this.#holding = false;
+    for (const chunk of this.#chunks.splice(0)) this.#response.write(chunk);
+    this.#settled.resolve();
+  }
+
+  /** Drops what it holds: the body broke off, or the response closed. */
+  drop(): void {
+    if (!this.#holding) return;
+    this.#holding = false;
+    this.#chunks.length = 0;
+    this.#settled.resolve();
+  }
 }
 
 /** Resolves once `response` takes more, or once it is closed. */

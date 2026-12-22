@@ -45,6 +45,7 @@ func TestALinkWhosePullRequestMergedInAnEarlierRunHoldsNoCloseOfTheNext(t *testi
 	pool := migratedPool(t)
 	engine := noCheckEngine()
 	root := stepRoot(t, pool, phase.Merging)
+	seedAt(t, pool, root, phase.Merging)
 	apply := applyFacts(t, pool, engine)
 	linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
 	mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", deployMerged))
@@ -57,7 +58,7 @@ func TestALinkWhosePullRequestMergedInAnEarlierRunHoldsNoCloseOfTheNext(t *testi
 	})
 	next := cleared
 	next.Generation++
-	seedIssue(t, pool, next)
+	seedAt(t, pool, next, phase.Merging)
 	if linkReadsQueuedSince(t, pool, root.Key, deployLink.Repo, deployLink.Number, before) > 0 {
 		mustSpend(t, "the new run's read of "+linkedPR, apply("reread-6990", linkRead(root.Key, deployLink.Repo, deployLink.Number,
 			record.PullRequestMerged, "fix/deploy")))
@@ -76,6 +77,7 @@ func TestALinkUnderTheOtherNameOfARenameHoldsNoCloseOnceItsPullRequestMerged(t *
 	engine := renamedEngine(renamedLegion)
 	engine.cfg.ProductionCheckRole = ""
 	root := stepRoot(t, pool, phase.Merging)
+	seedAt(t, pool, root, phase.Merging)
 	apply := applyFacts(t, pool, engine)
 	mustSpend(t, "the link of cybermonklabs/legion#42", apply("linked-42", linkEvent(t, pool, root.Key, "", 2,
 		intake.PullRequestLink{Repo: "cybermonklabs/legion", Number: 42})))
@@ -92,6 +94,7 @@ func TestAMergeOfALinkedPullRequestBeforeItsFirstReadLandsIsNotLost(t *testing.T
 	pool := migratedPool(t)
 	engine := noCheckEngine()
 	root := stepRoot(t, pool, phase.Merging)
+	seedAt(t, pool, root, phase.Merging)
 	apply := applyFacts(t, pool, engine)
 	mustSpend(t, "the link of "+linkedPR, apply("linked", linkEvent(t, pool, root.Key, "", 2, deployLink)))
 	before := newestOutboxID(t, pool)

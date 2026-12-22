@@ -1,6 +1,10 @@
 package asof
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+)
 
 // The shadows of an issue and of the tables its own write keeps beside it: issue_links
 // (blocked_by), issue_external_links and issue_components (its own attachment). Each reads the
@@ -41,6 +45,10 @@ var (
 
 // IssueStateList is the literal SQL list named in the partial index events_issue_state's predicate.
 func IssueStateList() string { return issueStateList }
+
+// issuesShadowVersionText is the text of a version of artifact_versions aliased v
+// (versions.TextOf), which issuesShadow's search reads of the primary document, built once.
+var issuesShadowVersionText = versions.TextOf("v")
 
 // issueStateAt is the newest whole-issue event of the issue aliased issue at the cut, by seq:
 // its seq, its created_at and its payload. One owner's seq is its events' commit order, which
@@ -128,8 +136,8 @@ func issueActivityAt(aggregate, cut string) string {
 //     collation, which orders the ranks U, Z and a as a, U, Z.
 //
 //   - search and title_lexemes: what the issues_search trigger computes, from the title at the
-//     cut and the primary document's newest version at the cut (issue_search_vector, title_lexemes),
-//     never the present text.
+//     cut and the text of the primary document's newest version at the cut (issue_search_vector,
+//     versions.TextOf, title_lexemes), never the present text.
 //
 //   - tasks_done, tasks_total and tasks_version: the row's present values. Progress at a cut is
 //     counted in Go from the primary document's version at the cut (decision 9).
@@ -160,7 +168,7 @@ func issuesShadow(cut string) string {
 		(s.payload->>'closed_at')::timestamptz as closed_at,
 		greatest(s.seq, ` + issueActivityAt("max(e.seq)", cut) + `) as last_seq,
 		public.issue_search_vector(i.key, ` + title + `, (
-			select v.markdown from public.artifacts a join public.artifact_versions v on v.artifact_id = a.id
+			select ` + issuesShadowVersionText + ` from public.artifacts a join public.artifact_versions v on v.artifact_id = a.id
 			where a.issue_key = i.key and a.is_primary and v.created_at <= ` + cut + `
 			order by v.number desc limit 1)) as search,
 		(coalesce(s.payload->>'rank', '') collate "C") as rank,
@@ -178,6 +186,30 @@ func issuesShadow(cut string) string {
 		(s.payload->>'due_date')::date as due_date
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s`
+}
+
+// deliveryRankIssueRevisionsShadow is delivery_rank_issue_revisions at the cut: each issue at the
+// cut whose newest whole-issue payload carries a revision above 0 (issueStateAt), with that
+// revision, since the table holds a row only for an issue whose revision has advanced. The
+// append stores the revision the issue holds at the write into each of the issue's payloads
+// (events.Broker.QueueAppend, model.IssueEventPayload.WithRankRevision), and Dispatch's writes of
+// a rank input (rank, priority, a status into or out of done, parent and the issue's blocked_by
+// set, the triggers of migrations 20261212070505 and 20261212070521) append the issue's
+// whole-issue event in the same transaction. Two writes leave the shadow behind the table, and
+// only reads at a cut (?as_of=) see it; no daemon reads a revision at a cut:
+//   - During the rollout the migrations apply before the new pods start, so an older Dispatch
+//     pod's write of a rank input advances the revision through the trigger and appends a payload
+//     with no rank_revision. A cut after it reads 0 (no row, store.IssueRankRevisionOf) while the
+//     table holds the advanced revision, until the issue's next whole-issue event.
+//   - A link removed by the cascade of its target issue's delete advances the revision of the
+//     issue it blocked with no event of that issue, which then reads at a later cut with the
+//     revision of its last event.
+func deliveryRankIssueRevisionsShadow(cut string) string {
+	return `select i.key as issue_key,
+		(s.payload->>'rank_revision')::bigint as revision
+	from public.issues i
+	cross join lateral (` + issueStateAt("i", cut) + `) s
+	where (s.payload->>'rank_revision')::bigint > 0`
 }
 
 // IssueUnchangedAfter is the SQL test that no event of the issue whose present row the alias

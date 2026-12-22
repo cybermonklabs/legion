@@ -38,13 +38,91 @@ func TestABoundedBesideCallsPanicReachesItsCallerWithTheCallsStack(t *testing.T)
 // boundedBeside's call does: the caller recovers the value the call panicked with, once the stack
 // of the call's goroutine is logged at ERROR. A call on no client's connection logs where
 // slog.Default points (loggerOwning).
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which a wait on no client's connection logs to.
 func TestABoundedCallsPanicReachesItsCallerWithTheCallsStack(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault), which a wait on no client's
-	// connection logs to.
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logs, nil))
 	recovered := recoverFrom(func() { _, _, _ = Bounded(t.Context(), nil, panicsInABoundedCall) })
 	requireCarried(t, recovered, &logs, "panicsInABoundedCall")
+}
+
+// Each bounded wait logs the panic that crosses it before raising the original value again.
+func TestANestedBoundedCallsPanicIsLoggedAtEachWait(t *testing.T) {
+	t.Parallel()
+	var logs logtest.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	log := func() *slog.Logger { return logger }
+	followsNone := func() connWatch { return connWatch{} }
+	recovered := recoverFrom(func() {
+		_, _, _ = boundedBeside(t.Context(), log, followsNone, func() (int, error) {
+			value, _, err := boundedBeside(t.Context(), log, followsNone, panicsInANestedBoundedCall)
+			return value, err
+		})
+	})
+	if recovered != carriedPanic {
+		t.Fatalf("the caller recovered %v, want the original panic value", recovered)
+	}
+	const panicLine = "envoy nats a bounded call panicked"
+	reported := logs.Lines(panicLine)
+	if n := strings.Count(reported, panicLine); n != 2 || !strings.Contains(reported, "panicsInANestedBoundedCall") {
+		t.Fatalf("the nested panic must be logged at both waits, including the call's stack:\n%s", reported)
+	}
+}
+
+func TestAThreeLevelBoundedPanicKeepsItsValueAndLogsEachWait(t *testing.T) {
+	t.Parallel()
+	var logs logtest.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	log := func() *slog.Logger { return logger }
+	followsNone := func() connWatch { return connWatch{} }
+	original := &struct{ value string }{value: "original panic"}
+	recovered := recoverFrom(func() {
+		_, _, _ = boundedBeside(t.Context(), log, followsNone, func() (int, error) {
+			returned, _, err := boundedBeside(t.Context(), log, followsNone, func() (int, error) {
+				inner, _, err := boundedBeside(t.Context(), log, followsNone, func() (int, error) {
+					panic(original)
+				})
+				return inner, err
+			})
+			return returned, err
+		})
+	})
+	if recovered != original {
+		t.Fatalf("the caller recovered %v, want the original panic value %v", recovered, original)
+	}
+	const panicLine = "envoy nats a bounded call panicked"
+	if lines := logs.Lines(panicLine); strings.Count(lines, panicLine) != 3 {
+		t.Fatalf("the nested panic must be logged at all three waits:\n%s", lines)
+	}
+}
+
+func TestABoundedCallCanRecoverTheOriginalInnerPanic(t *testing.T) {
+	t.Parallel()
+	var logs logtest.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	log := func() *slog.Logger { return logger }
+	followsNone := func() connWatch { return connWatch{} }
+	original := &struct{ value string }{value: "original panic"}
+	intermediate := make(chan any, 1)
+	value, answered, err := boundedBeside(t.Context(), log, followsNone, func() (int, error) {
+		intermediate <- recoverFrom(func() {
+			_, _, _ = boundedBeside(t.Context(), log, followsNone, func() (int, error) {
+				panic(original)
+			})
+		})
+		return 7, nil
+	})
+	if err != nil || !answered || value != 7 {
+		t.Fatalf("the outer call answered %d, %t, %v, want 7, true, nil", value, answered, err)
+	}
+	if got := <-intermediate; got != original {
+		t.Fatalf("the intermediate caller recovered %v, want the original panic value %v", got, original)
+	}
+	const panicLine = "envoy nats a bounded call panicked"
+	if lines := logs.Lines(panicLine); strings.Count(lines, panicLine) != 1 {
+		t.Fatalf("the recovered inner panic must be logged once:\n%s", lines)
+	}
 }
 
 // A panic in the call that lands after the wait's last look for a ready answer and before the
@@ -231,6 +309,12 @@ func panicsInABoundedBesideCall() (int, error) {
 }
 
 func panicsInABoundedCall() (int, error) {
+	panic(carriedPanic)
+}
+
+// panicsInANestedBoundedCall is the call the nested row's inner wait bounds, named so its frame
+// can be read in the log.
+func panicsInANestedBoundedCall() (int, error) {
 	panic(carriedPanic)
 }
 

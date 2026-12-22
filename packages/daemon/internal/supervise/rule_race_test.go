@@ -9,6 +9,7 @@ import (
 // suspended to launching. It is retained through that launch and takes the claim over as soon as
 // the agent is ready, rather than being refused in launching and losing the operator's hold.
 func TestAnOperatorSuspendRacingARuleResumeIsHeldAcrossTheLaunch(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	suspendedBy(h, SuspendedByDaemon)
 	h.must(RequestRuleResume{Claim: testToken, Reason: "it owns its issue's phase"})
@@ -37,6 +38,7 @@ func TestAnOperatorSuspendRacingARuleResumeIsHeldAcrossTheLaunch(t *testing.T) {
 // caller as nothing having happened (api's suspendForFreshSession). The launch runs on and the
 // agent comes up ready, as it would had the request never been made.
 func TestASuspensionThatIsNeverHeldIsRefusedByALaunchThatIsNotReady(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	suspendedBy(h, SuspendedByDaemon)
 	h.must(RequestRuleResume{Claim: testToken, Reason: "it owns its issue's phase"})

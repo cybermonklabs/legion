@@ -108,6 +108,23 @@ interface SchedulerState {
 
 const schedulers = new WeakMap<QueryClient, SchedulerState>();
 
+/** Whether an event's refresh of `query` is still owed (`owe`) or waits on the fetch it has out
+ *  (a deferred check): its data may then be older than an event already asked for, though no
+ *  stale mark says so, since a fetch begun before the event clears that mark when it lands. */
+export function owesRefresh(queryClient: QueryClient, query: Pick<Query, "queryHash">): boolean {
+  const state = schedulers.get(queryClient);
+  return (
+    state !== undefined && (state.owed.has(query.queryHash) || state.deferred.has(query.queryHash))
+  );
+}
+
+/** How many reads this scheduler owes a fetch it has not started (`owe`): each held back by the
+ *  one-a-second rule, by a fetch of it still out, or by a hidden page. The test build's activity
+ *  reading counts them (`api/query-activity.ts`): each starts a read with no further event. */
+export function owedRefreshes(queryClient: QueryClient): number {
+  return schedulers.get(queryClient)?.owed.size ?? 0;
+}
+
 function schedulerFor(queryClient: QueryClient): SchedulerState {
   const existing = schedulers.get(queryClient);
   if (existing !== undefined) {

@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The rows whose bound is on time, which envoy-go's alone unit runs on a runner nothing else loads.
+# The rows whose bound is on time, which run alone (exclusive-if-local) so nothing else loads their machine.
 # keep
 ALONE = [
     "TestAClaimLeftByAnotherProcessIsTakenWhenItLapses",
@@ -8,6 +8,17 @@ ALONE = [
     "TestReserveTokensSharesItsBudgetAcrossConnections",
     "TestScanPassReturnsWhenThePendingRowsFallDue",
     "TestTheIdentityStepsRunOnceTheQueueFirstEmbeds",
+]
+
+# The measurements on a server that no CI configuration gives: the seeded database that
+# benchtime.DatabaseURLEnv names, and the Postgres server that DISPATCH_COVERAGE_SCALE_URL names,
+# which packages/envoy/scripts/coverage-scale.sh starts. embedqueue_test skips them and
+# embedqueue_measurements_test, tagged manual and ci-excluded, runs them by hand, so no CI run
+# reports their skips as a pass.
+# keep
+MEASUREMENTS = [
+    "TestCoverageStatementScale",
+    "TestTheCoverageReadsOfMainAndTheHead",
 ]
 
 go_library(
@@ -32,8 +43,8 @@ go_library(
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/poolguard",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
     ],
 )
 
@@ -43,6 +54,7 @@ go_test(
     srcs = [
         "active_test.go",
         "call_bound_test.go",
+        "commit_chunks_test.go",
         "coverage_counts_test.go",
         "coverage_embedder_change_test.go",
         "coverage_foreign_rows_test.go",
@@ -62,10 +74,11 @@ go_test(
         "queue_backoff_test.go",
         "queue_test.go",
         "recount_gap_draw_test.go",
+        "sqlstate_sites_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(ALONE),
+        anchored(ALONE + MEASUREMENTS),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//:files_docs_all",  # keep
@@ -79,9 +92,8 @@ go_test(
         "testdata/main_route_coverage_settings.sql",
         "testdata/main_route_coverage_statement.sql",
     ],
-    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused.
-    tags = ["external"],  # keep
+    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
+    services = ["postgres"],
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
@@ -99,6 +111,7 @@ go_test(
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -114,12 +127,32 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
-    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
-    # input of the test's action holds that server's state, so no pass of it is reused. These
-    # tags replace the ones it would take from embedqueue_test, so they name external again.
+    deadline = 600,
+    # Its own tags, cpu:16 and exclusive-if-local alone; it starts the Postgres server embedqueue_test's services name.
     tags = [
-        "exclusive",
-        "external",
+        "cpu:16",
+        "exclusive-if-local",
+    ],
+)
+
+# MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
+# keep
+go_test_part(
+    name = "embedqueue_measurements_test",
+    of = "embedqueue_test",
+    args = [
+        "-test.run",
+        anchored(MEASUREMENTS),
+    ],
+    env_inherit = [
+        "COVERAGE_SCALE_SERVE",
+        "DISPATCH_BENCH_DATABASE_URL",
+        "DISPATCH_COVERAGE_SCALES",
+        "DISPATCH_COVERAGE_SCALE_URL",
+    ],
+    tags = [
+        "ci-excluded",
+        "manual",
     ],
 )
 

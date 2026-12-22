@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  A person can now link their GitHub account from Settings. `POST /auth/github/start` records
+  the flow in `github_pending_links` for the verified principal. GitHub returns the browser to
+  the one registered callback, `GET /auth/github/callback`. The callback exchanges nothing: it
+  checks the signed state and sends the browser, with the code in the address's fragment, to
+  `/auth/github/complete` at the origin where the link started. That page removes the fragment
+  and posts the code to `POST /auth/github/complete` at the same origin. The completion proves
+  the flow cookie, the PKCE verifier, the same verified person and session generation, and the
+  pending flow, which it takes once. Only then does it exchange the code, read the numeric
+  account from GitHub's `/user`, and write the sealed connection. An unlink, another person, the
+  other hostname, a replay and a flow older than ten minutes link nothing. An expired token pair
+  is refreshed on demand under one claim on the connection across processes. A refused or lost
+  refresh makes the connection `reconnect_required`. Disconnect revokes that connection's access
+  token at GitHub and ends its link flows in progress. Migration 20261208235619, which no release
+  has shipped, gains `github_connections.refresh_claimant`, `refresh_claim_until` and
+  `github_pending_links.consumed_at`.
+time: 2026-12-09T12:00:00Z
+custom:
+    Issue: github-account-link

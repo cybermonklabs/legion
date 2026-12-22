@@ -19,6 +19,7 @@ const resumeText = "A person answered the wait on your spec: version 5 is approv
 // resume, and where the news no longer stands it would read the task as one with nothing to say
 // and retire the resume unsent.
 func TestAResumeTaskIsSentWithItsTextAndTheNewsItCarriesAfterIt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// stands is whether the news still stands at the send.

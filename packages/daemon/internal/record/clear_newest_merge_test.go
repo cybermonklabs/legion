@@ -77,7 +77,7 @@ func TestAClearKeepsTheNewestMergeOfTheSetAsTheSnapshot(t *testing.T) {
 				st := migratedStore(t)
 				issue := issueFixture(key)
 				inTx(t, st, func(tx pgx.Tx) {
-					must(t, records.PutIssue(ctx, tx, issue))
+					must(t, writeIssue(ctx, tx, records, issue))
 					if tc.snapshot != nil {
 						if written, err := records.PutMergeSnapshot(ctx, tx, key, *tc.snapshot); err != nil || !written {
 							t.Fatalf("seed the snapshot %+v = %t, %v; want it written", *tc.snapshot, written, err)

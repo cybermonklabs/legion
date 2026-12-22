@@ -12,8 +12,8 @@ import (
 // (Hello), OMP starting and ending a turn (TurnStart, TurnEnd), one tool call of a turn
 // starting or ending (ToolStep), OMP saying how one prompt's work ended (PromptResult), OMP
 // taking back a prompt it had acknowledged (LateRefusal), the model that answered (Answered), a
-// launch's last model totals (FinalTotals), and the connection going away (Closed); and one mark
-// that is no agent fact, the place in the queue a consumer asked for (Drained). The
+// launch's last model totals (FinalTotals), and the connection going away (Closed); and two marks
+// that are no agent fact, the place in the queue a consumer asked for (Drained, Passed). The
 // acknowledgement of a prompt is not one of them — it is Conn.Prompt's return, so the one
 // goroutine that sent the prompt is the one that learns it was taken (B4).
 type Event interface{ isEvent() }
@@ -99,6 +99,13 @@ type ToolStep struct {
 // Outcome is minted here for a prompt that ran no turn, from the result's machine-readable code
 // (PromptRefusalOutcome), never its words: runtime.OutcomeAgentBusy where the code says the agent
 // was busy, else runtime.OutcomeNoTurnRun. A result whose prompt ran a turn carries none.
+//
+// TurnSequence is the frame's (shimwire.PromptResult.TurnSequence): the sequence of the turn
+// report that names the prompt's turn, 0 where none does.
+//
+// Generation is the launch the connection that read the result was registered for, as its Hello
+// names it, as Answered's is: a task keeps its delivery id across a death of its process, so the
+// supervisor drops a result of an earlier launch that waited in the queues behind the relaunch.
 type PromptResult struct {
 	Claim        claim.Token
 	DeliveryID   string
@@ -111,6 +118,8 @@ type PromptResult struct {
 	Model        string
 	Code         string
 	Outcome      runtime.Outcome
+	TurnSequence uint64
+	Generation   uint64
 }
 
 // LateRefusal is OMP answering `{success:false}` for a prompt it had already answered
@@ -129,10 +138,19 @@ type LateRefusal struct {
 	// Replayed is a refusal for a prompt this connection did not send, read from the shim's
 	// backlog: it answers a prompt an earlier connection sent.
 	Replayed bool
+	// Unanswered is a refusal for a prompt this connection sent and stopped waiting on: its wait
+	// ran out before any answer came (runtime.ErrPromptUnanswered), and this is that answer, late.
+	// It says the prompt ran no turn.
+	Unanswered bool
 	// ConnSequence is the registration sequence of the connection the refusal arrived on
 	// (Conn.Sequence): the supervisor compares it with the newest connection it sent the delivery
 	// through.
 	ConnSequence uint64
+	// Request is the request id of the prompt refused, as the refusal names it (Conn.Prompt): every
+	// prompt of a task carries its one delivery id, so only the request tells which send of the
+	// task is refused. A refusal the shim fans out to a later request of the same delivery names
+	// that later request (shimwire's Dedupe).
+	Request string
 }
 
 // Answered is OMP's message_end of an assistant message: the model that answered, under
@@ -177,6 +195,13 @@ type Drained struct {
 	Done  chan<- struct{}
 }
 
+// Passed is the mark Listener.Pass queued: every event the listener had queued when it was asked
+// for comes before it on Events(). It is no agent fact. The consumer closes Done once it has taken
+// each event before the mark from Events(), whatever it then does with them.
+type Passed struct {
+	Done chan<- struct{}
+}
+
 func (Hello) isEvent()        {}
 func (TurnStart) isEvent()    {}
 func (TurnEnd) isEvent()      {}
@@ -187,6 +212,7 @@ func (Answered) isEvent()     {}
 func (FinalTotals) isEvent()  {}
 func (Closed) isEvent()       {}
 func (Drained) isEvent()      {}
+func (Passed) isEvent()       {}
 
 // eventQueue is the ordered, unbounded hand-off between every connection's reader and the one
 // channel Events() returns.

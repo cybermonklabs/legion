@@ -33,6 +33,10 @@ import (
 type roomState struct {
 	mu        sync.Mutex
 	connected map[uint64]model.Actor
+	// writers is the ids in connected whose connection was admitted writable (authorize,
+	// schemaAdmission.writable). Only they can send the room an update, so only they are credited
+	// with one or pinned as its sender (connectedCreditLocked, soleWriter).
+	writers map[uint64]struct{}
 	// inflight is F (pending_authors.go): each browser edit's credit from the moment the room's
 	// update observer records it (creditContentChange) until the edit's append lands, keyed by its
 	// creditSeq. creditSeq is atomic so forkLive, which every document write calls, reads it for
@@ -206,6 +210,7 @@ type documentUpdateClass struct {
 	resident       *residentLoad
 	observed       time.Time
 	instance       *roomInstance
+	landed         []guardedRange
 }
 
 // queuedClass is a class in the room's queue (roomState.updateClasses), with where it stands:
@@ -241,6 +246,7 @@ func (s *Service) lockExistingState(room string) *roomState {
 func newRoomState() *roomState {
 	return &roomState{
 		connected:         make(map[uint64]model.Actor),
+		writers:           make(map[uint64]struct{}),
 		inflight:          make(map[uint64]*inflightCredit),
 		askBlocks:         make(map[string]struct{}),
 		askAuthors:        make(map[string]model.Actor),
@@ -396,6 +402,7 @@ func (s *Service) handOverFailedRoomLocked(room string, state *roomState) {
 	}
 	successor := newRoomState()
 	maps.Copy(successor.connected, state.connected)
+	maps.Copy(successor.writers, state.writers)
 	successor.updateClasses = carried
 	successor.pendingUpdates = state.pendingUpdates
 	successor.queuedBytes = carriedBytes
@@ -425,6 +432,7 @@ func (s *Service) unusedLocked(state *roomState) bool {
 type parkedBytes struct {
 	update   []byte
 	instance *roomInstance
+	guarded  bool
 }
 
 // queueUpdateClass records what the room's update observer read off one update, for the
@@ -662,11 +670,17 @@ func (s *Service) roomFailure(room string) error {
 	return state.failureLocked()
 }
 
+// errRoomFailed is the refusal a failed room answers its readers and its loads with
+// (failureLocked): ErrServiceUnavailable, with its message, and a class of its own
+// (roomFailureClass), so a load the failed room refuses is logged as refused for that room's
+// failure, not by the class of the failure it wraps, which the load did not meet (onLoadDocument).
+var errRoomFailed = fmt.Errorf("%w", ErrServiceUnavailable)
+
 func (state *roomState) failureLocked() error {
 	if state.failed == nil {
 		return nil
 	}
-	return fmt.Errorf("%w: %w", ErrServiceUnavailable, state.failed)
+	return fmt.Errorf("%w: %w", errRoomFailed, state.failed)
 }
 
 // failure is state's own failure as an ErrServiceUnavailable, or nil while it has not failed.
@@ -929,13 +943,13 @@ func (s *Service) loadEnded(load *residentLoad) bool {
 }
 
 // reserveConnection takes a place under the connection cap for a document socket, and is whether
-// it did. connections counts the browsers registered on the room records and the sockets holding a
+// it did. connections counts the sockets registered on the room records and the sockets holding a
 // place for the connection they are about to register. The check and the taking are one
 // compare-and-swap, so sockets that open at once never hold more places than the cap. A socket's
 // place is its connection's count from here: authorize registers the connection without counting
-// it again, and removeConnection, which drops the count as it forgets the browser, ends it; a
+// it again, and removeConnection, which drops the count as it forgets the socket, ends it; a
 // socket that ends unregistered gives it back (releaseConnection). The count lives outside the
-// room records: a failed room's eviction hands its browsers to the record that replaces it
+// room records: a failed room's eviction hands its sockets to the record that replaces it
 // (handOverFailedRoomLocked), which moves no connection.
 func (s *Service) reserveConnection() bool {
 	for {

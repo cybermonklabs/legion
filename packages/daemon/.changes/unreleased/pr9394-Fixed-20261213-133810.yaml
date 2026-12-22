@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+    An error inside a transaction of Legion's session client no longer sets the client's opening
+    settings back before its `ROLLBACK`. Each version-selected read or write opening now ends with
+    `SAVEPOINT work`, so an error in the work aborts only that subtransaction, and every value the
+    opening set holds until the `ROLLBACK`. Before, an `idle_in_transaction_session_timeout` another
+    client left on a pooled connection was in force again in that gap, and could end the connection
+    before the `ROLLBACK` arrived. The savepoint is sent in the opening's own message, so it adds no
+    round trip. A write that locks or changes a row now takes two transaction IDs where it took one;
+    a read takes none, as before.
+time: 2026-12-13T13:38:10Z
+custom:
+    Issue: pr9394

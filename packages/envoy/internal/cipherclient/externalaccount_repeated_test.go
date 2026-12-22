@@ -208,8 +208,9 @@ func TestACredentialsFileThatRepeatsAKeyRunsNoSigner(t *testing.T) {
 // TestAMachineCredentialsFileThatRepeatsAKeyIsAnError: the machine source finds no identity in a
 // credentials file that repeats a key, and stops there, as for a file that is not JSON: the
 // error names the variable and not the path, and the metadata server is not asked.
+//
+//nolint:paralleltest // t.Setenv through externalAccountFile and startDetectMetadata
 func TestAMachineCredentialsFileThatRepeatsAKeyIsAnError(t *testing.T) {
-	// Not parallel: t.Setenv through externalAccountFile and startDetectMetadata
 	externalAccountFile(t, "http://127.0.0.1:9", "https://iamcredentials.invalid")
 	path := os.Getenv(credentialsFileVar)
 	data, err := os.ReadFile(path)
@@ -396,21 +397,15 @@ func TestAnOutOfRangeNumberHidesNothingFromTheCheck(t *testing.T) {
 // TestTheMirroredTypesAreGooglesLibrarys: credentialFields and certificateConfig, from which
 // repeatsKey reads which objects are structs and which are maps, have the shape of the types
 // Google's library decodes a credentials file and a certificate configuration into, read from the
-// library's own source in the module this package builds with: each field's JSON name, and a
-// struct, a pointer, a map or a leaf of one kind (string, bool, int, interface and the rest) where
-// the library has one. A type of the library's that the check cannot name fails it. Controls: the
-// library's types with credential_source a struct and not a pointer, headers a string and not a
-// map, type an any and not a string, headers a map of any and not of string, or type a named type
-// the check does not know, each fail it.
+// library's own source in the module this package builds with (googleAuthSource): each field's
+// JSON name, and a struct, a pointer, a map or a leaf of one kind (string, bool, int, interface and
+// the rest) where the library has one. A type of the library's that the check cannot name fails
+// it. Controls: the library's types with credential_source a struct and not a pointer, headers a
+// string and not a map, type an any and not a string, headers a map of any and not of string, or
+// type a named type the check does not know, each fail it.
 func TestTheMirroredTypesAreGooglesLibrarys(t *testing.T) {
 	t.Parallel()
-	list := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "cloud.google.com/go/auth")
-	list.Dir = testcheckout.Dir(t)
-	out, err := list.Output()
-	if err != nil {
-		t.Fatalf("go list -m cloud.google.com/go/auth: %v", err)
-	}
-	dir := strings.TrimSpace(string(out))
+	source := googleAuthSource(t)
 	for _, row := range []struct {
 		file, root string
 		mirror     reflect.Type
@@ -418,7 +413,7 @@ func TestTheMirroredTypesAreGooglesLibrarys(t *testing.T) {
 		{"internal/credsfile/filetype.go", "ExternalAccountFile", credentialFieldsType},
 		{"internal/transport/cert/workload_cert.go", "certificateConfig", certificateConfigType},
 	} {
-		types := structTypes(t, filepath.Join(dir, row.file))
+		types := structTypes(t, source(row.file))
 		if reason := mirrorFailure(astShape(types[row.root], types), reflectShape(row.mirror)); reason != "" {
 			t.Errorf("%s in %s %s", row.root, row.file, reason)
 		}
@@ -447,12 +442,55 @@ func TestTheMirroredTypesAreGooglesLibrarys(t *testing.T) {
 			fieldTagged(t, types["ExternalAccountFile"], "type").Type = ast.NewIdent("credentialKind")
 		}, "names a type this check does not know: credentialKind"},
 	} {
-		types := structTypes(t, filepath.Join(dir, "internal/credsfile/filetype.go"))
+		types := structTypes(t, source("internal/credsfile/filetype.go"))
 		control.edit(types)
 		if got := mirrorFailure(astShape(types["ExternalAccountFile"], types), reflectShape(credentialFieldsType)); !strings.Contains(got, control.want) {
 			t.Errorf("control: with %s, the check says %q; want it to say %q", control.name, got, control.want)
 		}
 	}
+}
+
+// googleAuthSourcesVar names, in a Bazel run, the sources of the packages of Google's auth library
+// that TestTheMirroredTypesAreGooglesLibrarys reads, as the library of this package builds with
+// them (BUILD.bazel, google_auth_srcs): their rlocation paths, each the library's repository and
+// the file's path in the module.
+const googleAuthSourcesVar = "LEGION_GOOGLE_AUTH_SOURCES"
+
+// googleAuthSource answers the path of a file of Google's auth library in the module this package
+// builds with, from the file's path in the module. Under Bazel it is the runfile the target
+// declares (googleAuthSourcesVar), and a file the target does not declare fails the test without
+// looking in the host's module cache. Native go test reads the module's directory as go list -m
+// names it, which is empty while the module cache holds only the module's go.mod (a fresh cache
+// that go list has filled): that fails here, and no relative path is read.
+func googleAuthSource(t *testing.T) func(file string) string {
+	t.Helper()
+	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" || os.Getenv("TEST_TARGET") != "" {
+		if !filepath.IsAbs(srcdir) {
+			t.Fatalf("Bazel's TEST_SRCDIR must be absolute, got %q", srcdir)
+		}
+		paths := strings.Fields(os.Getenv(googleAuthSourcesVar))
+		return func(file string) string {
+			t.Helper()
+			for _, path := range paths {
+				if filepath.IsLocal(path) && strings.HasSuffix(path, "/"+file) {
+					return filepath.Join(srcdir, path)
+				}
+			}
+			t.Fatalf("%s names no declared runfile of Google's auth library at %s: %q", googleAuthSourcesVar, file, paths)
+			return ""
+		}
+	}
+	list := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "cloud.google.com/go/auth")
+	list.Dir = testcheckout.Dir(t)
+	out, err := list.Output()
+	if err != nil {
+		t.Fatalf("go list -m cloud.google.com/go/auth: %v", err)
+	}
+	dir := strings.TrimSpace(string(out))
+	if dir == "" {
+		t.Fatal("go list -m names no directory of cloud.google.com/go/auth: is it in the module cache?")
+	}
+	return func(file string) string { return filepath.Join(dir, file) }
 }
 
 // unknownType is how astShape writes a type it cannot name.

@@ -26,10 +26,6 @@ export interface AcceptedUserTurn {
   readonly mode: "aside" | "steer";
 }
 
-/** Reply for an accepted plain message that the closed session returns for replay. */
-export const MOVED_ACCEPTED_SEND_REPLY =
-  "The session closed before the agent saw this message. The message can reach the agent if this session resumes.";
-
 /** Refusal for a queued BTW that cannot start in the original session. */
 export const MOVED_BTW_REFUSAL = `The message was not sent: ${MOVED_SESSION_REASON}`;
 

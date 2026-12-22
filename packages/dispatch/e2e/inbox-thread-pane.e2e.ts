@@ -1,6 +1,7 @@
 /** @stack real opens the document's live room; the reply is delivered and re-read; the session's
  *  turn comes from the relay */
 import { exchangeDelivery } from "../web/src/features/agents/exchange-delivery";
+import { compareTimestamps } from "../web/src/lib/timestamps";
 import { setLiveSessions } from "./agents";
 import {
   acceptAgentDelivery,
@@ -286,7 +287,7 @@ async function seedThreeShapes(): Promise<{
   // replies of each thread are read and the newest two are not.
   const comments = (await listComments(issue.key))
     .filter((candidate) => candidate.reply_to === comment.id)
-    .sort((left, right) => (left.created_at < right.created_at ? -1 : 1));
+    .sort((left, right) => compareTimestamps(left.created_at, right.created_at));
   await markThreadRead(comment.id, comments[2]?.created_at ?? "");
   const messages = (await listIssueMessages(issue.key)).find(
     (read) => read.message.id === message.id
@@ -337,8 +338,7 @@ test("a comment thread, a message conversation and an Agent thread are drawn ali
   }
 });
 
-// @pr: A write a person makes: a reply sent from the thread pane reaches the thread, and an Agent reply goes out in the Agents page's mode.
-test("a reply sent from the pane reaches the thread, and an Agent reply goes in the Agents page's mode @pr", async ({
+test("a reply sent from the pane reaches the thread, and an Agent reply goes in the Agents page's mode", async ({
   browser,
 }) => {
   await setLiveSessions([THREAD_SESSION]);

@@ -107,7 +107,12 @@
 #  24. the same, with that run's build job failing: the next round reads the list again, and the
 #      wait goes on to its own build job's success;
 #  25. an incomplete or invalid history: exit 1 with its cause, without a dispatch or a head-mismatch error;
-#  26. a complete two-page history: reuse the successful run on page two, without a dispatch.
+#  26. a complete two-page history: reuse the successful run on page two, without a dispatch;
+#  27. listed probes of SHA, one succeeded and one in progress, titled as worker-image.yaml's
+#      run-name titles a dispatch with publish false: neither is taken or waited on, one dispatch,
+#      and exit 0 on the success of the dispatched run's build job;
+#  28. a listed release build of SHA, titled as that run-name titles a dispatch with publish true
+#      and a request_id: taken, without a dispatch.
 # WAIT_SECONDS and GH_RETRY_SECONDS are 0 in every case, and NEW_RUN_WAIT_SECONDS is 7, so a case
 # can tell a pause after a 404 from the others in what the stand-in sleep records (it waits none).
 # Every case runs under `timeout`, so a script that waits for ever fails its case rather than
@@ -118,7 +123,7 @@
 # Run from anywhere: .github/scripts/dispatch-worker-image.test.sh
 # Set DISPATCH_WORKER_IMAGE_SCRIPT to test a copy instead of the script beside this file.
 # The copy must sit beside gh-read.sh and workflow-run-pages.jq.
-# CI runs it in ci.yaml's test job.
+# CI runs it as //.github/scripts:dispatch_worker_image_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -582,6 +587,46 @@ check "dispatches once" "$(is "$(count dispatch-calls)" 1)"
 check "prints the dispatched run's id" "$(contains "$out" "^dispatched worker-image.yaml on legion/INFRA-7989: run $run_id")"
 check "reads the dispatched run's jobs until its build job succeeded" "$(is "$(count jobs-calls)" 2)"
 check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
+
+# worker_image_title <publish> <request_id>: the title worker-image.yaml's own run-name gives a
+# dispatch with those inputs, read with workflow_expressions.py, so the cases below fail when the
+# title and the script's filter stop agreeing.
+worker_image_title() {
+  python3 - "$script_dir" "$1" "$2" <<'PY'
+import pathlib, sys, yaml
+scripts, publish, request_id = pathlib.Path(sys.argv[1]), sys.argv[2] == "true", sys.argv[3]
+sys.path.insert(0, str(scripts))
+from workflow_expressions import Evaluator, interpolate, text_of
+workflow = yaml.safe_load((scripts.parent / "workflows/worker-image.yaml").read_text())
+context = {"github": {"workflow": workflow["name"]}, "inputs": {"publish": publish, "request_id": request_id}}
+print(text_of(interpolate(workflow["run-name"], Evaluator(context))))
+PY
+}
+probe_request=0193b5e2-7f00-7000-8000-000000000001
+jq -c --arg plain "$(worker_image_title false '')" --arg keyed "$(worker_image_title false "$probe_request")" \
+  '.workflow_runs[0].display_title = $plain | .workflow_runs[1].display_title = $keyed' \
+  "$fixtures/runs-list-probes.hand-made.json" > "$work/runs-list-probes.json"
+
+# A probe pushed no image, so its success stands for none: the script leaves out each run titled
+# as worker-image.yaml titles a dispatch with publish false.
+echo "case: listed probes of SHA are not taken: a new build is dispatched"
+RUNS_LIST="$work/runs-list-probes.json" \
+  JOBS="jobs-build-queued.hand-made.json jobs-build-success-attest-queued.hand-made.json" \
+  drive legion/INFRA-7989 "$head_sha" accepted run-queued.json
+check "exits 0, on the success of the dispatched run's build job" "$(is "$status" 0)"
+check "dispatches once" "$(is "$(count dispatch-calls)" 1)"
+check "reuses neither probe" "$(is "$(contains "$out" '^reusing worker-image.yaml run')" false)"
+check "waits on neither probe" "$(is "$(calls_of 48520315144 jobs)|$(calls_of 48520251307 jobs)" '0|0')"
+check "prints the dispatched run's id" "$(contains "$out" "^dispatched worker-image.yaml on legion/INFRA-7989: run $run_id")"
+check "makes no other call" "$(is "$(cat "$work/unexpected")" "")"
+
+echo "case: a listed release build of SHA, titled with its request_id, is taken"
+jq -c --arg title "$(worker_image_title true "$probe_request")" '.workflow_runs[0].display_title = $title' \
+  "$fixtures/runs-list-success.json" > "$work/runs-list-release.json"
+RUNS_LIST="$work/runs-list-release.json" JOBS="jobs-47589722506.json" \
+  drive legion/INFRA-7989 "$head_sha" accepted run-success.json
+check "dispatches nothing" "$(is "$(count dispatch-calls)" 0)"
+check "prints the reuse, naming the run's id" "$(contains "$out" "^reusing worker-image.yaml run $run_id")"
 
 echo "case: a run whose head_sha is not SHA"
 JOBS="jobs-47589722506.json" drive legion/INFRA-7989 "$head_sha" accepted run-success-other-sha.json

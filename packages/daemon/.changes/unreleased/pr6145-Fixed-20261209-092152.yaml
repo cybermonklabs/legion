@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  With task attestations, a pull request merged at the task's last passed head proves that head
+  after branch deletion. Sign-off can move the merged issue to verifying without another branch
+  read. Input ancestry and attestation checks still apply. Queued ancestry reads compare inputs
+  with the recorded merged head and do not read the deleted branch.
+time: 2026-12-09T09:21:52Z
+custom:
+  Issue: pr6145

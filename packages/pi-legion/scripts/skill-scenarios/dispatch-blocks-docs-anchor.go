@@ -17,13 +17,15 @@ import (
 
 // SkillScenariosAnchor writes mark over quote on an in-memory fork of live and reads back the
 // covered text and containing block, as MarkQuote does. The fork setup is the one pmdoc's
-// TestFindMarkSpansTextblocks uses. Both docs glue forms' commits declare these calls alike.
+// TestFindMarkSpansTextblocks uses; its copy of live goes through the fork-copy glue
+// (pmdoc.SkillScenariosForkCopy), whose form the checkout's pmdoc package chooses. Both docs glue
+// forms' commits declare the other calls alike.
 func SkillScenariosAnchor(live *pmdoc.Node, mark MarkSpec, quote string, occurrence *int) (Anchored, error) {
 	fork := crdt.New()
 	fragment := fork.GetXmlFragment(fragmentName)
 	var err error
 	fork.Transact(func(txn *crdt.Transaction) {
-		err = pmdoc.Update(txn, fragment, live)
+		err = pmdoc.SkillScenariosForkCopy(txn, fragment, live)
 	})
 	if err != nil {
 		return Anchored{}, err

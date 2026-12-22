@@ -26,6 +26,8 @@ export interface AskCardActions {
   canDefine: () => boolean;
   /** Opens Define on the words selected in the card; false when none are. */
   define: () => boolean;
+  /** Present while the card shows a definition, which it closes. */
+  closeDefinition?: () => void;
   /** Whether any words of the body are selected outside any field (what Quote reply takes). */
   hasSelection: () => boolean;
   /** Present while the card shows a rewrite, whose original wording `w` shows in place. */
@@ -95,9 +97,9 @@ const OPTION_PLACES = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
  * The card's keys, under the `ask` scope the shortcut help lists as **Ask card**, in the order
  * and with the labels of the card's menu: `lead` first (`1`–`9` and Enter, `askCardLeadKeys`),
  * then `r` Rewrite, `b` Ask back, `a` Hand this question to, `n` Decline to answer, `d` Define
- * selected words, `q` Quote reply, `w` the original wording, and, from the answer box, the
- * modified Enter that sends. `card` names the card in hand, or null for none. The ask body pushes
- * the `ask` scope itself while the focus is inside its card
+ * selected words, `q` Quote reply, `w` the original wording, from the answer box the modified
+ * Enter that sends, and last Escape, which closes a definition. `card` names the card in hand, or
+ * null for none. The ask body pushes the `ask` scope itself while the focus is inside its card
  * (`AskBody`, `appKeymap.pushScope`), and the Inbox pushes it above its own (`useKeymapScope`),
  * so these act before the host's keys. A host drawn in a dialog (the Inbox's drawer) registers
  * them in `scope`, the dialog's, which is the one scope a dialog consults.
@@ -194,6 +196,19 @@ export function useAskCardKeys(
       palette: false,
       run: () => actions()?.send(),
       when: () => actions() !== undefined && card()?.contains(document.activeElement) === true,
+    },
+    {
+      // The popover takes Escape before this registry hears it (`DefinePopover`), so this line
+      // is the help's for that key. `fallback` keeps it out of `conflicts()` in the Inbox's drawer,
+      // whose dialog scope also holds the drawer's Escape back to the row.
+      effect: "moves nothing",
+      fallback: true,
+      id: "close-definition",
+      inEditable: true,
+      keys: "Escape",
+      label: "Close a definition",
+      run: () => actions()?.closeDefinition?.(),
+      when: () => actions()?.closeDefinition !== undefined,
     },
   ]);
 }

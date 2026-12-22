@@ -1,9 +1,9 @@
 # This repository's own leak rules, ported one for one from .github/scripts/check-private-names.sh
-# (its patterns are that file's variables from `encoded_byte` to `allowed_tailnet_host`, its labels
-# `repository_label` to `tailnet_host_label`, and the way they are applied to a line and to a path
-# its `search` and `search_paths`). The four classes are the private repository Legion is deployed
-# from, the company that runs it, a private host of its own network, and a Tailscale MagicDNS
-# host. No [extend] section: gitleaks' own default rule set is deliberately never loaded, so these
+# (its patterns are that file's variables from `encoded_byte` to `lean_option`, its labels
+# `repository_label` to `private_host_label`, and the way they are applied to a line and to a path
+# its `search` and `search_paths`). The three classes are the private repository Legion is deployed
+# from, the company that runs it, and a private host of its own network. No [extend] section:
+# gitleaks' own default rule set is deliberately never loaded, so these
 # rules are the whole of what this file detects.
 #
 # Each class appears twice where the script reads a file's path as well as its text: once as a
@@ -17,7 +17,7 @@
 # brackets.
 #
 # The two case-insensitive flags differ by design, exactly as the script's -i flags do (the
-# `search` and `search_paths` calls of its `names` run): four classes are matched in any case, the
+# `search` and `search_paths` calls of its `names` run): three classes are matched in any case, the
 # proper noun is matched case-sensitively, and so are the two Lean names the host rule allows,
 # whose case is their shape.
 title = "Legion private names"
@@ -90,20 +90,6 @@ regex = '''(?i)[[:alnum:]-]+[.]internal[.][[:alnum:].-]+'''
   condition = "AND"
   paths = ['''^packages/claude-envoy/dist/envoy-channel[.]js$''']
   regexes = ['''(?i)^this[.]internal[.][[:alnum:]_]+$''']
-
-# 5. A Tailscale MagicDNS host: one DNS label immediately before the literal, with no letter or
-#    digit right after it. The reserved tailnet name is allowed, under any machine name in front.
-[[rules]]
-id = "tailnet_host_rule"
-description = "names a Tailscale MagicDNS host"
-regex = '''(?i)[[:alnum:]-]+[.]ts[.]net([^[:alnum:]]|$)'''
-
-  # The match is only the last label and the one trailing character the rule may have captured, so
-  # a machine name in front of the reserved name is allowed by the same pattern.
-  [[rules.allowlists]]
-  description = "the reserved example tailnet name names nothing"
-  regexTarget = "match"
-  regexes = ['''(?i)^example-tailnet[.]ts[.]net[^[:alnum:]]?$''']
 
 # The two classes the script also reads out of a file's path, as path rules. Same patterns, no
 # allowlists: the script's `search_paths` has none either.

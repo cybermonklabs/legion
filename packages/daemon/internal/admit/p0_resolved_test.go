@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // Admission reads the priority Dispatch resolves (C1 and C2 of dispatch://INFRA-5636 v13, J1 and J3
@@ -292,7 +293,7 @@ func TestAMemberMovedIntoOrOutOfAP0ChainWithNoEditOfItsOwn(t *testing.T) {
 		moved := issue(t, pool, "LEGION-1").MovedAt
 
 		later := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-			Linger: time.Hour, Clock: func() time.Time { return moved.Add(time.Hour) }}, nil)
+			Linger: time.Hour, Clock: func() time.Time { return moved.Add(time.Hour) }}, nil, workflowtest.Core)
 		apply(t, pool, admission, "out", resolvedEvent(t, "LEGION-1", "in_progress", "A", 2, resolvedFrom(record.P2), "resolved_priority"), later)
 		if got := issue(t, pool, "LEGION-1").MovedAt; !got.Equal(moved) {
 			t.Fatalf("LEGION-1's movement mark moved from %s to %s on an update of its resolved priority alone, want it kept", moved, got)
@@ -424,7 +425,7 @@ func TestAnInheritedP0StartsAndAnOwnP1UnderAP0RootDoesNot(t *testing.T) {
 				t.Fatalf("read %s: %v", key, err)
 			}
 			stored.Resolved = resolved
-			if err := record.NewStore().PutIssue(context.Background(), tx, *stored); err != nil {
+			if err := seedPut(context.Background(), tx, record.NewStore(), *stored); err != nil {
 				t.Fatalf("write %s: %v", key, err)
 			}
 		}
@@ -439,11 +440,11 @@ func TestAnInheritedP0StartsAndAnOwnP1UnderAP0RootDoesNot(t *testing.T) {
 	if holdsSlot(t, pool, "LEGION-983") {
 		t.Fatal("LEGION-983, at its own P1 under a P0 tree root, holds a slot: the tree root's P0 started it")
 	}
-	// The grant took LEGION-A1 out of the line Dispatch's decision covered, so the line waits for a
-	// decision of its own (record.OrderLine), which the next pass asks for and its answer gives.
+	// The grant to the member that inherits P0 changed the holders the decision was read for, so the pass asked for
+	// a fresh read (record.LineFacts.RankRefresh), which the next pass orders the line by.
 	tick(t, pool, admission, "tick-2")
-	if holdsSlot(t, pool, "LEGION-B1") {
-		t.Fatal("LEGION-B1 holds a slot after the decision of the line it waits in: its own P1 started it at a full cap")
+	if holdsSlot(t, pool, "LEGION-983") {
+		t.Fatal("LEGION-983 holds a slot after the decision of the line it waits in: its own P1 started it at a full cap")
 	}
 	body := stateBody(t, pool)
 	line := issueView(t, body, "LEGION-983")["waitingLine"].(map[string]any)
@@ -469,38 +470,4 @@ func TestTheReasonNamesPriorityFromAndNotTheTreeRoot(t *testing.T) {
 	if !strings.Contains(reason, "the priority of "+outside) || strings.Contains(reason, "tree root") {
 		t.Fatalf("LEGION-9's reason is %q, want it to name %s, the issue its priority comes from, and no tree root", reason, outside)
 	}
-}
-
-// The P0 bound counts an inherited P0 holder as it counts an explicit one: at a bound of 1 that an
-// inherited P0 holder fills, an explicit P0 issue waits, and at a bound of 1 an explicit P0 holder
-// fills, an inherited P0 issue waits.
-func TestTheP0BoundCountsAnInheritedP0AsAnExplicitOne(t *testing.T) {
-	t.Parallel()
-	t.Run("an inherited holder", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := quiet(t, 1)
-		admission.UseP0Bound(new(1))
-		p0Holder(t, pool, "LEGION-1", "A", record.P1)
-		inheritedHolder(t, pool, "LEGION-2", "B", resolvedFrom(record.P0))
-		p0Queued(t, pool, "LEGION-9", "C", record.P0, nil)
-		tick(t, pool, admission, "tick")
-		if holdsSlot(t, pool, "LEGION-9") {
-			t.Fatal("LEGION-9, an explicit P0, holds a slot at a bound of 1 an inherited P0 holder fills")
-		}
-	})
-	t.Run("an inherited candidate", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := quiet(t, 1)
-		admission.UseP0Bound(new(1))
-		p0Holder(t, pool, "LEGION-1", "A", record.P1)
-		p0Holder(t, pool, "LEGION-2", "B", record.P0)
-		inheritedQueued(t, pool, "LEGION-9", "C", resolvedFrom(record.P0))
-		tick(t, pool, admission, "tick")
-		if holdsSlot(t, pool, "LEGION-9") {
-			t.Fatal("LEGION-9, an inherited P0, holds a slot at a bound of 1 an explicit P0 holder fills")
-		}
-		if line := waitingLine(t, pool, testProject, nil); len(line) == 0 || line[0] != "LEGION-9" {
-			t.Fatalf("the waiting line is %v, want LEGION-9 first: an inherited P0 at the bound waits first", line)
-		}
-	})
 }

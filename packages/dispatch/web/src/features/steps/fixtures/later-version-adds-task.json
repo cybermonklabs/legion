@@ -1,0 +1,154 @@
+{
+  "issue": "LEG-6",
+  "tasks": [
+    {
+      "task": "a",
+      "needs": [],
+      "planned": [
+        {
+          "step": 1,
+          "name": "implementer",
+          "state": "running"
+        },
+        {
+          "step": 2,
+          "name": "reviewer",
+          "state": "not started"
+        }
+      ],
+      "steps": [
+        {
+          "id": "c52af288-9b2c-4190-991a-383f78097de4",
+          "issue": "LEG-6",
+          "task": "a",
+          "step": 1,
+          "kind": "step",
+          "role": "implementer",
+          "type": "",
+          "agent": "",
+          "session": "",
+          "model": "",
+          "set_model": "",
+          "answers": null,
+          "generation": 1,
+          "attempt": 1,
+          "started_at": "2026-11-16T10:00:00Z",
+          "ended_at": null,
+          "result": "",
+          "returned_to": null,
+          "report": null,
+          "rating": null,
+          "rating_reason": null,
+          "experiment": null,
+          "variant": null
+        }
+      ]
+    },
+    {
+      "task": "b",
+      "needs": [],
+      "planned": [
+        {
+          "step": 1,
+          "name": "implementer",
+          "state": "running"
+        },
+        {
+          "step": 2,
+          "name": "reviewer",
+          "state": "not started"
+        }
+      ],
+      "steps": [
+        {
+          "id": "7b0ffd5f-53e3-45a8-b811-2d9e91ecd53c",
+          "issue": "LEG-6",
+          "task": "b",
+          "step": 1,
+          "kind": "step",
+          "role": "implementer",
+          "type": "",
+          "agent": "",
+          "session": "",
+          "model": "",
+          "set_model": "",
+          "answers": null,
+          "generation": 1,
+          "attempt": 1,
+          "started_at": "2026-11-16T10:01:00Z",
+          "ended_at": null,
+          "result": "",
+          "returned_to": null,
+          "report": null,
+          "rating": null,
+          "rating_reason": null,
+          "experiment": null,
+          "variant": null
+        }
+      ]
+    },
+    {
+      "task": "c",
+      "needs": ["b"],
+      "planned": [
+        {
+          "step": 1,
+          "name": "implementer:cd",
+          "state": "not started"
+        },
+        {
+          "step": 2,
+          "name": "reviewer:r",
+          "state": "not started"
+        }
+      ],
+      "steps": []
+    },
+    {
+      "task": "d",
+      "needs": ["a", "c"],
+      "planned": [
+        {
+          "step": 1,
+          "name": "implementer:cd",
+          "state": "not started"
+        },
+        {
+          "step": 2,
+          "name": "reviewer:r",
+          "state": "not started"
+        }
+      ],
+      "steps": []
+    },
+    {
+      "task": "e",
+      "needs": ["d"],
+      "planned": [
+        {
+          "step": 1,
+          "name": "tester",
+          "state": "not started"
+        }
+      ],
+      "steps": []
+    },
+    {
+      "task": "f",
+      "needs": [],
+      "planned": [
+        {
+          "step": 1,
+          "name": "implementer",
+          "state": "not started"
+        },
+        {
+          "step": 2,
+          "name": "reviewer",
+          "state": "not started"
+        }
+      ],
+      "steps": []
+    }
+  ]
+}

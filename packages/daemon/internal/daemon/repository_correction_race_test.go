@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // followsSettled waits until every follow asked for of w is applied.
@@ -59,27 +60,29 @@ func onRepository(t *testing.T, w *workflowRuntime, key, repo, before string) re
 	return *got
 }
 
-// handOverRaceRoot is the done root lingering after its sign-off, and handOverRaceChild the member
-// it hands to Legion as a root of its own.
+// handOverRaceRoot is the done root whose linger after its sign-off has ended, and
+// handOverRaceChild the member it hands to Legion as a root of its own.
 const handOverRaceRoot, handOverRaceChild = "LEGION-1151", "LEGION-1152"
 
-// seedHandOverRace records handOverRaceRoot lingering and handOverRaceChild in its tree, both on
-// acme/widgets, the child at Dispatch sequence 4, with the durable fence the linger's hand-over
-// wrote for it.
+// seedHandOverRace records handOverRaceRoot done, its linger ended, and handOverRaceChild in its
+// tree, both on acme/widgets, the child at Dispatch sequence 4, with the durable fence the linger's
+// hand-over wrote for it.
 func seedHandOverRace(t *testing.T, w *workflowRuntime) {
 	t.Helper()
 	ctx := context.Background()
-	until := time.Now().Add(time.Hour)
+	// The hand-over row stands only once the root's linger has ended (workflow's lingerExpired), so
+	// the deadline is now, not after it.
+	until := time.Now()
 	parent := handOverRaceRoot
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := w.records.PutIssue(ctx, tx, record.Issue{Key: handOverRaceRoot, Repo: "acme/widgets", DefaultBranch: "main",
+		if _, err := seedIssueAt(ctx, tx, w.records, record.Issue{Key: handOverRaceRoot, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Tree: handOverRaceRoot, Project: "LEGION", Title: handOverRaceRoot,
-			Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", HandedOver: true, LingerUntil: &until}); err != nil {
+			Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", HandedOver: true, LingerUntil: &until}, phase.Done); err != nil {
 			return err
 		}
-		if err := w.records.PutIssue(ctx, tx, record.Issue{Key: handOverRaceChild, Repo: "acme/widgets", DefaultBranch: "main",
+		if _, err := seedIssueAt(ctx, tx, w.records, record.Issue{Key: handOverRaceChild, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Tree: handOverRaceRoot, Project: "LEGION", Title: handOverRaceChild, Parent: &parent,
-			Phase: phase.Planning, Generation: 1, Status: "in_progress", DispatchStatus: "todo", Rank: "B", LastDispatchSeq: 4}); err != nil {
+			Phase: phase.Planning, Generation: 1, Status: "in_progress", DispatchStatus: "todo", Rank: "B", LastDispatchSeq: 4}, phase.Planning); err != nil {
 			return err
 		}
 		return w.records.PutHandover(ctx, tx, record.Handover{Issue: handOverRaceChild, Tree: handOverRaceRoot, Generation: 1})
@@ -143,7 +146,7 @@ func TestAHandOverPreparedBeforeAFollowMovedTheRecordWritesNothingAndIsFollowed(
 			handlers := w.handlers
 			if tc.lost {
 				engine := workflow.New(w.records, workflow.Config{Project: "LEGION", Repositories: w, NoteUnread: w.noteUnread,
-					HearRepository: w.hearRecorded, Steps: config.DesignGateOff.Steps()}, quietLogger())
+					HearRepository: w.hearRecorded, Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
 				handlers = []intake.Handler{engine, admit.New(w.records, engine, 3, "LEGION", quietLogger())}
 			}
 			asked := w.followRequested.Load()

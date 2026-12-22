@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // assertHeldForChildren holds that key stands held before its retro for the issues beneath it,
@@ -97,8 +98,9 @@ func TestAParentHeldForItsChildrenIsReleasedWheneverNothingBeneathItIsOpen(t *te
 		quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 		admission := newAdmission(t, 1, quiet)
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-			Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, quiet)
-		until := fixedNow.Add(time.Hour)
+			Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, quiet, workflowtest.Core)
+		// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
+		until := fixedNow.Add(-time.Hour)
 		rootKey, parentKey := root, parent
 		version := record.PlanVersion{Issue: parent, Generation: 1, Version: 1, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,
 			GivenBy: "legion-legion-legion-208-architect", GivenAt: fixedNow.Add(-time.Hour)}
@@ -110,16 +112,17 @@ func TestAParentHeldForItsChildrenIsReleasedWheneverNothingBeneathItIsOpen(t *te
 		}
 		inTx(t, pool, func(tx pgx.Tx) {
 			records := record.NewStore()
+			// The parent's plan first, so its seed finds its task where the plan puts it.
 			for _, put := range []error{
-				records.PutIssue(ctx, tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
+				records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
+				seedPut(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
 					Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
-				records.PutIssue(ctx, tx, record.Issue{Key: parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
+				seedPut(ctx, tx, records, record.Issue{Key: parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
 					Title: parent, Parent: &rootKey, Phase: phase.Held, Hold: &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}, Generation: 1,
 					Status: "retro", DispatchStatus: "retro", Rank: "B", LastDispatchSeq: 1}),
-				records.PutIssue(ctx, tx, record.Issue{Key: beneath, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
+				seedPut(ctx, tx, records, record.Issue{Key: beneath, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
 					Title: beneath, Parent: &parentKey, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "C", LastDispatchSeq: 1}),
 				records.PutHandover(ctx, tx, record.Handover{Issue: parent, Tree: root, Generation: 1}),
-				records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
 			} {
 				if put != nil {
 					t.Fatalf("seed: %v", put)
@@ -192,8 +195,9 @@ func TestARetryOfAParentHeldForItsChildrenSaysWhyItsRetroWaits(t *testing.T) {
 		quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 		admission := newAdmission(t, 1, quiet)
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-			Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, quiet)
-		until := fixedNow.Add(time.Hour)
+			Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, quiet, workflowtest.Core)
+		// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
+		until := fixedNow.Add(-time.Hour)
 		rootKey, parentKey := root, parent
 		version := record.PlanVersion{Issue: parent, Generation: 1, Version: 1, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,
 			GivenBy: "legion-legion-legion-208-architect", GivenAt: fixedNow.Add(-time.Hour)}
@@ -207,16 +211,17 @@ func TestARetryOfAParentHeldForItsChildrenSaysWhyItsRetroWaits(t *testing.T) {
 		pauseTestProject(t, pool, fixedNow)
 		inTx(t, pool, func(tx pgx.Tx) {
 			records := record.NewStore()
+			// The parent's plan first, so its seed finds its task where the plan puts it.
 			for _, put := range []error{
-				records.PutIssue(ctx, tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
+				records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
+				seedPut(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
 					Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
-				records.PutIssue(ctx, tx, record.Issue{Key: parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
+				seedPut(ctx, tx, records, record.Issue{Key: parent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
 					Title: parent, Parent: &rootKey, Phase: phase.Held, Hold: &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}, Generation: 1,
 					Status: "retro", DispatchStatus: "retro", Rank: "B", LastDispatchSeq: 1}),
-				records.PutIssue(ctx, tx, record.Issue{Key: beneath, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
+				seedPut(ctx, tx, records, record.Issue{Key: beneath, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject,
 					Title: beneath, Parent: &parentKey, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "C", LastDispatchSeq: 1}),
 				records.PutHandover(ctx, tx, record.Handover{Issue: parent, Tree: root, Generation: 1}),
-				records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps),
 			} {
 				if put != nil {
 					t.Fatalf("seed: %v", put)

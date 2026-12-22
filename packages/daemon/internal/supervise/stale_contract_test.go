@@ -38,6 +38,7 @@ import (
 // constant to the contract that introduced the op, so PodUpdateContract-1 cannot name anything
 // but the released plugin.
 func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testing.T) {
+	t.Parallel()
 	t.Run("idle, so it is relaunched at once", func(t *testing.T) {
 		h := updateHarness(t, PodUpdateContract-1)
 		h.reach(StateReady)
@@ -94,6 +95,7 @@ func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testin
 // a relaunch that re-delivered it would have the resumed agent do it twice. The relaunch itself
 // prompts the stale process nothing — it is being replaced in the same decision.
 func TestAStalePluginBelowTheUpdateContractRetiresTheFinishedTaskBeforeItRelaunches(t *testing.T) {
+	t.Parallel()
 	h := updateHarness(t, PodUpdateContract-2)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
@@ -117,6 +119,7 @@ func TestAStalePluginBelowTheUpdateContractRetiresTheFinishedTaskBeforeItRelaunc
 // nothing relaunches a claim that has no process to replace, and the launch that brings it back
 // installs this daemon's plugin anyway.
 func TestAStalePluginBelowTheUpdateContractDropsTheHeldRelaunchWithItsProcess(t *testing.T) {
+	t.Parallel()
 	h := updateHarness(t, PodUpdateContract-2)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
@@ -142,6 +145,7 @@ func TestAStalePluginBelowTheUpdateContractDropsTheHeldRelaunchWithItsProcess(t 
 // the turn's end is what sends it, no relaunch is coming to send it instead, and a claim left
 // holding a task nobody sends waits for an event nothing posts.
 func TestAStalePluginRelaunchThatDecidesNothingStillSendsTheWaitingTask(t *testing.T) {
+	t.Parallel()
 	h := updateHarness(t, PodUpdateContract-2)
 	h.reach(StateIdle)
 	// A turn of the agent's own — an Envoy notice, a person's steer — with the next task queued
@@ -185,6 +189,7 @@ func TestAStalePluginRelaunchThatDecidesNothingStillSendsTheWaitingTask(t *testi
 // the same way the bump before had. What moves such a worker's plugin is a new image, and the
 // update round over its pod is what brings one.
 func TestAStaleRegistrationNoInstallCanMoveIsAcceptedAtAnyContract(t *testing.T) {
+	t.Parallel()
 	for _, testCase := range []struct {
 		name     string
 		declared int
@@ -233,6 +238,7 @@ func TestAStaleRegistrationNoInstallCanMoveIsAcceptedAtAnyContract(t *testing.T)
 // claim, run by hand. The registration then logs that the claim's launch installs no plugin, a
 // cause no read established, and names no error.
 func TestAStaleRegistrationWhoseInstallReadFailsNamesTheReadAndDecidesNothing(t *testing.T) {
+	t.Parallel()
 	h := updateHarness(t, PodUpdateContract-1)
 	h.reach(StateReady)
 	h.m.deps.PluginContract = PodUpdateContract + 2

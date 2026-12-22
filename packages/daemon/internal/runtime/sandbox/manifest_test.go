@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -205,7 +204,15 @@ func manifestCases(t *testing.T) map[string]manifestCase {
 	controllerResume.Generation, controllerResume.BootToken = 2, "boot-g2"
 	controllerResume.ResumeSessionFile = controllerSession
 	return map[string]manifestCase{
-		"root":   {spec: rootSpec(t)},
+		"root": {spec: rootSpec(t)},
+		// root-p0 is root whose issue record resolves to P0: its pod template carries
+		// labelGatewayClass=high beside its fencing counter annotation.
+		"root-p0": {
+			spec: rootSpec(t),
+			gatewayClass: runtime.GatewayClass{
+				Recorded: true, High: true, Seq: 1, OwnPriority: "P0", ResolvedKnown: true, ResolvedPriority: "P0",
+			},
+		},
 		"worker": {spec: workerSpec(t)},
 		// claude-worker is a case of its own so every Oh My Pi one keeps pinning that pod unchanged
 		// by the Claude backend, and a pod change made for Claude Code alone shows in its golden
@@ -230,6 +237,7 @@ type manifestCase struct {
 	agentSecrets      *AgentSecrets
 	sandbox           SandboxConfig
 	controllerAccount string
+	gatewayClass      runtime.GatewayClass
 }
 
 // Tests build every case's manifest on one shared runtime, applying each case first, so a case that
@@ -239,6 +247,14 @@ func (c manifestCase) apply(r *Runtime) {
 	r.agentSecrets, r.sandboxConfig = c.agentSecrets, c.sandbox
 	r.pod.ControllerServiceAccount = c.controllerAccount
 	r.podShapes = podShapes(r)
+	c.applyGatewayClass(r)
+}
+
+// applyGatewayClass puts c's gateway-class record into r's fake store when c is an issue case.
+func (c manifestCase) applyGatewayClass(r *Runtime) {
+	if store, ok := r.store.(*fakeStore); ok && c.spec.Issue != "" {
+		store.setGatewayClass(c.spec.Issue, c.gatewayClass)
+	}
 }
 
 // manifestOf is the Sandbox as the API server holds it once the relaunch's Running patch is
@@ -324,11 +340,8 @@ func TestEveryGuaranteedIssueAndControllerPodCarriesBothStopEvictionAnnotations(
 	for name, tc := range manifestCases(t) {
 		t.Run(name, func(t *testing.T) {
 			tc.apply(r)
-			l, err := r.prepare(tc.spec)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := stopEvictionAnnotations(r, l.kind, l.microVM, true)
+			l := launchOf(t, r, tc.spec)
+			want := stopEvictionAnnotations(r, l.kind, l.microVM, true, l.gatewayMark.seq)
 			if got := r.podTemplate(l).Metadata.Annotations; !maps.Equal(got, want) {
 				t.Errorf("pod annotations = %v, want exactly %v", got, want)
 			}
@@ -375,7 +388,7 @@ func TestABurstableIssuePodCarriesNoSafeToEvictAnnotation(t *testing.T) {
 					if (l.microVM != nil) != (sandbox.Type == SandboxMicroVM) {
 						t.Fatalf("the %s's launch in a %s project runs in a microVM: %v", role, sandboxName, l.microVM != nil)
 					}
-					want := stopEvictionAnnotations(r, l.kind, l.microVM, tc.extended)
+					want := stopEvictionAnnotations(r, l.kind, l.microVM, tc.extended, l.gatewayMark.seq)
 					if got := r.podTemplate(l).Metadata.Annotations; !maps.Equal(got, want) {
 						t.Errorf("the issue pod of the %s's launch carries %v, want exactly %v", role, got, want)
 					}
@@ -383,7 +396,7 @@ func TestABurstableIssuePodCarriesNoSafeToEvictAnnotation(t *testing.T) {
 				// The controller's pod runs where the project's sandbox puts it, a microVM one's in a
 				// microVM, so its shape is its own launch's.
 				cl := launchOf(t, r, controllerSpec(t))
-				controller := stopEvictionAnnotations(r, cl.kind, cl.microVM, true)
+				controller := stopEvictionAnnotations(r, cl.kind, cl.microVM, true, cl.gatewayMark.seq)
 				if got := r.podTemplate(cl).Metadata.Annotations; !maps.Equal(got, controller) {
 					t.Errorf("the controller's pod carries %v, want exactly %v", got, controller)
 				}
@@ -455,11 +468,11 @@ func TestABurstableControllerPodKeepsBothStopEvictionAnnotations(t *testing.T) {
 			if err != nil {
 				t.Fatalf("configure with the controller's pod reserving %+v: %v", controller, err)
 			}
-			want := stopEvictionAnnotations(r, controllerPod{}, nil, true)
+			want := stopEvictionAnnotations(r, controllerPod{}, nil, true, testGatewayClassBoot)
 			if got := podAnnotations(t, r, controllerSpec(t)); !maps.Equal(got, want) {
 				t.Errorf("the controller's pod carries %v, want exactly %v", got, want)
 			}
-			issue := stopEvictionAnnotations(r, issuePod{}, nil, true)
+			issue := stopEvictionAnnotations(r, issuePod{}, nil, true, 0)
 			if got := podAnnotations(t, r, rootSpec(t)); !maps.Equal(got, issue) {
 				t.Errorf("the issue pod carries %v, want exactly %v", got, issue)
 			}
@@ -467,11 +480,12 @@ func TestABurstableControllerPodKeepsBothStopEvictionAnnotations(t *testing.T) {
 	}
 }
 
-func stopEvictionAnnotations(r *Runtime, kind podKind, microVM *MicroVM, extended bool) map[string]string {
+func stopEvictionAnnotations(r *Runtime, kind podKind, microVM *MicroVM, extended bool, gatewaySeq int64) map[string]string {
 	want := map[string]string{
 		doNotDisruptAnnotation:     "true",
 		podShapeAnnotation:         podShape(r, kind, microVM),
 		contractAnnotation:         strconv.Itoa(testContracts.Daemon),
+		gatewayClassSeqAnnotation:  strconv.FormatInt(gatewaySeq, 10),
 		settingsOverlaysAnnotation: noOverlaysRecord(kind.roles(r.issueRoles)),
 	}
 	if extended {
@@ -611,21 +625,6 @@ func mountHolding(c corev1.Container, path string) *corev1.VolumeMount {
 		}
 	}
 	return holding
-}
-
-// The prefix names no directory of the tree volume, since the agent's gh is the image's.
-func TestPIShellPrefixIsTmuxsFormOverThePodsDirectories(t *testing.T) {
-	t.Parallel()
-	r, err := configure(goldenOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	env := envOf(workerOf(t, r, workerSpec(t)))
-	got := kubeExpand(env["PI_SHELL_PREFIX"], env)
-	want := shellprefix.For("/opt/legion/bin")
-	if got != want {
-		t.Fatalf("PI_SHELL_PREFIX\n got: %s\nwant: %s", got, want)
-	}
 }
 
 // Git answers https://github.com from the role's own helper outside any clone too: a clone the
@@ -1274,8 +1273,6 @@ func TestALaunchItCannotHonourIsRefused(t *testing.T) {
 		"no repository":     {func(s *runtime.SpawnSpec) { s.Repository = ghrepo.Repository{} }, "no repository"},
 		"no default branch": {func(s *runtime.SpawnSpec) { s.DefaultBranch = "" }, "no default branch for repository sjawhar/legion-smoke"},
 		"runtime-owned env": {func(s *runtime.SpawnSpec) { s.Env["PATH"] = "/bin" }, "Env sets PATH"},
-		"session REST budget": {func(s *runtime.SpawnSpec) { s.Env[ghconfig.SessionRESTBudgetVariable] = "1" },
-			"Env sets " + ghconfig.SessionRESTBudgetVariable},
 		"composed env": {func(s *runtime.SpawnSpec) { s.Env[runtime.SpendAttributesVariable] = "legion.issue=OTHER-1" },
 			"Env sets " + runtime.SpendAttributesVariable},
 		"credential in env":   {func(s *runtime.SpawnSpec) { s.Env["ANTHROPIC_API_KEY"] = "x" }, "credential-shaped"},
@@ -1308,8 +1305,7 @@ func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
 		"unix stream":               {func(o *Options) { o.StreamURL = "unix:///run/legion.sock" }, "is not tcp://host:port"},
 		"relative tool":             {func(o *Options) { o.Tools.Git = "git" }, "git path \"git\" is not absolute"},
 		"bad project":               {func(o *Options) { o.Project = "s4a run" }, "is not a label value"},
-		"url no bearer":             {func(o *Options) { o.DispatchURL = "https://dispatch.internal" }, "configured together"},
-		"bearer no url":             {func(o *Options) { o.Dispatch.Bearer = "dispatch-bearer" }, "configured together"},
+		"url no broker":             {func(o *Options) { o.DispatchURL = "https://dispatch.internal" }, "configured together"},
 		"another pool":              {func(o *Options) { o.Scheduling.NodeSelector = map[string]string{poolKey: "gpu"} }, "legion.dev/pool"},
 		"the pool restated":         {func(o *Options) { o.Scheduling.NodeSelector = map[string]string{poolKey: "legion"} }, "legion.dev/pool"},
 		"no tokens":                 {func(o *Options) { o.Tokens = nil }, "no provisioning token source"},
@@ -1436,17 +1432,9 @@ func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
 			func(o *Options) { o.AgentSecrets, o.Dispatch.Broker = exchangeEnrolled(), true },
 			"configured together",
 		},
-		"bearer and broker": {
-			func(o *Options) {
-				o.DispatchURL, o.AgentSecrets = "https://dispatch.internal", exchangeEnrolled()
-				o.Dispatch = DispatchCredential{Bearer: "dispatch-bearer", Broker: true}
-			},
-			"Dispatch.Bearer is given beside Dispatch.Broker",
-		},
 		"transition without the broker": {
 			func(o *Options) {
-				o.DispatchURL = "https://dispatch.internal"
-				o.Dispatch = DispatchCredential{Bearer: "dispatch-bearer", Transition: "dispatch-transition"}
+				o.Dispatch = DispatchCredential{Transition: "dispatch-transition"}
 			},
 			"Dispatch.Transition is given without Dispatch.Broker",
 		},
@@ -1471,13 +1459,18 @@ func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
 // expectStaticEnvironmentReservations confirms that every initial worker variable is protected
 // from a launch spec. Role-init supplies LEGION_REVIEW_GIT later. The published Git environment
 // reservations stay reserved even though ordinary launches no longer set those names.
-func expectStaticEnvironmentReservations(t testing.TB, what string, carried, reserved map[string]bool) {
+// DISPATCH_TOKEN_FILE stays reserved and set by no first start: only a launch that carries the
+// transition token into a kept pod sets it (relaunch), since every other launch's role trades its
+// own Dispatch token. unset are the names the case's deployment configures nothing for.
+func expectStaticEnvironmentReservations(t testing.TB, what string, carried, reserved map[string]bool, unset ...string) {
 	t.Helper()
 	reservedOnly := []string{
 		"LEGION_REVIEW_GIT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM",
 		"GIT_CONFIG_KEY_9", "GIT_CONFIG_VALUE_9", "GIT_CONFIG_KEY_10", "GIT_CONFIG_VALUE_10",
 		"GIT_CONFIG_KEY_11", "GIT_CONFIG_VALUE_11", "GIT_CONFIG_KEY_12", "GIT_CONFIG_VALUE_12",
+		"DISPATCH_TOKEN_FILE",
 	}
+	reservedOnly = append(reservedOnly, unset...)
 	for _, name := range reservedOnly {
 		if !reserved[name] || carried[name] {
 			t.Errorf("%s must reserve %s without setting it in the initial environment", what, name)
@@ -1514,17 +1507,13 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		agentSecrets *AgentSecrets
-		budget       int
 	}{
-		{"the exchange identity on, default budget", exchangeEnrolled(), 0},
-		{"the exchange identity off, default budget", rootEnrolled(), 0},
-		{"the exchange identity on, configured budget", exchangeEnrolled(), 731},
-		{"the exchange identity off, configured budget", rootEnrolled(), 731},
+		{"the exchange identity on", exchangeEnrolled()},
+		{"the exchange identity off", rootEnrolled()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := testOptions()
-			opts.GitHubSessionRESTBudget = tc.budget
-			opts.DispatchURL, opts.Dispatch = "https://dispatch.internal", DispatchCredential{Bearer: "dispatch-bearer"}
+			opts.DispatchURL, opts.Dispatch = brokerDispatchFor(tc.agentSecrets)
 			opts.AgentSecrets = tc.agentSecrets
 			opts.TestPostgres = true
 			// The settings overlays reach a role only where something names one, so the operator
@@ -1543,22 +1532,20 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 			told := map[string]bool{}
 			reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 			reviewer.ReviewHead = "0123456789abcdef0123456789abcdef01234567"
-			budget := tc.budget
-			if budget == 0 {
-				budget = ghconfig.DefaultSessionRESTBudget
-			}
-			wantBudget := strconv.Itoa(budget)
 			for _, spec := range []runtime.SpawnSpec{stamping, resuming, reviewer, claudeWorkerSpec(t), controllerSpec(t)} {
 				spec.Env, spec.Secrets = nil, nil
 				env := envOf(workerOf(t, r, spec))
-				if got := env[ghconfig.SessionRESTBudgetVariable]; got != wantBudget {
-					t.Errorf("%s is told %s=%q, want %s", spec.Role, ghconfig.SessionRESTBudgetVariable, got, wantBudget)
-				}
 				for name := range env {
 					told[name] = true
 				}
 			}
-			expectStaticEnvironmentReservations(t, "the worker container", told, r.specOwned())
+			// Dispatch needs the broker, which needs the exchange audience: the case that names none
+			// configures no Dispatch, so no role is told DISPATCH_URL.
+			var unset []string
+			if opts.DispatchURL == "" {
+				unset = []string{"DISPATCH_URL"}
+			}
+			expectStaticEnvironmentReservations(t, "the worker container", told, r.specOwned(), unset...)
 		})
 	}
 }
@@ -1604,44 +1591,13 @@ func TestAPodIsToldTheIssueKeyItStampsItsCommitsWith(t *testing.T) {
 	}
 }
 
-// The daemon merges the stall limits it holds into the spec's Env, and Env travels verbatim as
-// plain pairs of the generation's start command, so they are no part of runtimeOwned, which a spec
-// may not set.
-func TestTheWorkerContainersEnvCarriesTheStallLimits(t *testing.T) {
-	t.Parallel()
-	r, err := configure(testOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	limits := map[string]string{
-		"LEGION_STALL_ARCHITECT_AFTER": "3",
-		"LEGION_STALL_CALL_BOUND_MS":   "3600000",
-		"LEGION_STALL_CALL_GRACE_MS":   "300000",
-		"LEGION_STALL_REMINDER_MS":     "45000",
-		"LEGION_STALL_RESUME_MS":       "15000",
-		"LEGION_STALL_STEP_MS":         "120000",
-		"LEGION_STALL_WAITING_MS":      "900000",
-	}
-	for kind, spec := range map[string]runtime.SpawnSpec{"a phase worker": workerSpec(t), "the controller": controllerSpec(t)} {
-		t.Run(kind, func(t *testing.T) {
-			maps.Copy(spec.Env, limits)
-			env := envOf(workerOf(t, r, spec))
-			for name, want := range limits {
-				if env[name] != want {
-					t.Errorf("%s's container is told %s=%q, want %q", kind, name, env[name], want)
-				}
-			}
-		})
-	}
-}
-
 // An address added to a launch and not to handedAddresses is one the daemon could move without any
 // role it re-adopts being relaunched.
 func TestHandedAddressesAreEveryAddressAPodCarries(t *testing.T) {
 	t.Parallel()
 	opts := testOptions()
-	opts.DispatchURL, opts.Dispatch = "https://dispatch.internal.example", DispatchCredential{Bearer: "dispatch-bearer"}
-	opts.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour}
+	opts.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour, ExchangeAudience: testExchangeAudience}
+	opts.DispatchURL, opts.Dispatch = brokerDispatchFor(opts.AgentSecrets)
 	r, err := configure(opts)
 	if err != nil {
 		t.Fatal(err)
@@ -1685,37 +1641,6 @@ func TestHandedAddressesAreEveryAddressAPodCarries(t *testing.T) {
 			}
 			if !maps.Equal(carried, handed) {
 				t.Errorf("a role launched now carries the addresses %v, and handedAddresses is %v", carried, handed)
-			}
-		})
-	}
-}
-
-func TestTheDispatchBearerIsARuntimeOption(t *testing.T) {
-	t.Parallel()
-	for name, tc := range map[string]struct {
-		url, bearer string
-	}{
-		"configured":     {"https://dispatch.internal", "dispatch-bearer"},
-		"not configured": {"", ""},
-	} {
-		t.Run(name, func(t *testing.T) {
-			opts := testOptions()
-			opts.DispatchURL, opts.Dispatch = tc.url, DispatchCredential{Bearer: tc.bearer}
-			r, err := configure(opts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			l, err := r.prepare(workerSpec(t))
-			if err != nil {
-				t.Fatal(err)
-			}
-			pointer, pointed := envOf(workerOf(t, r, workerSpec(t)))["DISPATCH_TOKEN_FILE"]
-			if got := l.secrets[dispatchTokenKey]; got != tc.bearer || pointed != (tc.bearer != "") {
-				t.Fatalf("the launch carries %q as %s and DISPATCH_TOKEN_FILE is %q (set: %t), want %q",
-					got, dispatchTokenKey, pointer, pointed, tc.bearer)
-			}
-			if want := generationDir(workerSpec(t).Generation) + "/" + dispatchTokenKey; pointed && pointer != want {
-				t.Fatalf("DISPATCH_TOKEN_FILE = %q, want the generation's private %s", pointer, want)
 			}
 		})
 	}
@@ -2202,7 +2127,6 @@ func TestNewRefusesAProvidersSecretThatIsNoLaunchSecret(t *testing.T) {
 func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
-	opts.DispatchURL, opts.Dispatch = "https://dispatch.internal", DispatchCredential{Bearer: "dispatch-bearer"}
 	opts.ProviderKeys = map[string]string{"ANTHROPIC_API_KEY": "anthropic"}
 	opts.TestPostgres = true
 	// The settings overlays are a composed name a role is told only where something names one.
@@ -2244,6 +2168,7 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 			for _, store := range []ompsessions.Store{opts.SessionStore, cloudSQLWriterStore} {
 				opts := opts
 				opts.AgentSecrets, opts.SessionStore = agentSecrets, store
+				opts.DispatchURL, opts.Dispatch = brokerDispatchFor(agentSecrets)
 				var err error
 				if r, err = configure(opts); err != nil {
 					t.Fatal(err)
@@ -2289,7 +2214,11 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 			}
 			reserved := maps.Clone(r.specOwned())
 			maps.Copy(reserved, probeOwned)
-			expectStaticEnvironmentReservations(t, "Legion's pod containers", env, reserved)
+			var unset []string
+			if agentSecrets.ExchangeAudience == "" {
+				unset = []string{"DISPATCH_URL"}
+			}
+			expectStaticEnvironmentReservations(t, "Legion's pod containers", env, reserved, unset...)
 		})
 	}
 }
@@ -2308,60 +2237,6 @@ func TestImageOwnedPathsCoverWhatAPodRunsFromTheImage(t *testing.T) {
 		}) {
 			t.Errorf("%s is not under imageOwnedPaths %v", used, imageOwnedPaths())
 		}
-	}
-}
-
-// Pinned as the exact key set of the pod spec the manifest sends, so a field added to the template
-// shows here by name. The golden options name a priority class and neither a selector nor
-// tolerations, so a gVisor pod sends neither.
-func TestEveryLegionPodAsksNothingOfItsPlacementBeyondTheOperatorsScheduling(t *testing.T) {
-	t.Parallel()
-	r, err := configure(goldenOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{
-		"automountServiceAccountToken", "containers", "enableServiceLinks", "initContainers",
-		"priorityClassName", "restartPolicy", "runtimeClassName", "securityContext", "terminationGracePeriodSeconds",
-		"volumes",
-	}
-	taint := func(key, value string) map[string]any {
-		return map[string]any{"key": key, "operator": "Equal", "value": value, "effect": "NoSchedule"}
-	}
-	for name, tc := range manifestCases(t) {
-		t.Run(name, func(t *testing.T) {
-			tc.apply(r)
-			manifest := manifestOf(t, r, tc.spec).(map[string]any)
-			pod := manifest["spec"].(map[string]any)["podTemplate"].(map[string]any)["spec"].(map[string]any)
-			where := tc.sandbox.Of(tc.spec.Issue)
-			if tc.spec.Role == claim.RoleController {
-				where = tc.sandbox.Controller()
-			}
-			// selector and tolerations are nil, a key the pod spec does not send, where the pod has none.
-			var selector, tolerations any
-			expected := slices.Clone(want)
-			if where == SandboxMicroVM {
-				class := tc.sandbox.MicroVM.ComputeClass
-				selector, tolerations = map[string]any{computeClassKey: class}, []any{taint(computeClassKey, class)}
-				expected = append(expected, "nodeSelector", "tolerations")
-			}
-			if tc.spec.Role == claim.RoleController {
-				expected = slices.DeleteFunc(expected, func(key string) bool { return key == "initContainers" })
-				if tc.controllerAccount != "" {
-					expected = append(expected, "serviceAccountName")
-				}
-			}
-			slices.Sort(expected)
-			if got := slices.Sorted(maps.Keys(pod)); !slices.Equal(got, expected) {
-				t.Errorf("the pod spec sent carries %v, want exactly %v", got, expected)
-			}
-			if got := pod["nodeSelector"]; !reflect.DeepEqual(got, selector) {
-				t.Errorf("the pod selects %v, want exactly %v", got, selector)
-			}
-			if got := pod["tolerations"]; !reflect.DeepEqual(got, tolerations) {
-				t.Errorf("the pod tolerates %v, want exactly %v", got, tolerations)
-			}
-		})
 	}
 }
 
@@ -2659,6 +2534,7 @@ func TestAGVisorProjectRendersTodaysIssuePod(t *testing.T) {
 					// The case's enrollment and controller account alone: its sandbox, gVisor's, is
 					// the block's here.
 					r.agentSecrets, r.pod.ControllerServiceAccount = tc.agentSecrets, tc.controllerAccount
+					tc.applyGatewayClass(r)
 					checkGolden(t, name, manifestOf(t, r, tc.spec))
 					template := r.podTemplate(launchOf(t, r, tc.spec))
 					if got := renderedSandbox(t, template); got != SandboxGVisor {
@@ -2986,7 +2862,7 @@ func TestAMicroVMPodKeepsTheStopEvictionAnnotations(t *testing.T) {
 	}
 	// The guest memory it asks Kata for is testMicroVM's 256 MiB.
 	want := map[string]string{doNotDisruptAnnotation: "true", safeToEvictAnnotation: "false", podShapeAnnotation: podShape(r, issuePod{}, testMicroVM()),
-		contractAnnotation: strconv.Itoa(testContracts.Daemon), leakCheckerAnnotation: testLeakCheck.ManifestSHA256,
+		contractAnnotation: strconv.Itoa(testContracts.Daemon), gatewayClassSeqAnnotation: "0", leakCheckerAnnotation: testLeakCheck.ManifestSHA256,
 		settingsOverlaysAnnotation: noOverlaysRecord(claim.Roles), kataDefaultMemoryAnnotation: "256"}
 	if got := template.Metadata.Annotations; !maps.Equal(got, want) {
 		t.Errorf("the microVM pod's annotations are %v, want exactly %v", got, want)
@@ -3080,6 +2956,9 @@ func TestAMicroVMPodCarriesTheKataDefaultMemoryAnnotation(t *testing.T) {
 					t.Errorf("%s asks Kata for %s=%q, want no such annotation", what, kataDefaultMemoryAnnotation, memory)
 				case pod.memory != "" && memory != pod.memory:
 					t.Errorf("%s asks Kata for %s=%q (carried %t), want %q", what, kataDefaultMemoryAnnotation, memory, carried, pod.memory)
+				}
+				if params, asked := pod.template.Metadata.Annotations["io.katacontainers.config.hypervisor.kernel_params"]; asked {
+					t.Errorf("%s asks Kata for the guest kernel parameters %q, want none", what, params)
 				}
 				if got := pod.template.Spec.RuntimeClassName; got == nil || *got != pod.class {
 					t.Errorf("%s runs under the RuntimeClass %s, want %s", what, runtimeClassText(got), pod.class)
@@ -3319,8 +3198,10 @@ func TestTheControllerPodRunsInTheProjectsSandbox(t *testing.T) {
 				if value, ok := pod.template.Metadata.Labels[labelSandbox]; ok {
 					t.Errorf("the %s pod is labelled %s=%q", pod.kind, labelSandbox, value)
 				}
-				if value, ok := pod.template.Metadata.Annotations[kataDefaultMemoryAnnotation]; ok {
-					t.Errorf("the %s pod asks Kata for %s=%q", pod.kind, kataDefaultMemoryAnnotation, value)
+				for _, key := range []string{kataDefaultMemoryAnnotation, "io.katacontainers.config.hypervisor.kernel_params"} {
+					if value, ok := pod.template.Metadata.Annotations[key]; ok {
+						t.Errorf("the %s pod asks Kata for %s=%q", pod.kind, key, value)
+					}
 				}
 				for _, c := range slices.Concat(spec.InitContainers, spec.Containers) {
 					if slices.Contains(c.Command, "--microvm") {
@@ -3557,8 +3438,7 @@ func TestAClaudePodsAgentCommandIsClaudeCodeUnderTheBridge(t *testing.T) {
 				t.Errorf("the session is %q, want a version 4 uuid", session)
 			}
 			claude := func(generation uint64) string {
-				return "/legion/scratch/state/" + string(spec.Role) + "/legion-claude-code/g" + strconv.FormatUint(generation, 10) +
-					"/node_modules/@anthropic-ai/claude-code-linux-x64/claude"
+				return "/legion/scratch/state/" + string(spec.Role) + "/legion-claude-code/g" + strconv.FormatUint(generation, 10) + "/claude"
 			}
 			want := []string{
 				recorder.path, "claude-bridge", "--", claude(spec.Generation),

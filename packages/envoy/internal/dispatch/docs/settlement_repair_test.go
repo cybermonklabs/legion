@@ -473,9 +473,9 @@ func TestSettlementThatStampsAndRepairsReleasesItsSlots(t *testing.T) {
 // room's eviction, which compacts the document's old rows under the document's advisory lock the
 // settlement holds, waits for the repair's commit to reach the room's persistence rather than
 // retiring the room's worker under it (roomServer).
+//
+//nolint:paralleltest // closeWaitsForRepair reads every goroutine's stack in the process, where a close of another test's service would count as its own.
 func TestARoomThatFailsWhileASettlementCommitsIntoItRecovers(t *testing.T) {
-	// Not parallel: closeWaitsForRepair reads every goroutine's stack in the process,
-	// where a close of another test's service would count as its own.
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	pause := pauseRepairCommits(service)
@@ -514,9 +514,9 @@ func TestARoomThatFailsWhileASettlementCommitsIntoItRecovers(t *testing.T) {
 // settlement holds that row (lockArtifactOwner), so a close of the issue itself commits only after
 // the settlement has. Shutdown's settlement is refused its broadcast once the room is shutting
 // down and fails the room, whose unstored updates its browsers send again when they reconnect.
+//
+//nolint:paralleltest // closeWaitsForRepair and the consumeSuppressedPersistence probe read every goroutine's stack in the process, where another test's goroutines would count as its own.
 func TestASecondWriterIntoARoomClosingUnderASettlementsRepairReturns(t *testing.T) {
-	// Not parallel: closeWaitsForRepair and the consumeSuppressedPersistence probe read every
-	// goroutine's stack in the process, where another test's goroutines would count as its own.
 	for _, closer := range []struct {
 		name  string
 		close func(service *Service, artifactID string) error

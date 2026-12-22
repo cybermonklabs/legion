@@ -43,13 +43,21 @@ func seedAttributionIssues(t *testing.T, ctx context.Context, pool *store.Pool, 
 	}
 }
 
+// resolvedKey is the issue the one-pull-request read credits facts to, held to its own repository
+// (resolveAttributionCandidates, firstHeldCandidate, attributedTo with the head in the pull
+// request's own repository): the rule a head write applies before its fork test. "" for nobody.
 func resolvedKey(t *testing.T, ctx context.Context, pool *store.Pool, facts attributionFacts) (string, attributionSource) {
 	t.Helper()
 	attributor := NewAttributor()
-	key, source, err := attributor.resolveStoredIssueKey(ctx, pool, facts.Repo, facts.URL, attributor.attributionInputsFrom(facts))
+	candidates, err := attributor.resolveAttributionCandidates(ctx, pool, facts.Repo, facts.URL, attributionInputsFrom(facts))
 	if err != nil {
-		t.Fatalf("resolveStoredIssueKey(%+v): %v", facts, err)
+		t.Fatalf("resolve the candidates of %+v: %v", facts, err)
 	}
+	var picked *attributionCandidate
+	if i := firstHeldCandidate(candidates); i >= 0 {
+		picked = &candidates[i]
+	}
+	key, source := attributedTo(facts.Repo, facts.Repo, picked)
 	if key == nil {
 		return "", source
 	}
@@ -70,6 +78,15 @@ func storedIssueKey(t *testing.T, ctx context.Context, pool *store.Pool, repo st
 		return "none"
 	}
 	return *issue
+}
+
+// ownHead is inputs as a read of this build stores them for a pull request whose head branch is in
+// its own repository, repo: with that repository as the head repository (AttributionInputs.HeadRepo).
+// A stored row with none is one stored before 20261215043907, whose inputs the backfill reads
+// again and the walk leaves alone until then (attributionInputsUnread).
+func ownHead(repo string, inputs AttributionInputs) *AttributionInputs {
+	inputs.HeadRepo = &repo
+	return &inputs
 }
 
 // TestAttributionTakesAnExternalLinkNamingThePullRequest: source 1, an issue whose external
@@ -405,7 +422,7 @@ func TestAttributionTakesALinkOverTheTitle(t *testing.T) {
 // by key. A URL holds one link (issue_external_links_url), so the two links spell it two ways, as
 // GitHub spells the repository (`Acme/Widgets`) and lowercased, as Dispatch stores a GitHub link,
 // and the link source compares both lowercased. So every reader of the ranked list — one pull
-// request's pick (resolveStoredIssueKey), the stored rows' pick (AttributePullRequests) and the
+// request's pick (resolvedKey), the stored rows' pick (AttributePullRequests) and the
 // first naming source's list (ResolvedCandidates) — answers alike for two pull requests
 // whose links were stored in opposite orders, as two databases holding the same links may hold
 // them.
@@ -430,12 +447,12 @@ func TestTwoIssuesLinkingOnePullRequestRankByKeyWhateverOrderTheirLinksWereStore
 		}
 		if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
 			Repo: pull.Repo, Number: pull.Number, Title: "feat: no key here", URL: url,
-			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: &AttributionInputs{},
+			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: ownHead(pull.Repo, AttributionInputs{}),
 		}); err != nil {
 			t.Fatalf("seed #%d: %v", pull.Number, err)
 		}
 	}
-	if _, err := NewAttributor().AttributePullRequests(ctx, pool, AttributionResolveBatch); err != nil {
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
 		t.Fatalf("attribute the stored rows: %v", err)
 	}
 	resolved, err := NewAttributor().ResolvedCandidates(ctx, pool, pulls)
@@ -492,7 +509,7 @@ func TestReconcileBackfillsAttributionInputsOnce(t *testing.T) {
 	if _, err := pool.Exec(ctx, `
 		update delivery_pull_requests
 		set attribution_title_keys = '{}', attribution_cited_issues = '{}', attribution_branch_keys = '{}', attribution_commit_keys = '{}',
-			attribution_body_trailer_keys = '{}', attribution_commit_trailer_keys = '{}'
+			attribution_body_trailer_keys = '{}', attribution_commit_trailer_keys = '{}', attribution_head_repo = 'acme/widgets'
 		where number = 162`); err != nil {
 		t.Fatalf("store #162's inputs: %v", err)
 	}
@@ -509,7 +526,7 @@ func TestReconcileBackfillsAttributionInputsOnce(t *testing.T) {
 			"user": map[string]any{"login": "octocat"}, "labels": []any{map[string]any{"name": "non-task"}},
 			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T01:00:00Z",
 			"merge_commit_sha": "abc", "additions": 1, "deletions": 1, "body": "",
-			"head": map[string]any{"ref": "fix/attr-161-history"},
+			"head": map[string]any{"ref": "fix/attr-161-history", "repo": map[string]any{"full_name": "acme/widgets"}},
 		})
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/160/commits", func(w http.ResponseWriter, r *http.Request) {
@@ -579,7 +596,7 @@ func TestCompletingAPullRequestWhoseCommitsFailLeavesItPartial(t *testing.T) {
 			"user": map[string]any{"login": "octocat"}, "labels": []any{},
 			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T01:00:00Z",
 			"merge_commit_sha": "abc", "additions": 1, "deletions": 1, "body": "",
-			"head": map[string]any{"ref": "feature"},
+			"head": map[string]any{"ref": "feature", "repo": map[string]any{"full_name": "acme/widgets"}},
 		})
 	})
 	fake.handle("GET /repos/acme/widgets/pulls/180/commits", func(w http.ResponseWriter, r *http.Request) {
@@ -631,7 +648,7 @@ func TestAttributingStoredPullRequestsWalksTheTableInBatches(t *testing.T) {
 	for number := 190; number < 195; number++ {
 		if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
 			Repo: "acme/widgets", Number: number, Title: "feat: walked", URL: "https://github.com/acme/widgets/pull/" + strconv.Itoa(number),
-			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: &AttributionInputs{},
+			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: ownHead("acme/widgets", AttributionInputs{}),
 		}); err != nil {
 			t.Fatalf("seed #%d: %v", number, err)
 		}
@@ -643,13 +660,13 @@ func TestAttributingStoredPullRequestsWalksTheTableInBatches(t *testing.T) {
 		}
 		return n
 	}
-	if _, err := NewAttributor().AttributePullRequests(ctx, pool, 2); err != nil {
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 2); err != nil {
 		t.Fatalf("first pass: %v", err)
 	}
 	if n := checked(); n != 2 {
 		t.Fatalf("after one pass of 2: %d rows checked, want 2", n)
 	}
-	if _, err := NewAttributor().AttributePullRequests(ctx, pool, 2); err != nil {
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 2); err != nil {
 		t.Fatalf("second pass: %v", err)
 	}
 	if n := checked(); n != 4 {
@@ -660,7 +677,7 @@ func TestAttributingStoredPullRequestsWalksTheTableInBatches(t *testing.T) {
 	seedAttributionIssues(t, ctx, pool, []string{"ATTR-191"}, map[string][]string{
 		"ATTR-191": {"https://github.com/acme/widgets/pull/194"},
 	})
-	changed, err := NewAttributor().AttributePullRequests(ctx, pool, 2)
+	changed, err := NewAttributor().AttributePullRequests(ctx, pool, nil, 2)
 	if err != nil {
 		t.Fatalf("third pass: %v", err)
 	}
@@ -683,7 +700,7 @@ func TestReconcileCreditsAPullRequestAnIssueLinksLater(t *testing.T) {
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
 	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
 		Repo: "acme/widgets", Number: 170, Title: "feat: unlinked", URL: "https://github.com/acme/widgets/pull/170",
-		Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: &AttributionInputs{},
+		Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: ownHead("acme/widgets", AttributionInputs{}),
 	}); err != nil {
 		t.Fatalf("seed #170: %v", err)
 	}

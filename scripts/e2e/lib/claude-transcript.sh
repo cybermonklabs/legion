@@ -115,7 +115,7 @@ assert_implementer_handoff() {
   assert_handoff_record "$issue" implementer implementing 0
   files=$(smoke_commit_files "$commit") || exit 1
   ! grep -q '^\.legion/' <<<"$files" || fail "the implementer's commit $commit changes files under .legion/, where no handoff goes now: $(tr '\n' ' ' <<<"$files")"
-  open_prs=$(gh -R "$repo" pr list --state open --head "legion/$issue" --json number --jq length) ||
+  open_prs=$(gh pr list -R "$repo" --state open --head "legion/$issue" --json number --jq length) ||
     fail "could not list the open pull requests on $repo branch legion/$issue"
   [ "$open_prs" = 1 ] || fail "$repo has $open_prs open pull requests on legion/$issue at the implementer's completion, want exactly 1"
   legion_handoff_in || fail "the transcript $transcript holds no successful legion handoff_complete call"

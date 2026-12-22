@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Add opt-in embedded NATS servers through `testnats.InProcessURL`, `InProcessJetStream`,
+  `StartNkeyAuthorizedInProcess` and `StartNkeyAuthorizedUsersInProcess`.
+  The separate pool uses the existing reset and connection leak check.
+  `testenvoy`'s listener tests take an in-process server, not a container started through the
+  host's Docker daemon, which the Bazel sandbox now blocks.
+  Postgres templates record their startup time through Envoy's `testservicetiming.Template`, and
+  the test Postgres launcher its own, in Bazel's undeclared outputs when configured.
+time: 2026-12-11T09:52:10Z
+custom:
+  Issue: INFRA-8844

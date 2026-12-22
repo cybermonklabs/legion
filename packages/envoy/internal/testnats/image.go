@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/go-connections/nat"
@@ -138,7 +139,7 @@ func startImage(t testing.TB, image, config string, serverArgs []string, options
 		if host != "" {
 			address = net.JoinHostPort(host, strconv.Itoa(ports[0]))
 		}
-		ctr, err := startImageAt(image, config, serverArgs, host, ports[0], options)
+		ctr, err := startImageAt(image, config, serverArgs, host, ports[0], left(t), options)
 		if testport.AddressInUse(err) {
 			refused = append(refused, fmt.Sprintf("%s: %v", address, errors.Join(err, testcontainers.TerminateContainer(ctr))))
 			continue
@@ -156,8 +157,11 @@ func startImage(t testing.TB, image, config string, serverArgs []string, options
 // startImageAt is one start of startImage's container, its client port published at host:port,
 // or at Docker's default binding when host is "", with options after its own: a volume mount, say
 // (testcontainers.WithMounts), never a host config modifier, of which a request keeps only the last
-// and this one holds the port's binding.
-func startImageAt(image, config string, serverArgs []string, host string, port int, options []testcontainers.ContainerCustomizer) (*tcnats.NATSContainer, error) {
+// and this one holds the port's binding. It waits up to ready for the server's ready line: the
+// time left of the test's wait on a server's own fact (left), in place of testcontainers' own 60 s
+// for the strategy and again for the log line, since how long Docker takes to start a container
+// on a loaded machine is not what any caller measures.
+func startImageAt(image, config string, serverArgs []string, host string, port int, ready time.Duration, options []testcontainers.ContainerCustomizer) (*tcnats.NATSContainer, error) {
 	return tcnats.Run(context.Background(), image, append([]testcontainers.ContainerCustomizer{
 		testcontainers.WithCmd(append([]string{"-c", imageConfigPath}, serverArgs...)...),
 		testcontainers.WithFiles(testcontainers.ContainerFile{
@@ -181,7 +185,7 @@ func startImageAt(image, config string, serverArgs []string, host string, port i
 		// The line nats-server logs once its listeners are up, in place of the NATS module's own
 		// wait, a dial of the client port at localhost, where the port is not published; each
 		// caller's own wait (awaitAuth) is the proof a client reaches the server.
-		testcontainers.WithWaitStrategy(wait.ForLog("Server is ready")),
+		testcontainers.WithWaitStrategyAndDeadline(ready, wait.ForLog("Server is ready").WithStartupTimeout(ready)),
 	}, options...)...)
 }
 

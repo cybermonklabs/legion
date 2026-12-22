@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -27,7 +28,7 @@ func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 	ctx := context.Background()
 	admin := testnats.Connect(t, uri)
 	t.Cleanup(admin.Close)
-	if _, err := consumernames.CreateSessionBucket(ctx, admin, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
+	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), admin, bus.ConnRequester{Conn: admin}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
 	register := func(t *testing.T, sessionID string) (*deliveryRefusal, sessionDeliveryOutcome) {
@@ -37,15 +38,18 @@ func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 			t.Fatalf("connect the listener's client: %v", err)
 		}
 		t.Cleanup(client.Close)
-		delivery, err := connectSessionDelivery([]string{uri}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard))
+		delivery, err := connectSessionDelivery([]string{uri}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard), heldClient(t)...)
 		if err != nil {
 			t.Fatalf("open the session-consumer connection: %v", err)
 		}
 		t.Cleanup(delivery.close)
+		// Its calls wait until the give-up, as freshDelivery's do: this row asserts which refusal a
+		// registration gets, not how soon.
+		delivery.registrationCallBudget = testwait.Remaining(t, budgetsUntilTheDeadlineMargin)
 		if !delivery.consumers.Fresh() {
 			t.Fatal("the session-consumer connection did not take the listener client's fresh mode")
 		}
-		outcome, refusal, unlock := delivery.consumerFor(ctx, listenerwire.SubscribeRequest{
+		outcome, refusal, unlock := delivery.consumerFor(ctx, nil, listenerwire.SubscribeRequest{
 			SessionID: sessionID,
 			Delivery:  &listenerwire.SubscribeDelivery{Consumer: true},
 		}, []string{contracts.LegacyAgentSubject(sessionID)}, false)

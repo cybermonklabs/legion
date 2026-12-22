@@ -35,8 +35,8 @@ func NumberedAgentName(role Role, n int) Agent {
 
 // agentNumber is the role prefix before name's last dash and the number after it, read from
 // FirstAgentNumber, and ok false where name is no numbered agent name (NumberedAgentName): no
-// dash, a tail that is no number, or a number below FirstAgentNumber. AgentOfRole and
-// NumberedAgentRole both parse a numbered name through it.
+// dash, a tail that is no number, or a number below FirstAgentNumber. NumberedAgentRole parses a
+// numbered name through it.
 func agentNumber(name string) (prefix string, n int, ok bool) {
 	cut := strings.LastIndexByte(name, '-')
 	if cut < 0 {
@@ -47,22 +47,6 @@ func agentNumber(name string) (prefix string, n int, ok bool) {
 		return "", 0, false
 	}
 	return name[:cut], n, true
-}
-
-// AgentOfRole says whether agent is a name an agent of role takes: the role's own name
-// (RoleAgentName) or a numbered name of it (`<role>-<n>` from FirstAgentNumber, NumberedAgentName).
-// A keyed agent that works a step of another role holds a name of that other role, so AgentOfRole
-// of the step's role tells a second agent of the step's own role, whose own claim runs the step,
-// from a keyed agent of another role, whose role's own claim runs the step.
-func AgentOfRole(agent Agent, role Role) bool {
-	if agent == RoleAgentName(role) {
-		return true
-	}
-	_, n, ok := agentNumber(string(agent))
-	if !ok {
-		return false
-	}
-	return NumberedAgentName(role, n) == agent
 }
 
 // NumberedAgentRole is the role of roles whose numbered agent name is (NumberedAgentName, from

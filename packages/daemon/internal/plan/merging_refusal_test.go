@@ -19,10 +19,8 @@ func TestAPlanWithSeveralMergesIsRefusedUntilTheLift(t *testing.T) {
 	aMerges.Attributes["merges"] = "true"
 	aMergesFalse.Attributes["merges"] = "false"
 
-	twoTasks := Refusal{Reason: "the plan has 2 tasks (a, b), and this release runs one task for each issue." + yet}
 	twoSinks := Refusal{Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task." + yet}
 	twoMerges := Refusal{Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue." + yet}
-	bNeeds := Refusal{Task: "b", Reason: "task b needs a." + yet}
 	for _, tc := range []struct {
 		name   string
 		blocks []Block
@@ -31,9 +29,9 @@ func TestAPlanWithSeveralMergesIsRefusedUntilTheLift(t *testing.T) {
 		{"one task without merges", []Block{a}, nil},
 		{`one task with merges="true"`, []Block{aMerges}, nil},
 		{`one task with merges="false"`, []Block{aMergesFalse}, nil},
-		{"a needed task merges explicitly", []Block{aMerges, bNeedsA}, []Refusal{twoTasks, twoMerges, bNeeds}},
-		{"two tasks that no task needs", []Block{a, b}, []Refusal{twoTasks, twoSinks, twoMerges}},
-		{"only the task with no needer merges", []Block{a, bNeedsA}, []Refusal{twoTasks, bNeeds}},
+		{"a needed task merges explicitly", []Block{aMerges, bNeedsA}, []Refusal{twoMerges}},
+		{"two tasks that no task needs", []Block{a, b}, []Refusal{twoSinks, twoMerges}},
+		{"only the task with no needer merges", []Block{a, bNeedsA}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := Supported(planOf(t, 1, tc.blocks...), Deployment{Roles: BuiltinRoles()}); !reflect.DeepEqual(got, tc.want) {

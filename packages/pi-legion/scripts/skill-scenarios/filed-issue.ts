@@ -88,6 +88,9 @@ export function filedIssue(
     progress: { children: null, tasks: null },
     project,
     rank: `0|${key}`,
+    // A new issue's delivery-rank revision: no rank input of it has changed, so it has no row of
+    // delivery_rank_issue_revisions and loadIssue reads 0 (store.IssueRankRevisionOf).
+    rank_revision: 0,
     referenced_by_count: 0,
     repo,
     resolved_priority:

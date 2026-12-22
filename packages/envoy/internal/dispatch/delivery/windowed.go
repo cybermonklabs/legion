@@ -18,18 +18,28 @@ const minimumSearchWindow = time.Second
 // the results past it are unreachable.
 const githubResultCap = 1000
 
+// wholeWindowLimit is the largest total walkWindowed visits without halving or refusing.
+func wholeWindowLimit(since, until time.Time, maxResults int) int {
+	if canHalveWindow(since, until) {
+		return min(maxResults, githubResultCap)
+	}
+	return githubResultCap
+}
+
+func canHalveWindow(since, until time.Time) bool {
+	return until.Sub(since) >= 2*minimumSearchWindow
+}
+
 // walkWindowed lists every result over [since, until] in windows, oldest window first, handing
 // each completed window's results to visit -- the one implementation behind
 // searchMergedPullRequests's and ListWorkflowRuns's identical "page fully, halve on overflow"
 // logic, so the two cannot drift from each other.
 //
 // newFetcher is called once per window (the original call, and once per recursive half) and
-// returns a closure that pages that window from scratch: each call to the closure returns the
-// next page's items and the window's total result count (GitHub repeats the same total on every
-// page of one query), until an empty page or len(results) == total ends it. The page-advancing
-// mechanism is entirely the fetcher's own business -- a REST caller's own page-number counter, a
-// GraphQL caller's own cursor -- and never crosses into this shared bisection logic, so a REST
-// page number is never something a GraphQL caller has to carry.
+// returns a closure that reads that window from scratch. The closure can return the whole
+// window in one call or return one page's items and the window's total per call. For a paged
+// fetcher, an empty page or reaching the total ends the window. The fetcher advances its own
+// page or cursor; the bisection logic does not need either.
 //
 // visit is called once per leaf window, in chronological order, with that window's own inclusive
 // upper bound and every result in it: a caller recording per-step progress writes "imported
@@ -67,7 +77,7 @@ func walkWindowed[T any](
 	// total is past maxResults but within githubResultCap is visited whole, so visit can receive
 	// up to githubResultCap results at once, past the maxResults it was asked to bound. Only one
 	// past githubResultCap is an error, since its results past the cap are unreachable.
-	if total > maxResults && until.Sub(since) >= 2*minimumSearchWindow {
+	if total > maxResults && canHalveWindow(since, until) {
 		mid := since.Add(until.Sub(since) / 2)
 		if err := walkWindowed(since, mid, scope, maxResults, newFetcher, visit); err != nil {
 			return err

@@ -22,18 +22,24 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 	t.Parallel()
 	fixture := newSearchResultsFixture(t)
 	ctx := context.Background()
-	// The shared index can win on a tiny limit even with sorting disabled. Remove it only
-	// from this disposable database, so the executed walk must use its own kind's index.
-	if _, err := fixture.database.Pool.Exec(ctx, "drop index embeddings_cosine"); err != nil {
-		t.Fatal(err)
+	// The shared index could win on a tiny limit even with sorting disabled. The template holds
+	// none (store.RetireIndexes dropped it), so the executed walk must use its own kind's index.
+	if retiredGraphStands(t, fixture.database) {
+		t.Fatal("embeddings_cosine stands on the fixture; want it retired, so the walk uses its kind's own index")
 	}
 	walkSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), searchPlanSettings...)
 	walkSettings = append(walkSettings, "set local jit = off", searchGenericPlanSetting)
 	// Exact reference work is not a production latency check, as the oracle's reference settings
-	// say (TestSearchAnswersMainsRowsOrderTotalAndReachable): with index and bitmap scans off, one
-	// exact read takes seconds alone, and ran past the search bound under the whole package's
-	// parallel load. The walks keep the production bound; the test binary's -timeout bounds these.
+	// say (TestSearchAnswersMainsRowsOrderTotalAndReachable): main's control drops the approximate
+	// indexes in its own transaction (searchWithoutApproximateIndexes), so it finds candidates
+	// exactly, and lifts its timeout. The walks keep the production bound; the test binary's
+	// -timeout bounds these. The subtests run one after another on this test's own clone, so the
+	// drop's lock blocks no walk.
 	exactSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), "set local statement_timeout = 0",
+		searchWithoutApproximateIndexes, "set local jit = off")
+	// exactPlanSettings turn every index and bitmap scan off instead: "short exact scope reads
+	// distance once" holds the plan of this build's statement read that way, not only its rows.
+	exactPlanSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), "set local statement_timeout = 0",
 		"set local enable_indexscan = off", "set local enable_bitmapscan = off", "set local jit = off")
 	requireWalk := func(t *testing.T, statement string, arguments []any, indexName string) {
 		t.Helper()
@@ -67,7 +73,7 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 				parameters := searchParameters{text: "unmatchedlexeme", project: shape.project, status: shape.status,
 					limit: searchDefaultLimit, kinds: searchNoKind &^ (1 << index), viewer: everyProjectViewer}
 				vector := fixture.embedder.vectors[kind.word]
-				meaningArguments := searchMeaningQueryArguments(parameters, vector, fixture.embedder.Identity())
+				meaningArguments := searchMeaningQueryArguments(ctx, parameters, vector, fixture.embedder.Identity())
 				// This build's statement takes the bm25 read's answer after its own arguments, and
 				// main's at 497581c7 the broadened run's two values among them.
 				arguments := presentSearchArguments(t, ctx, fixture.database, parameters, meaningArguments)
@@ -105,16 +111,17 @@ select count(*) from ` + source
 				}
 				// The parameters each side's statement binds, by type: the page's eleven, then
 				// main's opener's six with the acting credential, or this build's four with the
-				// credential, viewer, words, conditions and the bm25 read's four arrays.
+				// credential, viewer, snippet-origin flag and cut, words, conditions, BM25 arrays and
+				// the capped count's answer (searchBM25StatementArguments).
 				page := []string{"text", "text", "bigint", "text", "text", "bigint", "bigint", "int", "vector", "double precision", "text"}
 				mainTypes := append(slices.Clone(page), "text", "text", "text[]", "text", "text", "timestamptz", "jsonb")
 				liveTypes := append(slices.Clone(page), "text[]", "text", "text", "timestamptz", "jsonb", "jsonb",
-					"text", "text", "text[]", "text[]", "text[]", "timestamptz[]")
+					"boolean", "timestamptz", "text", "text", "text[]", "text[]", "text[]", "timestamptz[]", "bigint")
 				// Simple protocol substitutes all parameters before planning, including ones only
 				// the removed page tail used. The candidate SQL itself is the production text.
 				// Simple protocol sends []byte as bytea, so the viewer goes as JSON text.
 				liveArguments := append([]any{pgx.QueryExecModeSimpleProtocol}, arguments...)
-				liveArguments[len(meaningArguments)] = string(liveArguments[len(meaningArguments)].([]byte))
+				liveArguments[searchMeaningSeenParam+1] = string(liveArguments[searchMeaningSeenParam+1].([]byte))
 				mainCountArguments := append([]any{pgx.QueryExecModeSimpleProtocol}, mainArguments...)
 				liveCount, mainCount := countQuery(live, candidates, liveTypes), countQuery(main, "meaning_"+kind.kind+"_candidates", mainTypes)
 				indexName := searchMeaningArmIndexes[kind.kind]
@@ -151,7 +158,7 @@ select count(*) from ` + source
 		recordEmbeddingProjectKeyFill(t, fixture.database, true)
 		parameters := searchParameters{text: "unmatchedlexeme", limit: searchDefaultLimit, kinds: searchNoKind &^ 1, viewer: everyProjectViewer}
 		arguments := presentSearchArguments(t, ctx, fixture.database, parameters,
-			searchMeaningQueryArguments(parameters, fixture.embedder.vectors["wombat"], fixture.embedder.Identity()))
+			searchMeaningQueryArguments(ctx, parameters, fixture.embedder.vectors["wombat"], fixture.embedder.Identity()))
 		arguments[6] = 10 // Below this graph's short walk, so the candidate walk is full.
 		statement := parameters.kinds.statements().meaningEvery
 		var raw []byte
@@ -194,14 +201,14 @@ select count(*) from ` + source
 			fixture.embedder.vectors["quokka"], fixture.embedder.Identity())
 		statement := parameters.kinds.statements().meaningScoped
 		var raw []byte
-		runSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+statement, arguments, exactSettings,
+		runSearchStatement(t, ctx, fixture.database, "explain (analyze, verbose, format json) "+statement, arguments, exactPlanSettings,
 			func(row pgx.CollectableRow) error { return row.Scan(&raw) })
 		nodes := explaintest.Nodes(t, explaintest.OnePlan(t, raw))
 		computingReads := countMeaningDistanceReads(t, nodes)
 		if computingReads != 1 {
 			t.Errorf("naturally small exact scope executes %d vector-computing reads, want one", computingReads)
 		}
-		answer := readStatementAnswer(t, ctx, fixture.database, statement, arguments, exactSettings)
+		answer := readStatementAnswer(t, ctx, fixture.database, statement, arguments, exactPlanSettings)
 		if answer.reachable != 100 {
 			t.Errorf("short exact scope reaches %d items, want 100", answer.reachable)
 		}

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A linked pull request marked draft on GitHub no longer holds the review round or the merge it
+  leads to. It still holds the issue's move to verifying and its close while open. The daemon
+  reads the draft flag from GitHub's events and from its read of each link. A startup read of the
+  links, a read of a task's branches and a push record every pull request they report before the
+  round is decided.
+time: 2026-12-12T22:50:05Z
+custom:
+    Issue: INFRA-4116

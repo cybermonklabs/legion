@@ -23,8 +23,9 @@ const (
 	testClaim      claim.Token = "legion-acme-LEGION-1-tester"
 	testToken                  = "boot-token-1"
 	testGeneration uint64      = 3
-	// wait bounds every test's wait for a real socket to do something; nothing here takes
-	// more than milliseconds when it works.
+	// wait bounds every test's wait for a connection to do something. Over a socket it is the
+	// machine's 5 s; in a testing/synctest bubble (harnessOptions.pipe) it is the bubble's, which
+	// pass only while nothing in the bubble can go on.
 	wait = 5 * time.Second
 )
 
@@ -99,6 +100,9 @@ type harness struct {
 	cancel   context.CancelFunc
 	drained  []Event
 	done     bool
+	// pipe is the in-memory listener the listener serves when harnessOptions.pipe asked for one,
+	// and nil when it serves a socket.
+	pipe *pipeListener
 }
 
 type harnessOptions struct {
@@ -108,6 +112,10 @@ type harnessOptions struct {
 	// launcherWait is Options.LauncherWait, for the tests that measure how long a launcher's
 	// hello waits for an acceptor; zero leaves the listener's own default.
 	launcherWait time.Duration
+	// pipe serves the listener over in-memory connections (pipeListener) in place of a socket,
+	// for a test in a testing/synctest bubble: a goroutine blocked on a socket is not durably
+	// blocked, so the bubble's clock would never move.
+	pipe bool
 }
 
 func startListener(t *testing.T, options harnessOptions) *harness {
@@ -122,20 +130,79 @@ func startListener(t *testing.T, options harnessOptions) *harness {
 		options.rpcTimeout = wait
 	}
 	logs := &logRecorder{}
+	var pipe *pipeListener
+	var listen func(network, address string) (net.Listener, error)
+	if options.pipe {
+		pipe = newPipeListener()
+		listen = func(string, string) (net.Listener, error) { return pipe, nil }
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	listener, err := Listen(ctx, options.addr, options.resolver.resolve, Options{
 		RPCTimeout:   options.rpcTimeout,
 		LauncherWait: options.launcherWait,
 		Log:          slog.New(logs),
+		Listen:       listen,
 	})
 	if err != nil {
 		cancel()
 		t.Fatalf("Listen(%q): %v", options.addr, err)
 	}
-	h := &harness{t: t, listener: listener, logs: logs, resolver: options.resolver, cancel: cancel}
+	h := &harness{t: t, listener: listener, logs: logs, resolver: options.resolver, cancel: cancel, pipe: pipe}
 	t.Cleanup(func() { h.stop() })
 	return h
 }
+
+// pipeListener is a net.Listener of in-memory connections: dial hands Accept one end of a new
+// net.Pipe and returns the other. A pipe's reads and writes wait on its channels, which are made
+// where the pipe is made, and on its deadlines' timers, each made where its deadline is set. In a
+// testing/synctest bubble a goroutine of the bubble makes the pipe and sets every deadline, so a
+// reader waiting for bytes, or a writer waiting for its reader, is durably blocked, and the
+// bubble's clock moves only once neither end can go on. A second writer on one end waits on the
+// pipe's mutex, which is not durable; each end here has one writer at a time (the daemon's
+// Writer, and the test goroutine).
+type pipeListener struct {
+	conns  chan net.Conn
+	closed chan struct{}
+	close  sync.Once
+}
+
+func newPipeListener() *pipeListener {
+	return &pipeListener{conns: make(chan net.Conn), closed: make(chan struct{})}
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.conns:
+		return conn, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error {
+	l.close.Do(func() { close(l.closed) })
+	return nil
+}
+
+func (l *pipeListener) Addr() net.Addr { return pipeAddr{} }
+
+// dial is a new connection to the listener: the far end goes to Accept. A pipe holds no
+// descriptor and runs no goroutine, so one a closed listener never took needs no close.
+func (l *pipeListener) dial() (net.Conn, error) {
+	listened, dialed := net.Pipe()
+	select {
+	case l.conns <- listened:
+		return dialed, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+// pipeAddr is a pipeListener's address, which names no socket.
+type pipeAddr struct{}
+
+func (pipeAddr) Network() string { return "pipe" }
+func (pipeAddr) String() string  { return "pipe" }
 
 // next is the listener's next event, failing the test when none arrives.
 func (h *harness) next() Event {
@@ -176,8 +243,9 @@ func (h *harness) stop() []Event {
 	}
 }
 
-// peer is a shim stand-in on the far side of one real connection: it writes raw lines and
-// reads the daemon's frames back, keeping each line as it came off the wire (lines).
+// peer is a shim stand-in on the far side of one connection, a socket or an in-memory pipe: it
+// writes raw lines and reads the daemon's frames back, keeping each line as it came off the wire
+// (lines).
 type peer struct {
 	t      *testing.T
 	conn   net.Conn
@@ -206,6 +274,12 @@ func dial(t *testing.T, addr string) *peer {
 	if err != nil {
 		t.Fatalf("dial %s: %v", addr, err)
 	}
+	return newPeer(t, conn)
+}
+
+// newPeer is a peer on conn, reading the daemon's frames off it until it closes.
+func newPeer(t *testing.T, conn net.Conn) *peer {
+	t.Helper()
 	p := &peer{
 		t:      t,
 		conn:   conn,
@@ -297,13 +371,27 @@ func (h *harness) connect(bootToken string) *peer {
 // connectWith is connect with hello as the peer's hello.
 func (h *harness) connectWith(hello shimwire.Hello2) *peer {
 	h.t.Helper()
-	p := dial(h.t, h.listener.Addr())
+	p := h.dial()
 	p.send(hello)
 	p.expect(shimwire.TypeHelloAck)
 	if event, ok := h.next().(Hello); !ok {
 		h.t.Fatalf("first event = %#v, want Hello", event)
 	}
 	return p
+}
+
+// dial is a peer connected to h's listener: over a socket, or over an in-memory connection when
+// h serves one (harnessOptions.pipe).
+func (h *harness) dial() *peer {
+	h.t.Helper()
+	if h.pipe == nil {
+		return dial(h.t, h.listener.Addr())
+	}
+	conn, err := h.pipe.dial()
+	if err != nil {
+		h.t.Fatalf("dial the in-memory listener: %v", err)
+	}
+	return newPeer(h.t, conn)
 }
 
 // negotiate answers the negotiation the connection sends ahead of its first agent request.
@@ -356,7 +444,7 @@ func awaitReturn(t *testing.T, result <-chan error, failure string) error {
 // shortSocketPath is this package's socket path: a socket named worker-stream.sock in a
 // directory of the test's own, placed by TMPDIR and falling back to /tmp for the socket path's
 // length alone, so that the bind fits the limit testtmp.Socket holds a unix socket path to
-// (docs/testing.md).
+// (docs/testing/unix-sockets-in-go-tests.md).
 func shortSocketPath(t *testing.T) string {
 	t.Helper()
 	return testtmp.Socket(t, "worker-stream.sock")

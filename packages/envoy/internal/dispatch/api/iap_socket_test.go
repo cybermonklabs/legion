@@ -26,11 +26,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // iapSocketAudience is the audience IAP signs for the test's load balancer backend service.
@@ -58,7 +60,7 @@ func newIAPSocketKeys(t *testing.T, database *store.Store, judged clock.Clock) i
 	return iapSocketKeys{keys: keys, signing: signing, clock: judged, identity: identity.IAPIdentity{
 		Verifier: oidc.NewIAPVerifierOn(iapSocketAudience, oidc.NewKeysAt(keys.URL()+"/keys"), judged),
 		Rule:     identity.DomainRule{Domain: "example.com"},
-		People:   store.NewPgPeopleStore(database.Pool, testSigningKey, nil),
+		People:   peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil),
 	}}
 }
 
@@ -250,32 +252,43 @@ func TestALiveSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong(t *testing
 // iapDocumentRig is a Dispatch behind IAP serving document sockets: the API and the document
 // service share one IAP identity, as cmd/dispatch hands them one, which a test may swap
 // (switched), and the sockets re-check their caller every heartbeat. The document service the API
-// mounts records the request context of the first socket it serves (servedDocuments).
+// mounts records the request context of the first socket it serves, and counts them
+// (servedDocuments).
 type iapDocumentRig struct {
 	iap        iapSocketKeys
 	switched   *switchedIdentity
 	server     *httptest.Server
 	sockets    *servedSockets
 	documents  *servedDocuments
+	database   *store.Store
 	artifactID string
 	heartbeat  time.Duration
 }
 
 // servedDocuments records the first document socket's request context as the document service
-// receives it: the context the API's heartbeat ends (whileCallerResolves).
+// receives it: the context the API's heartbeat ends (whileCallerResolves). The API hands the
+// service every socket by ServeHTTP, with the caller its own check decided (seenDocumentSocket),
+// so that entry records it.
 type servedDocuments struct {
 	*docs.Service
 	mu    sync.Mutex
 	first context.Context
+	count int
 }
 
 func (d *servedDocuments) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	d.record(r)
+	d.Service.ServeHTTP(w, r)
+}
+
+// record notes r as a socket the service was handed.
+func (d *servedDocuments) record(r *http.Request) {
 	d.mu.Lock()
+	defer d.mu.Unlock()
 	if d.first == nil {
 		d.first = r.Context()
 	}
-	d.mu.Unlock()
-	d.Service.ServeHTTP(w, r)
+	d.count++
 }
 
 // served is the first document socket's request context.
@@ -287,6 +300,13 @@ func (d *servedDocuments) served(t *testing.T) context.Context {
 		t.Fatal("the document service has served no socket")
 	}
 	return d.first
+}
+
+// handed is how many sockets the service has been handed.
+func (d *servedDocuments) handed() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.count
 }
 
 // newIAPDocumentRig starts the rig with its server's heartbeats on clk and its IAP verifier
@@ -301,7 +321,7 @@ func (d *servedDocuments) served(t *testing.T) context.Context {
 func newIAPDocumentRig(t *testing.T, heartbeat time.Duration, clk, judged clock.Clock) *iapDocumentRig {
 	t.Helper()
 	database := storetest.Open(t)
-	rig := &iapDocumentRig{iap: newIAPSocketKeys(t, database, judged), heartbeat: heartbeat}
+	rig := &iapDocumentRig{iap: newIAPSocketKeys(t, database, judged), heartbeat: heartbeat, database: database}
 	rig.switched = newSwitchedIdentity(rig.iap.identity)
 	broker := events.NewBroker()
 	giveUp := clock.DeadlineAt(testwait.GiveUpAt(t))
@@ -470,6 +490,48 @@ func TestOnlyAnExpiredCredentialRotatesASocket(t *testing.T) {
 				t.Fatalf("the heartbeat's refusal %v cancelled the socket with %v, want %v", tc.err, got, tc.want)
 			}
 		})
+	}
+}
+
+// poolMarkSocketPath is the path TestASocketHeartbeatTakesAPoolMarkOfItsOwn sends its socket's
+// request to; no other test sends one there.
+const poolMarkSocketPath = "/ws/doc/1d1d1d1d-0000-4000-8000-000000000001"
+
+// A socket's heartbeat checks its caller on a pool mark of its own (poolguard.ForConcurrentWorker),
+// never the request's. The document socket's heartbeat runs inside trackTransactions, so the
+// request it copies carries the mark of the goroutine that admits and serves the socket, which may
+// hold a pooled connection while the heartbeat reads: a shared mark would refuse the heartbeat's
+// read (poolguard.ErrNestedAcquire), close a sound socket, and let either goroutine's release clear
+// the other's hold. The row holds a connection on the request's mark (poolguard.HoldsConnection)
+// and moves the server's fake clock to the first heartbeat; the check that heartbeat runs reads
+// whether its own context's mark holds a connection (poolguard.Check), which must answer nil.
+//
+// Control: the check's context built with poolguard.WithTransactionTracking, which keeps the
+// request's mark, answers poolguard.ErrNestedAcquire, and the row fails.
+func TestASocketHeartbeatTakesAPoolMarkOfItsOwn(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	opened := fake.Now()
+	_, _, deps := newTestServer(t, testServerOptions{clock: fake})
+	served := directServer(deps)
+	held, release := poolguard.HoldsConnection(t.Context())
+	defer release()
+	requestContext, cancel := context.WithCancel(held)
+	testcleanup.Add(t, cancel)
+	checked := make(chan error, 1)
+	handler := served.whileCallerResolves(func(check *http.Request) error {
+		select {
+		case checked <- poolguard.Check(check.Context()):
+		default:
+		}
+		return nil
+	}, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	go handler(httptest.NewRecorder(), httptest.NewRequestWithContext(requestContext, http.MethodGet, poolMarkSocketPath, nil))
+	first := opened.Add(deps.StreamHeartbeat)
+	fake.AwaitArmedAt(t, "the socket's first heartbeat", first)
+	fake.Set(first)
+	if err := testwait.Receive(t, "the heartbeat's check to read its own pool mark", checked); err != nil {
+		t.Fatalf("the heartbeat's check found its pool mark holding a connection (%v) while the request's mark held one: it shares the request's mark", err)
 	}
 }
 

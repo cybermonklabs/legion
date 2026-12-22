@@ -1,6 +1,6 @@
 ---
 title: Documents
-description: Specs and other documents, versions, deleting and restoring, margin comments, suggestions, ask blocks, approvals, block links, and search.
+description: Specs and other documents, versions, deleting, edits that could not be sent, margin comments, suggestions, ask blocks, approvals, block links, and search.
 sidebar:
   order: 3
 ---
@@ -91,34 +91,54 @@ issue's Artifacts tab and the project's Documents tab show each document's lates
 kind, and a document's version list shows every version's, so you can find a document close to
 the 1 MiB limit without opening it.
 
-## Deleting and restoring a document
+## Deleting a document
 
-**Delete** is in the header of each document of an issue, open or closed, and of a project, and
-on the document's row in the issue's Artifacts tab and the project's Documents tab. The issue's
-spec and a document that plays a role, such as `plan.md`, cannot be deleted, so they show no
-**Delete**.
+**Delete** is in the header of each document of an issue, and on the document's row in the
+issue's Artifacts tab. The issue's spec, a document that plays a role, such as `plan.md`, and a
+project's document cannot be deleted, so they show no **Delete**. On a closed issue, **Delete**
+says that the issue must be reopened first.
 
-**Delete** asks `Delete <name>?` with the document's name, and says what stays: comments, asks
-and links on the document stay, and **Restore** brings it back. **Cancel** keeps the document.
+**Delete** asks `Delete <name>?` with the document's name, and says that the removal is permanent:
+Dispatch keeps no copy of the document, and nothing brings it back. **Cancel** keeps the document.
 
-Dispatch keeps every version, comment, ask, review and link of a deleted document, and records
-who deleted it and when. The document leaves the Artifacts tab, the Documents tab and search. Its
-page shows no text: it reads **Deleted by** who deleted it **at** the time, with a **Restore**
-button. A link to the document reads **Deleted by** and who deleted it.
+Dispatch removes only a document of an open issue that is still untouched: made by typing a title,
+never written in, and with nothing pointing at it or linking to it. A removed document leaves the
+Artifacts tab and search, the issue's history records that it was removed, and its name is free
+for a new upload. Every other delete is refused with a sentence that says why, shown in the
+dialog: `409 ARTIFACT_NOT_UNTOUCHED` for a document that holds writing or a later version, an edit
+not yet saved, or a comment, ask, review, approval request, check result, read mark or link, and
+for the issue's spec, a document that plays a role and a file or an image; `400
+ARTIFACT_PROJECT_DOCUMENT` for a project's document; `409 ISSUE_CLOSED` for a closed issue's
+document. This Dispatch does not restore documents: a restore is refused with
+`409 RESTORE_NOT_AVAILABLE`.
 
-The delete withdraws each open decision block and approval request of the document. An answered
-decision stays answered. **Restore** brings the document back with all that it kept, and opens
-again what the delete withdrew. On a closed issue, those open again when the issue reopens.
+A document an earlier Dispatch marked deleted stays deleted. Its page reads **Deleted by** who
+deleted it **at** the time, and says that this Dispatch does not restore documents yet. Dispatch
+refuses a read or a write of such a document, and an upload under its name, with
+`410 ARTIFACT_DELETED`; a delete of it answers `204` and changes nothing. Its comments, asks,
+reviews, check results and references still read.
 
-While a document is deleted, Dispatch refuses a read or a write of the document itself, and an
-upload under its name, with `410 ARTIFACT_DELETED`, which names who deleted it and when and says
-that `dispatch artifact-restore` brings it back. Its comments, asks, reviews, check results and
-references still read. Nothing typed into the document after its delete is kept, also after its
-restore: a page that had the document open before the delete drops its copy and reads the
-document again once it is restored.
+Only a person removes a document: an agent's `dispatch artifact-delete` is refused
+`403 OAUTH_SCOPE_REQUIRED`.
 
-An agent deletes a document with `dispatch artifact-delete` and restores it with
-`dispatch artifact-restore`.
+## Edits that could not be sent
+
+Your browser keeps each edit you type in a document until Dispatch has stored it, so a reload or
+a lost connection loses nothing. Some kept edits can no longer be sent: the document was removed
+or deleted, or the edit was typed against a version of the document that was rebuilt since. Your
+browser keeps those too, until you discard them.
+
+While your browser keeps such edits, the Inbox shows **Unsent edits that could not be sent**. It
+lists each document they belong to; a document that was removed reads **A removed document** when
+the edits do not name it. Each entry shows when the edits were saved and **Discard**. An entry
+whose edits typed text shows that text as **Position unknown**, with **Copy text**; an entry that
+holds only deletions or formatting changes says so, and has no text to copy. **Discard** removes
+that entry alone, and is the only way an entry goes. Signing in or out removes none. A document
+whose page you have open shows the same line beside its connection.
+
+Edits saved while you were signed in show only to you, also when Dispatch does not let you read
+their document. Edits saved by an older version of Dispatch name no person, so they show to whoever
+signs in on that browser, once that person can read the document, or the document is gone.
 
 ## Comments in the margin
 
@@ -158,6 +178,8 @@ A thread is a card with its replies in order. In a thread you can:
 Resolved threads fold into **Resolved (N)**. A resolved thread has **Reopen**. The same comments
 also appear on the issue's Conversation tab, one card per thread, where a resolved one is listed
 under **Closed**.
+
+A picture you paste or drop into the composer of a comment or a reply shows inline, and any other file is attached.
 
 ### Suggestions
 

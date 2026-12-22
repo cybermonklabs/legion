@@ -157,8 +157,8 @@ func TestABootAnswersHealthzBeforeItRelaunchesAnUnfinishedLaunchAndTheRelaunchRe
 		t.Fatalf("the daemon answered /healthz only after %d relaunch attempts timed out waiting for it", failed)
 	}
 	// The relaunch is reported once the daemon answers /healthz and its launch returns, which takes
-	// what the machine's load makes it take, so the wait has no span of its own: it ends at the
-	// report, or at its share of the test binary's deadline (testwait.Remaining).
+	// what the machine's load makes it take, so the wait's one bound is testwait.Remaining: it ends
+	// at the report, or at that bound.
 	var spec runtime.SpawnSpec
 	select {
 	case spec = <-rt.started:
@@ -223,10 +223,9 @@ func TestABootWaitsForNoneOfItsUnfinishedLaunches(t *testing.T) {
 
 	waiting := map[claim.Token]runtime.SpawnSpec{}
 	// Every relaunch waits in the runtime until the test lets them through, which it does only after
-	// this wait, so the wait has no span of its own: it ends once every relaunch has entered, or at
-	// its share of the test binary's deadline (testwait.Remaining). Relaunches run one after
-	// another still fail by name: the second enters only once the first's launch has ended and left
-	// the runtime (rt.left), or never.
+	// this wait, so the wait's one bound is testwait.Remaining: it ends once every relaunch has
+	// entered, or at that bound. Relaunches run one after another still fail by name: the second
+	// enters only once the first's launch has ended and left the runtime (rt.left), or never.
 	deadline := time.After(testwait.Remaining(t))
 	for len(waiting) < len(tokens) {
 		select {
@@ -303,13 +302,19 @@ func dialHelloUntilAcked(t *testing.T, address string, hello shimwire.Hello2) *s
 
 // ackedHello is dialHelloUntilAcked's dialing, answering the last refusal rather than failing the
 // test, for a caller that can say more of why the daemon refused the boot token than the refusal
-// does: the worker stream closes a refused hello with no frame, which reads here as an EOF.
+// does: the worker stream closes a refused hello with no frame, which reads here as an EOF. It
+// dials the unix socket a tmux daemon binds, or the TCP address a Kubernetes daemon binds
+// (`tcp://<host>:<port>`, prepareSandbox), which a pod's launcher dials.
 func ackedHello(t *testing.T, address string, hello shimwire.Hello2) (*shim, error) {
 	t.Helper()
+	network, target := "unix", strings.TrimPrefix(address, "unix://")
+	if bound, ok := strings.CutPrefix(address, "tcp://"); ok {
+		network, target = "tcp", bound
+	}
 	var last error
 	var acked *shim
 	if !testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool {
-		conn, err := net.Dial("unix", strings.TrimPrefix(address, "unix://"))
+		conn, err := net.Dial(network, target)
 		if err != nil {
 			last = err
 			return false
@@ -352,6 +357,7 @@ func ackedHello(t *testing.T, address string, hello shimwire.Hello2) (*shim, err
 func TestAPreRestartProcessAdmittedBeforeItsRelaunchNeitherMovesItsClaimNorLocksOutTheNext(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
+	cfg.ProbeInterval = refusedWriteWindow
 	token, oldBootToken := putUnfinished(t, cfg, "LEGION-3", claim.RolePlanner)
 	letRelease := refuseRelease(t, cfg, token)
 	rt := &stopsEarlierRuntime{Runtime: fake.NewRuntime(), earlier: map[claim.Token]net.Conn{}}

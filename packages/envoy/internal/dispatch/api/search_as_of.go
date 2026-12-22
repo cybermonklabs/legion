@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // A search at a past time, the cut, runs statements of its own.
@@ -43,21 +44,22 @@ import (
 //     whose query has a word to rank by reads the issue and the present row only of the posts that
 //     can take one of their kind's places, ranked by the keyword table's columns first
 //     (searchAsOfBoundedPosts).
-//   - The document arm reads each document's newest version at the cut (searchAsOfDocumentLegs).
+//   - The document keyword arm reads each document's newest version at the cut, and leaves out a
+//     document its delete marked at the cut (searchAsOfDocumentLegs).
 //   - The issue arms read the issues shadow, and every row filter reads the state at the cut.
-//   - A meaning arm walks its windows nearest first and keeps a window only when its item did not
-//     change after the cut, and only a window embedded at or before the cut (searchAsOfMeaningBody).
-//     A search of one project walks that project's windows alone once the embeddings project_key
-//     fill is done (searchAsOfMeaningScopedQuery), and its ask and message arms test that
-//     project's posts alone (searchAsOfAsksOfProject, searchAsOfMessagesOfProject). Posts use
+//   - The issue, ask and message meaning arms walk their windows nearest first and keep a window
+//     only when its item did not change after the cut, and only a window embedded at or before
+//     the cut (searchAsOfMeaningBody). Documents and comments have no meaning arm at a cut: their
+//     keyword arms alone find them (searchMeaningUnindexedKinds), and no window of theirs ranks a
+//     hit. A search of one project walks that project's windows alone once the embeddings
+//     project_key fill is done (searchAsOfMeaningScopedQuery), and its ask and message arms test
+//     that project's posts alone (searchAsOfAsksOfProject, searchAsOfMessagesOfProject). Posts use
 //     their immutable present columns; mutable filter columns and the fields a hit shows come from
 //     the shadows when needed. Issues use their present rows where unchanged at the cut
-//     (searchAsOfIssueThen), and documents use the artifacts and artifact_deletions shadows. Each
-//     window carries what the arm projects of it. Every arm but the issue arm reads the issue of
-//     the windows it keeps as it stood at the cut after its walk, once for each distinct issue
-//     (searchAsOfKeptIssues), and the comment and document arms read the projects at the cut once
-//     for the statement (searchAsOfProjects). The ask and message arms test each post once for
-//     all its windows (searchAsOfPostWindows).
+//     (searchAsOfIssueThen). Each window carries what the arm projects of it. The ask and message
+//     arms read the issue of the windows they keep as it stood at the cut after their walk, once
+//     for each distinct issue (searchAsOfKeptIssues), and test each post once for all its windows
+//     (searchAsOfPostWindows).
 //   - Each hit's snippet comes from the text of its item at the cut (searchAsOfTexts).
 
 // searchAsOfVersions is the members of a past-time statement's WITH list after q, for a search
@@ -436,23 +438,6 @@ func searchAsOfEditedAt(table, id string) string {
 	return "(select x.edited_at from " + table + " x where x.id = " + id + ")"
 }
 
-// searchAsOfMeaningCommentEditedAt is the edited_at at the cut that the meaning comment arm gives
-// searchAsOfWrittenSince, of the comment whose present row the alias c names, beside the lateral
-// s of its events (asof.CommentCreatedAndUnchanged): the present row's where s.unchanged holds,
-// and the comments shadow's (searchAsOfEditedAt) where it does not, which the case reads only in
-// its else.
-//
-// The present row's edited_at is the comments shadow's at the cut where s.unchanged holds: no
-// state event of the comment began after the cut, and one that creates it began at or before it.
-// The shadow reads edited_at from the comment's newest state payload at the cut, which with no
-// state event after the cut is the comment's newest of all, and that payload's edited_at is the
-// row's: each write of a comment's edited_at is an edit, which appends comment.edited carrying the
-// comment as the edit leaves it; every payload shape of a comment's state events carries
-// edited_at but one of comment.created, whose comment has none; and the two writes that change a
-// comment's anchor with no event (asof.CommentAnchorsOrphanedNotGivenStatement,
-// asof.CommentAnchorBlocksNotGivenStatement) leave its edited_at.
-var searchAsOfMeaningCommentEditedAt = `(case when s.unchanged then c.edited_at else ` + searchAsOfEditedAt("comments", "c.id") + ` end)`
-
 // searchAsOfWrittenSince is the updated_since filter at the cut of the post whose edited_at at the
 // cut the expression edited gives, and whose created_at the expression created gives: the column
 // of its present row, which no write changes after the insert, or the created_at a post window's
@@ -530,9 +515,9 @@ const searchAsOfAskDocumentSession = `(
 // split the documents on it:
 //
 //   - At or before the cut: the row's own version, matched through document_search's GIN index.
-//   - After the cut: the newest version at the cut, read through
-//     artifact_versions_artifact_id_number_key, its own search column tested, which no index
-//     holds.
+//   - After the cut: the newest version at the cut that holds document text (versions.IsDocument),
+//     read through artifact_versions_artifact_id_number_key, its own search vector tested
+//     (versions.SearchOf), which no index holds.
 //
 // Each arm compares the row's created_at with the cut in place of reading the document's newest
 // version at the cut to compare numbers: the second arm read it for every document, 43,910 probes
@@ -561,8 +546,8 @@ func searchAsOfDocumentLegs(cut string) string {
 ` + columns + `
     from document_search d
     join artifacts a on a.id = d.artifact_id
-    cross join lateral (select n.number, n.created_at, n.search from artifact_versions n
-                         where n.artifact_id = a.id and n.markdown is not null
+    cross join lateral (select n.number, n.created_at, ` + versions.SearchOf("n") + ` as search from artifact_versions n
+                         where n.artifact_id = a.id and ` + versions.IsDocument("n") + `
                          order by n.number desc limit 1) v
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
@@ -572,20 +557,20 @@ func searchAsOfDocumentLegs(cut string) string {
 }
 
 // searchAsOfTexts is the page's texts at a cut (searchPageAndTailReading): a document hit's
-// newest version at the cut (the artifact_versions shadow); an ask hit's text as the present
-// reads it (askSearchTextOf), over the ask as the asks shadow gives it at the cut, whose answer is
-// the one its newest state event at the cut carries, so an ask resolved at the cut shows no answer,
-// as the present shows none for an ask resolved now; and every other hit's version in the keyword
-// table at the cut, the text its arm matched. The keyword table's version of an ask holds the
-// answer of the event that wrote it, and a resolution writes no version, so that version shows the
-// answer of an ask resolved after it was answered. It is a var, not a const, because
-// askSearchTextOf builds it, as it builds searchPresentTexts.
+// newest version at the cut (the artifact_versions shadow, its text read through versions.TextOf);
+// an ask hit's text as the present reads it (askSearchTextOf), over the ask as the asks shadow
+// gives it at the cut, whose answer is the one its newest state event at the cut carries, so an
+// ask resolved at the cut shows no answer, as the present shows none for an ask resolved now; and
+// every other hit's version in the keyword table at the cut, the text its arm matched. The
+// keyword table's version of an ask holds the answer of the event that wrote it, and a resolution
+// writes no version, so that version shows the answer of an ask resolved after it was answered. It
+// is a var, not a const, because askSearchTextOf builds it, as it builds searchPresentTexts.
 var searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a document's newest version at the cut, an
   -- ask's text from the asks shadow, as the present reads it, and every other kind's version in
   -- the keyword table, which its arm matched.
   left join lateral (
     select case r.kind
-      when 'document' then (select v.markdown from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1)
+      when 'document' then (select ` + versions.TextOf("v") + ` from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1)
       when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
       else (select tv.body from text_versions tv where tv.kind = r.kind and tv.id = r.id)
     end as text
@@ -650,11 +635,19 @@ page as (
 // posts (searchAsOfVersions): a statement built with ranksFirst true applies none of the three
 // filters to its posts, so it serves only a search that narrows by none of them.
 func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
-	return searchQOpener(9, false) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, kinds) +
+	return searchAsOfKeywordQuery(versions, ranksFirst, kinds, false)
+}
+
+// searchAsOfKeywordQuery is searchAsOfQuery with q inlined where inline holds, which a full
+// document or comment search at a cut asks for (searchParameters.wordsAloneAtACut): materialized,
+// q hides the query's words from the planner, which then expects a few document matches and probes
+// artifacts once for each match. Other keyword searches keep their plans.
+func searchAsOfKeywordQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds, inline bool) string {
+	return searchQOpener(9, inline) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, kinds) +
 		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
 }
 
-// searchAsOfMeaningQuery is searchQueryMeaningBody's meaning statement at the cut of versions: the same seventeen
+// searchAsOfMeaningQuery is searchQueryMeaningBody's meaning statement at the cut of versions: the same nineteen
 // parameters, over searchAsOfMeaningBody. Each meaning arm joins its owner and narrows by the
 // project and the three filters inside its candidate limit, as the joined shape does
 // (meaningOneProjectJoined), which answers for every row whether or not the fill of
@@ -688,54 +681,44 @@ func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool,
 		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
 }
 
-// searchAsOfMeaningBody is searchQueryMeaningBody at the cut, a timestamptz literal: each meaning
-// arm keeps a window only when the window was embedded at or before the cut with the query's
-// model identity ($11), since a window embedded later was pending at the cut (D1), and only when
-// its item did not change after the cut. The item's version at the cut (text_versions) is
-// compared with its present row, as text and version and never as vectors: an edit of case or
-// punctuation alone keeps the vector, and the fill lags, so the time a version ended is no
-// evidence.
+// searchAsOfMeaningBody is searchQueryMeaningBody at the cut, a timestamptz literal, over the issue,
+// ask and message meaning arms alone: documents and comments have no meaning arm at a cut, and
+// their keyword arms alone find them (searchMeaningUnindexedKinds). Each meaning arm keeps a window
+// only when the window was embedded at or before the cut with the query's model identity ($11),
+// since a window embedded later was pending at the cut (D1), and only when its item did not change
+// after the cut. The item's version at the cut (text_versions) is compared with its present row, as
+// text and version and never as vectors: an edit of case or punctuation alone keeps the vector, and
+// the fill lags, so the time a version ended is no evidence.
 //
 //   - An issue: its title, and its primary document and that document's version, equal the
 //     present title, the present primary document and its newest version.
-//   - A document: its newest version at the cut is its present newest version.
-//   - A comment, a message or an ask: its text equals the present text (an ask's question, a
-//     space and ask_search_suffix of its options and answer), and a post has no present
-//     deleted_at.
+//   - A message or an ask: its text equals the present text (an ask's question, a space and
+//     ask_search_suffix of its options and answer), and a message has no present deleted_at.
 //
 // Each arm's limit counts only windows whose items pass every test. The test carries the columns
-// needed by the arm, so projection does not read each item again. Every arm but the issue arm
-// reads its kept windows' issues after the walk, once per distinct issue (searchAsOfKeptIssues).
-// searchAsOfPostWindows says what the ask and message arms test of each window. scope selects the
-// projects each walk reads (searchAsOfWindows), and the posts the ask and message arms test
-// (searchAsOfPostWindows).
+// needed by the arm, so projection does not read each item again. The ask and message arms read
+// their kept windows' issues after the walk, once per distinct issue (searchAsOfKeptIssues), and
+// searchAsOfPostWindows says what they test of each window. scope selects the projects each walk
+// reads (searchAsOfWindows), and the posts the ask and message arms test (searchAsOfPostWindows).
 //
 // Post tests compare their text version at the cut with their present text. Immutable post
 // columns come from present rows, and edited_at is read only inside the updated_since filter
-// (searchAsOfWrittenSince): from a shadow, or, in the comment arm, from the comment's present row
-// where no state event of the comment is after the cut (searchAsOfMeaningCommentEditedAt).
-// The page reads anchors, ask documents and ask blocks from the shadows (searchAsOfShown);
-// the ask's project filter reads its shadow only when its issue does not decide the project.
-// A document uses the artifacts shadow, including its name at the cut, its deleted mark at the cut
-// from the artifact_deletions shadow, one probe of that table's key for a document never deleted,
-// and its present newest version only if that version was made at or before the cut. A post's
-// delete marks are always present values, as in store.TextVersions.SQL.
+// (searchAsOfWrittenSince), from a shadow. The page reads ask documents and ask blocks from the
+// shadows (searchAsOfShown); the ask's project filter reads its shadow only when its issue does not
+// decide the project. A post's delete marks are always present values, as in store.TextVersions.SQL.
 //
 // The keyword legs are the ones at the cut (searchAsOfKeywordLegs, whose reading of the posts
-// ranksFirst chooses), the snippets come from the texts at the cut (searchAsOfTexts) and the page
-// reads what a hit shows (searchAsOfShown). seen is the parameter the acting credential is bound
-// at: each walk's test binds its own kind's visibility predicate, as searchQueryMeaningBody's
-// candidate CTEs do before their limits, so a node the acting person may not see takes no place
-// in the cut. Each arm tests the window's item against sets of the hidden nodes of its kind, each
-// read once for the search (searchAsOfHiddenNode), and not by refs.VisibleKind's probe of
-// graph_nodes by its primary key for each window it tests (searchAsOfVisibleItem says why):
+// ranksFirst chooses), over every kind the search ranks, documents and comments among them; the
+// snippets come from the texts at the cut (searchAsOfTexts) and the page reads what a hit shows
+// (searchAsOfShown). seen is the parameter the acting credential is bound at: each walk's test
+// binds its own kind's visibility predicate, as searchQueryMeaningBody's candidate CTEs do before
+// their limits, so a node the acting person may not see takes no place in the cut. Each arm tests
+// the window's item against the set of the hidden nodes of its kind, read once for the search
+// (searchAsOfHiddenNode), and not by refs.VisibleKind's probe of graph_nodes by its primary key for
+// each window it tests (searchAsOfVisibleItem says why):
 //
-//   - The issue and comment arms test the set of their kind before they read the window's item
+//   - The issue arm tests the set of its kind before it reads the window's item
 //     (searchAsOfWindows' visible, searchAsOfVisibleItem).
-//   - The document arm tests the window's document by its id, which the window's id holds,
-//     against the ids of the hidden documents, in its walk's middle level, before its test
-//     (searchAsOfWindows' visible, searchAsOfVisibleDocument); and in its test by the ref_key of
-//     the document's row at the cut (searchAsOfVisibleItem), which decides each window it tests.
 //   - The ask and message arms test the set of their kind in their walk, before its sort
 //     (searchAsOfWindows' windowFilter), and in their item map (searchAsOfPostWindows).
 //
@@ -771,101 +754,6 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                  and v.spec_version is not distinct from (select max(n.number) from public.artifact_versions n where n.artifact_id = present_spec.id)`, "limit $7") + `
 ),
 ` + searchMeaningIssueProjection
-	// The arm applies every filter that needs no version in document_row, a MATERIALIZED member
-	// inside the check: the document kind, visibility, project, author and status at the cut.
-	// It evaluates those filters on their own for each window the arm checks. The newest-version
-	// lateral depends on the document document_row keeps, so every plan reads that version only
-	// for a window those filters pass. Its creation time then decides whether the version stood
-	// at the cut and passes updated_since; neither test can run before the version read.
-	document := searchAsOfKeptIssues("document", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers,
-         w.kept->>'owner_project' as owner_project, w.kept->>'owner_slug' as owner_slug, w.kept->>'owner_name' as owner_name`,
-		searchAsOfWindows("document_block", cut, windowOwnerUUID, scope, "", searchAsOfVisibleDocument(windowOwnerUUID, seen),
-			`jsonb_build_object('issue_key', a.issue_key, 'owner_project', a.owner_project, 'owner_slug', a.slug, 'owner_name', a.name,
-                   'created_at', v.created_at)`, `
-                from (
-                  with document_row as materialized (
-                    select a.id, a.issue_key, a.slug, a.name, p.key as owner_project
-                      from artifacts a
-                      left join artifact_deletions ad on ad.artifact_id = a.id
-                      join meaning_projects p on p.key = a.project_key, q
-                     where a.id = `+windowOwnerUUID+` and a.kind = 'doc' and ad.deleted_at is null
-                       and `+searchAsOfVisibleItem("artifact", "a.ref_key", seen)+
-				project("p.key")+" and "+searchReadable("p.key")+searchStatusFilter(searchAsOfIssueStatusOf("a.issue_key", cut))+searchAuthorFilter("a.created_by")+`
-                  )
-                  select * from document_row
-                ) a
-                join lateral (select v.number, v.created_at from public.artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1) v on true, q
-               where v.created_at <= `+cut+searchWrittenFilter("v.created_at", searchSince), searchWindowLimit)) + `,
-` + searchMeaningDocumentProjection
-	// The arm applies its row filters before it reads the comment's version at the cut. A version
-	// read is a probe of search_text_versions made for each window it is read for, so a window a
-	// row filter drops reads none. Two MATERIALIZED members of a WITH list inside the check hold
-	// that order in every plan: PostgreSQL evaluates such a member on its own, apart from the query
-	// that reads it (its manual's "Common Table Expression Materialization"), here once for each
-	// window the arm checks, over that window's comment alone.
-	//
-	//   - comment_row reads the comment's present row by the window's item, its state events in one
-	//     probe that answers both of the arm's tests of them (asof.CommentCreatedAndUnchanged, the
-	//     lateral s), and applies the filters that read neither the issue nor the version: a
-	//     creating event at or before the cut (s.created), since a seeded or retained comment can
-	//     get an edit version without one; the author filter; and the updated_since filter, which
-	//     takes the present row's edited_at where no state event of the comment is after the cut
-	//     (s.unchanged) and reads it from the comments shadow where one is
-	//     (searchAsOfMeaningCommentEditedAt).
-	//   - comment_owner reads, for a comment comment_row keeps, its issue's present row, its document
-	//     and that document's project, and applies the project test and the status filter at the cut.
-	//
-	// They are two members and not one select: PostgreSQL tests a filter at the join that brings in
-	// the last relation the filter reads, and a plan may join q, the search's parameters, which the
-	// author and updated_since filters read, after the issue, and so read the issue of each window
-	// before those filters. The version is a lateral over the row comment_owner answers, so no plan
-	// reads it first, and its body is compared with the present body.
-	//
-	// The issue's present row is read once, for both its project, which no write changes
-	// (searchAsOfIssueProject), and its status at the cut (searchAsOfIssueStatus), and only where the
-	// project test, the caller's project access or the status filter needs it: the lateral
-	// present_issue is gated on the search naming a project ($2) or a status, or on a caller that may
-	// not read some project (searchSeesEveryProject). The gate names no column of the arm's rows, so
-	// PostgreSQL plans it as a one-time filter above the scan of issues_pkey; OFFSET 0 keeps the
-	// subquery from being flattened into the join, where the gate would be a join condition and no
-	// one-time filter. The answers stay the same: where the gate is false, present_issue is null, and
-	// $2 = '' passes the project test, a caller who sees every project the access test, and
-	// status_filter = '' the status filter, whatever present_issue holds. Owner, author and creation
-	// time never change; the page reads the shown anchor.
-	comment := searchAsOfKeptIssues("comment", cut, `w.kept->>'issue_key' as issue_key, (w.kept->>'artifact_id')::uuid as artifact_id,
-         w.kept->'anchor' as anchor, w.item as id, w.window_id, w.covers, w.kept->>'owner_project' as owner_project,
-         w.kept->>'owner_slug' as owner_slug, w.kept->>'owner_name' as owner_name`,
-		searchAsOfWindows("comment_block", cut, windowItemUUID, scope, "", searchAsOfVisibleItem("comment", windowItemUUID+"::text", seen),
-			`jsonb_build_object('issue_key', c.issue_key, 'artifact_id', c.artifact_id, 'anchor', c.anchor, 'owner_project', c.owner_project,
-                   'owner_slug', c.owner_slug, 'owner_name', c.owner_name, 'created_at', c.created_at)`, `
-                from (
-                  with comment_row as materialized (
-                    select c.id, c.body, c.issue_key, c.artifact_id, c.anchor, c.created_at
-                      from public.comments c
-                      cross join lateral (`+asof.CommentCreatedAndUnchanged("c", cut)+`) s, q
-                     where c.id = `+windowItemUUID+` and c.deleted_at is null and s.created`+
-				searchAuthorFilter("c.author")+searchAsOfWrittenSince(searchAsOfMeaningCommentEditedAt, "c.created_at")+`
-                  ),
-                  comment_owner as materialized (
-                    select c.*,
-                           p.key as owner_project, a.slug as owner_slug, a.name as owner_name
-                      from comment_row c
-                      left join lateral (
-                        select present_issue.key, present_issue.project_key, present_issue.status, present_issue.updated_at
-                          from public.issues present_issue
-                         where present_issue.key = c.issue_key and ($2 <> '' or (select q.status_filter from q) <> '' or not `+searchSeesEveryProject+`)
-                        offset 0
-                      ) present_issue on true
-                      left join artifacts a on a.id = c.artifact_id
-                      left join meaning_projects p on p.key = a.project_key, q
-                     where true`+project("coalesce(present_issue.project_key, p.key)")+
-				" and "+searchAsOfOwnedReadable("(c.issue_key is not null or p.key is not null)", "coalesce(present_issue.project_key, p.key)", "a.session_id")+
-				searchStatusFilter(searchAsOfIssueStatus("present_issue", cut))+`
-                  )
-                  select * from comment_owner
-                ) c
-                join `+searchAsOfVersionThen("comment", "c", cut)+` on v.body = c.body`, searchWindowLimit)) + `,
-` + searchMeaningCommentJoinedProjection + ",\n"
 	askProject := " and " + searchAsOfAsksOfEveryProject
 	messageProject := project(searchAsOfIssueProject("m.issue_key"))
 	if scope == meaningOneProject {
@@ -893,8 +781,9 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                  and `+searchAsOfVisibleItem("message", "m.id::text", seen)+messageProject+" and "+searchAsOfReadable("v.project_key")+searchAuthorFilter("m.author"),
 			searchAsOfEntryIssueAtCut(cut)+searchAsOfPostFilters("messages", cut), searchWindowLimit)) + `,
 ` + searchMeaningMessageProjection
-	return searchAsOfProjects + joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask, message}) +
-		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, kinds)
+	arms := kinds | searchMeaningUnindexedKinds
+	return joinMeaningSearchArms(arms, [...]string{issue, "", "", ask, message}) +
+		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, arms)
 }
 
 // searchAsOfWindows is one meaning arm's walk at the cut, under the alias w: the windows of
@@ -982,54 +871,19 @@ func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, window
 // Each arm at the cut tests the visibility of its windows' items against such sets, each read
 // once for the search, and not by the probe of graph_nodes by its primary key for each id that
 // refs.VisibleKind makes (refs' visibleWhere): do not bind that probe in an arm at the cut. The
-// probe reads about 4 blocks for each window tested, and an arm at the cut tests more windows than
-// its walk at the present does, since it also tests each window whose item changed after the cut
-// and then drops it. With that probe in the issue, comment and document arms, the comment arm
-// reads 1.75 to 1.95 times the blocks the same arm reads at the present on the corpus
-// cutReadsCounts, and each of those arms would read more beyond its walk for each window than
-// cutReadsPerWindow allows. TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent holds each arm
-// at the cut to that bound, which counts no block of graph_nodes for each window. A set costs the
-// hidden nodes of its kind, read once, however many windows an arm tests.
+// probe reads about 4 blocks for each window tested, and an arm at the cut also tests windows
+// whose items changed after the cut before dropping them. A set costs the hidden nodes of its
+// kind once for the search, however many windows the arm tests.
 func searchAsOfVisibleItem(kind, id string, seen int) string {
 	return id + ` not in (
                    select item_node.id from graph_nodes item_node
                     where ` + searchAsOfHiddenNode(kind, seen) + `)`
 }
 
-// searchAsOfVisibleDocument is the document arm's test at the cut of a window's document by the
-// document's id, which id names (a uuid): id is not in the set of the ids of the documents the
-// acting person, bound at seen, may not see. The set is each row of public.artifacts whose ref_key
-// is the id of an artifact node that person may not see (searchAsOfHiddenNode): graph_nodes keys
-// an artifact's node by the ref_key its dispatch:// address spells (refs' artifactStoreAddress),
-// and artifacts_ref_key_key (migration 0009) keeps ref_key unique, so each such node names one
-// document at most.
-//
-// The set is read once for the search, as an uncorrelated hashed subplan. The arm tests each
-// window its walk reaches against it in the walk's middle level (searchAsOfWindows' visible),
-// after the walk's scan of embeddings and its sort, which do not read it, and before the arm's
-// test: a window of a hidden document takes no check, so that test does not probe artifacts for
-// it, and no place.
-//
-// The arm's test keeps its own test of the document's node, by the ref_key of the document's row
-// at the cut (searchAsOfVisibleItem), and that test decides each window it tests. The set refuses
-// no window that test would pass: the artifacts shadow takes each row's ref_key from its present
-// row (asof's artifactsShadow), so a document the set holds is one that test refuses as well, or
-// one with no row at the cut, made after it, whose window that test drops. A document with no
-// present row, one removed after the cut, is in no set, and that test drops its window. The set's
-// ids are artifacts' primary key, non-null, so not in is true of every id the set does not hold.
-// An id that is null names no document, and the arm's test drops its window either way.
-func searchAsOfVisibleDocument(id string, seen int) string {
-	return id + ` not in (
-                   select hidden_document.id from public.artifacts hidden_document
-                     join graph_nodes item_node on item_node.id = hidden_document.ref_key
-                    where ` + searchAsOfHiddenNode("artifact", seen) + `)`
-}
-
 // searchAsOfHiddenNode is the where clause of each set of hidden nodes at the cut
-// (searchAsOfVisibleItem, searchAsOfVisibleDocument): the graph_nodes row aliased item_node is of
-// a node of kind the acting person, bound at seen, may not see. It keeps refs.VisibleKind's rule:
-// it holds of the rows of kind for which refs.VisibleKindRow is false, the nodes VisibleKind
-// refuses, and of no other.
+// (searchAsOfVisibleItem): the graph_nodes row aliased item_node is of a node of kind the acting
+// person, bound at seen, may not see. It keeps refs.VisibleKind's rule: it holds of the rows of
+// kind for which refs.VisibleKindRow is false, the nodes VisibleKind refuses, and of no other.
 //
 // It reads the rows of graph_nodes_hidden of kind (migration 20261207023303). That index holds the
 // nodes whose visibility is not 'project', and VisibleKind refuses a node only where its
@@ -1196,13 +1050,10 @@ func searchAsOfReadable(project string) string {
 	return searchPlanNeutral(`(case when ` + searchSeesEveryProject + ` then true else ` + searchReadable(project) + ` end)`)
 }
 
-// searchAsOfOwnedReadable is searchOwnedReadable at a cut, for a comment or an ask whose project
-// expression reads a row - its issue's present row, its document's - that the arm reads only where
-// the caller cannot see every project: owned is the test, over what the arm already holds, that
-// the row has an owner of a project (an issue, or a document of a project). Such a row passes as
-// searchAsOfReadable passes it, and a row of no project, a comment or an ask on an agent
-// conversation's file, by its owner rule (access.OwnedRowClause) over session, the session whose
-// file it sits on, read for such a row alone.
+// searchAsOfOwnedReadable is searchOwnedReadable at a cut for an ask whose project expression
+// reads a row only where the caller cannot see every project. owned tests whether the ask has an
+// owner of a project; a row of no project passes by its conversation's owner rule
+// (access.OwnedRowClause) over session, read for such a row alone.
 func searchAsOfOwnedReadable(owned, project, session string) string {
 	return searchPlanNeutral(`(case when ` + owned + ` then ` + searchAsOfReadable(project) +
 		` else ` + access.OwnedRowClause("null::text", session, searchViewer) + ` end)`)
@@ -1275,21 +1126,6 @@ var searchAsOfAsksOfEveryProject = `($2 = '' or coalesce(` + searchAsOfIssueProj
 //   - No write changes a document's project_key (the header of migration 20261109120000).
 const searchAsOfAskBlockProject = `(select present_block.project_key from public.artifacts present_block where present_block.id = k.block_artifact_id)`
 
-// searchAsOfProjects is the projects at the cut, the key of each, read once for the statement as
-// the member meaning_projects of its WITH list, which the tests of the comment and document arms
-// join for a window's document's project in place of the projects shadow. The shadow is
-// public.projects narrowed to the projects created at or before the cut, and each column it reads
-// from events is a scalar subquery of its select list, which a read of the key alone drops. Joined
-// in each test, the shadow was planned as a Seq Scan of projects for each window the test checked:
-// at a search's cut on production, 3,922 blocks of the comment arm, 24 rows for each window, and
-// 2,000 of the document arm, where the same arms at the present read projects_pkey's index alone,
-// in 2 blocks. MATERIALIZED reads the shadow once, and each test reads the member's rows, which
-// are no table's blocks. The member holds the shadow's keys, so each test keeps and carries what
-// it did. A statement whose kinds leave out both arms reads the member nowhere, and PostgreSQL
-// plans no member that the statement does not read.
-const searchAsOfProjects = `meaning_projects as materialized (select p.key from projects p),
-`
-
 // searchAsOfIssueStatus is the status at the cut of the issue whose present row the alias present
 // names: the present row's where asof.IssueUnchangedAfter holds of it, else the issues shadow's,
 // which is null for an issue the shadow does not hold at the cut, as searchAsOfIssueThen gives it;
@@ -1326,11 +1162,6 @@ func searchAsOfPostFilters(table, cut string) string {
 // the walk could be planned as an inner side run again for each kept window. They are members of
 // the candidates' own list, not the statement's, so their plans are under the arm's, where a
 // reading of the arm's plan (TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent) counts them.
-//
-// On production most windows the arms keep belong to an issue whose updated_at is after the cut
-// (at a search's cut, 720 of the 759 windows of the comment arm whose test read an issue, and 808
-// of the document arm's 819), many of them share an issue, and each read of an issue at the cut,
-// from the issues shadow, costs about 22 to 28 blocks.
 func searchAsOfKeptIssues(arm, cut, columns, walk string) string {
 	walked, issues := "meaning_"+arm+"_walk", "meaning_"+arm+"_issues"
 	return `meaning_` + arm + `_candidates as (
@@ -1489,6 +1320,7 @@ func (s *server) searchAsksAtTheCut(ctx context.Context, results []displaymodel.
 			leaveOut(ctx, place+"/snippet")
 			if trees {
 				leaveOut(ctx, place+"/snippet_tree")
+				leaveOut(ctx, place+"/snippet_tree_task_comments")
 			}
 		}
 	}

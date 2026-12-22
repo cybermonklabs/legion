@@ -318,7 +318,7 @@ describe("dispatch answer", () => {
     expect(stdout).toContain(
       "The person reviews that version on the document's page in Dispatch, which answers the request."
     );
-    // AskGate does not review dispatch review, so the refusal hands the agent no such command.
+    // The person answers on the document's page, so the refusal hands the agent no command.
     expect(stdout).not.toContain("dispatch review");
     expect(posted()).toEqual([]);
   });

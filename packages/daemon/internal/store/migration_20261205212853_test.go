@@ -41,7 +41,8 @@ var claimLaunchFailureTimesNoticeFields = []string{"PacedDue", "PacedPassedBy", 
 // a let-out catch-up's account of its wait (paced_due, paced_passed_by, paced_left_ahead and
 // paced_late), which that release refuses too, off each queued notice, and leaves every other key
 // and every other row; it drops the seven columns and deletes the version row, and runs again with
-// no error. The roll forward then runs the migration again, which gives every row the defaults.
+// no error. The roll forward then applies the migration again, and no other, since the way back
+// deletes no other version row, and the migration gives every row the defaults.
 //
 // The control is the release before's strict decode of the let-out catch-up as this release queued
 // it (decodeWithout): it refuses the account of the wait, and after the way back it takes the row.
@@ -63,9 +64,9 @@ func TestTheClaimKeepsItsFailedLaunchesAndTheWayBackForgetsThem(t *testing.T) {
 		values ($1, 'legion', 'LEGION-208', 'LEGION-208', 'implementer', 1, 'ses_i', '', $2, 0, 0, 0, 0)
 		on conflict (token) do update set state = excluded.state, launch_failures = excluded.launch_failures`
 	exec(releaseBeforesClaim, "legion-legion-legion-208-implementer", "failed")
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the moments of a claim's failed launches: %v", err)
-	}
+	// The migrate stops at this version, where plan_tasks.children_wait_readmission stands:
+	// 20261207052831_step_runs drops it later.
+	migrateThrough(t, store, claimLaunchFailureTimesVersion)
 	moments := `select concat(token, '=', launch_failure_times::text, ' ', readmissions::text) from claims order by token`
 	if got := rowsAsText(t, store, moments); !reflect.DeepEqual(got, []string{"legion-legion-legion-208-implementer={} {}"}) {
 		t.Fatalf("the claims after the migration = %v, want the release before's claim counting no failed launch and taking no re-admission", got)
@@ -145,8 +146,11 @@ func TestTheClaimKeepsItsFailedLaunchesAndTheWayBackForgetsThem(t *testing.T) {
 		keptAllBut(t, "the let-out catch-up", catchUp, payload, "paced_due", "paced_passed_by", "paced_left_ahead", "paced_late")
 	}
 
-	if applied, err := store.Migrate(ctx); err != nil || applied != 1 {
-		t.Fatalf("the roll forward applied %d migrations, %v; want the one the way back re-armed", applied, err)
+	if applied := migrateThrough(t, store, claimLaunchFailureTimesVersion); applied != 1 {
+		t.Fatalf("the roll forward applied %d migrations, want one: this one, the one version row the way back deleted", applied)
+	}
+	if got := timesRecorded(t, store, claimLaunchFailureTimesVersion); got != 1 {
+		t.Fatalf("the version rows of the migration after the roll forward = %d, want the one the way back re-armed", got)
 	}
 	if got := rowsAsText(t, store, moments); !reflect.DeepEqual(got,
 		[]string{"legion-legion-legion-208-implementer={} {}", "legion-legion-legion-209-implementer={} {}"}) {

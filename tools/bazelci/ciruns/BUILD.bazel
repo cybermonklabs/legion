@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "ciruns",
+    srcs = [
+        "commands.go",
+        "decide.go",
+        "graph.go",
+        "runners.go",
+        "shell.go",
+        "steps.go",
+        "walk.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/bazelci/ciruns",
+    visibility = ["//visibility:public"],
+    deps = [
+        "@cc_mvdan_sh_v3//syntax",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)

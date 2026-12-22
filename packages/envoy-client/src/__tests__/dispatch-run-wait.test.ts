@@ -307,7 +307,7 @@ test.each([
       return row.silent(keys.length) ? stall(init?.signal) : keyInFlight();
     }) as typeof fetch;
     const options = { deadlineMs: DISPATCH_IN_PROCESS_DEADLINE_MS, writeRetry: retry };
-    const key = "askgate-rec.0123abcd";
+    const key = "caller-rec.0123abcd";
     const edit = { ops: [{ op: "insert" as const, markdown: "A line.", after: "end" }], actor };
 
     const error = await new DispatchClient(

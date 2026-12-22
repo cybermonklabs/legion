@@ -1,7 +1,7 @@
 # issue-create-receiver.sh
 
 This proof runs the real Dispatch server, the real broker and the repository's `dispatch` command.
-Only the external identity providers are local fixtures.
+The external identity providers are local fixtures, and so are the Kubernetes issuer and the daemon's registration of each pod's session ([the controller pod and the issue pod](#the-controller-pod-and-the-issue-pod)).
 No trusted identity header, stub introspection answer, shared agent credential or hand-written token row supplies a probe's authority.
 
 ## Run on a build runner
@@ -21,8 +21,8 @@ bash scripts/e2e/issue-create-receiver.sh
 ```
 
 The script builds the pre-migration producer, the receiver, the broker and one Go driver.
-It reuses that driver, producer and broker binary for the baseline and all five controls.
-The hosted runner's 120-minute outer limit accommodates compilation and all six cases, each independently bounded by `-test.timeout 12m`.
+It reuses that driver and producer for the baseline and all seven controls, and each control replaces only the binary its patch changes: the broker for `pod-name`, the receiver for the others.
+The hosted runner's 120-minute outer limit accommodates compilation and all eight cases, each independently bounded by `-test.timeout 12m`.
 Go uses `GOCACHE` and `GOMODCACHE` when supplied, otherwise caches below `TMPDIR`.
 Missing `node_modules` runs `bun install --frozen-lockfile --ignore-scripts`.
 No container, deployed service or outside credential is needed.
@@ -31,15 +31,15 @@ No container, deployed service or outside credential is needed.
 That binary must support the real consent and personal-token APIs but must not carry migration `20261211035406`.
 The driver reads the actual migration table before and after the upgrade and refuses a producer that already applied it.
 `BASE_BIN`, `DISPATCH_BIN` and `BROKER_BIN` can supply existing executables instead of building those programs.
-The controls still build their own Dispatch binary from this checkout's sources.
+The controls still build their own Dispatch binary, or for `pod-name` their own broker binary, from this checkout's sources.
 
 For prebuilt binaries, the build commands are:
 
 ```sh
 cd /path/to/checkout
 # The producer tree is an archive of BASE_COMMIT, not a checkout changed by the proof.
-go -C /path/to/producer/packages/envoy build -buildvcs=false -o /path/to/bin/dispatch-base ./cmd/dispatch
-go -C packages/envoy build -buildvcs=false -o /path/to/bin/dispatch-head ./cmd/dispatch
+go -C /path/to/producer/packages/envoy build -buildvcs=false -tags testhooks -o /path/to/bin/dispatch-base ./cmd/dispatch
+go -C packages/envoy build -buildvcs=false -tags testhooks -o /path/to/bin/dispatch-head ./cmd/dispatch
 go -C packages/envoy build -buildvcs=false -o /path/to/bin/broker ./cmd/cipherd
 BASE_BIN=/path/to/bin/dispatch-base DISPATCH_BIN=/path/to/bin/dispatch-head BROKER_BIN=/path/to/bin/broker \
   bash scripts/e2e/issue-create-receiver.sh
@@ -55,7 +55,7 @@ The fixture signs a browser in through `/auth/start`, a local OIDC provider and 
 The actual `dispatch login --device --scope person,p0` command then obtains a separate credential through the broker's real device grant and Dispatch's real consent lookup and approval routes.
 Broker introspection must report exactly `person` and `p0`, without `approve` or `issue-create`.
 All person create probes use this consented credential, never the browser's complete model scope set.
-Safe `whoami` reads record the browser, consented CLI, p0-only personal token and issue-pod identities and scope sets.
+Safe `whoami` reads record the browser, consented CLI, p0-only personal token, issue-pod and controller identities and scope sets.
 They must identify the same person, and the consented CLI credential must hold exactly `person` and `p0`.
 
 The same person's real OIDC browser session mints the personal tokens through `POST /api/v1/me/agent-tokens` on the older server.
@@ -64,15 +64,36 @@ The API creates all five old writing-token scope sets: empty, `person`, `person`
 The p0-only token is the personal-token create probe.
 No setup statement inserts or updates `agent_tokens`.
 
-The local Kubernetes issuer supplies projected tokens for an unmarked issue-pod account and a separate registrar.
-The real broker checks the registrar's account, the pod-bound token, its session registration and the role key's thumbprint.
-The role then exchanges its projected token through the production client.
-Broker introspection must report no OAuth scope.
+## The controller pod and the issue pod
+
+One project's controller pod and its issue pods run as one Kubernetes service account, and only the controller may create issues.
+The broker's `BROKER_EXCHANGE_ACCOUNTS` lists that account once, for project `RCVR` and the person, with no fixed session.
+`BROKER_EXCHANGE_ISSUE_CREATE_PODS` names the controller's pod, `legion-rcvr-controller`, for that account.
+That is the name the daemon gives project `rcvr`'s controller pod (`SandboxName(claim.ControllerToken("rcvr"))` in `packages/daemon/internal/runtime/sandbox`); the issue pod is `legion-rcvr-rcvr-1`, the name the daemon gives the pod of issue `RCVR-1`.
+
+A local issuer signs each pod's tokens, one for the registration audience and one for the exchange audience, with the claims the Kubernetes API server signs into a token bound to a pod (`Claims` in Kubernetes' `pkg/serviceaccount/claims.go`): `iss`, `sub`, `aud`, `iat`, `nbf`, `exp`, `jti`, and under `kubernetes.io` the namespace, and the service account, the pod and its node, each by name and uid.
+The broker reads the pod's name and uid from `kubernetes.io` → `pod`, where the API server writes them.
+The proof needs no cluster: for an account `BROKER_EXCHANGE_ACCOUNTS` lists, the broker decides from the token's signed claims and the pod's registration alone and reads nothing from the cluster, so the proof runs on a hosted runner with no container.
+
+No daemon runs, because the daemon launches pods only through a cluster's API and this proof has no cluster; [`issue-create-production-kind.sh`](issue-create-production-kind.md) runs the real daemon on a kind cluster.
+The client registers each pod's session as the daemon's registrar does, at `POST /v1/oauth/exchange/pod-sessions` under the registrar's own token, with the body the daemon sends (`podSessionBody` in `packages/daemon/internal/cipher/client.go`): the pod's registration token, the session name, the thumbprint of the role's own key and the launch generation.
+The daemon never registers a session without a thumbprint, and the broker grants `issue-create` only on a registration bound to the key the trade proves.
+Each pod's role then exchanges its exchange-audience token through the production client, proved with its own key, and the real `dispatch` command trades the same way.
 The supplied role or session label alone gives no authority.
+
+Broker introspection must report exactly `issue-create` for the controller and no OAuth scope for the issue pod.
+Both `whoami` reads must name project `RCVR`, with those same scope sets.
+The controller's credential creates in `RCVR` under every setting.
+With enforcement on, the issue pod is refused in `RCVR`.
+With enforcement on, the controller is also refused in `RCVO`, a second public project, with 403 `ISSUE_CREATE_SCOPE_REQUIRED` and a reason that names another project.
+With enforcement unset or off, the controller's credential creates in `RCVO` too: its token may write in another public project, and only enforcement holds its creates to its own.
+A broker that does not read `BROKER_EXCHANGE_ISSUE_CREATE_PODS` grants the controller no scope, so the controller's assertions fail against it; `BROKER_BIN` runs the proof against such a broker.
+
+## The matrix
 
 The receiver and broker are both restarted for unset, `off`, `on` and `yes`.
 Every started receiver handles each credential over direct HTTP v1, direct HTTP v2 and an actual spawned `dispatch issue --external` command.
-Each path has a root and a child operation, for 54 matrix creates.
+Each path has a root and a child operation in `RCVR`, and the controller has one root operation in `RCVO` on each path, for 81 matrix creates.
 Every operation is followed by an issue-list read, including unexpected successes in a mutation run.
 The recorder reports the actual CLI HTTP response without changing its credential or DPoP proof.
 The direct HTTP calls target the backend socket, with DPoP proofs for the configured canonical origin, as Dispatch's production verifier permits.
@@ -82,7 +103,7 @@ The invalid `yes` boot must exit nonzero within 15 seconds, name `DISPATCH_ISSUE
 
 Before the upgrade and after it, the driver reads every `agent_tokens` row's id, name and scopes, with no filter.
 The two complete arrays must match.
-Neither probe setup nor baseline execution grants `issue-create`.
+Neither probe setup nor baseline execution grants `issue-create` to a personal token.
 
 ## Controls
 
@@ -90,6 +111,7 @@ Each patch under `scripts/e2e/testdata/issue-create-receiver-*.patch` changes on
 The script restores that copy before applying the next patch.
 A control must fail the actual real-process test at its named assertion and retain the unrelated public-project read.
 A build failure, missing assertion, skip or harness error does not count.
+A pull request that changes a patch, this driver or the code a patch applies to applies and builds that patch in the build graph, with no run ([control patches](control-patches.md)).
 
 | Patch | Required failed assertion |
 | --- | --- |
@@ -98,6 +120,12 @@ A build failure, missing assertion, skip or harness error does not count.
 | `unknown-off` | `ASSERT yes-refuses-before-serving: startup did not terminate within 15s` |
 | `no-person` | `ASSERT on-person-v1-root FAIL` |
 | `backfill` | `ASSERT migration-preserves-every-token-scope: before and after differ` |
+| `other-project` | `ASSERT on-controller-other-project-v1-root FAIL`, and its record with status 201 |
+| `pod-name` | `ASSERT on-issue-pod-v1-root FAIL`, and `ASSERT issue-pod-real-credential-scopes ok=false` with the scopes `["issue-create"]` |
+
+`other-project` removes the refusal of an `issue-create` credential that names another project than the create's, so the controller's create in `RCVO` succeeds.
+`pod-name` is a broker control: the broker grants `issue-create` to every pod of an account `BROKER_EXCHANGE_ISSUE_CREATE_PODS` lists, whatever the pod's name, so the issue pod holds the scope and creates.
+The second part of those two rows is the control's cause: it keeps a create that fails for another reason from counting.
 
 The v1-only patch is literal: it moves the refusal into the v1 handler, with no invented external bypass.
 The actual CLI posts external creates to v1, so this mutation still refuses them; v2 exposes the missing common refusal.
@@ -121,4 +149,4 @@ The shell removes its exact private scratch directory on success or failure, aft
 A force-killed runner still needs its normal scratch-volume teardown.
 
 No runtime pass or mutation result follows from adding this driver.
-A result requires the baseline and all five behavioral controls to run on the receiver head.
+A result requires the baseline and all seven behavioral controls to run on the receiver head.

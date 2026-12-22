@@ -2,6 +2,8 @@ package sandbox
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -77,18 +79,110 @@ func TestSuspendOfAPodWhoseLauncherNeverConnectedReturnsAtOnce(t *testing.T) {
 	}
 }
 
+// A pod whose launcher dials a stream this daemon has moved from runs a launcher that never
+// reaches this daemon, and a launcher whose connection is gone keeps its child, so the role's
+// process may still run and no stop can reach it. Suspend refuses that stop at once, with an error
+// that names the moved stream, sends nothing and keeps the claim in the watch, so the pause's hold
+// of a try, a held suspension's stop and the operator's stop each hold the process as running
+// still, and a relaunch goes on to its Resume, which replaces the pod
+// (TestAStopFirstRelaunchOfARoleOnAMovedStreamIsRefusedItsStopAndReplacesThePod).
+func TestSuspendOfAPodWhoseLauncherDialsAMovedStreamIsRefusedAtOnce(t *testing.T) {
+	t.Parallel()
+	g, loc := movedStreamRig(t)
+	began := time.Now()
+	err := g.r.Suspend(g.ctx, loc)
+	wantMovedStreamRefusal(t, g, loc, "Suspend", err, time.Since(began))
+}
+
+// Release stops the recorded role process before it forgets the claim, so the release of a role
+// whose launcher dials a moved stream, the operator's close of it, is refused as Suspend's stop is:
+// at once, naming the moved stream, with nothing sent and the claim kept in the watch rather than
+// forgotten while its process may still run.
+func TestReleaseOfAPodWhoseLauncherDialsAMovedStreamIsRefusedAtOnce(t *testing.T) {
+	t.Parallel()
+	g, loc := movedStreamRig(t)
+	began := time.Now()
+	err := g.r.Release(g.ctx, runtime.Known{Claim: workerToken, Locator: &loc})
+	wantMovedStreamRefusal(t, g, loc, "Release", err, time.Since(began))
+}
+
+// movedStreamRig is a rig over the tester's running pod, whose launcher dials movedStreamURL, with
+// the tester re-adopted into the watch at the locator it answers.
+func movedStreamRig(t *testing.T) (*rig, runtime.Locator) {
+	t.Helper()
+	labels := claimLabels(claim.RoleTester)
+	name := SandboxName(workerToken)
+	pod := podObject(name, recorded, sandboxUID, labels, corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{
+		Name: "roles", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+	}}})
+	pod.Spec.Containers = []corev1.Container{{Name: "roles", Image: testImage, Command: []string{"/opt/legion/bin/legion", "launcher", connectFlag, movedStreamURL}}}
+	// BootTimeout is these rows' measured bound, as in the init-container row above.
+	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, modeRunning, labels), pod}, withoutController(),
+		withMeasuredBootTimeout(testwait.Bounded(t, time.Minute, time.Second)))
+	loc := rolesLocator(workerToken, recorded)
+	if err := g.r.ReconcileOrphans(g.ctx, []runtime.Known{{Claim: workerToken, Locator: &loc}}, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := g.r.recorded(workerToken); !ok {
+		t.Fatal("the tester is not in the watch before its stop")
+	}
+	return g, loc
+}
+
+// wantMovedStreamRefusal holds err, what call answered for the stop of loc in movedStreamRig's pod
+// after took, to the refusal: an error that names the moved stream, before the boot timeout, with
+// nothing sent and loc still in the watch.
+func wantMovedStreamRefusal(t *testing.T, g *rig, loc runtime.Locator, call string, err error, took time.Duration) {
+	t.Helper()
+	moved := movedAddress{connectFlag, movedStreamURL, testOptions().StreamURL}.String()
+	if err == nil || !strings.Contains(err.Error(), moved) {
+		t.Fatalf("%s of a role whose launcher dials a moved stream = %v after %s, want a refusal naming %q", call, err, took, moved)
+	}
+	if took >= g.opts.BootTimeout {
+		t.Fatalf("%s of a role whose launcher dials a moved stream took %s, want its refusal before the boot timeout %s", call, took, g.opts.BootTimeout)
+	}
+	if watched, ok := g.r.recorded(workerToken); !ok || watched.Incarnation != loc.Incarnation {
+		t.Fatalf("%s returned with the watch holding %+v (%t), want the tester's process %s still in it", call, watched, ok, loc.Incarnation)
+	}
+	if frames := g.sent(workerToken); len(frames) != 0 {
+		t.Fatalf("%s sent %v, want nothing: no launcher connected", call, frames)
+	}
+}
+
 // A stop of a role whose launcher connected keeps its wait: Suspend sends the launcher one stop of
 // the recorded generation and returns only once the launcher has answered it, here held until the
-// test lets it go. That holds in a running pod, and in one whose status reads back in
-// workspace-init while its launcher's connection still stands, as the kubelet's restart of the
-// pod's sandbox leaves it until that connection drops: a connected launcher is the answer to wait
-// for, whatever the pod's status says.
+// test lets it go. That holds in a running pod, in one whose status reads back in workspace-init
+// while its launcher's connection still stands, as the kubelet's restart of the pod's sandbox
+// leaves it until that connection drops, and in one whose launcher dials a stream this daemon has
+// since moved from: a connected launcher is the answer to wait for, whatever the pod says.
 func TestSuspendOfAConnectedLauncherStillWaitsForTheStop(t *testing.T) {
 	t.Parallel()
-	for name, edit := range map[string]func(*corev1.Pod){
+	for name, edit := range map[string]func(*rig, runtime.Locator){
 		"its pod running": nil,
-		"its pod back in workspace-init": func(p *corev1.Pod) {
-			p.Status = inInit(terminated(initContainer, 1, "Error")).Status
+		"its pod back in workspace-init": func(g *rig, loc runtime.Locator) {
+			g.editPod(loc.Sandbox.Name, "the pod store to see the pod back in workspace-init", func(p *corev1.Pod) {
+				p.Status = inInit(terminated(initContainer, 1, "Error")).Status
+			})
+		},
+		"its pod's stream moved since its launcher connected": func(g *rig, loc runtime.Locator) {
+			g.update(g.pod(loc.Sandbox.Name), func(p *corev1.Pod) {
+				for i := range p.Spec.Containers {
+					c := &p.Spec.Containers[i]
+					if flag := slices.Index(c.Command, connectFlag); flag >= 0 {
+						c.Command = slices.Clone(c.Command)
+						c.Command[flag+1] = movedStreamURL
+					}
+				}
+			})
+			// editPod waits for the pod's status, which this edit of its spec leaves as it was.
+			g.eventually("the pod store to see the pod's launcher dial the moved stream", func() bool {
+				p := g.r.storedPod(loc.Sandbox.Name)
+				if p == nil {
+					return false
+				}
+				_, moved := g.r.movedStream(p, loc.Sandbox.Container)
+				return moved
+			})
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -98,7 +192,7 @@ func TestSuspendOfAConnectedLauncherStillWaitsForTheStop(t *testing.T) {
 			g := newRig(t, nil, withHeldStops(held))
 			loc := g.spawn(workerSpec(t))
 			if edit != nil {
-				g.editPod(loc.Sandbox.Name, "the pod store to see the pod back in workspace-init", edit)
+				edit(g, loc)
 			}
 			answered := make(chan error, 1)
 			go func() { answered <- g.r.Suspend(context.WithoutCancel(g.ctx), loc) }()

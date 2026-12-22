@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -354,7 +356,7 @@ func (h *harness) startListener(options ...cistore.Option) {
 	cistore.StartSummaryLoop(loop, listener, h.bus, listenerDebounce, listenerTick,
 		metrics.New().NewGauge("held", ""), logging.NewWithWriter("loop", h.loopLogs))
 	h.listener = listener
-	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, listener, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, listener, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 }
 
 // driveLoop moves the CI store's clock to the earliest moment armed on it when that moment is no
@@ -713,8 +715,11 @@ func (h *harness) recordAt(repository string, number int64, sha string) (*cistor
 		h.t.Fatalf("%q is no owner/name", repository)
 	}
 	entry, err := h.ci.Get(cistore.Key(owner, name, strconv.FormatInt(number, 10), sha))
-	if err != nil {
+	if errors.Is(err, nats.ErrKeyNotFound) {
 		return nil, 0
+	}
+	if err != nil {
+		h.t.Fatalf("read the CI record of %s#%d at %s: %v", repository, number, sha, err)
 	}
 	var state cistore.State
 	if err := json.Unmarshal(entry.Value(), &state); err != nil {

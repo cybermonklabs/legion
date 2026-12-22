@@ -61,9 +61,9 @@
 # would read the same as one that found nothing missing.
 #
 # Run from anywhere: .github/scripts/check-legion-release-paths.sh
-# CI runs it in ci.yaml's lint job, which holds no release credential (only the cache role's OIDC
-# grant), after setup-go and the go-notices restore, which it must not run before, when the
-# changes job's go_notices output is true; its tests run in ci.yaml's test job.
+# CI runs it as the Bazel test //.github/scripts:check_legion_release_paths, and its tests as
+# //.github/scripts:check_legion_release_paths_test, in ci.yaml's test-arm64 job, which holds no
+# release credential.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."

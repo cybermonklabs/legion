@@ -1,8 +1,8 @@
 /**
  * The block schema as the store holds it, for the specs that move it under a running server:
  * `e2e/graph-store.e2e.ts` and `e2e/schema-switch.multiprocess.e2e.ts`, which apply a supertag
- * migration, and `e2e/typed-blocks.e2e.ts`, which has the store create `plan_role`
- * (`makeStagedTypeCreatable`).
+ * migration, and `e2e/typed-blocks.e2e.ts`, which has the store create `plan_role` only from a
+ * later version than this build's (`stageType`).
  *
  * A type is data: one `supertag` node per block type and one `attribute` node per attribute it
  * holds, seeded from `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` by migration
@@ -182,14 +182,14 @@ export async function processStartTimes(): Promise<string> {
   );
 }
 
-/** The block type this build reads and does not create yet: blocks.json declares `plan_role`
- *  read from version 13 and created only from version 18, a version above this build's 17, and
- *  migrations 20261201075933, 20261201081635, 20261201193844, 20261210181500 and 20261211210457
- *  write those numbers on its type node, so a write that adds one is refused at this build. */
+/** The block type the store can stage: blocks.json creates `plan_role` from this build's version,
+ *  the migrations that ship blocks.json write that number on its type node, and a write of a later
+ *  one there has a server of this build read the type and refuse a write that adds one. */
 const STAGED_TYPE = "plan_role";
 
 /** What this build's Dispatch says of a write that adds a `plan_role` block to a document that
- *  holds none (`pmdoc.refuseUncreatable`), which an upload route answers 400 INVALID_MARKDOWN. */
+ *  holds none while the store stages it (`pmdoc.refuseUncreatable`), which an upload route
+ *  answers 400 INVALID_MARKDOWN. */
 export const STAGED_TYPE_REFUSAL = `this Dispatch build reads typed block "${STAGED_TYPE}" but cannot write it yet`;
 
 /** The creatable_since `schema` gives `plan_role`, 1 where it names none (as pmdoc's
@@ -199,8 +199,8 @@ function stagedCreatableSince(schema: BlockSchema): number | undefined {
   return staged === undefined ? undefined : (staged.creatable_since ?? 1);
 }
 
-/** The creatable_since the store ships `plan_role` with: blocks.json's, which migration
- *  20261211210457 writes onto the type's node. */
+/** The creatable_since the store ships `plan_role` with: blocks.json's, which the migration that
+ *  ships blocks.json writes onto the type's node. */
 export function shippedStagedCreatableSince(): number {
   const since = stagedCreatableSince(shippedSchema);
   if (since === undefined) {
@@ -220,12 +220,13 @@ async function writeStagedCreatableSince(version: number): Promise<void> {
   );
 }
 
-/** Has the store create `plan_role` from this build's own version, where it ships creatable only
- *  from a later one. This models a store whose manifest creates plan_role at version 17, not a
- *  real version-18 build. A caller then waits for the server to serve it so
- *  (`servedStagedCreatableSince`), and puts it back with `restoreStagedType`. */
-export async function makeStagedTypeCreatable(): Promise<void> {
-  await writeStagedCreatableSince(builtSchemaVersion);
+/** Has the store create `plan_role` only from the version after this build's
+ *  (`newerSchemaVersion`), where it ships creatable from this build's own: the server then reads
+ *  the type and refuses a write that adds one, as a build reads a type the next release creates. A
+ *  caller then waits for the server to serve it so (`servedStagedCreatableSince`), and puts it
+ *  back with `restoreStagedType`. */
+export async function stageType(): Promise<void> {
+  await writeStagedCreatableSince(newerSchemaVersion);
 }
 
 /** Puts `plan_role` back at the creatable_since the store ships it with. A caller then waits for

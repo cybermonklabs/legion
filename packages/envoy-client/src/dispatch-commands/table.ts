@@ -51,6 +51,8 @@ import {
   searchCommand,
 } from "./issues";
 import { mergeBotShadowCommand } from "./merge-bot-shadow";
+import { mergeBotStagingCommand } from "./merge-bot-staging";
+import { nextIssueCommand } from "./next-issue";
 import { plansCommand } from "./plans";
 import { prioritiesCommand } from "./priorities";
 import {
@@ -114,13 +116,20 @@ export type DispatchDryRunStep = (context: DryRunContext) => Promise<DryRunVerdi
  * `documentPathField` is the command's field whose value names a local file it uploads, when it
  * has one: `runDispatchCli` reads such a file once where Dispatch stores it as a Markdown
  * document, refuses it as the upload does (`documentFileRead`), and hands the bytes it read to the
- * dry run's step, which does not read the file again, and to the call. Where AskGate reviews the
- * call, AskGate's check reads the file a second time for its digest, and the call checks and sends
- * the bytes that read took in place of these. A file it cannot read it leaves to the dry run's step
- * and the call, which read it and answer with the read's own error; a FIFO, a device or a socket it
- * does not read, nor does the dry run's step, and the call uploads it unchecked. Both checks run
+ * dry run's step, which does not read the file again, and to the call. A file it cannot read it
+ * leaves to the dry run's step and the call, which read it and answer with the read's own error;
+ * a FIFO, a device or a socket it does not read, nor does the dry run's step, and the call uploads
+ * it unchecked. Both checks run
  * once the flags are read, before the arguments are checked and before anything that needs
  * Dispatch, in the call and its dry run alike.
+ * `hostless` marks a command `runDispatchCli` also runs where no host is found (`commandHost`),
+ * as a GitHub Actions job or a program a systemd timer starts runs it: it reads Dispatch from the
+ * environment alone (`unhostedDispatch`), acts as the session `DISPATCH_SESSION_ID` names, keeps no
+ * session's state, and runs every check of its own as it does under a host. `"any session"` runs
+ * whether `DISPATCH_SESSION_ID` names a session or not. `"named session"` is a write, whose actor
+ * names the session it acts as: Dispatch refuses an actor that names another session than the
+ * credential proves (`ACTOR_SESSION_MISMATCH`), so with no session named it refuses to run. Every
+ * other command refuses to run with no host.
  */
 export type DispatchCommand = (
   | {
@@ -147,6 +156,7 @@ export type DispatchCommand = (
   readonly dryRun?: DispatchDryRunStep;
   readonly documentFields?: readonly string[];
   readonly documentPathField?: string;
+  readonly hostless?: "any session" | "named session";
 };
 
 /** A command that acts for the session: it is handed the context whose origin was resolved. */
@@ -182,8 +192,9 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_claim: acting(claimCommand),
   dispatch_issues: acting(issuesCommand),
   dispatch_related: acting(relatedCommand),
-  dispatch_delivery_rank: acting(deliveryRankCommand),
-  dispatch_search: reading(searchCommand),
+  dispatch_next_issue: acting(nextIssueCommand),
+  dispatch_delivery_rank: onSession(deliveryRankCommand),
+  dispatch_search: { ...reading(searchCommand), hostless: "any session" },
   dispatch_project: acting(projectCommand),
   dispatch_projects: acting(projectsCommand),
   dispatch_project_update: acting(projectUpdateCommand),
@@ -211,7 +222,7 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_delete_message: acting(deleteMessageCommand),
   dispatch_message: acting(messageCommand),
   dispatch_send_to_agent: acting(sendToAgentCommand),
-  dispatch_doc_edit: acting(docEditCommand),
+  dispatch_doc_edit: { ...acting(docEditCommand), hostless: "named session" },
   dispatch_doc_read: reading(docReadCommand),
   dispatch_spec_form: acting(specFormCommand),
   dispatch_request_approval: acting(requestApprovalCommand),
@@ -222,6 +233,7 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_deploy: acting(deployCommand),
   dispatch_deploys: acting(deploysCommand),
   dispatch_merge_bot_shadow: onSession(mergeBotShadowCommand),
+  dispatch_merge_bot_staging: acting(mergeBotStagingCommand),
   // `content` is the text `dispatch artifact` stores as a Markdown document, and `path` names the
   // file it uploads, which it stores as one when the file is Markdown.
   dispatch_artifact: {
@@ -229,6 +241,7 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
     dryRun: artifactDryRun,
     documentFields: ["content"],
     documentPathField: "path",
+    hostless: "named session",
   },
   dispatch_artifact_delete: acting(artifactDeleteCommand),
   dispatch_artifact_restore: acting(artifactRestoreCommand),
@@ -237,11 +250,11 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_handoff_read: acting(handoffReadCommand),
   dispatch_steps: acting(stepsCommand),
   dispatch_plans: acting(plansCommand),
-  dispatch_read: reading(readCommand),
+  dispatch_read: { ...reading(readCommand), hostless: "any session" },
   dispatch_answers: readingOnSession(answersCommand),
-  dispatch_whoami: onSession(whoamiCommand),
+  dispatch_whoami: { ...onSession(whoamiCommand), hostless: "any session" },
   dispatch_limits: onSession(limitsCommand),
-  dispatch_api: onSession(apiCommand),
+  dispatch_api: { ...onSession(apiCommand), hostless: "any session" },
   dispatch_inbox: readingOnSession(inboxCommand),
   dispatch_lens: acting(lensCommand),
   dispatch_finding: acting(findingCommand),
@@ -255,3 +268,9 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_proposed: acting(proposedCommand),
   dispatch_premortem_convert: acting(premortemConvertCommand),
 };
+
+/** The tools whose command also runs where no host is found (`DispatchCommand.hostless`), in the
+ *  table's order: those `dispatch --help` names as such (`commandsHelp`). */
+export const hostlessTools: readonly string[] = Object.entries(dispatchCommands).flatMap(
+  ([tool, command]) => (command.hostless === undefined ? [] : [tool])
+);

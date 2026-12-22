@@ -20,6 +20,7 @@ import (
 // the refusal that begins it, and none at the retries of it; a refusal after a start that went
 // through begins a new wait, which logs its own line.
 func TestAWaitForAPodRoundIsNotChargedToTheClaim(t *testing.T) {
+	t.Parallel()
 	const pod = "legion-legion-legion-208"
 	h := newBareHarness(t)
 	h.store.PutClaim(h.ctx, queuedClaim())
@@ -102,6 +103,7 @@ func TestAWaitForAPodRoundIsNotChargedToTheClaim(t *testing.T) {
 // (holdSuspendUntilReady), which suspends the claim in place of launching it. The store is never
 // written the pod.
 func TestAWaitForAPodRoundNamesThePodItWaitsOn(t *testing.T) {
+	t.Parallel()
 	const podUID = "6b0f2d4e-8a17-4c39-b5e2-1d9a7c3f0e58"
 	awaited := podProcess(podUID, 2)
 	refusal := fmt.Errorf("launch %s: %w", testToken, &runtime.AwaitingPodRound{Pod: awaited,
@@ -180,6 +182,7 @@ func TestAWaitForAPodRoundNamesThePodItWaitsOn(t *testing.T) {
 // new wait at its own moment. Claim, the view the sweep reads and Machine.AwaitsPod each report
 // the pod with that moment.
 func TestAWaitForAPodRoundBeganAtTheRefusalThatFirstNamedItsPod(t *testing.T) {
+	t.Parallel()
 	first := podProcess("6b0f2d4e-8a17-4c39-b5e2-1d9a7c3f0e58", 2)
 	other := podProcess("0d3c9e71-2f45-4b8a-9c16-7e5a4d2b1f03", 2)
 	refusing := func(pod runtime.Locator) func(context.Context) error {

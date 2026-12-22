@@ -20,7 +20,7 @@ func linePartIssue(key, tree, status string, stands phase.Phase, rank string) Is
 
 // Waiting classifies each issue by part and kind and records whether it holds a slot.
 // Returned entries keep the moment their work came back. Starting entries are in key order
-// even when the board ranks differ. Only OrderLine assigns bands and places.
+// even when the board ranks differ. Only RankLine assigns bands and places.
 func TestWaitingLinePartAndKeyOnEveryEntry(t *testing.T) {
 	base := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
 	opened, owedAt, answeredAt := base.Add(-3*time.Hour), base.Add(-2*time.Hour), base.Add(-time.Hour)

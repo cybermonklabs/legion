@@ -1,23 +1,23 @@
 /** The test targets of `packages/dispatch` and `packages/proof-editor` that run a command of the
- *  two packages, read out of their `BUILD.bazel` files: each call of the Bun macros
- *  `bun_script_test` and `bun_test` (`bazel/bun/defs.bzl`) but one tagged `manual`.
+ *  two packages, read out of their `BUILD.bazel` files: each `bun_script_test`, `bun_test`
+ *  or `planted_fault_tests` call unless it is tagged `manual`.
  *
- *  CI runs each of them: every test target of the graph is held by a unit of some job, which the
- *  every-test-target-in-a-unit case of `.github/scripts/ci-bazel-jobs.test.sh` holds, so a job runs
- *  the target where a change reaches it. So a target here is a CI step of the Bazel form, as a
+ *  CI runs each of them: the `targets` job of `.github/workflows/ci.yaml` selects every test target
+ *  a change reaches from the graph, and `bazel/test-inventory.sh` holds every tracked test file to
+ *  a target, so a test leg runs the target where a change reaches it. So a target here is a CI step of the Bazel form, as a
  *  workflow step's `run:` is one, and the census reads both: the `scripts` group's first kind of
  *  place, and `scripts/check-programs.ts`'s programs CI compiles.
  *
- *  The reader takes a target's command from five of its attributes, each written as a literal:
- *  `name`, `script` and `directory` a string (`script` may be `None`), `bun_args`, `command` and
- *  `tags` a list of strings. Any other form of one of those five (a variable, a concatenation, a
- *  `glob`, a call inside a list comprehension) is refused by name: the reader evaluates no
- *  Starlark, and a command it cannot read would make the census pass over a step it never saw. It
- *  reads no other attribute. The command is the macro's own, restated from `bazel/bun/defs.bzl`:
+ *  The command attributes must be literals: `name`, `script` and `directory` are strings
+ *  (`script` may be `None`), and `bun_args`, `command` and `tags` are lists of strings.
+ *  The reader refuses a computed value rather than skipping a step it cannot read.
+ *  It evaluates no Starlark and reads no other attribute.
  *
  *  - `bun_script_test`: `command` where given, else `bun run <script, else name> <bun_args...>`.
  *  - `bun_test`: `bun run <script> <bun_args...>`, `script` being `test` where not given, and
  *    `bun test <bun_args...>` where `script = None`.
+ *  - `planted_fault_tests`: the required `command`. The macro appends a patch path to
+ *    each generated test's invocation. The census needs only the shared command prefix.
  *
  *  Each runs from `directory` where given (a path from the repository's root, `.` the root
  *  itself), else from the directory of its `BUILD.bazel`. */
@@ -27,8 +27,8 @@ import { join } from "node:path";
 /** The two packages whose `BUILD.bazel` files the reader reads, repository-relative. */
 export const BAZEL_PACKAGES = ["packages/dispatch", "packages/proof-editor"] as const;
 
-/** The Bun macros whose calls are targets the reader reads (`bazel/bun/defs.bzl`). */
-const MACROS = ["bun_script_test", "bun_test"] as const;
+/** Macros that declare commands for CI tests, including the generated fault suite. */
+const MACROS = ["bun_script_test", "bun_test", "planted_fault_tests"] as const;
 type Macro = (typeof MACROS)[number];
 
 /** The attributes the reader takes a command from; it reads no other. */
@@ -171,7 +171,7 @@ function readCall(
   const script = values.get("script");
   if (isList(script)) return refuse("its script is no string");
   let words: readonly string[];
-  if (macro === "bun_script_test") {
+  if (macro === "bun_script_test" || macro === "planted_fault_tests") {
     const command = values.get("command");
     if (command !== undefined && command !== null) {
       if (!isList(command)) return refuse("its command is no list");
@@ -179,6 +179,8 @@ function readCall(
         return refuse("command replaces script and bun_args, and it names them too");
       }
       words = command;
+    } else if (macro === "planted_fault_tests") {
+      return refuse("it requires a command");
     } else {
       words = ["bun", "run", typeof script === "string" ? script : name, ...bunArgs];
     }

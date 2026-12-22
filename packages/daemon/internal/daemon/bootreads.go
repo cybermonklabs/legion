@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -26,24 +27,33 @@ import (
 // bootReads is what boot reads from the configuration, the daemon's environment and the files they
 // name before it writes anything (readBoot).
 type bootReads struct {
-	project, operatorToken, dispatchToken string
-	secrets                               map[string]string
-	paneNatsUser                          string             // the pane seed's user's public key, "" with no pane seed
-	nats                                  natsConnection     // the user the daemon's own NATS connection authenticates as
-	privateNameRules                      *leakguard.RuleSet // compiled from the launch secret leakguard.RulesSecret; nil when the deployment names no rule file
-	instructions                          []byte             // nil when the configuration names none
-	planGuidance                          []byte             // nil when the configuration names none
-	variantInstructions                   []variantInstructions
-	hookPrompts                           map[string]string // the words of each hook whose prompt_file names a file, by hook name; nil while no hook names one
-	rolePrompts                           []rolePrompt      // the words read for each role with a configured prompt file
-	tmux                                  tmuxReads         // runtime: tmux
-	sandbox                               sandboxReads      // runtime: kubernetes
+	project, operatorToken string
+	// paneDispatchToken is the bearer every tmux pane presents to Dispatch, dispatch_token_file's:
+	// never the token the daemon trades for its own session, which is its only Dispatch credential.
+	paneDispatchToken string
+	// stateToken is the read-only bearer state_token_file holds, "" when the file names none.
+	stateToken          string
+	secrets             map[string]string
+	paneNatsUser        string             // the pane seed's user's public key, "" with no pane seed
+	nats                natsConnection     // the user the daemon's own NATS connection authenticates as
+	privateNameRules    *leakguard.RuleSet // compiled from the launch secret leakguard.RulesSecret; nil when the deployment names no rule file
+	instructions        []byte             // nil when the configuration names none
+	planGuidance        []byte             // nil when the configuration names none
+	variantInstructions []variantInstructions
+	hookPrompts         map[string]string // the words of each hook whose prompt_file names a file, by hook name; nil while no hook names one
+	rolePrompts         []rolePrompt      // the words read for each role with a configured prompt file
+	tmux                tmuxReads         // runtime: tmux
+	sandbox             sandboxReads      // runtime: kubernetes
 	// warnings are the lines of what the operator configured that the daemon takes and warns of
 	// (checkOperatorConfig), and the line of a boot probe of the pane user that ended before it
 	// answered or finished, or could not read its self-test helper's /proc entry
 	// (launchProbe.warning).
 	warnings []string
 }
+
+// sharedBearerRefusal is readBoot's refusal of a daemon that configures dispatch_url on the shared
+// dispatch_token_file bearer, naming the setting that fixes it.
+const sharedBearerRefusal = "dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the panes' bearer) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes"
 
 // variantInstructions is one declared variant's instructions file as boot read it: the experiment
 // and the arm that name it, and the operator's file verbatim. Boot writes one copy per entry
@@ -69,9 +79,10 @@ type rolePrompt struct {
 // readBoot is every refusal boot makes from the configuration, the daemon's environment (environ,
 // the `os.Environ()` form this process was started with, and getenv for the OMP invocation) and
 // the files they name, writing nothing: the project key's
-// shape (config.CheckProjectKey), the project token, the operator bearer's file, operator
-// configuration colliding with Legion's own (checkOperatorConfig, whose warnings it logs on log,
-// each as it reads), the daemon's service token set beside a setting of its own NATS nkey seed
+// shape (config.CheckProjectKey), the project token, the operator bearer's file, the read-only
+// state bearer's file when configured (state_token_file), operator configuration colliding with
+// Legion's own (checkOperatorConfig, whose warnings it logs on log, each as it reads), the
+// daemon's service token set beside a setting of its own NATS nkey seed
 // (natsauth.RefuseServiceTokenBesideDaemonSeed, on presence alone, before the launch secrets or
 // any seed is read, so the refusal names both settings whatever the pane seed's file holds), the
 // launch secrets (readLaunchSecrets), the deployment's private-name rule file among them, which it
@@ -108,6 +119,11 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 	}
 	if r.operatorToken, err = config.ReadSecretPointer("operator_token_file", cfg.OperatorTokenFile); err != nil {
 		return bootReads{}, err
+	}
+	if cfg.StateTokenFile != "" {
+		if r.stateToken, err = config.ReadSecretPointer("state_token_file", cfg.StateTokenFile); err != nil {
+			return bootReads{}, err
+		}
 	}
 	if r.warnings, err = checkOperatorConfig(cfg, lookup); err != nil {
 		return bootReads{}, err
@@ -212,22 +228,27 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 			r.variantInstructions = append(r.variantInstructions, variantInstructions{experiment: experiment.Name, variant: variant, contents: contents})
 		}
 	}
-	// The loader takes dispatch_token_broker only beside dispatch_url, and the transition file only
-	// beside the broker, so the broker reads no bearer file. A launch's Dispatch credential is the
-	// bearer, or under the broker the role's own trade and the shared token
-	// dispatch_token_transition_file holds ("" with no such file), which a launch into a pod built
-	// before the setting carries and the daemon's own calls never present.
+	// Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the
+	// token it trades at the secrets broker, so a daemon that writes Dispatch is on
+	// dispatch_token_broker; this refusal is where a loaded configuration and a test's own struct
+	// meet it (run, `legion config check` and probe-image all read here). The loader takes the
+	// transition file only beside the broker under kubernetes: a launch into a pod built before the
+	// setting carries that shared token, and the daemon's own calls never present it. Under tmux a
+	// pane has no identity to trade, so dispatch_token_file stays the panes' bearer, which the loader
+	// requires there, and the daemon's own calls never present it.
+	if cfg.DispatchURL != "" && !cfg.DispatchTokenBroker {
+		return bootReads{}, errors.New(sharedBearerRefusal)
+	}
 	credential := sandbox.DispatchCredential{Broker: cfg.DispatchTokenBroker}
 	switch {
 	case cfg.DispatchTokenBroker && cfg.DispatchTokenTransitionFile != "":
 		if credential.Transition, err = config.ReadSecretPointer("dispatch_token_transition_file", cfg.DispatchTokenTransitionFile); err != nil {
 			return bootReads{}, err
 		}
-	case cfg.DispatchURL != "" && !cfg.DispatchTokenBroker:
-		if r.dispatchToken, err = config.ReadSecretPointer("dispatch_token_file", cfg.DispatchTokenFile); err != nil {
+	case cfg.DispatchURL != "" && cfg.Runtime.Name == "tmux":
+		if r.paneDispatchToken, err = config.ReadSecretPointer("dispatch_token_file", cfg.DispatchTokenFile); err != nil {
 			return bootReads{}, err
 		}
-		credential.Bearer = r.dispatchToken
 	}
 	switch cfg.Runtime.Name {
 	case "tmux":
@@ -520,7 +541,7 @@ type CheckedNATS struct {
 // anything (readBoot), over the daemon's environment (environ, the `os.Environ()` form of the
 // process the check runs in, which is the daemon's own; and the process's for the OMP
 // invocation), then of postgres_dsn as the store reads it before it opens a connection
-// (store.PoolConfig, which parses the DSN and opens nothing): nil when boot would get past every
+// (pg.PoolConfig, which parses the DSN and opens nothing): nil when boot would get past every
 // such refusal, whom the daemon's NATS credentials authenticate as (CheckedNATS), never a
 // credential, and the warnings boot logs of what the operator configured that the daemon takes
 // and warns of (checkOperatorConfig) and of a boot probe of the pane user that ended or was
@@ -550,7 +571,7 @@ func checkStartWith(cfg config.Config, environ []string, getenv func(string) str
 	if err != nil {
 		return CheckedNATS{}, nil, err
 	}
-	if _, err := store.PoolConfig(cfg.PostgresDSN); err != nil {
+	if _, err := pg.PoolConfig(cfg.PostgresDSN); err != nil {
 		return CheckedNATS{}, nil, pgdsn.ConnectError(store.DSNSetting, cfg.PostgresDSN, err)
 	}
 	checked := CheckedNATS{PaneUser: r.paneNatsUser}

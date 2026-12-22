@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "reopenreport",
+    srcs = ["report.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/reopenreport",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/intake",
+        "//packages/daemon/internal/record",
+    ],
+)
+
+go_test(
+    name = "reopenreport_test",
+    srcs = ["report_test.go"],
+    embed = [":reopenreport"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/record",
+    ],
+)

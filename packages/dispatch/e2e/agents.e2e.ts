@@ -3,6 +3,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { CreateBroadcastInput, Message } from "../web/src/api/types";
+import { COMPOSER_WORDS } from "../web/src/features/conversation/composer-words";
 import {
   agentFilter,
   agentGroupToggle,
@@ -95,8 +96,7 @@ const archivist: FakeSession = {
 // SLOW(>=2s): one page tour over four sessions - order, groups, pills, pin, clipboard and an
 // issue-less BTW conversation. Every second is a step the row asserts, and the seed's order is
 // what "who needs you first" is read against, so its writes keep theirs.
-// @pr: The Agents page's own tour - order, groups, pills, a pin and a BTW conversation - so the page is never silent on a pull request.
-test("Agents puts who needs you first, groups the rest by what each is doing, shows one whose-turn pill per side, pins a card, copies identifiers, and holds an issue-less BTW conversation @pr", async ({
+test("Agents puts who needs you first, groups the rest by what each is doing, shows one whose-turn pill per side, pins a card, copies identifiers, and holds an issue-less BTW conversation", async ({
   browser,
 }, testInfo) => {
   await setLiveSessions([planner, reviewer, silent, archivist]);
@@ -280,8 +280,8 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     await plannerToggle.click();
     await page.mouse.move(0, 0);
     await expect(plannerCard.getByRole("form", { name: "Comment composer" })).toBeVisible();
-    // Until a message is typed the hint's line says why Send waits; then it says how to send.
-    await expect(plannerCard).toContainText("Type a message first.");
+    // Until something is typed the line under Send says why Send waits.
+    await expect(plannerCard).toContainText(COMPOSER_WORDS.refusals.empty);
     const body = "Please inspect the current implementation.";
     const sentBody = `${body}\n`;
     const sent = page.waitForResponse(
@@ -292,7 +292,6 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     );
     const composer = plannerCard.getByRole("textbox", { name: "Comment" });
     await composer.fill(`/btw ${body}`);
-    await expect(plannerCard).toContainText("Ctrl/Cmd+Enter to send · Enter for a new line");
     await composer.press("Enter");
     await expect(composer).toHaveValue(`/btw ${sentBody}`);
     await composer.press("Control+Enter");
@@ -1746,8 +1745,7 @@ test("a second broadcast pressed while the first is on the wire waits its turn, 
   }
 });
 
-// @pr: A write the server refuses: the refused broadcast keeps its row after a later send lands, and Retry sends exactly what was refused.
-test("a send the server refuses keeps its row after a later send succeeds, and Retry sends it again as it was @pr", async ({
+test("a send the server refuses keeps its row after a later send succeeds, and Retry sends it again as it was", async ({
   browser,
 }) => {
   const pair = planners(40, 40).slice(0, 2);

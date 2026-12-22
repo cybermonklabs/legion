@@ -1,30 +1,23 @@
 ---
-title: "A fixture two jobs' tests check each other against is named in every such job's filter: the enumerating filter misses it while the broad one stays green"
+title: "A fixture shared by two tests is an input of both Bazel targets"
 category: github
 tags:
   - ci
-  - paths-filter
+  - bazel
   - shared-fixture
-  - ci-filters
 date: 2026-10-29
 status: active
 module: .github/workflows
 ---
 
-# A fixture two jobs' tests check each other against is named in every such job's filter: the enumerating filter misses it while the broad one stays green
+# A fixture shared by two tests is an input of both Bazel targets
 
-Extends docs/solutions/github/join-a-job-to-the-ci-router.md.
+When two tests compare their answers through a shared fixture, both test targets declare the fixture in `data`.
+A change to that fixture then reaches both targets through the Bazel graph.
+Declaring it on only one target lets that half pass while the other half never runs, which proves nothing about drift.
 
-- When tests in two jobs exist to agree with each other through one fixture (a Go port and the
-  code it ports, each reading the same file), declare the read in every test file that reads it,
-  as a `//ci:reads` line at the top of that file, in the same change: the changes job computes
-  each job's filter from those lines, so each filter then selects the fixture.
-- Check the job whose filter lists fixtures file by file: that is the one that misses a new
-  fixture. A job whose filter takes the whole package (`packages/contracts/**`) still runs on a
-  fixture-only change, so CI stays green while the comparison has only one side and proves
-  nothing about drift.
-- Without the line no check notices: the filters are computed from the reads declared, and a
-  read nobody declares selects nothing.
+For a fixture-only change, check that Bazel's reverse dependencies reach both test targets.
+Do not rely on one target's broader source set to cover the other target's read.
 
 ## Evidence
 

@@ -227,6 +227,7 @@ func (c *Client) closeStopped(nc *nats.Conn) {
 	// A callback reports at least one reconnect, and a client stopped by Close alone leaves the
 	// count at 0, so only a reconnect Drain counted at its stop matches.
 	if !current || nc.Stats().Reconnects != drained {
+		markClosing(nc)
 		nc.Close()
 	}
 }
@@ -247,7 +248,9 @@ func (c *Client) closeStopped(nc *nats.Conn) {
 // only until it ends. A request sent on a connection that then drops gets no answer, and one that
 // waited out its own bound (10 s for most) there would keep the next reconnect's run behind this
 // one (TestASecondReconnectRunsItsHooksWithoutWaitingOutTheFirstRunsRequest). A hook whose context
-// has ended returns, with the context's error or its request's.
+// has ended returns, with the context's error or its request's. Under that context Reconnected
+// answers false for a loss of a call on a bucket handle a hook has yet to move (inHookRun), rather
+// than wait for the end of the run it is part of.
 func (c *Client) AddReconnectHook(hook func(ctx context.Context, conn *nats.Conn) error) {
 	if hook == nil {
 		return
@@ -370,7 +373,8 @@ func (c *Client) runDrainHooks(conn *nats.Conn, deadline time.Time) {
 // counted since. A run superseded by its connection's loss or the client's stop (errRunSuperseded)
 // is neither: it keeps no error and covers nothing, so the hooks stay due and the run the next
 // connection event brings moves every piece of state again, whatever this one moved before it was
-// cancelled.
+// cancelled. Every run's end, after what it kept, ends the waits for a handle's move
+// (endHookRun).
 func (c *Client) rewatch() error {
 	c.rewatchMu.Lock()
 	defer c.rewatchMu.Unlock()
@@ -381,6 +385,7 @@ func (c *Client) rewatch() error {
 	if !due {
 		return nil
 	}
+	defer c.endHookRun()
 	if err := c.runReconnectHooks(conn); err != nil {
 		if errors.Is(err, errRunSuperseded) {
 			return err
@@ -519,9 +524,10 @@ var (
 // not CONNECTED as the run begins, or when the client stops. nats.go answers no request sent on a
 // connection that then drops, and fails none of them at the drop (it clears its waiting requests
 // only at a close), so a request under this context is what lets a run end when its connection is
-// gone rather than at the request's own bound.
+// gone rather than at the request's own bound. It is marked as a run's (hookRunKey), so a hook's
+// own Reconnected does not wait for the end of the run it is part of.
 func (c *Client) whileConnected(conn *nats.Conn) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancelCause(context.Background())
+	ctx, cancel := context.WithCancelCause(context.WithValue(context.Background(), hookRunKey{}, true))
 	if conn == nil {
 		cancel(errRunConnectionLost)
 		return ctx, func() {}

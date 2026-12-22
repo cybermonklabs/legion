@@ -110,8 +110,7 @@ function postAsPage(page: Page, path: string, data?: object) {
 
 // SLOW(>=2s): three real uploads with the versions they build, the artifact page's version list
 // and comparison, and the references and phone layout read after them.
-// @pr: Upload and download: three real uploads, the versions they build, the Download link on a version, and the references that cite them.
-test("artifacts upload, version, references, and phone layout @phone @pr", async ({
+test("artifacts upload, version, references, and phone layout @phone", async ({
   page,
 }, testInfo) => {
   const sockets = countDocumentSockets(page);
@@ -123,6 +122,9 @@ test("artifacts upload, version, references, and phone layout @phone @pr", async
   });
   await createAsk(issue.key, { question: "Can this ship?" });
 
+  // Listening before the load turns Playwright's chooser interception on before the phone's
+  // press of Upload below, for the reason `e2e/agent-attach-file.e2e.ts` gives at its first row.
+  page.on("filechooser", () => {});
   await page.goto(`/issues/${issue.key}`);
   await page.getByRole("tab", { name: "Spec" }).click();
   await expect(documentEditor(page)).toContainText("The original document.");

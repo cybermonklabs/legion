@@ -1,0 +1,23 @@
+kind: Changed
+body: |-
+  A Legion controller is told every message Envoy delivers to it, a daemon message included, as it
+  came, on the path every other session takes: any GitHub event (a push to a branch it subscribed
+  to among them), Envoy's own notices, any Slack post, and any agent's message or Dispatch event,
+  whether or not it names the controller. No frame the shared renderer skips for another session
+  is skipped for it: an event Dispatch marks quiet, one published before `quiet` with
+  `notify: false`, the controller's own event, and a follower change or a subscription removal
+  that names another session are each a card, and a frame that is no envelope shows its topic and
+  its text. A targeted Dispatch delivery whose event cannot be read and that names no reply
+  address, which every other session drops, is a card of its topic, summary and payload text.
+  The plugin no longer reads a daemon notice back from the daemon
+  (`POST /legion/v1/controller/notice`) to show in place of the message.
+  A person's targeted Dispatch request to the controller is still checked against the copy Dispatch
+  stored. A resumed controller keeps and follows every topic it subscribed to itself, as any other
+  session does: a GitHub issue, workflow or branch push topic, and a Slack topic. It retires only
+  the stale topics of its stored row it did not subscribe to: a GitHub topic in a controller of
+  either launch form, and a Slack topic in the daemon-launched controller. Plugin interface version
+  11: the role-claim bridge no longer carries `readControllerNotice`, so the daemon's boot gate
+  refuses this pi-envoy beside a pi-legion of an earlier release.
+time: 2026-12-14T17:25:00Z
+custom:
+  Issue: VLX-4413

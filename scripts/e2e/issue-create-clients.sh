@@ -30,6 +30,8 @@ esac
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/print-log.sh
 . "$root/scripts/e2e/lib/print-log.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/merge-base.sh
+. "$root/scripts/e2e/lib/merge-base.sh"
 fail() { printf 'FAIL %s: %s\n' "$stage" "$*" >&2; exit 1; }
 finish() {
   local status=$1
@@ -122,16 +124,17 @@ fi
 chromium=$(absolute_binary "$chromium") || fail 'resolve Chromium executable'
 stage=build
 if [ -z "$base_bin" ]; then
-  git -C "$root" cat-file -e "$base_commit^{commit}" 2>/dev/null ||
-    git -C "$root" fetch --depth=1 origin "$base_commit" || fail 'fetch compatible pre-migration producer'
+  # A fetch with a depth only into a shallow checkout (lib/merge-base.sh): one into a developer's
+  # whole clone would make it, and every worktree that shares it, shallow.
+  fetch_base_commit "$root" "$base_commit" || fail 'fetch compatible pre-migration producer'
   mkdir "$work/base" || fail 'create producer tree'
   (set -o pipefail; git -C "$root" archive "$base_commit" | tar -x -C "$work/base") || fail 'archive producer'
   base_bin=$work/bin/dispatch-base
-  timed build-producer go -C "$work/base/packages/envoy" build -buildvcs=false -o "$base_bin" ./cmd/dispatch || fail 'build producer'
+  timed build-producer go -C "$work/base/packages/envoy" build -buildvcs=false -tags testhooks -o "$base_bin" ./cmd/dispatch || fail 'build producer'
 else base_bin=$(absolute_binary "$base_bin") || fail 'resolve producer'; fi
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/dispatch-head
-  timed build-dispatch go -C "$root/packages/envoy" build -buildvcs=false -o "$dispatch_bin" ./cmd/dispatch || fail 'build Dispatch'
+  timed build-dispatch go -C "$root/packages/envoy" build -buildvcs=false -tags testhooks -o "$dispatch_bin" ./cmd/dispatch || fail 'build Dispatch'
 else dispatch_bin=$(absolute_binary "$dispatch_bin") || fail 'resolve Dispatch'; fi
 if [ -z "$broker_bin" ]; then
   broker_bin=$work/bin/broker
@@ -144,7 +147,7 @@ if [ -z "$web_dist" ]; then
 fi
 web_dist=$(cd "$web_dist" && pwd -P) || fail 'resolve actual dashboard directory'
 [ -f "$web_dist/index.html" ] || fail 'dashboard has no index.html'
-timed build-driver go -C "$root/packages/envoy" test -c -tags e2e -o "$work/bin/clients.test" ./cmd/dispatch || fail 'compile real-process driver'
+timed build-driver go -C "$root/packages/envoy" test -c -tags e2e,testhooks -o "$work/bin/clients.test" ./cmd/dispatch || fail 'compile real-process driver'
 # Public provenance contains only versions, source/binary hashes and tool versions.
 {
   printf 'candidate_checkout_commit=%s\nproducer_requested_commit=%s\n' "$head_commit" "$base_commit"
@@ -225,7 +228,7 @@ for control in signin-scopes old-constraint edit-drops read-beside p0 mint-autho
   esac
   if [ "$control" != settings-drops ]; then
     binary=$work/bin/dispatch-$control
-    timed "$control-dispatch" go -C "$work/source/packages/envoy" build -buildvcs=false -o "$binary" ./cmd/dispatch || fail 'mutant Dispatch did not compile'
+    timed "$control-dispatch" go -C "$work/source/packages/envoy" build -buildvcs=false -tags testhooks -o "$binary" ./cmd/dispatch || fail 'mutant Dispatch did not compile'
   fi
   status=0
   timed "$control-live" run_case "$control" "$binary" "$broker" "$web" "$cli_root" || status=$?

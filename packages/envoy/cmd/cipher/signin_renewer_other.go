@@ -15,4 +15,6 @@ const renewalSupported = false
 
 func tryRenewerLock(string, bool) (func(), bool, error) { return nil, false, errNoFlock }
 
+func lockPendingNotes(string) (func(), error) { return nil, errNoFlock }
+
 func detach(*exec.Cmd) {}

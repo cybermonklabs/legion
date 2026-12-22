@@ -52,8 +52,12 @@ func TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks(t *testing.T) {
 				issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Testing}
 			}
 			seedIssue(t, pool, issue)
+			seedStepsPlan(t, pool, issue.Key, issue.Generation, "implementer:a", "tester:a")
+			seedAt(t, pool, issue, issue.Phase)
 			seedTreeLifecycle(t, pool, entryIssue)
 			seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2, Entry: seededEntry})
+			seedRunAt(t, pool, issue.Key, issue.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2},
+				keyed, record.RunEntry{Entry: seededEntry}, stepClock, true)
 			engine := testEngine(config.DesignGateRootIssues, nil)
 
 			result := applyFacts(t, pool, engine)("restart", tc.fact)

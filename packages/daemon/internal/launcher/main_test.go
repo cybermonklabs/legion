@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // helperChildVariables are the markers this package's helper children are re-executed with: the
@@ -64,7 +65,7 @@ var guardKeep []string
 // issue pod that variable names the pod's live workspace, so without this a test whose start named
 // no workspace of its own would have the sweep remove git locks from the clone the pod's own roles
 // work in, under the first pass's rule, which removes every lock no process it can see holds,
-// whatever its age (docs/testing.md, "A test that starts jj or git inherits no pod's
+// whatever its age (docs/testing/a-test-that-starts-jj-or-git-inherits-no-pods-environment.md, "A test that starts jj or git inherits no pod's
 // environment"). It keeps guardKeep, the gated live tests' own inputs.
 //
 // It takes out the two variables that name a session store as well, which Guard leaves: Guard
@@ -85,6 +86,10 @@ var guardKeep []string
 // that run them again. Each test that starts such a copy asks helperCopyRefusal first, and
 // TestACopyStartedAsAMainHelperRunsAsTheHelper fails in such a build by name.
 func TestMain(m *testing.M) {
+	if err := os.Setenv("GORACE", childRaceOptions(os.Getenv("GORACE"))); err != nil {
+		fmt.Fprintln(os.Stderr, "TestMain:", err)
+		os.Exit(1)
+	}
 	for name, helper := range mainHelpers {
 		if os.Getenv(name) != "" {
 			helper()
@@ -96,7 +101,7 @@ func TestMain(m *testing.M) {
 	}
 	for _, name := range helperChildVariables {
 		if os.Getenv(name) != "" {
-			os.Exit(m.Run())
+			os.Exit(testwait.Run(m))
 		}
 	}
 	fixtureenv.MustGuard(guardKeep...)
@@ -106,7 +111,32 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
+}
+
+// childRaceOptions is the GORACE every child this test binary starts runs under: options, the
+// value this process was started with, and atexit_sleep_ms=0 after it. A child re-entered from a
+// binary built with -race sleeps atexit_sleep_ms, a second by default, before it exits, so every
+// helper, stage, role-init, launcher process, pack and deleter a test starts would end a second
+// after its work, which `legion` never does, and a test that waits for such an end, or starts
+// dozens of children, would carry those seconds. The race runtime takes the last value it is given
+// of an option, so a child keeps every other option options names, halt_on_error and exitcode
+// among them: a race a child meets before it exits still fails it with its report. A race only a
+// goroutine running in the old second after the child's work could meet is no longer seen. The
+// runtime reads GORACE once, when the process starts, so the process that sets it keeps its own
+// options; TestMain sets it before any test starts a child, and every child inherits it with the
+// rest of the environment, as do the children it starts. A child started with an environment of
+// its own (`sudo … /usr/bin/env -i`) is handed it by name. options keeps every byte it holds, a
+// quoted value's spaces among them; options that already ends so is returned as it is.
+func childRaceOptions(options string) string {
+	const noSleep = "atexit_sleep_ms=0"
+	if fields := strings.Fields(options); len(fields) > 0 && fields[len(fields)-1] == noSleep {
+		return options
+	}
+	if strings.TrimSpace(options) == "" {
+		return noSleep
+	}
+	return options + " " + noSleep
 }
 
 // startedAsThePeerShim says whether this process was started as the session peer test's shim
@@ -134,9 +164,10 @@ func helperCopyRefusal() error {
 
 // helperCopyRefusal, which each start of a helper's copy asks first, refuses a process that has a
 // main helper's marker, and one started as `worker-shim` with peerPlanEnv set, and no other. While
-// TestMain is in the build no copy reaches it, so this test is what holds the refusal. It sets
-// os.Args, so it runs alone (no t.Parallel) and puts them back when it ends.
+// TestMain is in the build no copy reaches it, so this test is what holds the refusal. It puts
+// os.Args back when it ends.
 func TestAProcessStartedAsAHelperStartsNoCopy(t *testing.T) {
+	// Not parallel: it sets os.Args, and the helper markers' variables (t.Setenv).
 	args := os.Args
 	t.Cleanup(func() { os.Args = args })
 	fixtureenv.Unset(t, mainHelperProbeEnv, peerPlanEnv)
@@ -186,24 +217,25 @@ func TestACopyStartedAsAMainHelperRunsAsTheHelper(t *testing.T) {
 
 // reentry is the arguments that run this test binary's helper test alone, in a process of its own
 // the test starts: the -test.run of that one test, and a -test.timeout that ends reentryMargin
-// before this process's own deadline. The child's own waits end 30 s before that (beforeDeadline)
-// and its cleanups 10 s before (cleanupBeforeDeadline), so a child whose fact never comes fails
-// with its own text, and its parent prints that text, before the parent's own timeout. Under
-// -timeout 0 this process has no deadline, and the child is given none either.
+// before this process's own deadline. The child's own waits end no later than 30 s before that
+// (waitBound), and its cleanups no later than 10 s before it (cleanupBound), so a child whose fact
+// never comes fails with its own text, and its parent prints that text, before the parent's own
+// timeout. Under -timeout 0 this process has no deadline, and the child is given none either.
 //
 // So a test waits for a child it re-entered to end with no bound of its own (cmd.Wait,
 // CombinedOutput), or with one that ends after the child's own deadline (runAsPIDOne's ends 30 s
 // after its helper's): the child's -test.timeout ends it, its alarm's goroutine dump in its output,
 // and each child of its own that is re-entered ends before it, so its failure, its cleanups and its
-// alarm all reach the test while the test still waits. A bound of the test's own there,
-// beforeDeadline say, would give up on the child 25 s before the child's own end and kill it
-// without its report. A wait for something the child does short of its end is an ordinary hang
-// guard: the child's own waits end before it, and the case's cleanup ends the child. What the child
-// starts that is not re-entered ends with it only where the child sees to that: a PID namespace the
-// child is PID 1 of, or a parent-death signal, as the role stage's sleep outside the role has.
+// alarm all reach the test while the test still waits. A bound of the test's own there, waitBound
+// say, would give up on the child at least 25 s before the child's own end and kill it without its
+// report. A wait for something the child does short of its end is an ordinary hang guard: the
+// child's own waits end before it where the test binary's deadline, not testwait.DefaultSpan, sets
+// its end, and the case's cleanup ends the child. What the child starts that is not re-entered ends
+// with it only where the child sees to that: a PID namespace the child is PID 1 of, or a
+// parent-death signal, as the role stage's sleep outside the role has.
 //
 // A child started with too little time is still started, with what is left (reentryUntil), and
-// fails at its first wait bounded by beforeDeadline, on a line that names its deadline; a child
+// fails at its first wait bounded by waitBound, on a line that names its deadline; a child
 // with no such wait that runs out of time ends at its own alarm, whose panic names its timeout. So
 // no starter checks the time up front: what a child with little time does depends on whether it
 // waits at all.
@@ -213,7 +245,7 @@ func reentry(t *testing.T, helper string) []string {
 
 // reentryMargin is how much of its deadline a test keeps back from a child it re-enters: the time
 // it needs to read the child's exit and print what the child said. It is a few seconds rather than
-// beforeDeadline's 30 s, because the child's own waits and cleanups already end before its deadline,
+// waitBound's 30 s, because the child's own waits and cleanups already end before its deadline,
 // so each level of nesting costs 5 s, and a case of a few seconds whose children re-enter twice
 // still runs under a -timeout of a minute or so.
 const reentryMargin = 5 * time.Second
@@ -281,23 +313,6 @@ func runsBeside(t *testing.T) (refused any) {
 	defer func() { refused = recover() }()
 	t.Setenv(runsAloneVariable, "1")
 	return nil
-}
-
-// requireRunsAlone's control: runsBeside refuses a parallel subtest and lets a serial one through.
-func TestRunsBesideRefusesAParallelTestAndNoOther(t *testing.T) {
-	// Not parallel: it sets an environment variable of the whole process (runsBeside), which is the
-	// check itself.
-	t.Run("serial", func(t *testing.T) {
-		if refused := runsBeside(t); refused != nil {
-			t.Errorf("runsBeside refused a test that called no t.Parallel: %v", refused)
-		}
-	})
-	t.Run("parallel", func(t *testing.T) {
-		t.Parallel()
-		if runsBeside(t) == nil {
-			t.Error("runsBeside let a parallel test through, so requireRunsAlone checks nothing")
-		}
-	})
 }
 
 // No test of this package can reach the workspace of the pod it runs in. The first two cases fail

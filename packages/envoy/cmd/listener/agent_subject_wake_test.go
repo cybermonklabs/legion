@@ -48,15 +48,15 @@ const (
 	// server timed would leave to the machine's speed: row e registers its session again before it
 	// asks. It is also the wait for the stream's acknowledgement of a stored publish that the rigs'
 	// binary is built with (publishAckWaitBuild, aloneListenerBinary). An hour is past every guard
-	// that runs these rows, today envoy-go-race's 30-minute -timeout for cmd/listener
-	// (.github/workflows/ci-job-envoy-go-race.yaml), to which envoy-go's legs leave the package's
-	// untagged tests; a guard raised to reach the value moves the value.
+	// that runs these rows, today the 1800 s deadline of the race targets that run the package's
+	// untagged tests, //packages/envoy/cmd/listener:listener_test and its parts listener_group1_test
+	// to listener_group4_test (BUILD.bazel); a guard raised to reach the value moves the value.
 	aloneProcessWindow = time.Hour
 	// aloneProcessAckWait is the ack wait of the durable every listener process of these rigs
 	// creates (consumerAckWaitBuild, aloneListenerBinary): longer than the agent wait
 	// (aloneProcessWindow), so no delivery the server makes again after an ack wait ends a wait
 	// before the row moves it. Twice aloneProcessWindow, it is past every guard that value is past,
-	// today envoy-go-race's 30-minute -timeout for cmd/listener, and moves with it.
+	// today that 1800 s deadline, and moves with it.
 	aloneProcessAckWait = 2 * aloneProcessWindow
 	// processStoreRequestWait is the JetStream request wait for the spent-proof bucket, session
 	// registry, known-session store, interest and role claim registry and Legion agent registry store,
@@ -64,8 +64,8 @@ const (
 	// listener binaries these rigs start (storeRequestWaitBuild, aloneListenerBinary and
 	// send_state_test.go's secondListenerBinary), so no store call a row needs answered ends at 10 s;
 	// it is also the alone rigs' route budget (sendRequestBudgetBuild, aloneListenerBinary). It is
-	// past every guard that runs these rows, today envoy-go-race's 30-minute -timeout for cmd/listener
-	// (.github/workflows/ci-job-envoy-go-race.yaml); a guard raised to reach the value moves it.
+	// past every guard that runs these rows, today the 1800 s deadline of listener_test and its
+	// parts; a guard raised to reach the value moves it.
 	processStoreRequestWait = 2 * time.Hour
 	// aloneWindow is the agent wait of the rows that run the listener's delivery handler in this
 	// process (startAloneDelivery's cfg.unplaceableRetryWindow): a NAK delay the server times, short,
@@ -423,7 +423,8 @@ func (r *processRig) readWakes(t *testing.T) {
 	}
 }
 
-// aloneListenerBinary is the listener binary of aloneRig and replayRig: this tree's, built with
+// aloneListenerBinary is the listener binary of aloneRig, replayRig and the CI lane rows
+// (startCILaneListener): this tree's, built with
 // -ldflags "-X main.publishAckWaitBuild=<aloneProcessWindow>
 // -X main.consumerAckWaitBuild=<aloneProcessAckWait>
 // -X main.storeRequestWaitBuild=<processStoreRequestWait>
@@ -592,6 +593,18 @@ func (r *processRig) requireAcknowledged(t *testing.T, listener *aloneListener, 
 	t.Helper()
 	if answer := r.acks.answer(t, listener.durable, seq, delivered); !answer.acknowledged() {
 		t.Fatalf("listener %s sent %s, want an acknowledgement", listener.name, answer)
+	}
+}
+
+// requireHeld waits for listener's answer to delivery delivered of the message at stream sequence
+// seq, and fails the test unless the listener held it for the session's own consumer: a NAK whose
+// delay is consumerCopyHold, the hold every listener binary runs with (decideConsumerCopy). The
+// server times that hold, so the row reads the next delivery's answer once the server makes it,
+// about consumerCopyHold later, by when the session's consumer has taken the copy or never will.
+func (r *processRig) requireHeld(t *testing.T, listener *aloneListener, seq, delivered uint64) {
+	t.Helper()
+	if answer := r.acks.answer(t, listener.durable, seq, delivered); !answer.waited(consumerCopyHold) {
+		t.Fatalf("listener %s sent %s, want a NAK holding the copy %s for the session's consumer", listener.name, answer, consumerCopyHold)
 	}
 }
 
@@ -962,8 +975,11 @@ func sessionReadDenied() string {
 // lateAcknowledgementRig is a delivery harness on a NATS server of the test's own whose handler
 // stores what it publishes (cfg.client) through a second client of the listener's user, one that
 // reaches the server through a proxy, so the test can hold the stream's acknowledgement of a wake
-// report the handler stores (lateAcknowledgement) while the handler's reads, its answers and the
-// test's own reads go over the harness's connection. The second client's bus bound runs on a
+// report the handler stores (lateAcknowledgement) while the handler's reads of its caches, its
+// answers and the test's own reads go over the harness's connection. The handler's read of a
+// session's consumer (consumerTookCopy) goes through cfg.client, so through the proxy, before its
+// report: a row freezes the server's replies at the report (freezeRepliesAtWakeReport), never
+// before it. The second client's bus bound runs on a
 // clock nothing moves, so the hold measures the handler's own bound on the report's one attempt
 // (wakeReportAttempt) and nothing else. Both clients' JetStream requests wait to the shared
 // give-up (answeredRequests), and each one's own timers, its start's hang guard
@@ -995,9 +1011,32 @@ func lateAcknowledgementRig(t *testing.T) (listenerDeliveryHarness, *bus.Client,
 	return harness, client, proxy, watchAcks(t, uri)
 }
 
+// freezeRepliesAtWakeReport has the proxy hold every reply of the server from the handler's wake
+// report of sessionID on: it holds the report's publish on the shared wake subject back until the
+// handler has sent it (testnats.Proxy.Withhold), then freezes the server's replies
+// (testnats.Proxy.FreezeServerReplies) and lets the publish go. So every request the handler makes
+// through the proxy before its report - the read of the session's consumer that decides whether
+// the message was taken (consumerTookCopy) among them - is answered, and the report's
+// acknowledgement is the first reply the freeze holds, which lateAcknowledgement lets through late.
+// A freeze made before the delivery instead holds that read's answer, which no bound on the rig's
+// held clocks ends, and the handler never reaches its report.
+func freezeRepliesAtWakeReport(t *testing.T, proxy *testnats.Proxy, sessionID string) {
+	t.Helper()
+	report := proxy.Withhold(bus.LegionWakeTopic, sessionID)
+	t.Cleanup(report.Release)
+	go func() {
+		select {
+		case <-report.Held():
+			proxy.FreezeServerReplies()
+		case <-t.Context().Done():
+		}
+		report.Release()
+	}()
+}
+
 // lateAcknowledgement is the stream's acknowledgement of a wake report coming late, as it does on
-// a loaded machine: once the proxy holds the server's replies (testnats.Proxy.FreezeServerReplies)
-// and the handler has published its report, it waits until the stream holds the report, then holds
+// a loaded machine: once the proxy holds the server's replies (freezeRepliesAtWakeReport) and the
+// handler has published its report, it waits until the stream holds the report, then holds
 // the acknowledgement for half as long again as the report's one attempt (wakeReportAttempt), the
 // latency of a stand-in that answers late on purpose (testwait.Pause), and then lets the replies
 // through. A row whose handler bounds that attempt on the wall clock ends it before the
@@ -1016,11 +1055,13 @@ func lateAcknowledgement(t *testing.T, client *bus.Client, proxy *testnats.Proxy
 // TestAnAgentMessageIsTheSessionConsumersAlone is check l1. Each subtest is one row of it, and
 // every row runs in parallel with the others.
 //
-// Rows a to f and i run on two listener processes A and B, built from this tree, on a NATS server
-// of their own (aloneRig), each row on a session of its own. A message that waits is held there
-// until the row asks for its next delivery, so the row reads the wait from the delay the listener
-// asked for, reads that the first delivery reported no wake, and in row e registers the session
-// again during the wait. Rows g and j change what the server lets the listener's user do between
+// Rows a to f, i and l run on two listener processes A and B, built from this tree, on a NATS
+// server of their own (aloneRig), each row on a session of its own. A message that waits is held
+// there until the row asks for its next delivery, so the row reads the wait from the delay the
+// listener asked for, reads that the first delivery reported no wake, and in row e registers the
+// session again during the wait. A copy a listener holds for a session's own consumer (rows e, f
+// and l) is held for consumerCopyHold, which the server times, and the row reads the answer to the
+// delivery the server makes after it. Rows g and j change what the server lets the listener's user do between
 // two deliveries of one message, and row h sends back each delivery but the last, so they run the
 // listener's own durable handler in this process, where the test sees each delivery and holds the
 // next one until the grant has changed: a process rig cannot say which delivery of a message a
@@ -1144,8 +1185,11 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 	// Row e: the session stops and deregisters, so neither listener holds its record or a row,
 	// and each listener sends the message's first delivery back for the wait. The session
 	// registers again during the wait: the row asks for the next deliveries only once both
-	// listeners hold the new record, so each reads it and acknowledges the message, and the
-	// session's consumer relays the message.
+	// listeners hold the new record and B's row names A, so each reads it. B, whose row names A,
+	// acknowledges the message; A holds it for the session's consumer, which the session's
+	// registration started at the floor its stop recorded, so below the message, and at the
+	// delivery the server makes after the hold that consumer has relayed it and taken its receipt,
+	// so A acknowledges it with no wake.
 	t.Run("e: a session that registers again during the wait raises no wake", func(t *testing.T) {
 		t.Parallel()
 		sessionID := "ses_l1_e_" + id.New()
@@ -1167,62 +1211,101 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		for _, listener := range rig.listeners() {
 			listener.awaitSessionMachine(t, sessionID, aloneMachineA)
 		}
+		rig.b.awaitInterest(t, sessionID, aloneMachineA)
 		for _, first := range firsts {
 			rig.acks.redeliverNow(t, first)
 		}
-		for _, listener := range rig.listeners() {
-			rig.requireAcknowledged(t, listener, seq, 2)
-		}
+		rig.requireAcknowledged(t, rig.b, seq, 2)
+		rig.requireHeld(t, rig.a, seq, 2)
 		requireFrames(t, standIn.receive(t, 1), item)
+		rig.requireAcknowledged(t, rig.a, seq, 3)
 		requireWakes(t, rig.storedWakes(t, sessionID), 0)
 		rig.awaitOutput(t)
 		rig.requireQuiet(t, item)
 		rig.noneThroughMarkerOnceAcked(t, standIn, sessionID, seq, "a marker after "+item.EventID)
 	})
 
-	// Row f: each session has a record, so each listener acknowledges each message at its first
-	// delivery, with no wait, and reports no wake.
-	t.Run("f: a live session, an unresponsive one and one whose consumer starts later raise no wake", func(t *testing.T) {
+	// Row f: each session has a record, and neither raises a wake. The live session registered
+	// through A, so B, whose row names A, acknowledges its message at once, and A holds it for the
+	// session's consumer (decideConsumerCopy): at the delivery the server makes after the hold,
+	// that consumer has relayed it to the session and taken its receipt, so A acknowledges it with
+	// no wake. The session whose consumer starts later has no consumer that holds the message at
+	// all, so each listener acknowledges it at once, as the consumer its next registration starts
+	// delivers it.
+	t.Run("f: a live session whose consumer takes the message, and one whose consumer starts later, raise no wake", func(t *testing.T) {
 		t.Parallel()
 		live := "ses_l1_f_live_" + id.New()
-		unresponsive := "ses_l1_f_unresponsive_" + id.New()
 		later := "ses_l1_f_later_" + id.New()
 		standIn := startSessionStandIn(t, rig.uri, live, answerDone)
 		postListener(t, rig.a.port, "/v1/interests/subscribe", consumerRegistration(live, "epoch-1"))
 		rig.b.awaitSessionMachine(t, live, aloneMachineA)
-		putRecord(t, rig.publisher, unresponsive, session.SessionEntry{
-			MachineID: aloneNoListener, SelfSubscribed: true, Delivery: session.DeliveryConsumer, Epoch: "e",
-			UpdatedAt: time.Now().Add(-(session.LiveWindow + 5*time.Minute)).UnixMilli(),
-		})
+		rig.b.awaitInterest(t, live, aloneMachineA)
 		putRecord(t, rig.publisher, later, session.SessionEntry{
 			MachineID: aloneNoListener, SelfSubscribed: true, Delivery: session.DeliveryConsumer, Epoch: "e",
 			UpdatedAt: time.Now().UnixMilli(), ConsumerStart: math.MaxUint32,
 		})
 		// Both listeners' caches apply the bucket's records in the bucket's order (kvwatch), so once
-		// both list later, put last, both have applied all three records before the messages.
+		// both list later, put last, both have applied both records before the messages.
 		rig.a.awaitSessionMachine(t, later, aloneNoListener)
 		rig.b.awaitSessionMachine(t, later, aloneNoListener)
 
-		rows := []struct {
+		liveItem, liveSeq := rig.store(t, live)
+		laterItem, laterSeq := rig.store(t, later)
+		rig.requireAcknowledged(t, rig.b, liveSeq, 1)
+		rig.requireHeld(t, rig.a, liveSeq, 1)
+		for _, listener := range rig.listeners() {
+			rig.requireAcknowledged(t, listener, laterSeq, 1)
+		}
+		requireFrames(t, standIn.receive(t, 1), liveItem)
+		rig.requireAcknowledged(t, rig.a, liveSeq, 2)
+		rig.awaitOutput(t)
+		for _, row := range []struct {
 			sessionID string
 			item      contracts.Envelope
-			seq       uint64
-		}{{sessionID: live}, {sessionID: unresponsive}, {sessionID: later}}
-		for i := range rows {
-			rows[i].item, rows[i].seq = rig.store(t, rows[i].sessionID)
-		}
-		for _, row := range rows {
-			for _, listener := range rig.listeners() {
-				rig.requireAcknowledged(t, listener, row.seq, 1)
-			}
-		}
-		requireFrames(t, standIn.receive(t, 1), rows[0].item)
-		rig.awaitOutput(t)
-		for _, row := range rows {
+		}{{live, liveItem}, {later, laterItem}} {
 			requireWakes(t, rig.storedWakes(t, row.sessionID), 0)
 			rig.requireQuiet(t, row.item)
 		}
-		rig.noneThroughMarkerOnceAcked(t, standIn, live, rows[0].seq, "a marker after "+rows[0].item.EventID)
+		rig.noneThroughMarkerOnceAcked(t, standIn, live, liveSeq, "a marker after "+liveItem.EventID)
+	})
+
+	// Row l: a session whose record stands, live or past the live window, whose consumer never
+	// takes the message - its process ended before its stop reached the listeners, so its record
+	// still stands. No listener's row names either session, so each listener holds each
+	// message for the session's consumer (decideConsumerCopy), and at the delivery the server
+	// makes after the hold each reads that no consumer took it and reports the session's wake
+	// under the message's own key (agentWakeID): the stream stores the first report and holds the
+	// second as a duplicate of it, so it holds one wake for each session. Before this release each
+	// listener acknowledged both messages at once, and neither session was woken.
+	t.Run("l: a session whose record stands and whose consumer never takes the message wakes once after the hold", func(t *testing.T) {
+		t.Parallel()
+		live := "ses_l1_l_live_" + id.New()
+		unresponsive := "ses_l1_l_unresponsive_" + id.New()
+		putRecord(t, rig.publisher, unresponsive, session.SessionEntry{
+			MachineID: aloneNoListener, SelfSubscribed: true, Delivery: session.DeliveryConsumer, Epoch: "e",
+			UpdatedAt: time.Now().Add(-(session.LiveWindow + 5*time.Minute)).UnixMilli(),
+		})
+		putRecord(t, rig.publisher, live, session.SessionEntry{
+			MachineID: aloneNoListener, SelfSubscribed: true, Delivery: session.DeliveryConsumer, Epoch: "e",
+			UpdatedAt: time.Now().UnixMilli(),
+		})
+		rig.a.awaitSessionMachine(t, live, aloneNoListener)
+		rig.b.awaitSessionMachine(t, live, aloneNoListener)
+		for _, sessionID := range []string{live, unresponsive} {
+			item, seq := rig.store(t, sessionID)
+			for _, listener := range rig.listeners() {
+				rig.requireHeld(t, listener, seq, 1)
+			}
+			for _, listener := range rig.listeners() {
+				rig.requireAcknowledged(t, listener, seq, 2)
+			}
+			requireWakes(t, rig.storedWakes(t, sessionID), 1)
+			rig.awaitOutput(t)
+			for _, listener := range rig.listeners() {
+				requireOneWakeLine(t, listener, item, sessionID)
+			}
+			rig.requireQuiet(t, item)
+		}
 	})
 
 	// Row i: the send route reports the wake at once, off its answer, and logs that it published
@@ -1414,12 +1497,8 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		t.Parallel()
 		harness, client, proxy, acks := lateAcknowledgementRig(t)
 		sessionID := "ses_l1_k_" + id.New()
-		run, _ := startAloneDelivery(t, harness, sessionID, func(_ *natsgo.Msg, meta *natsgo.MsgMetadata) bool {
-			if meta.NumDelivered == 2 {
-				proxy.FreezeServerReplies()
-			}
-			return true
-		}, nil)
+		freezeRepliesAtWakeReport(t, proxy, sessionID)
+		run, _ := startAloneDelivery(t, harness, sessionID, func(*natsgo.Msg, *natsgo.MsgMetadata) bool { return true }, nil)
 		if first := acks.answer(t, run.consumer, run.seq, 1); !first.waited(aloneWindow) {
 			t.Fatalf("the handler sent %s, want a NAK asking the server to wait the agent wait, %s", first, aloneWindow)
 		}
@@ -1431,6 +1510,41 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 		if got := storedWakeCount(t, client); got != 1 {
 			t.Errorf("the stream holds %d wake reports, want the one the delivery after the wait stored", got)
 		}
+	})
+
+	// Row m: the listener beside envoy-dispatch, whose NATS user holds none of the session
+	// consumers' calls (natsgrant.Dispatch), reads no session consumer (readsSessionConsumers).
+	// It decides as it did before the hold: a copy a live session's consumer holds is
+	// acknowledged at its first delivery, left to the listeners that hold the calls, and a message
+	// to a session that read it and then stopped is decided with no read, so it reports the wake.
+	// The server refuses no consumer read of that user and the listener writes no consumer_unread
+	// WARN: without the gate it held the first copy, and made the refused read, its ERROR and that
+	// WARN, for each message.
+	t.Run("m: the listener beside envoy-dispatch reads no session consumer", func(t *testing.T) {
+		t.Parallel()
+		t.Run("a copy a live session's consumer holds is acknowledged, not held", func(t *testing.T) {
+			t.Parallel()
+			rig := startDispatchGrantHold(t, "ses_l1_m_live_"+id.New(), true)
+			rig.requireAcknowledged(t, 1)
+			rig.requireNoWake(t)
+			rig.requireNoConsumerRead(t)
+		})
+		t.Run("a message its session read before its stop reports the wake, as before the read", func(t *testing.T) {
+			t.Parallel()
+			rig := startDispatchGrantHold(t, "ses_l1_m_gone_"+id.New(), false)
+			first := rig.acks.answer(t, rig.consumer, rig.seq, 1)
+			if !first.waited(capWait) {
+				t.Fatalf("the handler sent %s to the first delivery of a message to a session with no record, want a NAK asking the server to wait the agent wait, %s", first, capWait)
+			}
+			rig.take(t)
+			if _, err := rig.consumers.Delete(testwait.Context(t), rig.target, nil); err != nil {
+				t.Fatalf("delete the consumer of %s: %v", rig.target, err)
+			}
+			rig.acks.redeliverNow(t, first)
+			rig.requireAcknowledged(t, 2)
+			rig.requireWake(t)
+			rig.requireNoConsumerRead(t)
+		})
 	})
 
 	// Row j: the read of a live session's record fails, so the listener cannot tell a live
@@ -1463,8 +1577,12 @@ func TestAnAgentMessageIsTheSessionConsumersAlone(t *testing.T) {
 			if err != nil {
 				t.Fatalf("open the registering listener's session registry: %v", err)
 			}
+			// The record names no consumer delivery, so a read of it that answers is the record
+			// path's plain acknowledgement this row reads: a record whose consumer holds the
+			// message would have it held for that consumer (decideConsumerCopy), which
+			// consumer_hold_test.go's rows read, and this rig runs no session consumer.
 			if err := registrar.Put(sessionID, session.SessionEntry{
-				SelfSubscribed: true, MachineID: aloneNoListener, Delivery: session.DeliveryConsumer, Epoch: "e",
+				SelfSubscribed: true, MachineID: aloneNoListener,
 			}); err != nil {
 				t.Fatalf("register %s: %v", sessionID, err)
 			}

@@ -15,7 +15,7 @@ import (
 // cancelled land the group, so the third case is the cancellation's. A verdict that ignores the
 // cancellation lands the third case; one that splits every run with a cancelled job fails the
 // first and the third; one that runs again wherever no member leaves fails the second.
-func TestACancelledJobForbidsLandingAndLeavesTheOtherVerdicts(t *testing.T) {
+func TestMergeBotRedGroupACancelledJobForbidsLandingAndLeavesTheOtherVerdicts(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name      string
@@ -31,7 +31,7 @@ func TestACancelledJobForbidsLandingAndLeavesTheOtherVerdicts(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			cause := mergebot.FindCause([][]byte{failedTargets(t, true, aTest)}, row.changes)
+			cause := mergebot.FindCause(failureEntries(failedTargets(t, true, aTest)), row.changes)
 			cause.Cancelled = row.cancelled
 
 			verdict, leaving := cause.Verdict()

@@ -23,7 +23,7 @@ Every kubectl call names that cluster's kubeconfig and context.
 Otherwise the script resolves the worker image tag for that commit.
 The script loads the image once into the kind node and checks that revision before launching pod roles.
 It records the node's full `crictl inspecti -o json` output, the roles container's actual imageID, pod JSON/YAML, and `legion version` separately from the tmux runner-host evidence.
-The proof remains `dispatch_only`: a merge checkout does not have a corresponding head worker image.
+The proof remains `dispatch_only`: it runs the worker image of its checkout's own commit, which e2e.yaml's `head-worker-image` job builds for a dispatch at a branch's head, and which the nightly's `main` may not have yet.
 
 ## The two runtime arms
 
@@ -160,7 +160,7 @@ So the pod's negative control is the former workspace, and the tmux subtest runs
 ### The unsupported route
 
 The stage `pod-unsupported-route` shows once what a resume does into a kept pod that cannot show its Oh My Pi takes the option.
-A runtime whose contract is one below the `task-branch-adoption` entry, and at or above the `reviewer-own-clone` floor, makes a second issue pod, `REVIEW-2`, on a worker stream of its own, so that pod's template records a maker below the known-support threshold.
+A runtime whose contract is one below the `task-branch-adoption` entry, with a floor no higher than its own contract as every earlier release's was, makes a second issue pod, `REVIEW-2`, on a worker stream of its own, so that pod's template records a maker below the known-support threshold and below the daemon's floor, which only a supervisor's sweep reads and the driver runs none of.
 This stage uses the issue's own branch and no merged heads, so being below the task-branch and workspace-merged-heads entries holds no launch.
 The driver then restarts the daemon as a later release on another worker image would.
 That runtime and its stream end, so the pod's launchers and shims dial again, and a runtime with the daemon's own contracts listens at the same address, configured on the same image under another reference.

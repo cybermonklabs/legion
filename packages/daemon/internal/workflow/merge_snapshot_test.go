@@ -38,12 +38,16 @@ func mergedRowOf(key string, merge record.Merge) record.PullRequest {
 
 // seedOnRow records key, the root of a tree of its own that runs, standing at at with status, its
 // pull request's row row, and snapshot as its merge snapshot where snapshot names a pull request.
+// The row is recorded once the issue is and before the seed at at starts any run of it, so each
+// run names it from its start and keeps it once it ends (record.Store.StartRun).
 func (r *waitRig) seedOnRow(key string, at phase.Phase, status string, row record.PullRequest, snapshot record.Merge) {
 	r.t.Helper()
-	seedIssue(r.t, r.pool, record.Issue{Key: key, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: key, Project: "LEGION",
-		Title: key, Phase: at, Generation: waitGeneration, Status: status, DispatchStatus: status, Rank: "U", LastDispatchSeq: 1})
-	seedTreeLifecycle(r.t, r.pool, key)
+	issue := record.Issue{Key: key, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: key, Project: "LEGION",
+		Title: key, Phase: at, Generation: waitGeneration, Status: status, DispatchStatus: status, Rank: "U", LastDispatchSeq: 1}
+	seedIssue(r.t, r.pool, issue)
 	seedPR(r.t, r.pool, row)
+	seedAt(r.t, r.pool, issue, at)
+	seedTreeLifecycle(r.t, r.pool, key)
 	if snapshot.Merged() {
 		seedRecord(r.t, r.pool, func(tx pgx.Tx) error {
 			written, err := record.NewStore().PutMergeSnapshot(r.t.Context(), tx, key, snapshot)
@@ -64,14 +68,14 @@ func (r *waitRig) seedRetroOnRow(row record.PullRequest, snapshot record.Merge) 
 	r.seedOnRow(waitRoot, phase.Retro, "retro", row, snapshot)
 	seedPhase(r.t, r.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleMerger, Claim: "root-merger", HandoffCommit: headOne})
 	seedGate(r.t, r.pool, record.DesignGate{Issue: waitRoot, ArtifactID: "artifact-208", LatestVersion: 4, ApprovedVersion: new(4)})
-	seedPhase(r.t, r.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim"})
+	seedPhase(r.t, r.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleImplementer, Claim: wakeTokenOf(r.t, waitRoot, claim.RoleImplementer)})
 }
 
 // retroCompletes is the root's retro completing, which moves it into merging on its merged pull
 // request, and so into verifying.
 func (r *waitRig) retroCompletes() {
 	r.t.Helper()
-	if result := r.fact(intake.HandoffComplete{Issue: waitRoot, Role: claim.RoleImplementer, Claim: "implementer-claim", Generation: waitGeneration,
+	if result := r.fact(intake.HandoffComplete{Issue: waitRoot, Role: claim.RoleImplementer, Claim: wakeTokenOf(r.t, waitRoot, claim.RoleImplementer), Generation: waitGeneration,
 		Summary: "retro done", Commit: headOne}); result.Refusal != nil {
 		r.t.Fatalf("the retro's completion = %+v, want it taken", result.Refusal)
 	}
@@ -112,11 +116,20 @@ func logsAbout(logged *testlog.Buffer, level, issue, key, value string) bool {
 // beforeMergeNoResult is a before_merge check of the root's Verification document as the results
 // read answers it: compared with the root's merged pull request at head, where it has no result.
 func beforeMergeNoResult(id, head string) dispatch.CheckBlock {
+	return beforeMergeAnswered(id, head, dispatch.PassStandsNo, dispatch.PassStandsReasonNoResult)
+}
+
+// beforeMergeAnswered is beforeMergeNoResult where the check stands with answer and reason. A fail
+// names its deciding result result-<id>.
+func beforeMergeAnswered(id, head, answer, reason string) dispatch.CheckBlock {
 	number := waitRootNumber
 	basis := dispatch.CheckBasis{Kind: dispatch.CheckBasisPullRequest, Commit: head, PullRequest: &number, Merged: true}
+	subject := dispatch.PassStandsSubject{Basis: basis, Answer: answer, Reason: reason}
+	if reason == dispatch.PassStandsReasonFail {
+		subject.Results = []string{"result-" + id}
+	}
 	return dispatch.CheckBlock{BlockID: id, ArtifactID: waitDocument, When: dispatch.CheckBeforeMerge, ComparedWith: []dispatch.CheckBasis{basis},
-		PassStands: dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult,
-			Subjects: []dispatch.PassStandsSubject{{Basis: basis, Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult}}}}
+		PassStands: dispatch.PassStands{Answer: answer, Reason: reason, Subjects: []dispatch.PassStandsSubject{subject}}}
 }
 
 // An entry into verifying on a merge a release before recorded on the pull request's row alone,

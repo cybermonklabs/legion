@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  While a project is paused, the orphan sweep keeps the repository cache of an issue pod of that
+  repository that is still setting up: waiting to be scheduled, pulling its image, or in a
+  `workspace-init` that waits for the cache or fills the clone from it. The sweep deletes the cache
+  at its first pass after that pod has set up, is gone, or is stuck before it starts on a node that
+  has not made it ready to start its containers for longer than a launch waits for it.
+time: 2026-12-15T20:05:56Z
+custom:
+    Issue: INFRA-9177

@@ -99,9 +99,9 @@ func TypeSecret(name, owner, tier, secretType, value string) memory.Secret {
 // holding it: the policy reads and decodes each type secret's value (policy.Current), and refuses
 // one it cannot decode (policy.ReasonValueMalformed). A github-app value names App 123456 and a
 // private key made once for the test binary (fixtureAppKey), built at run time rather than written
-// here. A github-installations value holds a token of each account FixtureGitHubOwners names
-// (GitHubInstallationsValue). No field holds a credential. It panics for a type ParseValue reads no
-// value of, which is a test bug.
+// here. A github-app-kms value names App 123456 and FixtureKMSKeyVersion. A github-installations
+// value holds a token of each account FixtureGitHubOwners names (GitHubInstallationsValue). No
+// field holds a credential. It panics for a type ParseValue reads no value of, which is a test bug.
 func TypeValue(secretType string) string {
 	if secretType == policy.TypeGitHubInstallations {
 		return GitHubInstallationsValue()
@@ -111,6 +111,8 @@ func TypeValue(secretType string) string {
 	case policy.TypeGitHubApp:
 		fields["app_id"] = "123456"
 		fields["private_key"] = string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(fixtureAppKey())}))
+	case policy.TypeGitHubAppKMS:
+		fields["app_id"], fields["kms_key_version"] = "123456", FixtureKMSKeyVersion
 	case policy.TypeGoogleLogin:
 		fields["type"], fields["client_id"], fields["client_secret"], fields["refresh_token"] = "authorized_user", "client", "secret", "refresh"
 	case policy.TypeGoogleServiceAccount:
@@ -129,6 +131,9 @@ func TypeValue(secretType string) string {
 	}
 	return string(value)
 }
+
+// FixtureKMSKeyVersion is the Cloud KMS key version TypeValue's github-app-kms value names.
+const FixtureKMSKeyVersion = "projects/acme/locations/us-central1/keyRings/github-apps/cryptoKeys/widgets-app/cryptoKeyVersions/1"
 
 // GitHubInstallationsValue is a github-installations value as a minter outside the broker writes
 // one, at shapeVersion 1: for each account FixtureGitHubOwners names, acme and ada, its
@@ -221,9 +226,10 @@ func mustSlug(name string) string {
 	return slug
 }
 
-// Loader is the policy.Loader over store, with services registered.
+// Loader is the policy.Loader over store, its configuration the namespace under Prefix with
+// services registered.
 func Loader(store secretstore.Store, services ...string) policy.Loader {
-	return policy.Loader{Store: store, Prefix: Prefix, Services: services}
+	return policy.Loader{Store: store, Configuration: policy.Configuration{Prefix: Prefix, RegisteredServices: services}}
 }
 
 // Current loads store's policy, as the broker does at boot; Refresh rereads it after store
@@ -324,10 +330,11 @@ func Narrowed(s memory.Secret) memory.Secret {
 	return s
 }
 
-// MeteredCurrent is Current with the policy's two metrics on registry, as cmd/cipherd/main.go
+// MeteredCurrent is Current with the policy's metrics on registry, as cmd/cipherd/main.go
 // registers them: broker_policy_store_reads_total counted from the first load on
-// (policy.NewStoreReads), and broker_unservable_secrets once that load answered
-// (policy.NewUnservableSecrets).
+// (policy.NewStoreReads), and broker_policy_revision, broker_policy_age_seconds and
+// broker_unservable_secrets once that load answered (policy.NewPolicyGauges,
+// policy.NewUnservableSecrets).
 func MeteredCurrent(t testing.TB, store secretstore.Store, registry *metrics.Registry, services ...string) *policy.Current {
 	t.Helper()
 	return MeteredProfiledCurrent(t, store, registry, "", services...)
@@ -344,13 +351,14 @@ func MeteredProfiledCurrent(t testing.TB, store secretstore.Store, registry *met
 	return Metered(t, loader, registry)
 }
 
-// Metered is loader's policy with the policy's two metrics on registry, as MeteredCurrent says,
+// Metered is loader's policy with the policy's metrics on registry, as MeteredCurrent says,
 // for a caller that sets more of the loader than Loader does, as cmd/cipherd/main.go sets its
 // ProjectChecks.
 func Metered(t testing.TB, loader policy.Loader, registry *metrics.Registry) *policy.Current {
 	t.Helper()
 	loader.StoreReads = policy.NewStoreReads(registry)
 	cur := current(t, loader)
+	policy.NewPolicyGauges(registry, cur)
 	policy.NewUnservableSecrets(registry, cur)
 	return cur
 }
