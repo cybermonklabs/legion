@@ -782,3 +782,123 @@ func TestIssueCIWaitClassifiesNonRunningAndInvalid(t *testing.T) {
 		t.Errorf("incomplete non-skipped jobs = %q, want unknown queue, 3 missing queues and 0 missing runs", got)
 	}
 }
+
+func ciAttemptFixture(t *testing.T) *telemetrytest.Store {
+	t.Helper()
+	store := migratedStore(t)
+	f := newTimelineFixture(t)
+	f.issue("TL-120", "issue.created", "2026-12-10T09:00:00Z", "2026-12-10T09:00:00Z", "in_progress", []string{"type:proof"}, nil, "")
+	f.dispatch("TL-120", "issue.pull_request_attribution_changed", "2026-12-10T09:00:00Z", daemon, map[string]any{"repo": "a/target", "number": 120, "to": "TL-120"})
+	f.github("pull_request", "2026-12-10T09:00:00Z", map[string]any{
+		"action": "opened", "number": 120,
+		"pull_request": map[string]any{"number": 120, "state": "open", "head": map[string]any{"sha": "1111111111111111111111111111111111111111", "ref": "work"}},
+		"repository":   map[string]any{"full_name": "a/target"}, "sender": map[string]any{"login": "octo"},
+	})
+	f.send(store)
+	return store
+}
+
+// An unknown attempt is not proof that a workflow has no jobs.
+func TestIssueCIWaitUnknownAttemptDoesNotInventJoblessTime(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		jobAttempt, runAttempt int
+		want                   string
+	}{
+		{"unknown job", 0, 1, "1\t0\t5\t5\t0\t0\t0"},
+		{"unknown run", 1, 0, "1\t0\t5\t5\t0\t0\t0"},
+		{"both unknown", 0, 0, "1\t0\t5\t5\t0\t0\t0"},
+		{"different known attempts", 2, 1, "1\t1\t0\t5\t5\t1\t1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := ciAttemptFixture(t)
+			admin := store.Client(telemetrytest.Admin)
+			job := fmt.Sprintf(`INSERT INTO events.ci_jobs (repository,head_sha,job_id,run_id,run_attempt,action,action_rank,status,created_at,started_at,completed_at,received_at,written_at)
+VALUES ('a/target','1111111111111111111111111111111111111111',1,10,%d,'completed',4,'completed','2026-12-10 09:00:00','2026-12-10 09:00:05','2026-12-10 09:00:10','2026-12-10 09:00:10','2026-12-10 09:00:10')`, tc.jobAttempt)
+			run := fmt.Sprintf(`INSERT INTO events.ci_runs (repository,head_sha,run_id,run_attempt,action,action_rank,status,created_at,run_started_at,updated_at,received_at,written_at)
+VALUES ('a/target','1111111111111111111111111111111111111111',10,%d,'completed',3,'completed','2026-12-10 09:00:00','2026-12-10 09:00:00','2026-12-10 09:00:10','2026-12-10 09:00:10','2026-12-10 09:00:10')`, tc.runAttempt)
+			for _, statement := range []string{job, run} {
+				if err := admin.Exec(t.Context(), statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const query = "SELECT job_count, run_only_count, observed_queue_seconds, observed_run_seconds, observed_unsplit_seconds, queue_missing_count, run_missing_count FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-120')"
+			if got := timelineRows(t, store, query); got != tc.want {
+				t.Errorf("CI totals = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A run delivery without an attempt and a completion for the same start are one attempt.
+func TestIssueCIWaitReconcilesRunAttemptByStart(t *testing.T) {
+	store := ciAttemptFixture(t)
+	admin := store.Client(telemetrytest.Admin)
+	const runs = `INSERT INTO events.ci_runs (repository,head_sha,run_id,run_attempt,action,action_rank,status,created_at,run_started_at,updated_at,received_at,written_at) VALUES
+('a/target','1111111111111111111111111111111111111111',10,0,'requested',1,'queued','2026-12-10 09:00:00','2026-12-10 09:00:00','2026-12-10 09:00:00','2026-12-10 09:00:00','2026-12-10 09:00:00'),
+('a/target','1111111111111111111111111111111111111111',10,1,'completed',3,'completed','2026-12-10 09:00:00','2026-12-10 09:00:00','2026-12-10 09:00:10','2026-12-10 09:00:10','2026-12-10 09:00:10'),
+('a/target','1111111111111111111111111111111111111111',10,2,'completed',3,'completed','2026-12-10 09:00:00','2026-12-10 09:01:00','2026-12-10 09:01:10','2026-12-10 09:01:10','2026-12-10 09:01:10')`
+	if err := admin.Exec(t.Context(), runs); err != nil {
+		t.Fatal(err)
+	}
+	const query = "SELECT run_attempt, status FROM events.issue_ci_runs(project = 'TL', issue_key = 'TL-120') ORDER BY run_attempt"
+	if got, want := timelineRows(t, store, query), "1\tcompleted\n2\tcompleted"; got != want {
+		t.Errorf("workflow attempts = %q, want %q", got, want)
+	}
+	const totals = "SELECT run_only_count, open_count FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-120')"
+	if got, want := timelineRows(t, store, totals), "2\t0"; got != want {
+		t.Errorf("workflow totals = %q, want %q", got, want)
+	}
+	// Two unknown attempts with distinct starts must survive an index-table merge.
+	const unknownRuns = `INSERT INTO events.ci_runs (repository,head_sha,run_id,run_attempt,action,action_rank,status,created_at,run_started_at,updated_at,received_at,written_at) VALUES
+('a/target','1111111111111111111111111111111111111111',20,0,'completed',3,'completed','2026-12-10 09:00:00','2026-12-10 09:02:00','2026-12-10 09:02:10','2026-12-10 09:02:10','2026-12-10 09:02:10'),
+('a/target','1111111111111111111111111111111111111111',20,0,'completed',3,'completed','2026-12-10 09:00:00','2026-12-10 09:03:00','2026-12-10 09:03:10','2026-12-10 09:03:10','2026-12-10 09:03:10')`
+	if err := admin.Exec(t.Context(), unknownRuns); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Exec(t.Context(), "OPTIMIZE TABLE events.ci_runs_by_head FINAL"); err != nil {
+		t.Fatal(err)
+	}
+	const unknown = "SELECT formatDateTime(started_at, '%H:%i:%S') FROM events.issue_ci_runs(project = 'TL', issue_key = 'TL-120') WHERE run_id = 20 ORDER BY started_at"
+	if got, want := timelineRows(t, store, unknown), "09:02:00\n09:03:00"; got != want {
+		t.Errorf("distinct unknown attempts after merge = %q, want %q", got, want)
+	}
+	if got, want := timelineRows(t, store, totals), "4\t0"; got != want {
+		t.Errorf("totals after distinct unknown attempts = %q, want %q", got, want)
+	}
+	// If two known attempts share a start, the unknown one cannot be assigned to either.
+	const ambiguous = `INSERT INTO events.ci_runs (repository,head_sha,run_id,run_attempt,action,action_rank,status,created_at,run_started_at,updated_at,received_at,written_at) VALUES
+('a/target','1111111111111111111111111111111111111111',30,0,'requested',1,'queued','2026-12-10 09:00:00','2026-12-10 09:04:00','2026-12-10 09:04:00','2026-12-10 09:04:00','2026-12-10 09:04:00'),
+('a/target','1111111111111111111111111111111111111111',30,1,'completed',3,'completed','2026-12-10 09:00:00','2026-12-10 09:04:00','2026-12-10 09:04:10','2026-12-10 09:04:10','2026-12-10 09:04:10'),
+('a/target','1111111111111111111111111111111111111111',30,2,'completed',3,'completed','2026-12-10 09:00:00','2026-12-10 09:04:00','2026-12-10 09:04:20','2026-12-10 09:04:20','2026-12-10 09:04:20')`
+	if err := admin.Exec(t.Context(), ambiguous); err != nil {
+		t.Fatal(err)
+	}
+	const ambiguousQuery = "SELECT count(), countIf(isNull(run_attempt)) FROM events.issue_ci_runs(project = 'TL', issue_key = 'TL-120') WHERE run_id = 30"
+	if got, want := timelineRows(t, store, ambiguousQuery), "3\t1"; got != want {
+		t.Errorf("ambiguous attempt assignment = %q, want %q", got, want)
+	}
+}
+
+// Two absent attempt numbers do not identify a job's workflow attempt.
+func TestIssueCIWaitUnknownParentAttemptStaysUnknown(t *testing.T) {
+	store := ciAttemptFixture(t)
+	admin := store.Client(telemetrytest.Admin)
+	const runs = `INSERT INTO events.ci_runs (repository,head_sha,run_id,run_attempt,action,action_rank,status,created_at,run_started_at,updated_at,received_at,written_at)
+SELECT 'a/target','1111111111111111111111111111111111111111',run_id,attempt,'completed',3,'completed',
+    now64(3)-INTERVAL 600 SECOND,now64(3)-INTERVAL 600 SECOND,now64(3)-INTERVAL 300 SECOND,now64(3)-INTERVAL 300 SECOND,now64(3)
+FROM values('run_id UInt64, attempt UInt32',(10,0),(11,1),(12,1))`
+	const jobs = `INSERT INTO events.ci_jobs (repository,head_sha,job_id,run_id,run_attempt,action,action_rank,status,created_at,started_at,received_at,written_at)
+SELECT 'a/target','1111111111111111111111111111111111111111',job_id,run_id,attempt,'in_progress',3,'in_progress',
+    now64(3)-INTERVAL 180 SECOND,now64(3)-INTERVAL 120 SECOND,now64(3),now64(3)
+FROM values('job_id UInt64, run_id UInt64, attempt UInt32',(1,10,0),(2,11,1),(3,12,2))`
+	for _, statement := range []string{runs, jobs} {
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const query = "SELECT job_id, open_state FROM events.issue_ci_jobs(project = 'TL', issue_key = 'TL-120') ORDER BY job_id"
+	if got, want := timelineRows(t, store, query), "1\tunknown\n2\tend_missing\n3\tunknown"; got != want {
+		t.Errorf("open parent states = %q, want %q", got, want)
+	}
+}

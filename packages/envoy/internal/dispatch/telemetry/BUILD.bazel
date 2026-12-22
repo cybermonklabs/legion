@@ -115,6 +115,11 @@ CONTAINER_PARTS = {
         "TestIssueCIWaitsIncludeEveryHeadAndUnionOverlaps",
         "TestIssueCIWaitsKeepMissingQueueTimeUnknown",
         "TestIssueCIWaitPublicTotalHidesPrivateJobs",
+        "TestIssueCIWaitUnknownAttemptDoesNotInventJoblessTime",
+    ],
+    "telemetry_containers_12_test": [
+        "TestIssueCIWaitReconcilesRunAttemptByStart",
+        "TestIssueCIWaitUnknownParentAttemptStaysUnknown",
     ],
     "telemetry_containers_ci_wait_volume_test": [
         "TestIssueCIWaitReadsWithinReaderLimitsAtVolume",
