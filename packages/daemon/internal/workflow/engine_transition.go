@@ -545,7 +545,7 @@ func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, ha
 		return record.Notice{}
 	}
 	notice := record.Notice{Kind: "phase-finished", Role: ended, Phase: from, Summary: handoff.Summary}
-	if from == phase.Step && claim.IsDeploymentRole(ended) {
+	if notice.CarriesStepVerdict() {
 		notice.StepVerdict = handoff.Verdict
 	}
 	return notice

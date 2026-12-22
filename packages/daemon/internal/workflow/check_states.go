@@ -46,9 +46,9 @@ func (e *Engine) QueueTestingWait(ctx context.Context, tx pgx.Tx, issue string, 
 // Checks) keeps the set held, so a head no event told a set of keeps the testing move waiting for
 // it rather than passing as a head with no check. An unreadable event holds only its serial. Both
 // serials count toward the testing move's fence (PutCheckStateSerial). It logs a changed set or
-// state, or warns that it held only the serial and why. The tables key by the issue alone, so an
-// event of an issue the workflow does not record yet is held the same way, and the states the
-// issue is recorded with are the ones its first testing move reads.
+// state, or warns that it held only the serial and why. An event of an issue the workflow does not
+// record yet is held the same way, and the states the issue is recorded with are the ones its first
+// testing move reads.
 //
 // So each issue of the project costs rows whether or not the workflow ever records it: one
 // check_state_sets row for each repository and head a set was told at, one check_states row for
@@ -104,11 +104,11 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 // decides on the check states and the pull request's head: an issue with none has no testing move
 // for an event to decide again.
 func (e *Engine) standsInTesting(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	scopes, err := e.scopes(ctx, tx, issue)
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return false, err
 	}
-	return slices.ContainsFunc(scopes, func(s TaskScope) bool { return s.at() == phase.Testing }), nil
+	return slices.ContainsFunc(scopesOn(issue, stored), func(s TaskScope) bool { return s.at() == phase.Testing }), nil
 }
 
 // testingHeadMoved raises the core's testing event of a move of pr's head (workflow.CauseHeadMove)

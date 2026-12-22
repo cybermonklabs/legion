@@ -1142,7 +1142,7 @@ func decodeCheckState(event dispatchEvent, unread *[]string) (Fact, error) {
 // returns ErrUnknownCheckStateWord; a value outside the form of a state word is unreadable.
 func dispatchCheckStateWord(state string) (bool, error) {
 	switch state {
-	case "yes", "no", "unknown":
+	case dispatch.PassStandsYes, dispatch.PassStandsNo, dispatch.PassStandsUnknown:
 		return true, nil
 	}
 	if contractWord.MatchString(state) {

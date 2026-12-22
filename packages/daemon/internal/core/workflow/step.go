@@ -191,7 +191,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	row.Serial, row.SerialKnown, row.ReturnTo, row.TestedHead = 0, false, 0, ""
 	if statesRecord {
 		row.Verdict = ""
-		row.Serial, row.SerialKnown, row.ReturnTo, row.TestedHead = r.Serial, true, r.ReturnTo, testedHeadOf(t, r)
+		row.Serial, row.SerialKnown, row.ReturnTo, row.TestedHead = r.Serial, true, r.ReturnTo, TestedHeadOf(t, r)
 		for i := range kept {
 			kept[i].Verdict = ""
 		}

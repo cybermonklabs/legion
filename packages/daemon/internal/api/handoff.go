@@ -150,9 +150,8 @@ const verdictNotTakenCode = "VERDICT_NOT_TAKEN"
 // verdictNotTaken is the notice of a tester's completion taken with record, the test record of
 // issue that Dispatch stored check states serial on: Dispatch's check states at the tested head
 // decide the testing move, so the verdict the completion carried moves nothing and the tester's row
-// holds none. The core judges the completion by that verdict before the record is written (the
-// serial exists only in Dispatch's answer to the write), so the serial only ever adds this notice,
-// never a refusal.
+// holds none. The core judges the completion by that verdict, so the serial only ever adds this
+// notice, never a refusal.
 func verdictNotTaken(issue, record string, serial int64, verdict string) *CompletionNotice {
 	return &CompletionNotice{Code: verdictNotTakenCode, Message: fmt.Sprintf(
 		"the test record %s of %s carries Dispatch's check states serial %d, so Dispatch's check states at the head you tested decide the testing move, and your verdict %s was not taken; the completion was recorded, and no further call is needed",
@@ -556,20 +555,21 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			received += " at commit " + req.Commit
 		}
 	}
+	who := completionWho(grant)
+	var suffix string
+	if req.ReturnTo != nil {
+		suffix = fmt.Sprintf(":%d", *req.ReturnTo)
+	}
+	if len(req.FailedTasks) > 0 {
+		suffix += failedTasksKey(req.FailedTasks)
+	}
 	keyAt := func(at int) string {
 		counted := fmt.Sprint(at)
 		if position.task != "" {
 			counted = position.task + ":" + counted
 		}
-		key := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%d:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), of, counted,
-			entry, req.Commit, req.Verdict)
-		if req.ReturnTo != nil {
-			key += fmt.Sprintf(":%d", *req.ReturnTo)
-		}
-		if len(req.FailedTasks) > 0 {
-			key += failedTasksKey(req.FailedTasks)
-		}
-		return key
+		return fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%d:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, who, of, counted,
+			entry, req.Commit, req.Verdict) + suffix
 	}
 	eventID := keyAt(pass)
 	returnTo := 0
@@ -1675,8 +1675,8 @@ func stoppedTaskReport(p completionPosition, role claim.Role, of phase.Phase) *i
 	if p.taskState != record.TaskStopped || !record.HeldForOf(p.phase, p.hold, record.HoldTaskStopped) || p.hold.From != of {
 		return nil
 	}
-	step, found := record.StepOfPlace(p.steps, p.at)
-	if !found || p.at.Kind != record.PlaceStep || claim.Role(step.Role) != role {
+	step, found := record.StepAt(p.steps, p.at)
+	if !found || claim.Role(step.Role) != role {
 		return nil
 	}
 	task, _ := p.plan.TaskOf(p.task)

@@ -38,10 +38,7 @@ func (c Core) tested(ctx context.Context, tx pgx.Tx, issue record.Issue, s workf
 	if e.Kind == workflow.EventReport && e.Report.SerialKnown {
 		if ti := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.ID == reportTask(s, e.Report) }); ti >= 0 {
 			t := s.Tasks[ti]
-			head := e.Report.Commit
-			if head == "" && t.PullState == workflow.PullRequestOpen {
-				head = t.PullHead
-			}
+			head := workflow.TestedHeadOf(t, e.Report)
 			if head != "" {
 				wants = append(wants, testedAt{task: t.ID, repo: repoOfTask(issue, t), head: head, serial: e.Report.Serial})
 			}
@@ -98,8 +95,5 @@ func waitingRow(s workflow.State, t workflow.Task) (workflow.Row, bool) {
 // repoOfTask is the repository the check states of t's tested head are published under: its own
 // pull request's, else the issue's.
 func repoOfTask(issue record.Issue, t workflow.Task) string {
-	if t.PullRepo != "" {
-		return t.PullRepo
-	}
-	return issue.Repo
+	return cmp.Or(t.PullRepo, issue.Repo)
 }

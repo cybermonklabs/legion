@@ -242,6 +242,13 @@ type Notice struct {
 	OwnerStep *NoticeStep `json:"ownerStep,omitempty"`
 }
 
+// CarriesStepVerdict says whether n is a notice that carries its step's verdict (StepVerdict): a
+// deployment role's phase-finished notice of the phase step. validateOutboxPayload refuses a
+// StepVerdict on every other notice.
+func (n Notice) CarriesStepVerdict() bool {
+	return n.Kind == "phase-finished" && n.Phase == phase.Step && claim.IsDeploymentRole(n.Role)
+}
+
 // validateObligation refuses a notice of issue whose obligation is incomplete, a core obligation
 // owner notice without its obligation or without a recipient claim of issue's project, and a claim
 // on any other kind.

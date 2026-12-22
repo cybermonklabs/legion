@@ -2170,13 +2170,12 @@ type HandoffComplete struct {
 	// a plugin before that contract sends no rating, and its retro ends with none.
 	MustRate bool
 	// ReturnTo is the earlier step of the running task that the completion names: 1 is the first
-	// step. The route takes it on a tester's completion, with its fail where its test record
-	// carries no serial and otherwise whatever verdict a tester below the no-verdict contract sent
-	// beside it, and on a role of the deployment's fail, and holds it to 1 or above; the workflow
-	// refuses a step the task cannot return to (RETURN_REFUSED). A deployment role's fail goes back
-	// to it at once, as a no-serial tester's fail does at a step of its own; any other tester's is
-	// kept on its row with the completion (record.PhaseRow.ReturnTo) and used if the check states
-	// fail the step. With 0 the workflow reads the return step from the steps' types.
+	// step. The route takes it on a tester's completion with its fail, and on a role of the
+	// deployment's fail, and holds it to 1 or above; the workflow refuses a step the task cannot
+	// return to (RETURN_REFUSED). A deployment role's fail goes back to it at once, as a no-serial
+	// tester's fail does at a step of its own; any other tester's is kept on its row with the
+	// completion (record.PhaseRow.ReturnTo) and used if the check states fail the step. With 0 the
+	// workflow reads the return step from the steps' types.
 	ReturnTo int
 	// Entry is the entry of the role's phase the completing claim serves (the claim's
 	// ServingEntry, or the held task's on the route's fallback). The workflow core judges it on the

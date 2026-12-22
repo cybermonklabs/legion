@@ -547,7 +547,7 @@ func endNotices(one record.Notice, w Walk, from phase.Phase, reports []record.Ph
 			ran = w.steps()[places[i]-1]
 		}
 		notices[i] = record.Notice{Kind: "phase-finished", Role: row.Role, Phase: ran, Summary: row.Summary}
-		if ran == phase.Step && claim.IsDeploymentRole(row.Role) {
+		if notices[i].CarriesStepVerdict() {
 			notices[i].StepVerdict = row.Verdict
 		}
 		if i == len(reports)-1 {

@@ -154,8 +154,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if move := value.Head != "" || value.WaitsFor != "" || len(value.Waiting) > 0 || len(value.Failing) > 0; move && (value.Kind != "phase-finished" || value.Role != claim.RoleTester || value.Phase != phase.Testing) {
 			return fmt.Errorf("a %s notice carries the testing move's head, wait or checks; only the tester's phase-finished notice of testing does", value.Kind)
 		}
-		if value.StepVerdict != "" && (value.Kind != "phase-finished" || value.Phase != phase.Step || !claim.IsDeploymentRole(value.Role) ||
-			(value.StepVerdict != "pass" && value.StepVerdict != "fail")) {
+		if value.StepVerdict != "" && (!value.CarriesStepVerdict() || (value.StepVerdict != "pass" && value.StepVerdict != "fail")) {
 			return fmt.Errorf("only a deployment role's phase-finished notice of step carries step_verdict pass or fail")
 		}
 		decision, spec := SpecDecision(value.Kind)

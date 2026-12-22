@@ -641,11 +641,15 @@ func (s *Postgres) QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string
 	return starts, nil
 }
 
+// testingWaitBoundEventPrefix starts each TestingWaitBoundEventID, which PendingTestingWaitBounds
+// builds again in SQL.
+const testingWaitBoundEventPrefix = "testing-wait-bound:"
+
 // TestingWaitBoundEventID is the event id under which the daemon applies the testing_wait_bound row
 // id of issue (intake.TestingWaitBound, source "outbox"), so that a retry of the row applies its
 // bound once and the loader can tell a row whose bound was applied (PendingTestingWaitBounds).
 func TestingWaitBoundEventID(issue string, id int64) string {
-	return fmt.Sprintf("testing-wait-bound:%s:%d", issue, id)
+	return fmt.Sprintf(testingWaitBoundEventPrefix+"%s:%d", issue, id)
 }
 
 // PendingTestingWaitBounds is Store.PendingTestingWaitBounds. A row the daemon applied stays until
@@ -654,7 +658,7 @@ func TestingWaitBoundEventID(issue string, id int64) string {
 func (s *Postgres) PendingTestingWaitBounds(ctx context.Context, tx pgx.Tx, issue string) ([]TestingWait, error) {
 	rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
 		where kind = $1 and issue = $2 and not exists (select 1 from processed_events
-			where source = 'outbox' and event_id = 'testing-wait-bound:' || outbox.issue || ':' || outbox.id)
+			where source = 'outbox' and event_id = '`+testingWaitBoundEventPrefix+`' || outbox.issue || ':' || outbox.id)
 		order by id`, string(OutboxKindTestingWaitBound), issue)
 	if err != nil {
 		return nil, fmt.Errorf("read the pending testing wait bounds of %s: %w", issue, err)

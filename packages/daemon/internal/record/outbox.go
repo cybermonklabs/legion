@@ -898,6 +898,12 @@ func (n releasedNotice) notice() Notice {
 func DecodeNotice(payload []byte) (Notice, error) {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
+	return decodeReleasedNotice(decoder)
+}
+
+// decodeReleasedNotice decodes the next value of decoder as a releasedNotice, as this release
+// reads it (releasedNotice.notice).
+func decodeReleasedNotice(decoder *json.Decoder) (Notice, error) {
 	var value releasedNotice
 	if err := decoder.Decode(&value); err != nil {
 		return Notice{}, err
@@ -923,11 +929,11 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		}
 		payload = value
 	case OutboxKindNotice:
-		value := releasedNotice{}
-		if err := decoder.Decode(&value); err != nil {
+		notice, err := decodeReleasedNotice(decoder)
+		if err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
-		payload = value.notice()
+		payload = notice
 	case OutboxKindControllerNotice:
 		value := ControllerNotice{}
 		if err := decoder.Decode(&value); err != nil {

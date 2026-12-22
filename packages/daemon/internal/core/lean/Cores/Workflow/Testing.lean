@@ -109,7 +109,7 @@ def testingOnMainWords (issue task : String) (failed : List String) (m : Testing
 def statesDecide (r : Report) : Bool :=
   r.role == Tester && r.serialKnown
 
-/-- Go's `testedHeadOf`. -/
+/-- Go's `TestedHeadOf`. -/
 def testedHeadOf (t : Task) (r : Report) : String :=
   if r.commit != "" then r.commit
   else if t.pullState == PullRequestOpen then t.pullHead

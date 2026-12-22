@@ -30,12 +30,13 @@ import (
 // nothing this read can give. Otherwise it reads the pull request once, bounded by issueRead, as
 // conflictConfirm reads it: a merged answer records the merge and ends the read; an open newer head
 // is followed (followHead) before the answer is applied (applyMergeabilityAnswer), whose read the
-// workflow core decides the move again on. Each fact's event id names the row and attempt, so a
-// retry applies no answer twice. A read that fails, or a head GitHub shows that the follow fails to
-// record, is read again after readAgainAfter, up to mergeStateLadderReads attempts in all. When the
-// last attempt fails, the row applies intake.TestingHeadUnread, on which the core tells the
-// architect where the move still waits for the head, and hands the pull request to the runtime's
-// merge-state reader to follow (queueMergeStateFollow), so a later read can still decide.
+// workflow core decides the move again on. Each answer's event id names the row and the attempt,
+// and the event id of the read's end names the row, so a retry applies no answer twice. A read that
+// fails, or a head GitHub shows that the follow fails to record, is read again after
+// readAgainAfter, up to mergeStateLadderReads attempts in all. When the last attempt fails, the row
+// applies intake.TestingHeadUnread, on which the core tells the architect where the move still
+// waits for the head, and hands the pull request to the runtime's merge-state reader to follow
+// (queueMergeStateFollow), so a later read can still decide.
 //
 // The read, its apply, the wait and the follow are the runtime's, which attach gives the outbox:
 // an outbox a test builds by hand has none of them, and the row fails with an error that names the

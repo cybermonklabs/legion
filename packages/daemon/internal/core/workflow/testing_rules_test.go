@@ -657,7 +657,7 @@ func testingSequences() []sequence {
 		},
 		{
 			name:    "a report that names no commit reads the states at the head of the task's own open pull request",
-			control: "testedHeadOf reads only the report's commit, so the move holds the task for a head",
+			control: "TestedHeadOf reads only the report's commit, so the move holds the task for a head",
 			start:   statesTesting(allYes),
 			steps: []step{{NewReport(200, noCommit), movedOn(waitingOn(statesTesting(allYes), noCommit, "h2", 0), 200, 1),
 				func() []Effect {
@@ -1127,7 +1127,7 @@ func testingSequences() []sequence {
 		},
 		{
 			name:    "a report that names its commit is decided on that commit's states while the task's own pull request stands at another head",
-			control: "testedHeadOf takes the open pull request's head before the report's commit, so the states at h3 pass the step",
+			control: "TestedHeadOf takes the open pull request's head before the report's commit, so the states at h3 pass the step",
 			start:   passesAtH3,
 			steps: []step{{NewReport(200, r3), returnedTo(waitingOn(passesAtH3, r3, "h2", 1), 200, 2, 2),
 				append([]Effect{readTested(1, waitOf(3))}, statesReturned(2, 2, passHandoff, failedWords, unitFailed)...)}},

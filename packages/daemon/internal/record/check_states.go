@@ -105,10 +105,9 @@ func (s *Postgres) PutCheckStateSerial(ctx context.Context, tx pgx.Tx, issue str
 // from 1 through serial. A serial counts from 1 and is held once (the table's check and key), so
 // the count of those held at or below serial is serial only then. A serial is held once the
 // daemon applied its event, from the live consumer or from the catch-up's read of the issue's
-// event log (PutCheckStateSerial), so an event the live consumer took before the workflow recorded
-// the issue, which it held nowhere, keeps the fence below it until that read applies it. An event
-// with a readable identity counts even if its set or state cannot be read. An otherwise readable
-// event with an unknown state word does not count until a release that reads the word applies it.
+// event log (PutCheckStateSerial). An event with a readable identity counts even if its set or
+// state cannot be read. An otherwise readable event with an unknown state word does not count
+// until a release that reads the word applies it.
 func (s *Postgres) StatesFenceReached(ctx context.Context, tx pgx.Tx, issue string, serial int64) (bool, error) {
 	if serial <= 0 {
 		return true, nil

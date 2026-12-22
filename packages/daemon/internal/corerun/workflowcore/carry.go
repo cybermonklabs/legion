@@ -828,7 +828,7 @@ func (c Core) notice(ctx context.Context, tx pgx.Tx, subject string, n workflow.
 	told := record.Notice{Kind: record.NoticeKind(n.Kind), Role: claim.Role(n.Role), Phase: phase.Phase(n.Phase), Summary: n.Summary,
 		Reason: n.Why, Topic: n.Topic, Head: n.Head, WaitsFor: n.WaitsFor, Waiting: slices.Clone(n.Waiting)}
 	for _, f := range n.Failing {
-		told.Failing = append(told.Failing, record.FailingCheck{Check: f.Check, State: f.State, Reason: f.Reason, MovedTo: f.MovedTo})
+		told.Failing = append(told.Failing, record.FailingCheck(f))
 	}
 	if told.Role == "" {
 		told.Role = on.line.role(n.Place)
@@ -836,7 +836,7 @@ func (c Core) notice(ctx context.Context, tx pgx.Tx, subject string, n workflow.
 	if told.Phase == "" && n.Place >= 1 && n.Place <= int64(len(on.line.phases)) {
 		told.Phase = on.line.phases[n.Place-1]
 	}
-	if told.Kind == record.NoticeKind(workflow.NoticePhaseFinished) && told.Phase == phase.Step && claim.IsDeploymentRole(told.Role) {
+	if told.CarriesStepVerdict() {
 		told.StepVerdict = n.Verdict
 	}
 	return c.flow.Enqueue(ctx, tx, subject, told)

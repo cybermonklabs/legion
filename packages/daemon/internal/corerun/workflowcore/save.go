@@ -149,8 +149,7 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		written.FailedTasks, written.ReturnTo, written.TestedHead = slices.Clone(row.FailedTasks), int(row.ReturnTo), row.TestedHead
 		written.StatesSerial = nil
 		if row.SerialKnown {
-			serial := row.Serial
-			written.StatesSerial = &serial
+			written.StatesSerial = new(row.Serial)
 		}
 		if err := c.store.PutPhase(ctx, tx, written); err != nil {
 			return err
