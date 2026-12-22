@@ -1,4 +1,4 @@
--- 20261222141451_github_rate_limits_shared_until.up.sql
+-- 20261222194400_github_rate_limits_shared_until.up.sql
 --
 -- GitHub counts an installation's REST calls and its GraphQL points against separate primary
 -- limits ("The REST API also has a separate primary rate limit",

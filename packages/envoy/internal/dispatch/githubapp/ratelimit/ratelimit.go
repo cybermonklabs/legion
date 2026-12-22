@@ -52,7 +52,7 @@ type Limit struct {
 	// updatedAt is the database's now() at the row's last write (every write of a limit), which
 	// Wait answers as the limit's identity.
 	updatedAt time.Time
-	// revision is the row's revision as read (migration 20261222141451), zero on a row no write
+	// revision is the row's revision as read (migration 20261222194400), zero on a row no write
 	// has touched since that migration.
 	revision int64
 }
@@ -61,7 +61,7 @@ type Limit struct {
 const columns = `scope, until, extract(epoch from until - now()), strikes, updated_at, coalesce(revision, 0)`
 
 // sharedEnd is the end of the part of a row's hold that holds every transport (migration
-// 20261222141451): until on a row whose shared_until no write has set.
+// 20261222194400): until on a row whose shared_until no write has set.
 const sharedEnd = `coalesce(shared_until, until)`
 
 // sharedColumns is columns with the hold that holds every transport in until's place.
@@ -156,7 +156,7 @@ func (s *Store) Get(ctx context.Context, scope string) (limit Limit, found bool,
 // and the transaction's commit step marks that request's Idempotency-Key committed with the write.
 //
 // Record, RecordRESTPrimary and Strike each add one to shared_until_writes. Migration
-// 20261222141451's trigger makes a write that does not, one of an earlier release that knows
+// 20261222194400's trigger makes a write that does not, one of an earlier release that knows
 // nothing of the limit's kind, hold every transport for the whole hold.
 func (s *Store) Record(ctx context.Context, scope string, wait time.Duration) error {
 	return s.record(ctx, scope, wait, `
