@@ -24,6 +24,7 @@ import {
 import { natsAuthOptions } from "./nats-auth";
 import {
   type BrokerNatsCredential,
+  type FileNatsCredential,
   type NatsCredential,
   TRADE_DEADLINE_MS,
 } from "./nats-credential";
@@ -235,7 +236,7 @@ export function brokerRedialWaitMs(wait: number, random: () => number): number {
  *  tells a session switch from a renewal, and the connections admitted so far. */
 export type RedialCredential = Pick<
   BrokerNatsCredential,
-  "needsReconnect" | "tokenGeneration" | "tokenSession" | "admissions"
+  "needsReconnect" | "tokenGeneration" | "tokenSession" | "admissions" | "file"
 >;
 
 /**
@@ -286,7 +287,7 @@ export type RedialCredential = Pick<
  * slowed. `random`, `now` and `pollMs` are for a test.
  */
 export function brokerRedialDelays(
-  credential: RedialCredential,
+  credential: RedialCredential | Pick<FileNatsCredential, "file" | "admissions">,
   random: () => number = Math.random,
   now: () => number = Date.now,
   pollMs: number = BROKER_REDIAL_POLL_MS
@@ -319,12 +320,14 @@ export function brokerRedialDelays(
         dialedAt = admitted.dialedAt;
       }
     }
-    const unpresented = credential.needsReconnect() ? credential.tokenGeneration() : undefined;
-    const session = credential.tokenSession();
+    const trade = credential.file ? undefined : credential;
+    const unpresented = trade?.needsReconnect() ? trade.tokenGeneration() : undefined;
+    const session = trade?.tokenSession();
     // nats.js reads its own clock after this answer (protocol.js `dodialLoop`), so a dial due in
     // between would go out on a nonzero answer, which this handler would not count; a dial due
     // within `DUE_SLACK_MS` goes out now, on this answer, instead.
     if (at < dueAt - DUE_SLACK_MS) {
+      if (trade === undefined) return dueAt - dialedAt;
       const renewal = session === dialedSession;
       if (unpresented === undefined || unpresented === rushed || (rushedInWait && renewal)) {
         return Math.min(dueAt, at + pollMs) - dialedAt;
@@ -606,10 +609,12 @@ function brokerDialRefusals(
       const refusal = natsRefusal(error);
       if (refusal === undefined || AUTHORIZATION_REFUSALS[refusal] !== true) return undefined;
       refusals += 1;
-      const dropped = broker.refused(error)?.dropped === true;
+      const dropped = !broker.file && broker.refused(error)?.dropped === true;
       // Started, not awaited: the dial after a drop waits at least 4 s, and a trade that fails by
       // then leaves that dial's authenticator to start another.
-      if (dropped) void broker.renew(AbortSignal.timeout(TRADE_DEADLINE_MS)).catch(() => {});
+      if (dropped && !broker.file) {
+        void broker.renew(AbortSignal.timeout(TRADE_DEADLINE_MS)).catch(() => {});
+      }
       return { waitMs: brokerRedialWaitMs(refusals, random), dropped };
     },
     admitted: (dialedAt) => broker.admitted(dialedAt),

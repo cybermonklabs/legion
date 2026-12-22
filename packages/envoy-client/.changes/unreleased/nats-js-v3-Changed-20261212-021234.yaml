@@ -4,7 +4,8 @@ body: |-
   3.5.0) in place of `nats` 2.29.3. Two patches keep what the old one gave and v3 lacks: a dial
   its caller abandoned at its bound looks up no further name and dials no further address, a dial
   reports only the `-ERR` its own server sent, a peer's bytes never reach the console (the error's
-  name alone, on stderr), and a server's authentication timeout neither ends a seed or credential-less
+  name alone, on stderr), a session's token file that is not ready fails only that dial, with no
+  CONNECT sent, and a server's authentication timeout neither ends a seed or credential-less
   session's reconnects nor counts toward the two refusals in a row that close it. A logged NATS
   failure names nats.js v3's own words (`connection refused`, `timeout`, `closed connection`) and
   nats-server's (`Authorization Violation`) in place of the 2.29 codes (`CONNECTION_REFUSED`,

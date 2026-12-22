@@ -1,5 +1,5 @@
 diff --git a/lib/esm/protocol.js b/lib/esm/protocol.js
-index beca4d7fc698945647dc131ce9e0b4a5274bd309..15bfa9ac04c86276428ff7e3c8cdf41968152e55 100644
+index beca4d7fc698945647dc131ce9e0b4a5274bd309..f6bb29278ccffad54b7d0bd7e9daf12f09c4d10d 100644
 --- a/lib/esm/protocol.js
 +++ b/lib/esm/protocol.js
 @@ -518,6 +518,9 @@ export class ProtocolHandler {
@@ -84,6 +84,23 @@ index beca4d7fc698945647dc131ce9e0b4a5274bd309..15bfa9ac04c86276428ff7e3c8cdf419
              this.options.ignoreAuthErrorAbort === false) {
              this.abortReconnect = true;
          }
+@@ -995,6 +1026,16 @@ export class ProtocolHandler {
+                 }
+             }
+             catch (err) {
++                // A session's token file that is not ready (packages/envoy-client's file
++                // credential throws this code) fails this dial alone, with no CONNECT sent: the
++                // dial loop dials again, and the connection and its subscriptions stay open for
++                // the file's next token.
++                if (err?.code === "NATS_TOKEN_FILE_UNAVAILABLE" && this.connectError) {
++                    ac.abort();
++                    this.dispatchStatus({ type: "error", error: err });
++                    this.connectError(err);
++                    return;
++                }
+                 // if we are dying here, this is likely some an authenticator blowing up
+                 // - cancel any async authenticator that already started (multi)
+                 ac.abort();
 diff --git a/lib/esm/ws_transport.js b/lib/esm/ws_transport.js
 index 796c4edb4047e0d4b466253dab367832c15ebf31..3b3a5ed0c8e9f4b04c672b93b9464e23fabd406a 100644
 --- a/lib/esm/ws_transport.js
@@ -140,7 +157,7 @@ index 796c4edb4047e0d4b466253dab367832c15ebf31..3b3a5ed0c8e9f4b04c672b93b9464e23
          catch (_) {
              // ignore this
 diff --git a/lib/protocol.js b/lib/protocol.js
-index 347278ea93bfc9191a894b9c320b743136541942..bb37112f782434d4017b45dc092349ba34400a57 100644
+index 347278ea93bfc9191a894b9c320b743136541942..1628bf5ab2bd8c7c43293b10c14b80f13d7c6783 100644
 --- a/lib/protocol.js
 +++ b/lib/protocol.js
 @@ -526,6 +526,9 @@ class ProtocolHandler {
@@ -225,6 +242,23 @@ index 347278ea93bfc9191a894b9c320b743136541942..bb37112f782434d4017b45dc092349ba
              this.options.ignoreAuthErrorAbort === false) {
              this.abortReconnect = true;
          }
+@@ -1003,6 +1034,16 @@ class ProtocolHandler {
+                 }
+             }
+             catch (err) {
++                // A session's token file that is not ready (packages/envoy-client's file
++                // credential throws this code) fails this dial alone, with no CONNECT sent: the
++                // dial loop dials again, and the connection and its subscriptions stay open for
++                // the file's next token.
++                if (err?.code === "NATS_TOKEN_FILE_UNAVAILABLE" && this.connectError) {
++                    ac.abort();
++                    this.dispatchStatus({ type: "error", error: err });
++                    this.connectError(err);
++                    return;
++                }
+                 // if we are dying here, this is likely some an authenticator blowing up
+                 // - cancel any async authenticator that already started (multi)
+                 ac.abort();
 diff --git a/lib/ws_transport.js b/lib/ws_transport.js
 index 8f23545a8ab38e945e31a9041a74f82deffdaade..992c39aff19dd43cb4f052dcbdf64a5a38b138b0 100644
 --- a/lib/ws_transport.js

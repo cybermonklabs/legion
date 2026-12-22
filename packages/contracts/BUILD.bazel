@@ -220,7 +220,7 @@ filegroup(
         "fixtures/envoy-native/position.json",
         "fixtures/envoy-native/scope-permits.json",
         "fixtures/envoy-session-no-interests.json",
-        "fixtures/github-ci-follow.json",
+        "fixtures/github-named-only-follow.json",
         "fixtures/relay-too-large-notice.json",
         "fixtures/session-grant.json",
         "testdata/approval-readers.json",
@@ -546,7 +546,7 @@ exports_files(
 # keep
 exports_files(
     [
-        "fixtures/github-ci-follow.json",
+        "fixtures/github-named-only-follow.json",
     ],
     visibility = [
         "//packages/envoy/internal/store:__pkg__",
