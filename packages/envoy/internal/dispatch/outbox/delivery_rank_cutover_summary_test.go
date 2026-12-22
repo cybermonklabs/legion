@@ -24,7 +24,7 @@ func TestTheCutoversProjectUpdateNamesTheRuleInItsSummary(t *testing.T) {
 		item, err := envelope(model.Event{
 			ID: 7, ProjectKey: &project, Project: project, Type: "project.updated", Actor: row.actor,
 			Payload: map[string]any{"key": project, "name": "Acme"},
-		}, "")
+		}, "", nil)
 		if err != nil {
 			t.Fatalf("the envelope of %s's project.updated: %v", row.actor.ID, err)
 		}
