@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/notice"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
@@ -222,7 +223,7 @@ func (r *outbox) claimRaise(ctx context.Context, id int64) (record.OutboxRow, bo
 		if err != nil {
 			return fmt.Errorf("lock raise %d: %w", id, err)
 		}
-		if record.PauseHoldsKind(record.OutboxKind(kind)) {
+		if record.PauseHoldsKind(record.OutboxKind(kind)) && !fallingBackAtStop(ctx) {
 			paused, err := r.projectPaused(ctx, tx)
 			if err != nil || paused {
 				return err
@@ -616,7 +617,9 @@ func (r *outbox) rebuildRaise(ctx context.Context, raise raiseRow, entry *raises
 // a producer's delay, a project's pause, a test's hold) and whose publish has had no answer from
 // Envoy the core waits on is run once more, on the carrier's context, each lane's raises one at a
 // time in due order and the lanes side by side, until each has run or the carrier's context ends.
-// A raise that remains stays for the next boot (recoverRaises).
+// Then, within what is left of that context, each raise that still stands with its words and that
+// no later process can say again carries its fallback now (fallBackAtStop). A raise that remains
+// stays for the next boot (recoverRaises).
 func (r *outbox) drainRaises(carrying context.Context) {
 	book := r.raiseBook()
 	if book == nil || carrying.Err() != nil {
@@ -637,32 +640,51 @@ func (r *outbox) drainRaises(carrying context.Context) {
 		r.log.Error("outbox drain could not read whether the project is paused; it drains none", "error", err)
 		return
 	}
-	lanes := map[record.LaneKey][]record.OutboxRow{}
-	var order []record.LaneKey
-	for _, e := range book.Entries(func(e raises.Entry) bool { return !e.Lost && !e.Running && r.ownsRaise(e, "", nil) }) {
+	drained := r.runRaiseLanes(carrying, book.Entries(func(e raises.Entry) bool {
+		if e.Lost || e.Running || !r.ownsRaise(e, "", nil) {
+			return false
+		}
 		row := rowOfRaise(e)
 		switch {
 		case e.NextAt.Equal(record.CatchUpHeldAt), e.NextAt.Equal(record.TodoHeldAt):
-			continue
+			return false
 		case e.Attempts == 0 && e.NextAt.After(now):
-			continue
+			return false
 		case paused && record.PauseHoldsKind(row.Kind):
-			continue
+			return false
 		case r.hold != nil && r.hold(row):
-			continue
-		case waiting[e.ID]:
-			continue
+			return false
 		}
+		return !waiting[e.ID]
+	}))
+	if drained != 0 {
+		r.log.Info("outbox drained the raises it could still deliver before it stops", "lanes", drained)
+	}
+	if carrying.Err() != nil {
+		return
+	}
+	fallen := r.runRaiseLanes(withFallbackAtStop(carrying), book.Entries(func(e raises.Entry) bool {
+		return !e.Lost && !e.Running && r.ownsRaise(e, "", nil) && !rebuiltAtBoot(e) && (r.hold == nil || !r.hold(rowOfRaise(e)))
+	}))
+	if fallen != 0 {
+		r.log.Info("outbox wrote the fallback of the raises it could not deliver before it stops, while it still holds their words", "lanes", fallen)
+	}
+}
+
+// runRaiseLanes claims and runs each of entries on ctx, each lane's raises one at a time in due
+// order and the lanes side by side, until each has run or ctx ends, and answers how many lanes it
+// ran.
+func (r *outbox) runRaiseLanes(ctx context.Context, entries []raises.Entry) int {
+	lanes := map[record.LaneKey][]record.OutboxRow{}
+	var order []record.LaneKey
+	for _, e := range entries {
+		row := rowOfRaise(e)
 		key := record.LaneKey{Issue: e.Issue, Lane: record.LaneOf(row.Kind)}
 		if _, ok := lanes[key]; !ok {
 			order = append(order, key)
 		}
 		lanes[key] = append(lanes[key], row)
 	}
-	if len(order) == 0 {
-		return
-	}
-	r.log.Info("outbox drains the raises it can still deliver before it stops", "lanes", len(order))
 	permits := make(chan struct{}, laneBound(r.pool))
 	var group sync.WaitGroup
 	for _, key := range order {
@@ -671,23 +693,109 @@ func (r *outbox) drainRaises(carrying context.Context) {
 			defer group.Done()
 			select {
 			case permits <- struct{}{}:
-			case <-carrying.Done():
+			case <-ctx.Done():
 				return
 			}
 			defer func() { <-permits }()
 			for _, listed := range rows {
-				if carrying.Err() != nil {
+				if ctx.Err() != nil {
 					return
 				}
-				row, claimed, err := r.claimRaise(carrying, listed.ID)
+				row, claimed, err := r.claimRaise(ctx, listed.ID)
 				if err != nil || !claimed {
 					continue
 				}
-				r.carryRaise(carrying, row)
+				r.carryRaise(ctx, row)
 			}
 		}(lanes[key])
 	}
 	group.Wait()
+	return len(order)
+}
+
+// rebuiltAtBoot is whether the next boot says e's words again from the record (rebuildRaise), or
+// drops e because its producer asks again (dropLostAsk): a stop leaves such a raise to that boot,
+// whose words it loses no more than it keeps.
+func rebuiltAtBoot(e raises.Entry) bool {
+	switch {
+	case e.Kind == string(record.OutboxKindUpdateAsk):
+		return true
+	case e.Kind == string(record.OutboxKindNotice):
+		return e.SubKind == "catch-up" || e.SubKind == string(record.OwnerStepNotice)
+	case e.Kind == string(record.OutboxKindControllerNotice):
+		return e.SubKind == string(record.TodoNotice) || e.SubKind == string(record.IntakeGaveUpNotice)
+	}
+	return false
+}
+
+// fallbackAtStopKey marks the context of the stop's fallback pass (drainRaises): each raise it runs
+// carries its fallback now rather than its publish (fallBackAtStop), a pause's hold included.
+type fallbackAtStopKey struct{}
+
+func withFallbackAtStop(ctx context.Context) context.Context {
+	return context.WithValue(ctx, fallbackAtStopKey{}, true)
+}
+
+func fallingBackAtStop(ctx context.Context) bool {
+	at, _ := ctx.Value(fallbackAtStopKey{}).(bool)
+	return at
+}
+
+// errLeftToEnvoy is the stop's answer for a raise Envoy holds a copy of, or whose publish it has not
+// answered: Envoy's receipt or dead letter ends it, or the core's bound after the next boot.
+var errLeftToEnvoy = errors.New("the stop leaves it to Envoy's receipt or dead letter: Envoy holds a copy of it, or has not answered its publish")
+
+// fallBackAtStop is runNotice at a signal's stop, for a raise the drain did not deliver whose words
+// only this process holds: its fallback, one message on its issue and one alert under its
+// once-per-notice key, is carried now with its words, rather than by the next boot with none. A
+// notice the core holds moves on as at Envoy's dead letter of a copy it kept (the core's expire
+// rule), whose fallback runNotice then carries, and the core holds it no more; one Envoy holds a
+// copy of (noticeAttempt.EnvoyKeeps) or whose publish it has not answered is left to Envoy
+// (errLeftToEnvoy), so the raise stands for the next boot. A raise the core never raised, one a
+// hold kept from its publish, carries its fallback through the core's own carriers. A raise that
+// ends so is finished by its settle, so the next boot finds nothing of it.
+func (r *outbox) fallBackAtStop(ctx context.Context, row record.OutboxRow, job noticeJob) error {
+	id := record.NoticeID(row.ID)
+	left := false
+	run, err := r.stepNotice(ctx, func(ctx context.Context, tx pgx.Tx, run *noticeRun, at core.Time) ([]notice.Event, error) {
+		x, held := heldNotice(run.State, id)
+		switch {
+		case !held:
+			return nil, nil
+		case x.Awaiting || run.Attempts[id].EnvoyKeeps:
+			left = true
+			return nil, nil
+		}
+		return []notice.Event{notice.ExpiredEvent(id, x.To, at)}, nil
+	})
+	if err != nil {
+		return err
+	}
+	if left {
+		return wait.Errorf("%s: %s", job.what, errLeftToEnvoy)
+	}
+	if slices.Contains(run.Raised, id) {
+		return r.runNotice(context.WithValue(ctx, fallbackAtStopKey{}, false), row, job)
+	}
+	if err := r.noticeOnIssue(ctx, row, job); err != nil {
+		if refusal, permanent := dispatch.PermanentRefusal(err); !permanent {
+			return fmt.Errorf("%s: write its fallback on its issue at the stop: %w", job.what, err)
+		} else {
+			r.log.Warn("outbox fallback at the stop refused by Dispatch for good; its alert is its one record",
+				"row", row.ID, "issue", row.Issue, "status", refusal.Status, "code", refusal.Code)
+		}
+	}
+	if err := r.noticeAlert(ctx, row, job); err != nil {
+		return fmt.Errorf("%s: send its alert at the stop: %w", job.what, err)
+	}
+	if job.ended != nil {
+		if err := job.ended(ctx, noticeToIssue, 0); err != nil {
+			return err
+		}
+	}
+	r.log.Info("outbox raise the stop could not deliver written on its issue with one alert, with its words", "row", row.ID,
+		"kind", row.Kind, "issue", row.Issue)
+	return nil
 }
 
 // raisesWaitingOnEnvoy is each raise the notice core holds with no effect owed: its publish was

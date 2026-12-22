@@ -147,6 +147,9 @@ func (r *outbox) runNotice(ctx context.Context, row record.OutboxRow, job notice
 	if r.notices == nil {
 		return fmt.Errorf("%s: the notice core has no Envoy publisher", job.what)
 	}
+	if fallingBackAtStop(ctx) {
+		return r.fallBackAtStop(ctx, row, job)
+	}
 	id := record.NoticeID(row.ID)
 	var obsoleteChecks, retired bool
 	run, err := r.stepNotice(ctx, func(ctx context.Context, tx pgx.Tx, run *noticeRun, at core.Time) ([]notice.Event, error) {

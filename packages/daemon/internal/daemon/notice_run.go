@@ -28,7 +28,9 @@ type noticeRun struct {
 	Attempts map[string]noticeAttempt `json:"attempts,omitempty"`
 }
 
-// noticeAttempt records receipt attribution, proof of an unsent retry and open operation failures.
+// noticeAttempt records receipt attribution, proof of an unsent retry, open operation failures,
+// and whether Envoy holds a copy of the notice's last answered publish (EnvoyKeeps: stored for a
+// session, or kept for the role's next one), which a stop leaves to Envoy (fallBackAtStop).
 type noticeAttempt struct {
 	StoredTo      string `json:"stored_to,omitempty"`
 	TakingSession string `json:"taking_session,omitempty"`
@@ -36,6 +38,7 @@ type noticeAttempt struct {
 	TrackLaunch   bool   `json:"track_launch,omitempty"`
 	PublishOutage bool   `json:"publish_outage,omitempty"`
 	StartOutage   bool   `json:"start_outage,omitempty"`
+	EnvoyKeeps    bool   `json:"envoy_keeps,omitempty"`
 }
 
 func (r *noticeRun) keepAttempt(id string, attempt noticeAttempt) {
@@ -172,6 +175,9 @@ func (r *outbox) settleOwedWith(ctx context.Context, id string, f notice.Effect,
 		}
 		if i >= 0 && progress.unsent {
 			attempt.RetryUnsent = true
+		}
+		if i >= 0 && outcome != nil && (f.Kind == notice.Deliver || f.Kind == notice.Escalate) {
+			attempt.EnvoyKeeps = outcome.Kind == notice.Stored || outcome.Kind == notice.Held
 		}
 		if i >= 0 && progress.operation.carrier != "" {
 			if err := r.setNoticeOperation(ctx, tx, id, &attempt, progress.operation); err != nil {

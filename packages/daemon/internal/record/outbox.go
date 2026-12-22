@@ -625,9 +625,10 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // stands in, and the step's task, the text the agent of the step would be given (workflow's
 // tellOwner), with the run it tells (Notice.OwnerStep). The move into accepting tells it, and so
 // does a parent's return from awaiting_children to its acceptance; the daemon tells it again when
-// no turn of the owner heard it (workflow's tellOwedStep). No earlier release decodes it, so a
-// rollback deletes its unsent rows first (docs/rollbacks/20261128211638_step_owner_told.md, "Rolling back below the release
-// whose owner does a step").
+// no turn of the owner heard it (workflow's tellOwedStep). The daemon's boot rebuilds the words of
+// an owner-step raise whose words an abrupt stop lost, from the run that still stands (workflow's
+// OwnerStepNoticeOf). No earlier release decodes it, so a rollback deletes its unsent rows first
+// (docs/rollbacks/20261128211638_step_owner_told.md, "Rolling back below the release whose owner does a step").
 //
 // `base-merged` tells the architect of an issue whose open pull request is based on another
 // issue's branch that the other issue's pull request merged: workflow's tellBaseMerged writes it
