@@ -132,6 +132,18 @@ bun_output(
     visibility = ["//visibility:public"],
 )
 
+# The Dispatch API's document (schemas/dispatch-openapi.json) alone, out of :api_generated, at its
+# path from the root. A target whose overlay is another directory takes it as data: the full browser
+# shards of //packages/dispatch, whose overlay is their group's import closure, and whose
+# e2e/visual-guard.ts reads it by path.
+genrule(
+    name = "dispatch_openapi_document",
+    srcs = [":api_generated"],
+    outs = ["schemas/dispatch-openapi.json"],
+    cmd = "cp $(execpath :api_generated)/packages/contracts/schemas/dispatch-openapi.json $@",
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
 # The daemon API's fixtures: the responses the plugins' tests read, and released-contracts.json
 # and contracts/*.json, which src/daemon-contract.ts and scripts/daemon-contract.sh read for this
 # tree's daemon API contract.
@@ -205,6 +217,7 @@ filegroup(
         "fixtures/envelope-without-role.json",
         "fixtures/envoy-session-no-interests.json",
         "fixtures/github-ci-follow.json",
+        "fixtures/relay-too-large-notice.json",
         "fixtures/session-grant.json",
         "testdata/approval-readers.json",
         # The entries gen-api.ts assembles both schemas/dispatch-openapi*.json documents from,
@@ -219,8 +232,6 @@ filegroup(
     srcs = [
         "fixtures/command-reply-outcomes.json",
         "fixtures/daemon-notice/controller-alert.json",
-        "fixtures/daemon-notice/controller-architect-escalation.json",
-        "fixtures/daemon-notice/controller-escalation.json",
         "fixtures/daemon-notice/controller-wake.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
@@ -577,6 +588,7 @@ exports_files(
         "fixtures/dispatch-frame-property.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envoy-session-no-interests.json",
+        "fixtures/relay-too-large-notice.json",
     ],
     visibility = [
         "//packages/envoy/cmd/listener:__pkg__",
