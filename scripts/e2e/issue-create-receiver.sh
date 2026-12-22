@@ -96,8 +96,14 @@ if [ -z "$dispatch_bin" ]; then
   go -C "$root/packages/envoy" build -buildvcs=false -tags testhooks -o "$dispatch_bin" ./cmd/dispatch
 else dispatch_bin=$(absolute_binary "$dispatch_bin"); fi
 if [ -z "$broker_bin" ]; then
+  # Evidence run only: the broker binary of the released Envoy image legion-envoy-v40.46.1, never started as a container.
+  release_image=ghcr.io/cybermonklabs/legion/envoy@sha256:821a3604e909a49436e14d311d63ada4df2650a4694264ff7c66ebdffdbf7a4e
+  docker pull -q "$release_image" >/dev/null || fail 'cannot pull the released Envoy image'
+  release_container=$(docker create "$release_image") || fail 'cannot create the released Envoy image container'
   broker_bin=$work/bin/broker
-  go -C "$root/packages/envoy" build -buildvcs=false -o "$broker_bin" ./cmd/cipherd
+  docker cp "$release_container:/usr/local/bin/envoy-broker" "$broker_bin" || fail 'cannot copy the released broker'
+  docker rm -f -v "$release_container" >/dev/null
+  printf 'release broker: %s (%s), sha256 %s\n' "legion-envoy-v40.46.1" "$release_image" "$(sha256sum "$broker_bin" | cut -d' ' -f1)"
 else broker_bin=$(absolute_binary "$broker_bin"); fi
 # Compile the driver once. Controls replace only the real binary their patch mutates.
 go -C "$root/packages/envoy" test -c -tags e2e,testhooks -o "$work/bin/receiver.test" ./cmd/dispatch
