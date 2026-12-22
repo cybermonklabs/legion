@@ -442,8 +442,8 @@ type Horizon struct {
 	// observation, before it waits for the whole of its run (finished). Nothing in production
 	// sets it; the package's tests release a persist write they hold in it, so that a caller that
 	// waited only for its observation's end (done), as each caller that joins one does, would
-	// return while that write was still held, and hold the starter in it until its observation has
-	// gone past its bound and ended (startOverdueStarter).
+	// return while that write was still held. Some tests also hold the starter in it until its
+	// observation has gone past its bound and ended (startOverdueStarter).
 	afterObservationStarted func()
 	// beforeOwnRunAwaited runs, outside the lock, each time a caller about to return finds that an
 	// observation it started stood as h.ended and its run has not ended, before it waits for that run
@@ -679,18 +679,18 @@ func (h *Horizon) Await(ctx context.Context) (int64, error) {
 // after that. Whichever observation it answers from, it returns only once the persist write of
 // each observation it started has ended, including one started before wait ended: that write is
 // the call's own, as Safe's and Await's are (observe), and it waits for it on ctx. Once ctx ends,
-// it answers ctx's error at once, whatever wait's end left, so a caller that left reads its own
+// it answers ctx's error at once, whatever either wait found, so a caller that left reads its own
 // cancellation.
 func (h *Horizon) AwaitWithin(ctx, wait context.Context) (int64, error) {
 	own := &ownRuns{}
 	safe, err := h.awaitOf(wait, own)
-	if err == nil {
-		return safe, nil
+	if err != nil && ctx.Err() == nil {
+		safe, err = h.safeOf(ctx, own)
 	}
 	if ctx.Err() != nil {
 		return 0, fmt.Errorf("await event horizon: %w", ctx.Err())
 	}
-	return h.safeOf(ctx, own)
+	return safe, err
 }
 
 // awaitOf is Await, with own holding the observations it starts.

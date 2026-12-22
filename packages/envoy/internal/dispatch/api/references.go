@@ -865,7 +865,7 @@ func questionMapTag(kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapM
 // still live, the read takes the horizon as an observation started after that finds it, and a
 // mention above it waits for a later read (Horizon.AwaitWithin). Either way the read answers only
 // once the persist write of each observation it started has ended, the one started before
-// referencesSinceWait passed included. A request that ends first answers Await's error.
+// referencesSinceWait passed included. A request that ends first answers its own cancellation.
 func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
 	wait, cancel := s.clock().WithTimeout(ctx, referencesSinceWait)
 	defer cancel()

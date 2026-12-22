@@ -184,6 +184,17 @@ func moveThroughAwaitsWaits(t *testing.T, fake *clocktest.Fake, awaited <-chan a
 	}
 }
 
+// nextAwaitsWait waits until a wait of Await's (awaitsWait) is armed on fake and answers its end.
+// what names the wait in a failure.
+func nextAwaitsWait(t *testing.T, fake *clocktest.Fake, what string) time.Time {
+	t.Helper()
+	at, _ := awaitsWait(fake, fake.AwaitArmedWhere(t, what, func(armed []time.Time) bool {
+		_, ok := awaitsWait(fake, armed)
+		return ok
+	}))
+	return at
+}
+
 // awaitsWait is the earliest of armed, the deadlines pending on fake, that is a wait of Await's, if
 // one is. An Await and the observations it takes are all that arm anything on fake: Await waits at
 // most horizonBackoffMax, and an observation arms its bound (horizonObservationBound), far past
@@ -252,11 +263,7 @@ func TestHorizonAwaitBacksOffOnlyWhileAnOlderTransactionHoldsIt(t *testing.T) {
 		awaited := startAwait(ctx, horizon)
 		nextWait := func(what string) time.Time {
 			t.Helper()
-			at, _ := awaitsWait(fake, fake.AwaitArmedWhere(t, what, func(armed []time.Time) bool {
-				_, ok := awaitsWait(fake, armed)
-				return ok
-			}))
-			return at
+			return nextAwaitsWait(t, fake, what)
 		}
 
 		var waits []time.Duration
@@ -2970,21 +2977,22 @@ func TestHorizonACallerThatStartsAnObservationReturnsOnlyAfterItsPersistWrite(t 
 	}
 }
 
-// scriptHoldingPersist is a scriptedHorizonDB whose persist write, the one batch a Horizon sends on
-// its database rather than on a connection, is held: it closes entered and waits for release, then
-// answers as written. The observations go to the script through the connection Acquire hands out.
-type scriptHoldingPersist struct {
+// scriptHoldingPersistDB is a scriptedHorizonDB whose persist write, the one batch a Horizon sends
+// on its database rather than on a connection, is held: it closes entered and waits for release,
+// then answers as written. The observations go to the script through the connection Acquire hands
+// out.
+type scriptHoldingPersistDB struct {
 	*scriptedHorizonDB
 	entered, release chan struct{}
 }
 
-func (db *scriptHoldingPersist) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
+func (db *scriptHoldingPersistDB) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
 	close(db.entered)
 	<-db.release
 	return &scriptedResults{}
 }
 
-// persistHeldHorizon is a Horizon that persists (PersistProven), on a scriptHoldingPersist whose
+// persistHeldHorizon is a Horizon that persists (PersistProven), on a scriptHoldingPersistDB whose
 // observations take script's answers in turn and hold the one each of holds names, with a fake
 // clock the test moves. persistEntered closes once a persist write has reached the database,
 // releasePersist lets it end, and awaited receives each time a caller about to answer waits for the
@@ -3000,7 +3008,7 @@ type persistHeldHorizon struct {
 func newPersistHeldHorizon(t *testing.T, holds map[int32]observationHold, script ...scriptedObservation) persistHeldHorizon {
 	t.Helper()
 	scripted, _ := holdingScriptedHorizonDB(holds, script...)
-	db := &scriptHoldingPersist{scriptedHorizonDB: scripted, entered: make(chan struct{}), release: make(chan struct{})}
+	db := &scriptHoldingPersistDB{scriptedHorizonDB: scripted, entered: make(chan struct{}), release: make(chan struct{})}
 	horizon := NewHorizon(db)
 	horizon.PersistProven()
 	fake := clocktest.New(horizonTestStart)
@@ -3084,11 +3092,11 @@ func startOverdueStarter(ctx context.Context, t *testing.T, script ...scriptedOb
 	return rig
 }
 
-// waitsForTheRun is waitsForItsRun of rig's caller: what says which observation it would answer.
-func (rig overdueStarter) waitsForTheRun(t *testing.T, what string) {
+// waitsForTheRun is waitsForItsRun of rig's caller: answer says which observation it would answer.
+func (rig overdueStarter) waitsForTheRun(t *testing.T, answer string) {
 	t.Helper()
 	waitsForItsRun(t, rig.persistHeldHorizon, rig.answers, func(got observeAnswer) string {
-		return fmt.Sprintf("observation %d (%v), %s,", got.number, got.err, what)
+		return fmt.Sprintf("observation %d (%v), %s,", got.number, got.err, answer)
 	}, "the caller that started observation 1")
 }
 
@@ -3202,7 +3210,8 @@ func TestHorizonAwaitWithinAnswersItsCallersCancellation(t *testing.T) {
 // sees id 8, and transaction 90, below each observer, holds them all, as in
 // TestHorizonAwaitBacksOffOnlyWhileAnOlderTransactionHoldsIt.
 //
-// Control: ownRunsEnded keeping the observations it has seen settled holds all fifty.
+// Control: ownRunsEnded keeping the observations it has seen settled keeps every observation the
+// Await started.
 func TestHorizonAwaitKeepsNoObservationItHasAnsweredPastAsItsOwn(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -3225,10 +3234,7 @@ func TestHorizonAwaitKeepsNoObservationItHasAnsweredPastAsItsOwn(t *testing.T) {
 	}()
 	const observations = 50
 	for k := range observations + 1 {
-		at, _ := awaitsWait(fake, fake.AwaitArmedWhere(t, fmt.Sprintf("Await's backoff %d while the writer holds its observation", k+1), func(armed []time.Time) bool {
-			_, ok := awaitsWait(fake, armed)
-			return ok
-		}))
+		at := nextAwaitsWait(t, fake, fmt.Sprintf("Await's backoff %d while the writer holds its observation", k+1))
 		if k == observations {
 			break
 		}
