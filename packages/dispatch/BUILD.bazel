@@ -2,6 +2,7 @@ load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 load("//bazel/tools:defs.bzl", "tool_step_test", "with_tools_test")
 load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWSER_STUB_LAYOUT_SECONDS", "BROWSER_STUB_SECONDS")
@@ -1604,35 +1605,48 @@ bun_script_test(
     tools = _HOST_BROWSER_TOOLS,
 )
 
-# The visual job (the full lane): "Browser-test dispatch dashboard against its baselines", with
-# Playwright in the pinned container (e2e/visual-run.sh).
-step_test(
+# The pinned Playwright container :e2e_visual compares the baselines in (.github/ci-images.yaml's
+# playwright row).
+_VISUAL_IMAGE = "//bazel/images:ci_playwright_v1_64_1_noble"
+
+# The visual job (the full lane): "Browser-test dispatch dashboard against its baselines". The stack
+# and its seed run as a host browser target's do (_HOST_BROWSER_BEFORE, the postgresql_server
+# tool), in the sandbox's copy of the declared files, and Playwright runs in the pinned container
+# (e2e/visual-run.sh), whose fonts and browser builds draw every pixel of a baseline. That
+# container is an input: the loader below streams its image into the test's Docker, and the
+# script starts it by the tag LEGION_TEST_PLAYWRIGHT_IMAGE names (requires-docker,
+# bazel/sh/defs.bzl), so a change to the image, the baselines or any declared file reruns the
+# comparison, and nothing else does. The baselines are inputs too: a pass is against these bytes.
+bun_script_test(
     name = "e2e_visual",
     timeout = "moderate",
+    before = _HOST_BROWSER_BEFORE,
     command = [_RUN_IDENTITY] + _BUILT + [
-        "../../.github/scripts/dispatch-browser-visual-suite.sh",
+        "e2e/visual-sandbox.sh",
     ],
     data = _BUILT_DATA + [
         _RUN_IDENTITY_DATA,
         "e2e/visual.e2e.ts",
         ":e2e_harness_data",
-        "//.github/scripts:dispatch-browser-visual-suite.sh",
-    ],
+        "e2e/visual-sandbox.sh",
+    ] + glob(["e2e/__screenshots__/**"]),
     directory = "packages/dispatch",
+    env = {
+        "LEGION_TEST_PLAYWRIGHT_IMAGE": IMAGE_TAGS[_VISUAL_IMAGE],
+    },
     env_inherit = _CI_IDENTITY + [
-        "DISPATCH_E2E_PG_CONNECTIONS",
-        "HOME",
         "LANG",
         "LC_ALL",
     ],
+    images = [_VISUAL_IMAGE],
+    overlay = API_GENERATED,
     tags = [
         "cpu:16",
         "exclusive-if-local",
-        "leg-prepare:dispatch-host",
-        "no-sandbox",
-        "requires-network",
+        "requires-docker",
         "x86_64",
     ],
+    tools = ["postgresql_server"],
 )
 
 _LAYOUT_PROJECT = "chromium-layout"
