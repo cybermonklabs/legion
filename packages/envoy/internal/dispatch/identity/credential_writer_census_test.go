@@ -87,7 +87,7 @@ var credentialWriters = map[string]map[string]credentialWriter{
 			"confirmation, which ends a sign-in an earlier release confirmed within the hour. The leased " +
 			"boot repair (RetirePlainRefreshTokens) runs it on a process that serves, and drops each " +
 			"retired login there (ForgetLogin through its forget). Before a sign-in replaces the row " +
-			"(retirePlainBeforeSignIn) it ends nothing that the sign-in's own write does not confirm again"},
+			"(retirePlainBeforeSignIn), the sign-in's callback drops the login whatever its write answered"},
 	},
 	"internal/dispatch/store/peoplestore/sessions.go": {
 		"PgSessionStore.EnsureSession": {makesOrConfirms, "creates a login's first session generation, " +

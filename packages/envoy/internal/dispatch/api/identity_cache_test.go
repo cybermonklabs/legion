@@ -781,12 +781,12 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 		}},
 		{"a retirement of a refresh token stored in plain text", func(t *testing.T, p *revocationProcess) {
 			cookie := p.signIn(t, "google-subject-a")
-			// An earlier release's sign-in as it leaves the row during a roll: the refresh token in
-			// plain text beside the confirmation it wrote a moment ago.
-			if _, err := p.raw.Pool.Exec(t.Context(), `update people set refresh_token = $2 where email = $1`, revokedPerson, "an earlier release's token"); err != nil {
+			p.keptOnce(t, func() *http.Request { return withCookie(cookie) })
+			// An earlier release's sign-in of the same person as it leaves the row during a roll: the
+			// refresh token in plain text beside the confirmation it writes.
+			if _, err := p.raw.Pool.Exec(t.Context(), `update people set refresh_token = $2, confirmed_at = now() where email = $1`, revokedPerson, "an earlier release's token"); err != nil {
 				t.Fatalf("store the refresh token in plain text: %v", err)
 			}
-			p.keptOnce(t, func() *http.Request { return withCookie(cookie) })
 			people := peoplestore.NewPgPeopleStore(p.raw.Pool, cacheSigningKey, revokesEveryToken{})
 			if retired, failed, err := people.RetirePlainRefreshTokens(t.Context(), p.cache.ForgetLogin); err != nil || retired != 1 || failed != 0 {
 				t.Fatalf("RetirePlainRefreshTokens = %d retired, %d failed, %v; want 1, 0", retired, failed, err)

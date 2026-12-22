@@ -279,8 +279,8 @@ func (s *PgPeopleStore) End(ctx context.Context, email string) error {
 //
 // A retirement ends the person's sign-in where an earlier release confirmed it within the hour,
 // since it forgets the confirmation with the token, so forget, unless nil, is called with each
-// retired login once its write has committed: the caller drops what it keeps of that sign-in
-// (identity.Cache.ForgetLogin).
+// retired login once its write has committed, or failed after the pool revoked the token: the
+// caller drops what it keeps of that sign-in (identity.Cache.ForgetLogin).
 func (s *PgPeopleStore) RetirePlainRefreshTokens(ctx context.Context, forget func(login string)) (retired, failed int, err error) {
 	rows, err := s.pool.Query(ctx, `select email, refresh_token from people where refresh_token is not null and refresh_token not like '`+sealedRefreshTokenPrefix+`%' order by email`)
 	if err != nil {
@@ -300,6 +300,10 @@ func (s *PgPeopleStore) RetirePlainRefreshTokens(ctx context.Context, forget fun
 			slog.Error("dispatch: the sign-in pool did not revoke a refresh token stored in plain text", "email", p.email, "error", err)
 			failed++
 		case err != nil:
+			// The pool revoked the token, and a forget that failed may have landed all the same.
+			if forget != nil {
+				forget(p.email)
+			}
 			return retired, failed, err
 		default:
 			retired++
