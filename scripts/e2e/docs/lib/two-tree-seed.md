@@ -1,17 +1,17 @@
 # lib/two-tree-seed.go.txt
 
 The source of the program that seeds the late-completion fixture in the store of an older release.
-`two_tree_build` (in [the build helper](two-tree-completion.md)) copies the base template and the native adapter selected for the release commit into its archived tree as `packages/daemon/cmd/two-tree-seed/main.go` and `native.go`.
+`two_tree_build` (in [the build helper](two-tree-completion.md)) copies three templates, each unchanged, into its archived tree under `packages/daemon/cmd/two-tree-seed/`: this base template as `main.go`, the native adapter selected for the release commit as `native.go`, and the engine form selected for its contract as `engine.go`.
 It builds them with that release's own Go module, so the fixture uses the release's own store, record, workflow and pause APIs, never H's migrations or claim-row reader.
-Both templates use a `.txt` suffix so that H's own module build does not compile them.
-A release commit the helper lists by name takes its own adapter.
-Any other commit takes adapter 324 below daemon API contract 358 and adapter 358 from that contract on, by the number `scripts/daemon-contract.sh` reads from that commit.
-A commit with no such number fails the run with `release-owned-seed-prerequisite`, naming the commit.
-The helper reads the selected source's `workflow.New` declaration: its three-argument form keeps the common template unchanged.
-Its four-argument `CoreDoor` form needs `workflowtest.Core`, since the constructor calls that adapter immediately; the helper adds that import and argument before hashing the generated source.
-The core takes the fact lock, which requires a connection counted in the facts class.
-For that form, the helper imports `platform/pg` and starts the seed transaction with `pg.InClass(ctx, pg.ClassFacts)` before hashing the generated source.
-Any other constructor signature fails with `release-owned-seed-prerequisite` rather than selecting an incompatible seed.
+Every template uses a `.txt` suffix so that H's own module build does not compile them.
+`two_tree_build` reads the release commit's daemon API contract number with `scripts/daemon-contract.sh` before it prepares the seed, and a commit with no such number fails the run there.
+A release commit the helper lists by name takes its own adapter (`two-tree-seed-native-<n>.go.txt`).
+Any other commit takes adapter 324 below contract 358 and adapter 358 from that contract on.
+
+The engine form (`two-tree-seed-engine-<n>.go.txt`) builds the release's `workflow.Engine` and gives the context that the seed's transaction opens with; the contract number alone selects it.
+Below contract 371, form 279 calls the three-argument `workflow.New` and opens the transaction on the plain context.
+From contract 371, `workflow.New` takes a fourth argument, the `CoreDoor` that it calls at once, so form 371 passes `workflowtest.Core`.
+That core takes the fact lock as the seed's fact settles, and the lock requires a connection counted in the facts class, so form 371 opens the transaction with `pg.InClass(ctx, pg.ClassFacts)`.
 
 The program reads one private JSON input file that the driver writes and removes:
 the database, the project, the issue and its title, head, rank, pull request number and last Dispatch sequence,
@@ -30,6 +30,6 @@ The seed writes no claim and no boot token: the daemon launches each pane and mi
 Before the first daemon starts, the seed creates the real initial project pause through its release's `Store.Pause` and `pause.StopRow`.
 The selected daemon loads that pause, probes its own plugins and resumes through its own operator HTTP route after the declared launch plugins are selected.
 
-The build records the base and adapter paths and their individual SHA-256 hashes in `seedSources`, their concatenated source hash as `seed-source`, and the built binary's hash as `seed-binary` in `build.json`.
+In `build.json` the build records each template's path beside the SHA-256 of its unchanged copy in `seedSources`, the hash of the three copies concatenated as `seed-source`, and the built binary's hash as `seed-binary`.
 A release whose module cannot build the program fails the run with `release-owned-seed-prerequisite`, naming the ref, and the compiler output is above that line.
 The row stays unproven; the driver has no H-schema fallback.

@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Each child in an issue read carries its blockers' keys, titles and statuses, sorted by key.
+  A read at a past time returns the blockers as they stood then. The existing `needs` stays unchanged.
+time: 2026-12-20T18:44:36Z
+custom:
+    Issue: INFRA-6968

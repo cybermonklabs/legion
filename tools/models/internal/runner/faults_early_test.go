@@ -16,7 +16,7 @@ import (
 // A Quint fault needs only its property's search baselines, so it runs beside a Go test that is
 // still running, and its row still comes after the Go stage's.
 func TestQuintFaultRunsBesideTheGoTests(t *testing.T) {
-	s, m := overlapFixture(t, 4, "1")
+	s, m := overlapFixture(t)
 	f := faultPatch(t, s, "planted", "model/model.qnt", "baseline", "fault")
 	f.Violates = "mutex"
 	m.Faults = []manifest.Fault{f}
@@ -64,7 +64,7 @@ func TestQuintFaultRunsBesideTheGoTests(t *testing.T) {
 // of one fault each have their own CPU, only TLC's has the transpile of the patched tree, and a Go
 // fault's check starts once the Go stage it waited for has ended.
 func TestEachFaultCheckIsMeteredFromItsOwnStart(t *testing.T) {
-	s, m := overlapFixture(t, 4, "1")
+	s, m := overlapFixture(t)
 	planted := faultPatch(t, s, "planted", "model/model.qnt", "baseline", "fault")
 	planted.Violates = "mutex"
 	broken := faultPatch(t, s, "broken", "source/logic.go", "baseline", "broken")

@@ -117,18 +117,29 @@ function isLazyRoute(id: string): id is LazyRouteId {
   return Object.hasOwn(LAZY_ROUTES, id);
 }
 
-/** Each path of each entry of ROUTES with its entry's id, for the router's own matcher. */
-const ROUTE_PATHS = ROUTES.flatMap((entry) => entry.paths.map((path) => ({ id: entry.id, path })));
+/** Each path of each entry of ROUTES with its entry's id and Markdown mark, for the router's own
+ *  matcher. */
+const ROUTE_PATHS = ROUTES.flatMap((entry) =>
+  entry.paths.map((path) => ({ id: entry.id, markdown: "markdown" in entry, path }))
+);
+
+/** The entry the router draws at `pathname`: its id, and whether its first screen draws Markdown
+ *  (`markdown` in `route-data.ts`), for which the shell starts the Markdown engine's load
+ *  (`main.tsx` before the first render, `app.tsx` after a move); undefined where none matches. */
+export function routeAt(pathname: string): { id: string; markdown: boolean } | undefined {
+  return matchRoutes(ROUTE_PATHS, pathname)?.at(-1)?.route;
+}
 
 /**
- * Starts the load of the page the router draws at `pathname` when that page is a lazy entry's,
- * and answers it; undefined for an eager entry's page. Called before the app's first render, the
- * load runs beside the sign-in read, so a page whose code the browser holds has loaded when the
- * shell first draws it and draws in that render (`preloadableLazy`).
+ * Starts the load of `route`'s page when that page is a lazy entry's, and answers it; undefined
+ * for an eager entry's page or no route. Called before the app's first render, the load runs
+ * beside the sign-in read, so a page whose code the browser holds has loaded when the shell first
+ * draws it and draws in that render (`preloadableLazy`).
  */
-export function preloadRouteAt(pathname: string): Promise<RouteComponent> | undefined {
-  const id = matchRoutes(ROUTE_PATHS, pathname)?.at(-1)?.route.id;
-  return id !== undefined && isLazyRoute(id) ? LAZY_ROUTES[id].preload() : undefined;
+export function preloadRoute(
+  route: { id: string } | undefined
+): Promise<RouteComponent> | undefined {
+  return route !== undefined && isLazyRoute(route.id) ? LAZY_ROUTES[route.id].preload() : undefined;
 }
 
 /**

@@ -190,11 +190,7 @@ func TestRefusalsAgreeWithTheRulesWriteMakes(t *testing.T) {
 		dispatchDir + "/usecases/other/other.go": "package other\n\n" + imports(d("usecases/group/op"), d("text")),
 	}))
 	mustWrite(t, root)
-	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(fixtureLint)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	read, err := readSections(lintFile, data)
+	read, err := readSections(lintFile, mustConfig(t, root))
 	if err != nil {
 		t.Fatal(err)
 	}

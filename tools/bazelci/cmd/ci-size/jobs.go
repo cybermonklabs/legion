@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math"
 	"strings"
+	"unicode"
 
 	"mvdan.cc/sh/v3/syntax"
 
@@ -15,9 +16,10 @@ import (
 
 // R5's count: for each event of ci.yaml's on:, the jobs of ci.yaml and of the workflows it calls
 // whose condition can be true on that event, each matrix leg at its largest count, and on a
-// dispatch the largest over the combinations of inputs it can carry. A computed matrix counts at
-// the count that ci.yaml's workflow-level CI_LARGEST_LEGS declares for its job; CI_EXEMPT_RIG_JOB
-// names the one job whose legs do not count.
+// dispatch the largest over the combinations of inputs it can carry and of its ref. A computed
+// matrix counts at the count that ci.yaml's workflow-level CI_LARGEST_LEGS declares for its job;
+// CI_EXEMPT_RIG_JOB names the one job whose legs do not count on a group-route run or the daily
+// run.
 
 // statusFunction says whether a condition runs a job whose needed job was skipped.
 func statusFunction(raw string) bool {
@@ -37,10 +39,17 @@ type jobsLine struct {
 	unresolved []string
 }
 
-// dispatchCombos gives each combination of the dispatch's boolean and choice inputs; a string
-// input stays unknown.
+// A dispatch's ref is main or a force-march/ ref, the train's: ci-route.sh refuses a dispatch of
+// another ref that names neither a job nor two-builds-previous.
+var dispatchRefs = []string{"refs/heads/main", "refs/heads/force-march/train"}
+
+// dispatchCombos gives each combination of the dispatch's boolean and choice inputs, with each
+// string input "" or some other text, on each of dispatchRefs.
 func dispatchCombos(g *ciruns.Graph) []map[string]any {
-	combos := []map[string]any{{}}
+	var combos []map[string]any
+	for _, ref := range dispatchRefs {
+		combos = append(combos, map[string]any{refKey: ref})
+	}
 	declared := ciruns.Map(ciruns.Map(ciruns.Map(g.Doc(ciYAML)["on"])["workflow_dispatch"])["inputs"])
 	for _, name := range sortedMap(declared) {
 		in := ciruns.Map(declared[name])
@@ -52,6 +61,8 @@ func dispatchCombos(g *ciruns.Graph) []map[string]any {
 			for _, o := range ciruns.List(in["options"]) {
 				values = append(values, ciruns.Str(o))
 			}
+		case "", "string":
+			values = []any{"", someString{}}
 		}
 		if len(values) == 0 || len(combos)*len(values) > 4096 {
 			continue
@@ -59,16 +70,48 @@ func dispatchCombos(g *ciruns.Graph) []map[string]any {
 		var next []map[string]any
 		for _, c := range combos {
 			for _, v := range values {
-				n := map[string]any{strings.ToLower(name): v}
-				for k, x := range c {
-					n[k] = x
-				}
+				n := maps.Clone(c)
+				n[strings.ToLower(name)] = v
 				next = append(next, n)
 			}
 		}
 		combos = next
 	}
 	return combos
+}
+
+// groupRoute says whether a run tests a group or is the daily run, where the named rig job's legs
+// do not count: a merge group, the merge bot's staging push, the schedule, and a dispatch of a
+// force-march/ ref that names neither a job nor two-builds-previous.
+func groupRoute(g *ciruns.Graph, event string, combo map[string]any) bool {
+	switch event {
+	case "merge_group", "schedule":
+		return true
+	case "push":
+		return stagingPush(g)
+	case "workflow_dispatch":
+		ref, _ := combo[refKey].(string)
+		job, jobKnown := combo["job"].(string)
+		previous, previousKnown := combo["two-builds-previous"].(string)
+		return strings.HasPrefix(ref, "refs/heads/force-march/") && jobKnown && job == "" && previousKnown && previous == ""
+	}
+	return false
+}
+
+// stagingPush says whether ci.yaml's push runs are the merge bot's staging pushes alone: its
+// on.push names automation/merge-bot/ branches and nothing else.
+func stagingPush(g *ciruns.Graph) bool {
+	push, ok := ciruns.Map(g.Doc(ciYAML)["on"])["push"].(map[string]any)
+	if !ok || push["tags"] != nil || push["branches-ignore"] != nil || push["tags-ignore"] != nil {
+		return false
+	}
+	branches := ciruns.List(push["branches"])
+	for _, b := range branches {
+		if !strings.HasPrefix(ciruns.Str(b), "automation/merge-bot/") {
+			return false
+		}
+	}
+	return len(branches) > 0
 }
 
 // countJobs gives each event's line, and each declaration of CI_LARGEST_LEGS or CI_EXEMPT_RIG_JOB
@@ -95,7 +138,7 @@ func countJobs(g *ciruns.Graph) ([]jobsLine, []string) {
 		}
 		best := jobsLine{event: event, n: -1}
 		for _, combo := range combos {
-			n, unresolved := c.workflow(ciYAML, nil, event, combo, nil)
+			n, unresolved := c.workflow(call{file: ciYAML}, event, combo, nil)
 			if len(unresolved) > 0 {
 				best.unresolved = dedupe(append(best.unresolved, unresolved...))
 			}
@@ -109,21 +152,10 @@ func countJobs(g *ciruns.Graph) ([]jobsLine, []string) {
 	return lines, c.refused
 }
 
-// workflow counts a workflow's jobs on an event; outer is the calling job's condition, which must
-// be able to hold too.
-func (c *jobCounter) workflow(file string, inputs map[string]string, event string, combo map[string]any, outer []actionlint.ExprNode) (int, []string) {
-	doc := c.g.Doc(file)
-	if inputs != nil {
-		declared := ciruns.Map(ciruns.Map(ciruns.Map(doc["on"])["workflow_call"])["inputs"])
-		full := map[string]string{}
-		for k, v := range declared {
-			full[strings.ToLower(k)] = bare(ciruns.Map(v)["default"])
-		}
-		for k, v := range inputs {
-			full[k] = v
-		}
-		inputs = full
-	}
+// workflow counts the jobs of the workflow that cl calls on an event; outer is the calling job's
+// condition, which must be able to hold too.
+func (c *jobCounter) workflow(cl call, event string, combo map[string]any, outer []actionlint.ExprNode) (int, []string) {
+	doc := c.g.Doc(cl.file)
 	wenv := ciruns.Map(doc["env"])
 	jobs := ciruns.Map(doc["jobs"])
 	var unresolved []string
@@ -138,7 +170,7 @@ func (c *jobCounter) workflow(file string, inputs map[string]string, event strin
 			return false
 		}
 		stack[id] = true
-		sc := scope{inputs: inputs, envs: []map[string]any{ciruns.Map(job["env"]), wenv}}
+		sc := scope{inputs: cl.inputs, envs: []map[string]any{ciruns.Map(job["env"]), wenv}}
 		ok := true
 		raw := "true"
 		if v, has := job["if"]; has {
@@ -172,13 +204,11 @@ func (c *jobCounter) workflow(file string, inputs map[string]string, event strin
 		if job == nil || !can(id, map[string]bool{}) {
 			continue
 		}
-		called := ""
-		if u := ciruns.Str(job["uses"]); strings.HasPrefix(u, "./.github/workflows/") {
-			called = strings.SplitN(u[2:], "@", 2)[0]
-		} else if file == ciYAML && id == c.exempt {
+		called := calledFile(job) != ""
+		if !called && cl.file == ciYAML && id == c.exempt && groupRoute(c.g, event, combo) {
 			continue
 		}
-		sc := scope{inputs: inputs, envs: []map[string]any{ciruns.Map(job["env"]), wenv}}
+		sc := scope{inputs: cl.inputs, envs: []map[string]any{ciruns.Map(job["env"]), wenv}}
 		values, fixed := matrixLegs(job, sc, event, combo)
 		n, computed := len(values), false
 		switch {
@@ -190,12 +220,12 @@ func (c *jobCounter) workflow(file string, inputs map[string]string, event strin
 			n = 1
 		}
 		switch {
-		case called == "":
+		case !called:
 			total += n
 		case len(values) == 0:
 			// No leg's values are known, so matrix.<key> stays a reference: a called job whose
 			// condition reads it is unresolved.
-			k, u := c.call(called, job, sc, event, combo, outer)
+			k, u := c.call(job, sc, event, combo, outer)
 			unresolved = append(unresolved, u...)
 			total += n * k
 		default:
@@ -206,7 +236,7 @@ func (c *jobCounter) workflow(file string, inputs map[string]string, event strin
 				if b, err := json.Marshal(leg); err == nil {
 					lsc.matrix = map[string]string{"*": "fromJSON('" + strings.ReplaceAll(string(b), "'", "''") + "')"}
 				}
-				k, u := c.call(called, job, lsc, event, combo, outer)
+				k, u := c.call(job, lsc, event, combo, outer)
 				unresolved = append(unresolved, u...)
 				total += k
 			}
@@ -220,20 +250,15 @@ func (c *jobCounter) workflow(file string, inputs map[string]string, event strin
 
 // call counts the jobs of the workflow that job calls, with the inputs and the condition that job
 // gives it in scope sc.
-func (c *jobCounter) call(file string, job map[string]any, sc scope, event string, combo map[string]any, outer []actionlint.ExprNode) (int, []string) {
-	passed := map[string]string{}
-	for k, v := range ciruns.Map(job["with"]) {
-		if n, _, err := sc.trace(bare(v)); err == nil {
-			passed[strings.ToLower(k)] = exprString(n)
-		}
-	}
+func (c *jobCounter) call(job map[string]any, sc scope, event string, combo map[string]any, outer []actionlint.ExprNode) (int, []string) {
+	cl, _ := callOf(c.g, job, sc)
 	cond := outer
 	if v, has := job["if"]; has {
 		if n, _, err := sc.trace(condition(v)); err == nil {
 			cond = append(append([]actionlint.ExprNode(nil), outer...), n)
 		}
 	}
-	return c.workflow(file, passed, event, combo, cond)
+	return c.workflow(cl, event, combo, cond)
 }
 
 // readsMatrix says whether an expression reads the matrix context.
@@ -273,95 +298,10 @@ func matrixLegs(job map[string]any, sc scope, event string, combo map[string]any
 	axes, isMap := v.(map[string]any)
 	// A ${{ still in the matrix is an expression that no pattern took, or the text of one that an
 	// expression gave. Neither is a value the files fix, so a form the patterns miss fails safe.
-	if !ok || !isMap || holdsExpr(v) {
+	if !ok || !isMap || ciruns.HoldsExpr(v) {
 		return nil, false
 	}
-	entries := func(key string) ([]map[string]any, bool) {
-		v, has := axes[key]
-		if !has {
-			return nil, true
-		}
-		list, ok := v.([]any)
-		if !ok {
-			return nil, false
-		}
-		out := make([]map[string]any, len(list))
-		for i, e := range list {
-			if out[i], ok = e.(map[string]any); !ok {
-				return nil, false
-			}
-		}
-		return out, true
-	}
-	include, okInclude := entries("include")
-	exclude, okExclude := entries("exclude")
-	if !okInclude || !okExclude {
-		return nil, false
-	}
-	combos := []map[string]any{{}}
-	axisKeys := 0
-	for _, key := range sortedMap(axes) {
-		if key == "include" || key == "exclude" {
-			continue
-		}
-		axisKeys++
-		list, isList := axes[key].([]any)
-		if !isList {
-			list = []any{axes[key]}
-		}
-		var next []map[string]any
-		for _, base := range combos {
-			for _, x := range list {
-				n := map[string]any{key: x}
-				for k, y := range base {
-					n[k] = y
-				}
-				next = append(next, n)
-			}
-		}
-		combos = next
-	}
-	if axisKeys == 0 {
-		combos = nil
-	}
-	matches := func(entry, combo map[string]any) bool {
-		for k, v := range entry {
-			if have, ok := combo[k]; ok && fmt.Sprint(have) != fmt.Sprint(v) {
-				return false
-			}
-		}
-		return true
-	}
-	var kept []map[string]any
-	for _, combo := range combos {
-		out := false
-		for _, e := range exclude {
-			if matches(e, combo) {
-				out = true
-			}
-		}
-		if !out {
-			kept = append(kept, combo)
-		}
-	}
-	// An include entry adds its values to each leg whose axis values it leaves as they are, and
-	// is a leg of its own where it adds to none; a later entry matches the axis values alone.
-	for _, combo := range kept {
-		legs = append(legs, maps.Clone(combo))
-	}
-	for _, entry := range include {
-		extends := false
-		for i, combo := range kept {
-			if matches(entry, combo) {
-				extends = true
-				maps.Copy(legs[i], entry)
-			}
-		}
-		if !extends {
-			legs = append(legs, entry)
-		}
-	}
-	return legs, true
+	return ciruns.MatrixLegs(axes)
 }
 
 // literal is a matrix value with each expression in it evaluated for the event and the dispatch
@@ -546,11 +486,15 @@ func (c *jobCounter) checkLargest() {
 	}
 }
 
-// checkExempt refuses a CI_EXEMPT_RIG_JOB that names no job of ci.yaml, a job with a name: key, a
-// job whose legs lack a timeout of at most 23 minutes, and a job with no needs on a job that
-// counts.
+// checkExempt refuses a CI_EXEMPT_RIG_JOB that names more than one job or no job of ci.yaml, a job
+// with a name: key, a job whose legs lack a timeout of at most 23 minutes, and a job with no needs
+// on a job that counts.
 func (c *jobCounter) checkExempt() {
 	if c.exempt == "" {
+		return
+	}
+	if names := strings.FieldsFunc(c.exempt, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }); len(names) > 1 {
+		c.refused = append(c.refused, fmt.Sprintf("CI_EXEMPT_RIG_JOB names %d jobs (%s); at most one job is exempt", len(names), strings.Join(names, " ")))
 		return
 	}
 	jobs := ciruns.Map(c.g.Doc(ciYAML)["jobs"])
