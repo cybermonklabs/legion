@@ -108,10 +108,9 @@ func measurePauseStatement(t *testing.T, st *Store, q pauseStatement) pauseMeasu
 }
 
 // The measurement captures the statement the store actually sends, including its parameters.
+//
+//nolint:paralleltest // in deep mode it reads page identities from pg_buffercache, the server-wide buffer pool, which other tests' traffic can evict between the probe and the reading; the block totals and index levels it asserts are per connection and per database.
 func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
-	// Not parallel: in deep mode it reads page identities from pg_buffercache, the server-wide
-	// buffer pool, which other tests' traffic can evict between the probe and the reading; the
-	// block totals and index levels it asserts are per connection and per database.
 	ctx := context.Background()
 	dsn := migratedStoreTemplate.Clone(t, "legion_pause_measure")
 	trace := &pauseTracer{}

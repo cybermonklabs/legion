@@ -137,7 +137,7 @@ func (startup *startupState) startGitHubLoops() {
 	case len(mergeWindow) > 0:
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), startup.windowReconcileRecords, mergeWindow, slog.Default()).
 			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow).
-			WithEveryPullRequest(slices.DeleteFunc(slices.Clone(mergeWindow), func(repo string) bool { return boot.MergeBotModes.Of(repo) == mergebot.ModeOff }))
+			WithEveryPullRequest(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
 		// The reconcile's runner alone takes the refresh wake (delivery.MergeWindowRefreshChannel),
 		// which asks for reads of GitHub; the evaluator below is woken by the facts those reads write
 		// (mergewindow.MergeWindowChannel) and by Dispatch's events, never by a request for a read.
@@ -167,6 +167,7 @@ func (startup *startupState) startGitHubLoops() {
 		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker, writer)
 		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), mergeWindow, bot, attributor, worker)
 		evaluator.Bot = mergebot.View{Bot: bot, Store: mergebotstore.New(database.Pool), Takes: new(mergebot.TakeCache)}
+		evaluator.Events = appCtx.APIDeps().Events
 		bot.WindowLease = func(ctx context.Context, pass func(context.Context) error) (bool, error) {
 			return evaluator.LeasedPass(ctx, mergeWindowLeases, pass)
 		}
@@ -222,8 +223,9 @@ func (startup *startupState) startGitHubLoops() {
 	startup.waitCancel = func() { <-cancelStopped }
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
+	appCtx.Architecture().ScheduledLog = slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	// Set with NATS or without: the hold's row in the database, whichever process holds it, decides
-	// whether a pass may skip a synced source (architecture.Importer.ListDue).
+	// whether a scheduled pass may skip a synced source.
 	appCtx.Architecture().PushIntakeHold = delivery.PushIntakeHold()
 	// Timer that stays.
 	go architecture.Run(ctx, appCtx.Architecture(), architectureImportLeases, boot.ArchitectureImportAtStart)
@@ -261,4 +263,8 @@ func (boot *bootConfig) mergeGroupCancelClient(limits githubapp.Limits, counted 
 		return nil, nil
 	}
 	return githubapp.NewCancelClient(boot.CancelApp, boot.GitHubAPIBase, githubapp.WithLimits(limits), githubapp.WithRateCounter(counted))
+}
+
+func mergeBotRepositories(modes mergebot.Modes, window []string) []string {
+	return slices.DeleteFunc(slices.Clone(window), func(repo string) bool { return modes.Of(repo) == mergebot.ModeOff })
 }

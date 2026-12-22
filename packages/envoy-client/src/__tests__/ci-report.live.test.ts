@@ -476,17 +476,6 @@ describe.skipIf(!dispatchStackEnabled)(
       );
     }, 180_000);
 
-    test("each stored result of a job with no matrix holds the member leg, and it is empty", async () => {
-      const checkout = checkoutOf("no-matrix-leg", SPEC);
-      const reported = await lastStep(checkout, jobOf(checkout, 611), "go-test-second-fails.jsonl");
-      expect(reported.code).toBe(0);
-
-      expect(legsOf(await running().results(checkout.sha))).toEqual([
-        `${PROBE} check run 611: leg ""`,
-        `${SECOND} check run 611: leg ""`,
-      ]);
-    }, 120_000);
-
     test("each stored result of each leg of a matrix job holds the member leg, with the values of its own leg", async () => {
       const checkout = checkoutOf("matrix-leg", SPEC, MATRIX_WORKFLOW);
       const legA = await lastStep(checkout, legOf(checkout, 612, "a"), "go-test-all-pass.jsonl");

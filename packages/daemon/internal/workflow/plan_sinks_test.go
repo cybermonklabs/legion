@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The words this file reads are written out, not taken from the record, so the same file runs
@@ -711,9 +712,10 @@ func TestAnOperatorRestartOfARoleOfAPlanOfTwoSinksAnswersTheHold(t *testing.T) {
 // whole fact, which intake would give up within the hour (its giveUpDue), losing what the fact
 // carried. The held plan is waitingSteps' with every needs array emptied (record.NeedsUnrecorded),
 // and d's join names no needs, as such a plan's join does; the version that ends the hold keeps
-// every started task with no needs and gives z, never started, the needs of the four others. The
-// control is waitingSteps' own plan, whose needs are recorded, z needing m, y and d: its join end
-// starts d's tester at once.
+// every started task with no needs, y with its own tester as waitingSteps stores it, and gives z,
+// never started, the needs of the four others; z keeps its own tester, since the workflow refuses a
+// task no step attests whose needs a version changes. The control is waitingSteps' own plan, whose
+// needs are recorded, z needing m, y and d: its join end starts d's tester at once.
 func TestAStartOfAHeldIssueWaitsForTheVersionThatEndsTheHold(t *testing.T) {
 	t.Parallel()
 	joined := func(root record.Issue, needs ...string) intake.TaskJoined {
@@ -763,8 +765,8 @@ func TestAStartOfAHeldIssueWaitsForTheVersionThatEndsTheHold(t *testing.T) {
 			t.Fatalf("the tester's starts of the held %s after a boot = %+v, want none until the version", root.Key, starts)
 		}
 		mustTake(t, "the version that ends the hold", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
-			keyed(t, "c", "", []string{"reviewer"}), keyed(t, "m", "", []string{"implementer:k"}), keyed(t, "y", "", []string{"implementer:k"}),
-			keyed(t, "d", "", []string{"tester"}), keyed(t, "z", "", []string{"implementer"}, "c", "m", "y", "d"))))
+			keyed(t, "c", "", []string{"reviewer"}), keyed(t, "m", "", []string{"implementer:k"}), keyed(t, "y", "", []string{"implementer:k", "tester:y"}),
+			keyed(t, "d", "", []string{"tester"}), keyed(t, "z", "", []string{"implementer", "tester:zt"}, "c", "m", "y", "d"))))
 		if issue := issueOf(t, pool, engine, root.Key); issue.Phase == phase.Held {
 			t.Fatalf("%s after the version stands %s, want the hold ended", root.Key, sinksSeen(t, pool, engine, root.Key))
 		}
@@ -882,7 +884,7 @@ func TestAnAgentsCallOnAPlanOfTwoSinksIsRefusedUpFront(t *testing.T) {
 			})
 			started := startsWritten(t, pool, root.Key)
 			for i, call := range calls {
-				result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", fmt.Sprintf("call-%d", i), call.fact(root, read), engine, admissionStub{})
+				result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", fmt.Sprintf("call-%d", i), call.fact(root, read), engine, admissionStub{})
 				refused := err == nil && result.Refusal != nil && result.Refusal.Code == sinksHeldCode
 				switch {
 				case tc.held && (!refused || !result.Unspent || !strings.Contains(result.Refusal.Message, sinksVersionWords)):

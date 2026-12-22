@@ -1,0 +1,17 @@
+{
+  "publish": {
+    "allow": [
+      "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+      "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.clickhouse-notifications",
+      "$JS.ACK.ENVOY_NOTIFICATIONS.clickhouse-notifications.>",
+      "$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci",
+      "$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.clickhouse-ci",
+      "$JS.ACK.ENVOY_CI_EVENTS.clickhouse-ci.>"
+    ],
+    "deny": null
+  },
+  "subscribe": {
+    "allow": ["_INBOX.>"],
+    "deny": null
+  }
+}

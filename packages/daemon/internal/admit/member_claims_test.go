@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // Admission reads the claims of the member issues of the trees it measures and no other
@@ -34,7 +34,7 @@ func TestAdmissionReadsTheClaimsOfTheMemberIssuesAlone(t *testing.T) {
 		Phase: phase.Done, Generation: 1, Status: record.DoneStatus, Rank: "W",
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 
-	records, err := store.Open(ctx, pool.Config().ConnString())
+	records, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}

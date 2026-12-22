@@ -15,6 +15,55 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 const makeDirectory = temporaryDirectories("multiprocess-run-");
 
 test.each([
+  { name: "the explicit image", image: "fixture-postgres", bin: "", tool: true, missing: "" },
+  { name: "the explicit binaries", image: "", bin: "/explicit/pg bin", tool: true, missing: "" },
+  { name: "the declared binaries", image: "", bin: "", tool: true, missing: "" },
+  {
+    name: "a declared tree missing pg_restore",
+    image: "",
+    bin: "",
+    tool: true,
+    missing: "pg_restore",
+  },
+  { name: "no provider", image: "", bin: "", tool: false, missing: "PGBIN" },
+])("the multiprocess launcher handles $name", ({ image, bin, tool, missing }) => {
+  const root = makeDirectory();
+  const commands = join(root, "commands");
+  const pg = join(root, "declared pg bin");
+  const record = join(root, "providers");
+  mkdirSync(commands);
+  mkdirSync(pg);
+  for (const executable of ["initdb", "pg_ctl", "psql", "pg_dump", "pg_restore"]) {
+    if (executable === missing) continue;
+    writeFileSync(join(pg, executable), "#!/bin/sh\nexit 91\n", { mode: 0o755 });
+  }
+  writeFileSync(
+    join(commands, "bun"),
+    '#!/bin/sh\ncase " $* " in *" two-builds.multiprocess "*) printf "%s\\n%s\\n" "$DISPATCH_E2E_PG_IMAGE" "$DISPATCH_E2E_PG_BIN" > "$RECORD";; esac\n',
+    { mode: 0o755 }
+  );
+  writeFileSync(join(commands, "bunx"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const result = Bun.spawnSync(["bash", join(import.meta.dir, "../multiprocess-run.sh")], {
+    cwd: root,
+    env: {
+      PATH: `${commands}:${process.env.PATH ?? ""}`,
+      RUNNER_TEMP: root,
+      RECORD: record,
+      DISPATCH_E2E_PG_IMAGE: image,
+      DISPATCH_E2E_PG_BIN: bin,
+      PGBIN: tool ? pg : "",
+    },
+  });
+  expect(result.exitCode).toBe(missing ? 2 : 0);
+  if (missing) {
+    expect(existsSync(record)).toBe(false);
+    expect(result.stderr.toString()).toContain(missing);
+  } else {
+    expect(readFileSync(record, "utf8")).toBe(`${image}\n${bin || (image ? "" : pg)}\n`);
+  }
+});
+
+test.each([
   { web: "/runfiles/dispatch web/dist", expected: "/runfiles/dispatch web/dist" },
   { web: "", expected: "web/dist" },
 ])("retention compares the dashboard being served: $expected", ({ web, expected }) => {
@@ -40,6 +89,7 @@ test.each([
       PATH: `${bin}:${process.env.PATH ?? ""}`,
       TEST_TMPDIR: temp,
       DISPATCH_E2E_WEB_DIST: web,
+      DISPATCH_E2E_PG_IMAGE: "fixture-postgres",
       RECORD: record,
     },
   });
@@ -86,6 +136,7 @@ done
       env: {
         PATH: `${bin}:${process.env.PATH ?? ""}`,
         RUNNER_TEMP: temp,
+        DISPATCH_E2E_PG_IMAGE: "fixture-postgres",
         DISPATCH_E2E_PG_STALL_DIR: stall,
         TEST_UNDECLARED_OUTPUTS_DIR: reports,
         FAIL_SHARD: String(fail),
@@ -171,6 +222,7 @@ trap plant_term DEBUG
     env: {
       PATH: `${bin}:${process.env.PATH ?? ""}`,
       RUNNER_TEMP: root,
+      DISPATCH_E2E_PG_IMAGE: "fixture-postgres",
       DISPATCH_E2E_PG_STALL_DIR: stall,
       RECORD: root,
       WHEN: when,
