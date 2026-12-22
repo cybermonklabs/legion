@@ -87,13 +87,14 @@ func IntakeGiveUpNoticeAlreadyCounted(ctx context.Context, tx pgx.Tx, project st
 	err := tx.QueryRow(ctx, `with linked as materialized (
 		select given_up_at from intake_failures where project = $1 and notice_id = $2 and given_up_at is not null
 	), minutes as (
-		select distinct date_trunc('minute', given_up_at, 'UTC') as start_at from linked
+		select date_trunc('minute', given_up_at, 'UTC') as start_at, min(given_up_at) as first_linked_at
+		from linked group by 1
 	)
 	select (select count(*) from linked) = $3 and not exists (
 		select 1 from minutes m
 		left join operator_faults f on f.project = $1
 			and f.dedupe = 'intake-gave-up:' || $1 || ':' || extract(epoch from m.start_at)::bigint
-		where coalesce((f.evidence->>'count')::bigint, 0) < (
+		where f.opened_at is null or m.first_linked_at < f.opened_at or coalesce((f.evidence->>'count')::bigint, 0) < (
 			select count(*) from intake_failures i where i.project = $1
 				and i.given_up_at >= m.start_at and i.given_up_at < m.start_at + interval '1 minute'
 		)

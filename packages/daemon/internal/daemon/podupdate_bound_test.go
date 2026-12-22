@@ -1539,6 +1539,10 @@ func TestPodUpdateRecordsABusyMachinePastTheBoundWithoutAlerting(t *testing.T) {
 	testwait.Eventually(t, "the sweep a sweep interval past the bound to record the busy wait", func() bool {
 		return len(loggedLines(t, rig.logs.String(), busyLine)) != 0
 	})
+	if waits := rig.s.podUpdateWaitsView(); len(waits) != 1 || waits[0].Issue != podUpdateIssue ||
+		waits[0].Pod != podUpdatePod || waits[0].Round != podUpdateRound || !strings.Contains(waits[0].Reason, "the claim's machine is busy") {
+		t.Errorf("readable waits while the role machine is still busy = %+v, want this round and its busy reason", waits)
+	}
 	release()
 	testwait.Receive(t, "the sweep a sweep interval past the bound to end", swept)
 
@@ -1559,6 +1563,9 @@ func TestPodUpdateRecordsABusyMachinePastTheBoundWithoutAlerting(t *testing.T) {
 	}
 
 	rig.awaitReplacement(1, "once the implementer's machine is free")
+	if waits := rig.s.podUpdateWaitsView(); len(waits) != 0 {
+		t.Errorf("readable waits after replacement = %+v, want none", waits)
+	}
 	if lines := loggedLines(t, rig.logs.String(), busyLine); len(lines) != 1 {
 		t.Fatalf("after replacement got %d busy-wait diagnostics, want one per round", len(lines))
 	}

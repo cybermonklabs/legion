@@ -1,5 +1,17 @@
 {
-  "answers": [],
+  "answers": [
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "podUpdateWaits",
+        "podUpdateWaits.*",
+        "podUpdateWaits.*.issue",
+        "podUpdateWaits.*.pod",
+        "podUpdateWaits.*.reason",
+        "podUpdateWaits.*.round"
+      ]
+    }
+  ],
   "routes": [],
   "answerRows": [],
   "enumeratedRows": []

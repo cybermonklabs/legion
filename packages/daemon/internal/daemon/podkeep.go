@@ -9,6 +9,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"slices"
 	"strconv"
@@ -140,7 +141,7 @@ func (told podWaitHeld) marks(holder podWaitHeld) bool {
 func (s *supervision) tellWaitHeld(ctx context.Context, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles, holds reviewHolds, declined pods.IdleDecline) {
 	s.tellWaitOnce(ctx, issue, pod, podWaitHeld{pod: declined.PodUID, holder: declined.Reason, at: declined.At}, s.waitingRoles(issue, pod, group, waiting, plans, holds),
 		"supervise: operator evidence recorded for waits behind a workspace decline",
-		func(waiter podWaiter, now time.Time) record.OperatorFault {
+		func(waiter podWaiter, now time.Time) podFault {
 			return declinedRoundFault(issue, pod, waiter, declined, now)
 		})
 }
@@ -149,8 +150,9 @@ func (s *supervision) tellWaitHeld(ctx context.Context, issue, pod string, group
 // the step that waits and the slot its claim runs in. Two agents of one role (`implementer-2`,
 // `implementer-3`) are two waits; a start and a claim of one role in its own slot are one.
 type podWaitKey struct {
-	role claim.Role
-	slot claim.Agent
+	role  claim.Role
+	slot  claim.Agent
+	since time.Time
 }
 
 // podWaiter is one wait on an issue's pod for its update round (waitingRoles): the role of its
@@ -172,6 +174,7 @@ type podWaiter struct {
 	reviewCommits bool
 	held          bool
 	unasked       bool
+	since         time.Time
 }
 
 // key is how the walk marks w told (podWaitHeld).
@@ -203,12 +206,13 @@ func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, w
 			continue
 		}
 		if lack := startPodLack(s.runtime, issue, pod, start.Slot, start.Role, plans); lack.Any() {
-			waiters = append(waiters, podWaiter{role: start.Role, slot: start.Slot, lack: lack})
+			waiters = append(waiters, podWaiter{role: start.Role, slot: start.Slot, lack: lack, since: start.Since})
 		}
 	}
 	for _, a := range awaitingPodClaims(s.runtime, issue, pod, group) {
 		if !named(podWaitKey{role: a.claim.Role, slot: a.slot}) {
-			waiters = append(waiters, podWaiter{role: a.claim.Role, slot: a.slot, lack: a.lack, unasked: runtime.OtherSlot(a.slot, a.claim.Role)})
+			waiters = append(waiters, podWaiter{role: a.claim.Role, slot: a.slot, lack: a.lack,
+				unasked: runtime.OtherSlot(a.slot, a.claim.Role), since: a.claim.AwaitsPodSince})
 		}
 	}
 	for _, c := range group {
@@ -216,11 +220,15 @@ func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, w
 		if named(podWaitKey{role: c.Role, slot: slot}) || podOf(podLocator(c)) != pod {
 			continue
 		}
-		if _, held := holds[c.Token]; c.Locator != nil && !held {
+		since, held := holds[c.Token]
+		if c.Locator != nil && !held {
 			continue
 		}
+		if !held {
+			since = c.AwaitsPodSince
+		}
 		if _, waits := reviewCommitsLack(s.runtime, issue, pod, c.Role, plans); waits {
-			waiters = append(waiters, podWaiter{role: c.Role, slot: slot, reviewCommits: true, held: c.Locator != nil})
+			waiters = append(waiters, podWaiter{role: c.Role, slot: slot, reviewCommits: true, held: c.Locator != nil, since: since})
 		}
 	}
 	return waiters
@@ -259,7 +267,7 @@ func awaitingPodClaims(rt runtime.Runtime, issue, pod string, group []supervise.
 
 // Mark a blocked wait only after its fault commits. A pause or project limit has no fault.
 func (s *supervision) tellWaitOnce(ctx context.Context, issue, pod string, holder podWaitHeld, waiting []podWaiter, line string,
-	fault func(podWaiter, time.Time) record.OperatorFault) {
+	fault func(podWaiter, time.Time) podFault) {
 	told := s.podWaitHeldTold[issue]
 	if !told.marks(holder) {
 		told = holder
@@ -267,7 +275,11 @@ func (s *supervision) tellWaitOnce(ctx context.Context, issue, pod string, holde
 	var pending []podWaiter
 	var keys []podWaitKey
 	for _, w := range waiting {
-		if key := w.key(); !slices.Contains(told.waits, key) {
+		key := w.key()
+		if fault != nil {
+			key.since = w.since.UTC().Truncate(time.Microsecond)
+		}
+		if !slices.Contains(told.waits, key) {
 			pending = append(pending, w)
 			keys = append(keys, key)
 		}
@@ -281,7 +293,7 @@ func (s *supervision) tellWaitOnce(ctx context.Context, issue, pod string, holde
 			return
 		}
 		now := s.plan.clock.Now().UTC()
-		faults := make([]record.OperatorFault, len(pending))
+		faults := make([]podFault, len(pending))
 		for i, waiter := range pending {
 			faults[i] = fault(waiter, now)
 		}
@@ -295,7 +307,16 @@ func (s *supervision) tellWaitOnce(ctx context.Context, issue, pod string, holde
 		}
 	}
 	s.log.Info(line, "issue", issue, "pod", pod, "roles", roles, "holder", holder.holder)
-	told.waits = append(slices.Clone(told.waits), keys...)
+	for _, key := range keys {
+		at := slices.IndexFunc(told.waits, func(previous podWaitKey) bool {
+			return previous.role == key.role && previous.slot == key.slot
+		})
+		if at >= 0 {
+			told.waits[at] = key
+		} else {
+			told.waits = append(told.waits, key)
+		}
+	}
 	if !holder.since.IsZero() {
 		told.at = holder.at
 	}
@@ -333,6 +354,8 @@ func (s *supervision) tellPauseHeldWait(ctx context.Context, issue, pod string, 
 		return
 	}
 	hold := holds[standing]
+	s.recordPodUpdateWait(issue, pod, supervise.PodRound(pod),
+		fmt.Sprintf("Pause hold %d still keeps the pod after the pause ended. %s", hold.ID, podWaitLead(issue, pod, waiters)))
 	s.tellWaitOnce(ctx, issue, pod, podWaitHeld{pod: pod, holder: fmt.Sprintf("pause hold %d", hold.ID), at: hold.HeldAt}, waiters,
 		"supervise: an ended pause holds the pod of a waiting role", nil)
 }
@@ -348,10 +371,16 @@ func (s *supervision) tellPodlessPauseHeldWait(ctx context.Context, issue string
 	}
 }
 
-func (s *supervision) tellLimitHeldWait(ctx context.Context, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles, holds reviewHolds, now time.Time) {
+func (s *supervision) tellLimitHeldWait(ctx context.Context, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles, holds reviewHolds, limit podUpdateLimit, number int, now time.Time) {
+	waiters := s.waitingRoles(issue, pod, group, waiting, plans, holds)
+	if len(waiters) == 0 {
+		return
+	}
+	s.recordPodUpdateWait(issue, pod, supervise.PodRound(pod),
+		fmt.Sprintf("The project's %s (%d) holds back this round. %s", limit, number, podWaitLead(issue, pod, waiters)))
 	holder := podWaitHeld{pod: pod, holder: "the project's update round limits", at: now,
 		since: waitBegan(s.runtime, issue, pod, group, waiting, plans, holds)}
-	s.tellWaitOnce(ctx, issue, pod, holder, s.waitingRoles(issue, pod, group, waiting, plans, holds),
+	s.tellWaitOnce(ctx, issue, pod, holder, waiters,
 		"supervise: a project limit holds back the round of a waiting role", nil)
 }
 
@@ -390,9 +419,20 @@ func (s *supervision) recordPodKept(ctx context.Context, issue, round, pod, reas
 			evidence := record.ControllerNotice{Kind: record.UpdateStalledNotice,
 				Reason: strings.Join(append(pauseDiskEvidence(holds), facts, operatorSteps), " "),
 				Update: &record.UpdateStalled{Round: round, Pod: pod, Reasons: reasons, Waiting: waitingOf(round, waiting)}}
+			// A repeat refreshes the receipt but does not open another fault. The claim tokens
+			// distinguish numbered slots of a single role.
+			var identity strings.Builder
+			identity.WriteString(evidence.Reason)
+			identity.WriteByte(0)
+			identity.WriteString(reasons)
+			for _, c := range waiting {
+				identity.WriteByte(0)
+				identity.WriteString(string(c.Token))
+			}
+			fingerprint := sha256.Sum256([]byte(identity.String()))
 			decline.Operator = recordPodFaultOnDecline(record.OperatorFault{
 				Kind: "update-kept-after-pause", Issue: issue,
-				Dedupe:   "update-kept-after-pause/" + issue + "/" + round + "/" + decline.Reason + "/" + read.at.UTC().Format(time.RFC3339Nano),
+				Dedupe:   fmt.Sprintf("update-kept-after-pause/%s/%s/%s/%x", issue, round, decline.Reason, fingerprint),
 				Evidence: evidence, OpenedAt: read.at,
 			})
 		}
@@ -442,7 +482,8 @@ func pauseDiskEvidence(holds podHolds) []string {
 	var evidence []string
 	for _, hold := range holds {
 		if !hold.UnusedSince.IsZero() {
-			evidence = append(evidence, fmt.Sprintf("Pause %d held the pod under hold %d.", hold.Pause, hold.ID))
+			evidence = append(evidence, fmt.Sprintf("Pause %d held the pod under hold %d, unused since %s.",
+				hold.Pause, hold.ID, hold.UnusedSince.UTC().Format(time.RFC3339Nano)))
 		}
 	}
 	return evidence

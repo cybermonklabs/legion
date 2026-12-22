@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"iter"
 	"log/slog"
@@ -399,7 +400,6 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 	var decision workflow.IdleDecision
 	var quiet, holding bool
 	var waiting []pods.PodWaitingStart
-	var heldFor string
 	var byOperator, byController []string
 	var claims []pods.IdleClaim
 	podUID := w.runningPod(issue)
@@ -434,7 +434,7 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 		since, found := view.QuietSince()
 		quiet = found && now.Sub(since) >= w.idlePeriod
 		holding = view.Holding
-		waiting, heldFor = view.WaitingStarts, view.HeldFor
+		waiting = view.WaitingStarts
 		claims = view.Claims
 		byOperator, byController = heldSuspensions(view)
 		if !decision.Release {
@@ -458,8 +458,7 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 	if !marked {
 		w.log.Debug("unowned release: the pod is kept", "issue", issue, "hold", decision.Hold.String())
 		// The operator fault and its hold streak commit together so a failed write can be retried.
-		if decision.Hold == workflow.IdleHoldUnownedSuspensionHolds && quiet && len(waiting) > 0 &&
-			heldFor != workflow.IdleHoldUnownedSuspensionHolds.String() {
+		if decision.Hold == workflow.IdleHoldUnownedSuspensionHolds && quiet && len(waiting) > 0 {
 			waiters := unownedPodWaiters(w.idleRuntime, issue, podUID, waiting)
 			facts := podWaitHeldFacts(issue, waiters, byOperator, byController, w.idlePeriod)
 			evidence := record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: waiters[0].role,
@@ -486,14 +485,22 @@ func (w *workflowRuntime) recordSuspensionHold(ctx context.Context, issue string
 		if !claim.KeyOfProject(w.dispatchProject, issue) {
 			return nil
 		}
-		var streak int64
-		if err := tx.QueryRow(ctx, `select id from pod_holds where project = $1 and issue = $2 and reason = $3 and not ended`,
-			w.projectID, issue, hold.String()).Scan(&streak); err != nil {
+		// A fault from an older daemon used the original controller row as its key but opened
+		// at the same instant as the streak.
+		var dedupe string
+		err := tx.QueryRow(ctx, `select $4::text || h.id::text from pod_holds h
+			where h.project = $1 and h.issue = $2 and h.reason = $3 and not h.ended
+			and not exists (select 1 from operator_faults f where f.issue = h.issue and
+				(f.dedupe = $4::text || h.id::text or (f.kind = 'idle-suspension-held' and f.notice_row is not null and f.opened_at = h.first_at)))`,
+			w.projectID, issue, hold.String(), "idle-suspension-held/"+issue+"/streak/").Scan(&dedupe)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
 			return err
 		}
-		_, err := w.records.RecordOperatorFault(ctx, tx, record.OperatorFault{
-			Kind: "idle-suspension-held", Issue: issue, Dedupe: fmt.Sprintf("idle-suspension-held/%s/streak/%d", issue, streak),
-			Evidence: evidence, OpenedAt: now,
+		_, err = w.records.RecordOperatorFault(ctx, tx, record.OperatorFault{
+			Kind: "idle-suspension-held", Issue: issue, Dedupe: dedupe, Evidence: evidence, OpenedAt: now,
 		}, true)
 		return err
 	})

@@ -300,6 +300,7 @@ go_test(
         "contract_20261222083001_operator-faults_test.go",
         "contract_20261222100250_escalation-to_test.go",
         "contract_20261222115741_operator-notices-pending_test.go",
+        "contract_20261222141838_optional-controller-pod-release-receipt_test.go",
         "contract_comparisons_test.go",
         "contract_shapes_test.go",
         "contracts_test.go",

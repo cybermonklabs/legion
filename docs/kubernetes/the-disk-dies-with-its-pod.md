@@ -418,6 +418,7 @@ What the last sweep decided under the two limits is one line of `legion claims l
 After the bound, the daemon records operator faults for suspensions, failed replacements, and missing or unreadable pods or replacement processes that need intervention.
 Each fault identifies the issue, round, pod and waiting roles.
 A replacement already in flight, a busy role machine, or a wait on a claim to start does not wake anyone.
+Read the daemon's latest observation of those waits in `podUpdateWaits` in `legion state --json`.
 The daemon continues to check the round on each sweep.
 A round waiting for its roles before the bound needs no notice because the bound ends that wait.
 A suspension that holds is the one hold the bound never steps over: the daemon replaces the pod only after a resume lifts each such suspension.

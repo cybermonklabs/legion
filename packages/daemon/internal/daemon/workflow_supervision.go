@@ -329,10 +329,9 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 // The tree root has no supervising architect above it. Waking its own failing session
 // would add another refused turn, so the operator gets the root fault instead.
 func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason string) {
-	if c.Issue == "" || w.admission == nil {
+	if c.Issue == "" {
 		return
 	}
-	notice := record.Notice{Kind: record.ProviderErrorsNotice, Role: c.Role, Reason: reason}
 	tellsArchitect := !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree)
 	go func() {
 		// The callback runs outside ApplyFact, so its own commit scope wakes the outbox.
@@ -340,7 +339,11 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 		defer cancel()
 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 			if tellsArchitect {
-				row, err := record.NewOutboxRow(c.Issue, notice, time.Now().UTC())
+				// A queued notice must also decode on builds that reserve Claim for an obligation's recipient.
+				row, err := record.NewOutboxRow(c.Issue, record.Notice{
+					Kind: record.ProviderErrorsNotice, Role: c.Role,
+					Reason: fmt.Sprintf("Claim %s, launch %d. %s", c.Token, c.Generation, reason),
+				}, time.Now().UTC())
 				if err != nil {
 					return err
 				}

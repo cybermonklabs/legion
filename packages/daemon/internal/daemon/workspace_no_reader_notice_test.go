@@ -6,8 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -18,17 +16,15 @@ import (
 func TestANoReaderNoticeRecordsItsArchitectDeliveryWithoutAControllerCopy(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		state supervise.ClaimState
-		// absent is whether the architect's role topic has no live holder.
-		absent bool
-		// architect is the outcome the architect's row writes, and delivered whether it writes the
-		// moment of a delivery.
-		architect string
-		delivered bool
+		name                string
+		state               supervise.ClaimState
+		absent              bool
+		architect           string
+		delivered           bool
+		controllerDelivered bool
 	}{
 		{name: "its_architect_holds_its_role", state: supervise.StateWorking, architect: store.NoReaderDelivered, delivered: true},
-		{name: "its_architect_will_not_hold_its_role_again", state: supervise.StateFailed, absent: true,
+		{name: "its_architect_will_not_hold_its_role_again", state: supervise.StateFailed, absent: true, controllerDelivered: true,
 			architect: "not delivered: its architect legion-legion-legion-1-architect will not hold its role again"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -87,22 +83,61 @@ func TestANoReaderNoticeRecordsItsArchitectDeliveryWithoutAControllerCopy(t *tes
 			}
 			wantPodFault(t, pool, "LEGION-1", "workspace-no-reader", record.WorkspaceNoReaderNotice, "pod-a")
 
-			// A row from an older build can still settle without writing the architect's receipt.
-			const historicalID = 900001
-			if _, err := pool.Exec(ctx, `update workspace_no_reader_observations set controller_outbox_id = $1
-				where issue = 'LEGION-1' and pod_uid = 'pod-a'`, historicalID); err != nil {
+			// Seed the row and receipt an older daemon could leave after publishing but before
+			// finishing the row. The operator fault already exists beside that row.
+			legacy := datedOutboxRow(t, "LEGION-1", record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: reason}, clock.Add(-time.Minute))
+			enqueueOutbox(t, pool, records, legacy)
+			if err := pool.QueryRow(ctx, `select id from outbox
+				where issue = $1 and kind = 'controller_notice' and payload->>'kind' = 'workspace-no-reader'`, legacy.Issue).Scan(&legacy.ID); err != nil {
+				t.Fatalf("read the queued legacy controller row: %v", err)
+			}
+			var previousOutcome *string
+			var deliveredAt *time.Time
+			wantOutcome := "not delivered: recorded as an operator fault"
+			if tc.controllerDelivered {
+				wantOutcome = store.NoReaderDelivered
+				previousOutcome = &wantOutcome
+				deliveredAt = new(legacy.CreatedAt)
+			}
+			if _, err := pool.Exec(ctx, `update workspace_no_reader_observations
+				set controller_outbox_id = $1, controller_outcome = $2, controller_delivered_at = $3
+				where issue = 'LEGION-1' and pod_uid = 'pod-a'`, legacy.ID, previousOutcome, deliveredAt); err != nil {
 				t.Fatal(err)
 			}
-			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := store.EndNoReaderNoticeTx(ctx, tx, store.NoReaderController, historicalID, "not delivered: recorded as an operator fault", time.Time{})
-				return err
-			}); err != nil {
-				t.Fatal(err)
+			if tag, err := pool.Exec(ctx, `update operator_faults set notice_row = $1
+				where issue = 'LEGION-1' and kind = 'workspace-no-reader'`, legacy.ID); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("link the operator fault to legacy row %d: %d rows, %v", legacy.ID, tag.RowsAffected(), err)
+			}
+			before := observed().Controller
+			if !before.Queued || before.OutboxID != legacy.ID ||
+				(previousOutcome == nil && before.Outcome != "") ||
+				(previousOutcome != nil && before.Outcome != *previousOutcome) {
+				t.Fatalf("legacy controller receipt before settlement = %+v, want the seeded row %d and its original outcome", before, legacy.ID)
+			}
+			publisher.holds(legionController, "ses_controller")
+			attempted, _ := publisher.snapshot()
+			if err := runner.runRow(ctx, legacy); err != nil {
+				t.Fatalf("run legacy controller row %d: %v", legacy.ID, err)
+			}
+			if queued, ok := outboxRowOf(t, pool, legacy.ID); ok {
+				t.Fatalf("legacy controller row did not settle: %+v", queued)
+			}
+			if after, _ := publisher.snapshot(); after != attempted {
+				t.Fatalf("legacy row made %d delivery attempts, want none", after-attempted)
 			}
 			done := observed()
-			if done.Controller.OutboxID != historicalID || done.Controller.Outcome != "not delivered: recorded as an operator fault" ||
-				!done.Controller.DeliveredAt.IsZero() || done.Architect != got.Architect {
-				t.Fatalf("historical settlement = %+v, want the controller's outcome and unchanged architect receipt %+v", done, got.Architect)
+			wantReceipt := store.NoReaderDelivery{OutboxID: legacy.ID, Outcome: wantOutcome}
+			if deliveredAt != nil {
+				wantReceipt.DeliveredAt = *deliveredAt
+			}
+			if done.Controller != wantReceipt || done.Architect != got.Architect {
+				t.Fatalf("historical settlement = %+v, want controller receipt %+v and unchanged architect receipt %+v",
+					done, wantReceipt, got.Architect)
+			}
+			var faults int
+			if err := pool.QueryRow(ctx, `select count(*) from operator_faults where issue = $1 and kind = 'workspace-no-reader'`,
+				legacy.Issue).Scan(&faults); err != nil || faults != 1 {
+				t.Fatalf("legacy settlement left %d workspace-no-reader faults, want the original linked fault alone: %v", faults, err)
 			}
 		})
 	}

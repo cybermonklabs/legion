@@ -7912,6 +7912,11 @@ func (r *outbox) enqueuePodWaitFault(ctx context.Context, start record.OutboxRow
 			wait.decline.CheckedAt.UTC().Format(time.RFC3339Nano), wait.decline.Reason)
 	}
 	dedupe := "pod-wait/" + record.OutboxPublishKey(start.ID, start.CreatedAt)
+	// A different retry outcome clears the wait without replacing the start
+	// row. The attempt that opens a new wait must not reuse the old fault.
+	if start.Attempts > 0 {
+		dedupe += "/attempt/" + strconv.Itoa(start.Attempts)
+	}
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		opened, err = r.records.RecordOperatorFault(ctx, tx, record.OperatorFault{

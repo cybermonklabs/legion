@@ -3197,6 +3197,19 @@ test("the pod release records are read with every field optional and each word a
   }
 });
 
+test("state preserves a quiet pod update wait", () => {
+  const older = LegionStateResponse.parse(fixture("state.json"));
+  expect(older.podUpdateWaits).toBeUndefined();
+  const wait = {
+    issue: "LEGION-208",
+    pod: "pod-a",
+    round: "pod:pod-a",
+    reason: "The pod replacement waits for a role's machine.",
+  };
+  const current = LegionStateResponse.parse({ ...older, podUpdateWaits: [wait] });
+  expect(current.podUpdateWaits).toEqual([wait]);
+});
+
 /** An issue's `closeWait` with every member the daemon serves (the verifying entry). */
 const CLOSE_WAIT = {
   since: "2026-11-27T06:00:00Z",

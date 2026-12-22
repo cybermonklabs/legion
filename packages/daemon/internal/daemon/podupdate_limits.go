@@ -12,11 +12,14 @@ package daemon
 // (recordPodUpdateOpening).
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -374,6 +377,56 @@ func (s *supervision) podUpdateRoundsView() api.PodUpdateRounds {
 	s.podUpdateRoundsMu.Lock()
 	defer s.podUpdateRoundsMu.Unlock()
 	return s.podUpdateRounds
+}
+
+type observedPodUpdateWait struct {
+	view  api.PodUpdateWaitView
+	epoch uint64
+}
+
+func (s *supervision) beginPodUpdateWaits() {
+	s.podUpdateRoundsMu.Lock()
+	defer s.podUpdateRoundsMu.Unlock()
+	s.podUpdateWaitEpoch++
+}
+
+func (s *supervision) recordPodUpdateWait(issue, pod, round, reason string) {
+	if !claim.KeyOfProject(s.cfg.Project, issue) {
+		return
+	}
+	s.podUpdateRoundsMu.Lock()
+	defer s.podUpdateRoundsMu.Unlock()
+	if s.podUpdateWaits == nil {
+		s.podUpdateWaits = make(map[string]observedPodUpdateWait)
+	}
+	s.podUpdateWaits[issue] = observedPodUpdateWait{
+		view:  api.PodUpdateWaitView{Issue: issue, Pod: pod, Round: round, Reason: storetext.FarSideError(reason)},
+		epoch: s.podUpdateWaitEpoch,
+	}
+}
+
+func (s *supervision) publishPodUpdateWaits() {
+	s.podUpdateRoundsMu.Lock()
+	defer s.podUpdateRoundsMu.Unlock()
+	for issue, wait := range s.podUpdateWaits {
+		if wait.epoch != s.podUpdateWaitEpoch {
+			delete(s.podUpdateWaits, issue)
+		}
+	}
+}
+
+func (s *supervision) podUpdateWaitsView() []api.PodUpdateWaitView {
+	s.podUpdateRoundsMu.Lock()
+	defer s.podUpdateRoundsMu.Unlock()
+	if len(s.podUpdateWaits) == 0 {
+		return nil
+	}
+	waits := make([]api.PodUpdateWaitView, 0, len(s.podUpdateWaits))
+	for _, wait := range s.podUpdateWaits {
+		waits = append(waits, wait.view)
+	}
+	slices.SortFunc(waits, func(a, b api.PodUpdateWaitView) int { return cmp.Compare(a.Issue, b.Issue) })
+	return waits
 }
 
 // holdsOpenRound is whether this issue holds one of the project's open-round slots: a claim of it

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -223,6 +226,48 @@ func TestPodWaitsOfIdleReleaseAreFaults(t *testing.T) {
 				t.Fatalf("pod wait queued %d issue messages, want 1", got)
 			}
 		})
+	}
+}
+
+func TestAStartRecordsAnotherFaultWhenItBeginsWaitingAgain(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	lacks := map[claim.Role]string{"checker": "pod-first"}
+	runner, _, _, issue := podWaitRunner(t, lacks)
+	now := time.Now().UTC()
+	runner.now = func() time.Time { return now }
+	row := datedOutboxRow(t, issue.Key, record.SuperviseRequest{
+		Op: "start", Tree: issue.Tree, Role: "checker", Task: "Check it.", Generation: issue.Generation,
+	}, now.Add(-time.Minute))
+	enqueueOutbox(t, runner.pool, runner.records, row)
+	if err := runner.pool.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'supervise'`, issue.Key).Scan(&row.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := runner.runRow(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	if got := podWaitFaults(t, runner, issue.Key); len(got) != 1 || !strings.Contains(got[0], "pod-first") {
+		t.Fatalf("initial wait faults = %q, want one for the first pod", got)
+	}
+	now = now.Add(time.Hour)
+	if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+		leased, ok, err := runner.records.ClaimRow(ctx, tx, row.ID, now, time.Minute)
+		if err != nil || !ok {
+			return fmt.Errorf("claim the retry row: leased=%t: %v", ok, err)
+		}
+		return runner.records.RetryOutbox(ctx, tx, row.ID, leased.LeaseToken, now, "temporary start failure unrelated to a pod wait", nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lacks["checker"] = "pod-second"
+	for range 2 {
+		now = now.Add(time.Hour)
+		if err := runner.runRow(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := podWaitFaults(t, runner, issue.Key); len(got) != 2 || !strings.Contains(got[1], "pod-second") {
+		t.Fatalf("renewed wait faults = %q, want one for each pod", got)
 	}
 }
 

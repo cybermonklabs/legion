@@ -657,7 +657,7 @@ type plan struct {
 	checkLaunch func(context.Context, supervise.Claim) error
 	// Rows that describe the same stall must commit together so a retry cannot duplicate a partial write.
 	enqueue         func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
-	recordPodFaults func(context.Context, string, []record.OperatorFault) (bool, error)
+	recordPodFaults func(context.Context, string, []podFault) (bool, error)
 	// holdOutbox, beforeStartTask, gateRegistrationRead, statusWriteRead, afterSignOffStatusWrite,
 	// beforeOutboxStatusWrite, dropConsumedEvent and failOutboxFinish are the overrides of those
 	// names; nil holds, runs, tells, drops and fails nothing.

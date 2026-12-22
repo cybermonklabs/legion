@@ -146,6 +146,7 @@ type State struct {
 	IntakeGiveUps          IntakeGiveUpsView   `json:"intakeGiveUps"`
 	OperatorFaults         []OperatorFaultView `json:"operatorFaults"`
 	OperatorNoticesPending *int                `json:"operatorNoticesPending,omitempty"`
+	PodUpdateWaits         []PodUpdateWaitView `json:"podUpdateWaits,omitempty"`
 	// wakesWaitingHidden is set on the copy the state route serves a caller whose plugin is older
 	// than the contract that added WakesWaiting (api's withoutWakesWaiting, below shaping.go's
 	// wakesWaitingContract): that reader knows no `wakesWaiting` and refuses the key as surely
@@ -163,6 +164,14 @@ type State struct {
 	// below shaping.go's intakeGiveUpsContract (api's withoutIntakeGiveUps).
 	intakeGiveUpsHidden  bool
 	operatorFaultsHidden bool
+}
+
+// PodUpdateWaitView records a wait the pod sweep can resolve without an operator.
+type PodUpdateWaitView struct {
+	Issue  string `json:"issue"`
+	Pod    string `json:"pod,omitempty"`
+	Round  string `json:"round,omitempty"`
+	Reason string `json:"reason"`
 }
 
 // ClaimsToRefreshField is the name ClaimsToRefresh carries on the wire, read from here by the

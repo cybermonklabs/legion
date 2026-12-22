@@ -14,8 +14,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func declinedRoundFault(issue, pod string, waiter podWaiter, decline pods.IdleDecline, now time.Time) record.OperatorFault {
+func declinedRoundFault(issue, pod string, waiter podWaiter, decline pods.IdleDecline, now time.Time) podFault {
 	declinedAt := decline.At.UTC().Format(time.RFC3339Nano)
+	waitAt := waiter.since.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano)
 	operator := record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: waiter.role}
 	lead := podWaitLead(issue, pod, []podWaiter{waiter})
 	var outcome, retry, action string
@@ -42,10 +43,13 @@ func declinedRoundFault(issue, pod string, waiter podWaiter, decline pods.IdleDe
 	if decline.Work && decline.Reason == pods.DeclineWorkspaceNoReader {
 		operator.Reason += " No path could read the workspace on the later check. Do not request release consent while known unpushed work remains."
 	}
-	return record.OperatorFault{
-		Kind: "update-workspace-declined", Issue: issue,
-		Dedupe:   "update-workspace-declined/" + issue + "/" + pod + "/" + decline.Reason + "/" + declinedAt + "/" + string(waiter.role) + "/" + string(waiter.slot),
-		Evidence: operator, OpenedAt: now,
+	legacy := "update-workspace-declined/" + issue + "/" + pod + "/" + decline.Reason + "/" + declinedAt + "/" + string(waiter.role) + "/" + string(waiter.slot)
+	return podFault{
+		OperatorFault: record.OperatorFault{
+			Kind: "update-workspace-declined", Issue: issue, Dedupe: legacy + "/" + waitAt,
+			Evidence: operator, OpenedAt: now,
+		},
+		legacyDedupe: legacy, beganAt: waiter.since,
 	}
 }
 

@@ -1,9 +1,7 @@
 package workflow
 
-// A process an issue pod's memory guard ended is told to the role whose process it was, on that
-// role's own topic, and to nobody else (dispatch://INFRA-3557). One the controller pod's guard
-// ended, or its microVM's own kernel stopped, is told to the project's controller alone, in a
-// controller notice of its own for each kill (dispatch://INFRA-3531, dispatch://INFRA-4567).
+// An issue pod's memory kill reaches the role whose process stopped.
+// A controller pod's kill is recorded as a project fault instead.
 
 import (
 	"bytes"
@@ -19,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 

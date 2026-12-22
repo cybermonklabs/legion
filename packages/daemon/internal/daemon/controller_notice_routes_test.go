@@ -201,8 +201,50 @@ func TestAPendingFaultNoticeFromAnOlderBuildBecomesOneFault(t *testing.T) {
 	}
 }
 
+func TestLegacyProviderErrorsRemainAnArchitectMatterExceptAtTheRoot(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return now })
+	root := record.Issue{
+		Key: "LEGION-1", Tree: "LEGION-1", Project: "LEGION", Title: "Root", Repo: "acme/widgets",
+		DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+	}
+	putOutboxIssue(t, runner.pool, runner.records, root)
+	child := root
+	child.Key, child.Parent, child.Title = "LEGION-2", &root.Key, "Child"
+	putOutboxIssue(t, runner.pool, runner.records, child)
+	for _, tc := range []struct {
+		issue string
+		role  claim.Role
+		want  string
+	}{
+		{root.Key, claim.RoleImplementer, ""},
+		{child.Key, claim.RoleArchitect, ""},
+		{root.Key, claim.RoleArchitect, "provider-errors"},
+	} {
+		notice := record.ControllerNotice{Kind: record.ProviderErrorsNotice, Role: tc.role, Reason: "6 turns ended in the same provider error"}
+		id := runLegacyFaultNotice(t, runner, tc.issue, notice, now)
+		assertRetiredFault(t, runner, id, tc.want, notice)
+	}
+	if got := listener.attemptedTopics(); len(got) != 0 {
+		t.Fatalf("provider notices attempted controller delivery: %v", got)
+	}
+}
+
 func TestAPendingIntakeNoticeBesideItsMinuteFaultsAddsNone(t *testing.T) {
 	t.Parallel()
+	checkLegacyIntakeNotice(t, 2, false)
+}
+
+func TestALegacyIntakeNoticeWithUncountedFailuresKeepsItsFault(t *testing.T) {
+	t.Parallel()
+	t.Run("no minute faults", func(t *testing.T) { checkLegacyIntakeNotice(t, 0, false) })
+	t.Run("one minute fault", func(t *testing.T) { checkLegacyIntakeNotice(t, 1, false) })
+	t.Run("a minute fault opened after its linked failure", func(t *testing.T) { checkLegacyIntakeNotice(t, 2, true) })
+}
+
+func checkLegacyIntakeNotice(t *testing.T, minuteFaults int, afterEarlierGiveUp bool) {
+	t.Helper()
 	now := time.Now().UTC().Truncate(time.Minute)
 	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return now })
 	const issue = "LEGION"
@@ -222,8 +264,13 @@ func TestAPendingIntakeNoticeBesideItsMinuteFaultsAddsNone(t *testing.T) {
 				issue, giveUp.Consumer, []byte(giveUp.Subject), giveUp.ID, at, row.ID); err != nil {
 				return err
 			}
-			if err := record.NewStore().CountIntakeGiveUpFault(ctx, tx, issue, giveUp, at); err != nil {
-				return err
+			if i < minuteFaults {
+				if i == 0 && afterEarlierGiveUp {
+					at = at.Add(time.Millisecond)
+				}
+				if err := record.NewStore().CountIntakeGiveUpFault(ctx, tx, issue, giveUp, at); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
@@ -234,10 +281,17 @@ func TestAPendingIntakeNoticeBesideItsMinuteFaultsAddsNone(t *testing.T) {
 	if err := runner.runRow(t.Context(), row); err != nil {
 		t.Fatal(err)
 	}
+	wantKind, wantFaults, wantTotal := "", minuteFaults, minuteFaults
+	if minuteFaults != 2 || afterEarlierGiveUp {
+		wantKind = "intake-gave-up"
+		wantFaults++
+		wantTotal += notice.Count
+	}
+	assertRetiredFault(t, runner, row.ID, wantKind, notice)
 	var count, named int
 	if err := runner.pool.QueryRow(t.Context(), `select count(*), coalesce(sum((evidence->>'count')::int), 0)
-		from operator_faults where issue = 'LEGION'`).Scan(&count, &named); err != nil || count != 2 || named != 2 {
-		t.Fatalf("got %d faults counting %d give-ups (%v), want the two original minute faults", count, named, err)
+		from operator_faults where issue = 'LEGION'`).Scan(&count, &named); err != nil || count != wantFaults || named != wantTotal {
+		t.Fatalf("got %d faults counting %d give-ups (%v), want %d faults counting %d", count, named, err, wantFaults, wantTotal)
 	}
 	if got := alertRows(t, runner, row.ID); got != 0 {
 		t.Fatalf("old intake batch still has %d queued rows", got)
@@ -314,7 +368,8 @@ func TestADeadLetteredFaultNoticeBecomesOneFault(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	runner, _ := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return now })
+	var logged bytes.Buffer
+	runner, _ := routedOutbox(t, &logged, func() time.Time { return now })
 	const issue = "LEGION-3"
 	const id int64 = 123
 	key := record.OutboxPublishKey(id, now.Add(-time.Minute))
@@ -335,6 +390,9 @@ func TestADeadLetteredFaultNoticeBecomesOneFault(t *testing.T) {
 		if _, err := intake.ApplyFact(ctx, runner.pool, "controller-test", candidate, intake.ControllerNoticeDeadLetter{Key: candidate}, handler); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if warnings := loggedMessages(t, logged.String(), "could not match a controller delivery report"); len(warnings) != 2 {
+		t.Fatalf("unmatched controller reports = %+v, want a diagnostic for each refused key", warnings)
 	}
 	assertRetiredFault(t, runner, id, "", notice)
 	for _, envelopeID := range []string{"first-delivery", "separate-report"} {

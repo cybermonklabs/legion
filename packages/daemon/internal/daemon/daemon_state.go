@@ -175,6 +175,7 @@ type source struct {
 	// (dispatchTokensOf), and the state then carries no such key.
 	dispatchSession string
 	dispatchTokens  func() sandbox.DispatchTokens
+	podUpdateWaits  func() []api.PodUpdateWaitView
 	// deployment is the deployment's capabilities as this boot knows them with the repository
 	// caches it is handed (supervision.deploymentWith), whose report the state carries.
 	deployment func([]sandbox.CacheStatus) capabilities.Deployment
@@ -248,25 +249,26 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 	stateRun string,
 ) *source {
 	return &source{
-		store:        st,
-		records:      records,
-		project:      cfg.Project,
-		projectToken: p.project,
-		runtime:      cfg.Runtime.Name,
-		admissionCap: cfg.AdmissionCap,
-		p0Bound:      cfg.AdmissionP0Bound,
-		startedAt:    startedAt,
-		now:          p.clock.Now,
-		secretsLogin: p.secretsLogin,
-		deployment:   s.deploymentWith,
-		reports:      s.capabilityReports,
-		wakes:        s.waitingWakes,
-		catchUps:     catchUps,
-		repositories: p.repositories,
-		caches:       s.cacheStatuses,
-		gatedSteps:   cfg.Gates.Steps(),
-		experiments:  cfg.ExperimentsDeclared(),
-		settings:     api.SettingsOf(cfg),
+		store:          st,
+		records:        records,
+		project:        cfg.Project,
+		projectToken:   p.project,
+		runtime:        cfg.Runtime.Name,
+		admissionCap:   cfg.AdmissionCap,
+		p0Bound:        cfg.AdmissionP0Bound,
+		startedAt:      startedAt,
+		now:            p.clock.Now,
+		secretsLogin:   p.secretsLogin,
+		deployment:     s.deploymentWith,
+		reports:        s.capabilityReports,
+		wakes:          s.waitingWakes,
+		podUpdateWaits: s.podUpdateWaitsView,
+		catchUps:       catchUps,
+		repositories:   p.repositories,
+		caches:         s.cacheStatuses,
+		gatedSteps:     cfg.Gates.Steps(),
+		experiments:    cfg.ExperimentsDeclared(),
+		settings:       api.SettingsOf(cfg),
 		// The same rule the lane itself reads, over the same configuration, so the count the state
 		// serves and the claims the pass posts are one set (refreshStalePlugins, and serve's
 		// NoPluginInstall option).
@@ -359,6 +361,9 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		return api.State{}, nil, err
 	}
 	state.StrandedClaims = api.StrandedClaimsOf(stranded)
+	if s.podUpdateWaits != nil {
+		state.PodUpdateWaits = s.podUpdateWaits()
+	}
 	// Which arms of the architect-stalled reading hold for each root, read in the same snapshot
 	// by the reading the admission pass wakes the controller from (admit's ArchitectStallArms),
 	// and served on each root's own view whether or not the controller was told. It is the

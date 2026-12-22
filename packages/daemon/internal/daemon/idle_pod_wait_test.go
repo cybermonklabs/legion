@@ -368,3 +368,51 @@ func TestASuspensionsNoticeAndItsStreakAreWrittenTogether(t *testing.T) {
 		})
 	}
 }
+
+func TestTheFirstWaitOnAnExistingSuspensionStreakRecordsOneFault(t *testing.T) {
+	rig := newIdleRig(t)
+	rig.w.records = rig.issues
+	registerPodFaultController(t, rig.pool, true)
+	rig.suspendedByOperator(t)
+	rig.w.releaseUnownedPods(t.Context())
+	if faults := idleSuspensionFaultReasons(t, rig); len(faults) != 0 {
+		t.Fatalf("hold without any launch waiting opened faults: %v", faults)
+	}
+	holds := rig.records(t).Holds
+	if len(holds) != 1 {
+		t.Fatalf("hold without any launch waiting recorded %+v, want one existing streak", holds)
+	}
+	streak := holds[0].ID
+	rig.startWaitsForPod(t, "checker")
+	for range 2 {
+		rig.w.releaseUnownedPods(t.Context())
+	}
+	wantPodFault(t, rig.pool, rig.issue.Key, "idle-suspension-held", record.PodWaitHeldNotice, "checker", "The operator suspended")
+	if holds := rig.records(t).Holds; len(holds) != 1 || holds[0].ID != streak {
+		t.Fatalf("first waiter changed the suspension streak %d: %+v", streak, holds)
+	}
+}
+
+func TestALegacyIdleSuspensionFaultCoversItsExistingStreak(t *testing.T) {
+	rig := newIdleRig(t)
+	rig.w.records = rig.issues
+	registerPodFaultController(t, rig.pool, true)
+	rig.suspendedByOperator(t)
+	rig.w.releaseUnownedPods(t.Context())
+	holds := rig.records(t).Holds
+	if len(holds) != 1 {
+		t.Fatalf("holds = %+v, want one suspension streak", holds)
+	}
+	const reason = "The previous daemon recorded this held suspension."
+	if _, err := rig.pool.Exec(t.Context(), `insert into operator_faults (project, issue, kind, dedupe, notice_row, evidence, opened_at)
+		values ('LEGION', $1, 'idle-suspension-held', $2, 900001,
+			jsonb_build_object('kind', 'pod-wait-held', 'reason', $3::text), $4)`,
+		rig.issue.Key, "idle-suspension-held/"+rig.issue.Key+"/outbox:900001", reason, holds[0].FirstAt); err != nil {
+		t.Fatal(err)
+	}
+	rig.startWaitsForPod(t, "checker")
+	rig.w.releaseUnownedPods(t.Context())
+	if got := idleSuspensionFaultReasons(t, rig); len(got) != 1 || got[0] != reason {
+		t.Fatalf("same streak after cutover = %q, want its historical fault alone", got)
+	}
+}

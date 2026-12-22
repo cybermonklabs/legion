@@ -497,12 +497,6 @@ func TestAStartWaitingOnAHeldPodWithOnlyRetiredClaimsIsToldOnce(t *testing.T) {
 	rig.wantSilentPodWait(checkerRole)
 }
 
-// checkerRoleWaits is the one wait of the checker, in its own slot, on the rig's pod, which was
-// built before the deployment defined the checker: what a pod-wait-held notice names of it.
-func checkerRoleWaits() []podWaiter {
-	return []podWaiter{{role: checkerRole, slot: claim.Agent(checkerRole), lack: runtime.PodLack{Role: true}}}
-}
-
 // A start of the checker waits on a pod whose hold an ended pause left standing, on an issue whose
 // claims are all retired, and nothing needs the pod any more: no pause stands, no claim may run, no
 // row a pause held is queued and no pause owes a launch (the store's unusedPausePod). The hold
@@ -814,7 +808,7 @@ func TestAWaitIsMarkedToldOnlyOnceItsNoticeIsWritten(t *testing.T) {
 	declineWriters[0].write(rig, rig.clock.Now())
 	write := rig.s.plan.recordPodFaults
 	var refused atomic.Bool
-	rig.s.plan.recordPodFaults = func(ctx context.Context, issue string, faults []record.OperatorFault) (bool, error) {
+	rig.s.plan.recordPodFaults = func(ctx context.Context, issue string, faults []podFault) (bool, error) {
 		if !refused.Swap(true) {
 			return false, nil
 		}
@@ -921,7 +915,11 @@ func TestAPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T) {
 				if w.lacks[checkerRole] != "" {
 					wantKeys = append(wantKeys, podWaitKey{role: checkerRole, slot: claim.Agent(checkerRole)})
 				}
-				if marked := rig.s.podWaitHeldTold[podUpdateIssue].waits; !slices.Equal(marked, wantKeys) {
+				marked := slices.Clone(rig.s.podWaitHeldTold[podUpdateIssue].waits)
+				for i := range marked {
+					marked[i].since = time.Time{}
+				}
+				if !slices.Equal(marked, wantKeys) {
 					t.Fatalf("wait marks = %+v, want %+v", marked, wantKeys)
 				}
 				faults := rig.podWaitHeldFaults()

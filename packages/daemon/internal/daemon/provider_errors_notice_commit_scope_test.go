@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -9,16 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // Without the transaction's commit hook, the woken lane can read before its row is visible.
@@ -61,10 +57,7 @@ func TestAProviderErrorsNoticeWakesItsLaneOnlyOnceItsRowCommits(t *testing.T) {
 		seenAtWake = append(seenAtWake, visible)
 		mu.Unlock()
 	}}
-	engine := workflow.New(records, workflow.Config{Project: "CAPTURE", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
-	admission := admit.New(records, engine, 1, "CAPTURE", log)
-	w := &workflowRuntime{pool: pool, records: records, admission: admission, engine: engine,
-		handlers: []intake.Handler{engine, admission}, dispatchProject: "CAPTURE", log: log}
+	w := &workflowRuntime{pool: pool, records: records, log: log}
 
 	implementer, err := claim.NewToken(token, "CAPTURE-7", claim.RoleImplementer)
 	if err != nil {
@@ -103,8 +96,7 @@ func TestARootArchitectsProviderErrorsAreOneFaultPerRun(t *testing.T) {
 			}
 			log := quietLogger()
 			projected := projectRecords{Store: records, project: "LEGION", log: log}
-			engine := workflow.New(projected, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
-			w := &workflowRuntime{pool: pool, records: projected, admission: admit.New(projected, engine, 1, "LEGION", log), log: log}
+			w := &workflowRuntime{pool: pool, records: projected, log: log}
 			c := supervise.Claim{Token: mustClaimToken(t, "LEGION-1", claim.RoleArchitect), Project: "legion",
 				Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect, Generation: 4, ProviderErrorRun: 6}
 			w.providerErrorRunReached(c, reason)
@@ -179,31 +171,14 @@ func TestAProviderErrorsNoticeReachesOnlyTheResponsibleArchitect(t *testing.T) {
 			ctx := context.Background()
 			records := record.NewStore()
 			noticeTree(t, pool, records, false)
-			st, err := store.Open(ctx, pool.Config().ConnString())
-			if err != nil {
-				t.Fatalf("open the store: %v", err)
-			}
-			defer st.Close()
-			token, err := claim.ProjectToken("LEGION")
-			if err != nil {
-				t.Fatal(err)
-			}
-			generation, err := st.MintController(ctx, token, []byte("capability"))
-			if err != nil {
-				t.Fatalf("mint the controller capability: %v", err)
-			}
-			if ok, err := st.RegisterController(ctx, token, generation, "ses-controller", []byte("secret"), time.Now(), 0); err != nil || !ok {
-				t.Fatalf("register the controller = %t, %v", ok, err)
-			}
+			registerProjectController(t, pool, "LEGION")
 			log := quietLogger()
 			projected := projectRecords{Store: records, project: "LEGION", log: log}
-			engine := workflow.New(projected, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
-			admission := admit.New(projected, engine, 1, "LEGION", log)
-			w := &workflowRuntime{pool: pool, records: projected, admission: admission, engine: engine,
-				handlers: []intake.Handler{engine, admission}, dispatchProject: "LEGION", log: log}
+			w := &workflowRuntime{pool: pool, records: projected, log: log}
 
-			w.providerErrorRunReached(supervise.Claim{Token: mustClaimToken(t, tc.issue, tc.role), Project: "legion", Tree: "LEGION-1",
-				Issue: tc.issue, Role: tc.role, Generation: 1}, reason)
+			source := mustClaimToken(t, tc.issue, tc.role)
+			w.providerErrorRunReached(supervise.Claim{Token: source, Project: "legion", Tree: "LEGION-1",
+				Issue: tc.issue, Role: tc.role, Generation: 4}, reason)
 			awaitProviderErrorNotices(t, w, tc.issue, 1)
 
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -219,7 +194,7 @@ func TestAProviderErrorsNoticeReachesOnlyTheResponsibleArchitect(t *testing.T) {
 			}
 
 			_, delivered := publisher.snapshot()
-			want := record.Notice{Kind: record.ProviderErrorsNotice, Role: tc.role, Reason: reason}
+			want := record.Notice{Kind: record.ProviderErrorsNotice, Role: tc.role, Reason: fmt.Sprintf("Claim %s, launch 4. %s", source, reason)}
 			topic := architectTopic(t, tc.architect)
 			if len(delivered) != 1 || outboxRows(t, pool) != 0 {
 				t.Fatalf("delivered %+v with %d rows left; want only the architect's notice", delivered, outboxRows(t, pool))
@@ -233,7 +208,7 @@ func TestAProviderErrorsNoticeReachesOnlyTheResponsibleArchitect(t *testing.T) {
 
 func TestProviderErrorsOfTwoClaimsOnOneStepRoleReachTheArchitect(t *testing.T) {
 	t.Parallel()
-	const issue = "LEGION-1"
+	const issue, reason = "LEGION-1", "6 turns in a row on example-model ended in HTTP 503."
 	pool := isolatedOutboxPool(t)
 	ctx := t.Context()
 	records := record.NewStore()
@@ -241,42 +216,40 @@ func TestProviderErrorsOfTwoClaimsOnOneStepRoleReachTheArchitect(t *testing.T) {
 	registerProjectController(t, pool, "LEGION")
 	log := quietLogger()
 	projected := projectRecords{Store: records, project: "LEGION", log: log}
-	engine := workflow.New(projected, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
-	w := &workflowRuntime{pool: pool, records: projected, admission: admit.New(projected, engine, 1, "LEGION", log), log: log}
+	w := &workflowRuntime{pool: pool, records: projected, log: log}
 
 	var want []record.Notice
-	for i, run := range []struct {
-		role   claim.Role
-		reason string
-	}{
-		{claim.RoleImplementer, "6 turns on a keyed agent ended in HTTP 429"},
-		{claim.RoleTester, "6 turns on the tester's own agent ended in HTTP 503"},
-	} {
+	for i, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
+		source := mustClaimToken(t, issue, role)
 		w.providerErrorRunReached(supervise.Claim{
-			Token: mustClaimToken(t, issue, run.role), Project: "legion", Tree: issue, Issue: issue,
-			Role: claim.RoleTester, Generation: 1,
-		}, run.reason)
+			Token: source, Project: "legion", Tree: issue, Issue: issue,
+			Role: claim.RoleTester, Generation: 7,
+		}, reason)
 		awaitProviderErrorNotices(t, w, issue, i+1)
-		want = append(want, record.Notice{Kind: record.ProviderErrorsNotice, Role: claim.RoleTester, Reason: run.reason})
+		want = append(want, record.Notice{Kind: record.ProviderErrorsNotice, Role: claim.RoleTester,
+			Reason: fmt.Sprintf("Claim %s, launch 7. %s", source, reason)})
 	}
-	rows, err := pool.Query(ctx, `select payload from outbox where issue = $1 and kind = 'notice' order by id`, issue)
-	if err != nil {
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaim(t, sup, issue, supervise.StateWorking)
+	publisher := &holderPublisher{}
+	publisher.holds(legionController, "ses-controller")
+	runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
+		project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, dispatch: &tickDispatch{}}
+	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
-	var got []record.Notice
-	for rows.Next() {
-		var notice record.Notice
-		if err := rows.Scan(&notice); err != nil {
-			t.Fatal(err)
+	_, delivered := publisher.snapshot()
+	if len(delivered) != len(want) || outboxRows(t, pool) != 0 {
+		t.Fatalf("delivered %+v, %d rows remain; want both notices delivered", delivered, outboxRows(t, pool))
+	}
+	topic := architectTopic(t, issue)
+	for i, got := range delivered {
+		if got.topic != topic || got.message != "provider-errors on "+issue || !reflect.DeepEqual(got.payload, want[i]) {
+			t.Fatalf("notice %d = %+v; want %+v on architect topic %s", i, got, want[i], topic)
 		}
-		got = append(got, notice)
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("queued %+v; want both provider errors as architect notices of the tester's step: %+v", got, want)
+	if delivered[0].key == delivered[1].key {
+		t.Fatalf("the notices from distinct claims shared publish key %q", delivered[0].key)
 	}
 }
 

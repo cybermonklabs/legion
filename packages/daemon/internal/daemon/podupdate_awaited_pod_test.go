@@ -440,6 +440,67 @@ func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheControllerIsTold(t *testin
 	}
 }
 
+func TestAPauseHeldDiskRecordsNewEvidenceWithoutRepeatingItsArchitectNotice(t *testing.T) {
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+	registerPodFaultController(t, rig.pool, true)
+	now := rig.clock.Now()
+	first, err := keptNoticeDecline(podUpdateIssue, podUpdatePod, now, roundUnpushed, nil, "Preserve the workspace of the issue.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.declines(first)
+	waiting := rig.claimOf(claim.RoleImplementer)
+	waiting.Locator, waiting.AwaitsPod, waiting.UpdateRound = nil, podUpdateLocator(waiting.Token, podUpdateIssue, podUpdatePod), podUpdateRound
+	read := func(pause int64, at time.Time) {
+		t.Helper()
+		work := roundUnpushed
+		if pause == 2 {
+			work.Head, work.Commits = "second-work", []string{"second-work"}
+		}
+		holds := podHolds{{ID: pause, Pause: pause, UnusedSince: now.Add(time.Duration(pause-1) * time.Minute)}}
+		if _, err := rig.s.recordPodKept(rig.ctx, podUpdateIssue, podUpdateRound, podUpdatePod, podUpdateExchangeDrift,
+			workspaceRead{at: at, allHeads: true, work: work}, []supervise.Claim{waiting}, pods.StepStanding{}, holds); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read(1, now.Add(time.Minute))
+	first.At = now.Add(2 * time.Minute)
+	rig.declines(first)
+	if notices := rig.architectNotices(record.WorkspaceKeptNotice); len(notices) != 1 {
+		t.Fatalf("architect gets %d notices after an operator fault and another read, want its original notice only", len(notices))
+	}
+	read(2, now.Add(3*time.Minute))
+	read(2, now.Add(4*time.Minute))
+	faults := rig.podFaultEvidence(record.UpdateStalledNotice, "update-kept-after-pause")
+	if len(faults) != 2 || !strings.Contains(faults[0].Reason, "Pause 1") ||
+		!strings.Contains(faults[1].Reason, "Pause 2") || !strings.Contains(faults[1].Reason, "second-work") ||
+		len(rig.messages()) != 2 {
+		t.Fatalf("faults = %+v, issue posts = %q; want evidence of both pauses and no repetition", faults, rig.messages())
+	}
+	currentReceipt := func() bool {
+		t.Helper()
+		var covers bool
+		if err := rig.pool.QueryRow(rig.ctx, `select coalesce(operator_recorded_at = checked_at, false)
+			from idle_release_declines where project = 'legion' and issue = $1`, podUpdateIssue).Scan(&covers); err != nil {
+			t.Fatal(err)
+		}
+		return covers
+	}
+	if !currentReceipt() {
+		t.Fatal("the repeated pause-held read did not refresh its receipt")
+	}
+	work := roundUnpushed
+	work.Head, work.Commits = "second-work", []string{"second-work"}
+	rig.declines(silentKeptDecline(podUpdatePod, now.Add(5*time.Minute), work, nil))
+	if currentReceipt() {
+		t.Fatal("the newer ordinary read inherited a receipt that describes the older pause-held read")
+	}
+	read(2, now.Add(4*time.Minute))
+	if currentReceipt() {
+		t.Fatal("committing the older pause-held check late marked the newer ordinary read as recorded")
+	}
+}
+
 // declines records decline of the rig's issue as the update round's keep records it
 // (store.Store.DeclinePodReplacement).
 func (r *podUpdateRig) declines(decline store.IdleReleaseDecline) {

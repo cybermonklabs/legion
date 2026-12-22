@@ -455,8 +455,9 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 					then `, holdEnded, ` end,
 				k.kept,
 				d.declined_at, d.checked_at, d.reason, d.started_row, d.pod_uid, d.commits > 0 or d.changed,
-				(d.operator_recorded or d.role = '`, string(claim.RoleController), `') and d.told_pod is not null
-					and (d.told_pod = '' or d.pod_uid = '' or d.told_pod = d.pod_uid),
+				coalesce(d.operator_recorded_at = d.checked_at, false) or
+					(d.role = '`, string(claim.RoleController), `' and d.told_pod is not null
+					and (d.told_pod = '' or d.pod_uid = '' or d.told_pod = d.pod_uid) and d.checked_at = d.declined_at),
 				dc.id, dc.started_row, dc.turn_start
 			from candidate_holds candidate
 			cross join lateral (select * from project_pause_pod_holds h where h.id = candidate.id offset 0) h

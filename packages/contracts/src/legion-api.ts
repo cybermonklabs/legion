@@ -2258,6 +2258,16 @@ export const LegionStateResponse = z.object({
   intakeGiveUps: legionIntakeGiveUps.optional(),
   operatorFaults: z.array(legionOperatorFault).optional(),
   operatorNoticesPending: z.number().int().nonnegative().optional(),
+  podUpdateWaits: z
+    .array(
+      z.object({
+        issue: nonEmptyString,
+        pod: nonEmptyString.optional(),
+        round: nonEmptyString.optional(),
+        reason: nonEmptyString,
+      })
+    )
+    .optional(),
 });
 
 export type LegionState = z.output<typeof LegionStateResponse>;

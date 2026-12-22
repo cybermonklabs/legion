@@ -65,8 +65,10 @@ func TestNewIntakeGiveUpsDoNotReachARegisteredControllersRoleTopic(t *testing.T)
 		t.Fatalf("run the outbox: %v", err)
 	}
 
-	if published := publisher.publishes(); len(published) != 0 {
-		t.Fatalf("published without an operator holder: %+v; want nothing on the controller topic", published)
+	for _, published := range publisher.publishes() {
+		if published.topic == controllerRoleTopic {
+			t.Fatalf("an intake fault reached the controller: %+v", published)
+		}
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		faults, err := records.OperatorFaults(ctx, tx, project, 0)

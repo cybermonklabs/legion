@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,7 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -341,6 +345,47 @@ func TestAnUpdateDeclineDoesNotRetellOverlappingWaitsAfterRestart(t *testing.T) 
 	})
 }
 
+func TestARecurrentStartWaitInTheSameSlotRecordsAnotherFault(t *testing.T) {
+	const critic = claim.Role("critic")
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{
+		pod: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod, critic: podUpdatePod}},
+	}, readyWorker(claim.RoleImplementer))
+	registerPodFaultController(t, rig.pool, true)
+	rig.startWaits(checkerRole, checkerWaits, true)
+	recurrent := rig.startWaits(critic, checkerWaits, true)
+	rig.clock.advance(time.Minute)
+	declinedAt := rig.clock.Now()
+	declineWriters[0].write(rig, declinedAt)
+	seedLegacyPodFault(rig, record.OperatorFault{
+		Kind: "update-workspace-declined", Issue: podUpdateIssue,
+		Dedupe: "update-workspace-declined/" + podUpdateIssue + "/" + podUpdatePod + "/" + pods.DeclineUnpushedWork +
+			"/" + declinedAt.UTC().Format(time.RFC3339Nano) + "/critic/critic",
+		Evidence: record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: critic, Reason: "The critic's earlier wait was recorded."},
+		OpenedAt: declinedAt,
+	})
+	rig.sweepsSettled(2)
+	if faults := rig.podWaitHeldFaults(); len(faults) != 2 {
+		t.Fatalf("the first two waits recorded %d faults, want 2", len(faults))
+	}
+
+	rig.startTried(recurrent, "Dispatch is down", false)
+	rig.sweepsSettled(1)
+	rig.clock.advance(time.Minute)
+	rig.startTried(recurrent, checkerWaits, true)
+	assert := func(current *podUpdateRig) {
+		t.Helper()
+		faults := current.podWaitHeldFaults()
+		if len(faults) != 3 || faults[2].Role != critic || len(current.messages()) != 3 {
+			t.Fatalf("recurring critic wait: faults %+v, issue posts %q; want one fault and post per wait", faults, current.messages())
+		}
+	}
+	rig.sweepsSettled(2)
+	assert(rig)
+	next := rig.restart()
+	next.sweepsSettled(2)
+	assert(next)
+}
+
 func TestAnUpdateRoundHeldPastItsBoundRecordsTheOperatorAction(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -439,6 +484,55 @@ func TestAnUpdateRoundRecordsNewOperatorActionsWithoutRepeatingTheLegacyNotice(t
 	})
 }
 
+func TestAResuspendedClaimRecordsAnotherFaultInTheSameOpenRound(t *testing.T) {
+	for _, podless := range []bool{false, true} {
+		t.Run(fmt.Sprintf("podless=%t", podless), func(t *testing.T) {
+			roles := []podUpdateRole{readyWorker(claim.RoleTester)}
+			if !podless {
+				roles = append(roles, readyWorker(claim.RoleImplementer))
+			}
+			rig := faultRound(t, true, roles...)
+			rig.clockAt(podUpdateBound)
+			rig.rt.FailPodDrift(errors.New("the runtime cannot read the pod"))
+			kind := "update-suspended"
+			if podless {
+				kind = "update-podless-suspended"
+			}
+			rig.suspendByOperator(claim.RoleTester)
+			c := rig.claimOf(claim.RoleTester)
+			seedLegacyPodFault(rig, record.OperatorFault{
+				Kind: kind, Issue: podUpdateIssue, OpenedAt: rig.clock.Now(),
+				Dedupe: "update-stalled/" + podUpdateIssue + "/" + podUpdateRound + "/" + podUpdateStart.UTC().Format(time.RFC3339Nano) +
+					"/" + kind + "/" + string(c.Token) + ":operator",
+				Evidence: record.ControllerNotice{Kind: record.UpdateStalledNotice, Reason: "An operator suspended the tester.",
+					Update: &record.UpdateStalled{Round: podUpdateRound}},
+			})
+			rig.sweepsSettled(2)
+			wantPodFault(t, rig.pool, podUpdateIssue, kind, record.UpdateStalledNotice, "An operator suspended")
+			first := rig.claimOf(claim.RoleTester)
+
+			rig.clock.advance(time.Minute)
+			rig.resumeInPod(claim.RoleTester)
+			rig.suspendByOperator(claim.RoleTester)
+			again := rig.claimOf(claim.RoleTester)
+			if first.UpdateRound != podUpdateRound || again.UpdateRound != first.UpdateRound || again.Generation <= first.Generation {
+				t.Fatalf("resuspension changed round or did not advance launch generation: %s/%d to %s/%d",
+					first.UpdateRound, first.Generation, again.UpdateRound, again.Generation)
+			}
+			rig.sweepsSettled(3)
+			faults := rig.podFaultEvidence(record.UpdateStalledNotice, kind)
+			if len(faults) != 2 || len(rig.messages()) != 2 {
+				t.Fatalf("same claim suspended twice: %d faults and %d posts, want one of each per suspension", len(faults), len(rig.messages()))
+			}
+			for _, fault := range faults {
+				if fault.Update == nil || fault.Update.Round != podUpdateRound {
+					t.Fatalf("fault update = %+v, want the original round %s", fault.Update, podUpdateRound)
+				}
+			}
+		})
+	}
+}
+
 func faultRound(t *testing.T, registered bool, roles ...podUpdateRole) *podUpdateRig {
 	t.Helper()
 	rig := newPodUpdateRig(t, roles...)
@@ -489,9 +583,10 @@ func TestAnAllHeadsReadThatKeepsAPauseHeldDiskIsAnOperatorFault(t *testing.T) {
 func TestWaitsTheDaemonEndsAreNoFault(t *testing.T) {
 	for _, tc := range []struct {
 		name string
+		want string
 		wait func(*testing.T, bool) *podUpdateRig
 	}{
-		{"ended pause", func(t *testing.T, registered bool) *podUpdateRig {
+		{"ended pause", "Pause hold 1 still keeps the pod", func(t *testing.T, registered bool) *podUpdateRig {
 			rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer))
 			registerPodFaultController(t, rig.pool, registered)
 			rig.s.tellPauseHeldWait(rig.ctx, podUpdateIssue, podUpdatePod, rig.snapshot(),
@@ -500,7 +595,7 @@ func TestWaitsTheDaemonEndsAreNoFault(t *testing.T) {
 			rig.wantRecordedPodWait(checkerRole)
 			return rig
 		}},
-		{"update allowance", func(t *testing.T, registered bool) *podUpdateRig {
+		{"update allowance", "pod_update_max_open_rounds (1)", func(t *testing.T, registered bool) *podUpdateRig {
 			rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer))
 			registerPodFaultController(t, rig.pool, registered)
 			rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
@@ -510,7 +605,7 @@ func TestWaitsTheDaemonEndsAreNoFault(t *testing.T) {
 			rig.wantRecordedPodWait(checkerRole)
 			return rig
 		}},
-		{"two pods", func(t *testing.T, registered bool) *podUpdateRig {
+		{"two pods", "The claims of the issue record two pods.", func(t *testing.T, registered bool) *podUpdateRig {
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 			registerPodFaultController(t, rig.pool, registered)
 			rig.openRoundAnsweredBy(claim.RoleImplementer, claim.RoleTester)
@@ -522,7 +617,7 @@ func TestWaitsTheDaemonEndsAreNoFault(t *testing.T) {
 			rig.awaitClaim(claim.RoleImplementer, "the past-bound two-pod wait to be recorded", func(c supervise.Claim) bool { return c.UpdateToldAt != nil })
 			return rig
 		}},
-		{"busy role machine", func(t *testing.T, registered bool) *podUpdateRig {
+		{"busy role machine", "the claim's machine is busy", func(t *testing.T, registered bool) *podUpdateRig {
 			rig := faultRound(t, registered, readyWorker(claim.RoleImplementer))
 			rig.clockAt(podUpdateBound.Add(orphanSweepInterval))
 			release := sync.OnceFunc(rig.holdInDecision(claim.RoleImplementer))
@@ -541,7 +636,7 @@ func TestWaitsTheDaemonEndsAreNoFault(t *testing.T) {
 			rig.awaitClaim(claim.RoleImplementer, "the past-bound busy wait to be recorded", func(c supervise.Claim) bool { return c.UpdateToldAt != nil })
 			return rig
 		}},
-		{"no pod and no suspension", func(t *testing.T, registered bool) *podUpdateRig {
+		{"no pod and no suspension", "The round waits for a claim of the issue to run again.", func(t *testing.T, registered bool) *podUpdateRig {
 			rig := newPodUpdateRig(t, podlessMember(claim.RoleImplementer, supervise.StateLaunchUncertain, "", false))
 			registerPodFaultController(t, rig.pool, registered)
 			rig.s.tellPodlessRound(rig.ctx, podUpdateIssue, rig.snapshot(), podUpdateRound,
@@ -553,6 +648,11 @@ func TestWaitsTheDaemonEndsAreNoFault(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			withPodFaultControllerStates(t, func(t *testing.T, registered bool) {
 				rig := tc.wait(t, registered)
+				waits := rig.s.podUpdateWaitsView()
+				if len(waits) != 1 || waits[0].Issue != podUpdateIssue || waits[0].Round != podUpdateRound ||
+					!strings.Contains(waits[0].Reason, tc.want) {
+					t.Fatalf("readable waits = %+v, want this round and %q", waits, tc.want)
+				}
 				wantNoPodControllerRow(t, rig.pool, podUpdateIssue, record.PodWaitHeldNotice)
 				wantNoPodControllerRow(t, rig.pool, podUpdateIssue, record.UpdateStalledNotice)
 				wantNoPodFault(t, rig.pool, podUpdateIssue)
@@ -653,5 +753,15 @@ func (r *podUpdateRig) wantSilentPodWait(roles ...claim.Role) {
 	r.wantRecordedPodWait(roles...)
 	if faults := r.podWaitHeldFaults(); len(faults) != 0 {
 		r.t.Errorf("transient waits opened faults: %+v", faults)
+	}
+}
+
+func seedLegacyPodFault(r *podUpdateRig, fault record.OperatorFault) {
+	r.t.Helper()
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := r.records.RecordOperatorFault(ctx, tx, fault, true)
+		return err
+	}); err != nil {
+		r.t.Fatal(err)
 	}
 }

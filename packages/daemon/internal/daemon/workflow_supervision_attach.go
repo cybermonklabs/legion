@@ -60,13 +60,31 @@ func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, paylo
 	return wrote, nil
 }
 
-func (w *workflowRuntime) recordPodFaults(ctx context.Context, issue string, faults []record.OperatorFault) (bool, error) {
+type podFault struct {
+	record.OperatorFault
+	legacyDedupe string
+	beganAt      time.Time
+}
+
+func (w *workflowRuntime) recordPodFaults(ctx context.Context, issue string, faults []podFault) (bool, error) {
 	if !claim.KeyOfProject(w.dispatchProject, issue) {
 		return false, nil
 	}
 	err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, fault := range faults {
-			if _, err := w.records.RecordOperatorFault(ctx, tx, fault, true); err != nil {
+			if fault.legacyDedupe != "" {
+				// An older row applies only if it was opened during this wait or suspension.
+				var covered bool
+				if err := tx.QueryRow(ctx, `select exists (
+					select 1 from operator_faults where issue = $1 and dedupe = $2 and opened_at >= $3)`,
+					issue, fault.legacyDedupe, fault.beganAt).Scan(&covered); err != nil {
+					return err
+				}
+				if covered {
+					continue
+				}
+			}
+			if _, err := w.records.RecordOperatorFault(ctx, tx, fault.OperatorFault, true); err != nil {
 				return err
 			}
 		}

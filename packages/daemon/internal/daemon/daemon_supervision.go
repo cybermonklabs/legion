@@ -148,6 +148,9 @@ type supervision struct {
 	// neither waits on what the other is doing.
 	podUpdateRoundsMu sync.Mutex
 	podUpdateRounds   api.PodUpdateRounds
+	// The same mutex protects the readable waits while a sweep is still running.
+	podUpdateWaitEpoch uint64
+	podUpdateWaits     map[string]observedPodUpdateWait
 	// podUpdateEndedMu guards podUpdateEnded, what the update-round sweep keeps between ticks of
 	// the rounds it has ended: by issue, the round whose end the sweep last posted to the round's
 	// members (endPodUpdates). The post is asynchronous (supervisor.post), and a member whose
@@ -163,13 +166,8 @@ type supervision struct {
 	// one goroutine all the same.
 	podUpdateEndedMu sync.Mutex
 	podUpdateEnded   map[string]string
-	// podWaitHeldTold is, by issue, what the walk last told the controller holds back the round
-	// that the starts and claims waiting on the issue's pod would open (a decline, a pause's hold,
-	// or the project's round limits), with the waits it named, each by its role and slot
-	// (podWaitKey, tellWaitOnce). Only the walk reads
-	// and writes it, under its turn (podUpdateWalkTurn), so it takes no mutex of its own; nil is
-	// nothing told. A restart forgets it, and a claim's wait begins again with it
-	// (supervise.Claim.AwaitsPodSince).
+	// Only the walk changes these marks, under its turn. They prevent repeated
+	// writes for the same blocked wait during the life of that daemon.
 	podWaitHeldTold map[string]podWaitHeld
 	// podUpdateBootMu guards podUpdateBootSwept, podUpdateBootRounds and podUpdateRestated: whether
 	// the daemon's first sweep has run, and the rounds that sweep found open, an older daemon's,

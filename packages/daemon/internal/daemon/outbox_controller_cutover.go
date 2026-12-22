@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -25,8 +26,13 @@ func retiredControllerFault(notice record.ControllerNotice) (kind string, retire
 	case record.TickNotice, record.TriageNotice, record.TodoNotice, record.SlotFreeNotice,
 		record.ProjectPausedNotice, record.ProjectResumedNotice, "worker-died":
 		return "", true
-	case record.IntakeGaveUpNotice, record.MemoryGuardKillNotice, record.ProviderErrorsNotice,
+	case record.IntakeGaveUpNotice, record.MemoryGuardKillNotice,
 		record.WorkspaceNoReaderNotice, record.WorkspaceKeptNotice, record.WorkspaceTakenNotice:
+		return string(notice.Kind), true
+	case record.ProviderErrorsNotice:
+		if notice.Role != "" && notice.Role != claim.RoleArchitect {
+			return "", true
+		}
 		return string(notice.Kind), true
 	case record.CoreObligationControllerNotice:
 		return "core-obligation-config", true
@@ -90,23 +96,34 @@ func convertRetiredNotice(ctx context.Context, tx pgx.Tx, issue string, notice r
 			return err
 		}
 	}
+	if notice.Kind == record.ProviderErrorsNotice && notice.Role == claim.RoleArchitect {
+		owned, err := record.NewStore().Issue(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if owned != nil && owned.Tree != "" && !claim.IsTreeArchitect(notice.Role, issue, owned.Tree) {
+			return nil
+		}
+	}
+	if notice.Kind == record.WorkspaceNoReaderNotice {
+		if err := store.EndConvertedNoReaderNoticeTx(ctx, tx, id); err != nil {
+			return err
+		}
+	}
 	_, err := record.NewStore().RecordOperatorFault(ctx, tx, record.OperatorFault{
 		Kind: kind, Issue: issue, Dedupe: "retired-controller/" + key, NoticeRow: &id,
 		Evidence: notice, OpenedAt: createdAt,
 	}, notice.Reason != "")
-	if err != nil {
-		return err
-	}
-	if notice.Kind == record.WorkspaceNoReaderNotice {
-		return store.EndConvertedNoReaderNoticeTx(ctx, tx, id)
-	}
-	return nil
+	return err
 }
 
 func (r *outbox) convertQueuedControllerNotice(ctx context.Context, row record.OutboxRow, notice record.ControllerNotice) (bool, error) {
 	kind, retired := retiredControllerFault(notice)
 	if !retired || kind == "" {
 		return retired, nil
+	}
+	if notice.Kind == record.WorkspaceNoReaderNotice {
+		ctx = pg.InClass(ctx, pg.ClassFacts)
 	}
 	return true, store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		leased, err := r.records.OutboxLeased(ctx, tx, row.ID, row.LeaseToken)
@@ -160,6 +177,7 @@ func (h controllerNoticeDeadLetters) Apply(ctx context.Context, tx pgx.Tx, fact 
 	}
 	id, createdAt, ok := record.ParseOutboxKey(letter.Key)
 	if !ok || createdAt.IsZero() {
+		h.noteUnmatched(ctx, letter.Key, "the key does not identify a publication time")
 		return intake.Result{}, nil
 	}
 	// A dead letter contains text for the sender, not the notice. The full, time-bearing key
@@ -169,6 +187,7 @@ func (h controllerNoticeDeadLetters) Apply(ctx context.Context, tx pgx.Tx, fact 
 	err := tx.QueryRow(ctx, `select issue, payload from published_controller_notices
 		where project = $1 and id = $2 and payload->>'key' = $3`, h.project, id, letter.Key).Scan(&issue, &payload)
 	if errors.Is(err, pgx.ErrNoRows) {
+		h.noteUnmatched(ctx, letter.Key, "no retained publication matches this project's full key")
 		return intake.Result{}, nil
 	}
 	if err != nil {
@@ -190,4 +209,10 @@ func (h controllerNoticeDeadLetters) Apply(ctx context.Context, tx pgx.Tx, fact 
 		h.log.Info("controller delivery report matched a retired notice", "issue", issue, "kind", notice.Kind, "key", letter.Key)
 	})
 	return intake.Result{}, nil
+}
+
+func (h controllerNoticeDeadLetters) noteUnmatched(ctx context.Context, key, reason string) {
+	pg.OnCommit(ctx, func() {
+		h.log.Warn("could not match a controller delivery report", "project", h.project, "key", key, "reason", reason)
+	})
 }
