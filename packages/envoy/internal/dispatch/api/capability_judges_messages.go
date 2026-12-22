@@ -19,8 +19,7 @@ import (
 var (
 	_ = declareCapabilityJudge("POST /api/v2/issues/{key}/messages", (*server).judgeIssueMessage)
 	_ = declareCapabilityJudge("POST /api/v2/agents/{session_id}/messages", (*server).judgeAgentMessage)
-	_ = declareCapabilityJudge("POST /api/v2/messages/{id}/replies", (*server).judgeMessageReply)
-	_ = declareTargetsReadByJudge("POST /api/v2/messages/{id}/replies")
+	_ = declareCapabilityJudge("POST /api/v2/messages/{id}/replies", (*server).judgeMessageReply, judgeReadsTargets)
 	_ = declareCapabilityJudge("PATCH /api/v2/messages/{id}", (*server).judgeMessageEdit)
 	_ = declareCapabilityJudge("DELETE /api/v2/messages/{id}", (*server).judgeMessageDelete)
 )
