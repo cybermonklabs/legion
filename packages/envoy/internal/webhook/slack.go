@@ -74,13 +74,14 @@ func SlackHandler(secret string, publisher Publisher, bodies *bodybudget.BodyBud
 			return
 		}
 		if typeName(payload["type"]) == "event_callback" && stringValue(payload["event_id"]) != "" {
+			inner, _ := payload["event"].(map[string]any)
 			items := contracts.SlackEnvelopes(contracts.SlackEnvelopeInput{Body: payload, EventID: id.New(), TraceID: id.New()})
 			for _, item := range items {
 				if err := item.Validate(); err != nil {
 					continue
 				}
 				if err := publisher.PublishEachWithin(ctx, item, nil); err != nil {
-					deliveryFailed(w, "slack publish", err)
+					deliveryFailed(w, "slack publish", err, failedOn{stringValue(payload["event_id"]), typeName(inner["type"]), item.Topic})
 					return
 				}
 			}

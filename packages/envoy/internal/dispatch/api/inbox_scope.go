@@ -71,7 +71,8 @@ type inboxTypedThreadFilters struct {
 // the set, which is what decides whether an Agent row - no issue, no project, no urgency - can be
 // marked at all.
 type inboxReadScope struct {
-	reply, agent bool
+	reply, agent    bool
+	replyCredential []byte
 	// types are the Reply rows' types a request by type names (inboxThreadTypes less agent), nil
 	// for every one: a request by kind, and one by type that names every one of them, narrows the
 	// Reply rows by none.

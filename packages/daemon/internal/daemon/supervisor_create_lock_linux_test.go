@@ -58,7 +58,10 @@ func createInGoroutine(ctx context.Context, s *supervisor, c supervise.Claim, pr
 	return done
 }
 
-func requireUnrelatedCreateAndTurn(t *testing.T, r *issueRig, existing claim.Token) {
+// requireUnrelatedCreateAndLookup fails the test unless a Create of a claim of another issue, and
+// a lookup of existing, a claim of the held Create's issue, each finish while the held Create
+// waits.
+func requireUnrelatedCreateAndLookup(t *testing.T, r *issueRig, existing claim.Token) {
 	t.Helper()
 	done := make(chan error, 1)
 	go func() {
@@ -78,8 +81,10 @@ func requireUnrelatedCreateAndTurn(t *testing.T, r *issueRig, existing claim.Tok
 			done <- errors.New("unrelated claim was not created")
 			return
 		}
-		r.sup.claimInTurn(supervise.AdoptionCopy{Issue: "LEGION-209"})
-		r.sup.wakeIssue(existing)
+		if _, found := r.sup.Machine(existing); !found {
+			done <- fmt.Errorf("the supervisor holds no machine of %s", existing)
+			return
+		}
 		done <- nil
 	}()
 	select {
@@ -88,7 +93,7 @@ func requireUnrelatedCreateAndTurn(t *testing.T, r *issueRig, existing claim.Tok
 			t.Fatal(err)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("an unrelated Create or issue turn waited for the held Create")
+		t.Fatal("an unrelated Create or a lookup of another claim of the issue waited for the held Create")
 	}
 }
 
@@ -119,7 +124,7 @@ func TestACreateThatWaitsOnTheStoreHoldsNoOtherClaim(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("the first Create did not reach admission")
 	}
-	requireUnrelatedCreateAndTurn(t, r, existing)
+	requireUnrelatedCreateAndLookup(t, r, existing)
 	waiting, cancel := context.WithTimeout(r.ctx, 200*time.Millisecond)
 	defer cancel()
 	_, release, created, err := r.sup.Create(waiting, c, "role prompt")
@@ -221,7 +226,7 @@ func TestACreateWritingItsPromptHoldsNoOtherClaim(t *testing.T) {
 		t.Fatal("the prompt write did not block on the undrained pipe")
 	default:
 	}
-	requireUnrelatedCreateAndTurn(t, r, existing)
+	requireUnrelatedCreateAndLookup(t, r, existing)
 	releaseReader.Do(func() { close(drain) })
 	result := <-created
 	if result.release != nil {

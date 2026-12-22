@@ -15,7 +15,7 @@ Runs on any Linux host with `go`, `git`, `tmux`, `jj` 0.38 or later (the daemon'
 `LEGION_TEST_PG_DSN` is required and means what it means for [`handoff-records.sh`](./handoff-records.md#handoff-recordssh): the driver also creates Dispatch's own database on that server, so the DSN's role must be allowed to create databases and the server must offer `pgvector`, and its host must be loopback.
 The broker is the run's own, as for [`child-adoption.sh`](./child-adoption.md#child-adoptionsh).
 The four checks of the run are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s; its `driver` check builds the driver into the run's work directory, which the run removes, unless `CHECK_STATES_DRIVER` names one built with `-tags e2e`, which the run leaves as it is.
-The driver builds `./cmd/dispatch` and `./cmd/listener` from this checkout's `packages/envoy`, unless `CHECK_STATES_DISPATCH_BIN` and `CHECK_STATES_LISTENER_BIN` name binaries built from it.
+The driver builds `./cmd/dispatch` (with `-tags testhooks`, the test server) and `./cmd/listener` from this checkout's `packages/envoy`, unless `CHECK_STATES_DISPATCH_BIN` and `CHECK_STATES_LISTENER_BIN` name binaries built from it, the Dispatch one with `go build -tags testhooks ./cmd/dispatch`.
 The driver's `-states.bound` prints the sum of the selected cases' bounds, with a minimum of 30 minutes; the `driver` check reads it once the driver exists (`driver_timeout_flag`) and runs the proof under it.
 `CHECK_STATES_E2E_CASES` names the cases, a comma- or space-separated list; unset or empty, every case.
 A case may be a group of rows, which always runs whole: the list names the group, never a row of it.

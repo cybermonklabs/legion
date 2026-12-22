@@ -336,7 +336,7 @@ const mergerAskedAtEntryLine = "workflow: a merge forward still owed is asked ag
 // claims.generation), under the claim of the worker on the merger's step (RoleWorker, the claim of
 // the merger's open run), the one the daemon addresses the merger by (addressRoles), and it is the
 // launch whose session gets the row. The move runs in a fact's transaction, which holds
-// the fact lock (intake.SerializeFacts) at READ COMMITTED, so the read sees every claim write
+// the project barrier at READ COMMITTED, so the read sees every claim write
 // committed before the move. The claim's machine publishes a launch before it stores it
 // (supervise's putClaim) and a claim's generation only grows, so the launch read is never later
 // than the one the executor publishes to, which publishes only once the launch its view names
@@ -587,8 +587,8 @@ func (e *Engine) askAtReopen(ctx context.Context, tx pgx.Tx, s TaskScope, pr rec
 }
 
 // MergeForwardAskEnded settles the end of ask, a row of the merge-forward ask of its head to its
-// role on issue key, which the daemon's executor deletes in tx under the fact lock tx holds
-// (intake.SerializeFacts), so the end is ordered with every fact, the ready of each launch of the
+// role on issue key, which the daemon's executor deletes in tx under the project barrier tx holds,
+// so the end is ordered with every fact, the ready of each launch of the
 // role's claim among them (askAgainAtLaunch). token is the claim the executor's row reached: the
 // claim of the worker on the row's role's step as the executor read it when the row ran (the
 // daemon's workerToken). delivered says whether the row was delivered; told is the launch of that
@@ -1244,13 +1244,9 @@ func agentRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 
 // logTaskLeftPlan writes one Warn line through log, once the fact commits, of a reader of the
 // merge forward owed to or holding role's claim, token, that did nothing (did): the run that claim
-// runs, open or ended (agentRun), names task, which the plan of issue's run no longer holds, since
-// a later version removed it after the claim ran it (record.Store.DeleteTasks). That version also
-// closed the task's pull request and deleted its row (closeRemovedPullRequests), so nobody owes its
-// merge forward, and the reader asks, holds and tells nothing. It does not fail the fact: the boot
-// applies again each claim's ready and failure no daemon applied (the daemon's replayTerminal), so
-// a fact that failed for good would stop the daemon at every start. The line names the claim as
-// the fact's run names it (factClaim): a fact built without its claim names the role's own.
+// runs, open or ended (agentRun), names a task the plan no longer holds. A stored run may outlive
+// a version that removed its task under an older release. There is no task to ask for a merge
+// forward. A refusal here would stop the daemon each time its boot replays that stored fact.
 func logTaskLeftPlan(ctx context.Context, log *slog.Logger, issue record.Issue, role claim.Role, token claim.Token, task, did string) {
 	named := factClaim(issue, role, token)
 	pg.OnCommit(ctx, func() {
@@ -1401,10 +1397,13 @@ func withdrawnAtOf(issue record.Issue, stored *record.StoredPlan, pr record.Pull
 // mergedForwardHead says whether pr stands at the head a landed merge forward left
 // (mergeForwardLanded): the record's ask landed, and the head is still the one the merge left. The
 // merger's task reads it (task), so a merger started at that head is told to merge it once the
-// checks the repository requires pass, with no new review.
+// checks the repository requires pass, with no new review. It holds for an open pull request
+// alone: a merged or closed one merges nothing while it is merged or closed, as
+// record.OpenMergeForward holds for the ask, though a merge outside merging keeps the landed ask
+// on the record.
 func mergedForwardHead(pr record.PullRequest) bool {
 	asked := pr.MergeForward
-	return asked != nil && asked.Landed != "" && asked.Landed == pr.HeadSHA
+	return pr.State == record.PullRequestOpen && asked != nil && asked.Landed != "" && asked.Landed == pr.HeadSHA
 }
 
 // conflictConfirmDone releases a first conflicting read that no second read confirmed or

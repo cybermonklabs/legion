@@ -346,7 +346,7 @@ func (g *statesLandGitHub) pullReadOrMerge(repo, rest string, req *http.Request,
 	}
 	if req.Method == http.MethodGet && len(parts) == 1 {
 		if merge, ok := g.mergedPull(repo, number); ok {
-			return http.StatusOK, map[string]any{"number": number, "title": merge.pull.Title, "body": "", "state": "closed", "merged": true, "merge_commit_sha": merge.commit, "merged_at": merge.at, "head": map[string]any{"sha": merge.pull.Head, "ref": merge.pull.HeadRef, "repo": statesRepository(repo)}, "base": map[string]any{"ref": "main", "repo": statesRepository(repo)}}, true
+			return http.StatusOK, map[string]any{"number": number, "title": merge.pull.Title, "body": merge.pull.Body, "state": "closed", "merged": true, "merge_commit_sha": merge.commit, "merged_at": merge.at, "head": map[string]any{"sha": merge.pull.Head, "ref": merge.pull.HeadRef, "repo": statesRepository(repo)}, "base": map[string]any{"ref": "main", "repo": statesRepository(repo)}}, true
 		}
 	}
 	if req.Method == http.MethodGet && len(parts) == 2 && parts[1] == "files" {
