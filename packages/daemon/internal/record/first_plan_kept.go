@@ -33,10 +33,12 @@ type FirstPlanKeep struct {
 // holds none or the plan waits at generation 0 (pending); passed the versions the step would pass
 // over: the earlier owners' and, for an issue whose group runs the default steps, its owners'
 // (FirstStepPlansOf). An issue on a next change, or one that passes nothing over above generation 0,
-// keeps nothing. Otherwise a passed plan whose tasks hold no work is passed over, and the newest
-// passed plan with a task whose work the selected plan would leave out is kept, or the current plan
-// where its own generation's tasks already hold work. work is read on its first need
-// (ReadIssueWork) and stays read for the caller.
+// keeps nothing. Otherwise the newest passed plan with a task whose work the selected plan would
+// leave out is kept, or the current plan where its own generation's tasks already hold work. A
+// passed plan whose tasks hold no work is passed over. So is one whose work sits only on task ids
+// the selected plan keeps, where the step takes the selected plan: the work goes on under the same
+// ids. Where it keeps a plan, which may not keep those ids, it passes over no plan with work. work
+// is read on its first need (ReadIssueWork) and stays read for the caller.
 func KeepFirstPlan(ctx context.Context, store Store, tx pgx.Tx, issue *Issue, pending, defaultGroup bool,
 	current, selected *StoredPlan, passed []PlanVersion, work *IssueWork,
 ) (FirstPlanKeep, error) {
@@ -54,9 +56,11 @@ func KeepFirstPlan(ctx context.Context, store Store, tx pgx.Tx, issue *Issue, pe
 			return FirstPlanKeep{}, err
 		}
 	}
-	// A pending generation-zero version owns no work. Among actual earlier plans, retain
-	// any rows that still have work, and prefer the newest run whose work would be omitted.
+	// A pending generation-zero version owns no work. Among actual earlier plans, pass over each
+	// whose work the selected plan keeps (keptWork names those with work), and prefer the newest
+	// whose work it would omit.
 	var retained *StoredPlan
+	var keptWork []uint64
 	pass := passed[:0]
 	for _, version := range passed {
 		stored := current
@@ -84,8 +88,11 @@ func KeepFirstPlan(ctx context.Context, store Store, tx pgx.Tx, issue *Issue, pe
 				omitted = append(omitted, TaskWork{Task: task.Task, Pieces: pieces})
 			}
 		}
-		if !hasWork {
+		if len(omitted) == 0 {
 			pass = append(pass, version)
+			if hasWork {
+				keptWork = append(keptWork, version.Generation)
+			}
 		}
 		if len(omitted) != 0 && (retained == nil || version.Generation > retained.Version.Generation) {
 			retained, keep.Omitted = stored, omitted
@@ -100,7 +107,7 @@ func KeepFirstPlan(ctx context.Context, store Store, tx pgx.Tx, issue *Issue, pe
 			keep.Plan = current
 		}
 		keep.Passed = slices.DeleteFunc(keep.Passed, func(version PlanVersion) bool {
-			return version.Generation == keep.Plan.Version.Generation
+			return version.Generation == keep.Plan.Version.Generation || slices.Contains(keptWork, version.Generation)
 		})
 	}
 	return keep, nil
