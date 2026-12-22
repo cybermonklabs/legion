@@ -1,4 +1,6 @@
-// Command registryinputs projects the Git facts the registry test needs without reading move maps.
+// Command registryinputs projects the Git facts the registry test needs. Of a move map an entry
+// adds it reads only the fields that name objects outside the entry's two trees: patches_base,
+// and a module_merge kind, whose go mod tidy reads the modules the head's root go.sum pins.
 package main
 
 import (
@@ -6,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -65,6 +68,15 @@ type projection struct {
 	Mode         string        `json:"mode,omitempty"`
 	Entries      *[]comparison `json:"entries,omitempty"`
 	ObjectFormat string        `json:"object_format,omitempty"`
+	// modules holds, by entry head, the root go.mod and go.sum of each head whose entry adds a
+	// module_merge map; run writes them beside the comparison for the declared module cache.
+	modules map[string]map[string][]byte
+}
+
+// addedMap is what the projection reads of a map an entry adds.
+type addedMap struct {
+	Kind        string `json:"kind"`
+	PatchesBase string `json:"patches_base"`
 }
 
 type gitRepo struct {
@@ -101,6 +113,40 @@ func (r gitRepo) line(args ...string) (string, error) {
 
 func (r gitRepo) commit(ref string) (string, error) {
 	return r.line("rev-parse", "--verify", ref+"^{commit}")
+}
+
+// file returns the blob at path in rev, fetching it in a blobless checkout, and false where rev
+// has no file at path.
+func (r gitRepo) file(rev, path string) ([]byte, bool, error) {
+	entry, err := r.line("ls-tree", rev, "--", path)
+	if err != nil || entry == "" {
+		return nil, false, err
+	}
+	args := []string{"cat-file", "blob", rev + ":" + path}
+	cmd := r.command(args...)
+	cmd.Env[len(cmd.Env)-1] = "GIT_NO_LAZY_FETCH=0"
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, false, gitError(args, err)
+	}
+	return out, true, nil
+}
+
+// readAdded reads each added map at head. A map that is missing or does not parse adds nothing
+// here: the registry test reads it and refuses it with the map's own error.
+func (r gitRepo) readAdded(head string, added map[string]bool) ([]addedMap, error) {
+	var out []addedMap
+	for _, id := range slices.Sorted(maps.Keys(added)) {
+		raw, present, err := r.file(head, registry+id+"/manifest.json")
+		if err != nil {
+			return nil, err
+		}
+		var m addedMap
+		if present && json.Unmarshal(raw, &m) == nil {
+			out = append(out, m)
+		}
+	}
+	return out, nil
 }
 
 func (r gitRepo) watch(mode string, paths io.Writer) error {
@@ -272,7 +318,8 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 		return paths, err
 	}
 	entries := []comparison{}
-	trees := map[string]bool{}
+	trees, commits := map[string]bool{}, map[string]bool{}
+	modules := map[string]map[string][]byte{}
 	for _, span := range ranges {
 		atBase, err := ids(span.before)
 		if err != nil {
@@ -338,28 +385,57 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 				return data, err
 			}
 			trees[entry.BaseTree], trees[entry.HeadTree] = true, true
+			read, err := r.readAdded(span.after, added)
+			if err != nil {
+				return data, err
+			}
+			for _, m := range read {
+				// A patches_base that names no commit here is left to the test, which refuses it.
+				if oid.MatchString(m.PatchesBase) {
+					if _, err := r.commit(m.PatchesBase); err == nil {
+						commits[m.PatchesBase] = true
+					}
+				}
+				if m.Kind == "module_merge" && modules[span.after] == nil {
+					files := map[string][]byte{}
+					for _, name := range []string{"go.mod", "go.sum"} {
+						raw, present, err := r.file(span.after, name)
+						if err != nil {
+							return data, err
+						}
+						if present {
+							files[name] = raw
+						}
+					}
+					// A head with no root go.mod names no module to download.
+					if files["go.mod"] != nil {
+						modules[span.after] = files
+					}
+				}
+			}
 		}
 		entries = append(entries, entry)
 	}
-	data = projection{State: "base", Mode: mode, Entries: &entries}
+	data = projection{State: "base", Mode: mode, Entries: &entries, modules: modules}
 	if len(trees) != 0 {
 		data.ObjectFormat, err = r.line("rev-parse", "--show-object-format")
 		if err != nil {
 			return data, err
 		}
-		if err := r.writePack(pack, trees); err != nil {
+		if err := r.writePack(pack, trees, commits); err != nil {
 			return data, err
 		}
 	}
 	return data, nil
 }
 
-func (r gitRepo) writePack(out io.Writer, trees map[string]bool) error {
-	ids := make([]string, 0, len(trees))
-	for tree := range trees {
-		ids = append(ids, tree)
+func (r gitRepo) writePack(out io.Writer, trees, commits map[string]bool) error {
+	ids := slices.Sorted(maps.Keys(trees))
+	// Each patches_base commit goes in with its complete tree and none of its history: --shallow
+	// stops the walk at it, so its parents stay out of the pack.
+	for _, commit := range slices.Sorted(maps.Keys(commits)) {
+		ids = append(ids, "--shallow "+commit, commit)
 	}
-	slices.Sort(ids)
 	// The sandbox has no origin. Fetch missing blobs here in a blobless checkout, and
 	// include the complete trees so regenerating a move checks even files outside the map.
 	args := []string{"pack-objects", "--stdout", "--revs", "--threads=1", "--no-reuse-object", "--no-reuse-delta"}
@@ -442,6 +518,19 @@ func run(checkout, out string) error {
 	data, err := project(checkout, pack)
 	if err := errors.Join(err, pack.Close()); err != nil {
 		return err
+	}
+	// modules/<head>/ holds each module_merge head's root go.mod and go.sum, the files whose
+	// pinned modules the declared module cache serves (inputs.bzl).
+	for head, files := range data.modules {
+		dir := filepath.Join(out, "modules", head)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		for name, content := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), content, 0o644); err != nil {
+				return err
+			}
+		}
 	}
 	raw, err := json.Marshal(data)
 	if err != nil {

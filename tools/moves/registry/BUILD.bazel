@@ -13,19 +13,25 @@ registry_test_files(
 )
 
 # The repository rule reads CI's selection before the sandbox runs. The test reads only its
-# directory/path facts and the complete Git trees and ordering logs for new move maps.
+# directory/path facts, the complete Git trees, patches_base commits and ordering logs for new move
+# maps, and the modules their module_merge heads' root go.sum pins, as a module tree built offline.
 go_test(
     name = "registry_test",
     srcs = [
+        "declared_maps_test.go",
         "declared_test.go",
         "registry_test.go",
         "report_test.go",
     ],
     data = [
+        "//bazel/tools:go",
         "//tools/moves/internal/registryinputs",
+        "//tools/moves/internal/registryinputs:fixture_modules",
+        "//tools/moves/internal/registryinputs:testdata/fold/go.mod",
+        "//tools/moves/internal/registryinputs:testdata/fold/go.sum",
         "@registry_inputs//:bun",
         "@registry_inputs//:comparison.json",
-        "@registry_inputs//:go",
+        "@registry_inputs//:modules",
         "@registry_inputs//:trees.pack",
         "@registry_inputs//:typescript",
     ],  # keep
@@ -33,7 +39,9 @@ go_test(
     env = {
         "LEGION_REGISTRY_BUN": "$(rlocationpath @registry_inputs//:bun)",
         "LEGION_REGISTRY_COMPARISON": "$(rlocationpath @registry_inputs//:comparison.json)",
-        "LEGION_REGISTRY_GO": "$(rlocationpath @registry_inputs//:go)",
+        "LEGION_REGISTRY_FIXTURE_MODULES": "$(rlocationpath //tools/moves/internal/registryinputs:fixture_modules)",
+        "LEGION_REGISTRY_GO": "$(rlocationpath //bazel/tools:go)",
+        "LEGION_REGISTRY_MODULES": "$(rlocationpath @registry_inputs//:modules)",
         "LEGION_REGISTRY_PROJECTOR": "$(rlocationpath //tools/moves/internal/registryinputs)",
         "LEGION_REGISTRY_TYPESCRIPT": "$(rlocationpath @registry_inputs//:typescript)",
     },  # keep

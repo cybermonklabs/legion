@@ -30,10 +30,17 @@ def _registry_inputs_impl(rctx):
     rctx.file("unused", "", executable = False)
     for name, tool in {
         "bun": rctx.attr._bun,
-        "go": rctx.attr._go,
         "typescript": rctx.attr._typescript,
     }.items():
         build.append('alias(name = "%s", actual = "%s", visibility = ["//visibility:public"])' % (name, str(tool) if has_moves else ":unused"))
+
+    # A module_merge map's go mod tidy reads the modules its head's root go.sum pins: registryinputs
+    # writes those files under modules/<head>/, and the declared module cache is their download.
+    if rctx.path("modules").exists:
+        build.insert(0, 'load("@@//bazel/go:module_proxy.bzl", "go_module_proxy")')
+        build.append('go_module_proxy(name = "modules", srcs = glob(["modules/*/go.mod", "modules/*/go.sum"]), visibility = ["//visibility:public"])')
+    else:
+        build.append('alias(name = "modules", actual = ":unused", visibility = ["//visibility:public"])')
     rctx.file("BUILD.bazel", "\n".join(build), executable = False)
 
 def _project(rctx, workspace, environment):
@@ -65,13 +72,12 @@ registry_inputs = repository_rule(
     implementation = _registry_inputs_impl,
     attrs = {
         "_bun": attr.label(default = "@bun//:bun"),
-        "_go": attr.label(default = "//bazel/tools:go"),
         "_sdk_root": attr.label(default = HOST_COMPATIBLE_SDK.same_package_label("ROOT"), allow_single_file = True),
         "_source": attr.label(default = "//tools/moves/internal/registryinputs:main.go", allow_single_file = True),
         "_typescript": attr.label(default = "//bazel/bun:typescript"),
         "_workspace": attr.label(default = "//:MODULE.bazel", allow_single_file = True),
     },
-    doc = "Registry directory facts and, for new maps, complete base/head trees and ordering logs.",
+    doc = "Registry directory facts and, for new maps, complete base/head trees, patches_base commits, ordering logs and module_merge heads' module files.",
 )
 
 def _registry_test_files_impl(ctx):
