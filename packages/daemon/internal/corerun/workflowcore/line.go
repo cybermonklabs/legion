@@ -81,6 +81,12 @@ func (l line) runTask() string {
 	return l.task.Task
 }
 
+// retroBesideMerge says l walks the retro beside its merge: its line has the merge and no retro
+// place, so the core's entry into the merge opens the task's retro (enterMerge reads RetroOpened).
+func (l line) retroBesideMerge() bool {
+	return slices.Contains(l.phases, phase.Merging) && !slices.Contains(l.phases, phase.Retro)
+}
+
 // lineOfRun is the line whose runs are kept under task.
 func lineOfRun(lines []line, task string) (line, bool) {
 	for _, l := range lines {

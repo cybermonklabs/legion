@@ -134,8 +134,12 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	s.ExplicitPlan = stored.Explicit()
 	lines := linesOf(stored)
+	opened, err := c.retrosOpened(ctx, tx, *issue, lines)
+	if err != nil {
+		return workflow.State{}, err
+	}
 	for _, l := range lines {
-		task, err := c.task(ctx, tx, *issue, l)
+		task, err := c.task(ctx, tx, *issue, l, opened)
 		if err != nil {
 			return workflow.State{}, err
 		}
@@ -348,8 +352,9 @@ func reportTask(s workflow.State, r workflow.Report) string {
 // state and head of its own pull request, and whether it merged into another issue's branch
 // (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge). Its
 // own pull request merged as the issue's work is one of the facts its standing in verifying reads
-// (line.verifiesOver).
-func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (workflow.Task, error) {
+// (line.verifiesOver). opened is retrosOpened of issue's lines: whether the task's retro has ever
+// opened in issue's generation (RetroOpened).
+func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line, opened map[string]bool) (workflow.Task, error) {
 	steps, err := l.lineSteps(issue.Project, issue.Key)
 	if err != nil {
 		return workflow.Task{}, err
@@ -363,10 +368,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	merged := pr != nil && pr.State == record.PullRequestMerged && !pr.MergedIntoIssueBase
 	counts := l.task.Counts
 	t := workflow.Task{ID: l.task.Task, Line: steps, At: l.at(issue), State: l.state(issue, merged),
-		Pass: int64(counts.Pass)}
-	if t.RetroOpened, err = c.entryRetroOpened(ctx, tx, issue, l); err != nil {
-		return workflow.Task{}, err
-	}
+		Pass: int64(counts.Pass), RetroOpened: opened[l.runTask()]}
 	if !l.planned {
 		return t, nil
 	}

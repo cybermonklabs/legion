@@ -232,3 +232,24 @@ func (c Core) entryRetroOpened(ctx context.Context, tx pgx.Tx, issue record.Issu
 	retro, err := c.store.RetroOfTask(ctx, tx, record.TaskRetroKey{Issue: issue.Key, Generation: issue.Generation, Task: l.runTask()})
 	return retro != nil && retro.OpenedAt != nil, err
 }
+
+// retrosOpened reads, once for issue's generation (record.Store.RetrosOfRun), the tasks whose retro
+// has ever opened, an ended one included (OpenedAt), for the core's entry into a merge on a line of
+// the retro beside the merge (Task.RetroOpened, enterMerge). An issue none of whose lines is such a
+// line (line.retroBesideMerge) reads nothing.
+func (c Core) retrosOpened(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line) (map[string]bool, error) {
+	if !slices.ContainsFunc(lines, line.retroBesideMerge) {
+		return nil, nil
+	}
+	retros, err := c.store.RetrosOfRun(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, err
+	}
+	opened := make(map[string]bool, len(retros))
+	for _, r := range retros {
+		if r.OpenedAt != nil {
+			opened[r.Task] = true
+		}
+	}
+	return opened, nil
+}

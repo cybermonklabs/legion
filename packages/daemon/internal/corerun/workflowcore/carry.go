@@ -930,7 +930,8 @@ func (e Events) loadedTasks(ctx context.Context, tx pgx.Tx, issue string) (*reco
 	lines := linesOf(stored)
 	tasks := make([]workflow.Task, 0, len(lines))
 	for _, l := range lines {
-		task, err := e.core.task(ctx, tx, *stood, l)
+		// The verifying reads (TaskVerifies, NameVerifyingTask) read no RetroOpened, so no retro is read.
+		task, err := e.core.task(ctx, tx, *stood, l, nil)
 		if err != nil {
 			return nil, nil, nil, err
 		}
