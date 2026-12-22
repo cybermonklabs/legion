@@ -90,7 +90,7 @@ func TestTheOperatorsRetryCannotReenterBackloggedWork(t *testing.T) {
 		Key: root.Key, ResolvedRepo: root.Repo, Seq: 2, Type: "issue.updated", Status: "backlog", Title: root.Title, Rank: root.Rank,
 	}))
 	before := standingOf(t, pool, engine, root.Key, true)
-	if before.issue.Phase != phase.Done || !before.issue.TreeClosedAt(root.TreeGeneration) || record.InWorkflow(before.issue) {
+	if before.issue.Phase != phase.Done || !before.issue.TreeClosedAt(root.Generation) || record.InWorkflow(before.issue) {
 		t.Fatalf("premise: the parked issue = %+v, want it done, with its tree closed", before.issue)
 	}
 

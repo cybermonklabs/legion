@@ -4919,7 +4919,7 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 			pg.OnCommit(ctx, behind)
 		case resendOpenStepEntry:
 			repair := role.Repair
-			if err := a.engine.SendOwedEntryOfStep(ctx, tx, role.Issue, role.Step, role.Run, repair.Ref,
+			if err := a.engine.RepairOwedEntryOfStep(ctx, tx, role.Issue, role.Step, role.Run, repair.Ref,
 				role.Run.Ref.Generation(), repair.Fresh, repair.Reason); err != nil {
 				return fmt.Errorf("resend the worker entry of slotted issue %s: %w", role.Issue.Key, err)
 			}

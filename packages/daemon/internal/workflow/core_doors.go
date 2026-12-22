@@ -274,22 +274,33 @@ func coreTrigger(from phase.Phase, handoff record.PhaseRow, movedBack bool) Trig
 	return TriggerStepPassed
 }
 
-// SendOwedEntryOfStep sends run's original entry with the exact obligation identity and opening
-// generation, then applies the engine's sent-worker hold. The entry is the one the role's row
-// already names, which the claim may hold already (a retry of its step, its worker lost, a report
-// of an older entry), so the start is marked a resend (record.SuperviseRequest.ResendEntry) and the
-// claim's given entry does not decline it (supervise's given). fresh, a retry's Fresh, starts the
-// claim in a session of its own (record.SuperviseRequest.FreshSession). A nonempty reason is
-// appended to the task and saved on this exact run with the resend (sendOwedEntry).
+// SendOwedEntryOfStep applies the core's owe-entry effect without raising the run's entry.
+// Its retry reason is the evidence of the operator's request, so the task that carries it is
+// saved on that run. Loss and stale-report effects name no reason and leave the record alone.
 func (e *Engine) SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run,
 	owed record.ObligationRef, obligationGeneration uint64, fresh bool, reason string,
+) error {
+	return e.sendOwedEntryOfStep(ctx, tx, issue, step, run, owed, obligationGeneration, fresh, reason, true)
+}
+
+// RepairOwedEntryOfStep re-sends an undelivered obligation during admission. The reason can
+// explain why a review round needs another turn; sending that explanation does not change
+// the task or pull request saved on the run.
+func (e *Engine) RepairOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run,
+	owed record.ObligationRef, obligationGeneration uint64, fresh bool, reason string,
+) error {
+	return e.sendOwedEntryOfStep(ctx, tx, issue, step, run, owed, obligationGeneration, fresh, reason, false)
+}
+
+func (e *Engine) sendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run,
+	owed record.ObligationRef, obligationGeneration uint64, fresh bool, reason string, saveRetry bool,
 ) error {
 	s, err := e.ScopeOfStep(ctx, tx, issue, step)
 	if err != nil {
 		return err
 	}
 	marks := owedStartMarks(owed, obligationGeneration)
-	marks.freshSession, marks.resend, marks.retryReason = fresh, true, reason
+	marks.freshSession, marks.resend, marks.resendReason, marks.saveRetry = fresh, true, reason, saveRetry
 	if err := e.sendOwedEntry(ctx, tx, s, step.Role, run, nil, marks); err != nil {
 		return err
 	}

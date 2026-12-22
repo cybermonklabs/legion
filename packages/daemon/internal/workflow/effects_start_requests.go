@@ -159,14 +159,14 @@ func namingReviewRun(task string, role claim.Role, at phase.Phase, stored *recor
 // of its issue. The zero value marks none of them, which is a start of the work of an entry the
 // claim is behind, resuming the session the claim records, and news of the issue.
 type startMarks struct {
-	// resend marks work of the entry the run already names: a retry of its step
-	// (SendOwedEntryOfStep) or a level-entry resume. The latter uses that entry to fence its start
-	// row and queues its delivery at entry zero. An owed-entry send needs no mark: its claim is behind the entry.
+	// resend marks work of the entry the run already names: an explicit retry, admission
+	// repair, or a level-entry resume. The latter fences the start row on that entry and
+	// queues delivery at entry zero. A claim already behind its entry needs no resend mark.
 	resend bool
-	// retryReason is the reason of a retry of the step that owes its entry again (the workflow
-	// core's retry, Owe.Reason): the entry's work is sent naming it last ("Reason: …."), so the
-	// restarted worker reads why it runs again. A lost worker's re-owe names none.
-	retryReason string
+	// resendReason explains the resend in the task. Only a core retry's reason is saved
+	// as new evidence on the run; an admission repair can name a reason without doing so.
+	resendReason string
+	saveRetry    bool
 	// resumeTask says the task is the phase's resume task (ResumeTask), so a claim that
 	// already holds a task of this generation and phase is given it once it is ready and the
 	// start delivers none (record.SuperviseRequest.ResumeTask). The promotion's start of a

@@ -297,7 +297,6 @@ var closeDoorSites = map[string]string{
 	"PutTaskStanding: putScopeWithFinish":                       "route the core's task completion through the same writer as arrive",
 	"workflowcore.Save: PutTaskStanding":                        "derive the issue standing after the core's task move",
 	"workflowcore.Save: WriteIssue":                             "clear an owed merger completion without completing a task",
-	"workflowcore.saveTasks: MoveTask(record.TaskRunning)":      "a task held for its children does not finish",
 	"workflowcore.saveTasks: MoveTask(recordState(task.State))": "persist the core's task move before Save derives the issue standing",
 
 	// (b) A leave through a Dispatch status or close_root is not a check pass.
@@ -402,6 +401,19 @@ func (c Core) saveTasks() error {
 			t.Fatalf("unclassified writes of the planted core writer = %q, want %q", unclassified, want)
 		}
 	})
+	t.Run("control: a core snapshot is not an issue write", func(t *testing.T) {
+		t.Parallel()
+		planted := doneSites(t, map[string]string{filepath.Join("..", "corerun", "workflowcore", "load.go"): `package workflowcore
+func (c Core) Load() error {
+	_ = workflow.State{OwnState: string(issue.OwnState)}
+	return c.flow.WriteIssue(ctx, tx, record.Issue{OwnState: record.IssueDone})
+}`})
+		unclassified, _ := classifySites(planted)
+		want := []string{"workflowcore.Load: OwnState: record.IssueDone", "workflowcore.Load: WriteIssue"}
+		if !slices.Equal(unclassified, want) {
+			t.Fatalf("unclassified writes of the planted core load = %q, want %q", unclassified, want)
+		}
+	})
 }
 
 // classifySites consumes one classification per actual occurrence.
@@ -467,7 +479,7 @@ func doneSites(t *testing.T, sources map[string]string) []string {
 	return sites
 }
 
-// doneSite is the write node is, where it is one that can stand an issue in done, and "" otherwise.
+// doneSite describes a node that can stand an issue in done, and returns "" otherwise.
 func doneSite(node ast.Node, coreWriter bool) string {
 	arg := func(call *ast.CallExpr, at int) string {
 		if at < len(call.Args) {
@@ -511,9 +523,17 @@ func doneSite(node ast.Node, coreWriter bool) string {
 				return "OwnState = " + types.ExprString(rhs)
 			}
 		}
-	case *ast.KeyValueExpr:
-		if key, ok := n.Key.(*ast.Ident); ok && key.Name == "OwnState" {
-			return "OwnState: " + types.ExprString(n.Value)
+	case *ast.CompositeLit:
+		// A core snapshot copies the recorded state. It does not write the issue.
+		if coreWriter && n.Type != nil && types.ExprString(n.Type) == "workflow.State" {
+			return ""
+		}
+		for _, elt := range n.Elts {
+			if field, ok := elt.(*ast.KeyValueExpr); ok {
+				if key, ok := field.Key.(*ast.Ident); ok && key.Name == "OwnState" {
+					return "OwnState: " + types.ExprString(field.Value)
+				}
+			}
 		}
 	case *ast.Ident:
 		if n.Name == "TriggerChecksPassed" {

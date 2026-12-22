@@ -853,9 +853,12 @@ func TestEntrySweepJudgesATechnicalReviewBeforeResending(t *testing.T) {
 		// sweep sends the reviewer nothing.
 		wantReason string
 		// wantOpen is whether the reviewer's debt is still live after the sweep.
-		wantOpen bool
+		wantOpen   bool
+		savedRetry bool
 	}{
 		{name: "missing-verdict", wantPhase: phase.Reviewing, wantReason: "acme/widgets#42 with no review that decides it", wantOpen: true},
+		{name: "missing-verdict-after-explicit-retry", wantPhase: phase.Reviewing, wantReason: "acme/widgets#42 with no review that decides it",
+			wantOpen: true, savedRetry: true},
 		{name: "approved-current-head", decision: "approved", person: true, wantPhase: phase.Accepting},
 		{name: "changes-requested", decision: "changes_requested", wantPhase: phase.Implementing},
 		{name: "approved-stale-head", decision: "approved", decided: earlier, completed: earlier, wantPhase: phase.Reviewing,
@@ -916,6 +919,19 @@ func TestEntrySweepJudgesATechnicalReviewBeforeResending(t *testing.T) {
 			}
 			seedStandingEntry(t, pool, row, entry, work, raised)
 			run := entryRun(t, pool, key, role)
+			if tc.savedRetry {
+				const given = "Review this task's recorded head. Reason: the operator retried this phase's worker."
+				pull := record.PullRequestSnapshot{Known: true, Repo: pr.Repo, Number: pr.Number}
+				inTx(t, pool, func(tx pgx.Tx) {
+					if err := records.GiveRunTask(ctx, tx, run.Ref, given, pull); err != nil {
+						t.Fatal(err)
+					}
+				})
+				run = entryRun(t, pool, key, role)
+				if run.Entry.Given != given || run.Entry.GivenPull != pull {
+					t.Fatalf("precondition: missing saved operator retry: %+v", run.Entry)
+				}
+			}
 			if run.Ref.Position() != place || run.Ref.Task().String() != task || run.Ref.Generation() != generation ||
 				run.Claim != token || run.Entry.Entry != entry || run.Mark != record.RunOpen || !run.PullRequest.Names(pr.Repo, pr.Number) {
 				t.Fatalf("precondition: have %+v, want the current open reviewer entry %d of %s at its exact pull request", run, entry, task)

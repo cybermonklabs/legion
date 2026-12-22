@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -70,6 +71,27 @@ func putTaskAt(ctx context.Context, tx pgx.Tx, records *record.Postgres, key str
 		return record.TaskID{}, err
 	}
 	return id, records.MoveTask(ctx, tx, id, place, record.TaskRunning)
+}
+
+// putRetroChildHold writes the earlier release's hold on the issue and its task.
+// Current record fixtures no longer write holds for children.
+func putRetroChildHold(ctx context.Context, tx pgx.Tx, task record.TaskID, from phase.Phase) error {
+	key, generation := task.Issue(), int64(task.Generation())
+	tag, err := tx.Exec(ctx, `update plan_tasks set state = 'held', hold_reason = 'children'
+		where issue = $1 and generation = $2 and task = $3 and state = 'running'`, key, generation, task.String())
+	if err != nil {
+		return fmt.Errorf("seed child hold on %s task %s: %w", key, task, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("seed child hold on %s task %s: updated %d tasks, want 1", key, task, tag.RowsAffected())
+	}
+	if _, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank,
+		last_dispatch_seq, held_from, hold_reason, repo, github_repo, default_branch)
+		values ($1, $1, 'LEGION', $1, 'held', $2, 'in_progress', '', 0, $3, 'children', 'acme/widgets', 'acme/widgets', 'main')`,
+		key, generation, string(from)); err != nil {
+		return fmt.Errorf("seed child hold on %s: %w", key, err)
+	}
+	return nil
 }
 
 // rowsByFirstWord is each row query answers on store, as rowsAsText reads it, by its first word:
@@ -144,11 +166,11 @@ func TestTheRunsBeforeTheRetroBesideTheMergeKeepTheirLineAndItsWayBackDropsTheMa
 // the rows this release writes for a parent held so on a run whose row holds retro_beside_merge
 // false, which the release before reads and releases. LEGION-208 is held from merging on a run
 // that started after the migration, on the line of the retro beside the merge, and LEGION-209 from
-// retro on a run that started before it, on the line of the release before; the record's own
-// writers write both, the task's move (record.Postgres.MoveTask), its hold as that release wrote
-// it (recordtest.SeedHeldTask) and the issue's seed over its task (recordtest.SeedAt). The store holds
-// every migration of this release, 20261204000100_task_held's plan_tasks_hold_reason_held_check
-// among them, as a rollback to the release of that migration keeps it, so the way back runs
+// retro on a run that started before it, on the line of the release before. The test writes
+// both child holds in their historical SQL shape; it uses the record's writers for the other
+// holds and each task's place.
+// The store keeps 20261204000100_task_held's plan_tasks_hold_reason_held_check, as a rollback
+// to that release keeps it, so the way back runs
 // against that check, which a move that wrote the task running with its hold reason kept would
 // break. After the way back LEGION-208's issue and task rows are LEGION-209's. LEGION-208 stands
 // in its second generation, and the task of its first, left at its merge's place, is a row of
@@ -187,22 +209,25 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 				return err
 			}
 			switch seed.hold.Reason {
+			case record.HoldForChildren:
+				if err := putRetroChildHold(ctx, tx, id, seed.hold.From); err != nil {
+					return err
+				}
 			case record.HoldTaskStopped:
 				if err := records.StopTask(ctx, tx, id, "The owner stopped the merge."); err != nil {
 					return err
 				}
 			default:
-				// The issue's hold holds its task for the same reason, as the move into the hold
-				// wrote it in that release (workflow's arrive), and the escalation of a held claim
-				// did.
 				if err := recordtest.SeedHeldTask(ctx, tx, id, seed.hold.Reason); err != nil {
 					return err
 				}
 			}
-			hold := seed.hold
-			if _, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: seed.key, Tree: seed.key, Project: "LEGION", Title: seed.key, Hold: &hold,
-				Generation: seed.generation, Status: "in_progress", Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}, phase.Held); err != nil {
-				return err
+			if seed.hold.Reason != record.HoldForChildren {
+				hold := seed.hold
+				if _, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: seed.key, Tree: seed.key, Project: "LEGION", Title: seed.key, Hold: &hold,
+					Generation: seed.generation, Status: "in_progress", Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}, phase.Held); err != nil {
+					return err
+				}
 			}
 			if err := records.MarkRunStarted(ctx, tx, seed.key, seed.generation, seed.key, given, true); err != nil {
 				return err
@@ -264,8 +289,8 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 // beside the merge, workflow's giveRetroBesideMerge), which the release before opens only at the
 // done that closes the issue and refuses to open on a run that holds one (its
 // OpenRetroAfterClose). The way back of 20261201090000 takes each such retro off its run, here as
-// the record's and the store's own writers seed them, each run at generation 1, each issue standing
-// at its phase (recordtest.SeedAt). The first issue's
+// the record's and the store's writers seed them, each run at generation 1, with the
+// retired hold for children seeded in its historical SQL shape. The first issue's
 // retro ended in merging and keeps its retro's start, so the release before reads a run that had
 // its retro, whose close owes none. LEGION-213's ended on a parent held from merging for its
 // children, its task held for its children at its merge's place as this release holds it,
@@ -326,16 +351,17 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 			}
 			return records.Enqueue(ctx, tx, row)
 		}
-		held, err := putTaskAt(ctx, tx, records, "LEGION-213", 1, given, record.TaskPlace{Kind: record.PlaceMerge})
-		if err != nil {
-			return err
-		}
-		if err := recordtest.SeedHeldTask(ctx, tx, held, record.HoldForChildren); err != nil {
-			return err
-		}
 		for _, seed := range seeds {
 			key := seed.issue.Key
-			if _, err := recordtest.SeedAt(ctx, tx, records, seed.issue, seed.issue.Phase); err != nil {
+			if hold := seed.issue.Hold; hold != nil && hold.Reason == record.HoldForChildren {
+				task, err := putTaskAt(ctx, tx, records, key, seed.issue.Generation, given, record.TaskPlace{Kind: record.PlaceMerge})
+				if err != nil {
+					return err
+				}
+				if err := putRetroChildHold(ctx, tx, task, hold.From); err != nil {
+					return err
+				}
+			} else if _, err := recordtest.SeedAt(ctx, tx, records, seed.issue, seed.issue.Phase); err != nil {
 				return err
 			}
 			if err := records.MarkRunStarted(ctx, tx, key, 1, key, given, true); err != nil {

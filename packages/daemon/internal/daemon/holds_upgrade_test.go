@@ -60,6 +60,7 @@ func openHeldUpgradePredecessor(t *testing.T) *store.Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
+	st.Pool().UseProject("LEGION")
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatal(err)
@@ -74,19 +75,20 @@ func openHeldUpgradePredecessor(t *testing.T) *store.Store {
 	return st
 }
 
-// seedBeforeObsoleteHolds lends current fixture writers the columns they name. Drops happen
-// in the seed transaction, so the predecessor schema and migration history are unchanged at commit.
+// seedBeforeObsoleteHolds lends current fixture writers the columns they name. It takes the
+// project barrier so a fact can join the seed transaction. The columns are dropped before commit.
 func seedBeforeObsoleteHolds(ctx context.Context, pool *store.Pool, seed func(context.Context, pgx.Tx) error) error {
-	return seedBeforeNoLinger(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `alter table issues add column next_change_request_id bigint,
-			add column observed_close_waits boolean, add column observed_close_wait_requester text`); err != nil {
+	return seedTransact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `alter table issues add column tree_reopened_epoch bigint,
+			add column next_change_request_id bigint, add column observed_close_waits boolean,
+			add column observed_close_wait_requester text`); err != nil {
 			return err
 		}
 		if err := seed(ctx, tx); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `alter table issues drop column next_change_request_id,
-			drop column observed_close_waits, drop column observed_close_wait_requester`)
+		_, err := tx.Exec(ctx, `alter table issues drop column tree_reopened_epoch,
+			drop column next_change_request_id, drop column observed_close_waits, drop column observed_close_wait_requester`)
 		return err
 	})
 }
@@ -385,10 +387,10 @@ func TestStoppedTaskCopyThroughMigration(t *testing.T) {
 	}
 }
 
-// stoppedTaskCopy seeds an issue of two tasks: a stopped by its owner after its implementer's run
-// ended, and b held for a failed claim, at its tester's step 2 with that run open at entry 2 where
-// bAtStep, else at no act. The issue's copy is held from heldFrom for reason. It migrates once and
-// reads the copy (phase, held_from, hold_reason), b's state and the starts queued.
+// stoppedTaskCopy seeds task a stopped by its owner after its implementer's run ended, and task b
+// held for a failed claim at its tester's step 2 with that run open at entry 2 where bAtStep, else
+// at no act. Task c waits for both, so a and b can run independently without a plan-sinks hold.
+// It migrates the issue held from heldFrom for reason and reads the copy, b's state and queued starts.
 func stoppedTaskCopy(t *testing.T, heldFrom phase.Phase, reason string, bAtStep bool, want [3]string, wantB string, starts int) {
 	t.Helper()
 	const key, work = "LEGION-412", "Test task b's revised behavior."
@@ -399,7 +401,7 @@ func stoppedTaskCopy(t *testing.T, heldFrom phase.Phase, reason string, bAtStep 
 	tester := mustClaimToken(t, key, claim.RoleTester)
 	now := time.Now().UTC()
 	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, Source: record.PlanSourceOwner,
-		ArtifactID: "two-task-plan", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: now}
+		ArtifactID: "stopped-task-plan", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: now}
 	bPlace, bState := record.TaskPlace{}, record.TaskWaiting
 	if bAtStep {
 		bPlace, bState = record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning
@@ -408,17 +410,20 @@ func stoppedTaskCopy(t *testing.T, heldFrom phase.Phase, reason string, bAtStep 
 		{Issue: key, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Implement task a.", State: record.TaskRunning,
 			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
 		{Issue: key, Generation: generation, Task: "b", PlanVersion: 1, BlockText: work, State: bState, Place: bPlace},
+		{Issue: key, Generation: generation, Task: "c", PlanVersion: 1, BlockText: "Integrate tasks a and b.", State: record.TaskWaiting,
+			Needs: []string{"a", "b"}},
 	}
 	steps := []record.PlanStep{
 		{Issue: key, Generation: generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 		{Issue: key, Generation: generation, Task: "b", Position: 1, Role: "implementer", Type: "implementation"},
 		{Issue: key, Generation: generation, Task: "b", Position: 2, Role: "tester", Type: "testing"},
+		{Issue: key, Generation: generation, Task: "c", Position: 1, Role: "implementer", Type: "implementation"},
 	}
 	if err := seedBeforeObsoleteHolds(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
-		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "two tasks",
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "stopped and held tasks",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
 			Status: "in_progress", HandedOver: true}, phase.Implementing); err != nil {
 			return err
@@ -529,10 +534,10 @@ func TestStoppedTaskAtNoActCopyThroughMigration(t *testing.T) {
 	}
 }
 
-// stoppedTaskAtNoActCopy seeds an issue of two tasks at no act: a stopped by its owner, its hold's
-// origin unknown where originUnknown, and b held for a failed claim, the hold the issue's copy names
-// (from admitted, or from no phase where originUnknown, as the step-run upgrade keeps the two
-// alike). It migrates once and reads the copy (phase, held_from, hold_reason).
+// stoppedTaskAtNoActCopy seeds task a stopped before its first step, with its hold's origin
+// unknown where originUnknown, and task b held for a failed claim before its first step. Task c
+// waits for both. The issue's copy names b's hold, from admitted or also with no known origin.
+// It migrates once and reads the copy (phase, held_from, hold_reason).
 func stoppedTaskAtNoActCopy(t *testing.T, originUnknown bool, want [3]string) {
 	t.Helper()
 	const key = "LEGION-413"
@@ -541,14 +546,17 @@ func stoppedTaskAtNoActCopy(t *testing.T, originUnknown bool, want [3]string) {
 	st := openHeldUpgradePredecessor(t)
 	pool, records := st.Pool(), record.NewStore()
 	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, Source: record.PlanSourceOwner,
-		ArtifactID: "two-task-plan", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+		ArtifactID: "stopped-task-plan", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
 	tasks := []record.PlanTask{
 		{Issue: key, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Implement task a.", State: record.TaskWaiting},
 		{Issue: key, Generation: generation, Task: "b", PlanVersion: 1, BlockText: "Implement task b.", State: record.TaskWaiting},
+		{Issue: key, Generation: generation, Task: "c", PlanVersion: 1, BlockText: "Integrate tasks a and b.", State: record.TaskWaiting,
+			Needs: []string{"a", "b"}},
 	}
 	steps := []record.PlanStep{
 		{Issue: key, Generation: generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 		{Issue: key, Generation: generation, Task: "b", Position: 1, Role: "implementer", Type: "implementation"},
+		{Issue: key, Generation: generation, Task: "c", Position: 1, Role: "implementer", Type: "implementation"},
 	}
 	heldFrom := any("admitted")
 	if originUnknown {
@@ -558,7 +566,7 @@ func stoppedTaskAtNoActCopy(t *testing.T, originUnknown bool, want [3]string) {
 		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
-		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "two tasks",
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "stopped and held tasks",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
 			Status: "in_progress", HandedOver: true}, phase.Admitted); err != nil {
 			return err

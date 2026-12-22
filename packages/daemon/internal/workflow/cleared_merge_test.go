@@ -56,10 +56,10 @@ func clearsRead(t *testing.T, pool *pgxpool.Pool, read intake.PullRequestLinkRea
 //     read with nothing recorded, holds the close, so the member closes at #43's merge, whose check
 //     opens.
 //
-// The faults it catches: a read the clear queued that records the pull request as GitHub shows it,
-// merged or closed, under which the done of the first row opens the check of the cleared #43 or
-// #6990; and a link whose clear's read recorded nothing that still counts as a read owed
-// (setHolds), under which the member of the second row waits in merging for ever.
+// The faults it catches: a read the clear queued that records the pull request again as GitHub
+// shows it, or a cleared linked merge that still opens a check on a person's done in the first row;
+// and a link whose clear's read recorded nothing that still counts as a read owed (setHolds), under
+// which the member of the second row waits in merging for ever.
 func TestATreesReadmissionAfterItsRootsCloseBringsBackNoClearedMerge(t *testing.T) {
 	t.Parallel()
 	const (
@@ -143,7 +143,6 @@ func TestATreesReadmissionAfterItsRootsCloseBringsBackNoClearedMerge(t *testing.
 		// as the merge it waits for (record.Postgres.keptAtMerge), and the clear's read of its link,
 		// which finds it merged, records nothing more of it.
 		kept := storedPullRequest(t, r.pool, own.Repo, own.Number)
-		t.Logf("after the re-admission: %s = %+v; #43 = %+v", child, issueRecord(t, r.pool, child), kept)
 		if kept == nil || kept.State != record.PullRequestMerged || kept.MergeSHA != "merge-43" {
 			t.Fatalf("after the re-admission #43 is %+v, want it kept merged at merge-43: its member stands at its merge", kept)
 		}
@@ -160,10 +159,9 @@ func TestATreesReadmissionAfterItsRootsCloseBringsBackNoClearedMerge(t *testing.
 
 		r.at(time.Hour)
 		r.person(t, child, "done")
-		if check := productionCheck(t, r.pool, child); check != nil {
-			t.Fatalf("after a person's done on %s, re-admitted with its tree after the root's close, its check = %+v, want none: the re-admission cleared #43 and %s with their merges",
-				child, check, linkedPR)
-		}
+		checkOfEachMerge(t, r.pool, child, "the person's done after re-admission", record.Merge{
+			Repo: own.Repo, Number: own.Number, SHA: "merge-43",
+		})
 	})
 
 	t.Run("the member's own merge after the re-admission, held by no link whose cleared pull request merged or closed", func(t *testing.T) {

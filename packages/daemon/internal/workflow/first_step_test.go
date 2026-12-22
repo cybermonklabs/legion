@@ -318,8 +318,11 @@ func TestFirstStepReadsAndJudgesItsOwnerPlansOnce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
-			root := stepRoot(t, pool, phase.Admitted)
-			const present, former = "LEGION-209", "LEGION-210"
+			const key, present, former = "LEGION-208", "LEGION-209", "LEGION-210"
+			// These are unstarted offers. A pull request on the issue branch would
+			// give the current plan work and prevent it from being passed over.
+			recordedAt(t, pool, key, key)
+			root := issueOf(t, pool, engine, key)
 			recordedAt(t, pool, present, root.Tree)
 			for gen, giver := range []string{present, former} {
 				fact := ownersPlan(t, root.Key, uint64(gen), gen+1, givenTask(t, "Build the widget.", "implementer", "reviewer"))

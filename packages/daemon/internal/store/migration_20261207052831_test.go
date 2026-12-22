@@ -31,12 +31,18 @@ const legacyReviewerRunsVersion = 20261210084214
 // 20261210084214_legacy_reviewer_runs carries, as a failure to read that block names it.
 const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's decision its run"
 
-// The reviewer backfill reads the step-run rows and the linger deadline. The owner-plan
-// selection migration reads the run's generation and plan version. Keep both after step runs
-// and drop the linger deadline only after the backfill.
-var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion, ownerPlanSelectionVersion, noLingerVersion}
+// notOnMainVersions are the migrations left pending in the fixture where main applied
+// step commits before step runs. The obsolete-holds migration reads issues.issue_state,
+// plan_tasks.hold_origin_unknown and the run columns that step runs adds, so it belongs
+// to the upgrade, not to the fixture's starting database. The reviewer backfill and the
+// owner-plan selection also read run columns, and the reviewer backfill needs the linger
+// deadline until no-linger removes it.
+var notOnMainVersions = []int{
+	stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion,
+	noRoundCountVersion, ownerPlanSelectionVersion, obsoleteHoldsVersion, noLingerVersion,
+}
 
-// notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).
+// notOnMain reports which migrations the step-commits-first fixture leaves pending.
 func notOnMain(migration migrations.Migration) bool {
 	return slices.Contains(notOnMainVersions, migration.Version)
 }

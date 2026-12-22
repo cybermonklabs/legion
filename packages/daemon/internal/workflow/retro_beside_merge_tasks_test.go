@@ -17,10 +17,10 @@ import (
 // heldParentOfTwoTasks seeds the terminal wait on the children that store migration
 // 20261222065143_obsolete_holds leaves for an earlier release's hold of the task that merges in a
 // two-task owner plan: task a is done, its pull request #42 merged on the issue branch; task b
-// depends on a and runs at its merge, whose start the wait holds (record.ChildrenWait at merging,
-// owned by b, with no saved text or children), with #45 open on its own branch. The child's
-// departure ends the wait. The helper returns the store, the engine and the outbox mark taken
-// before that departure.
+// depends on a and stands at its merge, whose start the wait holds (record.ChildrenWait at merging,
+// owned by b, with no saved text or children), with #45 open on its own branch. After the child
+// leaves, the fixture runs the reconciliation that admission would run. The outbox mark is from
+// before the child's departure.
 func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -70,6 +70,9 @@ func heldParentOfTwoTasks(t *testing.T) (*pgxpool.Pool, *Engine, int64) {
 	}
 	mark := lastOutboxID(t, pool)
 	childLeavesDone(t, pool, engine)
+	if !reconcileTerminalChildrenWait(t, pool, engine, root.Key) {
+		t.Fatalf("admission reconciliation did not release %s's held start of task b's merge after %s closed", root.Key, heldParentChild)
+	}
 	return pool, engine, mark
 }
 

@@ -274,11 +274,39 @@ func nextChangeDiagnosisForeignMerge(t *testing.T, plan nextChangeDiagnosisPlan,
 	if predecessor.Generation != first.issue.Generation || predecessor.NextChange != 0 || predecessor.NextChanges != first.issue.NextChanges ||
 		predecessor.Merge.Number != doneByChecksSecondPull || predecessor.Merge.SHA != doneByChecksSecondMerge ||
 		!nextChangeDiagnosisOwnRow(settled.pull, doneByChecksSecondPull, branch, doneByChecksSecondHead, record.PullRequestMerged) ||
-		!settled.pull.MergedAsOwn || len(settled.defects) != 0 || settled.wait.Ended == nil ||
-		settled.wait.Ended.Generation != first.issue.Generation || settled.wait.Ended.PullRequest != doneByChecksSecondPull {
+		!settled.pull.MergedAsOwn || len(settled.defects) != 0 {
 		t.Fatalf("the predecessor = %+v, want generation %d resolved by its own merge of #%d with no open reason or change",
 			settled, first.issue.Generation, doneByChecksSecondPull)
 	}
+	// The publisher clears Ended from the stored wait after Dispatch accepts it. Later
+	// versions need not repeat it, so look for the receipt in the document's history.
+	lastRead := 0
+	receipt := fmt.Sprintf("close-wait.md to record generation %d's merge as #%d", first.issue.Generation, doneByChecksSecondPull)
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, receipt, func() bool {
+		id, numbers, err := r.documentListing(key, record.CloseWaitDocumentSlug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, number := range numbers {
+			if number <= lastRead {
+				continue
+			}
+			markdown, err := r.versionMarkdown(id, number)
+			if err != nil {
+				t.Fatal(err)
+			}
+			version, err := record.ParseCloseWaitDocument(markdown)
+			if err != nil {
+				t.Fatalf("parse close-wait.md version %d of %s: %v", number, key, err)
+			}
+			lastRead = number
+			if ended := version.Ended; ended != nil && ended.Generation == first.issue.Generation && ended.PullRequest == doneByChecksSecondPull {
+				t.Logf("close-wait.md version %d records generation %d's merge as #%d", number, ended.Generation, ended.PullRequest)
+				return true
+			}
+		}
+		return false
+	})
 
 	// A root waiting for its design approval holds the rig's one admission slot, so the next change
 	// waits before its first step, with no plan rows, until that root closes.

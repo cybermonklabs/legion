@@ -11,7 +11,8 @@ import (
 func TestChildStopMigrationKeepsHeldStartsAndFinishesOnlyObsoleteEffects(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
-	migrateThrough(t, st, 20261221075151)
+	const version = 20261221075152 // no_mid_phase_child_stop
+	migrateThrough(t, st, version-1)
 	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
 		children_wait_start, children_wait_task, children_wait_reason, children_wait_since, children_wait_owner, children_wait_children) values
 		('LEGION-801', 'LEGION-801', 'LEGION', 'Owner plan', 'awaiting_children', 1, 'in_progress', 'A', 1,
@@ -30,8 +31,8 @@ func TestChildStopMigrationKeepsHeldStartsAndFinishesOnlyObsoleteEffects(t *test
 	if len(before) != 2 {
 		t.Fatalf("seeded %d issues with held starts, want 2", len(before))
 	}
-	if _, err := st.Migrate(t.Context()); err != nil {
-		t.Fatal(err)
+	if applied := migrateThrough(t, st, version); applied != 1 {
+		t.Fatalf("deploy applied %d migrations; want only no_mid_phase_child_stop", applied)
 	}
 	if got := rowsAsText(t, st, waits); !reflect.DeepEqual(got, before) {
 		t.Fatalf("migration changed held starts before the daemon could return them: %v", got)

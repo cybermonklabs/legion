@@ -10,11 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func TestAChildRequestReopensItsClosedTreeOnce(t *testing.T) {
@@ -46,6 +46,7 @@ func TestAChildRequestReopensItsClosedTreeOnce(t *testing.T) {
 			seedAt(t, pool, record.Issue{Key: child, Tree: root, Parent: new(root), Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Status: childStatus, Generation: 5, LastDispatchSeq: 8}, childPhase)
 			seedRecord(t, pool, func(tx pgx.Tx) error {
+				ctx := testpg.Held(t, ctx)
 				if _, err := records.OpenTreeLifecycle(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
 					return err
 				}
@@ -99,7 +100,7 @@ func TestAChildRequestReopensItsClosedTreeOnce(t *testing.T) {
 			apply("child-request")
 			if !tc.confirmed {
 				check(5, 1, childPhase, "todo", false)
-				if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), facts, func(ctx context.Context, tx pgx.Tx) error {
+				if err := store.TransactScoped(ctx, facts, "confirm cleanup and resume", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 					requests, err := records.OpenDefects(ctx, tx, child)
 					if err != nil || len(requests) != 1 || !keptRequest(requests[0]) {
 						return fmt.Errorf("waiting child requests = %+v, %v; want one uncarried request", requests, err)
@@ -159,6 +160,7 @@ func TestTheLastMemberClosesAReopenedTree(t *testing.T) {
 					DefaultBranch: "main", Status: "done", Generation: 5, LastDispatchSeq: 8}, phase.Done)
 			}
 			seedRecord(t, pool, func(tx pgx.Tx) error {
+				ctx := testpg.Held(t, ctx)
 				if _, err := records.OpenTreeLifecycle(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
 					return err
 				}

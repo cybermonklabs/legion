@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -843,6 +844,32 @@ func TestACloseAfterAMergersReturnOwesNoSecondRetroAndACloseFromMergingKeepsItsO
 	})
 }
 
+// The saved terminal start takes #42 into verifying, but the stored status stays retro until
+// the first check read counts. The completed child holds no close; a check with no result
+// keeps the issue in verifying while its status becomes testing.
+func assertHeldParentMergeWait(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, mark int64) {
+	t.Helper()
+	before := issueOf(t, pool, engine, key)
+	if before.Phase != phase.Verifying || before.Status != "retro" || before.Merge.Number != 42 || before.Merge.SHA != "merge-42" {
+		t.Fatalf("%s before its check read stands in %s, status %s, with merge %+v; want verifying, retro, on #42 at merge-42",
+			key, before.Phase, before.Status, before.Merge)
+	}
+	if reads := rowsSince(t, pool, key, string(record.OutboxKindCloseRead), mark); len(reads) != 1 {
+		t.Fatalf("close reads of %s since the release = %+v, want one queued for the merge", key, reads)
+	}
+
+	readAt := engine.now().Add(time.Second)
+	engine.cfg.Clock = func() time.Time { return readAt }
+	children := []dispatch.IssueChild{{Key: heldParentNeverReleased, Status: "done", SubtreeDone: 1, SubtreeTotal: 1}}
+	answer := answerOf(key, children, noResult("c-after", "merge-42"))
+	mustTake(t, "read of the held parent's checks", applyFacts(t, pool, engine)("held-parent-checks",
+		intake.CloseChecksRead{Issue: key, Generation: before.Generation, ReadAt: readAt, Answer: &answer}))
+	if after := issueOf(t, pool, engine, key); after.Phase != phase.Verifying || after.Status != "testing" || after.Merge != before.Merge {
+		t.Fatalf("%s after its check read stands in %s, status %s, with merge %+v; want verifying, testing, on the same merge %+v",
+			key, after.Phase, after.Status, after.Merge, before.Merge)
+	}
+}
+
 // A final review saves the default task's terminal start while a never-admitted child is open.
 // Recording the parent's pull request merge does not itself send that start. It stays saved at
 // retro on the serial line and at merging on the beside-merge line. When admission reconciles the
@@ -856,7 +883,7 @@ func TestTheMergeOfAParentHeldForItsChildrenLeavesItHeld(t *testing.T) {
 		seedMirrorChild(t, pool, heldParentNeverReleased, "backlog", key)
 		approveReview(t, pool, engine)
 		want := assertTerminalChildrenWait(t, pool, engine, key, from, place, heldParentNeverReleased)
-		if result := applyFacts(t, pool, engine)("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"}); result.Refusal != nil {
+		if result := applyFacts(t, pool, engine)("merged-42", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42", Base: "main"}); result.Refusal != nil {
 			t.Fatalf("the merge was refused: %+v", result.Refusal)
 		}
 		after := assertTerminalChildrenWait(t, pool, engine, key, from, place, heldParentNeverReleased)
@@ -891,9 +918,6 @@ func TestTheMergeOfAParentHeldForItsChildrenLeavesItHeld(t *testing.T) {
 		if !reconcileTerminalChildrenWait(t, pool, engine, key) {
 			t.Fatalf("the release of %s once Dispatch shows %s done started nothing, want its merge and its retro", key, heldParentNeverReleased)
 		}
-		if after := issueOf(t, pool, engine, key); after.Phase != phase.Verifying || after.Status != "testing" || after.Merge.Number != 42 || after.Merge.SHA != "merge-42" {
-			t.Fatalf("%s after the release stands in %s, status %s, with merge %+v; want it in verifying, testing, on #42 at merge-42", key, after.Phase, after.Status, after.Merge)
-		}
 		supervises := supervisesSince(t, pool, key, mark)
 		if mergers := phaseStartsOf(supervises, phase.Merging); len(mergers) != 0 {
 			t.Fatalf("starts of the merger at the release = %+v, want none: the pull request merged already", mergers)
@@ -902,6 +926,7 @@ func TestTheMergeOfAParentHeldForItsChildrenLeavesItHeld(t *testing.T) {
 			strings.Contains(retros[0].Task, "This issue is closed") {
 			t.Fatalf("starts of the retro at the release = %+v, want one, whose task says the issue waits in verifying and never that it is closed", retros)
 		}
+		assertHeldParentMergeWait(t, pool, engine, key, mark)
 	})
 }
 
@@ -1074,13 +1099,11 @@ func TestAPullRequestOpenedAfterTheMergeOfAParentHeldForItsChildrenKeepsTheMerge
 	}
 	takesTheMerge := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, mark int64) {
 		t.Helper()
-		if after := issueOf(t, pool, engine, key); after.Phase != phase.Verifying || after.Status != "testing" || after.Merge.Number != 42 || after.Merge.SHA != "merge-42" {
-			t.Fatalf("%s stands in %s, status %s, with merge %+v; want it in verifying, testing, on #42 at merge-42", key, after.Phase, after.Status, after.Merge)
-		}
 		if mergers := phaseStartsOf(supervisesSince(t, pool, key, mark), phase.Merging); len(mergers) != 0 {
 			t.Fatalf("starts of the merger since the release = %+v, want none: #42 merged already", mergers)
 		}
 		mergedHolds(t, pool, "in verifying")
+		assertHeldParentMergeWait(t, pool, engine, key, mark)
 	}
 
 	t.Run("on the line of a run whose row holds retro_beside_merge false", func(t *testing.T) {

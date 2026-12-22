@@ -48,8 +48,8 @@ func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 // made, and the boot's resume of a claim the daemon suspended goes on telling the outbox whose
 // launch budget is at risk. run is the run whose entry the claim is behind. rows is the issue's
 // phases rows the caller already read, or nil to read them here if the resume needs them.
-// A resend with a retry reason records that task on the run without changing its entry
-// or original task. A resend without a reason leaves the saved retry alone.
+// Only an explicit retry updates the saved task and pull selection. Sending an explanation
+// for a previously owed start does not change the run.
 //
 // Every start it writes is a re-assertion (startMarks.reasserts), whichever door it came
 // through: the admission pass's sweep of the claims behind their entry, on every pass and on the
@@ -115,13 +115,15 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 			work, marks.roundNamed = namingReviewRun(work, role, at, s.plan, row, run, other), true
 		}
 	}
-	if marks.retryReason != "" {
+	if marks.resendReason != "" {
 		// The reason is a sentence of the daemon's line after the owner's part (ownersText), so the
 		// line end that closes that part stays and the send-time rewrite of a later text of the
 		// task (WithTaskText, SentTask) still finds the part.
-		work = strings.TrimRight(work, " ") + " Reason: " + strings.TrimSuffix(marks.retryReason, ".") + "."
-		if err := e.store.GiveRunTask(ctx, tx, run.Ref, work, givenPull); err != nil {
-			return err
+		work = strings.TrimRight(work, " ") + " Reason: " + strings.TrimSuffix(marks.resendReason, ".") + "."
+		if marks.saveRetry {
+			if err := e.store.GiveRunTask(ctx, tx, run.Ref, work, givenPull); err != nil {
+				return err
+			}
 		}
 	}
 	return e.started(ctx, tx, s, role, work, run.Entry.Entry, marks)

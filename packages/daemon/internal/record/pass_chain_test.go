@@ -61,22 +61,18 @@ func allocated(do func()) uint64 {
 	return after.TotalAlloc - before.TotalAlloc
 }
 
-// The pass must share one parent chain between cycle detection and the lookup of each parent's
-// open children. Building another copy just to place an issue in admission is waste.
+// Cycle detection and the accepting parent's sign-off wait share one parent chain.
+// Building the waiting line and the held list must not copy that chain.
 //
-// Nothing of a build shows outside the pass but its cost, so the builds are counted by their bytes.
-// The records above the pass are many (aboveRecords, which the read of them answers), each a done
-// tree of its own that no walk climbs, so one copy of them outweighs everything else the pass,
-// its line and its held list allocate. Their bytes, less those of the read of those records
-// (ReadParents, which ReadLineFacts makes as it is), are a whole number of chains, each the bytes
-// of one build (chainOf). The band around one catches a walk that builds a copy of its own, which
-// adds one chain: a line and a held list that each build their own bring the pass to three.
+// The ancestor read returns thousands of unrelated done records so that copying the
+// chain costs much more than the rest of the pass. Subtract the bytes of ReadParents
+// and compare the remainder with the bytes of one chainOf build. Measure a pass with
+// an extra build first to check that the same allocation budget rejects it.
 func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 	const (
-		started      = "LEGION-960" // a root in implementing, filed under a done issue
+		started      = "LEGION-960" // an accepting parent beneath a done member
 		held         = "LEGION-961" // a root waiting on its children (awaiting_children)
-		filedUnder   = "LEGION-962" // the done issue the started root was filed under
-		startedChild = "LEGION-963" // filed under the started root, never released
+		startedChild = "LEGION-963" // filed under the accepting parent, never released
 		heldChild    = "LEGION-964" // filed under the waiting root, never released
 		acceptedRoot = "LEGION-965" // the root of a running tree, at admitted
 		merging      = "LEGION-966" // a member of that tree in merging, so accepted
@@ -92,9 +88,10 @@ func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 		chainIssue(merging, acceptedRoot, acceptedRoot, phase.Merging, "needs_review"),
 		chainIssue(doneParent, acceptedRoot, merging, phase.Done, DoneStatus),
 		chainIssue(readyChild, acceptedRoot, doneParent, phase.Admitted, "todo"),
+		chainIssue(started, acceptedRoot, doneParent, phase.Accepting, "in_progress"),
 	}
-	issues := []Issue{chainIssue(started, started, filedUnder, phase.Implementing, "in_progress"), heldRoot, tree[0], tree[1], tree[3]}
-	above := []Issue{chainIssue(filedUnder, filedUnder, "", phase.Done, DoneStatus), tree[2]}
+	issues := []Issue{tree[4], heldRoot, tree[0], tree[1], tree[3]}
+	above := []Issue{tree[2]}
 	for i := len(above); i < aboveRecords; i++ {
 		key := fmt.Sprintf("LEGION-%d", 10000+i)
 		above = append(above, chainIssue(key, key, "", phase.Done, DoneStatus))
@@ -103,8 +100,10 @@ func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, reading := range []DispatchReading{
-			{Key: startedChild, Project: "LEGION", Seq: 1, Status: Carry("backlog"), Parent: Carry(started), Blockers: Carry[[]string](nil)},
-			{Key: heldChild, Project: "LEGION", Seq: 1, Status: Carry("backlog"), Parent: Carry(held), Blockers: Carry[[]string](nil)},
+			// Both children have a blocker to check. Only startedChild can reach it:
+			// its parent's chain crosses doneParent to reach merging.
+			{Key: startedChild, Project: "LEGION", Seq: 1, Status: Carry("backlog"), Parent: Carry(started), Blockers: Carry([]string{merging})},
+			{Key: heldChild, Project: "LEGION", Seq: 1, Status: Carry("backlog"), Parent: Carry(held), Blockers: Carry([]string{merging})},
 		} {
 			must(t, records.PutDispatchIssue(ctx, tx, reading))
 		}
@@ -117,38 +116,69 @@ func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 		if _, err := treelifecycle.Open(testpg.Held(t, ctx), tx, "legion", acceptedRoot, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the tree of %s: %v", acceptedRoot, err)
 		}
-		var facts LineFacts
-		var line []LineEntry
-		var dropped, heldRows []HeldIssue
+		var parents map[string]Issue
 		var err error
-		pass := allocated(func() {
-			if facts, err = ReadLineFacts(ctx, tx, records, "LEGION", issues, nil); err != nil {
-				return
+		read := allocated(func() { parents, err = ReadParents(ctx, tx, records, "LEGION", issues) })
+		must(t, err)
+		own := byKey(issues)
+		var chain map[string]Issue
+		one := allocated(func() { chain = chainOf(own, parents) })
+		wantChainLen := len(issues) + aboveRecords
+		if len(chain) != wantChainLen || one == 0 {
+			t.Fatalf("the reference chain has %d records and costs %d bytes, want %d records and a nonzero cost", len(chain), one, wantChainLen)
+		}
+
+		wantStarted := []OpenChild{{Key: startedChild, Status: "backlog", Cycle: merging}}
+		wantHeld := []OpenChild{{Key: heldChild, Status: "backlog"}}
+		const minBuilds, maxBuilds = 0.5, 1.5
+		for _, extraChain := range []bool{true, false} {
+			var facts LineFacts
+			var line []LineEntry
+			var dropped, heldRows []HeldIssue
+			var extra map[string]Issue
+			pass := allocated(func() {
+				if facts, err = ReadLineFacts(ctx, tx, records, "LEGION", issues, nil); err != nil {
+					return
+				}
+				// The line is handed the children-first waits as blockers.JudgeLine hands them on.
+				facts.ChildWaits = ChildWaitsOf(facts)
+				line, dropped = Waiting(issues, nil, facts)
+				heldRows = HeldList(issues, nil, line, dropped, facts)
+				if extraChain {
+					extra = chainOf(own, facts.Parents)
+				}
+			})
+			must(t, err)
+			if len(facts.Parents) != aboveRecords || len(line)+len(heldRows) != len(issues) {
+				t.Fatalf("the pass read %d ancestor records and placed %d issues, want %d records and %d issues",
+					len(facts.Parents), len(line)+len(heldRows), aboveRecords, len(issues))
 			}
-			// The line is handed the children-first waits as blockers.JudgeLine hands them on.
-			facts.ChildWaits = ChildWaitsOf(facts)
-			line, dropped = Waiting(issues, nil, facts)
-			heldRows = HeldList(issues, nil, line, dropped, facts)
-		})
-		must(t, err)
-		if len(facts.Parents) != aboveRecords || len(facts.StartedParentWaits[started].Open) != 1 || len(facts.StartedParentWaits[held].Open) != 1 ||
-			len(line)+len(heldRows) != len(issues) {
-			t.Fatalf("the pass holds %d records above it, the open children %+v of %s and %+v of %s, and its line and held list place %d of its %d issues; want %d, %s and %s open, and every issue placed",
-				len(facts.Parents), facts.StartedParentWaits[started].Open, started, facts.StartedParentWaits[held].Open, held,
-				len(line)+len(heldRows), len(issues), aboveRecords, startedChild, heldChild)
-		}
-		if !inLine(line, readyChild) || slices.ContainsFunc(heldRows, func(row HeldIssue) bool { return row.Issue == readyChild }) {
-			t.Fatalf("%s is not offered a slot under the merging ancestor: line %+v, held rows %+v", readyChild, line, heldRows)
-		}
-		read := allocated(func() { _, err = ReadParents(ctx, tx, records, "LEGION", issues) })
-		must(t, err)
-		one := allocated(func() { _ = chainOf(byKey(issues), facts.Parents) })
-		beyond := int64(pass) - int64(read)
-		builds := float64(beyond) / float64(one)
-		t.Logf("the pass, its line and its held list allocated %d bytes: %d for the read of the records above it and %.2f chains of %d bytes",
-			pass, read, builds, one)
-		if builds < 0.5 || builds > 1.5 {
-			t.Fatalf("the pass built the parent chain %.2f times (%d bytes beyond its ancestor read, %d bytes a chain), want once", builds, beyond, one)
+			if got := facts.StartedParentWaits[started].Open; !slices.Equal(got, wantStarted) {
+				t.Fatalf("open children of %s = %+v, want %+v", started, got, wantStarted)
+			}
+			if got := facts.StartedParentWaits[held].Open; !slices.Equal(got, wantHeld) {
+				t.Fatalf("open children of %s = %+v, want %+v", held, got, wantHeld)
+			}
+			if got := facts.SignOffChildWaits[started]; !slices.Equal(got, []string{startedChild}) {
+				t.Fatalf("children holding sign-off for %s = %v, want [%s]", started, got, startedChild)
+			}
+			if !inLine(line, readyChild) || slices.ContainsFunc(heldRows, func(row HeldIssue) bool { return row.Issue == readyChild }) {
+				t.Fatalf("%s is not offered a slot under the merging ancestor: line %+v, held rows %+v", readyChild, line, heldRows)
+			}
+			beyond := int64(pass) - int64(read)
+			builds := float64(beyond) / float64(one)
+			t.Logf("extra build %t: the pass, its line and its held list allocated %d bytes: %d for the ancestor read and %.2f chains of %d bytes",
+				extraChain, pass, read, builds, one)
+			if extraChain {
+				if len(extra) != wantChainLen || builds <= maxBuilds {
+					t.Fatalf("the extra-chain control built a copy with %d records and measured %.2f chains, want %d records and more than %.1f chains",
+						len(extra), builds, wantChainLen, maxBuilds)
+				}
+				continue
+			}
+			if builds < minBuilds || builds > maxBuilds {
+				t.Fatalf("the pass built the parent chain %.2f times (%d bytes beyond its ancestor read, %d bytes a chain), want once", builds, beyond, one)
+			}
 		}
 	})
 }

@@ -76,8 +76,12 @@ func TestObsoleteHoldMigrationRetiresOnlyRemovedNotices(t *testing.T) {
 			}
 		}
 	}
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("apply the real migrations: %v", err)
+	// Later migrations add outbox columns and intentionally make pending linger closes due.
+	// Compare whole rows only across the migration that retires these notices.
+	if version != 0 {
+		if applied := migrateThrough(t, st, version); applied != 1 {
+			t.Fatalf("deploy applied %d migrations; want only obsolete holds", applied)
+		}
 	}
 	check("after deploy")
 	if version == 0 {
@@ -96,8 +100,8 @@ func TestObsoleteHoldMigrationRetiresOnlyRemovedNotices(t *testing.T) {
 			queue(i) // The old release can queue these 2 notice shapes again.
 		}
 	}
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("roll forward through the re-armed migration: %v", err)
+	if applied := migrateThrough(t, st, version); applied != 1 {
+		t.Fatalf("roll-forward applied %d migrations; want only the re-armed obsolete holds", applied)
 	}
 	check("after roll-forward")
 }

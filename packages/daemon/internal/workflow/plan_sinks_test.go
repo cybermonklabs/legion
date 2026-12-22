@@ -592,15 +592,15 @@ func TestAHeldTasksMergeOpensTheStackedCheckWaitingOnItsBranch(t *testing.T) {
 // A person's todo on a root held for its plan's tasks that no task needs is taken: the fact does
 // not fail, nothing of the root starts, the hold stands with its one notice, and the status the
 // record keeps goes back over the todo with the words that name the version that ends the hold.
-// Before, the release of a held root read the task that merges, which such a plan has not got, and
-// the fact failed with "its plan of 2 tasks holds no one task that merges", so a person could not
-// move the board at all. The control that the release itself still works is the todo on a root
-// held for a stopped task, which starts that task again (held_task_test.go's todo cases).
+// The control is TestATodoOnARootHeldForAStoppedTaskOfSeveralWritesItsStatusOverTheTodo:
+// the same move restarts a stopped task on a plan that can run.
 func TestATodoOnARootHeldForItsPlansTasksKeepsTheHold(t *testing.T) {
 	t.Parallel()
 	pool, engine, root, _ := seedMergeShape(t, mergeShape{tasks: []planTask{atMerge("a", record.TaskRunning), atMerge("b", record.TaskRunning)}})
 	heldForSinks(t, pool, engine, root.Key, "after the boot", phase.Merging)
 	started := startsWritten(t, pool, root.Key)
+	before := issueOf(t, pool, engine, root.Key)
+	queued := len(statusWrites(t, pool, root.Key))
 	mustSpend(t, "the person's todo on the held root", applyFacts(t, pool, engine)("todo",
 		intake.DispatchIssue{Key: root.Key, ResolvedRepo: root.Repo, Seq: 5, Type: "issue.updated", Status: "todo",
 			Title: root.Title, Rank: "U", HandedOver: true}))
@@ -610,12 +610,18 @@ func TestATodoOnARootHeldForItsPlansTasksKeepsTheHold(t *testing.T) {
 			root.Key, started, now, sinksSeen(t, pool, engine, root.Key))
 	}
 	writes := statusWrites(t, pool, root.Key)
-	if len(writes) == 0 {
-		t.Fatalf("%s queued no status write for the todo, want the record's status back over it", root.Key)
+	if len(writes) != queued+1 {
+		t.Fatalf("%s had %d status writes before the todo and %d after it, want one write of the record's status back over the todo",
+			root.Key, queued, len(writes))
 	}
-	wrote := writes[len(writes)-1]
-	if wrote.ObservedStatus != "todo" || !strings.Contains(wrote.Reason, sinksVersionWords) {
-		t.Fatalf("the todo's status write = %+v, want it keyed on the todo with the words that name the version", wrote)
+	wrote := writes[queued]
+	if wrote.Status != before.Status || wrote.ObservedStatus != "todo" || !strings.Contains(wrote.Reason, sinksVersionWords) {
+		t.Fatalf("the todo's status write = %+v, want %q over todo with the words that name the version", wrote, before.Status)
+	}
+	if kept := issueOf(t, pool, engine, root.Key); kept.Status != before.Status || kept.DispatchStatus != "todo" ||
+		kept.LastDispatchSeq != 5 || kept.Generation != before.Generation {
+		t.Fatalf("the root after the todo = %+v, want status %q and generation %d kept, with todo observed at sequence 5",
+			kept, before.Status, before.Generation)
 	}
 }
 

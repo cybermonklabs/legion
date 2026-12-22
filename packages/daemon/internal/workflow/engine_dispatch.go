@@ -302,8 +302,25 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
-	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree) && record.HeldFor(*issue, record.HoldTaskStopped) && !issue.Readmittable() {
-		return intake.Result{}, e.releaseStoppedRoot(ctx, tx, *issue, fact)
+	if fact.Status == "todo" && claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.Readmittable() {
+		switch {
+		case record.HeldFor(*issue, record.HoldPlanSinks):
+			observed, err := e.observedIssue(ctx, tx, *issue, fact)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			// Keep the observation in the same write that preserves the hold.
+			reason, held, err := e.HoldForSinks(ctx, tx, observed)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			if held {
+				e.logOnCommit(ctx, planSinksTodoLine, "issue", issue.Key, "generation", issue.Generation)
+				return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(issue.Status, fact.Status, reason))
+			}
+		case record.HeldFor(*issue, record.HoldTaskStopped):
+			return intake.Result{}, e.releaseStoppedRoot(ctx, tx, *issue, fact)
+		}
 	}
 	if fact.Status == "todo" && !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		switch coreworkflow.ChildTodoOf(coreworkflow.Phase(issue.Phase), fact.ArchitectStatus(), record.InWorkflow(*issue)) {

@@ -11,6 +11,9 @@ body: |-
 
   When the last merge's base branch is gone, the first worker's task names the recorded default branch as its base.
 
+  An operator's retry saves its task on the current run. An automatic review resend can tell
+  the reviewer why another turn is needed without replacing the saved task or pull request.
+
   The daemon accepts but ignores `linger_hours`. `GET /legion/v1/state` no longer returns
   `lingerUntil` on issues, and the daemon no longer returns `TREE_LINGERING`.
 

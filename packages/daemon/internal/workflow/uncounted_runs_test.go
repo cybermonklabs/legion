@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -174,11 +175,12 @@ func TestAReopenedTreeKeepsItsActiveMembersRuns(t *testing.T) {
 			seedAt(t, pool, record.Issue{Key: root, Tree: root, Project: "LEGION", Repo: "sjawhar/legion",
 				DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Generation: 1, Status: "in_progress"}, phase.Done)
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				lifecycle, err := engine.store.OpenTreeLifecycle(t.Context(), tx, "legion", root, treelifecycle.AuthorityWorkflow)
+				ctx := testpg.Held(t, t.Context())
+				lifecycle, err := engine.store.OpenTreeLifecycle(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow)
 				if err != nil {
 					return err
 				}
-				return engine.store.MarkTreeReopened(t.Context(), tx, root, lifecycle.Epoch+tc.staleMark)
+				return engine.store.MarkTreeReopened(ctx, tx, root, lifecycle.Epoch+tc.staleMark)
 			})
 			child := stepChildRecord(member, phase.Testing, nil)
 			child.Status = tc.status
