@@ -61,24 +61,12 @@ func readSizeSchema(r *ownerStepsRig) sizeSchema {
 	return schema
 }
 
-// requireSizeSchema fails the test unless the running Dispatch serves block schema version
-// version: a candidate writer whose embedded manifest alone was raised serves the store's version,
-// since pmdoc.Install reads the store's schema.
+// requireSizeSchema checks the schema Dispatch actually serves from the migrated store,
+// which need not be the schema embedded in the executable.
 func requireSizeSchema(r *ownerStepsRig, version int) {
 	r.t.Helper()
 	if got := readSizeSchema(r).Version; got != version {
 		r.t.Fatalf("Dispatch %s serves block schema version %d, want %d", r.dispatch.binary, got, version)
-	}
-}
-
-// raiseSizeStore raises every block type of the disposable store to version, as the migration of
-// that version's release does, with the update of packages/envoy/cmd/dispatch/older_build_test.go.
-func raiseSizeStore(t *testing.T, conn *pgx.Conn, version int) {
-	t.Helper()
-	result, err := conn.Exec(t.Context(), `update graph_nodes set attributes = jsonb_set(attributes, '{version}', to_jsonb($1::int))
-		where kind = 'supertag' and coalesce((attributes->>'block_type')::boolean, false)`, version)
-	if err != nil || result.RowsAffected() == 0 {
-		t.Fatalf("raise the disposable store's block types to version %d: %v (%d rows)", version, err, result.RowsAffected())
 	}
 }
 

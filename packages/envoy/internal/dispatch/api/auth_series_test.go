@@ -280,10 +280,10 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 		registry := metrics.New()
 		database := storetest.Open(t)
 		sessions := peoplestore.NewPgSessionStore(database.Pool)
-		// The cookie identity, counting its lookups, so the issue create's row can show it
-		// resolved its caller more than once.
+		// The cookie identity, counting its lookups, so a row can show how many times its request
+		// resolved its caller.
 		logins := &countedLogins{Identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}}
-		handler, _, _ := newTestServer(t, testServerOptions{store: database, metrics: registry, identity: logins})
+		handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, metrics: registry, identity: logins})
 		const person = "alice@d.example"
 		seedPeople(t, database, person)
 		generation, err := sessions.EnsureSession(context.Background(), person)
@@ -294,12 +294,15 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse the session cookie: %v", err)
 		}
-		signedIn := func(method, target string, body any) *httptest.ResponseRecorder {
+		send := func(to http.Handler, method, target string, body any) *httptest.ResponseRecorder {
 			request := newDispatchRequest(t, method, target, body, "")
 			request.AddCookie(cookie)
 			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
+			to.ServeHTTP(response, request)
 			return response
+		}
+		signedIn := func(method, target string, body any) *httptest.ResponseRecorder {
+			return send(handler, method, target, body)
 		}
 
 		authRow{"a sign-in cookie", authCookie, http.StatusOK, func() *httptest.ResponseRecorder {
@@ -309,12 +312,32 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 		if created := signedIn(http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}); created.Code != http.StatusCreated {
 			t.Fatalf("create the project: status=%d body=%s", created.Code, created.Body.String())
 		}
+		// The sight gate decides the caller once for every layer behind it and the handler
+		// (resolvedCallerKey), so a route of the table resolves its caller once.
 		looked := logins.looked.Load()
 		authRow{"an issue create", authCookie, http.StatusCreated, func() *httptest.ResponseRecorder {
 			return signedIn(http.MethodPost, "/api/v1/issues", map[string]string{"project": "TEST", "title": "Timed once"})
 		}}.requireTimedOnce(t, registry)
-		if resolved := logins.looked.Load() - looked; resolved < 2 {
-			t.Errorf("the issue create resolved its caller %d times, want at least 2: the row shows one observation of several resolutions", resolved)
+		if resolved := logins.looked.Load() - looked; resolved != 1 {
+			t.Errorf("the issue create resolved its caller %d times, want once: the sight gate decides it for the request", resolved)
+		}
+		// A request that resolves its caller twice, through timeAuth as a row of the table mounts
+		// it, with nothing deciding the caller between the two: the row shows one observation of
+		// several resolutions.
+		twice := served.timeAuth(func(w http.ResponseWriter, r *http.Request) {
+			for range 2 {
+				if _, _, err := served.optionalActor(r); err != nil {
+					t.Errorf("resolve the signed-in caller: %v", err)
+				}
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
+		looked = logins.looked.Load()
+		authRow{"a request that resolves its caller twice", authCookie, http.StatusNoContent, func() *httptest.ResponseRecorder {
+			return send(twice, http.MethodGet, whoamiTarget, nil)
+		}}.requireTimedOnce(t, registry)
+		if resolved := logins.looked.Load() - looked; resolved != 2 {
+			t.Errorf("the request resolved its caller %d times, want 2: the row shows one observation of several resolutions", resolved)
 		}
 	})
 	t.Run("on a server whose agents present the broker's tokens", func(t *testing.T) {

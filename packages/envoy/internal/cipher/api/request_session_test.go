@@ -62,39 +62,52 @@ func twoSessionsOfOneSignIn(t *testing.T) (ts *testServer, a, b signInSession, r
 	return ts, a, b, created.RequestID
 }
 
-// The pending refusal names the requester and reason, and distinguishes known session ids.
-// When the caller id is unknown, it does not claim that the sessions match or differ.
+// Another session gets its own pending request. A different lifetime in the same session
+// receives the original request's diagnostic instead.
 func TestRequestPendingNamesWhoseRequestIsWaiting(t *testing.T) {
 	t.Parallel()
 	ts, a, b, requestID := twoSessionsOfOneSignIn(t)
 
 	status, body := ts.askFor(t, b, 900, "read the deel invoices", "DEEL_API_KEY")
-	refusal := decode[wireSessionRefusal](t, body)
-	if status != http.StatusConflict || refusal.Code != "REQUEST_PENDING" || refusal.RequestID != requestID ||
-		refusal.SessionID == nil || *refusal.SessionID != "session-a" ||
-		refusal.Reason != ownerProxyReason || refusal.ThisSession {
-		t.Fatalf("session B's request beside session A's = %d %s, want 409 REQUEST_PENDING naming %s of session-a and its reason, not this session's", status, body, requestID)
+	if status != http.StatusOK {
+		t.Fatalf("session B's request beside session A's = %d %s, want its own pending request", status, body)
 	}
-	for _, want := range []string{requestID, "session-a", ownerProxyReason, "not this session's"} {
-		if !strings.Contains(refusal.Error, want) {
-			t.Fatalf("session B's REQUEST_PENDING says %q, want it to say %q", refusal.Error, want)
-		}
+	created := decode[wireCreateRequestResponse](t, body)
+	if created.State != "pending" || created.RequestID == requestID || created.RecordID == nil {
+		t.Fatalf("session B's response = %+v, want its own pending request and approval card", created)
 	}
 
 	status, body = ts.askFor(t, a, 900, ownerProxyReason, "DEEL_API_KEY")
-	refusal = decode[wireSessionRefusal](t, body)
+	refusal := decode[wireSessionRefusal](t, body)
 	if status != http.StatusConflict || refusal.Code != "REQUEST_PENDING" || refusal.RequestID != requestID || !refusal.ThisSession ||
-		refusal.SessionID == nil || *refusal.SessionID != "session-a" || !strings.Contains(refusal.Error, "this session's request") {
+		refusal.SessionID == nil || *refusal.SessionID != "session-a" || refusal.Reason != ownerProxyReason ||
+		!strings.Contains(refusal.Error, "this session's request") || !strings.Contains(refusal.Error, ownerProxyReason) {
 		t.Fatalf("session A asking again for another lifetime = %d %s, want 409 REQUEST_PENDING calling %s this session's request", status, body, requestID)
 	}
 
 	a.session = ""
 	status, body = ts.askFor(t, a, 900, ownerProxyReason, "DEEL_API_KEY")
-	refusal = decode[wireSessionRefusal](t, body)
-	if status != http.StatusConflict || refusal.Code != "REQUEST_PENDING" || refusal.RequestID != requestID ||
-		refusal.SessionID == nil || *refusal.SessionID != "session-a" ||
-		refusal.Reason != ownerProxyReason || refusal.ThisSession || strings.Contains(refusal.Error, "this session's") {
-		t.Fatalf("ask with no caller session id = %d %s, want 409 REQUEST_PENDING naming session-a without claiming a match or mismatch", status, body)
+	unnamed := decode[wireCreateRequestResponse](t, body)
+	if status != http.StatusOK || unnamed.State != "pending" || unnamed.RequestID == requestID || unnamed.RequestID == created.RequestID || unnamed.RecordID == nil {
+		t.Fatalf("request with no caller session id beside named requests = %d %s, want its own pending request", status, body)
+	}
+}
+
+func TestPendingOverlapOfAnUnnamedSessionIsItsOwn(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t)
+	id, key := ts.newSessionEnrollment(t, t.Name(), testApprover)
+	caller := signInSession{enrolled: enrolled{id: id, key: key}}
+	status, body := ts.askFor(t, caller, 600, ownerProxyReason, "DEEL_API_KEY")
+	created := decode[wireCreateRequestResponse](t, body)
+	if status != http.StatusOK || created.State != "pending" || created.RecordID == nil {
+		t.Fatalf("first unnamed request = %d %s, want its own pending request", status, body)
+	}
+	status, body = ts.askFor(t, caller, 900, "read the invoices later", "DEEL_API_KEY")
+	refusal := decode[wireSessionRefusal](t, body)
+	if status != http.StatusConflict || refusal.Code != "REQUEST_PENDING" || refusal.RequestID != created.RequestID ||
+		!refusal.ThisSession || refusal.SessionID != nil || refusal.Reason != ownerProxyReason {
+		t.Fatalf("unnamed session's overlapping request = %d %s, want 409 naming its own unnamed request %s", status, body, created.RequestID)
 	}
 }
 
@@ -178,11 +191,11 @@ func TestRequestDiagnosticsDoNotDiscloseTitlesForClaimedSessionIDs(t *testing.T)
 			}
 		}
 	}
-	status, body = ts.askFor(t, signInSession{signIn, "asking-session"}, 900, "read the invoices", "DEEL_API_KEY")
+	status, body = ts.askFor(t, signInSession{signIn, foreignID}, 900, "read the invoices", "DEEL_API_KEY")
 	refusal := decode[wireSessionRefusal](t, body)
 	if status != http.StatusConflict || refusal.Code != "REQUEST_PENDING" || refusal.RequestID != created.RequestID ||
-		refusal.SessionID == nil || *refusal.SessionID != foreignID || refusal.Reason != ownerProxyReason || refusal.ThisSession {
-		t.Fatalf("pending refusal = %d %s, want 409 with the claimed id and reason, not the asking session", status, body)
+		refusal.SessionID == nil || *refusal.SessionID != foreignID || refusal.Reason != ownerProxyReason || !refusal.ThisSession {
+		t.Fatalf("pending refusal = %d %s, want 409 with the claimed session ID and reason but no title", status, body)
 	}
 	noTitle("REQUEST_PENDING", body)
 

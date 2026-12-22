@@ -228,6 +228,14 @@ const spec = [
   "- First item",
   "- Second item",
   "",
+  ":::plan_task{#reuse}",
+  "Track the existing work.",
+  ":::",
+  "",
+  ":::check{#k-1}",
+  "The page draws the asks.",
+  ":::",
+  "",
   "| # | Line | |",
   "| --- | --- | --- |",
   "| 1 | Backfill | extra |",
@@ -285,6 +293,36 @@ const specBlocks: ArtifactBlock[] = [
     ...byteRange("- Second item"),
     token: "sha256:i2",
     references: unanchored,
+  },
+  {
+    id: "reuse",
+    type: "plan_task",
+    ...byteRange(":::plan_task{#reuse}\nTrack the existing work.\n:::"),
+    token: "sha256:reuse",
+    references: unanchored,
+    attributes: [
+      { name: "attests", kind: "block[]", value: "dispatch://DSP-2/artifact/spec-md#b-build" },
+      { name: "owner", kind: "string", value: "alice" },
+      { name: "size", kind: "minutes", value: 45 },
+      // A list that does not read as JSON, which no Dispatch server sends.
+      { name: "skills", kind: "string[]", value: "[developing-ci]" },
+      { name: "docs", kind: "string[]", value: '["README.md",\n"docs/testing.md"]' },
+      { name: "issue", kind: "issue", value: "dispatch://DSP-3" },
+      { name: "pull_request", kind: "string", value: "acme/widgets#41\nowner: forged" },
+    ],
+  },
+  {
+    id: "k-1",
+    type: "check",
+    ...byteRange(":::check{#k-1}\nThe page draws the asks.\n:::"),
+    token: "sha256:k",
+    references: unanchored,
+    attributes: [
+      { name: "run", kind: "string", value: '"x"' },
+      { name: "negative_control", kind: "string", value: "Draw them\vunsorted." },
+      { name: "ci_check", kind: "string", value: "##[group]legion" },
+      { name: "program", kind: "string", value: "\u001b[2Jcleared" },
+    ],
   },
   {
     id: "t-1",
@@ -3509,7 +3547,7 @@ describe("the dispatch CLI", () => {
 
   describe("doc-read --blocks", () => {
     const listing = [
-      "Blocks of spec.md, in document order, each indented under the block holding it: id, type, (token; anchored comments and asks), opening words, then a typed block's serves and needs. A table lists its rows by the index delete_row takes and its cells by the row and the column delete_column takes.",
+      'Blocks of spec.md, in document order, each indented under the block holding it: id, type, (token; anchored comments and asks), opening words, then typed-block attributes, where each non-empty attribute prints on one line; a string list prints as one-line JSON, and any other string holding a quote, a backslash, "##[", or a control, format or line-separator character prints as one JSON string. A table lists its rows by the index delete_row takes and its cells by the row and the column delete_column takes.',
       "h-1 heading (sha256:h; 0 comments, 0 asks): # Café plan",
       // The 60th character is an emoji, two UTF-16 units: a cut by code unit would split it.
       `p-1 paragraph (sha256:p; 1 comment, 0 asks): ${"x".repeat(59)}😀…`,
@@ -3517,13 +3555,27 @@ describe("the dispatch CLI", () => {
       "  i-1 list_item (sha256:i1; 0 comments, 0 asks): - First item",
       "    ip-1 paragraph (sha256:ip1; 0 comments, 0 asks): First item",
       "  i-2 list_item (sha256:i2; 0 comments, 0 asks): - Second item",
+      "reuse plan_task (sha256:reuse; 0 comments, 0 asks): :::plan_task{#reuse} Track the existing work. :::",
+      "  attests: dispatch://DSP-2/artifact/spec-md#b-build",
+      "  owner: alice",
+      "  size: 45",
+      '  skills: "[developing-ci]"',
+      '  docs: ["README.md","docs/testing.md"]',
+      "  issue: dispatch://DSP-3",
+      '  pull_request: "acme/widgets#41\\nowner: forged"',
+      "k-1 check (sha256:k; 0 comments, 0 asks): :::check{#k-1} The page draws the asks. :::",
+      '  run: "\\"x\\""',
+      '  negative_control: "Draw them\\u000bunsorted."',
+      '  ci_check: "##\\u005bgroup]legion"',
+      '  program: "\\u001b[2Jcleared"',
       "t-1 table (sha256:t; 0 comments, 1 ask): | # | Line | | | --- | --- | --- | | 1 | Backfill | extra |",
     ];
-    // One read: the text route carries the blocks, so no write between two reads can split the
-    // listing. The recorder keeps each request's path without its query.
+
+    // One read: the text route carries the blocks, so no intervening write can split the listing.
+    // The recorder keeps each request's path without its query.
     const reads = ["/api/v1/issues/DSP-2", "/api/v1/artifacts/doc-2/text"];
 
-    test("lists every block's id, type, token, anchors and opening words, and each table's rows and cells", async () => {
+    test("lists block ids, tokens, anchors, opening words, one-line attributes and table entries", async () => {
       const { code, stdout } = await run(["doc-read", "--issue", "DSP-2", "--blocks"], omp);
       expect(code).toBe(0);
       expect(stdout).toBe(
