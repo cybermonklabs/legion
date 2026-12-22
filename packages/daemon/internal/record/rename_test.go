@@ -573,7 +573,8 @@ func TestRenameIssueRepositoryMergesOnlyTheCollidingPullRequestAndFollowsTheLink
 		must(t, records.PutPullRequest(ctx, tx, other))
 		must(t, records.ReplacePullRequestLinks(ctx, tx, "LEGION-1", []PullRequestLink{{Repo: from, Number: 9}, {Repo: "acme/gadgets", Number: 3}}))
 		for _, payload := range []OutboxPayload{MergeQueueRead{Repo: "Sjawhar/Legion", Number: 8, Head: "c0de"},
-			MergeQueueRead{Number: 8, Head: "c0de"}, MergeQueueRead{Repo: "acme/gadgets", Number: 3, Head: "c0de"}} {
+			MergeQueueRead{Number: 8, Head: "c0de"}, MergeQueueRead{Repo: "acme/gadgets", Number: 3, Head: "c0de"},
+			TaskPullRequestRead{Repo: "Sjawhar/Legion", Number: 9, Task: "dependency", Generation: 1, PlanVersion: 2}} {
 			row, err := NewOutboxRow("LEGION-1", payload, time.Now())
 			must(t, err)
 			must(t, records.Enqueue(ctx, tx, row))
@@ -588,8 +589,8 @@ func TestRenameIssueRepositoryMergesOnlyTheCollidingPullRequestAndFollowsTheLink
 	if len(written.Deleted) != 1 || written.Deleted[0].Number != 7 || written.Deleted[0].Holder != "LEGION-2" {
 		t.Fatalf("deleted = %+v, want LEGION-1's #7 alone, held by LEGION-2", written.Deleted)
 	}
-	if rows := written.Rows; rows[RenameTablePullRequests] != 1 || rows[RenameTablePullRequestLinks] != 1 || rows[RenameTableOutbox] != 1 {
-		t.Fatalf("rows written = %v, want #8, the link of the old name and the one outbox row that names it", rows)
+	if rows := written.Rows; rows[RenameTablePullRequests] != 1 || rows[RenameTablePullRequestLinks] != 1 || rows[RenameTableOutbox] != 2 {
+		t.Errorf("rows written = %v, want #8, the link and both outbox reads of the old name", rows)
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		got, err := records.PullRequestByNumber(ctx, tx, to, 8)
@@ -612,8 +613,8 @@ func TestRenameIssueRepositoryMergesOnlyTheCollidingPullRequestAndFollowsTheLink
 		must(t, err)
 		repos, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		must(t, err)
-		if !reflect.DeepEqual(repos, []string{to, "", "acme/gadgets"}) {
-			t.Fatalf("the repo of each outbox row after the rename = %q, want the old name written over, the row with none left and the other repository's kept", repos)
+		if !reflect.DeepEqual(repos, []string{to, "", "acme/gadgets", to}) {
+			t.Fatalf("the repo of each outbox row after the rename = %q, want both reads of the old name updated", repos)
 		}
 	})
 }
