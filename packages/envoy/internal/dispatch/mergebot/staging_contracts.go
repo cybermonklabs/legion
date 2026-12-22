@@ -28,7 +28,9 @@ type StagingStore interface {
 	// StagingWindowInput is the latest recorded window input, pending first.
 	StagingWindowInput(ctx context.Context, repo string) (string, error)
 	DesignGate(ctx context.Context, issue string) (open *bool, published, openPresent bool, err error)
-	StartStaging(ctx context.Context, s Staging) (bool, error)
+	// StartStaging starts s; a half's start (s.HalfOf) consumes the half and records drops as
+	// departures of its split in the same transaction (StagingDrop). A start of no half takes none.
+	StartStaging(ctx context.Context, s Staging, drops []StagingDrop) (bool, error)
 	InFlightStaging(ctx context.Context, repo string) (s Staging, dbNow time.Time, ok bool, err error)
 	RecordStagingBuild(ctx context.Context, repo string, id uuid.UUID, sha, tree string, commits []string) (bool, error)
 	IntendPush(ctx context.Context, repo string, id uuid.UUID, after int, expectRun int64, push StagingPush) (bool, error)
@@ -41,8 +43,12 @@ type StagingStore interface {
 	EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, expected StagingProgress, reason, mode string) (bool, error)
 	NextHalf(ctx context.Context, repo string, inspect StagingPullReader) (split Staging, members []int, ok bool, err error)
 	RecordedStagingPull(ctx context.Context, repo string, number int) (StagingPullFact, error)
+	// RetireStagingHalf retires an obsolete half and records, in the same transaction, the drop of
+	// each member whose fact shows a new head (RetiredStagingHalfDrops).
 	RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int, facts []StagingPullFact) (bool, error)
-	ConsumeStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int) (bool, error)
+	// ConsumeStagingHalf retires a half no staging can start from and records drops as departures
+	// of the split in the same transaction.
+	ConsumeStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int, drops []StagingDrop) (bool, error)
 	SettleStageEraHalves(ctx context.Context, repo string) error
 	Staging(ctx context.Context, repo string, id uuid.UUID) (Staging, bool, error)
 	LastAuthoritativeStaging(ctx context.Context, repo string) (Staging, bool, error)

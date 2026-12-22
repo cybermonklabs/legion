@@ -54,7 +54,9 @@ const (
 // LeftOut are the pull requests of the window's admission list
 // the group does not hold, each with why. Mode is the bot's mode when it recorded the group
 // (ModePrint). Waits is why the group, once its staging passes, would not land yet, empty where
-// nothing holds it back.
+// nothing holds it back. Verdicts is the window's evidence for the pull requests it held or could
+// not judge at that pass (WindowVerdict), so a member of a split's half that the group omits can
+// be told why (StagingDrop).
 type Group struct {
 	Repo      string
 	ID        uuid.UUID
@@ -66,6 +68,17 @@ type Group struct {
 	LeftOut   []LeftOut
 	Mode      string
 	Waits     LandingWait
+	Verdicts  []WindowVerdict
+}
+
+// WindowVerdict is the merge window's rendered verdict (mergewindow.PullRequestVerdict.Line) of
+// one pull request at the head it judged, at a pass where the window held it or could not judge
+// it (Held, NotJudged or GivesWay), queued or not. The line is the one the window's check run at
+// that head shows.
+type WindowVerdict struct {
+	Number int
+	Head   string
+	Line   string
 }
 
 // LandingWait is why a land-mode group does not land once its staging passes, a code and never
@@ -282,7 +295,8 @@ const (
 	LeftStalled         = "stalled"
 	LeftStaleStack      = "stale_stack"
 	// LeftNotReady is a member that was not ready when the bot read it again: at its staging's
-	// end, when the window held it or its tree made it a draft again, or before its queue entry.
+	// end, when the window held it or its tree made it a draft again, before its queue entry, or
+	// when a half of its split was consumed without it (StagingDrop, a departure of the split).
 	// The departure's Test names the fact that held it. It holds no head out of a later group.
 	LeftNotReady = "not_ready"
 	// LeftFailedAlone is a member of a group of one member, or a layer of a group of one stack's

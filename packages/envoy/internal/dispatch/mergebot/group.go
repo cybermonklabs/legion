@@ -1,7 +1,9 @@
 package mergebot
 
 import (
+	"cmp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -49,7 +51,8 @@ type Input struct {
 // has one row in LeftOut, in judgement order, with its rank and the code of the one fact that
 // keeps it out: Ready's code, LeftOutLeftStaging for an excluded head, LeftOutBeyondSize for a
 // ready one whose unit does not go in, and LeftOutWaitsForLayer for a layer whose lower layer the
-// group does not hold.
+// group does not hold. Each pull request the window judged that has no row has its window verdict
+// in Verdicts (omittedVerdicts).
 //
 // The bot takes a pull request whose trunk is the default branch, read as the window reads a stack
 // (mergewindow.Trunks): one based on it, or a layer of a GitHub stack whose trunk it is, on the run
@@ -192,7 +195,30 @@ func Build(in Input) Group {
 		}
 		place(unit)
 	}
+	group.Verdicts = omittedVerdicts(in.Evaluation, group)
 	return group
+}
+
+// omittedVerdicts is the window's rendered verdict, at the head it judged, of each pull request of
+// e that g holds no row for, whatever the verdict, queued or not, in number then head order
+// (Group.Verdicts). A verdict with no line is no evidence, and a merge group's head is no pull
+// request's.
+func omittedVerdicts(e mergewindow.Evaluation, g Group) []WindowVerdict {
+	var out []WindowVerdict
+	for _, h := range e.Heads {
+		for _, v := range h.PullRequests {
+			if v.Kind == mergewindow.MergeGroup || v.Line == "" ||
+				slices.ContainsFunc(g.Members, func(m Member) bool { return m.Number == v.Number }) ||
+				slices.ContainsFunc(g.LeftOut, func(l LeftOut) bool { return l.Number == v.Number }) {
+				continue
+			}
+			out = append(out, WindowVerdict{Number: v.Number, Head: h.Head, Line: v.Line})
+		}
+	}
+	slices.SortFunc(out, func(a, b WindowVerdict) int {
+		return cmp.Or(cmp.Compare(a.Number, b.Number), strings.Compare(a.Head, b.Head))
+	})
+	return out
 }
 
 func memberOf(pr mergewindow.PullRequest, run []int) Member {

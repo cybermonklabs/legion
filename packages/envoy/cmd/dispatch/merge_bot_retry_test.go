@@ -190,7 +190,7 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 		if ok, err := stagings.StartStaging(t.Context(), mergebot.Staging{
 			Repo: repo, ID: id, Group: id, BaseSHA: strings.Repeat("c", 40),
 			Members: []mergebot.Member{{Number: 1, Head: strings.Repeat("2", 40)}},
-		}); err != nil || !ok {
+		}, nil); err != nil || !ok {
 			t.Fatalf("seed retry staging: %t, %v", ok, err)
 		}
 		if ok, err := stagings.RecordStagingBuild(t.Context(), repo, id, strings.Repeat("a", 40), strings.Repeat("b", 40), []string{strings.Repeat("a", 40)}); err != nil || !ok {

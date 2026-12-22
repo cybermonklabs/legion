@@ -327,6 +327,20 @@ failures also leave the half pending while the latest group's ready members can 
 A half whose heads are proven changed or closed is retired under version-fenced publication
 locks.
 
+A member of a half that the half's selection or a fresh read of its head leaves out leaves the
+split with a `not_ready` departure, told on its issue; it is no exclusion. The departure is
+written in the transaction that consumes the half: the start of the half's staging, the consume
+of a half emptied by eligibility, or the retirement of an obsolete half. A half that stays
+pending, as when unreadable heads send the bot to the latest group's members, records none, and
+its members are judged again when it is consumed. The departure's test names the cause: the
+group's left-out reason and fact at that head; the window's rendered verdict at that head, which
+the group keeps for each pull request it judged and holds no row for (`verdicts`); a new head,
+with the old and new heads; a unit hold or cooldown; the failed fresh read; the layer below that
+left; an excluded head (`left_staging`); or that the window's read behind the group did not
+include the pull request. A member that closed or merged is not told. The group's verdicts and
+each left-out row's head are part of the group, so a pass that changes either records a new
+group.
+
 See [splitStaging and startStaging](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging.go),
 [ReadStagingSelection and SelectStagingCandidates](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_selection.go),
 [NextHalf and ConsumeStagingHalf](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/staging_halves.go),
