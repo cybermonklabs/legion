@@ -19,7 +19,8 @@ import (
 // whether the mark of a comment's anchor was gone (CommentFields), the block id of an anchor that
 // the backfill of anchor blocks wrote with no event (CommentFields, AskFields), the wording of an
 // ask that a restore changed with no event, in each answer that gives it (an ask's,
-// AskWordingFields; the question of the ask of an agent's answer; the snippet of an ask hit,
+// AskWordingFields; the question of the ask of an agent's answer, and its tree in an answer with
+// display trees; the snippet of an ask hit,
 // SearchFields), the route's status reason of an ask's reach (RouteReachFields), each reply of an
 // ask's thread (CommentFields), the documents of an approval request in the inbox (AskFields), the
 // content hash of a document's latest review and its source where the fill at boot pinned the

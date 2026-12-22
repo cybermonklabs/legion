@@ -293,6 +293,35 @@ var _ = AddDueDateChecks([]dueDateCheck{
 	},
 })
 
+var _ = AddStoredTextReads(map[string]storedTextRead{
+	// A listing of one priority's issues, advances=<id> with no other filter, is answered by a
+	// statement and a read of its own (readPriorityPage) once priority_members is filled, which
+	// newStoredTextWorld's fills are, and the drive reads the listing of a project. The v1 target
+	// names the priority alone: read as it asks, it is the listing of that priority's issues, and
+	// its limit variant (shapeVariants) is the page. GET /api/v2/issues answers a page whatever its
+	// query, so its one target is that priority's page of 50.
+	"GET /api/v2/issues": {also: []string{"/api/v2/issues?advances=$priority&limit=50"},
+		why: "the drive reads the listing of a project, and a page of one priority's issues is answered by a read of its own"},
+})
+
+var _ = AddNoTextAtPath(map[string]map[string]string{
+	"GET /api/v2/issues/{key}": {
+		"open_asks.[].answer.selected":                                 noAnswerOnAnOpenAsk,
+		"open_asks.[].answer.text":                                     noAnswerOnAnOpenAsk,
+		"open_asks.[].resolution.reason":                               noAnswerOnAnOpenAsk,
+		"open_asks.[].thread.answers.[].selected":                      noThreadOnTheseAsks,
+		"open_asks.[].thread.answers.[].text":                          noThreadOnTheseAsks,
+		"open_asks.[].thread.edits.[].previous.options.[].description": noThreadOnTheseAsks,
+		"open_asks.[].thread.edits.[].previous.options.[].label":       noThreadOnTheseAsks,
+		"open_asks.[].thread.edits.[].previous.question":               noThreadOnTheseAsks,
+		"open_asks.[].thread.replies.[].body":                          noThreadOnTheseAsks,
+		"open_asks.[].thread.replies.[].reply_block.text":              noThreadOnTheseAsks,
+		"artifacts.[].markdown":                                        noTextOnTheIssuesDocuments,
+		"artifacts.[].asks.[].answer":                                  noTextOnTheIssuesDocuments,
+		"artifacts.[].asks.[].selected":                                noTextOnTheIssuesDocuments,
+	},
+})
+
 var _ = AddTourSteps("design-gate-changes", designGateChangesTourSteps)
 
 // designGateChangesTourSteps reads the design-gate changes of a day holding one change of the

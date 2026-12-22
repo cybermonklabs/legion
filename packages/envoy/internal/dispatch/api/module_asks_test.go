@@ -183,6 +183,21 @@ var _ = AddTourRefusals(map[string][]tourRefusal{
 	},
 })
 
+var _ = AddStoredTextReads(map[string]storedTextRead{
+	// An ask is answered or resolved and never both, so the read of one ask reads each.
+	"GET /api/v2/asks/{id}": {also: []string{"/api/v2/asks/$resolvedAsk?include=thread"}, why: "the drive names an answered ask, which carries no resolution"},
+})
+
+var _ = AddNoTextAtPath(map[string]map[string]string{
+	"GET /api/v2/asks": {
+		"items.[].answer.selected":            noAnswerOnAnOpenAsk,
+		"items.[].answer.text":                noAnswerOnAnOpenAsk,
+		"items.[].resolution.reason":          noAnswerOnAnOpenAsk,
+		"items.[].thread.answers.[].selected": noAnswerOnAnOpenAsk,
+		"items.[].thread.answers.[].text":     noAnswerOnAnOpenAsk,
+	},
+})
+
 var _ = AddTourSteps("asks", asksTourSteps)
 
 func asksTourSteps() []tourStep {
