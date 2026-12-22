@@ -240,6 +240,8 @@ var versionTextRoutes = []versionTextRoute{
 	// Calls documentOwnerFromRequest -> loadArtifact (discards artifact.Versions).
 	{route: "GET /api/v2/artifacts/{id}/asks", class: versionMetadata, handler: "(*server).listArtifactAsksV2"},
 	{route: "GET /api/v2/artifacts/{id}/blocks/{block_id}", class: noVersion, handler: "(*server).getArtifactBlockPathV2"},
+	// loadLiveArtifactRowByID reads the artifacts row alone, and Docs.BlockReadiness takes the block from the live tree (readDocumentMode), as getArtifactBlockPathV2 does.
+	{route: "GET /api/v2/artifacts/{id}/blocks/{block_id}/readiness", class: noVersion, handler: "(*server).getArtifactBlockReadinessV2"},
 	{route: "GET /api/v2/artifacts/{id}/changes", class: returnsVersionText | parsesStoredVersion, handler: "(*server).getArtifactChangesV2"},
 	// Calls documentOwnerFromRequest -> loadArtifact (discards artifact.Versions).
 	{route: "GET /api/v2/artifacts/{id}/comments", class: versionMetadata, handler: "(*server).listArtifactCommentsV2"},
