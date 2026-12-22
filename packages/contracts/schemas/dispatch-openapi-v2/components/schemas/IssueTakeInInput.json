@@ -9,6 +9,12 @@
     "block_id": {
       "type": "string"
     },
+    "children": {
+      "items": {
+        "$ref": "#/components/schemas/SubWorkflowTakeInChild"
+      },
+      "type": "array"
+    },
     "expected_parent": {
       "anyOf": [
         {
@@ -24,6 +30,11 @@
       "minimum": 0,
       "type": "integer"
     },
+    "generation": {
+      "format": "int64",
+      "minimum": 1,
+      "type": "integer"
+    },
     "include_children": {
       "type": "boolean"
     },
@@ -31,7 +42,8 @@
       "default": "take_in",
       "enum": [
         "take_in",
-        "takeover"
+        "takeover",
+        "sub_workflow"
       ],
       "type": "string"
     },
@@ -58,7 +70,6 @@
     }
   },
   "required": [
-    "expected_parent",
     "tree",
     "session",
     "operation"

@@ -687,6 +687,9 @@ func (s *server) createIssueWithBinding(w http.ResponseWriter, r *http.Request, 
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The binding is written later in this transaction; the creation event must
+	// already tell the daemon that this issue does not represent new work.
+	issue.SubWorkflowView = inlineView
 	issue.LastSeq++
 	// A new issue's blocked_by edges move each blocker's count, beside what its spec cites.
 	blockerChanges, err := issueEdgeChanges(r.Context(), tx, unsetIssue, issue, false)

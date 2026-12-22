@@ -16,16 +16,18 @@ import (
 )
 
 type issueTakeInInput struct {
-	Parent           json.RawMessage `json:"parent"`
-	ExpectedParent   json.RawMessage `json:"expected_parent" required:"true"`
-	Tree             string          `json:"tree" required:"true"`
-	Session          string          `json:"session" required:"true"`
-	Operation        string          `json:"operation" required:"true" format:"uuid"`
-	BlockID          string          `json:"block_id"`
-	IncludeChildren  bool            `json:"include_children"`
-	Kind             string          `json:"kind,omitempty" enum:"take_in,takeover" default:"take_in"`
-	ExpectedRevision *int64          `json:"expected_revision,omitempty" minimum:"0"`
-	Acknowledged     []string        `json:"acknowledged,omitempty"`
+	Parent           json.RawMessage          `json:"parent"`
+	ExpectedParent   json.RawMessage          `json:"expected_parent"`
+	Tree             string                   `json:"tree" required:"true"`
+	Session          string                   `json:"session" required:"true"`
+	Operation        string                   `json:"operation" required:"true" format:"uuid"`
+	BlockID          string                   `json:"block_id"`
+	IncludeChildren  bool                     `json:"include_children"`
+	Kind             string                   `json:"kind,omitempty" enum:"take_in,takeover,sub_workflow" default:"take_in"`
+	ExpectedRevision *int64                   `json:"expected_revision,omitempty" minimum:"0"`
+	Acknowledged     []string                 `json:"acknowledged,omitempty"`
+	Generation       int64                    `json:"generation,omitempty" minimum:"1"`
+	Children         []subWorkflowTakeInChild `json:"children,omitempty"`
 }
 
 type issueTakeInWrite struct {
@@ -83,6 +85,14 @@ func (s *server) takeInIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body := v2Body[issueTakeInInput](r)
+	if body.Kind == model.TakeInKindSubWorkflow {
+		s.takeInSubWorkflow(w, r, writer, body)
+		return
+	}
+	if body.Generation != 0 || body.Children != nil {
+		writeError(w, r, apicode.InvalidIssue, "generation and children are for kind sub_workflow")
+		return
+	}
 	tree := strings.TrimSpace(body.Tree)
 	if tree == "" {
 		s.writeHandlerError(w, r, errorf(apicode.InvalidIssue, "tree is required: name the Legion root reserved by the daemon"))
@@ -93,7 +103,7 @@ func (s *server) takeInIssue(w http.ResponseWriter, r *http.Request) {
 		kind = model.TakeInKindTakeIn
 	}
 	if kind != model.TakeInKindTakeIn && kind != model.TakeInKindTakeover {
-		s.writeHandlerError(w, r, errorf(apicode.InvalidIssue, "kind must be take_in or takeover"))
+		s.writeHandlerError(w, r, errorf(apicode.InvalidIssue, "kind must be take_in, takeover or sub_workflow"))
 		return
 	}
 	parent := body.Parent

@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "block_id": {
+      "type": "string"
+    },
+    "child": {
+      "type": "string"
+    },
+    "manager_role": {
+      "type": "string"
+    },
+    "task": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "child",
+    "task",
+    "block_id",
+    "manager_role"
+  ],
+  "type": "object"
+}

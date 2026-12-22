@@ -504,9 +504,11 @@ var (
 	TreeMoveForbidden          = Condition{"Legion tree move exceeds the writer's authority"}
 	TakeInForbidden            = Condition{"take-in lacks the issue project's daemon or the receiving tree's current architect"}
 	TakeInParentMoved          = Condition{"the issue parent or management revision changed since the take-in read"}
-	TakeInHasHolder            = Condition{"a claim, a take-in role holder, or an unacknowledged takeover architect holds the issue, its old authority chain or an open descendant"}
+	TakeInHasHolder            = Condition{"a claim, role holder, unacknowledged takeover architect, or live sub-workflow operation holds the issue"}
 	TakeInHasChildren          = Condition{"take-in omitted include_children for open descendants"}
 	LegionStatusForbidden      = Condition{"Legion status move exceeds the writer's authority"}
+
+	TakeInOtherOperationTerms = Condition{"the sub-workflow operation UUID already names different terms"}
 
 	SubWorkflowInputInvalid     = Condition{"sub-workflow binding input invalid"}
 	SubWorkflowBindingForbidden = Condition{"sub-workflow binding lacks the parent's proven project daemon"}
