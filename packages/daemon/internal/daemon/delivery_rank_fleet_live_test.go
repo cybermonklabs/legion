@@ -231,7 +231,7 @@ func (p *deliveryRankProof) earlierHeld() string {
 		rankPatch(t, filepath.Join(tree, "packages/envoy/internal/dispatch/mergewindow/evaluator.go"), "", rankWindowHoldFunc,
 			"import (\n", "import (\n\t\"os\"\n\t\"path/filepath\"\n", rankWindowHoldAnchor, rankWindowHoldCall)
 		b.held = filepath.Join(b.work, "dispatch-earlier-held", "envoy-dispatch")
-		rankRun(t, filepath.Join(tree, "packages/envoy"), "go", "build", "-ldflags", "-X main.buildCommit="+commit, "-o", b.held, "./cmd/dispatch")
+		rankRun(t, filepath.Join(tree, "packages/envoy"), "go", "build", "-tags", "testhooks", "-ldflags", "-X main.buildCommit="+commit, "-o", b.held, "./cmd/dispatch")
 		p.note("built %s with the proof's window hold in its evaluator in %s", commit, time.Since(started).Round(time.Millisecond))
 	}
 	return b.held
@@ -284,7 +284,7 @@ func (p *deliveryRankProof) branchStamped() string {
 	if b.branch == "" {
 		started := time.Now()
 		b.branch = filepath.Join(b.work, "dispatch-branch")
-		rankRun(t, filepath.Join(b.root, "packages/envoy"), "go", "build", "-ldflags", "-X main.buildCommit="+p.branchStamp(), "-o", b.branch, "./cmd/dispatch")
+		rankRun(t, filepath.Join(b.root, "packages/envoy"), "go", "build", "-tags", "testhooks", "-ldflags", "-X main.buildCommit="+p.branchStamp(), "-o", b.branch, "./cmd/dispatch")
 		p.note("built the branch's Dispatch stamped %s in %s", b.stamp, time.Since(started).Round(time.Millisecond))
 	}
 	return b.branch
@@ -335,7 +335,7 @@ func (p *deliveryRankProof) branchHooked() string {
 		}
 		path := rankWriteFile(t, "overlay.json", string(overlay))
 		b.hooked = filepath.Join(b.work, "dispatch-branch-hooked")
-		rankRun(t, filepath.Join(b.root, "packages/envoy"), "go", "build", "-overlay", path, "-ldflags", "-X main.buildCommit="+p.branchStamp(), "-o", b.hooked, "./cmd/dispatch")
+		rankRun(t, filepath.Join(b.root, "packages/envoy"), "go", "build", "-tags", "testhooks", "-overlay", path, "-ldflags", "-X main.buildCommit="+p.branchStamp(), "-o", b.hooked, "./cmd/dispatch")
 		p.note("built the branch's Dispatch stamped %s with the proof's cutover hold in %s", b.stamp, time.Since(started).Round(time.Millisecond))
 	}
 	return b.hooked
