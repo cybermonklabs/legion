@@ -45,6 +45,7 @@ import {
   installInboxApiMocks,
   issueAsk,
   mockAskReads,
+  mockCommentThreadReads,
   secretRequest,
   selectWords,
 } from "./inbox-fixture";
@@ -62,6 +63,7 @@ import {
   shortRow,
   soon,
 } from "./inbox-page-fixture";
+import * as controlNames from "./useControlName";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -70,6 +72,86 @@ beforeAll(async () => {
 });
 
 const mocks = installInboxApiMocks();
+
+test.each(["page", "drawer"])(
+  "the Inbox %s only renders the ask a refetch changes and reorders",
+  async (layout) => {
+    const [first, second, moved] = [
+      inboxIssue("first", "CORE-1", "First question", { created_at: soon(-1) }),
+      inboxIssue("second", "CORE-2", "Second question", { created_at: soon(-2) }),
+      inboxIssue("moved", "CORE-3", "Original question", { created_at: soon(-3) }),
+    ] as const;
+    const initial = [first, second, moved];
+    const changed = { ...moved, question: "Updated question", created_at: soon(-0.5) };
+    const getInbox = spyOn(api, "getInbox")
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValue(structuredClone([changed, first, second]));
+    const getAsk = mockAskReads(initial);
+    const getIssue = mockIssueReads();
+    // Both actual row components call this hook while rendering their control names. The fixture
+    // leaves the reading pane closed, so there is no second control on the same ask to count.
+    const presentation = spyOn(controlNames, "useControlName");
+    const { queryClient, unmount } = renderInbox("/?group=none", { pane: layout === "page" });
+    try {
+      await waitFor(() => expect(rowIds()).toEqual(["first", "second", "moved"]));
+      await afterFrameAndTasks();
+      expect(new Set(presentation.mock.calls.map(([ask]) => ask.id))).toEqual(
+        new Set(["first", "second", "moved"])
+      );
+      presentation.mockClear();
+      await act(async () =>
+        queryClient.refetchQueries({ exact: true, queryKey: inboxQuery().queryKey })
+      );
+      await waitFor(() => expect(rowIds()).toEqual(["moved", "first", "second"]));
+      await afterFrameAndTasks();
+      expect(shortRow("moved")).toHaveTextContent("Updated question");
+      expect(new Set(presentation.mock.calls.map(([ask]) => ask.id))).toEqual(new Set(["moved"]));
+    } finally {
+      unmount();
+      presentation.mockRestore();
+      getInbox.mockRestore();
+      getAsk.mockRestore();
+      getIssue.mockRestore();
+    }
+  }
+);
+
+test("a drawer card held through a newer Inbox read seeds its thread at the older snapshot time", async () => {
+  const old = inboxIssue("held", "CORE-1", "Older question");
+  const getInbox = spyOn(api, "getInbox")
+    .mockResolvedValueOnce([old])
+    .mockResolvedValue([{ ...old, question: "Newer question" }]);
+  const getAsk = mockAskReads([old]);
+  const getIssue = mockIssueReads();
+  const { queryClient, unmount } = renderInbox("/", { pane: false });
+  const thread = ["ask-thread", old.id];
+  try {
+    await waitFor(() => expect(rowIds()).toEqual([old.id]));
+    const inbox = inboxQuery().queryKey;
+    const oldTime = queryClient.getQueryState(thread)?.dataUpdatedAt;
+    expect(oldTime).toBeGreaterThan(0);
+    await afterFrameAndTasks();
+    // The list catches pointer movement and keeps the previous answer while the pointer travels.
+    fireEvent.pointerMove(shortRow(old.id), { pointerType: "mouse" });
+    await act(async () => {
+      await queryClient.refetchQueries({ exact: true, queryKey: inbox });
+    });
+    expect(queryClient.getQueryState(inbox)?.dataUpdatedAt).toBeGreaterThan(oldTime ?? 0);
+    expect(queryClient.getQueryData<InboxRow[]>(inbox)?.[0]?.question).toBe("Newer question");
+    expect(shortRow(old.id)).toHaveTextContent("Older question");
+
+    // A card using the held snapshot must not make that older thread look newly fetched.
+    act(() => queryClient.removeQueries({ exact: true, queryKey: thread }));
+    fireEvent.click(within(shortRow(old.id)).getByRole("checkbox"));
+    await waitFor(() => expect(queryClient.getQueryState(thread)?.data).toBeDefined());
+    expect(queryClient.getQueryState(thread)?.dataUpdatedAt).toBe(oldTime);
+  } finally {
+    unmount();
+    getInbox.mockRestore();
+    getAsk.mockRestore();
+    getIssue.mockRestore();
+  }
+});
 
 /** An unassigned ask row on an unassigned issue. */
 function orphanAsk(id: string, key: string, question: string): InboxRow {
@@ -545,9 +627,8 @@ function rootComment(id: string, issueKey: string): Comment {
 
 /** Serves three threads, the ones the bar's Dismiss cases list, with every Dismiss write held
  *  until `restore`, so no read the landed press asks for draws the dismissed thread again. Where
- *  `roots` says so, the issue's comments hold each thread's root, so an opened thread draws its
- *  reply box in the view's scroller, the next stop after the scroller itself; else they hold none,
- *  and the view draws no control after its scroller. */
+ *  `roots` says so, each thread's root exists, so an opened thread draws its reply box in the
+ *  view's scroller, the next stop after the scroller itself. Otherwise its root is missing. */
 function serveThreads(roots = false): { restore: () => Promise<void> } {
   const threads = ["c1", "c2", "c3"].map((id) => replyRow(id));
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
@@ -559,8 +640,10 @@ function serveThreads(roots = false): { restore: () => Promise<void> } {
     total: threads.length,
   });
   const getIssue = mockIssueReads();
-  const listComments = spyOn(api, "listComments").mockImplementation(async (issueKey) =>
-    roots ? threads.map((thread) => rootComment(thread.thread_id, issueKey)) : []
+  const getComment = mockCommentThreadReads(
+    roots
+      ? threads.map((thread) => ({ comment: rootComment(thread.thread_id, "CORE-1"), replies: [] }))
+      : []
   );
   const settle = Promise.withResolvers<{ dismissed: number }>();
   answerInboxDismisses().mockReturnValue(settle.promise);
@@ -569,7 +652,7 @@ function serveThreads(roots = false): { restore: () => Promise<void> } {
       await act(async () => {
         settle.resolve({ dismissed: 1 });
       });
-      listComments.mockRestore();
+      getComment.mockRestore();
       getIssue.mockRestore();
       listMyReplies.mockRestore();
       getInbox.mockRestore();
@@ -952,7 +1035,7 @@ function serveHeldDismiss() {
     read(page.state === "inbox" ? inbox : [])
   );
   const getIssue = mockIssueReads();
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockCommentThreadReads([]);
   const answer = Promise.withResolvers<{ dismissed: number }>();
   answerInboxDismisses().mockImplementation(async (body) => {
     const taken = await answer.promise;
@@ -972,7 +1055,7 @@ function serveHeldDismiss() {
         await answer.promise.catch(() => undefined);
       }),
     restore: () => {
-      listComments.mockRestore();
+      getComment.mockRestore();
       getIssue.mockRestore();
       listMyReplies.mockRestore();
       getInbox.mockRestore();
@@ -2476,7 +2559,7 @@ test("below 1280 px a reload onto a thread row whose read lands after the asks' 
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
-  const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  const getComment = mockCommentThreadReads([]);
   const threads = holdThreadsRead();
   // The history a reload keeps: the entry the open pushed over the list's own names the thread.
   const { unmount } = renderInbox([
@@ -2504,7 +2587,7 @@ test("below 1280 px a reload onto a thread row whose read lands after the asks' 
   } finally {
     unmount();
     threads.restore();
-    listComments.mockRestore();
+    getComment.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
@@ -3295,7 +3378,7 @@ function serveOpenedRows(): () => void {
       rows: [replyRow("c1"), plannerAgentRow()],
       total: 2,
     }),
-    spyOn(api, "listComments").mockResolvedValue([]),
+    mockCommentThreadReads([]),
     // An Agent row's pane reads its session's messages and the live sessions.
     spyOn(api, "listAgentMessages").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([]),

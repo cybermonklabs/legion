@@ -4,6 +4,8 @@
 # by a sign-in across two processes. The sign-in run names its one spec: the same OIDC
 # profile also selects the specs that //packages/dispatch:e2e_verified_github runs with
 # the webhook listener and signed-IAP server they need.
+# Keep the caller's PostgreSQL provider. If the caller names neither an image nor
+# a bin directory, the target supplies PostgreSQL via PGBIN.
 #
 #   e2e/multiprocess-run.sh
 #
@@ -18,6 +20,20 @@
 # Run from packages/dispatch, as the target runs it (bazel/sh/checkout.sh --in packages/dispatch).
 # DISPATCH_E2E_WEB_DIST names the dashboard, or a local run uses web/dist.
 set -euo pipefail
+
+if [[ -z "${DISPATCH_E2E_PG_IMAGE:-}" && -z "${DISPATCH_E2E_PG_BIN:-}" ]]; then
+  if [[ -z "${PGBIN:-}" ]]; then
+    echo "e2e/multiprocess-run.sh: set DISPATCH_E2E_PG_IMAGE or DISPATCH_E2E_PG_BIN, or run with the Bazel tool (PGBIN)" >&2
+    exit 2
+  fi
+  for program in initdb pg_ctl psql pg_dump pg_restore; do
+    if [[ ! -f "$PGBIN/$program" || ! -x "$PGBIN/$program" ]]; then
+      echo "e2e/multiprocess-run.sh: declared PostgreSQL executable is missing or not executable: $PGBIN/$program" >&2
+      exit 2
+    fi
+  done
+  export DISPATCH_E2E_PG_BIN=$PGBIN
+fi
 
 output=e2e/test-results/e2e_multiprocess
 if [[ -z "${RUNNER_TEMP:-}" ]]; then

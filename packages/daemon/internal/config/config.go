@@ -93,6 +93,12 @@ const (
 	ControllerLaunchDaemon ControllerLaunch = "daemon"
 )
 
+// The two values of `fact_scope` (Config.FactScope).
+const (
+	FactScopeTree   = "tree"
+	FactScopeSerial = "serial"
+)
+
 // Config is the daemon's settled configuration: the file, the environment, and the defaults
 // resolved into the values the daemon runs on.
 type Config struct {
@@ -128,6 +134,10 @@ type Config struct {
 	// bound the daemon boots with; the controller or the operator sets another while the daemon
 	// runs, which stands until it is cleared (store.EffectiveP0Bound).
 	AdmissionP0Bound *int
+	// FactScope is `fact_scope`: `tree`, the default, under which a write the daemon scopes to its
+	// issue trees takes the project barrier shared and its trees' keys, or `serial`, under which every
+	// write takes the project barrier exclusive (treelock.UseSerial).
+	FactScope string
 
 	// DaemonURL is the API address every pane is told (`LEGION_DAEMON_URL`), with no trailing
 	// slash; the loopback address on Port unless the file names another.
@@ -316,9 +326,8 @@ type Config struct {
 	WorkerSilence time.Duration
 	// WorkerBackground is the age that triggers an architect notice for background work a session
 	// has reported running in every report since it began (supervise.Claim's
-	// ActivityBackgroundSince), or for a working-copy adoption hold (`worker_background_hours`,
-	// default four hours). The notice does not prompt a worker or release the hold. The key must
-	// exceed WorkerSilence.
+	// ActivityBackgroundSince) (`worker_background_hours`, default four hours). The notice does not
+	// prompt a worker. The key must exceed WorkerSilence.
 	WorkerBackground time.Duration
 	// PodUpdateMaxOpenRounds is how many issues may hold an open pod-update round at once
 	// (`pod_update_max_open_rounds`), and PodUpdateRoundsPerMinute how many rounds one sweep may
@@ -334,15 +343,13 @@ type Config struct {
 	// an issue's Dispatch status can stand wrong before the daemon puts it back: an operator who
 	// raises it to quiet the controller slows that repair by as much.
 	ControllerWakeInterval time.Duration
+	// BlockerMergeEndsWait is on only after the project removes its deploy-only start holds.
+	BlockerMergeEndsWait bool
 	// ControllerLaunch is who launches the project's controller (`controller`): the operator unless
 	// the file says the daemon does.
 	ControllerLaunch ControllerLaunch
-	// ControllerP0 is `controller_p0`: whether the daemon publishes the registered controller's
-	// session to Dispatch, where it lets that session's broker credential make work of the project
-	// P0 with no `p0` scope (internal/daemon's publishProjectController). Off by default, and then
-	// each publication clears the binding, so Dispatch refuses the controller's P0 write as any
-	// other role's. Only a daemon under DispatchTokenBroker publishes at all: under the shared token
-	// the key changes nothing, which the loader warns of (resolveControllerP0).
+	// ControllerP0 lets a broker-enabled daemon grant its registered controller P0 authority
+	// in Dispatch. It does not control the controller's status authority.
 	ControllerP0 bool
 	// ControllerTurnBound is `controller_turn_bound_minutes`: how long a turn of the daemon's own
 	// controller (`controller: daemon`) may stay open before its keeper ends that launch, whether
@@ -430,12 +437,16 @@ type Config struct {
 	// a project still sets such a key (readProject's `deploys`): the key is accepted and warned
 	// about rather than refused, since the deployment that writes it releases on its own schedule
 	// (docs/solutions/envoy/a-setting-another-repositorys-deployment-sets-is-removed-in-two-releases-pr2674.md).
-	// After them comes at most one more: the line saying the answer loop is off because the file
-	// sets `answers` beside `dispatch_token_broker: true` (answersOffUnderBroker), or names no
-	// model provider (answersOffWithNoProvider) or, naming one, no connection to the conversation
-	// store (answersOff). Under the broker it is the broker line alone; when both of the others are
-	// missing it is the provider line alone, which then names both (resolveAnswers). It comes last
-	// since the loader settles `answers` only once it has read every key.
+	// After them comes the line of `controller_p0: true` beside a shared Dispatch token, where the
+	// file sets it (controllerP0WithoutBroker), then at most one: the line saying the answer loop
+	// is off because the file sets `answers` beside `dispatch_token_broker: true`
+	// (answersOffUnderBroker), or names no model provider (answersOffWithNoProvider) or, naming
+	// one, no connection to the conversation store (answersOff). Under the broker it is the broker
+	// line alone; when both of the others are missing it is the provider line alone, which then
+	// names both (resolveAnswers); the loader settles `answers` only once it has read every key.
+	// Last comes one line for each reason a project's `default_steps` leave the task `default` with
+	// a step of the type implementation that no step attests, the projects in key order
+	// (checkDefaultSteps): the loader takes such steps, and a later release refuses them.
 	// `legion start` logs each before any other work this boot does with the configuration, and
 	// `legion config check` prints each right after its OK line, so an operator reads the
 	// same sentence either way.
@@ -570,6 +581,7 @@ type fileConfig struct {
 	StateDir         *string
 	AdmissionCap     *int
 	AdmissionP0Bound *int
+	FactScope        *string
 	Kubernetes       *Kubernetes
 	Tmux             *Tmux
 	DaemonURL        *string
@@ -579,6 +591,9 @@ type fileConfig struct {
 	Instructions     *string
 	PlanGuidance     *string
 	WorkerStreamPort *int
+
+	BlockerMergeEndsWait *bool
+
 	// WorkerWakesPerMinute is `worker_wakes_per_minute`, read on its own rather than as a count
 	// key: 0 is a value an operator may set, and the count reader refuses it.
 	WorkerWakesPerMinute *int
@@ -1759,6 +1774,13 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		}
 		cfg.AdmissionP0Bound = new(*file.AdmissionP0Bound)
 	}
+	cfg.FactScope = FactScopeTree
+	if file.FactScope != nil {
+		if *file.FactScope != FactScopeTree && *file.FactScope != FactScopeSerial {
+			return Config{}, fmt.Errorf("fact_scope must be %s or %s (got %q)", FactScopeTree, FactScopeSerial, *file.FactScope)
+		}
+		cfg.FactScope = *file.FactScope
+	}
 
 	if file.WorkerWakesPerMinute != nil {
 		cfg.WorkerWakesPerMinute = *file.WorkerWakesPerMinute
@@ -1792,6 +1814,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, err
 	}
 	resolveControllerP0(file, &cfg)
+	cfg.BlockerMergeEndsWait = file.BlockerMergeEndsWait != nil && *file.BlockerMergeEndsWait
 	if err := checkSlackChannels(cfg); err != nil {
 		return Config{}, err
 	}
@@ -1842,9 +1865,11 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	}
 	cfg.Hooks = settleHooks(file.Hooks, configDir)
 	// Every key whose names it judges is set by now.
-	if err := checkDeploymentRoleKeys(cfg); err != nil {
+	warnings, err := checkDeploymentRoleKeys(cfg)
+	if err != nil {
 		return Config{}, err
 	}
+	cfg.Warnings = append(cfg.Warnings, warnings...)
 	if cfg.Runtime.Name == "kubernetes" {
 		if err := checkPodReachable(cfg); err != nil {
 			return Config{}, err

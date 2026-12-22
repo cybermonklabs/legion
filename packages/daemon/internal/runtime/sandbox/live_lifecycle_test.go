@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -416,28 +417,6 @@ func guaranteedPod(pod *corev1.Pod, want map[string]corev1.ResourceRequirements,
 		if err := check(c, expected, "the "+c.Name); err != nil {
 			return err
 		}
-	}
-	return nil
-}
-
-// adopt-working-copy: the root's shim sets its working copy's author, in the pod's workspace.
-func (r *liveRig) checkAdoptWorkingCopy() error {
-	root := r.claim("root")
-	if err := r.ensureRunning(root); err != nil {
-		return err
-	}
-	if err := r.rt.AdoptWorkingCopy(r.ctx, *root.loc, r.identity, ""); err != nil {
-		return err
-	}
-	note("runtime", "AdoptWorkingCopy(%s, %s <%s>): nil", root.token, r.identity.Name, r.identity.Email)
-	// The agent's own environment names its workspace; an exec into the role carries none of it.
-	author, err := r.asAgent(root, `cd "$LEGION_WORKSPACE" && jj log -r @ --no-graph -T author`)
-	if err != nil {
-		return err
-	}
-	note("operator", "as the root's agent: cd \"$LEGION_WORKSPACE\" && jj log -r @ --no-graph -T author: %s", author)
-	if !strings.Contains(author, r.identity.Name) || !strings.Contains(author, r.identity.Email) {
-		return fmt.Errorf("the working copy's author is %q, not %s <%s>", author, r.identity.Name, r.identity.Email)
 	}
 	return nil
 }
@@ -1203,7 +1182,9 @@ func (r *liveRig) checkIndependentProvision() error {
 	for i, c := range []*liveClaim{root2, child} {
 		wg.Go(func() { _, errs[i] = r.spawn(c, true) })
 	}
-	wg.Wait()
+	// Each live Spawn of a new issue pod waits for its node, its pod's provisioning and its
+	// launcher's hello, its waits liveBootTimeout apiece, so the pair takes minutes when it passes.
+	testwait.Returns(r.t, "the two Spawns", wg.Wait, testwait.Span(3*liveBootTimeout))
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
