@@ -54,6 +54,7 @@ var LayerPredicates = map[string]LayerPredicate{
 	"readV2Query":                  {Stop: "it decodes the query, which the going call never sends"},
 	"refuseUnstorableParameters":   {Stop: "the capability request's decoder refuses a U+0000 in any string it holds, so no step's path value holds one"},
 	"resolveIDPrefixes":            {Predicate: "resolveStepPrefixes"},
+	"withinSeenTarget":             {Predicate: "seenStepTarget"},
 	"refuseChangedLogin":           {Stop: "it reads the Dispatch-Login header, which the going call never sends"},
 	"writeNeedsASignedInPerson":    {Predicate: "signInRefusal"},
 	"withinSessionScope":           {Predicate: "sessionScopeRefusal"},

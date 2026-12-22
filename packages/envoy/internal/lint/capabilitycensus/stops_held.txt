@@ -2155,6 +2155,9 @@ walk api.drainingWriter.begin	caller api.drainingWriter.WriteHeader	1
 walk api.judgedDisplayExact	caller a function literal in api.displayTreeReader.resolve	1
 walk api.judgedDisplayExact	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 walk api.judgedDisplayExact	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
+walk api.missingAskAnswer	a function literal in api.missingAskAnswer 404 ASK_NOT_FOUND	2
+walk api.missingAskAnswer	a function literal in api.missingAskAnswer a code it cannot read	2
+walk api.missingAskAnswer	caller api.server.seenTargetOf	1
 walk api.readDocumentBlocks	caller api.documentBlocksFor	1
 walk api.readDocumentBlocks	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 walk api.readDocumentBlocks	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
@@ -2222,6 +2225,8 @@ walk api.server.optionalActor	caller a function literal in api.server.refuseChan
 walk api.server.optionalActor	caller a function literal in api.server.refuseUploadToAClosedIssue	1
 walk api.server.optionalActor	caller a function literal in api.server.resolveIDPrefixes	1
 walk api.server.optionalActor	caller a function literal in api.server.withinGoingRun	1
+walk api.server.optionalActor	caller a function literal in api.server.withinSeenTarget	1
+walk api.server.optionalActor	caller api.readVisibleDay	1
 walk api.server.optionalActor	caller api.server.actingPerson	1
 walk api.server.optionalActor	caller api.server.actingReader	1
 walk api.server.optionalActor	caller api.server.actingViewer	1
@@ -2250,13 +2255,13 @@ walk api.server.optionalActor	caller api.server.createMessageDeliveryV2	1
 walk api.server.optionalActor	caller api.server.followerActor	1
 walk api.server.optionalActor	caller api.server.getBlockLinks	1
 walk api.server.optionalActor	caller api.server.getBlockLinksV2	1
-walk api.server.optionalActor	caller api.server.getDesignGateChanges	1
 walk api.server.optionalActor	caller api.server.getGitHubSnippet	1
 walk api.server.optionalActor	caller api.server.getMeV2	1
 walk api.server.optionalActor	caller api.server.getMergeBotGroups	1
 walk api.server.optionalActor	caller api.server.getMergeBotJournal	1
 walk api.server.optionalActor	caller api.server.getMergeBotShadow	1
 walk api.server.optionalActor	caller api.server.getProjectController	1
+walk api.server.optionalActor	caller api.server.getProjectExclusionRoster	1
 walk api.server.optionalActor	caller api.server.getProjectRepositories	1
 walk api.server.optionalActor	caller api.server.getReaderWords	1
 walk api.server.optionalActor	caller api.server.getReferenceQuestions	1
@@ -2264,7 +2269,6 @@ walk api.server.optionalActor	caller api.server.getReferenceTargets	1
 walk api.server.optionalActor	caller api.server.getReferences	1
 walk api.server.optionalActor	caller api.server.githubAccount	1
 walk api.server.optionalActor	caller api.server.goingAsker	1
-walk api.server.optionalActor	caller api.server.hiddenMarkedDocuments	1
 walk api.server.optionalActor	caller api.server.isIssueDaemon	1
 walk api.server.optionalActor	caller api.server.listAsksV2	1
 walk api.server.optionalActor	caller api.server.listCoveredRepositories	1
@@ -2274,6 +2278,7 @@ walk api.server.optionalActor	caller api.server.listReferenceReads	1
 walk api.server.optionalActor	caller api.server.listReferenceTargetsV2	1
 walk api.server.optionalActor	caller api.server.listReferencesV2	1
 walk api.server.optionalActor	caller api.server.listSearchRecords	1
+walk api.server.optionalActor	caller api.server.markHiddenTargets	1
 walk api.server.optionalActor	caller api.server.mergeBotDayViewer	1
 walk api.server.optionalActor	caller api.server.pathDocument	1
 walk api.server.optionalActor	caller api.server.postDeliveryRank	1
