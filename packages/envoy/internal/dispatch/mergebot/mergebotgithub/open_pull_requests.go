@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -53,8 +54,8 @@ func (r Reads) OpenPullRequests(ctx context.Context, repo string) ([]mergebot.He
 	var cursor *string
 	seen := map[string]bool{}
 	for range openPullRequestPages {
-		body, status, _, err := r.client.GraphQL(ctx, token, openPullRequestsQuery,
-			map[string]any{"owner": owner, "name": name, "cursor": cursor, "app": app, "check": checknames.MergeBotCheck})
+		body, status, _, _, err := r.client.GraphQLTimed(ctx, token, openPullRequestsQuery,
+			map[string]any{"owner": owner, "name": name, "cursor": cursor, "app": app, "check": checknames.MergeBotCheck}, githubapp.GraphQLBulk)
 		if err != nil {
 			return nil, err
 		}
