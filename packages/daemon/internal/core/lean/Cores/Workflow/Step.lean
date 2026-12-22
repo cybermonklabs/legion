@@ -286,32 +286,11 @@ def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (rea
     return tellEnded st ended
   return enterReady st t step claim movedBack carried reason ended false default fresh
 
-/-- Go's `moveOn`: the run of the step it left ends as `worked` says, passed unless the caller named
-another result. A task that moves on, or finishes past its last place, leaves its place: each start still owed to it
-there is mooted, no longer wanted, before the move writes it (LEGION's decision of 2026-12-19 04:37:14Z, #10082
-design row 3: no obligation outlives its task's standing). -/
-def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
-  let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
-  let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
-  let (held, st) := passAttested st ti
-  if held then
-    if !waited then
-      return (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
-    return st
-  let mut st := st
-  let mut t := st.s.tasks.getD ti default
-  st := mootOwed st (fun o => o.task == t.id && o.place == t.«at») Core.NoLongerWanted
-  if t.«at» + 1 > Int64.ofNat t.line.length then
-    t := { t with state := doneState st.s t }
-    st := forgetRunningAgent st t.id
-    st := { st with s.tasks := putTask st.s.tasks ti t }
-    st := tellEnded st ended
-  else
-    t := { t with «at» := t.«at» + 1 }
-    st := { st with s.tasks := putTask st.s.tasks ti t }
-    st := enter st t false carried "" ended
-  st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
-  return st
+/-- The report the next step receives from this row (`workflow/step.go:283-290`). -/
+def handoffOfRow (phase : Phase) (row : Row) : Handoff :=
+  let (word, writer) := handoffOf phase
+  { word := if writer == row.role then word else "", version := row.version, role := row.role,
+    session := row.session, head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
 
 /-- Go's backward search, in `returnAttested`, of the effects from `from` on for the last `owe_task`
 of `id`, which then carries `why`. -/
@@ -342,10 +321,9 @@ def waitVerifying (st : Stepping) (ti : Nat) : Stepping :=
 /-- Go's `returnInput`: the input `id` goes back to `place`, its last implementing place, running, its
 Pass raised, and that place entered moved back, its owed start carrying `why`. An input that leaves its place for
 it leaves no start owed there: each is mooted, no longer wanted (`leftFrom`, LEGION 2026-12-19 04:37:14Z). -/
-def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff) :
-    Stepping := Id.run do
+def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff)
+    (ii : Nat := (taskIndex st.s.tasks id).1) : Stepping := Id.run do
   let mut st := st
-  let (ii, _) := taskIndex st.s.tasks id
   let mut input := st.s.tasks.getD ii default
   st := leftFrom st input place
   input := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1 }
@@ -357,6 +335,90 @@ def returnInput (st : Stepping) (id : String) (place : Int64) (why : FailedInput
     if (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id then
       if e.kind == EffectAwaitAgent then st := setAgentWaitFailure st e.id why
       break
+  return st
+
+/-- The own attester to retry, if any (`workflow/attest.go:865-872`). -/
+def ownAttesterRetryPlace (s : State) (t : Task) : Int64 :=
+  if t.pullHead == "" || onMain t then 0 else firstMissingOwnAttestation s t
+
+/-- Retry the first missing, failed, or stale own attestation (`workflow/attest.go:865-884`). -/
+def retryPullRequestAttester (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
+  let t := st.s.tasks.getD ti default
+  let place := ownAttesterRetryPlace st.s t
+  if place == 0 then
+    return (false, st)
+  let st := if t.state == TaskPassed then st else waitAttestation st ti
+  if let some head := ownAttesterForward st.s t place then
+    return (true, readForward st t head)
+  let step := (stepAt t place).1
+  let row := rowAt st.s.rows t.id place step.role
+  let carried := if row.completed != 0 || row.commit != "" || row.record != "" then
+      handoffOfRow step.phase row
+    else default
+  if aTaskVerifies st.s.tasks then
+    return (true, waitVerifying st ti)
+  return (true, returnInput st t.id place default carried ti)
+
+/-- Record an ordinary pass, or check the existing pull request's own attesters before its merge
+gate (`workflow/attest.go:832-863`). -/
+def passAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
+  let mut st := st
+  let mut t := st.s.tasks.getD ti default
+  let lastStep := isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1)
+  let implemented := !t.pullRequestWork && t.«at» == lastImplementation t
+  let mut changed := t.wait != ""
+  if st.s.attests && !t.pullRequestWork && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
+    let step := (stepAt t t.«at»).1
+    let row := rowAt st.s.rows t.id t.«at» step.role
+    let head := passHead st.s.rows t step row
+    -- The loader's ancestry fact is about the passed head it read (WF-OM1): a new passed head drops it (INFRA-6532,
+    -- ProgressProof's control_flag_outlives_head).
+    if implemented || !implements t then
+      t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
+    t := { t with joinedHead := head }
+    changed := true
+  if st.s.attests && merges t && lastStep && t.«at» < Int64.ofNat t.line.length then
+    st := { st with s.tasks := putTask st.s.tasks ti t }
+    if t.pullRequestWork then
+      let (retried, next) := retryPullRequestAttester st ti
+      if retried then
+        return (true, next)
+    let (attested, st') := mergeAttested st ti
+    st := st'
+    if !attested then
+      return (true, waitAttestation st ti)
+    t := st.s.tasks.getD ti default
+    changed := t.wait != ""
+  if changed then
+    t := { t with wait := "" }
+    st := { st with s.tasks := putTask st.s.tasks ti t }
+  return (false, st)
+
+/-- Go's `moveOn`: the run of the step it left ends as `worked` says, passed unless the caller named
+another result. A task that moves on, or finishes past its last place, leaves its place: each start still owed to it
+there is mooted, no longer wanted, before the move writes it (LEGION's decision of 2026-12-19 04:37:14Z, #10082
+design row 3: no obligation outlives its task's standing). -/
+def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
+  let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
+  let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
+  let (held, st) := passAttested st ti
+  if held then
+    if !waited then
+      return (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
+    return st
+  let mut st := st
+  let mut t := st.s.tasks.getD ti default
+  st := mootOwed st (fun o => o.task == t.id && o.place == t.«at») Core.NoLongerWanted
+  if t.«at» + 1 > Int64.ofNat t.line.length then
+    t := { t with state := doneState st.s t }
+    st := forgetRunningAgent st t.id
+    st := { st with s.tasks := putTask st.s.tasks ti t }
+    st := tellEnded st ended
+  else
+    t := { t with «at» := t.«at» + 1 }
+    st := { st with s.tasks := putTask st.s.tasks ti t }
+    st := enter st t false carried "" ended
+  st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
 
 /-- Go's `returnInputs`: each input of `ids` that is `revocable` (its steps passed: passed, verifying or done, and its
@@ -400,7 +462,7 @@ told to nobody (main's `returnable`, `workflow/attestation.go:427-436` at cyberm
 def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Stepping := Id.run do
   let mut st := st
   let t := st.s.tasks.getD ti default
-  if !st.s.attests || implements t || (attestedInputs st.s t t.«at»).length == 0 then
+  if !st.s.attests || ownsWork t || (attestedInputs st.s t t.«at»).length == 0 then
     return (false, st)
   let role := (stepAt t t.«at»).1.role
   let row := rowAt st.s.rows t.id t.«at» role
@@ -426,12 +488,19 @@ def returnPlace (t : Task) (returnTo : Int64) : Int64 :=
     let target := returnTarget t
     if target != 0 then target else t.«at»
 
+/-- Go's `returnWork` forwards a failed attester of an existing pull request (`workflow/step.go:335-343`). -/
+def failureForwards (t : Task) : Bool :=
+  t.pullRequestWork && (let (step, ok) := stepAt t t.«at»; ok && step.attests)
+
 /-- Go's `returnWork`. A return to another place than the task's leaves its place: each start still owed to it there
 is mooted, no longer wanted, before the return writes it (`leftFrom`, LEGION 2026-12-19 04:37:14Z); a return to its
 own place, the step run again, leaves nothing, and its entry withdraws the start owed there as any entry does. -/
 def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
-  let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
+  let t := st.s.tasks.getD ti default
+  if failureForwards t then
+    return moveOn st ti carried ended { worked with result := ResultFailed }
+  let waited := t.wait == WaitAttestation
   let (returned, st) := returnAttested st ti carried
   if returned then
     if !waited then
@@ -483,11 +552,10 @@ def stuckRound (st : Stepping) (t : Task) (row : Row) (before r : Round) : Stepp
 /-- The review round's answer to a reviewer's completion. Each exit that moves no task opens the round (`openRound`,
 LEGION 2026-12-17 23:07Z): a rejection that returns nothing, an approval whose attestation does not hold, a stuck round
 and an open one. -/
-def settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) («at» : Core.Time) (carried : Handoff)
+def applyRound (st : Stepping) (ti : Nat) (row : Row) (before r : Round) (carried : Handoff)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let mut st := st
   let t := st.s.tasks.getD ti default
-  let r := reviewRound st.s t row «at»
   if r.outcome == .roundRejected then
     let (returns, st') := rejectedAttestation st t row
     st := st'
@@ -505,6 +573,10 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) («at» 
       return openRound (tellStuckMergeState st t row r) ti worked
     return openRound (stuckRound st t row before r) ti worked
   return openRound st ti worked
+
+def settleRound (st : Stepping) (ti : Nat) (row : Row) (before : Round) («at» : Core.Time) (carried : Handoff)
+    (ended : Notice) (worked : StepRecord) : Stepping :=
+  applyRound st ti row before (reviewRound st.s (st.s.tasks.getD ti default) row «at») carried ended worked
 
 /-- Go's `releaseVerifying` (`attest.go`), the first pass of a `Settle`: where no task verifies, each task that waits for
 a verifying waits again as it did before the hold: a passed task for nothing, and any other for its attestation, a task
@@ -546,7 +618,7 @@ def rejoinAttester (st : Stepping) (ti : Nat) (carried : Bool := false) : Steppi
   let mut t := st.s.tasks.getD ti default
   let place := firstAttesting t
   let (step, ok) := stepAt t place
-  if implements t || !ok then
+  if ownsWork t || !ok then
     return st
   if aTaskVerifies st.s.tasks then
     return waitVerifying st ti
@@ -578,13 +650,19 @@ def settlePass (st : Stepping) : Stepping := Id.run do
   let settled := st.s
   for t in settled.tasks do
     let (ti, _) := taskIndex st.s.tasks t.id
-    let (_, ready) := joinInputs settled.tasks t
+    let mut ready := true
+    if t.pullRequestWork then
+      if t.state == TaskPassed then
+        st := (retryPullRequestAttester st ti).2
+        continue
+    else
+      ready := (joinInputs settled.tasks t).2
     -- A stale join rejoins an attester whose own work is on main too, as main's engine does
     -- (`workflow/attestation.go:672-677` at 3161ca6b; LEGION 2026-12-18 20:16Z): the rejoin runs its attesting step
     -- again and sends none of its merged work back, since it implements nothing (`MergedNeverBack.lean`). A first
     -- start is a start, not a return (LEGION's decision with CHECK, 2026-12-18 15:28Z): a task before its first step
     -- (`«at» = 0`) waits for the engine's start (`workflow.startReady`), and this clause leaves it.
-    if !implements t && ready &&
+    if !ownsWork t && ready &&
         (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
         !joinedCurrent settled.tasks t && t.«at» != 0 then
       st := rejoinAttester st ti
@@ -601,7 +679,7 @@ def settlePass (st : Stepping) : Stepping := Id.run do
       -- report of its own that stands: once its inputs pass again (its join ready), it is rejoined, carried, since its
       -- step never started (LEGION 2026-12-19 11:30:16Z, option (a), INFRA-6532; the skip of the core's
       -- `settlePass` in `core/workflow/attest.go`).
-      if !implements t && t.joinedHead == "" && !(latestRunAt settled.runs t.id (firstAttesting t)).2 then
+      if !ownsWork t && t.joinedHead == "" && !(latestRunAt settled.runs t.id (firstAttesting t)).2 then
         st := rejoinAttester st ti true
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
@@ -612,24 +690,21 @@ def settlePass (st : Stepping) : Stepping := Id.run do
     -- A row that holds only the completion a rejoin kept holds no report on this join: the task is joined again,
     -- whatever a person decided, unless its reviewer's own approval decides it (`unreported`; LEGION's ruling (A),
     -- 2026-12-19 12:50:38Z, (2a)'s recovery widened).
-    if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
+    if !ownsWork t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
       st := rejoinAttester st ti
       continue
     -- A merged task's wait is not held for its review either: it moves on, and its gate opens on its own merge. A
     -- person's approval waits for its reviewer's report, as the round reads it (`pullRound`): a row the rejoin cleared
     -- holds none (`rejoinedRow`). An approval stands at its head and at each later head to which only merges of main
     -- lead from it (`carriedTo`).
-    if step.phase == Reviewing && !onMain t &&
-        !(row.decision.state == DecisionApproved && carriedTo t row.decision.head &&
-          (!row.decision.person || row.commit != "" || row.record != "")) then
+    -- An imported task already at its merge gate settled the review. Its passes are now
+    -- checked by passAttested, including any read or restart of the first missing own pass.
+    if step.phase == Reviewing && !onMain t && !(t.pullRequestWork && waitsAtMergeGate t) &&
+        !(approvedOnReport row && carriedTo t row.decision.head) then
       continue
-    let (word, writer) := handoffOf step.phase
-    let word := if writer != row.role then "" else word
     let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
     let (ended, worked) := endingOf st.s t step.phase row entry
-    st := moveOn st ti { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-                         verdict := row.verdict, summary := row.summary, body := row.report,
-                         record := row.record } ended worked
+    st := moveOn st ti { (handoffOfRow step.phase row) with record := row.record } ended worked
   return st
 
 /-- Go's loop in `settleAttestations`: the whole pass again, at most `fuel` passes, returning early when a pass changes
@@ -690,18 +765,43 @@ def applyOnMain (st : Stepping) («at» : Core.Time) (ti : Nat) (carried : Hando
   let t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
   { st with s.tasks := putTask st.s.tasks ti t }
 
+/-- A GitHub decision can finish an already reported, current-head review of an existing pull
+request (`workflow/review.go:388-409`). -/
+def settleReportedPullRequestReview (st : Stepping) (ti : Nat) : Stepping := Id.run do
+  let t := st.s.tasks.getD ti default
+  if st.s.lingers || st.s.outOfWorkflow || standing t != Reviewing || t.wait != "" then
+    return st
+  let row := stepRow st.s t
+  if row.completed == 0 || row.commit == "" || row.commit != t.passedHead then
+    return st
+  let r := reviewRound st.s t row st.«at»
+  if r.outcome != .roundApproved && r.outcome != .roundRejected then
+    return st
+  let (entry, _) := entryRun st.s.runs t.id t.«at» row.role
+  let (ended, worked) := endingOf st.s t Reviewing row entry
+  let mut st := applyRound st ti row r r (handoffOfRow Reviewing row) ended worked
+  if (st.s.tasks.getD ti default).«at» != t.«at» then
+    st := { st with s.movedAt := st.«at» }
+  return settleAttestations st
+
+/-- Go's `pullRequestEvent` (`workflow/held.go:17-79`). -/
 def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   if !s.ownsPullRequest p.pullRequest then
     return (s, [])
   let mut st : Stepping := { s, effects := [], «at» }
   st := { st with s.pullRequest := p.pullRequest }
   let (ti, found) := taskIndex s.tasks p.task
+  if !found then
+    return (st.s, [])
+  let t := s.tasks.getD ti default
+  if t.pullRequestWork then
+    let next := settleReportedPullRequestReview st ti
+    return (next.s, next.effects)
   -- A passed task holds no completion, on main or not: its own pull request's event moves nothing and tells nothing
   -- (`standing` reads a passed task at its implementation step as implementing, while main's engine read it as done,
   -- `record.PhaseAt`, and never raised the event for it).
-  if !found || stepsPassed (s.tasks.getD ti default) then
+  if stepsPassed t then
     return (st.s, [])
-  let t := s.tasks.getD ti default
   let stands := standing t
   if stands != Implementing && stands != StepPhase then
     return (st.s, [])
@@ -928,8 +1028,8 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if stands == Planning || stands == Retro then
     st := moveOn st ti carried ended worked
   else if implementationCompletion t stands r.verdict then
-    if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
-      st := tellPullRequestAtAnotherHead st t row pr
+    if pr.state == PullRequestOpen && pr.head != r.commit then
+      st := tellPullRequestAtAnotherHead st t row pr r.gitHubUnread
     else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
@@ -1610,6 +1710,8 @@ def joinCarried (st : Stepping) : Stepping := Id.run do
   let mut st := st
   for ti in [0:st.s.tasks.length] do
     let t := st.s.tasks.getD ti default
+    if t.pullRequestWork then
+      continue
     let (step, ok) := stepAt t t.«at»
     if !ok || t.state != TaskRunning || t.wait != WaitJoin || !t.joinUnqueued || t.agentHeldByChildren then
       continue
@@ -1637,21 +1739,16 @@ stands and lacks an input (`readLacksInput`); or it implements and cannot be rea
 the current generation (`unreadable`); or it implements and its pass went stale (`passMoved`). If it has an
 implementation place, the pass holds it instead while a task in the pass's initial state verifies (`returnLacking`). -/
 def returnsLacking (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMain t &&
+  s.attests && !s.lingers && !t.pullRequestWork && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
     (readLacksInput s t || implements t && unreadable s t || implements t && passMoved s t)
 
-/-- Go's `rejoinsUnread`: the settle's last pass rejoins task `t` of `s` (`rejoinAttester`: a new join, its own step
-runs again): the plan attests, the tree does not linger, `t`'s own pull request did not merge to main (it stands as on
-main and holds no task, or as merged at the merge's gate), `t` passed, or merges and waits for attestation at the
-merge's gate, implements nothing, and cannot be read (`unreadable`: with no run in the generation no read of its head is
-ever asked, so its gate would stay shut, and the rejoin runs its step again, whose run lets the read be asked) or its
-pass went stale (`passMoved`). With a nonempty line the pass calls `rejoinAttester`, which holds the task if its
-attesting step exists and a task verifies. -/
+/-- Rejoin an integration task whose head cannot be read or whose pass went stale
+(`workflow/settle.go:61-65`). An existing pull request never rejoins. -/
 def rejoinsUnread (s : State) (t : Task) : Bool :=
   s.attests && !s.lingers && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
-    !implements t && (unreadable s t || passMoved s t)
+    !ownsWork t && (unreadable s t || passMoved s t)
 
 /-- Go's `lackingWhy`: what the return of `t` of `s` carries to its implementer, as the task `u` the stepping holds of
 its id. Where its head's read lacks inputs (`readLacksInput`), its joined head and each input that head does not
@@ -1675,7 +1772,8 @@ attestation at a review (the settle reads it, `settleAttestations`). -/
 def forwardWaits (s : State) (t : Task) : String × Bool :=
   if !s.attests || s.lingers || onMain t then ("", false)
   else if t.state == TaskPassed || t.state == TaskRunning && waitsAtMergeGate t then
-    (t.joinedHead, forwardDue t t.joinedHead)
+    if t.pullRequestWork then ("", false)
+    else (t.joinedHead, forwardDue t t.joinedHead)
   else if t.state != TaskRunning || t.wait != WaitAttestation || !(stepAt t t.«at»).2 ||
       (stepAt t t.«at»).1.phase != Reviewing then ("", false)
   else

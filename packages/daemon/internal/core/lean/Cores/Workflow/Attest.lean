@@ -45,6 +45,10 @@ def MergeForward.asked (m : MergeForward) : String :=
 def implements (t : Task) : Bool :=
   t.line.any fun step => step.implements
 
+/-- Go's `ownsWork` (`workflow/attest.go:184-186`). -/
+def ownsWork (t : Task) : Bool :=
+  t.pullRequestWork || implements t
+
 def stepsPassed (t : Task) : Bool :=
   t.state == TaskPassed || t.state == TaskVerifying || t.state == TaskDone
 
@@ -108,7 +112,7 @@ def visitInputs (tasks : List Task) : Nat → String → List String × List Str
       let seen := seen ++ [id]
       let (u, ok) := taskOf tasks id
       if !ok then (seen, found)
-      else if implements u then (seen, found ++ [id])
+      else if ownsWork u then (seen, found ++ [id])
       else u.needs.foldl (fun acc need => visitInputs tasks fuel need acc) (seen, found)
 
 /-- The ids a walk of the plan's needs from `t` can see, plus one. -/
@@ -125,13 +129,15 @@ def implementationInputs (tasks : List Task) (t : Task) : List String := Id.run 
       inputs := inputs ++ [u.id]
   return inputs
 
+/-- The work a step attests: its task's existing pull request or implementation, or the inputs it reads
+(`workflow/attest.go:325-340`). -/
 def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
   if !s.attests then []
   else
     let (step, ok) := stepAt t place
     if !ok || !step.attests then []
-    else if implements t then
-      if place < lastImplementation t then [] else [t.id]
+    else if ownsWork t then
+      if !t.pullRequestWork && place < lastImplementation t then [] else [t.id]
     else implementationInputs s.tasks t
 
 def putInput (inputs : List Input) («in» : Input) : List Input :=
@@ -148,23 +154,22 @@ def joinInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
       inputs := putInput inputs { key := "work:" ++ id, head := need.joinedHead }
   return (inputs, true)
 
-/-- Go's `completionInputs`: the inputs a completion of `t`'s step at `place` reads. A task that implements reads its
-joined inputs but the keys of what was read of them: an attestation head (`attestation:`), the head its own read covered
-(`head:`) and the digest of the inputs that read compared (`read:`), as main's `record.StoredPlan.CompletionInputs`
-leaves them out (cybermonklabs/legion#9982, 22fa0ba1, `record/attestations.go:121`), and as the completion route's proof
-does (`api/attestation.go`). A task that implements nothing reads the inputs its join takes now. -/
+/-- The heads a completion read (`workflow/attest.go:373-404`): a pull-request task reads only
+what it attests; an implementation reads its original join without the ancestry-read keys;
+an integration task reads the current join inputs. -/
 def completionInputs (s : State) (t : Task) (place : Int64) : List Input × Bool := Id.run do
   let mut inputs : List Input := []
-  if implements t then
-    for «in» in t.joinedInputs do
-      if !("attestation:".toList.isPrefixOf «in».key.toList) && !("head:".toList.isPrefixOf «in».key.toList) &&
-          !("read:".toList.isPrefixOf «in».key.toList) then
-        inputs := inputs ++ [«in»]
-  else
-    let (joined, ready) := joinInputs s.tasks t
-    inputs := joined
-    if !ready then
-      return ([], false)
+  if !t.pullRequestWork then
+    if implements t then
+      for «in» in t.joinedInputs do
+        if !("attestation:".toList.isPrefixOf «in».key.toList) && !("head:".toList.isPrefixOf «in».key.toList) &&
+            !("read:".toList.isPrefixOf «in».key.toList) then
+          inputs := inputs ++ [«in»]
+    else
+      let (joined, ready) := joinInputs s.tasks t
+      inputs := joined
+      if !ready then
+        return ([], false)
   for id in attestedInputs s t place do
     let (input, _) := taskOf s.tasks id
     if input.passedHead == "" || id != t.id && !stepsPassed input then
@@ -550,7 +555,7 @@ run and the row are T's (`entry.task == t.id`, `row.task == t.id`). Model first:
 2026-12-15 (18:57Z) over the place number alone, which let another task's reviewer row decide a report on T; the Go
 (`attest.go` `lateReviewReport`) follows this copy. -/
 def lateReviewReport (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : Bool :=
-  s.attests && !implements t && entry.role == Reviewer && entry.task == t.id && entry.place == t.«at» && entry.given &&
+  s.attests && !ownsWork t && entry.role == Reviewer && entry.task == t.id && entry.place == t.«at» && entry.given &&
     isStepPlace t t.«at» && t.wait == WaitAttestation && row.task == t.id && row.place == t.«at» && row.completed == 0 &&
     row.decision.state == DecisionChangesRequested && row.decision.head == r.commit && r.commit != ""
 
@@ -694,15 +699,54 @@ pull request merged at that head proves where the branch stood, not what it hold
 def ownHeadCovered (t : Task) : Bool :=
   t.joinedHead != "" && headOf t.joinedInputs ("head:" ++ t.id) == t.joinedHead
 
+/-- A pass carries to its own pull request's present head through only merges of main
+(`workflow/attest.go:208-210`). -/
+def carriedTo (t : Task) (head : String) : Bool :=
+  head == t.pullHead || head != "" && t.forward == ({ «from» := head, to := t.pullHead, carries := true } : Forward)
+
+/-- Select the persisted decision for this exact source and destination pair, preferring the
+latest answer (`workflow/attest.go:214-224`). -/
+def forwardFor (t : Task) (head : String) : Task :=
+  if head != "" && (t.forward.«from» != head || t.forward.to != t.pullHead) then
+    match t.forwardHistory.find? (fun f => f.«from» == head && f.to == t.pullHead) with
+    | some f => { t with forward := f }
+    | none => t
+  else t
+
+def validPassedAttestation (a : Attestation) : Bool :=
+  a.sourceHead != "" && a.verdict == VerdictPass && a.readHead != ""
+
+/-- Only a pull request's own pass can carry from a different source head. -/
+def attestationSourceCurrent (input : Task) (attester source : String) : Bool :=
+  if input.pullRequestWork && input.id == attester then carriedTo (forwardFor input source) source
+  else source == input.passedHead
+
+/-- A current pass for one attested input (`workflow/attest.go:1421-1430`). -/
+def attestationCurrent (s : State) (input : Task) (attester : String) (place : Int64) : Bool :=
+  let (a, ok) := evidenceOf s.evidence input.id attester place
+  if !ok || input.passedHead == "" || (input.id != attester && !stepsPassed input) || !validPassedAttestation a then
+    false
+  else attestationSourceCurrent input attester a.sourceHead
+
+/-- The first numbered attesting step without a current pass (`workflow/attest.go:1393-1401`).
+Read the step and its attestation flag at the same checked place. Lean lists are not limited to
+Go's representable slice size, so an index cast must not pair one list element with another place. -/
+def firstMissingOwnAttestation (s : State) (t : Task) : Int64 := Id.run do
+  let mut i := 1
+  for _ in t.line do
+    let place := Int64.ofNat i
+    if (stepAt t place).1.attests && isStepPlace t place && !attestationCurrent s t t.id place then
+      return place
+    i := i + 1
+  return 0
+
 def attesterCovered (s : State) (t : Task) : Bool := Id.run do
   let mut p : Int64 := 1
   for _ in t.line do
     if isStepPlace t p then
       for id in attestedInputs s t p do
         let (input, _) := taskOf s.tasks id
-        let (a, ok) := evidenceOf s.evidence id t.id p
-        if !ok || input.passedHead == "" || id != t.id && !stepsPassed input ||
-            a.sourceHead != input.passedHead || a.verdict != VerdictPass || a.readHead == "" then
+        if !attestationCurrent s input t.id p then
           return false
     p := p + 1
   return true
@@ -716,7 +760,7 @@ def attestedPass (s : State) (required : List String) : Option (List String × B
     if !attester.line.any (fun step => step.attests) then
       continue
     let mut inputs := [attester.id]
-    if !implements attester then
+    if !ownsWork attester then
       inputs := implementationInputs s.tasks attester
     if !inputs.any (fun id => required.contains id) then
       continue
@@ -764,24 +808,25 @@ theorem implementationInputs_congr_needs {tasks : List Task} {t u : Task} (h : t
   unfold implementationInputs needsFuel
   rw [h]
 
-/-- The predicate depends only on the attesting task's identity, line, and resolved inputs. -/
+/-- The predicate reads the attesting task's identity, line, work kind, and resolved inputs. -/
 theorem attestationNamed_congr {tasks tasks' : List Task} (a : Attestation)
     (hfound : (taskOf tasks a.attester).2 = (taskOf tasks' a.attester).2)
     (hid : (taskOf tasks a.attester).1.id = (taskOf tasks' a.attester).1.id)
     (hline : (taskOf tasks a.attester).1.line = (taskOf tasks' a.attester).1.line)
+    (hpr : (taskOf tasks a.attester).1.pullRequestWork = (taskOf tasks' a.attester).1.pullRequestWork)
     (hinputs : implementationInputs tasks (taskOf tasks a.attester).1 =
       implementationInputs tasks' (taskOf tasks' a.attester).1) :
     attestationNamed tasks a = attestationNamed tasks' a := by
   rcases ht : taskOf tasks a.attester with ⟨t, found⟩
   rcases hu : taskOf tasks' a.attester with ⟨u, found'⟩
-  simp only [ht, hu] at hfound hid hline hinputs
+  simp only [ht, hu] at hfound hid hline hpr hinputs
   have hstep : stepAt t a.position = stepAt u a.position := by unfold stepAt; rw [hline]
   have himpl : implements t = implements u := by unfold implements; rw [hline]
   have hlast : lastImplementation t = lastImplementation u := by unfold lastImplementation; rw [hline]
   have hread : attestedInputs { (default : State) with tasks := tasks, attests := true } t a.position =
       attestedInputs { (default : State) with tasks := tasks', attests := true } u a.position := by
-    unfold attestedInputs
-    rw [hstep, himpl, hlast, hid, hinputs]
+    unfold attestedInputs ownsWork
+    rw [hstep, himpl, hlast, hid, hpr, hinputs]
   simp only [attestationNamed, ht, hu, hfound, hread]
 
 def containsAttestationHeads (s : State) (t : Task) : Bool := Id.run do
@@ -835,13 +880,6 @@ added, the read no longer stands, and the head is read again (`queueAttestationR
 def readStands (s : State) (t : Task) : Bool :=
   (readInputs s t).2 && ownHeadCovered t && t.readComparedKnown && t.readCompared == (readInputs s t).1
 
-/-- Go's `carriedTo`: a pass at `head` stands at the head `t`'s own pull request holds: `head` is that head, or only
-merges of main lead from `head` to it, whatever they change, as Dispatch answered the read of the pair (each pass, the
-owner's acceptance included, carries across a merge of main). The merge's gate reads it at `t`'s joined head
-(`passedHeadCurrent`), and the settle reads it at a review's approved head (`settleAttestations`, `Step.lean`). -/
-def carriedTo (t : Task) (head : String) : Bool :=
-  head == t.pullHead || head != "" && t.forward == ({ «from» := head, to := t.pullHead, carries := true } : Forward)
-
 /-- Go's `movedFrom`: a pass at `head` went stale: `t`'s own pull request is open at another head, and Dispatch answered
 the read of the pair that a commit other than a merge of main leads there (such a commit makes the pass stale, so its
 step runs again). -/
@@ -854,6 +892,13 @@ def movedFrom (t : Task) (head : String) : Bool :=
 def forwardDue (t : Task) (head : String) : Bool :=
   t.pullState == PullRequestOpen && head != "" && head != t.pullHead &&
     (t.forward.«from» != head || t.forward.to != t.pullHead)
+
+/-- An otherwise valid own pass with no decision for its exact head pair needs a forward read
+before the step can be retried (`workflow/attest.go:891-894`). -/
+def ownAttesterForward (s : State) (t : Task) (place : Int64) : Option String :=
+  let (a, ok) := evidenceOf s.evidence t.id t.id place
+  if ok && t.passedHead != "" && validPassedAttestation a && forwardDue (forwardFor t a.sourceHead) a.sourceHead
+  then some a.sourceHead else none
 
 /-- Go's `readForward`: the read of whether only merges of main lead from `head` to the head `t`'s own pull request
 holds, asked once in a step. -/
@@ -928,12 +973,24 @@ def verifyingWaits (tasks : List Task) : Nat := Id.run do
       n := n + 1
   return n
 
+/-- Ordinary work can ask for an ancestry read while it waits to finish. -/
+def finishRead (st : Stepping) (round : State) (t : Task) : Stepping :=
+  if t.pullRequestWork then st else queueAttestationRead st round t
+
+/-- The coverage under which a passed task finishes (`workflow/attest.go:1218-1227`). -/
+def finishCovered (round : State) (t : Task) : Bool :=
+  if t.pullRequestWork then
+    onMain t || (t.pullHead != "" && t.passedHead == t.pullHead && attesterCovered round t)
+  else
+    inputsDone round.tasks t && joinedCurrent round.tasks t && taskAttested round t.id &&
+      attesterCovered round t && containsAttestationHeads round t && passedHeadCurrent round t
+
 /-- One pass of Go's `for` loop in `finishAttested`. -/
 def finishPass (st : Stepping) : Stepping := Id.run do
   let round := st.s
   let mut st := st
   for t in round.tasks do
-    if !implements t || !stepsPassed t then
+    if !ownsWork t || !stepsPassed t then
       continue
     for a in round.evidence do
       if a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass && attestationNamed round.tasks a then
@@ -943,9 +1000,8 @@ def finishPass (st : Stepping) : Stepping := Id.run do
     if t.state != TaskPassed then
       i := i + 1
       continue
-    st := queueAttestationRead st round t
-    if !inputsDone round.tasks t || !joinedCurrent round.tasks t || !taskAttested round t.id ||
-        !attesterCovered round t || !containsAttestationHeads round t || !passedHeadCurrent round t then
+    st := finishRead st round t
+    if !finishCovered round t then
       i := i + 1
       continue
     let done := st.s.tasks.getD i default
@@ -975,25 +1031,20 @@ def waitsAtMergeGate (t : Task) : Bool :=
 def doneState (s : State) (t : Task) : TaskState :=
   if s.attests && !merges t then TaskPassed else TaskDone
 
-/-- doc.go:569-574, the merge's gate of the task at index `ti`: "before it is read, each task whose attestation is
-complete is made done, and the ancestry read T's attestation waits for is asked (read_attestations), once in a step",
-so the read is asked wherever the gate of a task not on main is read, also where another task is not done and keeps
-the gate shut. Model first: LEGION ruled on 2026-12-15 (22:33Z) that the code follows doc.go here; the Go (`attest.go`
-`mergeAttested`) follows this copy. Where each other task is done or stands as on main, the gate opens on the task's own
-coverage, or where its work is on main (`onMain`): such a task stands as merged at its gate, also where the read of its
-own head lacks an input or no read of it stands, so its merge, the merge already made, moves the issue to verifying
-(LEGION's decision of 2026-12-17 04:13Z, the spec's R7 and R24 at v104; "to main" at v105). No read of such a task is
-asked at its gate: no read of its head can send merged work back (main's `mergeAttested`,
-`workflow/attestation.go:867-871` at cybermonklabs/legion#9982's 22fa0ba1, read through `onMain`). -/
+/-- The merge gate (`workflow/attest.go:818-837`). It finishes other tasks first and asks the
+ancestry read for work that can join and is not on main. An existing pull request enters this
+gate after its own attesters were checked; the gate compares its passed and current heads. -/
 def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   let mut st := finishAttested st
   let t := st.s.tasks.getD ti default
-  st := if onMain t then st else queueAttestationRead st st.s t
+  st := if t.pullRequestWork || onMain t then st else queueAttestationRead st st.s t
   for u in st.s.tasks do
     if u.id != t.id && !inputDone u then
       return (false, st)
-  return ((onMain t || (passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
-    taskAttested st.s t.id && attesterCovered st.s t && containsAttestationHeads st.s t)), st)
+  return ((onMain t ||
+    if t.pullRequestWork then t.pullHead != "" && t.passedHead == t.pullHead
+    else passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
+      taskAttested st.s t.id && attesterCovered st.s t && containsAttestationHeads st.s t), st)
 
 /-- Go's `waitAttestation`: the task waits for its attestation. It withdraws the starts still owed at its place and
 role (entry superseded), as `enter`'s busy branch and `awaitAgent` do before a wait, since a wait's release owes a
@@ -1045,37 +1096,8 @@ joined head. A planner names no commit, and such a task has no pull request wher
 lacks, so `namedHead` is empty there. The joined head never replaces a head `namedHead` names
 (`SignOffJoined.lean`, `Faults/SignOffJoinedReplaces.lean`). -/
 def passHead (rows : List Row) (t : Task) (step : LineStep) (row : Row) : String :=
-  if namedHead rows t step row == "" && step.phase == Accepting && !implements t then t.joinedHead
-  else namedHead rows t step row
-
-def passAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
-  let mut st := st
-  let mut t := st.s.tasks.getD ti default
-  let lastStep := isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1)
-  let implemented := t.«at» == lastImplementation t
-  let mut changed := t.wait != ""
-  if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
-    let step := (stepAt t t.«at»).1
-    let row := rowAt st.s.rows t.id t.«at» step.role
-    let head := passHead st.s.rows t step row
-    -- The loader's ancestry fact is about the passed head it read (WF-OM1): a new passed head drops it (INFRA-6532,
-    -- ProgressProof's control_flag_outlives_head).
-    if implemented || !implements t then
-      t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
-    t := { t with joinedHead := head }
-    changed := true
-  if st.s.attests && merges t && lastStep && t.«at» < Int64.ofNat t.line.length then
-    st := { st with s.tasks := putTask st.s.tasks ti t }
-    let (attested, st') := mergeAttested st ti
-    st := st'
-    if !attested then
-      return (true, waitAttestation st ti)
-    t := st.s.tasks.getD ti default
-    changed := t.wait != ""
-  if changed then
-    t := { t with wait := "" }
-    st := { st with s.tasks := putTask st.s.tasks ti t }
-  return (false, st)
+  let head := namedHead rows t step row
+  if head == "" && step.phase == Accepting && !implements t then t.joinedHead else head
 
 def firstAttesting (t : Task) : Int64 := Id.run do
   let mut p : Int64 := 1
