@@ -149,9 +149,10 @@ def StartCloseOK (s : State) (e : Event) (effs : List Effect) (f : Effect) : Pro
 episode `clearRound` returns, `review.go:581-591`): at an accepted report of the reviewer, the round obligation of the
 report's input task closes `answered`, of kind `round` (`ObligationRound`), the subject `roundSubject` of that task, and
 an episode that is not 0. It comes last among the report's effects, after a next round's Open (Go test
-`TestStepRoundObligationReopensBeforeClosing`); the class does not state that order. As in `RoundMootOK`, the class
-does not say that the episode is the input task's `round`: C5's invariants follow each task's id, line and reruns from
-the input, not its round. -/
+`TestStepRoundObligationReopensBeforeClosing`); the class does not state that order. C5 makes no statement that the
+episode is the input task's `round`, for a round close as for a round moot: `RoundMootOK` has the same shape, so C5
+claims no more about a round close than about a round moot (its invariants follow each task's id, line and reruns from
+the input, not its round). -/
 def RoundCloseOK (s : State) (e : Event) (f : Effect) : Prop :=
   f.close.kind = ObligationRound ∧ f.close.outcome = Core.Answered ∧ e.kind = EventReport ∧ f.close.episode ≠ 0 ∧
     ∃ t ∈ s.tasks, f.close.subject = roundSubject s.issue t.id
@@ -316,16 +317,24 @@ def RoundOpenOK (s : State) (f : Effect) : Prop :=
 instance (s : State) (f : Effect) : Decidable (RoundOpenOK s f) := by
   unfold RoundOpenOK; infer_instance
 
-/-- Each trigger (`expects`) is followed at once by its Open, and every other Open is a round's (`RoundOpenOK`). Old
-form, before c2101c3a: `f.kind ≠ EffectOpen` where the new form reads `f.kind ≠ EffectOpen ∨ RoundOpenOK s f`. -/
+/-- An `owe_task` or `owe_entry` the step sends again (rule 8c, `doc.go:455-458`): it opens nothing (`expects`). -/
+def ResentOwe (f : Effect) : Prop := (f.kind = EffectOweTask ∨ f.kind = EffectOweEntry) ∧ f.owe.resent = true
+
+instance (f : Effect) : Decidable (ResentOwe f) := by unfold ResentOwe; infer_instance
+
+/-- Each trigger (`expects`) is followed at once by its Open, and every other Open is a round's (`RoundOpenOK`). A
+resent owe is followed by no Open, and no list ends in one: rule 8c refuses the report right after it (`refuse`), so a
+round Open, which no trigger asks for, never follows it either. Old form, before c2101c3a: `f.kind ≠ EffectOpen` where
+the new form reads `f.kind ≠ EffectOpen ∨ RoundOpenOK s f`, and no clause on a resent owe (a list could end in one, and
+no Open but a trigger's could follow it, since every Open then had its trigger). -/
 def Paired (s : State) : List Effect → Prop
   | [] => True
-  | [f] => (f.kind ≠ EffectOpen ∨ RoundOpenOK s f) ∧ expects s f = none
+  | [f] => (f.kind ≠ EffectOpen ∨ RoundOpenOK s f) ∧ expects s f = none ∧ ¬ ResentOwe f
   | f :: g :: rest =>
     (f.kind ≠ EffectOpen ∨ RoundOpenOK s f) ∧
       match expects s f with
       | some o => g.kind = EffectOpen ∧ g.open = o ∧ Paired s rest
-      | none => Paired s (g :: rest)
+      | none => (ResentOwe f → g.kind ≠ EffectOpen) ∧ Paired s (g :: rest)
 
 def Good (s : State) (e : Event) (effs : List Effect) : Prop :=
   Paired s effs ∧ (∀ f ∈ effs, f.kind = EffectClose → CloseOK s e effs f) ∧
@@ -371,38 +380,6 @@ macro "ok_gen" : tactic => `(tactic| first
 
 /-! ## Effect lists -/
 
-/-- A head that is no Open, or the core's own round Open (`RoundOpenOK`), and no trigger, before a paired list. -/
-theorem paired_cons_none {s : State} {f : Effect} {l : List Effect} (hf : f.kind ≠ EffectOpen ∨ RoundOpenOK s f)
-    (he : expects s f = none) (hl : Paired s l) : Paired s (f :: l) := by
-  cases l with
-  | nil => exact ⟨hf, he⟩
-  | cons g rest => exact ⟨hf, by simp only [he]; exact hl⟩
-
-theorem paired_cons_plain {s : State} {f : Effect} {l : List Effect} (hf : f.kind ≠ EffectOpen)
-    (he : expects s f = none) (hl : Paired s l) : Paired s (f :: l) :=
-  paired_cons_none (Or.inl hf) he hl
-
-theorem paired_pair_of {s : State} {f g : Effect} {o : Core.Open} {l : List Effect}
-    (hf : f.kind ≠ EffectOpen ∨ RoundOpenOK s f) (he : expects s f = some o) (hg : g.kind = EffectOpen)
-    (ho : g.open = o) (hl : Paired s l) : Paired s (f :: g :: l) := ⟨hf, by simp only [he]; exact ⟨hg, ho, hl⟩⟩
-
-theorem paired_pair {s : State} {f g : Effect} {o : Core.Open} {l : List Effect} (hf : f.kind ≠ EffectOpen)
-    (he : expects s f = some o) (hg : g.kind = EffectOpen) (ho : g.open = o) (hl : Paired s l) :
-    Paired s (f :: g :: l) := paired_pair_of (Or.inl hf) he hg ho hl
-
-theorem paired_append (s : State) : ∀ (l1 l2 : List Effect), Paired s l1 → Paired s l2 → Paired s (l1 ++ l2)
-  | [], _, _, h2 => h2
-  | [_], _, ⟨hf, he⟩, h2 => paired_cons_none hf he h2
-  | f :: g :: rest, l2, ⟨hf, hm⟩, h2 => by
-    cases he : expects s f with
-    | none =>
-      simp only [he] at hm
-      exact paired_cons_none hf he (paired_append s (g :: rest) l2 hm h2)
-    | some o =>
-      simp only [he] at hm
-      obtain ⟨hg, ho, hr⟩ := hm
-      exact paired_pair_of hf he hg ho (paired_append s rest l2 hr h2)
-
 theorem expects_none {s : State} {f : Effect} (h1 : ¬ (f.kind = EffectOweTask ∨ f.kind = EffectOweEntry))
     (h3 : f.kind ≠ EffectAwaitAgent) : expects s f = none := by
   unfold expects
@@ -413,16 +390,65 @@ theorem expects_quiet {s : State} {f : Effect} (h : Quiet f) : expects s f = non
   unfold expects
   simp only [h4, h5, h6, or_self, false_and, ↓reduceIte]
 
+/-- A resent owe triggers no Open. -/
+theorem expects_resent {s : State} {f : Effect} (h : ResentOwe f) : expects s f = none := by
+  obtain ⟨hk, hr⟩ := h
+  have hna : f.kind ≠ EffectAwaitAgent := by rcases hk with hk | hk <;> rw [hk] <;> decide
+  simp [expects, hr, hna]
+
+/-- A head that is no Open, or the core's own round Open (`RoundOpenOK`), no trigger and no resent owe, before a
+paired list. -/
+theorem paired_cons_none {s : State} {f : Effect} {l : List Effect} (hf : f.kind ≠ EffectOpen ∨ RoundOpenOK s f)
+    (he : expects s f = none) (hr : ¬ ResentOwe f) (hl : Paired s l) : Paired s (f :: l) := by
+  cases l with
+  | nil => exact ⟨hf, he, hr⟩
+  | cons g rest => exact ⟨hf, by simp only [he]; exact ⟨fun h => absurd h hr, hl⟩⟩
+
+/-- A head that triggers no Open, before a paired list whose head `g` is no Open where the head is a resent owe. -/
+theorem paired_cons_next {s : State} {f g : Effect} {l : List Effect} (hf : f.kind ≠ EffectOpen ∨ RoundOpenOK s f)
+    (he : expects s f = none) (hr : ResentOwe f → g.kind ≠ EffectOpen) (hl : Paired s (g :: l)) :
+    Paired s (f :: g :: l) := ⟨hf, by simp only [he]; exact ⟨hr, hl⟩⟩
+
+/-- A head that is no Open, no owe and no `await_agent`, before a paired list. -/
+theorem paired_cons_plain {s : State} {f : Effect} {l : List Effect} (hf : f.kind ≠ EffectOpen)
+    (ho : ¬ (f.kind = EffectOweTask ∨ f.kind = EffectOweEntry)) (ha : f.kind ≠ EffectAwaitAgent)
+    (hl : Paired s l) : Paired s (f :: l) :=
+  paired_cons_none (Or.inl hf) (expects_none ho ha) (fun h => ho h.1) hl
+
+theorem paired_pair_of {s : State} {f g : Effect} {o : Core.Open} {l : List Effect}
+    (hf : f.kind ≠ EffectOpen ∨ RoundOpenOK s f) (he : expects s f = some o) (hg : g.kind = EffectOpen)
+    (ho : g.open = o) (hl : Paired s l) : Paired s (f :: g :: l) := ⟨hf, by simp only [he]; exact ⟨hg, ho, hl⟩⟩
+
+theorem paired_pair {s : State} {f g : Effect} {o : Core.Open} {l : List Effect} (hf : f.kind ≠ EffectOpen)
+    (he : expects s f = some o) (hg : g.kind = EffectOpen) (ho : g.open = o) (hl : Paired s l) :
+    Paired s (f :: g :: l) := paired_pair_of (Or.inl hf) he hg ho hl
+
+/-- Two paired lists, one after the other, are paired: the first ends in no resent owe, so whatever the second begins
+with may follow it. -/
+theorem paired_append (s : State) : ∀ (l1 l2 : List Effect), Paired s l1 → Paired s l2 → Paired s (l1 ++ l2)
+  | [], _, _, h2 => h2
+  | [_], _, ⟨hf, he, hr⟩, h2 => paired_cons_none hf he hr h2
+  | f :: g :: rest, l2, ⟨hf, hm⟩, h2 => by
+    cases he : expects s f with
+    | none =>
+      simp only [he] at hm
+      exact paired_cons_next hf he hm.1 (paired_append s (g :: rest) l2 hm.2 h2)
+    | some o =>
+      simp only [he] at hm
+      obtain ⟨hg, ho, hr⟩ := hm
+      exact paired_pair_of hf he hg ho (paired_append s rest l2 hr h2)
+
 /-- The core's own round Open (`RoundOpenOK`, c2101c3a `review.go:540-550`) before a paired list. -/
 theorem paired_cons_round {s : State} {f : Effect} {l : List Effect} (hf : RoundOpenOK s f)
     (hk : f.kind = EffectOpen) (hl : Paired s l) : Paired s (f :: l) :=
-  paired_cons_none (Or.inr hf) (expects_none (by rw [hk]; decide) (by rw [hk]; decide)) hl
+  paired_cons_none (Or.inr hf) (expects_none (by rw [hk]; decide) (by rw [hk]; decide))
+    (fun h => by rcases h.1 with h1 | h1 <;> rw [hk] at h1 <;> exact absurd h1 (by decide)) hl
 
 theorem paired_next (s : State) : ∀ (l : List Effect), Paired s l →
     ∀ (i : Nat) (hi : i < l.length) (o : Core.Open), expects s l[i] = some o →
       ∃ g, l[i + 1]? = some g ∧ g.kind = EffectOpen ∧ g.open = o
   | [], _, _, hi, _, _ => absurd hi (Nat.not_lt_zero _)
-  | [f], ⟨_, he⟩, i, hi, o, h => by
+  | [f], ⟨_, he, _⟩, i, hi, o, h => by
     have : i = 0 := by simp at hi; omega
     subst this
     simp only [List.getElem_cons_zero] at h
@@ -439,7 +465,7 @@ theorem paired_next (s : State) : ∀ (l : List Effect), Paired s l →
         cases h
       | k + 1, hi, h =>
         simp only [List.getElem_cons_succ] at h
-        obtain ⟨g', hg', h'⟩ := paired_next s (g :: rest) hm k (by simpa using hi) o h
+        obtain ⟨g', hg', h'⟩ := paired_next s (g :: rest) hm.2 k (by simpa using hi) o h
         exact ⟨g', by simpa using hg', h'⟩
     | some o' =>
       simp only [he] at hm
@@ -466,7 +492,7 @@ theorem paired_prev (s : State) : ∀ (l : List Effect), Paired s l → ∀ (i :
       (∃ (j : Nat) (hj : j < l.length) (o : Core.Open), j + 1 = i ∧ expects s l[j] = some o ∧ l[i].open = o) ∨
         RoundOpenOK s l[i]
   | [], _, _, hi, _ => absurd hi (Nat.not_lt_zero _)
-  | [f], ⟨hf, _⟩, i, hi, h => by
+  | [f], ⟨hf, _, _⟩, i, hi, h => by
     have : i = 0 := by simp at hi; omega
     subst this
     exact Or.inr (hf.resolve_left fun hn => hn h)
@@ -477,7 +503,7 @@ theorem paired_prev (s : State) : ∀ (l : List Effect), Paired s l → ∀ (i :
       match i, hi, h with
       | 0, _, h => exact Or.inr (hf.resolve_left fun hn => hn h)
       | k + 1, hi, h =>
-        rcases paired_prev s (g :: rest) hm k (by simpa using hi) h with ⟨j, hj, o, hjk, hje, hjo⟩ | hr
+        rcases paired_prev s (g :: rest) hm.2 k (by simpa using hi) h with ⟨j, hj, o, hjk, hje, hjo⟩ | hr
         · exact Or.inl ⟨j + 1, by simp at hj ⊢; omega, o, by omega, by simpa using hje, by simpa using hjo⟩
         · exact Or.inr (by simpa using hr)
     | some o' =>
@@ -504,6 +530,38 @@ theorem paired_none_next {s : State} {l : List Effect} (hp : Paired s l) (i : Na
       cases he
     · exact Or.inr hr
   · exact Or.inl hk
+
+/-- A resent owe is followed by no Open: rule 8c refuses the report right after it (`step.go`'s stale-entry branch,
+kept at c2101c3a), so the core's round Open, which no trigger asks for, does not follow it either. -/
+theorem paired_resent_next (s : State) : ∀ (l : List Effect), Paired s l → ∀ (i : Nat) (hi : i < l.length),
+    ResentOwe l[i] → (hnext : i + 1 < l.length) → l[i + 1].kind ≠ EffectOpen
+  | [], _, _, hi, _, _ => absurd hi (Nat.not_lt_zero _)
+  | [_], _, _, _, _, hnext => by simp only [List.length_singleton] at hnext; omega
+  | f :: g :: rest, ⟨_, hm⟩, i, hi, hr, hnext => by
+    cases he : expects s f with
+    | none =>
+      simp only [he] at hm
+      match i, hi, hr, hnext with
+      | 0, _, hr, _ =>
+        simp only [List.getElem_cons_succ, List.getElem_cons_zero] at hr ⊢
+        exact hm.1 hr
+      | k + 1, hi, hr, hnext =>
+        simpa using paired_resent_next s (g :: rest) hm.2 k (by simpa using hi) (by simpa using hr)
+          (by simpa using hnext)
+    | some o =>
+      simp only [he] at hm
+      obtain ⟨hg, -, hrest⟩ := hm
+      match i, hi, hr, hnext with
+      | 0, _, hr, _ =>
+        simp only [List.getElem_cons_zero] at hr
+        rw [expects_resent hr] at he
+        cases he
+      | 1, _, hr, _ =>
+        simp only [List.getElem_cons_succ, List.getElem_cons_zero] at hr
+        rcases hr.1 with h1 | h1 <;> rw [hg] at h1 <;> exact absurd h1 (by decide)
+      | k + 2, hi, hr, hnext =>
+        simpa using paired_resent_next s rest hrest k (by simp at hi; omega) (by simpa using hr)
+          (by simp at hnext; omega)
 
 theorem OwedBy.mono {effs l : List Effect} {o : Owed} (h : OwedBy effs o) : OwedBy (effs ++ l) o := by
   obtain ⟨g, hg, rest⟩ := h
@@ -679,7 +737,8 @@ theorem ok_emit {s : State} {e : Event} {A : List Applied} {st : Stepping} {f : 
     (hq : Quiet f) : Ok s e A (emit st f).2 := by
   have hq' : Quiet { f with id := st.s.lastEffect + 1 } := hq
   refine ⟨h.issue, h.owner, h.applied, ?_, ?_, h.lines, h.pull, h.waitersAppend _, h.generation, h.settings⟩
-  · refine good_append h.good (paired_cons_plain hq'.1 (expects_quiet hq') trivial) ?_ ?_
+  · refine good_append h.good (paired_cons_plain hq'.1 (fun h => h.elim hq'.2.2.2.1 hq'.2.2.2.2.1)
+      hq'.2.2.2.2.2 trivial) ?_ ?_
     · intro g hg hk
       simp only [List.mem_singleton] at hg
       subst hg
@@ -690,23 +749,6 @@ theorem ok_emit {s : State} {e : Event} {A : List Applied} {st : Stepping} {f : 
       exact absurd hk hq'.2.2.1
   · intro o ho
     exact (h.owed o ho).imp id OwedBy.mono
-
-theorem ok_resend {s : State} {e : Event} {A : List Applied} {st : Stepping} {o : Owe}
-    (h : Ok s e A st) (hr : o.resent = true) :
-    Ok s e A (emit st { (default : Effect) with kind := EffectOweEntry, owe := o }).2 := by
-  refine ⟨h.issue, h.owner, h.applied, ?_, ?_, h.lines, h.pull, h.waitersAppend _, h.generation, h.settings⟩
-  · refine good_append h.good (paired_cons_plain (by change EffectOweEntry ≠ EffectOpen; decide)
-      (by simp [expects, hr, EffectOweEntry, EffectAwaitAgent]) trivial) ?_ ?_
-    · intro f hf hk
-      simp only [List.mem_singleton] at hf
-      subst f
-      exact absurd hk (show EffectOweEntry ≠ EffectClose by decide)
-    · intro f hf hk
-      simp only [List.mem_singleton] at hf
-      subst f
-      exact absurd hk (show EffectOweEntry ≠ EffectMoot by decide)
-  · intro o' ho
-    exact (h.owed o' ho).imp id OwedBy.mono
 
 theorem ok_owe {s : State} {e : Event} {A : List Applied} {st : Stepping} {k : EffectKind} {o : Owe}
     (h : Ok s e A st) (hk : k = EffectOweTask ∨ k = EffectOweEntry) (hr : o.resent = false) :
@@ -742,10 +784,11 @@ theorem ok_owe {s : State} {e : Event} {A : List Applied} {st : Stepping} {k : E
 theorem ok_closeEmit {s : State} {e : Event} {A : List Applied} {st : Stepping} {f : Effect} (h : Ok s e A st)
     (hk : f.kind = EffectClose) (hc : CloseOK s e st.effects f) : Ok s e A (emit st f).2 := by
   have hk' : ({ f with id := st.s.lastEffect + 1 } : Effect).kind = EffectClose := hk
-  refine ⟨h.issue, h.owner, h.applied, good_append h.good (paired_cons_plain ?_ ?_ trivial) ?_ ?_, ?_, h.lines,
+  refine ⟨h.issue, h.owner, h.applied, good_append h.good (paired_cons_plain ?_ ?_ ?_ trivial) ?_ ?_, ?_, h.lines,
     h.pull, h.waitersAppend _, h.generation, h.settings⟩
   · rw [hk']; decide
-  · exact expects_none (by rw [hk']; decide) (by rw [hk']; decide)
+  · rw [hk']; decide
+  · rw [hk']; decide
   · intro g hg _
     simp only [List.mem_singleton] at hg
     subst hg
@@ -761,10 +804,11 @@ theorem ok_closeEmit {s : State} {e : Event} {A : List Applied} {st : Stepping} 
 theorem ok_mootEmit {s : State} {e : Event} {A : List Applied} {st : Stepping} {f : Effect} (h : Ok s e A st)
     (hk : f.kind = EffectMoot) (hm : MootOK s e st.effects f) : Ok s e A (emit st f).2 := by
   have hk' : ({ f with id := st.s.lastEffect + 1 } : Effect).kind = EffectMoot := hk
-  refine ⟨h.issue, h.owner, h.applied, good_append h.good (paired_cons_plain ?_ ?_ trivial) ?_ ?_, ?_, h.lines,
+  refine ⟨h.issue, h.owner, h.applied, good_append h.good (paired_cons_plain ?_ ?_ ?_ trivial) ?_ ?_, ?_, h.lines,
     h.pull, h.waitersAppend _, h.generation, h.settings⟩
   · rw [hk']; decide
-  · exact expects_none (by rw [hk']; decide) (by rw [hk']; decide)
+  · rw [hk']; decide
+  · rw [hk']; decide
   · intro g hg hc
     simp only [List.mem_singleton] at hg
     subst hg
@@ -1126,7 +1170,7 @@ theorem paired_moots {s : State} : ∀ {l : List Effect}, (∀ f ∈ l, f.kind =
   | [], _ => trivial
   | f :: l, h => by
     have hk := h f List.mem_cons_self
-    exact paired_cons_plain (by rw [hk]; decide) (expects_none (by rw [hk]; decide) (by rw [hk]; decide))
+    exact paired_cons_plain (by rw [hk]; decide) (by rw [hk]; decide) (by rw [hk]; decide)
       (paired_moots fun g hg => h g (List.mem_cons_of_mem _ hg))
 
 /-- `b` is `a` and then start moots whose `Moot`s satisfy `P`, holding some of `a`'s held starts; no other field `Ok`
@@ -1958,9 +2002,8 @@ theorem paired_of_moots {st : Stepping} {by_ : Core.Withdrawal} {L : Core.Effect
   | nil => exact h
   | cons o l ih =>
     simp only [emitted, List.cons_append]
-    exact paired_cons_plain (by simp only [mootOf]; decide)
-      (expects_none (by simp only [mootOf]; decide) (by simp only [mootOf]; decide))
-      ih
+    exact paired_cons_plain (by simp only [mootOf]; decide) (by simp only [mootOf]; decide)
+      (by simp only [mootOf]; decide) ih
 
 /-- A step that withdraws the owed tasks `m` matches by `by_`, then emits `tail`, which answers for each,
 owes nothing but what it opens, closes nothing, and moots only as `MootOK` in the whole list. -/
@@ -2477,8 +2520,8 @@ theorem ok_moot_takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : 
     by_cases hn : ended.kind = "" <;>
       simp [takeMerge, tellEnded, emit_eq, mootOwed_eq, hn] at ho <;> exact Or.inl ho.1
   · by_cases hn : ended.kind = "" <;>
-      simp [tail, notice, merge, hn, Paired, expects, EffectNotice, EffectTakeMerge, EffectOpen, EffectOweTask,
-        EffectOweEntry, EffectAwaitAgent]
+      simp [tail, notice, merge, hn, Paired, ResentOwe, expects, EffectNotice, EffectTakeMerge, EffectOpen,
+        EffectOweTask, EffectOweEntry, EffectAwaitAgent]
   · intro f hf
     by_cases hn : ended.kind = "" <;>
       simp [tail, hn, notice, merge] at hf <;> rcases hf with rfl | rfl <;>
@@ -2553,11 +2596,11 @@ theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} (h : Ok s e A st)
         exact Or.inl hoo.1
       case hpr =>
         exact paired_cons_plain (show EffectMoot ≠ EffectOpen by decide)
-          (expects_none (show ¬ (EffectMoot = EffectOweTask ∨ EffectMoot = EffectOweEntry) by decide)
-            (show EffectMoot ≠ EffectAwaitAgent by decide))
+          (show ¬ (EffectMoot = EffectOweTask ∨ EffectMoot = EffectOweEntry) by decide)
+          (show EffectMoot ≠ EffectAwaitAgent by decide)
           (paired_cons_plain (show EffectJoin ≠ EffectOpen by decide)
-            (expects_none (show ¬ (EffectJoin = EffectOweTask ∨ EffectJoin = EffectOweEntry) by decide)
-              (show EffectJoin ≠ EffectAwaitAgent by decide)) trivial)
+            (show ¬ (EffectJoin = EffectOweTask ∨ EffectJoin = EffectOweEntry) by decide)
+            (show EffectJoin ≠ EffectAwaitAgent by decide) trivial)
       case hcr =>
         intro f hf
         simp only [List.mem_cons, List.mem_singleton, List.not_mem_nil, or_false] at hf
@@ -2596,8 +2639,8 @@ theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} (h : Ok s e A st)
         exact Or.inl hoo.1
       case hp =>
         exact paired_cons_plain (show EffectJoin ≠ EffectOpen by decide)
-          (expects_none (show ¬ (EffectJoin = EffectOweTask ∨ EffectJoin = EffectOweEntry) by decide)
-            (show EffectJoin ≠ EffectAwaitAgent by decide)) trivial
+          (show ¬ (EffectJoin = EffectOweTask ∨ EffectJoin = EffectOweEntry) by decide)
+          (show EffectJoin ≠ EffectAwaitAgent by decide) trivial
       case hk =>
         intro f hf
         simp only [List.mem_singleton] at hf
@@ -2624,7 +2667,8 @@ theorem paired_strip (s : State) : ∀ l : List Effect, Paired s (l.map strip) �
     have e1 : expects s (strip f) = expects s f := rfl
     simp only [List.map_cons, Paired, e1]
     cases expects s f with
-    | none => exact and_congr Iff.rfl (by simpa only [List.map_cons] using paired_strip s (g :: rest))
+    | none =>
+      exact and_congr Iff.rfl (and_congr Iff.rfl (by simpa only [List.map_cons] using paired_strip s (g :: rest)))
     | some o => exact and_congr Iff.rfl (and_congr Iff.rfl (and_congr Iff.rfl (paired_strip s rest)))
 
 theorem mem_strip {l l' : List Effect} (hm : l.map strip = l'.map strip) {g : Effect} (hg : g ∈ l) :
@@ -3592,6 +3636,22 @@ theorem ok_spend {st : Stepping} {r : Report} (h : Ok s e A st) :
 theorem good_refuse {st : Stepping} {status : Int64} {code w : String} (h : Ok s e A st) :
     Good s e (refuse st status code w).2 := (ok_emit' h rfl).good
 
+/-- Rule 8c's refusal where the entry's task is owed to the report's claim already: the owe sent again, then the
+refusal at once (`step.go`'s stale-entry branch, kept at c2101c3a). The resent owe opens nothing, and the refusal, no
+Open, follows it (`Paired`). -/
+theorem good_refuse_resend {st : Stepping} {o : Owe} {status : Int64} {code w : String} (h : Ok s e A st)
+    (hr : o.resent = true) :
+    Good s e (refuse (emit st { (default : Effect) with kind := EffectOweEntry, owe := o }).2 status code w).2 := by
+  simp only [refuse, emit, List.append_assoc, List.singleton_append]
+  refine good_append h.good (paired_cons_next (Or.inl (by decide)) (expects_resent ⟨Or.inr rfl, hr⟩)
+    (fun _ => by decide) (paired_cons_plain (by decide) (by decide) (by decide) trivial)) ?_ ?_
+  · intro f hf hk
+    simp only [List.mem_cons, List.mem_singleton, List.not_mem_nil, or_false] at hf
+    rcases hf with rfl | rfl <;> exact absurd hk (by decide)
+  · intro f hf hk
+    simp only [List.mem_cons, List.mem_singleton, List.not_mem_nil, or_false] at hf
+    rcases hf with rfl | rfl <;> exact absurd hk (by decide)
+
 theorem good_refuseSpent {st : Stepping} {r : Report} {code w : String} (h : Ok s e A st) :
     Good s e (refuseSpent st r code w).2 := good_refuse (ok_spend h)
 
@@ -3607,9 +3667,8 @@ theorem paired_closes {issue outcome : String} {L : Core.EffectID} {l : List Owe
   | nil => trivial
   | cons o l ih =>
     simp only [emitted]
-    exact paired_cons_plain (by simp only [closeOf]; decide)
-      (expects_none (by simp only [closeOf]; decide) (by simp only [closeOf]; decide))
-      ih
+    exact paired_cons_plain (by simp only [closeOf]; decide) (by simp only [closeOf]; decide)
+      (by simp only [closeOf]; decide) ih
 
 theorem ok_takenWith {t : Core.Time} {row : Row} (hT : Taken s e.report) (he : e.kind = EventReport) :
     Ok s e (putApplied s.applied { key := e.report.key, report := e.report.body }) (takenWith s t e.report row) := by
@@ -3755,8 +3814,11 @@ theorem report_good (he : e.kind = EventReport) : Good s e (report s e.«at» e.
     rw [hw]; exact good_refuse (ok_init _ he)
   · obtain ⟨w, hw⟩ := report_behind (t := e.«at») h
     rw [hw]
-    exact good_refuse (ok_ite (ok_ite (ok_resend (ok_init _ he) rfl) (ok_owe (ok_init _ he) (Or.inr rfl) rfl))
-      (ok_init _ he))
+    split
+    · split
+      · exact good_refuse_resend (ok_init _ he) rfl
+      · exact good_refuse (ok_owe (ok_init _ he) (Or.inr rfl) rfl)
+    · exact good_refuse (ok_init _ he)
   · exact good_refShape he (report_later hJ hRL)
   · obtain ⟨st, hout, hok⟩ := taken_ok h he
     rw [hout]
@@ -4594,8 +4656,8 @@ theorem ok_endRun {st : Stepping} {r : OpenRun} (h : Ok s e A st)
     exact Or.inl hoo.1
   case hp =>
     exact paired_cons_plain (show EffectEndStep ≠ EffectOpen by decide)
-      (expects_none (show ¬ (EffectEndStep = EffectOweTask ∨ EffectEndStep = EffectOweEntry) by decide)
-        (show EffectEndStep ≠ EffectAwaitAgent by decide)) trivial
+      (show ¬ (EffectEndStep = EffectOweTask ∨ EffectEndStep = EffectOweEntry) by decide)
+      (show EffectEndStep ≠ EffectAwaitAgent by decide) trivial
   case hk =>
     intro f hf
     simp only [List.mem_singleton] at hf
@@ -5382,6 +5444,103 @@ theorem await_agent_opens_at_most_one {s : State} {e : Event} (he : e.kind = Eve
       simpa using h
   · exact (awaitAgent_main_opens s e.«at» _ step' e.agentStart _ _).1
 
+/-- An Open of kind `round` (`ObligationRound`): since c2101c3a the core's own Open, which no trigger asks for. -/
+def isRoundOpen (e : Effect) : Bool := e.kind == EffectOpen && e.open.kind == ObligationRound
+
+theorem moot_not_roundOpen : ∀ e : Effect, e.kind = EffectMoot → isRoundOpen e = false := by
+  intro e h
+  simp [isRoundOpen, h, EffectMoot, EffectOpen]
+
+/-- An owed task opens its step obligation, no round. -/
+theorem roundOpens_owe (st : Stepping) (o : Owe) :
+    Rows.count isRoundOpen (owe st EffectOweTask o) = Rows.count isRoundOpen st := by
+  simp only [Rows.count, owe, emit, List.countP_append, List.countP_singleton]
+  simp (config := { decide := true }) [isRoundOpen, EffectOpen, EffectOweTask, ObligationStep, ObligationRound]
+
+set_option maxHeartbeats 2000000 in
+/-- An entry opens no round obligation: its one Open is its owed task's step obligation (`owe`), its moots, the merge it
+may take and the notices it tells open none (c2101c3a: only `settleRound` opens a round, `review.go:452-457`). -/
+theorem roundOpens_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
+    (reason : String) (ended : Notice) (fromAgent : Bool) (failed : FailedInput) :
+    Rows.count isRoundOpen (enterReady st t step claim mb c reason ended fromAgent failed) =
+      Rows.count isRoundOpen st := by
+  have htm : ∀ x : Stepping, Rows.count isRoundOpen (takeMerge x t step claim ended) = Rows.count isRoundOpen x := by
+    intro x
+    unfold takeMerge
+    simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, Rows.count_ite, Rows.count_ite', Rows.count_emit,
+      Rows.count_mk, Rows.count_tellEnded]
+    simp (config := { decide := true }) only [isRoundOpen, EffectNotice, EffectMoot, EffectOpen, EffectOweTask,
+      EffectAwaitAgent, EffectAwaitChildren, EffectTakeMerge, EffectTellCloseHolds, EffectEndStep, EffectPost,
+      EffectTell, EffectClose, EffectJoin, Rows.count_mk, String.reduceBEq, Bool.false_and, Bool.false_eq_true,
+      ↓reduceIte, Nat.add_zero, ite_self]
+    simp
+  unfold enterReady
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, Rows.count_ite, Rows.count_ite', Rows.count_emit,
+    Rows.count_tellEnded, Rows.count_forget, Rows.count_remember, Rows.count_rememberHeld,
+    Rows.count_mootOwed _ moot_not_roundOpen, Rows.count_mootAgentTask _ moot_not_roundOpen, Rows.count_mk, htm,
+    roundOpens_owe]
+  simp (config := { decide := true }) only [isRoundOpen, EffectNotice, EffectMoot, EffectOpen, EffectOweTask,
+    EffectAwaitAgent, EffectAwaitChildren, EffectTakeMerge, EffectTellCloseHolds, EffectEndStep, EffectPost,
+    EffectTell, EffectClose, EffectJoin, Rows.count_mk, String.reduceBEq, Bool.false_and, Bool.false_eq_true,
+    ↓reduceIte, Nat.add_zero, ite_self]
+  repeat' split
+  all_goals first
+    | rfl
+    | omega
+    | (simp only [htm, Rows.count_mootOwed _ moot_not_roundOpen, Rows.count_mootAgentTask _ moot_not_roundOpen,
+        Rows.count_mk]; omega)
+    | (simp; omega)
+    | (simp_all; done)
+
+/-- C5 at an `AwaitAgent`: it opens no round obligation, since `awaitAgent` reaches no `settleRound`. A free agent's
+start enters the step (`roundOpens_enterReady`), a busy one holds the start in a wait whose one Open is a start's
+(`awaitAgent_main_opens`), and a hand-off the guard refuses emits nothing. -/
+theorem await_agent_no_round_open {s : State} {e : Event} (he : e.kind = EventAwaitAgent) :
+    (step s e).2.countP isRoundOpen = 0 := by
+  rw [step_awaitAgent_eq he]
+  unfold awaitAgent
+  dsimp only [Id.run, pure, bind]
+  generalize hti : taskIndex s.tasks e.agentStart.task = p
+  obtain ⟨ti, ok⟩ := p
+  dsimp only
+  split
+  · simp
+  generalize stepAt (s.tasks.getD ti default) e.agentStart.place = q
+  obtain ⟨step', ok2⟩ := q
+  dsimp only
+  split
+  · simp
+  have key : ∀ (f : AgentWaiter → Option (State × List Effect) × Core.Time →
+        Id (ForInStep (Option (State × List Effect) × Core.Time))) (r : State × List Effect),
+      (∀ a b, (Id.run (f a b)).value.1 = none ∨ (Id.run (f a b)).value.1 = some (s, [])) →
+      (Id.run (forIn s.agentWaiters ((none : Option (State × List Effect)), e.«at») f)).1 = some r → r = (s, []) := by
+    intro f r hf hr
+    rcases forIn_none_or s.agentWaiters e.«at» (s, []) f hf with h0 | h0 <;> rw [hr] at h0 <;> cases h0 <;> rfl
+  split
+  · rename_i r hr
+    have hrs := key _ r (fun w b => by
+      dsimp only [Id.run, pure, bind]
+      repeat' split
+      all_goals dsimp only [ForInStep.value]
+      all_goals first | exact Or.inl rfl | exact Or.inr rfl) hr
+    subst hrs
+    simp
+  split
+  · split
+    · simp
+    · have h := roundOpens_enterReady { s, effects := [], «at» := e.«at» } (s.tasks.getD ti default) step'
+        e.agentStart.claim e.agentStart.movedBack e.agentStart.report e.agentStart.reason default true
+        e.agentStart.failed
+      simp only [Rows.count] at h
+      simpa using h
+  · rw [List.countP_eq_zero]
+    intro f hf hp
+    simp only [isRoundOpen, Bool.and_eq_true, beq_iff_eq] at hp
+    obtain ⟨hstart, -, -⟩ := (awaitAgent_main_opens s e.«at» _ step' e.agentStart _ _).2 f hf hp.1
+    have h2 := hp.2
+    rw [hstart] at h2
+    exact absurd h2 (by decide)
+
 /-- C5 for a start found busy again: nothing changes. -/
 theorem await_agent_held_changes_nothing : AwaitAgentHeldChangesNothing step := by
   intro s e he ⟨w, hw, hep, hgen, htask, hplace, hst⟩
@@ -5479,30 +5638,37 @@ theorem open_once : OpenOnce step := by
   have hap := appliedOf_putApplied (b := e.report.body) hA
   exact ⟨by rw [ha, hap], by rw [ha, hap]⟩
 
-/-- C5 at an `AwaitAgent`: at most one `Open`, the wait's start obligation or the owed start's step obligation. -/
+/-- C5 at an `AwaitAgent`: at most one `Open`, the wait's start obligation or the owed start's step obligation. Since
+c2101c3a an Open no trigger asks for is the core's round Open (`RoundOpenOK`), which an `AwaitAgent` never emits
+(`await_agent_no_round_open`). -/
 theorem await_agent_opens_one_start : AwaitAgentOpensOneStart step := by
   intro s e he
   refine ⟨await_agent_opens_at_most_one he, fun f hf hk => ?_⟩
   obtain ⟨i, hi, hie⟩ := List.getElem_of_mem hf
   obtain ⟨-, h2, -⟩ := open_once s e
-  obtain ⟨j, hj, o, -, hexp, hfo⟩ := h2 i hi (by rw [hie]; exact hk)
-  rw [hie] at hfo
-  unfold expects at hexp
-  split at hexp
-  · obtain rfl := Option.some.inj hexp.symm
-    exact ⟨by rw [hfo], Or.inr ⟨by rw [hfo], by rw [hfo]⟩⟩
-  · split at hexp
+  rcases h2 i hi (by rw [hie]; exact hk) with ⟨j, hj, o, -, hexp, hfo⟩ | hr
+  · rw [hie] at hfo
+    unfold expects at hexp
+    split at hexp
     · obtain rfl := Option.some.inj hexp.symm
-      exact ⟨by rw [hfo], Or.inl ⟨by rw [hfo], by rw [hfo]⟩⟩
-    · exact absurd hexp (by simp)
+      exact ⟨by rw [hfo], Or.inr ⟨by rw [hfo], by rw [hfo]⟩⟩
+    · split at hexp
+      · obtain rfl := Option.some.inj hexp.symm
+        exact ⟨by rw [hfo], Or.inl ⟨by rw [hfo], by rw [hfo]⟩⟩
+      · exact absurd hexp (by simp)
+  · exfalso
+    obtain ⟨t, -, hro⟩ := hr
+    rw [hie] at hro
+    apply List.countP_eq_zero.mp (await_agent_no_round_open (s := s) he) f hf
+    simp [isRoundOpen, hk, hro, ObligationRound]
 
+/-- A resent owe opens nothing: the step's effects are paired (`step_good`), and a resent owe is followed by no Open
+(`paired_resent_next`), since rule 8c refuses the report right after it. -/
 theorem resend_opens_nothing : ResendOpensNothing step := by
   intro s e
   dsimp only
   intro i hi hk hr hnext
-  apply paired_none_next (step_good s e).1 i hi ?_ hnext
-  rcases hk with hk | hk <;>
-    simp [expects, hr, hk, EffectOweTask, EffectOweEntry, EffectAwaitAgent]
+  exact paired_resent_next s _ (step_good s e).1 i hi ⟨hk, hr⟩ hnext
 
 /--
 C5 (b): a `Close` is emitted only for an owed task in `s.owed`, with outcome `delivered` only on a

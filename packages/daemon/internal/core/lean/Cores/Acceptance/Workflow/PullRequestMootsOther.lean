@@ -122,7 +122,7 @@ theorem refutes_moot : ¬ MootOnlyAtWithdrawal broken := fun h => by
 
 theorem paired : Paired s0 [moot, join] := by
   simp only [Paired, show expects s0 moot = none by decide]
-  exact ⟨by decide, by decide, by decide⟩
+  exact ⟨by decide, by decide, by decide, by decide, by decide⟩
 
 /--
 info: 'AccCoreWf.PullRequestMootsOther.moot_refused' depends on axioms: [propext, Classical.choice, Quot.sound]
