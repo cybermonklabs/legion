@@ -49,7 +49,7 @@ func TestAHeldTakeCompletesTheSnapshotFromTheRowTheCoreSelected(t *testing.T) {
 			engine.cfg.RepositoryRenames = ghrepo.MustRenames(ghrepo.MustRename(root.GitHubRepo, renamed))
 			pulls := s5Merges(t, pool, root, s5TaskA(record.TaskRunning, s5AtMergePlace), s5Sibling{name: "the-only-task"})
 			apply := applyFacts(t, pool, engine)
-			linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
+			s5LinkDeploy(t, pool, apply, root.Key, 2)
 			merger := seedReleasedAgent(t, pool, root.Key, claim.RoleMerger, claim.NumberedAgentName(claim.RoleMerger, claim.FirstAgentNumber))
 			seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceMerge}, merger,
 				record.RunEntry{Entry: 1, Task: "Merge the pull request of task a."}, stepClock, true)

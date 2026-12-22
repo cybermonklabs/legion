@@ -15,10 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	engine "github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -27,20 +25,13 @@ import (
 const s5Repo = "sjawhar/legion"
 const s5TakenMergeSource = "workflow-taken-merge"
 
-func s5Fact(r *rig, fn func(context.Context, pgx.Tx) error) {
-	r.t.Helper()
-	if err := store.Transact(pg.InClass(r.t.Context(), pg.ClassFacts), r.facts, fn); err != nil {
-		r.t.Fatal(err)
-	}
-}
-
 func s5OpenTree(r *rig) {
 	r.t.Helper()
 	project, err := claim.ProjectToken("LEGION")
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	s5Fact(r, func(ctx context.Context, tx pgx.Tx) error {
+	r.transact(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := treelifecycle.Open(ctx, tx, project, issueKey, treelifecycle.AuthorityWorkflow)
 		return err
 	})
@@ -352,7 +343,7 @@ func TestATakenMergeReloadsItsOwnEvidenceAfterTheSnapshotChanges(t *testing.T) {
 	})
 	s5RequireTakenMerge(t, r, 8, want, true)
 
-	s5Fact(r, func(ctx context.Context, tx pgx.Tx) error {
+	r.transact(func(ctx context.Context, tx pgx.Tx) error {
 		st := record.NewStore()
 		issue, err := st.Issue(ctx, tx, issueKey)
 		if err != nil {
