@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -722,7 +724,7 @@ func TestTheTreesCloseWaitsForAnOpenCheckAndRunsOnceItCloses(t *testing.T) {
 	rig := rootCheckRig(t)
 	rig.clock.now = checkOpened.Add(time.Hour)
 	expiry := intake.LingerExpired{Issue: "LEGION-208", Generation: 7}
-	_, err := intake.ApplyFact(context.Background(), countedFixturePool(rig.pool), "outbox", "linger:LEGION-208:7", expiry, rig.engine, admissionStub{})
+	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(rig.pool), "outbox", "linger:LEGION-208:7", expiry, rig.engine, admissionStub{})
 	if !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the linger's expiry with an open check = %v, want a wait", err)
 	}
@@ -742,7 +744,7 @@ func TestTheTreesCloseWaitsForAnOpenCheckAndRunsOnceItCloses(t *testing.T) {
 	if len(closes) != 2 || !closes[1].nextAt.Equal(rig.clock.now) {
 		t.Fatalf("linger_close rows after the check's close = %+v, want a second due now", closes)
 	}
-	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(rig.pool), "outbox", "linger:LEGION-208:7", expiry, rig.engine, admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(rig.pool), "outbox", "linger:LEGION-208:7", expiry, rig.engine, admissionStub{}); err != nil {
 		t.Fatalf("the linger's expiry once the check closed: %v", err)
 	}
 	everyClaim := map[string]int{}
@@ -1235,7 +1237,7 @@ func TestALingeringTreeWaitsOnNoCheckThatARunClosed(t *testing.T) {
 				recordTheStatusAMoveShows(t, rig.pool, "LEGION-208", tc.moved)
 			}
 			rig.clock.now = rig.clock.now.Add(2 * time.Hour)
-			_, err := intake.ApplyFact(context.Background(), countedFixturePool(rig.pool), "outbox", "linger:LEGION-208:7", intake.LingerExpired{Issue: "LEGION-208", Generation: 7}, rig.engine, admissionStub{})
+			_, err := intake.ApplyFact(context.Background(), testpg.ForProject(rig.pool), "outbox", "linger:LEGION-208:7", intake.LingerExpired{Issue: "LEGION-208", Generation: 7}, rig.engine, admissionStub{})
 			check := productionCheck(t, rig.pool, "LEGION-209")
 			if check == nil || check.Open() != tc.open {
 				t.Fatalf("the child's check after the linger's expiry = %+v, want open %t", check, tc.open)
@@ -1603,7 +1605,7 @@ func servedResults(t *testing.T, issue, served string) dispatch.IssueResults {
 	// connections of http.DefaultTransport under this read (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
 	transport := &http.Transport{}
 	defer transport.CloseIdleConnections()
-	results, err := dispatch.New(server.URL, dispatch.BearerTransport(token, transport)).IssueResults(t.Context(), issue)
+	results, err := dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, transport)).IssueResults(t.Context(), issue)
 	if err != nil {
 		t.Fatalf("read the results of %s from Dispatch's answer: %v", issue, err)
 	}

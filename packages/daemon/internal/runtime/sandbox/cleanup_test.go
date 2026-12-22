@@ -370,6 +370,7 @@ func TestReconcileOrphansRetiresProjectRulesFromKeptSandbox(t *testing.T) {
 
 	g := newRig(t, []k8sruntime.Object{held}, withoutController(), withOptions(func(o *Options) {
 		o.RetireProjectRulesConfigMap = configMap
+		o.RetireProjectRulesApply = true
 	}))
 	g.store.close(childIssue)
 	g.store.homes[childIssue] = childIssue
