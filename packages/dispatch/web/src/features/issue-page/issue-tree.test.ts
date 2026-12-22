@@ -1529,6 +1529,7 @@ const TITLES: readonly (readonly [title: string, line: string, name?: string])[]
 function childIssue(key: string, title: string): IssueChild {
   return {
     active_at: "2026-11-05T00:00:00Z",
+    blockers: [],
     external_links: [],
     key,
     status: "todo",
@@ -1675,6 +1676,7 @@ test("no document is a node, and each typed block and child sits under the issue
       children: [
         {
           active_at: "2026-11-05T00:00:00Z",
+          blockers: [],
           external_links: [],
           key: "CORE-2",
           status: "todo",
@@ -2327,6 +2329,7 @@ test("a question of the issue is drawn among the turns, by the time it was asked
       children: [
         {
           active_at: "2026-11-05T00:00:00Z",
+          blockers: [],
           external_links: [],
           key: "CORE-2",
           status: "todo",
@@ -2685,6 +2688,7 @@ test("an issue with more than a thousand children draws them in order, the conve
     { length: 1001 },
     (_, index): IssueChild => ({
       active_at: "2026-11-05T00:00:00Z",
+      blockers: [],
       external_links: [],
       key: `CORE-${index + 2}`,
       status: "todo",

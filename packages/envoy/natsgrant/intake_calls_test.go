@@ -185,8 +185,17 @@ func TestNeitherIntakeGrantCreatesOrChangesAStream(t *testing.T) {
 	}
 	for _, route := range []delivery.Route{delivery.GitHub, delivery.Slack} {
 		filter := delivery.Filter(route)
-		for _, suffix := range []string{"CONSUMER.CREATE." + bus.IntakeDeliveriesStream, "CONSUMER.CREATE." + bus.IntakeDeliveriesStream + ".stolen", "CONSUMER.CREATE." + bus.IntakeDeliveriesStream + ".stolen." + filter, "CONSUMER.DURABLE.CREATE." + bus.IntakeDeliveriesStream + ".stolen"} {
-			intakePublishRefused(t, conn, errs, "$JS.API."+suffix, map[string]any{"stream_name": bus.IntakeDeliveriesStream, "config": nats.ConsumerConfig{DeliverSubject: conn.NewInbox(), FilterSubject: filter}})
+		stream := bus.IntakeDeliveriesStream
+		durable := delivery.Durable(route)
+		for _, suffix := range []string{
+			"CONSUMER.CREATE." + stream,
+			"CONSUMER.CREATE." + stream + ".stolen",
+			"CONSUMER.CREATE." + stream + ".stolen." + filter,
+			"CONSUMER.DURABLE.CREATE." + stream + ".stolen",
+			"CONSUMER.CREATE." + stream + "." + durable,
+			"CONSUMER.CREATE." + stream + "." + durable + "." + filter,
+		} {
+			intakePublishRefused(t, conn, errs, "$JS.API."+suffix, map[string]any{"stream_name": stream, "config": nats.ConsumerConfig{DeliverSubject: conn.NewInbox(), FilterSubject: filter}})
 		}
 	}
 	for _, bucket := range []string{"envoy_intake_held", bus.CIStateBucket, "envoy_ci_evidence", bus.WebhookRedeliveryBucket} {
