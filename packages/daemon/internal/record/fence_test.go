@@ -116,6 +116,8 @@ func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 		{"issue: a row of an issue with no record", &trees, []string{outboxRow("supervise", "C-1")}, false},
 		{"issue_key: a row of A", &trees, []string{`insert into experiment_assignments (issue_key, experiment, unit) values ('A-1', 'e', 'tree')`}, true},
 		{"issue_key: a row of B", &trees, []string{`insert into experiment_assignments (issue_key, experiment, unit) values ('B-1', 'e', 'tree')`}, false},
+		{"owner-plan selection: a row of A", &trees, []string{`insert into experiment_owner_plan_selections (issue_key, generation) values ('A-1', 1)`}, true},
+		{"owner-plan selection: a row of B", &trees, []string{`insert into experiment_owner_plan_selections (issue_key, generation) values ('B-1', 1)`}, false},
 		{"claim: a row of A", &trees, []string{claimCapability("claim-a")}, true},
 		{"claim: a row of B", &trees, []string{claimCapability("claim-b")}, false},
 		{"claim: a row moved from A to B", &trees, []string{claimCapability("claim-a"),
@@ -190,6 +192,7 @@ func TestCoreRowsFollowTheirIssueAndProjectTablesStayOpen(t *testing.T) {
 const cascadeSeed = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 	('A-2', 'A', 'TEST', 'a', 'implementing', 1, 'in_progress', 'A', 1);
 insert into slots (issue, index, admitted_at) values ('A-2', 0, now());
+insert into experiment_owner_plan_selections (issue_key, generation) values ('A-1', 1);
 insert into claim_capabilities (claim_token, generation, incarnation, locator, measured_at, reported_at, report) values
 	('claim-a', 1, 'i', '{}', now(), now(), '{}'), ('claim-b', 1, 'i', '{}', now(), now(), '{}');
 insert into issue_holds (issue, held_at) values ('A-1', now()), ('B-1', now());
