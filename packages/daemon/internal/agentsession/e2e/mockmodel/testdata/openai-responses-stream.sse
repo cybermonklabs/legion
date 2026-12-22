@@ -1,0 +1,39 @@
+: Recorded 2026-12-22 from the model gateway /v1/responses, model gpt-6.1-sol.
+: Request: say Ready, then call record_word with word hello. IDs replaced; access_programs, safety_identifier and obfuscation omitted.
+
+data: {"type":"response.created","response":{"id":"resp_fixture","created_at":1797923015,"metadata":{},"model":"gpt-6.1-sol","object":"response","output":[],"parallel_tool_calls":true,"temperature":1.0,"tool_choice":"auto","tools":[{"name":"record_word","parameters":{"type":"object","properties":{"word":{"type":"string"}},"required":["word"],"additionalProperties":false},"strict":true,"type":"function","description":"Record a fixture word."}],"top_p":0.98,"max_output_tokens":256,"reasoning":{"effort":"low","context":"all_turns","summary":null,"mode":"standard"},"status":"in_progress","text":{"format":{"type":"text"},"verbosity":"medium"},"truncation":"disabled","store":false,"input_transformations":[],"background":false,"frequency_penalty":0.0,"presence_penalty":0.0,"prompt_cache_retention":"24h","top_logprobs":0,"tool_usage":{"image_gen":{"input_tokens":0,"output_tokens":0,"total_tokens":0,"input_tokens_details":{"text_tokens":0,"image_tokens":0},"output_tokens_details":{"image_tokens":0,"text_tokens":0}},"web_search":{"num_requests":0}},"service_tier":"auto","image":{"context_compression":"disabled"}},"sequence_number":0,"model":"gpt-6.1-sol"}
+
+data: {"type":"response.in_progress","response":{"id":"resp_fixture","created_at":1797923015,"metadata":{},"model":"gpt-6.1-sol","object":"response","output":[],"parallel_tool_calls":true,"temperature":1.0,"tool_choice":"auto","tools":[{"name":"record_word","parameters":{"type":"object","properties":{"word":{"type":"string"}},"required":["word"],"additionalProperties":false},"strict":true,"type":"function","description":"Record a fixture word."}],"top_p":0.98,"max_output_tokens":256,"reasoning":{"effort":"low","context":"all_turns","summary":null,"mode":"standard"},"status":"in_progress","text":{"format":{"type":"text"},"verbosity":"medium"},"truncation":"disabled","store":false,"input_transformations":[],"background":false,"frequency_penalty":0.0,"presence_penalty":0.0,"prompt_cache_retention":"24h","top_logprobs":0,"tool_usage":{"image_gen":{"input_tokens":0,"output_tokens":0,"total_tokens":0,"input_tokens_details":{"text_tokens":0,"image_tokens":0},"output_tokens_details":{"image_tokens":0,"text_tokens":0}},"web_search":{"num_requests":0}},"service_tier":"auto","image":{"context_compression":"disabled"}},"sequence_number":1,"model":"gpt-6.1-sol"}
+
+data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_fixture","role":"assistant","status":"in_progress","content":[],"phase":"commentary"},"sequence_number":2,"model":"gpt-6.1-sol"}
+
+data: {"type":"response.content_part.added","item_id":"msg_fixture","output_index":0,"content_index":0,"part":{"type":"output_text","text":"","annotations":[],"logprobs":[]},"sequence_number":3,"model":"gpt-6.1-sol"}
+
+data: {"type":"response.output_text.delta","item_id":"msg_fixture","output_index":0,"content_index":0,"delta":"Ready","sequence_number":4,"logprobs":[],"model":"gpt-6.1-sol"}
+
+data: {"type":"response.output_text.done","item_id":"msg_fixture","output_index":0,"content_index":0,"text":"Ready","sequence_number":5,"logprobs":[],"model":"gpt-6.1-sol"}
+
+data: {"type":"response.content_part.done","item_id":"msg_fixture","output_index":0,"content_index":0,"part":{"type":"output_text","text":"Ready","annotations":[],"logprobs":[]},"sequence_number":6,"model":"gpt-6.1-sol"}
+
+data: {"type":"response.output_item.done","output_index":0,"sequence_number":7,"item":{"type":"message","id":"msg_fixture","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Ready","annotations":[],"logprobs":[]}],"phase":"commentary"},"model":"gpt-6.1-sol"}
+
+data: {"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","id":"fc_fixture","call_id":"call_fixture","name":"record_word","arguments":"","status":"in_progress"},"sequence_number":8,"model":"gpt-6.1-sol"}
+
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_fixture","output_index":1,"delta":"{\"","sequence_number":9,"model":"gpt-6.1-sol"}
+
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_fixture","output_index":1,"delta":"word","sequence_number":10,"model":"gpt-6.1-sol"}
+
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_fixture","output_index":1,"delta":"\":\"","sequence_number":11,"model":"gpt-6.1-sol"}
+
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_fixture","output_index":1,"delta":"hello","sequence_number":12,"model":"gpt-6.1-sol"}
+
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_fixture","output_index":1,"delta":"\"}","sequence_number":13,"model":"gpt-6.1-sol"}
+
+data: {"type":"response.function_call_arguments.done","item_id":"fc_fixture","output_index":1,"arguments":"{\"word\":\"hello\"}","sequence_number":14,"model":"gpt-6.1-sol"}
+
+data: {"type":"response.output_item.done","output_index":1,"sequence_number":15,"item":{"type":"function_call","id":"fc_fixture","call_id":"call_fixture","name":"record_word","arguments":"{\"word\":\"hello\"}","status":"completed"},"model":"gpt-6.1-sol"}
+
+data: {"type":"response.completed","response":{"id":"resp_fixture","created_at":1797923015,"metadata":{},"model":"gpt-6.1-sol","object":"response","output":[{"id":"msg_fixture","content":[{"annotations":[],"text":"Ready","type":"output_text","logprobs":[]}],"role":"assistant","status":"completed","type":"message","phase":"commentary"},{"arguments":"{\"word\":\"hello\"}","call_id":"call_fixture","name":"record_word","type":"function_call","id":"fc_fixture","status":"completed"}],"parallel_tool_calls":true,"temperature":1.0,"tool_choice":"auto","tools":[{"name":"record_word","parameters":{"type":"object","properties":{"word":{"type":"string"}},"required":["word"],"additionalProperties":false},"strict":true,"type":"function","description":"Record a fixture word."}],"top_p":0.98,"max_output_tokens":256,"reasoning":{"effort":"low","context":"all_turns","summary":null,"mode":"standard"},"status":"completed","text":{"format":{"type":"text"},"verbosity":"medium"},"truncation":"disabled","usage":{"input_tokens":59,"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0,"cache_write_tokens_details":{"ttl_30m_tokens":0,"ttl_12h_tokens":0}},"output_tokens":26,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":85,"cost":0.000378},"store":false,"input_transformations":[],"completed_at":1797923016,"background":false,"frequency_penalty":0.0,"presence_penalty":0.0,"prompt_cache_retention":"24h","top_logprobs":0,"tool_usage":{"image_gen":{"input_tokens":0,"output_tokens":0,"total_tokens":0,"input_tokens_details":{"text_tokens":0,"image_tokens":0},"output_tokens_details":{"image_tokens":0,"text_tokens":0}},"web_search":{"num_requests":0}},"service_tier":"default","image":{"context_compression":"disabled"}},"sequence_number":16,"model":"gpt-6.1-sol"}
+
+data: [DONE]
+

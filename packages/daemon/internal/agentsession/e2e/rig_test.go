@@ -124,11 +124,10 @@ const rigOwnerActor = "person:e2e-owner@example.com"
 // counts the bytes Postgres sends it (testdb.Counted); in the together mode that is the whole
 // harness.
 type rig struct {
-	t    *testing.T
-	ctx  context.Context
-	mode mode
-	dir  string
-
+	t            *testing.T
+	ctx          context.Context
+	mode         mode
+	dir          string
 	dsn, dsnFile string
 	dbRead       *atomic.Int64
 	proxyDSNFile string
@@ -146,6 +145,7 @@ type rig struct {
 	executorTokenFile string
 	gatewayArgs       []string
 	callerTokens      map[string]string
+	denyReadSetup     bool
 
 	mu       sync.Mutex
 	procs    map[string]*proc
@@ -155,8 +155,13 @@ type rig struct {
 
 func newRig(t *testing.T, m mode) *rig {
 	t.Helper()
+	return newScenarioRig(t, m, "scenario.yaml")
+}
+
+func newScenarioRig(t *testing.T, m mode, scenario string) *rig {
+	t.Helper()
 	r := &rig{t: t, ctx: testwait.Context(t), mode: m, dir: t.TempDir(), procs: map[string]*proc{}}
-	r.dsn = testdb.PlainDatabase(t, "harness_e2e")
+	r.dsn = ownedRigDatabase(t, r.ctx)
 	r.dsnFile = r.file("dsn", r.dsn+"\n")
 	proxyDSN, dbRead := testdb.Counted(t, r.dsn)
 	r.dbRead = dbRead
@@ -171,7 +176,7 @@ func newRig(t *testing.T, m mode) *rig {
 	}
 	t.Cleanup(log.Close)
 	r.log = log
-	r.model = startMockModel(t, r.dir)
+	r.model = startMockModel(t, r.dir, scenario)
 	token := r.file("model-token", "e2e\n")
 	r.modelsFile = r.file("models.yaml", fmt.Sprintf(`providers:
   mock:

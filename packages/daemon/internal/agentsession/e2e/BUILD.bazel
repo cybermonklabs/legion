@@ -16,9 +16,15 @@ go_test(
     srcs = [
         "acp_test.go",
         "actors_test.go",
+        "btw_test.go",
+        "client_test.go",
+        "denyreads_test.go",
         "footprint_test.go",
+        "fork_test.go",
+        "forkrig_test.go",
         "model_test.go",
         "recovery_test.go",
+        "rewind_test.go",
         "rig_test.go",
         "smoke_test.go",
         "tooluser_test.go",
@@ -47,6 +53,7 @@ go_test(
     tags = ["x86_64"],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/reqctx",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/toolwrap",
         "//packages/daemon/internal/testpg/testdb",
