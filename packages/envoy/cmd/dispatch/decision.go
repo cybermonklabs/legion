@@ -24,29 +24,32 @@ type decisionConfig struct {
 }
 
 // The endpoint and bearer file must be configured together. Boot does not open the file or contact the provider.
-func resolveDecisionModel(env settingValues) (decisionConfig, error) {
+func resolveDecisionModel(env settingValues, problems *settingProblems) decisionConfig {
 	cfg := decisionConfig{
 		Model:     strings.TrimSpace(env.get("DISPATCH_DECISION_MODEL")),
 		Endpoint:  strings.TrimSpace(env.get("DISPATCH_DECISION_MODEL_ENDPOINT")),
 		TokenFile: strings.TrimSpace(env.get("DISPATCH_DECISION_MODEL_TOKEN_FILE")),
 	}
+	const endpoint = "DISPATCH_DECISION_MODEL_ENDPOINT"
+	const tokenFile = "DISPATCH_DECISION_MODEL_TOKEN_FILE"
 	switch {
 	case cfg.Endpoint != "" && cfg.TokenFile == "":
-		return decisionConfig{}, errors.New("DISPATCH_DECISION_MODEL_TOKEN_FILE is required when DISPATCH_DECISION_MODEL_ENDPOINT is set: the file holding the bearer token every decision call presents")
+		problems.add(tokenFile, "required", errors.New("DISPATCH_DECISION_MODEL_TOKEN_FILE is required when DISPATCH_DECISION_MODEL_ENDPOINT is set: the file holding the bearer token every decision call presents"))
 	case cfg.Endpoint == "" && cfg.TokenFile != "":
-		return decisionConfig{}, errors.New("DISPATCH_DECISION_MODEL_ENDPOINT is required when DISPATCH_DECISION_MODEL_TOKEN_FILE is set: the base URL of the System One endpoint the token file's bearer is presented to")
-	case cfg.Endpoint == "":
-		return cfg, nil
+		problems.add(endpoint, "required", errors.New("DISPATCH_DECISION_MODEL_ENDPOINT is required when DISPATCH_DECISION_MODEL_TOKEN_FILE is set: the base URL of the System One endpoint the token file's bearer is presented to"))
 	}
-	const endpointSetting = "DISPATCH_DECISION_MODEL_ENDPOINT"
-	if err := credentialURLRefusal(endpointSetting, "an endpoint's URL", cfg.Endpoint); err != nil {
-		return decisionConfig{}, err
+	if cfg.Endpoint == "" || problems.stop() {
+		return cfg
+	}
+	if err := credentialURLRefusal(endpoint, "an endpoint's URL", cfg.Endpoint); err != nil {
+		problems.invalid(endpoint, err)
+		return cfg
 	}
 	parsed, err := url.Parse(cfg.Endpoint)
 	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" {
-		return decisionConfig{}, fmt.Errorf("%s=%q (expected an absolute https URL with a host and no query or fragment, the base URL the System One route is appended to)", endpointSetting, redact.URL(cfg.Endpoint))
+		problems.invalid(endpoint, fmt.Errorf("%s=%q (expected an absolute https URL with a host and no query or fragment, the base URL the System One route is appended to)", endpoint, redact.URL(cfg.Endpoint)))
 	}
-	return cfg, nil
+	return cfg
 }
 
 // newDecider builds the decision model cfg names, or nil where there is none to build, which is
