@@ -3,7 +3,7 @@
 // Where the blocks and marks of a document stand, as a reader's page reports them to its margin
 // on each change, here another reader's. The page reads every block's place only where a change
 // could have moved one, and keeps the places it read otherwise (`web/src/features/doc/
-// block-places.ts`). The row opens the 1804-block document of `selection-in-view-cost.e2e.ts`
+// block-places.ts`). The row opens the 1804-block document of `selection-in-view-boxes.e2e.ts`
 // (`big-document.ts`) in two readers' pages, and the page under test reports each placement to an
 // init script through `window.__dispatchPlacementReport`, which a page without one never builds a
 // report for.

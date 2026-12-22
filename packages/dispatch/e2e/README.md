@@ -1303,13 +1303,13 @@ thread under 150 ms, the first load inside both of those bounds of up to twenty 
 subscription budget and times a sleeping conversation's wake.
 
 Three specs on large data read no clock and run in the full lane's parallel projects.
-`e2e/selection-in-view-cost.e2e.ts` holds a Mod+A selection over a 1804-block document while another reader types, and asserts that no box y-prosemirror's in-view test reads reaches beyond the focus's own node.
+`e2e/selection-in-view-boxes.e2e.ts` holds a Mod+A selection over a 1804-block document while another reader types, and asserts that no box y-prosemirror's in-view test reads reaches beyond the focus's own node.
 `e2e/block-places.e2e.ts` uses that same document and two-reader surface.
 It seeds a comment, suggestion and ask below the edit and compares every map passed to the margin against the unmodified full-read functions, synchronously in that layout.
 It checks a remote character, paragraph growth and block insertion, including the latest report's freshness.
 The placement report hook exists only when an init script opts in.
 Both specs take the document, its block count, its first and last paragraphs and the 20 typed characters from `e2e/big-document.ts`, so their workloads cannot drift apart.
-`e2e/inbox-dismissed-timing.e2e.ts` opens the Dismissed view over 5,000 dismissed threads and holds that it draws a window of at most 200 rows, pages by its cursor and restores a row.
+`e2e/inbox-dismissed-scale.e2e.ts` opens the Dismissed view over 5,000 dismissed threads and holds that it draws a window of at most 200 rows, pages by its cursor and restores a row.
 
 `chromium-alone` also runs `e2e/conversation-large.e2e.ts`, which holds the Conversation of an
 issue larger than the largest in production to every card drawn within 10 s of the press, with no
@@ -2283,7 +2283,7 @@ engine the timed halves are claimed for (the untimed halves of those checks stay
 and `iphone`, in `agent-view-cost.e2e.ts` and `agents-window.e2e.ts`).
 `agent-workspace-budget.e2e.ts` also runs only in `chromium-alone`. It times a sleeping
 conversation's wake after exercising the pane and subscription budget.
-`selection-in-view-cost.e2e.ts`, `block-places.e2e.ts` and `inbox-dismissed-timing.e2e.ts` read
+`selection-in-view-boxes.e2e.ts`, `block-places.e2e.ts` and `inbox-dismissed-scale.e2e.ts` read
 no clock and run in `chromium`; the Dismissed view's focus and row-count proof runs there too, in
 `inbox-dismissed-window.e2e.ts`.
 `deep-documents.e2e.ts` also runs only in `chromium-alone`; its default one-sample run asserts

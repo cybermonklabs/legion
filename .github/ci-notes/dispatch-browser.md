@@ -1124,7 +1124,7 @@ legs run are clock specs, and neither they nor the bus leg's spec upload or down
 `chromium-alone` runs all seven wall-clock specs: `agent-workspace-budget`, `agent-workspace-timing`,
 `conversation-large`, `deep-documents`, `heavy-bodies`, `nested-directive` and
 `textarea-list-newline-timing` (`packages/dispatch/e2e/configurations.ts#clockSpecNames`).
-`block-places`, `inbox-dismissed-timing` and `selection-in-view-cost` read no clock and run in the
+`block-places`, `inbox-dismissed-scale` and `selection-in-view-boxes` read no clock and run in the
 full lane's parallel projects.
 `firefox-alone` and `webkit-alone` run `heavy-bodies` only.
 The Dismissed focus and row-count spec stays in the regular Chromium project.
