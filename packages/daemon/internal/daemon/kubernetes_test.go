@@ -111,18 +111,39 @@ func TestTheSandboxOptionsCarryTheConfigsProjectAsTheDispatchProject(t *testing.
 func TestSandboxOptionsReadProjectRulesRetirementOptIn(t *testing.T) {
 	t.Parallel()
 	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
-	for _, target := range []string{"", "example-config"} {
-		var env map[string]string
-		if target != "" {
-			env = map[string]string{"LEGION_RETIRE_PROJECT_RULES_CONFIGMAP": target}
-		}
-		opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(env), quietLogger())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if opts.RetireProjectRulesConfigMap != target {
-			t.Errorf("retirement target = %q, want %q", opts.RetireProjectRulesConfigMap, target)
-		}
+	const targetKey = "LEGION_RETIRE_PROJECT_RULES_CONFIGMAP"
+	const applyKey = "LEGION_RETIRE_PROJECT_RULES_APPLY"
+	for _, tc := range []struct {
+		name   string
+		env    map[string]string
+		target string
+		apply  bool
+		bad    bool
+	}{
+		{name: "off"},
+		{name: "preview by default", env: map[string]string{targetKey: "example-config"}, target: "example-config"},
+		{name: "explicit preview", env: map[string]string{targetKey: "example-config", applyKey: "false"}, target: "example-config"},
+		{name: "apply", env: map[string]string{targetKey: "example-config", applyKey: "true"}, target: "example-config", apply: true},
+		{name: "apply without target", env: map[string]string{applyKey: "true"}, apply: true},
+		{name: "invalid", env: map[string]string{targetKey: "example-config", applyKey: "maybe"}, bad: true},
+		{name: "empty", env: map[string]string{applyKey: ""}, bad: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(tc.env), quietLogger())
+			if tc.bad {
+				if err == nil || !strings.Contains(err.Error(), applyKey) {
+					t.Fatalf("sandboxOptions error = %v, want an invalid %s error", err, applyKey)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if opts.RetireProjectRulesConfigMap != tc.target || opts.RetireProjectRulesApply != tc.apply {
+				t.Errorf("retirement options = (%q, %v), want (%q, %v)",
+					opts.RetireProjectRulesConfigMap, opts.RetireProjectRulesApply, tc.target, tc.apply)
+			}
+		})
 	}
 }
 
