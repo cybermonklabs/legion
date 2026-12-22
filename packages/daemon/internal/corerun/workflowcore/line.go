@@ -27,12 +27,13 @@ type line struct {
 // and not one of them standing at its merge with every other done) gives the line of a task that
 // stands at its retro or its merge that retro and merge, as the engine's walk resolves those places
 // of any task (Walk.resolveSite), so the runs of that place read as the core's own and not as runs
-// of no place. The load refuses such a plan of an issue whose change has not merged where its two
-// or more tasks record no needs (record.SinksHold, record.NeedsUnrecorded, record.ChangeMerged,
-// Load), so such lines reach the core only of an issue in verifying or at done, of a held issue
-// for the delivery of an owe (workflow.EventDelivered), the one event Load lets through the hold,
-// which closes that owe and steps no work, and from a plan whose needs are recorded, which intake
-// refuses with more than one such task and only rows no writer of a plan stores hold.
+// of no place. The load of an apply refuses such a plan of an issue whose change has not merged
+// where its two or more tasks record no needs (record.SinksHold, record.NeedsUnrecorded,
+// record.ChangeMerged, Load), so such lines reach the core's step only of an issue in verifying or
+// at done, of a held issue for the delivery of an owe (workflow.EventDelivered), the one event Load
+// lets through the hold, which closes that owe and steps no work, and from a plan whose needs are
+// recorded, which intake refuses with more than one such task and only rows no writer of a plan
+// stores hold; a read (corerun.Reading) steps no event and loads them of a held issue too.
 func linesOf(stored *record.StoredPlan) []line {
 	if stored == nil {
 		return []line{{steps: record.TodaysSteps, phases: phase.Order}}

@@ -42,25 +42,28 @@ import (
 // An issue whose change has not merged (record.ChangeMerged) and whose plan is two or more tasks
 // with every stored needs array empty (record.SinksHold, record.NeedsUnrecorded,
 // and not one of them standing at its merge with every other done) is held for it, at merging
-// included, and its load is refused with the hold's words (corerun.HeldSubject), so the core steps
-// no event of it and starts no merger. A plan whose needs are recorded loads, whatever number of
-// its tasks no task needs: intake holds such a version to one (plan.Supported), so the loader gives
-// the core a plan of several such tasks, for any event but the delivery of an owe, only of an issue
-// whose one such task at its merge takes the issue's merge (record.StoredPlan.MergingTask), of an
-// issue in verifying or at done, or from rows no writer of a plan stores (the copy's
-// Progress.OneSink states these cases). The engine writes the hold, and the write that
-// begins it tells the architect once (Engine.HoldForSinks); the load of a completion's report, the
-// one event a caller sends, logs the refusal of that call once (Engine.RefusedForSinks), and the
-// load of any other event logs nothing. A read (corerun.Reading: corerun.Runner.StateIn, which the
-// reads of a round make, the state route's among them) writes nothing: it refuses the held issue
-// with the same words and leaves the hold unwritten for the load of an apply.
+// included, and the load of an apply is refused with the hold's words (corerun.HeldSubject), so the
+// core steps no event of it and starts no merger. A plan whose needs are recorded loads, whatever
+// number of its tasks no task needs: intake holds such a version to one (plan.Supported), so the
+// loader gives the core's step a plan of several such tasks, for any event but the delivery of an
+// owe, only of an issue whose one such task at its merge takes the issue's merge
+// (record.StoredPlan.MergingTask), of an issue in verifying or at done, or from rows no writer of a
+// plan stores (the copy's Progress.OneSink states these cases). The engine writes the hold, and
+// the write that begins it tells the architect once (Engine.HoldForSinks); the load of a
+// completion's report, the one event a caller sends, logs the refusal of that call once
+// (Engine.RefusedForSinks), and the load of any other event logs nothing.
 //
-// The one exception: the delivered of an owe (workflow.EventDelivered) of a held issue loads, plan
-// and all, since it closes the owe its effect id names and steps no work of the issue (the core's
-// step: closeOwed). The outbox sends it where a start it owed reached its claim, and where a row it
-// owed finished without one (the outbox's owedRowDropped); a refusal there would leave the owe open
-// with nothing to close it, and the core would answer a later start of that task at that place,
-// role and claim "already owed" and lose it (TestTheHoldOfAPlanOfTwoSinksLetsADeliveredOweThrough).
+// Two loads of a held issue go past the hold, plan and all. A read (corerun.Reading:
+// corerun.Runner.StateIn, which the reads of a round make, the state route's among them) steps no
+// event and writes nothing, in a transaction that may be read-only (the state route's snapshot): it
+// loads the issue as the record holds it, so a held issue's rounds read as on any other issue, as
+// main's state and engine read them on the record, and the hold is left for the load of an apply
+// to write. And the delivered of an owe (workflow.EventDelivered) of a held issue loads, since it
+// closes the owe its effect id names and steps no work of the issue (the core's step: closeOwed).
+// The outbox sends it where a start it owed reached its claim, and where a row it owed finished
+// without one (the outbox's owedRowDropped); a refusal there would leave the owe open with nothing
+// to close it, and the core would answer a later start of that task at that place, role and claim
+// "already owed" and lose it (TestTheHoldOfAPlanOfTwoSinksLetsADeliveredOweThrough).
 //
 // State has one generation and its tasks have no generation field. The plan
 // read below must therefore contain only plan_tasks of issue.Generation:
@@ -102,14 +105,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err != nil {
 		return workflow.State{}, err
 	}
-	if sinks, holds := record.SinksHold(*issue, stored); holds && e.Kind != workflow.EventDelivered {
-		// A read writes nothing, in a transaction that may be read-only (the state route's
-		// snapshot). The engine's write derives the hold from the same rows (derivedStanding over
-		// walksOf, whose merging task is record.StoredPlan.MergingTask), so the read refuses the
-		// issue wherever that write would hold it, with the words HoldForSinks answers.
-		if corerun.Reading(ctx) {
-			return workflow.State{}, &corerun.HeldSubject{Words: record.PlanSinksWords(issue.Key, stored, sinks)}
-		}
+	if _, holds := record.SinksHold(*issue, stored); holds && e.Kind != workflow.EventDelivered && !corerun.Reading(ctx) {
 		words, held, err := c.flow.HoldForSinks(ctx, tx, *issue)
 		if err != nil {
 			return workflow.State{}, err

@@ -2,7 +2,6 @@ package workflowcore
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -143,25 +142,11 @@ func (e Events) Review(ctx context.Context, tx pgx.Tx, issue, key, task string, 
 	return heldApply(result, fmt.Sprintf("apply the review %d of %s#%d to %s", review.ID, pr.Repo, pr.Number, issue))
 }
 
-// heldRead says whether err is a load's refusal of an issue the core holds for its plan's
-// unrecorded needs (corerun.HeldSubject, Core.Load): the core steps nothing of such an issue, so no
-// round of it stands to read, and each read of a round below answers as for none rather than fail
-// the fact that asks. The read writes nothing, the hold included (corerun.Reading): the load of an
-// apply writes it (Engine.HoldForSinks), and the state route reads the round in a read-only
-// snapshot.
-func heldRead(err error) bool {
-	var holding *corerun.HeldSubject
-	return errors.As(err, &holding)
-}
-
 // StuckReason is the workflow core's reason the review round of task of issue stands stuck, on the
 // state the record holds now at the engine's clock (workflow.StuckReason), "" for none. It applies
-// no event and writes nothing; a held issue's round reads as not stuck (heldRead).
+// no event and writes nothing; a held issue's round is read as the record holds it (Load's read).
 func (e Events) StuckReason(ctx context.Context, tx pgx.Tx, issue, task string) (string, error) {
 	s, err := e.roundState(ctx, tx, issue, task)
-	if heldRead(err) {
-		return "", nil
-	}
 	if err != nil {
 		return "", fmt.Errorf("read why the round of task %s of %s is stuck: %w", task, issue, err)
 	}
@@ -172,12 +157,10 @@ func (e Events) StuckReason(ctx context.Context, tx pgx.Tx, issue, task string) 
 // issue stands and waits on GitHub's merge state for the pull request rounds names for it, the
 // task's own or one it links (workflow.RoundWaitsOnMergeState), on one load of the issue's state as
 // the record holds it now (issueState) and each task's own pull requests (taskState). It applies no
-// event and writes nothing; no round of a held issue waits (heldRead).
+// event and writes nothing; a held issue's rounds are read as the record holds them (Load's read),
+// as main's state served their waits from the record.
 func (e Events) RoundsWaitOnMergeState(ctx context.Context, tx pgx.Tx, issue string, rounds map[string]record.PullRequest) (map[string]bool, error) {
 	loaded, err := e.issueState(ctx, tx, issue)
-	if heldRead(err) {
-		return map[string]bool{}, nil
-	}
 	if err != nil {
 		return nil, fmt.Errorf("read whether the review rounds of %s wait on GitHub's merge state: %w", issue, err)
 	}
@@ -194,13 +177,10 @@ func (e Events) RoundsWaitOnMergeState(ctx context.Context, tx pgx.Tx, issue str
 
 // RoundReadOwed says whether the review round of task of issue stands on an approval of pr, the
 // task's own pull request or one it links, that GitHub's next answer about its head can end, on the
-// state the record holds now (workflow.RoundReadOwed). It applies no event and writes nothing; no
-// round of a held issue owes a read (heldRead).
+// state the record holds now (workflow.RoundReadOwed). It applies no event and writes nothing; a
+// held issue's round is read as the record holds it (Load's read), as main's engine read it.
 func (e Events) RoundReadOwed(ctx context.Context, tx pgx.Tx, issue, task string, pr record.PullRequest) (bool, error) {
 	s, err := e.roundState(ctx, tx, issue, task)
-	if heldRead(err) {
-		return false, nil
-	}
 	if err != nil {
 		return false, fmt.Errorf("read whether the round of task %s of %s owes a read of the merge state of %s#%d: %w", task, issue, pr.Repo, pr.Number, err)
 	}

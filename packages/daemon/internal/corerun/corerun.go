@@ -65,8 +65,8 @@ type Core[S, E, F any] interface {
 	LockComposition(ctx context.Context, tx pgx.Tx, subject string) (core.Time, error)
 	// Load reads, in tx, the state of subject that e needs, from the core's own tables and kept. A
 	// subject the core holds is refused with a *HeldSubject, and what Load wrote of the hold stands.
-	// A Load of StateIn (Reading) writes nothing: it refuses a held subject with a *HeldSubject
-	// without writing the hold.
+	// A Load of StateIn (Reading) steps no event and writes nothing: it reads a subject the core
+	// holds as the record holds it, refuses it for no hold and writes no hold.
 	Load(ctx context.Context, tx pgx.Tx, subject string, e E, kept Kept[F]) (S, error)
 	// ComposedStep is the composed step: it applies event to before in tx, after the project lock
 	// and the subject lock, and answers the next state and the effects the runner carries and keeps.
@@ -144,8 +144,9 @@ type readingKey struct{}
 
 // Reading says whether ctx is that of a Load that StateIn makes: a read for a caller that needs the
 // core's answer on the record as it stands, in a transaction that may be read-only (the state
-// route's snapshot). Such a Load writes nothing, and refuses a subject the core holds with a
-// *HeldSubject without writing the hold; only the Load of an apply writes it.
+// route's snapshot). Such a Load steps no event and writes nothing, so it reads a subject the core
+// holds as the record holds it, with no refusal and no write of the hold; only the Load of an apply
+// writes the hold and refuses the subject.
 func Reading(ctx context.Context) bool {
 	_, reading := ctx.Value(readingKey{}).(struct{})
 	return reading

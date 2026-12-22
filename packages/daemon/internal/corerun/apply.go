@@ -71,7 +71,7 @@ func (r *Runner[S, E, F]) ApplyIn(ctx context.Context, tx pgx.Tx, subject, key s
 // subject's runner time, its last minted id and its kept effects, so an open obligation finds the
 // owed effect it keeps. It applies nothing, spends no key and writes nothing: a read for a caller
 // that needs the core's answer on the record as it stands, whose Load reads as one (Reading), so a
-// subject the core holds is refused with a *HeldSubject and its hold is not written. A subject no
+// subject the core holds is read as the record holds it and its hold is not written. A subject no
 // apply has recorded reads at time 0, with nothing minted or kept.
 func (r *Runner[S, E, F]) StateIn(ctx context.Context, tx pgx.Tx, subject string, e E) (S, error) {
 	var zero S
