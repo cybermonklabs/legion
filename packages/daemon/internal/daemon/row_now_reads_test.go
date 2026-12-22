@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -195,6 +198,77 @@ func TestAConflictingHeadIsWeighedAgainstTheReviewersRowNow(t *testing.T) {
 						t.Fatalf("the read reads the head's checks: %t, want %t", reads, want)
 					}
 				})
+			}
+		})
+	}
+}
+
+// A conflicting head's read reads the head's checks at the acceptance the pull request's task
+// stands at (workflow.StandingOfPullRequest), by the rule the decision on the conflict reads them
+// by (classify.ConflictReadsHeadChecks): on `implementer acceptance:owner tester acceptance:owner`
+// the tester's step follows the acceptance at place 2, where the base's rules decide the conflict
+// and a required check still running waits, so the read reads them; no step follows the one at
+// place 4, where the merge comes next (classify.MergeComesNext), so it reads none. A rule that
+// reads only the line's last step reads none at place 2.
+func TestAConflictingHeadIsWeighedAtTheAcceptanceItsTaskStandsAt(t *testing.T) {
+	t.Parallel()
+	pr := record.PullRequest{Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 86, Branch: "legion/CAPTURE-1", State: record.PullRequestOpen,
+		HeadSHA: "conflicting"}
+	for _, tc := range []struct {
+		name     string
+		position int
+		reads    bool
+	}{
+		{"the earlier acceptance, the tester's step after it", 2, true},
+		{"control: the later acceptance, the last step", 4, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			step := func(position int, role string, typ planwords.Type, agent claim.Agent, key string) record.PlanStep {
+				return record.PlanStep{Issue: "CAPTURE-1", Generation: 1, Task: "a", Position: position, Role: role, Type: typ, Agent: agent, AgentKey: key}
+			}
+			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				return records.PutPlan(ctx, tx, record.PlanVersion{Issue: "CAPTURE-1", Generation: 1, Source: record.PlanSourceDefault},
+					[]record.PlanTask{{Issue: "CAPTURE-1", Generation: 1, Task: "a", State: record.TaskWaiting}},
+					[]record.PlanStep{step(1, "implementer", planwords.TypeImplementation, "implementer", ""), step(2, "acceptance", planwords.TypeReview, "", "owner"),
+						step(3, "tester", planwords.TypeTesting, "tester", ""), step(4, "acceptance", planwords.TypeReview, "", "owner")})
+			}); err != nil {
+				t.Fatalf("seed the plan of two acceptances: %v", err)
+			}
+			// The seed stands task a at the first place that runs as accepting (recordtest.SeedAt).
+			seedCapture(t, pool, phase.Accepting, "needs_review")
+			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+				stored, err := records.Plan(ctx, tx, "CAPTURE-1", 1)
+				if err != nil {
+					return err
+				}
+				if stored == nil {
+					return errors.New("the store holds no plan of CAPTURE-1 at generation 1")
+				}
+				task, ok := stored.TaskOf("a")
+				if !ok {
+					return errors.New("the plan holds no task a")
+				}
+				at := record.TaskPlace{Kind: record.PlaceStep, Position: tc.position}
+				switch {
+				case task.Place != record.TaskPlace{Kind: record.PlaceStep, Position: 2}:
+					return fmt.Errorf("the seed stood task a at %+v, want step 2", task.Place)
+				case task.Place == at:
+					return nil
+				}
+				return records.MoveTask(ctx, tx, task.ID, at, record.TaskRunning)
+			}); err != nil {
+				t.Fatalf("stand task a at step %d: %v", tc.position, err)
+			}
+			w := &workflowRuntime{pool: pool, records: records}
+			reads, err := w.conflictReadsHeadChecks(context.Background(), pr)
+			if err != nil {
+				t.Fatalf("weigh the conflicting head: %v", err)
+			}
+			if reads != tc.reads {
+				t.Fatalf("at step %d the read reads the head's checks: %t, want %t", tc.position, reads, tc.reads)
 			}
 		})
 	}

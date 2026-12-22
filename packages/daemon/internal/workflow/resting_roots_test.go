@@ -569,7 +569,7 @@ func TestEveryAcceptanceHoldRefusesBothActs(t *testing.T) {
 
 // A sign-off's refusal over children says where a held acceptance goes back once no child is open:
 // the first step of the issue's walk after the implementer's (heldAcceptanceBack,
-// record.ReturnStep). Today's line keeps its words, testing; a walk of an implementer, a reviewer
+// Walk.returnPlace). Today's line keeps its words, testing; a walk of an implementer, a reviewer
 // and the owner's acceptance goes back to reviewing, and one of an implementer and the owner's
 // acceptance alone to accepting, the start it held, with no step named.
 func TestASignOffRefusalNamesTheStepAHeldAcceptanceGoesBackTo(t *testing.T) {

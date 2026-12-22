@@ -62,7 +62,7 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 	issue, w := s.issue, s.walk
 	current, hold := s.standing()
 	at := record.StandsAtOf(current, hold)
-	place, _ := w.placeIn(record.PlacedAtOf(current, hold))
+	place := s.linePlace()
 	if pr.State != record.PullRequestOpen || !mergeForwardStands(w, place) {
 		return nil
 	}
@@ -200,7 +200,7 @@ func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope
 	if classify.ConflictRound(*pr) && (open || at == phase.Merging) {
 		// With no rules the decision never answers required-check-not-green, so the ask names no
 		// check.
-		if why := classify.ConflictNeedsMerge(current, hold, s.reviewerRunsAt(current), s.walk.Line, pr, nil, nil, nil); why != "" {
+		if why := classify.ConflictNeedsMerge(current, hold, s.reviewerRunsAt(current), s.walk.Line, s.linePlace(), pr, nil, nil, nil); why != "" {
 			if err := e.mergeForward(ctx, tx, s, pr, why, nil); err != nil {
 				return err
 			}

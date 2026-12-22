@@ -67,7 +67,7 @@ func TestACompletionAtAPlaceItsTaskReturnedToIsRefusedAsSuperseded(t *testing.T)
 			key := root.Key
 			seedStepsAt(t, pool, key, root.Generation, 1, map[string]string{"checker": "testing", "linter": "testing"}, "implementer", "checker", "linter")
 			loseCheckersModel(t, pool, key)
-			stepReports(t, pool, defined, key, claim.RoleImplementer, "built", "impl-1")
+			stepReportsAt(t, pool, defined, key, claim.RoleImplementer, "built", "impl-1", stepRootHead)
 			checkerClaim := wakeTokenOf(t, key, deploymentChecker)
 			first := taskRoleRun(t, pool, defined, key, "a", deploymentChecker).Entry.Entry
 			mustTake(t, "the checker's pass", complete(t, pool, defined, "checker-pass",

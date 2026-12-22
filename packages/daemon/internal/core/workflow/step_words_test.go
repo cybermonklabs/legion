@@ -6,7 +6,7 @@ import (
 )
 
 // The refusal of a failed report that names the owner's acceptance uses the plan word
-// "acceptance", not the role "architect" (returnStep and stepWord in workflow/line.go).
+// "acceptance", not the role "architect" (stepWord).
 // The tester's step is the control: its plan word and role are both "tester".
 func TestAFailNamesTheOwnersAcceptanceByItsPlanWord(t *testing.T) {
 	t.Parallel()

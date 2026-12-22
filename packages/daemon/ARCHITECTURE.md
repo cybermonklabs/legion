@@ -89,9 +89,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   It may hold several tasks, but one task needs every other task, directly or through the tasks it needs, and only that task's work merges.
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
   A task can name the same role at several positions: steps with no key each start their own agent, and steps of the same role with one key reuse one agent and session.
-  A task that implements work includes an `implementer` step to open its pull request and may name other implementation roles too.
-  All testing and review steps follow its last implementation step.
-  The owner's acceptance, `acceptance:owner`, may stand anywhere and more than once; each sign-off completes the acceptance its task stands at.
+  The first implementation step of a task opens its pull request, whichever role runs it.
+  All testing and review steps except the owner's acceptance follow the last implementation step.
+  The owner may accept at more than one place; if a task has more than one acceptance, the sign-off must name its place.
   A task with no implementation step must need other tasks.
   Legion opens its pull request, and its testing and review steps attest the work it needs.
   An unnamed return from a test or review of its own task goes to the last implementation step before it.

@@ -146,12 +146,13 @@ func (h acceptanceHold) refusal(act architectAct, key, back string) (intake.Resu
 }
 
 // heldAcceptanceBack is the words a sign-off's refusal over children adds to the start a parent
-// held in accepting goes back to once no child under it is open: the first step of w, the walk of
-// its run, after the implementer's (record.ReturnStep), so ", a held acceptance as testing" on
-// today's line, and nothing on a walk with no step between the implementer's and the owner's
-// acceptance, where it goes back to accepting, the start it held.
+// held in accepting goes back to once no child under it is open: the step the return out of
+// awaiting_children takes from the acceptance w's task stands at (Walk.returnPlace), so ", a held
+// acceptance as testing" on today's line, and nothing where that return is to accepting, the start
+// it held: an acceptance with no step between it and the implementer's, or one before the
+// implementer's, as a task's first acceptance can be.
 func heldAcceptanceBack(w Walk) string {
-	if back := record.ReturnStep(w.steps(), phase.Accepting); back != phase.Accepting {
+	if _, back, past := w.returnPlace(phase.Accepting); past && back != phase.Accepting {
 		return ", a held acceptance as " + string(back)
 	}
 	return ""

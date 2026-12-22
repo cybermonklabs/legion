@@ -22,10 +22,9 @@ import (
 )
 
 // plannedConflictIssue is seedConflictIssue on a run with plan rows: the owner's plan whose steps
-// are steps, with task a running at the place of at (the step whose role runs as at, its retro or
-// its merge), the Dispatch status of at, and pr as the record holds the pull request. The plan is
-// written once the issue is recorded and before the copy of where its rows put it
-// (seedConflictIssueOn), so its one task is a, never today's default beside it.
+// are steps, with task a running at the place of at (the last step whose role runs as at, its retro
+// or its merge), the Dispatch status of at, and pr as the record holds the pull request
+// (plannedConflictIssueAt).
 func plannedConflictIssue(t *testing.T, at phase.Phase, pr record.PullRequest, steps ...string) *pgxpool.Pool {
 	t.Helper()
 	place := record.TaskPlace{Kind: record.PlaceRetro}
@@ -43,6 +42,15 @@ func plannedConflictIssue(t *testing.T, at phase.Phase, pr record.PullRequest, s
 			t.Fatalf("the steps %v hold no step that runs as %s", steps, at)
 		}
 	}
+	return plannedConflictIssueAt(t, at, place, pr, steps...)
+}
+
+// plannedConflictIssueAt is plannedConflictIssue with task a running at place, which runs as at:
+// a line that runs two steps as at stands at either. The plan is written once the issue is
+// recorded and before the copy of where its rows put it (seedConflictIssueOn), so its one task is
+// a, never today's default beside it.
+func plannedConflictIssueAt(t *testing.T, at phase.Phase, place record.TaskPlace, pr record.PullRequest, steps ...string) *pgxpool.Pool {
+	t.Helper()
 	return seedConflictIssueOn(t, at, PhaseStatus(at), pr, func(pool *pgxpool.Pool) {
 		seedStepsPlan(t, pool, "LEGION-208", 1, steps...)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -248,20 +256,26 @@ func TestAMergeForwardAsksNoReviewWhereverTheReviewerStepStands(t *testing.T) {
 }
 
 // Where every step of the task has run, the merge comes next (classify.MergeComesNext): the retro,
-// and accepting where no step of the task follows the acceptance. There a confirmed conflict asks
-// nobody, whatever the base's rules, and waits for merging, where the merger merges the base
-// forward (cybermonklabs/legion#4979). In accepting that a step follows, the step still to run
-// needs a head the base's checks run on, so a required check that is not green asks the
-// implementer at once, naming that check. Merging asks the merger whatever the task's steps.
+// and accepting where no step of the task follows the acceptance the task stands at. There a
+// confirmed conflict asks nobody, whatever the base's rules, and waits for merging, where the
+// merger merges the base forward (cybermonklabs/legion#4979). In accepting that a step follows,
+// the step still to run needs a head the base's checks run on, so a required check that is not
+// green asks the implementer at once, naming that check. Merging asks the merger whatever the
+// task's steps. On `implementer acceptance:owner tester acceptance:owner` the tester follows the
+// acceptance at place 2 and no step follows the one at place 4, so only the place the task stands
+// at tells the two apart: a rule that reads the line's last step alone asks nothing at place 2.
 func TestAConflictInAcceptingAsksTheImplementerOnlyWhereAStepFollows(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
+	twoAcceptances := []string{"implementer", "acceptance:owner", "tester", "acceptance:owner"}
 	for _, tc := range []struct {
-		name   string
-		at     phase.Phase
-		steps  []string
-		why    record.ConflictWhy
-		checks []string
+		name  string
+		at    phase.Phase
+		steps []string
+		// position is the step task a stands at, 0 for the last step that runs as at.
+		position int
+		why      record.ConflictWhy
+		checks   []string
 	}{
 		{name: "accepting before a reviewer step", at: phase.Accepting,
 			steps: []string{"implementer", "acceptance:owner", "reviewer"}, why: record.ConflictCheckNotGreen, checks: []string{"ci"}},
@@ -273,9 +287,17 @@ func TestAConflictInAcceptingAsksTheImplementerOnlyWhereAStepFollows(t *testing.
 			steps: []string{"implementer", "acceptance:owner", "reviewer"}},
 		{name: "control: the merging of a task whose acceptance a step follows", at: phase.Merging,
 			steps: []string{"implementer", "acceptance:owner", "reviewer"}, why: record.ConflictMergeNext},
+		{name: "the earlier of two acceptances, the tester's step after it", at: phase.Accepting, steps: twoAcceptances, position: 2,
+			why: record.ConflictCheckNotGreen, checks: []string{"ci"}},
+		{name: "control: the later of two acceptances, the last step", at: phase.Accepting, steps: twoAcceptances, position: 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool := plannedConflictIssue(t, tc.at, settledGreen("lint"), tc.steps...)
+			var pool *pgxpool.Pool
+			if tc.position == 0 {
+				pool = plannedConflictIssue(t, tc.at, settledGreen("lint"), tc.steps...)
+			} else {
+				pool = plannedConflictIssueAt(t, tc.at, stepPlace(tc.position), settledGreen("lint"), tc.steps...)
+			}
 			confirmsConflict(t, pool, requiresCI)
 			if tc.why == "" {
 				if asked := recordedPR(t, pool, "LEGION-208").MergeForward; asked != nil {

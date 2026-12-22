@@ -263,15 +263,16 @@ func (w *workflowRuntime) readMergeabilityAnswer(ctx context.Context, pr record.
 // runs, as tester+reviewer runs at testing) after a technical handoff at the head; not in testing
 // or reviewing otherwise, retro, merging or an acceptance no step of the task follows, where an
 // active round or the merger's merge needs no extra GitHub call. It reads, in one read-only
-// transaction, the phase, hold and line of pr's task and whether that task's reviewer's step runs
-// where it stands (workflow.StandingOfPullRequest), never the issue's aggregate phase copy. In an
-// open review round it reads that task's reviewer row (workflow.ConflictReviewer), since a
-// confirmation can find a reviewer already done; an issue with no reviewer's row reads the zero
-// row, which reviewed no head. A pull request whose issue the record does not hold reads nothing.
+// transaction, the phase, hold, line and place on that line of pr's task and whether that task's
+// reviewer's step runs where it stands (workflow.StandingOfPullRequest), never the issue's
+// aggregate phase copy. In an open review round it reads that task's reviewer row
+// (workflow.ConflictReviewer), since a confirmation can find a reviewer already done; an issue with
+// no reviewer's row reads the zero row, which reviewed no head. A pull request whose issue the
+// record does not hold reads nothing.
 func (w *workflowRuntime) conflictReadsHeadChecks(ctx context.Context, pr record.PullRequest) (bool, error) {
 	var reads bool
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		at, hold, reviewerRuns, line, ok, err := workflow.StandingOfPullRequest(ctx, w.records, tx, pr)
+		at, hold, reviewerRuns, line, place, ok, err := workflow.StandingOfPullRequest(ctx, w.records, tx, pr)
 		if err != nil || !ok {
 			return err
 		}
@@ -285,7 +286,7 @@ func (w *workflowRuntime) conflictReadsHeadChecks(ctx context.Context, pr record
 				reviewer = &row
 			}
 		}
-		reads = classify.ConflictReadsHeadChecks(at, hold, reviewerRuns, line, reviewer, pr)
+		reads = classify.ConflictReadsHeadChecks(at, hold, reviewerRuns, line, place, reviewer, pr)
 		return nil
 	})
 	return reads, err

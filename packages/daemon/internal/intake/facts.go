@@ -2100,13 +2100,13 @@ type HandoffComplete struct {
 	// tester's or a reviewer's report names none; and the commit retro and merging stand on.
 	Commit string
 	// GitHubUnread is whether the route could not read GitHub's open pull request on the branch of
-	// an implementer completing implementing (api's implementationPullRequest: a repository the
-	// record cannot name, a failed token mint or a failed read), so that only the record says where
-	// that pull request stands. The workflow core then moves the issue on a pull request the record
-	// holds open only at Commit, and holds the completion otherwise. A
-	// completion the route read GitHub for found its pull request open at Commit, a push the
-	// record's head can lag, or found none open with the record holding it merged, and it moves
-	// on the record as it stands.
+	// an implementer completing implementing, or of a step of the type implementation passing (api's
+	// implementationPullRequest: a repository the record cannot name, a failed token mint or a
+	// failed read), so that only the record says where that pull request stands. The workflow core
+	// carries it on its report and decides nothing by it: it moves the task on only on its own pull
+	// request the record holds open at Commit, or merged, and otherwise holds the completion,
+	// telling the architect where the record holds that pull request open at another head, since
+	// the record can be behind GitHub or ahead of the route's read of it.
 	GitHubUnread bool
 	// HandoffRecord and HandoffVersion name the Dispatch handoff record the completion of a phase
 	// with a handoff ends with (phase.Handoff): the record the route wrote of Report, under
@@ -2181,7 +2181,7 @@ type BackwardMove struct {
 	Entry      record.StepEntry
 	// ReturnTo is the step of the issue's running task the move names as the one it returns to:
 	// its place in the task, 1 for its first. A move that names one goes to that place, judged as
-	// a failed step's returnTo is (workflow's returnStep), and its To must be the phase that step
+	// a failed step's returnTo is, and its To must be the phase that step
 	// runs as. 0 names none, and the move goes to the one earlier place of its task that runs as
 	// To.
 	ReturnTo int

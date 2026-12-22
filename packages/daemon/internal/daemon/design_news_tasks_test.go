@@ -84,7 +84,7 @@ func TestTheAcceptanceOfATaskAheadOfAnotherIsHeldByItsOwner(t *testing.T) {
 // it, as the acceptance it holds: the member's line for that agent names accepting and the move
 // back of task a's line, implementing and reviewing. The fault: the summary named the member's
 // phase and read the move back from the line of the task the member's phase names, b's, which
-// holds no acceptance, so the summary failed (its control: moveBackOf reading workflow.LineOf of
+// holds no acceptance, so the summary failed (its control: moveBackOf reading the walk of
 // the issue's standing task).
 func TestTheSummaryAnswersTheAcceptanceOfATaskAheadOfAnother(t *testing.T) {
 	t.Parallel()

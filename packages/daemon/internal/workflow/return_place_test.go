@@ -1,4 +1,4 @@
-package record
+package workflow
 
 import (
 	"testing"
@@ -6,14 +6,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// A parent's held start comes back, once no open child is left and its pull request has not
-// merged, as the first step of its walk after the implementer's that stands at or before the held
-// start (dispatch://INFRA-3320 R12, the correction of dispatch://INFRA-3320/artifact/open-items-md
-// item 28): testing on today's line, whatever was held past implementing; the reviewer on a walk
-// with no tester step; and the held start itself where the walk holds no step between the
-// implementer's and it, holds no implementer's step, or puts the held start before the
-// implementer's. A held planning or implementing always comes back as itself.
+// A held start returns according to its own line, including lines without a tester or an implementer.
 func TestAHeldStartReturnsAsTheFirstStepAfterTheImplementersAtOrBeforeIt(t *testing.T) {
+	t.Parallel()
 	today := []phase.Phase{phase.Planning, phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting}
 	noTester := []phase.Phase{phase.Implementing, phase.Reviewing}
 	noTesterAccepted := []phase.Phase{phase.Implementing, phase.Reviewing, phase.Accepting}
@@ -40,8 +35,10 @@ func TestAHeldStartReturnsAsTheFirstStepAfterTheImplementersAtOrBeforeIt(t *test
 		{"the held start before the implementer's", beforeImplementer, phase.Reviewing, phase.Reviewing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := ReturnStep(tc.steps, tc.held); got != tc.want {
-				t.Fatalf("ReturnStep(%v, %s) = %s, want %s", tc.steps, tc.held, got, tc.want)
+			t.Parallel()
+			w := Walk{Line: append(append([]phase.Phase{}, tc.steps...), phase.Retro, phase.Merging), Merges: true}
+			if _, got, _ := w.returnPlace(tc.held); got != tc.want {
+				t.Fatalf("the return of a held %s on %v = %s, want %s", tc.held, tc.steps, got, tc.want)
 			}
 		})
 	}

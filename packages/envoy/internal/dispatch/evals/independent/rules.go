@@ -501,7 +501,7 @@ func (r *reading) rework(key string, worked []span) (int, bool, float64) {
 // left, read across a wait on children. A failed test or a review that requests changes while a
 // Dispatch child of the issue is open moves the issue into `awaiting_children` first, and the
 // return from there brings it to implementing, as the step its return takes
-// (dispatch://INFRA-3320, record.ReturnStep in packages/daemon/internal/record), so the send-back
+// (dispatch://INFRA-3320, Walk.returnPlace in packages/daemon/internal/workflow), so the send-back
 // is the move out of the phase before that wait.
 func beforeTheWait(spans []phaseSpan, index int) string {
 	for before := index - 1; before >= 0; before-- {

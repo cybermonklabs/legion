@@ -324,17 +324,16 @@ func TestAVersionThatDropsARoleBlockReadsTheRoleFile(t *testing.T) {
 	}
 }
 
-// A role block of the plan wins over the repository's role file of the same name: prober's file
-// gives it the type review, another model and another prompt, and the plan's block gives it the
-// type testing on planProberModel. The prober launches with the block's model and prompt and none of
-// the file's text, and its step record has the block's type and model.
+// The block's testing role can commit in its step, unlike the file's review role.
+// The file must be usable on its own but must not supply the launch when the block is present.
 func TestAPlanRoleBlockShadowsARoleFileAtLaunch(t *testing.T) {
 	t.Parallel()
 	const fileModel, filePrompt = "file-prober-model", "# Prober by its file"
 	proof := newLiveProofOn(t, workflowNATS(t))
 	proof.cfg.Models = []string{planProberModel, fileModel}
-	r := newPlanRolesRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1,
+	r := newPlanRolesRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 2,
 		servingRoleFile(planProber, func() string { return "---\ntype: review\nmodel: " + fileModel + "\n---\n" + filePrompt + "\n" }))
+	r.on(r.issues[0].key)
 	r.requirePlanRoleCreatable()
 	if status, body := r.registerPlan(r.document("plan.md", planWithProber(planProberModel, true)), 1); status != http.StatusOK {
 		t.Fatalf("register_plan with prober's role block and prober.md in the repository = %d %s, want 200", status, body)
@@ -343,6 +342,9 @@ func TestAPlanRoleBlockShadowsARoleFileAtLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := lastLaunch(t, r.rt, r.worker(planProber).token)
+	if !spec.PhaseCommits.Known || !spec.PhaseCommits.Commits {
+		t.Fatalf("the block's testing role should commit in its phase, got %+v", spec.PhaseCommits)
+	}
 	if composed, err := runtime.ComposePrompt(spec.Prompt); err != nil || strings.Contains(composed, filePrompt) {
 		t.Fatalf("the prober's launch prompt (error %v) holds the role file's text %q:\n%s", err, filePrompt, composed)
 	}
@@ -352,6 +354,22 @@ func TestAPlanRoleBlockShadowsARoleFileAtLaunch(t *testing.T) {
 		{kind: "retro", role: "implementer"},
 		{kind: "merge", role: "merger"},
 	})
+
+	r.on(r.issues[1].key)
+	if status, body := r.registerPlan(r.document("plan.md", planWithProber("", false)), 1); status != http.StatusOK {
+		t.Fatalf("register_plan using only prober.md = %d %s, want 200", status, body)
+	}
+	if first := r.firstStep(); first != phase.Implementing {
+		t.Fatalf("the plan using only prober.md starts in %s, want implementing", first)
+	}
+	r.runStep("implementer", answerPass, phase.Step)
+	spec = lastLaunch(t, r.rt, r.worker(planProber).token)
+	composed, err := runtime.ComposePrompt(spec.Prompt)
+	if err != nil || !strings.Contains(composed, filePrompt) || spec.Model != fileModel ||
+		!spec.PhaseCommits.Known || spec.PhaseCommits.Commits {
+		t.Fatalf("prober from its file launched with model %q, commit policy %+v and prompt %q (error %v); want the file's review role on %s",
+			spec.Model, spec.PhaseCommits, composed, err, fileModel)
+	}
 }
 
 // An issue that ran before a plan could define a role goes on under this release. The store holds

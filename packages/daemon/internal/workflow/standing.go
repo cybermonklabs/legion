@@ -795,8 +795,8 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	if place.Position == 1 {
 		lines += startsFrom(w.Needs) + joinToRepair(issue.Key, w.Branch, at.where, w.Needs, told)
 	}
-	if w.Steps[place.Position-1].Type == plan.TypeImplementation {
-		lines += pullRequestBase(told.base)
+	if step := w.Steps[place.Position-1]; step.Type == plan.TypeImplementation {
+		lines += opensOwnPullRequest(step, w.Branch) + pullRequestBase(told.base)
 	}
 	lines += reportsBefore(rows, w, words, place.Position)
 	at.lines, at.owners, at.reports = lines, ownersText(strings.TrimSpace(w.Text)), priorReports{task: w.Task, place: place.Position}
@@ -888,6 +888,18 @@ func pullRequestBase(base string) string {
 		return ""
 	}
 	return fmt.Sprintf(" Open the pull request of this task against %s: gh pr create --base %s.", base, base)
+}
+
+// opensOwnPullRequest is what a step of the type implementation that a role of the plan runs is told of
+// its task's pull request: its pass moves the task on only once that pull request, open from
+// branch, stands at the commit the pass reports, so the first step of the type opens it, whatever
+// its role. The built-in implementer's role prompt tells it so, and nothing else tells a role the
+// plan defines.
+func opensOwnPullRequest(step record.PlanStep, branch string) string {
+	if claim.Role(step.Role) == claim.RoleImplementer {
+		return ""
+	}
+	return fmt.Sprintf(" Your pass moves this task on only once its own pull request, open from %s, stands at the commit you report: if none is open, open it, then pass.", branch)
 }
 
 // pullRequestPart is what the worker of a task at phase at is told of its pull requests
