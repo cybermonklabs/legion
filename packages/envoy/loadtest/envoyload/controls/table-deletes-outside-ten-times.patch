@@ -1,0 +1,14 @@
+Control table-deletes-outside-ten-times of the fan-out table: every answered mailbox-fence delete a
+run's trace holds counts, wherever it was read, not only those inside a phase at ten times.
+It must fail the p99.9 row of TestTheFanoutTablePoolsEachArmsTakeoverRequestsAndMailboxFenceDeletesAtTenTimes:
+  go -C packages/envoy test -count=1 -run '^TestTheFanoutTablePoolsEachArmsTakeoverRequestsAndMailboxFenceDeletesAtTenTimes$/p99.9' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -335,4 +335,5 @@
+ 			err = errors.Join(r.refusal(), readFanoutTrace(run.Trace, func(q TracedRequest) {
+-				if q.Subject == fanoutMailboxFenceDelete && q.ReplyAt != nil && r.atTenTimes(q.ReadAt) {
++				// Control table-deletes-outside-ten-times: every answered delete the trace holds counts.
++				if q.Subject == fanoutMailboxFenceDelete && q.ReplyAt != nil {
+ 					answered = append(answered, roundTripMS(q.ProxyRequest))
+ 				}

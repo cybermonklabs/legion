@@ -1,0 +1,13 @@
+Control table-takeover-before-the-kill of the fan-out table: a survivor's request read before the
+kill, which its takeover window holds, counts among the takeover's round trips.
+It must fail the p99 row of TestTheFanoutTablePoolsEachArmsTakeoverRequestsAndMailboxFenceDeletesAtTenTimes:
+  go -C packages/envoy test -count=1 -run '^TestTheFanoutTablePoolsEachArmsTakeoverRequestsAndMailboxFenceDeletesAtTenTimes$/p99_of' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -383,3 +383,4 @@
+ 			for _, q := range survivor.Requests {
+-				if q.ReplyAt != nil && !q.ReadAt.Before(*k.KilledAt) {
++				// Control table-takeover-before-the-kill: a request read before the kill counts.
++				if q.ReplyAt != nil {
+ 					ms = append(ms, roundTripMS(q))

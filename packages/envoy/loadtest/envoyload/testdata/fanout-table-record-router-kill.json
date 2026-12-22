@@ -159,7 +159,7 @@
     "fanout_requests": {
       "layout": "router",
       "artifact": "fanout-table-trace-router-kill.jsonl.gz",
-      "requests": 790,
+      "requests": 794,
       "admission_requests": 0
     },
     "native_setup": {
@@ -1800,6 +1800,30 @@
           {
             "replica": "fanoutproto-0",
             "requests": [
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:13:59.984Z",
+                "reply_at": "2026-12-21T12:14:01.984Z"
+              },
+              {
+                "server": "nats-1",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:13:59.988Z",
+                "reply_at": "2026-12-21T12:14:01.988Z"
+              },
+              {
+                "server": "nats-2",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:13:59.992Z",
+                "reply_at": "2026-12-21T12:14:01.992Z"
+              },
+              {
+                "server": "nats-0",
+                "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",
+                "read_at": "2026-12-21T12:13:59.996Z",
+                "reply_at": "2026-12-21T12:14:01.996Z"
+              },
               {
                 "server": "nats-0",
                 "subject": "notifications.envoy.mailbox.session.load-session-00000000.ctx",

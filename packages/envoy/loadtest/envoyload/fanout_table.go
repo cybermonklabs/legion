@@ -43,9 +43,31 @@ type FanoutRun struct {
 }
 
 // FanoutTable is the fan-out benchmark's results table: one row for each record read, of one arm,
-// partition count and seed, with the raw value of each criterion and no mark applied.
+// partition count and seed, with the raw value of each criterion and no mark applied, and the
+// readings of each arm pooled across its records.
 type FanoutTable struct {
 	Rows []FanoutTableRow `json:"rows"`
+	Arms []FanoutTableArm `json:"arms"`
+}
+
+// FanoutTableArm is an arm's readings pooled across every record of it, each partition count and
+// seed: the p99 of a takeover request's round trip, from its proxy's read to its answer, over each
+// survivor's requests from each kill in a phase at scale "10" on (takeover_requests); and the p99.9
+// of the answers to fan-out's mailbox-fence deletes that each record's trace holds from the start
+// to the end of each of its phases at scale "10". A request no answer came for has no time.
+type FanoutTableArm struct {
+	Arm                string              `json:"arm"`
+	TakeoverRoundTrip  FanoutPooledReading `json:"takeover_round_trip_p99"`
+	MailboxFenceDelete FanoutPooledReading `json:"mailbox_fence_delete_answer_p999"`
+}
+
+// FanoutPooledReading is a quantile, by nearest rank, of pooled times in milliseconds, with how
+// many times it is taken from. Below fanoutPooledFloor times it is short and its value null, so
+// that no reader takes a short reading for a value that could pass.
+type FanoutPooledReading struct {
+	Count int      `json:"count"`
+	MS    *float64 `json:"ms"`
+	Short bool     `json:"short"`
 }
 
 // FanoutTableRow is one record's row: its run, arm, partition count and seed; each measured
@@ -159,8 +181,11 @@ type FanoutTableKind struct {
 
 // fanoutTablePhaseRecord is what the table reads of a phase's record.
 type fanoutTablePhaseRecord struct {
-	Name                    string                      `json:"name"`
-	Step                    int                         `json:"step"`
+	Name    string `json:"name"`
+	Step    int    `json:"step"`
+	Profile struct {
+		Scale *string `json:"scale"`
+	} `json:"profile"`
 	StartedAt               time.Time                   `json:"started_at"`
 	RampEndAt               time.Time                   `json:"ramp_end_at"`
 	EndedAt                 time.Time                   `json:"ended_at"`
@@ -176,6 +201,16 @@ type fanoutTablePhaseRecord struct {
 	DecisionTrace           *DecisionTraceRecord        `json:"decision_trace"`
 }
 
+// fanoutKillRecord is what the table reads of a kill_delivering_replica record: its phase, when
+// it killed, its longest partition takeover, and each survivor's requests from just before the
+// kill to the end of its wait (takeover_requests).
+type fanoutKillRecord struct {
+	Phase            *string            `json:"phase"`
+	KilledAt         *time.Time         `json:"killed_at"`
+	TakeoverMaxMS    *float64           `json:"partition_takeover_max_ms"`
+	TakeoverRequests []takeoverRequests `json:"takeover_requests"`
+}
+
 // fanoutTableRecord is what the table reads of a record.
 type fanoutTableRecord struct {
 	runID      string
@@ -187,7 +222,7 @@ type fanoutTableRecord struct {
 	steps      []StepRecord
 	processes  []R3Process
 	fill       *FullStoreRecord
-	takeovers  []*float64
+	kills      []fanoutKillRecord
 	control    map[string]any
 }
 
@@ -203,10 +238,8 @@ func readFanoutTableRecord(rec *EndRecord) (*fanoutTableRecord, error) {
 	seed, _ := rec.Run.Effective["seed"].(float64)
 	r.partitions, r.seed, r.deciding = uint32(partitions), int64(seed), arm["deciding"] == true
 	var events struct {
-		Fill  []json.RawMessage `json:"fill_mailboxes"`
-		Kills []struct {
-			TakeoverMaxMS *float64 `json:"partition_takeover_max_ms"`
-		} `json:"kill_delivering_replica"`
+		Fill  []json.RawMessage  `json:"fill_mailboxes"`
+		Kills []fanoutKillRecord `json:"kill_delivering_replica"`
 	}
 	var cluster struct {
 		NativeSetup struct {
@@ -233,9 +266,7 @@ func readFanoutTableRecord(rec *EndRecord) (*fanoutTableRecord, error) {
 			return nil, fmt.Errorf("its fill_mailboxes event does not read: %w", err)
 		}
 	}
-	for _, k := range events.Kills {
-		r.takeovers = append(r.takeovers, k.TakeoverMaxMS)
-	}
+	r.kills = events.Kills
 	r.control = cluster.NativeSetup.Streams[topology.ControlStream]
 	return r, nil
 }
@@ -288,28 +319,95 @@ func (r *fanoutTableRecord) refusal() error {
 	return errors.Join(errs...)
 }
 
-// FanoutBenchTable is the table of runs, one row each, in their order. It refuses every run whose
-// record the table cannot read (fanoutTableRecord.refusal) or whose trace does not read whole,
-// naming each run and why, and then answers no table.
+// FanoutBenchTable is the table of runs, one row each, in their order, with each arm's pooled
+// readings in the order of its first run. It refuses every run whose record the table cannot read
+// (fanoutTableRecord.refusal) or whose trace does not read whole, naming each run and why, and
+// then answers no table.
 func FanoutBenchTable(runs []FanoutRun) (FanoutTable, error) {
-	table := FanoutTable{Rows: []FanoutTableRow{}}
+	table := FanoutTable{Rows: []FanoutTableRow{}, Arms: []FanoutTableArm{}}
+	takeovers, deletes := map[string][]float64{}, map[string][]float64{}
 	var errs []error
 	for _, run := range runs {
 		rec := run.Record
 		r, err := readFanoutTableRecord(rec)
+		var answered []float64
 		if err == nil {
-			err = errors.Join(r.refusal(), readFanoutTrace(run.Trace, func(TracedRequest) {}))
+			err = errors.Join(r.refusal(), readFanoutTrace(run.Trace, func(q TracedRequest) {
+				if q.Subject == fanoutMailboxFenceDelete && q.ReplyAt != nil && r.atTenTimes(q.ReadAt) {
+					answered = append(answered, roundTripMS(q.ProxyRequest))
+				}
+			}))
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("the fan-out table refuses run %s: %w", rec.RunID, err))
 			continue
 		}
 		table.Rows = append(table.Rows, r.row())
+		if !slices.ContainsFunc(table.Arms, func(a FanoutTableArm) bool { return a.Arm == r.arm }) {
+			table.Arms = append(table.Arms, FanoutTableArm{Arm: r.arm})
+		}
+		takeovers[r.arm] = append(takeovers[r.arm], r.takeoverRoundTrips()...)
+		deletes[r.arm] = append(deletes[r.arm], answered...)
 	}
 	if err := errors.Join(errs...); err != nil {
 		return FanoutTable{}, err
 	}
+	for i, arm := range table.Arms {
+		table.Arms[i].TakeoverRoundTrip, table.Arms[i].MailboxFenceDelete = pooledReading(takeovers[arm.Arm], 990), pooledReading(deletes[arm.Arm], 999)
+	}
 	return table, nil
+}
+
+// atTenTimes reports whether at falls in one of r's phases at scale "10", from its start to its
+// end.
+func (r *fanoutTableRecord) atTenTimes(at time.Time) bool {
+	return slices.ContainsFunc(r.phases, func(p fanoutTablePhaseRecord) bool {
+		return p.tenTimes() && !at.Before(p.StartedAt) && !at.After(p.EndedAt)
+	})
+}
+
+// tenTimes reports whether p ran at scale "10", ten times the profile.
+func (p fanoutTablePhaseRecord) tenTimes() bool {
+	return p.Profile.Scale != nil && *p.Profile.Scale == "10"
+}
+
+// takeoverRoundTrips is the round trip of each request that a survivor of one of r's kills in a
+// phase at scale "10" sent from the kill on and had answered.
+func (r *fanoutTableRecord) takeoverRoundTrips() []float64 {
+	var ms []float64
+	for _, k := range r.kills {
+		if k.Phase == nil || k.KilledAt == nil || !slices.ContainsFunc(r.phases, func(p fanoutTablePhaseRecord) bool { return p.Name == *k.Phase && p.tenTimes() }) {
+			continue
+		}
+		for _, survivor := range k.TakeoverRequests {
+			for _, q := range survivor.Requests {
+				if q.ReplyAt != nil && !q.ReadAt.Before(*k.KilledAt) {
+					ms = append(ms, roundTripMS(q))
+				}
+			}
+		}
+	}
+	return ms
+}
+
+// roundTripMS is the milliseconds from q's read to its answer, which q has.
+func roundTripMS(q ProxyRequest) float64 {
+	return float64(q.ReplyAt.Sub(q.ReadAt)) / float64(time.Millisecond)
+}
+
+// fanoutPooledFloor is the fewest times R2 takes each pooled reading from: below it the reading is
+// short.
+const fanoutPooledFloor = 1000
+
+// pooledReading is ms's quantile of permille per mille by nearest rank, the value at rank
+// ⌈permille/1000 × n⌉, short and null below fanoutPooledFloor times. It sorts ms.
+func pooledReading(ms []float64, permille int) FanoutPooledReading {
+	reading := FanoutPooledReading{Count: len(ms), Short: len(ms) < fanoutPooledFloor}
+	if !reading.Short {
+		slices.Sort(ms)
+		reading.MS = new(ms[(permille*len(ms)+999)/1000-1])
+	}
+	return reading
 }
 
 // readFanoutTrace hands each request of the trace open opens to each, in its order, and fails
@@ -341,8 +439,8 @@ func readFanoutTrace(open func() (io.ReadCloser, error), each func(TracedRequest
 func (r *fanoutTableRecord) row() FanoutTableRow {
 	row := FanoutTableRow{RunID: r.runID, Arm: r.arm, Partitions: r.partitions, Seed: r.seed, Phases: []FanoutTablePhase{},
 		Retained: []FanoutTableKind{}, RetainedBytes: map[string]uint64{}}
-	for _, ms := range r.takeovers {
-		if ms != nil && (row.TakeoverMaxMS == nil || *ms > *row.TakeoverMaxMS) {
+	for _, k := range r.kills {
+		if ms := k.TakeoverMaxMS; ms != nil && (row.TakeoverMaxMS == nil || *ms > *row.TakeoverMaxMS) {
 			row.TakeoverMaxMS = new(*ms)
 		}
 	}

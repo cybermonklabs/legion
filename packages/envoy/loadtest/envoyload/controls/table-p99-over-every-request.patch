@@ -1,0 +1,26 @@
+Control table-p99-over-every-request of the fan-out table: an arm's takeover round trips are those
+of every answered request its runs' traces hold at ten times, not those of its kills' survivors
+from each kill on.
+It must fail the p99 row of TestTheFanoutTablePoolsEachArmsTakeoverRequestsAndMailboxFenceDeletesAtTenTimes:
+  go -C packages/envoy test -count=1 -run '^TestTheFanoutTablePoolsEachArmsTakeoverRequestsAndMailboxFenceDeletesAtTenTimes$/p99_of' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -333,7 +333,12 @@
+ 		var answered []float64
++		// Control table-p99-over-every-request: every answered request at ten times is a takeover's.
++		var every []float64
+ 		if err == nil {
+ 			err = errors.Join(r.refusal(), readFanoutTrace(run.Trace, func(q TracedRequest) {
+ 				if q.Subject == fanoutMailboxFenceDelete && q.ReplyAt != nil && r.atTenTimes(q.ReadAt) {
+ 					answered = append(answered, roundTripMS(q.ProxyRequest))
+ 				}
++				if q.ReplyAt != nil && r.atTenTimes(q.ReadAt) {
++					every = append(every, roundTripMS(q.ProxyRequest))
++				}
+ 			}))
+@@ -348,3 +353,3 @@
+ 		}
+-		takeovers[r.arm] = append(takeovers[r.arm], r.takeoverRoundTrips()...)
++		takeovers[r.arm] = append(takeovers[r.arm], every...)
+ 		deletes[r.arm] = append(deletes[r.arm], answered...)

@@ -476,11 +476,12 @@ func fanoutMadePhaseTrace(p fanoutMadePhase, started time.Time, kill bool, repli
 }
 
 // fanoutMadeKill is a made kill run's kill_delivering_replica event, fanoutMadeKillAt into its
-// phase begun at started, and the survivor's requests it keeps from the kill on. On the
+// phase begun at started, and the survivor's requests it keeps from just before the kill. On the
 // scanning arm the kill takes partition 1's owner; on the read-once arm it takes the router's
 // replica, which owns partition 1 too, so partition 0's first copy waits for the router alone. The
-// survivor sends 350 requests, answered after 1 to 350 milliseconds in turn, among them a read
-// that finds each killed liveness key gone, a write of each killed slot's owner key and each
+// survivor sends 4 copies in the 16 milliseconds before the kill, each answered after 2 seconds,
+// and from the kill on 350 requests, answered after 1 to 350 milliseconds in turn, among them a
+// read that finds each killed liveness key gone, a write of each killed slot's owner key and each
 // killed slot's state read: partition 1's three subjects filters and two multi_last chunks, the
 // router's routing filter and its multi_last chunk; and 6 copies no answer came for.
 func fanoutMadeKill(arm, phase string, started time.Time) (EventRecord, []ProxyRequest) {
@@ -546,6 +547,10 @@ func fanoutMadeKill(arm, phase string, started time.Time) (EventRecord, []ProxyR
 	}
 	for j := range 6 {
 		requests = append(requests, ProxyRequest{Server: jobServers[0], Subject: copySubject, ReadAt: killed.Add(65*time.Millisecond + time.Duration(j)*1700*time.Millisecond)})
+	}
+	for j := range 4 {
+		read := killed.Add(-time.Duration(16-4*j) * time.Millisecond)
+		requests = append(requests, ProxyRequest{Server: jobServers[j%len(jobServers)], Subject: copySubject, ReadAt: read, ReplyAt: new(read.Add(2 * time.Second))})
 	}
 	slices.SortStableFunc(requests, func(a, b ProxyRequest) int { return a.ReadAt.Compare(b.ReadAt) })
 	takeover := []takeoverRequests{{Replica: survivor, Requests: requests}}

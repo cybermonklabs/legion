@@ -1,0 +1,14 @@
+Control table-short-reported-as-value of the fan-out table: a pooled reading taken from fewer than
+1,000 times keeps its value, one that could pass.
+It must fail the short row of TestTheFanoutTablePoolsEachArmsTakeoverRequestsAndMailboxFenceDeletesAtTenTimes:
+  go -C packages/envoy test -count=1 -run '^TestTheFanoutTablePoolsEachArmsTakeoverRequestsAndMailboxFenceDeletesAtTenTimes$/short' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -405,4 +405,5 @@
+ 	reading := FanoutPooledReading{Count: len(ms), Short: len(ms) < fanoutPooledFloor}
+-	if !reading.Short {
++	// Control table-short-reported-as-value: a short reading keeps its value.
++	if len(ms) > 0 {
+ 		slices.Sort(ms)
+ 		reading.MS = new(ms[(permille*len(ms)+999)/1000-1])

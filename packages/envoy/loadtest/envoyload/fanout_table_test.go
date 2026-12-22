@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -478,6 +479,134 @@ func TestTheFanoutTableRefusesADecidingRecordWhoseTraceWasOnInAMeasuredWindow(t 
 		fanoutPhaseOf(t, m, row.phase)["decision_trace"] = jobj{"intended": row.intended, "observed": row.observed}
 		fanoutRefused(t, "its decision trace was observed "+row.observed+" in the measured phase "+row.phase, m)
 	}
+}
+
+// fanoutSeedRun is made run, its record and trace, as the run of the same file at seed: its run
+// id and seed are that seed's.
+func fanoutSeedRun(t *testing.T, run string, seed int) fanoutTestRun {
+	t.Helper()
+	r := fanoutMadeRun(t, run)
+	r.record["run_id"] = fmt.Sprintf("%v-s%d", r.record["run_id"], seed)
+	r.record["run"].(jobj)["effective"].(jobj)["seed"] = seed
+	return r
+}
+
+// fanoutPooledTable is the table of runs, which it must read.
+func fanoutPooledTable(t *testing.T, runs ...fanoutTestRun) FanoutTable {
+	t.Helper()
+	table, err := fanoutTableOfRuns(t, runs...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return table
+}
+
+// fanoutArmOf is arm's pooled readings in table.
+func fanoutArmOf(t *testing.T, table FanoutTable, arm string) FanoutTableArm {
+	t.Helper()
+	i := slices.IndexFunc(table.Arms, func(a FanoutTableArm) bool { return a.Arm == arm })
+	if i < 0 {
+		t.Fatalf("the table's arms are %s, with no %s", workloadRaw(table.Arms), arm)
+	}
+	return table.Arms[i]
+}
+
+// fanoutKillOf is the record's one kill_delivering_replica event.
+func fanoutKillOf(m jobj) jobj {
+	return m["events"].(jobj)["kill_delivering_replica"].([]any)[0].(jobj)
+}
+
+// Each arm's readings pool every run of the arm, each partition count and seed: the p99 of a
+// takeover request's round trip, over each survivor's requests answered from each kill at ten times
+// on, and the p99.9 of the answers to fan-out's mailbox-fence deletes that each run's trace holds
+// inside its phases at ten times, each by nearest rank. Below 1,000 times a reading is short: its
+// count stands and its value is null, never one that could pass.
+func TestTheFanoutTablePoolsEachArmsTakeoverRequestsAndMailboxFenceDeletesAtTenTimes(t *testing.T) {
+	t.Parallel()
+	kill := NativeLayoutScan + fanoutMadeKillSuffix
+	pooled := func(count int, ms float64) FanoutPooledReading { return FanoutPooledReading{Count: count, MS: &ms} }
+	short := func(count int) FanoutPooledReading { return FanoutPooledReading{Count: count, Short: true} }
+	t.Run("the p99 of the takeover requests of each kill at ten times", func(t *testing.T) {
+		t.Parallel()
+		// Each scanning arm's kill, at three seeds, keeps 350 survivor's requests answered from the
+		// kill on, after 1 to 350 milliseconds, beside 4 read before the kill and answered after 2
+		// seconds and 6 no answer came for; each run's trace holds slower requests that are no
+		// takeover's. So the 1,050 times hold each of 1 to 350 thrice, and the p99, at rank
+		// ⌈0.99 × 1,050⌉ = 1,040, is 347. The load run has no kill, and the read-once arm's one kill
+		// pools apart.
+		table := fanoutPooledTable(t, fanoutSeedRun(t, kill, 20903), fanoutSeedRun(t, kill, 20904), fanoutSeedRun(t, kill, 20905),
+			fanoutMadeRun(t, NativeLayoutScan), fanoutMadeRun(t, NativeLayoutRouter+fanoutMadeKillSuffix))
+		if len(table.Arms) != 2 || table.Arms[0].Arm != NativeLayoutScan || table.Arms[1].Arm != NativeLayoutRouter {
+			t.Errorf("the arms are %s, want scan and then router, in the order of each one's first run", workloadRaw(table.Arms))
+		}
+		for _, want := range []struct {
+			arm     string
+			reading FanoutPooledReading
+		}{{NativeLayoutScan, pooled(1050, 347)}, {NativeLayoutRouter, short(350)}} {
+			if got := fanoutArmOf(t, table, want.arm).TakeoverRoundTrip; !bytes.Equal(workloadRaw(got), workloadRaw(want.reading)) {
+				t.Errorf("the %s arm's takeover round trip is %s, want %s", want.arm, workloadRaw(got), workloadRaw(want.reading))
+			}
+		}
+		// A kill in a phase at one times is no ten-times takeover.
+		once := fanoutSeedRun(t, kill, 20905)
+		fanoutPhaseOf(t, once.record, fanoutKillScanPhase)["profile"].(jobj)["scale"] = "1"
+		table = fanoutPooledTable(t, fanoutSeedRun(t, kill, 20903), fanoutSeedRun(t, kill, 20904), once)
+		if got, want := fanoutArmOf(t, table, NativeLayoutScan).TakeoverRoundTrip, short(700); !bytes.Equal(workloadRaw(got), workloadRaw(want)) {
+			t.Errorf("with one kill at one times the takeover round trip is %s, want the other two kills' %s", workloadRaw(got), workloadRaw(want))
+		}
+	})
+	t.Run("the p99.9 of the mailbox-fence delete answers at ten times", func(t *testing.T) {
+		t.Parallel()
+		// Two seeds' load runs each answer 350 deletes in their ten-times phase, after 1 to 350
+		// milliseconds, and their kill runs 350 more, after 351 to 700: 1,400 answers. One of the
+		// first load run's, read at 12:25:01, came after 9 seconds, which the p99.9, at rank
+		// ⌈0.999 × 1,400⌉ = 1,399, leaves above it: it is 700. The slower deletes each trace holds
+		// before a ten-times phase's start, in a phase at one times and in the full-store phase,
+		// and those no answer came for, are no answers at ten times.
+		load := fanoutSeedRun(t, NativeLayoutScan, 20903)
+		i := slices.IndexFunc(load.trace, func(q TracedRequest) bool {
+			return q.Subject == fanoutMailboxFenceDelete && q.ReadAt.Equal(fanoutAt(25, 1))
+		})
+		if i < 0 {
+			t.Fatal("the load run's trace holds no delete read at 12:25:01")
+		}
+		load.trace[i].ReplyAt = new(load.trace[i].ReadAt.Add(9 * time.Second))
+		table := fanoutPooledTable(t, load, fanoutSeedRun(t, NativeLayoutScan, 20904), fanoutSeedRun(t, kill, 20903), fanoutSeedRun(t, kill, 20904))
+		if got, want := fanoutArmOf(t, table, NativeLayoutScan).MailboxFenceDelete, pooled(1400, 700); !bytes.Equal(workloadRaw(got), workloadRaw(want)) {
+			t.Errorf("the scanning arm's mailbox-fence delete answers are %s, want %s", workloadRaw(got), workloadRaw(want))
+		}
+	})
+	t.Run("a pooled count below 1,000 is short and has no value", func(t *testing.T) {
+		t.Parallel()
+		table := fanoutPooledTable(t, fanoutMadeRun(t, NativeLayoutScan))
+		if got, want := fanoutArmOf(t, table, NativeLayoutScan), (FanoutTableArm{Arm: NativeLayoutScan, TakeoverRoundTrip: short(0), MailboxFenceDelete: short(350)}); !bytes.Equal(workloadRaw(got), workloadRaw(want)) {
+			t.Errorf("the load run's arm alone reads %s, want %s", workloadRaw(got), workloadRaw(want))
+		}
+		// Three kills whose survivors answered 1,000 requests from the kill on, the last 50 of one
+		// dropped, hold each of 1 to 300 thrice and 301 to 350 twice: the p99, at rank 990, is 345.
+		// One fewer is short.
+		for _, row := range []struct {
+			drop int
+			want FanoutPooledReading
+		}{{50, pooled(1000, 345)}, {51, short(999)}} {
+			cut := fanoutSeedRun(t, kill, 20905)
+			survivor := fanoutKillOf(cut.record)["takeover_requests"].([]any)[0].(jobj)
+			requests, kept := survivor["requests"].([]any), []any{}
+			for i, dropped := len(requests)-1, 0; i >= 0; i-- {
+				if requests[i].(jobj)["reply_at"] != nil && dropped < row.drop {
+					dropped++
+					continue
+				}
+				kept = append(kept, requests[i])
+			}
+			slices.Reverse(kept)
+			survivor["requests"] = kept
+			table := fanoutPooledTable(t, fanoutSeedRun(t, kill, 20903), fanoutSeedRun(t, kill, 20904), cut)
+			if got := fanoutArmOf(t, table, NativeLayoutScan).TakeoverRoundTrip; !bytes.Equal(workloadRaw(got), workloadRaw(row.want)) {
+				t.Errorf("with %d answered requests dropped the takeover round trip is %s, want %s", row.drop, workloadRaw(got), workloadRaw(row.want))
+			}
+		}
+	})
 }
 
 // The selection takes each arm's count by R2's extension rule from the counts read so far and

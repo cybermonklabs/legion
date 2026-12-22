@@ -1,0 +1,14 @@
+Control table-takeovers-of-any-scale of the fan-out table: a kill in a phase at any scale counts
+among an arm's ten-times takeovers.
+It must fail the p99 row of TestTheFanoutTablePoolsEachArmsTakeoverRequestsAndMailboxFenceDeletesAtTenTimes:
+  go -C packages/envoy test -count=1 -run '^TestTheFanoutTablePoolsEachArmsTakeoverRequestsAndMailboxFenceDeletesAtTenTimes$/p99_of' ./loadtest/envoyload/
+
+--- a/packages/envoy/loadtest/envoyload/fanout_table.go
++++ b/packages/envoy/loadtest/envoyload/fanout_table.go
+@@ -378,4 +378,5 @@
+ 	for _, k := range r.kills {
+-		if k.Phase == nil || k.KilledAt == nil || !slices.ContainsFunc(r.phases, func(p fanoutTablePhaseRecord) bool { return p.Name == *k.Phase && p.tenTimes() }) {
++		// Control table-takeovers-of-any-scale: a kill at any scale is a ten-times takeover.
++		if k.KilledAt == nil {
+ 			continue
+ 		}
