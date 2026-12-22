@@ -59,7 +59,7 @@ func TestTheDaemonsGitHubRESTClientRecordsATLSHandshakeTimeout(t *testing.T) {
 	// their handshake timeouts at once.
 	bare := make(chan error, 1)
 	go func() {
-		bare <- call(&http.Client{Transport: githubrate.NewCounter().Transport(base)})
+		bare <- call(&http.Client{Transport: githubrate.NewCounter().Transport("", base)})
 	}()
 	recorded := call(githubrest.HTTPClient())
 	unrecorded := testwait.Receive(t, "the call through a counter's transport with no record", bare)
@@ -102,7 +102,7 @@ func TestTheDaemonsGitHubPageReadsRecordATLSHandshakeTimeout(t *testing.T) {
 		return err
 	}
 	// The same read through a counter's transport with no record, first.
-	githubrest.SetTransport(githubrate.NewCounter().Transport(base))
+	githubrest.SetTransport(githubrate.NewCounter().Transport("", base))
 	unrecorded := read()
 	tokens, _ := countingTokens(config.GitHubApps{}, "https://"+host, quietLogger())
 	t.Cleanup(tokens.Close)
