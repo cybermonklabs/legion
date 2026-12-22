@@ -327,10 +327,11 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	return intake.Result{Refusal: refusal}, err
 }
 
-// signOffScope uses the core's read-only judgement and checks the request's place on the task it
-// judges. A place refusal comes before join and acceptance holds, but not before the core has
-// found a task at accepting. The same place check runs before the route writes in Dispatch and
-// under the fact lock before the core event.
+// signOffScope uses the core's read-only judgement and checks the request's place on the task at
+// accepting. The core returns the task for an accepted sign-off or a join wait. Its three
+// acceptance-hold refusals return no task, so signOffScope rebuilds the scope with noPlanScope
+// or actScopeWith. A place refusal comes before join and acceptance holds. The same place check
+// runs before the route writes in Dispatch and under the fact lock before the core event.
 func (e *Engine) signOffScope(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, fact intake.SignOff) (TaskScope, *intake.Refusal, error) {
 	refusal, judged, err := e.coreEvents.JudgeSignOff(ctx, tx, issue.Key, fact.Task)
 	if err != nil {
@@ -345,7 +346,6 @@ func (e *Engine) signOffScope(ctx context.Context, tx pgx.Tx, issue record.Issue
 			return TaskScope{}, nil, fmt.Errorf("read %s at generation %d for task %s: its plan holds no such task", issue.Key, issue.Generation, judged)
 		}
 	case refusal.Code == signOffChildInWorkflow || refusal.Code == signOffRestingRoot || refusal.Code == signOffChildOpen:
-		// Hold refusals do not return the judged task. The scope is only needed for the place fence.
 		if stored == nil {
 			s = noPlanScope(issue)
 		} else if s, ok, _ = actScopeWith(issue, stored, fact.Task, phase.Accepting); !ok {
