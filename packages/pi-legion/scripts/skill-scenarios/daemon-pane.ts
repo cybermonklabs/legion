@@ -113,7 +113,7 @@ function prebuiltFor(
 
 /** Runs `./cmd/daemon-pane` in `module` and returns its stdout: for `run`, the program, `go run`,
  * with `args`; for `test`, its test binary, built by `go test -c`, with `args`, the binary's flags
- * (`-test.run`, `-test.v`). `input` is its stdin, the caller's own when there is none. Each key of
+ * (`-test.run`, `-test.v`). `input` is its stdin, which is none when there is no input. Each key of
  * `files` is a path of the module, and the overlay stands the rig's file its value names there:
  * `daemon-pane.go` as `cmd/daemon-pane/main.go`, for a test `daemon-pane_test.go` as
  * `cmd/daemon-pane/main_test.go` beside it, and a file of the module for a run against a daemon
@@ -145,13 +145,13 @@ export function goInDaemonModule(
         if (command === "run") {
           return goOutputSync(["run", "-overlay", overlay, "./cmd/daemon-pane", ...args], {
             cwd: module,
-            stdin: input === undefined ? "inherit" : new TextEncoder().encode(input),
+            stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
           });
         }
         const binary = path.join(scratch, "daemon-pane.test");
         const built = goOutputSync(
           ["test", "-c", "-vet=off", "-o", binary, "-overlay", overlay, "./cmd/daemon-pane"],
-          { cwd: module, stdin: "inherit" }
+          { cwd: module }
         );
         // `go test -c` exits 0 and writes no binary for a package with no test file.
         if (!existsSync(binary)) {
@@ -166,13 +166,13 @@ export function goInDaemonModule(
   }
 }
 
-/** Runs `argv` in `cwd`, `input` on its stdin (the caller's own when there is none), and
+/** Runs `argv` in `cwd`, `input` on its stdin (none when there is no input), and
  * returns its stdout, or throws with its stderr and its stdout, where a test binary reports a
  * failed test, when it exits other than 0. */
 function spawnOrThrow(argv: readonly string[], cwd: string, input?: string): string {
   const result = Bun.spawnSync([...argv], {
     cwd,
-    stdin: input === undefined ? "inherit" : new TextEncoder().encode(input),
+    stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -185,8 +185,8 @@ function spawnOrThrow(argv: readonly string[], cwd: string, input?: string): str
   return result.stdout.toString();
 }
 
-/** Runs daemon-pane.go in `module` with `args`, `input` on its stdin (the caller's own stdin when
- * there is none), and returns its stdout. */
+/** Runs daemon-pane.go in `module` with `args`, `input` on its stdin (none when there is no
+ * input), and returns its stdout. */
 export function runDaemonPane(module: string, args: readonly string[], input?: string): string {
   return goInDaemonModule(module, { "cmd/daemon-pane/main.go": PROGRAM }, "run", args, input);
 }
