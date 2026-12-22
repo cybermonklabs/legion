@@ -76,6 +76,8 @@ func TestGraphQLStringsAreTheValuesGitHubStores(t *testing.T) {
 		{"a block string on one line", `"""one "two" three"""`, []string{`one "two" three`}},
 		{"a block string's escape", `"""one \""" two"""`, []string{`one """ two`}},
 		{"a GitHub block ending in a backslash followed by a quoted value", `["""one\""""two"]`, []string{`one\`, `two`}},
+		{"a GitHub block using the last escaped triple to close", `"""one \""" two \"""`, []string{`one """ two \`}},
+		{"GitHub falls back to two ordinary quoted values", `["""one"]`, []string{"", "one"}},
 		{"GitHub block five quotes", `"""a"""""`, []string{`a""`}},
 		{"GitHub block backslash five quotes", `"""a\"""""`, []string{`a\""`}},
 		{"GitHub block six quotes", `["""a""""""y"]`, []string{`a""`, `y`}},
@@ -115,7 +117,6 @@ func TestGraphQLStringsAreTheValuesGitHubStores(t *testing.T) {
 		{"an unclosed braced escape", `"\u{41"`},
 		{"a braced escape that is no hex", `"\u{4G}"`},
 		{"an unterminated block string", `"""one`},
-		{"a block string whose close is escaped", `"""one \"""`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got, ok := graphQLStrings(tc.source); ok {

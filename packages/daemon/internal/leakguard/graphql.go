@@ -93,8 +93,10 @@ func graphQLStrings(source string) ([]string, bool) {
 // graphQLString decodes a string token beginning at its opening quote and returns its full width.
 func graphQLString(token string) (string, int, bool) {
 	if rest, block := strings.CutPrefix(token, `"""`); block {
-		value, length, ok := graphQLBlockString(rest)
-		return value, len(`"""`) + length, ok
+		if value, length, ok := graphQLBlockString(rest); ok {
+			return value, len(`"""`) + length, true
+		}
+		// GitHub tries an ordinary quoted string if no block delimiter matches.
 	}
 	value, length, ok := graphQLQuotedString(token[1:])
 	return value, len(`"`) + length, ok
@@ -212,10 +214,12 @@ func graphQLHex(digits string) (rune, bool) {
 
 // graphQLBlockString decodes the text after the opening triple quote and returns its width
 // including the closing delimiter. As in graphql-ruby's BLOCK_STRING_REGEXP, an escaped run
-// of exactly three quotes does not close the block. A run of five or more keeps two quotes
-// in the value and closes on the next three.
+// of exactly three quotes is content unless there is no later delimiter, in which case the
+// last escaped triple closes the block. A run of five or more closes on quotes three to five.
 // https://github.com/rmosolgo/graphql-ruby/blob/master/lib/graphql/language/lexer.rb
 func graphQLBlockString(s string) (string, int, bool) {
+	closeAt := -1
+scan:
 	for i := 0; i < len(s); {
 		if s[i] != '"' {
 			i++
@@ -227,15 +231,20 @@ func graphQLBlockString(s string) (string, int, bool) {
 		}
 		switch run := end - i; {
 		case run == 3 && i > 0 && s[i-1] == '\\':
+			closeAt = i
 		case run >= 5:
 			i += 2
 			fallthrough
 		case run >= 3:
-			return graphQLBlockValue(strings.ReplaceAll(s[:i], `\"""`, `"""`)), i + 3, true
+			closeAt = i
+			break scan
 		}
 		i = end
 	}
-	return "", 0, false
+	if closeAt < 0 {
+		return "", 0, false
+	}
+	return graphQLBlockValue(strings.ReplaceAll(s[:closeAt], `\"""`, `"""`)), closeAt + 3, true
 }
 
 // graphQLBlockValue is a block string's value, from its raw text, as the specification's

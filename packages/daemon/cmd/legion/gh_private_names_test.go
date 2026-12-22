@@ -530,6 +530,8 @@ mutation { createIssue(input: {repositoryId: "` + protectedID + `", title: "` + 
 			graphQLQueryJSON(t, duplicateMutation) + duplicateVariables + `}`, "private-name rules match", true},
 		{"block string read", `{"query":` + graphQLQueryJSON(t, intro+
 			` nodes(ids:["""example\""""I_Fixture"]) @skip(if:true) {id} }`) + `}`, "", false},
+		{"backtracked block string read", `{"query":` + graphQLQueryJSON(t,
+			`query Read($name:String = """example\"""){ repository(owner:"cybermonklabs",name:$name){nameWithOwner} }`) + `}`, "", false},
 		{"block string mutation", `{"query":` + graphQLQueryJSON(t, blockMutation) + `}`, "private-name rules match", true},
 		{"six quotes before mutation", `{"query":` + graphQLQueryJSON(t, fragmentWithBlock+mutationAfterFragment) + `}`,
 			"private-name rules match", true},
