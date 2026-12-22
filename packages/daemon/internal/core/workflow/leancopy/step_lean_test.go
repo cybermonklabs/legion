@@ -4760,12 +4760,11 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			// A rejoin clears the review row. It clears linked decisions only when the line works with links.
+			// Entering a review on rejoin clears linked decisions even on a line without a merge.
 			name: "rejoin_clears_round",
 			start: func() workflow.State {
 				s := rejoinRoundBefore(true)
 				s.Rows[0].Verdict = workflow.VerdictFail
-				s.Tasks[1].Line = append(s.Tasks[1].Line, workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger})
 				return s
 			}(),
 			events: []workflow.Event{workflow.NewSettle(200)},
@@ -4780,10 +4779,14 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			name:   "rejoin_without_merge_keeps_linked_decisions",
+			name: "rejoin_nonreview_keeps_linked_decisions",
 			start: func() workflow.State {
 				s := rejoinRoundBefore(true)
 				s.Rows[0].Verdict = workflow.VerdictFail
+				s.Tasks[1].Line[0].Phase, s.Tasks[1].Line[0].Role, s.Tasks[1].Line[0].Type =
+					workflow.Testing, workflow.Tester, workflow.TypeTesting
+				s.Rows[0].Role = workflow.Tester
+				s.Runs[1].Role = workflow.Tester
 				return s
 			}(),
 			events: []workflow.Event{workflow.NewSettle(200)},
