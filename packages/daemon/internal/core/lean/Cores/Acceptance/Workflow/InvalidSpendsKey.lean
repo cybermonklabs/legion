@@ -70,7 +70,7 @@ theorem refutes : ¬ ValidReportAdvances broken := by
   rw [show NewReport 200 r0 = e0 from rfl, planted] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, c10, -⟩ := hc
   obtain ⟨hJ, hcl, hl, hRet, hF, hAt, hB⟩ := rule15_case
-  obtain ⟨-, -, -, -, -, -, -, -, h15, -⟩ := c10 case_facts.1
+  obtain ⟨-, -, -, -, -, -, -, -, h15⟩ := c10 case_facts.1
   have hr := (h15 hJ hcl hl hRet hF hAt hB).1
   have ha : (spentOut (at_ 1) e0).1.applied = (at_ 1).applied := by rw [hr]
   exact case_facts.2.2.2.2.2 ha

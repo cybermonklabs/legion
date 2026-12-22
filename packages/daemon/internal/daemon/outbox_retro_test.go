@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -699,8 +700,8 @@ func TestARetroAfterACloseSurvivesARestart(t *testing.T) {
 		t.Fatalf("the retro's report after the restart = %d %s, want 200", status, body)
 	}
 	want := intake.RetroReport{Issue: closed.Key, Claim: token, Generation: run,
-		PlanRating: record.PlanRating{Rating: 4, Reason: "The plan named the tests the change needed."}}
-	if got := r.facts.facts(); len(got) != 1 || got[0] != want {
+		PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan named the tests the change needed."}}
+	if got := r.facts.facts(); len(got) != 1 || !reflect.DeepEqual(got[0], intake.Fact(want)) {
 		t.Fatalf("facts after the report = %+v, want the one report %+v", got, want)
 	}
 	if got := r.runRetro(closed, run); got == nil || !got.Open() || got.Agent != token {
@@ -884,7 +885,7 @@ func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 	// The retro's agent reports at once after it publishes its finding: the report ends the tree's
 	// last open retro, and the listener's report of the finding's message wakes the architect.
 	applyFact(t, r.pool, "api", fmt.Sprintf("retro-after-close:%s:%d", root.Key, run), intake.RetroReport{Issue: root.Key, Claim: token,
-		Generation: run, PlanRating: record.PlanRating{Rating: 4, Reason: "The plan fit the work."}}, engine)
+		Generation: run, PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan fit the work."}}, engine)
 	applyFact(t, r.pool, "listener", "finding-of-"+root.Key, intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(architectToken),
 		At: time.Now(), Report: "finding-of-" + root.Key}, engine)
 	drain("the retro's end and the finding's wake")
@@ -1372,7 +1373,7 @@ func TestARootArchitectWithAQueuedRetroWakeIsNotSuspended(t *testing.T) {
 				drain("the wake")
 			}
 			applyFact(t, r.pool, "api", fmt.Sprintf("retro-after-close:%s:%d", root.Key, run), intake.RetroReport{Issue: root.Key, Claim: agent,
-				Generation: run, PlanRating: record.PlanRating{Rating: 4, Reason: "The plan fit the work."}}, engine)
+				Generation: run, PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan fit the work."}}, engine)
 			drain("the rows of the finding and the report")
 
 			if got := architect.Claim(); got.State == supervise.StateSuspended || got.Pending == nil {
@@ -1834,8 +1835,8 @@ func TestARetroTaskOfTheClosedRunIsHeldNotDropped(t *testing.T) {
 				t.Fatalf("the retro's report = %d %s, want 200", status, body)
 			}
 			want := intake.RetroReport{Issue: closed.Key, Claim: token, Generation: run,
-				PlanRating: record.PlanRating{Rating: 4, Reason: "The plan named the tests the change needed."}}
-			if got := r.facts.facts(); len(got) != 1 || got[0] != want {
+				PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan named the tests the change needed."}}
+			if got := r.facts.facts(); len(got) != 1 || !reflect.DeepEqual(got[0], intake.Fact(want)) {
 				t.Fatalf("facts after the report = %+v, want the one report %+v", got, want)
 			}
 		})
