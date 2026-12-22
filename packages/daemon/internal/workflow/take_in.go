@@ -20,7 +20,7 @@ func (e *Engine) TakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn, earlier
 	refuse := func(code, reason string) (record.TakeIn, *intake.Refusal, error) {
 		return record.TakeIn{}, intake.TakeInRefused(f.Issue.Key, f.Tree, code, reason), nil
 	}
-	if earlier != nil && (earlier.Issue != f.Issue.Key || earlier.Tree != f.Tree || earlier.Parent != f.Parent) {
+	if earlier != nil && !earlier.MatchesTarget(f.Issue.Key, f.Tree, f.Parent) {
 		return refuse("OPERATION_REUSED", "the operation belongs to a different takeover request")
 	}
 	architects, err := e.store.RoleClaims(ctx, tx, []claim.Token{f.Architect})
@@ -172,22 +172,20 @@ func (e *Engine) TakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeIn, earlier
 	}
 }
 
-// takeInCensus is what one take-in reserves, in the order it finds it, and what it reads on the
-// way. The census writes nothing, so it can reuse the issues it finds, the tree members it
-// walked, and its readings of management and cleanup for the whole take-in.
 type takeInCensus struct {
-	reserved []string
-	seen     map[string]bool
-	shown    map[string]dispatch.Issue
-	records  map[string]*record.Issue
-	walked   map[string]bool
-	cleaning map[string]bool
-	managers map[string]record.Manager
+	reserved       []string
+	seen           map[string]bool
+	shown          map[string]dispatch.Issue
+	records        map[string]*record.Issue
+	subtreeCovered map[string]bool
+	cleaning       map[string]bool
+	managers       map[string]record.Manager
+	owners         takeoverCensusOwners
 }
 
 func newTakeInCensus(issue dispatch.Issue, recorded *record.Issue) *takeInCensus {
 	c := &takeInCensus{seen: map[string]bool{}, shown: map[string]dispatch.Issue{issue.Key: issue},
-		records: map[string]*record.Issue{issue.Key: recorded}, walked: map[string]bool{},
+		records: map[string]*record.Issue{issue.Key: recorded}, subtreeCovered: map[string]bool{},
 		cleaning: map[string]bool{}}
 	c.reserve(issue.Key)
 	return c
@@ -200,9 +198,6 @@ func (c *takeInCensus) reserve(key string) {
 	}
 }
 
-// readTakeInCensus reads what holds the issues that may move or change managers, and names an
-// issue the taking tree already manages. A member's own members are part of the members it was
-// found with, so they are not walked again.
 func (e *Engine) readTakeInCensus(ctx context.Context, tx pgx.Tx, f intake.TakeIn, root record.Issue, c *takeInCensus, r *core.AcquireRequest) (string, error) {
 	project, err := claim.ProjectToken(root.Project)
 	if err != nil {
@@ -230,7 +225,7 @@ func (e *Engine) readTakeInCensus(ctx context.Context, tx pgx.Tx, f intake.TakeI
 			if managed == root.Tree {
 				return key + " is already managed in the taking tree", nil
 			}
-			if !c.walked[key] {
+			if !c.subtreeCovered[key] {
 				members, err := e.takeInMembers(ctx, tx, issue)
 				if err != nil {
 					return "", err
@@ -238,7 +233,7 @@ func (e *Engine) readTakeInCensus(ctx context.Context, tx pgx.Tx, f intake.TakeI
 				for j := range members {
 					member := &members[j]
 					c.reserve(member.Key)
-					c.walked[member.Key] = true
+					c.subtreeCovered[member.Key] = true
 					if _, read := c.records[member.Key]; !read {
 						c.records[member.Key] = member
 					}
@@ -262,7 +257,7 @@ func (e *Engine) readTakeInCensus(ctx context.Context, tx pgx.Tx, f intake.TakeI
 			if err != nil {
 				return "", err
 			}
-			if managed == r.Tree || r.Revision > 0 && managed != r.Within {
+			if endsTakeoverAuthorityChain(managed, r.Tree, r.Within, r.Revision) {
 				break
 			}
 			if err := e.takeInManager(ctx, tx, project, *ancestor, c, r); err != nil {
@@ -383,7 +378,7 @@ func (e *Engine) takeInManager(ctx context.Context, tx pgx.Tx, project string, i
 	if err != nil || managed == "" || managed == r.Tree {
 		return err
 	}
-	key, err := e.owningArchitect(ctx, tx, issue)
+	key, err := c.owners.owningArchitect(ctx, e.store, tx, issue)
 	if err != nil {
 		return err
 	}
@@ -457,16 +452,11 @@ func (e *Engine) AdoptTakenIn(ctx context.Context, tx pgx.Tx, root record.Issue,
 			if !read {
 				continue
 			}
-			resolution, err := e.enterUnrecordedChild(ctx, tx, root, reading)
+			refused, err := e.enterTakenChild(ctx, tx, &root, key, &reading)
 			if err != nil {
 				return nil, nil, err
 			}
-			if resolution.Refusal != "" {
-				if err := e.refuseChild(ctx, tx, root, key, reading.Parent, reading.ResolvedRepo, resolution); err != nil {
-					return nil, nil, err
-				}
-				notified = notified || key == take.Issue
-			}
+			notified = notified || refused && key == take.Issue
 			// Dispatch already moved the issue. A later entry after repository repair still needs a plan.
 			moved[key] = root.TreeRun()
 			continue
@@ -520,4 +510,12 @@ func (e *Engine) AdoptTakenIn(ctx context.Context, tx pgx.Tx, root record.Issue,
 		}
 	}
 	return moved, released, nil
+}
+
+func (e *Engine) enterTakenChild(ctx context.Context, tx pgx.Tx, root *record.Issue, key string, reading *intake.DispatchIssue) (bool, error) {
+	resolution, err := e.enterUnrecordedChild(ctx, tx, *root, *reading)
+	if err != nil || resolution.Refusal == "" {
+		return false, err
+	}
+	return true, e.refuseChild(ctx, tx, *root, key, reading.Parent, reading.ResolvedRepo, resolution)
 }

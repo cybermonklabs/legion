@@ -18,8 +18,7 @@ func (a *operation) reserveTakeIn(ctx context.Context, tx pgx.Tx, f intake.TakeI
 		return nil, nil, err
 	}
 	if earlier != nil && earlier.State != record.TakeInAcknowledged {
-		if earlier.Issue != f.Issue.Key || earlier.Tree != f.Tree || earlier.Parent != f.Parent ||
-			earlier.Session != f.Session || earlier.Task != f.Task || earlier.IncludeChildren != f.IncludeChildren {
+		if !earlier.MatchesRequest(f.Issue.Key, f.Tree, f.Parent, f.Session, f.Task, f.IncludeChildren) {
 			return nil, intake.TakeInRefused(f.Issue.Key, f.Tree, "OPERATION_REUSED", "the operation belongs to a different take-in request"), nil
 		}
 		return nil, nil, nil

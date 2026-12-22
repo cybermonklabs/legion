@@ -35,7 +35,7 @@ func (r *outbox) takeIn(ctx context.Context, row record.OutboxRow, write record.
 	receipt := dispatch.TakeInReceipt{Operation: take.Operation, Session: take.Session, BlockID: take.BlockID, Tree: take.Tree}
 	takeover := take.Kind == record.TakeInKindTakeover
 	if takeover {
-		request.Kind, request.ExpectedRevision, request.Acknowledged = string(take.Kind), take.Revision, take.Acknowledged
+		request.Kind, request.ExpectedRevision, request.Acknowledged = string(take.Kind), &take.Revision, take.Acknowledged
 		receipt.Kind, receipt.Revision = request.Kind, take.Revision+1
 	}
 	answer, err := r.dispatch.TakeIn(ctx, row.Issue, request)
@@ -66,10 +66,7 @@ func (r *outbox) takeIn(ctx context.Context, row record.OutboxRow, write record.
 			code = "HTTP_" + strconv.Itoa(refused.Status)
 		}
 		fact.Refusal = &intake.Refusal{Status: refused.Status, Code: code, Message: refused.Message}
-	} else if parent := intake.ParentKey(answer.Issue.Parent); answer.Issue.Key != take.Issue ||
-		take.Parent != "" && (!committed || !takeover) && parent != take.Parent ||
-		(!committed || takeover) && (!matchesTakeInReceipt(answer.TakenIn, receipt) ||
-			takeover && !slices.Contains(answer.TakenIn.Issues, take.Issue)) {
+	} else if parent := intake.ParentKey(answer.Issue.Parent); takeInReceiptMismatch(take, answer.Issue.Key, parent, &answer.TakenIn, &receipt, committed) {
 		fact.Refusal = &intake.Refusal{Status: http.StatusBadGateway, Code: "TAKE_IN_RECEIPT_MISMATCH",
 			Message: fmt.Sprintf("Dispatch's receipt for issue %q under %q (%+v) does not match the reservation for %s under %q (%+v)",
 				answer.Issue.Key, parent, answer.TakenIn, take.Issue, take.Parent, receipt)}
@@ -131,7 +128,21 @@ func (r *outbox) takeIn(ctx context.Context, row record.OutboxRow, write record.
 	return nil
 }
 
-func matchesTakeInReceipt(got, want dispatch.TakeInReceipt) bool {
+func takeInReceiptMismatch(take *record.TakeIn, issue, parent string, got, want *dispatch.TakeInReceipt, committed bool) bool {
+	if issue != take.Issue {
+		return true
+	}
+	takeover := take.Kind == record.TakeInKindTakeover
+	if take.Parent != "" && parent != take.Parent && !(committed && takeover) {
+		return true
+	}
+	if committed && !takeover {
+		return false
+	}
+	return !matchesTakeInReceipt(got, want) || takeover && !slices.Contains(got.Issues, take.Issue)
+}
+
+func matchesTakeInReceipt(got, want *dispatch.TakeInReceipt) bool {
 	return got.Operation == want.Operation && got.Session == want.Session && got.BlockID == want.BlockID &&
 		got.Tree == want.Tree && got.Kind == want.Kind && got.Revision == want.Revision
 }

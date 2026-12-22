@@ -18,7 +18,7 @@ func (e *Engine) AcknowledgeTakeover(ctx context.Context, tx pgx.Tx, f intake.Ta
 	if err != nil {
 		return nil, err
 	}
-	if take != nil && (take.Kind != record.TakeInKindTakeover || take.Issue != f.Issue || take.Tree != f.Tree || take.Parent != f.Parent || take.Revision != f.Revision) {
+	if take != nil && (take.Kind != record.TakeInKindTakeover || !take.MatchesTarget(f.Issue, f.Tree, f.Parent) || take.Revision != f.Revision) {
 		return intake.TakeInRefused(f.Issue, f.Tree, "OPERATION_REUSED", "the operation belongs to different takeover terms"), nil
 	}
 	manages, err := e.canAcknowledgeTakeover(ctx, tx, f)
@@ -81,13 +81,14 @@ func (e *Engine) canAcknowledgeTakeover(ctx context.Context, tx pgx.Tx, f intake
 	if err != nil {
 		return false, err
 	}
+	var owners takeoverCensusOwners
 	for i, issueKey := range keys {
 		issue, ok := byKey[issueKey]
 		if !ok {
 			issue = record.Issue{Key: issueKey, Project: claim.ProjectOfKey(issueKey)}
 		}
 		managed := record.ManagingTree(issue, managers)
-		if i > len(f.Descendants) && (managed == f.Tree || revision > 0 && managed != within) {
+		if i > len(f.Descendants) && endsTakeoverAuthorityChain(managed, f.Tree, within, revision) {
 			break
 		}
 		if managed == "" || managed == f.Tree {
@@ -96,12 +97,54 @@ func (e *Engine) canAcknowledgeTakeover(ctx context.Context, tx pgx.Tx, f intake
 		if key == issue.Key && managed == issue.Tree && architect.Tree == managed {
 			return true, nil
 		}
-		owner, err := e.owningArchitect(ctx, tx, issue)
+		owner, err := owners.owningArchitect(ctx, e.store, tx, issue)
 		if err != nil || owner == key && architect.Tree == managed {
 			return owner == key && architect.Tree == managed, err
 		}
 	}
 	return false, nil
+}
+
+func endsTakeoverAuthorityChain(managed, destination, current string, revision uint64) bool {
+	return managed == destination || revision > 0 && managed != current
+}
+
+type takeoverManagement struct {
+	tree     map[string]record.Issue
+	managers map[string]record.Manager
+}
+
+type takeoverCensusOwners struct {
+	management map[string]takeoverManagement
+}
+
+func (c *takeoverCensusOwners) owningArchitect(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (string, error) {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return "", err
+	}
+	root, err := record.ReadManagingTree(ctx, store, tx, issue)
+	if err != nil {
+		return "", err
+	}
+	management, found := c.management[root]
+	if !found {
+		members, managers, err := record.ReadManagement(ctx, store, tx, root)
+		if err != nil {
+			return "", err
+		}
+		management = takeoverManagement{tree: record.TreeByKey(members), managers: managers}
+		if c.management == nil {
+			c.management = make(map[string]takeoverManagement)
+		}
+		c.management[root] = management
+	}
+	// Supervision may change claim liveness without the fact lock.
+	runs, err := record.ArchitectRuns(ctx, store, tx, project, management.tree)
+	if err != nil {
+		return "", err
+	}
+	return record.OwningIssue(project, management.tree, issue, false, runs, management.managers), nil
 }
 
 func (e *Engine) TakeOver(ctx context.Context, tx pgx.Tx, take record.TakeIn, architect claim.Token, readings []intake.DispatchIssue) (map[string]uint64, error) {
@@ -134,16 +177,13 @@ func (e *Engine) TakeOver(ctx context.Context, tx pgx.Tx, take record.TakeIn, ar
 				return nil, err
 			}
 		}
-		versions, err := e.store.PlansInForce(ctx, tx, key)
+		version, found, err := record.TakeoverPlanVersion(ctx, tx, key, generation)
 		if err != nil {
 			return nil, err
 		}
-		for _, version := range versions {
-			if version.Generation == generation {
-				if _, err := e.store.AddPlanGiver(ctx, tx, key, generation, version.Version, architect, e.now()); err != nil {
-					return nil, err
-				}
-				break
+		if found {
+			if _, err := e.store.AddPlanGiver(ctx, tx, key, generation, version, architect, e.now()); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -152,14 +192,11 @@ func (e *Engine) TakeOver(ctx context.Context, tx pgx.Tx, take record.TakeIn, ar
 			continue
 		}
 		if _, recorded := moved[reading.Key]; !recorded {
-			resolution, err := e.enterUnrecordedChild(ctx, tx, *root, reading)
+			refused, err := e.enterTakenChild(ctx, tx, root, reading.Key, &reading)
 			if err != nil {
 				return nil, err
 			}
-			if resolution.Refusal != "" {
-				if err := e.refuseChild(ctx, tx, *root, reading.Key, reading.Parent, reading.ResolvedRepo, resolution); err != nil {
-					return nil, err
-				}
+			if refused {
 				continue
 			}
 			moved[reading.Key] = root.TreeRun()

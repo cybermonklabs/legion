@@ -15,8 +15,8 @@ type TakeInRequest struct {
 	BlockID          string   `json:"block_id"`
 	IncludeChildren  bool     `json:"include_children"`
 	Kind             string   `json:"kind,omitempty"`
-	ExpectedRevision uint64   `json:"-"`
 	Acknowledged     []string `json:"acknowledged,omitempty"`
+	ExpectedRevision *uint64  `json:"expected_revision,omitempty"`
 }
 
 type TakeInReceipt struct {
@@ -39,14 +39,7 @@ func (c *HTTPClient) TakeIn(ctx context.Context, key string, req TakeInRequest) 
 		Issue   issueResponse `json:"issue"`
 		TakenIn TakeInReceipt `json:"taken_in"`
 	}
-	body := struct {
-		TakeInRequest
-		ExpectedRevision *uint64 `json:"expected_revision,omitempty"`
-	}{TakeInRequest: req}
-	if req.Kind == "takeover" {
-		body.ExpectedRevision = &req.ExpectedRevision
-	}
-	if err := c.requestKeyed(ctx, http.MethodPost, "/api/v2/issues/"+url.PathEscape(key)+"/take-in", req.Operation, body, &answer); err != nil {
+	if err := c.requestKeyed(ctx, http.MethodPost, "/api/v2/issues/"+url.PathEscape(key)+"/take-in", req.Operation, req, &answer); err != nil {
 		return TakeInAnswer{}, err
 	}
 	return TakeInAnswer{Issue: answer.Issue.issue(), TakenIn: answer.TakenIn}, nil

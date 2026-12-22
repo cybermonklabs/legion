@@ -40,10 +40,12 @@ func TestTakeoverReservationDoesNotHoldExecution(t *testing.T) {
 		if !reflect.DeepEqual(got, &take) {
 			t.Fatalf("pending takeover = %+v, want %+v", got, take)
 		}
-		pending, err = treelifecycle.TakingIn(ctx, tx, take.Issues)
-		must(t, err)
-		if pending != take.Tree {
-			t.Fatalf("competing takers see %q, want %q", pending, take.Tree)
+		for _, key := range take.Issues {
+			pending, err := treelifecycle.TakingIn(ctx, tx, []string{key})
+			must(t, err)
+			if pending != take.Tree {
+				t.Fatalf("competing takers of %s see %q, want %q", key, pending, take.Tree)
+			}
 		}
 		must(t, treelifecycle.CheckTakeIn(ctx, tx, issue.Key, issue.Tree))
 		held, _, err := records.TakeInHolds(ctx, tx, []record.Issue{issue})

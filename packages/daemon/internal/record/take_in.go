@@ -38,6 +38,30 @@ type TakeIn struct {
 	RefusalCode, RefusalMessage    string
 }
 
+func (t *TakeIn) MatchesTarget(issue, tree, parent string) bool {
+	return t.Issue == issue && t.Tree == tree && t.Parent == parent
+}
+
+func (t *TakeIn) MatchesRequest(issue, tree, parent, session, task string, includeChildren bool) bool {
+	return t.MatchesTarget(issue, tree, parent) && (t.State == TakeInAcknowledged ||
+		t.Session == session && t.Task == task && t.IncludeChildren == includeChildren)
+}
+
+func TakeoverPlanVersion(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (int, bool, error) {
+	var version int
+	err := tx.QueryRow(ctx, `select version from (
+		select version, source from issue_plans
+		where issue = $1 and generation = $2 order by version desc limit 1
+	) latest where source = 'owner'`, issue, int64(generation)).Scan(&version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("read the plans in force of %s: %w", issue, err)
+	}
+	return version, true, nil
+}
+
 func (s *Postgres) TakeIn(ctx context.Context, tx pgx.Tx, operation string) (*TakeIn, error) {
 	t := TakeIn{Operation: operation}
 	err := tx.QueryRow(ctx, `select issue, tree, coalesce(parent, ''), expected_parent, session, task, block_id, include_children, issues,

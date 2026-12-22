@@ -200,8 +200,7 @@ func (s *server) answerTakeIn(w http.ResponseWriter, r *http.Request, req TakeIn
 			answer.Kind = record.TakeInKindTakeover
 		}
 	} else {
-		if take.Issue != req.Issue || take.Parent != req.Parent || take.Tree != grant.Tree || take.State != record.TakeInAcknowledged &&
-			(take.Session != session || take.Task != req.Task || take.IncludeChildren != req.IncludeChildren) {
+		if !take.MatchesRequest(req.Issue, grant.Tree, req.Parent, session, req.Task, req.IncludeChildren) {
 			s.writeFailure(w, r, http.StatusConflict, "OPERATION_REUSED", "the operation belongs to a different take-in request")
 			return true
 		}
