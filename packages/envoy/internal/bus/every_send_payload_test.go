@@ -121,23 +121,17 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 func payloadSendVariants(path payloadSendPath) []payloadSendPath {
 	variants := []payloadSendPath{path}
 	if path.name == "stored-envelope" || path.name == "stored-forward" {
-		kept := path
-		kept.name = "kept"
-		kept.header = strings.TrimSuffix(path.header, "\r\n") + "Envoy-Keep-For: 3h0m0s\r\nEnvoy-Keep-Key: every-send-key\r\n\r\n"
-		kept.send = func(ctx context.Context, c *Client, subject string, item contracts.Envelope, _ []byte) error {
-			keep := KeepFor(3*time.Hour, "every-send-key")
-			if path.name == "stored-envelope" {
-				_, err := c.PublishStoredAckKeptFor(ctx, subject, item, everySendMsgID, keep)
-				return err
-			}
-			pending, err := c.StartRequestStoredWithin(ctx, subject, item, everySendMsgID, keep)
-			if err != nil {
-				return err
-			}
-			_, err = pending.Wait()
-			return err
-		}
-		variants = append(variants, kept)
+		// Each keep header the check weighs has a cell: the keep time and key on a kept send, and
+		// the first-kept time, the ask for receipts and the owed receipt on a frame forwarded to a
+		// role's holder.
+		receipt := Keep{For: 3 * time.Hour, Key: "every-send-key", Since: time.UnixMilli(1700000000000), Receipts: true,
+			Receipt: KeptReceipt{ID: "every-send-receipt", Key: "every-send-key", Role: "every-send-role"}}
+		variants = append(variants,
+			keptVariant(path, "kept", KeepFor(3*time.Hour, "every-send-key"),
+				"Envoy-Keep-For: 3h0m0s\r\nEnvoy-Keep-Key: every-send-key\r\n"),
+			keptVariant(path, "kept-with-receipt", receipt,
+				"Envoy-Keep-For: 3h0m0s\r\nEnvoy-Keep-Key: every-send-key\r\nEnvoy-Keep-Since: 1700000000000\r\nEnvoy-Keep-Receipts: true\r\n"+
+					"Envoy-Receipt-Id: every-send-receipt\r\nEnvoy-Receipt-Key: every-send-key\r\nEnvoy-Receipt-Role: every-send-role\r\n"))
 	}
 	// Each header a check weighs has a cell whose body fits only without it: the CI lane's stored
 	// publish adds Nats-Expected-Stream, and a retained raw write adds a Nats-Msg-Id.
@@ -162,6 +156,26 @@ func payloadSendVariants(path payloadSendPath) []payloadSendPath {
 		variants = append(variants, retained)
 	}
 	return variants
+}
+
+// keptVariant is path's send under keep, whose headers add lines to path's header.
+func keptVariant(path payloadSendPath, name string, keep Keep, lines string) payloadSendPath {
+	kept := path
+	kept.name = name
+	kept.header = strings.TrimSuffix(path.header, "\r\n") + lines + "\r\n"
+	kept.send = func(ctx context.Context, c *Client, subject string, item contracts.Envelope, _ []byte) error {
+		if path.name == "stored-envelope" {
+			_, err := c.PublishStoredAckKeptFor(ctx, subject, item, everySendMsgID, keep)
+			return err
+		}
+		pending, err := c.StartRequestStoredWithin(ctx, subject, item, everySendMsgID, keep)
+		if err != nil {
+			return err
+		}
+		_, err = pending.Wait()
+		return err
+	}
+	return kept
 }
 
 func checkOrdinaryPayloadRefusal(t *testing.T, path payloadSendPath) {
