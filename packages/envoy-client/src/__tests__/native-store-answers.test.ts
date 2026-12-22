@@ -1,0 +1,372 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { SUBJECT_MAX_BYTES } from "@legion/contracts";
+import {
+  CATCHUP_LIMITS,
+  CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
+  decodeCatchupTopicText,
+  envoyContextStagedKey,
+  envoyContextTopicKey,
+  envoyTopicDigest,
+} from "@legion/contracts/envoy-native";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled, until } from "@legion/test-fixtures/wait";
+import type { NatsConnection } from "@nats-io/nats-core";
+import {
+  type CatchupRequestRecord,
+  type CatchupStandIn,
+  catchupStandIn,
+  changeOf,
+  type ServedVerb,
+} from "../../test/native/catchup-stand-in";
+import {
+  type NativeSessionUser,
+  nativeCluster,
+  nativeClusterEnabled,
+  useNativeClusterDirectory,
+} from "../../test/native/cluster";
+import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
+import { hostStandIn } from "../../test/native/host-stand-in";
+import {
+  clusterHooks,
+  PROJECT,
+  positionWhen,
+  requestsAnswered,
+  START_MS,
+  sessionUser,
+  startSession,
+} from "../../test/native/session-harness";
+import { nativePeriods } from "../native/clock";
+import type { NativeSession } from "../native/session";
+
+// The store's answers to a context's requests on the three-server cluster with the catch-up
+// stand-in: a change, a part request and a tail check answered unavailable with the 10 s of a hold
+// on the context; a registration's part request answered unavailable with the wait until the
+// context's byte budget refills, after the stand-in stored its first items; a follow whose landing
+// wait timed out, answered unavailable with its commit stored; and a follow in parts whose commit
+// is refused text_missing. The library sends nothing again before an interval ends, then a change
+// or a part request under the same change id, which takes effect once, and a tail check as a new
+// attempt. A registration refused text_missing or authority_missing is
+// native-merged-view-changes.test.ts's. Run it alone:
+// `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-store-answers.test.ts`.
+
+const clusterDirectory = useNativeClusterDirectory();
+const hostDirectory = temporaryDirectories("native-store-answers-host");
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** No heartbeat and no presence put falls inside a row's moves of the clock. */
+const periods = nativePeriods({ heartbeatMs: DAY_MS, presenceMs: DAY_MS });
+
+/** The interval a hold on a context refuses its change, part request or tail check with: the
+ *  hold's renewal period. */
+const HOLD_MS = 10_000;
+/** The wait a byte budget spent partway names, until the context's balance is above 0 again. No
+ *  period of the session is this long, so a wait of it on the clock is the retry's. */
+const REFILL_MS = 6_700;
+/** How many items of the registration's first part request the spent budget admits. */
+const ADMITTED = 3;
+
+/** The topic every row's host follows when its context first registers. */
+const SEED = `notifications.issue.${PROJECT}.${PROJECT}-1`;
+const TOPIC_A = `notifications.issue.${PROJECT}.${PROJECT}-2`;
+/** 256 topics of SUBJECT_MAX_BYTES each: no one request of a change holds them, so a follow or a
+ *  registration of them goes as part requests and its manifest. */
+const TOPICS = Array.from({ length: CATCHUP_LIMITS.topics }, (_, i) => {
+  const prefix = `notifications.${String(i).padStart(3, "0")}.`;
+  return prefix + "x".repeat(SUBJECT_MAX_BYTES - prefix.length);
+});
+
+const HELD_CHANGE = sessionUser("sess-answers-held-change");
+const HELD_PART = sessionUser("sess-answers-held-part");
+const HELD_TAIL = sessionUser("sess-answers-held-tail");
+const BUDGET = sessionUser("sess-answers-budget");
+const LANDING = sessionUser("sess-answers-landing");
+const TEXT = sessionUser("sess-answers-text-missing");
+
+/** The keys the items of the part requests of `records` store, in order, as
+ *  `envoy_context_records` names them. */
+function keysOf(user: NativeSessionUser, records: readonly CatchupRequestRecord[]): string[] {
+  return records.flatMap(({ part }) =>
+    (part?.items ?? []).map((item) =>
+      item.kind === "topic_text"
+        ? envoyContextTopicKey(
+            user.sid,
+            user.ctx,
+            envoyTopicDigest(decodeCatchupTopicText(item.bytes))
+          )
+        : envoyContextStagedKey(user.sid, user.ctx, part?.change ?? "", item.index)
+    )
+  );
+}
+
+/** The topic texts the part requests of `records` carry, in order. */
+function textsOf(records: readonly CatchupRequestRecord[]): string[] {
+  return records.flatMap(({ part }) =>
+    (part?.items ?? [])
+      .filter((item) => item.kind === "topic_text")
+      .map((item) => decodeCatchupTopicText(item.bytes))
+  );
+}
+
+describe.skipIf(!nativeClusterEnabled)("the store's unavailable and missing answers", () => {
+  const cluster = nativeCluster(clusterDirectory, {
+    sessions: [HELD_CHANGE, HELD_PART, HELD_TAIL, BUDGET, LANDING, TEXT],
+  });
+  const sessions: NativeSession[] = [];
+  let harness: NatsConnection;
+  let catchup: CatchupStandIn;
+
+  clusterHooks(cluster, {
+    async ready(store) {
+      harness = await store("harness");
+      catchup = await catchupStandIn({ connection: await store("catchup") });
+    },
+    async close() {
+      await Promise.all(sessions.splice(0).map((session) => session.close()));
+      await catchup?.close().catch(() => {});
+    },
+  });
+
+  afterEach(async () => {
+    catchup.release();
+    await Promise.all(sessions.splice(0).map((session) => session.close()));
+  });
+
+  /** `user`'s session on a driven clock, its host following `follows`, and a probe that throws
+   *  once the session stopped, so a wait on it ends at once. */
+  async function start(
+    user: NativeSessionUser,
+    follows: readonly string[]
+  ): Promise<{
+    readonly clock: DrivenClock;
+    readonly session: NativeSession;
+    readonly running: () => void;
+  }> {
+    const clock = drivenClock(START_MS);
+    const host = hostStandIn({ directory: hostDirectory(), now: () => clock.now(), follows });
+    const session = await startSession({ cluster, user, clock, host, periods });
+    sessions.push(session);
+    let stopped: string | undefined;
+    void session.ended.then((end) => {
+      stopped = end.reason === "failed" ? `failed: ${String(end.error)}` : end.reason;
+    });
+    return {
+      clock,
+      session,
+      running: () => {
+        if (stopped !== undefined) throw new Error(`the session stopped: ${stopped}`);
+      },
+    };
+  }
+
+  /** `user`'s session, its host following SEED, once its first read is answered and no request
+   *  of it waits for an answer. */
+  async function begin(user: NativeSessionUser) {
+    const started = await start(user, [SEED]);
+    await until("the context's first read", () => {
+      started.running();
+      return catchup.requestsOf("catchup", user).length > 0;
+    });
+    await requestsAnswered(started.clock, periods);
+    return started;
+  }
+
+  /**
+   * Holds that `user`'s context sent `sent` requests of `verb`, the last refused with a wait of
+   * `ms`, and sends none again before that wait ends: the wait is armed, and once the clock stands
+   * 1 ms short of its end the wait is still armed and no request of `verb` more was sent. Then the
+   * clock moves the last 1 ms.
+   */
+  async function sendsNothingBefore(
+    clock: DrivenClock,
+    user: NativeSessionUser,
+    verb: ServedVerb,
+    sent: number,
+    ms: number
+  ): Promise<void> {
+    await requestsAnswered(clock, periods);
+    expect(catchup.requestsOf(verb, user)).toHaveLength(sent);
+    expect(clock.pending()).toContainEqual({ dueAt: clock.now() + ms, ms });
+    clock.advance(ms - 1);
+    // A request the move set off goes out in the turns before the round trip's answer.
+    await settled("a round trip of the harness's connection", harness.flush());
+    await requestsAnswered(clock, periods);
+    expect(catchup.requestsOf(verb, user)).toHaveLength(sent);
+    expect(clock.pending()).toContainEqual({ dueAt: clock.now() + 1, ms });
+    clock.advance(1);
+  }
+
+  test("a follow answered unavailable with the 10 s of a hold on its context is sent again only once those 10 s have passed, under the same change id and a new request id, and takes effect once", async () => {
+    const { sid, ctx } = HELD_CHANGE;
+    const { clock, session } = await begin(HELD_CHANGE);
+    catchup.refuse("follow", { refused: "unavailable", retry_after_ms: HOLD_MS });
+    const following = session.follow([TOPIC_A]);
+    await until("the follow refused", () => catchup.contextRefusals(sid, ctx).length === 1);
+    await sendsNothingBefore(clock, HELD_CHANGE, "follow", 1, HOLD_MS);
+    const commit = await settled("the follow", following);
+
+    const sent = catchup.requestsOf("follow", HELD_CHANGE);
+    expect(sent).toHaveLength(2);
+    expect(sent.map(changeOf)).toEqual([commit.change, commit.change]);
+    expect(sent[1]?.request?.request_id).not.toBe(sent[0]?.request?.request_id);
+    expect(catchup.contextRefusals(sid, ctx)).toEqual([
+      { change: commit.change, refused: "unavailable", retry_after_ms: HOLD_MS },
+    ]);
+    expect(catchup.applied(sid, ctx)).toEqual([
+      { verb: "follow", topics: [TOPIC_A], answer: commit },
+    ]);
+    expect(catchup.follows(sid, ctx)).toEqual([SEED, TOPIC_A]);
+  });
+
+  test("a part request of a follow in parts answered unavailable with the 10 s of a hold stores nothing and is sent again only once those 10 s have passed, the same part under the same change id; the follow then stores each text once and takes effect once", async () => {
+    const { sid, ctx } = HELD_PART;
+    const { clock, session } = await begin(HELD_PART);
+    catchup.refuse("follow", { refused: "unavailable", retry_after_ms: HOLD_MS });
+    const following = session.follow(TOPICS);
+    await until(
+      "the first part request refused",
+      () => catchup.contextRefusals(sid, ctx).length === 1
+    );
+    expect(catchup.keysStored(sid, ctx)).toEqual([]);
+    await sendsNothingBefore(clock, HELD_PART, "follow", 1, HOLD_MS);
+    const commit = await settled("the follow", following);
+
+    const sent = catchup.requestsOf("follow", HELD_PART);
+    expect(sent[0]?.part?.items.length).toBeGreaterThan(0);
+    expect(sent[1]?.part).toEqual(sent[0]?.part);
+    expect(new Set(sent.map(changeOf))).toEqual(new Set([commit.change]));
+    expect(catchup.contextRefusals(sid, ctx)).toEqual([
+      { change: commit.change, refused: "unavailable", retry_after_ms: HOLD_MS },
+    ]);
+    // After the refused part, one pass: each part once, its manifest last.
+    const pass = sent.slice(1);
+    expect(pass.filter((record) => record.manifest !== undefined)).toHaveLength(1);
+    expect(pass.at(-1)?.manifest).toMatchObject({ change: commit.change, kind: "follow" });
+    expect(textsOf(pass)).toEqual(TOPICS);
+    expect(catchup.keysStored(sid, ctx)).toEqual(keysOf(HELD_PART, pass));
+    expect(catchup.applied(sid, ctx)).toEqual([{ verb: "follow", topics: TOPICS, answer: commit }]);
+  });
+
+  test("a tail check answered unavailable with the 10 s of a hold is asked again only once those 10 s have passed, as a new attempt under a new request id, and the context is read once it is answered", async () => {
+    catchup.refuse("tail", { code: "unavailable", retry_after_ms: HOLD_MS });
+    const { clock, running } = await start(HELD_TAIL, [SEED]);
+    await until("the first tail check", () => {
+      running();
+      return catchup.requestsOf("tail", HELD_TAIL).length > 0;
+    });
+    await sendsNothingBefore(clock, HELD_TAIL, "tail", 1, HOLD_MS);
+    expect(catchup.requestsOf("catchup", HELD_TAIL)).toEqual([]);
+    await until("the tail check asked again", () => {
+      running();
+      return catchup.requestsOf("tail", HELD_TAIL).length === 2;
+    });
+    await until("the context's first read", () => {
+      running();
+      return catchup.requestsOf("catchup", HELD_TAIL).length > 0;
+    });
+
+    const [first, again] = catchup.requestsOf("tail", HELD_TAIL);
+    expect(first?.request?.request_id).toMatch(/^[0-9a-f]{32}$/);
+    expect(again?.request?.request_id).toMatch(/^[0-9a-f]{32}$/);
+    expect(again?.request?.request_id).not.toBe(first?.request?.request_id);
+  });
+
+  test("a part request of a registration in parts answered unavailable with the wait until its byte budget refills, after the stand-in stored its first items, is sent again only once that wait has passed, the same part under the same change id; its retry stores the remaining keys, no key is stored twice, and the registration lands once", async () => {
+    const { sid, ctx } = BUDGET;
+    catchup.refuse("register", {
+      refused: "unavailable",
+      retry_after_ms: REFILL_MS,
+      admitted: ADMITTED,
+    });
+    const { clock, running } = await start(BUDGET, TOPICS);
+    await until("the first part request refused", () => {
+      running();
+      return catchup.contextRefusals(sid, ctx).length === 1;
+    });
+    const refused = catchup.requestsOf("register", BUDGET);
+    expect(refused[0]?.part?.items.length).toBeGreaterThan(ADMITTED);
+    expect(catchup.keysStored(sid, ctx)).toEqual(keysOf(BUDGET, refused).slice(0, ADMITTED));
+    await sendsNothingBefore(clock, BUDGET, "register", 1, REFILL_MS);
+    const [registered] = await until("the registration answered", () => {
+      running();
+      const committed = catchup.registered(sid, ctx);
+      return committed.length > 0 ? committed : undefined;
+    });
+
+    const sent = catchup.requestsOf("register", BUDGET);
+    const change = changeOf(sent[0]) ?? "";
+    expect(change).toMatch(/^[0-9a-f]{32}$/);
+    expect(new Set(sent.map(changeOf))).toEqual(new Set([change]));
+    expect(sent[1]?.part).toEqual(sent[0]?.part);
+    expect(catchup.contextRefusals(sid, ctx)).toEqual([
+      { change, refused: "unavailable", retry_after_ms: REFILL_MS },
+    ]);
+    // After the refused part, one pass: each part once, its manifest last.
+    const pass = sent.slice(1);
+    expect(pass.filter((record) => record.manifest !== undefined)).toHaveLength(1);
+    expect(pass.at(-1)?.manifest).toMatchObject({ change, kind: "registration" });
+    const stored = catchup.keysStored(sid, ctx);
+    expect(new Set(stored).size).toBe(stored.length);
+    expect(stored).toEqual(keysOf(BUDGET, pass));
+    expect(registered?.commit.change).toBe(change);
+    const position = await positionWhen(
+      harness,
+      BUDGET,
+      "the context registered",
+      (written) => written.registration_seq === registered?.commit.registration_seq
+    );
+    expect(position.registration_stream).toBe(registered?.commit.registration_stream as string);
+    expect(catchup.registered(sid, ctx)).toHaveLength(1);
+  });
+
+  test("a follow whose landing wait timed out, answered unavailable with its commit stored, is sent again only once the interval has passed, under the same change id, and the retry finds that commit: the follow takes effect once", async () => {
+    const { sid, ctx } = LANDING;
+    const { clock, session } = await begin(LANDING);
+    catchup.refuse("follow", {
+      refused: "unavailable",
+      retry_after_ms: CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
+      committed: true,
+    });
+    const following = session.follow([TOPIC_A]);
+    await until("the follow refused", () => catchup.contextRefusals(sid, ctx).length === 1);
+    const [landed] = catchup.applied(sid, ctx);
+    await sendsNothingBefore(clock, LANDING, "follow", 1, CATCHUP_UNAVAILABLE_RETRY_AFTER_MS);
+    const commit = await settled("the follow", following);
+
+    const sent = catchup.requestsOf("follow", LANDING);
+    expect(sent).toHaveLength(2);
+    expect(sent.map(changeOf)).toEqual([commit.change, commit.change]);
+    expect(sent[1]?.request?.request_id).not.toBe(sent[0]?.request?.request_id);
+    expect(commit).toEqual(landed?.answer as typeof commit);
+    expect(catchup.applied(sid, ctx)).toEqual([
+      { verb: "follow", topics: [TOPIC_A], answer: commit },
+    ]);
+    expect(catchup.follows(sid, ctx)).toEqual([SEED, TOPIC_A]);
+  });
+
+  test("a follow in parts whose commit is refused text_missing stores every text again and commits again under the same change id, which takes effect once", async () => {
+    const { sid, ctx } = TEXT;
+    const { session } = await begin(TEXT);
+    const forgotten = TOPICS[0] as string;
+    catchup.forgetBeforeManifest(sid, ctx, { topic: forgotten });
+    const commit = await settled("the follow", session.follow(TOPICS));
+
+    const sent = catchup.requestsOf("follow", TEXT);
+    expect(new Set(sent.map(changeOf))).toEqual(new Set([commit.change]));
+    expect(catchup.contextRefusals(sid, ctx)).toEqual([
+      { change: commit.change, refused: "text_missing", retry_after_ms: 0 },
+    ]);
+    // Two passes, each every text and then the manifest: the second stored again the text the
+    // first commit missed.
+    const end = sent.findIndex((record) => record.manifest !== undefined);
+    const passes = [sent.slice(0, end + 1), sent.slice(end + 1)];
+    for (const pass of passes) {
+      expect(pass.filter((record) => record.manifest !== undefined)).toHaveLength(1);
+      expect(pass.at(-1)?.manifest).toMatchObject({ change: commit.change, kind: "follow" });
+      expect(textsOf(pass)).toEqual(TOPICS);
+    }
+    const key = envoyContextTopicKey(sid, ctx, envoyTopicDigest(forgotten));
+    expect(catchup.keysStored(sid, ctx).filter((stored) => stored === key)).toHaveLength(2);
+    expect(catchup.applied(sid, ctx)).toEqual([{ verb: "follow", topics: TOPICS, answer: commit }]);
+    expect(catchup.follows(sid, ctx)).toEqual([SEED, ...TOPICS]);
+  });
+});

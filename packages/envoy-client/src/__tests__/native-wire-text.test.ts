@@ -128,9 +128,17 @@ describe.skipIf(!nativeClusterEnabled)("the library's strict reading of wire tex
     session = undefined;
   });
 
-  /** REQUESTS' context inbox on a connection of its own, its waits on `clock`. */
-  async function contextInbox(clock: DrivenClock): Promise<ContextInbox> {
-    const connection = await cluster.connectSession(REQUESTS.sid, REQUESTS.ctx);
+  /** REQUESTS' context inbox on a connection of its own, its waits on `clock`. It dials the server
+   *  of `responder`, whose answers a row sends: interest that a subscription on another server
+   *  holds reaches the inbox's server over a route only some time after its flush, and a request
+   *  sent before then ends with no responder. */
+  async function contextInbox(
+    clock: DrivenClock,
+    responder: NatsConnection
+  ): Promise<ContextInbox> {
+    const connection = await cluster.connectSession(REQUESTS.sid, REQUESTS.ctx, {
+      servers: [responder.getServer()],
+    });
     open.push(connection);
     const inbox = new ContextInbox({
       connection,
@@ -192,7 +200,7 @@ describe.skipIf(!nativeClusterEnabled)("the library's strict reading of wire tex
 
   test("a catch-up answer with an invalid byte, or opening with a byte-order mark, is dropped and counted as a malformed one is, and its request is not answered", async () => {
     const clock = drivenClock(START_MS);
-    const inbox = await contextInbox(clock);
+    const inbox = await contextInbox(clock, catchup);
     const client = new CatchupClient({
       inbox,
       session: REQUESTS.sid,
@@ -241,7 +249,7 @@ describe.skipIf(!nativeClusterEnabled)("the library's strict reading of wire tex
 
   test("a role receipt answer and a role lease read with an invalid byte, or opening with a byte-order mark, are dropped and counted as a malformed one is, and their requests are not answered", async () => {
     const clock = drivenClock(START_MS);
-    const inbox = await contextInbox(clock);
+    const inbox = await contextInbox(clock, roles);
     const transport = inboxRoleServiceTransport(inbox, REQUESTS.sid, REQUESTS.ctx, periods);
     const receipt = encodeRoleReceiptAnswer({ outcome: "success", receipt_seq: 5n, position: 5n });
     const lease = (instance: string): RoleLeaseRead => ({
