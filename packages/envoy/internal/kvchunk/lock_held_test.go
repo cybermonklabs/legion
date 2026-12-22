@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// sendCount counts the writes a Write sends (kvchunk.Sent).
-type sendCount struct{ atomic.Int64 }
-
-func (s *sendCount) Inc(...[2]string) { s.Add(1) }
-
 // A write made under a context its caller marks as made under a lock (bus.WithLockHeld) while its
 // connection is down sends nothing and answers the loss at once, unsent, so its caller lets the lock
 // go before it waits for the connection: a registration's pass writes the session's row under the
@@ -47,9 +42,9 @@ func TestAWriteUnderALockWithItsConnectionDownSendsNothingAndAnswersTheLoss(t *t
 	var heads atomic.Int64
 	sent := &sendCount{}
 	write := func(ctx context.Context) (kvchunk.Written, error) {
-		return kvchunk.Write(ctx, r.kv, key, chunkLossRecord, nil, kvchunk.Layout{}, func(_ context.Context, head []byte) (uint64, error) {
+		return kvchunk.Write(ctx, r.kv, key, chunkLossRecord, nil, kvchunk.Layout{}, func(_ context.Context, kv bus.KeyValue, head []byte) (uint64, error) {
 			heads.Add(1)
-			return r.kv.Put(key, head)
+			return kv.Put(key, head)
 		}, time.Now, slog.Default(), "record", sent)
 	}
 	locked := bus.WithLockHeld(r.ctx)
@@ -76,7 +71,7 @@ func TestAWriteUnderALockWithItsConnectionDownSendsNothingAndAnswersTheLoss(t *t
 	if r.conn.IsConnected() {
 		t.Fatal("the connection read up again while the hold refused every reconnect, so the row cannot tell a write that waited for no connection from one the reconnect answered")
 	}
-	if n, h := sent.Load(), heads.Load(); n != 0 || h != 0 {
+	if n, h := sent.count.Load(), heads.Load(); n != 0 || h != 0 {
 		t.Fatalf("the write made while its connection was down counted %d write(s) sent and called its head %d time(s), want none", n, h)
 	}
 

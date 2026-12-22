@@ -57,6 +57,16 @@ func (c *stateClock) advance(d time.Duration) {
 	c.offset += d
 }
 
+// hold stops a clock that follows the wall clock at the instant it reads now, so from then on it
+// moves only when the test advances it. A clock that already holds an instant keeps it.
+func (c *stateClock) hold() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.at.IsZero() {
+		c.at = time.Now().Add(c.offset)
+	}
+}
+
 // streamCreatedClock is a stateClock held at the stream's creation time, truncated to the
 // millisecond that UpdatedAt keeps.
 func streamCreatedClock(t *testing.T, client *bus.Client) *stateClock {

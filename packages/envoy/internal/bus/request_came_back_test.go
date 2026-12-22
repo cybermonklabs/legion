@@ -19,6 +19,12 @@ import (
 // loss assertion rather than at the test's give-up.
 const cameBackWait = 10 * time.Second
 
+// cameBackAnswer is a row's call's answer and the moment it came.
+type cameBackAnswer struct {
+	err error
+	at  time.Time
+}
+
 // A request through RequestOnConnection whose connection drops after its connection watch is
 // taken and before it goes out, and whose read of the connection's status then finds the
 // connection reconnecting, is followed on the connection that came back: a drop of that
@@ -112,13 +118,13 @@ func cameBackRow(t *testing.T, subject string, send func(context.Context, *Clien
 		}
 		return struct{}{}, send(call, client)
 	}
-	answers := make(chan lostAnswer, 2)
+	answers := make(chan cameBackAnswer, 2)
 	call := func() {
 		own, cancel := context.WithTimeout(context.Background(), cameBackWait)
 		t.Cleanup(cancel)
 		go func() {
 			_, err := RequestOnConnection(own, client, request)
-			answers <- lostAnswer{err: err, at: time.Now()}
+			answers <- cameBackAnswer{err: err, at: time.Now()}
 		}()
 	}
 	armed.Store(true)
@@ -131,7 +137,7 @@ func cameBackRow(t *testing.T, subject string, send func(context.Context, *Clien
 	hold.AwaitAttempt(t, conn, before.Load())
 	hold.Release()
 
-	var first lostAnswer
+	var first cameBackAnswer
 	outcome := testwait.Until(t, "the proxy to hold a request on the connection that came back, or the first call to answer", func() (string, bool) {
 		select {
 		case <-withheld.Held():
