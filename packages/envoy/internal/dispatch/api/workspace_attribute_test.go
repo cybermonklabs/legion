@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -12,7 +13,8 @@ import (
 
 // A plan that the build creating plan_task's workspace wrote is read by this build, which lists
 // each task's workspace among its attributes, keeps it on a prose edit and refuses to put one into
-// a plan that holds none; the release before this build's answers 409 DOC_NEWER_CONTENT naming it.
+// a plan that holds none; the release before this build's answers 409 DOC_NEWER_CONTENT, naming
+// the schema version the stored version declares, the since of the newest element it holds.
 // Each version is read off the manifest, so the test holds whatever version this build is.
 func TestAVersionsBlocksCarryATasksWorkspace(t *testing.T) {
 	// Not parallel: the writer swaps in the process-wide manifest of a later build.
@@ -59,5 +61,5 @@ func TestAVersionsBlocksCarryATasksWorkspace(t *testing.T) {
 	testcleanup.Add(t, restoreOlder)
 	older, _ := versionBlocksProcess(t, database)
 	expectRefusal(t, "the release before", dispatchRequest(t, older, http.MethodGet, planVersions+"1?blocks=true", nil, "alice"),
-		http.StatusConflict, "DOC_NEWER_CONTENT", "workspace")
+		http.StatusConflict, "DOC_NEWER_CONTENT", fmt.Sprintf("the version declares schema version %d", versions.Since))
 }
