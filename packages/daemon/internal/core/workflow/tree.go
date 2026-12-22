@@ -89,8 +89,7 @@ func (st *stepping) childrenHold(t Task, from Phase) bool {
 // wait. The wait's reason names what the held start was for (heldCause). The await_children effect
 // carries the move's own reason (Owe.Reason), which the held task names, and that cause
 // (Notice.Why), which names the record's wait, as main's engine did for its own held move
-// (holdForChildren). The held start keeps the report, the reason and every report of a group
-// (stepping.carry) the move would start with.
+// (holdForChildren).
 func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handoff, reason string, ended Notice, open []OpenChild) {
 	s := st.s
 	step := t.Line[t.At-1]
@@ -116,7 +115,7 @@ func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handof
 		}
 	}
 	st.emit(Effect{Kind: EffectAwaitChildren, Owe: Owe{Claim: claimOf(st.s, t, t.At), Role: step.Role, Task: t.ID, Place: t.At,
-		Phase: step.Phase, MovedBack: movedBack, Report: carried, Reason: reason, GroupReports: st.carry}, Notice: Notice{Why: cause}, Children: open})
+		Phase: step.Phase, MovedBack: movedBack, Report: carried, Reason: reason}, Notice: Notice{Why: cause}, Children: open})
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: s.Owner, Kind: NoticeAwaitingChildren, Task: t.ID, Place: t.At,
 		Role: Architect, Phase: from, Summary: carried.Summary, Verdict: carried.Verdict,
 		Why: awaitingChildrenWords(s.Issue, t, cause, open)}})

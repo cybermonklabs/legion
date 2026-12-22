@@ -1311,16 +1311,9 @@ func TestTheListenerStartConnectsOnceTheServersHaveReloaded(t *testing.T) {
 // TestTheListenerStartEndsAtTheCredentialBound (c-start-never): the start's wait has a bound. A
 // start whose credential the server never admits ends once the bound has passed, and main's step
 // (openListenerBus) then ends the process 1 at its last line, which names the credential's public
-// key and the last refusal; a start whose server is not there at all ends after main's ten tries,
-// not at the bound; and the production start's bound is 180 s, which main
-// passes to the start (newNATSStart), whose options connectListenerBus hands to the owning connect
-// and, on an edge listener, to bus.Connect, and startRoleLane and startSessionDelivery hand to the
-// role lane's and the session consumers' connects: bus.WithCredentialWait has one call outside
-// tests, natsStart.options in cmd/listener, and bus.WithStartClock none, so every start outside a
-// test waits on the process's clock. main hands its step the log package's logger and
-// os.Exit, so the line the first row reads where its own exit is called is the process's last, and
-// the process exits 1 at it. The first two rows run on a held clock (heldStart), each wait the one
-// the start asked for.
+// key and the last refusal; and a start whose server is not there at all ends after main's ten
+// tries, not at the bound. Both rows run on a held clock (heldStart), each wait the one the start
+// asked for. TestTheProductionStartWaitsTheBoundAndNoOtherCallerWaits holds the production bound.
 func TestTheListenerStartEndsAtTheCredentialBound(t *testing.T) {
 	t.Parallel()
 
@@ -1366,51 +1359,63 @@ func TestTheListenerStartEndsAtTheCredentialBound(t *testing.T) {
 			t.Fatalf("the start reported a refused dial as a refusal of its credential: %s", *refusal)
 		}
 	})
+}
 
-	t.Run("the production start waits 180 s and no other caller waits", func(t *testing.T) {
-		t.Parallel()
-		if listenerCredentialWait != 180*time.Second {
-			t.Fatalf("listenerCredentialWait is %s, want 180s", listenerCredentialWait)
-		}
-		sources := listenerSources(t)
-		// main makes the one start, with the constant.
-		starts := callsTo(sources, "newNATSStart")
-		if len(starts) != 1 || starts[0].in.Name.Name != "main" || !identArgument(starts[0].call, 0, "listenerCredentialWait") {
-			t.Fatalf("calls of newNATSStart outside tests: %s; want main's one, passing listenerCredentialWait", describeCalls(starts))
-		}
-		// main's one Phase 5 step hands a start that fails to the log package's logger and
-		// os.Exit (openListenerBus): the line the first row reads is the process's last, and the
-		// process exits 1 at it.
-		steps := callsTo(sources, "openListenerBus")
-		if len(steps) != 1 || steps[0].in.Name.Name != "main" || !packageCallArgument(steps[0].call, 4, "log", "Default") || !packageArgument(steps[0].call, 6, "os", "Exit") {
-			t.Fatalf("calls of openListenerBus outside tests: %s; want main's one, passing log.Default() and os.Exit", describeCalls(steps))
-		}
-		// The one wait any program of the module passes to a connect is the listener's own, and no
-		// program gives a start a clock of its own (bus.WithStartClock, which only tests pass), so
-		// every start waits on the process's clock. The walk must have found each option's own
-		// declaration in internal/bus, or it read too little to say that no other file calls it.
-		// The target declares the module tree, so under Bazel this walks its runfiles.
-		root, err := filepath.Abs(filepath.Join("..", ".."))
-		if err != nil {
-			t.Fatal(err)
-		}
-		here := filepath.Join(root, "cmd", "listener")
-		busDir := filepath.Join(root, "internal", "bus")
-		calls, declared := optionCalls(t, root, "WithCredentialWait")
-		if len(declared) != 1 || filepath.Dir(declared[0]) != busDir {
-			t.Fatalf("the walk of %s found bus.WithCredentialWait declared in %q, want once, in %s", root, declared, busDir)
-		}
-		if len(calls) != 1 || filepath.Dir(calls[0]) != here {
-			t.Fatalf("calls of bus.WithCredentialWait outside tests: %q; want one, in %s", calls, here)
-		}
-		calls, declared = optionCalls(t, root, "WithStartClock")
-		if len(declared) != 1 || filepath.Dir(declared[0]) != busDir {
-			t.Fatalf("the walk of %s found bus.WithStartClock declared in %q, want once, in %s", root, declared, busDir)
-		}
-		if len(calls) != 0 {
-			t.Fatalf("calls of bus.WithStartClock outside tests: %q; want none", calls)
-		}
-	})
+// TestTheProductionStartWaitsTheBoundAndNoOtherCallerWaits (c-start-never): the production start's
+// bound is 180 s, which main passes to the start (newNATSStart), whose options connectListenerBus
+// hands to the owning connect and, on an edge listener, to bus.Connect, and startRoleLane and
+// startSessionDelivery hand to the role lane's and the session consumers' connects:
+// bus.WithCredentialWait has one call outside tests, natsStart.options in cmd/listener, and
+// bus.WithStartClock none, so every start outside a test waits on the process's clock. main hands
+// its step the log package's logger and os.Exit, so the line the first row of
+// TestTheListenerStartEndsAtTheCredentialBound reads where its own exit is called is the process's
+// last, and the process exits 1 at it. It walks every Go file of packages/envoy, so it runs in a
+// target of its own (listener_walk_test), the one that holds them.
+func TestTheProductionStartWaitsTheBoundAndNoOtherCallerWaits(t *testing.T) {
+	t.Parallel()
+	if listenerCredentialWait != 180*time.Second {
+		t.Fatalf("listenerCredentialWait is %s, want 180s", listenerCredentialWait)
+	}
+	sources := listenerSources(t)
+	// main makes the one start, with the constant.
+	starts := callsTo(sources, "newNATSStart")
+	if len(starts) != 1 || starts[0].in.Name.Name != "main" || !identArgument(starts[0].call, 0, "listenerCredentialWait") {
+		t.Fatalf("calls of newNATSStart outside tests: %s; want main's one, passing listenerCredentialWait", describeCalls(starts))
+	}
+	// main's one Phase 5 step hands a start that fails to the log package's logger and
+	// os.Exit (openListenerBus): the line the first row of
+	// TestTheListenerStartEndsAtTheCredentialBound reads is the process's last, and the process
+	// exits 1 at it.
+	steps := callsTo(sources, "openListenerBus")
+	if len(steps) != 1 || steps[0].in.Name.Name != "main" || !packageCallArgument(steps[0].call, 4, "log", "Default") || !packageArgument(steps[0].call, 6, "os", "Exit") {
+		t.Fatalf("calls of openListenerBus outside tests: %s; want main's one, passing log.Default() and os.Exit", describeCalls(steps))
+	}
+	// The one wait any program of the module passes to a connect is the listener's own, and no
+	// program gives a start a clock of its own (bus.WithStartClock, which only tests pass), so
+	// every start waits on the process's clock. The walk must have found each option's own
+	// declaration in internal/bus, or it read too little to say that no other file calls it.
+	// listener_walk_test holds every Go file of packages/envoy, packages/envoy/infra's among them,
+	// so under Bazel this walks its runfiles.
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	here := filepath.Join(root, "cmd", "listener")
+	busDir := filepath.Join(root, "internal", "bus")
+	calls, declared := optionCalls(t, root, "WithCredentialWait")
+	if len(declared) != 1 || filepath.Dir(declared[0]) != busDir {
+		t.Fatalf("the walk of %s found bus.WithCredentialWait declared in %q, want once, in %s", root, declared, busDir)
+	}
+	if len(calls) != 1 || filepath.Dir(calls[0]) != here {
+		t.Fatalf("calls of bus.WithCredentialWait outside tests: %q; want one, in %s", calls, here)
+	}
+	calls, declared = optionCalls(t, root, "WithStartClock")
+	if len(declared) != 1 || filepath.Dir(declared[0]) != busDir {
+		t.Fatalf("the walk of %s found bus.WithStartClock declared in %q, want once, in %s", root, declared, busDir)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("calls of bus.WithStartClock outside tests: %q; want none", calls)
+	}
 }
 
 // sourceCall is a call in one of cmd/listener's sources and the function it is in.

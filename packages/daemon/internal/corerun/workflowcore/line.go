@@ -23,10 +23,16 @@ type line struct {
 
 // linesOf is the line of each task of stored, in task id order, and the one line of today's steps
 // for a run with no plan rows, which merges. A plan with no one task that merges
-// (record.StoredPlan.MergingTask: more than one task no task needs, which plan.Supported refuses)
-// gives the line of a task that stands at its retro or its merge that retro and merge, as the
-// engine's walk resolves those places of any task (Walk.resolveSite), so the runs of that place
-// read as the core's own and not as runs of no place.
+// (record.StoredPlan.MergingTask: more than one task no task needs, which plan.Supported refuses,
+// and not one of them standing at its merge with every other done) gives the line of a task that
+// stands at its retro or its merge that retro and merge, as the engine's walk resolves those places
+// of any task (Walk.resolveSite), so the runs of that place read as the core's own and not as runs
+// of no place. The load refuses such a plan of an issue whose change has not merged where its two
+// or more tasks record no needs (record.SinksHold, record.NeedsUnrecorded, record.ChangeMerged,
+// Load), so such lines reach the core only of an issue in verifying or at done, of a held issue
+// for the delivery of an owe (workflow.EventDelivered), the one event Load lets through the hold,
+// which closes that owe and steps no work, and from a plan whose needs are recorded, which intake
+// refuses with more than one such task and only rows no writer of a plan stores hold.
 func linesOf(stored *record.StoredPlan) []line {
 	if stored == nil {
 		return []line{{steps: record.TodaysSteps, phases: phase.Order}}
@@ -112,31 +118,6 @@ func (l line) taskPlace(p int64) record.TaskPlace {
 	return record.TaskPlace{Kind: record.PlaceMerge}
 }
 
-// groupPlaces is each core place of the stored group of joined steps that holds the core's place p
-// on l, in place order: the step places joined to the one before them (record.PlanStep.Together)
-// on either side of p, and p itself. It is nil where p is no step place or stands in no group of
-// more than one step, as every place of a run with no plan rows is.
-func (l line) groupPlaces(p int64) []int64 {
-	if !l.planned || p < 1 || p > int64(len(l.steps)) {
-		return nil
-	}
-	first, last := p, p
-	for first > 1 && l.steps[first-1].Together {
-		first--
-	}
-	for last < int64(len(l.steps)) && l.steps[last].Together {
-		last++
-	}
-	if first == last {
-		return nil
-	}
-	places := make([]int64, 0, last-first+1)
-	for at := first; at <= last; at++ {
-		places = append(places, at)
-	}
-	return places
-}
-
 // role is the role that works the core's place p on l (record.PlaceRole).
 func (l line) role(p int64) claim.Role {
 	return record.PlaceRoleAt(l.steps, l.taskPlace(p))
@@ -180,10 +161,8 @@ func (l line) rowKey(p int64) (string, int) {
 
 // lineSteps is l's line as the core reads it: each place's phase, the role that works it, the
 // claim its start runs under (record.StepRunClaim), whether its step is of the type
-// implementation, whether it attests its task's inputs (record.AttestingStep), its plan step's type,
-// whether the owner does it, and whether it runs together with the step before it
-// (record.PlanStep.Together). Only a step place can be joined: the retro and the merge stand after
-// the line's steps, and a run with no plan rows has no stored step to join.
+// implementation, whether it attests its task's inputs (record.AttestingStep), its plan step's type
+// and whether the owner does it.
 func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
 	steps := make([]workflow.LineStep, len(l.phases))
 	for i := range l.phases {
@@ -202,7 +181,6 @@ func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
 		if tp.Kind == record.PlaceStep && found {
 			read.Attests, read.Type, read.Owner = record.AttestingStep(step), string(step.Type), step.PlanAgent().Owner()
 			read.Key = step.AgentKey
-			read.Together = step.Together
 		}
 		steps[i] = read
 	}

@@ -17,6 +17,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
+func TestRunPullRequestOfUsesTheSavedSelectionWithoutAnOwnPullRequest(t *testing.T) {
+	t.Parallel()
+	run := Run{Mark: RunEnded, Entry: RunEntry{GivenPull: PullRequestSnapshot{Known: true, Repo: "acme/widgets", Number: 42}}}
+	want := StepPullRequest{Repo: "acme/widgets", Number: 42}
+	if got := RunPullRequestOf(run); got == nil || *got != want {
+		t.Fatalf("the saved selection is %+v, want %+v", got, want)
+	}
+	run.Entry.GivenPull.Known = false
+	if got := RunPullRequestOf(run); got != nil {
+		t.Fatalf("an unknown selection gives %+v, want no pull request", got)
+	}
+}
+
 // runStart is the start of a run of place by agent at at, raising no entry, whose record names
 // the run's count of starts as its id.
 func runStart(place StepPlace, agent claim.Token, at time.Time) RunStart {
@@ -1121,7 +1134,7 @@ func TestAZeroTaskIDIsRefused(t *testing.T) {
 				return err
 			}},
 			{"MarkSignedOff", func(tx pgx.Tx) error {
-				return store.MarkSignedOff(t.Context(), tx, TaskID{}, place, time.Time{}, "")
+				return store.MarkSignedOff(t.Context(), tx, TaskID{}, place, time.Time{})
 			}},
 			{"TakeSignOff", func(tx pgx.Tx) error {
 				_, err := store.TakeSignOff(t.Context(), tx, TaskID{}, place)

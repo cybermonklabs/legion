@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -48,11 +47,7 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 	if err := c.saveRows(ctx, tx, issue.Key, lines, was.Rows, next.Rows); err != nil {
 		return err
 	}
-	var effects []composed.WorkflowEffect
-	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
-		effects = q.effects
-	}
-	standing, err := c.saveTasks(ctx, tx, *issue, lines, was.Tasks, next, effects)
+	standing, err := c.saveTasks(ctx, tx, *issue, lines, was.Tasks, next)
 	if err != nil {
 		return err
 	}
@@ -138,7 +133,7 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		if row.Place >= 1 && row.Place <= int64(len(l.phases)) && l.phases[row.Place-1] == phase.Accepting {
 			switch {
 			case row.Completed != 0:
-				if err := c.store.MarkSignedOff(ctx, tx, l.task.ID, l.taskPlace(row.Place), clockOf(row.Completed), ""); err != nil {
+				if err := c.store.MarkSignedOff(ctx, tx, l.task.ID, l.taskPlace(row.Place), clockOf(row.Completed)); err != nil {
 					return err
 				}
 			case held && before.Completed != 0:
@@ -158,7 +153,14 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		written.Claim, written.HandoffCommit, written.Verdict, written.Summary = claim.Token(row.Claim), row.Commit, row.Verdict, row.Summary
 		written.HandoffRecord, written.HandoffVersion, written.CompletedAt = row.Record, int(row.Version), clockOf(row.Completed)
 		written.HandoffReport, written.HandoffSession = row.Report, row.Session
-		written.Decision, written.ReviewedHead, written.Reviews = decisionTo(row.Decision), row.ReviewedHead, reviewsTo(row.Reviews)
+		decision := decisionTo(row.Decision)
+		if prior := written.Decision; prior != nil && decision != nil && prior.State == decision.State &&
+			prior.Head == decision.Head && prior.Body == decision.Body && prior.Person == decision.Person {
+			// Only the engine's review handler creates deciding decisions. The core can
+			// carry a decision forward, mark it, or clear it.
+			decision.PullRequest = prior.PullRequest
+		}
+		written.Decision, written.ReviewedHead, written.Reviews = decision, row.ReviewedHead, reviewsTo(row.Reviews)
 		if err := c.store.PutPhase(ctx, tx, written); err != nil {
 			return err
 		}
@@ -191,45 +193,12 @@ func recordRowOf(phases []record.PhaseRow, issue string, l line, at int64, role 
 	return record.PhaseRow{Issue: issue, Role: role, StepTask: task, StepPlace: place}
 }
 
-// The start can carry the tester's report even when a request for changes ends the reviewer's run.
-func returnPhase(l line, from, to int64, effects []composed.WorkflowEffect) phase.Phase {
-	last := from
-	for last < int64(len(l.steps)) && l.steps[last].Together {
-		last++
-	}
-	if last == from {
-		return l.phases[from-1]
-	}
-	firstFailed := int64(0)
-	for i := range effects {
-		f := &effects[i]
-		if f.Part != composed.PartWorkflow || f.Workflow.Kind != workflow.EffectEndStep {
-			continue
-		}
-		step := &f.Workflow.Step
-		if step.Task != l.task.Task || step.Result != workflow.ResultFailed || step.ReturnedTo != to ||
-			step.Place < from || step.Place > last {
-			continue
-		}
-		if l.phases[step.Place-1] == phase.Reviewing {
-			return phase.Reviewing
-		}
-		if firstFailed == 0 || step.Place < firstFailed {
-			firstFailed = step.Place
-		}
-	}
-	if firstFailed == 0 {
-		firstFailed = from
-	}
-	return l.phases[firstFailed-1]
-}
-
 // saveTasks writes the changed task rows and returns the task whose move, or whose wait into or out
 // of a verifying, puts the issue where it stands, or "" where none does. A move ends the old step's
 // wait. The owe_task and take_merge carriers enter their own deferred moves; the await_children
 // carrier records its task-owned input wait. A move past the last step queues newly ready tasks, and
 // an unplanned task has no row.
-func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, was []workflow.Task, next workflow.State, effects []composed.WorkflowEffect) (string, error) {
+func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, was []workflow.Task, next workflow.State) (string, error) {
 	standing, awaiting := "", false
 	for _, task := range next.Tasks {
 		before, _ := taskIn(was, task.ID)
@@ -239,10 +208,9 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		}
 		// Each rise of the task's count of returns is one return, counted once (Engine.RecordPass: the
 		// pass and its phase pair, and the deployment's hooks that count it), a return to the place it
-		// stood at among them, whose pair is `<phase>-<phase>`. The phase it left is read over a group's
-		// members (returnPhase): a group's return names the phase of its failing member.
+		// stood at among them, whose pair is `<phase>-<phase>`.
 		if task.Pass > before.Pass && before.At >= 1 && task.At >= 1 {
-			if err := c.flow.RecordPass(ctx, tx, issue, task.ID, returnPhase(l, before.At, task.At, effects), l.phases[task.At-1],
+			if err := c.flow.RecordPass(ctx, tx, issue, task.ID, l.phases[before.At-1], l.phases[task.At-1],
 				task.State == workflow.TaskAwaitingChildren); err != nil {
 				return "", err
 			}
@@ -308,18 +276,6 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		}
 		if task.JoinedHead != before.JoinedHead || !slices.Equal(task.JoinedInputs, before.JoinedInputs) {
 			if err := c.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, task.ID, task.JoinedHead, headsOf(task.JoinedInputs)); err != nil {
-				return "", err
-			}
-		}
-		// The reports a group took, where the task stays at its place: a move and a stop clear them
-		// themselves (record.MoveTask, StopTask).
-		if task.At == before.At && task.State == workflow.TaskRunning &&
-			(!slices.Equal(task.GroupTaken, before.GroupTaken) || task.GroupReturnTo != before.GroupReturnTo) {
-			reported := make([]int, len(task.GroupTaken))
-			for i, p := range task.GroupTaken {
-				reported[i] = l.taskPlace(p).Position
-			}
-			if err := c.store.SetJoinReports(ctx, tx, issue.Key, issue.Generation, task.ID, reported, int(task.GroupReturnTo)); err != nil {
 				return "", err
 			}
 		}

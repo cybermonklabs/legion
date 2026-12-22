@@ -798,6 +798,65 @@ func TestAPhaseTaskWaitsForTheTurnOfAnotherClaimOfItsIssue(t *testing.T) {
 	}
 }
 
+// While a turn starts before the prompt answer, the daemon does not yet know which copy the
+// agent works in. The answer narrows the hold to the copy named by the phase task. The other
+// copy can be adopted without waiting for that turn to end; the same copy still cannot.
+func TestAPhaseTaskInAnotherCopyGoesWhenTheTurnCopyBecomesKnown(t *testing.T) {
+	t.Parallel()
+	const writingCopy = "legion/LEGION-209.b"
+	for _, tc := range []struct {
+		name, branch string
+		wantPrompts  int
+	}{
+		{name: "different copy", branch: "legion/LEGION-209.c", wantPrompts: 1},
+		{name: "same copy", branch: writingCopy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newIssueRig(t)
+			gated := newGatedPrompt()
+			implementer, writing := rig.ready(claim.RoleImplementer, gated)
+			testerConn := fake.NewConn()
+			tester, waiting := rig.ready(claim.RoleTester, testerConn)
+
+			if err := writing.Handle(rig.ctx, supervise.RequestDeliver{Claim: implementer, Task: "work task b", ID: "outbox:1",
+				Phase: phase.Implementing, Generation: 1, Branch: writingCopy}); err != nil {
+				t.Fatal(err)
+			}
+			delivery := testwait.Receive(t, "task b's send to reach its prompt", gated.entered)
+			if err := writing.Handle(rig.ctx, supervise.StreamTurnStart{Claim: implementer, DeliveryID: delivery}); err != nil {
+				t.Fatal(err)
+			}
+			if view := writing.View(); view.State != supervise.StateWorking || !view.SendInFlight || view.AgentCopy != "" {
+				t.Fatalf("task b before the answer: state %s, sending %t, copy %q; want working, sending, unknown copy",
+					view.State, view.SendInFlight, view.AgentCopy)
+			}
+			if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: tester, Task: "test the branch", ID: "outbox:2",
+				Phase: phase.Testing, Generation: 1, Branch: tc.branch}); err != nil {
+				t.Fatal(err)
+			}
+			waiting.Wait()
+			if got := len(testerConn.Prompts()); got != 0 || rig.adoptions() != 1 {
+				t.Fatalf("before task b's answer, got %d tester prompts and %d adoptions; want 0 and 1", got, rig.adoptions())
+			}
+
+			close(gated.release)
+			writing.Wait()
+			if view := writing.View(); view.State != supervise.StateWorking || view.SendInFlight || view.AgentCopy != writingCopy {
+				t.Fatalf("task b after the answer: state %s, sending %t, copy %q; want working in %q with no send in flight",
+					view.State, view.SendInFlight, view.AgentCopy, writingCopy)
+			}
+			decided := make(chan struct{})
+			rig.sup.drained(tester, decided)
+			testwait.Receive(t, "the tester to handle any wake from task b's answer", decided)
+			waiting.Wait()
+			if got := len(testerConn.Prompts()); got != tc.wantPrompts || rig.adoptions() != 1+tc.wantPrompts {
+				t.Fatalf("after task b's answer and before its turn ends, got %d tester prompts and %d adoptions; want %d and %d",
+					got, rig.adoptions(), tc.wantPrompts, 1+tc.wantPrompts)
+			}
+		})
+	}
+}
+
 // A claim whose prompt is in flight counts as being in a turn for the same working copy: its
 // adoption of the shared workspace has already run, and the turn that prompt asks for has not
 // started only because the agent has not answered yet. Counting StateWorking alone read such a
@@ -872,11 +931,9 @@ func TestAPhaseTaskOfAnotherTasksWorkingCopyGoesWhileItsIssueWorks(t *testing.T)
 		name    string
 		branch  string
 		sending bool
-		early   bool
 	}{
 		{name: "task b's copy, beside task a's turn", branch: "legion/LEGION-209.b"},
 		{name: "task b's copy, beside task a's send", branch: "legion/LEGION-209.b", sending: true},
-		{name: "task b's copy, after the answer to task a's already running prompt", branch: "legion/LEGION-209.b", early: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -893,15 +950,13 @@ func TestAPhaseTaskOfAnotherTasksWorkingCopyGoesWhileItsIssueWorks(t *testing.T)
 			testwait.Receive(t, "the implementer's send to reach its prompt", gated.entered)
 			startTurn := func() {
 				t.Helper()
+				close(gated.release)
+				writing.Wait()
 				if err := writing.Handle(rig.ctx, supervise.StreamTurnStart{Claim: implementer}); err != nil {
 					t.Fatalf("the implementer's turn start: %v", err)
 				}
 			}
 			if !tc.sending {
-				if !tc.early {
-					close(gated.release)
-					writing.Wait()
-				}
 				startTurn()
 			}
 			adoptions := rig.adoptions()
@@ -911,20 +966,6 @@ func TestAPhaseTaskOfAnotherTasksWorkingCopyGoesWhileItsIssueWorks(t *testing.T)
 				t.Fatalf("deliver the tester's task: %v", err)
 			}
 			waiting.Wait()
-			if tc.early {
-				if len(testerConn.Prompts()) != 0 || rig.adoptions() != adoptions {
-					t.Fatal("the tester was given work before the implementer's prompt answer resolved its working copy")
-				}
-				close(gated.release)
-				writing.Wait()
-				if view := writing.View(); view.State != supervise.StateWorking || view.AgentCopy != "legion/LEGION-209" {
-					t.Fatalf("the answer left the implementer %s in %q, want it working in task a's copy", view.State, view.AgentCopy)
-				}
-				drained := make(chan struct{})
-				rig.sup.drained(tester, drained)
-				testwait.Receive(t, "the tester's inbox to drain after the implementer's answer", drained)
-				waiting.Wait()
-			}
 
 			if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test the task" {
 				t.Fatalf("the tester was prompted %+v while task a worked another working copy, want its task", prompts)
@@ -934,8 +975,6 @@ func TestAPhaseTaskOfAnotherTasksWorkingCopyGoesWhileItsIssueWorks(t *testing.T)
 				t.Fatalf("adoptions = %+v, want one more, of %s for the tester's App", made, tc.branch)
 			}
 			if tc.sending {
-				close(gated.release)
-				writing.Wait()
 				startTurn()
 			}
 		})

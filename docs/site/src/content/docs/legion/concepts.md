@@ -127,12 +127,7 @@ admission to close. The architect:
 3. decides how many pull requests deliver the work best, and files any child issues that takes;
 4. asks you to approve the spec (the [design gate](#the-design-gate)), and once you approve, releases the children with their dependencies;
 5. decides what to do when a phase gets stuck, a task keeps coming back from review, or CI keeps failing;
-6. reads the evidence and accepts the issue or sends it back.
-   Acceptance starts after the preceding step passes, or after every step of a preceding join passes the same head.
-   In the default steps, both the tester and the reviewer must pass that head.
-   After acceptance, the merge and the retro start together.
-   After the last merge, the issue closes when its checks pass ([the close](#the-close)).
-   An issue whose [plan](#the-plan-of-an-issue) has no acceptance step goes on to its merge and its retro without one.
+6. accepts the issue once the step before its acceptance passes (in the default steps, the reviewer's approval), reading the evidence of the steps that ran, or sends it back; the merge and the retro beside it then start together. After the last merge, the issue closes when its checks pass ([the close](#the-close)). An issue whose [plan](#the-plan-of-an-issue) has no acceptance step goes on to its merge and its retro without one.
 
 The architect writes no code. A child issue runs the steps its own plan names, or the default
 steps, as its root does, with a pull request of its own, inside the same tree.
@@ -152,6 +147,9 @@ them, decides when a phase of the child gets stuck, and accepts the child. It re
 gate and asks you nothing. The architect above it reviews each version of the child's spec, and a
 question only you can answer goes up to the root's architect, which asks it on the root. Until the
 child's first phase starts, the architect above it keeps the child.
+
+A ready child can start after an ancestor signs off, without waiting for the ancestor to merge.
+The child's dependencies, the tree's design gate and admission capacity still apply.
 
 **The default task integrates the children’s work.**
 An open child can hold the default task at its next start or completion.
@@ -209,7 +207,7 @@ after origin rewrote or deleted its branch may not be kept.
 | `verifying` | none | The issue's pull request has merged, and its close waits ([the close](#the-close)): for each check of its Verification document to pass, for its production check, for each issue beneath it, for a defect or for a next change. It holds no admission slot, and its Dispatch status is `testing`. A retro beside the merge that still runs goes on while the issue verifies, and the close does not wait for it. | none |
 
 A failed test, a request for changes on a pull request in the review round or the fail of a step of a role of the deployment or of the issue's plan sends the issue back to the first step of the type implementation before the step that failed (the implementer's `implementing`, unless a role of the deployment or of the plan of that type stands before it), or to the earlier step a fail names with `return_to`.
-The change then runs the issue's steps after that step again. In the default steps the tester and the reviewer run together on one head (`tester+reviewer`): the issue stands in `testing` while both work, and moves once both have reported, back once where either failed, carrying both reports.
+The change then runs the issue's steps after that step again, with testing before review in the default steps.
 A conflicting head moves no phase (below).
 Red CI sends no work back: the review round and CI are separate rules.
 The round reads no check conclusion because the reviewer reads the code commit's checks before approval ([review signalling](#review-signalling)).
@@ -247,14 +245,8 @@ An agent that needs a reserved name instead gets a numbered name such as `implem
 A step keeps its stored name when its agent belongs to that step's role, unless another configured role reserves that name.
 Otherwise it uses the step role's own claim.
 The shared key records identity, but does not implement arbitrary cross-role session reuse.
-Steps joined with `+`, as `tester+reviewer` or `checker+critic`, run together on one head.
-Each step starts on that head when its agent is free, even if the agent is busy on another task.
-The task moves once all joined steps have reported on that head.
-If they all pass, the task moves past the join.
-If any fail, the task returns once to the earliest step a failed report names and carries every report there.
-A step that reports on another head runs again on the current pull request head.
-For a joined `acceptance:owner`, Legion asks the owner to `sign_off` when the member starts and asks again if the sign-off was on an earlier head.
-Two joined steps that name one key share an agent and take turns.
+This release refuses every join written with `+`, through the same plan check used by the
+project loader for `default_steps`. The grammar and stored plans retain their join marks.
 A plan can name several tasks and their `needs`. A task starts after the tasks it needs pass their
 steps. Each task has its own branch; a later task can join the work of its needed tasks for testing
 and review, and its attestation of their joined work gates the merge.
@@ -294,13 +286,14 @@ whatever the plan holds.
 Each task with a step of the type implementation needs a step that attests its work: a step of the type testing or review after its last step of the type implementation, such as `tester` or `reviewer` but never `acceptance:owner`, or such a step of a task that needs it and has no step of the type implementation, directly or through tasks with none.
 Legion refuses a new plan that leaves a task with neither, and a later version that adds such a task, changes one (its steps, text, needs or merges, or a role its steps name), or takes away the step or task that attested an existing task, naming the task and how to attest it (`task <id> has no step that attests its work: add a tester or reviewer step after its last step of the type implementation, …`); the daemon logs one line of each such refusal, event `plan_refused_unattested`, naming the issue, the version, each such task and its reason.
 Legion judges this rule when it records the version, against the plan in force then, after the checks above: a plan that both breaks one of those checks and leaves a task unattested is refused for the first, and for the second when it is given again.
+A step the version keeps as Legion stored it is judged at the type its role had when it was stored, as the work is judged when it runs, so a role whose type the deployment changed since attests only where its stored type does; a step the version writes takes its role's type now.
 For an issue whose experiment group runs the project's default steps, the version is refused `PLAN_NOT_TAKEN`, as any version that changes more than the text of the task `default` is.
 A plan given before the issue's work starts, over a plan in force that only earlier owners gave, is a new plan, since the issue's first step passes that plan over.
 A give again of the version in force, and a later version that leaves such a task of the plan in force as it was (a task the version does not change, unattested there too), are taken, and the daemon logs one warning, event `plan_would_refuse`, naming the issue, the version, the task and the same reason; a later release refuses them too.
 A project's `default_steps` that leave the task `default` with neither load, and boot and `legion config check` warn of them; Legion's own default steps pass the rule.
 An issue whose owner gives it no plan, or a task with
 no steps, runs the project's default steps, `projects.<KEY>.default_steps` in `legion.yaml`,
-which are `planner implementer tester+reviewer acceptance:owner` unless the project sets others;
+which are `planner implementer tester reviewer acceptance:owner` unless the project sets others;
 so does an issue whose work started before its owner gave it a plan, until the owner stops that
 task with `stop_task` and gives a plan whose one task replaces it.
 Set `default_steps` only once every daemon that reads the file runs a release that knows it: an
@@ -339,14 +332,13 @@ told (`docs/deployment.md`, "Roles the deployment defines").
 The project's `default_steps` and the operator's `legion claims spawn` take Legion's roles and the deployment's, but no role an issue's plan defines.
 
 A step a plan leaves out hands its duty on.
-The reviewer runs the applicable non-CI checks with their controls if no tester step precedes or joins the review step.
-When the steps are joined, the tester handles those checks and the reviewer does not wait for its report.
+With no preceding tester step, the reviewer runs the applicable non-CI checks itself with their controls at the reviewed head, beside whatever a step of a role of the deployment records as its prompt file asks.
 At every acceptance with neither preceding tester nor reviewer, the architect independently decides those checks.
 An implementation author's pass is not independent evidence.
 With no reviewer step, no reviewer approves the head, so on a base that
 requires an approving review the merger waits and tells the architect which review is missing.
 The implementer then writes the pull request body's `Look at first` and `Not proven / risk` lines
-at each round, and before each completion, its retro's included, answers and resolves each bot
+at its handoff in each round, and before each completion, its retro's included, answers and resolves each bot
 review thread still open, naming each one it declined to the architect. With no acceptance step,
 the last step passing starts the merger and the retro together. The default integration task
 waits at that boundary if it still needs an open child's work. A child that is not a dependency
@@ -966,13 +958,21 @@ A child held at `admitted` under its root starts at the root's merge, and the ro
 for it.
 Each read of the checks also reads the issue's children from Dispatch, so a child that the
 architect files holds the close as soon as Dispatch holds it.
+A read of the checks that fails is made again 1 s later, then twice as long after each failure, up to an hour.
+A recorded result, a new version or an approval of the Verification document, or another event that changes what the close waits for makes it at once, and so does Legion's hourly tick.
+When a read of the project's checks answers, each read that began failing since the previous answer is made at once, and such a read that was in flight then and fails is made again on the short backoff, within 64 s.
+So after an outage in which every read of the project failed, a close waits about a minute at most after the project's first read that answers.
+That first read can itself come up to an hour after the outage ends, where no event asks for a read sooner.
+A read that kept failing while other reads answered, as one issue's results can, is made at its own hourly retry or at Legion's hourly tick, so its close can wait up to an hour after its route recovers.
+A read that nothing will use is not made.
+When the issue leaves the workflow, the read that waits to run is dropped, unless an open production check of the issue will read it at its next look.
 A role's word that the issue is done closes nothing: the close reads the checks.
 
 An `after_merge` read counts when its first matching repository and base-branch basis names the recorded merge.
 It also counts at a later merge on that same repository and base when the daemon proves that the later merge contains the recorded one.
 The proof binds both merge commits, the repository and the base branch to that read.
 A missing or failed proof leaves a different merge unread.
-Legion reads again on its existing backoff.
+Legion reads again within the hour.
 Dispatch's basis and computed result stay unchanged, so a counted fail still starts the next change.
 A `before_merge` check still needs its pass at the recorded primary pull request's final head.
 A pass at an independent repair's head cannot replace it.
@@ -1264,8 +1264,9 @@ published to your deploy role, with no reply awaited), reads whether production 
 and ends one of three ways:
 `pass`, once the agent drove the change in production through a user's own access path, drove each
 requirement of the issue only the deploy can show as the requirement names it, and recorded a
-result of each check the look's task names, naming what woke the look, with each result's line on
-the pull request;
+result of each check the look's task names, naming what woke the look (Dispatch keeps the results:
+the pull request's one `Checks:` line names `dispatch results --issue <KEY>`, which shows them, and
+the pull request's full head commit);
 `pending`, when production does not carry the merge yet, or an observation a requirement names has
 not happened yet;
 or `fail`, a requirement observed as not met, or a defect of the change, naming the issue, the pull

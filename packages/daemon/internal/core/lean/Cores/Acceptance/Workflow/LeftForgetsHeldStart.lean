@@ -4,8 +4,8 @@ import Cores.Acceptance.Workflow.Transport
 /-!
 # Acceptance (R1): a report that left its phase and forgets another task's held start is refused
 
-doc.go:112-113: "The runner keeps a core-owned await_agent until its Close or Moot ... so withdrawal cannot orphan the
-wait." doc.go rule 17 (lines 525-529): a report that is not current writes its row and its run's step record, "nothing
+doc.go "State", AgentWaiters: "The runner keeps a core-owned await_agent until its Close or Moot ... so withdrawal
+cannot orphan the wait." doc.go rule 17: a report that is not current writes its row and its run's step record, "nothing
 moves". `LeftOutcome` (clauses 18 and 26) states the whole output state as rule 17's taken state (`TakenState`), so
 `agentWaiters` keeps its value; `MergerOutcome` states it as the taken state with MergerOwed cleared and the receipt
 kept. At 4426a10b6bae `LeftOutcome` named only `applied`, `movedAt`, `tasks`, `runs`, `rows`, `owed`, `mergerOwed`,
@@ -86,7 +86,7 @@ theorem held_starts_refutes : ¬ HeldStartsKept broken := by
       ¬ HeldAs (broken busyHeld e0).2 x (busyHeld.agentWaiters.getD 0 default) := by
     rw [differs.2.1]
     simp
-  obtain ⟨f, hf, hend⟩ := h busyHeld e0 (by decide +kernel) (by rw [differs.2.2]; decide +kernel) _ hw hep hgone
+  obtain ⟨f, hf, hend⟩ := h busyHeld e0 _ hw hep hgone
   rw [differs.2.2] at hf
   have hno : ∀ f ∈ (step busyHeld e0).2, ¬ EndsStart f busyHeld.issue (busyHeld.agentWaiters.getD 0 default) := by
     unfold EndsStart

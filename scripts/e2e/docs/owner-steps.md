@@ -70,21 +70,21 @@ The same checker must then report `<KEY>'s issue_plans rows are [], want one ver
 The deletion follows the merge because a running step's completion requires its stored task and run.
 
 The manual negative control makes an owner's two-step plan run the project's default line instead.
-In `packages/daemon/internal/workflow/plan.go`, change only the condition in `planFirstStep`, immediately before its call to `passOverOwners`:
+In `packages/daemon/internal/workflow/plan.go`, change only `usesDefault` in `planFirstStep`:
 
 ```diff
--	if takesNoPlan(group) {
-+	if true {
+-	usesDefault := group.UsesDefaultPlan()
++	usesDefault := true
 ```
 
-Do not change `takesNoPlan` itself or the plan-registration path.
+Do not change the plan-registration path.
 This forces the default-plan branch when the gate opens, after the owner registers `implementer reviewer`.
 The branch removes the owner's plan and stores the project's default plan before its first task starts.
 Run `bash scripts/e2e/owner-steps.sh` with the prerequisites above.
 `plan-written` and `plan-registered` must pass first.
 Expected failure (not recorded output): `walk-implementer-reviewer` fails with `first step is planning, want implementing`.
 A failure before that assertion does not establish the control.
-Restore the condition before the normal proof.
+Restore the assignment before the normal proof.
 
 What the proof stands in for is what [`step-records.sh`](./step-records.md#step-recordssh) stands in for.
 `OWNER_STEPS_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`) and the driver's output.

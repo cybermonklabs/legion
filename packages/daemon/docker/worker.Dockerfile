@@ -127,7 +127,7 @@
 # A broken image never publishes.
 #
 # The `legion` profile carries no model route, and neither does Legion: an operator's pod supplies it
-# (runtime.kubernetes.pod, docs/kubernetes.md). In a pod, the Go `legion` starts Oh My Pi on Legion's
+# (runtime.kubernetes.pod, docs/kubernetes/configuration.md). In a pod, the Go `legion` starts Oh My Pi on Legion's
 # pod baseline (packages/daemon/internal/podsafety: the worker shim, and `legion probe-image`, each
 # with --pod-safety), which names no model, provider or route.
 
@@ -288,7 +288,7 @@ ARG AWS_CLI_SHA256=10ab32a95b27138d7cc1c1ac4ebb4d3acab60cd0a0df2fc37c4e2c440ed40
 # kubectl, pinned to the minor version of the API server of the production cluster the Legion workers
 # run on (v1.35.7 when this pin was set): Kubernetes' version skew policy supports kubectl one minor
 # version either side of its server, so a bump follows that server's minor. A deployment whose cluster
-# runs another minor layers its own kubectl on this image (docs/kubernetes.md, "Per-deployment
+# runs another minor layers its own kubectl on this image (docs/kubernetes/per-deployment-toolchains-layer-on-top.md, "Per-deployment
 # toolchains layer on top"). The pin is the SHA-256 Kubernetes publishes beside the binary
 # (https://dl.k8s.io/release/v<version>/bin/linux/amd64/kubectl.sha256), taken only once the binary's
 # keyless Sigstore signature (kubectl.sig and kubectl.cert, beside it) verifies for the release identity
@@ -987,7 +987,7 @@ RUN test -n "$LEGION_REVISION" \
 # and the RUN fails if that line is absent. go.env is the place for it, not an `ENV` of the final
 # stage. Two facts decide that. First, a pod tells every role `GOMODCACHE=/legion/go/mod`, the
 # issue volume (roleEnvironment, packages/daemon/internal/runtime/sandbox/manifest.go). That
-# volume is empty in a fresh pod and dies with it (docs/kubernetes.md, "The disk dies with its
+# volume is empty in a fresh pod and dies with it (docs/kubernetes/the-disk-dies-with-its-pod.md, "The disk dies with its
 # pod"), so the image's cache reaches a role as a proxy and not as its GOMODCACHE. Second, a
 # variable the final stage's ENV sets is one `runtime.kubernetes.pod.env` may not set
 # (sandbox/operatorpod.go ImageEnv). A go.env default leaves GOPROXY to an operator, a role or a
@@ -1319,7 +1319,7 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
 # still runs the kernel, ENOSYS and rename controls when the CI builder imports that cache.
 # ghcr.io/cybermonklabs/legion/ci, the tar-build image (.github/tar-build/tar-build.Dockerfile,
 # built on alpine:3.24.4 with this stage's Alpine packages; .github/ci-images.yaml)
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:4766722817b3ff0481853feed2bfd20d4275cfd114313013105d6e54b26d7700 AS tar
+FROM ghcr.io/cybermonklabs/legion/ci@sha256:50cf277aa7cece98e4b857322b723a7f6d258da610edadb5cc8d65dc67c38ec5 AS tar
 RUN adduser -D -u 1000 builder \
     && install -d -m 0755 -o 1000 -g 1000 /out /out/licenses /src
 ARG MUSL_VERSION
@@ -1489,7 +1489,7 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # capability table's withheld `network` row
 # (packages/daemon/internal/capabilities/capabilities.go: the pod is the
 # boundary, except a workload a role starts where its deployment's cluster admits it and the
-# Service fronting it, docs/kubernetes.md "Running a workload in the cluster from a role"), a
+# Service fronting it, docs/kubernetes/running-a-workload-in-the-cluster-from-a-role.md "Running a workload in the cluster from a role"), a
 # declaration the report renders, not a network control this repository ships. The
 # package's two set-id files lose their bits in the RUN below: /usr/lib/openssh/ssh-keysign, setuid
 # root for host-based authentication, which nothing here uses, and /usr/bin/ssh-agent, setgid _ssh by

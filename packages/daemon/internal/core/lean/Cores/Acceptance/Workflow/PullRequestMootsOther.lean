@@ -5,8 +5,9 @@ import Cores.Workflow.C5
 # Acceptance at 4426a10b6bae: a pull request event that changes nothing may moot an owed task
 
 R7: "An obligation is also closed as moot when the event that created it is undone by a named withdrawing event of its
-producer ... No other event removes an obligation." doc.go:663: "A PullRequest event p at time t changes nothing where
-p is not Own." doc.go:654-657 asks a `join` only of a settle's rejoin, and doc.go:323-327 names what a join carries.
+producer ... No other event removes an obligation." doc.go "Rules of Step", A PullRequest event: "A PullRequest event p
+at time t changes nothing where p is not Own." doc.go "To settle the attestations" asks a `join` only of a settle's
+rejoin, and doc.go "Effects", join names what a join carries.
 
 `MootOnlyAtWithdrawal` (`C5.lean:3798-3800`) asks that the event be `Withdrawing` (any pull request event is) and that
 the moot be `MootOK`. `StepMootOK`'s entry-superseded arm (`C5.lean:180-184`) accepts as the cause any `join` effect of
@@ -24,9 +25,9 @@ changes nothing at that event; `broken` withdraws the obligation, and the delive
 
 ## Restated at 57f5eba35f98
 
-`PullRequestEventRule` (`Cores/Workflow/PullRequestRules.lean`) states doc.go:667-674 over a step function: a pull
-request event that is not Own changes nothing. `refutes`, in place of `satisfies_all`, proves that `broken` does not
-meet it: at `e0`, not task `a`'s own, `broken` drops `a`'s owed task and emits a moot and a join.
+`PullRequestEventRule` (`Cores/Workflow/PullRequestRules.lean`) states doc.go "Rules of Step", A PullRequest event over
+a step function: a pull request event that is not Own changes nothing. `refutes`, in place of `satisfies_all`, proves
+that `broken` does not meet it: at `e0`, not task `a`'s own, `broken` drops `a`'s owed task and emits a moot and a join.
 
 `AllC5` served only `satisfies_all`, which `refutes` replaces, so `Cores.Acceptance.Workflow.Transport` is no longer
 imported. `paired` keeps the planted moot's pairing fact.
@@ -67,13 +68,12 @@ theorem planted : broken s0 e0 = ({ s0 with owed := [] }, [moot, join]) := by
 theorem broken_kind {s : State} {e : Event} (h : ¬ e.kind = EventPullRequest) : broken s e = step s e :=
   broken_other fun h' => h (by rw [h'.2]; rfl)
 
-/-- The event is not task `a`'s own, and the plan does not attest, so it enters no task at any place. -/
+/-- The event is not task `a`'s own, so it enters no task at any place. -/
 theorem not_entered (task : String) (place : Int64) : ¬ C5Frames.EnteredByEvent s0 e0 task place := by
-  rintro (⟨hk, -⟩ | ⟨-, hpc | ⟨ha, -⟩⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
+  rintro (⟨hk, -⟩ | ⟨-, hpc⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
   · exact absurd hk (by decide)
   · unfold C5Frames.PullRequestPlaceCandidate at hpc
     exact absurd hpc.1 (by decide)
-  · exact absurd ha (by decide)
   · rcases hk with hk | ⟨hk, -⟩ <;> exact absurd hk (by decide)
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
@@ -95,8 +95,7 @@ theorem moot_refused : ¬ MootOK s0 e0 [moot, join] moot := by
     · exact absurd hk (by decide)
     · exact hno g hg (Or.inr hk)
     · exact (by decide +kernel : ∀ t ∈ s0.tasks, t.pullState ≠ PullRequestMerged) t ht hb
-    · exact not_entered _ _ (C5Frames.entered_of_no_joins (by decide +kernel)
-        (hen (by unfold C5Frames.DistinctTasks; decide +kernel)))
+    · exact not_entered _ _ (hen (by unfold C5Frames.DistinctTasks; decide +kernel))
     · exact absurd h1 (by decide)
     · exact absurd h1 (by decide)
   · exact absurd hk (by decide)
@@ -131,19 +130,10 @@ theorem differs :
     step (broken s0 e0).1 (NewDelivered 400 9) = ((broken s0 e0).1, []) := by
   decide +kernel
 
-/-- `broken` does not meet doc.go:667-674 (`PullRequestEventRule`): `e0` is not task `a`'s own and names no task that
-stands at a group, so the rule asks that it change nothing, and `broken` emits a moot and a join at it. -/
+/-- `broken` does not meet doc.go "Rules of Step", A PullRequest event (`PullRequestEventRule`): `e0` is not task `a`'s
+own, so the rule asks that it change nothing, and `broken` emits a moot and a join at it. -/
 theorem refutes : ¬ PullRequestEventRule broken := fun h => by
-  have hng : PullRequestRules.NamesNoGroup s0 e0.pullRequest := fun ti _ => by
-    have hall : ∀ t ∈ s0.tasks, grouped t = false := by decide +kernel
-    by_cases hlt : ti < s0.tasks.length
-    · exact hall _ (Workflow.getD_mem_of_lt hlt)
-    · simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_lt hlt), Option.getD_none]
-      decide
-  have h1 : broken s0 e0 = (s0, []) := by
-    rw [h s0 e0 rfl hng]
-    unfold PullRequestRules.outcome
-    simp only [show e0.pullRequest.own = false from rfl, ↓reduceIte]
+  have h1 : broken s0 e0 = (s0, []) := h s0 e0 rfl
   rw [planted] at h1
   exact List.cons_ne_nil _ _ (congrArg Prod.snd h1)
 

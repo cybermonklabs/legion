@@ -1130,46 +1130,6 @@ func TestATaskThatMergesWhoseOwnPullRequestMergedStandsAtTheGateAndGoesOn(t *tes
 	issueStandsIn(t, f.pool, f.issue.Key, phase.Verifying)
 }
 
-func TestTheMergeFactReleasesFinalJoinedStepsAtTheAttestationGate(t *testing.T) {
-	t.Parallel()
-	for _, reviewer := range []string{"reviewer", plan.JoinMark + "reviewer"} {
-		t.Run(reviewer, func(t *testing.T) {
-			t.Parallel()
-			f := newAttestationFixture(t,
-				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
-				planTask{id: "c", steps: []string{"tester", reviewer}, agents: []claim.Agent{"test-c", "rev-c"}, needs: []string{"a"},
-					state: record.TaskRunning, place: stepPlace(1)})
-			pr := f.pulls["c"]
-			pr.MergeState = record.MergeStateClean
-			seedPR(t, f.pool, pr)
-			apply := applyFactsRaw(t, f.pool, f.engine)
-
-			deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleTester)
-			mustTake(t, "the tester's pass", f.complete("c", claim.RoleTester, "test-c", "pass", "test-c"))
-			deliverStart(t, f.pool, f.issue.Key, "c", claim.RoleReviewer)
-			mustTake(t, "the reviewer's report", f.complete("c", claim.RoleReviewer, "rev-c", "", "review-c"))
-			mustTake(t, "the approval", apply("approve-c", intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number,
-				State: "approved", CommitID: pr.HeadSHA, HeadSHA: pr.HeadSHA,
-				Author: "maintainer", AuthorCanWrite: true, Body: "The changes pass."}))
-
-			before := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
-			if before.Place != stepPlace(2) || before.StepWait != record.StepWaitAttestation || before.PassedHead != pr.HeadSHA {
-				t.Fatalf("C before the merge = %+v, want it waiting at its attestation gate on %s", before, pr.HeadSHA)
-			}
-			mustTake(t, "the merge", apply("merge-c", intake.PullRequestMerged{Repo: pr.Repo, Number: pr.Number,
-				HeadSHA: pr.HeadSHA, MergeSHA: "merge-c", Base: f.issue.DefaultBranch, MergedAt: stepClock}))
-			after := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]
-			if after.Place.Kind != record.PlaceMerge || after.StepWait != record.StepWaitNone || after.Counts.Pass != 0 {
-				t.Fatalf("C after its pull request merged = %+v, want it past its gate and at merge, without a wait or return", after)
-			}
-			issueStandsIn(t, f.pool, f.issue.Key, phase.Verifying)
-			if starts := startsOfTask(t, f.pool, f.issue.Key, claim.RoleMerger, "c"); len(starts) != 0 {
-				t.Fatalf("merger starts = %+v, want none for the merge already made", starts)
-			}
-		})
-	}
-}
-
 // D merges and waits at the merge's gate, and D's own pull request merged, so D stands as merged at
 // its gate. X, a task D needs, runs again after it passed: D's gate stays shut until X is done, so
 // the merge does not move the issue on while work of its plan runs.
@@ -1259,7 +1219,9 @@ func TestATaskMergedIntoAnotherIssuesBranchDoesNotStandAsMerged(t *testing.T) {
 // C tests A and B. A's own pull request merged, so A's work is merged and no return can take it
 // back. A failure that names A alone is refused as the failure of main (FAILED_INPUTS_ON_MAIN),
 // unspent, and nothing changes; a failure that names A and B returns B alone, and D, which builds
-// on A, is told nothing of A's failure, since A stands and will not change.
+// on A, is told nothing of A's failure, since A stands and will not change. Task z, needing C and D
+// and not started, is the plan's one task that no task needs, as intake requires
+// (record.HoldPlanSinks).
 //
 // The faults it catches are a failure that sends back merged work, after that work released the
 // tasks that need it, and a notice to A's dependents that A failed and has a head to decide on.
@@ -1278,7 +1240,8 @@ func TestAFailureOfMergedWorkSendsNothingBack(t *testing.T) {
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskPassed, place: stepPlace(1)},
 				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, state: record.TaskRunning, place: stepPlace(1)},
-				planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+				planTask{id: "d", steps: []string{"implementer"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"impl-z"}, needs: []string{"c", "d"}, state: record.TaskWaiting})
 			pr := f.pulls["a"]
 			pr.State = record.PullRequestMerged
 			seedPR(t, f.pool, pr)

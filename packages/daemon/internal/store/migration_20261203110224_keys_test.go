@@ -121,7 +121,6 @@ func TestTheSessionAgentMigrationRecordsTheAgentTheRowsGiveAClaimsNameLast(t *te
 	// legacy reviewer runs' (20261210084214), which deletes its version row alone, then the step
 	// runs' (20261207052831), which gives claim_agent_from_steps and step_starts back the shape this
 	// migration's own way back and its roll forward read.
-	exec(signOffHeadWayBack(t))
 	exec(wayBackOf(t, noRoundCountVersion, noRoundCountRelease))
 	exec(wayBackOf(t, signOffTimeVersion, signOffTimeRelease))
 	exec(wayBackOf(t, generationBoundsVersion, generationBoundsRelease))
@@ -139,7 +138,7 @@ func TestTheSessionAgentMigrationRecordsTheAgentTheRowsGiveAClaimsNameLast(t *te
 // issue's generation 1, `implementer:a reviewer`, ran key a's agent on the claim implementer, and
 // its generation 2, `implementer reviewer`, gave the name implementer to the agent with no key of
 // step 1, which ran on that claim after key a's agent. After the upgrade a new owner's run deletes
-// both plans (workflow's passOverEarlierOwners), and a later version of its plan, `planner
+// both plans (workflow's planFirstStep), and a later version of its plan, `planner
 // implementer reviewer`, given after that deletion, is named from the rows that stand then
 // (workflow's versionRefusal reads PlanStepsOf), which hold no row of the name: it gives
 // implementer to a new agent with no key, the agent of step 2. (The run's first step,

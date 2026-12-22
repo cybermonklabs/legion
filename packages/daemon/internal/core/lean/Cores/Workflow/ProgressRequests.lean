@@ -149,7 +149,7 @@ def RestartFits (s : State) : Restart → Prop
   | .enter ti _ _ =>
     ti < s.tasks.length ∧ (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).2 = true ∧
       (s.tasks.getD ti default).state = TaskRunning ∧
-      runsFreeAt s (s.tasks.getD ti default).id (s.tasks.getD ti default).«at» = true
+      runsFreeAt s.tasks (s.tasks.getD ti default).id (s.tasks.getD ti default).«at» = true
   | .awaitChildren _ _ => s.openChildren ≠ []
   | _ => True
 

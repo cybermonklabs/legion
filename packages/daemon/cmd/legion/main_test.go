@@ -483,9 +483,8 @@ func runningLegion(t *testing.T) int {
 		_ = probe.Process.Kill()
 		_, _ = probe.Process.Wait()
 	})
-	// The exec is waited for with no span of its own, only what is left of the test binary's
-	// deadline less 30 s (testwait.Bounded): a loaded machine's slow exec passes.
-	if !testwait.Holds(testwait.Bounded(t, 1<<60, 30*time.Second), testwait.Poll, func() bool { return registry.Alive(probe.Process.Pid) }) {
+	// The exec is waited for with testwait.Remaining: a loaded machine's slow exec passes.
+	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool { return registry.Alive(probe.Process.Pid) }) {
 		t.Fatalf("the probe at %s never exec'd", path)
 	}
 	return probe.Process.Pid
@@ -699,15 +698,15 @@ func startOnDescriptor(t *testing.T, config string, descriptor *os.File) (int, s
 		_ = command.Wait()
 		close(exited)
 	}()
-	// The exit is waited for with no span of its own, only what is left of the test binary's
-	// deadline less 30 s (testwait.Bounded): a loaded machine's slow start passes, and one that
-	// never exits is killed and fails by name.
+	// The exit is waited for with testwait.Context: a loaded machine's slow start passes, and one
+	// that never exits, or that starts with the binary's margin already spent, is killed and fails
+	// by name.
 	select {
 	case <-exited:
-	case <-time.After(testwait.Bounded(t, 1<<60, 30*time.Second)):
+	case <-testwait.Context(t).Done():
 		_ = command.Process.Kill()
 		<-exited
-		t.Fatalf("legion start did not exit 30s before the test binary's deadline; stderr = %q", stderr.String())
+		t.Fatalf("legion start did not exit before its testwait bound expired; stderr = %q", stderr.String())
 	}
 	return command.ProcessState.ExitCode(), stderr.String()
 }
@@ -1091,14 +1090,14 @@ const tmuxPauseUnavailable = "pause unavailable: runtime: tmux\n"
 // productionCheckTesterLine is the production-check line `legion config check` prints
 // for a project that names no `production_check` and so gets the tester, defaultStepsTodayLine
 // the default-steps line it prints for a project that names no `default_steps` and so runs
-// today's line, the tester and the reviewer joined (R25), projectLines the two together, and
-// deploysIgnoredLine the warning it prints, and boot logs, for one that still sets `deploys`.
+// today's serial line, projectLines the two together, and deploysIgnoredLine the warning it prints,
+// and boot logs, for one that still sets `deploys`.
 func productionCheckTesterLine(key string) string {
 	return "projects." + key + ".production_check: tester — a merge that closes one of its issues opens a production check the tester works\n"
 }
 
 func defaultStepsTodayLine(key string) string {
-	return "projects." + key + ".default_steps: [planner, implementer, tester+reviewer, acceptance:owner] — a task whose plan block names neither steps nor a sub-owner, and the one task of an issue whose owner gives no plan or whose experiment's group takes none, runs these steps, then Legion's merge, with its retro beside it\n"
+	return "projects." + key + ".default_steps: [planner, implementer, tester, reviewer, acceptance:owner] — a task whose plan block names neither steps nor a sub-owner, and the one task of an issue whose owner gives no plan or whose experiment's group takes none, runs these steps, then Legion's merge, with its retro beside it\n"
 }
 
 func projectLines(key string) string {
@@ -1348,8 +1347,8 @@ func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
 }
 
 // `legion config check` prints each project's `default_steps` beside its `production_check`, in
-// key order: the steps the file names, and today's line up to the owner's acceptance, the tester
-// and the reviewer joined, for the project that names none, each list as the file would write it.
+// key order: the steps the file names, and today's serial line up to the owner's acceptance for
+// the project that names none, each list as the file would write it.
 func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState).
 	legionState(t)
@@ -1360,7 +1359,7 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 
 	const runs = " — a task whose plan block names neither steps nor a sub-owner, and the one task of an issue whose owner gives no plan or whose experiment's group takes none, runs these steps, then Legion's merge, with its retro beside it\n"
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" +
-		productionCheckTesterLine("DEMO") + "projects.DEMO.default_steps: [planner, implementer, tester+reviewer, acceptance:owner]" + runs +
+		productionCheckTesterLine("DEMO") + "projects.DEMO.default_steps: [planner, implementer, tester, reviewer, acceptance:owner]" + runs +
 		productionCheckTesterLine("OTHER") + "projects.OTHER.default_steps: [implementer, reviewer, tester]" + runs +
 		modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable
 	if code != 0 || out.String() != want || errb.Len() != 0 {
@@ -1372,11 +1371,10 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 		out.Reset()
 		errb.Reset()
 		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-		want := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines +
-			productionCheckTesterLine("OTHER") + "projects.OTHER.default_steps: [implementer, " + joined + "]" + runs +
-			modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable
-		if code != 0 || out.String() != want || errb.Len() != 0 {
-			t.Fatalf("joined default_steps %s: exit code = %d, stdout %q, stderr %q; want 0 and %q",
+		want := "legion config check: projects.OTHER.default_steps: task default runs the steps " + joined +
+			" together, at steps 2 to 3. This release of Legion does not carry it out yet.\n"
+		if code != 1 || out.Len() != 0 || errb.String() != want {
+			t.Fatalf("joined default_steps %s: exit code = %d, stdout %q, stderr %q; want 1, no stdout and %q",
 				joined, code, out.String(), errb.String(), want)
 		}
 	}
@@ -4187,7 +4185,9 @@ func TestPlainStatePrintsNoControlCharacterOfAGiveUp(t *testing.T) {
 // nobody has finished for (api.Admission.Blocked): each by issue and what it waits on, roots and
 // held children alike, and a started issue that gave its slot back for the wait, on one line
 // however many there are; with none the line says
-// so. Nothing here is the daemon's to clear, so the line names them and stops.
+// so. Nothing here is the daemon's to clear, so the line names them and stops. An issue in a
+// blocked_by cycle is named with ` cycle <issue>` after what it waits on, and the row beside it
+// that names no cycle prints its blockers alone.
 func TestPlainStateNamesWhatLegionIsBlockedOn(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	// Each case serves a state the daemon serves: every issue its admission block names has its
@@ -4236,6 +4236,20 @@ func TestPlainStateNamesWhatLegionIsBlockedOn(t *testing.T) {
 			held:    heldByLink,
 			issues:  `{` + running + `,` + heldChild + `}`,
 			want:    "blocked on Dispatch links: 1 — LEGION-209 waits on LEGION-300\n",
+		},
+		{
+			// LEGION-211 waits in the line for its open Dispatch child LEGION-212, a backlog child
+			// the daemon has not recorded, whose own blocked_by link names LEGION-211: a cycle,
+			// which the child's row names (record.ChildWaitRows) and the parent's row does not.
+			name:    "a blocked_by cycle",
+			active:  `[]`,
+			waiting: `["LEGION-211"]`,
+			trees:   `["LEGION-211"]`,
+			blocked: `[{"issue":"LEGION-211","blockedBy":["LEGION-212"]},` +
+				`{"issue":"LEGION-212","blockedBy":["LEGION-211"],"cycle":"LEGION-211"}]`,
+			held:   `[]`,
+			issues: `{` + queuedRoot + `}`,
+			want:   "blocked on Dispatch links: 2 — LEGION-211 waits on LEGION-212; LEGION-212 waits on LEGION-211 cycle LEGION-211\n",
 		},
 		{name: "none", active: `[]`, waiting: `[]`, trees: `[]`, blocked: `[]`, held: `[]`, issues: `{}`, want: "blocked on Dispatch links: none\n"},
 	} {
@@ -4326,20 +4340,26 @@ func TestLegionStatePrintsTheHeldIssues(t *testing.T) {
 			want:   "admission.held: 1 issue — unclassified 1\n",
 		},
 		{
-			// The hold of an owner's plan stands after accepted_ancestor and before at_work and
-			// unclassified in the ladder, so it is counted there, whatever order the rows come in.
-			// LEGION-218 stands under LEGION-215, whose stopped task holds it from retro: that counts
-			// as accepted (record.Accepted). LEGION-214 is a root at implementing that holds no slot
-			// row, as in the case above.
 			name:   "the hold of a plan, in the ladder's order",
 			active: `[]`,
 			trees:  `["LEGION-214","LEGION-215"]`,
 			held: `[{"issue":"LEGION-214","reason":"unclassified"},` +
-				`{"issue":"LEGION-215","reason":"task_stopped"},` +
-				`{"issue":"LEGION-218","reason":"accepted_ancestor","heldBy":["LEGION-215"]}]`,
-			issues: records(issue("LEGION-214", "LEGION-214", "implementing", "in_progress"), heldFromRetro("LEGION-215"),
-				issue("LEGION-218", "LEGION-215", "admitted", "todo")),
-			want: "admission.held: 3 issues — accepted_ancestor 1, task_stopped 1, unclassified 1\n",
+				`{"issue":"LEGION-215","reason":"task_stopped"}]`,
+			issues: records(issue("LEGION-214", "LEGION-214", "implementing", "in_progress"), heldFromRetro("LEGION-215")),
+			want:   "admission.held: 2 issues — task_stopped 1, unclassified 1\n",
+		},
+		{
+			name:   "other reasons follow the current ladder in lexical order",
+			active: `[]`,
+			trees:  `["LEGION-214","LEGION-215","LEGION-219"]`,
+			held: `[{"issue":"LEGION-219","reason":"future_hold"},` +
+				`{"issue":"LEGION-218","reason":"accepted_ancestor","heldBy":["LEGION-215"]},` +
+				`{"issue":"LEGION-214","reason":"unclassified"}]`,
+			issues: records(issue("LEGION-214", "LEGION-214", "implementing", "in_progress"),
+				issue("LEGION-215", "LEGION-215", "merging", "retro"),
+				issue("LEGION-218", "LEGION-215", "admitted", "todo"),
+				issue("LEGION-219", "LEGION-219", "admitted", "todo")),
+			want: "admission.held: 3 issues — unclassified 1, accepted_ancestor 1, future_hold 1\n",
 		},
 		{name: "none", active: `[]`, trees: `[]`, held: `[]`, issues: `{}`, want: "admission.held: none\n"},
 	} {

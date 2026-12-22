@@ -1,25 +1,61 @@
 package plan
 
-// validate_steps.go holds the rules a plan's steps are checked by: the attestation of each
-// implementation task (unattestedTasks, read by Unattested and UnattestedSince), and Supported's
-// causes in the steps of a task (stepReasons, entered through taskReasons, with the roles that read
-// the implementer's pull request, readsPullRequest).
+// validate_steps.go holds the rules a plan's steps are checked by: Validate's check of the keys of
+// one join (joinKeyReasons), the attestation of each implementation task (unattestedTasks, read by
+// Unattested and UnattestedSince), Supported's causes in the steps of a task (stepReasons, entered
+// through taskReasons, with the roles that read the implementer's pull request, readsPullRequest),
+// and the roles whose steps this release runs together (runsTogether, RolesThatRunTogether).
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 )
 
+// joinKeyReasons adds to found each key that two or more steps of one join of t name, the joins in
+// step order and the keys of each in the order of the step that names one a second time: the steps
+// of one key are one agent (AgentOf), and an agent does one step at a time, so no release runs
+// such steps together. A key that one step of the join names, and a step outside it names too,
+// is no cause here: the two steps run one after the other.
+func joinKeyReasons(t Task, found *reasons) {
+	for _, j := range joins(t.Steps) {
+		named := map[string]int{}
+		var duplicateKeys []string
+		for _, step := range j.steps {
+			if step.Key == "" {
+				continue
+			}
+			if named[step.Key]++; named[step.Key] == 2 {
+				duplicateKeys = append(duplicateKeys, step.Key)
+			}
+		}
+		for _, key := range duplicateKeys {
+			found.add(joinKey, t.ID, func() string {
+				return fmt.Sprintf("task %s runs the steps %s together, and %d of them name the key %s: the steps of one key are one agent, which does one step at a time.",
+					t.ID, quoted(j.word()), named[key], quoted(key))
+			})
+		}
+	}
+}
+
 // StepAttests is whether step, whose role has the type typ, attests the work it reads: a step of
 // the type testing or review, but acceptance and a step of the key owner (Agent.Owner), since the
-// owner's sign-off does not attest the work it signs off. It is the one rule of both readers of a
-// step's attestation, so the two never disagree on which step attests: the engine judges a stored
-// step by it at the type stored with the step (record.AttestingStep), and Unattested a step of a
-// plan at the type roles (RolesOf) gives its role, none for a role nobody defines
-// (unattestedTasks).
+// owner's sign-off does not attest the work it signs off. Both readers of a step's attestation
+// apply it: the engine to a stored step at the type stored with it (record.AttestingStep), and
+// unattestedTasks to a step of a plan at the type the step will run at. They share the predicate,
+// not its inputs: a role's type can change after a step of it is stored, and the stored step keeps
+// its type, so the check reads the stored type of each step the workflow keeps (StepTypes) and the
+// type the roles give a role (RolesOf) only for a step the workflow writes, none for a role nobody
+// defines.
 func StepAttests(step Step, typ Type) bool {
 	return step.Role != "acceptance" && !(Agent{Key: step.Key}).Owner() && (typ == TypeTesting || typ == TypeReview)
 }
+
+// StepTypes is the type of each step of a plan's tasks, by task id and then in step order: the type
+// stored with each step the workflow stored (record.PlanStep.Type), which the engine judges the
+// step's attestation at (record.AttestingStep). A task it holds no types for, or not one for each
+// of its steps, takes for each step the type its role has (RolesOf).
+type StepTypes map[string][]Type
 
 // unattestedTask is a task of a plan whose work no step attests: at is its index in the plan's
 // tasks, and last the index of its last step of the type implementation.
@@ -37,29 +73,42 @@ func (u unattestedTask) add(p Plan, found *reasons) {
 }
 
 // unattestedTasks is each task of p with a step of the type implementation whose work no step
-// attests, in task order. The engine reads which work a step attests
-// (record.StoredPlan.AttestedInputs and ImplementationInputs), and so does this check: a step that
-// attests (StepAttests) attests its own task's work where it comes after the task's last step of
-// the type implementation, and the steps of a task with no step of that type attest each
-// implementation task its needs reach through tasks with none. So a task that implements attests
-// its own work alone, and its tester attests no task it needs. A role nobody defines has no type
-// and attests nothing. A task that names no steps runs the project's default steps, which hold the
-// implementer, so it implements and is no subject here: those steps are the deployment's, judged
-// where the configuration loader reads them, which warns at boot of default steps that attest
-// nothing (config's checkDefaultSteps). A task of a sub-owner runs no step of its own. One
-// search from every attesting task with no implementation step at once reads
-// each task and each need at most once, so a chain of such tasks costs its length, not its length
-// squared.
-func unattestedTasks(p Plan, roles map[string]RoleDef) []unattestedTask {
-	attesting := func(step Step) bool { return StepAttests(step, roles[step.Role].Type) }
+// attests, in task order. Each step has the type kept gives it, for a task whose stored steps the
+// workflow keeps, and else the type roles give its role (StepTypes). The engine reads which work a
+// step attests (record.StoredPlan.AttestedInputs and ImplementationInputs), and so does this check:
+// a step that attests (StepAttests) attests its own task's work where it comes after the task's
+// last step of the type implementation, and the steps of a task with no step of that type attest
+// each implementation task its needs reach through tasks with none. So a task that implements
+// attests its own work alone, and its tester attests no task it needs. A role nobody defines has no
+// type and attests nothing. A task that names no steps runs the project's default steps, which hold
+// the implementer, so it implements and is no subject here: those steps are the deployment's,
+// judged where the configuration loader reads them, which warns at boot of default steps that
+// attest nothing (config's checkDefaultSteps). A task of a sub-owner runs no step of its own. One
+// search from every attesting task with no implementation step at once reads each task and each
+// need at most once, so a chain of such tasks costs its length, not its length squared.
+func unattestedTasks(p Plan, roles map[string]RoleDef, kept StepTypes) []unattestedTask {
+	typeOf := func(task Task, n int) Type {
+		if types := kept[task.ID]; len(types) == len(task.Steps) {
+			return types[n]
+		}
+		return roles[task.Steps[n].Role].Type
+	}
+	attestsFrom := func(task Task, from int) bool { // whether a step of task at from or after attests
+		for n := from; n < len(task.Steps); n++ {
+			if StepAttests(task.Steps[n], typeOf(task, n)) {
+				return true
+			}
+		}
+		return false
+	}
 	at := make(map[string]int, len(p.Tasks))
 	lastAt := make([]int, len(p.Tasks)) // each task's last step of the type implementation, -1 for none
 	implements := make([]bool, len(p.Tasks))
 	for i, task := range p.Tasks {
 		at[task.ID] = i
 		lastAt[i] = -1
-		for n, step := range task.Steps {
-			if roles[step.Role].Type == TypeImplementation {
+		for n := range task.Steps {
+			if typeOf(task, n) == TypeImplementation {
 				lastAt[i] = n
 			}
 		}
@@ -68,7 +117,7 @@ func unattestedTasks(p Plan, roles map[string]RoleDef) []unattestedTask {
 	reached := make([]bool, len(p.Tasks)) // each task the search read: an implementing task read is attested
 	var reading []int
 	for i, task := range p.Tasks {
-		if !implements[i] && slices.ContainsFunc(task.Steps, attesting) {
+		if !implements[i] && attestsFrom(task, 0) {
 			reached[i] = true
 			reading = append(reading, i)
 		}
@@ -90,7 +139,7 @@ func unattestedTasks(p Plan, roles map[string]RoleDef) []unattestedTask {
 	var found []unattestedTask
 	for i, task := range p.Tasks {
 		last := lastAt[i]
-		if last < 0 || reached[i] || slices.ContainsFunc(task.Steps[last+1:], attesting) {
+		if last < 0 || reached[i] || attestsFrom(task, last+1) {
 			continue
 		}
 		found = append(found, unattestedTask{at: i, last: last})
@@ -100,24 +149,27 @@ func unattestedTasks(p Plan, roles map[string]RoleDef) []unattestedTask {
 
 // UnattestedSince splits the tasks of given whose work no step attests (Unattested) into those the
 // workflow refuses and those it takes and warns of, inForce being the plan in force that given, a
-// later version, follows (workflow's compareVersion). A task is warned of only where it is
-// unchanged: ChangedTasks does not list it (the same steps word for word, the same text, needs and
-// merges, and the same block of each role its steps name), and no step attests its work in inForce
-// either (unattestedTasks over inForce with its own roles). Every other is refused: a task the
-// version adds, a task it changes in any of those, and a task whose work a step attested in
-// inForce, by its own step or by a task that needs it, which the version takes off. Each list is
-// bounded as reasons bounds a kind.
-func UnattestedSince(given, inForce Plan, d Deployment) (refused, warned []Refusal) {
+// later version, follows (workflow's compareVersion). Each plan is judged at the steps the workflow
+// runs: each step of inForce at the type stored with it (held), and each step of given at the type
+// stored with it where the version keeps the task's stored steps (kept), and else at the type its
+// role has now (RolesOf of given and d). A task is warned of only where it is unchanged:
+// ChangedTasks does not list it (the same steps word for word, the same text, needs and merges, and
+// the same block of each role its steps name), and no step attests its work in inForce either.
+// Every other is refused: a task the version adds, a task it changes in any of those, and a task
+// whose work a step attested in inForce, by its own step or by a task that needs it, which the
+// version takes off or keeps at a type that attests nothing. Each list is bounded as reasons bounds
+// a kind.
+func UnattestedSince(given, inForce Plan, d Deployment, held, kept StepTypes) (refused, warned []Refusal) {
 	changed := ChangedTasks(inForce, given) // sorted
 	unchanged := map[string]bool{}          // each task inForce leaves unattested and given does not change, by id
-	for _, task := range unattestedTasks(inForce, RolesOf(inForce, d)) {
+	for _, task := range unattestedTasks(inForce, RolesOf(inForce, d), held) {
 		id := inForce.Tasks[task.at].ID
 		if _, found := slices.BinarySearch(changed, id); !found {
 			unchanged[id] = true
 		}
 	}
 	var refusing, warning reasons
-	for _, task := range unattestedTasks(given, RolesOf(given, d)) {
+	for _, task := range unattestedTasks(given, RolesOf(given, d), kept) {
 		if unchanged[given.Tasks[task.at].ID] {
 			task.add(given, &warning)
 		} else {
@@ -146,10 +198,10 @@ var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "accept
 // step order; each role named at two steps, at its first two; no implementer in a task that needs
 // no task or that has a step of the type implementation, named by its first such step; each
 // step of a role that reads a pull request before the task's implementer step, in step order, named
-// by its word as the plan writes it; and each step after the implementer's whose role defs
-// (RolesOf) gives the type implementation, in step order. Steps of any roles may run together
-// (Step.Together): the workflow core runs them as one group on one head, and runs again a step
-// whose report is of another head than the group's. A task with no implementer that needs
+// by its word as the plan writes it; each step after the implementer's whose role defs
+// (RolesOf) gives the type implementation, in step order; and every join, named by its word as the
+// plan writes it, with another reason where a role is outside runsTogether. Public joins are staged
+// off, while the stored engine still needs that role policy. A task with no implementer that needs
 // other tasks and has no implementation-type step has none of the implementer causes: its steps
 // read the pull request Legion opens for it (readsPullRequest). The owner does the accepting
 // step, so a key on it but owner would name another agent.
@@ -225,4 +277,33 @@ func stepReasons(t Task, defs map[string]RoleDef, found *reasons) {
 			})
 		}
 	}
+	for _, j := range joins(t.Steps) {
+		found.yet(joinOff, t.ID, func() string {
+			return fmt.Sprintf("task %s runs the steps %s together, at steps %d to %d.",
+				t.ID, quoted(j.word()), j.at, j.last())
+		})
+		if slices.ContainsFunc(j.steps, func(step Step) bool { return !runsTogether[step.Role] }) {
+			found.yet(joinRole, t.ID, func() string {
+				return fmt.Sprintf("task %s runs the steps %s together, at steps %d to %d, and this release runs together the steps of the tester and the reviewer alone.",
+					t.ID, quoted(j.word()), j.at, j.last())
+			})
+		}
+	}
+}
+
+// runsTogether is each role whose stored steps this release runs together with another step (Step.Together):
+// the tester and the reviewer, which each read the head of the implementer's pull request and
+// report on it, so the two read one head and the task returns once for both. A join of the
+// implementer, the planner or acceptance, or of a role the deployment or the issue's plan defines,
+// whatever its type, waits for a later release that says what such steps read and what their
+// return is.
+var runsTogether = map[string]bool{"tester": true, "reviewer": true}
+
+// RolesThatRunTogether is each role runsTogether holds, sorted: the roles whose steps this release
+// runs together with another step, so the starts of a join are exactly the starts of two of them
+// at one phase of one task, which the write of a start leaves side by side (record's
+// EnqueueStart). The answer is a fresh slice, so a caller that changes it leaves the next caller's
+// answer whole.
+func RolesThatRunTogether() []string {
+	return slices.Sorted(maps.Keys(runsTogether))
 }

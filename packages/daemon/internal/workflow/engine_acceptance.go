@@ -5,7 +5,6 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/childwait"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -56,13 +55,8 @@ const actStopTask architectAct = "stop_task"
 // issue (Store.DispatchChildren), judged with the daemon's own record of each child, so a child
 // that runs as a tree of its own is open while it is in the workflow there, and a child filed and
 // never released is open until it is closed or in icebox. The judgement is the admission pass's
-// own of every started parent (record.OpenChildWaits), which leaves out a child of issue's own
-// tree that the daemon itself holds at admitted under an accepted ancestor, as OpenBeneath leaves
-// it out: otherwise the sign-off's hold would wait on a child that the daemon's own hold keeps
-// from starting while that ancestor stands in retro or merging (record.HeldUnderAccepted,
-// record.AcceptedPhase). members is issue's tree where the caller has read it already
-// (completionChildren, closeRootRefusal), and nil for one to read it only when Dispatch shows a
-// child under issue at all, which is what the guard on every phase start reads (childrenHolding).
+// own of every started parent (record.OpenChildWaits). members is issue's tree if the caller
+// already read it for acceptance; otherwise the tree is read only if Dispatch has a child here.
 func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue) ([]record.OpenChild, error) {
 	mirrored, err := e.store.DispatchChildren(ctx, tx, []string{issue.Key})
 	if err != nil {
@@ -130,15 +124,9 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
-	w := s.walk
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
 		return intake.Result{}, err
-	}
-	joined := w.joinedPlace(claim.RoleArchitect)
-	var head string
-	if joined > 0 && pr != nil {
-		head = pr.HeadSHA
 	}
 	// A sign-off that accepts the issue is taken, so the acceptance its route sent is recorded: the
 	// set-back of retro the route queued before its write, and any session's set-back of a retro,
@@ -149,16 +137,6 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 		if err := e.store.DropSetBacksOver(ctx, tx, s.issue.Key, PhaseStatus(phase.Retro)); err != nil {
 			return intake.Result{}, err
 		}
-	}
-	// A sign-off of the owner's step of a join (Walk.joinedPlace) is that member's report: its
-	// sign-off is marked at the head it accepted, and the join takes it as it takes every member's
-	// report (reportJoinedBy).
-	if joined > 0 {
-		place, _ := w.PlaceOf(phase.Accepting)
-		if err := e.store.MarkSignedOff(ctx, tx, s.taskID, place, e.now(), head); err != nil {
-			return intake.Result{}, err
-		}
-		return intake.Result{}, e.reportJoinedBy(ctx, tx, s, joined, pr, "sign-off")
 	}
 	// The core's sign_off event writes the acceptance's sign-off (the adapter's Save, through
 	// MarkSignedOff, keeping a generation's first moment), which the move into merging this sign-off
@@ -182,14 +160,16 @@ func (e *Engine) signOffScope(ctx context.Context, tx pgx.Tx, issue record.Issue
 // SignOffRefusal is the refusal the architect's sign_off fact meets as the daemon records its
 // issue now, nil where the sign-off is taken: the fences every architect's request meets
 // (requestRefusal: the tree's architect, the generation and the run of accepting the route read),
-// then the workflow core's judgement of the sign-off (signOffScope), read and never written, so the
-// sign_off route judges a sign-off in a read-only transaction before it writes anything in
-// Dispatch, and the fact's sign_off event judges it again in its own. It judges the sign-off on the
-// scope, walk and pull-request row (scopePullRequestRow) of the task the core accepts, as signOff
-// moves it. accepts says whether the sign-off accepts the issue (signOffAccepts): only such a
-// sign-off writes retro in Dispatch ahead of its fact, and one its plan moves to a later step writes
-// nothing ahead, since its move's status row writes that step's status. An issue the daemon does not
-// record is refused nothing and answers accepts, for the fact's handler to decide.
+// then the hold of an issue for its plan's unrecorded needs (sinksHeldCallOn), as the fact meets
+// them in the same order (Engine.apply), then the workflow core's judgement of the sign-off
+// (signOffScope), read and never written, so the sign_off route judges a sign-off in a read-only
+// transaction before it writes anything in Dispatch, and the fact's sign_off event judges it again
+// in its own. It judges the sign-off on the scope, walk and pull-request row (scopePullRequestRow)
+// of the task the core accepts, as signOff moves it. accepts says whether the sign-off accepts the
+// issue (signOffAccepts): only such a sign-off writes retro in Dispatch ahead of its fact, and one
+// its plan moves to a later step writes nothing ahead, since its move's status row writes that
+// step's status. An issue the daemon does not record is refused nothing and answers accepts, for
+// the fact's handler to decide.
 func (e *Engine) SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (refusal *intake.Refusal, accepts bool, err error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -197,6 +177,13 @@ func (e *Engine) SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.Sign
 	}
 	if refusal, err := e.requestRefusal(ctx, tx, fact); err != nil || refusal != nil {
 		return refusal, false, err
+	}
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return nil, false, err
+	}
+	if refusal := e.sinksHeldCallOn(ctx, fact, *issue, stored); refusal != nil {
+		return refusal, false, nil
 	}
 	s, refusal, err := e.signOffScope(ctx, tx, *issue, fact.Task)
 	if err != nil || refusal != nil {
@@ -217,10 +204,6 @@ func (e *Engine) SignOffRefusal(ctx context.Context, tx pgx.Tx, fact intake.Sign
 // reviewer's step (plan's validate), and the sign-off then moves the issue to that step, which the
 // daemon records as no acceptance.
 func signOffAccepts(s TaskScope, pr *record.PullRequest) bool {
-	// The join moves only when its reports agree; a member's sign-off alone cannot write retro.
-	if s.walk.joinedPlace(claim.RoleArchitect) > 0 {
-		return false
-	}
 	at := s.at()
 	row, ok := s.walk.row(at, TriggerSignOff, record.TaskPlace{}, transitionSnapshot(at, pr))
 	return ok && PhaseStatus(row.To) == PhaseStatus(phase.Retro)

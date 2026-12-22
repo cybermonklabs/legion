@@ -32,7 +32,7 @@ func TestOnlyALostWorkerWritesTheLostWorkers(t *testing.T) {
 		"an implementer's retry":  NewRetry(200, Retry{Role: Implementer, Claim: "i", Reason: "again", Fresh: true}),
 		"an agent available":      NewAgentAvailable(200, 3),
 		"an await of the agent":   NewAwaitAgent(200, Owe{Claim: "t", Role: Tester, Task: "a", Place: 3, Phase: Testing, Entry: 1}),
-		"a pull request's change": NewPullRequest(200, PullRequestEvent{Task: "a", PullRequest: PullRequest{State: PullRequestOpen, Head: "h3"}, Own: true}),
+		"a pull request's change": NewPullRequest(200, PullRequestEvent{Task: "a", PullRequest: PullRequest{State: PullRequestOpen, Head: "h3"}}),
 	}
 	for sname, s := range states {
 		s.LostWorkers = slices.Clone(points)

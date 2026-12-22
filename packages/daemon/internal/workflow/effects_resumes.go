@@ -112,16 +112,5 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 		// task (WithTaskText, SentTask) still finds the part.
 		work = strings.TrimRight(work, " ") + " Reason: " + strings.TrimSuffix(marks.retryReason, ".") + "."
 	}
-	if marks.resend && marks.owedEffect != 0 && run.Claim != "" && recordsSteps(s.issue) {
-		project, err := claim.ProjectToken(s.issue.Project)
-		if err != nil {
-			return err
-		}
-		worker, err := record.SuperviseClaimNamed(project, s.issue.Key, role, run.Claim)
-		if err != nil {
-			return err
-		}
-		return e.startedAs(ctx, tx, s, role, worker, work, run.Entry.Entry, marks)
-	}
 	return e.started(ctx, tx, s, role, work, run.Entry.Entry, marks)
 }

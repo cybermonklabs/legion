@@ -133,7 +133,7 @@ theorem returnAttested_answers (st : Stepping) (ti : Nat) (c : Handoff) :
       (returnAttested st ti c).1 = true) ∧
     (st.s.attests = true → implements T = false → attestedInputs st.s T T.«at» ≠ [] → failed = [] →
       returnAttested st ti c = (false, st)) := by
-  unfold returnAttested returnAttestedAt
+  unfold returnAttested
   simp only [Id.run_pure, Id.run_bind]
   refine ⟨fun h => ?_, fun ha hi hne hfn => ?_, fun ha hi hne hf => ?_⟩
   · have hg : (!st.s.attests || implements (st.s.tasks.getD ti default) ||
@@ -191,19 +191,17 @@ theorem take_set_ge {α : Type} [Inhabited α] : ∀ (l : List α) (n i : Nat) (
 
 /-- `oweFailedFrom` rewrites one effect at an index at or after `from`, so it keeps what came before
 and the list's length. -/
-theorem oweFailedFrom_prefix (effects : List Effect) (from_ : Nat) (id : String) {place : Int64} (why : FailedInput) :
-    ∃ m, oweFailedFrom effects from_ id place why = effects.take from_ ++ m := by
+theorem oweFailedFrom_prefix (effects : List Effect) (from_ : Nat) (id : String) (why : FailedInput) :
+    ∃ m, oweFailedFrom effects from_ id why = effects.take from_ ++ m := by
   unfold oweFailedFrom
   simp only [Id.run_pure, Id.run_bind]
   have key : ∀ p : Option Nat × Nat, (p.1 = none ∨ ∃ i, p.1 = some i ∧ from_ ≤ i) →
       ((Id.run (forIn effects p fun e __s =>
-          if (decide (__s.2 ≥ from_) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id &&
-              e.owe.place == place) = true then
+          if (decide (__s.2 ≥ from_) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id) = true then
             pure (ForInStep.yield (some __s.2, __s.2 + 1))
           else pure (ForInStep.yield (__s.1, __s.2 + 1))) : Option Nat × Nat).1 = none ∨
         ∃ i, (Id.run (forIn effects p fun e __s =>
-          if (decide (__s.2 ≥ from_) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id &&
-              e.owe.place == place) = true then
+          if (decide (__s.2 ≥ from_) && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id) = true then
             pure (ForInStep.yield (some __s.2, __s.2 + 1))
           else pure (ForInStep.yield (__s.1, __s.2 + 1))) : Option Nat × Nat).1 = some i ∧ from_ ≤ i) := by
     intro p hp
@@ -212,7 +210,7 @@ theorem oweFailedFrom_prefix (effects : List Effect) (from_ : Nat) (id : String)
     split
     · rename_i hc
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
-      exact Or.inr ⟨q.2, rfl, hc.1.1.1⟩
+      exact Or.inr ⟨q.2, rfl, hc.1.1⟩
     · exact hq
   have hk := key (none, 0) (Or.inl rfl)
   split
@@ -228,7 +226,7 @@ theorem oweFailedFrom_prefix (effects : List Effect) (from_ : Nat) (id : String)
       rw [← take_set_ge effects from_ at_ { effects.getD at_ default with owe.failed := why } hge]
       exact (List.take_append_drop from_ _).symm
 
-/-- info: 'Workflow.oweFailedFrom_prefix' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.oweFailedFrom_prefix' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms oweFailedFrom_prefix
 
 /-! ## Telling the head of a failed input -/
@@ -353,14 +351,14 @@ changes. -/
 theorem waitAttestation_spec (st : Stepping) (ti : Nat) :
     ∃ ra, waitAttestation st ti =
       if ((st.s.tasks.getD ti default).wait != WaitAttestation) = true then
-        { st with
-          s := { st.s with
+        { s := { st.s with
             owed := st.s.owed.filter (fun o => !waitMatch (st.s.tasks.getD ti default) o),
             lastEffect := lastAfter st.s.lastEffect (st.s.owed.filter (waitMatch (st.s.tasks.getD ti default))),
             runningAgents := ra,
             tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := WaitAttestation } },
           effects := st.effects ++ emitted (mootOf st.s.issue Core.EntrySuperseded) st.s.lastEffect
-            (st.s.owed.filter (waitMatch (st.s.tasks.getD ti default))) }
+            (st.s.owed.filter (waitMatch (st.s.tasks.getD ti default))),
+          «at» := st.«at» }
       else st := by
   have hdef : waitAttestation st ti =
       if ((st.s.tasks.getD ti default).wait != WaitAttestation) = true then
@@ -396,16 +394,15 @@ theorem rememberHeldRetroAgent_eq (q : Stepping) (task : String) :
 /-- What `mootAgentTask` keeps: everything but the agent waits, the last effect's id and the effects it
 appends. -/
 def AgentMoots (q p : Stepping) : Prop :=
-  ∃ ws L m, p.s = { q.s with agentWaiters := ws, lastEffect := L } ∧ p.effects = q.effects ++ m ∧ p.«at» = q.«at» ∧
-    p.group = q.group ∧ p.carry = q.carry
+  ∃ ws L m, p.s = { q.s with agentWaiters := ws, lastEffect := L } ∧ p.effects = q.effects ++ m ∧ p.«at» = q.«at»
 
 theorem agentMoots_eq_of {q p : Stepping} (h : AgentMoots q p) :
     ∃ ws L m, p = { q with s.agentWaiters := ws, s.lastEffect := L, effects := q.effects ++ m } := by
-  obtain ⟨ws, L, m, hs, he, ha, hg, hc⟩ := h
+  obtain ⟨ws, L, m, hs, he, ha⟩ := h
   refine ⟨ws, L, m, ?_⟩
-  rcases p with ⟨ps, pe, pa, pg, pc⟩
-  simp only at hs he ha hg hc
-  subst hs he ha hg hc
+  rcases p with ⟨ps, pe, pa⟩
+  simp only at hs he ha
+  subst hs he ha
   rfl
 
 theorem mootAgentTask_moots (q : Stepping) (task : String) (by_ : Core.Withdrawal) :
@@ -413,45 +410,21 @@ theorem mootAgentTask_moots (q : Stepping) (task : String) (by_ : Core.Withdrawa
   unfold mootAgentTask
   simp only [Id.run_bind, Id.run_pure]
   refine forIn_invariant (β := Stepping × Nat) _ _ _ (fun p => AgentMoots q p.1) ?_ ?_
-  · exact ⟨q.s.agentWaiters, q.s.lastEffect, [], rfl, by simp, rfl, rfl, rfl⟩
+  · exact ⟨q.s.agentWaiters, q.s.lastEffect, [], rfl, by simp, rfl⟩
   intro _ b hb
-  obtain ⟨ws, L, m, hs, he, ha, hg, hc⟩ := hb
+  obtain ⟨ws, L, m, hs, he, ha⟩ := hb
   split
-  · exact ⟨ws, L, m, hs, he, ha, hg, hc⟩
+  · exact ⟨ws, L, m, hs, he, ha⟩
   · split
-    · refine ⟨?ws, L, m, ?hs, he, ha, hg, hc⟩
+    · refine ⟨?ws, L, m, ?hs, he, ha⟩
       case hs => simp only [ForInStep.run, removeAgentWait, hs]; rfl
-    · refine ⟨?ws, ?L, ?m, ?hs, ?he, ha, hg, hc⟩
+    · refine ⟨?ws, ?L, ?m, ?hs, ?he, ha⟩
       case hs => simp only [ForInStep.run, mootAgentWait, removeAgentWait, emit, hs]; rfl
       case he => simp only [ForInStep.run, mootAgentWait, removeAgentWait, emit, he, List.append_assoc]; rfl
 
 theorem mootAgentTask_eq (q : Stepping) (task : String) (by_ : Core.Withdrawal) :
     ∃ ws L m, mootAgentTask q task by_ = { q with s.agentWaiters := ws, s.lastEffect := L, effects := q.effects ++ m } :=
   agentMoots_eq_of (mootAgentTask_moots q task by_)
-
-theorem mootAgentWaits_moots (q : Stepping) (of : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
-    AgentMoots q (mootAgentWaits q of by_) := by
-  unfold mootAgentWaits
-  simp only [Id.run_bind, Id.run_pure]
-  refine forIn_invariant (β := Stepping × Nat) _ _ _ (fun p => AgentMoots q p.1) ?_ ?_
-  · exact ⟨q.s.agentWaiters, q.s.lastEffect, [], rfl, by simp, rfl, rfl, rfl⟩
-  intro _ b hb
-  obtain ⟨ws, L, m, hs, he, ha, hg, hc⟩ := hb
-  split
-  · exact ⟨ws, L, m, hs, he, ha, hg, hc⟩
-  · split
-    · refine ⟨?ws, L, m, ?hs, he, ha, hg, hc⟩
-      case hs => simp only [ForInStep.run, removeAgentWait, hs]; rfl
-    · refine ⟨?ws, ?L, ?m, ?hs, ?he, ha, hg, hc⟩
-      case hs => simp only [ForInStep.run, mootAgentWait, removeAgentWait, emit, hs]; rfl
-      case he => simp only [ForInStep.run, mootAgentWait, removeAgentWait, emit, he, List.append_assoc]; rfl
-
-/-- `mootAgentMember`, the withdrawal of one member's waits, changes only the agent waits, the last effect's id and
-the effects it appends, as `mootAgentTask` does. -/
-theorem mootAgentMember_eq (q : Stepping) (task : String) (place : Int64) (by_ : Core.Withdrawal) :
-    ∃ ws L m, mootAgentMember q task place by_ =
-      { q with s.agentWaiters := ws, s.lastEffect := L, effects := q.effects ++ m } :=
-  agentMoots_eq_of (mootAgentWaits_moots q _ by_)
 
 /-- The withdrawals of `task`'s held starts, numbered after `last`: one for each of its waits with an episode, in
 order, by `by_`, or by `RunEnd` for a wait of another generation. -/
@@ -487,7 +460,7 @@ theorem mootAgentTask_loop (task : String) (by_ : Core.Withdrawal) :
           effects := q.effects ++ ms }
   | [], xs, pre, q, hl, hq => by
     obtain rfl : xs = [] := List.length_eq_zero_iff.mp hl
-    rcases q with ⟨qs, qe, qa, qg, qc⟩
+    rcases q with ⟨qs, qe, qa⟩
     simp only at hq
     simp [startWithdrawals, ← hq]
     rfl
@@ -584,22 +557,20 @@ theorem setAgentWaitFailure_eq (q : Stepping) (ep : Core.EffectID) (f : FailedIn
     rw [h]
     rfl
 
-/-- One pass of the return's search, newest first, for the start of `id` at `place` it owed: a start that waits for
-its agent carries `why` in its wait too, and the search stops at the first match (Go's 977ea3c3: where `place` is a
-member of a group of joined steps, the start at `place`, whichever member's start the entry makes last). -/
-abbrev markStep (id : String) (place : Int64) (why : FailedInput) (e : Effect) (r : Stepping) :
-    Id (ForInStep Stepping) :=
-  if ((e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id && e.owe.place == place) = true then
+/-- One pass of the return's search, newest first, for the start of `id` it owed: a start that waits for
+its agent carries `why` in its wait too, and the search stops at the first match. -/
+abbrev markStep (id : String) (why : FailedInput) (e : Effect) (r : Stepping) : Id (ForInStep Stepping) :=
+  if ((e.kind == EffectOweTask || e.kind == EffectAwaitAgent) && e.owe.task == id) = true then
     if (e.kind == EffectAwaitAgent) = true then pure (ForInStep.done (setAgentWaitFailure r e.id why))
     else pure (ForInStep.done r)
   else pure (ForInStep.yield r)
 
 /-- The return's search of the effects after `from_`. -/
-def markAgentWait (q : Stepping) (from_ : Nat) (id : String) (place : Int64) (why : FailedInput) : Stepping :=
-  Id.run (forIn (q.effects.drop from_).reverse q (markStep id place why))
+def markAgentWait (q : Stepping) (from_ : Nat) (id : String) (why : FailedInput) : Stepping :=
+  Id.run (forIn (q.effects.drop from_).reverse q (markStep id why))
 
-theorem markAgentWait_eq (q : Stepping) (from_ : Nat) (id : String) {place : Int64} (why : FailedInput) :
-    ∃ ws, markAgentWait q from_ id place why = { q with s.agentWaiters := ws } := by
+theorem markAgentWait_eq (q : Stepping) (from_ : Nat) (id : String) (why : FailedInput) :
+    ∃ ws, markAgentWait q from_ id why = { q with s.agentWaiters := ws } := by
   unfold markAgentWait markStep
   refine forIn_invariant _ _ _ (fun r : Stepping => ∃ ws, r = { q with s.agentWaiters := ws })
     ⟨q.s.agentWaiters, rfl⟩ ?_

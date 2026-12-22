@@ -491,53 +491,12 @@ func stepWorker(s State, t Task, role string) string {
 	return claimOf(s, t, t.At)
 }
 
-func retryEntered(run Run, phase Phase, r Retry, resend bool) restart {
-	kind := restartReowe
-	if resend {
-		kind = restartResend
-	}
-	return restart{kind: kind, owe: Owe{Claim: run.Claim, Role: run.Role, Task: run.Task, Place: run.Place, Phase: phase,
-		Entry: run.Entry, MovedBack: run.MovedBack, Reason: r.Reason, Fresh: r.Fresh}}
-}
-
-// scopedRetryRun rechecks the selected entry at the task's step or an unreported member of its
-// join. A missing or superseded run cannot open another entry.
-func scopedRetryRun(s State, t Task, r Retry) (Run, Phase, bool) {
-	if s.OutOfWorkflow || r.Generation <= 0 || r.Generation != s.Generation || r.Task == "" || t.ID != r.Task ||
-		r.Entry <= 0 || r.Role == "" || r.Claim == "" || t.State != TaskRunning || t.Wait != "" ||
-		!isStepPlace(t, r.Place) || (t.At != r.Place && !memberStanding(t, r.Place)) || tookReport(t, r.Place) {
-		return Run{}, "", false
-	}
-	view := memberView(t, r.Place)
-	step, onLine := stepAt(view, view.At)
-	run, ran := entryRun(s.Runs, view.ID, view.At, r.Role)
-	if !onLine || step.Role != r.Role || !ran || run.Entry != r.Entry || run.Claim != r.Claim ||
-		rowAt(s.Rows, view.ID, view.At, r.Role).Completed != 0 {
-		return Run{}, "", false
-	}
-	site := ReportPlace{Task: view, Place: r.Place, Own: true, RunTask: run.Task, RunPlace: run.Place,
-		RunsStep: !heldStartAt(s, view.ID, view.At)}
-	if !StepStands(site, supersedingEntry(s.Owed, run.Task, run.Place, run.Role, run.Entry), run.Entry) {
-		return Run{}, "", false
-	}
-	return run, step.Phase, true
-}
-
-func retryScoped(s State, r Retry) restart {
-	var t Task
-	if ti, ok := taskIndex(s.Tasks, r.Task); ok {
-		t = s.Tasks[ti]
-	}
-	run, phase, ok := scopedRetryRun(s, t, r)
-	if !ok {
-		return restartRefusal(409, "PHASE_NOT_RESTARTED", phaseNotRestartedWords(r.Role, s.Issue, standing(t)))
-	}
-	if s.Lingers {
-		return restartRefusal(409, "TREE_LINGERING", restartLingeringWords(s.Tree, r.Role, s.Issue))
-	}
-	return retryEntered(run, phase, r, slices.ContainsFunc(s.Owed, func(o Owed) bool {
-		return o.Claim == run.Claim && o.Task == run.Task && o.Place == run.Place && o.Role == run.Role && o.Entry == run.Entry
-	}))
+// retryOwe is the entry t's step of the retry's role stands on, owed again to its worker, with the
+// retry's reason and Fresh.
+func retryOwe(s State, t Task, step LineStep, r Retry) Owe {
+	run, _ := entryRun(s.Runs, t.ID, t.At, r.Role)
+	return Owe{Claim: stepWorker(s, t, r.Role), Role: r.Role, Task: t.ID, Place: t.At, Phase: step.Phase,
+		Entry: run.Entry, MovedBack: run.MovedBack, Reason: r.Reason, Fresh: r.Fresh}
 }
 
 // retryJudge is what the one restart of the worker of a step decides. The role must work the task's
@@ -553,9 +512,6 @@ func retryScoped(s State, r Retry) restart {
 // with its open, fresh as the retry asks). A task that waits for its join or its attestation
 // is refused.
 func retryJudge(s State, at core.Time, r Retry) restart {
-	if r.Generation != 0 || r.Place != 0 || r.Entry != 0 {
-		return retryScoped(s, r)
-	}
 	ti := retryScope(s, r)
 	t := taskAtIndex(s.Tasks, ti)
 	step, onLine := stepAt(t, t.At)
@@ -579,7 +535,7 @@ func retryJudge(s State, at core.Time, r Retry) restart {
 		return restart{kind: restartRehold, ti: ti, start: start, since: since}
 	}
 	run, ran := entryRun(s.Runs, t.ID, t.At, r.Role)
-	if !runsFreeAt(s, t.ID, t.At) {
+	if !runsFreeAt(s.Tasks, t.ID, t.At) {
 		return restartRefusal(409, "PHASE_NOT_RESTARTED", phaseNotRestartedWords(r.Role, s.Issue, standing(t)))
 	}
 	// An open child that holds the step's phase holds the retried start for the children, as the
@@ -590,7 +546,10 @@ func retryJudge(s State, at core.Time, r Retry) restart {
 	if !ran || run.Entry == 0 {
 		return restart{kind: restartEnter, ti: ti, fresh: r.Fresh, reason: r.Reason}
 	}
-	return retryEntered(run, step.Phase, r, owes(s.Owed, worker, run))
+	if owes(s.Owed, worker, run) {
+		return restart{kind: restartResend, owe: retryOwe(s, t, step, r)}
+	}
+	return restart{kind: restartReowe, owe: retryOwe(s, t, step, r)}
 }
 
 // retry is the one restart of a step's worker (retryJudge, restartOut).
@@ -664,7 +623,7 @@ func workerLostJudge(s State, at core.Time, w WorkerLost) restart {
 	t := taskAtIndex(s.Tasks, ti)
 	current, _ := entryRun(s.Runs, run.Task, run.Place, w.Role)
 	step, onLine := stepAt(t, run.Place)
-	if run.Entry == 0 || current.Entry != run.Entry || !runsFreeAt(s, run.Task, run.Place) || owes(s.Owed, w.Claim, run) ||
+	if run.Entry == 0 || current.Entry != run.Entry || !runsFreeAt(s.Tasks, run.Task, run.Place) || owes(s.Owed, w.Claim, run) ||
 		!onLine || step.Role != w.Role {
 		return restart{kind: restartNothing}
 	}

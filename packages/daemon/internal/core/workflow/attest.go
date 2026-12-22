@@ -162,9 +162,10 @@ type ReadInputs struct {
 
 // Join is the join of Task's needs at Attempt (record.TaskBranch) and the start it holds until the
 // join is made (record.WaitedStart): the Role, Place and Phase of the step, the phase From the move
-// left, moved back, and the Reason. Carried marks the join of a wait a re-admission carried from a
-// generation the issue has left (the settle's joinCarried): the start the task's row keeps stands as
-// it is, so the join carries no From, MovedBack or Reason of its own.
+// left, moved back, and the Reason. Carried marks a join whose start the task's row keeps as it is:
+// the join of a wait a re-admission carried from a generation the issue has left (the settle's
+// joinCarried), and the rejoin of a task whose step never started (rejoinAttester's carried). It
+// carries no From, MovedBack or Reason of its own.
 type Join struct {
 	Task    string
 	Attempt int64
@@ -915,67 +916,43 @@ func (st *stepping) waitAttestation(ti int) {
 // returnPlace, which enters the step the report names or runs the attester's own step again. A
 // failed input still at work holds the wait, which that input's own pass releases.
 func (st *stepping) returnAttested(ti int, carried Handoff) bool {
-	return st.returnAttestedAt(ti, st.s.Tasks[ti].At, carried)
-}
-
-// returnAttestedAt is returnAttested of the failure of the step of the task at index ti at place,
-// the task's own place or a member of the group of joined steps it stands at (returnGroup): the
-// inputs it failed are read at that step's place, its own run's entry and its own row.
-func (st *stepping) returnAttestedAt(ti int, place int64, carried Handoff) bool {
-	failed, row, held := st.holdAttestedAt(ti, place)
-	for _, id := range failed {
-		st.returnFailedInput(st.s.Tasks[ti].ID, place, id, row, carried)
-	}
-	return held
-}
-
-// holdAttestedAt is returnAttestedAt short of its returns: where the step of the task at ti at
-// place failed inputs it attests (of its run's entry), the task waits for attestation and each
-// failed input's head is told, and it answers those inputs, the step's row and true; else nothing
-// and false.
-func (st *stepping) holdAttestedAt(ti int, place int64) ([]string, Row, bool) {
 	t := st.s.Tasks[ti]
-	if !st.s.Attests || implements(t) || len(attestedInputs(st.s, t, place)) == 0 {
-		return nil, Row{}, false
+	if !st.s.Attests || implements(t) || len(attestedInputs(st.s, t, t.At)) == 0 {
+		return false
 	}
-	role := t.Line[place-1].Role
-	row := rowAt(st.s.Rows, t.ID, place, role)
-	entry, _ := entryRun(st.s.Runs, t.ID, place, role)
-	failed := failedInputs(st.s, t, place, entry.Entry)
+	role := t.Line[t.At-1].Role
+	row := rowAt(st.s.Rows, t.ID, t.At, role)
+	entry, _ := entryRun(st.s.Runs, t.ID, t.At, role)
+	failed := failedInputs(st.s, t, t.At, entry.Entry)
 	if len(failed) == 0 {
-		return nil, Row{}, false
+		return false
 	}
 	st.waitAttestation(ti)
 	for _, id := range failed {
 		if input, _ := taskOf(st.s.Tasks, id); onMain(input) {
 			continue
 		}
-		a, _ := evidenceOf(st.s.Evidence, id, t.ID, place)
+		a, _ := evidenceOf(st.s.Evidence, id, t.ID, t.At)
 		st.tellInputHead(id, a.SourceHead, "failed", a.ReadHead)
 	}
-	return failed, row, true
-}
-
-// returnFailedInput returns input id, which the step of task at place failed with row, to its last
-// implementation step (returnInput), carrying carried, where it can go back (revocable).
-func (st *stepping) returnFailedInput(task string, place int64, id string, row Row, carried Handoff) {
-	ii, _ := taskIndex(st.s.Tasks, id)
-	input := st.s.Tasks[ii]
-	at := lastImplementation(input)
-	if !revocable(input) || at == 0 {
-		return
+	for _, id := range failed {
+		ii, _ := taskIndex(st.s.Tasks, id)
+		input := st.s.Tasks[ii]
+		place := lastImplementation(input)
+		if !revocable(input) || place == 0 {
+			continue
+		}
+		why := FailedInput{Task: t.ID, Place: t.At, Input: id, Head: input.PassedHead, ReviewHead: row.Decision.Head, ReviewBody: row.Decision.Body}
+		st.returnInput(ii, place, why, carried)
 	}
-	why := FailedInput{Task: task, Place: place, Input: id, Head: input.PassedHead, ReviewHead: row.Decision.Head, ReviewBody: row.Decision.Body}
-	st.returnInput(ii, at, why, carried)
+	return true
 }
 
 // returnInput sends the task at index ii back to place, its last implementation step: running, its
-// Pass raised, entered moved back with carried, and the start its entry owes or holds there carrying
-// why. Where place is a member of a group of joined steps, the entry starts each member
-// (enterGroup), and why goes on the start at place, the implementation's, whichever member's
-// start the entry makes last. returnAttested returns each revocable failed input so, and the
-// settle's last pass (returnLacking) each task whose own head's read lacks an input. An input that
-// leaves its place for it leaves no start owed there: each is mooted, no longer wanted.
+// Pass raised, entered moved back with carried, and the start its entry owes or holds carrying why.
+// returnAttested returns each revocable failed input so, and the settle's last pass (returnLacking)
+// each task whose own head's read lacks an input. An input that leaves its place for it leaves no
+// start owed there: each is mooted, no longer wanted.
 //
 // It is the one function that returns an input, so it holds the rule for every path: while a task
 // verifies (aTaskVerifies) nothing returns an input; the task stays where it stands, and a passed one,
@@ -995,11 +972,10 @@ func (st *stepping) returnInput(ii int, place int64, why FailedInput, carried Ha
 	owed := len(st.effects)
 	st.enter(input, true, carried, "", Notice{})
 	for i := len(st.effects) - 1; i >= owed; i-- {
-		f := &st.effects[i]
-		if (f.Kind == EffectOweTask || f.Kind == EffectAwaitAgent) && f.Owe.Task == input.ID && f.Owe.Place == place {
-			f.Owe.Failed = why
-			if f.Kind == EffectAwaitAgent {
-				st.setAgentWaitFailure(f.ID, why)
+		if (st.effects[i].Kind == EffectOweTask || st.effects[i].Kind == EffectAwaitAgent) && st.effects[i].Owe.Task == input.ID {
+			st.effects[i].Owe.Failed = why
+			if st.effects[i].Kind == EffectAwaitAgent {
+				st.setAgentWaitFailure(st.effects[i].ID, why)
 			}
 			break
 		}
@@ -1127,7 +1103,13 @@ func (st *stepping) settleAttestations() {
 // a task whose work is on main is not held for its review (LEGION 2026-12-17 22:52Z, INFRA-3570). A
 // task that has not started (At 0, its first step not yet entered), passed or running, is not
 // rejoined: its first start reads its inputs, and a rejoin in its place would count a pass and move a
-// start back that never ran (the copy's FirstStartRejoin).
+// start back that never ran (the copy's FirstStartRejoin). A task that only attests and waits for
+// attestation before its first join (no joined head, and no run of its own at its first attesting
+// place), where a request for changes sent an input back before its step ever ran, has no work that
+// stands on a join: once its join is ready it reads its inputs again, and since its step never
+// started, the start its first join kept stands for the new join (Carried; LEGION 2026-12-19
+// 11:30:16Z; the copy's RejoinsUnjoined). While a task verifies, rejoinAttester holds such a task
+// for the verifying instead, as it holds every rejoin (aTaskVerifies, waitVerifying).
 //
 // Obligations (C5): it opens, closes and withdraws only what the moves it makes do. A task sent back
 // (rejoinAttester) has each task still owed for it withdrawn as entry superseded. A task moved on
@@ -1146,7 +1128,7 @@ func (st *stepping) settlePass() {
 		if !implements(t) && ready && t.At != 0 &&
 			(t.State == TaskPassed || t.State == TaskRunning && t.Wait == "" && !t.JoinBlocked) &&
 			!joinedCurrent(settled.Tasks, t) {
-			st.rejoinAttester(ti)
+			st.rejoinAttester(ti, false)
 			continue
 		}
 		step, ok := stepAt(t, t.At)
@@ -1157,6 +1139,9 @@ func (st *stepping) settlePass() {
 		// of any role not completed, or no row at all (the zero row rowAt answers), stands not yet.
 		row := rowAt(st.s.Rows, t.ID, t.At, step.Role)
 		if row.Completed == 0 && (row.Decision.State != DecisionApproved || row.Decision.Person) {
+			if _, ran := latestRunAt(settled.Runs, t.ID, firstAttesting(t)); !implements(t) && t.JoinedHead == "" && !ran {
+				st.rejoinAttester(ti, true)
+			}
 			continue
 		}
 		rejected := row.Verdict == VerdictFail || row.Decision.State == DecisionChangesRequested
@@ -1165,7 +1150,7 @@ func (st *stepping) settlePass() {
 		// approval decides it, and a person's approval the row holds stays held for the new join's
 		// report (rejoinedRow).
 		if !implements(t) && (rejected || unreported(row) || !joinedCurrent(settled.Tasks, t)) {
-			st.rejoinAttester(ti)
+			st.rejoinAttester(ti, false)
 			continue
 		}
 		// A merged task's wait is not held for its review: it moves on, and its gate opens on its own
@@ -1299,10 +1284,13 @@ func (st *stepping) queueAttestationRead(s State, t Task) {
 // row keeps of the report it held the completion's time and verdict, which this settle's rejoin
 // reads (rejoinedRow); the owner's acceptance keeps no completion, since its completion is the
 // sign-off of the visit before the rejoin. So a decision recorded before the rejoin neither passes
-// nor rejects the new join, and a person's approval waits for a report given on it. While a task
-// verifies (aTaskVerifies) it rejoins nothing: the task stays where it stands, and a passed task or
-// one that waits for its attestation records that the verifying holds it (waitVerifying).
-func (st *stepping) rejoinAttester(ti int) {
+// nor rejects the new join, and a person's approval waits for a report given on it. A carried join
+// (Join.Carried) keeps the start the task's row holds and names no From or Reason: the caller passes
+// it for a step that never started, whose first join's start stands for the join that replaces it.
+// While a task verifies (aTaskVerifies) it rejoins nothing, carried or not: the task stays where it
+// stands, and a passed task or one that waits for its attestation records that the verifying holds
+// it (waitVerifying).
+func (st *stepping) rejoinAttester(ti int, carried bool) {
 	t := st.s.Tasks[ti]
 	place := firstAttesting(t)
 	step, ok := stepAt(t, place)
@@ -1318,8 +1306,11 @@ func (st *stepping) rejoinAttester(ti int) {
 	t.At, t.State, t.Wait, t.Pass, t.JoinAttempt = place, TaskRunning, WaitJoin, t.Pass+1, t.JoinAttempt+1
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.clearRejoinedRound(t, place, step)
-	st.emit(Effect{Kind: EffectJoin, Join: Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: place, Phase: step.Phase,
-		From: from, Reason: rejoinReason}})
+	join := Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: place, Phase: step.Phase, Carried: carried}
+	if !carried {
+		join.From, join.Reason = from, rejoinReason
+	}
+	st.emit(Effect{Kind: EffectJoin, Join: join})
 }
 
 // waitVerifying sets the task at index ti, where it passed or runs waiting for its attestation,

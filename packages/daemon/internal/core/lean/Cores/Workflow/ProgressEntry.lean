@@ -1477,7 +1477,7 @@ theorem clearRejoinedRound_keeps {P : List (String × Int64)} {st : Stepping} (h
 theorem grows_clearRejoinedRound (st : Stepping) (t : Task) (place : Int64) (step : LineStep) :
     Grows st (clearRejoinedRound st t place step) := (fr_clearRejoinedRound st t place step).2
 
-theorem grows_rejoinAttester (st : Stepping) (ti : Nat) : Grows st (rejoinAttester st ti) := by
+theorem grows_rejoinAttester (st : Stepping) (ti : Nat) (c : Bool) : Grows st (rejoinAttester st ti c) := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
@@ -1491,10 +1491,10 @@ theorem grows_rejoinAttester (st : Stepping) (ti : Nat) : Grows st (rejoinAttest
 
 /-- `rejoinAttester` keeps the invariant: the rejoined task waits for its join at its first attesting step, its owed
 starts withdrawn. -/
-theorem rejoinAttester_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (ti : Nat) :
-    Keeps P (rejoinAttester st ti) := by
+theorem rejoinAttester_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (ti : Nat) {c : Bool} :
+    Keeps P (rejoinAttester st ti c) := by
   rcases h with hb | hI
-  · exact Or.inl (hb.grows (grows_rejoinAttester st ti))
+  · exact Or.inl (hb.grows (grows_rejoinAttester st ti c))
   have hc := (invAt_iff.mp hI).1
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
@@ -1603,10 +1603,9 @@ theorem Keeps.discharge {P Q : List (String × Int64)} {st : Stepping} (h : Keep
 /-! ## No hold under `NoHolds` -/
 
 /-- Under `NoHolds`, `holdsStart` holds nothing: it at most clears the task's told retro holds. -/
-theorem holdsStart_free (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r : String) (n : Notice)
-   
+theorem holdsStart_free (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) {reason : String}
     (hb : st.s.beneath = []) (hr : st.s.resting = []) (hc : st.s.openChildren = []) :
-    holdsStart st t mb c r n =
+    holdsStart st t mb c n reason =
       (false, if ((heldBefore t).2 && t.retroHeldTold != []) = true then
         { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with retroHeldTold := [] } }
         else st) := by
@@ -1615,12 +1614,11 @@ theorem holdsStart_free (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r 
     Bool.false_and, Bool.and_false, Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure]
   cases h1 : (heldBefore t).2 <;> by_cases h2 : t.retroHeldTold = [] <;> simp [h1, h2]
 
-theorem fr_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r : String) (n : Notice)
-    {reason : String}
+theorem fr_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) {reason : String}
     (hb : st.s.beneath = []) (hr : st.s.resting = []) (hc : st.s.openChildren = [])
     (hv : view t = view (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)) :
-    (holdsStart st t mb c r n).1 = false ∧ Fr st (holdsStart st t mb c r n).2 := by
-  rw [holdsStart_free st t mb c r n (reason := reason) hb hr hc]
+    (holdsStart st t mb c n reason).1 = false ∧ Fr st (holdsStart st t mb c n reason).2 := by
+  rw [holdsStart_free st t mb c n (reason := reason) hb hr hc]
   refine ⟨rfl, ?_⟩
   dsimp only
   split

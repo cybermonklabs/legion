@@ -241,7 +241,7 @@ theorem retryJudge_rehold {s : State} {at_ : Core.Time} {r : Retry} {ti : Nat} {
 the core makes, of the retry's role and Fresh. -/
 theorem retryJudge_owes {s : State} {at_ : Core.Time} {r : Retry} {o : Owe} {lost : Option LostWorker}
     (h : retryJudge s at_ r = .reowe o lost ∨ retryJudge s at_ r = .resend o) :
-    runsFreeAt s o.task o.place = true ∧ o.resent = false ∧ o.fresh = r.fresh ∧ o.role = r.role ∧
+    runsFreeAt s.tasks o.task o.place = true ∧ o.resent = false ∧ o.fresh = r.fresh ∧ o.role = r.role ∧
       o.task = (s.tasks.getD (retryScope s r) default).id := by
   unfold retryJudge at h
   dsimp only at h
@@ -258,7 +258,7 @@ theorem retryJudge_owes {s : State} {at_ : Core.Time} {r : Retry} {o : Owe} {los
   split at h
   · simp at h
   rename_i hfree
-  have hfree' : runsFreeAt s (s.tasks.getD (retryScope s r) default).id
+  have hfree' : runsFreeAt s.tasks (s.tasks.getD (retryScope s r) default).id
       (s.tasks.getD (retryScope s r) default).«at» = true := by simpa using hfree
   split at h
   · simp at h
@@ -278,7 +278,7 @@ structure Enters (s : State) (r : Retry) (ti : Nat) (fresh : Bool) (reason : Str
   index : ti < s.tasks.length
   onLine : (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).2 = true
   running : (s.tasks.getD ti default).state = TaskRunning
-  free : runsFreeAt s (s.tasks.getD ti default).id (s.tasks.getD ti default).«at» = true
+  free : runsFreeAt s.tasks (s.tasks.getD ti default).id (s.tasks.getD ti default).«at» = true
   role : (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.role = r.role
   asked : fresh = r.fresh
   why : reason = r.reason
@@ -333,7 +333,7 @@ structure AwaitsChildren (s : State) (at_ : Core.Time) (r : Retry) (ti : Nat) (r
   index : ti < s.tasks.length
   onLine : (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).2 = true
   running : (s.tasks.getD ti default).state = TaskRunning
-  free : runsFreeAt s (s.tasks.getD ti default).id (s.tasks.getD ti default).«at» = true
+  free : runsFreeAt s.tasks (s.tasks.getD ti default).id (s.tasks.getD ti default).«at» = true
   role : (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.role = r.role
   holds : childrenHold { s, effects := [], «at» := at_ } (s.tasks.getD ti default)
     (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.phase = true
@@ -423,7 +423,7 @@ theorem workerLostJudge_ne_enter (s : State) (at_ : Core.Time) (w : WorkerLost) 
 /-- What a lost worker's owe reads: the task it names runs free at its place, and the owe is one the core makes. -/
 theorem workerLostJudge_reowe {s : State} {at_ : Core.Time} {w : WorkerLost} {o : Owe} {lost : Option LostWorker}
     (h : workerLostJudge s at_ w = .reowe o lost) :
-    runsFreeAt s o.task o.place = true ∧ o.resent = false ∧ o.fresh = false := by
+    runsFreeAt s.tasks o.task o.place = true ∧ o.resent = false ∧ o.fresh = false := by
   unfold workerLostJudge at h
   split at h
   · exact absurd h (by simp)
@@ -491,8 +491,8 @@ def childrenNotice (s : State) (ti : Nat) (reason : String) : Notice :=
 theorem restartOut_awaitChildren_eq (s : State) (at_ : Core.Time) (ti : Nat) (reason : String) :
     restartOut s at_ (.awaitChildren ti reason) =
       ((Workflow.awaitChildren { s, effects := [], «at» := at_ } ti (s.tasks.getD ti default) false default
-          reason (childrenNotice s ti reason)).s,
+          (childrenNotice s ti reason) reason).s,
         (Workflow.awaitChildren { s, effects := [], «at» := at_ } ti (s.tasks.getD ti default) false default
-          reason (childrenNotice s ti reason)).effects) := rfl
+          (childrenNotice s ti reason) reason).effects) := rfl
 
 end Workflow.S6Judge

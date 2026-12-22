@@ -10,8 +10,8 @@ emits the copy's effects and records a held start that is not the one the rule r
 1. `wrongEpisode`: the waiter takes episode 7 where the `await_agent` has id 1, so the obligation that `Open` opens
    never closes, and a close names an episode never opened. CLOSED by `w.episode = g.id`.
 2. `lateSince`: the waiter takes the event's time as its `Since`, losing the queue place the engine's kept wait of no
-   episode gave it (`doc.go:396-398`); on `sQ` the copy starts `a` first and the mutant starts `c`. CLOSED by
-   `w.since = g.agentWait.since`, since the mutant moves the waiter and not the effect.
+   episode gave it (doc.go "Rules of Step", AwaitAgent); on `sQ` the copy starts `a` first and the mutant starts `c`.
+   CLOSED by `w.since = g.agentWait.since`, since the mutant moves the waiter and not the effect.
 3. `dropsReport`: the waiter's start keeps no `Report`, so the start, when it starts, owes the task with no report.
    CLOSED by `w.start = handedStart e.agentStart` (N2).
 
@@ -109,7 +109,6 @@ theorem refutes_episode : ¬ AwaitAgentHoldsStart wrongEpisode := by
   obtain ⟨-, -, -, -, -, g, hg, f, -, w, hw, hk, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hep, -⟩ :=
     h sA eA rfl (by unfold C5Frames.DistinctTasks; decide +kernel) (sA.tasks.getD 0 default) (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by show ∀ w ∈ sA.agentWaiters, _; decide +kernel) (by decide +kernel)
   have hno : ∀ x ∈ (wrongEpisode sA eA).1.agentWaiters, ∀ y ∈ (wrongEpisode sA eA).2,
       y.kind = EffectAwaitAgent → x.episode ≠ y.id := by decide +kernel
@@ -121,7 +120,6 @@ theorem refutes_report : ¬ AwaitAgentHoldsStart dropsReport := by
   obtain ⟨-, -, -, -, -, g, -, f, -, w, hw, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hstart, -⟩ :=
     h sA eA rfl (by unfold C5Frames.DistinctTasks; decide +kernel) (sA.tasks.getD 0 default) (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by show ∀ w ∈ sA.agentWaiters, _; decide +kernel) (by decide +kernel)
   have hno : ∀ x ∈ (dropsReport sA eA).1.agentWaiters, x.start ≠ handedStart eA.agentStart := by decide +kernel
   exact hno w hw hstart
@@ -132,7 +130,6 @@ theorem refutes_since : ¬ AwaitAgentHoldsStart lateSince := by
   obtain ⟨-, -, -, -, -, g, hg, f, -, w, hw, hk, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hsince, -⟩ :=
     h sQ eQ rfl (by unfold C5Frames.DistinctTasks; decide +kernel) (sQ.tasks.getD 0 default) (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by show ∀ w ∈ sQ.agentWaiters, _; decide +kernel) (by decide +kernel)
   have hno : ∀ x ∈ (lateSince sQ eQ).1.agentWaiters, ∀ y ∈ (lateSince sQ eQ).2,
       y.kind = EffectAwaitAgent → x.since ≠ y.agentWait.since := by decide +kernel
@@ -144,7 +141,6 @@ theorem refutes_forgets : ¬ AwaitAgentHoldsStart forgetsWait := by
   obtain ⟨-, -, -, -, -, g, -, f, -, w, hw, -⟩ :=
     h sA eA rfl (by unfold C5Frames.DistinctTasks; decide +kernel) (sA.tasks.getD 0 default) (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel)
       (by decide +kernel) (by decide +kernel) (by show ∀ w ∈ sA.agentWaiters, _; decide +kernel) (by decide +kernel)
   have hnil : (forgetsWait sA eA).1.agentWaiters = [] := by
     simp only [forgetsWait, and_self, ↓reduceIte]

@@ -32,6 +32,29 @@ import (
 // generation, owned agent waits, outstanding tasks, and the latest minted effect ID. The runner
 // answers spent keys before stepping, so Applied starts empty.
 //
+// An issue whose change has not merged (record.ChangeMerged) and whose plan is two or more tasks
+// with every stored needs array empty (record.SinksHold, record.NeedsUnrecorded,
+// and not one of them standing at its merge with every other done) is held for it, at merging
+// included, and its load is refused with the hold's words (corerun.HeldSubject), so the core steps
+// no event of it and starts no merger. A plan whose needs are recorded loads, whatever number of
+// its tasks no task needs: intake holds such a version to one (plan.Supported), so the loader gives
+// the core a plan of several such tasks, for any event but the delivery of an owe, only of an issue
+// whose one such task at its merge takes the issue's merge (record.StoredPlan.MergingTask), of an
+// issue in verifying or at done, or from rows no writer of a plan stores (the copy's
+// Progress.OneSink states these cases). The engine writes the hold, and the write that
+// begins it tells the architect once (Engine.HoldForSinks); the load of a completion's report, the
+// one event a caller sends, logs the refusal of that call once (Engine.RefusedForSinks), and the
+// load of any other event logs nothing. A worker lost on a held issue is no event the engine sends
+// the core while the hold stands: the engine keeps the failure, and the version that ends the hold
+// gives it to the core (the engine's holdLostWorker and giveHeldLostWorkers).
+//
+// The one exception: the delivered of an owe (workflow.EventDelivered) of a held issue loads, plan
+// and all, since it closes the owe its effect id names and steps no work of the issue (the core's
+// step: closeOwed). The outbox sends it where a start it owed reached its claim, and where a row it
+// owed finished without one (the outbox's owedRowDropped); a refusal there would leave the owe open
+// with nothing to close it, and the core would answer a later start of that task at that place,
+// role and claim "already owed" and lose it (TestTheHoldOfAPlanOfTwoSinksLetsADeliveredOweThrough).
+//
 // State has one generation and its tasks have no generation field. The plan
 // read below must therefore contain only plan_tasks of issue.Generation:
 // task IDs are unique within a generation, not across generations.
@@ -71,6 +94,23 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	stored, err := c.store.Plan(ctx, tx, subject, issue.Generation)
 	if err != nil {
 		return workflow.State{}, err
+	}
+	if _, sinks := record.SinksHold(*issue, stored); sinks && e.Kind != workflow.EventDelivered {
+		words, held, err := c.flow.HoldForSinks(ctx, tx, *issue)
+		if err != nil {
+			return workflow.State{}, err
+		}
+		if held {
+			if e.Kind == workflow.EventReport {
+				c.flow.RefusedForSinks(ctx, *issue, stored.Version)
+			}
+			return workflow.State{}, &corerun.HeldSubject{Words: words}
+		}
+		// Its rows put it in verifying or at done, or give one task the merge, where the hold
+		// leaves it as it stands (record.SinksHold).
+		if issue, err = c.store.Issue(ctx, tx, subject); err != nil {
+			return workflow.State{}, err
+		}
 	}
 	owed, err := owedOn(ctx, tx, issue.Project, issue.Key, kept.Effects)
 	if err != nil {
@@ -148,14 +188,8 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.MergeCannotLand, err = c.flow.MergeCannotLand(ctx, tx, *issue); err != nil {
 		return workflow.State{}, err
 	}
-	if s.AgentWaiters, err = c.agentWaiters(ctx, tx, *issue, stored, lines, s, kept.Effects); err != nil {
+	if s.AgentWaiters, err = c.agentWaiters(ctx, tx, *issue, stored, lines, s); err != nil {
 		return workflow.State{}, err
-	}
-	if err := episodesMinted(s); err != nil {
-		return workflow.State{}, fmt.Errorf("load the workflow state of %s: %w", subject, err)
-	}
-	if err := workflow.CheckMemberStarts(s); err != nil {
-		return workflow.State{}, fmt.Errorf("load the workflow state of %s: %w", subject, err)
 	}
 	switch e.Kind {
 	case workflow.EventReport:
@@ -183,23 +217,6 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		return workflow.State{}, err
 	}
 	return s, nil
-}
-
-// episodesMinted refuses s where a wait for an agent holds an episode above the last effect id the
-// runner minted (LastEffect). An episode is the id of the await_agent that opened the wait, and the
-// runner mints every effect id above each one it minted (corerun's mintedInOrder), so no step of the
-// core wrote such a wait. The core's queue of held starts reads it: a new wait's id rises above
-// every stored episode, so the queue's order (by Since, task and episode) never finds a stored wait
-// equal to a new one and replaces it (the Lean copy's HeldStartsKept, under its premise that every
-// episode is at most lastEffect).
-func episodesMinted(s workflow.State) error {
-	for _, w := range s.AgentWaiters {
-		if w.Episode > s.LastEffect {
-			return fmt.Errorf("the wait of task %s at place %d for its agent holds episode %d, above the last effect id minted, %d: the runner mints every id above those it minted, so no step of the core wrote that wait",
-				w.Task, w.Place, w.Episode, s.LastEffect)
-		}
-	}
-	return nil
 }
 
 // mergeContract refuses tasks, the tasks of a loaded state, where one breaks a part of the core's
@@ -325,13 +342,9 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	t.OwnersRetro = record.OwnersRetro(l.steps)
 	t.Needs = slices.Clone(l.task.Needs)
 	t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
-	t.JoinedInputs, _, _ = LoadedRead(l.task.JoinedInputs, l.task.Task)
+	t.JoinedInputs, t.ReadCompared, t.ReadComparedKnown = LoadedRead(l.task.JoinedInputs, l.task.Task)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
 	t.JoinBlocked = len(l.task.JoinConflicts) > 0 || l.task.JoinUnmerged
-	for _, at := range slices.Sorted(slices.Values(l.task.JoinReported)) {
-		t.GroupTaken = append(t.GroupTaken, l.place(record.TaskPlace{Kind: record.PlaceStep, Position: at}))
-	}
-	t.GroupReturnTo = int64(l.task.JoinReturnTo)
 	if t.State == workflow.TaskRunning && l.task.StepWait == record.StepWaitJoin {
 		queued, err := c.store.TaskBranchQueued(ctx, tx, issue.Key, issue.Generation, l.task.Task, l.task.JoinAttempt)
 		if err != nil {
@@ -430,22 +443,21 @@ func LoadedRead(joined map[string]string, task string) (inputs, compared []workf
 	return inputs, nil, false
 }
 
-// readCompared sets each task's ReadCompared and ReadComparedKnown from the record (the loader's
-// contract of the core's readStands). A read whose compared inputs the record names under its digest
-// (LoadedRead) is known with them, so the core compares them with the inputs the task needs at each
-// point of the step, a pass of the settle that moved one of those inputs among them. Any other read
-// is known only where its digest is that of the inputs an ancestry read of its head compares at load
-// (record.ReadInputsDigest of record.StoredPlan.ReadInputs over the generation's evidence): the read
-// compared exactly those inputs. Otherwise, as for a read that compared other inputs or a record with
-// no read, they are none and false.
+// readCompared sets ReadCompared and ReadComparedKnown of each task whose read Core.task left unknown
+// (the loader's contract of the core's readStands). Core.task already names, through LoadedRead, the
+// compared inputs of a read the record names under its digest, so the core compares them with the
+// inputs the task needs at each point of the step, a pass of the settle that moved one of those inputs
+// among them. Any other read is known only where its digest is that of the inputs an ancestry read of
+// its head compares at load (record.ReadInputsDigest of record.StoredPlan.ReadInputs over the
+// generation's evidence): the read compared exactly those inputs. Otherwise, as for a read that
+// compared other inputs or a record with no read, they stay none and false.
 func readCompared(stored *record.StoredPlan, evidence []record.Attestation, tasks []workflow.Task) {
 	for i := range tasks {
-		row, ok := stored.TaskOf(tasks[i].ID)
-		if !ok {
+		if tasks[i].ReadComparedKnown {
 			continue
 		}
-		if _, compared, known := LoadedRead(row.JoinedInputs, row.Task); known {
-			tasks[i].ReadCompared, tasks[i].ReadComparedKnown = compared, true
+		row, ok := stored.TaskOf(tasks[i].ID)
+		if !ok {
 			continue
 		}
 		inputs, ready := stored.ReadInputs(row.Task, evidence)
@@ -553,6 +565,9 @@ func (c Core) rows(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []l
 	if err != nil {
 		return nil, err
 	}
+	if q, ok := ctx.Value(startsKey{}).(*starts); ok {
+		q.phaseRows = phases
+	}
 	signOffs, err := record.SignOffsOf(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, err
@@ -613,8 +628,12 @@ func rowAt(l line, place int64, row record.PhaseRow) (workflow.Row, bool) {
 	return read, !reflect.DeepEqual(read, workflow.Row{Task: read.Task, Place: read.Place, Role: read.Role})
 }
 
-// A sign-off is the acceptance's report, so a joined acceptance keeps its signed head rather
-// than borrowing the head of a sibling or of an earlier implementation.
+// signOffRows is the row of each owner's acceptance that signOffs, the sign-offs the record holds
+// of issue, complete at issue's generation, as the core reads it. The acceptance's work is the
+// owner's sign-off, which writes no phases row the core reads, so its row stands completed at the
+// moment the sign-off was made (record.SignOff.SignedAt) and holds nothing else, as the empty row
+// the core reads for that place before the sign-off holds nothing. A sign-off of another
+// generation, or of a place that is no acceptance on its task's line, is no row.
 func signOffRows(issue record.Issue, lines []line, signOffs []record.SignOff) []workflow.Row {
 	var rows []workflow.Row
 	for _, signOff := range signOffs {
@@ -623,8 +642,7 @@ func signOffRows(issue record.Issue, lines []line, signOffs []record.SignOff) []
 		if !ok || signOff.Generation != issue.Generation || place == 0 || l.phases[place-1] != phase.Accepting {
 			continue
 		}
-		rows = append(rows, workflow.Row{Task: l.task.Task, Place: place, Role: string(l.role(place)),
-			Completed: TimeOf(signOff.SignedAt), Commit: signOff.Head})
+		rows = append(rows, workflow.Row{Task: l.task.Task, Place: place, Role: string(l.role(place)), Completed: TimeOf(signOff.SignedAt)})
 	}
 	return rows
 }
@@ -733,45 +751,18 @@ func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.
 	return workflow.Run{Task: l.task.Task, Place: l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}),
 		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "",
 		Reviewed: c.flow.ProvenReview(run), Phase: workflow.Phase(ran), ReviewType: plan.Type(run.Kept.Type) == plan.TypeReview,
-		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt),
-		StartHead:  groupStartHead(l, run)}, true
-}
-
-// groupStartHead is the head run started on (record.Run.StartCommit) where its place is a step of a
-// group of joined steps, whose members report on one head; "" for every other run, whose start
-// head the core does not read.
-func groupStartHead(l line, run record.Run) string {
-	place := record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}
-	if place.Kind != record.PlaceStep {
-		return ""
-	}
-	at := place.Position
-	joined := func(p int) bool {
-		step, ok := record.StepOfPlace(l.steps, record.TaskPlace{Kind: record.PlaceStep, Position: p})
-		return ok && step.Together
-	}
-	if joined(at) || joined(at+1) {
-		return run.StartCommit
-	}
-	return ""
+		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt)}, true
 }
 
 // pullRequestRow is the pull request of task as the engine's completion reads it: the one the
 // latest run of the task's place names, where that place has a run (none where the run names
 // none), else the task's own; the issue's merge pull request for a run with no plan rows.
 func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, stored *record.StoredPlan, task string) (*record.PullRequest, error) {
-	row, ok := stored.TaskOf(task)
-	switch {
-	case stored == nil:
-		return c.store.MergePullRequestRow(ctx, tx, issue)
-	case !ok:
+	if _, ok := stored.TaskOf(task); stored != nil && !ok {
 		return nil, nil
 	}
-	pr, ran, err := c.store.PullRequestRowOfLatestRun(ctx, tx, row.ID, row.Place)
-	if err == nil && !ran {
-		pr, err = c.store.PullRequestRowOfTask(ctx, tx, row.ID)
-	}
-	return pr, err
+	pulls, err := c.store.CurrentTaskPullRequestRows(ctx, tx, map[string]string{issue: task})
+	return pulls[issue], err
 }
 
 // pullRequestOf is pr as the core reads it: its state, head and draft flag, its name, task and

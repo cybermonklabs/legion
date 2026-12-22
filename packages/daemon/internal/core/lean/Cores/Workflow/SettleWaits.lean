@@ -72,9 +72,9 @@ theorem putTask_getD {l : List Task} {k : Nat} {u : Task} (h : k < l.length) : (
 theorem holdsStart_wait (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (ended : Notice) {reason : String}
     (k : Nat) (hkk : (taskIndex st.s.tasks t.id).1 = k) (hkl : k < st.s.tasks.length)
     (hget : st.s.tasks.getD k default = t) :
-    ((holdsStart st t mb c reason ended).2.s.tasks.getD k default).wait = t.wait := by
+    ((holdsStart st t mb c ended reason).2.s.tasks.getD k default).wait = t.wait := by
   have haw : ∀ (q : Stepping) (kids : List OpenChild), q.s.tasks = st.s.tasks →
-      ((awaitChildren q k t mb c reason ended kids).s.tasks.getD k default).wait = t.wait := by
+      ((awaitChildren q k t mb c ended reason kids).s.tasks.getD k default).wait = t.wait := by
     intro q kids hq
     unfold awaitChildren
     simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run, Rows.id_bind]
@@ -131,7 +131,7 @@ theorem enter_wait (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason 
     (by rw [hT]; exact hkk) (by rw [hT]; exact hkl) (by rw [hT]; exact hget)
   unfold enter
   simp only [Id.run_bind, Id.run_pure, Rows.id_pure, Rows.id_run]
-  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason ended = p at hf hH ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended reason = p at hf hH ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at hf hH ⊢
   have hi : (taskIndex st2.s.tasks t.id).1 = k := by rw [hf.taskIndex t.id, hkk]
@@ -290,15 +290,15 @@ theorem moveOn_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : St
 
 /-- A rejoin preserves the task, emits its join and waits for it, or writes only the verifying wait on a holdable
 task while a task verifies. -/
-theorem rejoin_task (st : Stepping) (j : Nat) (hj : j < st.s.tasks.length) :
-    (rejoinAttester st j).s.tasks.getD j default = st.s.tasks.getD j default ∨
-      (((rejoinAttester st j).s.tasks.getD j default).wait = WaitJoin ∧
-        ∃ l, (rejoinAttester st j).effects = st.effects ++ l ∧
+theorem rejoin_task (st : Stepping) (j : Nat) (hj : j < st.s.tasks.length) (carried : Bool := false) :
+    (rejoinAttester st j carried).s.tasks.getD j default = st.s.tasks.getD j default ∨
+      (((rejoinAttester st j carried).s.tasks.getD j default).wait = WaitJoin ∧
+        ∃ l, (rejoinAttester st j carried).effects = st.effects ++ l ∧
           ∃ f ∈ l, f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id) ∨
       (holdable (st.s.tasks.getD j default) = true ∧ aTaskVerifies st.s.tasks = true ∧
         (st.s.tasks.getD j default).wait ≠ WaitVerifying ∧
-        (rejoinAttester st j).s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying }) := by
-  rcases (rejoin_frame st j).2 with he | ⟨hv, hp, hw, -, he⟩ | ⟨-, -, hw, he⟩
+        (rejoinAttester st j carried).s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying }) := by
+  rcases (rejoin_frame st j carried).2 with he | ⟨hv, hp, hw, -, he⟩ | ⟨-, -, hw, he⟩
   · exact Or.inl (by rw [he])
   · exact Or.inr (Or.inr ⟨hp, hv, hw, he⟩)
   · exact Or.inr (Or.inl ⟨hw hj, he⟩)
@@ -326,9 +326,10 @@ theorem waits_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits
     have hti : taskIndex x.s.tasks ((finishAttested st).s.tasks.getD n default).id = (n, true) := by
       rw [← getD_id (hx.1.1.2.2.1.trans hids.symm) n]
       exact taskIndex_nodup hxN hxl
-    have hrej : Inv st (finishAttested st).s.tasks (n + 1) (rejoinAttester x n) ∧ Waits st (rejoinAttester x n) :=
-      ⟨rejoin_step hx.1 (fun _ _ _ _ => hW.2 n), hx.2.frame (rejoin_frame x n).1 fun _ hw => by
-        rcases rejoin_task x n hxl with h | ⟨h, -⟩ | ⟨-, -, -, h⟩
+    have hrej (carried : Bool) :
+        Inv st (finishAttested st).s.tasks (n + 1) (rejoinAttester x n carried) ∧ Waits st (rejoinAttester x n carried) :=
+      ⟨rejoin_step hx.1 (fun _ _ _ _ => hW.2 n), hx.2.frame (rejoin_frame x n carried).1 fun _ hw => by
+        rcases rejoin_task x n hxl carried with h | ⟨h, -⟩ | ⟨-, -, -, h⟩
         · exact h
         · rw [h] at hw; exact absurd hw (by decide)
         · rw [h] at hw
@@ -337,7 +338,7 @@ theorem waits_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits
     rw [hti]
     try dsimp only
     split
-    · exact ⟨_, rfl, hrej⟩
+    · exact ⟨_, rfl, hrej false⟩
     split
     · exact ⟨_, rfl, hx.1.skip, hx.2⟩
     rename_i hB

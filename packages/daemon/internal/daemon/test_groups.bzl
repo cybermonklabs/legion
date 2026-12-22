@@ -3,13 +3,10 @@ each about as long as the others.
 
 Each group but the last is a go_test_part of the package with a -test.run of its names, a shared
 part that runs daemon_test's one race binary; the package's own go_test skips them, so it runs the
-last group, and a test added later lands there with no edit. GROUPS[0] and GROUPS[1]
-(daemon_group1_test and daemon_group2_test) run four tests at
-a time, the default, since their database-heavy tests ran slower at eight; GROUPS[2] to GROUPS[4]
-(daemon_group3_test to daemon_group5_test) and the last group run eight at a time, as daemon_test
-always has, since their tests mostly wait on processes and clocks. deal_test_groups.py, beside this
-file, deals the eight-slot groups again from their test logs in CI; the four-slot groups keep their
-tests.
+last group, and a test added later lands there with no edit. Every group runs four tests at a time,
+TestMain's daemonTestParallelism. deal_test_groups.py, beside this file, deals GROUPS[2:] again
+from their test logs in CI; GROUPS[0] and GROUPS[1] (daemon_group1_test and daemon_group2_test)
+keep their tests.
 """
 
 GROUPS = [
@@ -1110,7 +1107,7 @@ GROUPS = [
         "TestStateShowsAStoredReportRedactedAfterARestart",
         "TestStateShowsWhatASessionReportedRedacted",
         "TestStateSnapshotKeepsStrandedClaimsConsistentWithWorkerStates",
-        "TestTerminalReplayAfterPersistedFailureHoldsOnceAndEmitsOneWorkerDiedNotice",
+        "TestTerminalReplayAfterPersistedFailureTellsOnceAndHoldsNothing",
         "TestTheAdmissionEventCarriesTheBlockTheStateServes",
         "TestTheAgentsProbeClassifiesWhatOhMyPiSaid",
         "TestTheArchitectEntryNumbersStandThroughAWakeStartTheArchitectConfirms",
@@ -1196,7 +1193,6 @@ GROUPS = [
         "TestTheRoundReadsThePodAClaimsLaunchWaitsOn",
         "TestTheRoundWaitsOnNoAnswerOfAClaimWhoseLaunchWaitsOnItsPod",
         "TestTheRoutersNotFoundEndsADispatchWriteAndAStepRecordWaitsOnIt",
-        "TestTheSecondGroupTakesAChangeOfTheTextOfDefault",
         "TestTheSessionStorageProbeClassifiesWhatOhMyPiSaid",
         "TestTheStalePluginLaneRelaunchesAClaimInAPodOnAnOlderImage",
         "TestTheStallBackstopJudgesAClaimWithNoCallFromItsTurnsStart",
@@ -1236,6 +1232,7 @@ GROUPS = [
         "TestAPersonsRetroEndsTheWaitWhenTheSeedRunsAfterPsStatusWrite",
         "TestAPersonsRetroEndsTheWaitWhenTheSeedRunsBeforePsStatusWrite",
         "TestAPersonsRetroWhileTheDaemonIsDownEndsTheWaitAfterTheBoot",
+        "TestAReadyChildStartsAndPassesItsFirstStepAfterItsRootSignsOff",
         "TestARestartWithoutARoleStopsItsTasksAndBoots",
         "TestAResultNotificationReadsNoAgentTotals",
         "TestARoleThePlanDefinesRunsWithItsPromptAndModel",
@@ -1390,6 +1387,7 @@ GROUPS = [
         "TestLanePermitCancellationHandsOffTheGrant",
         "TestLaunchProfileTracksActualRuns",
         "TestLaunchVariantsReadsNoRecordWhereNoDeclaredArmNamesAFile",
+        "TestListenerRecorderRecordsOverlappingReads",
         "TestLogPlugins",
         "TestMemoryGuardAnUnboundHolderRefusesEveryControllerKill",
         "TestMemoryGuardAnUnboundHolderRefusesEveryKill",
@@ -1403,7 +1401,6 @@ GROUPS = [
         "TestOutboxMessagePostsItsMarkerAndReturnsReadFailure",
         "TestOutboxRoleMessageAnswersOfTheConfirmedPublishRoute",
         "TestOutboxRoleMessageKeptForAnUnresponsiveHolder",
-        "TestOwnerStepsWalkWaitsForBothJoinedReports",
         "TestPGDiskTheSettingReachesTheSandboxRuntime",
         "TestParkedLanesQueueInWakeOrder",
         "TestPluginManifestPathRefusesAProfileOhMyPiRefuses",
@@ -2682,6 +2679,7 @@ GROUPS = [
         "TestTheEndOfAJoinIsAppliedAsAFact",
         "TestTheEntrySweepAppliesNoFactWhileNoRoleIsBehindItsEntry",
         "TestTheExecutorPublishesTheSessionOfARoleTheDeploymentDefines",
+        "TestTheFailedClaimFactNamesTheFailure",
         "TestTheGateIsToldTheOperatorsSpendAttributesAlone",
         "TestTheGateProbesWithTheProviderKeysAPaneGets",
         "TestTheGateRefusesAClaudeEnvoyRootOfAnotherContract",
@@ -2689,7 +2687,6 @@ GROUPS = [
         "TestTheGateRefusesAPluginOfAnotherContractBeforeRunningOhMyPi",
         "TestTheGateSeedResetsAGateAboveTheVersionDispatchHolds",
         "TestTheGitOriginsBundleIsABundleOfCertificates",
-        "TestTheHeldNoticeNamesTheFailure",
         "TestTheHeldTaskOfAnEarlierReleaseNamesNoApprovalOfTheDecisionsStepWhenItIsNarrowed",
         "TestTheHookPromptsOfOneRoleThatEndWithinAnHourShareOneMessage",
         "TestTheIdlePassReadsThePauseOncePerIssue",

@@ -485,9 +485,9 @@ func controllerAccountLine(pod config.PodConfig, cache config.RepositoryCacheCon
 }
 
 // defaultStepsLine is `legion config check`'s line for one project's `default_steps`: the steps
-// the project runs by default (config.Project.RunsByDefault, today's line up to the owner's
-// acceptance, the tester and the reviewer joined, for a project that names none), as the file
-// would write the list (plan.Written, which writes a join with +), and what they decide.
+// the project runs by default (config.Project.RunsByDefault, today's serial line up to the owner's
+// acceptance for a project that names none), as the file would write the list (plan.Written), and
+// what they decide. Public default_steps entries that join steps are refused by the loader.
 func defaultStepsLine(key string, project config.Project) string {
 	return fmt.Sprintf("projects.%s.default_steps: [%s] — a task whose plan block names neither steps nor a sub-owner, and the one task of an issue whose owner gives no plan or whose experiment's group takes none, runs these steps, then Legion's merge, with its retro beside it",
 		key, strings.Join(plan.Written(project.RunsByDefault()), ", "))
@@ -855,7 +855,10 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 // issue nobody has finished for (api.Admission.Blocked), the ones it has still to start and the
 // ones it started that gave their slot back for the wait: how many, and each by
 // issue with what it waits on, in the state's own key order. Nothing here is the daemon's to
-// clear — a blocker is finished in Dispatch by a person — so the line names them and stops.
+// clear — a blocker is finished in Dispatch by a person — so the line names them and stops. An
+// issue in a blocked_by cycle (api.BlockedIssue.Cycle) is named with ` cycle <issue>` after what
+// it waits on, as the plugin's `read_state` summary names it: no wait of the two ends such a
+// cycle by itself, only a person's act.
 func blockedSummary(blocked []api.BlockedIssue) string {
 	if len(blocked) == 0 {
 		return "blocked on Dispatch links: none"
@@ -863,6 +866,9 @@ func blockedSummary(blocked []api.BlockedIssue) string {
 	waits := make([]string, len(blocked))
 	for i, issue := range blocked {
 		waits[i] = issue.Issue + " waits on " + strings.Join(issue.BlockedBy, ", ")
+		if issue.Cycle != "" {
+			waits[i] += " cycle " + issue.Cycle
+		}
 	}
 	return fmt.Sprintf("blocked on Dispatch links: %d — %s", len(blocked), strings.Join(waits, "; "))
 }
@@ -870,8 +876,7 @@ func blockedSummary(blocked []api.BlockedIssue) string {
 // heldAdmissionSummary is the one line an operator reads for the issues the daemon's own record
 // holds in the workflow that stand in neither the active set nor the waiting line
 // (api.Admission.Held): how many, and how many of each word for why, in the ladder's own order
-// (record.HeldReasons), so two readings of one state print one line. A word no row carries is
-// left out.
+// (record.HeldReasons), followed by any reasons outside the current ladder in lexical order.
 //
 // The prefix names the admission list because `legion state` prints a second held line below
 // this one, the lifecycle rows the daemon holds behind their issues' running ones
@@ -887,10 +892,17 @@ func heldAdmissionSummary(held []api.HeldIssue) string {
 		counts[issue.Reason]++
 	}
 	words := make([]string, 0, len(counts))
+	add := func(reason record.HeldReason, count int) {
+		words = append(words, fmt.Sprintf("%s %d", reason, count))
+	}
 	for _, reason := range record.HeldReasons {
-		if count := counts[reason]; count > 0 {
-			words = append(words, fmt.Sprintf("%s %d", reason, count))
+		if count, ok := counts[reason]; ok {
+			add(reason, count)
+			delete(counts, reason)
 		}
+	}
+	for _, reason := range slices.Sorted(maps.Keys(counts)) {
+		add(reason, counts[reason])
 	}
 	noun := "issues"
 	if len(held) == 1 {

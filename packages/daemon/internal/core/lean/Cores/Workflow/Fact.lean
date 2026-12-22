@@ -47,13 +47,6 @@ The names are in namespace `Workflow.Progress`.
 -/
 
 namespace Workflow
-
-/-- Strictly before in the order the copy keeps its occupants in (`rememberRunningAgent`, `Step.lean:79-86`; Go's,
-`core/workflow/agent_wait.go:98-101`): by task, then place. -/
-def OccBefore (a b : AgentOccupant) : Prop := a.task < b.task ∨ a.task = b.task ∧ a.place < b.place
-
-instance (a b : AgentOccupant) : Decidable (OccBefore a b) := by unfold OccBefore; infer_instance
-
 namespace Progress
 
 /-! ## Reading a task -/
@@ -125,10 +118,15 @@ def RunOver (s : State) (r : OpenRun) : Prop :=
 
 /-- GitHub's state, as the engine writes it into the record: the own pull request, the linked ones, the review
 decisions of the rows and each task's own pull request. A pull request that merged stays merged, and where it merged
-(into main or into another issue's branch) stays. Every other field of a row and a task is unchanged. -/
+(into main or into another issue's branch) stays. The write that makes the own pull request merged leaves no conflict of
+its head with its base on it, neither the confirmed one (`conflictingHead`) nor a first read waiting for its second
+(`conflictRead`): a merged pull request merges nothing more (`workflow/pullrequest.go`, `markMerged`). Every other
+field of a row and a task is unchanged. -/
 def GitHubWrite (s : State) (pr : PullRequest) (rows : List Row) (tasks : List Task) : Prop :=
-  (s.pullRequest.state = PullRequestMerged →
-    pr.state = PullRequestMerged ∧ pr.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase) ∧
+  ((s.pullRequest.state = PullRequestMerged →
+      pr.state = PullRequestMerged ∧ pr.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase) ∧
+    (s.pullRequest.state ≠ PullRequestMerged → pr.state = PullRequestMerged →
+      pr.conflictingHead = "" ∧ pr.conflictRead = "")) ∧
   rows.length = s.rows.length ∧
     (∀ k, k < rows.length → rows.getD k default = { s.rows.getD k default with decision := (rows.getD k default).decision }) ∧
   tasks.length = s.tasks.length ∧
@@ -143,18 +141,11 @@ def GitHubWrite (s : State) (pr : PullRequest) (rows : List Row) (tasks : List T
       (t.pullState = PullRequestOpen ∨ t.pullState = PullRequestClosed →
         t'.pullState = PullRequestOpen ∨ t'.pullState = PullRequestClosed ∨ t'.pullState = PullRequestMerged))
 
-/-- The record's running steps (`pods.RunningColumn`): one occupant per task and place, in that order. Each occupant
-is at its task's own idle step or a standing member's place. `RunningSteps` drops the children-wait owner before
-the loader sets the occupant's hold flag (`TestRunningStepsOmitsTheChildrenWaitOwner`). -/
+/-- The record's running steps (`pods.RunningColumn`, read by `corerun/workflowcore/load.go:99-107`): one occupant per
+task, in task order, each of a task that runs at a step and waits for nothing. -/
 def SnapshotOf (s : State) (ra : List AgentOccupant) : Prop :=
-  ra.Pairwise OccBefore ∧
-    (∀ a ∈ ra, ∃ t ∈ s.tasks, t.id = a.task ∧
-      ((a.place = t.«at» ∧ Idle t ∧ (stepAt t t.«at»).2 = true) ∨ memberStanding t a.place = true)) ∧
-    (∀ a ∈ ra, a.childrenHeld = false)
-
-instance (s : State) (ra : List AgentOccupant) : Decidable (SnapshotOf s ra) := by
-  unfold SnapshotOf
-  infer_instance
+  ra.Pairwise (fun a b => a.task < b.task) ∧
+    ∀ a ∈ ra, ∃ t ∈ s.tasks, t.id = a.task ∧ Idle t ∧ (stepAt t t.«at»).2 = true
 
 /-- The starts a write leaves the fact to hand the core where it keeps the issue in the workflow (`wanted` with `out`
 false): each task of `s` that runs at a step and waits for nothing or for its agent (R36: "Returning the issue to
@@ -368,11 +359,11 @@ def foundInputs (t : Task) : List Input :=
   t.joinedInputs.filter fun x => !("head:".isPrefixOf x.key || "read:".isPrefixOf x.key)
 
 /-- What the loader leaves of a task whose read holds its digest alone, as a daemon that reads only the digest writes
-it: the inputs the answer found (`foundInputs`), known, where their digest is the read's, which the loader tests and
-the copy holds opaque. A read whose found inputs have another digest keeps `readComparedKnown` false, and the loader
-reads it by its digest at load instead. -/
-def loadedDigestOnly (t : Task) : Task :=
-  { t with readCompared := foundInputs t, readComparedKnown := true }
+it (`record.ReadCompared`'s fallback). `digestMatch` is the loader's test that the digest of the inputs the answer
+found is the read's, which the copy holds opaque: where it holds, the found inputs (`foundInputs`), known; where it does
+not, the task as it was, its read unknown, which the loader reads by its digest at load instead. -/
+def loadedDigestOnly (t : Task) (digestMatch : Bool) : Task :=
+  if digestMatch then { t with readCompared := foundInputs t, readComparedKnown := true } else t
 
 /-- The tasks that run at a step waiting for nothing, each at its place. -/
 def idleSteps (s : State) : List (String × Int64) :=

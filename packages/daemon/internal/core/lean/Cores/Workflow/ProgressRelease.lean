@@ -136,30 +136,23 @@ theorem completedRow_completed (s : State) («at» : Core.Time) (r : Report) :
   unfold completedRow ratedRow
   split <;> split <;> exact hrole
 
-/-- **M3**: the worker's report of the open run, where rule 17 takes it as `report` reads it (`TakenRead`: a standing
-member's report read at the member's place, R25), finishes as rule 17 does (`C5Reach.report_takenRead`): some stepping
-rule 17 reaches, or, for a standing member of a group of joined steps, that reading under the group's take and then the
-group's take (`FinishesRead`). For a report of no member, the answer is the core's from rule 17 on
-(`report_afterTaken`'s reading: `afterTaken` starts from `takenSt`, which writes `completedRow` into the rows and closes
-the run's owe as advanced). The answer meets R9 read from doc.go, the settle read through `settle_moves`
-(`valid_report_advances_rule_settle`); the row it writes is completed at the report's time, so not at 0 where that
-time is not 0. -/
+/-- **M3**: the worker's report of the open run, where rule 17 takes it (`Taken`), is the core's answer from rule 17 on
+(`report_afterTaken`: `afterTaken` starts from `takenSt`, which writes `completedRow` into the rows and closes the run's
+owe as advanced), some stepping rule 17 reaches (`report_taken`), and meets R9 read from doc.go, the settle read
+through `settle_moves` (`valid_report_advances_rule_settle`); the row it writes is completed at the report's time, so
+not at 0 where that time is not 0. -/
 theorem report_releases (s : State) (t : Task) («at» : Core.Time) (r : Report) (_hown : ReportOwed s t)
-    (hT : C5Frames.TakenRead s r) :
-    ((reportMember s r).2 = 0 → step s (NewReport «at» r) = report.settleStep (afterTaken s «at» r)) ∧
-      C5Reach.FinishesRead s «at» r (step s (NewReport «at» r)) ∧
+    (hT : Taken s r) :
+    step s (NewReport «at» r) = report.settleStep (afterTaken s «at» r) ∧
+      Finishes s «at» r (step s (NewReport «at» r)) ∧
       ValidReportAdvancesRuleSettleOn (step s (NewReport «at» r)) s «at» r ∧
       (completedRow s «at» r).completed = «at» ∧ («at» ≠ 0 → (completedRow s «at» r).completed ≠ 0) ∧
       (completedRow s «at» r).role = r.role := by
   rw [step_report]
-  refine ⟨fun h0 => ?_, C5Reach.report_takenRead hT, by
+  exact ⟨report_afterTaken hT, report_taken hT, by
     have := valid_report_advances_rule_settle.at s «at» r
     rwa [ValidReportAdvancesRuleSettleAt, ValidReportAdvancesRuleWithAt, step_report] at this,
     completedRow_completed s «at» r⟩
-  have h := hT.1
-  rw [C5Frames.readState_zero h0] at h
-  rw [report_noMember h0]
-  exact reportOn_afterTaken h
 
 /-! ## M4 -/
 
@@ -457,18 +450,17 @@ theorem endingOf_task (s : State) (t : Task) (stands : Phase) (row : Row) (entry
   dsimp only [Id.run]
   split <;> rfl
 
-/-- **M7, the pull request at another head**: the owner moves the issue's own pull request to the head the
-implementer reported (`EngineWrite.gitHub`), and the core's own pull-request event, which carries the pull request the
-write left (`EventOK`), moves the implementing task on: an open pull request at the reported head ends no hold
-(`endHold`, `applyOnMain` read a closed or merged one) and applies the implementation (`appliesImplementation`), so the
-core's answer is `moveOn` of the task, whose step's run ends (an `end_step` of the task) unless the merge's gate holds
-it waiting for its attestation (`SettleFrame.moveOn_frame`). -/
+/-- **M7, the pull request at another head**: the owner moves the issue's own pull request to the head the task's
+implementing step reported in its own row (`stepRow`, `EngineWrite.gitHub`), and the core's own pull-request event,
+which carries the pull request the write left (`EventOK`), moves the implementing task on: an open pull request at the
+reported head ends no hold (`endHold`, `applyOnMain` read a closed or merged one) and applies the implementation
+(`appliesImplementation`), so the core's answer is `moveOn` of the task, whose step's run ends (an `end_step` of the
+task) unless the merge's gate holds it waiting for its attestation (`SettleFrame.moveOn_frame`). -/
 theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time) (pr : PullRequest) (hI : Inv s)
     (hi : i < s.tasks.length) (hidle : Idle (s.tasks.getD i default))
     (himp : phaseAt (s.tasks.getD i default) = Implementing)
     (hstep : (stepAt (s.tasks.getD i default) (s.tasks.getD i default).«at»).2 = true)
-    (hhead : (rowAt s.rows (s.tasks.getD i default).id (rolePlace (s.tasks.getD i default) Implementer)
-      Implementer).commit = pr.head)
+    (hhead : (stepRow s (s.tasks.getD i default)).commit = pr.head)
     (hcommit : pr.head ≠ "") (hopen : pr.state = PullRequestOpen) (hmib : pr.mergedIntoIssueBase = false)
     (hnm : s.pullRequest.state ≠ PullRequestMerged) :
     let t := s.tasks.getD i default
@@ -486,7 +478,8 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
   have hidleT : Idle t := hidle
   have himpT : phaseAt t = Implementing := himp
   have hstepT : (stepAt t t.«at»).2 = true := hstep
-  have hheadT : (rowAt s.rows t.id (rolePlace t Implementer) Implementer).commit = pr.head := hhead
+  have hhead' : (rowAt s.rows (s.tasks.getD i default).id (s.tasks.getD i default).«at»
+      (stepAt (s.tasks.getD i default) (s.tasks.getD i default).«at»).1.role).commit = pr.head := hhead
   obtain ⟨⟨⟨hN, -, -⟩, -⟩, ⟨hl, -⟩, -, -⟩ := hI
   have hmem : t ∈ s.tasks := getD_mem_of_lt hi
   have hti : taskIndex s.tasks t.id = (i, true) := by
@@ -494,7 +487,7 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
     have := Release.index_eq_of_id hN hlt hi hid
     exact Prod.ext this hf
   have hG : GitHubWrite s pr s.rows s.tasks :=
-    ⟨fun h => absurd h hnm, rfl, fun _ _ => rfl, rfl,
+    ⟨⟨fun h => absurd h hnm, fun _ h => absurd (hopen.symm.trans h) (by decide)⟩, rfl, fun _ _ => rfl, rfl,
       fun _ _ => ⟨rfl, fun h => ⟨h, rfl⟩, fun h => h.elim Or.inl fun h' => Or.inr (Or.inl h')⟩⟩
   refine ⟨EngineWrite.gitHub s pr s.linked s.rows s.tasks hG, ?_, ?_⟩
   · unfold EventOK
@@ -518,35 +511,31 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
       show pullRequestEvent { s with pullRequest := pr } «at» (ownEvent t pr) = _
       unfold pullRequestEvent
       simp only [ownEvent, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hti, hstand', bne_self_eq_false, hsp',
-        Bool.and_false, Bool.false_or, hcl, hmg, Bool.or_false, hhead, hc, Bool.false_and, beq_self_eq_true, hl,
-        Bool.not_false, hlets, Bool.and_self, Id.run_pure, Id.run_bind]
+        Bool.and_false, Bool.false_or, hcl, hmg, Bool.or_false, stepRow, hhead', hc, Bool.false_and, beq_self_eq_true,
+        hl, Bool.not_false, hlets, Bool.and_self, Id.run_pure, Id.run_bind]
       rfl
     case wtask => exact endingOf_task _ _ _ _ _
     case frame =>
       have hlt : i < ({ s := { s with pullRequest := pr, movedAt := «at» }, effects := [], «at» } : Stepping).s.tasks.length := hi
-      rcases (SettleFrame.moveOn_frame _ i _ _ _ hlt hN).2 rfl with ⟨hw, -⟩ | ⟨l, hl', f, hf, hk, ht'⟩
+      rcases (SettleFrame.moveOn_frame _ i _ _ _ hlt hN).2 with ⟨hw, -⟩ | ⟨l, hl', f, hf, hk, ht'⟩
       · exact Or.inl hw
       · refine Or.inr ⟨f, by rw [hl']; exact List.mem_append_right _ hf, hk, ?_⟩
         rw [ht']
         exact endingOf_task _ _ _ _ _
 
-/-- **M7, the review round**: the reviewer's next report of the open run, where rule 17 takes it as `report` reads it,
-is decided as M3 decides it (`report_releases`): its round is judged again on the row it completes. `NoticeOwed` has
-no round case on #10082, whose runner drops the round effect: a review idle with its report taken is the SHARED stall
+/-- **M7, the review round**: the reviewer's next report of the open run, where rule 17 takes it, is decided as M3
+decides it (`report_releases`): its round is judged again on the row it completes. `NoticeOwed` has no round case on
+#10082, whose runner drops the round effect: a review idle with its report taken is the SHARED stall
 `Close.ReviewRoundOpen` (row "Review round"). -/
 theorem reviewRound_releases (s : State) (t : Task) («at» : Core.Time) (r : Report) (_hrev : phaseAt t = Reviewing)
-    (hT : C5Frames.TakenRead s r) :
-    ((reportMember s r).2 = 0 → step s (NewReport «at» r) = report.settleStep (afterTaken s «at» r)) ∧
-      C5Reach.FinishesRead s «at» r (step s (NewReport «at» r)) ∧
+    (hT : Taken s r) :
+    step s (NewReport «at» r) = report.settleStep (afterTaken s «at» r) ∧
+      Finishes s «at» r (step s (NewReport «at» r)) ∧
       ValidReportAdvancesRuleSettleOn (step s (NewReport «at» r)) s «at» r := by
   rw [step_report]
-  refine ⟨fun h0 => ?_, C5Reach.report_takenRead hT, by
+  exact ⟨report_afterTaken hT, report_taken hT, by
     have := valid_report_advances_rule_settle.at s «at» r
     rwa [ValidReportAdvancesRuleSettleAt, ValidReportAdvancesRuleWithAt, step_report] at this⟩
-  have h := hT.1
-  rw [C5Frames.readState_zero h0] at h
-  rw [report_noMember h0]
-  exact reportOn_afterTaken h
 
 /-- **M8** and **M7**'s close held: the engine's own move takes the task out of its case: to finished (the take of the
 merge), or to a step where it runs, its start given in the same fact (the sign-off). -/
@@ -609,7 +598,7 @@ theorem pullRequestClosed_releases (s : State) (i : Nat) (reaches : Notice → P
   intro t t' s'
   have hget : (s.tasks.set i t').getD i default = t' := C5Frames.getD_set_self hi
   have hG : GitHubWrite s s.pullRequest s.rows (s.tasks.set i t') := by
-    refine ⟨fun h => ⟨h, rfl⟩, rfl, fun _ _ => rfl, by simp, fun k hk => ?_⟩
+    refine ⟨⟨fun h => ⟨h, rfl⟩, fun hn h => absurd h hn⟩, rfl, fun _ _ => rfl, by simp, fun k hk => ?_⟩
     dsimp only
     by_cases hki : k = i
     · subst hki
@@ -660,7 +649,7 @@ theorem mergeQueued_releases (s : State) (i : Nat) (hi : i < s.tasks.length)
   obtain ⟨hidle, hph, hopen⟩ := hq'
   have hget : (s.tasks.set i t').getD i default = t' := C5Frames.getD_set_self hi
   have hG : GitHubWrite s s.pullRequest s.rows (s.tasks.set i t') := by
-    refine ⟨fun h => ⟨h, rfl⟩, rfl, fun _ _ => rfl, by simp, fun k hk => ?_⟩
+    refine ⟨⟨fun h => ⟨h, rfl⟩, fun hn h => absurd h hn⟩, rfl, fun _ _ => rfl, by simp, fun k hk => ?_⟩
     dsimp only
     by_cases hki : k = i
     · subst hki
@@ -745,30 +734,6 @@ theorem startReadyJoin_releases (s : State) (i : Nat) (hi : i < s.tasks.length)
   have h := EngineWrite.joinAnswer s1 i head inputs (by rw [hget]; rfl)
   rw [hget] at h
   exact h
-
-/-- The old M3 equation is false for a standing member's report: `step` reads it at the member's place and ends with
-the group's take (`afterMemberReport`, Go's `step.go:84-94`, `group.go:147-168`), so the tester's pass at 3 is taken by
-`a`'s group, which `afterTaken`, reading the report against the task's own place, does not do. The control: the same
-report of a task in no group, where the new text reads the old one. -/
-theorem m3_member_witness :
-    (reportMember Faults.HeldGroupReport.standing Faults.HeldGroupReport.resent).2 ≠ 0 ∧
-      (step Faults.HeldGroupReport.standing (NewReport 210 Faults.HeldGroupReport.resent)).1.tasks.map (·.groupTaken) ≠
-        (report.settleStep (afterTaken Faults.HeldGroupReport.standing 210 Faults.HeldGroupReport.resent)).1.tasks.map
-          (·.groupTaken) := by
-  decide +kernel
-
-theorem m3_serial_control :
-    (reportMember C5Reach.ReportTaken.serialStanding Faults.HeldGroupReport.resent).2 = 0 ∧
-      step C5Reach.ReportTaken.serialStanding (NewReport 210 Faults.HeldGroupReport.resent) =
-        report.settleStep (afterTaken C5Reach.ReportTaken.serialStanding 210 Faults.HeldGroupReport.resent) := by
-  refine ⟨C5Reach.ReportTaken.serial_control.1, ?_⟩
-  rw [step_report, report_noMember C5Reach.ReportTaken.serial_control.1]
-  exact reportOn_afterTaken C5Reach.ReportTaken.serial_control.2
-
-/-- info: 'Workflow.Progress.m3_member_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms m3_member_witness
-/-- info: 'Workflow.Progress.m3_serial_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms m3_serial_control
 
 /--
 info: 'Workflow.Progress.owed_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
@@ -867,6 +832,54 @@ theorem heldByVerifying_releases (C : Stepping) (hv : aTaskVerifies C.s.tasks = 
 info: 'Workflow.Progress.heldByVerifying_releases' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms heldByVerifying_releases
+
+/-! ## The conflict a merge leaves -/
+
+/-- The engine's GitHub write that makes the issue's own pull request merged (`markMerged`, `workflow/pullrequest.go`)
+leaves it in no confirmed conflict and no first conflicting read: no round reads the merged pull request as held in a
+conflict (`conflictRound`), and no approval of its head waits for a second read (`mergeOutcomeOf`). -/
+theorem gitHubMerge_keepsNoConflict {s : State} {pr : PullRequest} {rows : List Row} {tasks : List Task}
+    (h : GitHubWrite s pr rows tasks) (hwas : s.pullRequest.state ≠ PullRequestMerged)
+    (hnow : pr.state = PullRequestMerged) :
+    conflictRound pr = false ∧ pr.conflictRead = "" := by
+  obtain ⟨⟨-, hc⟩, -⟩ := h
+  obtain ⟨hh, hr⟩ := hc hwas hnow
+  exact ⟨by simp [conflictRound, hh], hr⟩
+
+/--
+info: 'Workflow.Progress.gitHubMerge_keepsNoConflict' depends on axioms: [propext]
+-/
+#guard_msgs in #print axioms gitHubMerge_keepsNoConflict
+
+/-- An issue whose own pull request is open and held in a confirmed conflict at its head, as two conflicting reads
+leave it. -/
+def mergeWitnessOpen : State :=
+  { (default : State) with
+    pullRequest := { (default : PullRequest) with state := PullRequestOpen, head := "h1", conflictingHead := "h1" } }
+
+/-- GitHub's merge of that pull request at its head as `markMerged` writes it. -/
+def mergeWitnessCleared : PullRequest :=
+  { mergeWitnessOpen.pullRequest with state := PullRequestMerged, conflictingHead := "" }
+
+/-- The same merge written with the conflict kept, which `GitHubWrite` refuses. -/
+def mergeWitnessKept : PullRequest :=
+  { mergeWitnessOpen.pullRequest with state := PullRequestMerged }
+
+/-- `GitHubWrite`'s clause on a merge is not vacuous: the write of the merge that drops the conflict is a GitHub write,
+and by `gitHubMerge_keepsNoConflict` it leaves no conflict round, while the same merge that keeps the conflict, which
+is in a conflict round, is no GitHub write. -/
+theorem gitHubMerge_keepsNoConflict_witness :
+    GitHubWrite mergeWitnessOpen mergeWitnessCleared [] [] ∧ conflictRound mergeWitnessCleared = false ∧
+      ¬ GitHubWrite mergeWitnessOpen mergeWitnessKept [] [] ∧ conflictRound mergeWitnessKept = true := by
+  have hw : GitHubWrite mergeWitnessOpen mergeWitnessCleared [] [] := by unfold GitHubWrite; decide +kernel
+  refine ⟨hw, (gitHubMerge_keepsNoConflict hw (by decide +kernel) rfl).1, ?_, by decide +kernel⟩
+  unfold GitHubWrite
+  decide +kernel
+
+/--
+info: 'Workflow.Progress.gitHubMerge_keepsNoConflict_witness' depends on axioms: [propext]
+-/
+#guard_msgs in #print axioms gitHubMerge_keepsNoConflict_witness
 
 end Progress
 end Workflow

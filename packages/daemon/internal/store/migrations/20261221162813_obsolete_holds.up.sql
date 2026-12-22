@@ -70,8 +70,7 @@ left join run_retros retro on retro.issue = h.issue and retro.generation = h.gen
 left join issue_holds held on held.issue = h.issue
 where t.state = 'held' and t.hold_reason in ('', 'escalated', 'children');
 
--- Rank by the phase of the lead place for issue/queue standing. Later members have their own
--- role, place, entry and owned work; a row in testing can owe a reviewer at a different place.
+-- Rank by the phase of the task's place for issue/queue standing.
 create temporary table obsolete_hold_phases (role text primary key, phase text not null, rank integer not null) on commit drop;
 insert into obsolete_hold_phases values ('planner','planning',1), ('implementer','implementing',2),
   ('tester','testing',3), ('reviewer','reviewing',4), ('architect','accepting',5), ('acceptance','accepting',5);
@@ -86,11 +85,8 @@ declare
   v_pr pull_requests%rowtype;
   v_count integer;
   v_steps integer;
-  v_group_end integer;
   v_merges boolean;
   v_has_run boolean;
-  v_has_member_run boolean;
-  v_join_recovered boolean;
   v_kind text;
   v_subject text;
   v_episode bigint;
@@ -146,11 +142,7 @@ begin
         w.issue, w.generation, w.task, w.running_kind, w.position;
     end if;
 
-    v_group_end := w.position;
     if w.running_kind = 'step' then
-      select coalesce(min(s.position) - 1, v_steps) into v_group_end
-      from plan_steps s where (s.issue, s.generation, s.task) = (w.issue, w.generation, w.task)
-        and s.position > w.position and not s.together;
       select coalesce(p.phase, 'step') into strict v_queue_phase
       from plan_steps s left join obsolete_hold_phases p on p.role = case when s.agent_key = 'owner' then 'architect' else s.role end
       where (s.issue, s.generation, s.task, s.position) = (w.issue, w.generation, w.task, w.position);
@@ -158,10 +150,6 @@ begin
       v_queue_phase := case w.running_kind when 'merge' then 'merging' else 'retro' end;
     end if;
     v_claim_prefix := 'legion-' || w.project_token || '-' || lower(w.issue) || '-';
-    v_join_recovered := false;
-    select exists (select 1 from step_starts s
-      where (s.issue,s.generation,s.task,s.kind) = (w.issue,w.generation,w.task,w.running_kind)
-        and s.place between w.position and v_group_end and s.run = 'open') into v_has_member_run;
 
     for m in
       select s.position as position, s.position as place,
@@ -169,7 +157,7 @@ begin
         coalesce(p.phase, 'step') as phase, s.agent_key, s.position as agent_position
       from plan_steps s left join obsolete_hold_phases p on p.role = case when s.agent_key = 'owner' then 'architect' else s.role end
       where w.running_kind = 'step' and (s.issue, s.generation, s.task) = (w.issue, w.generation, w.task)
-        and s.position between w.position and v_group_end
+        and s.position = w.position
       union all
       select 0, v_steps + case when w.running_kind = 'merge' and not w.beside_merge then 2 else 1 end,
         case w.running_kind when 'merge' then 'merger' else 'implementer' end,
@@ -181,7 +169,7 @@ begin
       where w.running_kind in ('merge', 'retro')
       order by position
     loop
-      if m.role = 'architect' or w.running_kind = 'step' and m.position = any(w.join_reported) then
+      if m.role = 'architect' then
         continue;
       end if;
       v_rejudge_review := w.running_kind='step' and m.phase='reviewing' and m.role='reviewer';
@@ -204,8 +192,7 @@ begin
           w.issue, w.generation, w.task, m.position, m.role, r.role;
       end if;
       -- A technical handoff is not the review round's outcome. Only the ordinary round judge
-      -- can decide whether an open reviewer still has work; a joined report already taken is
-      -- excluded above by its member position.
+      -- can decide whether an open reviewer still has work.
       -- phases.completed_at is never null: a row not yet completed holds the zero time
       -- (migration 0026_phase_completed_at), so only a later time is a completion.
       if not v_rejudge_review and (v_has_run or w.running_kind='step') and exists (
@@ -289,11 +276,6 @@ begin
           and not coalesce((v_start.payload->>'resumeTask')::boolean,false)
           and (v_claim_state is distinct from 'failed' or not coalesce((v_start.payload->>'ruleResume')::boolean,false))
           and (coalesce(v_given,0) < r.entry or coalesce((v_start.payload->>'resendEntry')::boolean,false));
-        if v_group_end > w.position and coalesce(v_claim_state,'') <> 'failed' and not v_keep_queue then
-          -- A task-wide hold does not say to take work from a sibling still on its own entry.
-          continue;
-        end if;
-        v_join_recovered := true;
         select * into v_pending from pending_task_deliveries p where p.claim_token=r.claim and p.generation=w.generation
           and p.entry=r.entry and p.phase=v_queue_phase and (p.role=m.role or p.role='' and exists (
             select 1 from claims c where c.token=r.claim and c.role=m.role))
@@ -308,9 +290,6 @@ begin
         v_agent := case when m.agent_position is null or m.agent_key = 'owner' then null
           when m.agent_key <> '' then 'key:' || m.agent_key else format('step:%s:%s',m.agent_position,w.task) end;
       else
-        if v_group_end > w.position and (v_has_member_run or m.position <> w.position) then
-          continue;
-        end if;
         if w.running_kind not in ('step','retro') or (w.step_wait = '' and w.start_task = '' and w.start_reason = ''
           and w.start_report = '' and w.step_wait_from = '' and not w.start_first and not w.start_pull_known) then
           -- A step the release before entered before runs were recorded, and held with no start
@@ -338,7 +317,6 @@ begin
         v_kind := 'start';
         v_subject := format('%s/%s/%s/%s/agent-wait',w.issue,w.task,m.place,m.role);
         v_keep_queue := false;
-        v_join_recovered := true;
       end if;
 
       -- Find the table episode first, not a bare projection or a row with a convenient subject.
@@ -501,18 +479,6 @@ begin
       values ('supervise',w.issue,v_payload,coalesce(v_start.attempts,0),coalesce(v_start.next_at,now()),
         coalesce(v_start.last_error,''),coalesce(v_start.created_at,now()));
     end loop;
-    if v_group_end>w.position and v_has_member_run and not v_join_recovered and not exists (
-      select 1 from plan_steps s where (s.issue,s.generation,s.task)=(w.issue,w.generation,w.task)
-        and s.position between w.position and v_group_end and not s.position=any(w.join_reported)
-        and not exists (select 1 from step_starts member_run join claims c on c.token=member_run.claim
-          where (member_run.issue,member_run.generation,member_run.task,member_run.kind,member_run.place)=(s.issue,s.generation,s.task,'step',s.position)
-            and member_run.run='open' and c.state in ('ready','working','idle','launching','registered','shim_connected'))) then
-      -- Every unreported member has a live claim; no claim needs a new start.
-      continue;
-    elsif v_group_end>w.position and v_has_member_run and not v_join_recovered then
-      raise exception 'obsolete hold cannot identify the interrupted joined member: issue %, generation %, task %, group %–%',
-        w.issue,w.generation,w.task,w.position,v_group_end;
-    end if;
   end loop;
 end $$;
 

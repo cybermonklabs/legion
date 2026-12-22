@@ -4,9 +4,9 @@ import Cores.Acceptance.Workflow.Transport
 /-!
 # Acceptance (R2): an invalid report's refusal that spends its key, and so refuses its own correction, is refused
 
-doc.go rule 15 (lines 514-515): "reported ends with a handoff record its writer is r.Role: no r.Body, refuse 400
-HANDOFF_REPORT_REQUIRED ... Unspent." doc.go:402-404: "an unspent one does not [add (r.Key, r.Body) to Applied], so the
-same report is judged again"; a key a report spent is answered by the runner, `Repeat`, before any step
+doc.go rule 15: "reported ends with a handoff record its writer is r.Role: no r.Body, refuse 400 HANDOFF_REPORT_REQUIRED
+... Unspent." doc.go "Rules of Step", A Report: "an unspent one does not [add (r.Key, r.Body) to Applied], so the same
+report is judged again"; a key a report spent is answered by the runner, `Repeat`, before any step
 (`corerun/apply.go:198-206`). R9: "an invalid report change[s] nothing".
 
 Clause 10 of `ValidReportAdvances` answers every `Invalid` report with `InvalidOutcome`: the refusal the first rule
@@ -165,14 +165,14 @@ theorem satisfies_c5 : AccWf.Transport.AllC5 broken := by
   · intro s e hk hg
     rw [broken_kind (by rw [hk]; decide)]
     exact stale_agent_available_is_quiet s e hk hg
-  · intro s e hmint hfresh w hw hep hmiss
+  · intro s e w hw hep hmiss
     by_cases h : s = at_ 1 ∧ e = e0
     · obtain ⟨rfl, rfl⟩ := h
       have h0 : (at_ 1).agentWaiters = [] := by decide +kernel
       rw [h0] at hw
       exact absurd hw List.not_mem_nil
-    · rw [broken_other h] at hfresh hmiss ⊢
-      exact held_starts_kept s e hmint hfresh w hw hep hmiss
+    · rw [broken_other h] at hmiss ⊢
+      exact held_starts_kept s e w hw hep hmiss
   · intro s e hk hp
     rw [broken_kind (by rw [hk]; decide)]
     exact start_point_rule s e hk hp

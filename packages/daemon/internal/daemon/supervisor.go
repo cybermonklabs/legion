@@ -406,15 +406,22 @@ func awaitsTurnReport(c *supervise.Claim, reportedAt, now time.Time) bool {
 	return claim.ReadSessionWork(reportedAt, settle, false) == claim.WorkUnreported
 }
 
-// wakeIssue asks the issue's other claims to retry adoption after a turn ends or its working
-// copy becomes known. The calling machine must publish the change first. The send's own
-// goroutine also calls this, so like releaseAdoption it must not wait on the supervisor's lock.
+// wakeIssue asks the issue's other claims to check their held phase tasks. It runs once the
+// holding claim has published its turn's end or the copy it is now known to work in. A wake before
+// publication could see the old hold and leave a task waiting until the next sweep. The feed
+// (add) wakes on an agent_end and on any decision in which the machine counted a turn ending
+// (TurnsEnded); a prompt acknowledgement can also narrow a turn's hold (AdoptionCopyKnown).
 func (s *supervisor) wakeIssue(token claim.Token) {
-	source, ok := s.supervisedMember(token)
-	if !ok || source.issue == "" {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.stopped {
 		return
 	}
-	for _, held := range s.issueMembers(source.issue) {
+	ended, ok := s.supervisedMember(token)
+	if !ok || ended.issue == "" {
+		return
+	}
+	for _, held := range s.issueMembers(ended.issue) {
 		if held.token != token {
 			held.inbox.put(supervise.IssueTurnEnded{Claim: held.token})
 		}
@@ -1253,10 +1260,6 @@ func newInbox() *inbox { return &inbox{wake: make(chan struct{}, 1)} }
 
 func (b *inbox) put(ev supervise.Event) {
 	b.mu.Lock()
-	if b.closed {
-		b.mu.Unlock()
-		return
-	}
 	b.items = append(b.items, inboxItem{ev: ev})
 	b.mu.Unlock()
 	b.signal()

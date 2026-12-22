@@ -82,6 +82,12 @@ func putThreeTasks(t *testing.T, pool *pgxpool.Pool, key string) {
 					Type: plan.BuiltinRoles()[role].Type, Agent: claim.Agent(role + "-" + task)})
 			}
 		}
+		// z, needing a, b and c and never started, is the plan's one task that no task needs, as
+		// intake requires (record.HoldPlanSinks); a waiting task runs no step.
+		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Do z.",
+			State: record.TaskWaiting, Needs: []string{"a", "b", "c"}})
+		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "z", Position: 1, Role: "reviewer",
+			Type: plan.BuiltinRoles()["reviewer"].Type, Agent: "reviewer-z"})
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			t.Fatalf("seed the plan of %s: %v", key, err)
 		}
@@ -264,7 +270,8 @@ func enteredRoles(t *testing.T, pool *pgxpool.Pool, key string) ([]string, []rec
 // putCheckerBesideImplementer writes key's plan at generation 1 of two tasks, each with the steps
 // `implementer checker` of agents of its own: a running at the implementer's step 1 and b at the
 // checker's step 2, so the store reads the implementer's step at implementing and the checker's at
-// step.
+// step; and z, needing a and b and never started, the plan's one task that no task needs, as intake
+// requires (record.HoldPlanSinks).
 func putCheckerBesideImplementer(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -290,6 +297,10 @@ func putCheckerBesideImplementer(t *testing.T, pool *pgxpool.Pool, key string) {
 				record.PlanStep{Issue: key, Generation: 1, Task: task, Position: 2, Role: string(checker), Type: plan.TypeTesting,
 					Agent: claim.Agent("checker-" + task)})
 		}
+		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Do z.",
+			State: record.TaskWaiting, Needs: []string{"a", "b"}})
+		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "z", Position: 1, Role: string(claim.RoleReviewer),
+			Type: plan.TypeReview, Agent: "reviewer-z"})
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			t.Fatalf("seed the plan of %s: %v", key, err)
 		}
@@ -323,104 +334,6 @@ func TestAPromotionStartsTheCheckerOfOneTaskBesideTheImplementerOfAnother(t *tes
 	} {
 		if run := record.EntryRunAt(runs, member, 1, owner.role, owner.place, true); run.Entry.Entry == 0 || run.Ref.Place() != owner.place {
 			t.Fatalf("the %s's run of %s at %+v = %+v, want its own task's entry", owner.role, member, owner.place, run)
-		}
-	}
-}
-
-// joinedMemberAtTesting records LEGION-306, a member of runningTree's tree, at testing's
-// tester+reviewer join of its stored default steps, with every run of it ended as a re-admission
-// leaves them, the tester's report taken by the join where testerReported, on an admission under a
-// cap of 1 whose engine runs the workflow core. It answers the admission, the member and its task.
-func joinedMemberAtTesting(t *testing.T, pool *pgxpool.Pool, testerReported bool) (*Admission, string, string) {
-	t.Helper()
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
-		Clock: func() time.Time { return fixedNow }}, log, workflowtest.Core)
-	admission := New(records, engine, 1, testProject, log)
-	admission.now = func() time.Time { return fixedNow }
-	runningTree(t, pool, false)
-	const member = "LEGION-306"
-	task := plan.DefaultTask
-	inTx(t, pool, func(tx pgx.Tx) {
-		steps := []record.PlanStep{
-			{Role: "planner", Type: plan.TypePlanning, Agent: "planner"},
-			{Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
-			{Role: "tester", Type: plan.TypeTesting, Agent: "tester"},
-			{Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer", Together: true},
-			{Role: "acceptance", Type: plan.TypeReview, AgentKey: "owner"},
-		}
-		for i := range steps {
-			steps[i].Issue, steps[i].Generation, steps[i].Task, steps[i].Position = member, 1, task, i+1
-		}
-		version := record.PlanVersion{Issue: member, Generation: 1, Source: record.PlanSourceDefault, GivenAt: fixedNow}
-		tasks := []record.PlanTask{{Issue: member, Generation: 1, Task: task, BlockText: "The project's default steps.", StepsByDefault: true,
-			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 3}}}
-		if err := records.PutPlan(t.Context(), tx, version, tasks, steps); err != nil {
-			t.Fatalf("seed the plan of %s: %v", member, err)
-		}
-	})
-	parent := rmRoot
-	putIssue(t, pool, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
-		Title: member, Tree: rmRoot, Parent: &parent, Phase: phase.Testing, Generation: 1, Status: "in_progress",
-		DispatchStatus: "in_progress", Rank: "B6", LastDispatchSeq: 1})
-	inTx(t, pool, func(tx pgx.Tx) {
-		if testerReported {
-			if err := records.ReportJoinedStep(t.Context(), tx, member, 1, task, 3, 0); err != nil {
-				t.Fatalf("report the tester's step of %s: %v", member, err)
-			}
-		}
-		open, err := records.OpenRuns(t.Context(), tx, []string{member})
-		if err != nil {
-			t.Fatalf("read the open runs of %s: %v", member, err)
-		}
-		for _, run := range open {
-			if _, _, err := records.EndRun(t.Context(), tx, run.Ref, ""); err != nil {
-				t.Fatalf("end the run of %s at %+v: %v", member, run.Ref, err)
-			}
-		}
-	})
-	return admission, member, task
-}
-
-// A promotion of a member at testing's tester+reviewer join while both of its steps still run, and
-// whose runs a re-admission ended, starts each step again on its own claim, at its own place, under
-// its own resume entry. If the promotion keeps only the reviewer's start, the core builds
-// a fresh start for the tester instead of resuming its work.
-func TestAPromotionStartsBothJoinedStepsEachOnItsOwnResume(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission, member, task := joinedMemberAtTesting(t, pool, false)
-	if running := issue(t, pool, member).Running; len(running) != 2 {
-		t.Fatalf("%s runs %+v, want the tester's and the reviewer's steps: the fixture must leave both running", member, running)
-	}
-	project, err := claim.ProjectToken(testProject)
-	if err != nil {
-		t.Fatal(err)
-	}
-	steps := []struct {
-		role  claim.Role
-		place int
-		token claim.Token
-	}{{claim.RoleTester, 3, agentToken(t, member, "tester")}, {claim.RoleReviewer, 4, agentToken(t, member, "reviewer")}}
-	for _, step := range steps {
-		putClaimRow(t, pool, rmRoot, member, step.token, step.role, 1, "suspended")
-	}
-	promoteMembers(t, pool, admission, issue(t, pool, rmRoot))
-	_, runs := enteredRoles(t, pool, member)
-	for _, step := range steps {
-		place := record.StepPlace{Task: task, Kind: record.PlaceStep, Place: step.place}
-		run := record.EntryRunAt(runs, member, 1, step.role, place, true)
-		if run.Entry.Entry == 0 || run.Claim != step.token {
-			t.Fatalf("the %s's run of %s at %+v = %+v (entry runs %+v), want one whose start raised the %s's entry on %s",
-				step.role, member, place, run, runs, step.role, step.token)
-		}
-		starts := roleStarts(t, pool, member, step.role)
-		if !slices.ContainsFunc(starts, func(start record.SuperviseRequest) bool {
-			claimed, err := start.ClaimOf(project, member)
-			return err == nil && claimed == step.token && start.ResumeTask && start.Entry == run.Entry.Entry
-		}) {
-			t.Fatalf("the %s's starts of %s = %+v, want a resume task on %s at entry %d", step.role, member, starts, step.token, run.Entry.Entry)
 		}
 	}
 }

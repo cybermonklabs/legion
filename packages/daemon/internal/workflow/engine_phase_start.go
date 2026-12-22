@@ -56,14 +56,15 @@ func (e *Engine) logUnprovedStart(ctx context.Context, s TaskScope, reason strin
 // what the start tells and raises (record.WaitedStart: the report of the step that ended as
 // startReport writes it, with the pull request, the move's reason, the phase the move left and
 // whether it went back, Walk.MovesBack), which a step that waits for its agent keeps whole for the
-// start after the wait; notice, which Engine.notice sends after the news; and
-// skipsMergeForward, a move that leaves the record's merge forward as it stands,
+// start after the wait; notices, the notice of the move, and for the move of a join the end of each
+// of its steps (endNotices), which Engine.notice sends after the news and of which a zero Notice is
+// left unsent; and skipsMergeForward, a move that leaves the record's merge forward as it stands,
 // where every other move applies the merge policy of the phase it entered (mergeForwardOnEntry).
 type moveStart struct {
 	into              phase.Phase
 	role              claim.Role
 	start             record.WaitedStart
-	notice            record.Notice
+	notices           []record.Notice
 	skipsMergeForward bool
 	// pull is the start's decision where its caller read an open run or the new run's own row.
 	// The historical pr argument remains the move's judgement until a new start decides its own.
@@ -185,8 +186,10 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 	if err := e.queueMovedNews(ctx, tx, issue); err != nil {
 		return err
 	}
-	if err := e.notice(ctx, tx, issue.Key, move.notice); err != nil {
-		return err
+	for _, told := range move.notices {
+		if err := e.notice(ctx, tx, issue.Key, told); err != nil {
+			return err
+		}
 	}
 	if !move.skipsMergeForward {
 		if err := e.mergeForwardOnEntry(ctx, tx, s); err != nil {
@@ -401,7 +404,10 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 // TriggerGateOpened): an issue that has left admitted starts nothing and tells nothing at a second
 // opening, and a tree that lingers starts nothing, as no move runs in it. A run with no plan rows,
 // which the first step settles for no issue Legion records, moves out of admitted on today's line
-// (transition on noPlanScope).
+// (transition on noPlanScope). A plan the first step settled whose two or more tasks record no
+// needs, its generation's own or one carried from an earlier
+// generation (CarryPlan), starts no task: it holds the issue (HoldForSinks), and the version its
+// architect registers ends the hold.
 //
 // A child's own architect starts between the branch row and the first worker's start
 // (StartFirstPhase says why here): the start childArchitectStart writes, with no phase, entry or
@@ -432,6 +438,9 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	}
 	if stored == nil {
 		return e.transition(ctx, tx, noPlanScope(issue), TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{}, nil, "")
+	}
+	if _, held, err := e.HoldForSinks(ctx, tx, issue); err != nil || held {
+		return err
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase != phase.Admitted {
 		return err

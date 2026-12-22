@@ -45,8 +45,12 @@ const (
 // migration but pullRequestRekeyMigration, nextChangeFollowsRepoMigration and
 // dropOutboxKindsMigration, so the store keeps pull_requests keyed by the issue and the branch,
 // has no issues.next_change_follows_repo and still holds outbox_kinds. It also skips this
-// release's step runs and the migrations that need them. Boot applies the excluded migrations in
-// version order.
+// release's stepRunsMigration, legacyReviewerRunsMigration, generationBoundsMigration,
+// signOffTimeMigration and noRoundCountMigration: main holds none of them, the step-run fill reads
+// pull_requests.merged_as_own, which the rekey adds, the generation bounds check a column the step
+// runs add, the sign-off moment is a column of a table they make, and main's writers still name the
+// round counts. The daemon's boot applies all eight in version order, whose versions
+// schema_version does not record.
 // It does not stop at the rekey's version: a version is the moment its author made the migration,
 // not the order main merged them in, and main holds migrations numbered above the rekey that a
 // store of main's records and this release's writers need (20261205154717's claims.starting_since,
@@ -67,7 +71,7 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 		}
 		switch migration.Version {
 		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
-			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration, migrations.SignOffHead:
+			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration:
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -334,7 +338,7 @@ func TestTheSetIsFoundAgainAtBoot(t *testing.T) {
 	if got := linkedRow(t, r.st.Pool(), linkedDeploy, linked); got == nil || !got.Linked {
 		t.Errorf("%s#%d is %+v, want a pull request %s links", linkedDeploy, linked, got, r.key)
 	}
-	subject := "notifications.github." + strings.ReplaceAll(linkedDeploy, "/", ".") + ".>"
+	subject := "notifications.github." + strings.ReplaceAll(linkedDeploy, "/", ".") + ".pr.>"
 	var heard []string
 	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
 		heard = r.githubFilterSubjects()
@@ -344,8 +348,8 @@ func TestTheSetIsFoundAgainAtBoot(t *testing.T) {
 	}
 }
 
-// githubFilterSubjects is the subjects the daemon's GitHub consumer hears on the walk's broker, a
-// subject for each repository it hears.
+// githubFilterSubjects is the filter subjects of the daemon's GitHub consumer on the walk's broker:
+// for each repository it hears, a pair for each GitHub kind but ci.
 func (r *stepRecordsRig) githubFilterSubjects() []string {
 	r.t.Helper()
 	ctx := context.Background()

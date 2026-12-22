@@ -317,34 +317,6 @@ theorem same_mootAgentTask (a : Stepping) (task : String) (by_ : Core.Withdrawal
 theorem mootAgentTask_tasks (a : Stepping) (task : String) (by_ : Core.Withdrawal) :
     (mootAgentTask a task by_).s.tasks = a.s.tasks := (same_mootAgentTask a task by_).1
 
-theorem same_mootAgentMember (a : Stepping) (task : String) (place : Int64) (by_ : Core.Withdrawal) :
-    Same a (mootAgentMember a task place by_) := by
-  obtain ⟨ws, L, m, h⟩ := mootAgentMember_eq a task place by_
-  rw [h]
-  exact ⟨rfl, rfl, rfl, m, rfl⟩
-
-theorem mootAgentMember_tasks (a : Stepping) (task : String) (place : Int64) (by_ : Core.Withdrawal) :
-    (mootAgentMember a task place by_).s.tasks = a.s.tasks := (same_mootAgentMember a task place by_).1
-
-/-- A member's wait moves no task: its withdrawal, its `await_agent` and its open, and its place in the queue. -/
-theorem same_waitMember (a : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe)
-    (since : Core.Time) : Same a (waitMember a t place step start since) := by
-  obtain ⟨ht, ha, hm, l, he⟩ := same_mootAgentMember a t.id place Core.EntrySuperseded
-  obtain ⟨g1, g2, hw⟩ : ∃ g1 g2, (waitMember a t place step start since).effects =
-      (mootAgentMember a t.id place Core.EntrySuperseded).effects ++ [g1] ++ [g2] := ⟨_, _, rfl⟩
-  exact ⟨ht, ha, hm, l ++ [g1] ++ [g2], by rw [hw, he]; simp only [List.append_assoc]⟩
-
-/-- Either branch of an `if` keeps the tasks, so the `if` does. -/
-theorem same_ite {a A B : Stepping} {c : Prop} {d : Decidable c} (hA : Same a A) (hB : Same a B) :
-    Same a (@ite _ c d A B) := by
-  cases d with
-  | isTrue _ => exact hA
-  | isFalse _ => exact hB
-
-theorem ite_s_tasks {c : Prop} [Decidable c] (A B : Stepping) :
-    (if c then A else B).s.tasks = if c then A.s.tasks else B.s.tasks := by
-  split <;> rfl
-
 theorem same_clearRejoinedRound (a : Stepping) (t : Task) (place : Int64) (step : LineStep) :
     Same a (clearRejoinedRound a t place step) := by
   obtain ⟨rows, linked, h⟩ := clearRejoinedRound_frame a t place step
@@ -453,9 +425,6 @@ elab "same_step" : tactic => do
     | some ``Workflow.owe => `(tactic| refine Same.trans ?_ (same_owe _ _ _))
     | some ``Workflow.mootOwed => `(tactic| refine Same.trans ?_ (same_mootOwed _ _ _))
     | some ``Workflow.mootAgentTask => `(tactic| refine Same.trans ?_ (same_mootAgentTask _ _ _))
-    | some ``Workflow.mootAgentMember => `(tactic| refine Same.trans ?_ (same_mootAgentMember _ _ _ _))
-    | some ``Workflow.waitMember => `(tactic| refine Same.trans ?_ (same_waitMember _ _ _ _ _ _))
-    | some ``ite => `(tactic| refine same_ite ?_ ?_)
     | some ``Workflow.forgetRunningAgent => `(tactic| refine Same.trans ?_ (same_forgetRunningAgent _ _))
     | some ``Workflow.rememberRunningAgent => `(tactic| refine Same.trans ?_ (same_rememberRunningAgent _ _ _ _))
     | some ``Workflow.rememberHeldRetroAgent => `(tactic| refine Same.trans ?_ (same_rememberHeldRetroAgent _ _))
@@ -766,9 +735,9 @@ theorem frame_holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold)
   · refine Frame.same ?_ (same_tellEnded _ _)
     exact frame_set _ _ _ hid
 
-theorem frame_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (r : String) (n : Notice)
-    {kids : List OpenChild} (hid : (st.s.tasks.getD ti default).id = t.id) :
-    Frame ti st (awaitChildren st ti t mb c r n kids) := by
+theorem frame_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
+    {reason : String} {kids : List OpenChild} (hid : (st.s.tasks.getD ti default).id = t.id) :
+    Frame ti st (awaitChildren st ti t mb c n reason kids) := by
   unfold awaitChildren
   dsimp only [Id.run, pure, bind]
   repeat' split
@@ -777,9 +746,9 @@ theorem frame_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c
     refine Frame.same ?_ (same_emit _ _)
     exact frame_of_set { t with state := TaskAwaitingChildren } rfl hid rfl rfl ⟨[], by simp⟩
 
-theorem frame_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r : String) (n : Notice)
+theorem frame_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) {reason : String}
     (hf : (taskIndex st.s.tasks t.id).2 = true) :
-    Frame (taskIndex st.s.tasks t.id).1 st (holdsStart st t mb c r n).2 := by
+    Frame (taskIndex st.s.tasks t.id).1 st (holdsStart st t mb c n reason).2 := by
   have hid := taskIndex_found hf
   cases hr : (retroHoldOf st.s t).2
   · cases hc : childrenHold st t n.phase
@@ -788,19 +757,13 @@ theorem frame_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r
       · exact frame_set _ _ _ hid
       · exact Frame.refl _ _
     · simp only [holdsStart, hr, hc, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
-      exact frame_awaitChildren _ _ _ _ _ _ _ hid
+      exact frame_awaitChildren _ _ _ _ _ _ hid
   · simp only [holdsStart, hr, ↓reduceIte, Id.run_pure]
     split
     · exact frame_holdRetro _ _ _ _ _ hid
-    · exact ((same_tellEnded st n).whole.frame _).trans (frame_awaitChildren _ _ _ _ _ _ _
+    · exact ((same_tellEnded st n).whole.frame _).trans (frame_awaitChildren _ _ _ _ _ _
         (by rw [(same_tellEnded st n).1]; exact hid))
 
-/-- The merge taken from a stepping that keeps `st`'s tasks moves the task of its id only. -/
-theorem frame_takeMerge_of_same {st X : Stepping} {t : Task} {line : LineStep} {claim : String} {n : Notice} {j : Nat}
-    (hti : taskIndex st.s.tasks t.id = (j, true)) (hS : Same st X) : Frame j st (takeMerge X t line claim n) :=
-  ((Frame.refl j st).same hS).trans (frame_takeMerge X t line claim n j (by rw [hS.1]; exact hti))
-
-set_option maxHeartbeats 1000000 in
 theorem frame_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) (fromAgent : Bool) (failed : FailedInput) (j : Nat)
     (hti : taskIndex st.s.tasks t.id = (j, true)) :
@@ -809,73 +772,11 @@ theorem frame_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : S
   dsimp only [Id.run, pure, bind]
   repeat' frame_split
   -- `Same.refl` only at reducible transparency: where it fails, default transparency unfolds the step functions first.
-  -- The merge's branch is matched at reducible transparency too, so no other branch is unfolded against it. Each
-  -- `repeat'` is closed in parentheses: unclosed, it would take the `done` into its own loop, which then never fails.
   all_goals first
-    | (refine Frame.same (Frame.refl j st) ?_; (repeat' same_step); (try with_reducible exact Same.refl _); done)
-    | ((with_reducible refine frame_takeMerge_of_same hti ?_); (repeat' same_step); (try with_reducible exact Same.refl _); done)
-
-theorem taskIndex_of_map {l l' : List Task} (h : l.map (·.id) = l'.map (·.id)) (id : String) :
-    taskIndex l id = taskIndex l' id := by
-  have e : ∀ m : List Task, m.findIdx? (fun t => t.id == id) = (m.map (·.id)).findIdx? (· == id) := by
-    intro m
-    rw [List.findIdx?_map]
-    rfl
-  rw [taskIndex_eq, taskIndex_eq, e l, e l', h]
-
-set_option maxHeartbeats 1000000 in
-/-- A member's entry moves the task of its id only. -/
-theorem frame_enterMember (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff) (reason : String)
-    (told : Notice) (fa : Bool) (fd : FailedInput) (j : Nat) (hti : taskIndex st.s.tasks t.id = (j, true)) :
-    Frame j st (enterMember st t p mb c reason told fa fd) := by
-  unfold enterMember
-  dsimp only [Id.run, pure, bind]
-  repeat' frame_split
-  -- The ready entry is matched at reducible transparency, so no other branch is unfolded against it.
-  all_goals first
-    | (refine Frame.same (Frame.refl j st) ?_; (repeat' same_step); (try with_reducible exact Same.refl _); done)
-    | ((with_reducible apply frame_enterReady) <;> exact hti)
-
-theorem frame_enterMembers (t : Task) (mb : Bool) (c : Handoff) (reason : String) (j : Nat) :
-    ∀ (ps : List Int64) (st : Stepping) (told : Notice), taskIndex st.s.tasks t.id = (j, true) →
-      Frame j st (enterMembers st t mb c reason ps told)
-  | [], st, _, _ => Frame.refl j st
-  | p :: ps, st, told, hti => by
-    simp only [enterMembers]
-    have h1 := frame_enterMember st t p mb c reason told false default j hti
-    exact h1.trans (frame_enterMembers t mb c reason j ps _ default
-      (by rw [taskIndex_of_map h1.1.2.2.1]; exact hti))
-
-/-- A hand-off of a group's start moves the task at its index only. -/
-theorem frame_handMembers (ti : Nat) (start : Owe) (j : Nat) :
-    ∀ (ps : List Int64) (st : Stepping), taskIndex st.s.tasks (st.s.tasks.getD ti default).id = (j, true) →
-      Frame j st (handMembers ti start ps st)
-  | [], st, _ => Frame.refl j st
-  | p :: ps, st, hti => by
-    simp only [handMembers]
-    split
-    · exact frame_handMembers ti start j ps st hti
-    · have h1 := frame_enterMember st (st.s.tasks.getD ti default) p start.movedBack start.report start.reason
-        default true start.failed j hti
-      have hid : ((enterMember st (st.s.tasks.getD ti default) p start.movedBack start.report start.reason default
-          true start.failed).s.tasks.getD ti default).id = (st.s.tasks.getD ti default).id :=
-        getD_id h1.1.2.2.1 ti
-      exact h1.trans (frame_handMembers ti start j ps _ (by rw [hid, taskIndex_of_map h1.1.2.2.1]; exact hti))
-
-/-- A group's entry moves the task of its id only. -/
-theorem frame_enterGroup (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
-    (j : Nat) (hti : taskIndex st.s.tasks t.id = (j, true)) : Frame j st (enterGroup st t mb c reason n) := by
-  have hid : (st.s.tasks.getD j default).id = t.id := by
-    have h := taskIndex_found (show (taskIndex st.s.tasks t.id).2 = true by rw [hti])
-    rw [hti] at h
-    exact h
-  unfold enterGroup
-  dsimp only
-  rw [hti]
-  have h1 := frame_set st j { t with groupTaken := [], groupReturnTo := 0 } hid
-  have h2 := h1.same (same_mootAgentTask _ t.id Core.EntrySuperseded)
-  exact h2.trans (frame_enterMembers _ mb c reason j _ _ _
-    (by rw [mootAgentTask_tasks, taskIndex_of_map h1.1.2.2.1]; exact hti))
+    | (frame_take
+       · refine Frame.same (Frame.refl j st) ?_; repeat' same_step; try with_reducible exact Same.refl _
+       · simpa only [mootOwed_tasks, mootAgentTask_tasks] using hti)
+    | (refine Frame.same (Frame.refl j st) ?_; repeat' same_step; try with_reducible exact Same.refl _; done)
 
 set_option maxHeartbeats 1000000 in
 theorem frame_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
@@ -883,15 +784,14 @@ theorem frame_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
     Frame (taskIndex st.s.tasks t.id).1 st (enter st t mb c reason n fresh) := by
   have hid := taskIndex_found hf
   have hH : Frame (taskIndex st.s.tasks t.id).1 st
-      (holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason n).2 := by
-    have h := frame_holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason n
-      (reason := reason)
+      (holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c n reason).2 := by
+    have h := frame_holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c n (reason := reason)
       (by rw [(same_enterFirst st t).1]; exact hf)
     rw [(same_enterFirst st t).1] at h
     exact ((same_enterFirst st t).whole.frame _).trans h
   unfold enter
   dsimp only [Id.run, pure, bind]
-  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c reason n = p at hH ⊢
+  generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c n reason = p at hH ⊢
   obtain ⟨b, st'⟩ := p
   cases b
   · dsimp only at hH ⊢
@@ -911,8 +811,6 @@ theorem frame_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
       dsimp only
       rw [hj]
       exact hti
-    frame_split
-    · exact hH.trans (frame_enterGroup _ _ _ _ _ _ _ hti')
     frame_split
     · refine Frame.same hH ?_
       repeat' same_step
@@ -956,8 +854,8 @@ theorem end_frame_worked {j : Nat} {st X : Stepping} (h : Frame j st X) (w : Ste
   obtain ⟨hF, l, hl, f, hf, hk, ht⟩ := end_frame h W
   exact ⟨hF, l, hl, f, hf, hk, ht.trans (worked_task w)⟩
 
-theorem moveOn_frame_none (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
-    (hj : j < st.s.tasks.length) (hN : (st.s.tasks.map (·.id)).Nodup) (hg : st.group = none) :
+theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
+    (hj : j < st.s.tasks.length) (hN : (st.s.tasks.map (·.id)).Nodup) :
     Frame j st (moveOn st j c n w) ∧
     ((((moveOn st j c n w).s.tasks.getD j default).wait = WaitAttestation ∧
       ((st.s.tasks.getD j default).state ≠ TaskPassed →
@@ -965,7 +863,6 @@ theorem moveOn_frame_none (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (
      ∃ l, (moveOn st j c n w).effects = st.effects ++ l ∧ ∃ f ∈ l, f.kind = EffectEndStep ∧ f.step.task = w.task) := by
   obtain ⟨hF, hH⟩ := passAttested_frame st j
   unfold moveOn
-  simp only [hg]
   dsimp only [Id.run, pure, bind]
   generalize passAttested st j = p at hF hH ⊢
   obtain ⟨held, st1⟩ := p
@@ -1003,24 +900,6 @@ theorem moveOn_frame_none (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (
     · exact ⟨hF.same (same_emit _ _), Or.inr (end_frame_worked hF w).2⟩
     · exact ⟨hF, Or.inl (hH rfl hj)⟩
 
-/-- `moveOn` moves the task at its index only; outside a member's report, the task's step ends (an `end_step` of
-its run), or, where the merge's gate holds it, the task waits for its attestation. -/
-theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
-    (hj : j < st.s.tasks.length) (hN : (st.s.tasks.map (·.id)).Nodup) :
-    Frame j st (moveOn st j c n w) ∧
-    (st.group = none →
-     (((moveOn st j c n w).s.tasks.getD j default).wait = WaitAttestation ∧
-      ((st.s.tasks.getD j default).state ≠ TaskPassed →
-        ((moveOn st j c n w).s.tasks.getD j default).state ≠ TaskPassed)) ∨
-     ∃ l, (moveOn st j c n w).effects = st.effects ++ l ∧ ∃ f ∈ l, f.kind = EffectEndStep ∧ f.step.task = w.task) := by
-  cases hg : st.group with
-  | some g =>
-    rw [moveOn_group st j c n w hg]
-    exact ⟨(Frame.refl j st).same ⟨rfl, rfl, rfl, [], by simp⟩, fun h => nomatch h⟩
-  | none =>
-    obtain ⟨h1, h2⟩ := moveOn_frame_none st j c n w hj hN hg
-    exact ⟨h1, fun _ => h2⟩
-
 /-- A rejoin's leaf: owed tasks mooted, task `j` put back, its entered step's round cleared, and the `join` of its id
 emitted. -/
 theorem rejoin_leaf (st : Stepping) (j : Nat) (m : Owed → Bool) (by_ : Core.Withdrawal) (x : Task) (place : Int64)
@@ -1048,16 +927,16 @@ theorem waitVerifying_frame (st : Stepping) (ti : Nat) : Frame ti st (waitVerify
   · exact Frame.refl _ _
   · exact frame_set _ _ _ rfl
 
-theorem rejoin_frame (st : Stepping) (j : Nat) :
-    Frame j st (rejoinAttester st j) ∧
-    (rejoinAttester st j = st ∨
+theorem rejoin_frame (st : Stepping) (j : Nat) (c : Bool := false) :
+    Frame j st (rejoinAttester st j c) ∧
+    (rejoinAttester st j c = st ∨
       (aTaskVerifies st.s.tasks = true ∧ holdable (st.s.tasks.getD j default) = true ∧
         (st.s.tasks.getD j default).wait ≠ WaitVerifying ∧
-        rejoinAttester st j = waitVerifying st j ∧
-        (rejoinAttester st j).s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying }) ∨
+        rejoinAttester st j c = waitVerifying st j ∧
+        (rejoinAttester st j c).s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying }) ∨
       (implements (st.s.tasks.getD j default) = false ∧ aTaskVerifies st.s.tasks = false ∧
-        (j < st.s.tasks.length → ((rejoinAttester st j).s.tasks.getD j default).wait = WaitJoin) ∧
-        ∃ l, (rejoinAttester st j).effects = st.effects ++ l ∧
+        (j < st.s.tasks.length → ((rejoinAttester st j c).s.tasks.getD j default).wait = WaitJoin) ∧
+        ∃ l, (rejoinAttester st j c).effects = st.effects ++ l ∧
           ∃ f ∈ l, f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)) := by
   have fromJoin (out : Stepping) (hv : aTaskVerifies st.s.tasks = false)
       (leaf : Frame j st out ∧ (out = st ∨ implements (st.s.tasks.getD j default) = false ∧
@@ -1259,14 +1138,14 @@ theorem Frame.acceptedMove {j k : Nat} {a b : Stepping} (h : Frame j a b) (hk : 
   · exact ⟨_, markAccepted_append_le _ _ _ hk _ _⟩
   · exact ⟨l, rfl⟩
 
-theorem rejoin_step {st0 x : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S n x)
+theorem rejoin_step {st0 x : Stepping} {S : List Task} {n : Nat} {c : Bool} (h : Inv st0 S n x)
     (hS : aTaskVerifies x.s.tasks = true → holdable (x.s.tasks.getD n default) = true →
       (x.s.tasks.getD n default).wait ≠ WaitVerifying →
-      (rejoinAttester x n).s.tasks.getD n default = { x.s.tasks.getD n default with wait := WaitVerifying } →
+      (rejoinAttester x n c).s.tasks.getD n default = { x.s.tasks.getD n default with wait := WaitVerifying } →
       DoneOrSame (st0.s.tasks.getD n default) (S.getD n default)) :
-    Inv st0 S (n + 1) (rejoinAttester x n) := by
-  obtain ⟨hF, hr⟩ := rejoin_frame x n
-  have hv : aTaskVerifies x.s.tasks = true → aTaskVerifies (rejoinAttester x n).s.tasks = true := by
+    Inv st0 S (n + 1) (rejoinAttester x n c) := by
+  obtain ⟨hF, hr⟩ := rejoin_frame x n c
+  have hv : aTaskVerifies x.s.tasks = true → aTaskVerifies (rejoinAttester x n c).s.tasks = true := by
     intro hv
     rcases hr with he | ⟨-, -, -, -, he⟩ | ⟨-, hf, -⟩
     · rw [he]; exact hv
@@ -1304,15 +1183,6 @@ theorem move_step {st0 x : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S n 
     (c : Handoff) (e : Notice) (w : StepRecord) (hwt : w.task = (S.getD n default).id) :
     Inv st0 S (n + 1) (moveOn x n c e w) := by
   obtain ⟨hF, hm⟩ := moveOn_frame x n c e w hn hN
-  by_cases hg : x.group = none
-  rotate_left
-  · cases hx : x.group with
-    | none => exact absurd hx hg
-    | some g =>
-      refine h.step hF fun m l _ hM => ?_
-      rw [moveOn_group x n c e w hx]
-      exact hM.done (DoneOrSame.refl _) l
-  replace hm := hm hg
   have hT : S.getD n default = st0.s.tasks.getD n default := by
     rcases hS n with h0 | ⟨-, h0⟩
     · exact h0
@@ -1424,96 +1294,6 @@ theorem RepeatedHold.eq_of_not_ordinary {a : Stepping} {out : List Task} {j : Na
   obtain ⟨n, -, k, -, hp | ⟨hp, -⟩, -, -, -, -, e⟩ := h
   · rw [e, hp]
   · exact absurd hp hn
-
-private theorem HoldBy.next {a : Stepping} {j n : Nat} {u v : Task}
-    (h : HoldBy a j n u) (he : v = u) : HoldBy a j (n + 1) v := by
-  obtain ⟨k, hk, h⟩ := h
-  rw [he]
-  exact ⟨k, by omega, h⟩
-
-/-- Extend the frame by one real pass. A new hold uses the current pass input; an unchanged hold keeps the earlier
-witness. -/
-private theorem MovedR.step {a b : Stepping} {m l : List Effect} {j n : Nat}
-    (h1 : MovedR a b m j n) (h2 : Moved b (settlePass b) l j)
-    (hb : SettleRepeat.passes n a = b)
-    (hid : (b.s.tasks.getD j default).id = (a.s.tasks.getD j default).id) :
-    MovedR a (settlePass b) (m ++ l) j (n + 1) := by
-  have hold (hp : ((b.s.tasks.getD j default).wait = WaitAttestation ∨
-      implements (b.s.tasks.getD j default) = false)) :
-      (a.s.tasks.getD j default).wait = WaitAttestation ∨ implements (a.s.tasks.getD j default) = false := by
-    rcases h1 with he | ⟨-, he⟩ | ⟨hpre, -⟩ | ⟨k, -, hpre, -, -, -, -, he⟩
-    · rwa [he] at hp
-    · rw [he] at hp
-      rcases hp with hw | hi
-      · exact absurd hw (by decide : ("" : String) ≠ WaitAttestation)
-      · exact Or.inr hi
-    · exact hpre
-    · rcases hpre with hsame | ⟨hpre, -⟩
-      · rw [he, hsame] at hp
-        rcases hp with hw | hi
-        · exact absurd hw (by decide : WaitVerifying ≠ WaitAttestation)
-        · exact Or.inr hi
-      · exact hpre
-  rcases h2 with he | ⟨hp, he⟩ | ⟨hpre, hw | ⟨f, hf, hkind⟩⟩ | ⟨hh, hv, hnw, he⟩
-  · rcases h1 with h | ⟨hp, h⟩ | ⟨hpre, hw | ⟨f, hf, hkind⟩⟩ | h
-    · exact Or.inl (he.trans h)
-    · exact Or.inr (Or.inl ⟨hp, he.trans h⟩)
-    · exact Or.inr (Or.inr (Or.inl ⟨hpre, Or.inl (by rwa [he])⟩))
-    · exact Or.inr (Or.inr (Or.inl ⟨hpre, Or.inr ⟨f, List.mem_append_left _ hf, hkind⟩⟩))
-    · exact Or.inr (Or.inr (Or.inr (h.next he)))
-  · rcases h1 with h | ⟨-, h⟩ | ⟨hpre, hw | ⟨f, hf, hkind⟩⟩ | ⟨k, -, hpre, -, -, -, -, h⟩
-    · rw [h] at hp he
-      exact Or.inr (Or.inl ⟨hp, he⟩)
-    · rw [h] at hp
-      exact absurd hp done_ne_passed
-    · exact absurd hp hw.2
-    · exact Or.inr (Or.inr (Or.inl ⟨hpre, Or.inr ⟨f, List.mem_append_left _ hf, hkind⟩⟩))
-    · rw [h] at hp he
-      rcases hpre with hsame | ⟨-, -, hnp⟩
-      · rw [hsame] at hp he
-        rw [verifyWait_done] at he
-        exact Or.inr (Or.inl ⟨hp, he⟩)
-      · exact absurd hp hnp
-  · exact Or.inr (Or.inr (Or.inl ⟨hold hpre, Or.inl hw⟩))
-  · refine Or.inr (Or.inr (Or.inl ⟨hold hpre, Or.inr ⟨f, List.mem_append_right _ hf, ?_⟩⟩))
-    rwa [← hid]
-  · have newHold (hpre : b.s.tasks.getD j default = a.s.tasks.getD j default ∨
-        (((a.s.tasks.getD j default).wait = WaitAttestation ∨ implements (a.s.tasks.getD j default) = false) ∧
-          (b.s.tasks.getD j default).wait = WaitAttestation ∧ (b.s.tasks.getD j default).state ≠ TaskPassed)) :
-        HoldBy a j (n + 1) ((settlePass b).s.tasks.getD j default) := by
-      refine ⟨n, Nat.lt_succ_self n, ?_⟩
-      dsimp only
-      rw [hb]
-      exact ⟨hpre, hh, hnw, hv, he, he⟩
-    rcases h1 with h | ⟨-, h⟩ | ⟨hpre, hw | ⟨f, hf, hkind⟩⟩ | h
-    · exact Or.inr (Or.inr (Or.inr (newHold (Or.inl h))))
-    · rw [h, holdable_done] at hh
-      exact absurd hh Bool.false_ne_true
-    · exact Or.inr (Or.inr (Or.inr (newHold (Or.inr ⟨hpre, hw⟩))))
-    · exact Or.inr (Or.inr (Or.inl ⟨hpre, Or.inr ⟨f, List.mem_append_left _ hf, hkind⟩⟩))
-    · obtain ⟨k, -, -, -, -, -, -, h⟩ := h
-      exact absurd (congrArg Task.wait h) hnw
-
-private theorem settled_passes (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
-    ∀ n, let x := SettleRepeat.passes n st
-      x.s.applied = st.s.applied ∧ x.s.movedAt = st.s.movedAt ∧ x.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
-        ∃ m, x.effects = st.effects ++ m ∧ ∀ j, MovedR st x m j n
-  | 0 => ⟨rfl, rfl, rfl, [], by simp [SettleRepeat.passes], fun _ => Or.inl rfl⟩
-  | n + 1 => by
-    dsimp only
-    rw [SettleRepeat.passes_succ']
-    let x := SettleRepeat.passes n st
-    obtain ⟨ha, hmv, hid, m, hm, hM⟩ := settled_passes st hN n
-    have hxN : (x.s.tasks.map (·.id)).Nodup := by rw [hid]; exact hN
-    obtain ⟨ha', hmv', hid', l, hl, hM'⟩ := settled_pass x hxN
-    exact ⟨ha'.trans ha, hmv'.trans hmv, hid'.trans hid, m ++ l, by rw [hl, hm, List.append_assoc],
-      fun j => (hM j).step (hM' j) rfl (getD_id hid j)⟩
-
-private theorem passes_add (a : Stepping) (n k : Nat) :
-    SettleRepeat.passes (n + k) a = SettleRepeat.passes k (SettleRepeat.passes n a) := by
-  induction n generalizing a with
-  | zero => simp [SettleRepeat.passes]
-  | succ n ih => simpa only [Nat.succ_add, SettleRepeat.passes] using ih (settlePass a)
 
 end SettleFrame
 
@@ -1693,6 +1473,7 @@ theorem Moved.stated {st0 x : Stepping} {m : List Effect} {j : Nat} (h : Moved s
   · exact Or.inr (Or.inr (Or.inl ⟨hp, Or.inl hw⟩))
   · exact Or.inr (Or.inr (Or.inl ⟨hp, Or.inr hf⟩))
   · exact Or.inr (Or.inr (Or.inr h))
+
 
 /-- What the settle, its round the owner's sign-off pass and then the pass, may have done by `x` to task `j` of
 `st0`: what a pass may do (`Moved`), or, where the task stood at its owner's acceptance waiting for nothing, its

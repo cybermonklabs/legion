@@ -44,9 +44,6 @@ func All() ([]Migration, error) {
 	return Load(files)
 }
 
-// SignOffHead is the migration that gives a joined sign-off the head its owner read.
-const SignOffHead = 20261221112145
-
 // StepRecordsRollForward is the version of 20261117064152_step_starts_roll_forward.up.sql, the roll
 // forward of a rollback of the release that records each step, whose header carries that
 // release's way back (WayBack): the one spelling of it every test that runs, reads or re-arms that
@@ -75,6 +72,13 @@ const OutboxKinds = 20261203030347
 // unfinished gateway_class outbox row per issue and payload, and whose header carries that
 // release's way back (WayBack).
 const GatewayClass = 20261204093820
+
+// PhaseCompletedAtBackfill is the version of 20261221145941_phase_completed_at_backfill.up.sql,
+// which gives each phases row that holds a completion at the zero time a completion time, and
+// whose header carries that release's way back (WayBack): the one spelling of it every test that
+// runs the migration's statements or its way back names, in the store, the record, the engine and
+// the core's runner.
+const PhaseCompletedAtBackfill = 20261221145941
 
 // ErrNoWayBack is what WayBack answers, wrapped with the migration's file name, for a migration
 // whose header says it carries no way back: a rollback past it runs nothing for it.

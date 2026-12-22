@@ -116,7 +116,7 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 	namesBoth := func(t *testing.T, reason, head string) {
 		t.Helper()
 		for _, want := range []string{"implementer completed at " + handoff, "is open at " + head,
-			"if " + head + " holds " + handoff + ", to stand on it", "`jj -R \"$LEGION_WORKSPACE\" new legion/LEGION-208@origin`), and complete again with a report whose `head` is " + head,
+			"if " + head + " holds " + handoff + ", to stand on it", "`jj -R \"$LEGION_WORKSPACE\" new 'exactly(remote_bookmarks(exact:\"legion/LEGION-208\", exact:\"origin\"), 1)'`), and complete again with a report whose `head` is " + head,
 			"if " + handoff + " is newer, GitHub did not move the pull request onto the push", "-m 'LEGION-208: carry the pull request to the pushed commit'"} {
 			if !strings.Contains(reason, want) {
 				t.Fatalf("the pull-request-missing notice says %q, want it to say %q", reason, want)
@@ -181,36 +181,6 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 		}
 		namesBoth(t, reasons[0], pushed)
 	})
-}
-
-func TestAGitHubHeadReleasesAHeldImplementerJoinedToAPlanner(t *testing.T) {
-	t.Parallel()
-	root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
-		Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"}
-	pool, engine := migratedPool(t), returnEngine()
-	seedIssue(t, pool, root)
-	seedTreeLifecycle(t, pool, root.Key)
-	pr := joinPullRequest(root.Key, headOne)
-	seedPR(t, pool, pr)
-	steps := reviewJoinSteps(root.Key, root.Generation, "a", false)[:3]
-	steps[1].Together = true
-	seedPlanSteps(t, pool, root.Key, root.Generation, steps)
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-
-	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Issue: root.Key, Generation: 1, Task: "a",
-		Role: claim.RolePlanner, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RolePlanner)), Commit: headTwo,
-		Summary: "planned", HandoffRecord: "plan-1", HandoffVersion: 1})
-	report := implementerCompletion(t, root.Key, headTwo, "implement-1")
-	report.Task, report.GitHubUnread = "a", true
-	applyRefusingNothing(t, pool, engine, report)
-	if task := taskOf(t, pool, engine, root.Key); task.Place != stepPlace(1) || len(task.JoinReported) != 1 || task.JoinReported[0] != 1 {
-		t.Fatalf("after the unread completion, task is at %+v with reports %v; want only the planner's report taken", task.Place, task.JoinReported)
-	}
-	applyRefusingNothing(t, pool, engine, intake.PullRequestSynchronized{Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch,
-		Base: root.DefaultBranch, Before: headOne, HeadSHA: headTwo, UpdatedAt: stepClock.Add(time.Minute)})
-	if got := issueOf(t, pool, engine, root.Key); got.Phase != phase.Testing {
-		t.Fatalf("the pull request synchronized to %s but %s stayed in %s; want testing", headTwo, root.Key, got.Phase)
-	}
 }
 
 // The notice names the topic of the implementer to tell: the claim that works the implementer's

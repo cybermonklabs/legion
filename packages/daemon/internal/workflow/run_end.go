@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -191,7 +192,7 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 			if err := e.giveStarts(ctx, tx, runs, key); err != nil {
 				return err
 			}
-			if err := e.coreEvents.Settle(ctx, tx, key, "settle:"+key); err != nil {
+			if err := pastTheSinksHold(e.coreEvents.Settle(ctx, tx, key, "settle:"+key)); err != nil {
 				return err
 			}
 			if err := e.changeAfterRunEnds(ctx, tx, runs, key); err != nil {
@@ -202,7 +203,7 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 			return err
 		}
 		for _, key := range own {
-			if err := e.coreEvents.AgentAvailable(ctx, tx, key, "settle:"+key); err != nil {
+			if err := pastTheSinksHold(e.coreEvents.AgentAvailable(ctx, tx, key, "settle:"+key)); err != nil {
 				return err
 			}
 		}
@@ -283,9 +284,9 @@ func (runs *factRuns) handsOff(issue string) bool {
 	return slices.ContainsFunc(runs.handOffs, func(h handOff) bool { return h.issue == issue })
 }
 
-// handsOffTask says whether runs holds a start of task of issue for the workflow core.
-func (runs *factRuns) handsOffTask(issue, task string) bool {
-	return slices.ContainsFunc(runs.handOffs, func(h handOff) bool { return h.issue == issue && h.task == task })
+// handsOffAt says whether runs holds a start of task of issue at place for the workflow core.
+func (runs *factRuns) handsOffAt(issue, task string, place record.TaskPlace) bool {
+	return slices.ContainsFunc(runs.handOffs, func(h handOff) bool { return h.issue == issue && h.task == task && h.place == place })
 }
 
 // giveStarts hands the workflow core each start runs holds of issue, of every issue for "", in the
@@ -295,13 +296,13 @@ func (runs *factRuns) handsOffTask(issue, task string) bool {
 // the run of the start's place among them (settleStart), as the engine's own start did before it
 // wrote its run (startStep): so the core decides the start on a state that holds no run, and owes no
 // entry, the fact already left, which would otherwise stand as the start's own live start. The
-// hand-off rides on ctx to the start the core owes at once (givenStartKey, StartHandedStep). The
-// starts the fact holds of the steps of one join (a promotion's of each step of it that runs,
-// handOff) are handed together, each of their places settled first, so the core's start of the
-// group owes each of them its own start. A start that waits for its agent, and one the core made
-// nothing of, which is no start any more, each log a line naming the step and its agent. Once it
-// holds no start of an issue, the parts of its moves that read their starts run (afterStarts), in
-// the order the fact held them, and a start one of them makes is given in turn.
+// hand-off rides on ctx to the start the core owes at once (givenStartKey, StartHandedStep). A start
+// that waits for its agent, and one the core made nothing of, which is no start any more, each log
+// a line naming the step and its agent. A start of an issue the core holds for its plan's
+// unrecorded needs is deferred to the version that ends the hold (endSinksHold) and logs its own line
+// (sinksDeferredStartLine). Once it holds no start of an issue, the parts of its moves that read
+// their starts run (afterStarts), in the order the fact held them, and a start one of them makes is
+// given in turn.
 func (e *Engine) giveStarts(ctx context.Context, tx pgx.Tx, runs *factRuns, issue string) error {
 	for {
 		i := slices.IndexFunc(runs.handOffs, func(h handOff) bool { return issue == "" || h.issue == issue })
@@ -318,38 +319,34 @@ func (e *Engine) giveStarts(ctx context.Context, tx pgx.Tx, runs *factRuns, issu
 			continue
 		}
 		h := runs.handOffs[i]
-		var given []handOff
-		runs.handOffs = slices.DeleteFunc(runs.handOffs, func(held handOff) bool {
-			if held.issue != h.issue || held.task != h.task || held.join != h.join {
-				return false
-			}
-			given = append(given, held)
-			return true
-		})
-		places := make([]record.TaskPlace, len(given))
-		for j, g := range given {
-			if err := e.settleStart(ctx, tx, g.issue, g.task, g.place, 0, ""); err != nil {
-				return err
-			}
-			places[j] = g.place
+		runs.handOffs = slices.Delete(runs.handOffs, i, i+1)
+		if err := e.settleStart(ctx, tx, h.issue, h.task, h.place, 0, ""); err != nil {
+			return err
 		}
 		key := fmt.Sprintf("start:%s:%s:%s/%d", h.issue, h.task, h.place.Kind, h.place.Position)
-		answers, err := e.coreEvents.Start(context.WithValue(ctx, givenStartKey{}, given), tx, h.issue, key, h.task, places, h.begun.StartMovedBack,
+		answer, err := e.coreEvents.Start(context.WithValue(ctx, givenStartKey{}, h), tx, h.issue, key, h.task, h.place, h.begun.StartMovedBack,
 			h.begun.StartReason, h.begun)
+		args := []any{"issue", h.issue, "tree", h.tree, "task", h.task, "place", placeWords(h.place), "role", h.role, "agent", h.agents.name()}
+		if errors.Is(err, corerun.ErrSubjectHeld) {
+			// The issue is held for its plan's unrecorded needs, and the core steps none of
+			// its work: the fact is applied and the task's move written, and the start is deferred,
+			// never failed and never lost. The version that ends the hold starts each task that
+			// then stands at a step with no run (endSinksHold). An agent's own call on such an
+			// issue is refused before it writes anything (sinksHeldCall), so only another fact,
+			// GitHub's, Dispatch's or the daemon's own, reaches here; failing it would have intake
+			// give it up within the hour (intake's giveUpDue) and lose the merge, the review or the
+			// close it carries.
+			e.logOnCommit(ctx, sinksDeferredStartLine, args...)
+			continue
+		}
 		if err != nil {
 			return err
 		}
-		if len(answers) != len(given) {
-			return fmt.Errorf("hand the starts of task %s of %s to the workflow core: it answered %d of %d starts", h.task, h.issue, len(answers), len(given))
-		}
-		for j, g := range given {
-			args := []any{"issue", g.issue, "tree", g.tree, "task", g.task, "place", placeWords(g.place), "role", g.role, "agent", g.agents.name()}
-			switch answers[j] {
-			case record.StartWaits:
-				e.logOnCommit(ctx, "workflow: a step waits for its agent", args...)
-			case record.StartNothing:
-				e.logOnCommit(ctx, handedStartRefusedLine, args...)
-			}
+		switch answer {
+		case record.StartWaits:
+			e.logOnCommit(ctx, "workflow: a step waits for its agent", args...)
+		case record.StartNothing:
+			e.logOnCommit(ctx, handedStartRefusedLine, args...)
 		}
 	}
 }
@@ -360,7 +357,7 @@ func (e *Engine) giveStarts(ctx context.Context, tx pgx.Tx, runs *factRuns, issu
 // vanish (the copy's NoLostStart), so it is never silent.
 const handedStartRefusedLine = "workflow: the workflow core made nothing of a start handed to it"
 
-// givenStartKey is the context key of the hand-offs giveStarts gives the workflow core together.
+// givenStartKey is the context key of the hand-off giveStarts gives the workflow core.
 type givenStartKey struct{}
 
 // SlotOwedInFact reports whether the fact may owe a slot since admission last accounted for
@@ -419,8 +416,9 @@ func (runs *factRuns) named() []string {
 // nameMoveEnd names the end of the run s's task stands in on its walk that a move on trigger into
 // to, the place of the move's row, ends: the table's own result for the trigger, the step the work
 // returns to, and the report handoff names (endOfTransition). The move names it on the task as it
-// stood, before the write that moves it. For a join, preserve any end already named by the
-// member's own report.
+// stood, before the write that moves it. At a join it names the end of the run of each step of it
+// (standingSteps), leaving each end the join's own move named already by the step's own report
+// (nameJoinEnds) as it is.
 func (e *Engine) nameMoveEnd(ctx context.Context, s TaskScope, trigger TriggerKind, to stepSite, handoff record.PhaseRow) error {
 	steps := standingSteps(s)
 	for _, step := range steps {
@@ -480,7 +478,23 @@ func (e *Engine) closeLinger(ctx context.Context, tree string) error {
 // them. key names the start, from the fact's own key and the place; the event spends no key.
 func (e *Engine) settleStart(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace, entry int64, role string) error {
 	key := fmt.Sprintf("settle_start:%s:%s:%s/%d", issue, task, place.Kind, place.Position)
-	return e.coreEvents.SettleStart(ctx, tx, issue, key, task, place, entry, role)
+	return pastTheSinksHold(e.coreEvents.SettleStart(ctx, tx, issue, key, task, place, entry, role))
+}
+
+// pastTheSinksHold is nil for the error of a core event the core refused because it holds the
+// issue for its plan's unrecorded needs (corerun.ErrSubjectHeld, the core's Load): the
+// hold's work is that the core steps nothing of such an issue, and nothing of these events is lost
+// to it, since the record keeps what they carry and the next load reads it again — the runs the
+// settle would end, the agents it would hand on, the pull request rows the fact wrote. The fact
+// goes on, so a person's todo on a held root is taken and its hold stands (releaseHeldRoot). Every
+// other error is answered. A start the engine handed the core is not read again from the record,
+// so giveStarts defers it with a line of its own, and the version that ends the hold starts each
+// task that then stands at a step with no run (endSinksHold).
+func pastTheSinksHold(err error) error {
+	if errors.Is(err, corerun.ErrSubjectHeld) {
+		return nil
+	}
+	return err
 }
 
 // settleRuns ends each open run of keys that is over (runOver), with the end the fact named for it

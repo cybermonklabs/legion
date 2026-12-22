@@ -486,6 +486,9 @@ export const PHASE_OP_SENTENCES = {
   readRecord:
     "read_record returns the record of `issue` from the daemon's record route for that issue, your own issue when you leave `issue` out. " +
     "A record from an earlier daemon can name the phase a hold interrupted (`heldFrom`) and why the issue was held (`holdReason`). " +
+    "An issue whose plan has two or more tasks and records no needs among them, and not one of them stands at its merge with every " +
+    "other done, is held from that phase (`heldFrom`) with `holdReason` `plan-sinks`, since no task of it would merge: a todo does not " +
+    "end that hold, and only a later version of its plan does. " +
     "A failed claim carries `failure`: `cause`, the word for what failed it; `detail`, the sentence beside that word; `at`, when it failed; " +
     "and `attempts`, the four counts it failed with. A failed worker does not hold its task. " +
     "`submittedReviews` lists, newest first, each review the daemon posted as the review App for a claim of the issue (`submit_review`): " +
@@ -563,6 +566,17 @@ export const STALE_ENTRY_INSTRUCTION =
  * holds the description below to that file.
  */
 export const RUN_SUPERSEDED_INSTRUCTION = "end this turn without completing and tell the architect";
+
+/**
+ * What a worker whose completion is refused PLAN_SINKS_HELD does, word for word the text the
+ * daemon ends that refusal with (`PlanSinksHeldInstruction` in
+ * `packages/daemon/internal/record/record_holds.go`). The daemon's golden test writes its constant
+ * to `packages/contracts/fixtures/daemon-api/plan-sinks-held.json`, and `legion-phase-ops.test.ts`
+ * holds the description below to that file.
+ */
+export const PLAN_SINKS_HELD_INSTRUCTION =
+  "do not give up and keep your work: end this turn without completing, and send this same completion again once the " +
+  "architect has registered the new version of the plan";
 
 /**
  * What a worker whose completion is refused HANDOFF_NOT_CURRENT_STEP does, word for word the text
@@ -648,6 +662,9 @@ export function legionToolDescription(host: {
     `again while your turn ran, and nothing was recorded. ${STALE_ENTRY_INSTRUCTION}), ` +
     "HANDOFF_RUN_SUPERSEDED (a later start of your step, whose role or model the deployment no longer defines, supersedes the run this " +
     `completion is read against, and nothing was recorded; ${RUN_SUPERSEDED_INSTRUCTION}), ` +
+    "PLAN_SINKS_HELD (the issue's plan has two or more tasks and records no needs among them, and not one of them stands at its " +
+    "merge with every other done, so Legion holds the issue and steps none of " +
+    `its work until its architect registers a new version, and nothing was recorded; ${PLAN_SINKS_HELD_INSTRUCTION}), ` +
     "HANDOFF_NOT_CURRENT_STEP (this completion is not of your task's own current run at the step it stands at: a run of another " +
     "of its steps, a role its line has no step for, or a step whose start waits for its agent, and no completion fact " +
     `was recorded; ${NOT_CURRENT_STEP_INSTRUCTION}), the implementer's completion of implementing with no open ` +
@@ -655,7 +672,7 @@ export function legionToolDescription(host: {
     "merged, or with the open one at another head than its commit (HANDOFF_NO_PULL_REQUEST: for an open one at another head, which " +
     "the refusal names, with `<copy>` your task's working copy (the directory the `Working copy:` line of your task names, " +
     '`"$LEGION_WORKSPACE"` for the task that holds the issue\'s own branch) and `<branch>` its branch: when that head holds your ' +
-    "commit, `jj -R <copy> git fetch`, then `jj -R <copy> new <branch>@origin`, and complete again with your report's `head` set to it; " +
+    'commit, `jj -R <copy> git fetch`, then, if it succeeds, `jj -R <copy> new \'exactly(remote_bookmarks(exact:"<branch>", exact:"origin"), 1)\'`, and complete again with your report\'s `head` set to it; ' +
     "when your commit is newer, GitHub did not move the pull request onto your push, so carry it with an empty " +
     "commit of your own (`jj -R <copy> new --no-edit --insert-after @- -m '<issue>: carry the pull request to the pushed commit'`), " +
     "push it and complete at that new `@-` with a report that names it; one naming a closed pull request is the architect's to " +
@@ -1099,7 +1116,7 @@ export async function executePhaseOp(
 }
 
 /** A release woken again within this of its release is churn: the pod was given up and paid for
- * again at once (`docs/kubernetes.md`, "Idle release"). */
+ * again at once (`docs/kubernetes/idle-release.md`, "Idle release"). */
 const WOKEN_SOON_MS = 10 * 60 * 1000;
 
 /** How many rows of each `key`, the key's own order kept. */

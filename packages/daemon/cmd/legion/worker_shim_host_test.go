@@ -147,7 +147,7 @@ func (h *helper) ended() (int, string) {
 
 // oneAnswer is the single line op answered, read into answer, failing the row where the helper
 // wrote another number of lines or exited other than 0, and by name where the helper has not ended
-// its output by the test binary's deadline (testwait.Receive).
+// its output before testwait.Receive gives up.
 func oneAnswer(t *testing.T, h *helper, answer any) {
 	t.Helper()
 	every := make(chan []string, 1)
@@ -257,9 +257,9 @@ func alive(pid int) bool {
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
-// waitForTheGroupToGo fails t unless every pid goes before the test binary's deadline: the end of
-// a group takes the stop's grace and delay and its processes' exits, each as long as a loaded
-// machine makes it.
+// waitForTheGroupToGo fails t unless every pid goes before testwait.Until gives up: the end of a
+// group takes the stop's grace and delay and its processes' exits, each as long as a loaded machine
+// makes it.
 func waitForTheGroupToGo(t testing.TB, pids []int) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the run's whole process group %v to go (the last read lists those still there)", pids), func() (string, bool) {
@@ -561,13 +561,13 @@ func endsTheGroupThroughTheSwitch(t *testing.T, report testing.TB, host paneuser
 // its child: that run's program wrote fewer than both pids, so the row cannot read that the
 // child's group ended, and it tested nothing of the child. The row then runs again with the
 // deadline doubled — 5 s, 10 s, 20 s — and fails by name once twice the span would pass the run
-// op's own bound (paneuser.Bound, which the switch holds the op to) or half the time the test
-// binary has left. A run whose program wrote both pids is the one the row judges, whatever its
-// answer, and the row then reads that both processes went. A run that ended before its deadline
-// fails the row at once, whatever it answered or wrote: a timer never fires early and load only
-// ends a run later, so such a run is a helper that cut its deadline short, refused the run or
-// never started, not a late start. t's deadline bounds the runs (testwait.Remaining), and each
-// check reports to report: t itself in a row, and a fatalRecorder in a control of the row.
+// op's own bound (paneuser.Bound, which the switch holds the op to) or half of testwait.Remaining.
+// A run whose program wrote both pids is the one the row judges, whatever its answer, and the row
+// then reads that both processes went. A run that ended before its deadline fails the row at once,
+// whatever it answered or wrote: a timer never fires early and load only ends a run later, so such
+// a run is a helper that cut its deadline short, refused the run or never started, not a late
+// start. testwait.Remaining bounds the runs, and each check reports to report: t itself in a row,
+// and a fatalRecorder in a control of the row.
 func atItsDeadline(t *testing.T, report testing.TB, run func(attempt int, deadline time.Time) (paneuser.RunAnswer, []int, error)) (paneuser.RunAnswer, []int, error) {
 	report.Helper()
 	for attempt, span := 1, firstDeadline; ; attempt, span = attempt+1, 2*span {
@@ -597,7 +597,7 @@ const firstDeadline = 5 * time.Second
 // reads the failure a deadline row reports (underARecorder). It keeps each line the row logs as
 // well as logging it to t, so a control reads which runs the row ran again (lateStartRetries). A
 // testwait wait under it gives up recordedWaitSpan after it begins (Deadline), so a check a
-// control means to fail fails in seconds rather than near the test binary's deadline.
+// control means to fail fails in seconds rather than at the end of testwait.DefaultSpan.
 type fatalRecorder struct {
 	testing.TB
 	message string
@@ -616,8 +616,8 @@ func (f *fatalRecorder) Logf(format string, args ...any) {
 }
 
 // Deadline is the test binary's deadline as a testwait wait reads it when it begins (Until's
-// giveUpAt): testwait.Margin and recordedWaitSpan from that moment, so the wait gives up
-// recordedWaitSpan after it began.
+// giveUpAt): testwait.Margin and recordedWaitSpan from that moment, so the wait, whose
+// testwait.DefaultSpan is longer, gives up recordedWaitSpan after it began.
 func (f *fatalRecorder) Deadline() (time.Time, bool) {
 	return time.Now().Add(testwait.Margin + recordedWaitSpan), true
 }

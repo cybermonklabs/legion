@@ -357,6 +357,11 @@ type Store interface {
 	PullRequestRowOfRun(ctx context.Context, tx pgx.Tx, ref StepRef) (*PullRequest, error)
 	PullRequestRowOfLatestRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*PullRequest, bool, error)
 	MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error)
+	// CurrentTaskPullRequestRows reads one task per issue, from issue key to task name, in one
+	// statement. The latest run of the task's current place wins, including a run that names
+	// no pull request. With no run it ranks the task's own rows; with no plan it reads the
+	// issue's merge pull request. Results are row-only and omit issues with no selected row.
+	CurrentTaskPullRequestRows(ctx context.Context, tx pgx.Tx, tasks map[string]string) (map[string]*PullRequest, error)
 	// MergeRunPullRequestRow is the row alone of the own pull request of the task of issue that
 	// merges as the run of that task's place names it at the issue's generation, open or ended
 	// (PullRequestRowOfLatestRun), and MergePullRequestRow's where that place has no run there or
@@ -793,6 +798,14 @@ type Store interface {
 	PutSubmittedReview(ctx context.Context, tx pgx.Tx, submitted SubmittedReview) error
 	SubmittedReviewOf(ctx context.Context, tx pgx.Tx, repo string, id int64) (*SubmittedReview, error)
 	SubmittedReviewsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]SubmittedReview, error)
+	// AdmitCloseComment, ReattemptCloseComment, RecordCloseComment and ClearCloseCommentAttempt are
+	// the comments a close of task pull requests writes (CloseComment, close_comments): the close
+	// admits a comment's key before it sends it, and a run after a send whose outcome is not known
+	// reads the pull request's comments for the row's marker before it sends again.
+	AdmitCloseComment(ctx context.Context, tx pgx.Tx, c CloseComment, now time.Time) (CloseCommentAdmission, error)
+	ReattemptCloseComment(ctx context.Context, tx pgx.Tx, key string, attempted, now time.Time) (time.Time, bool, error)
+	RecordCloseComment(ctx context.Context, tx pgx.Tx, key string, commentID int64, now time.Time) error
+	ClearCloseCommentAttempt(ctx context.Context, tx pgx.Tx, key string, attempted time.Time) error
 	// IssueClaims is every stored claim of issue in project (the claims' project token), in any
 	// state, with its stored role, ordered by token: what a walk over every claim of an issue
 	// reads (workflow's claimTargets), so each row it writes names one stored claim.
@@ -1046,14 +1059,20 @@ type Store interface {
 	// reader of a phase worker's entry reads it from (Postgres.EntryRuns, RoleEntryRun,
 	// EntryRunAt).
 	EntryRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)
-	// MarkSignedOff records the obligation of task's acceptance without creating a run.
-	// The next start clears it. A replay at the same generation and head keeps its first time.
-	MarkSignedOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, at time.Time, head string) error
+	// MarkSignedOff records the obligation of task's acceptance place without creating a run, with
+	// at, the moment of the fact that applies the sign-off, which a replay of the same generation
+	// keeps. Its generation comes from the stored task. The next start of the place clears it.
+	MarkSignedOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, at time.Time) error
 	// TakeSignOff consumes task's acceptance obligation in the move's transaction.
 	// It answers what the place held of task's generation, clearing an older obligation too.
 	TakeSignOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (SignOffTaken, error)
 	// UnprovedSignOffs counts unfinished issues of project with an unproved sign-off.
 	UnprovedSignOffs(ctx context.Context, tx pgx.Tx, project string) (int64, error)
+	// QueueOpenAttestations queues the write onto Dispatch of each attestation an open issue of
+	// project holds at its current generation that no queued row already writes, and answers how
+	// many it queued (Postgres.QueueOpenAttestations): the boot's send of what an earlier release
+	// wrote and queued no row of.
+	QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project string) (int, error)
 	// OpenStep is the open run of a step of issue at generation, of task where task is not "",
 	// whose start wrote the latest moment, of the several an issue can have open (Postgres.OpenStep),
 	// and the zero StepEntry where none is open.
@@ -1177,7 +1196,7 @@ type Store interface {
 	KeyNames(ctx context.Context, tx pgx.Tx, issue string) ([]KeyName, error)
 	// PlansInForce is each owner's version of issue's plan that is the plan in force of its
 	// generation, generation 0 and each carried copy included, in the order they were given. It
-	// judges no giver: OwnersNewestPlan, PlansOfEarlierOwners and PlansOfOwners judge each through
+	// judges no giver: FirstStepPlansOf and OwnersNewestPlan judge each through
 	// the store their caller hands (GivenByOwner).
 	PlansInForce(ctx context.Context, tx pgx.Tx, issue string) ([]PlanVersion, error)
 	// PlansInForceOf is PlansInForce for each of issues, by issue key, in one statement.
@@ -1233,10 +1252,9 @@ type Store interface {
 	// place as taken, with the step a failed report named to return to where it is earlier than the
 	// one the join kept.
 	ReportJoinedStep(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place, returnTo int) error
-	// SetJoinReports writes the places of the steps of the join at a running task's place whose
-	// reports the join has taken, and the earliest step a taken failure returns the task to, as the
-	// workflow core decides them.
-	SetJoinReports(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reported []int, returnTo int) error
+	// RetractJoinedReport takes back the report of the step at a place of the join at a running
+	// task's place, and writes the step the join returns to in place of the one it kept.
+	RetractJoinedReport(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place, returnTo int) error
 	// KeepStartAtNoAct writes the reason and person's re-admission the next start of a task
 	// waiting at no act names, which that start reads from the task's row before moving it.
 	KeepStartAtNoAct(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, reason string, r *Readmission) error

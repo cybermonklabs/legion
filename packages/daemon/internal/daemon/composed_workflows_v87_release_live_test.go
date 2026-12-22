@@ -234,6 +234,17 @@ func bootV87ReleaseBinary(t *testing.T, db earlyV87Databases) v87EarlierBoot {
 	return boot
 }
 
+// Older daemon builds ignore LEGION_TMUX_PATH, so their PATH must bypass mise shims under the
+// test's HOME while keeping the daemon's launcher directory first.
+func tmuxOnlyDir(t *testing.T, program string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Symlink(program, filepath.Join(dir, "tmux")); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 // extractV28Release takes the release's legion out of the staged asset into work, after checking
 // the asset's and the executable's published digests, and answers its path and digest.
 func extractV28Release(t *testing.T, work string) (string, string) {

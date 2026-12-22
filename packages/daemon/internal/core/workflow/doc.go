@@ -289,20 +289,18 @@
 //     the task's own child input (the architect, the phase left, the report's Summary and Verdict,
 //     Why), in place of the move's phase-finished. None opens an obligation.
 //   - await_agent: Owe names the start a step's busy agent holds (Claim, Role, Task, Place, Phase,
-//     MovedBack, Report, Reason, Failed and GroupReports, Entry 0), at a move's entry or at an
-//     AwaitAgent's hand-off. AgentWait keeps its Generation, Since, logical Agent and actual
-//     ClaimAgent even if the task row later disappears or clears its wait. The runner keeps the
-//     original start, including its pull selection and readmission, and the core opens a bounded
-//     start obligation. A later owe_task with FromAgentWait starts that same kept work, not a
-//     reconstruction of it.
+//     MovedBack, Report, Reason and Failed, Entry 0), at a move's entry or at an AwaitAgent's
+//     hand-off. AgentWait keeps its Generation, Since, logical Agent and actual ClaimAgent even if
+//     the task row later disappears or clears its wait. The runner keeps the original start,
+//     including its pull selection and readmission, and the core opens a bounded start obligation.
+//     A later owe_task with FromAgentWait starts that same kept work, not a reconstruction of it.
 //   - await_children: Owe names the start a wait on open children holds in place of owing it: Claim,
-//     Role, Task, Place, Phase, MovedBack, Report, Reason and GroupReports, Entry 0, since no entry
-//     is raised. The runner writes the issue's wait (record.Issue.SetChildrenWait) from
-//     ChildrenWait, with the task that start would give, composed from Owe as owe_task's is and
-//     undecorated, that start's pull request and the fact's re-admission; the issue's status where
-//     its tasks then put it; the cancel of the pod's backstops where the issue stands in
-//     awaiting_children; and the drop of the merge forward on the task's pull requests, telling the
-//     role it was asked of where it was the open ask.
+//     Role, Task, Place, Phase, MovedBack and Report, Entry 0, since no entry is raised. The runner
+//     writes the issue's wait (record.Issue.SetChildrenWait) from ChildrenWait, with the task that
+//     start would give, composed from Owe as owe_task's is and undecorated, that start's pull request
+//     and the fact's re-admission; the issue's status where its tasks then put it; the cancel of the
+//     pod's backstops where the issue stands in awaiting_children; and the drop of the merge forward
+//     on the task's pull requests, telling the role it was asked of where it was the open ask.
 //   - post: Message.Body is posted on the issue (record.MessagePost).
 //   - role_message: Message.Body is sent to the claim Message.To (record.RoleMessage).
 //   - round: asks for the obligation of a review round that answered nothing, sending nothing at
@@ -338,8 +336,9 @@
 //   - join: Join asks the join of a task's needs at its new Attempt and holds its step's start
 //     until the join is made: the Task, the Role, Place and Phase of its step, the phase From the
 //     move left, moved back, and the Reason the start carries. A join a settle makes again is
-//     Carried, at the task's own Attempt: the start the task's row keeps stands, and the join names
-//     no From, MovedBack or Reason.
+//     Carried, at the task's own Attempt, and so is the rejoin of a task whose step never started,
+//     at its new Attempt: the start the task's row keeps stands, and the join names no From,
+//     MovedBack or Reason.
 //   - end_step, report_step and rate_retro: Step asks for a write to the Dispatch step record of one
 //     run, named by its Task, Place, Role, Claim and Entry: end_step, the end a move gave the run
 //     (its Result, the place it ReturnedTo, its completion's Record and the Commit it ends at), or
@@ -399,9 +398,6 @@
 // does not. Duplicate events cannot start or withdraw an ended wait again. No event of the core
 // withdraws waits on a lifecycle word (a run end, a backlog move, a project pause):
 // AgentAvailable moots each wait that no longer stands, as above.
-//
-// A report or pull request event settling a joined group can start its ready members already
-// in the event's input queue. Any wait the event opens must wait for a later event.
 //
 // AwaitAgent at time t takes AgentStart where its Task runs at its Place and the task's step there
 // is its Role and Phase on its Claim (claimOf); otherwise it changes nothing. Where AgentWaiters
@@ -725,9 +721,13 @@
 // unblocked join, or where it waits for attestation at a step whose work stands and that work
 // failed or requested changes, or its reviewer's row holds only the completion a rejoin kept
 // (Completed, no Commit and no Record) and no reviewer's own approval decides it, whatever a person
-// decided, or its join is no longer current. The rejoin enters that place, so its role's row there
-// loses its round as an entry's does (Commit, Summary, Record, Version, Report, Session,
-// FailedTasks, Decision, Rating, Reason) and keeps its Claim, ReviewedHead and Reviews, and of its
+// decided, or its join is no longer current, or where it waits for attestation before its first
+// join (no JoinedHead, and no run of its own at its first attesting place: a request for changes
+// sent an input back before its step ever ran) and its work does not stand, its join then Carried
+// (LEGION 2026-12-19 11:30:16Z). The rejoin enters
+// that place, so its role's row there loses its round as an entry's does (Commit, Summary, Record,
+// Version, Report, Session, FailedTasks, Decision, Rating, Reason) and keeps its Claim, ReviewedHead
+// and Reviews, and of its
 // completion only Completed and Verdict, which this rule reads; a rejoin at a reviewer's step drops
 // every linked pull request's decision. So a decision from before the rejoin neither passes nor
 // rejects the new join, but for a person's approval on a row that held only a kept completion: it
@@ -750,8 +750,8 @@
 // A PullRequest event p at time t changes nothing where p is not Own. Otherwise PullRequest becomes
 // p's, the write its handler made, and T, the task p.Task names, is judged where it stands in
 // implementing, its steps not passed or its work not on main (a passed task
-// whose work is on main stands there, and its event moves nothing), and row, the implementer's
-// row at rolePlace(T, implementer), holds a
+// whose work is on main stands there, and its event moves nothing), and row, the row of the step
+// T stands at (that step's role's row at T's place, as the settle reads it), holds a
 // completion (a Commit or a Record): where PullRequest is closed without merging (a reopen is a new
 // pull request), or merged (into any branch) at another head than row's Commit, and the tree does not
 // linger, the event ends the hold: where T's work is on main
@@ -941,14 +941,15 @@
 // # Placed
 //
 // Rule 9a refuses, unspent, a report of the phase its task T stands at that is not Placed: of an
-// active place of T and of T's own current run there. A report of a standing member of a group
-// reads T at that member's place (memberView), so a different member's run does not serve it.
-// A T whose own place is off its line (place 0) is outside rule 9a. Otherwise r is Placed where
-// rolePlace(T, r.Role) is the selected place, T runs the step its line has there, if any, and
-// r's run, where it is of r.Role, is of T at that same place. A member whose valid start waits
-// in the agent queue has no current run there, even though its task waits for nothing.
-// The owed route reads ReportPlaced with rule 7a's Superseded through StepStands, so a claim
-// of a plan's task that either rule refuses owes nothing.
+// active place of T and of T's own current run there. T's active places are, today, its place on its
+// own line, never 0; a T whose own place is no active place (it stands at no place of its line) is
+// outside rule 9a, which leaves its report to the rules after it. r is Placed where rolePlace(T,
+// r.Role) is an active place, T runs the step its line has there, if any (runsStep at that place:
+// T waiting for its agent has no current run there), and r's run, where it is of r.Role, is at an
+// active place of T (ReportPlaced, which the owed route reads with rule 7a's Superseded through
+// StepStands, so a claim of a plan's task that either rule refuses owes nothing). Every place rule
+// 9a reads goes through ActivePlace(T, task, place), so a task that stands at several places at
+// once widens that one function; T's wait for its agent is the task's (Task.Wait), not its step's.
 // Rule 8 compares r's entry with that place's run of the highest entry only where both are above 0,
 // and lets a report behind it at the pull request's head
 // answer for it (8c). So neither phase alone nor another task running r.Role reads a report of T as

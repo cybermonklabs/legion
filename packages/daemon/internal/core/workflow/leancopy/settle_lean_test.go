@@ -13,9 +13,7 @@ var c5Settle = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5",
 	"Workflow.await_agent_opens_one_start", "Workflow.await_agent_held_changes_nothing", "Workflow.good_awaitAgent",
 	"Workflow.good_settle", "Workflow.good_settleStart", "Workflow.Ok.endOverRuns",
 	"Workflow.Ok.joinCarried", "Workflow.await_agent_coverage", "Workflow.await_agent_again_coverage",
-	"Workflow.run_end_coverage", "Workflow.await_agent_opens_distinct",
-	"Workflow.await_agent_opens_at_most_one_ungrouped", "Workflow.await_agent_opens_two_members_witness",
-	"Workflow.await_agent_opens_one_ungrouped_control", "Workflow.await_agent_free_coverage")
+	"Workflow.run_end_coverage", "Workflow.await_agent_opens_at_most_one", "Workflow.await_agent_free_coverage")
 
 func TestLean_endOverRuns_pass(t *testing.T) { c5Settle.Check(t, "Workflow.endOverRuns_pass") }
 func TestLean_settle_start_only_ends(t *testing.T) {
@@ -40,17 +38,8 @@ func TestLean_await_agent_again_coverage(t *testing.T) {
 	c5Settle.Check(t, "Workflow.await_agent_again_coverage")
 }
 func TestLean_run_end_coverage(t *testing.T) { c5Settle.Check(t, "Workflow.run_end_coverage") }
-func TestLean_await_agent_opens_distinct(t *testing.T) {
-	c5Settle.Check(t, "Workflow.await_agent_opens_distinct")
-}
-func TestLean_await_agent_opens_at_most_one_ungrouped(t *testing.T) {
-	c5Settle.Check(t, "Workflow.await_agent_opens_at_most_one_ungrouped")
-}
-func TestLean_await_agent_opens_two_members_witness(t *testing.T) {
-	c5Settle.Check(t, "Workflow.await_agent_opens_two_members_witness")
-}
-func TestLean_await_agent_opens_one_ungrouped_control(t *testing.T) {
-	c5Settle.Check(t, "Workflow.await_agent_opens_one_ungrouped_control")
+func TestLean_await_agent_opens_at_most_one(t *testing.T) {
+	c5Settle.Check(t, "Workflow.await_agent_opens_at_most_one")
 }
 func TestLean_await_agent_free_coverage(t *testing.T) {
 	c5Settle.Check(t, "Workflow.await_agent_free_coverage")
@@ -85,75 +74,12 @@ func TestLean_StartHandedOff_line_claim_starts(t *testing.T) {
 }
 
 var startOneDecider = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartOneDecider",
-	"Workflow.no_double_start", "Workflow.no_double_start_alone", "Workflow.no_lost_start",
-	"Workflow.owed_start_not_checked_again", "Workflow.owed_group_not_checked_again", "Workflow.owed_start_covers",
-	"Workflow.old_no_double_start_refuted", "Workflow.old_no_lost_start_refuted",
-	"Workflow.old_owed_start_not_checked_again_refuted", "Workflow.controls_by_theorem",
-	"Workflow.S2Witness.double_start_witness", "Workflow.S2Witness.double_start_control",
-	"Workflow.S2Witness.lost_start_witness", "Workflow.S2Witness.lost_start_control",
-	"Workflow.S2Witness.owed_start_witness", "Workflow.S2Witness.owed_start_control")
+	"Workflow.no_double_start", "Workflow.no_lost_start", "Workflow.owed_start_not_checked_again")
 
 func TestLean_no_double_start(t *testing.T) { startOneDecider.Check(t, "Workflow.no_double_start") }
-func TestLean_no_double_start_alone(t *testing.T) {
-	startOneDecider.Check(t, "Workflow.no_double_start_alone")
-}
-func TestLean_no_lost_start(t *testing.T) { startOneDecider.Check(t, "Workflow.no_lost_start") }
+func TestLean_no_lost_start(t *testing.T)   { startOneDecider.Check(t, "Workflow.no_lost_start") }
 func TestLean_owed_start_not_checked_again(t *testing.T) {
 	startOneDecider.Check(t, "Workflow.owed_start_not_checked_again")
-}
-func TestLean_owed_group_not_checked_again(t *testing.T) {
-	startOneDecider.Check(t, "Workflow.owed_group_not_checked_again")
-}
-func TestLean_owed_start_covers(t *testing.T) { startOneDecider.Check(t, "Workflow.owed_start_covers") }
-func TestLean_old_no_double_start_refuted(t *testing.T) {
-	startOneDecider.Check(t, "Workflow.old_no_double_start_refuted")
-}
-func TestLean_old_no_lost_start_refuted(t *testing.T) {
-	startOneDecider.Check(t, "Workflow.old_no_lost_start_refuted")
-}
-func TestLean_old_owed_start_not_checked_again_refuted(t *testing.T) {
-	startOneDecider.Check(t, "Workflow.old_owed_start_not_checked_again_refuted")
-}
-func TestLean_controls_by_theorem(t *testing.T) {
-	startOneDecider.Check(t, "Workflow.controls_by_theorem")
-}
-func TestLean_S2Witness_double_start_witness(t *testing.T) {
-	startOneDecider.Check(t, "Workflow.S2Witness.double_start_witness")
-}
-func TestLean_S2Witness_double_start_control(t *testing.T) {
-	startOneDecider.Check(t, "Workflow.S2Witness.double_start_control")
-}
-func TestLean_S2Witness_lost_start_witness(t *testing.T) {
-	startOneDecider.Check(t, "Workflow.S2Witness.lost_start_witness")
-}
-func TestLean_S2Witness_lost_start_control(t *testing.T) {
-	startOneDecider.Check(t, "Workflow.S2Witness.lost_start_control")
-}
-func TestLean_S2Witness_owed_start_witness(t *testing.T) {
-	startOneDecider.Check(t, "Workflow.S2Witness.owed_start_witness")
-}
-func TestLean_S2Witness_owed_start_control(t *testing.T) {
-	startOneDecider.Check(t, "Workflow.S2Witness.owed_start_control")
-}
-
-var startMemberNotLost = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartMemberNotLost",
-	"Workflow.no_lost_member_start", "Workflow.no_lost_start_covers", "Workflow.member_starts_only_refuted",
-	"Workflow.S2Witness.member_accept_witness", "Workflow.S2Witness.member_accept_control")
-
-func TestLean_no_lost_member_start(t *testing.T) {
-	startMemberNotLost.Check(t, "Workflow.no_lost_member_start")
-}
-func TestLean_no_lost_start_covers(t *testing.T) {
-	startMemberNotLost.Check(t, "Workflow.no_lost_start_covers")
-}
-func TestLean_member_starts_only_refuted(t *testing.T) {
-	startMemberNotLost.Check(t, "Workflow.member_starts_only_refuted")
-}
-func TestLean_S2Witness_member_accept_witness(t *testing.T) {
-	startMemberNotLost.Check(t, "Workflow.S2Witness.member_accept_witness")
-}
-func TestLean_S2Witness_member_accept_control(t *testing.T) {
-	startMemberNotLost.Check(t, "Workflow.S2Witness.member_accept_control")
 }
 
 var startAgentExclusive = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentExclusive",
@@ -424,6 +350,55 @@ func TestLean_Faults_FirstStartRejoin_refutes(t *testing.T) {
 }
 func TestLean_Faults_FirstStartRejoin_control(t *testing.T) {
 	firstStartRejoin.Check(t, "Workflow.Faults.FirstStartRejoin.control")
+}
+
+// LEGION's ruling of 2026-12-19 11:30:16Z, option (a) (ClassifyJoinWait's case (iii)): once its inputs pass again, the
+// settle rejoins, its join carried, a task that implements nothing and waits for attestation before its first join.
+var firstJoinRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.FirstJoinRules",
+	"Workflow.FirstJoinRules.unjoined_in", "Workflow.FirstJoinRules.fj_rejoins",
+	"Workflow.FirstJoinRules.fj_settle_rejoins", "Workflow.FirstJoinRules.joined_waits",
+	"Workflow.FirstJoinRules.ran_waits", "Workflow.FirstJoinRules.not_ready_waits",
+	"Workflow.FirstJoinRules.unguarded_refuted", "Workflow.FirstJoinRules.unguarded_control")
+
+var faultsFirstJoinStalls = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.FirstJoinStalls",
+	"Workflow.Faults.FirstJoinStalls.plant_fixed", "Workflow.Faults.FirstJoinStalls.never_rejoined",
+	"Workflow.Faults.FirstJoinStalls.refutes", "Workflow.Faults.FirstJoinStalls.control")
+
+func TestLean_FirstJoinRules_unjoined_in(t *testing.T) {
+	firstJoinRules.Check(t, "Workflow.FirstJoinRules.unjoined_in")
+}
+func TestLean_FirstJoinRules_fj_rejoins(t *testing.T) {
+	firstJoinRules.Check(t, "Workflow.FirstJoinRules.fj_rejoins")
+}
+func TestLean_FirstJoinRules_fj_settle_rejoins(t *testing.T) {
+	firstJoinRules.Check(t, "Workflow.FirstJoinRules.fj_settle_rejoins")
+}
+func TestLean_FirstJoinRules_joined_waits(t *testing.T) {
+	firstJoinRules.Check(t, "Workflow.FirstJoinRules.joined_waits")
+}
+func TestLean_FirstJoinRules_ran_waits(t *testing.T) {
+	firstJoinRules.Check(t, "Workflow.FirstJoinRules.ran_waits")
+}
+func TestLean_FirstJoinRules_not_ready_waits(t *testing.T) {
+	firstJoinRules.Check(t, "Workflow.FirstJoinRules.not_ready_waits")
+}
+func TestLean_FirstJoinRules_unguarded_refuted(t *testing.T) {
+	firstJoinRules.Check(t, "Workflow.FirstJoinRules.unguarded_refuted")
+}
+func TestLean_FirstJoinRules_unguarded_control(t *testing.T) {
+	firstJoinRules.Check(t, "Workflow.FirstJoinRules.unguarded_control")
+}
+func TestLean_Faults_FirstJoinStalls_plant_fixed(t *testing.T) {
+	faultsFirstJoinStalls.Check(t, "Workflow.Faults.FirstJoinStalls.plant_fixed")
+}
+func TestLean_Faults_FirstJoinStalls_never_rejoined(t *testing.T) {
+	faultsFirstJoinStalls.Check(t, "Workflow.Faults.FirstJoinStalls.never_rejoined")
+}
+func TestLean_Faults_FirstJoinStalls_refutes(t *testing.T) {
+	faultsFirstJoinStalls.Check(t, "Workflow.Faults.FirstJoinStalls.refutes")
+}
+func TestLean_Faults_FirstJoinStalls_control(t *testing.T) {
+	faultsFirstJoinStalls.Check(t, "Workflow.Faults.FirstJoinStalls.control")
 }
 
 func TestLean_settle_moves(t *testing.T) { settleAttest.Check(t, "Workflow.settle_moves") }
@@ -716,18 +691,13 @@ func TestLean_run_keeps_open_runs_apart(t *testing.T) {
 }
 
 var saStartRunOnce = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartRunOnce",
-	"Workflow.handoff_opens_one_run", "Workflow.handoff_opens_one_run_ungrouped", "Workflow.settle_start_clears",
-	"Workflow.settle_start_ends_none", "Workflow.handoff_one_run", "Workflow.handoff_one_run_ungrouped",
-	"Workflow.PromotionStart.starts_once", "Workflow.CallerRunFault.caller_run_breaks",
+	"Workflow.handoff_opens_one_run", "Workflow.settle_start_clears", "Workflow.settle_start_ends_none",
+	"Workflow.handoff_one_run", "Workflow.PromotionStart.starts_once", "Workflow.CallerRunFault.caller_run_breaks",
 	"Workflow.CallerRunFault.handoff_needs_the_contract", "Workflow.CallerRunFault.unopened_holds",
-	"Workflow.CallerRunFault.unopened_by_theorem", "Workflow.HandOffWitness.two_runs_witness",
-	"Workflow.HandOffWitness.one_run_control", "Workflow.HandOffWitness.old_handoff_opens_one_run_refuted")
+	"Workflow.CallerRunFault.unopened_by_theorem")
 
 func TestLean_handoff_opens_one_run(t *testing.T) {
 	saStartRunOnce.Check(t, "Workflow.handoff_opens_one_run")
-}
-func TestLean_handoff_opens_one_run_ungrouped(t *testing.T) {
-	saStartRunOnce.Check(t, "Workflow.handoff_opens_one_run_ungrouped")
 }
 func TestLean_settle_start_clears(t *testing.T) {
 	saStartRunOnce.Check(t, "Workflow.settle_start_clears")
@@ -736,9 +706,6 @@ func TestLean_settle_start_ends_none(t *testing.T) {
 	saStartRunOnce.Check(t, "Workflow.settle_start_ends_none")
 }
 func TestLean_handoff_one_run(t *testing.T) { saStartRunOnce.Check(t, "Workflow.handoff_one_run") }
-func TestLean_handoff_one_run_ungrouped(t *testing.T) {
-	saStartRunOnce.Check(t, "Workflow.handoff_one_run_ungrouped")
-}
 func TestLean_PromotionStart_starts_once(t *testing.T) {
 	saStartRunOnce.Check(t, "Workflow.PromotionStart.starts_once")
 }
@@ -753,15 +720,6 @@ func TestLean_CallerRunFault_unopened_holds(t *testing.T) {
 }
 func TestLean_CallerRunFault_unopened_by_theorem(t *testing.T) {
 	saStartRunOnce.Check(t, "Workflow.CallerRunFault.unopened_by_theorem")
-}
-func TestLean_HandOffWitness_two_runs_witness(t *testing.T) {
-	saStartRunOnce.Check(t, "Workflow.HandOffWitness.two_runs_witness")
-}
-func TestLean_HandOffWitness_one_run_control(t *testing.T) {
-	saStartRunOnce.Check(t, "Workflow.HandOffWitness.one_run_control")
-}
-func TestLean_HandOffWitness_old_handoff_opens_one_run_refuted(t *testing.T) {
-	saStartRunOnce.Check(t, "Workflow.HandOffWitness.old_handoff_opens_one_run_refuted")
 }
 
 var saHandOffOpensRun = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HandOffOpensRun",

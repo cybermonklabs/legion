@@ -609,9 +609,22 @@ func (u UpdateStalled) MarshalJSON() ([]byte, error) {
 // for the wait. It lives here, below both readers, so the tick notice
 // above and the state's `blocked` (api.BlockedIssue, an alias of this type) carry one shape
 // rather than two that could drift.
+//
+// Cycle names the issue above this one on its own Dispatch parent chain that one of its own
+// blocked_by links names while that issue waits for it, a parent's children-first wait or a
+// started parent's wait on its open children (OpenChild.Cycle, ChildWaitRows): a cycle, which
+// no wait of the two ends by itself. A person's act ends it: the link's removal, the child's close,
+// icebox or move to another parent, or the done of the issue above (cycleAncestor). BlockedBy names
+// that issue too, so a reader that knows no cycle still reads the wait. It is empty, and absent
+// from the wire, on every row whose wait is no such cycle, and on every held child of a wave
+// release (api.HeldChild, an alias of this type), which release_children judges from its
+// children's blocked_by links alone (api's releaseOutcome). A release before this field refuses a
+// tick notice row that carries it (DecodeOutboxPayload, DisallowUnknownFields), so a rollback past
+// it first takes the key off each blocked row of every queued controller notice.
 type BlockedIssue struct {
 	Issue     string   `json:"issue"`
 	BlockedBy []string `json:"blockedBy"`
+	Cycle     string   `json:"cycle,omitempty"`
 }
 
 // MarshalJSON keeps `blockedBy` an array on the wire, empty rather than `null`: the plugin's

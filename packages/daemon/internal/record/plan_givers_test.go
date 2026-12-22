@@ -91,7 +91,7 @@ func TestTheGiversOfAPlanVersionAreASet(t *testing.T) {
 // A version is its owners' while one of its givers is an architect of the issue's tree now
 // (GivenByOwner), the rule each reader of the plans of an issue's owners holds: a version another
 // tree's architect gave last, which the root's architect gave before, is the root's architect's
-// still, so it is no earlier owner's plan (PlansOfEarlierOwners), and the owners' newest plan
+// still, so it is no earlier owner's plan (FirstStepPlansOf), and the owners' newest plan
 // (OwnersNewestPlan) reads it. That reader orders the versions by the time each was last given:
 // version 3 at generation 0, given first, is the newest once another owner gives it again after
 // version 5 was given at generation 1.
@@ -120,10 +120,10 @@ func TestAVersionIsItsOwnersWhileOneOfItsGiversOwnsTheIssue(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) { must(t, recordtest.WriteIssue(ctx, tx, NewStore(), member)) })
 
 	inTx(t, st, func(tx pgx.Tx) {
-		earlier, err := PlansOfEarlierOwners(ctx, NewStore(), tx, issue)
+		plans, err := FirstStepPlansOf(ctx, NewStore(), tx, issue, false)
 		must(t, err)
-		if len(earlier) != 0 {
-			t.Errorf("the plans of earlier owners = %+v, want none: the root's architect gave each", earlier)
+		if len(plans.EarlierOwners) != 0 {
+			t.Errorf("the plans of earlier owners = %+v, want none: the root's architect gave each", plans.EarlierOwners)
 		}
 		newest, err := OwnersNewestPlan(ctx, NewStore(), tx, issue)
 		must(t, err)

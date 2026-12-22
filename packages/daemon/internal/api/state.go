@@ -891,10 +891,11 @@ type Issue struct {
 	RepoChangeReason string `json:"repoChangeReason,omitempty"`
 	// HoldReason is why a held issue is held, when its hold has one: `escalated` once its architect
 	// sent it to the controller (record.HoldEscalated), `task-stopped` once its owner stopped the task
-	// it ran (record.HoldTaskStopped), and `children` while a parent whose task's last step is not
+	// it ran (record.HoldTaskStopped), `children` while a parent whose task's last step is not
 	// the owner's acceptance waits, before its retro, for the issues beneath it, the roots that rest
-	// on its approval or its open Dispatch children (record.HoldForChildren). A caller below
-	// OwnerPlanContract is served no reason for the last two (withoutUnadmittedHoldReason).
+	// on its approval or its open Dispatch children (record.HoldForChildren), and `plan-sinks` while
+	// its plan of two or more tasks records no needs (record.HoldPlanSinks). A caller below the
+	// contract a reason arrived at is served no reason for it (withoutUnadmittedHoldReason).
 	// Absent otherwise, and absent while the issue's tree lingers or is closed: the record keeps the
 	// reason, and the view shows it again once the tree is re-admitted.
 	HoldReason string `json:"holdReason,omitempty"`

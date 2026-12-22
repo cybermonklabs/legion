@@ -188,7 +188,6 @@ theorem fabricated_not_ok (st : State) (effs : List Effect) (f : Effect) (hs : s
     (ha : st.attests = false) (hb : (Case.task st auditEvent.report).id ≠ "a")
     (hep : f.moot.episode = auditOwed.effect) (hby : f.moot.by_ = Core.EntrySuperseded)
     (hkind : f.moot.kind = ObligationStep) (hd : C5Frames.DistinctTasks st)
-    (hj : ∀ t ∈ st.tasks, ∀ step ∈ t.line, step.together = false)
     (hown : ∀ g ∈ effs, (g.kind = EffectOweTask ∨ g.kind = EffectOweEntry) → g.id ≠ auditOwed.effect)
     (hnone : ∀ g ∈ effs, ¬ (((g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∧ g.owe.task = "a" ∧
       g.owe.place = 1 ∧ g.owe.role = Merger) ∨ g.kind = EffectJoin ∧ g.join.task = "a"))
@@ -203,9 +202,9 @@ theorem fabricated_not_ok (st : State) (effs : List Effect) (f : Effect) (hs : s
     subst ho'
     rcases hc with ⟨-, ⟨g, hg, hr⟩ | ⟨-, hen⟩ | ⟨-, hen⟩ | ⟨hen, -⟩⟩ | ⟨h1, -⟩ | ⟨h1, -⟩
     · exact hnone g hg (hr.imp (fun h => ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩) (fun h => ⟨h.1, h.2.1⟩))
-    · exact not_entered st ha hb _ hso.1 (C5Frames.entered_of_no_joins hj (hen hd))
-    · exact not_entered st ha hb _ hso.1 (C5Frames.entered_of_no_joins hj (hen hd))
-    · exact not_entered st ha hb _ hso.2 (C5Frames.entered_of_no_joins hj (hen hd))
+    · exact not_entered st ha hb _ hso.1 (hen hd)
+    · exact not_entered st ha hb _ hso.1 (hen hd)
+    · exact not_entered st ha hb _ hso.2 (hen hd)
     · rw [hby] at h1; exact absurd h1 (by decide)
     · rw [hby] at h1; exact absurd h1 (by decide)
   · rw [hkind] at hk; exact absurd hk (by decide)
@@ -218,7 +217,7 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
   obtain ⟨-, hok⟩ := h auditState auditEvent auditMoot hf (by decide)
   refine fabricated_not_ok auditState _ auditMoot rfl (by decide) (by decide) rfl rfl rfl ?_ (by decide +kernel)
     (by decide +kernel)
-    ⟨by unfold C5Frames.SignOffEntry; decide +kernel, by unfold C5Frames.SignOffEntry; decide +kernel⟩ (by decide) hok
+    ⟨by unfold C5Frames.SignOffEntry; decide +kernel, by unfold C5Frames.SignOffEntry; decide +kernel⟩ hok
   unfold C5Frames.DistinctTasks
   decide
 
@@ -227,8 +226,8 @@ theorem refutes_take : ¬ MootOnlyAtWithdrawal stepWithTake := by
   intro h
   have hf : auditMootTake ∈ (stepWithTake auditStateTake auditEvent).2 := by rw [take_mutant_appends]; simp
   obtain ⟨-, hok⟩ := h auditStateTake auditEvent auditMootTake hf (by decide)
-  refine fabricated_not_ok auditStateTake _ auditMootTake rfl (by decide) (by decide) rfl rfl rfl ?_
-    (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  refine fabricated_not_ok auditStateTake _ auditMootTake rfl (by decide) (by decide) rfl rfl rfl ?_ (by decide +kernel)
+    (by decide +kernel)
     ⟨by unfold C5Frames.SignOffEntry; decide +kernel, by unfold C5Frames.SignOffEntry; decide +kernel⟩ hok
   unfold C5Frames.DistinctTasks
   decide

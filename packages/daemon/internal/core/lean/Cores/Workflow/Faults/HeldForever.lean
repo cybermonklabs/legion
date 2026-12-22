@@ -49,16 +49,14 @@ plant's answer is not the refusal, and leaves `a` no next move. -/
 def Facts (e : Event) : Prop :=
   e.pullRequest.own = true ∧ PullRequestRules.namedTask held e.pullRequest = some 0 ∧
     ¬ PullRequestRules.StandsOnMain (held.tasks.getD 0 default) ∧
-    PullRequestRules.Judged (held.tasks.getD 0 default)
-      (PullRequestRules.implementerRow held (held.tasks.getD 0 default)) ∧
+    PullRequestRules.Judged (held.tasks.getD 0 default) (stepRow held (held.tasks.getD 0 default)) ∧
     held.lingers = false ∧
     (e.pullRequest.pullRequest.state = PullRequestMerged ∨ e.pullRequest.pullRequest.state = PullRequestClosed) ∧
-    PullRequestRules.SettledAt e.pullRequest.pullRequest
-      (PullRequestRules.implementerRow held (held.tasks.getD 0 default)).commit ∧
+    PullRequestRules.SettledAt e.pullRequest.pullRequest (stepRow held (held.tasks.getD 0 default)).commit ∧
     ¬ PullRequestRules.WorkOnMain (held.tasks.getD 0 default) e.pullRequest ∧
     stepsPassed (held.tasks.getD 0 default) = false ∧
     foreverOut e ≠ PullRequestRules.refused held 300 e.pullRequest 0 (held.tasks.getD 0 default)
-      (PullRequestRules.implementerRow held (held.tasks.getD 0 default)) ∧
+      (stepRow held (held.tasks.getD 0 default)) ∧
     ¬ HasNextMove (foreverOut e).1 (held.tasks.getD 0 default).id (held.tasks.getD 0 default).«at»
 
 instance (e : Event) : Decidable (Facts e) := by unfold Facts; infer_instance
@@ -84,24 +82,19 @@ theorem refutes_rule_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) 
   have hnp : ¬ (stepsPassed (held.tasks.getD 0 default) = true) := by rw [hp]; decide
   have hs : step held (NewPullRequest 300 e.pullRequest) =
       PullRequestRules.refused held 300 e.pullRequest 0 (held.tasks.getD 0 default)
-        (PullRequestRules.implementerRow held (held.tasks.getD 0 default)) := by
+        (stepRow held (held.tasks.getD 0 default)) := by
     rw [hold_ends_rule held 300 e.pullRequest 0 ho hn hM hJ hl hm, RoundRules.ite_t hS, RoundRules.ite_f hnp,
       RoundRules.ite_f hW]
   have h1 := h held e hk
   rw [← pull_request_event_rule held e hk, forever_at, he] at h1
   exact hne (h1.trans hs)
 
-/-- A plant at an event of time 300 whose facts hold leaves the held task no next move. Its answer emits nothing, so
-every effect it emits has an id above 0. -/
+/-- A plant at an event of time 300 whose facts hold leaves the held task no next move. -/
 theorem refutes_next_move_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) (hf : Facts e) :
     ¬ NextMoveAfterEnd (foreverAt e) := by
   intro h
   obtain ⟨ho, hn, hM, hJ, hl, -, hS, hW, hp, -, hno⟩ := hf
-  have hpos : Progress.IdsPositive (foreverAt e held (NewPullRequest 300 e.pullRequest)).2 := by
-    rw [← he, forever_at]
-    simp [Progress.IdsPositive, foreverOut]
-  have h0 : 0 ≤ held.lastEffect.toInt := by decide +kernel
-  have h1 := h held 300 e.pullRequest 0 ho hn hM hJ hl hp hS hW hpos h0
+  have h1 := h held 300 e.pullRequest 0 ho hn hM hJ hl hp hS hW
   rw [← he, forever_at] at h1
   exact hno h1
 

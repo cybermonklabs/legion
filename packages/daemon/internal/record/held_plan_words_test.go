@@ -31,8 +31,7 @@ func heldFactsOf(issues []Issue, facts LineFacts) HeldFacts {
 	for _, issue := range issues {
 		byKey[issue.Key] = issue
 	}
-	return HeldFacts{ByKey: byKey, Live: liveRoots(issues, facts, queuedRoots(issues, facts)),
-		Chain: chainOf(byKey, facts.Parents), Facts: facts}
+	return HeldFacts{ByKey: byKey, Live: liveRoots(issues, facts, queuedRoots(issues, facts)), Facts: facts}
 }
 
 func TestTheHeldListNamesTheChildrenOfANativeWait(t *testing.T) {
