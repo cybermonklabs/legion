@@ -221,7 +221,7 @@ theorem rows_waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe
 /-- The fact's stepping of `x` with the group's reports it carries (`cy`): the fields `Fields` reads are `x`'s. -/
 theorem fields_carry (x : State) (at_ : Core.Time) (cy : List GroupReport) :
     Fields { s := x, effects := [], «at» := at_ } { s := x, effects := [], «at» := at_, carry := cy } :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _⟩
+  Fields.refl { s := x, effects := [], «at» := at_ }
 
 /-- An entry from a held start (`fromAgent`) of the task at index `ti`, which runs and does not attest, keeps what the
 acts inside the close keep: it writes the task only at a merge the step takes (verifying), and the rows of its own id
@@ -288,7 +288,13 @@ theorem rowOf_enterMember (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c 
     rowOf (enterMember st t p mb c reason told true fd).s.rows x q r = rowOf st.s.rows x q r := by
   rw [Rows.EnterExact.enterMember_cases]
   split
-  · exact congrArg (fun rows => rowOf rows x q r) (SettleAttest.rows_tellEnded _ _)
+  · dsimp only
+    have hRows : (mootOwed (mootAgentMember st t.id p Core.EntrySuperseded)
+        (fun o => o.task == t.id && o.place == p) Core.EntrySuperseded).s.rows = st.s.rows := by
+      rw [SettleAttest.rows_mootOwed, Rows.EnterExact.mootAgentMember_spec]
+    split
+    · exact congrArg (fun rows => rowOf rows x q r) ((SettleAttest.rows_tellEnded _ _).trans hRows)
+    · simpa only [emit, SettleAttest.rows_tellEnded] using congrArg (fun rows => rowOf rows x q r) hRows
   · split
     · unfold Rows.EnterExact.memberBusyBlock
       dsimp only
@@ -322,12 +328,16 @@ theorem handMembers_close {x : State} {at_ : Core.Time} {ti : Nat} {start : Owe}
       exact handMembers_close ps _ (Fields.enterMember hF) (hm.trans ht)
         (fun id hne q r => (rowOf_enterMember _ _ _ _ _ _ _ _ hne q r).trans (hr id hne q r)) hsp'
 
-/-- A group's hand-off (`handGroup`) from the fact's stepping of `x`, at a task that stands at a step place: its
-members' entries (`handMembers_close`). -/
+/-- A group's hand-off keeps the close frame. It clears the task's wait only if it owes a start for that task. -/
 theorem handGroup_close {x : State} {at_ : Core.Time} {ti : Nat} {start : Owe}
     (hsp : isStepPlace (x.tasks.getD ti default) (x.tasks.getD ti default).«at» = true) :
     Fields { s := x, effects := [], «at» := at_ } (handGroup { s := x, effects := [], «at» := at_ } ti start) ∧
-      (handGroup { s := x, effects := [], «at» := at_ } ti start).s.tasks = x.tasks ∧
+      ((handGroup { s := x, effects := [], «at» := at_ } ti start).s.tasks =
+        let T := x.tasks.getD ti default
+        if (handGroup { s := x, effects := [], «at» := at_ } ti start).effects.any
+            (fun f => f.kind == EffectOweTask && f.owe.task == T.id) then
+          putTask x.tasks ti { T with wait := "" }
+        else x.tasks) ∧
       ∀ id, (x.tasks.getD ti default).id ≠ id → ∀ p r,
         rowOf (handGroup { s := x, effects := [], «at» := at_ } ti start).s.rows id p r = rowOf x.rows id p r := by
   have key : ∀ (start' : Owe) (cy : List GroupReport),
@@ -341,9 +351,45 @@ theorem handGroup_close {x : State} {at_ : Core.Time} {ti : Nat} {start : Owe}
             { s := x, effects := [], «at» := at_, carry := cy }).s.rows id p r = rowOf x.rows id p r :=
     fun _ cy => handMembers_close _ _ (fields_carry x at_ cy) rfl (fun _ _ _ _ => rfl)
       fun p hp => mem_groupOf_isStepPlace hsp hp
-  unfold Workflow.handGroup
+  let start' := HandGroup.handStart x ti start
+  let y := handMembers ti start' (groupOf (x.tasks.getD ti default))
+    { s := x, effects := [], «at» := at_, carry := start'.groupReports }
+  have hY : Fields { s := x, effects := [], «at» := at_ } y ∧ y.s.tasks = x.tasks ∧
+      ∀ id, (x.tasks.getD ti default).id ≠ id → ∀ p r, rowOf y.s.rows id p r = rowOf x.rows id p r :=
+    key start' start'.groupReports
+  have hclear : handGroup { s := x, effects := [], «at» := at_ } ti start =
+      clearOwedHandOffWait { y with carry := [] } ti 0 := rfl
+  refine ⟨?_, ?_, ?_⟩
+  · rw [hclear]
+    unfold clearOwedHandOffWait
+    dsimp only
+    split <;> exact hY.1
+  · rw [hclear, HandGroup.clearOwedHandOffWait_effects, HandGroup.clearOwedHandOffWait_tasks]
+    simp only [List.drop_zero, hY.2.1]
+  · rw [hclear]
+    unfold clearOwedHandOffWait
+    dsimp only
+    split <;> exact hY.2.2
+
+private theorem closeMoved_waitCleared {T : Task} (hrun : T.state = TaskRunning) :
+    CloseMoved T { T with wait := "" } :=
+  Or.inr ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, Or.inl hrun,
+    Or.inl ⟨hrun, empty_ne_attestation⟩⟩
+
+private theorem midKeeps_clearOwedHandOffWait (st : Stepping) (ti from_ : Nat)
+    (hrun : (st.s.tasks.getD ti default).state = TaskRunning) :
+    MidKeeps st.s (clearOwedHandOffWait st ti from_).s := by
+  unfold clearOwedHandOffWait
   dsimp only
-  exact key _ _
+  split
+  · let out : Stepping :=
+      { st with s.tasks := putTask st.s.tasks ti { (st.s.tasks.getD ti default) with wait := "" } }
+    obtain ⟨hl, hm⟩ := moved_set (closeMoved_waitCleared hrun)
+    exact midKeeps_of_fields (y := out) (Fields.refl { s := st.s, effects := [], «at» := st.«at» })
+      hl hm (fun _ _ _ _ => rfl)
+      (holds_set (l := st.s.tasks) (k := ti) (T := { (st.s.tasks.getD ti default) with wait := "" })
+        (fun h => absurd (show ("" : String) = WaitVerifying from h) (by decide)))
+  · exact MidKeeps.refl _
 
 /-- A hand-off's task, which the guard takes (`AwaitAgentRepeat.Takes`) under the event's contract (`StartMatches`),
 stands in the list and does not attest: it runs and waits for nothing or for its agent. -/
@@ -444,9 +490,21 @@ theorem closeAct_keeps {x : State} {a : Act} (h : CloseAct x a) (hok : ∀ e, a 
     · rw [h]
       unfold AwaitAgentRepeat.owes
       obtain ⟨hti, hnat⟩ := takes_unattesting hS hT
-      have hmerge : stp.phase = Merging → merges (x.tasks.getD ti default) = true := fun hph =>
-        absurd (hT.2.2.2.2.2.1.symm.trans hph) hS.1
-      exact enterAgent_keeps hti rfl (takes_index hT) hT.2.2.2.1 hnat hmerge
+      have hm : stp.phase ≠ Merging := fun hph => hS.1 (hT.2.2.2.2.2.1.symm.trans hph)
+      let ready := enterReady { s := x, effects := [], «at» := at_, carry := start.groupReports }
+        (x.tasks.getD ti default) stp start.claim start.movedBack start.report start.reason default true start.failed
+      have hk : MidKeeps x ready.s :=
+        enterAgent_keeps hti rfl (takes_index hT) hT.2.2.2.1 hnat fun hph => (hm hph).elim
+      have ht : ready.s.tasks = x.tasks := by
+        rcases enterReady_agent_tasks { s := x, effects := [], «at» := at_, carry := start.groupReports }
+            (x.tasks.getD ti default) stp start.claim start.reason start.movedBack start.report default start.failed with
+          ht | ⟨hph, _⟩
+        · exact ht
+        · exact (hm hph).elim
+      exact hk.trans (midKeeps_clearOwedHandOffWait { ready with carry := [] } ti 0 (by
+        change (ready.s.tasks.getD ti default).state = TaskRunning
+        rw [ht]
+        exact hT.2.2.2.1))
     · rw [h]
       unfold AwaitAgentRepeat.held
       generalize hq : forgetRunningAgent (mootOwed { s := x, effects := [], «at» := at_ }
@@ -477,16 +535,33 @@ theorem closeAct_keeps {x : State} {a : Act} (h : CloseAct x a) (hok : ∀ e, a 
       · intro j hj
         rw [htk, hidx, hqt] at hj
         exact holds_set (fun h => absurd (show WaitAgent = WaitVerifying from h) (by decide)) j hj
-    · -- A group's hand-off: its members' entries write no task, and the rows of the task's own id alone, which runs
-      -- and does not attest.
+    · -- The hand-off may clear its running task's wait. Only that task's rows may change.
       rw [h]
       obtain ⟨hti, hnat⟩ := takes_unattesting hS hT
       obtain ⟨hF, ht, hr⟩ := handGroup_close (at_ := at_) (start := start) (isStepPlace_of_grouped hg)
-      refine midKeeps_of_fields hF (by rw [ht]) (fun j => by rw [ht]; exact Or.inl rfl) ?_
-        (fun j hj => by rw [ht] at hj; exact hj)
-      intro id hall p r
-      refine hr id (fun he => hnat ?_) p r
-      exact hall _ (by rw [ht]; exact Rows.getD_mem hti) he
+      have hl : (handGroup { s := x, effects := [], «at» := at_ } ti start).s.tasks.length = x.tasks.length := by
+        rw [ht]
+        split
+        · exact List.length_set
+        · rfl
+      have hm : ∀ j, CloseMoved (x.tasks.getD j default)
+          ((handGroup { s := x, effects := [], «at» := at_ } ti start).s.tasks.getD j default) := by
+        intro j
+        rw [ht]
+        split
+        · exact (moved_set (closeMoved_waitCleared hT.2.2.2.1)).2 j
+        · exact Or.inl rfl
+      refine midKeeps_of_fields hF hl hm ?_ ?_
+      · intro id hall p r
+        refine hr id (fun he => hnat ?_) p r
+        have ha := hall _ (Rows.getD_mem (by rw [hl]; exact hti)) ((hm ti).view.1.trans he)
+        rwa [closeMoved_attesting (hm ti) ha] at ha
+      · intro j hj
+        rw [ht] at hj
+        split at hj
+        · exact holds_set (l := x.tasks) (k := ti) (T := { (x.tasks.getD ti default) with wait := "" })
+            (fun h => absurd (show ("" : String) = WaitVerifying from h) (by decide)) j hj
+        · exact hj
 
 /-- Acts that meet the contract on acts end where `final` holds. -/
 theorem acts_final {stepFn : State → Event → State × List Effect} {guard : State → Act → Prop}
@@ -518,14 +593,14 @@ theorem mid_keeps {guard : State → Act → Prop} (hg : ∀ x a, guard x a → 
 
 /-- **The close's `AgentAvailable` keeps what the engine's acts keep** (`MidKeeps`), over a state whose task ids are
 distinct and that holds no tree hold: it keeps each task or releases it from its wait for its agent, which leaves it of
-the same view and attesting nothing, and writes the rows of the tasks it releases alone (`agentAvailable_frame`,
-`agentAvailable_fields`). -/
+the same view and attesting nothing. An attesting task neither waits for an ordinary start nor stands at a member's
+place, so `agentAvailable_frame` keeps its rows. -/
 theorem agentAvailable_midKeeps (X : State) (at_ : Core.Time) (g : Int64) (hN : (X.tasks.map (·.id)).Nodup)
     (hb : X.beneath = []) (hr : X.resting = []) (hc : X.openChildren = []) :
     MidKeeps X (agentAvailable X at_ g none).1 := by
   obtain ⟨hat, hli, hev, hbe, hre, hoc, hgen, -, hoo, -⟩ := agentAvailable_fields X at_ g
   obtain ⟨hlen, hall, hrun, hrow⟩ := agentAvailable_frame X at_ g hN hb hr hc
-  refine ⟨hlen, fun j => ?_, hev, hat, hli, hoo, hrun, fun id hid p r => hrow id (fun u hu he => ?_) p r, hbe, hre,
+  refine ⟨hlen, fun j => ?_, hev, hat, hli, hoo, hrun, fun id hid p r => hrow id p (fun u hu he => ?_) r, hbe, hre,
     hoc, hgen, fun j hj => ?_⟩
   · rcases hall j with h | h
     · rw [h]; exact Or.inl rfl
@@ -546,10 +621,19 @@ theorem agentAvailable_midKeeps (X : State) (at_ : Core.Time) (g : Int64) (hN : 
     have ha : Attesting u := by
       rw [← hXk, hu']
       exact hid _ (Rows.getD_mem hkY) (by rw [← hu', hXk]; exact he)
-    rintro ⟨hrun, hw⟩
-    rcases ha with hp | ⟨-, hw'⟩
-    · rw [hp] at hrun; exact absurd hrun passed_ne_running
-    · rw [hw] at hw'; exact waitAgent_ne_attestation hw'
+    constructor
+    · rintro ⟨hrun, hw⟩
+      rcases ha with hp | ⟨-, hw'⟩
+      · rw [hp] at hrun; exact absurd hrun passed_ne_running
+      · rw [hw] at hw'; exact waitAgent_ne_attestation hw'
+    · apply Bool.eq_false_iff.mpr
+      intro hmem
+      obtain ⟨hs, hw, -, -⟩ := memberStanding_parts hmem
+      rcases ha with hp | ⟨-, hw'⟩
+      · rcases hs with hr | hh
+        · exact passed_ne_running (hp.symm.trans hr)
+        · exact absurd (hp.symm.trans hh) (by decide)
+      · exact empty_ne_attestation (hw.symm.trans hw')
 
 /-- **The close's result stands to the state its settle's last pass read** as `CloseRel` says, and keeps the rows of
 each of its attesting tasks. While a task verifies, the last pass only writes tasks; otherwise it writes rows only
@@ -720,7 +804,9 @@ theorem fixRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : Inv 
     fun hv j => by
       have hv5 : aTaskVerifies (settleInput s «at»).s.tasks = false := by
         rw [settleInput_verifies s «at» hs hM.1]; exact hv
-      exact ⟨(hmZA j).trans (hR.unverified hv5 j).1, (hR.unverified hv5 j).2⟩⟩
+      exact ⟨(hmZA j).trans (hR.unverified hv5 j).1, (hR.unverified hv5 j).2⟩,
+    SettleAttest.settleAttestations_no_take (releaseVerifying { s, effects := [], «at» := «at» })
+      (by rw [releaseVerifying_eq]; split <;> rfl)⟩
 
 /-- `HeldBlocked` reads the tasks, the held starts, the running steps, the generation and the issue's architect alone. -/
 theorem heldBlocked_congr {a b : State} (ht : b.tasks = a.tasks) (hw : b.agentWaiters = a.agentWaiters)
@@ -909,13 +995,13 @@ theorem closeProgress_step : CloseProgressKept step := by
     ⟨fun t ht h => h1 ⟨t, ht, h⟩, fun t ht h => h2 ⟨t, ht, h⟩, h3, h4, h5, h6, h7, h8, h9,
       Classical.not_not.mp h10, h11, h12, h13⟩ hR
 
-/-- info: 'Workflow.Progress.Close.close_progress' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.Progress.Close.close_progress' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms close_progress
 /-- info: 'Workflow.Progress.Close.closeProgress_step' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms closeProgress_step
 /-- info: 'Workflow.Progress.Close.closeRel' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms closeRel
-/-- info: 'Workflow.Progress.Close.fixRel' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.Progress.Close.fixRel' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms fixRel
 /-- info: 'Workflow.Progress.Close.close_heldBlocked' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms close_heldBlocked

@@ -66,7 +66,7 @@ theorem refutes : ¬ ValidReportAdvances waitsOnDone := by
   obtain ⟨hv, ha, hnl, hf, himp, hfailed, -⟩ := w1_revokes_its_done_input
   obtain ⟨-, -, -, -, -, -, -, hpass0, -⟩ := waits_differs
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h23, _⟩ :=
-    h.at w1 200 w1Report
+    h.at w1 200 w1Report (by decide +kernel)
   have hin : attestedInputs (failBase w1 200 w1Report).s (failTask w1 200 w1Report)
       (failTask w1 200 w1Report).«at» ≠ [] := by decide +kernel
   have hR := (h23 hv ha hnl hf himp hin (by rw [hfailed]; exact List.cons_ne_nil _ _)).1 (by decide +kernel)

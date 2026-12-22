@@ -813,7 +813,7 @@ and a task the rule moves on would move unless its merge's gate is read and shut
 Only the task that merges can read a gate (`GateRead`, `hM`), so before it the pass moves no task. At that task the
 stepping is the finish of `Z`, which makes no task done, so the gate is read on `Z` itself. -/
 theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.attests = true)
-    (hl : Z.s.lingers = false) (hfix : settlePass Z = Z)
+    (hl : Z.s.lingers = false) (hfix : settlePass Z = Z) (hgroup : Z.group = none)
     (hM : ∀ t ∈ Z.s.tasks, ∀ u ∈ Z.s.tasks, merges t = true → merges u = true → t.id = u.id)
     (j : Nat) (hj : j < Z.s.tasks.length) :
     ((Z.s.tasks.getD j default).state = TaskPassed →
@@ -860,8 +860,13 @@ theorem fix_rule (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) (ha : Z.s.a
     intro k hk hmv
     have hrun : (Z.s.tasks.getD k default).state = TaskRunning := hmv.1.1
     by_cases hg : SettleAttest.GateRead (Z.s.tasks.getD k default)
-    · exact ⟨hg, fun ho => movedOn_ne ((hR k hk).2.2.1 hmv (Or.inr ho)).2 hrun (hout k)⟩
-    · exact absurd (hout k) (movedOn_ne ((hR k hk).2.2.1 hmv (Or.inl hg)).2 hrun)
+    · refine ⟨hg, fun ho => ?_⟩
+      have hm := (hR k hk).2.2.1 hmv (Or.inr ho)
+      simp only [SettleAttest.settleAt_no_take Z k hgroup, Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at hm
+      exact movedOn_ne hm.2 hrun (hout k)
+    · have hm := (hR k hk).2.2.1 hmv (Or.inl hg)
+      simp only [SettleAttest.settleAt_no_take Z k hgroup, Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at hm
+      exact absurd (hout k) (movedOn_ne hm.2 hrun)
   refine ⟨fun hp hc => ?_, noRej j hj, fun hmv => ?_⟩
   · have h := congrArg Task.state ((hR j hj).1 hp hc)
     rw [hout] at h
@@ -957,7 +962,7 @@ attestations (`ProgressReport.settleAttestations_keeps`) and the run end keep it
 settle mints ids above 0 (`CloseOK`), so it did not, and no task is held for its children. -/
 theorem release_none (s : State) («at» : Core.Time) (hs : Inv s) (hid : IdsPositive (step s (NewSettle «at»)).2) :
     releaseHeldRetro (endOverRuns (settleFix s «at») none) = endOverRuns (settleFix s «at») none := by
-  have h0 : ProgressEntry.Keeps [] { s, effects := [], «at» := «at» } := ProgressEntry.Keeps.start hs
+  have h0 : ProgressEntry.Keeps [] { s, effects := [], «at» := «at» } := ProgressEntry.Keeps.start hs.base
   have h1 : ProgressEntry.Keeps [] (settleFix s «at») :=
     ProgressReport.settleAttestations_keeps _ (ProgressEntry.releaseVerifying_keeps h0)
   have h2 : ProgressEntry.Keeps [] (endOverRuns (settleFix s «at») none) :=

@@ -1,5 +1,5 @@
-import Cores.Workflow.StartAgentReport
-import Cores.Workflow.StartAgentRelease
+import Cores.Workflow.C5Starts
+import Cores.Workflow.StartAgentGroup
 
 /-!
 # At most one live start per agent at any time
@@ -16,23 +16,26 @@ starts no live start of an agent (`owes_merge_keeps`). So on this core the guara
 namespace Workflow
 
 open AwaitAgentRepeat StartAgent StartAgentStep
+open Progress (IdsPositive)
 
-/-- A hand-off keeps the tasks' ids: it changes nothing, owes the start, takes a merge already made (its task to
-verifying), sets the task's wait, or hands a group's start to its members, which writes no task. -/
+/-- A hand-off keeps the task IDs. Starting a worker clears its wait, taking a merge makes its task verifying,
+and holding a worker start marks the task waiting; those task updates keep the ID. -/
 theorem awaitAgent_ids (s : State) (at_ : Core.Time) (start : Owe) (hk : s.runningAgentsKnown = true) :
     (awaitAgent s at_ start).1.tasks.map (·.id) = s.tasks.map (·.id) := by
   rcases awaitAgent_cases s at_ start with h | ⟨ti, stp, hT, -, -, -, h⟩ | ⟨ti, stp, since, hT, -, -, h⟩ |
       ⟨ti, stp, -, hg, h⟩ <;> rw [h]
   · by_cases hstp : stp.phase = Merging
     · rcases (owes_merge_fields s at_ start ti stp hstp).2.2.2.1 with h' | h'
-      · rw [h']
+      · split at h'
+        · rw [h', putTask, C5Frames.map_id_set rfl]
+        · rw [h']
       · have hidx : (taskIndex s.tasks (s.tasks.getD ti default).id).1 = ti := by
           have hf := C5Frames.taskIndex_found (show (taskIndex s.tasks start.task).2 = true by rw [hT.1])
           rw [hT.1] at hf
           rw [hf.2.2, hT.1]
         rw [h', hidx]
         exact C5Frames.map_id_set rfl
-    · rw [(owes_fields s at_ start ti stp hstp).1]
+    · rw [(owes_fields s at_ start ti stp hstp).1, putTask, C5Frames.map_id_set rfl]
   · rw [(held_fields s at_ start ti stp since hT hk).1, List.map_set]
     have hti : ti < s.tasks.length := by
       have h := C5Frames.taskIndex_found (show (taskIndex s.tasks start.task).2 = true by rw [hT.1])
@@ -44,7 +47,10 @@ theorem awaitAgent_ids (s : State) (at_ : Core.Time) (start : Owe) (hk : s.runni
     · subst hj
       simp [List.getElem?_eq_getElem hti]
     · rw [List.getElem_set_ne (Ne.symm hj)]
-  · exact congrArg (List.map (·.id)) (handGroup_tasks s at_ ti start hg)
+  · have ht := handGroup_tasks s at_ ti start hg
+    split at ht
+    · rw [ht, putTask, C5Frames.map_id_set rfl]
+    · rw [ht]
 
 /-- A hand-off keeps the per-agent invariant, under the copy's id contract (`handoff_keeps_one_live_start`). -/
 theorem awaitAgent_keeps (s : State) (at_ : Core.Time) (start : Owe) (h : AgentInv s)
@@ -60,19 +66,20 @@ theorem awaitAgent_keeps (s : State) (at_ : Core.Time) (start : Owe) (h : AgentI
   rw [awaitAgent_ids s at_ start h.1.1]
   exact h.2.2
 
-/-- Every event the copy's `step` takes keeps the per-agent invariant, the merger's hand-off among them, where the
-step's ids do not wrap (`IdsPositive` from a last id at or above 0; `StepKeepsOneLiveStart`). -/
+/-- Each step preserves the per-agent invariant when effect ids do not wrap and input waits use ids already minted. -/
 theorem step_keeps_inv (s : State) (e : Event) (h : AgentInv s) (hpos : IdsPositive (step s e).2)
-    (h0 : 0 ≤ s.lastEffect) : AgentInv (step s e).1 := by
+    (h0 : 0 ≤ s.lastEffect) (hminted : ∀ w ∈ s.agentWaiters, w.episode ≤ s.lastEffect) : AgentInv (step s e).1 := by
+  have h0' : 0 ≤ s.lastEffect.toInt := by
+    simpa only [Int64.toInt_zero] using Int64.le_iff_toInt_le.1 h0
   unfold step at hpos ⊢
   by_cases h1 : (e.kind == EventReport) = true
-  · rw [if_pos h1]; exact report_keeps s e.«at» e.report h
+  · rw [if_pos h1] at hpos ⊢; exact report_keeps s e.«at» e.report h h0' hpos
   rw [if_neg h1] at hpos ⊢
   by_cases h2 : (e.kind == EventDelivered) = true
   · rw [if_pos h2]; exact delivered_keeps s e.effect h
   rw [if_neg h2] at hpos ⊢
   by_cases h3 : (e.kind == EventPullRequest) = true
-  · rw [if_pos h3]; exact pullRequest_keeps s e.«at» e.pullRequest h
+  · rw [if_pos h3] at hpos ⊢; exact pullRequest_keeps s e.«at» e.pullRequest h h0' hminted hpos
   rw [if_neg h3] at hpos ⊢
   by_cases h4 : (e.kind == EventAgentAvailable) = true
   · rw [if_pos h4]; exact agentAvailable_keeps s e.«at» e.agentGeneration none h
@@ -81,7 +88,7 @@ theorem step_keeps_inv (s : State) (e : Event) (h : AgentInv s) (hpos : IdsPosit
   · rw [if_pos h5] at hpos ⊢; exact awaitAgent_keeps s e.«at» e.agentStart h hpos h0
   rw [if_neg h5] at hpos ⊢
   by_cases h6 : (e.kind == EventSettle) = true
-  · rw [if_pos h6]; exact settle_keeps s e.«at» h
+  · rw [if_pos h6] at hpos ⊢; exact settle_keeps s e.«at» h h0' hpos
   rw [if_neg h6] at hpos ⊢
   by_cases h7 : (e.kind == EventSettleStart) = true
   · rw [if_pos h7]; exact settleStart_keeps s e.«at» e.starting h
@@ -91,35 +98,37 @@ theorem step_keeps_inv (s : State) (e : Event) (h : AgentInv s) (hpos : IdsPosit
   rw [if_neg h8]
   exact h
 
-/-- At most one live start per agent after every event the copy's `step` takes from a state that meets the
-invariant, where its ids do not wrap: the whole step, the merger's hand-off included. -/
+/-- At most one live start per agent after each whole step, including a merger's hand-off. -/
 theorem step_keeps_one_live_start : StepKeepsOneLiveStart step :=
-  fun s e h hpos h0 => (step_keeps_inv s e h hpos h0).one
+  fun s e h hpos h0 hminted => (step_keeps_inv s e h hpos h0 hminted).one
 
 /-- The state a run of events leaves. -/
 def runFrom (s : State) (es : List Event) : State := es.foldl (fun x e => (step x e).1) s
 
-/-- Every event of a run, from the state the run reaches before it, starts from a last id at or above 0 and leaves
-effects of ids above 0 (`IdsPositive`): no id of the run wraps. -/
+/-- Each event of the run starts from a nonnegative last id and emits positive ids. -/
 def RunIdsPositive : State → List Event → Prop
   | _, [] => True
   | s, e :: es => IdsPositive (step s e).2 ∧ 0 ≤ s.lastEffect ∧ RunIdsPositive (step s e).1 es
 
-/-- At any time: every state a run of the copy reaches from one that meets the invariant, where no id of the run
-wraps, keeps it, so at most one live start per agent stands there. -/
-theorem run_keeps_one_live_start (s : State) (es : List Event) (h : AgentInv s) (hp : RunIdsPositive s es) :
+/-- The initial episode bound holds at each later step because `step_keeps_idsBelow` preserves it. -/
+theorem run_keeps_one_live_start (s : State) (es : List Event) (h : AgentInv s) (hp : RunIdsPositive s es)
+    (hminted : ∀ w ∈ s.agentWaiters, w.episode ≤ s.lastEffect) :
     AgentInv (runFrom s es) ∧ OneLiveStartPerAgent (runFrom s es) := by
   induction es generalizing s with
   | nil => exact ⟨h, h.one⟩
-  | cons e es ih => exact ih (step s e).1 (step_keeps_inv s e h hp.1 hp.2.1) hp.2.2
+  | cons e es ih =>
+    have h0 : 0 ≤ s.lastEffect.toInt := by
+      simpa only [Int64.toInt_zero] using Int64.le_iff_toInt_le.1 hp.2.1
+    exact ih (step s e).1 (step_keeps_inv s e h hp.1 hp.2.1 hminted) hp.2.2
+      (step_keeps_idsBelow s e hminted h0 hp.1)
 
-/-- info: 'Workflow.step_keeps_inv' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.step_keeps_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms step_keeps_inv
-/-- info: 'Workflow.step_keeps_one_live_start' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.step_keeps_one_live_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms step_keeps_one_live_start
-/-- info: 'Workflow.run_keeps_one_live_start' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.run_keeps_one_live_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms run_keeps_one_live_start
-/-- info: 'Workflow.awaitAgent_keeps' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.awaitAgent_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms awaitAgent_keeps
 
 end Workflow

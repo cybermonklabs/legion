@@ -54,12 +54,15 @@ def HoldTold (X : Stepping) (k : Nat) (Y : Stepping) : Prop :=
   let hold := retroHoldOf X.s T
   let fresh := !T.retroHeldTold.contains hold.1.code
   let held := { T with
-    state := TaskHeldForChildren,
+    state := TaskHeldForChildren, wait := "",
     retroHeldTold := if fresh = true then sortStrings (T.retroHeldTold ++ [hold.1.code]) else T.retroHeldTold }
   Y.s = { X.s with
     tasks := X.s.tasks.set k held,
     lastEffect := if fresh = true then X.s.lastEffect + 1 else X.s.lastEffect } ∧
   Y.effects = X.effects ++ (if fresh = true then [{ retroHeldOf X.s T hold.1 with id := X.s.lastEffect + 1 }] else [])
+
+/-- The task at index `k` of `b`, running again. -/
+def runningAt (b : Stepping) (k : Nat) : Task := { b.s.tasks.getD k default with state := TaskRunning, wait := "" }
 
 /-- doc.go's release of the task at index `k` of `X`, giving `Y`. A task not held for its children at its retro is
 left. Where one of the three holds on the acceptance still holds it, that hold is told as a move tells it, with no
@@ -72,8 +75,8 @@ def ReleaseOne (k : Nat) (X Y : Stepping) : Prop :=
     Y.«at» = X.«at» ∧ HoldTold X k Y) ∧
   (HeldAtRetro (X.s.tasks.getD k default) → (retroHoldOf X.s (X.s.tasks.getD k default)).2 = false →
     Y.«at» = X.«at» ∧ Y.s.movedAt = X.«at» ∧
-      Entry { X with s.movedAt := X.«at» } k { X.s.tasks.getD k default with state := TaskRunning } false
-        (lastStepReport X.s { X.s.tasks.getD k default with state := TaskRunning }) "" default [] Y.s Y.effects)
+      Entry { X with s.movedAt := X.«at» } k (runningAt X k) false
+        (lastStepReport X.s (runningAt X k)) "" default [] Y.s Y.effects)
 
 /-- doc.go's third pass from the stepping `B`: where OutOfWorkflow, Lingers or TreeWaits holds, nothing; else each
 task, in task order, released by `ReleaseOne` from the stepping the task before it left. -/
@@ -150,8 +153,20 @@ theorem AttestationsRepeated.rel {st A : Stepping} (h : AttestationsRepeated st 
   exact this k (Nat.le_refl k)
 
 /-- `AttestationsRepeated` keeps what each pass keeps (`SettleKeeps.Kept`). -/
-theorem AttestationsRepeated.kept {st A : Stepping} (h : AttestationsRepeated st A) : SettleKeeps.Kept st A :=
-  h.rel SettleKeeps.Kept SettleKeeps.Kept.refl (fun _ _ _ => SettleKeeps.Kept.trans) fun _ _ hs => hs.1
+theorem AttestationsRepeated.kept {st A : Stepping} (h : AttestationsRepeated st A) : SettleKeeps.Kept st A := by
+  obtain ⟨k, X, -, h0, hk, hs, -⟩ := h
+  have walk : ∀ i ≤ k, SettleKeeps.Kept st (X i) := by
+    intro i hi
+    induction i with
+    | zero => rw [h0]; exact SettleKeeps.Kept.refl st
+    | succ i ih =>
+      have hstep := (hs i (by omega)).1
+      obtain ⟨suffix, he, -⟩ := hstep.2.2.2.2.2
+      refine (ih (by omega)).trans hstep.1 ?_
+      intro e hem hek
+      exact ⟨e, by rw [he]; exact List.mem_append_left suffix hem, hek, rfl⟩
+  rw [← hk]
+  exact walk k (Nat.le_refl _)
 
 /-- `AttestationsRepeated` keeps the tasks' ids, as each pass does. -/
 theorem AttestationsRepeated.ids {st A : Stepping} (h : AttestationsRepeated st A) :
@@ -294,113 +309,6 @@ theorem holdRetro_told {X : Stepping} {k : Nat} {hold : RetroHold}
     simp only [hf0, Bool.false_eq_true, ↓reduceIte, hl, he, List.append_nil]
     constructor <;> first | trivial | rfl
 
-/-- The release loop after the tasks before `k`: a chain of releases from `B`, keeping what `Kept` names and every
-task's id. -/
-def ReleasedSoFar (B : Stepping) (k : Nat) (b : Stepping) : Prop :=
-  ∃ X : Nat → Stepping, X 0 = B ∧ X k = b ∧ (∀ j < k, ReleaseOne j (X j) (X (j + 1))) ∧
-    SettleKeeps.Kept B b ∧ b.s.tasks.map (·.id) = B.s.tasks.map (·.id)
-
-theorem ReleasedSoFar.extend {B b b' : Stepping} {k : Nat} (h : ReleasedSoFar B k b) (hR : ReleaseOne k b b')
-    (hK : SettleKeeps.Kept b b') (hI : b'.s.tasks.map (·.id) = b.s.tasks.map (·.id)) :
-    ReleasedSoFar B (k + 1) b' := by
-  obtain ⟨X, h0, hk, hX, hKb, hIb⟩ := h
-  refine ⟨fun j => if j ≤ k then X j else b', by simp [h0], by simp only [show ¬ k + 1 ≤ k by omega, ↓reduceIte],
-    fun j hj => ?_, hKb.trans hK, hI.trans hIb⟩
-  by_cases hjk : j < k
-  · simp only [Nat.le_of_lt hjk, ↓reduceIte, show j + 1 ≤ k by omega]
-    exact hX j hjk
-  · have hj' : j = k := by omega
-    subst hj'
-    simp only [Nat.le_refl, ↓reduceIte, show ¬ j + 1 ≤ j by omega]
-    rw [hk]
-    exact hR
-
-/-- The task at index `k` of `b`, running again. -/
-def runningAt (b : Stepping) (k : Nat) : Task := { b.s.tasks.getD k default with state := TaskRunning }
-
-/-- `b` with the task at index `k` running again and `MovedAt` the stepping's time, as the release enters it. -/
-def releasedFrom (b : Stepping) (k : Nat) : Stepping :=
-  { { b with s.tasks := putTask b.s.tasks k (runningAt b k) } with s.movedAt := b.«at» }
-
-theorem heldReleased_releaseHeldRetro (B : Stepping) (hN : (B.s.tasks.map (·.id)).Nodup) :
-    HeldReleased B (releaseHeldRetro B) := by
-  refine ⟨SettleKeeps.Kept.releaseHeldRetro (SettleKeeps.Kept.refl B), fun h => ?_, fun h1 h2 h3 => ?_⟩
-  · unfold releaseHeldRetro
-    rcases h with h | h | h <;> simp [h]
-  · unfold releaseHeldRetro
-    simp only [h1, h2, h3, Bool.or_false, Bool.false_eq_true, ↓reduceIte, Std.Legacy.Range.forIn_eq_forIn_range',
-      Id.run_bind, Id.run_pure]
-    have hsize : [:B.s.tasks.length].size = B.s.tasks.length := by simp [Std.Legacy.Range.size]
-    rw [hsize]
-    generalize hres : (forIn (List.range' 0 B.s.tasks.length) B _ : Id Stepping) = res
-    have hP : ReleasedSoFar B B.s.tasks.length res := by
-      rw [← hres]
-      refine forIn_range_induct _ _ _ (ReleasedSoFar B)
-        ⟨fun _ => B, rfl, rfl, fun _ h => absurd h (Nat.not_lt_zero _), SettleKeeps.Kept.refl B, rfl⟩ ?_
-      intro k b hk hb
-      have hbl : k < b.s.tasks.length := by
-        obtain ⟨-, -, -, -, -, hI⟩ := hb
-        rw [SettleFrame.length_of_ids hI]; exact hk
-      have hbN : (b.s.tasks.map (·.id)).Nodup := by
-        obtain ⟨-, -, -, -, -, hI⟩ := hb
-        rw [hI]; exact hN
-      by_cases hH : HeldAtRetro (b.s.tasks.getD k default)
-      · obtain ⟨hc1, hc2⟩ := (heldAtRetro_bool _).mp hH
-        have hc2' : (!(heldBefore (b.s.tasks.getD k default)).2) = false := by rw [hc2]; rfl
-        cases hr : (retroHoldOf b.s (b.s.tasks.getD k default)).2
-        · simp only [hc1, hc2', hr, Bool.false_eq_true, ↓reduceIte]
-          have hKX : SettleKeeps.Kept b (releasedFrom b k) := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-          have hids2 : (releasedFrom b k).s.tasks.map (·.id) = b.s.tasks.map (·.id) := SettleFrame.map_id_set rfl
-          have hti : taskIndex b.s.tasks (runningAt b k).id = (k, true) := SettleFrame.taskIndex_nodup hbN hbl
-          have hti2 : taskIndex (releasedFrom b k).s.tasks (runningAt b k).id = (k, true) := by
-            rw [taskIndex_map hids2, hti]
-          have hFr := SettleFrame.frame_enter (releasedFrom b k) (runningAt b k) false
-            (lastReport (releasedFrom b k).s (runningAt b k)) "" default (by rw [hti2]) (by rw [hids2]; exact hbN)
-          have hE := (enters (B := { b with s.movedAt := b.«at» }) (i := k) (T' := runningAt b k) rfl
-            (by show (taskIndex b.s.tasks (runningAt b k).id).1 = k; rw [hti]) hbl false
-            (lastStepReport b.s (runningAt b k)) "" default).2.2.2
-          have hY : enter (releasedFrom b k) (runningAt b k) false (lastReport (releasedFrom b k).s (runningAt b k))
-              "" default = enter { { b with s.movedAt := b.«at» } with
-                s.tasks := ({ b with s.movedAt := b.«at» } : Stepping).s.tasks.set k (runningAt b k) }
-              (runningAt b k) false (lastStepReport b.s (runningAt b k)) "" default := by
-            rw [lastReport_eq]
-            rfl
-          refine ⟨enter (releasedFrom b k) (runningAt b k) false (lastReport (releasedFrom b k).s (runningAt b k))
-            "" default, rfl, hb.extend ⟨fun h => absurd hH h, fun _ h => by rw [hr] at h; exact absurd h (by decide),
-            fun _ _ => ⟨(SettleKeeps.Kept.enter hKX).1, hFr.1.2.1, ?_⟩⟩ (SettleKeeps.Kept.enter hKX)
-            (hFr.1.2.2.1.trans hids2)⟩
-          rw [hY]
-          exact hE
-        · simp only [hc1, hc2', hr, Bool.false_eq_true, ↓reduceIte]
-          have hrr : retroHoldOf b.s (b.s.tasks.getD k default) =
-              ((retroHoldOf b.s (b.s.tasks.getD k default)).1, true) := Prod.ext rfl hr
-          have hK := SettleKeeps.Kept.holdRetro (ti := k) (t := b.s.tasks.getD k default)
-            (hold := (retroHoldOf b.s (b.s.tasks.getD k default)).1) (n := default) (SettleKeeps.Kept.refl b)
-          refine ⟨_, rfl, hb.extend ⟨fun h => absurd hH h, fun _ _ => ⟨hK.1, holdRetro_told hrr⟩,
-            fun _ h => by rw [hr] at h; exact absurd h (by decide)⟩ hK
-            (SettleFrame.frame_holdRetro b k _ _ default rfl).1.2.2.1⟩
-      · have hb' : (!(stepAt (b.s.tasks.getD k default) (b.s.tasks.getD k default).«at»).2 ||
-            (b.s.tasks.getD k default).state != TaskHeldForChildren) = true ∨
-            (!(heldBefore (b.s.tasks.getD k default)).2) = true := by
-          rw [heldAtRetro_bool] at hH
-          cases h1 : (!(stepAt (b.s.tasks.getD k default) (b.s.tasks.getD k default).«at»).2 ||
-            (b.s.tasks.getD k default).state != TaskHeldForChildren)
-          · right
-            have h2 : (heldBefore (b.s.tasks.getD k default)).2 = false := by
-              cases h2 : (heldBefore (b.s.tasks.getD k default)).2
-              · rfl
-              · exact absurd ⟨h1, h2⟩ hH
-            rw [h2]; rfl
-          · left; rfl
-        refine ⟨b, ?_, hb.extend ⟨fun _ => rfl, fun h => absurd h hH, fun h => absurd h hH⟩
-          (SettleKeeps.Kept.refl b) rfl⟩
-        rcases hb' with h | h
-        · simp only [h, ↓reduceIte]; rfl
-        · simp only [h, ↓reduceIte, Bool.or_eq_true]
-          split <;> rfl
-    obtain ⟨X, h0, hX, hR, -, -⟩ := hP
-    exact ⟨X, h0, hX, hR⟩
-
 /-! ## A pass only adds effects -/
 
 theorem output_prefix {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suffix : List Effect}
@@ -473,6 +381,120 @@ theorem ReleaseOne.prefix {k : Nat} {X Y : Stepping} (h : ReleaseOne k X Y) :
       exact ⟨_, List.map_append⟩
   · rw [h1 hH]
     exact ⟨[], by simp⟩
+
+/-- The release loop after the tasks before `k`: a chain of releases from `B`, keeping what `Kept` names and every
+task's id. -/
+def ReleasedSoFar (B : Stepping) (k : Nat) (b : Stepping) : Prop :=
+  ∃ X : Nat → Stepping, X 0 = B ∧ X k = b ∧ (∀ j < k, ReleaseOne j (X j) (X (j + 1))) ∧
+    SettleKeeps.Kept B b ∧ b.s.tasks.map (·.id) = B.s.tasks.map (·.id)
+
+theorem ReleasedSoFar.extend {B b b' : Stepping} {k : Nat} (h : ReleasedSoFar B k b) (hR : ReleaseOne k b b')
+    (hK : SettleKeeps.Kept b b') (hI : b'.s.tasks.map (·.id) = b.s.tasks.map (·.id)) :
+    ReleasedSoFar B (k + 1) b' := by
+  obtain ⟨X, h0, hk, hX, hKb, hIb⟩ := h
+  obtain ⟨suffix, hprefix⟩ := hR.prefix
+  have hends (e : Effect) (he : e ∈ b.effects) (hk : e.kind = EffectEndStep) :
+      ∃ f ∈ b'.effects, f.kind = EffectEndStep ∧ f.step = e.step := by
+    have hm : unId e ∈ b'.effects.map unId := by
+      rw [hprefix]
+      exact List.mem_append_left suffix (List.mem_map.mpr ⟨e, he, rfl⟩)
+    obtain ⟨f, hf, hfu⟩ := List.mem_map.mp hm
+    have hkind : f.kind = e.kind := congrArg Effect.kind hfu
+    have hstep : f.step = e.step := congrArg Effect.step hfu
+    exact ⟨f, hf, hkind.trans hk, hstep⟩
+  refine ⟨fun j => if j ≤ k then X j else b', by simp [h0], by simp only [show ¬ k + 1 ≤ k by omega, ↓reduceIte],
+    fun j hj => ?_, hKb.trans hK hends, hI.trans hIb⟩
+  by_cases hjk : j < k
+  · simp only [Nat.le_of_lt hjk, ↓reduceIte, show j + 1 ≤ k by omega]
+    exact hX j hjk
+  · have hj' : j = k := by omega
+    subst hj'
+    simp only [Nat.le_refl, ↓reduceIte, show ¬ j + 1 ≤ j by omega]
+    rw [hk]
+    exact hR
+
+/-- `b` with the task at index `k` running again and `MovedAt` the stepping's time, as the release enters it. -/
+def releasedFrom (b : Stepping) (k : Nat) : Stepping :=
+  { { b with s.tasks := putTask b.s.tasks k (runningAt b k) } with s.movedAt := b.«at» }
+
+theorem heldReleased_releaseHeldRetro (B : Stepping) (hN : (B.s.tasks.map (·.id)).Nodup) :
+    HeldReleased B (releaseHeldRetro B) := by
+  refine ⟨SettleKeeps.Kept.releaseHeldRetro (SettleKeeps.Kept.refl B), fun h => ?_, fun h1 h2 h3 => ?_⟩
+  · unfold releaseHeldRetro
+    rcases h with h | h | h <;> simp [h]
+  · unfold releaseHeldRetro
+    simp only [h1, h2, h3, Bool.or_false, Bool.false_eq_true, ↓reduceIte, Std.Legacy.Range.forIn_eq_forIn_range',
+      Id.run_bind, Id.run_pure]
+    have hsize : [:B.s.tasks.length].size = B.s.tasks.length := by simp [Std.Legacy.Range.size]
+    rw [hsize]
+    generalize hres : (forIn (List.range' 0 B.s.tasks.length) B _ : Id Stepping) = res
+    have hP : ReleasedSoFar B B.s.tasks.length res := by
+      rw [← hres]
+      refine forIn_range_induct _ _ _ (ReleasedSoFar B)
+        ⟨fun _ => B, rfl, rfl, fun _ h => absurd h (Nat.not_lt_zero _), SettleKeeps.Kept.refl B, rfl⟩ ?_
+      intro k b hk hb
+      have hbl : k < b.s.tasks.length := by
+        obtain ⟨-, -, -, -, -, hI⟩ := hb
+        rw [SettleFrame.length_of_ids hI]; exact hk
+      have hbN : (b.s.tasks.map (·.id)).Nodup := by
+        obtain ⟨-, -, -, -, -, hI⟩ := hb
+        rw [hI]; exact hN
+      by_cases hH : HeldAtRetro (b.s.tasks.getD k default)
+      · obtain ⟨hc1, hc2⟩ := (heldAtRetro_bool _).mp hH
+        have hc2' : (!(heldBefore (b.s.tasks.getD k default)).2) = false := by rw [hc2]; rfl
+        cases hr : (retroHoldOf b.s (b.s.tasks.getD k default)).2
+        · simp only [hc1, hc2', hr, Bool.false_eq_true, ↓reduceIte]
+          have hKX : SettleKeeps.Kept b (releasedFrom b k) := SettleKeeps.Kept.refl b
+          have hids2 : (releasedFrom b k).s.tasks.map (·.id) = b.s.tasks.map (·.id) := SettleFrame.map_id_set rfl
+          have hti : taskIndex b.s.tasks (runningAt b k).id = (k, true) := SettleFrame.taskIndex_nodup hbN hbl
+          have hti2 : taskIndex (releasedFrom b k).s.tasks (runningAt b k).id = (k, true) := by
+            rw [taskIndex_map hids2, hti]
+          have hFr := SettleFrame.frame_enter (releasedFrom b k) (runningAt b k) false
+            (lastReport (releasedFrom b k).s (runningAt b k)) "" default (by rw [hti2]) (by rw [hids2]; exact hbN)
+          have hE := (enters (B := { b with s.movedAt := b.«at» }) (i := k) (T' := runningAt b k) rfl
+            (by show (taskIndex b.s.tasks (runningAt b k).id).1 = k; rw [hti]) hbl false
+            (lastStepReport b.s (runningAt b k)) "" default).2.2.2
+          have hY : enter (releasedFrom b k) (runningAt b k) false (lastReport (releasedFrom b k).s (runningAt b k))
+              "" default = enter { { b with s.movedAt := b.«at» } with
+                s.tasks := ({ b with s.movedAt := b.«at» } : Stepping).s.tasks.set k (runningAt b k) }
+              (runningAt b k) false (lastStepReport b.s (runningAt b k)) "" default := by
+            rw [lastReport_eq]
+            rfl
+          refine ⟨enter (releasedFrom b k) (runningAt b k) false (lastReport (releasedFrom b k).s (runningAt b k))
+            "" default, rfl, hb.extend ⟨fun h => absurd hH h, fun _ h => by rw [hr] at h; exact absurd h (by decide),
+            fun _ _ => ⟨(SettleKeeps.Kept.enter hKX).1, hFr.1.2.1, ?_⟩⟩ (SettleKeeps.Kept.enter hKX)
+            (hFr.1.2.2.1.trans hids2)⟩
+          rw [hY]
+          exact hE
+        · simp only [hc1, hc2', hr, Bool.false_eq_true, ↓reduceIte]
+          have hrr : retroHoldOf b.s (b.s.tasks.getD k default) =
+              ((retroHoldOf b.s (b.s.tasks.getD k default)).1, true) := Prod.ext rfl hr
+          have hK := SettleKeeps.Kept.holdRetro (ti := k) (t := b.s.tasks.getD k default)
+            (hold := (retroHoldOf b.s (b.s.tasks.getD k default)).1) (n := default) (SettleKeeps.Kept.refl b)
+          refine ⟨_, rfl, hb.extend ⟨fun h => absurd hH h, fun _ _ => ⟨hK.1, holdRetro_told hrr⟩,
+            fun _ h => by rw [hr] at h; exact absurd h (by decide)⟩ hK
+            (SettleFrame.frame_holdRetro b k _ _ default rfl).1.2.2.1⟩
+      · have hb' : (!(stepAt (b.s.tasks.getD k default) (b.s.tasks.getD k default).«at»).2 ||
+            (b.s.tasks.getD k default).state != TaskHeldForChildren) = true ∨
+            (!(heldBefore (b.s.tasks.getD k default)).2) = true := by
+          rw [heldAtRetro_bool] at hH
+          cases h1 : (!(stepAt (b.s.tasks.getD k default) (b.s.tasks.getD k default).«at»).2 ||
+            (b.s.tasks.getD k default).state != TaskHeldForChildren)
+          · right
+            have h2 : (heldBefore (b.s.tasks.getD k default)).2 = false := by
+              cases h2 : (heldBefore (b.s.tasks.getD k default)).2
+              · rfl
+              · exact absurd ⟨h1, h2⟩ hH
+            rw [h2]; rfl
+          · left; rfl
+        refine ⟨b, ?_, hb.extend ⟨fun _ => rfl, fun h => absurd h hH, fun h => absurd h hH⟩
+          (SettleKeeps.Kept.refl b) rfl⟩
+        rcases hb' with h | h
+        · simp only [h, ↓reduceIte]; rfl
+        · simp only [h, ↓reduceIte, Bool.or_eq_true]
+          split <;> rfl
+    obtain ⟨X, h0, hX, hR, -, -⟩ := hP
+    exact ⟨X, h0, hX, hR⟩
 
 /-- The release pass only adds effects. -/
 theorem HeldReleased.prefix {B C : Stepping} (h : HeldReleased B C) :

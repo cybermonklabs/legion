@@ -66,8 +66,8 @@ theorem core_shrink {P Q : List (String × Int64)} {a b : State} (h : InvAt P a)
     Core Q b := by
   obtain ⟨⟨c1, c2, -, c4, c5, c6, c7, c8, ⟨c9, c11⟩, c10⟩, hN, hL, hO⟩ := h
   have htv : b.tasks.map view = a.tasks.map view := by rw [ht]
-  refine ⟨?_, noHolds_tasks htv hw hl hb hres hc hN, ?_, occupants_tasks htv hra hO⟩
-  · unfold Contract0 Contract
+  refine ⟨?_, noHolds_tasks htv hw hl hb hres hc (hra ▸ hN.occupants) hN, ?_, occupants_tasks htv hra hO⟩
+  · unfold Contract0 ContractBase
     dsimp only
     refine ⟨by rw [ht]; exact c1, by rw [hk]; exact c2, Int64.le_refl 0, by rw [ht]; exact c4, by rw [ht]; exact c5,
       by rw [hw]; exact c6, ?_, ?_, ⟨?_, noMergeWaits_sub c11 fun w hm => by rw [← hw]; exact hm⟩,
@@ -133,12 +133,11 @@ theorem foldOK_runEnds (s : State) (before : List Effect) (starting : Option Sta
 /-- The run end's whole output (`SettleRules.runsEnded_endOverRuns`). -/
 theorem endOverRuns_eq (A : Stepping) (starting : Option StartPlace) :
     endOverRuns A starting =
-      { s := { A.s with
+      { A with s := { A.s with
           openRuns := A.s.openRuns.filter (fun r => !decide (RunOver A.s starting r)),
           owed := (runEnds A.s A.effects starting).2.1,
           lastEffect := (runEnds A.s A.effects starting).2.2 },
-        effects := A.effects ++ (runEnds A.s A.effects starting).1,
-        «at» := A.«at» } :=
+        effects := A.effects ++ (runEnds A.s A.effects starting).1 } :=
   runsEnded_endOverRuns A starting
 
 theorem endOverRuns_grows (A : Stepping) (starting : Option StartPlace) : ProgressEntry.Grows A (endOverRuns A starting) := by
@@ -162,7 +161,7 @@ theorem not_runOver {P : List (String × Int64)} {s : State} {starting : Option 
     rw [hrt, taskWithId_self h.1.1.1 ht] at hL
     dsimp only at hL
     rcases hL with hL | ⟨hl, -⟩
-    · exact hL ⟨Or.inl hi.1, hi.2, hrp.symm, by rw [hrp]; exact hst⟩
+    · exact hL (Or.inl ⟨Or.inl hi.1, hi.2, hrp.symm, by rw [hrp]; exact hst⟩)
     · rw [h.2.1.1] at hl
       exact absurd hl (by decide)
 
@@ -430,6 +429,34 @@ theorem eventKeeps_settle_of
   have h1 := endOverRuns_keeps (starting := none) (hSA P _ (ProgressEntry.releaseVerifying_keeps h0)) (fun x hx => hx)
     (fun p hp => by cases hp)
   exact (returnLacking_keeps_of hRM hRJ (joinCarried_keeps (releaseHeldRetro_keeps_of hE h1))).invAt hid
+
+namespace EndOverRunsFrame
+
+private def before : Stepping := { s := { (default : State) with openRuns := [] }, effects := [], «at» := 7 }
+
+private def withTake : Stepping :=
+  { before with
+    group := some { place := 2 },
+    carry := [{ place := 2, head := "h2", verdict := "", returnTo := 0, report := "done" }] }
+
+/-- The old record literal would lose the take and the carried report even though there are no runs to end. -/
+theorem witness :
+    endOverRuns withTake none = withTake ∧
+      endOverRuns withTake none ≠ { s := withTake.s, effects := withTake.effects, «at» := withTake.«at» } := by
+  refine ⟨rfl, fun he => ?_⟩
+  have h : some ({ place := 2 } : GroupTake) = none := congrArg Stepping.group he
+  cases h
+
+/-- With neither field set, the same empty run list gives the old result. -/
+theorem control : endOverRuns before none = { s := before.s, effects := before.effects, «at» := before.«at» } :=
+  rfl
+
+end EndOverRunsFrame
+
+/-- info: 'Workflow.ProgressSettle.EndOverRunsFrame.witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EndOverRunsFrame.witness
+/-- info: 'Workflow.ProgressSettle.EndOverRunsFrame.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EndOverRunsFrame.control
 
 /-- info: 'Workflow.ProgressSettle.eventKeeps_settleStart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms eventKeeps_settleStart

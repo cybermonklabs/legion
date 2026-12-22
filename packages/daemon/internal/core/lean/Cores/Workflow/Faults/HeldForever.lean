@@ -64,14 +64,22 @@ instance (e : Event) : Decidable (Facts e) := by unfold Facts; infer_instance
 theorem facts : Facts mergeEvent ∧ Facts closeEvent := by
   decide +kernel
 
+private theorem namesNoGroup {p : PullRequestEvent} (hn : PullRequestRules.namedTask held p = some 0) :
+    PullRequestRules.NamesNoGroup held p := by
+  intro i hi
+  have he := Option.some.inj (hi.symm.trans hn)
+  subst i
+  decide +kernel
+
 /-- A plant at an event of time 300 whose facts hold does not end the hold. -/
 theorem refutes_ends_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) (hf : Facts e) :
     ¬ HoldEndsRule (foreverAt e) := by
   intro h
   obtain ⟨ho, hn, hM, hJ, hl, hm, hS, hW, hp, hne, -⟩ := hf
   have hnp : ¬ (stepsPassed (held.tasks.getD 0 default) = true) := by rw [hp]; decide
-  have h1 := h held 300 e.pullRequest 0 ho hn hM hJ hl hm
-  rw [← he, forever_at, RoundRules.ite_t hS, RoundRules.ite_f hnp, RoundRules.ite_f hW] at h1
+  have h1 := h held 300 e.pullRequest 0 (namesNoGroup hn) ho hn hM hJ hl hm
+  have hrun : ¬ ((held.tasks.getD 0 default).state ≠ TaskRunning) := by decide +kernel
+  rw [← he, forever_at, RoundRules.ite_f hrun, RoundRules.ite_t hS, RoundRules.ite_f hnp, RoundRules.ite_f hW] at h1
   exact hne h1
 
 /-- A plant at an event of time 300 whose facts hold is not the rule's answer. -/
@@ -80,13 +88,14 @@ theorem refutes_rule_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) 
   intro h
   obtain ⟨ho, hn, hM, hJ, hl, hm, hS, hW, hp, hne, -⟩ := hf
   have hnp : ¬ (stepsPassed (held.tasks.getD 0 default) = true) := by rw [hp]; decide
+  have hrun : ¬ ((held.tasks.getD 0 default).state ≠ TaskRunning) := by decide +kernel
   have hs : step held (NewPullRequest 300 e.pullRequest) =
       PullRequestRules.refused held 300 e.pullRequest 0 (held.tasks.getD 0 default)
         (stepRow held (held.tasks.getD 0 default)) := by
-    rw [hold_ends_rule held 300 e.pullRequest 0 ho hn hM hJ hl hm, RoundRules.ite_t hS, RoundRules.ite_f hnp,
-      RoundRules.ite_f hW]
-  have h1 := h held e hk
-  rw [← pull_request_event_rule held e hk, forever_at, he] at h1
+    rw [hold_ends_rule held 300 e.pullRequest 0 (namesNoGroup hn) ho hn hM hJ hl hm, RoundRules.ite_f hrun,
+      RoundRules.ite_t hS, RoundRules.ite_f hnp, RoundRules.ite_f hW]
+  have h1 := h held e hk (namesNoGroup hn)
+  rw [← pull_request_event_rule held e hk (namesNoGroup hn), forever_at, he] at h1
   exact hne (h1.trans hs)
 
 /-- A plant at an event of time 300 whose facts hold leaves the held task no next move. Its answer emits nothing, so
@@ -99,7 +108,7 @@ theorem refutes_next_move_of {e : Event} (he : e = NewPullRequest 300 e.pullRequ
     rw [← he, forever_at]
     simp [Progress.IdsPositive, foreverOut]
   have h0 : 0 ≤ held.lastEffect.toInt := by decide +kernel
-  have h1 := h held 300 e.pullRequest 0 ho hn hM hJ hl hp hS hW hpos h0
+  have h1 := h held 300 e.pullRequest 0 (namesNoGroup hn) ho hn hM hJ hl hp hS hW hpos h0
   rw [← he, forever_at] at h1
   exact hno h1
 

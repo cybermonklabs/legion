@@ -282,7 +282,7 @@ theorem ModelledWrite.write {s s' : State} (h : ModelledWrite s s') : ∃ Q R, E
   | startRun r h1 h2 => exact ⟨_, _, .startRun s r h1 h2⟩
   | runEnd r h1 h2 => exact ⟨_, _, .runEnd s r h1 h2⟩
   | gitHub pr linked rows tasks h1 => exact ⟨_, _, .gitHub s pr linked rows tasks h1⟩
-  | snapshot ra h1 => exact ⟨_, _, .snapshot s ra h1⟩
+  | snapshot ra hSnapshot => exact ⟨[], [], .snapshot s ra hSnapshot⟩
   | readmit s' h1 => exact ⟨_, _, .readmit s s' h1⟩
   | readmitFresh s' h1 => exact ⟨_, _, .readmitFresh s s' h1⟩
   | firstPlan s' h1 => exact ⟨_, _, .firstPlan s s' h1⟩

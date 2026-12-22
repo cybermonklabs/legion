@@ -33,18 +33,15 @@ holds. The copy's one source of HANDOFF_NO_PULL_REQUEST is rule 14c (`attestatio
   refusal. `held_rule` proves it of the copy from `valid_report_advances`.
 - `merged_head_passing`: a valid completion at a merged pull request's head, whichever branch it merged into, passes,
   so clause 7 of `valid_report_advances` moves its task on.
-- `AppliesAtOwnHead` states the release over a step function: where the task stands at implementing with its step's
-  row holding a completion at the commit an own pull request event names, and that pull request applies
-  it (open, or merged into any branch), the task moves on as a report's move does. `applies_at_own_head` proves it of
-  the copy from `pull_request_event_rule`.
+- `AppliesAtOwnHead` states the release of a running task outside a group: when its implementing step's row holds a
+  completion at the head of its own open or merged pull request and the tree does not linger, the task moves on.
+  `applies_at_own_head` proves it of the copy from `pull_request_event_rule`.
 - `SettledRefusedRule` states the refusal over a step function: a current completion at implementing that rules 1 to
   14a pass, while its task's pull request is settled against it, is refused 409 HANDOFF_NO_PULL_REQUEST, and the state
   changes in nothing but the effect allocator. `settled_refused_rule` proves it of the copy.
-- `HoldEndsRule` states the end of every hold at a merge or a close over a step function: where an own pull request
-  event names a held task, the tree not lingering, and the pull request is merged or closed, the task is refused where
-  the pull request is settled against the held completion's commit (`PullRequestRules.SettledAt`: closed, or merged
-  at another head; `PullRequestRules.refused`) and moves on otherwise (`PullRequestRules.moved`). `hold_ends_rule`
-  proves it of the copy. `refused_entry` states that refusal whole as an entry of the task's place (`Entry`, from
+- `HoldEndsRule` states the result of a merge or a close outside a group. Only a running task can move on or be
+  refused; for another task the event only records the pull request. `hold_ends_rule` proves it of the copy.
+  `refused_entry` states the refusal whole as an entry of the task's place (`Entry`, from
   `Proofs.lean`), and `refused_next_move`, through `enter_nextMove`, that the task then has a next move there
   (`HasNextMove`: its start owed, or held for its agent) with the refusal's words as that start's reason; where the
   task's place is a step of a group of joined steps, that holds where the refusal mints ids above 0 (CHECK 2026-12-21
@@ -209,15 +206,14 @@ theorem merged_head_passing {s : State} {t : Core.Time} {r : Report} (hI : Case.
 
 /-! ## The release at the completion's own head -/
 
-/-- The held completion applies once a pull request stands at its own head, over a step function: where `T`, the
-task an own pull request event names, does not stand as on main, stands at implementing with its step's row
-holding a completion at the event's head, the tree does not linger and the pull request applies it (open, or merged,
-into any branch), `T` moves on as a report's move does, carrying that row's report, telling the owner phase-finished
-and ending the row's run (`PullRequestRules.moved`). -/
+/-- When a running task holds a completion in its implementing step's row at the head of its own open or merged
+pull request and the tree does not linger, its report supplies the next step. The move carries the report, tells
+the owner, and ends the held run (`PullRequestRules.moved`). -/
 def AppliesAtOwnHead (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (t : Core.Time) (p : PullRequestEvent) (ti : Nat), PullRequestRules.NamesNoGroup s p →
     p.own = true →
     PullRequestRules.namedTask s p = some ti →
+    (s.tasks.getD ti default).state = TaskRunning →
     ¬ PullRequestRules.StandsOnMain (s.tasks.getD ti default) →
     PullRequestRules.Judged (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default)) →
     (stepRow s (s.tasks.getD ti default)).commit = p.pullRequest.head →
@@ -227,7 +223,7 @@ def AppliesAtOwnHead (stepFn : State → Event → State × List Effect) : Prop 
 
 /-- The copy releases the held completion at its own head (`pull_request_event_rule`). -/
 theorem applies_at_own_head : AppliesAtOwnHead step := by
-  intro s t p ti hg ho hn hM hJ hh hl hL
+  intro s t p ti hg ho hn hrun _ hJ hh hl hL
   rw [pull_request_event_rule s (NewPullRequest t p) rfl hg]
   show PullRequestRules.outcome s t p = _
   unfold PullRequestRules.outcome
@@ -241,18 +237,17 @@ theorem applies_at_own_head : AppliesAtOwnHead step := by
     · exact hne hh.symm
   rw [RoundRules.ite_f hown]
   simp only [hn]
-  rw [RoundRules.ite_f hM, RoundRules.ite_t hJ, RoundRules.ite_f hS, RoundRules.ite_t hh, RoundRules.ite_t hm]
+  rw [RoundRules.ite_f (not_not_intro hrun), RoundRules.ite_t hJ, RoundRules.ite_f hS, RoundRules.ite_t hh,
+    RoundRules.ite_t hm]
 
 /-! ## A pull request that can change no more ends every hold -/
 
 /-- LEGION's rulings of 2026-12-18 16:29Z, 17:48Z and 20:12Z over a step function: a pull request that can change no
-more ends every hold. Where an own pull request event names `T`, which does not stand as on main and is held (it
-stands at implementing and its step's row holds a completion), the tree does not linger, and the pull request
-is merged (into any branch) or closed without merging: where it is settled against the row's commit (`SettledAt`:
-closed, or merged at another head) and `T`'s steps passed, `T` holds no completion to end, so nothing changes but the
-pull request recorded (G1On10082's witness, 2026-12-19: `standing` reads a passed task at its implementation step as
-implementing, and ending its hold would owe its implementer's start again and leave it passed, which Guarantee 1's
-Occupants and Carried refuse); settled, not passed, and `T`'s work on main (`WorkOnMain`: `T` on main, or the pull
+more ends every hold. Where an own pull request event names `T`, which does not stand as on main and whose
+implementing step's row holds a completion, the tree does not linger, and the pull request is merged or closed:
+if `T` is not running, the event only records the pull request. Otherwise, where it is settled against the row's
+commit (`SettledAt`: closed, or merged at another head) and `T`'s steps passed, only the pull request is recorded;
+settled, not passed, and `T`'s work on main (`WorkOnMain`: `T` on main, or the pull
 request merged to main), the hold ends by applying `T`'s step as work on main (`PullRequestRules.onMainApplied`: `T`
 moves on, its passed head the head on main, the held commit kept in the row); settled, not passed and not on main, it
 ends as the refusal the completion would have had at its own time (`PullRequestRules.refused`: closed without merging,
@@ -268,8 +263,8 @@ def HoldEndsRule (stepFn : State → Event → State × List Effect) : Prop :=
     s.lingers = false →
     (p.pullRequest.state = PullRequestMerged ∨ p.pullRequest.state = PullRequestClosed) →
     stepFn s (NewPullRequest t p) =
-      if PullRequestRules.SettledAt p.pullRequest (stepRow s (s.tasks.getD ti default)).commit
-      then
+      if (s.tasks.getD ti default).state ≠ TaskRunning then (PullRequestRules.recorded s p, [])
+      else if PullRequestRules.SettledAt p.pullRequest (stepRow s (s.tasks.getD ti default)).commit then
         if stepsPassed (s.tasks.getD ti default) = true then (PullRequestRules.recorded s p, [])
         else if PullRequestRules.WorkOnMain (s.tasks.getD ti default) p then
           PullRequestRules.onMainApplied s t p ti (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default))
@@ -278,14 +273,16 @@ def HoldEndsRule (stepFn : State → Event → State × List Effect) : Prop :=
 
 /-- The copy ends every hold at a merge or a close, and ends none of a passed task (`pull_request_event_rule`). -/
 theorem hold_ends_rule : HoldEndsRule step := by
-  intro s t p ti hg ho hn hM hJ hl hm
+  intro s t p ti hg ho hn _ hJ hl hm
   rw [pull_request_event_rule s (NewPullRequest t p) rfl hg]
   show PullRequestRules.outcome s t p = _
   unfold PullRequestRules.outcome
   have hown : ¬ (p.own = false) := by rw [ho]; decide
   rw [RoundRules.ite_f hown]
   simp only [hn]
-  rw [RoundRules.ite_f hM, RoundRules.ite_t hJ]
+  by_cases hrun : (s.tasks.getD ti default).state ≠ TaskRunning
+  · simp only [hrun, ↓reduceIte]
+  simp only [hrun, hJ, ↓reduceIte]
   by_cases hS : PullRequestRules.SettledAt p.pullRequest (stepRow s (s.tasks.getD ti default)).commit
   · rw [RoundRules.ite_t hS, RoundRules.ite_t hS]
     by_cases hp : stepsPassed (s.tasks.getD ti default) = true
@@ -462,7 +459,7 @@ theorem refused_next_move (s : State) (t : Core.Time) (p : PullRequestEvent) (ti
     (hn : PullRequestRules.namedTask s p = some ti)
     (hI : standing (s.tasks.getD ti default) = Implementing)
     (hids : Progress.IdsPositive (PullRequestRules.refused s t p ti (s.tasks.getD ti default)
-      (PullRequestRules.implementerRow s (s.tasks.getD ti default))).2) :
+      (stepRow s (s.tasks.getD ti default))).2) :
     (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.phase = Implementing ∧
       HasNextMove (PullRequestRules.refused s t p ti (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default))).1
         (s.tasks.getD ti default).id (s.tasks.getD ti default).«at» ∧
@@ -531,6 +528,22 @@ def NextMoveAfterEnd (stepFn : State → Event → State × List Effect) : Prop 
     Progress.IdsPositive (stepFn s (NewPullRequest t p)).2 → 0 ≤ s.lastEffect.toInt →
     HasNextMove (stepFn s (NewPullRequest t p)).1 (s.tasks.getD ti default).id (s.tasks.getD ti default).«at»
 
+private theorem running_implementing_of_not_passed {T : Task}
+    (hI : standing T = Implementing) (hp : stepsPassed T = false) : T.state = TaskRunning := by
+  have hNotPassed : T.state ≠ TaskPassed := by
+    intro h
+    simp [stepsPassed, h] at hp
+  by_contra hNotRunning
+  unfold standing at hI
+  have hs : (T.state == TaskRunning || T.state == TaskPassed) = false := by
+    simp [beq_iff_eq, hNotRunning, hNotPassed]
+  simp only [hs, Bool.false_eq_true, ↓reduceIte] at hI
+  split at hI
+  · contradiction
+  split at hI
+  · contradiction
+  split at hI <;> contradiction
+
 /-- The copy leaves such a task a next move (`hold_ends_rule`, `refused_next_move`). -/
 theorem ended_hold_next_move : NextMoveAfterEnd step := by
   intro s t p ti hg ho hn hM hJ hl hp hS hW hids _
@@ -539,10 +552,12 @@ theorem ended_hold_next_move : NextMoveAfterEnd step := by
     · exact Or.inr h
     · exact Or.inl h
   have hnp : ¬ (stepsPassed (s.tasks.getD ti default) = true) := by rw [hp]; decide
-  rw [hold_ends_rule s t p ti hg ho hn hM hJ hl hm, RoundRules.ite_t hS, RoundRules.ite_f hnp,
-    RoundRules.ite_f hW] at hids ⊢
   have hI : standing (s.tasks.getD ti default) = Implementing := by
     rw [CaseRules.standing_rule]; exact hJ.1
+  have hrun : ¬ ((s.tasks.getD ti default).state ≠ TaskRunning) :=
+    not_not_intro (running_implementing_of_not_passed hI hp)
+  rw [hold_ends_rule s t p ti hg ho hn hM hJ hl hm, RoundRules.ite_f hrun, RoundRules.ite_t hS,
+    RoundRules.ite_f hnp, RoundRules.ite_f hW] at hids ⊢
   exact (refused_next_move s t p ti hn hI hids).2.1
 
 /-- LEGION's ruling of 2026-12-18 20:12Z: where the hold of a task whose work is on main ends as work on main, the
@@ -586,6 +601,363 @@ theorem settled_refused_rule : SettledRefusedRule step := by
   have h := h12 hA
   rwa [hcode] at h
 
+/-! ## A selected member's report -/
+
+/-- The dispatcher reads a standing member, or a late review that passes the early report checks, in its own view. -/
+def ReadsMember (s : State) (r : Report) (ti : Nat) (m : Int64) : Prop :=
+  memberStanding (s.tasks.getD ti default) m = true ∨
+    ¬ C5Frames.LateRead s r ∧ lateMemberReview s (s.tasks.getD ti default) m r = true
+
+private theorem lateChecks_clear {s : State} {r : Report} (h : ¬ C5Frames.LateRead s r) :
+    (decide (r.returnTo < 0) || r.serving == 0 || r.serving != s.generation ||
+      r.generation != s.generation) = false := by
+  refine Bool.eq_false_iff.mpr fun he => h ?_
+  simpa only [C5Frames.LateRead, Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq, bne_iff_ne, or_assoc] using he
+
+private theorem report_of_member_read {s : State} {t : Core.Time} {r : Report} {ti : Nat} {m : Int64}
+    (hm : reportMember s r = (ti, m)) (hm0 : m ≠ 0) (hr : ReadsMember s r ti m) :
+    report s t r =
+      (afterMemberReport (reportOn (memberStart s t ti m) r) ti (s.tasks.getD ti default).«at» s.agentWaiters).out := by
+  cases hst : memberStanding (s.tasks.getD ti default) m
+  · rcases hr with h | ⟨hgen, hlate⟩
+    · rw [hst] at h
+      contradiction
+    · rw [report_late hm hm0 hst, lateMember_review hm hm0 (lateChecks_clear hgen) hlate]
+  · exact report_member hm hm0 hst
+
+/-- Both 409 replies of an implementation member leave the input state and key intact, with only
+`lastEffect := s.lastEffect + 1`. A late report may never reach the member's view. -/
+def MemberSettledRefusedRule (stepFn : State → Event → State × List Effect) : Prop :=
+  ∀ (s : State) (t : Core.Time) (r : Report) (ti : Nat) (m : Int64),
+    reportMember s r = (ti, m) → m ≠ 0 →
+    (ReadsMember s r ti m →
+      let v := (memberStart s t ti m).s
+      Judged v r → Current v r → v.lingers = false → ¬ ReturnRefused v r → ¬ ForwardFenced v r →
+      Case.stands v r = Implementing → AttestRules.Settled v.pullRequest r →
+      Refused s 409 "HANDOFF_NO_PULL_REQUEST" (stepFn s (NewReport t r))) ∧
+    (memberStanding (s.tasks.getD ti default) m = false → ¬ C5Frames.LateRead s r →
+      lateMemberReview s (s.tasks.getD ti default) m r = false →
+      Refused s 409 "HANDOFF_NO_RUN" (stepFn s (NewReport t r)))
+
+theorem member_settled_refused_rule : MemberSettledRefusedRule step := by
+  intro s t r ti m hm hm0
+  change _ ∧ _
+  constructor
+  · intro hread v hJ hC hl hRet hF hI hp
+    let B := memberStart s t ti m
+    have hc : Case.current v r = true := hC
+    have ht : Case.late v r = lateReviewReport v (Case.task v r) (Case.row v r) (Case.entry v r) r := by
+      simp only [Case.late, hc, Bool.true_and]
+    let att := attestationOf v (Case.task v r) (Case.row v r) (Case.entry v r) r true (Case.late v r)
+    have hcode : att.2.1 = "HANDOFF_NO_PULL_REQUEST" := by
+      unfold att
+      rw [AttestRules.attestationOf_code]
+      exact (attestCode_settled_iff _ _ _ _ _ _ _).mpr ⟨rfl, hI, hp⟩
+    have hne : (att.2.1 != "") = true := by rw [hcode]; decide
+    have f0 := Fresh.bools hJ.1.1.1.1
+    obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
+    have fwk := OfTheWorker.bool hJ.1
+    simp only [Case.worker] at fwk
+    have hw := returnBool_not hRet
+    rw [show site v r = (Case.task v r).«at» by simp only [site, hc, ↓reduceIte]] at hw
+    have hF' : (mergedForwardRefusal v (Case.task v r) r (Case.reported v r) true).2 = false := by
+      simpa only [ForwardFenced, hc, Bool.not_eq_true] using hF
+    have hB : reportOn B r = reportOn.fin B (refuse B 409 att.2.1 att.2.2) := by
+      change reportOn { s := v, effects := [], «at» := t, group := some { place := m } } r = _
+      have hAt' : ((attestationOf v (Case.task v r) (Case.row v r) (Case.entry v r) r true
+          (lateReviewReport v (Case.task v r) (Case.row v r) (Case.entry v r) r)).2.1 != "") = true := by
+        simpa only [att, ht] using hne
+      navigate [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return hw,
+        f0, g1, g2, g3, fwk, hc, hl, hF', hAt']
+      all_goals simp only [B, att, ht] <;> rfl
+    rw [step_report_eq (e := NewReport t r) rfl]
+    change Refused s _ _ (report s t r)
+    rw [report_of_member_read hm hm0 hread, hB, afterMember_refuse, hcode]
+    exact refused_refuse s t _ _ _
+  · intro hst hgen hlate
+    rw [step_report_eq (e := NewReport t r) rfl]
+    change Refused s _ _ (report s t r)
+    rw [report_late hm hm0 hst,
+      lateMember_refuse (lateChecks_clear hgen) (by rw [reportMember_place hm hm0]; exact hlate)]
+    exact refused_refuse s t _ _ _
+
+/-- info: 'Workflow.HeldCompletion.member_settled_refused_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms member_settled_refused_rule
+
+private theorem group_yields {α : Type} (xs : List α) (x : Stepping) (g : Option GroupTake)
+    (f : α → Stepping → Id (ForInStep Stepping))
+    (hf : ∀ a b, ∃ y, f a b = .yield y ∧ f a { b with group := g } = .yield { y with group := g }) :
+    (forIn xs { x with group := g } f).run = { (forIn xs x f).run with group := g } := by
+  induction xs generalizing x with
+  | nil => rfl
+  | cons a xs ih =>
+    obtain ⟨y, hy, hg⟩ := hf a x
+    simp only [List.forIn_cons, hy, hg, Id.run_bind]
+    exact ih y
+
+-- Match the literal stepping in the expanded report body, not a record update with an unknown base.
+private theorem keepAttestations_some (s : State) (es : List Effect) (at_ : Core.Time) (g : GroupTake)
+    (carry : List GroupReport) (i : Nat) (r : Report) (as_ : List Attestation) :
+    keepAttestations ⟨s, es, at_, some g, carry⟩ i r as_ =
+      { keepAttestations ⟨s, es, at_, none, carry⟩ i r as_ with group := some g } := by
+  let x : Stepping := ⟨s, es, at_, none, carry⟩
+  change keepAttestations { x with group := some g } i r as_ =
+    { keepAttestations x i r as_ with group := some g }
+  have he : keepEvidence { x with group := some g } as_ = { keepEvidence x as_ with group := some g } := by
+    unfold keepEvidence
+    exact group_yields as_ x (some g) _ fun _ _ => ⟨_, rfl, rfl⟩
+  simp only [keepAttestations_eq, he]
+  split <;> rfl
+
+private theorem tellLateReview_some (s : State) (es : List Effect) (at_ : Core.Time) (g : GroupTake)
+    (carry : List GroupReport) (i : Nat) (entry : Int64) (c : Handoff) (row : Row) :
+    tellLateReview ⟨s, es, at_, some g, carry⟩ i entry c row =
+      { tellLateReview ⟨s, es, at_, none, carry⟩ i entry c row with group := some g } := by
+  let x : Stepping := ⟨s, es, at_, none, carry⟩
+  change tellLateReview { x with group := some g } i entry c row =
+    { tellLateReview x i entry c row with group := some g }
+  unfold tellLateReview
+  simp only [Id.run_bind, Id.run_pure]
+  refine group_yields _ x (some g) _ fun _ _ => ?_
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals exact ⟨_, rfl, rfl⟩
+
+private theorem closeOwed_some (s : State) (es : List Effect) (at_ : Core.Time) (g : GroupTake)
+    (carry : List GroupReport) (p : Owed → Bool) (o : Core.Outcome) :
+    closeOwed ⟨s, es, at_, some g, carry⟩ p o =
+      { closeOwed ⟨s, es, at_, none, carry⟩ p o with group := some g } := by
+  rw [closeOwed_eq, closeOwed_eq]
+
+private theorem emit_some (s : State) (es : List Effect) (at_ : Core.Time) (g : GroupTake)
+    (carry : List GroupReport) (e : Effect) :
+    (emit ⟨s, es, at_, some g, carry⟩ e).2 =
+      { (emit ⟨s, es, at_, none, carry⟩ e).2 with group := some g } := rfl
+
+private theorem completedRow_record (s : State) (at_ : Core.Time) (r : Report) :
+    (completedRow s at_ r).record = r.record := by
+  unfold completedRow
+  split <;> change (ratedRow s at_ r).record = r.record <;> unfold ratedRow <;> dsimp only <;> split <;> rfl
+
+/-- The held implementation does not move, and a late review only emits its tells and run record. -/
+def HeldInMemberView (v : State) (r : Report) : Prop :=
+  (Case.stands v r = Implementing ∧ appliesImplementation v.pullRequest = false ∧
+    v.pullRequest.state ≠ PullRequestOpen) ∨ LateReviewed v r
+
+private theorem held_afterTaken {s : State} {t : Core.Time} {r : Report}
+    (hc : Case.current s r = true)
+    (hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false)
+    (hI : Case.stands s r = Implementing) (hm : appliesImplementation s.pullRequest = false)
+    (ho : s.pullRequest.state ≠ PullRequestOpen) :
+    afterTaken s t r = readStep s t r (rateStep s t r (takenSt s t r)) := by
+  rw [afterTaken_implementing hc hl (by rw [stands_beq hI, stands_beq hI]; decide)
+    (by rw [stands_beq hI]; decide)]
+  have ho' : (s.pullRequest.state == PullRequestOpen) = false := by simpa using ho
+  simp only [ho', Bool.and_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte, hm]
+
+private theorem setGroup_ite (c : Prop) [Decidable c] (x y : Stepping) (g : Option GroupTake) :
+    { (if c then x else y) with group := g } =
+      if c then { x with group := g } else { y with group := g } := by
+  split <;> rfl
+
+local macro "member_report_checks" h:ident s:ident r:ident : tactic => `(tactic| (
+  obtain ⟨⟨hJ, hR⟩, hc⟩ := $h
+  have fc : Case.current $s $r = true := hc
+  have f0 := Fresh.bools hJ.1.1.1.1
+  obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
+  have fwk := OfTheWorker.bool hJ.1
+  simp only [Case.worker] at fwk
+  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
+  have hsite : site $s $r = (Case.task $s $r).«at» := by simp only [site, fc, ↓reduceIte]
+  rw [hsite] at l2
+  simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
+  navigate [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
+    f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]))
+
+set_option maxHeartbeats 1000000 in
+private theorem reportOn_held_implementer {s : State} {t : Core.Time} {r : Report} (m : Int64)
+    (hv : Valid s r) (hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false)
+    (hI : Case.stands s r = Implementing) (hm : appliesImplementation s.pullRequest = false)
+    (ho : s.pullRequest.state ≠ PullRequestOpen) (P : Stepping → Prop)
+    (expected : P { afterTaken s t r with group := some { place := m, settle := true } }) :
+    P (reportOn { s, effects := [], «at» := t, group := some { place := m } } r) := by
+  have hc : Case.current s r = true := hv.2
+  have ho' : (s.pullRequest.state == PullRequestOpen) = false := by simpa using ho
+  rw [held_afterTaken hc hl hI hm ho] at expected
+  member_report_checks hv s r
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2,
+    takenSt, readStep, rateStep, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow,
+    Case.late] at expected ⊢
+  simp only [hc, hl, hI, hm, ho', show (Implementing == Planning) = false from rfl,
+    show (Implementing == Retro) = false from rfl, beq_self_eq_true,
+    Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and, Bool.and_true, Bool.false_and,
+    Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false, Id.run_pure] at expected ⊢
+  simp only [apply_ite Id.run, Id.run_pure, setGroup_ite, apply_ite reportOn.settleOwed] at expected ⊢
+  simp only [reportOn.settleOwed, Option.isSome_some, Option.isNone_some, Option.map_some,
+    spend, closeOwed_some, keepAttestations_some, emit_some,
+    Case.row, Case.entry, Case.entryOf, Case.place,
+    Case.task, Case.index, deferredRead, hc, Bool.true_and, Bool.and_true] at expected ⊢
+  repeat' (first | exact expected | (split <;> simp_all only [Bool.true_and, Bool.and_true, ↓reduceIte]))
+
+private theorem late_review_attests {s : State} {r : Report}
+    (hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = true) :
+    s.attests = true := by
+  cases ha : s.attests
+  · exact Bool.noConfusion ((lateReview_off (r := r) ha).symm.trans hl)
+  · rfl
+
+set_option maxHeartbeats 1000000 in
+private theorem reportOn_held_late_review {s : State} {t : Core.Time} {r : Report} (m : Int64)
+    (hv : Valid s r) (hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = true)
+    (P : Stepping → Prop) (expected : P { afterTaken s t r with group := some { place := m, settle := true } }) :
+    P (reportOn { s, effects := [], «at» := t, group := some { place := m } } r) := by
+  have hc : Case.current s r = true := hv.2
+  have ha := late_review_attests hl
+  rw [afterTaken_late hc hl, completedRow_record] at expected
+  member_report_checks hv s r
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2,
+    takenSt, keptOf, carried, completedRow, ratedRow, deferredRead, reportStepEffect, Case.late] at expected ⊢
+  simp only [hc, hl, ha, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and, Bool.and_true, Bool.false_and,
+    Bool.and_false, Id.run_pure] at expected ⊢
+  simp only [apply_ite Id.run, Id.run_pure, setGroup_ite, apply_ite reportOn.settleOwed] at expected ⊢
+  simp only [reportOn.settleOwed, Option.isSome_some, Option.isNone_some, Option.map_some,
+    spend, closeOwed_some, keepAttestations_some, tellLateReview_some, emit_some,
+    Case.row, Case.entry, Case.entryOf, Case.place,
+    Case.task, Case.index, deferredRead, hc, Bool.true_and, Bool.and_true] at expected ⊢
+  repeat' (first | exact expected | (split <;> simp_all only [Bool.true_and, Bool.and_true, ↓reduceIte]))
+
+private theorem reportOn_held_member {s : State} {t : Core.Time} {r : Report} (m : Int64)
+    (hv : Valid s r) (hs : HeldInMemberView s r) :
+    reportOn { s, effects := [], «at» := t, group := some { place := m } } r =
+      { afterTaken s t r with group := some { place := m, settle := true } } := by
+  let result := { afterTaken s t r with group := some { place := m, settle := true } }
+  cases hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r
+  · obtain ⟨hI, hm, ho⟩ := hs.resolve_right (fun h => Bool.noConfusion (hl.symm.trans h.2))
+    exact reportOn_held_implementer m hv hl hI hm ho (· = result) rfl
+  · exact reportOn_held_late_review m hv hl (· = result) rfl
+
+private theorem held_member_plain {s : State} {t : Core.Time} {r : Report}
+    (hv : Valid s r) (hs : HeldInMemberView s r) (ha : s.attests = false) :
+    TakenBase s t r (afterTaken s t r).s ∧
+      Stays s t r (afterTaken s t r).s (afterTaken s t r).effects (roundOf s t r) := by
+  have hl := lateReview_off (r := r) ha
+  obtain ⟨hI, hm, ho⟩ := hs.resolve_right (fun h => Bool.noConfusion (hl.symm.trans h.2))
+  have hret : (Case.stands s r == Retro) = false := by rw [stands_beq hI]; decide
+  have hstep : (Case.stands s r == StepPhase) = false := by rw [stands_beq hI]; decide
+  rw [held_afterTaken hv.2 hl hI hm ho, takenSt_off ha hstep, roundOf_nil (by rw [hI]; decide)]
+  obtain ⟨⟨L, hL⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) (taken0 s t r)
+  obtain ⟨l, hl1, hl2⟩ := tail_app (s := s) (t := t) (r := r) (taken0 s t r)
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, L, ?_⟩
+  · rw [hL]; exact ⟨rfl, rfl⟩
+  · rw [hL]; rfl
+  · rw [hL]; rfl
+  · rw [hL]; rfl
+  · rw [hL]; rfl
+  · unfold Same
+    rw [hl1, List.map_append, hl2, rated_nil (t := t) hret]
+    simp only [List.map_append, List.append_assoc, taken0]
+  · rw [hL]; rfl
+
+private theorem held_member_attesting {s : State} {t : Core.Time} {r : Report}
+    (hv : Valid s r) (ha : s.attests = true)
+    (hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false)
+    (hI : Case.stands s r = Implementing) (hm : appliesImplementation s.pullRequest = false)
+    (ho : s.pullRequest.state ≠ PullRequestOpen) :
+    StaysAttestWith (fun q out => out = q.out) s t r (afterTaken s t r).out (roundOf s t r) := by
+  have hret : (Case.stands s r == Retro) = false := by rw [stands_beq hI]; decide
+  have hstep : (Case.stands s r == StepPhase) = false := by rw [stands_beq hI]; decide
+  obtain ⟨k1, k2, -, k4, k5, k6⟩ := takenSt_frame (t := t) hv.2 ha
+  have k3 := takenSt_attestTaken (t := t) hv.2 ha hstep
+  rw [held_afterTaken hv.2 hl hI hm ho, roundOf_nil (by rw [hI]; decide)]
+  obtain ⟨⟨L, hL⟩, -, -⟩ := tail_eq (s := s) (t := t) (r := r) (takenSt s t r)
+  obtain ⟨l, hl1, hl2⟩ := tail_app (s := s) (t := t) (r := r) (takenSt s t r)
+  refine ⟨_, rfl, ?_, ?_, ?_, ?_, ?_, ?_, fun _ => ⟨rfl, [], by simp [Stepping.out], fun _ => Or.inl rfl⟩⟩
+  · rw [hL]; exact k3.last _
+  · rw [hL]; exact k4
+  · rw [hL]; exact k1
+  · rw [hL]; exact k2
+  · rw [hL]; exact k6
+  · unfold Same
+    rw [hl1, k5, List.map_append, hl2, rated_nil (t := t) hret]
+    simp only [List.map_append, List.append_assoc]
+
+private theorem late_member_before_restore {s : State} {t : Core.Time} {r : Report} (hL : LateReviewed s r) :
+    LateReviewOutcomeWith (fun q out => out = q.out) s t r (afterTaken s t r).out := by
+  obtain ⟨hc, hl⟩ := hL
+  have ha := late_review_attests hl
+  rw [afterTaken_late hc hl, takenSt_attests hc ha]
+  let initial := keepAttestations (taken1 s t r) (Case.index s r) r (keptOf s r)
+  let pre := tellLateReview initial (Case.index s r) (reportedRun s r).1.entry (carried s t r) (completedRow s t r)
+  obtain ⟨k1, k2, k3, _, k5, k6⟩ := keepAttestations_frame (taken1 s t r) (Case.index s r) r (keptOf s r)
+  obtain ⟨l1, l2, l3, _, l5, l, hl1, hall⟩ := tellLateReview_tells initial (Case.index s r)
+    (reportedRun s r).1.entry (carried s t r) (completedRow s t r)
+  have hid := getD_id_of_noTaskMoves k1 (Case.index s r)
+  have hall' : ∀ f ∈ l, LateTell s t r f := by
+    intro f hf
+    obtain ⟨f1, f2, f3, f4, f5⟩ := hall f hf
+    exact ⟨f1, f2.trans hid, f3, f4, f5⟩
+  have hp : pre.effects = closes s r ++ l := by
+    change (tellLateReview initial _ _ _ _).effects = _
+    rw [hl1, k6]
+    rfl
+  obtain ⟨L, hL⟩ := tellLateReview_state initial (Case.index s r) (reportedRun s r).1.entry
+    (carried s t r) (completedRow s t r)
+  obtain ⟨ev, hE⟩ := keepAttestations_taken1 s t r
+  by_cases hrec : ((completedRow s t r).record != "") = true
+  · simp only [hrec, ↓reduceIte, emit_eq]
+    refine ⟨_, rfl, ⟨pre.s.lastEffect + 1, ev, ?_⟩, l5.trans k5, ?_, l2.trans k2, l3.trans k3,
+      l, [{ reportStepEffect s t r with id := pre.s.lastEffect + 1 }], ?_, hall', ?_⟩
+    · dsimp only [pre, initial] at hL ⊢
+      rw [hL, hE]
+      rfl
+    · rw [l1]; exact k1
+    · change pre.effects ++ [_] = _
+      rw [hp, List.append_assoc]
+    · simp [Same, reportStep, hrec, unId]
+  · simp only [hrec, Bool.false_eq_true, ↓reduceIte]
+    refine ⟨_, rfl, ⟨L, ev, ?_⟩, l5.trans k5, ?_, l2.trans k2, l3.trans k3, l, [], ?_, hall', ?_⟩
+    · dsimp only [initial] at hL
+      rw [hL, hE]
+      rfl
+    · rw [l1]; exact k1
+    · simpa using hp
+    · simp [Same, reportStep, hrec]
+
+/-- At the selected member, the completion is held or read as a late review before the lead is restored. The
+event's output includes the settle the member's report owed; the pre-restore clauses compare the member's view. -/
+def MemberHeldRule (stepFn : State → Event → State × List Effect) : Prop :=
+  ∀ (s : State) (t : Core.Time) (r : Report) (ti : Nat) (m : Int64),
+    reportMember s r = (ti, m) → m ≠ 0 → ReadsMember s r ti m →
+    let v := (memberStart s t ti m).s
+    Valid v r → HeldInMemberView v r →
+    ∃ q : Stepping, q.group = some { place := m, settle := true } ∧
+      stepFn s (NewReport t r) = (afterMemberReport q ti (s.tasks.getD ti default).«at» s.agentWaiters).out ∧
+      PlanCases v
+        (TakenBase v t r q.s ∧ Stays v t r q.s q.effects (roundOf v t r))
+        (LateReviewOutcomeWith (fun pre out => out = pre.out) v t r q.out ∨
+          StaysAttestWith (fun pre out => out = pre.out) v t r q.out (roundOf v t r))
+
+theorem member_held_rule : MemberHeldRule step := by
+  intro s t r ti m hm hm0 hread v hv hs
+  let q : Stepping := { afterTaken v t r with group := some { place := m, settle := true } }
+  refine ⟨q, rfl, ?_, ?_⟩
+  · rw [step_report_eq (e := NewReport t r) rfl]
+    change report s t r = _
+    rw [report_of_member_read hm hm0 hread]
+    change (afterMemberReport (reportOn { s := v, effects := [], «at» := t, group := some { place := m } } r) ti
+      (s.tasks.getD ti default).«at» s.agentWaiters).out = _
+    rw [reportOn_held_member m hv hs]
+  · refine ⟨fun ha => held_member_plain hv hs ha, fun ha => ?_⟩
+    by_cases hL : LateReviewed v r
+    · exact Or.inl (late_member_before_restore hL)
+    · have hl : lateReviewReport v (Case.task v r) (Case.row v r) (Case.entry v r) r = false :=
+        Bool.eq_false_iff.mpr fun he => hL ⟨hv.2, he⟩
+      obtain ⟨hI, hm', ho⟩ := hs.resolve_right hL
+      exact Or.inr (held_member_attesting hv ha hl hI hm' ho)
+
+/-- info: 'Workflow.HeldCompletion.member_held_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms member_held_rule
+
 /-! ## The table cases -/
 
 namespace Cases
@@ -625,6 +997,48 @@ def closed (head : String) : Event :=
 /-- `owe_task` effects of the answer `out`, as task and place. -/
 def owedPlaces (out : State × List Effect) : List (String × Int64) :=
   (out.2.filter (·.kind == EffectOweTask)).map fun f => (f.owe.task, f.owe.place)
+
+/-- An unfinished implementing run has a commit in its row. Its tester is joined at place 3; neither start is
+held or owed. -/
+def groupHeld (completed : Core.Time) : State :=
+  { held with
+    tasks := held.tasks.map fun task => { task with line := task.line.modify 2 fun step => { step with together := true } },
+    rows := held.rows.map fun row =>
+      if row.task == "a" && row.place == 2 && row.role == Implementer then { row with completed } else row,
+    openRuns := [
+      { (default : OpenRun) with
+        task := "a", place := 2, role := Implementer,
+        claim := implementer.claim, generation := held.generation, entry := implementer.entry },
+      { (default : OpenRun) with
+        task := "a", place := 3, role := Tester,
+        claim := "t", generation := held.generation, entry := 1 }] }
+
+/-- Behind the attestation wait the lead-view premises still hold, but intake refuses before reading the member. -/
+theorem grouped_intake_reads_its_member :
+    let s := { groupHeld 0 with tasks := (groupHeld 0).tasks.map fun task => { task with wait := WaitAttestation } }
+    let stoppedPull := { s with pullRequest := closedAt "h2" }
+    let r := { implementer with key := "implementer-waiting-group" }
+    grouped (Case.task s r) = true ∧ Case.stands s r = Implementing ∧
+    Valid s r ∧ appliesImplementation s.pullRequest = false ∧ s.pullRequest.state ≠ PullRequestOpen ∧
+    Judged stoppedPull r ∧ Current stoppedPull r ∧ stoppedPull.lingers = false ∧
+    ¬ ReturnRefused stoppedPull r ∧ ¬ ForwardFenced stoppedPull r ∧
+    Case.stands stoppedPull r = Implementing ∧ AttestRules.Settled stoppedPull.pullRequest r ∧
+    ((step s (NewReport 400 r)).2.map (·.refuse.code)) = ["HANDOFF_NO_RUN"] ∧
+    ((step stoppedPull (NewReport 400 r)).2.map (·.refuse.code)) = ["HANDOFF_NO_RUN"] := by
+  decide +kernel
+
+/-- The late intake refusal neither records the report nor spends its key, with or without the closed pull. -/
+theorem grouped_intake_refuses_once :
+    let s := { groupHeld 0 with tasks := (groupHeld 0).tasks.map fun task => { task with wait := WaitAttestation } }
+    let stoppedPull := { s with pullRequest := closedAt "h2" }
+    let r := { implementer with key := "implementer-waiting-group" }
+    Refused s 409 "HANDOFF_NO_RUN" (step s (NewReport 400 r)) ∧
+      Refused stoppedPull 409 "HANDOFF_NO_RUN" (step stoppedPull (NewReport 400 r)) := by
+  dsimp only
+  constructor
+  all_goals
+    refine (member_settled_refused_rule _ 400 _ 0 2 ?_ (by decide)).2 ?_ ?_ ?_
+    all_goals decide +kernel
 
 /-- No pull request known yet (main's `TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrder`,
 the completion first): the completion is taken with no refusal, the implementer's row holds it at `h2`, and task `a`
@@ -787,6 +1201,20 @@ theorem closed_after_hold_ends_hold :
     (step { held with lingers := true } (closed "h7")).2 = [] := by
   decide +kernel
 
+/-- A passed task at its own matching head does not release a hold. The running task still advances. -/
+theorem passed_matching_head :
+    let b := { held with tasks := held.tasks.map fun t => { t with state := TaskPassed } }
+    let e := merged "h2" false
+    let task := b.tasks.getD 0 default
+    let row := stepRow b task
+    task.state = TaskPassed ∧ ¬ PullRequestRules.StandsOnMain task ∧
+      PullRequestRules.Judged task row ∧ row.commit = e.pullRequest.pullRequest.head ∧
+      ¬ PullRequestRules.SettledAt e.pullRequest.pullRequest row.commit ∧
+      step b e = (PullRequestRules.recorded b e.pullRequest, []) ∧
+      step b e ≠ PullRequestRules.moved b 300 e.pullRequest 0 task row ∧
+      (step held e).1.tasks.map (·.«at») = [3] := by
+  decide +kernel
+
 
 /-! A current, recorded implementer run does not serve a member of a group that already waits. -/
 
@@ -859,6 +1287,62 @@ theorem settled_refutes :
 
 end LateImplementer
 
+namespace SelectedImplementer
+
+private def before (pr : PullRequest) : State :=
+  let s := Workflow.Witness.at_ 2
+  let t := s.tasks.getD 0 default
+  let member := t.line.getD 1 default
+  { s with
+    pullRequest := pr,
+    tasks := [{ t with «at» := 1, line := t.line.set 1 { member with together := true } }] }
+
+private def completion : Report := Workflow.Witness.implementer
+
+private def heldOutcome (s : State) (out : State × List Effect) : Prop :=
+  (out.1.rows.any fun row => row.task == "a" && row.place == 2 && row.role == Implementer && row.commit == "h2") =
+    true ∧ out.1.tasks = s.tasks ∧ (out.2.any (·.kind == EffectRefuse)) = false
+
+private def refusedOutcome (s : State) (out : State × List Effect) : Prop :=
+  out.1 = { s with lastEffect := s.lastEffect + 1 } ∧
+    out.2.map (fun f => (f.kind, f.refuse.status, f.refuse.code)) =
+      [(EffectRefuse, 409, "HANDOFF_NO_PULL_REQUEST")]
+
+private def leadReport (s : State) : State × List Effect :=
+  (afterMemberReport (reportOn { s, effects := [], «at» := 200, group := some { place := 2 } } completion)
+    0 1 s.agentWaiters).out
+
+/-- The recorded implementation is selected beside the planner and held without moving the lead. -/
+theorem held_witness :
+    let s := before default
+    let v := (memberStart s 200 0 2).s
+    reportMember s completion = (0, 2) ∧ memberStanding (s.tasks.getD 0 default) 2 = true ∧
+      Case.stands s completion = Planning ∧ Case.stands v completion = Implementing ∧
+      Valid v completion ∧ heldOutcome s (step s (NewReport 200 completion)) := by
+  unfold heldOutcome
+  decide +kernel
+
+/-- The same selected member gets the settled pull request's single refusal without recording a report. -/
+theorem refused_witness :
+    let s := before (closedAt "h7")
+    let v := (memberStart s 200 0 2).s
+    reportMember s completion = (0, 2) ∧ memberStanding (s.tasks.getD 0 default) 2 = true ∧
+      Judged v completion ∧ Current v completion ∧ Case.stands v completion = Implementing ∧
+      AttestRules.Settled v.pullRequest completion ∧ refusedOutcome s (step s (NewReport 200 completion)) := by
+  unfold refusedOutcome
+  decide +kernel
+
+/-- The lead fails the current-report check used by the held rule and does not give the member's settled refusal. -/
+theorem lead_plant :
+    ¬ Valid (before default) completion ∧
+      ¬ refusedOutcome (before (closedAt "h7")) (leadReport (before (closedAt "h7"))) := by
+  constructor
+  · decide +kernel
+  · unfold refusedOutcome
+    decide +kernel
+
+end SelectedImplementer
+
 namespace JoinedPullRequest
 
 def before (joined : Bool) (wait : String := "") : State :=
@@ -870,7 +1354,7 @@ def memberCase (joined : Bool) (e : Event) (wait : String := "") : Prop :=
   let s := before joined wait
   let p := e.pullRequest
   let T := s.tasks.getD 0 default
-  let row := PullRequestRules.implementerRow s T
+  let row := stepRow s T
   p.own = true ∧ PullRequestRules.namedTask s p = some 0 ∧ ¬ PullRequestRules.StandsOnMain T ∧
     PullRequestRules.Judged T row ∧ s.lingers = false
 
@@ -880,7 +1364,7 @@ theorem same_head_witness :
     let e := merged "h2" false
     let pr := e.pullRequest.pullRequest
     let T := s.tasks.getD 0 default
-    let row := PullRequestRules.implementerRow s T
+    let row := stepRow s T
     memberCase true e ∧ row.commit = pr.head ∧ PullRequestRules.Applies pr ∧
       pr.state = PullRequestMerged ∧ ¬ PullRequestRules.SettledAt pr row.commit ∧
       (step s e).1.tasks.map (·.«at») = [2] ∧
@@ -900,7 +1384,7 @@ theorem waiting_close_witness :
     let e := closed "h7"
     let T := s.tasks.getD 0 default
     memberCase true e WaitAttestation ∧ stepsPassed T = false ∧
-      PullRequestRules.SettledAt e.pullRequest.pullRequest (PullRequestRules.implementerRow s T).commit ∧
+      PullRequestRules.SettledAt e.pullRequest.pullRequest (stepRow s T).commit ∧
       ¬ PullRequestRules.WorkOnMain T e.pullRequest ∧ Progress.IdsPositive (step s e).2 ∧
       0 ≤ s.lastEffect.toInt ∧ ¬ HasNextMove (step s e).1 "a" 2 := by
   unfold memberCase Progress.IdsPositive
@@ -950,6 +1434,32 @@ info: 'Workflow.HeldCompletion.Cases.LateImplementer.settled_refutes' depends on
 -/
 #guard_msgs in #print axioms Cases.LateImplementer.settled_refutes
 /--
+info: 'Workflow.HeldCompletion.Cases.SelectedImplementer.held_witness' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms Cases.SelectedImplementer.held_witness
+/--
+info: 'Workflow.HeldCompletion.Cases.SelectedImplementer.refused_witness' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms Cases.SelectedImplementer.refused_witness
+/--
+info: 'Workflow.HeldCompletion.Cases.SelectedImplementer.lead_plant' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms Cases.SelectedImplementer.lead_plant
+/--
+info: 'Workflow.HeldCompletion.Cases.grouped_intake_reads_its_member' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms Cases.grouped_intake_reads_its_member
+/-- info: 'Workflow.HeldCompletion.Cases.grouped_intake_refuses_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Cases.grouped_intake_refuses_once
+/--
 info: 'Workflow.HeldCompletion.Cases.JoinedPullRequest.same_head_witness' depends on axioms: [propext,
  Classical.choice,
  Quot.sound]
@@ -987,6 +1497,8 @@ info: 'Workflow.HeldCompletion.Cases.JoinedPullRequest.waiting_close_control' de
 #guard_msgs in #print axioms Cases.merged_other_head_ends_hold
 /-- info: 'Workflow.HeldCompletion.Cases.closed_after_hold_ends_hold' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Cases.closed_after_hold_ends_hold
+/-- info: 'Workflow.HeldCompletion.Cases.passed_matching_head' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Cases.passed_matching_head
 /-- info: 'Workflow.HeldCompletion.Cases.merged_to_main_applies' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Cases.merged_to_main_applies
 /-- info: 'Workflow.HeldCompletion.Cases.closed_on_main_applies' depends on axioms: [propext, Classical.choice, Quot.sound] -/

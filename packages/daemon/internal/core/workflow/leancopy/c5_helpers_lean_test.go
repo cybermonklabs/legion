@@ -159,3 +159,83 @@ func TestLean_C5Frames_linked_forIn(t *testing.T) {
 func TestLean_OpenOnResend_refutes_open_once(t *testing.T) {
 	c5ResendFault.Check(t, "Workflow.Faults.OpenOnResend.refutes_open_once")
 }
+
+var groupAnswers = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Answers",
+	"Workflow.await_agent_opens_at_group_members", "Workflow.GroupMemberAnswer.busy_at_turn")
+
+func TestLean_await_agent_opens_at_group_members(t *testing.T) {
+	groupAnswers.Check(t, "Workflow.await_agent_opens_at_group_members")
+}
+func TestLean_GroupMemberAnswer_busy_at_turn(t *testing.T) {
+	groupAnswers.Check(t, "Workflow.GroupMemberAnswer.busy_at_turn")
+}
+
+var startFrames = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Starts",
+	"Workflow.step_keeps_runs_ordered", "Workflow.step_keeps_idsBelow", "Workflow.step_keeps_nonzero_episodes")
+
+func TestLean_step_keeps_runs_ordered(t *testing.T) {
+	startFrames.Check(t, "Workflow.step_keeps_runs_ordered")
+}
+func TestLean_step_keeps_idsBelow(t *testing.T) {
+	startFrames.Check(t, "Workflow.step_keeps_idsBelow")
+}
+func TestLean_step_keeps_nonzero_episodes(t *testing.T) {
+	startFrames.Check(t, "Workflow.step_keeps_nonzero_episodes")
+}
+
+var startWithdrawalCauses = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.StartWithdrawalCauses",
+	"Workflow.AcceptingMootCauseProbe.accepting_moot_witness",
+	"Workflow.AcceptingMootCauseProbe.worker_and_ungrouped_control",
+	"Workflow.AcceptingMootCauseProbe.testing_withdrawal_refused",
+	"Workflow.AcceptingMootCauseProbe.ungrouped_withdrawal_refused",
+	"Workflow.StaleAttestedReturnProbe.taken_wait_withdrawn_without_entry",
+	"Workflow.StaleAttestedReturnProbe.unjoined_control",
+	"Workflow.StaleAttestedReturnProbe.joined_no_wait_control",
+	"Workflow.StaleAttestedReturnProbe.no_owe_plant_has_no_cause",
+	"Workflow.StaleAttestedReturnProbe.no_owe_withdrawal_refused",
+	"Workflow.ReturnFailedInputVerifyingProbe.verifier_refutes_old_equation",
+	"Workflow.ReturnFailedInputVerifyingProbe.no_verifier_control")
+
+func TestLean_StartWithdrawalCauses_accepting_moot(t *testing.T) {
+	startWithdrawalCauses.Check(t, "Workflow.AcceptingMootCauseProbe.accepting_moot_witness")
+}
+
+func TestLean_StartWithdrawalCauses_worker_and_ungrouped(t *testing.T) {
+	startWithdrawalCauses.Check(t, "Workflow.AcceptingMootCauseProbe.worker_and_ungrouped_control")
+}
+
+func TestLean_StartWithdrawalCauses_testing_refused(t *testing.T) {
+	startWithdrawalCauses.Check(t, "Workflow.AcceptingMootCauseProbe.testing_withdrawal_refused")
+}
+
+func TestLean_StartWithdrawalCauses_ungrouped_refused(t *testing.T) {
+	startWithdrawalCauses.Check(t, "Workflow.AcceptingMootCauseProbe.ungrouped_withdrawal_refused")
+}
+
+func TestLean_StartWithdrawalCauses_taken_wait(t *testing.T) {
+	startWithdrawalCauses.Check(t, "Workflow.StaleAttestedReturnProbe.taken_wait_withdrawn_without_entry")
+}
+
+func TestLean_StartWithdrawalCauses_attested_unjoined(t *testing.T) {
+	startWithdrawalCauses.Check(t, "Workflow.StaleAttestedReturnProbe.unjoined_control")
+}
+
+func TestLean_StartWithdrawalCauses_joined_no_wait(t *testing.T) {
+	startWithdrawalCauses.Check(t, "Workflow.StaleAttestedReturnProbe.joined_no_wait_control")
+}
+
+func TestLean_StartWithdrawalCauses_no_owe_plant(t *testing.T) {
+	startWithdrawalCauses.Check(t, "Workflow.StaleAttestedReturnProbe.no_owe_plant_has_no_cause")
+}
+
+func TestLean_StartWithdrawalCauses_no_owe_refused(t *testing.T) {
+	startWithdrawalCauses.Check(t, "Workflow.StaleAttestedReturnProbe.no_owe_withdrawal_refused")
+}
+
+func TestLean_StartWithdrawalCauses_verifying_input(t *testing.T) {
+	startWithdrawalCauses.Check(t, "Workflow.ReturnFailedInputVerifyingProbe.verifier_refutes_old_equation")
+}
+
+func TestLean_StartWithdrawalCauses_no_verifier(t *testing.T) {
+	startWithdrawalCauses.Check(t, "Workflow.ReturnFailedInputVerifyingProbe.no_verifier_control")
+}

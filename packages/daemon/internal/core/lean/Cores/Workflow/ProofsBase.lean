@@ -1355,12 +1355,13 @@ def staleOwe (s : State) (r : Report) : Owe :=
     phase := (stepAt (Case.task s r) (Case.entry s r).place).1.phase, entry := (Case.entry s r).entry,
     movedBack := (Case.entry s r).movedBack }
 
-/-- Rule 8c re-owes a live entry only if its place is free. A joined member also needs its own recorded claim and
-an agent not held by a sibling. -/
+/-- A joined resend also needs the member's recorded claim, no owned wait at its key, and an agent free of siblings. -/
 def staleReoweAllowed (s : State) (g : Option GroupTake) (r : Report) : Bool :=
   let t := Case.task s r
   let entry := Case.entry s r
   runsFreeAt s entry.task entry.place && (g.isNone || r.claim != "" && s.runningAgentsKnown &&
+    !(s.agentWaiters.any (fun w => w.task == entry.task && w.place == entry.place &&
+      w.generation == s.generation && w.episode != 0)) &&
     s.runningAgents.any (fun a => a.task == t.id && a.place == entry.place && !a.childrenHeld &&
       a.claimAgent != "") && !memberBusy s t (stepAt t entry.place).1 r.claim)
 

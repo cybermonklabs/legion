@@ -1,3 +1,4 @@
+import Cores.Workflow.MemberClausesKeep
 import Cores.Workflow.ProgressStated
 import Cores.Workflow.ProgressWhole
 import Cores.Workflow.ProgressWrites
@@ -37,11 +38,12 @@ theorem factKeepsKept_step : FactKeepsKept step := fun _ _ _ _ _ h hF => factOf_
 
 /-- **Guarantee 1 over a fact under the proof's invariant**, from its four parts, for any step function. -/
 theorem fact_keeps_progress_of {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn)
-    (hW : WriteKeeps) (hK : FactKeepsKept stepFn) (hC : CloseProgressKept stepFn) : FactKeepsInv stepFn := by
+    (hME : MemberEventsKeep stepFn) (hW : WriteKeeps) (hK : FactKeepsKept stepFn) (hC : CloseProgressKept stepFn) :
+    FactKeepsInv stepFn := by
   intro reaches s acts «at» mid post h hk hF hR
-  obtain ⟨h', hc⟩ := acts_keep hE hW acts s [] h hF
-  have hI := close_inv hE hW (runActs stepFn s acts) «at» mid post h' hc
-  have hX := close_inv_mid hE hW (runActs stepFn s acts) «at» mid post h' hc
+  obtain ⟨h', hc⟩ := acts_keep hE hME hW acts s [] h.base ⟨h.1.members, h.1.loadTasks.2.2⟩ hF
+  have hI := close_inv hE hME hW (runActs stepFn s acts) «at» mid post h' hc
+  have hX := close_inv_mid hE hME hW (runActs stepFn s acts) «at» mid post h' hc
   have hK' := hK s acts «at» mid post hk hF
   exact ⟨hI, hK', hC reaches (runActs stepFn s acts) «at» mid post h' hX hI hc hK' hR⟩
 
@@ -79,6 +81,20 @@ theorem run_keeps_progress_of {stepFn : State → Event → State × List Effect
   intro reaches s facts h hk hok k hk0 hle hR
   exact keep reaches facts s h hk hok k hle hk0 hR
 
+/-- The step preserves the joined-start conditions and the children-wait owner. -/
+theorem memberEventsKeep_step : MemberEventsKeep step := by
+  intro e s P h hm hp
+  obtain ⟨⟨ha, hu, hkeys, hn, huc⟩, hOwner⟩ := hm
+  have hChildren : HeldRelease.ChildrenHeldTaskAwaits s := by
+    intro t ht hf
+    exact Bool.noConfusion (hf.symm.trans (h.2.1.2.2.2.2.1 t ht).2.2.2)
+  have hSnapshot : SnapshotMemberClauses s :=
+    ⟨ha, ⟨hu, huc⟩, hkeys, hn, h.2.2.2.waitEmpty h.1.1.1, hChildren, hOwner⟩
+  obtain ⟨ha, ⟨hu, huc⟩, hkeys, hn, -, -, hOwner⟩ :=
+    HeldRelease.step_keeps_member_clauses s e hSnapshot h.1.1.1 h.1.2.1
+      h.2.2.2.1 h.1.2.2.2.2.2.1 hp h.1.2.2.1
+  exact ⟨⟨ha, hu, hkeys, hn, huc⟩, hOwner⟩
+
 /-- **The copy's `step`**: guarantee 1 over a fact under the proof's invariant, from the event parts. The writes
 (`writeKeeps`), `Kept` over a fact (`factKeepsKept_step`) and the close (`closeProgress_step`) are cited; each
 `EventKeeps` is proved in `ProgressReport.lean`, `ProgressEvents.lean`, `ProgressSettle.lean` and
@@ -88,7 +104,8 @@ theorem fact_keeps_progress_step_of (hR : EventKeeps step EventReport) (hD : Eve
     (hW : EventKeeps step EventAwaitAgent) (hS : EventKeeps step EventSettle)
     (hT : EventKeeps step EventSettleStart) (hO : EventKeeps step EventWorkPoint) :
     FactKeepsInv step :=
-  fact_keeps_progress_of (allEventsKeep_step hR hD hP hA hW hS hT hO) writeKeeps factKeepsKept_step closeProgress_step
+  fact_keeps_progress_of (allEventsKeep_step hR hD hP hA hW hS hT hO) memberEventsKeep_step
+    writeKeeps factKeepsKept_step closeProgress_step
 
 end Progress
 end Workflow
@@ -99,6 +116,8 @@ end Workflow
 #guard_msgs in #print axioms Workflow.Progress.fact_keeps_progress_of
 /-- info: 'Workflow.Progress.run_keeps_progress_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.run_keeps_progress_of
+/-- info: 'Workflow.Progress.memberEventsKeep_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.memberEventsKeep_step
 /--
 info: 'Workflow.Progress.fact_keeps_progress_step_of' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]
 -/

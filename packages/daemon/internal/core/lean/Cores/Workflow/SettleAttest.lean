@@ -565,22 +565,28 @@ theorem by_bool {b : Bool} {Q R G : Prop} (h1 : b = true → Q) (h2 : b = false 
 /-! ## The group's entry (`Entry`'s eighth case)
 
 Where no hold applies and the entered task stands at a step place of a group of joined steps, the entry is the group's
-(`enterGroup`, Go's `enter` branch; `group.go`'s `enterGroup`). `Entry` states it from `B` with the task, as the entry
-waits it and its group's take cleared (`groupWaiting`), put at the entered index and its occupants left, its held
-starts withdrawn (`mootAgentTask`), and each member of its group entered in order (`enterMembers`). What the consumers
-of `Entry` read of it: the task list, the effects, and the rows, owed starts and held starts of every other task. -/
+(`enterGroup`, Go's `enter` branch). The entry leaves the old occupants, retires the old runs at the destination,
+clears the group's take, withdraws the group's held starts (`mootAgentTask`), and enters its members in order
+(`enterMembers`). The frame below keeps the rows, owed starts and held starts of every other task. -/
 
 /-- The task the group's entry puts at the entered index: `T'` as `Entry` waits it, its group's take cleared. -/
 abbrev groupWaiting (T' : Task) : Task :=
   { (if HoldPoint T' then { T' with retroHeldTold := [] } else T') with groupTaken := [], groupReturnTo := 0 }
 
+private abbrev groupRetireInput (B : Stepping) (i : Nat) (T' waiting : Task) : Stepping :=
+  { B with s.tasks := B.s.tasks.set i waiting, s.runningAgents := leftAgents B.s T'.id }
+
+private abbrev groupRetired (B : Stepping) (i : Nat) (T' : Task) : Stepping :=
+  let waiting := if HoldPoint T' then { T' with retroHeldTold := [] } else T'
+  endGroupEntryRuns (groupRetireInput B i T' waiting) waiting ((groupOf waiting).getLastD waiting.«at»)
+
+private abbrev groupPrepared (B : Stepping) (i : Nat) (T' : Task) : Stepping :=
+  { groupRetired B i T' with s.tasks := B.s.tasks.set i (groupWaiting T') }
+
 /-- The stepping the group's entry leaves (`Entry`'s eighth case). -/
 abbrev groupEntry (B : Stepping) (i : Nat) (T' : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) :
     Stepping :=
-  let q : Stepping := { B with
-    s.tasks := B.s.tasks.set i (groupWaiting T'),
-    s.runningAgents := leftAgents B.s T'.id }
-  enterMembers (mootAgentTask q T'.id Core.EntrySuperseded)
+  enterMembers (mootAgentTask (groupPrepared B i T') T'.id Core.EntrySuperseded)
     (groupWaiting T') mb c reason (groupOf (groupWaiting T')) ended
 
 theorem groupWaiting_id (T' : Task) : (groupWaiting T').id = T'.id := by
@@ -803,7 +809,7 @@ macro "member_keeps" base:term : tactic => `(tactic| repeat (first
   | (with_reducible apply MemberKeeps.owe; rfl)
   | (with_reducible refine MemberKeeps.mootOwed _ _ (fun o ho => by
       simp only [Bool.and_eq_true, beq_iff_eq] at ho
-      exact ⟨ho.1.1, ho.1.2⟩) ?_)
+      first | exact ho | exact ⟨ho.1.1, ho.1.2⟩) ?_)
   | with_reducible apply MemberKeeps.rememberRunningAgent
   | with_reducible apply MemberKeeps.mootAgentMember
   | (guard_member_literal; with_reducible refine MemberKeeps.updOn _ rfl rfl rfl ?_)
@@ -1184,6 +1190,82 @@ theorem enterMembers_headOf (A M : Stepping) (W : Task) (mb : Bool) (c : Handoff
   rw [e1, hk, List.append_assoc, List.drop_left]
   exact List.mem_append_right _ he
 
+/-- Retiring a group's old runs uses the same effect allocator as its entry. -/
+theorem endGroupEntryRuns_mints (st : Stepping) (t : Task) (last : Int64) :
+    Rows.EnterExact.Mints st (endGroupEntryRuns st t last) := by
+  have one (x : Stepping) (r : OpenRun) :
+      Rows.EnterExact.Mints x (endUnnamedGroupRun st.effects.length x r) := by
+    unfold endUnnamedGroupRun
+    split
+    · exact Rows.EnterExact.mints_refl _
+    · unfold endRunStopped
+      dsimp only
+      by_cases hr : 0 < r.entry
+      · simp only [hr, ↓reduceIte]
+        exact Rows.EnterExact.mints_trans (Rows.EnterExact.mints_mootOwed x _ _) (Rows.EnterExact.mints_emit _ _)
+      · simp only [hr, ↓reduceIte]
+        exact Rows.EnterExact.mints_emit _ _
+  have walk : ∀ (runs : List OpenRun) (x : Stepping),
+      Rows.EnterExact.Mints x (runs.foldl (endUnnamedGroupRun st.effects.length) x) := by
+    intro runs
+    induction runs with
+    | nil => exact Rows.EnterExact.mints_refl
+    | cons r rs ih =>
+      intro x
+      rw [List.foldl_cons]
+      exact Rows.EnterExact.mints_trans (one x r) (ih _)
+  unfold endGroupEntryRuns
+  dsimp only
+  exact Rows.EnterExact.mints_trans (walk _ st) (Rows.EnterExact.mints_same rfl rfl fun w hw => ⟨w, hw, rfl⟩)
+
+/-- info: 'Workflow.SettleAttest.endGroupEntryRuns_mints' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms endGroupEntryRuns_mints
+
+private theorem endUnnamedGroupRun_others (n : Nat) (b : Stepping) (r : OpenRun) :
+    OthersKept r.task b (endUnnamedGroupRun n b r) := by
+  unfold endUnnamedGroupRun
+  split
+  · exact OthersKept.refl _ _
+  · unfold endRunStopped
+    by_cases he : 0 < r.entry
+    · simp only [he, ↓reduceIte]
+      rw [mootOwed_eq]
+      refine ⟨fun _ _ _ _ => rfl, ?_, ?_, fun _ hw _ => hw⟩
+      · intro o ho hn
+        exact List.mem_filter.mpr ⟨ho, by simp [hn]⟩
+      · intro o ho _
+        exact (List.mem_filter.mp ho).1
+    · simp only [he, ↓reduceIte]
+      exact ⟨fun _ _ _ _ => rfl, fun _ ho _ => ho, fun _ ho _ => ho, fun _ hw _ => hw⟩
+
+private theorem endGroupEntryRuns_others (b : Stepping) (t : Task) (last : Int64) :
+    OthersKept t.id b (endGroupEntryRuns b t last) := by
+  have walk : ∀ (rs : List OpenRun) (x : Stepping), (∀ r ∈ rs, r.task = t.id) →
+      OthersKept t.id x (rs.foldl (endUnnamedGroupRun b.effects.length) x) := by
+    intro rs
+    induction rs with
+    | nil => exact fun x _ => OthersKept.refl _ x
+    | cons r rs ih =>
+      intro x hr
+      rw [List.foldl_cons]
+      have h := endUnnamedGroupRun_others b.effects.length x r
+      rw [hr r List.mem_cons_self] at h
+      exact h.trans (ih _ (fun u hu => hr u (List.mem_cons_of_mem _ hu)))
+  let over := fun r : OpenRun =>
+    r.task == t.id && r.generation == b.s.generation && groupStart t <= r.place && r.place <= last
+  have h := walk (b.s.openRuns.filter over) b (fun r hr => by
+    have hf := (List.mem_filter.mp hr).2
+    simp only [over, Bool.and_eq_true, beq_iff_eq] at hf
+    exact hf.1.1.1)
+  exact ⟨h.rows, h.owedOut, h.owedIn, h.waiters⟩
+
+private theorem groupPrepared_mints (B : Stepping) (i : Nat) (T' : Task) :
+    Rows.EnterExact.Mints B (groupPrepared B i T') := by
+  let waiting := if HoldPoint T' then { T' with retroHeldTold := [] } else T'
+  have h := endGroupEntryRuns_mints (groupRetireInput B i T' waiting) waiting ((groupOf waiting).getLastD waiting.«at»)
+  exact Rows.EnterExact.mints_trans (Rows.EnterExact.mints_same rfl rfl fun w hw => ⟨w, hw, rfl⟩)
+    (Rows.EnterExact.mints_trans h (Rows.EnterExact.mints_same rfl rfl fun w hw => ⟨w, hw, rfl⟩))
+
 /-- A group's entry (`enterGroup`) from `st`, which only minted ids after `A`, at a step place of a group that is not
 the acceptance, where every effect after `A`'s has an id above 0: the task's start owed at its place, or held for its
 agent there; and its effect, with the entry's reason. -/
@@ -1205,9 +1287,11 @@ theorem enterGroup_head (A st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (
   have hst : stepAt ({ t with groupTaken := [], groupReturnTo := 0 } : Task) t.«at» = stepAt t t.«at» :=
     stepAt_congr rfl _
   let t' : Task := { t with groupTaken := [], groupReturnTo := 0 }
-  let st' : Stepping := { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 t' }
+  let R := endGroupEntryRuns st t ((groupOf t).getLastD t.«at»)
+  let st' : Stepping := { R with s.tasks := putTask R.s.tasks (taskIndex R.s.tasks t.id).1 t' }
+  have hR := endGroupEntryRuns_mints st t ((groupOf t).getLastD t.«at»)
   have hM : Rows.EnterExact.Mints A (mootAgentTask st' t.id Core.EntrySuperseded) :=
-    Rows.EnterExact.mints_trans hA (Rows.EnterExact.mints_trans
+    Rows.EnterExact.mints_trans (Rows.EnterExact.mints_trans hA hR) (Rows.EnterExact.mints_trans
       (Rows.EnterExact.mints_same rfl rfl fun w hw => ⟨w, hw, rfl⟩) (Rows.EnterExact.mints_mootAgentTask _ _ _))
   have key := enterMembers_headOf A _ { t with groupTaken := [], groupReturnTo := 0 } mb c reason n hM hs hgr
     (by rw [hst]; exact ha) hp
@@ -1230,11 +1314,13 @@ theorem groupEntry_shape (B : Stepping) (i : Nat) (T' : Task) (mb : Bool) (c : H
     (ended : Notice) (hs : isStepPlace (groupWaiting T') (groupWaiting T').«at» = true) :
     WriteShape B (groupEntry B i T' mb c reason ended) i (groupWaiting T') := by
   unfold groupEntry
-  let q : Stepping := { B with
-    s.tasks := B.s.tasks.set i (groupWaiting T'),
-    s.runningAgents := leftAgents B.s T'.id }
+  let q := groupPrepared B i T'
+  let waiting := if HoldPoint T' then { T' with retroHeldTold := [] } else T'
+  have hf := Rows.endGroupEntryRuns_frame (groupRetireInput B i T' waiting) waiting
+    ((groupOf waiting).getLastD waiting.«at»)
   have hq : WriteShape B q i (groupWaiting T') :=
-    WriteShape.put B.«at» rfl rfl rfl rfl rfl rfl
+    ⟨congrArg (·.s.applied) hf.stepping, congrArg (·.s.movedAt) hf.stepping,
+      Or.inr ⟨groupWaiting T', rfl, rfl, rfl, rfl⟩, hf.append⟩
   exact WriteShape.enterMembers _ mb c reason _ _ _
     (WriteShape.mootAgentTask _ _ hq) (fun p hp => mem_groupOf_isStepPlace hs hp)
 
@@ -1243,11 +1329,15 @@ theorem groupEntry_others (B : Stepping) (i : Nat) (T' : Task) (mb : Bool) (c : 
     OthersKept T'.id B (groupEntry B i T' mb c reason ended) := by
   have hs := groupWaiting_stepPlace hg
   have hgw := groupWaiting_grouped hg
-  let q : Stepping := { B with
-    s.tasks := B.s.tasks.set i (groupWaiting T'),
-    s.runningAgents := leftAgents B.s T'.id }
-  have h1 : OthersKept T'.id B q :=
-    ⟨fun _ _ _ _ => rfl, fun _ h _ => h, fun _ h _ => h, fun _ h _ => h⟩
+  let q := groupPrepared B i T'
+  let waiting := if HoldPoint T' then { T' with retroHeldTold := [] } else T'
+  have hid : waiting.id = T'.id := by
+    dsimp only [waiting]
+    split <;> rfl
+  have hR := endGroupEntryRuns_others (groupRetireInput B i T' waiting) waiting
+    ((groupOf waiting).getLastD waiting.«at»)
+  rw [hid] at hR
+  have h1 : OthersKept T'.id B q := ⟨hR.rows, hR.owedOut, hR.owedIn, hR.waiters⟩
   have h2 := enterMembers_others (groupWaiting T') mb c reason (groupOf (groupWaiting T'))
     (mootAgentTask q T'.id Core.EntrySuperseded) ended
     (fun q hq => ⟨mem_groupOf_isStepPlace hs hq, HandGroup.grouped_member hs hgw hq⟩)
@@ -1276,6 +1366,7 @@ theorem entry_group_attests {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c 
   show (groupEntry B i T' mb c reason ended).s.attests = _
   unfold groupEntry
   rw [enterMembers_attests, mootAgentTask_attests]
+  exact Rows.endGroupEntryRuns_attests _ _ _
 
 /-- The group's entry only adds effects to its stepping's. -/
 theorem entry_group_effects {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
@@ -1336,11 +1427,9 @@ theorem entry_group_start {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : 
   obtain ⟨hs', he⟩ := entry_group h hh hc hg
   have hst : stepAt (groupWaiting T') (groupWaiting T').«at» = stepAt T' T'.«at» := by
     rw [stepAt_congr (groupWaiting_line T'), groupWaiting_at]
-  let q : Stepping := { B with
-    s.tasks := B.s.tasks.set i (groupWaiting T'),
-    s.runningAgents := leftAgents B.s T'.id }
+  let q := groupPrepared B i T'
   have hM : Rows.EnterExact.Mints B (mootAgentTask q T'.id Core.EntrySuperseded) :=
-    Rows.EnterExact.mints_trans (Rows.EnterExact.mints_same rfl rfl fun w hw => ⟨w, hw, rfl⟩)
+    Rows.EnterExact.mints_trans (groupPrepared_mints B i T')
       (Rows.EnterExact.mints_mootAgentTask _ _ _)
   have hlen : B.effects.length ≤ (groupEntry B i T' mb c reason ended).effects.length := by
     obtain ⟨m, hm, -⟩ := Rows.EnterExact.mints_trans hM (Rows.EnterExact.mints_enterMembers (groupWaiting T') mb c

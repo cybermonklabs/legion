@@ -662,6 +662,11 @@ theorem KeepsDone.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start
   repeat' kd_step
   all_goals (rw [(KeepsDone.emit (KeepsDone.mootAgentTask h)).index]; exact TaskOK.congr ht rfl rfl rfl)
 
+theorem KeepsDone.mootAgentMember {a x : Stepping} {task : String} {place : Int64} {by_ : Core.Withdrawal}
+    (h : KeepsDone a x) : KeepsDone a (mootAgentMember x task place by_) := by
+  ok_unfold [Workflow.mootAgentMember, Workflow.mootAgentWaits]
+  repeat' kd_step
+
 theorem KeepsDone.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
     {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : KeepsDone a x)
     (ht : EnterOK a t) : KeepsDone a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
@@ -669,11 +674,6 @@ theorem KeepsDone.enterReady {a x : Stepping} {t : Task} {step : LineStep} {clai
   dsimp only
   repeat' kd_step
   all_goals exact ht
-
-theorem KeepsDone.mootAgentMember {a x : Stepping} {task : String} {place : Int64} {by_ : Core.Withdrawal}
-    (h : KeepsDone a x) : KeepsDone a (mootAgentMember x task place by_) := by
-  ok_unfold [Workflow.mootAgentMember, Workflow.mootAgentWaits]
-  repeat' kd_step
 
 /-- A member's wait writes no task: it stands where it stood (`waitMember`). -/
 theorem KeepsDone.waitMember {a x : Stepping} {t : Task} {place : Int64} {step : LineStep} {start : Owe}
@@ -685,24 +685,31 @@ theorem KeepsDone.waitMember {a x : Stepping} {t : Task} {place : Int64} {step :
 theorem KeepsDone.enterReady_step {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
     {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : KeepsDone a x)
     (hm : step.phase ≠ Merging) :
-    KeepsDone a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
+    KeepsDone a (Workflow.enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
   have hm' : (step.phase == Merging) = false := by simpa using hm
   ok_unfold [Workflow.enterReady]
   dsimp only
   simp only [hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
   repeat' kd_step
 
-/-- A member's entry (`enterMember`), at a step that is no merge. -/
-theorem KeepsDone.enterMember {a x : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
-    {told : Notice} {fa : Bool} {fd : FailedInput} (h : KeepsDone a x) (hm : (stepAt t p).1.phase ≠ Merging) :
-    KeepsDone a (enterMember x t p mb c reason told fa fd) := by
+private theorem KeepsDone.enterMember_of_ready {a x : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff}
+    {reason : String} {told : Notice} {fa : Bool} {fd : FailedInput} (h : KeepsDone a x)
+    (hready : KeepsDone a (Workflow.enterReady x (memberView t p) (stepAt t p).1
+      (claimOf x.s (memberView t p) p) mb c reason told fa fd)) :
+    KeepsDone a (Workflow.enterMember x t p mb c reason told fa fd) := by
   ok_unfold [Workflow.enterMember]
   dsimp only
   split
   · repeat' kd_step
   · split
     · repeat' kd_step
-    · exact KeepsDone.enterReady_step h hm
+    · exact hready
+
+/-- A member's entry (`enterMember`), at a step that is no merge. -/
+theorem KeepsDone.enterMember {a x : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
+    {told : Notice} {fa : Bool} {fd : FailedInput} (h : KeepsDone a x) (hm : (stepAt t p).1.phase ≠ Merging) :
+    KeepsDone a (enterMember x t p mb c reason told fa fd) :=
+  KeepsDone.enterMember_of_ready h (KeepsDone.enterReady_step h hm)
 
 theorem KeepsDone.enterMembers {a : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
     ∀ {ps : List Int64} {x : Stepping} {told : Notice}, KeepsDone a x →
@@ -718,12 +725,18 @@ theorem KeepsDone.enterMembers {a : Stepping} {t : Task} {mb : Bool} {c : Handof
 theorem KeepsDone.enterGroup {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : KeepsDone a x) (ht : EnterOK a t) (hs : isStepPlace t t.«at» = true) :
     KeepsDone a (enterGroup x t mb c reason n) := by
-  have hti : TaskOK a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.index]; exact ht
+  let Q := endGroupEntryRuns x t ((groupOf t).getLastD t.«at»)
+  have hQ : KeepsDone a Q := by
+    have htQ : Q.s.tasks = x.s.tasks := Rows.endGroupEntryRuns_tasks _ _ _
+    have ha := Rows.endGroupEntryRuns_attests x t ((groupOf t).getLastD t.«at»)
+    have he := Rows.endGroupEntryRuns_evidence x t ((groupOf t).getLastD t.«at»)
+    exact ⟨h.1, ha.trans h.2.1, he.trans h.2.2.1, by rw [htQ]; exact h.2.2.2.1,
+      fun i => by rw [htQ]; exact h.task i⟩
+  have hti : TaskOK a.s (taskIndex Q.s.tasks t.id).1 t := by rw [hQ.index]; exact ht
   unfold Workflow.enterGroup
   dsimp only
   refine KeepsDone.enterMembers
-    (KeepsDone.mootAgentTask (KeepsDone.put h rfl rfl rfl (TaskOK.congr hti rfl rfl rfl))) fun p hp => ?_
-  rw [groupOf_congr (u := { t with groupTaken := [], groupReturnTo := 0 }) (t := t) rfl rfl] at hp
+    (KeepsDone.mootAgentTask (KeepsDone.put hQ rfl rfl rfl (TaskOK.congr hti rfl rfl rfl))) fun p hp => ?_
   rw [stepAt_congr (u := { t with groupTaken := [], groupReturnTo := 0 }) (t := t) rfl p]
   exact (isStepPlace_eq_true (mem_groupOf_isStepPlace hs hp)).2.2
 
@@ -945,8 +958,17 @@ theorem KeepsDone.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Hando
 theorem KeepsDone.endHold {a x : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : KeepsDone a x)
     (hti : ti < x.s.tasks.length) : KeepsDone a (endHold x ti reason w) := by
   ok_unfold [Workflow.endHold]
-  repeat' kd_step
-  all_goals exact EnterOK.congr (KeepsDone.fresh_at h hti) rfl rfl rfl
+  split
+  · let T := x.s.tasks.getD ti default
+    let ended : Effect := { (default : Effect) with
+      kind := EffectEndStep, step := { w with result := ResultFailed, returnedTo := T.«at» } }
+    let B := (Workflow.emit x ended).2
+    have hB : KeepsDone a B := KeepsDone.emit (f := ended) h
+    have hstart : EnterOK a (memberView T T.«at») := EnterOK.congr (KeepsDone.fresh_at h hti) rfl rfl rfl
+    change KeepsDone a (Workflow.enterMember B T T.«at» true default reason default false default)
+    exact KeepsDone.enterMember_of_ready hB (KeepsDone.enterReady hB hstart)
+  · repeat' kd_step
+    all_goals exact EnterOK.congr (KeepsDone.fresh_at h hti) rfl rfl rfl
 
 /-- What an entry (`Entry`, `enters`) leaves of the entered task's state: its own, or one that is not done (held for
 its children at its retro, awaiting them, or verifying at the merge's take). -/
@@ -1003,6 +1025,10 @@ and an entry makes no task done (`entry_state`). -/
 theorem DoneOnly.moveOn_doneBefore {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
     (h : KeepsDone a x) (hti : ti < x.s.tasks.length) (hd : DoneBefore a.s ti (x.s.tasks.getD ti default)) :
     DoneBefore a.s ti ((moveOn x ti c n w).s.tasks.getD ti default) := by
+  cases hg : x.group
+  case some g =>
+    rw [moveOn_group x ti c n w hg]
+    exact hd
   have hk : KeepsDone a (moveOn x ti c n w) := KeepsDone.moveOn h hd
   have hsh : shape ((moveOn x ti c n w).s.tasks.getD ti default) = shape (x.s.tasks.getD ti default) :=
     (hk.task ti).1.trans (h.task ti).1.symm
@@ -1030,7 +1056,7 @@ theorem DoneOnly.moveOn_doneBefore {a x : Stepping} {ti : Nat} {c : Handoff} {n 
     split
     · exact hemit _ _
     · rfl
-  have e := moveOn_through (c := c) (n := n) (w := w) hheld
+  have e := moveOn_through (c := c) (n := n) (w := w) hheld hg
   dsimp only at e
   rw [e] at hdone
   generalize (passAttested x ti).2 = B at hst hlen hp hdone

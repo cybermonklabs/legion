@@ -1,4 +1,5 @@
 import Cores.Workflow.StartAgentMove
+import Cores.Workflow.SettleRules
 
 /-!
 # The per-agent invariant through a settle
@@ -23,6 +24,7 @@ effects (`grows_*`), so the ids the settle mints above 0 keep the counter at or 
 namespace Workflow
 
 open AwaitAgentRepeat StartAgent StartAgentStep StartAgentMove
+open Progress (IdsPositive)
 
 set_option linter.unusedSimpArgs false
 
@@ -59,7 +61,7 @@ theorem calm_done {X Y : State} (hd : DoneEvery X.tasks Y.tasks) (hk : Y.running
     have hjw : (taskIndex X.tasks w.task).1 = j := by rw [h1, C5Frames.taskIndex_nodup hnd hjX]
     refine ⟨w, by rw [hq]; exact hwm, h1, h2, ?_⟩
     rw [StartAgentMove.invalidAgentWait_alike hgen ha hd.2.1 w hjw (by rw [hYj]) (by rw [hYj]) (by rw [hYj])
-      (by rw [hYj]) (by rw [hYj])]
+      (by rw [hYj]) (by rw [hYj]) (by rw [hYj])]
     exact h3
   · rw [hg] at h
     rw [h] at hl
@@ -123,8 +125,12 @@ theorem endOverRuns_withdrawn (st : Stepping) (starting : Option StartPlace) :
     · exact hb.emit _
 
 theorem endOverRuns_keeps (st : Stepping) (starting : Option StartPlace) (h : AgentInv st.s) :
-    AgentInv (endOverRuns st starting).s :=
-  calm_keeps (endOverRuns_withdrawn st starting).calm h
+    AgentInv (endOverRuns st starting).s := by
+  have hLeft := (endOverRuns_withdrawn st starting).2.2.2.2.1
+  have e := SettleRules.runsEnded_endOverRuns st starting
+  unfold SettleRules.RunsEnded at e
+  rw [e] at hLeft ⊢
+  exact withdrawStarts_keeps st.s _ _ _ h hLeft (fun _ hr => (List.mem_filter.1 hr).1)
 
 theorem grows_endOverRuns (st : Stepping) (starting : Option StartPlace) :
     ProgressEntry.Grows st (endOverRuns st starting) :=
@@ -137,6 +143,8 @@ invariant and every task's id, under the copy's id contract. -/
 theorem enter_keeps {B : Stepping} {i : Nat} {T' : Task} (hidB : (B.s.tasks.getD i default).id = T'.id)
     (hlt : i < B.s.tasks.length) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice) (h : AgentInv B.s)
     (h0 : 0 ≤ B.s.lastEffect.toInt)
+    (hready : (retroHoldOf B.s T').2 = false → childrenHold B T' ended.phase = false → FreeEntryReady B T')
+    (hretroReady : (retroHoldOf B.s T').2 = true → EntryFreeOfChildren B T')
     (hids : IdsPositive (enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended).effects) :
     AgentInv (enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended).s ∧
       (enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended).s.tasks.map (·.id) =
@@ -150,7 +158,8 @@ theorem enter_keeps {B : Stepping} {i : Nat} {T' : Task} (hidB : (B.s.tasks.getD
     rw [taskIndex_set hidB, hti0]
   have hF := SettleFrame.frame_enter { B with s.tasks := B.s.tasks.set i T' } T' mb c reason ended
     (by rw [htiX]) (by rw [hX]; exact h.2.2)
-  exact ⟨StartAgentMove.move_entry_inv B i T' hlt hidB (h.but _) mb c reason ended h0 hids, hF.1.2.2.1.trans hX⟩
+  exact ⟨StartAgentMove.move_entry_inv B i T' hlt hidB (h.but _) mb c reason ended h0 hready hretroReady hids,
+    hF.1.2.2.1.trans hX⟩
 
 /-! ## The release of a held retro -/
 
@@ -225,6 +234,7 @@ theorem releaseHeldRetro_keeps (st : Stepping) (h : AgentInv st.s) (h0 : 0 ≤ s
       split
       · intro _
         exact ⟨hxi, hx⟩
+      rename_i hNotSkip
       split
       · intro _
         exact ⟨hxi, hx⟩
@@ -236,11 +246,18 @@ theorem releaseHeldRetro_keeps (st : Stepping) (h : AgentInv st.s) (h0 : 0 ≤ s
         exact ⟨hi.trans hxi, calm_keeps hc hx⟩
       · -- released: its place is entered from the state before, where it held for its children
         intro hxids
+        have hHeld : (x.s.tasks.getD ti default).state = TaskHeldForChildren := by
+          by_cases he : (x.s.tasks.getD ti default).state = TaskHeldForChildren
+          · exact he
+          · exact (hNotSkip (by simp [he])).elim
+        obtain ⟨hFlag, hOwner⟩ := child_entry_facts hx (getD_mem hlt)
+          (fun he => (by decide : TaskHeldForChildren ≠ TaskAwaitingChildren) (hHeld.symm.trans he))
         have hB : AgentInv ({ x with s.movedAt := x.«at» } : Stepping).s :=
-          calm_keeps (calm_of_tasks rfl rfl rfl rfl (fun _ h => h) (waits_of_eq rfl rfl rfl rfl)) hx
+          Fixed.keeps ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hx
+        let next := { x.s.tasks.getD ti default with state := TaskRunning, wait := "" }
         obtain ⟨h1, h2⟩ := enter_keeps (B := { x with s.movedAt := x.«at» }) (i := ti)
-          (T' := { x.s.tasks.getD ti default with state := TaskRunning }) rfl hlt false
-          (lastReport x.s { x.s.tasks.getD ti default with state := TaskRunning }) "" default hB hx0 hxids
+          (T' := next) rfl hlt false (lastReport x.s next) "" default hB hx0
+          (fun _ _ => ⟨rfl, rfl, hFlag, hOwner⟩) (fun _ => ⟨hFlag, hOwner⟩) hxids
         exact ⟨h2.trans hxi, h1⟩
 
 /-! ## The join of the carried joins -/
@@ -272,9 +289,9 @@ theorem joinCarried_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (joinCa
     · exact hx
     · -- the join is marked queued: the task keeps every field its start is read from
       dsimp only [Id.run, ForInStep.value]
-      refine ⟨StartAgentMove.keeps_alikeAll (X := x.s) rfl rfl rfl (fun _ h => h) rfl rfl
-        (StartAgentMove.alikeAll_set x.s.tasks ti (x := { x.s.tasks.getD ti default with joinUnqueued := false })
-          ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩) hx.1,
+      refine ⟨StartAgentMove.keeps_likeAll (X := x.s) ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+        (StartAgentMove.likeAll_set x.s.tasks ti (t := { x.s.tasks.getD ti default with joinUnqueued := false })
+          (StartAgentMove.Like.refl _)) hx.1,
         (SettleFrame.map_id_set (l := x.s.tasks) (i := ti)
           (x := { x.s.tasks.getD ti default with joinUnqueued := false }) rfl).trans hx.2⟩
 
@@ -322,28 +339,214 @@ theorem releaseVerifying_calm (x : Stepping) : Calm x.s (releaseVerifying x).s :
       rw [he] at hl ⊢
       have hwa : (if (u0.state == TaskPassed) = true then "" else WaitAttestation) = WaitAttestation := by
         rw [if_neg (by rw [(hl.1 : u0.state = TaskRunning)]; decide)]
-      refine ⟨u0, hu0, rfl, rfl, rfl, rfl, ⟨hl.1, hl.2.1, ?_⟩⟩
-      rcases hl.2.2 with hw | ⟨o, ho, h4, h5, h6⟩
+      refine ⟨u0, hu0, rfl, rfl, rfl, rfl, ⟨hl.1, hl.2.1, hl.2.2.1, ?_⟩⟩
+      rcases hl.2.2.2 with ⟨hw, _⟩ | ⟨o, ho, h4, h5, h6⟩
       · have hw' : (if (u0.state == TaskPassed) = true then "" else WaitAttestation) = "" := hw
         rw [hwa] at hw'
         exact absurd hw' (by show WaitAttestation ≠ ""; decide)
       · exact Or.inr ⟨o, ho, h4, h5, h6⟩
 
-/-- An attester asked to rejoin waits for its join, and every start owed to it is withdrawn: no live start. -/
+private theorem no_live_rejoined {s : State} {t : Task} (hw : t.wait = WaitJoin)
+    (hn : ∀ o ∈ s.owed, o.task ≠ t.id) : ¬ LiveTask s t := by
+  rintro ⟨-, -, -, ⟨hwait, -⟩ | ⟨o, ho, hid, -⟩⟩
+  · exact waitJoin_ne (hw.symm.trans hwait)
+  · exact hn o ho hid
+
+/-- Rejoining can drop occupants of the rejoined task; the rest of the change starts nothing. -/
 theorem rejoin_calm (x : Stepping) (ti : Nat) (hd : (x.s.tasks.map (·.id)).Nodup) {c : Bool} :
-    Calm x.s (rejoinAttester x ti c).s := by
+    let a := x.s.tasks.getD ti default
+    let r := rejoinAttester x ti c
+    Calm x.s { r.s with runningAgents := x.s.runningAgents } ∧
+    r.s.runningAgents =
+      if (implements a || !(stepAt a (firstAttesting a)).2) || aTaskVerifies x.s.tasks then x.s.runningAgents
+      else (forgetRunningAgent x a.id).s.runningAgents := by
+  dsimp only
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
-  split
-  · exact Calm.refl _
-  split
-  · exact waitVerifying_calm x ti
-  · rw [clearRejoinedRound_eq, mootOwed_eq]
+  by_cases hc : (implements (x.s.tasks.getD ti default) ||
+      !(stepAt (x.s.tasks.getD ti default) (firstAttesting (x.s.tasks.getD ti default))).2) = true
+  · simp only [hc, Bool.true_or, ↓reduceIte]
+    exact ⟨Calm.refl _, rfl⟩
+  have hcf := Bool.eq_false_iff.2 hc
+  by_cases hv : aTaskVerifies x.s.tasks = true
+  · simp only [hcf, hv, Bool.false_or, Bool.false_eq_true, ↓reduceIte]
+    have hAgents : (waitVerifying x ti).s.runningAgents = x.s.runningAgents := by
+      rcases waitVerifying_cases x ti with he | ⟨_, he⟩ <;> rw [he]
+    exact ⟨by rw [← hAgents]; exact waitVerifying_calm x ti, hAgents⟩
+  · have hvf := Bool.eq_false_iff.2 hv
+    simp only [hcf, hvf, Bool.false_or, Bool.false_eq_true, ↓reduceIte, clearRejoinedRound_eq, mootOwed_eq]
+    refine ⟨?_, rfl⟩
     refine StartAgentMove.calm_set rfl rfl rfl rfl rfl (fun o h => (List.mem_filter.1 h).1) rfl rfl hd ?_
-    rintro - ⟨-, -, ⟨hw, -⟩ | ⟨o, ho, hot, -⟩⟩ -
-    · exact absurd hw waitJoin_ne
-    · have hf := (List.mem_filter.1 ho).2
-      simp [hot] at hf
+    intro _ hLive _
+    refine (no_live_rejoined rfl ?_ hLive).elim
+    intro o ho ht
+    have hf := (List.mem_filter.1 ho).2
+    simp [ht] at hf
+
+/-- info: 'Workflow.StartAgentSettle.rejoin_calm' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms rejoin_calm
+
+private theorem rejoinTask_keeps {s : State} {i : Nat} {next : Task} (hi : i < s.tasks.length)
+    (hid : next.id = (s.tasks.getD i default).id) (hw : next.wait = WaitJoin)
+    (hFlag : next.agentHeldByChildren = false)
+    (hOwner : s.childrenWait.owner ≠ "" → s.childrenWait.owner ≠ next.id) (h : AgentInv s) :
+    AgentInv { s with
+      tasks := s.tasks.set i next
+      owed := s.owed.filter (fun o => o.task != next.id)
+      runningAgents := forgotten s.runningAgents next.id } := by
+  let out := { s with
+    tasks := s.tasks.set i next
+    owed := s.owed.filter (fun o => o.task != next.id)
+    runningAgents := forgotten s.runningAgents next.id }
+  change AgentInv out
+  have hValid : SameValidBut s out next.id := SameValidBut.set rfl rfl rfl hid.symm
+  have hWait {u : Task} (hne : u.id ≠ next.id) (p : Int64) :
+      (∃ w ∈ out.agentWaiters, w.task = u.id ∧ w.place = p ∧ invalidAgentWait out w = "") ↔
+        ∃ w ∈ s.agentWaiters, w.task = u.id ∧ w.place = p ∧ invalidAgentWait s w = "" := by
+    constructor
+    · rintro ⟨w, hm, ht, hp, hv⟩
+      exact ⟨w, hm, ht, hp, (hValid w (ht ▸ hne)).symm.trans hv⟩
+    · rintro ⟨w, hm, ht, hp, hv⟩
+      exact ⟨w, hm, ht, hp, (hValid w (ht ▸ hne)).trans hv⟩
+  have hOwe {u : Task} (hne : u.id ≠ next.id) (p : Int64) (P : Owed → Prop) :
+      (∃ o ∈ out.owed, o.task = u.id ∧ o.place = p ∧ P o) ↔
+        ∃ o ∈ s.owed, o.task = u.id ∧ o.place = p ∧ P o := by
+    constructor
+    · rintro ⟨o, hm, ht, hp, hP⟩
+      exact ⟨o, (List.mem_filter.1 hm).1, ht, hp, hP⟩
+    · rintro ⟨o, hm, ht, hp, hP⟩
+      exact ⟨o, List.mem_filter.2 ⟨hm, bne_iff_ne.2 (ht ▸ hne)⟩, ht, hp, hP⟩
+  have hKey {u : Task} (hne : u.id ≠ next.id) (p : Int64) :
+      LiveKey out u p ↔ LiveKey s u p := by
+    have hHead : LiveTask out u ↔ LiveTask s u := by
+      unfold LiveTask MemberWaitsAt
+      rw [hWait hne, hOwe hne]
+    have hSibling : MemberLive out u p ↔ MemberLive s u p := by
+      have he := hOwe hne p (fun _ => True)
+      simp only [and_true] at he
+      unfold MemberLive
+      rw [he]
+    unfold LiveKey
+    rw [hHead, hSibling]
+  have hOther {u : Task} {p : Int64} (hu : u ∈ out.tasks) (hl : LiveKey out u p) :
+      u ∈ s.tasks ∧ u.id ≠ next.id := by
+    rcases set_cases h.2.2 hi hu with rfl | ⟨hu', hne⟩
+    · exfalso
+      rcases hl with ⟨_, hl⟩ | hm
+      · refine no_live_rejoined hw ?_ hl
+        intro o ho he
+        exact (bne_iff_ne.1 (List.mem_filter.1 ho).2) he
+      · exact waitJoin_ne (hw.symm.trans (memberStanding_parts hm.2.1).2.1)
+    · exact ⟨hu', hid ▸ hne⟩
+  have hAgent {u : Task} (hne : u.id ≠ next.id) (p : Int64) :
+      startIdentity out (memberView u p) (stepAt u p).1 (claimOf out u p) =
+        startIdentity s (memberView u p) (stepAt u p).1 (claimOf s u p) := by
+    change startIdentity { s with runningAgents := forgotten s.runningAgents next.id }
+      (memberView u p) (stepAt u p).1 (claimOf s u p) = _
+    unfold startIdentity
+    dsimp only
+    rw [find?_forgotten]
+    intro a ha
+    have he : (a.task == u.id) = false := by rw [ha]; exact beq_eq_false_iff_ne.2 hne.symm
+    simp only [memberView, he, Bool.false_and]
+  have hNotOwn {a : AgentOccupant} (ha : a ∈ out.runningAgents) : a.task ≠ next.id :=
+    bne_iff_ne.1 (List.mem_filter.1 ha).2
+  have hMasked := (h.but next.id).1.2.2.2.2.2.2
+  have hTasks : (snapshotWithout out [next.id]).tasks = (snapshotWithout s [next.id]).tasks :=
+    congrArg State.tasks (snapshotWithout_setTask s i next hid)
+  have hAgents : (snapshotWithout out [next.id]).runningAgents =
+      (snapshotWithout s [next.id]).runningAgents := by
+    simp only [out, snapshotWithout, forgotten, List.filter_filter]
+    apply List.filter_congr
+    intro a _
+    by_cases he : a.task = next.id <;> simp [he]
+  have hPartial : SnapshotMemberClauses (snapshotWithout out [next.id]) :=
+    memberClauses_sublist hMasked hTasks rfl rfl rfl (fun a ha => hAgents ▸ ha)
+      (List.Sublist.refl _) (fun _ he => (List.mem_filter.1 he).1)
+  have hAtKey {t : Task} (ht : t ∈ out.tasks) (he : t.id = next.id) : t = next := by
+    rcases set_cases h.2.2 hi ht with hEq | ⟨_, hNe⟩
+    · exact hEq
+    · exact (hNe (he.trans hid)).elim
+  have hMembers : SnapshotMemberClauses out :=
+    memberClauses_restoreInactiveTask hPartial h.1.2.2.2.2.2.2.2.2.1
+      (fun t ht hT p => by
+        rw [hAtKey ht hT]
+        apply Bool.eq_false_iff.2
+        exact fun he => waitJoin_ne (hw.symm.trans (memberStanding_parts he).2.1))
+      (fun _ _ _ _ _ ho he => ((bne_iff_ne.1 (List.mem_filter.1 ho).2) he).elim)
+      (fun t ht hT => by
+        rw [hAtKey ht hT]
+        refine ⟨?_, ?_, ?_, fun hn he => (hOwner hn he).elim⟩
+        · intro hA
+          exact ((by decide : WaitJoin ≠ WaitAgent) (hw.symm.trans hA)).elim
+        · rintro ⟨a, ha, he⟩
+          exact (hNotOwn ha he).elim
+        · intro he
+          cases hFlag.symm.trans he)
+  refine ⟨⟨h.1.1, h.1.2.1.sublist (forgotten_sublist _ _), ?_, ?_, ?_, RunningSnapshot.owned (s := s) h.1,
+    hMembers⟩, ?_, ?_⟩
+  · intro u hu p hl hr
+    obtain ⟨hu', hne⟩ := hOther hu hl
+    obtain ⟨a, ha, ht, hp, hc, hI⟩ := h.1.2.2.1 u hu' p ((hKey hne p).1 hl) hr
+    exact ⟨a, mem_forgotten_of_ne ha (ht ▸ hne), ht, hp, hc, by rw [hAgent hne]; exact hI⟩
+  · intro a ha
+    obtain ⟨hc, u, hu, ht, hUnheld, hrow⟩ := RunningSnapshot.rows h.1 a (mem_forgotten ha)
+    have hne : u.id ≠ next.id := ht ▸ hNotOwn ha
+    refine ⟨hc, u, ProgressEntry.mem_set_other hu (hid ▸ hne), ht, hUnheld, ?_⟩
+    simpa only [hKey hne, StandingMemberRow, AcceptanceRow, hWait hne] using hrow
+  · intro a ha
+    obtain ⟨u, hu, ht, hrow⟩ := RunningSnapshot.stands h.1 a (mem_forgotten ha)
+    have hne : u.id ≠ next.id := ht ▸ hNotOwn ha
+    refine ⟨u, ProgressEntry.mem_set_other hu (hid ▸ hne), ht, ?_⟩
+    simpa only [hWait hne] using hrow
+  · have back : ∀ id p, LiveKeyId out id p → LiveKeyId s id p := by
+      rintro id p ⟨u, hu, ht, hl, hr⟩
+      obtain ⟨hu', hne⟩ := hOther hu hl
+      exact ⟨u, hu', ht, (hKey hne p).1 hl, hr⟩
+    intro a ha b hb hab hca hcb hla hlb
+    exact h.2.1 a (mem_forgotten ha) b (mem_forgotten hb) hab hca hcb (back _ _ hla) (back _ _ hlb)
+  · unfold C5Frames.DistinctTasks
+    change ((s.tasks.set i next).map (·.id)).Nodup
+    rw [C5Frames.map_id_set hid.symm]
+    exact h.2.2
+
+private theorem rejoin_keeps (x : Stepping) (ti : Nat) (c : Bool) (h : AgentInv x.s)
+    (hNotAwaiting : (x.s.tasks.getD ti default).state ≠ TaskAwaitingChildren) :
+    AgentInv (rejoinAttester x ti c).s := by
+  let a := x.s.tasks.getD ti default
+  let r := rejoinAttester x ti c
+  by_cases hc : (implements a || !(stepAt a (firstAttesting a)).2) = true
+  · unfold rejoinAttester
+    simp only [Id.run, pure, bind]
+    rw [if_pos hc]
+    exact h
+  · by_cases hv : aTaskVerifies x.s.tasks = true
+    · unfold rejoinAttester
+      simp only [Id.run, pure, bind, Bool.eq_false_iff.2 hc, hv, Bool.false_eq_true, ↓reduceIte]
+      exact waitVerifying_keeps x ti h
+    have hAgents := forget_runningAgents x a.id h.1.1
+    let next := { a with
+      «at» := firstAttesting a, state := TaskRunning, wait := WaitJoin,
+      pass := a.pass + 1, joinAttempt := a.joinAttempt + 1 }
+    have hi : ti < x.s.tasks.length := by
+      refine Classical.byContradiction fun hge => hc ?_
+      have ha : a = default := by
+        unfold a
+        rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hge), Option.getD_none]
+      rw [ha]
+      decide +kernel
+    let normalized := { x.s with
+      tasks := x.s.tasks.set ti next
+      owed := x.s.owed.filter (fun o => o.task != a.id)
+      runningAgents := forgotten x.s.runningAgents a.id }
+    have hFrame : StartAgentMove.Fixed normalized r.s := by
+      unfold r rejoinAttester
+      dsimp only [Id.run, pure, bind]
+      simp only [Bool.eq_false_iff.2 hc, Bool.eq_false_iff.2 hv, Bool.false_eq_true, ↓reduceIte,
+        clearRejoinedRound_eq, mootOwed_eq]
+      exact ⟨rfl, rfl, rfl, hAgents, rfl, rfl, rfl, rfl, rfl⟩
+    obtain ⟨hFlag, hOwner⟩ := child_entry_facts h (getD_mem_of_lt hi) hNotAwaiting
+    exact hFrame.keeps (rejoinTask_keeps hi rfl rfl hFlag hOwner h)
 
 /-- One pass of the settle only adds effects. -/
 theorem grows_settlePass (st : Stepping) : ProgressEntry.Grows st (settlePass st) := by
@@ -361,11 +564,83 @@ theorem grows_settlePass (st : Stepping) : ProgressEntry.Grows st (settlePass st
       | exact hx.trans (ProgressEntry.grows_rejoinAttester _ _ _)
       | exact hx.trans (ProgressEntry.grows_moveOn _ _ _ _ _)
 
-/-- One pass of the settle keeps the invariant, where every move on keeps it. -/
+/-- Carry a fact about the unvisited suffix; a visited task no longer needs that fact. -/
+private theorem loop_keeps_tail {α : Type} (f : α → Stepping → Id (ForInStep Stepping))
+    (Q : List α → Stepping → Prop)
+    (hg : ∀ a b, ProgressEntry.Grows b (ForInStep.run (f a b)))
+    (hk : ∀ a l b, Q (a :: l) b → AgentInv b.s → 0 ≤ b.s.lastEffect.toInt →
+      IdsPositive (ForInStep.run (f a b)).effects →
+        Q l (ForInStep.run (f a b)) ∧ AgentInv (ForInStep.run (f a b)).s) :
+    ∀ l b, Q l b → AgentInv b.s → 0 ≤ b.s.lastEffect.toInt →
+      IdsPositive (forIn l b f).effects → AgentInv (forIn l b f).s
+  | [], _, _, h, _, _ => h
+  | a :: l, b, hq, h, h0, hids => by
+    have hstep := hk a l b hq h h0
+    have hgr := hg a b
+    rw [List.forIn_cons] at hids ⊢
+    cases hf : f a b with
+    | done step =>
+      simp only [hf, ForInStep.run, Id.run_bind, Id.run_pure, id_pure, id_run] at hids hstep ⊢
+      exact (hstep hids).2
+    | yield step =>
+      simp only [hf, ForInStep.run, Id.run_bind, Id.run_pure, id_pure, id_run] at hids hstep hgr ⊢
+      have hs := idsPositive_of_grows (loop_grows f hg l step) hids
+      exact loop_keeps_tail f Q hg hk l step (hstep hs).1 (hstep hs).2 (counter hgr h0 hs) hids
+
+private abbrev RunningMoveKeeps : Prop :=
+  ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
+    ti < x.s.tasks.length → (x.s.tasks.getD ti default).state = TaskRunning →
+    AgentInv x.s → 0 ≤ x.s.lastEffect.toInt → IdsPositive (moveOn x ti c n w).effects →
+      AgentInv (moveOn x ti c n w).s
+
+private def Unvisited (seed todo : List Task) (x : Stepping) : Prop :=
+  x.s.tasks.map (·.id) = seed.map (·.id) ∧ (todo.map (·.id)).Nodup ∧ todo ⊆ seed ∧
+    ∀ t ∈ todo, SettleFrame.DoneOrSame t (x.s.tasks.getD (taskIndex x.s.tasks t.id).1 default)
+
+private theorem unvisited_start (x : Stepping) (h : C5Frames.DistinctTasks x.s) :
+    Unvisited x.s.tasks x.s.tasks x := by
+  refine ⟨rfl, h, fun _ ht => ht, ?_⟩
+  intro t ht
+  obtain ⟨_, hi, hid⟩ := ProofsReturn.taskIndex_found (List.mem_map_of_mem ht)
+  exact Or.inl (C5Frames.eq_of_ids_nodup h (getD_mem hi) ht hid)
+
+private theorem Unvisited.found {seed : List Task} {x : Stepping} {todo : List Task}
+    (h : Unvisited seed todo x) {t : Task} (ht : t ∈ todo) :
+    t.id ∈ x.s.tasks.map (·.id) := by
+  rw [h.1]
+  exact List.mem_map_of_mem (h.2.2.1 ht)
+
+private theorem Unvisited.after {seed l : List Task} {t : Task} {x y : Stepping}
+    (h : Unvisited seed (t :: l) x) (hIds : y.s.tasks.map (·.id) = x.s.tasks.map (·.id))
+    (hOther : ∀ j, j ≠ (taskIndex x.s.tasks t.id).1 →
+      SettleFrame.DoneOrSame (x.s.tasks.getD j default) (y.s.tasks.getD j default)) :
+    Unvisited seed l y := by
+  obtain ⟨hDistinct, hTail⟩ := List.nodup_cons.1 h.2.1
+  obtain ⟨_, _, htId⟩ := ProofsReturn.taskIndex_found (h.found List.mem_cons_self)
+  refine ⟨hIds.trans h.1, hTail, fun _ hu => h.2.2.1 (List.mem_cons_of_mem _ hu), ?_⟩
+  intro u hu
+  have hm := List.mem_cons_of_mem t hu
+  obtain ⟨_, _, huId⟩ := ProofsReturn.taskIndex_found (h.found hm)
+  have hAway : (taskIndex x.s.tasks u.id).1 ≠ (taskIndex x.s.tasks t.id).1 := by
+    intro he
+    rw [he] at huId
+    exact hDistinct ((htId.symm.trans huId).symm ▸ List.mem_map_of_mem hu)
+  rw [C5Frames.taskIndex_ids hIds]
+  exact (h.2.2.2 u hm).trans (hOther _ hAway)
+
+private theorem doneOrSame_notAwaiting {a b : Task} (h : SettleFrame.DoneOrSame a b)
+    (hne : a.state ≠ TaskAwaitingChildren) : b.state ≠ TaskAwaitingChildren := by
+  rcases h with rfl | ⟨_, rfl⟩
+  · exact hne
+  · decide
+
+private theorem selected_notAwaiting {t : Task} (h : t.state = TaskPassed ∨ t.state = TaskRunning) :
+    t.state ≠ TaskAwaitingChildren := by
+  rcases h with h | h <;> rw [h] <;> decide
+
+/-- Every selected move keeps the invariant, using the state of the task at the time of its move. -/
 theorem settlePass_keeps_of
-    (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
-      ti < x.s.tasks.length → AgentInv x.s → 0 ≤ x.s.lastEffect.toInt → IdsPositive (moveOn x ti c n w).effects →
-        AgentInv (moveOn x ti c n w).s)
+    (hmove : RunningMoveKeeps)
     (st : Stepping) (h : AgentInv st.s) (h0 : 0 ≤ st.s.lastEffect.toInt)
     (hids : IdsPositive (settlePass st).effects) : AgentInv (settlePass st).s := by
   have hgF := ProgressEntry.grows_finishAttested st
@@ -377,9 +652,9 @@ theorem settlePass_keeps_of
     exact h
   · intro hids
     have hF := finishAttested_keeps st h
-    refine (StartAgentMove.loop_keeps_with _ (fun t => t ∈ (finishAttested st).s.tasks)
-      (fun x : Stepping => x.s.tasks.map (·.id) = (finishAttested st).s.tasks.map (·.id)) ?hg ?hk _ _
-      (fun _ ht => ht) rfl hF ?h0 hids).2
+    let seed := (finishAttested st).s.tasks
+    let Q := Unvisited seed
+    refine loop_keeps_tail _ Q ?hg ?hk _ _ ?hq hF ?hc hids
     case hg =>
       intro t x
       try dsimp only
@@ -388,31 +663,44 @@ theorem settlePass_keeps_of
         | exact ProgressEntry.Grows.refl _
         | exact ProgressEntry.grows_rejoinAttester _ _ _
         | exact ProgressEntry.grows_moveOn _ _ _ _ _
-    case h0 =>
+    case hq =>
+      exact unvisited_start _ hF.2.2
+    case hc =>
       exact StartAgentMove.counter hgF h0 (StartAgentMove.idsPositive_of_grows
         (StartAgentMove.loop_grows _ ?hg _ _) hids)
     case hk =>
-      intro t x ht hxi hx hx0 hxids
-      have hmem : t.id ∈ x.s.tasks.map (·.id) := by rw [hxi]; exact List.mem_map_of_mem ht
-      obtain ⟨hf, hxl, -⟩ := ProofsReturn.taskIndex_found hmem
-      have hrej : ∀ c, AgentInv (rejoinAttester x (taskIndex x.s.tasks t.id).1 c).s ∧
-          (rejoinAttester x (taskIndex x.s.tasks t.id).1 c).s.tasks.map (·.id) =
-            (finishAttested st).s.tasks.map (·.id) :=
-        fun c => ⟨calm_keeps (rejoin_calm x _ hx.2.2) hx,
-          (SettleFrame.rejoin_frame x (taskIndex x.s.tasks t.id).1 c).1.1.2.2.1.trans hxi⟩
-      have hmv : ∀ c e w, IdsPositive (moveOn x (taskIndex x.s.tasks t.id).1 c e w).effects →
-          (moveOn x (taskIndex x.s.tasks t.id).1 c e w).s.tasks.map (·.id) =
-            (finishAttested st).s.tasks.map (·.id) ∧ AgentInv (moveOn x (taskIndex x.s.tasks t.id).1 c e w).s :=
-        fun c e w hm => ⟨(SettleFrame.moveOn_frame x _ c e w hxl hx.2.2).1.1.2.2.1.trans hxi,
-          hmove x _ c e w hxl hx hx0 hm⟩
+      intro t l x hq hx hx0 hxids
+      let j := (taskIndex x.s.tasks t.id).1
+      obtain ⟨_, hxl, _⟩ := ProofsReturn.taskIndex_found (hq.found List.mem_cons_self)
+      have hCurrent := hq.2.2.2 t List.mem_cons_self
+      have hNext {y : Stepping} (hFrame : SettleFrame.Frame j x y) : Q l y :=
+        hq.after hFrame.1.2.2.1 hFrame.2
+      have hrej (c : Bool) (hr : t.state = TaskPassed ∨ t.state = TaskRunning) :
+          Q l (rejoinAttester x j c) ∧ AgentInv (rejoinAttester x j c).s :=
+        ⟨hNext (SettleFrame.rejoin_frame x j c).1,
+          rejoin_keeps x j c hx (doneOrSame_notAwaiting hCurrent (selected_notAwaiting hr))⟩
+      have hmv (c : Handoff) (n : Notice) (w : StepRecord) (hr : t.state = TaskRunning)
+          (hm : IdsPositive (moveOn x j c n w).effects) : Q l (moveOn x j c n w) ∧ AgentInv (moveOn x j c n w).s := by
+        have hs : (x.s.tasks.getD j default).state = TaskRunning := by
+          rw [hCurrent.of_ne (by rw [hr]; decide)]
+          exact hr
+        exact ⟨hNext (SettleFrame.moveOn_frame x j c n w hxl hx.2.2).1, hmove x j c n w hxl hs hx hx0 hm⟩
       revert hxids
       try dsimp only
       repeat' split
       all_goals intro hm
       all_goals first
-        | exact ⟨hxi, hx⟩
-        | exact ⟨(hrej _).2, (hrej _).1⟩
-        | exact hmv _ _ _ hm
+        | exact ⟨hNext (SettleFrame.Frame.refl j x), hx⟩
+        | refine hrej _ ?_
+          by_cases hp : t.state = TaskPassed
+          · exact Or.inl hp
+          · apply Or.inr
+            by_contra hn
+            simp_all only [beq_iff_eq, bne_iff_ne, Bool.and_eq_true, Bool.or_eq_true, not_true_eq_false]
+        | refine hmv _ _ _ ?_ hm
+          by_contra hn
+          have hBad : (t.state != TaskRunning) = true := by simpa only [bne_iff_ne] using hn
+          simp_all only [hBad, Bool.true_or, not_true_eq_false]
 
 theorem grows_settleRounds (n : Nat) (st : Stepping) : ProgressEntry.Grows st (settleRounds n st) := by
   induction n generalizing st with
@@ -430,9 +718,7 @@ theorem grows_settleAttestations (st : Stepping) : ProgressEntry.Grows st (settl
 
 /-- Repeating the pass keeps the invariant and passes each move the allocator's bounds. -/
 theorem settleAttestations_keeps_of
-    (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
-      ti < x.s.tasks.length → AgentInv x.s → 0 ≤ x.s.lastEffect.toInt → IdsPositive (moveOn x ti c n w).effects →
-        AgentInv (moveOn x ti c n w).s)
+    (hmove : RunningMoveKeeps)
     (st : Stepping) (h : AgentInv st.s) (h0 : 0 ≤ st.s.lastEffect.toInt)
     (hids : IdsPositive (settleAttestations st).effects) : AgentInv (settleAttestations st).s := by
   have walk (n : Nat) (x : Stepping) (hx : AgentInv x.s) (hx0 : 0 ≤ x.s.lastEffect.toInt)
@@ -482,6 +768,44 @@ theorem grows_returnLacking (st : Stepping) : ProgressEntry.Grows st (returnLack
       · exact hq.trans (ProgressEntry.grows_rejoinAttester _ _ _)
       · exact hq
 
+private theorem lackingReturn_tasks (st : Stepping) (id : String) (why : FailedInput)
+    (hFound : id ∈ st.s.tasks.map (·.id)) :
+    let i := (taskIndex st.s.tasks id).1
+    let out := returnInput st id (lastImplementation (st.s.tasks.getD i default)) why default
+    out.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
+      ∀ j, j ≠ i → out.s.tasks.getD j default = st.s.tasks.getD j default := by
+  let i := (taskIndex st.s.tasks id).1
+  let place := lastImplementation (st.s.tasks.getD i default)
+  let b := leftFrom st (st.s.tasks.getD i default) place
+  let next := returnedTask b id place
+  have ht : b.s.tasks = st.s.tasks := C5Reach.leftFrom_tasks _ _ _
+  have hPlace : next.«at» = lastImplementation (b.s.tasks.getD (taskIndex b.s.tasks id).1 default) := by
+    change place = _
+    rw [ht]
+  have hFound' : id ∈ b.s.tasks.map (·.id) := ht.symm ▸ hFound
+  obtain ⟨_, _, _, t, hTasks, hid, _, _⟩ :=
+    ProofsReturn.returnStep_shape hFound' next default why (place := place) rfl hPlace rfl
+  have he : (returnInput st id place why default).s.tasks = st.s.tasks.set i t := by
+    rw [returnInput_unfold]
+    exact hTasks.trans (by rw [ht])
+  dsimp only
+  change (returnInput st id place why default).s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧ _
+  rw [he]
+  refine ⟨C5Frames.map_id_set ((ProofsReturn.taskIndex_found hFound).2.2.trans hid.symm), ?_⟩
+  intro j hj
+  exact getD_set_ne_proof hj
+
+private theorem returnsLacking_notAwaiting {s : State} {t : Task} (h : returnsLacking s t = true) :
+    t.state ≠ TaskAwaitingChildren := by
+  intro he
+  simp [returnsLacking, he, TaskAwaitingChildren, TaskPassed, TaskRunning] at h
+
+private theorem rejoinsUnread_notAwaiting {s : State} {t : Task} (h : rejoinsUnread s t = true) :
+    t.state ≠ TaskAwaitingChildren := by
+  intro he
+  simp [rejoinsUnread, he, TaskAwaitingChildren, TaskPassed, TaskRunning] at h
+
+
 /-- The settle's last pass keeps the invariant: each task it returns is entered at its last implementation step as a
 failed input's return enters it (`returnInput_keeps`), and each attester it rejoins waits for its join, owed nothing. -/
 theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) (h0 : 0 ≤ st.s.lastEffect.toInt)
@@ -492,7 +816,7 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) (h0 : 0 ≤ st.s
   · intro _
     exact h
   · intro hids
-    refine StartAgentMove.loop_keeps _ ?_ ?_ _ st h h0 hids
+    refine loop_keeps_tail _ (Unvisited st.s.tasks) ?_ ?_ _ st (unvisited_start st h.2.2) h h0 hids
     · intro t q
       show ProgressEntry.Grows q (lackingStep st.s t q)
       unfold lackingStep
@@ -504,35 +828,41 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) (h0 : 0 ≤ st.s
       · split
         · exact ProgressEntry.grows_rejoinAttester _ _ _
         · exact ProgressEntry.Grows.refl _
-    · intro t q hq hq0 hqids
+    · intro t l q hU hq hq0 hqids
+      let j := (taskIndex q.s.tasks t.id).1
+      have hFound := hU.found List.mem_cons_self
+      have hCurrent := hU.2.2.2 t List.mem_cons_self
       change IdsPositive (lackingStep st.s t q).effects at hqids
-      show AgentInv (lackingStep st.s t q).s
+      show Unvisited st.s.tasks l (lackingStep st.s t q) ∧ AgentInv (lackingStep st.s t q).s
       revert hqids
       unfold lackingStep
       split
       · rename_i hc
         split
         · intro _
-          exact calm_keeps (waitVerifying_calm q _) hq
+          have hf := SettleFrame.waitVerifying_frame q j
+          exact ⟨hU.after hf.1.2.2.1 hf.2, waitVerifying_keeps q j hq⟩
         · intro hqids
-          have hi : lastImplementation (lackingTask q t) ≠ 0 := by
-            simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hc
-            exact hc.2
+          have hs := ((Bool.and_eq_true _ _).mp hc).1
+          have hN := doneOrSame_notAwaiting hCurrent (returnsLacking_notAwaiting hs)
           rw [← returnInput_moved] at hqids ⊢
-          exact returnInput_keeps _ _ _ _ _ (index_lt_of_implementation hi) hq hq0 hqids
+          have hf := lackingReturn_tasks q t.id (lackingWhy st.s t (lackingTask q t)) hFound
+          exact ⟨hU.after hf.1 (fun _ he => Or.inl (hf.2 _ he)),
+            returnInput_keeps _ _ _ _ _ (ProofsReturn.taskIndex_found hFound).2.1 hN hq hq0 hqids⟩
       · split
+        · rename_i hR
+          intro _
+          have hf := (SettleFrame.rejoin_frame q j false).1
+          exact ⟨hU.after hf.1.2.2.1 hf.2, rejoin_keeps q j false hq
+            (doneOrSame_notAwaiting hCurrent (rejoinsUnread_notAwaiting hR))⟩
         · intro _
-          exact calm_keeps (rejoin_calm q _ hq.2.2) hq
-        · intro _
-          exact hq
+          exact ⟨hU.after rfl (fun j _ => SettleFrame.DoneOrSame.refl _), hq⟩
 
 /-- A whole `Settle` keeps the invariant, where every move on keeps it: the attestations' settle, the run end, the
 release of held retros, the join of the carried joins and the return pass, in that order. Each pass only adds
 effects, so the ids the settle mints above 0 hand each pass its id contract. -/
 theorem settle_keeps_of
-    (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
-      ti < x.s.tasks.length → AgentInv x.s → 0 ≤ x.s.lastEffect.toInt → IdsPositive (moveOn x ti c n w).effects →
-        AgentInv (moveOn x ti c n w).s)
+    (hmove : RunningMoveKeeps)
     (s : State) (at_ : Core.Time) (h : AgentInv s) (h0 : 0 ≤ s.lastEffect.toInt) (hids : IdsPositive (settle s at_).2) :
     AgentInv (settle s at_).1 := by
   let A0 := releaseVerifying { s, effects := [], «at» := at_ }
@@ -568,12 +898,12 @@ open StartAgentSettle
 (each waits for its join, owed nothing), and moves tasks on (`moveOn_keeps`). -/
 theorem settleAttestations_keeps (st : Stepping) (h : AgentInv st.s) (h0 : 0 ≤ st.s.lastEffect.toInt)
     (hids : IdsPositive (settleAttestations st).effects) : AgentInv (settleAttestations st).s :=
-  settleAttestations_keeps_of (fun x ti c n w hti hx hx0 hm => moveOn_keeps x ti c n w hti hx hx0 hm) st h h0 hids
+  settleAttestations_keeps_of moveOn_keeps st h h0 hids
 
 /-- A `Settle` keeps the per-agent invariant. -/
 theorem settle_keeps (s : State) (at_ : Core.Time) (h : AgentInv s) (h0 : 0 ≤ s.lastEffect.toInt)
     (hids : IdsPositive (settle s at_).2) : AgentInv (settle s at_).1 :=
-  settle_keeps_of (fun x ti c n w hti hx hx0 hm => moveOn_keeps x ti c n w hti hx hx0 hm) s at_ h h0 hids
+  settle_keeps_of moveOn_keeps s at_ h h0 hids
 
 /-- A `SettleStart`, the run end before a start, keeps the per-agent invariant. -/
 theorem settleStart_keeps (s : State) (at_ : Core.Time) (p : StartPlace) (h : AgentInv s) :

@@ -486,8 +486,19 @@ theorem _root_.Workflow.SettleKeeps.Kept.setAgentWaitFailure {a st : Stepping} {
 theorem _root_.Workflow.SettleKeeps.Kept.returnInput {a st : Stepping} {id : String} {place : Int64}
     {why : FailedInput} {c : Handoff} (h : SettleKeeps.Kept a st) :
     SettleKeeps.Kept a (returnInput st id place why c) := by
+  have mark {q : Stepping} {n : Nat} (hq : SettleKeeps.Kept a q) :
+      SettleKeeps.Kept a { q with effects := oweFailedFrom q.effects n id place why } := by
+    refine ⟨hq.1, ⟨hq.2.1.1, ?_⟩, hq.2.2⟩
+    intro r hr hgone
+    obtain ⟨e, he, hm⟩ := hq.2.1.2 r hr hgone
+    obtain ⟨f, hf, heq⟩ := mem_strip (oweFailedFrom_strip q.effects n id (place := place) why).symm he
+    have hk : f.kind = e.kind := congrArg Effect.kind heq
+    have hs : f.step = e.step := congrArg Effect.step heq
+    exact ⟨f, hf, by simpa only [SettleKeeps.matchesOpenRunEnd, hk, hs] using hm⟩
   kept_unfold [Workflow.returnInput]
-  repeat' kept_step
+  repeat' first
+    | apply mark
+    | kept_step
 
 theorem _root_.Workflow.SettleKeeps.Kept.returnLacking {a st : Stepping} (h : SettleKeeps.Kept a st) :
     SettleKeeps.Kept a (returnLacking st) := by

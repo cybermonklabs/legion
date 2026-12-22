@@ -1,3 +1,4 @@
+import Cores.Workflow.AwaitAgentRepeat
 import Cores.Workflow.MergedNeverBackReport
 
 /-!
@@ -63,66 +64,56 @@ theorem await_facts {s : State} {t : Core.Time} {ti : Nat} (hN : (s.tasks.map (�
     StartOK { s, effects := [], «at» := t } (s.tasks.getD ti default) :=
   StartOK.fresh_at (KeepsMerged.refl _ hN) hti (TaskOK.low_of (TaskOK.refl _ ti) (stepsPassed_running hrun))
 
-theorem found_of_not {l : List Task} {id : String} (h : ¬(!(taskIndex l id).snd) = true) :
-    (taskIndex l id).1 < l.length :=
-  (C5Frames.taskIndex_found (by simpa using h)).1
+private theorem keepsMerged_handMembers {a : Stepping} {ti : Nat} {start : Owe} :
+    ∀ (ps : List Int64) (x : Stepping), KeepsMerged a x →
+      (∀ p ∈ ps, isStepPlace (x.s.tasks.getD ti default) p = true) → KeepsMerged a (handMembers ti start ps x)
+  | [], _, h, _ => h
+  | p :: ps, x, h, hsp => by
+    simp only [Workflow.handMembers]
+    split
+    · exact keepsMerged_handMembers ps x h fun q hq => hsp q (List.mem_cons_of_mem _ hq)
+    · have hm := Rows.enterMember_tasks x (x.s.tasks.getD ti default) p start.movedBack start.report start.reason
+        default true start.failed (hsp p List.mem_cons_self)
+      refine keepsMerged_handMembers ps _
+        (KeepsMerged.enterMember h (isStepPlace_eq_true (hsp p List.mem_cons_self)).2.2) ?_
+      rw [hm]
+      exact fun q hq => hsp q (List.mem_cons_of_mem _ hq)
 
-theorem running_of_guard {a b d e f : Bool} {T : Task}
-    (h : ¬(a || b || (T.state != TaskRunning) || d || e || f) = true) : T.state = TaskRunning := by
-  simp only [Bool.or_eq_true, not_or, bne_iff_ne, ne_eq, Decidable.not_not] at h
-  exact h.1.1.1.2
+private theorem keepsMerged_clearOwedHandOffWait {a x : Stepping} {ti from_ : Nat} (h : KeepsMerged a x) :
+    KeepsMerged a (clearOwedHandOffWait x ti from_) := by
+  unfold clearOwedHandOffWait
+  dsimp only
+  split
+  · exact KeepsMerged.put h rfl (TaskOK.congr (h.task ti) rfl rfl rfl rfl rfl rfl)
+  · exact h
 
-/-- A loop that hands back nothing, or the input state with no effect, then a continuation the walk holds of. -/
-theorem mout_after_loop {s : State} {β : Type}
-    (F : Id (Option (State × List Effect) × β)) (k : Option (State × List Effect) × β → Id (State × List Effect))
-    (hF : (Id.run F).1 = none ∨ (Id.run F).1 = some (s, []))
-    (hk : ∀ x : Option (State × List Effect) × β, x.1 = none → MOut s (Id.run (k x)))
-    (hs : ∀ x : Option (State × List Effect) × β, x.1 = some (s, []) → MOut s (Id.run (k x))) :
-    MOut s (Id.run (F >>= k)) := by
-  rcases hF with h | h
-  · exact hk _ h
-  · exact hs _ h
+private theorem keepsMerged_handGroup {a x : Stepping} {ti : Nat} {start : Owe} (h : KeepsMerged a x)
+    (hsp : isStepPlace (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at» = true) :
+    KeepsMerged a (handGroup x ti start) := by
+  have keep : ∀ (start' : Owe) (cy : List GroupReport),
+      KeepsMerged a (Workflow.handMembers ti start' (groupOf (x.s.tasks.getD ti default)) { x with carry := cy }) :=
+    fun _ _ => keepsMerged_handMembers _ _ (KeepsMerged.mk h rfl) fun p hp => mem_groupOf_isStepPlace hsp hp
+  unfold handGroup
+  exact keepsMerged_clearOwedHandOffWait (KeepsMerged.mk (keep _ _) rfl)
 
-/-- The loop of a hand-off over the agent's waits: it hands back nothing, or the input state with no effect. -/
-theorem await_loop (s : State) (init : Core.Time)
-    (f : AgentWaiter → Option (State × List Effect) × Core.Time →
-      Id (ForInStep (Option (State × List Effect) × Core.Time)))
-    (hf : ∀ w b, (Id.run (f w b)).value.1 = none ∨ (Id.run (f w b)).value.1 = some (s, [])) :
-    (Id.run (forIn s.agentWaiters (none, init) f)).1 = none ∨
-      (Id.run (forIn s.agentWaiters (none, init) f)).1 = some (s, []) :=
-  forIn_inv (fun x : Option (State × List Effect) × Core.Time => x.1 = none ∨ x.1 = some (s, [])) (Or.inl rfl)
-    fun w _ b _ => hf w b
-
-set_option maxHeartbeats 1000000 in
-/-- A start handed to the core: it is owed at once, or it waits for its agent; both start a task that runs. -/
+/-- A start handed to the core is owed, held, or expanded to the members that have not started. -/
 theorem mout_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.tasks.map (·.id)).Nodup) :
     MOut s (awaitAgent s t start) := by
-  unfold awaitAgent
-  simp only [Id.run_pure, Id.run_bind]
-  repeat' split
-  all_goals first
-    | exact mout_same hN []
-    | (apply mout_after_loop
-       · apply await_loop
-         intro w b
-         repeat' split
-         all_goals first | exact Or.inl rfl | exact Or.inr rfl
-       · rintro ⟨o, b⟩ h
-         dsimp only at h
-         subst h
-         dsimp only [Id.run_pure]
-         first
-           | exact mout_same hN []
-           | exact mout_keeps (KeepsMerged.enterReady (KeepsMerged.refl _ hN)
-               (await_facts hN (found_of_not ‹_›) (running_of_guard ‹_›)))
-           | exact mout_keeps (KeepsMerged.waitAgent
-               (KeepsMerged.forgetRunningAgent (KeepsMerged.mootOwed (KeepsMerged.refl _ hN)))
-               (await_facts hN (found_of_not ‹_›) (running_of_guard ‹_›)))
-       · rintro ⟨o, b⟩ h
-         dsimp only at h
-         subst h
-         dsimp only [Id.run_pure]
-         exact mout_same hN [])
+  have hk := KeepsMerged.refl ({ s, effects := [], «at» := t } : Stepping) hN
+  have ht : ∀ {ti step}, AwaitAgentRepeat.Takes s start ti step →
+      StartOK { s, effects := [], «at» := t } (s.tasks.getD ti default) := by
+    intro ti step hT
+    have hf : (taskIndex s.tasks start.task).2 = true := by rw [hT.1]
+    have hti := (C5Frames.taskIndex_found hf).1
+    rw [hT.1] at hti
+    exact await_facts hN hti hT.2.2.2.1
+  rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, stp, hT, -, -, -, h⟩ |
+      ⟨ti, stp, since, hT, -, -, h⟩ | ⟨ti, stp, -, hg, h⟩ <;> rw [h]
+  · exact mout_same hN []
+  · exact mout_keeps (keepsMerged_clearOwedHandOffWait
+      (KeepsMerged.mk (KeepsMerged.enterReady (KeepsMerged.mk hk rfl) (ht hT)) rfl))
+  · exact mout_keeps (KeepsMerged.waitAgent (KeepsMerged.forgetRunningAgent (KeepsMerged.mootOwed hk)) (ht hT))
+  · exact mout_keeps (keepsMerged_handGroup hk (isStepPlace_of_grouped hg))
 
 theorem mout_step (s : State) (e : Event) (hc : Rows.Contract s) : MOut s (step s e) := by
   unfold step
@@ -144,13 +135,13 @@ theorem mout_step (s : State) (e : Event) (hc : Rows.Contract s) : MOut s (step 
   · exact mout_agentAvailable s e.«at» s.generation (some e.point) hc.1
   · exact mout_same hc.1 []
 
-theorem refused_of_step (s : State) (e : Event) : MergedFailureRefused s e (step s e) := by
+theorem refused_of_step (s : State) (e : Event) (hc : Rows.Contract s) : MergedFailureRefused s e (step s e) := by
   intro hk hJ hC hl hn hall
   have he : step s e = report s e.«at» e.report := by
     unfold step
     simp only [hk, beq_self_eq_true, ↓reduceIte]
   rw [he]
-  exact report_refuses_main hJ hC hl hn hall
+  exact report_refuses_main hc hJ hC hl hn hall
 
 /-- A step keeps the task count, and each task's id and line, so the rows' contract. -/
 theorem step_keeps_contract {s : State} {e : Event} (hc : Rows.Contract s) :
@@ -304,7 +295,7 @@ end MergedNeverBack
 /-- Work on main is never sent back, over every event of the copy's `step`, but by the settle's rejoin of a task that
 implements nothing (LEGION 2026-12-18 20:16Z). -/
 theorem step_merged_never_back : StepMergedNeverBack step := fun s e hc =>
-  ⟨noneSentBack_of (mout_step s e hc), refused_of_step s e⟩
+  ⟨noneSentBack_of (mout_step s e hc), refused_of_step s e hc⟩
 
 /-- Work on main is never sent back, over every run of events of the copy's `step`, but by the rejoins of a task that
 implements nothing. -/

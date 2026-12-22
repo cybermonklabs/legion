@@ -1,5 +1,4 @@
-import Cores.Workflow.StartAgentRelease
-import Cores.Workflow.StartAgentReport
+import Cores.Workflow.StartAgentGroup
 import Cores.Workflow.Witnesses.Restated
 
 /-!
@@ -24,13 +23,14 @@ attesting line that merges, task `z` keeping the merge's gate shut), each kept h
   moot of effect 1; `report_fixed`). The old `report` is the copy's `report` with `moveOn` as below; it is not copied
   here (170 lines), and the wait it reaches is the one `waitOld_breaks` refutes, on the stepping `report` hands it.
 
-The statements refuted are the per-event ones the copy meets: `moveOn_keeps`, `pullRequest_keeps`, and for the wait
-alone `waitAttestation_keeps` (`StartAgentMove.lean`, `StartAgentRelease.lean`).
+The statements refuted are `moveOn_keeps`, `pullRequest_keeps`, and `waitAttestation_keeps`. The pull-request
+fixture keeps the loader's episode bound; it fails because the old wait leaves a live start without an occupant.
 -/
 
 namespace Workflow.Faults.AttestWaitKeepsOwed
 
 open Workflow Workflow.Witnesses
+open Progress (IdsPositive)
 
 /-! ## The three runs (INFRA-6532's counterexamples, found 2026-12-16)
 
@@ -213,17 +213,22 @@ def WaitKeepsInv (wait : Stepping → Nat → Stepping) : Prop :=
 
 /-- A move on keeps the per-agent invariant. -/
 def MoveOnKeeps (mv : Stepping → Nat → Handoff → Notice → StepRecord → Stepping) : Prop :=
-  ∀ st ti c n w, ti < st.s.tasks.length → AgentInv st.s → AgentInv (mv st ti c n w).s
+  ∀ st ti c n w, ti < st.s.tasks.length → (st.s.tasks.getD ti default).state = TaskRunning →
+    AgentInv st.s → 0 ≤ st.s.lastEffect.toInt →
+    IdsPositive (mv st ti c n w).effects → AgentInv (mv st ti c n w).s
 
 /-- A pull request event keeps the per-agent invariant. -/
 def PullRequestKeeps (pr : State → Core.Time → PullRequestEvent → State × List Effect) : Prop :=
-  ∀ s at_ p, AgentInv s → AgentInv (pr s at_ p).1
+  ∀ s at_ p, AgentInv s → 0 ≤ s.lastEffect.toInt → (∀ w ∈ s.agentWaiters, w.episode ≤ s.lastEffect) →
+    IdsPositive (pr s at_ p).2 → AgentInv (pr s at_ p).1
 
 theorem wait_control : WaitKeepsInv waitAttestation := fun st ti hti h => waitAttestation_keeps st ti hti h
 
-theorem moveOn_control : MoveOnKeeps moveOn := fun st ti c n w hti h => moveOn_keeps st ti c n w hti h
+theorem moveOn_control : MoveOnKeeps moveOn :=
+  fun st ti c n w hti hrun h h0 hpos => moveOn_keeps st ti c n w hti hrun h h0 hpos
 
-theorem pullRequest_control : PullRequestKeeps pullRequestEvent := fun s at_ p h => pullRequest_keeps s at_ p h
+theorem pullRequest_control : PullRequestKeeps pullRequestEvent :=
+  fun s at_ p h h0 hm hpos => pullRequest_keeps s at_ p h h0 hm hpos
 
 /-! ## The faults -/
 
@@ -257,7 +262,8 @@ theorem moveOn_fires :
 
 /-- CLOSED: `MoveOnKeeps` refuses the old move. -/
 theorem moveOn_refutes : ¬ MoveOnKeeps moveOnOld := fun h =>
-  moveOn_fires.2.2.2.2 (h cexStepping 0 default default default (by decide) moveOn_fires.1)
+  moveOn_fires.2.2.2.2 (h cexStepping 0 default default default (by decide) (by decide +kernel) moveOn_fires.1
+    (by decide +kernel) (by unfold IdsPositive; decide +kernel))
 
 /-- The implementation's pull request held at the gate through the old move. -/
 theorem pullRequest_fires :
@@ -274,7 +280,8 @@ theorem pullRequest_fires :
 
 /-- CLOSED: `PullRequestKeeps` refuses the old pull request event. -/
 theorem pullRequest_refutes : ¬ PullRequestKeeps pullRequestOld := fun h =>
-  pullRequest_fires.2.2.2.2 (h prState 300 prEvent pullRequest_fires.1)
+  pullRequest_fires.2.2.2.2 (h prState 300 prEvent pullRequest_fires.1 (by decide +kernel)
+    (by decide +kernel) (by unfold IdsPositive; decide +kernel))
 
 /-- The report run reaches the wait with the start of entry 1 still owed: the copy's held pass withdraws it (a moot
 of its effect, 1), which the old wait would have left. -/

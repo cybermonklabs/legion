@@ -944,7 +944,17 @@ theorem Ph.enterMembers {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
 theorem Ph.enterGroup {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Ph st) : Ph (enterGroup st t mb c reason n) := by
   unfold Workflow.enterGroup
-  exact Ph.enterMembers (Ph.mootAgentTask (ph_update h))
+  have hret : Ph (endGroupEntryRuns st t ((groupOf t).getLastD t.«at»)) := by
+    unfold Ph
+    rw [Rows.endGroupEntryRuns_evidence]
+    exact h
+  exact Ph.enterMembers (Ph.mootAgentTask (ph_update hret))
+
+theorem Ph.clearOwedHandOffWait {st : Stepping} {ti from_ : Nat} (h : Ph st) :
+    Ph (clearOwedHandOffWait st ti from_) := by
+  unfold Workflow.clearOwedHandOffWait
+  dsimp only
+  split <;> exact h
 
 /-- A group's hand-off to its members (`handMembers`): each member's entry (`Ph.enterMember`). -/
 theorem Ph.handMembers {ti : Nat} {start : Owe} :
@@ -964,7 +974,7 @@ theorem Ph.handGroup {st : Stepping} {ti : Nat} {start : Owe} (h : Ph st) : Ph (
     fun _ _ => Ph.handMembers _ _ h
   unfold Workflow.handGroup
   dsimp only
-  exact key _ _
+  exact Ph.clearOwedHandOffWait (ph_update (key _ _))
 
 theorem Ph.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Ph st) : Ph (enter st t mb c reason n) := by
@@ -1194,6 +1204,198 @@ theorem Ph.settlePass {st : Stepping} (h : Ph st) : Ph (settlePass st) := by
 theorem Ph.settleAttestations {st : Stepping} (h : Ph st) : Ph (settleAttestations st) :=
   SettleRepeat.settle_inv Ph (fun _ hx => Ph.settlePass hx) st h
 
+theorem Ph.startMemberWait {st : Stepping} {ti i : Nat} (h : Ph st) : Ph (startMemberWait st ti i) := by
+  unfold Workflow.startMemberWait
+  exact Ph.enterReady (Ph.removeAgentWait (ph_emit h))
+
+theorem Ph.startWaitingMembers {st : Stepping} {ti : Nat} {inputWaiters : List AgentWaiter} (h : Ph st) :
+    Ph (startWaitingMembers st ti inputWaiters) :=
+  startWaitingMembers_inv (inputWaiters := inputWaiters) Ph h fun _ _ hy _ _ _ _ _ => Ph.startMemberWait hy
+
+theorem Ph.rerunMembers {st : Stepping} {ti : Nat} {reports stale : List MemberReport} {head : String}
+    (h : Ph st) : Ph (rerunMembers st ti reports stale head) := by
+  have hstop : ∀ (rs : List OpenRun) (x : Stepping), Ph x → Ph (rs.foldl endRunStopped x) := by
+    intro rs
+    induction rs with
+    | nil => exact fun _ hx => hx
+    | cons r rs ih =>
+      intro x hx
+      apply ih
+      unfold endRunStopped
+      exact ph_emit (ph_ite (Ph.mootOwed hx) hx)
+  have hrerun : ∀ (ms : List (MemberReport × String)) (x : Stepping), Ph x → Ph (rerunEach x ti ms) := by
+    intro ms
+    induction ms with
+    | nil => exact fun _ hx => hx
+    | cons m ms ih =>
+      obtain ⟨m, reason⟩ := m
+      intro x hx
+      exact ih _ (Ph.enterMember hx)
+  unfold Workflow.rerunMembers endRerunRuns
+  apply hrerun
+  apply hstop
+  exact h
+
+theorem Ph.enterGroupAgain {st : Stepping} {ti : Nat} {place : Int64} (h : Ph st) :
+    Ph (enterGroupAgain st ti place) := by
+  unfold Workflow.enterGroupAgain
+  exact Ph.enter (Ph.mootOwed h)
+
+theorem Ph.endGroupRuns {st : Stepping} {t : Task} {reports : List MemberReport} {carried : MemberReport}
+    {target : Int64} (h : Ph st) : Ph (endGroupRuns st t reports carried target).1 := by
+  have hk : ∀ (rs : List MemberReport) (acc : Stepping × Notice × StepRecord), Ph acc.1 →
+      Ph (endGroupRunsLoop t carried target rs acc).1 := by
+    intro rs
+    induction rs with
+    | nil => exact fun _ hx => hx
+    | cons m ms ih =>
+      rintro ⟨x, n, w⟩ hx
+      simp only [endGroupRunsLoop]
+      have ht : ∀ ended, Ph (if ms.isEmpty then x else Workflow.tellEnded x ended) :=
+        fun _ => ph_ite hx (Ph.tellEnded hx)
+      split
+      · exact ih _ (ht _)
+      · exact ih _ (ph_emit (ht _))
+  exact hk _ _ h
+
+theorem Ph.holdAttestedAt {st : Stepping} {ti : Nat} {place : Int64} (h : Ph st) :
+    Ph (holdAttestedAt st ti place).2.2.2 := by
+  unfold Workflow.holdAttestedAt
+  simp only [Id.run_bind, id_bind, id_pure, id_run]
+  split
+  · exact h
+  · split
+    · exact h
+    · exact forIn_inv Ph (Ph.waitAttestation h) fun _ _ _ hy => Ph.tellInputHead hy
+
+theorem Ph.returnGroupAttested {st : Stepping} {ti : Nat} {reports : List MemberReport} (h : Ph st) :
+    Ph (returnGroupAttested st ti reports).2 := by
+  have hhold : ∀ (rs : List MemberReport) (acc : Stepping × Bool × List GroupFailure), Ph acc.1 →
+      Ph (holdMembersAttested ti rs acc).1 := by
+    intro rs
+    induction rs with
+    | nil => exact fun _ hx => hx
+    | cons m ms ih =>
+      rintro ⟨x, held, fs⟩ hx
+      simp only [holdMembersAttested]
+      split
+      · exact ih _ (Ph.holdAttestedAt hx)
+      · exact ih _ hx
+  have hret : ∀ (task : String) (c : Handoff) (fs : List GroupFailure) (x : Stepping), Ph x →
+      Ph (fs.foldl (fun y f => returnFailedInput y task f c) x) := by
+    intro task c fs
+    induction fs with
+    | nil => exact fun _ hx => hx
+    | cons f fs ih =>
+      intro x hx
+      apply ih
+      unfold returnFailedInput
+      exact ph_ite hx (ph_ite (Ph.waitVerifying hx) (Ph.returnInput hx))
+  have hend : ∀ (t : Task) (rs : List MemberReport) (x : Stepping), Ph x → Ph (endMembersHeld t rs x) := by
+    intro t rs
+    induction rs with
+    | nil => exact fun _ hx => hx
+    | cons m ms ih => exact fun x hx => ih _ (ph_emit hx)
+  unfold Workflow.returnGroupAttested
+  dsimp only
+  split
+  · exact h
+  · split
+    · exact h
+    · let R := holdMembersAttested ti reports (st, false, [])
+      let base := { R.1 with carry := groupReportsOf reports }
+      have hBase : Ph base := hhold reports (st, false, []) h
+      have hReturned := hret (st.s.tasks.getD ti default).id (carriedReport (carriedOf reports true)) R.2.2 base hBase
+      exact hend _ _ _ hReturned
+
+theorem Ph.returnGroup {st : Stepping} {ti : Nat} {reports : List MemberReport} (h : Ph st) :
+    Ph (returnGroup st ti reports) := by
+  unfold Workflow.returnGroup
+  dsimp only
+  split
+  · unfold tellGroupFailuresOnMain
+    refine foldl_cases Ph _ ?_ reports st h
+    intro y m hy
+    unfold tellGroupFailureOnMain
+    dsimp only
+    repeat' split
+    all_goals first | exact hy | exact ph_emit hy
+  split
+  · exact Ph.returnGroupAttested h
+  · apply Ph.returnWork
+    exact Ph.endGroupRuns h
+
+theorem Ph.passGroup {st : Stepping} {ti : Nat} {reports : List MemberReport} (h : Ph st) :
+    Ph (passGroup st ti reports) := by
+  unfold Workflow.passGroup
+  apply Ph.moveOn
+  exact Ph.endGroupRuns h
+
+theorem Ph.settleGroup {st : Stepping} {ti : Nat} {inputWaiters : List AgentWaiter} (h : Ph st) :
+    Ph (settleGroup st ti inputWaiters) := by
+  unfold Workflow.settleGroup
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  split
+  · exact h
+  · split
+    · exact Ph.startWaitingMembers h
+    · split
+      · exact h
+      · split
+        · exact Ph.rerunMembers h
+        · split
+          · exact Ph.enterGroupAgain h
+          · split
+            · exact Ph.returnGroup h
+            · split
+              · exact h
+              · exact Ph.passGroup h
+
+theorem Ph.forgetMember {st : Stepping} {task : String} {place : Int64} (h : Ph st) :
+    Ph (forgetMember st task place) := by
+  unfold Workflow.forgetMember
+  split <;> exact h
+
+theorem Ph.afterMemberReport {st : Stepping} {ti : Nat} {first : Int64} {inputWaiters : List AgentWaiter}
+    (h : Ph st) : Ph (afterMemberReport st ti first inputWaiters) := by
+  rw [afterMemberReport_eq]
+  have ha : Ph (afterTake st ti first) := h
+  apply ph_ite
+  · exact Ph.settleAttestations (ph_ite (Ph.settleGroup (Ph.forgetMember ha)) ha)
+  · exact ph_ite (Ph.settleGroup (Ph.forgetMember ha)) ha
+
+theorem Ph.releaseImplementation {st : Stepping} {ti : Nat} {tells : Bool} (h : Ph st) :
+    Ph (releaseImplementation st ti tells) := by
+  ok_unfold [Workflow.releaseImplementation]
+  repeat' ph_step
+
+private theorem Ph.releaseGroupMembers {task : Task} {ti : Nat} {tells : Bool} {inputWaiters : List AgentWaiter} :
+    ∀ (places : List Int64) (st : Stepping), Ph st →
+      Ph (releaseGroupMembers task ti tells inputWaiters places st)
+  | [], _, h => Ph.settleGroup h
+  | place :: places, st, h => by
+    simp only [Workflow.releaseGroupMembers]
+    split
+    · let member := { st with
+          s.tasks := putTask st.s.tasks ti (memberView (st.s.tasks.getD ti default) place)
+          group := some { place } }
+      have hm : Ph member := h
+      have hr : Ph (Workflow.afterMemberReport (Workflow.releaseImplementation member ti tells)
+          ti task.«at» inputWaiters) :=
+        Ph.afterMemberReport (Ph.releaseImplementation hm)
+      split
+      · exact hr
+      · exact Ph.releaseGroupMembers places _ hr
+    · exact Ph.releaseGroupMembers places st h
+
+theorem Ph.releaseGroupImplementation {st : Stepping} {ti : Nat} {tells : Bool} {inputWaiters : List AgentWaiter}
+    (h : Ph st) : Ph (releaseGroupImplementation st ti tells inputWaiters) := by
+  unfold Workflow.releaseGroupImplementation
+  dsimp only
+  split
+  · exact Ph.releaseGroupMembers _ _ h
+  · exact Ph.settleGroup h
+
 /-- The run end writes the open runs, the owed starts and the effects alone (`RunsEnded`). -/
 theorem Ph.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Ph st) : Ph (endOverRuns st p) := by
   have hB := SettleRules.runsEnded_endOverRuns st p
@@ -1247,20 +1449,48 @@ theorem Ph.servesNoRun {st : Stepping} {t : Task} {r : Report} (h : Ph st) : PhR
   · exact h
   · split <;> exact Ph.refuse h
 
-theorem Ph.settleStep {st : Stepping} (h : Ph st) : PhR (report.settleStep st) := Ph.settleAttestations h
+theorem Ph.fin {st : Stepping} {out : State × List Effect} (h : PhR out) : Ph (reportOn.fin st out) := h
+
+theorem Ph.settleOwed {st : Stepping} (h : Ph st) : Ph (reportOn.settleOwed st) := h
+
+theorem Ph.settleStep {st : Stepping} (h : Ph st) : Ph (reportOn.settleStep st) := Ph.settleAttestations h
+
+theorem Ph.reportOn {st : Stepping} {r : Report} (h : Ph st) : Ph (reportOn st r) := by
+  ok_unfold [Workflow.reportOn]
+  repeat' ph_step
+  all_goals first | exact attestationOf_good _ _ _ _ _ _ _ _ ‹_› | assumption
 
 /-- A report keeps the rule: its one evidence write is `keepAttestations` of `attestationOf`'s rows
 (`attestationOf_good`), and everything after is a function of the step. -/
 theorem phR_report (s : State) (at_ : Core.Time) (r : Report) (h : PassReadHead s) : PhR (report s at_ r) := by
-  ok_unfold [Workflow.report]
-  repeat' ph_step
-  all_goals first | exact attestationOf_good _ _ _ _ _ _ _ _ ‹_› | assumption
+  have hOn : Ph (reportOn { s, effects := [], «at» := at_ } r) := Ph.reportOn h
+  have hMember (ti : Nat) (m : Int64) :
+      PhR (afterMemberReport (reportOn (memberStart s at_ ti m) r) ti
+        (s.tasks.getD ti default).«at» s.agentWaiters).out :=
+    Ph.afterMemberReport (Ph.reportOn (st := memberStart s at_ ti m) h)
+  refine report_by_member PhR (fun _ => hOn) ?_ (fun ti m _ _ _ => hMember ti m)
+  intro ti m hm h0 _
+  unfold lateMember
+  dsimp only
+  rw [reportMember_place hm h0]
+  split
+  · exact hOn
+  · split
+    · exact hMember ti m
+    · exact Ph.refuse (st := { s, effects := [], «at» := at_ }) h
 
 theorem phR_pullRequestEvent (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : PassReadHead s) :
     PhR (pullRequestEvent s at_ p) := by
+  let q : Stepping := { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := at_ }
+  have hq : Ph q := h
+  have hg : PhR (if !s.lingers then
+      releaseGroupImplementation q (taskIndex s.tasks p.task).1 p.tells s.agentWaiters else q).out :=
+    ph_ite (Ph.releaseGroupImplementation hq) hq
+  have hr : PhR (releaseImplementation q (taskIndex s.tasks p.task).1 p.tells).out :=
+    Ph.releaseImplementation hq
   ok_unfold [Workflow.pullRequestEvent]
   repeat' ph_step
-  all_goals assumption
+  all_goals first | exact hg | exact hr | assumption
 
 theorem phR_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint)
     (h : PassReadHead s) : PhR (agentAvailable s at_ g point) := by
@@ -1273,7 +1503,8 @@ theorem phR_awaitAgent (s : State) (at_ : Core.Time) (start : Owe) (h : PassRead
   rcases AwaitAgentRepeat.awaitAgent_cases s at_ start with hc | ⟨ti, stp, -, -, -, -, hc⟩ |
       ⟨ti, stp, since, -, -, -, hc⟩ | ⟨ti, stp, -, -, hc⟩ <;> rw [hc]
   · exact h
-  · exact Ph.enterReady (st := { s, effects := [], «at» := at_, carry := start.groupReports }) h
+  · exact Ph.clearOwedHandOffWait
+      (ph_update (Ph.enterReady (st := { s, effects := [], «at» := at_, carry := start.groupReports }) h))
   · exact Ph.waitAgent (Ph.forgetRunningAgent (Ph.mootOwed (st := { s, effects := [], «at» := at_ }) h))
   · exact Ph.handGroup (st := { s, effects := [], «at» := at_ }) h
 

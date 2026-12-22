@@ -212,4 +212,44 @@ theorem retro_held_released :
 /-- info: 'Workflow.LegacyWaitsTable.retro_held_released' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms retro_held_released
 
+namespace TakenWait
+
+private def tester : LineStep := { (default : LineStep) with role := Tester, phase := Testing, claim := "t" }
+
+private def task (taken : Bool) : Task := { (default : Task) with
+  id := "a", «at» := 1, state := TaskRunning, wait := WaitAgent, line := [tester]
+  groupTaken := if taken then [1] else [] }
+
+private def input (taken : Bool) : State :=
+  { (default : State) with issue := "L-7", generation := 3, lastEffect := 1, tasks := [task taken] }
+
+/-- An artificial legacy row can have a properly minted wait whose report the task has already taken. -/
+theorem raw_migrated_taken :
+    let t := task true
+    let s := input true
+    let w := migratedWait s t 1 0
+    t ∈ s.tasks ∧ (s.tasks.map (·.id)).Nodup ∧ t.state = TaskRunning ∧ t.wait = WaitAgent ∧
+      (stepAt t t.«at»).2 = true ∧ w.episode ≠ 0 ∧ w.episode ≤ s.lastEffect ∧ tookReport t w.place = true ∧
+      invalidAgentWait s w = Core.EntrySuperseded := by
+  decide +kernel
+
+/-- With no taken member, the legacy wait is still valid. -/
+theorem ordinary_migration_control :
+    let s := input false
+    let t := task false
+    let w := migratedWait s t 1 0
+    tookReport t w.place = false ∧ invalidAgentWait s w = "" := by
+  decide +kernel
+
+/-- info: 'Workflow.LegacyWaitsTable.TakenWait.raw_migrated_taken' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in #print axioms raw_migrated_taken
+/-- info: 'Workflow.LegacyWaitsTable.TakenWait.ordinary_migration_control' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in #print axioms ordinary_migration_control
+
+end TakenWait
+
 end Workflow.LegacyWaitsTable

@@ -702,7 +702,7 @@ def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) 
   let toldLast := afterTold ended B.s.lastEffect
   (hold.2 = true →
     let held := { T' with
-      state := TaskHeldForChildren,
+      state := TaskHeldForChildren, wait := "",
       retroHeldTold := if fresh = true then sortStrings (T'.retroHeldTold ++ [hold.1.code]) else T'.retroHeldTold }
     EntryOutput { B.s with tasks := B.s.tasks.set i held } (if fresh = true then toldLast + 1 else toldLast)
       (heldRetroAgents { B.s with tasks := B.s.tasks.set i held, runningAgents := left } held)
@@ -808,9 +808,12 @@ def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) 
       (B.effects ++ readyStarts ++ readyMoots ++ owedEffects working EffectOweTask (readyLast + 1) owe ++
         toldAt ended (readyLast + 1 + 1 + 1) ++ close) suffix s' effs) ∧
   (hold.2 = false → childrenHold B T' «from» = false → (grouped T' && isStepPlace T' n) = true →
+    let members := groupOf waiting
+    let R := endGroupEntryRuns { B with s.tasks := B.s.tasks.set i waiting, s.runningAgents := left }
+      waiting (members.getLastD waiting.«at»)
     let W := { waiting with groupTaken := [], groupReturnTo := 0 }
-    let G := enterMembers (mootAgentTask { B with s.tasks := B.s.tasks.set i W, s.runningAgents := left } T'.id
-      Core.EntrySuperseded) W movedBack c reason (groupOf W) ended
+    let G := enterMembers (mootAgentTask { R with s.tasks := B.s.tasks.set i W } T'.id
+      Core.EntrySuperseded) W movedBack c reason members ended
     EntryOutput G.s G.s.lastEffect G.s.runningAgents G.effects suffix s' effs)
 
 /-- The starts owed to the task `id` at `place`: those the task's leaving of `place` withdraws. -/
@@ -1056,9 +1059,10 @@ def StartFromOwn (B : Stepping) (j : Nat) (s' : State) (effs : List Effect) : Pr
       s' effs) ∧
   (hold.2 = false → take = true →
     let entry := entryRun B.s.runs T.id T.«at» step.role
+    -- The taken merge leaves no running-agent row for this task (`core/workflow/step.go:598`, 96193d67).
     StartOutput { B.s with
         tasks := B.s.tasks.set ti { waiting with state := TaskVerifying }, agentWaiters := waiters, rows, owed,
-        mergerOwed := entry.2 && entry.1.given }
+        mergerOwed := entry.2 && entry.1.given, runningAgents := leftAgents B.s T.id }
       B.effects
       ([closed] ++ moots ++
         [{ (default : Effect) with
@@ -1120,9 +1124,10 @@ def StartFromMember (B : Stepping) (j : Nat) (s' : State) (effs : List Effect) :
   let closeHolds := step.phase == Merging && onMainByOwnPullRequest M
   (take = true →
     let entry := entryRun B.s.runs M.id M.«at» step.role
+    -- The taken merge leaves no running-agent row for this task (`core/workflow/step.go:598`, 96193d67).
     StartOutput { B.s with
         tasks := B.s.tasks.set ti { M with state := TaskVerifying }, agentWaiters := waiters, rows, owed,
-        mergerOwed := entry.2 && entry.1.given }
+        mergerOwed := entry.2 && entry.1.given, runningAgents := leftAgents B.s M.id }
       B.effects
       ([closed] ++ moots ++
         [{ (default : Effect) with
@@ -2214,6 +2219,11 @@ theorem worked_result (s : State) (t : Core.Time) (r : Report) : (worked s t r).
   simp only [Id.run]
   split <;> rfl
 
+theorem worked_generation (s : State) (t : Core.Time) (r : Report) : (worked s t r).generation = 0 := by
+  unfold worked endingOf
+  simp only [Id.run]
+  split <;> rfl
+
 /-- The run a valid report's move on ends is passed: `worked` names no result. -/
 theorem workedEnd_worked (s : State) (t : Core.Time) (r : Report) :
     workedEnd (worked s t r) = { worked s t r with result := ResultPassed } := by
@@ -2427,10 +2437,10 @@ theorem tellEnded_pr (st : Stepping) (n : Notice) : (tellEnded st n).s.pullReque
 
 theorem takeMerge_eq (st : Stepping) (t : Task) (step : LineStep) (claim : String) (n : Notice) :
     takeMerge st t step claim n =
-      (emit (tellEnded { st with
+      (emit (tellEnded (forgetRunningAgent { st with
           s.mergerOwed := (entryRun st.s.runs t.id t.«at» step.role).2 &&
             (entryRun st.s.runs t.id t.«at» step.role).1.given,
-          s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with state := TaskVerifying } } n)
+          s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with state := TaskVerifying } } t.id) n)
         { (default : Effect) with
           kind := EffectTakeMerge
           step := { (default : StepRecord) with task := t.id, place := t.«at», role := step.role, claim }
@@ -2706,7 +2716,7 @@ theorem enterReady_agent_owe (st : Stepping) (t : Task) (step : LineStep) (claim
 theorem holdRetro_eq (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (n : Notice) :
     let fresh := !t.retroHeldTold.contains hold.code
     let t' := { t with
-      state := TaskHeldForChildren,
+      state := TaskHeldForChildren, wait := "",
       retroHeldTold := if fresh = true then sortStrings (t.retroHeldTold ++ [hold.code]) else t.retroHeldTold }
     let st1 := tellEnded { st with s.tasks := st.s.tasks.set ti t' } n
     holdRetro st ti t hold n =
@@ -2807,6 +2817,8 @@ theorem enterReady_at (st : Stepping) (t : Task) (step : LineStep) (claim : Stri
     · rw [enterReady_mergedBase st t step claim mb c reason n ht hmb, tellEnded_spec]
   · rw [enterReady_take st t step claim mb c reason n ht, takeMerge_eq]
     simp only [emit_eq, tellEnded_spec]
+    obtain ⟨_, hForget⟩ := forgetRunningAgent_eq _ _
+    rw [hForget]
 
 theorem mootAgentTask_at (q : Stepping) (task : String) (by_ : Core.Withdrawal) :
     (mootAgentTask q task by_).«at» = q.«at» := by
@@ -2844,6 +2856,7 @@ theorem enterGroup_at (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reas
   unfold enterGroup
   dsimp only
   rw [enterMembers_at, mootAgentTask_at]
+  exact congrArg Stepping.«at» (Rows.endGroupEntryRuns_frame st t ((groupOf t).getLastD t.«at»)).stepping
 
 theorem enterRest_at (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
     (enterRest st t mb c reason n).«at» = st.«at» := by
@@ -2919,16 +2932,18 @@ theorem returnWork_back {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {r
     let T := st.s.tasks.getD ti default
     let n' := targetOf T rt
     let T₂ := { T with wait := "", «at» := n', pass := T.pass + 1 }
+    let B := { LeavesFor st T n' with s.tasks := st.s.tasks.set ti T₂ }
+    let finish := endStepOf { w with result := ResultFailed, returnedTo := n' }
     returnWork st ti rt c reason n w =
-      (emit (enter { LeavesFor st T n' with s.tasks := st.s.tasks.set ti T₂ } T₂ true c reason n)
-        (endStepOf { w with result := ResultFailed, returnedTo := n' })).2 := by
+      if w.generation != 0 && grouped T₂ then enter (emit B finish).2 T₂ true c reason n
+      else (emit (enter B T₂ true c reason n) finish).2 := by
   dsimp only
   unfold returnWork
   simp only [hg, Id.run_bind, Id.run_pure]
   rw [h]
   have h0' : (targetOf (st.s.tasks.getD ti default) rt == 0) = false := by simpa using h0
   simp only [Bool.false_eq_true, ↓reduceIte, putTask, returnPlace_eq, h0', leftFrom_leavesFor, LeavesFor_tasks] <;>
-    rfl
+    first | rfl | split <;> rfl
 
 theorem attestedInputs_off {s : State} (h : s.attests = false) (t : Task) (p : Int64) : attestedInputs s t p = [] := by
   simp [attestedInputs, h]
@@ -3326,6 +3341,23 @@ theorem forgetRunningAgent_left (q : Stepping) (task : String) :
   · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     split <;> rename_i h <;> simp only [h, ↓reduceIte, Bool.false_eq_true]
 
+private theorem leftAgents_again (s : State) (task : String) :
+    leftAgents { s with runningAgents := leftAgents s task } task = leftAgents s task := by
+  cases hk : s.runningAgentsKnown
+  · simp [leftAgents, hk]
+  · have ha : leftAgents s task = s.runningAgents.filter (·.task != task) := by
+      simp only [leftAgents, hk, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      split
+      · rfl
+      · rename_i h
+        have hf := List.any_eq_false.mp (Bool.eq_false_iff.mpr h)
+        exact (List.filter_eq_self.2 fun a hm => by simp [bne, hf a hm]).symm
+    rw [ha]
+    simp only [leftAgents, hk, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    split
+    · simp only [List.filter_filter, Bool.and_self]
+    · rfl
+
 theorem childKeys_forIn (cs : List OpenChild) (acc : List String) :
     (forIn (m := Id) cs acc fun child r =>
       if (!r.contains child.key) = true then (pure (ForInStep.yield (r ++ [child.key])) : Id _)
@@ -3521,15 +3553,22 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
       by_cases hgr : (grouped T' && isStepPlace T' T'.«at») = true
       · -- The group's entry.
         rw [enterRest_group _ W mb c reason ended (hWg.trans hgr)] at hE
+        let members := groupOf W
         let groupTask := { W with groupTaken := [], groupReturnTo := 0 }
-        let start := { X with s.runningAgents := ra, s.tasks := B.s.tasks.set i W }
-        let groupStart := { B with s.tasks := B.s.tasks.set i groupTask, s.runningAgents := ra }
+        let start := { B with s.runningAgents := ra, s.tasks := B.s.tasks.set i W }
+        let retired := endGroupEntryRuns start W (members.getLastD W.«at»)
+        let groupStart := { retired with s.tasks := B.s.tasks.set i groupTask }
+        have hTasks : retired.s.tasks = B.s.tasks.set i W := Rows.endGroupEntryRuns_tasks _ _ _
+        have htiR : (taskIndex retired.s.tasks W.id).1 = i := by rw [hTasks, hwid]; exact hYti
+        have hp : putTask retired.s.tasks (taskIndex retired.s.tasks W.id).1 groupTask =
+            B.s.tasks.set i groupTask := by rw [htiR, hTasks]; simp only [putTask, List.set_set]
         have hG : enterGroup start W mb c reason ended =
-            enterMembers (mootAgentTask groupStart T'.id Core.EntrySuperseded) groupTask mb c reason
-              (groupOf groupTask) ended := by
+            enterMembers (mootAgentTask groupStart T'.id Core.EntrySuperseded) groupTask mb c reason members ended := by
           unfold enterGroup
-          simp only [start, groupTask, groupStart, putTask, hwid, hYti, List.set_set, X]
-          try rfl
+          change enterMembers (mootAgentTask { retired with
+              s.tasks := putTask retired.s.tasks (taskIndex retired.s.tasks W.id).1 groupTask } W.id
+              Core.EntrySuperseded) groupTask mb c reason members ended = _
+          rw [hp, hwid]
         rw [hG] at hE
         refine ⟨fun h => by simp at h, fun _ h => by simp at h,
           fun _ _ hg => absurd (hg.symm.trans hgr) Bool.false_ne_true,
@@ -3598,12 +3637,18 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
         · -- The merge is taken.
           intro ht
           rw [enterReady_take ({ X with s.runningAgents := ra, s.tasks := B.s.tasks.set i W } : Stepping) W _ _ mb c
-            reason ended ht, takeMerge_eq, tellEnded_spec] at hE
+            reason ended ht, takeMerge_eq, forgetRunningAgent_left, tellEnded_spec] at hE
           simp only [hWst, hWcl, hWrow, readyEntryMoots, readyEntryWaiters, hWsolo, Bool.false_eq_true,
             ↓reduceIte] at hE
+          have ha : leftAgents { B.s with runningAgents := ra } W.id = ra := by
+            rw [hwid, ← hra]
+            exact leftAgents_again _ _
+          have lf (Z : State) (hk : Z.runningAgentsKnown = B.s.runningAgentsKnown)
+              (hr : Z.runningAgents = ra) : leftAgents Z W.id = ra := by
+            simpa only [leftAgents, hk, hr] using ha
           refine entryOutput_of_eq ?_ ?_
-          · rw [hE] <;> entry_state hYtiW
-          · rw [hE] <;> entry_close hYtiW
+          · rw [hE] <;> simp only [emit_eq, lf _ rfl rfl] <;> entry_state hYtiW
+          · rw [hE] <;> simp only [emit_eq, lf _ rfl rfl] <;> entry_close hYtiW
         · -- The merge is already in the issue's base.
           intro ht hm
           rw [enterReady_mergedBase ({ X with s.runningAgents := ra, s.tasks := B.s.tasks.set i W } : Stepping) W _ _
@@ -3679,7 +3724,7 @@ theorem enters {B : Stepping} {i : Nat} {T' : Task}
         exact taskIndex_found_of (by rw [List.length_set]; exact hlt) (by rw [getD_set_self_proof hlt]; exact hid)
       · rw [hti2, hq, getD_set_self_proof hlt]
     obtain ⟨H, hHdef⟩ : ∃ H : Task, H = { T' with
-        state := TaskHeldForChildren,
+        state := TaskHeldForChildren, wait := "",
         retroHeldTold := if (!T'.retroHeldTold.contains (retroHoldOf B.s T').1.code) = true then
           sortStrings (T'.retroHeldTold ++ [(retroHoldOf B.s T').1.code]) else T'.retroHeldTold } := ⟨_, rfl⟩
     have hHt : (holdRetro { X with s.runningAgents := ra } i T' (retroHoldOf B.s T').1 ended).s.tasks =
@@ -3903,18 +3948,6 @@ theorem leavesFor_cases (B : Stepping) (T : Task) (d : Int64) :
   · exact Or.inl rfl
   · exact Or.inr rfl
 
-/-- A return to a place, from the taken step, in the statement's terms. -/
-theorem returnWork_taken0 (ha : s.attests = false) (h0 : target s r ≠ 0) {c : Handoff} {reason : String}
-    {n : Notice} {w : StepRecord} :
-    returnWork (taken0 s t r) (Case.index s r) (failRt s r) c reason n w =
-      (emit (enter { LeavesFor (taken0 s t r) ((taken0 s t r).s.tasks.getD (Case.index s r) default)
-              (targetOf ((taken0 s t r).s.tasks.getD (Case.index s r) default) (failRt s r)) with
-            s.tasks := (taken0 s t r).s.tasks.set (Case.index s r) (returned s r) } (returned s r) true c reason n)
-        (endStepOf { w with result := ResultFailed, returnedTo := target s r })).2 := by
-  rw [returnWork_back (st := taken0 s t r) (ti := Case.index s r) (rt := failRt s r)
-    (returnAttested_off (by exact ha)) h0 rfl]
-  rfl
-
 theorem report_tail {st : Stepping} (hG : grouped (Case.task s r) = false)
     (h : afterTaken s t r = readStep s t r (rateStep s t r st)) (hv : Valid s r)
     (ha : st.s.attests = false) :
@@ -3945,7 +3978,9 @@ theorem clause8 (hG : grouped (Case.task s r) = false) (hv : Valid s r) (ha : s.
   have hm := afterTaken_fails hv ha hf
   unfold Returns
   dsimp only
-  rw [returnWork_taken0 ha (target_ne hf)] at hm
+  rw [returnWork_back (st := taken0 s t r) (ti := Case.index s r) (rt := failRt s r)
+    (returnAttested_off (by exact ha)) (target_ne hf) rfl] at hm
+  simp only [worked_generation, bne_self_eq_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte] at hm
   have hLF : LeavesFor (taken0 s t r) ((taken0 s t r).s.tasks.getD (Case.index s r) default)
       (targetOf ((taken0 s t r).s.tasks.getD (Case.index s r) default) (failRt s r)) =
       LeavesFor (taken0 s t r) (Case.task s r) (target s r) := rfl
@@ -7069,10 +7104,31 @@ theorem Al.enterMembers {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
     simp only [Workflow.enterMembers]
     exact Al.enterMembers (Al.enterMember h)
 
+private theorem Al.endUnnamedGroupRun {named : Nat} {st : Stepping} {run : OpenRun} (h : Al L st) :
+    Al L (endUnnamedGroupRun named st run) := by
+  unfold endUnnamedGroupRun
+  split
+  · exact h
+  · unfold endRunStopped
+    dsimp only
+    split
+    · exact al_emit (Al.mootOwed h)
+    · exact al_emit h
+
+theorem Al.endGroupEntryRuns {st : Stepping} {t : Task} {last : Int64} (h : Al L st) :
+    Al L (endGroupEntryRuns st t last) := by
+  have walk : ∀ (rs : List OpenRun) (x : Stepping), Al L x →
+      Al L (rs.foldl (endUnnamedGroupRun st.effects.length) x) := by
+    intro rs
+    induction rs with
+    | nil => exact fun _ h => h
+    | cons run rs ih => exact fun _ h => ih _ (Al.endUnnamedGroupRun h)
+  exact al_update (walk _ st h)
+
 theorem Al.enterGroup {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Al L st) : Al L (enterGroup st t mb c reason n) := by
   unfold Workflow.enterGroup
-  exact Al.enterMembers (Al.mootAgentTask (al_update h))
+  exact Al.enterMembers (Al.mootAgentTask (al_update (Al.endGroupEntryRuns h)))
 
 theorem Al.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Al L st) : Al L (enter st t mb c reason n) := by
@@ -8695,6 +8751,7 @@ theorem returns_from {B : Stepping} {i : Nat} {rt : Int64} {reason : String}
   unfold ReturnsFrom
   dsimp only
   rw [returnWork_back hret (targetOf_ne rt hat) hg]
+  simp only [worked_generation, bne_self_eq_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
   let T := B.s.tasks.getD (Case.index s r) default
   rcases leavesFor_cases B T (targetOf T rt) with hB | hB
   · rw [hB]
@@ -10223,7 +10280,7 @@ theorem startsOwn (B : Stepping) (j : Nat)
     · -- The merge is taken.
       rw [enterReady_agent_take { st2 with s.tasks := B.s.tasks.set ti W, carry := w.start.groupReports } W step w.claim
         _ _ _ _ _ ht,
-        takeMerge_eq, tellEnded_spec] at hS
+        takeMerge_eq, forgetRunningAgent_left, tellEnded_spec] at hS
       by_cases hHP : HoldPoint { T with wait := "" }
       all_goals simp only [hHP, ↓reduceIte] at hW
       all_goals subst hW
@@ -10349,7 +10406,7 @@ theorem startsMember (B : Stepping) (j : Nat) :
     have hS := enterReady_agent_take st1 (memberView T w.place) (stepAt T w.place).1 w.claim w.start.movedBack
       w.start.report w.start.reason default w.start.failed ht
     dsimp only at hS
-    rw [takeMerge_eq, tellEnded_spec] at hS
+    rw [takeMerge_eq, forgetRunningAgent_left, tellEnded_spec] at hS
     refine StartOutput.intro ?_ ?_ ?_ ?_ <;> simp only [st1] at hS <;> rw [hS] <;>
       simp only [afterTold, toldAt, default_notice_kind, ↓reduceIte, removeAgentWait] <;> start_out hY
   · -- The merge is already in the issue's base.

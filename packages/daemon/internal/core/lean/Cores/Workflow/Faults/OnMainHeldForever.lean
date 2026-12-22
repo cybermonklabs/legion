@@ -54,14 +54,21 @@ theorem facts :
         (stepRow onMainHeld (onMainHeld.tasks.getD 0 default)) := by
   decide +kernel
 
+private theorem namesNoGroup : PullRequestRules.NamesNoGroup onMainHeld event.pullRequest := by
+  intro i hi
+  have he : i = 0 := Option.some.inj (hi.symm.trans (show PullRequestRules.namedTask onMainHeld event.pullRequest = some 0 from rfl))
+  subst i
+  decide +kernel
+
 /-- The guarded plant does not end the hold. -/
 theorem refutes_ends : ¬ HoldEndsRule guarded := by
   intro h
   obtain ⟨ho, hn, hM, hJ, hl, hm, hS, hW, hp, hne⟩ := facts
   have hnp : ¬ (stepsPassed (onMainHeld.tasks.getD 0 default) = true) := by rw [hp]; decide
-  have h1 := h onMainHeld 300 event.pullRequest 0 ho hn hM hJ hl hm
-  rw [show NewPullRequest 300 event.pullRequest = event from rfl, guarded_at, RoundRules.ite_t hS,
-    RoundRules.ite_f hnp, RoundRules.ite_t hW] at h1
+  have hrun : ¬ ((onMainHeld.tasks.getD 0 default).state ≠ TaskRunning) := by decide +kernel
+  have h1 := h onMainHeld 300 event.pullRequest 0 namesNoGroup ho hn hM hJ hl hm
+  rw [show NewPullRequest 300 event.pullRequest = event from rfl, guarded_at, RoundRules.ite_f hrun,
+    RoundRules.ite_t hS, RoundRules.ite_f hnp, RoundRules.ite_t hW] at h1
   exact hne h1
 
 /-- The guarded plant's answer is not the rule's. -/
@@ -69,13 +76,14 @@ theorem refutes_rule : ¬ PullRequestEventRule guarded := by
   intro h
   obtain ⟨ho, hn, hM, hJ, hl, hm, hS, hW, hp, hne⟩ := facts
   have hnp : ¬ (stepsPassed (onMainHeld.tasks.getD 0 default) = true) := by rw [hp]; decide
+  have hrun : ¬ ((onMainHeld.tasks.getD 0 default).state ≠ TaskRunning) := by decide +kernel
   have hs : step onMainHeld (NewPullRequest 300 event.pullRequest) =
       PullRequestRules.onMainApplied onMainHeld 300 event.pullRequest 0 (onMainHeld.tasks.getD 0 default)
         (stepRow onMainHeld (onMainHeld.tasks.getD 0 default)) := by
-    rw [hold_ends_rule onMainHeld 300 event.pullRequest 0 ho hn hM hJ hl hm, RoundRules.ite_t hS,
-      RoundRules.ite_f hnp, RoundRules.ite_t hW]
-  have h1 := h onMainHeld event rfl
-  rw [← pull_request_event_rule onMainHeld event rfl, guarded_at] at h1
+    rw [hold_ends_rule onMainHeld 300 event.pullRequest 0 namesNoGroup ho hn hM hJ hl hm, RoundRules.ite_f hrun,
+      RoundRules.ite_t hS, RoundRules.ite_f hnp, RoundRules.ite_t hW]
+  have h1 := h onMainHeld event rfl namesNoGroup
+  rw [← pull_request_event_rule onMainHeld event rfl namesNoGroup, guarded_at] at h1
   exact hne (h1.trans hs)
 
 /-- The controls: at `onMainHeld` and `event` the copy moves `a` on to place 3 with its passed head `h7`, and the plant

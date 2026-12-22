@@ -127,7 +127,7 @@ theorem count_ac_takeMerge (x : Stepping) (t : Task) (step : LineStep) (claim : 
     Rows.count awaitsChildren (takeMerge x t step claim ended) = Rows.count awaitsChildren x := by
   unfold takeMerge
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, Rows.count_ite, Rows.count_ite', Rows.count_emit,
-    Rows.count_mk, Rows.count_tellEnded]
+    Rows.count_forget, Rows.count_mk, Rows.count_tellEnded]
   simp (config := { decide := true }) only [awaitsChildren, EffectAwaitAgent, EffectOweTask, EffectNotice,
     EffectTakeMerge, EffectAwaitChildren, String.reduceBEq, Bool.false_or, Bool.or_false, Bool.false_and,
     Bool.false_eq_true, and_false, ↓reduceIte, Nat.add_zero, ite_self]
@@ -168,7 +168,8 @@ theorem count_ac_enterMember (st : Stepping) (t : Task) (p : Int64) (mb : Bool) 
   have hwm := fun x step start since => count_ac_waitMember x t p step start since
   unfold enterMember
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  simp only [Rows.count_ite, Rows.count_ite', Rows.count_emit, Rows.count_tellEnded, Rows.count_mk, hmo, hwm]
+  simp only [Rows.count_ite, Rows.count_ite', Rows.count_emit, Rows.count_tellEnded, Rows.count_mk, hmo, hwm,
+    Rows.count_mootAgentMember _ awaitsChildren_moot]
   simp (config := { decide := true }) only [awaitsChildren, EffectAwaitAgent, EffectOweTask, EffectNotice,
     EffectAwaitChildren, String.reduceBEq, Bool.false_or, Bool.or_false, Bool.false_and, Bool.false_eq_true,
     and_false, ↓reduceIte, Nat.add_zero]
@@ -192,7 +193,7 @@ theorem count_ac_handGroup (st : Stepping) (ti : Nat) (start : Owe) :
       Rows.count awaitsChildren
           (handMembers ti start' (groupOf (st.s.tasks.getD ti default)) { st with carry := cy }) ≤
         Rows.count awaitsChildren st := fun _ _ => count_ac_handMembers ti _ _ _
-  simp only [handGroup, Rows.count_mk]
+  simp only [handGroup, Rows.count, HandGroup.clearOwedHandOffWait_effects]
   exact key _ _
 
 theorem awaitAgent_main_ac (s : State) (at_ : Core.Time) (t : Task) (step : LineStep) (start : Owe)
@@ -212,7 +213,7 @@ theorem await_agent_no_children (s : State) (at_ : Core.Time) (start : Owe) :
       ⟨ti, step', since, -, -, -, h⟩ | ⟨ti, step', -, -, h⟩
   · simp [h]
   · rw [h]
-    unfold AwaitAgentRepeat.owes
+    simp only [AwaitAgentRepeat.owes, Stepping.out, HandGroup.clearOwedHandOffWait_effects]
     exact Nat.le_zero.mp (count_ac_enterReady { s, effects := [], «at» := at_, carry := start.groupReports }
       (s.tasks.getD ti default) step' start.claim start.movedBack start.report start.reason default true start.failed)
   · rw [h]
@@ -266,7 +267,8 @@ theorem no_double_start_alone : NoDoubleStartAlone step := by
   rcases AwaitAgentRepeat.awaitAgent_cases s e.«at» e.agentStart with h | ⟨ti', step', hT', -, hF', hO', h⟩ |
     ⟨ti', step', since, hT', -, hb', h⟩ | ⟨ti', step', hT', hg', h⟩ <;> rw [h]
   · simp [startsOf]
-  · refine Nat.le_trans (Rows.starts_enterReady_le _ _ _ _ _ _ _ _ _ _ _) ?_
+  · simp only [AwaitAgentRepeat.owes, Stepping.out, HandGroup.clearOwedHandOffWait_effects]
+    refine Nat.le_trans (Rows.starts_enterReady_le _ _ _ _ _ _ _ _ _ _ _) ?_
     simp only [Rows.starts, Rows.count, Rows.one]
     split <;> simp
   · exact held_starts_le _ s e.«at» e.agentStart ti' step' since

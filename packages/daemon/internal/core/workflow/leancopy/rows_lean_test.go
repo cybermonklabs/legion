@@ -939,6 +939,8 @@ var mrRowsFrame = leanlink.NewTheorems("../../lean", "Cores.Workflow.Rows.Frame"
 	"Workflow.Rows.awaitChildren_tasks",
 	"Workflow.Rows.closeOwed_tasks",
 	"Workflow.Rows.emit_tasks",
+	"Workflow.Rows.enterMember_group",
+	"Workflow.Rows.enterReady_group",
 	"Workflow.Rows.enterReady_frame",
 	"Workflow.Rows.enter_frame",
 	"Workflow.Rows.firstIndex_first",
@@ -978,6 +980,14 @@ func TestLean_Rows_Frame_Rows_closeOwed_tasks(t *testing.T) {
 
 func TestLean_Rows_Frame_Rows_emit_tasks(t *testing.T) {
 	mrRowsFrame.Check(t, "Workflow.Rows.emit_tasks")
+}
+
+func TestLean_Rows_Frame_Rows_enterMember_group(t *testing.T) {
+	mrRowsFrame.Check(t, "Workflow.Rows.enterMember_group")
+}
+
+func TestLean_Rows_Frame_Rows_enterReady_group(t *testing.T) {
+	mrRowsFrame.Check(t, "Workflow.Rows.enterReady_group")
 }
 
 func TestLean_Rows_Frame_Rows_enterReady_frame(t *testing.T) {

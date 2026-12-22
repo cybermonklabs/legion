@@ -118,6 +118,14 @@ theorem KeepsPast.handMembers {a : Stepping} {ti : Nat} {start : Owe} :
       rw [hm]
       exact fun q hq => hsp q (List.mem_cons_of_mem _ hq)
 
+private theorem KeepsPast.clearOwedHandOffWait {a x : Stepping} {ti from_ : Nat} (h : KeepsPast a x) :
+    KeepsPast a (clearOwedHandOffWait x ti from_) := by
+  unfold Workflow.clearOwedHandOffWait
+  dsimp only
+  split
+  · exact KeepsPast.put h rfl rfl (TaskPast.congr (h.task ti) rfl rfl rfl)
+  · exact h
+
 /-- A group's hand-off (`handGroup`) of a task that stands at a step place: its members' entries. -/
 theorem KeepsPast.handGroup {a x : Stepping} {ti : Nat} {start : Owe} (h : KeepsPast a x)
     (hsp : isStepPlace (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at» = true) :
@@ -127,7 +135,189 @@ theorem KeepsPast.handGroup {a x : Stepping} {ti : Nat} {start : Owe} (h : Keeps
     fun _ _ => KeepsPast.handMembers _ _ (KeepsPast.mk h rfl rfl) fun p hp => mem_groupOf_isStepPlace hsp hp
   unfold Workflow.handGroup
   dsimp only
-  exact KeepsPast.mk (key _ _) rfl rfl
+  exact KeepsPast.clearOwedHandOffWait (KeepsPast.mk (key _ _) rfl rfl)
+
+theorem KeepsPast.startMemberWait {a x : Stepping} {ti i : Nat} (h : KeepsPast a x)
+    (hm : memberStanding (x.s.tasks.getD ti default) (x.s.agentWaiters.getD i default).place = true) :
+    KeepsPast a (startMemberWait x ti i) := by
+  obtain ⟨-, -, hg, hp⟩ := memberStanding_parts hm
+  have hph := (isStepPlace_eq_true (mem_groupOf_isStepPlace (isStepPlace_of_grouped hg) hp)).2.2
+  unfold Workflow.startMemberWait
+  exact KeepsPast.enterReady_step (KeepsPast.mk (KeepsPast.removeAgentWait (KeepsPast.emit h)) rfl rfl) hph
+
+private theorem KeepsPast.ofMemberFrame {a x y : Stepping} (h : KeepsPast a x)
+    (hf : y.s.tasks.map withoutMemberWrite = x.s.tasks.map withoutMemberWrite)
+    (hat : y.s.attests = x.s.attests) : KeepsPast a y := by
+  have hl : y.s.tasks.length = x.s.tasks.length := by simpa only [List.length_map] using congrArg List.length hf
+  refine ⟨h.1, hat.trans h.2.1, hl.trans h.2.2.1, fun i => ?_⟩
+  have ht : TaskPast a.s i (withoutMemberWrite (x.s.tasks.getD i default)) := h.task i
+  rw [← withoutMemberWrite_getD hf i] at ht
+  exact ht
+
+private theorem KeepsPast.enterGroupAgain {a x : Stepping} {ti : Nat} {p : Int64} (h : KeepsPast a x)
+    (hti : ti < x.s.tasks.length) (hr : (x.s.tasks.getD ti default).state = TaskRunning) :
+    KeepsPast a (enterGroupAgain x ti p) := by
+  unfold Workflow.enterGroupAgain
+  have hn : (x.s.tasks.getD ti default).state ≠ TaskDone := by rw [hr]; decide
+  exact KeepsPast.enter (KeepsPast.put (KeepsPast.mootOwed h) rfl rfl (TaskPast.notDone (h.task ti) rfl hn))
+    (EnterPast.notDone (h.fresh_at hti) rfl hn)
+
+private theorem KeepsPast.returnGroupAttested {a x : Stepping} {ti : Nat} {reports : List MemberReport}
+    (h : KeepsPast a x) : KeepsPast a (returnGroupAttested x ti reports).2 := by
+  have hhold : ∀ (rs : List MemberReport) (acc : Stepping × Bool × List GroupFailure), KeepsPast a acc.1 →
+      KeepsPast a (holdMembersAttested ti rs acc).1 := by
+    intro rs
+    induction rs with
+    | nil => exact fun _ hz => hz
+    | cons m ms ih =>
+      rintro ⟨z, held, fs⟩ hz
+      simp only [holdMembersAttested]
+      split
+      · apply ih
+        unfold holdAttestedAt
+        simp only [Id.run_bind, Id.run_pure, id_run, id_pure, id_bind]
+        split
+        · exact hz
+        · split
+          · exact hz
+          · exact kp_forIn (KeepsPast.waitAttestation hz) fun _ _ _ hk => KeepsPast.tellInputHead hk
+      · exact ih _ hz
+  have hret : ∀ (task : String) (c : Handoff) (fs : List GroupFailure) (z : Stepping), KeepsPast a z →
+      KeepsPast a (fs.foldl (fun y f => returnFailedInput y task f c) z) := by
+    intro task c fs
+    induction fs with
+    | nil => exact fun _ hz => hz
+    | cons f fs ih =>
+      intro z hz
+      apply ih
+      by_cases hv : aTaskVerifies z.s.tasks = true
+      · unfold Workflow.returnFailedInput
+        simp only [hv, ↓reduceIte]
+        split
+        · exact hz
+        · exact KeepsPast.waitVerifying hz
+      · rw [returnFailedInput_eq _ _ _ _ (Bool.eq_false_iff.mpr hv)]
+        exact KeepsPast.returnInputStep hz
+  have hend : ∀ (T : Task) (rs : List MemberReport) (z : Stepping), KeepsPast a z → KeepsPast a (endMembersHeld T rs z) := by
+    intro T rs
+    induction rs with
+    | nil => exact fun _ hz => hz
+    | cons m ms ih => exact fun z hz => ih _ (KeepsPast.emit hz)
+  unfold Workflow.returnGroupAttested
+  dsimp only
+  split
+  · exact h
+  · split
+    · exact h
+    · let R := holdMembersAttested ti reports (x, false, [])
+      let task := (x.s.tasks.getD ti default).id
+      let c := carriedReport (carriedOf reports true)
+      have hh : KeepsPast a R.1 := hhold reports (x, false, []) h
+      have hq := hret task c R.2.2 { R.1 with carry := groupReportsOf reports } (KeepsPast.mk hh rfl rfl)
+      exact hend _ _ _ (KeepsPast.put (KeepsPast.mk hq rfl rfl) rfl rfl (hq.task ti))
+
+private theorem KeepsPast.returnGroup {a x : Stepping} {ti : Nat} {reports : List MemberReport} (h : KeepsPast a x)
+    (hti : ti < x.s.tasks.length) (hr : (x.s.tasks.getD ti default).state = TaskRunning) :
+    KeepsPast a (returnGroup x ti reports) := by
+  unfold Workflow.returnGroup
+  dsimp only
+  split
+  · unfold tellGroupFailuresOnMain
+    refine foldl_cases (KeepsPast a) _ ?_ reports x h
+    intro y m hy
+    unfold tellGroupFailureOnMain
+    dsimp only
+    repeat' split
+    all_goals first | exact hy | exact KeepsPast.emit (KeepsPast.mk hy rfl rfl)
+  split
+  · exact KeepsPast.returnGroupAttested h
+  · let T := x.s.tasks.getD ti default
+    let carried := failedOwn reports (carriedOf reports true)
+    let target := groupReturnTarget T (returnPlace (memberView T T.«at») 0) reports
+    let E := (endGroupRuns x T reports carried target).1
+    have hf := endGroupRuns_tasks x T reports carried target
+    have he : KeepsPast a E := h.same hf (endGroupRuns_attests _ _ _ _ _)
+    apply KeepsPast.mk (KeepsPast.returnWork (KeepsPast.put he rfl rfl (h.task ti)) ?_ ?_) rfl rfl
+    · simp only [putTask, List.length_set, hf]
+      exact hti
+    · intro hd
+      simp only [putTask, List.getD_eq_getElem?_getD, List.getElem?_set_self (by rw [hf]; exact hti), Option.getD_some,
+        hr] at hd
+      exact absurd hd (by decide)
+
+private theorem KeepsPast.passGroup {a x : Stepping} {ti : Nat} {reports : List MemberReport} (h : KeepsPast a x)
+    (hr : (x.s.tasks.getD ti default).state = TaskRunning) : KeepsPast a (passGroup x ti reports) := by
+  unfold Workflow.passGroup
+  dsimp only
+  let T := x.s.tasks.getD ti default
+  let E := (endGroupRuns x T reports (carriedOf reports false) 0).1
+  have he : KeepsPast a E := h.same (endGroupRuns_tasks _ _ _ _ _) (endGroupRuns_attests _ _ _ _ _)
+  have hn : T.state ≠ TaskDone := by rw [show T.state = TaskRunning from hr]; decide
+  exact KeepsPast.mk (KeepsPast.moveOn (KeepsPast.put he rfl rfl (TaskPast.notDone (h.task ti) rfl hn))) rfl rfl
+
+theorem KeepsPast.settleGroup {a x : Stepping} {ti : Nat} {inputWaiters : List AgentWaiter} (h : KeepsPast a x) :
+    KeepsPast a (settleGroup x ti inputWaiters) := by
+  unfold Workflow.settleGroup
+  simp only [Id.run_bind, Id.run_pure, id_run, id_bind, id_pure]
+  split
+  · exact h
+  · rename_i hguard
+    have hr : (x.s.tasks.getD ti default).state = TaskRunning :=
+      Classical.byContradiction fun hn => hguard (by simp [hn])
+    have hg : grouped (x.s.tasks.getD ti default) = true :=
+      Classical.byContradiction fun hn => hguard (by simp [Bool.eq_false_iff.mpr hn])
+    have hti : ti < x.s.tasks.length := by
+      by_cases hi : ti < x.s.tasks.length
+      · exact hi
+      · rw [Workflow.getD_default_of_le (Nat.le_of_not_gt hi)] at hg
+        exact absurd hg (by decide)
+    have hs := startWaitingMembers_same x ti hg inputWaiters
+    split
+    · exact h.same hs.1 hs.2
+    · split
+      · exact h
+      · split
+        · exact h.ofMemberFrame (rerunMembers_same x ti _ _ hg).1 (rerunMembers_same x ti _ _ hg).2
+        · split
+          · exact KeepsPast.enterGroupAgain h hti hr
+          · split
+            · exact KeepsPast.returnGroup h hti hr
+            · split
+              · exact h
+              · exact KeepsPast.passGroup h hr
+
+theorem KeepsPast.releaseImplementation {a x : Stepping} {ti : Nat} {tells : Bool} (h : KeepsPast a x)
+    (hti : ti < x.s.tasks.length) : KeepsPast a (releaseImplementation x ti tells) := by
+  ok_unfold [Workflow.releaseImplementation]
+  repeat' kp_step
+  all_goals first | exact hti | assumption
+
+private theorem KeepsPast.releaseGroupImplementation {a x : Stepping} {ti : Nat} {tells : Bool}
+    {inputWaiters : List AgentWaiter} (h : KeepsPast a x) (hti : ti < x.s.tasks.length)
+    (hg : grouped (x.s.tasks.getD ti default) = true) (hr : (x.s.tasks.getD ti default).state = TaskRunning) :
+    KeepsPast a (releaseGroupImplementation x ti tells inputWaiters) := by
+  refine releaseGroupImplementation_inv (KeepsPast a) h hti hg (fun _ h => KeepsPast.settleGroup h) ?_
+  intro b p hb he hp _
+  let V := releaseMemberView b ti p
+  let R := Workflow.releaseImplementation V ti tells
+  let first := (x.s.tasks.getD ti default).«at»
+  have hi : ti < b.s.tasks.length := by rw [he]; exact hti
+  have hB : (b.s.tasks.getD ti default).state = TaskRunning := by rw [he]; exact hr
+  have hv : KeepsPast a V := KeepsPast.put hb rfl rfl (TaskPast.notDone (hb.task ti) rfl (by
+    change (b.s.tasks.getD ti default).state ≠ TaskDone
+    rw [hB]
+    decide))
+  have hR : KeepsPast a R := KeepsPast.releaseImplementation hv
+    (by simpa only [V, releaseMemberView, putTask, List.length_set] using hi)
+  obtain ⟨hf, hQuiet, _⟩ := releaseMember_frame b tells hi hp
+  obtain ⟨hsh, hs, _⟩ := memberTaskAfter_doneFields (R.s.tasks.getD ti default) (R.group.getD { place := 0 }) first
+  have hA : KeepsPast a (afterTake R ti first) :=
+    KeepsPast.put hR rfl rfl (TaskPast.notDone (hR.task ti) hsh (by rw [hs, hf.1, hB]; decide))
+  rw [afterMemberReport_eq, hQuiet]
+  simp only [Bool.false_eq_true, ↓reduceIte]
+  apply kp_ite
+  · exact KeepsPast.settleGroup (hA.same (forgetMember_tasks _ _ _) (by unfold forgetMember; split <;> rfl))
+  · exact hA
 
 namespace DoneKept
 
@@ -156,11 +346,11 @@ theorem reachAt_past {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h
     (hlt : Case.index s r < s.tasks.length) (h : C5Reach.ReachAt s t r st) : KeepsPast (ref s) st := by
   induction h with
   | pre hp => exact (pre_past hN hp).1
-  | moveOn c n w hp => exact KeepsPast.moveOn (pre_past hN hp).1
-  | returnWork c reason n w hp =>
+  | moveOn c n w hp _ => exact KeepsPast.moveOn (pre_past hN hp).1
+  | returnWork c reason n w hp _ =>
     obtain ⟨hk, hs⟩ := pre_past hN hp
     exact KeepsPast.returnWork hk (by rw [hk.2.2.1]; exact hlt) fun hd => Or.inl ((hs _) ▸ hd)
-  | settleRound row before at' c n w hp =>
+  | settleRound row before at' c n w hp _ =>
     obtain ⟨hk, hs⟩ := pre_past hN hp
     exact KeepsPast.settleRound hk (by rw [hk.2.2.1]; exact hlt) fun hd => Or.inl ((hs _) ▸ hd)
   | plain f hq hr ih => exact KeepsPast.emit ih
@@ -183,47 +373,74 @@ theorem pastOut_refuseSpent {s : State} {X : Stepping} {r : Report} {code w : St
     PastOut s (refuseSpent X r code w) :=
   pastOut_refuse (KeepsPast.spend h)
 
-theorem pastOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.map (·.id)).Nodup) :
-    PastOut s (report s t r) := by
+private theorem pastOut_reportOn (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.map (·.id)).Nodup) :
+    PastOut s (reportOn { s, effects := [], «at» := t } r).out := by
   have hk : KeepsPast (ref s) { s, effects := [], «at» := t } := KeepsPast.refl _ hN
   rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
-  · rw [report_invalidReturnTo h]
+  · rw [reportOn_invalidReturnTo h]
     exact pastOut_refuse hk
-  · rw [report_noRun h]
+  · rw [reportOn_noRun h]
     obtain ⟨code, w, h1⟩ :=
       servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
     rw [h1]
     exact pastOut_refuse hk
-  · obtain ⟨w, hw⟩ := report_stale (t := t) h
+  · obtain ⟨w, hw⟩ := reportOn_stale (t := t) (g := none) h
     rw [hw]
     exact pastOut_refuseSpent hk
-  · obtain ⟨code, w, hw⟩ := report_noTask (t := t) h
+  · obtain ⟨code, w, hw⟩ := reportOn_noTask (t := t) (g := none) h
     rw [hw]
     exact pastOut_refuseSpent hk
-  · obtain ⟨w, hw⟩ := report_author (t := t) h
+  · obtain ⟨w, hw⟩ := reportOn_author (t := t) (g := none) h
     rw [hw]
     exact pastOut_refuse hk
-  · obtain ⟨w, hw⟩ := report_superseded (t := t) h
+  · obtain ⟨w, hw⟩ := reportOn_superseded (t := t) (g := none) h
     rw [hw]
     exact pastOut_refuse hk
-  · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
+  · obtain ⟨code, w, hw⟩ := reportOn_ahead (t := t) (g := none) h
     rw [hw]
     exact pastOut_refuse hk
-  · obtain ⟨w, hw⟩ := report_behind (t := t) h
+  · obtain ⟨w, hw⟩ := reportOn_behind (t := t) (g := none) h
     rw [hw]
     exact pastOut_refuse (kp_ite (kp_ite (KeepsPast.emit hk) (KeepsPast.owe hk)) hk)
-  · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
+  · obtain ⟨w, hw⟩ := reportOn_stalePlace (t := t) (g := none) h
     rw [hw]
     exact pastOut_refuse hk
-  · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+  · rcases reportOn_later (t := t) (g := none) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]
       exact pastOut_refuseSpent hk
     · rw [hw]
       exact pastOut_refuse hk
-  · obtain ⟨st, hR, hout⟩ := C5Reach.report_takenAt (t := t) h
+  · obtain ⟨st, hR, hout⟩ := C5Reach.reportOn_takenAt (t := t) h
     rw [hout]
     exact pastOut_of (KeepsPast.settleAttestations
       (reachAt_past hN (C5Frames.taskIndex_found (OfTask.bools h.1.1.1).2.1).1 hR))
+
+theorem pastOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.map (·.id)).Nodup) :
+    PastOut s (report s t r) := by
+  have hMember (ti : Nat) (m : Int64) :
+      PastOut s (afterMemberReport (reportOn (memberStart s t ti m) r) ti
+        (s.tasks.getD ti default).«at» s.agentWaiters).out := by
+    let X := reportOn (memberStart s t ti m) r
+    let A := afterTake X ti (s.tasks.getD ti default).«at»
+    obtain ⟨hf, hat⟩ := memberReport_afterTake s t r ti m
+    have ha : KeepsPast (ref s) A := (KeepsPast.refl _ hN).ofMemberFrame hf hat
+    have hs : ∀ id p, KeepsPast (ref s) (settleGroup (forgetMember A id p) ti s.agentWaiters) := fun id p =>
+      KeepsPast.settleGroup (ha.same (forgetMember_tasks A id p) (by unfold forgetMember; split <;> rfl))
+    change PastOut s (afterMemberReport X ti (s.tasks.getD ti default).«at» s.agentWaiters).out
+    rw [afterMemberReport_eq]
+    split
+    · exact pastOut_of (KeepsPast.settleAttestations (kp_ite (hs _ _) ha))
+    · exact pastOut_of (kp_ite (hs _ _) ha)
+  refine report_by_member (PastOut s) (fun _ => pastOut_reportOn s t r hN) ?_ (fun ti m _ _ _ => hMember ti m)
+  intro ti m hm h0 _
+  unfold lateMember
+  dsimp only
+  rw [reportMember_place hm h0]
+  split
+  · exact pastOut_reportOn s t r hN
+  · split
+    · exact hMember ti m
+    · exact pastOut_refuse (KeepsPast.refl _ hN)
 
 theorem pastOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent)
     (hN : (s.tasks.map (·.id)).Nodup) : PastOut s (pullRequestEvent s t p) := by
@@ -237,6 +454,10 @@ theorem pastOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
     | exact pastOut_same hN []
     | exact ⟨_, rfl, ha⟩
     | (refine pastOut_keeps (X := _) ?_
+       first
+         | (obtain ⟨hi, hg, hr⟩ := groupEvent_parts (show groupEvent s p = true from ‹_›)
+            exact KeepsPast.releaseGroupImplementation ha hi hg hr)
+         | skip
        repeat' kp_step
        all_goals exact (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by simp_all)).1)
 
@@ -251,7 +472,8 @@ theorem pastOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point 
     all_goals first
       | exact pastOut_same hN []
       | (refine pastOut_keeps (X := _) ?_
-         repeat' kp_step)
+         repeat' kp_step
+         all_goals assumption)
 
 /-- An `AwaitAgent` changes nothing, owes its start at once (`enterReady`), holds it in a wait (`waitAgent`), or, at a
 task in a group, hands it to the members the group has not started (`handGroup`): `AwaitAgentRepeat.awaitAgent_cases`.
@@ -265,7 +487,8 @@ theorem pastOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.ta
   rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, stp, hT, -, -, -, h⟩ |
       ⟨ti, stp, since, hT, -, -, h⟩ | ⟨ti, stp, -, hg, h⟩ <;> rw [h]
   · exact pastOut_same hN []
-  · exact pastOut_keeps (KeepsPast.enterReady (KeepsPast.refl _ hN) (hE ti hT.1))
+  · exact pastOut_keeps (KeepsPast.clearOwedHandOffWait
+      (KeepsPast.mk (KeepsPast.enterReady (KeepsPast.refl _ hN) (hE ti hT.1)) rfl rfl))
   · exact pastOut_keeps (KeepsPast.waitAgent
       (KeepsPast.forgetRunningAgent (KeepsPast.mootOwed (KeepsPast.refl _ hN))) (hE ti hT.1))
   · exact pastOut_keeps (KeepsPast.handGroup (KeepsPast.refl _ hN) (isStepPlace_of_grouped hg))

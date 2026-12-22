@@ -295,6 +295,89 @@ theorem put_waitersOrdered {l : List AgentWaiter} (hl : WaitersOrdered l) (v : A
     have hk : b.since = a.since ∧ b.task = a.task ∧ b.episode = a.episode := ⟨h1.symm, h2.symm, h3.symm⟩
     exact ⟨WaitsBefore.congr ⟨rfl, rfl, rfl⟩ hk, WaitsBefore.congr hk ⟨rfl, rfl, rfl⟩⟩
 
+/-! ## The order of agent occupants -/
+
+/-- Strictly before in the order the copy keeps its occupants in (`rememberRunningAgent`, `Step.lean:79-86`; Go's,
+`core/workflow/agent_wait.go:98-101`): by task, then place. -/
+def OccBefore (a b : AgentOccupant) : Prop := a.task < b.task ∨ a.task = b.task ∧ a.place < b.place
+
+instance (a b : AgentOccupant) : Decidable (OccBefore a b) := by unfold OccBefore; infer_instance
+
+namespace StartAgent
+
+/-- The comparator `rememberRunningAgent` puts occupants in order with: by task, then place (`Step.lean:85-86`; Go's
+`core/workflow/agent_wait.go:98-101`). -/
+abbrev byTaskPlace : AgentOccupant → AgentOccupant → Ordering :=
+  fun a b => (compare a.task b.task).then (compare a.place b.place)
+
+theorem int64_compare_lt (a b : Int64) : compare a b = .lt ↔ a < b := compareOfLessAndEq_eq_lt
+
+theorem int64_compare_gt (a b : Int64) : compare a b = .gt ↔ b < a := by
+  rw [Std.OrientedCmp.gt_iff_lt]
+  exact compareOfLessAndEq_eq_lt
+
+theorem byTaskPlace_eq {a b : AgentOccupant} : byTaskPlace a b = .eq ↔ a.task = b.task ∧ a.place = b.place := by
+  simp only [byTaskPlace, Ordering.then_eq_eq, Std.compare_eq_iff_eq]
+
+theorem OccBefore.trans {a b c : AgentOccupant} (h1 : OccBefore a b) (h2 : OccBefore b c) : OccBefore a c := by
+  unfold OccBefore at *
+  rcases h1 with h1 | ⟨e1, h1⟩ <;> rcases h2 with h2 | ⟨e2, h2⟩
+  · exact Or.inl (String.lt_trans h1 h2)
+  · exact Or.inl (e2 ▸ h1)
+  · exact Or.inl (by rw [e1]; exact h2)
+  · exact Or.inr ⟨e1.trans e2, Int64.lt_trans h1 h2⟩
+
+theorem OccBefore.irrefl (a : AgentOccupant) : ¬ OccBefore a a := by
+  unfold OccBefore
+  rintro (h | ⟨-, h⟩)
+  · exact String.lt_irrefl _ h
+  · exact Int64.lt_irrefl h
+
+/-- In a list in the copy's order, an occupant is named by its task and place. -/
+theorem unique_of_pairwise {l : List AgentOccupant} (hl : l.Pairwise OccBefore)
+    {x y : AgentOccupant} (hx : x ∈ l) (hy : y ∈ l) (ht : x.task = y.task) (hp : x.place = y.place) : x = y := by
+  induction l with
+  | nil => simp at hx
+  | cons c l ih =>
+    rw [List.pairwise_cons] at hl
+    rcases List.mem_cons.1 hx with rfl | hx' <;> rcases List.mem_cons.1 hy with rfl | hy'
+    · rfl
+    · have h := hl.1 y hy'
+      unfold OccBefore at h
+      rw [ht, hp] at h
+      exact absurd h (OccBefore.irrefl y)
+    · have h := hl.1 x hx'
+      unfold OccBefore at h
+      rw [← ht, ← hp] at h
+      exact absurd h (OccBefore.irrefl x)
+    · exact ih hl.2 hx' hy'
+
+/-- The copy's insert of an occupant keeps the occupants in order by task, then place. -/
+theorem put_pairwise_occ {l : List AgentOccupant} (hl : l.Pairwise OccBefore) (v : AgentOccupant) :
+    (put l v byTaskPlace).Pairwise OccBefore := by
+  refine put_pairwise (R := OccBefore) ?_ (fun a b c => OccBefore.trans) ?_ ?_ hl v
+  · intro a b
+    simp only [byTaskPlace, Ordering.then_eq_lt, string_compare_lt, Std.compare_eq_iff_eq, int64_compare_lt,
+      OccBefore]
+  · intro a b hlt hne
+    have hgt : byTaskPlace a b = .gt := by
+      cases h : byTaskPlace a b
+      · exact absurd h hlt
+      · exact absurd h hne
+      · rfl
+    simp only [byTaskPlace, Ordering.then_eq_gt, string_compare_gt, Std.compare_eq_iff_eq, int64_compare_gt] at hgt
+    unfold OccBefore
+    rcases hgt with h | ⟨e1, h⟩
+    · exact Or.inl h
+    · exact Or.inr ⟨e1.symm, h⟩
+  · intro a b h c
+    obtain ⟨h1, h2⟩ := byTaskPlace_eq.1 h
+    unfold OccBefore
+    rw [h1, h2]
+    exact ⟨id, id⟩
+
+end StartAgent
+
 /-! ## The axioms check -/
 
 /-- info: 'Workflow.WaitsBefore.trans' depends on axioms: [propext, Classical.choice, Quot.sound] -/

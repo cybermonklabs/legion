@@ -69,6 +69,15 @@ end MergedNeverBack
 
 /-! ## The events that start or hold a running task, end runs, or close owed tasks -/
 
+private theorem keepsMerged_startMemberWait {a x : Stepping} {ti i : Nat} (h : KeepsMerged a x)
+    (hm : memberStanding (x.s.tasks.getD ti default) (x.s.agentWaiters.getD i default).place = true) :
+    KeepsMerged a (startMemberWait x ti i) := by
+  obtain ⟨-, -, hg, hp⟩ := memberStanding_parts hm
+  have hph := (isStepPlace_eq_true (mem_groupOf_isStepPlace (isStepPlace_of_grouped hg) hp)).2.2
+  unfold startMemberWait
+  exact KeepsMerged.mk
+    (KeepsMerged.enterReady_step (KeepsMerged.mk (KeepsMerged.removeAgentWait (KeepsMerged.emit h)) rfl) hph) rfl
+
 theorem mout_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint)
     (hN : (s.tasks.map (·.id)).Nodup) : MOut s (agentAvailable s at_ g point) := by
   unfold agentAvailable
@@ -79,7 +88,9 @@ theorem mout_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : O
     all_goals first
       | exact mout_same hN []
       | (refine mout_keeps (t := at_) ?_
-         repeat' km_step)
+         repeat' first
+           | exact keepsMerged_startMemberWait (by assumption) (by assumption)
+           | km_step)
     all_goals exact MergedNeverBack.low_of_ready (by assumption) (MergedNeverBack.ready_of_guard (by assumption))
 
 theorem mout_delivered (s : State) (e : Core.EffectID) (hN : (s.tasks.map (·.id)).Nodup) :
@@ -140,17 +151,17 @@ def MFinishes (s : State) (t : Core.Time) (r : Report) (out : State × List Effe
   ∃ st, MReach s t r st ∧ out = ((settleAttestations st).s, (settleAttestations st).effects)
 
 theorem mfinishes_ite {s : State} {t : Core.Time} {r : Report} {p : Prop} [Decidable p]
-    {a b : Id (State × List Effect)} (ha : p → MFinishes s t r a.run) (hb : ¬ p → MFinishes s t r b.run) :
-    MFinishes s t r (if p then a else b).run := by
+    {a b : Id Stepping} (ha : p → MFinishes s t r a.run.out) (hb : ¬ p → MFinishes s t r b.run.out) :
+    MFinishes s t r (if p then a else b).run.out := by
   split
   · exact ha ‹_›
   · exact hb ‹_›
 
 theorem mfinishes_settle {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : MReach s t r st) :
-    MFinishes s t r (pure (report.settleStep st) : Id (State × List Effect)).run := ⟨st, h, rfl⟩
+    MFinishes s t r (pure (reportOn.settleStep st) : Id Stepping).run.out := ⟨st, h, rfl⟩
 
 theorem mfinishes_settle' {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : MReach s t r st) :
-    MFinishes s t r (report.settleStep st) := ⟨st, h, rfl⟩
+    MFinishes s t r (reportOn.settleStep st).out := ⟨st, h, rfl⟩
 
 theorem MReach.plain' {s : State} {t : Core.Time} {r : Report} {st : Stepping} {f : Effect}
     (h : MReach s t r st) (hq : Quiet f) : MReach s t r (emit st f).2 := MReach.plain f hq h
@@ -271,7 +282,7 @@ theorem notMerged_of_fail {s : State} {r : Report} (hR : ¬ RefusedLater s r) (h
 set_option maxHeartbeats 1000000 in
 /-- A taken report of the task's current run: an `MReach` stepping, settled. -/
 theorem report_mfinishes_current {s : State} {t : Core.Time} {r : Report} (h : Taken s r) (hC : Current s r) :
-    MFinishes s t r (report s t r) := by
+    MFinishes s t r (reportOn { s, effects := [], «at» := t } r).out := by
   obtain ⟨hJ, hR⟩ := h
   have f0 := Fresh.bools hJ.1.1.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
@@ -283,9 +294,11 @@ theorem report_mfinishes_current {s : State} {t : Core.Time} {r : Report} (h : T
   have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
   rw [hsite] at l2
   simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
-  simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_true, Bool.true_and, Bool.false_and, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, reportOn]
+  simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
+    Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and, Bool.and_true,
+    Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false, Bool.and_self,
+    bne_self_eq_false, Option.isSome_none, Option.any_none, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
   repeat' (first | (intro _) | with_reducible apply mfinishes_ite)
   all_goals first | with_reducible apply mfinishes_settle | with_reducible apply mfinishes_settle'
   all_goals repeat' mreach_step
@@ -299,7 +312,7 @@ theorem report_mfinishes_current {s : State} {t : Core.Time} {r : Report} (h : T
 set_option maxHeartbeats 1000000 in
 /-- A taken report that is not of the task's current run: rule 17's writes alone, settled. -/
 theorem report_mfinishes_left {s : State} {t : Core.Time} {r : Report} (h : Taken s r) (hC : ¬ Current s r) :
-    MFinishes s t r (report s t r) := by
+    MFinishes s t r (reportOn { s, effects := [], «at» := t } r).out := by
   obtain ⟨hJ, hR⟩ := h
   have f0 := Fresh.bools hJ.1.1.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
@@ -312,16 +325,18 @@ theorem report_mfinishes_left {s : State} {t : Core.Time} {r : Report} (h : Take
   have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
   rw [hsite] at l2
   simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
-  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
-  simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, f0, g1, g2, g3, fc, l1,
-    l3, l4, l5, l6, l8, fwk, hlf]
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, reportOn]
+  simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
+    Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and, Bool.and_true,
+    Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false, Bool.and_self,
+    bne_self_eq_false, Option.isSome_none, Option.any_none, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk, hlf]
   repeat' (first | (intro _) | with_reducible apply mfinishes_ite)
   all_goals first | with_reducible apply mfinishes_settle | with_reducible apply mfinishes_settle'
   all_goals repeat' mreach_step
   all_goals (apply C5Reach.Pre.base'; rfl)
 
-theorem report_mfinishes {s : State} {t : Core.Time} {r : Report} (h : Taken s r) : MFinishes s t r (report s t r) := by
+theorem report_mfinishes {s : State} {t : Core.Time} {r : Report} (h : Taken s r) :
+    MFinishes s t r (reportOn { s, effects := [], «at» := t } r).out := by
   by_cases hC : Current s r
   · exact report_mfinishes_current h hC
   · exact report_mfinishes_left h hC
@@ -402,31 +417,84 @@ theorem mout_refuseSpent {s : State} {t : Core.Time} {X : Stepping} {r : Report}
     (h : KeepsMerged { s, effects := [], «at» := t } X) : MOut s (refuseSpent X r code w) :=
   mout_refuse (KeepsMerged.spend h)
 
-/-- Every report, from a state whose tasks meet the rows' contract. -/
-theorem mout_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contract s) : MOut s (report s t r) := by
+/-- A report read without a group's take. -/
+private theorem mout_reportOn (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contract s) :
+    MOut s (reportOn { s, effects := [], «at» := t } r).out := by
   have hN := hc.1
   have hk : KeepsMerged { s, effects := [], «at» := t } { s, effects := [], «at» := t } := KeepsMerged.refl _ hN
   rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
-  · rw [report_invalidReturnTo h]; exact mout_refuse hk
-  · rw [report_noRun h]
+  · rw [reportOn_invalidReturnTo h]; exact mout_refuse hk
+  · rw [reportOn_noRun h]
     obtain ⟨code, w, h1⟩ :=
       servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
     rw [h1]; exact mout_refuse hk
-  · obtain ⟨w, hw⟩ := report_stale (t := t) h; rw [hw]; exact mout_refuseSpent hk
-  · obtain ⟨code, w, hw⟩ := report_noTask (t := t) h; rw [hw]; exact mout_refuseSpent hk
-  · obtain ⟨w, hw⟩ := report_author (t := t) h; rw [hw]; exact mout_refuse hk
-  · obtain ⟨w, hw⟩ := report_superseded (t := t) h; rw [hw]; exact mout_refuse hk
-  · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h; rw [hw]; exact mout_refuse hk
-  · obtain ⟨w, hw⟩ := report_behind (t := t) h; rw [hw]
+  · obtain ⟨w, hw⟩ := reportOn_stale (t := t) (g := none) h; rw [hw]; exact mout_refuseSpent hk
+  · obtain ⟨code, w, hw⟩ := reportOn_noTask (t := t) (g := none) h; rw [hw]; exact mout_refuseSpent hk
+  · obtain ⟨w, hw⟩ := reportOn_author (t := t) (g := none) h; rw [hw]; exact mout_refuse hk
+  · obtain ⟨w, hw⟩ := reportOn_superseded (t := t) (g := none) h; rw [hw]; exact mout_refuse hk
+  · obtain ⟨code, w, hw⟩ := reportOn_ahead (t := t) (g := none) h; rw [hw]; exact mout_refuse hk
+  · obtain ⟨w, hw⟩ := reportOn_behind (t := t) (g := none) h; rw [hw]
     exact mout_refuse (km_ite (km_ite (KeepsMerged.emit hk) (KeepsMerged.owe hk)) hk)
-  · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h; rw [hw]; exact mout_refuse hk
-  · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+  · obtain ⟨w, hw⟩ := reportOn_stalePlace (t := t) (g := none) h; rw [hw]; exact mout_refuse hk
+  · rcases reportOn_later (t := t) (g := none) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]; exact mout_refuseSpent hk
     · rw [hw]; exact mout_refuse hk
   · obtain ⟨st, hR, hout⟩ := report_mfinishes (t := t) h
     rw [hout]
     obtain ⟨r, hr, hk⟩ := KeepsMerged.settleAttestations (mreach_keeps hc (OfTask.bools h.1.1.1).2.1 hR) hc.2.2
     exact mout_keepsR hr hk
+
+private theorem keeps_line_bound {s : State} {x : Stepping} {t : Core.Time}
+    (h : KeepsMerged { s, effects := [], «at» := t } x) (hc : Rows.Contract s) (i : Nat) :
+    (x.s.tasks.getD i default).line.length < 2 ^ 62 := by
+  rw [(core_eq (h.task i).1.1).2.2]
+  by_cases hi : i < s.tasks.length
+  · exact hc.2.2 _ (Rows.getD_mem hi)
+  · rw [getD_default_of_le (Nat.le_of_not_gt hi)]
+    decide
+
+private theorem mout_memberReport (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contract s)
+    (ti : Nat) (m : Int64) :
+    MOut s (afterMemberReport (reportOn (memberStart s t ti m) r) ti
+      (s.tasks.getD ti default).«at» s.agentWaiters).out := by
+  let X := reportOn (memberStart s t ti m) r
+  let A := afterTake X ti (s.tasks.getD ti default).«at»
+  have hk := KeepsMerged.refl ({ s, effects := [], «at» := t } : Stepping) hc.1
+  have hA : KeepsMerged { s, effects := [], «at» := t } A :=
+    hk.ofMemberFrame (DoneOnly.memberReport_afterTake s t r ti m).1
+  have hs : ∀ id p, KeepsMerged { s, effects := [], «at» := t } (settleGroup (forgetMember A id p) ti s.agentWaiters) := by
+    intro id p
+    have hF := KeepsMerged.of_tasks hA (forgetMember_tasks A id p)
+    exact hF.settleGroup (keeps_line_bound hF hc ti) s.agentWaiters
+  change MOut s (afterMemberReport X ti (s.tasks.getD ti default).«at» s.agentWaiters).out
+  rw [afterMemberReport_eq]
+  split
+  · obtain ⟨ref, hR, hK⟩ := KeepsMerged.settleAttestations (km_ite (hs _ _) hA) hc.2.2
+    exact mout_keepsR hR hK
+  · exact mout_keeps (km_ite (hs _ _) hA)
+
+/-- A member is read at its own place whether it stands or supplies a late review. The group's decision and the
+attestation settle run at the restored place. -/
+theorem mout_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contract s) : MOut s (report s t r) := by
+  have hk := KeepsMerged.refl ({ s, effects := [], «at» := t } : Stepping) hc.1
+  refine report_by_member (MOut s) (fun _ => mout_reportOn s t r hc) ?_ ?_
+  · intro ti m hm h0 _
+    by_cases hL : C5Frames.LateRead s r
+    · rw [lateMember_reportOn (st := { s, effects := [], «at» := t }) (r := r) hL]
+      exact mout_reportOn s t r hc
+    · have hg : (decide (r.returnTo < 0) || r.serving == 0 || r.serving != s.generation ||
+          r.generation != s.generation) = false := by
+        apply Bool.eq_false_iff.mpr
+        intro h
+        apply hL
+        simpa only [C5Frames.LateRead, Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq, bne_iff_ne, or_assoc] using h
+      by_cases hr : lateMemberReview s (s.tasks.getD ti default) m r = true
+      · rw [lateMember_review hm h0 hg hr]
+        exact mout_memberReport s t r hc ti m
+      · rw [lateMember_refuse hg (by rw [reportMember_place hm h0]; exact Bool.eq_false_iff.mpr hr)]
+        exact mout_refuse hk
+  · intro ti m _ _ _
+    exact mout_memberReport s t r hc ti m
 
 /-- A `Settle`, from a state whose tasks meet the rows' contract: the held verifying waits are given back where nothing
 verifies, the attestations settle, the runs over end, each retro held for children is released or held again, the
@@ -467,21 +535,113 @@ theorem pr_facts {s : State} (hc : Rows.Contract s) {id : String}
     stepAt_ok_of_standing hs (by decide) (by decide) (by decide) (by decide) (by decide),
     hc.2.2 _ (Rows.getD_mem hti)⟩
 
-/-- An event of the task's own pull request, from a state whose tasks meet the rows' contract: it moves on a task that
-stands at its implementation step, and not a passed task on main (LEGION's rules of 2026-12-17 22:52Z and 2026-12-18
-00:51Z); it ends a hold as a refusal only of a task not on main, and a hold of a task on main as work on main (LEGION
-2026-12-18 20:12Z). -/
+private theorem keeps_groupRelease {s : State} {t : Core.Time} {ti : Nat} {tell : Bool} {T : Task}
+    (hc : Rows.Contract s) (hi : ti < s.tasks.length) :
+    ∀ (places : List Int64) (X : Stepping), KeepsMerged { s, effects := [], «at» := t } X →
+      (X.s.tasks.getD ti default).state = TaskRunning →
+      (X.s.tasks.getD ti default).line = T.line → (X.s.tasks.getD ti default).«at» = T.«at» →
+      (∀ p ∈ places, isStepPlace T p = true) →
+      KeepsMerged { s, effects := [], «at» := t } (releaseGroupMembers T ti tell s.agentWaiters places X)
+  | [], _, h, _, _, _, _ => h.settleGroup (keeps_line_bound h hc ti) s.agentWaiters
+  | p :: ps, X, h, hrun, hline, hat, hplaces => by
+    simp only [releaseGroupMembers]
+    split
+    · let V : Stepping := { X with
+          s.tasks := putTask X.s.tasks ti (memberView (X.s.tasks.getD ti default) p)
+          group := some { place := p } }
+      let R := releaseImplementation V ti tell
+      let Z := afterTake R ti T.«at»
+      have hiX : ti < X.s.tasks.length := by rw [h.2.1]; exact hi
+      have hp : isStepPlace (X.s.tasks.getD ti default) p = true := by
+        rw [isStepPlace_congr hline]
+        exact hplaces p List.mem_cons_self
+      obtain ⟨hsettle, U, hTasks, hU⟩ := releaseGroupMember_restores X ti p tell hiX hp
+      have hsettle : (R.group.getD { place := 0 }).settle = false := hsettle
+      have ht : Z.s.tasks = putTask X.s.tasks ti U := by
+        have ht' : (afterTake R ti (X.s.tasks.getD ti default).«at»).s.tasks = putTask X.s.tasks ti U := hTasks
+        simpa only [Z, hat] using ht'
+      have hUOk : TaskOK s ti U :=
+        TaskOK.record (h.task ti) ((h.task ti).low_of (stepsPassed_running hrun))
+          (by rw [core, core, hU.id, hU.needs, hU.line]) hU.pullState hU.pullMergedIntoIssueBase
+          hU.mainFact hU.pass hU.at_ hU.state
+      have hZ : KeepsMerged { s, effects := [], «at» := t } Z := KeepsMerged.put h ht hUOk
+      have hget : Z.s.tasks.getD ti default = U := by rw [ht, putTask, C5Frames.getD_set_self hiX]
+      let res := afterMemberReport R ti T.«at» s.agentWaiters
+      change KeepsMerged { s, effects := [], «at» := t }
+        (if (R.group.getD { place := 0 }).reported then res
+         else releaseGroupMembers T ti tell s.agentWaiters ps res)
+      by_cases hr : (R.group.getD { place := 0 }).reported = true
+      · rw [if_pos hr]
+        unfold res
+        rw [afterMemberReport_eq]
+        simp only [hsettle, hr, Bool.false_eq_true, ↓reduceIte]
+        let g := R.group.getD { place := 0 }
+        let F := forgetMember Z (memberTaskAfter (R.s.tasks.getD ti default) g T.«at»).id g.place
+        have hForget : KeepsMerged { s, effects := [], «at» := t } F :=
+          KeepsMerged.of_tasks hZ (forgetMember_tasks Z _ _)
+        exact hForget.settleGroup (keeps_line_bound hForget hc ti) s.agentWaiters
+      · rw [if_neg hr]
+        have hres : res = Z := by
+          unfold res Z
+          simp only [afterMemberReport_eq, hsettle, hr, Bool.false_eq_true, ↓reduceIte]
+        rw [hres]
+        exact keeps_groupRelease hc hi ps Z hZ (by rw [hget, hU.state]; exact hrun)
+          (by rw [hget, hU.line, hline]) (by rw [hget, hU.at_, hat])
+          (fun q hq => hplaces q (List.mem_cons_of_mem _ hq))
+    · exact keeps_groupRelease hc hi ps X h hrun hline hat (fun q hq => hplaces q (List.mem_cons_of_mem _ hq))
+
+private theorem keeps_groupPR {s : State} {t : Core.Time} {ti : Nat} {tell : Bool} {X : Stepping}
+    (hc : Rows.Contract s) (h : KeepsMerged { s, effects := [], «at» := t } X) (hi : ti < s.tasks.length)
+    (hRun : (X.s.tasks.getD ti default).state = TaskRunning) (hg : grouped (X.s.tasks.getD ti default) = true) :
+    KeepsMerged { s, effects := [], «at» := t } (releaseGroupImplementation X ti tell s.agentWaiters) := by
+  let T := X.s.tasks.getD ti default
+  change KeepsMerged { s, effects := [], «at» := t }
+    (if T.wait == "" then releaseGroupMembers T ti tell s.agentWaiters (groupOf T) X else settleGroup X ti s.agentWaiters)
+  by_cases hw : (T.wait == "") = true
+  · rw [ite_eq_left hw]
+    exact keeps_groupRelease hc hi _ X h hRun rfl rfl
+      (fun _ hp => mem_groupOf_isStepPlace (isStepPlace_of_grouped hg) hp)
+  · rw [ite_eq_right hw]
+    exact h.settleGroup (keeps_line_bound h hc ti) s.agentWaiters
+
+/-- An own pull request event moves only a running task at its implementation step. It ends a hold as a refusal
+only when the task is not on main, and otherwise ends the hold as work on main. -/
 theorem mout_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s) :
     MOut s (pullRequestEvent s t p) := by
   have hN := hc.1
+  have hB : KeepsMerged { s, effects := [], «at» := t }
+      { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := t } :=
+    KeepsMerged.mk (KeepsMerged.refl _ hN) rfl
   unfold pullRequestEvent
-  simp only [Id.run_pure, Id.run_bind]
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
+    Id.run_bind, id_pure, id_run, Stepping.out]
+  by_cases hg : groupEvent s p = true
+  · rw [ite_eq_left hg]
+    by_cases hl : (!s.lingers) = true
+    · rw [ite_eq_left hl]
+      simp only [groupEvent, Bool.and_eq_true, beq_iff_eq] at hg
+      obtain ⟨⟨⟨hf, -⟩, hr⟩, hgr⟩ := hg
+      exact mout_keeps (keeps_groupPR (tell := p.tells) hc hB (C5Frames.taskIndex_found hf).1 hr hgr)
+    · rw [ite_eq_right hl]
+      exact mout_keeps hB
+  rw [if_neg hg]
+  unfold Workflow.releaseImplementation
+  simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
+    Id.run_bind, id_pure, id_run, Stepping.out]
   repeat' split
   all_goals first
     | exact mout_same hN []
     | exact mout_state hN _ _ rfl
     | (refine mout_keeps (t := t) ?_
        repeat' km_step)
+  all_goals
+    try
+      have hrun : (s.tasks.getD (taskIndex s.tasks p.task).1 default).state = TaskRunning := by
+        simpa only [bne_iff_ne, not_not] using
+          (show ¬ ((s.tasks.getD (taskIndex s.tasks p.task).1 default).state != TaskRunning) = true from ‹_›)
+      have hguard : ¬ (onMain (s.tasks.getD (taskIndex s.tasks p.task).1 default) &&
+          stepsPassed (s.tasks.getD (taskIndex s.tasks p.task).1 default)) = true := by
+        simp only [stepsPassed_running hrun, Bool.and_false, Bool.false_eq_true, not_false_eq_true]
   all_goals first
     | exact (pr_facts hc ‹_› ‹_›).1
     | exact (pr_facts hc ‹_› ‹_›).2.1
@@ -489,20 +649,124 @@ theorem mout_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent)
     | exact (pr_facts hc ‹_› ‹_›).2.2.2
     | exact onMain_false_of_guard ‹_›
 
+private theorem placed_role_index (role : String) :
+    ∀ (xs : List LineStep) (base : Int64) (p : LineStep × Int64),
+      (CaseRules.placed xs base).find? (fun q => q.1.role == role) = some p →
+      ∃ j, xs[j]? = some p.1 ∧ p.2 = base + Int64.ofNat j ∧ p.1.role = role
+  | [], _, _, h => by simp [CaseRules.placed] at h
+  | x :: xs, base, p, h => by
+    by_cases hx : x.role = role
+    · have he : (x, base) = p := by simpa [CaseRules.placed, List.find?_cons, hx] using h
+      rw [← he]
+      exact ⟨0, rfl, by simp, hx⟩
+    · have he : (CaseRules.placed xs (base + 1)).find? (fun q => q.1.role == role) = some p := by
+        simpa [CaseRules.placed, List.find?_cons, hx] using h
+      obtain ⟨j, hjs, hp, hr⟩ := placed_role_index role xs (base + 1) p he
+      refine ⟨j + 1, hjs, ?_, hr⟩
+      rw [hp, Int64.ofNat_add, Int64.add_assoc, Int64.add_comm (Int64.ofNat j) (Int64.ofNat 1)] <;> rfl
+
+private theorem role_at_of_placed {T : Task} {r : Report} (hSmall : T.line.length < 2 ^ 62)
+    (hStep : isStepPlace T T.«at» = true) (hPlace : rolePlace T r.role = T.«at») :
+    (stepAt T T.«at»).1.role = r.role := by
+  rw [CaseRules.rolePlace_rule] at hPlace
+  rw [CaseRules.stepAt_rule]
+  have hpos := (isStepPlace_toInt hStep).1
+  by_cases hrole : ((CaseRules.stepOf T T.«at»).any fun w => w.role == r.role) = true
+  · cases h : CaseRules.stepOf T T.«at» <;> simp [h] at hrole ⊢
+    exact hrole
+  · unfold CaseRules.rolePlaceOf CaseRules.places at hPlace
+    simp only [hrole, Bool.false_eq_true, ↓reduceIte] at hPlace
+    cases hfind : (CaseRules.placed T.line 1).find? (fun q => q.1.role == r.role) with
+    | none =>
+      simp only [hfind, Option.map_none, Option.getD_none] at hPlace
+      rw [← hPlace, Int64.toInt_zero] at hpos
+      omega
+    | some q =>
+      obtain ⟨j, hj, hq, hr⟩ := placed_role_index r.role T.line 1 q hfind
+      simp only [hfind, Option.map_some, Option.getD_some] at hPlace
+      have hj' : j < T.line.length := by
+        by_cases hk : j < T.line.length
+        · exact hk
+        · rw [List.getElem?_eq_none (Nat.le_of_not_gt hk)] at hj
+          contradiction
+      have hAt : T.«at» = Int64.ofNat (j + 1) := by
+        calc
+          T.«at» = q.2 := hPlace.symm
+          _ = 1 + Int64.ofNat j := hq
+          _ = Int64.ofNat (j + 1) := by
+            rw [Int64.ofNat_add, Int64.add_comm (Int64.ofNat j)] <;> rfl
+      have hk : (T.«at» - 1).toNatClampNeg = j := by
+        rw [hAt, Int64.ofNat_add, show Int64.ofNat 1 = 1 from rfl, Int64.add_sub_cancel, ← Int64.toNat_toInt,
+          Int64.toInt_ofNat_of_lt (by omega)]
+        simp
+      have hb := isStepPlace_toInt hStep
+      have hBounds : 1 ≤ T.«at» ∧ T.«at» ≤ Int64.ofNat T.line.length :=
+        ⟨Int64.le_iff_toInt_le.mpr hb.1, Int64.le_iff_toInt_le.mpr hb.2⟩
+      rw [CaseRules.stepOf, if_pos hBounds, hk, hj]
+      exact hr
+
+private theorem find_role_before {p : Int64 → Bool} :
+    ∀ (xs : List Int64) (a b : Int64),
+      List.Pairwise (fun u v => u.toInt ≤ v.toInt) xs →
+      xs.find? p = some a → b ∈ xs → p b = true → a.toInt ≤ b.toInt
+  | [], _, _, _, h, _, _ => by simp at h
+  | x :: xs, a, b, hs, hf, hb, hp => by
+    obtain ⟨hfirst, hsorted⟩ := List.pairwise_cons.mp hs
+    by_cases h : p x = true
+    · have ha : x = a := by simpa [List.find?_cons, h] using hf
+      subst a
+      rcases List.mem_cons.mp hb with rfl | hb
+      · exact Int.le_refl _
+      · exact hfirst b hb
+    · have htail : xs.find? p = some a := by simpa [List.find?_cons, h] using hf
+      rcases List.mem_cons.mp hb with rfl | hb
+      · exact absurd hp h
+      · exact find_role_before xs a b hsorted htail hb hp
+
+private theorem groupMember_at_or_before {T : Task} {r : Report} {m : Int64}
+    (hr : (stepAt T T.«at»).1.role = r.role) (hm : groupMember T r.role = m) (h0 : m ≠ 0) :
+    m.toInt ≤ T.«at».toInt := by
+  let p := fun q => (stepAt T q).1.role == r.role
+  let l := if T.wait != "" then wholeGroupOf T else groupOf T
+  have hfind : l.find? p = some m := by
+    cases hx : l.find? p with
+    | none =>
+      change (l.find? p).getD 0 = m at hm
+      rw [hx] at hm
+      exact (h0 hm.symm).elim
+    | some q =>
+      have eq : q = m := by
+        change (l.find? p).getD 0 = m at hm
+        simpa only [hx, Option.getD_some] using hm
+      exact congrArg some eq
+  have hs : List.Pairwise (fun a b => a.toInt ≤ b.toInt) l := by
+    unfold l
+    split
+    · exact (groupOf_pairwise (memberView T (groupStart T))).imp fun h => Int.le_of_lt h
+    · exact (groupOf_pairwise T).imp fun h => Int.le_of_lt h
+  have hmem : T.«at» ∈ l := by
+    unfold l
+    split
+    · exact at_mem_wholeGroupOf T
+    · obtain ⟨rest, hhead⟩ := groupOf_head T
+      rw [hhead]; exact List.mem_cons_self
+  exact find_role_before l m T.«at» hs hfind hmem (beq_iff_eq.mpr hr)
+
 /-- R7's refusal in the copy: a current report it judges, which is not a late review, whose failure names only tasks on
 main, is refused (the fixed `attestationOf`: `onMainFailure` on the names `attestationReport` settles on, LEGION
 2026-12-17 22:48Z, narrowed to a report that is not late on 2026-12-18 17:14Z). -/
-theorem report_refuses_main {s : State} {t : Core.Time} {r : Report} (hJ : Workflow.Judged s r)
+theorem report_refuses_main {s : State} {t : Core.Time} {r : Report} (hc : Rows.Contract s) (hJ : Workflow.Judged s r)
     (hC : Workflow.Current s r) (hl : Case.late s r = false) (hn : failureNames s r ≠ [])
     (hall : ∀ id ∈ failureNames s r, onMain (taskOf s.tasks id).1 = true) :
     Refusal s r (report s t r) := by
+  have hA : s.attests = true ∧ isStepPlace (Case.task s r) (Case.task s r).«at» = true := by
+    revert hn
+    unfold failureNames
+    cases s.attests <;> cases isStepPlace (Case.task s r) (Case.task s r).«at» <;> simp
   have hRL : RefusedLater s r := by
     refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ?_))))
     have fc : Case.current s r = true := hC
-    have hg : s.attests = true ∧ isStepPlace (Case.task s r) (Case.task s r).«at» = true := by
-      revert hn
-      unfold failureNames
-      cases s.attests <;> cases isStepPlace (Case.task s r) (Case.task s r).«at» <;> simp
+    have hg := hA
     have hthird : true = true ∧ s.attests = true ∧ isStepPlace (Case.task s r) (Case.task s r).«at» = true :=
       ⟨rfl, hg.1, hg.2⟩
     have hnames : failureNames s r =
@@ -526,9 +790,102 @@ theorem report_refuses_main {s : State} {t : Core.Time} {r : Report} (hJ : Workf
       | exact absurd hall' ‹_›
       | exact absurd hthird ‹_›
       | simp_all
-  rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
-  · rw [hw]; unfold Refusal; exact ⟨Or.inr rfl, _, rfl, rfl⟩
-  · rw [hw]; unfold Refusal; exact ⟨Or.inl rfl, _, rfl, rfl⟩
+  have hPlaced : Case.placed s r = true := by
+    cases hp : Case.placed s r
+    · exact (hJ.2.2.2 ⟨beq_iff_eq.mp hC, hp⟩).elim
+    · rfl
+  have hpos : 1 ≤ (Case.task s r).«at» := Int64.le_iff_toInt_le.mpr (isStepPlace_toInt hA.2).1
+  have hAt : Case.place s r = (Case.task s r).«at» := by
+    rw [Case.placed, Case.place, CaseRules.reportPlaced_rule] at hPlaced
+    have ha := of_decide_eq_true hPlaced
+    rw [Case.place, CaseRules.rolePlace_rule]
+    exact (ha.resolve_left (fun hn => hn ⟨rfl, hpos, rfl⟩)).1.2.2
+  have taskAt (ti : Nat) (m : Int64) (hm : reportMember s r = (ti, m)) (h0 : m ≠ 0) :
+      Case.task s r = s.tasks.getD ti default ∧ (stepAt (s.tasks.getD ti default)
+        (s.tasks.getD ti default).«at»).1.role = r.role := by
+    have hf := reportMember_found hm h0
+    have hti := (C5Frames.taskIndex_found (show (taskIndex s.tasks (scopeTask s r)).2 = true by rw [hf])).1
+    rw [hf] at hti
+    have he : Case.task s r = s.tasks.getD ti default := by
+      simp only [Case.task, Case.index, hf]
+    have hSmall : (Case.task s r).line.length < 2 ^ 62 := by
+      rw [he]
+      exact hc.2.2 _ (Rows.getD_mem hti)
+    exact ⟨he, by rw [← he]; exact role_at_of_placed hSmall hA.2 hAt⟩
+  have rejectRaw : Refusal s r (reportOn { s, effects := [], «at» := t } r).out := by
+    rcases reportOn_later (t := t) (g := none) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+    · rw [hw]; exact ⟨Or.inr rfl, _, rfl, rfl⟩
+    · rw [hw]; exact ⟨Or.inl rfl, _, rfl, rfl⟩
+  refine report_by_member (Refusal s r) (fun _ => rejectRaw) ?_ ?_
+  · intro ti m hm h0 _
+    obtain ⟨ht, hrole⟩ := taskAt ti m hm h0
+    have hM := reportMember_place hm h0
+    have hreview : lateMemberReview s (s.tasks.getD ti default) m r = false := by
+      apply Bool.eq_false_iff.mpr
+      intro h
+      unfold lateMemberReview at h
+      have hlower := of_decide_eq_true ((Bool.and_eq_true _ _).mp ((Bool.and_eq_true _ _).mp h).1).2
+      have hUpper := groupMember_at_or_before hrole hM h0
+      have he : m = (s.tasks.getD ti default).«at» :=
+        Int64.toInt_inj.mp (Int.le_antisymm hUpper (Int64.le_iff_toInt_le.mp hlower))
+      have hrd := ((Bool.and_eq_true _ _).mp h).2
+      rw [he, ← ht] at hrd
+      have hk : (Case.place s r == 0) = false := by
+        rw [hAt]
+        have hne : (Case.task s r).«at» ≠ 0 := by
+          intro he
+          rw [he] at hpos
+          exact absurd hpos (by decide)
+        simpa using hne
+      let T := Case.task s r
+      have hv : memberView T T.«at» = T := by cases T <;> rfl
+      change lateReviewReport s (memberView T T.«at») (rowAt s.rows T.id T.«at» r.role)
+        (entryRun s.runs T.id T.«at» r.role).1 r = true at hrd
+      rw [hv] at hrd
+      have hrow : Case.row s r = rowAt s.rows T.id T.«at» r.role := by
+        unfold Case.row
+        simp only [hk, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+        rw [hAt]
+      have hentry : Case.entry s r = (entryRun s.runs T.id T.«at» r.role).1 := by
+        unfold Case.entry Case.entryOf
+        simp only [hk, Bool.false_eq_true, ↓reduceIte]
+        unfold Case.entryAt
+        rw [hAt]
+      change (Case.current s r && lateReviewReport s T (Case.row s r) (Case.entry s r) r) = false at hl
+      rw [hC, Bool.true_and, hrow, hentry, hrd] at hl
+      contradiction
+    by_cases hL : C5Frames.LateRead s r
+    · rw [lateMember_reportOn (st := { s, effects := [], «at» := t }) (r := r) hL]
+      exact rejectRaw
+    · have hg : (decide (r.returnTo < 0) || r.serving == 0 || r.serving != s.generation ||
+          r.generation != s.generation) = false := by
+        apply Bool.eq_false_iff.mpr
+        intro h
+        apply hL
+        simpa only [C5Frames.LateRead, Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq, bne_iff_ne, or_assoc] using h
+      rw [lateMember_refuse hg (by rw [hM]; exact hreview)]
+      exact ⟨Or.inl rfl, _, rfl, rfl⟩
+  · intro ti m hm h0 hs
+    obtain ⟨_, hrole⟩ := taskAt ti m hm h0
+    have hle := groupMember_at_or_before hrole (reportMember_place hm h0) h0
+    have hmem := (memberStanding_parts hs).2.2.2
+    have he : m = (s.tasks.getD ti default).«at» :=
+      Int64.toInt_inj.mp (Int.le_antisymm hle (at_toInt_le_of_mem_groupOf hmem))
+    have hV : memberStart s t ti m = { s, effects := [], «at» := t, group := some { place := m } } := by
+      unfold memberStart
+      rw [he]
+      have hv : memberView (s.tasks.getD ti default) (s.tasks.getD ti default).«at» = s.tasks.getD ti default := by
+        cases s.tasks.getD ti default <;> rfl
+      rw [hv]
+      simp only [putTask, C5Frames.set_getD_self]
+    rcases reportOn_later_fin (t := t) (g := some { place := m }) hJ hRL with
+      ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
+    · rw [← hV] at hw
+      rw [hw, afterMember_refuseSpent]
+      exact ⟨Or.inr rfl, _, rfl, rfl⟩
+    · rw [← hV] at hw
+      rw [hw, afterMember_refuse]
+      exact ⟨Or.inl rfl, _, rfl, rfl⟩
 
 end MergedNeverBack
 

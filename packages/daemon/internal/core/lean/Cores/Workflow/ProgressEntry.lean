@@ -900,12 +900,11 @@ theorem rememberRunningAgent_cases (st : Stepping) (t : Task) (step : LineStep) 
   · exact Or.inl rfl
   · exact Or.inr ⟨_, rfl, rfl, rfl⟩
 
-/-- `rememberRunningAgent` keeps the invariant where the task it records runs at its step waiting for nothing (or a
-join). -/
+/-- A new running occupant names an idle task at a step. -/
 theorem rememberRunningAgent_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (t : Task)
     (step : LineStep) (claim : String)
     (ht : ∃ u ∈ st.s.tasks, u.id = t.id ∧
-      (Idle u ∧ (stepAt u u.«at»).2 = true ∨ u.state = TaskRunning ∧ u.wait = WaitJoin)) :
+      Idle u ∧ (stepAt u u.«at»).2 = true) :
     Keeps P (rememberRunningAgent st t step claim) := by
   rcases rememberRunningAgent_cases st t step claim with he | ⟨v, hvt, hvc, he⟩
   · rw [he]; exact h
@@ -1019,6 +1018,19 @@ theorem mootAgentWait_keeps {P : List (String × Int64)} {st : Stepping} (h : Ke
 theorem grows_mootAgentWait (st : Stepping) (i : Nat) (by_ : Core.Withdrawal) : Grows st (mootAgentWait st i by_) := by
   unfold mootAgentWait
   exact (grows_emit _ _).trans (grows_removeAgentWait _ _)
+
+/-- A withdrawal of waits (`mootAgentWaits`) only adds effects. -/
+theorem grows_mootAgentWaits (st : Stepping) (of : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
+    Grows st (mootAgentWaits st of by_) := by
+  unfold mootAgentWaits
+  simp only [Id.run_bind, Id.run_pure]
+  refine forIn_invariant (β := Stepping × Nat) _ _ _ (fun p => Grows st p.1) (Grows.refl st) ?_
+  intro _ b hb
+  split
+  · exact hb
+  · split
+    · exact hb.trans (grows_removeAgentWait _ _)
+    · exact hb.trans (grows_mootAgentWait _ _ _)
 
 theorem startWithdrawals_last (issue : String) (g : Int64) (task : String) (by_ : Core.Withdrawal) :
     ∀ (L : Core.EffectID) (ws : List AgentWaiter),
@@ -1227,7 +1239,7 @@ theorem mem_set_other {l : List Task} {i : Nat} {x t : Task} (ht : t ∈ l)
   exact List.mem_iff_getElem.mpr ⟨j, by simpa using hj, by simp [List.getElem_set, hij]⟩
 
 /-- A write of the task at index `i` alone: its id, line and needs kept, no hold, an occupant of its id only where it
-runs waiting for nothing or a join, and it carries what it must or its start is exempt in `Q` and it keeps its held
+runs waiting for nothing, and it carries what it must or its start is exempt in `Q` and it keeps its held
 start; every other task keeps its exemption from `P` in `Q`. -/
 theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i : Nat} {u : Task}
     (hi : i < a.tasks.length) (ht : b.tasks = a.tasks.set i u) (hS : Same a { b with tasks := a.tasks })
@@ -1236,7 +1248,7 @@ theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i
     (hh : u.state ≠ TaskHeld ∧ u.state ≠ TaskHeldForChildren ∧ u.state ≠ TaskAwaitingChildren ∧
       u.agentHeldByChildren = false) (hal : Always u)
     (ho : ∀ o ∈ a.runningAgents, o.task = u.id →
-      Idle u ∧ (stepAt u u.«at»).2 = true ∨ u.state = TaskRunning ∧ u.wait = WaitJoin)
+      Idle u ∧ (stepAt u u.«at»).2 = true)
     (hPQ : ∀ x ∈ P, x.1 ≠ u.id → x ∈ Q) (hc : (u.id, u.«at») ∈ Q ∧ Waits b u ∨ Carried b u) : Core Q b := by
   obtain ⟨-, -, h6, h7, h8, h9, h11⟩ := h.contract.parts
   have hN : (a.tasks.map (·.id)).Nodup := h.contract.nodup
@@ -1322,14 +1334,14 @@ theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i
 
 /-- A write of the task at index `i` (`putTask`) keeps the invariant, the new start of the task exempt in `Q` (the task
 not waiting for its agent) or carried: its id, line and needs kept, no hold, an occupant of its id only where it runs
-waiting for nothing or a join. The hypotheses that read the invariant take it. -/
+waiting for nothing. The hypotheses that read the invariant take it. -/
 theorem putTask_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {i : Nat}
     (hi : i < st.s.tasks.length) (u : Task) (hid : u.id = (st.s.tasks.getD i default).id)
     (hl : u.line = (st.s.tasks.getD i default).line) (hn : u.needs = (st.s.tasks.getD i default).needs)
     (hh : InvAt P st.s → u.state ≠ TaskHeld ∧ u.state ≠ TaskHeldForChildren ∧ u.state ≠ TaskAwaitingChildren ∧
       u.agentHeldByChildren = false) (hal : Always u)
     (ho : InvAt P st.s → ∀ o ∈ st.s.runningAgents, o.task = u.id →
-      Idle u ∧ (stepAt u u.«at»).2 = true ∨ u.state = TaskRunning ∧ u.wait = WaitJoin)
+      Idle u ∧ (stepAt u u.«at»).2 = true)
     (hPQ : ∀ x ∈ P, x.1 ≠ u.id → x ∈ Q)
     (hc : (u.id, u.«at») ∈ Q ∧ u.wait ≠ WaitAgent ∨
       (InvAt P st.s → Carried { st.s with tasks := putTask st.s.tasks i u } u)) :
@@ -1398,7 +1410,7 @@ theorem waitWrite_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps 
     have ht : t = st.s.tasks.getD i default :=
       C5Frames.eq_of_ids_nodup hcore.contract.nodup htm hTm (htid.trans he)
     subst ht
-    exact hnot hI (hti.imp (fun h => h.1) id)
+    exact hnot hI (Or.inl hti.1)
   · by_cases hp : ((st.s.tasks.getD i default).id, (st.s.tasks.getD i default).«at») ∈ P
     · exact Or.inl ⟨hp, hw⟩
     · exact Or.inr fun _ => hc hI (Ledger.carried hcore.ledger _ hTm hp)
@@ -1474,8 +1486,8 @@ theorem grows_rejoinAttester (st : Stepping) (ti : Nat) (c : Bool) : Grows st (r
     exact (grows_mootOwed _ _ _).trans (hf.trans (((grows_putTask _ _ _).trans
       (grows_clearRejoinedRound _ _ _ _)).trans (grows_emit _ _)))
 
-/-- `rejoinAttester` keeps the invariant: the rejoined task waits for its join at its first attesting step after its
-owed starts and running reservation are removed. -/
+/-- A rejoin waits for an ongoing verification. Otherwise it clears the task's owed starts and occupants, then
+makes the task wait for its join at its first attesting step. -/
 theorem rejoinAttester_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (ti : Nat) {c : Bool} :
     Keeps P (rejoinAttester st ti c) := by
   rcases h with hb | hI
@@ -1510,6 +1522,9 @@ theorem rejoinAttester_keeps {P : List (String × Int64)} {st : Stepping} (h : K
   rw [forgetRunningAgent_s] at hF
   have hmt : (mootOwed st (fun o => o.task == T.id) Core.EntrySuperseded).s.tasks = st.s.tasks :=
     SettleFrame.mootOwed_tasks _ _ _
+  have hk : (mootOwed st (fun o => o.task == T.id) Core.EntrySuperseded).s.runningAgentsKnown = true := by
+    rw [mootOwed_eq]
+    exact hc.contract.parts.2.1
   refine emit_keeps (clearRejoinedRound_keeps (putTask_keeps hF (by rw [hmt]; exact hti) _ ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_)
     _ _ _) _
   · rw [hmt, hT]
@@ -1519,8 +1534,8 @@ theorem rejoinAttester_keeps {P : List (String × Int64)} {st : Stepping} (h : K
     obtain ⟨-, -, -, -, n5, -⟩ := hc.noHolds
     exact ⟨by dsimp only; decide, by dsimp only; decide, by dsimp only; decide, (n5 T hTm).2.2.2⟩
   · intro h; exact absurd h (by dsimp only; decide)
-  · intro _ _ _ _
-    exact Or.inr ⟨rfl, rfl⟩
+  · intro _ o ho he
+    exact (forgetRunningAgent_gone _ T.id hk o ho he).elim
   · intro x hx hne
     rcases List.mem_cons.mp hx with rfl | hx
     · exact absurd rfl hne
@@ -1953,7 +1968,7 @@ theorem enterReady_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
           entry := nextEntryOf st.s step.role, movedBack := mb, report := c, reason := reason,
           groupReports := st.carry }
       have hR := tellEnded_keeps (rememberRunningAgent_keeps hO t step claim
-        ⟨t, htm, rfl, Or.inl ⟨⟨hrun, hw⟩, hstep⟩⟩) n
+        ⟨t, htm, rfl, ⟨hrun, hw⟩, hstep⟩) n
       split
       · exact emit_keeps hR _
       · exact hR
@@ -2023,7 +2038,7 @@ theorem enterReady_agent_keeps {P Q : List (String × Int64)} {st : Stepping} (h
           entry := nextEntryOf st.s step.role, movedBack := mb, report := c, reason := reason, failed := failed,
           fromAgentWait := true, groupReports := st.carry }
       have hR := tellEnded_keeps (rememberRunningAgent_keeps hO t step claim
-        ⟨t, htm, rfl, Or.inl ⟨⟨hrun, hw⟩, hstep⟩⟩) n
+        ⟨t, htm, rfl, ⟨hrun, hw⟩, hstep⟩) n
       split
       · exact emit_keeps hR _
       · exact hR
@@ -2096,7 +2111,7 @@ theorem enterReady_member_keeps {P : List (String × Int64)} {st : Stepping} (h 
   simp only [hph, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
   simpa only [B, r, E, m, entryMatch, o, owed, run, rows, readyOwed, readyRun, nextEntryOf,
     mootOwed_eq, List.append_assoc] using
-    tellEnded_keeps (rememberRunningAgent_keeps hB v step claim ⟨t, ht, rfl, Or.inl ⟨hidle, hat⟩⟩) default
+    tellEnded_keeps (rememberRunningAgent_keeps hB v step claim ⟨t, ht, rfl, hidle, hat⟩) default
 
 /-! ## `waitAgent` -/
 

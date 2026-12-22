@@ -1001,7 +1001,8 @@ def task (joined : Bool) : Task :=
 
 /-- Agent `i` works task `z`'s step, so `a`'s implementer is busy. -/
 def before (joined : Bool) : Stepping :=
-  { s := { (default : State) with generation := 1, tasks := [task joined], runningAgentsKnown := true,
+  { s := { (default : State) with
+      generation := 1, tasks := [task joined], runningAgentsKnown := true,
       runningAgents := [{ task := "z", place := 1, agent := "", claimAgent := "i", childrenHeld := false }] },
     effects := [], «at» := 100 }
 
@@ -1019,6 +1020,9 @@ theorem held_member :
   decide +kernel
 
 end GroupStart
+
+/-- info: 'Workflow.RevokeRules.GroupStart.held_member' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms GroupStart.held_member
 
 /-- info: 'Workflow.RevokeRules.revocable_iff' depends on axioms: [propext] -/
 #guard_msgs in #print axioms revocable_iff

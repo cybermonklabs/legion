@@ -170,13 +170,15 @@ theorem refutes_held_no_step : ¬ BackedWithoutStep :=
 /-- The cleared retro breaks the migration's statement: the retro at a place its line holds no longer waits. -/
 theorem refutes_retro_cleared : ¬ MigrationKeeps clearRetroWaits := by
   obtain ⟨-, -, -, -, -, -, -, -, hN, h0, hmem, hw, hst, hgone, -⟩ := facts
-  exact fun h => hgone ((h retroLegacy _ hN h0 rfl).2 _ hmem hw hst).1
+  have he : ∀ t ∈ retroLegacy.tasks, t.groupTaken = [] := by decide +kernel
+  exact fun h => hgone ((h retroLegacy _ hN (fun t ht _ => he t ht) h0 rfl).2 _ hmem hw hst).1
 
 /-- The place-0 wait let through breaks the migration's statement: its output keeps a wait at no place its line
 holds. -/
 theorem refutes_place0_unrefused : ¬ MigrationKeeps letThrough := by
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, hN, h0, hoff, -⟩ := facts
-  exact fun h => (h retro _ hN h0 rfl).1 hoff
+  have he : ∀ t ∈ retro.tasks, t.groupTaken = [] := by decide +kernel
+  exact fun h => (h retro _ hN (fun t ht _ => he t ht) h0 rfl).1 hoff
 
 /-- The place-0 retro cleared breaks the refusal: the migration writes at a retro wait its line holds no place for. -/
 theorem refutes_place0_cleared : ¬ MigrationRefuses retroKind clearPlace0 := by

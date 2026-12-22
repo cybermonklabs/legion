@@ -106,6 +106,9 @@ var proofs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
 	"Workflow.inputReturns_trace",
 	"Workflow.Leaves_owed", "Workflow.moveOn_leaves_place", "Workflow.returnWork_leaves_place",
 	"Workflow.returnInput_leaves_place", "Workflow.clause4a", "Workflow.clause3a", "Workflow.ReportRule.valid_placed",
+	"Workflow.clause3a_atRead", "Workflow.clause3a_serial_read", "Workflow.Clause3aJoin.witness", "Workflow.Clause3aJoin.control",
+	"Workflow.EntryReadyCarry.witness", "Workflow.EntryReadyCarry.control",
+	"Workflow.EntryReadyCarry.children_keeps_carry",
 )
 
 // The lost-role fixes of LEGION's decision of 2026-12-19 04:37:14Z (#10082 design row 3): a task that leaves a place
@@ -132,6 +135,49 @@ var oweLeavesPlace = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.O
 	"Workflow.Faults.OweLeavesPlace.fires_b", "Workflow.Faults.OweLeavesPlace.refutes_b",
 	"Workflow.Faults.OweLeavesPlace.control_current_b")
 
+var joinRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.JoinRules", "Workflow.JoinRules.returnGroup_onMain",
+	"Workflow.JoinRules.JoinedLateReview.tellsAndSpends", "Workflow.JoinRules.JoinedLateReview.refutesLateMemberRefused",
+	"Workflow.JoinRules.JoinedLateReview.serialControl", "Workflow.JoinRules.TakenMemberWait.taken_refutes",
+	"Workflow.JoinRules.TakenMemberWait.untaken_control", "Workflow.JoinRules.TakenMemberWait.serial_control")
+
+var lateMemberRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProofsBase", "Workflow.reportMember_place", "Workflow.lateMember_review")
+
+func TestLean_JoinRules_returnGroup_onMain(t *testing.T) {
+	joinRules.Check(t, "Workflow.JoinRules.returnGroup_onMain")
+}
+
+func TestLean_JoinedLateReview_tellsAndSpends(t *testing.T) {
+	joinRules.Check(t, "Workflow.JoinRules.JoinedLateReview.tellsAndSpends")
+}
+
+func TestLean_JoinedLateReview_refutesLateMemberRefused(t *testing.T) {
+	joinRules.Check(t, "Workflow.JoinRules.JoinedLateReview.refutesLateMemberRefused")
+}
+
+func TestLean_JoinedLateReview_serialControl(t *testing.T) {
+	joinRules.Check(t, "Workflow.JoinRules.JoinedLateReview.serialControl")
+}
+
+func TestLean_TakenMemberWait_taken_refutes(t *testing.T) {
+	joinRules.Check(t, "Workflow.JoinRules.TakenMemberWait.taken_refutes")
+}
+
+func TestLean_TakenMemberWait_untaken_control(t *testing.T) {
+	joinRules.Check(t, "Workflow.JoinRules.TakenMemberWait.untaken_control")
+}
+
+func TestLean_TakenMemberWait_serial_control(t *testing.T) {
+	joinRules.Check(t, "Workflow.JoinRules.TakenMemberWait.serial_control")
+}
+
+func TestLean_reportMember_place(t *testing.T) {
+	lateMemberRules.Check(t, "Workflow.reportMember_place")
+}
+
+func TestLean_lateMember_review(t *testing.T) {
+	lateMemberRules.Check(t, "Workflow.lateMember_review")
+}
+
 func TestLean_Leaves_owed(t *testing.T) { proofs.Check(t, "Workflow.Leaves_owed") }
 func TestLean_moveOn_leaves_place(t *testing.T) {
 	proofs.Check(t, "Workflow.moveOn_leaves_place")
@@ -142,8 +188,23 @@ func TestLean_returnWork_leaves_place(t *testing.T) {
 func TestLean_returnInput_leaves_place(t *testing.T) {
 	proofs.Check(t, "Workflow.returnInput_leaves_place")
 }
-func TestLean_clause4a(t *testing.T) { proofs.Check(t, "Workflow.clause4a") }
-func TestLean_clause3a(t *testing.T) { proofs.Check(t, "Workflow.clause3a") }
+func TestLean_clause4a(t *testing.T)        { proofs.Check(t, "Workflow.clause4a") }
+func TestLean_clause3a(t *testing.T)        { proofs.Check(t, "Workflow.clause3a") }
+func TestLean_clause3a_atRead(t *testing.T) { proofs.Check(t, "Workflow.clause3a_atRead") }
+func TestLean_clause3a_serial_read(t *testing.T) {
+	proofs.Check(t, "Workflow.clause3a_serial_read")
+}
+func TestLean_Clause3aJoin_witness(t *testing.T) { proofs.Check(t, "Workflow.Clause3aJoin.witness") }
+func TestLean_Clause3aJoin_control(t *testing.T) { proofs.Check(t, "Workflow.Clause3aJoin.control") }
+func TestLean_EntryReadyCarry_witness(t *testing.T) {
+	proofs.Check(t, "Workflow.EntryReadyCarry.witness")
+}
+func TestLean_EntryReadyCarry_control(t *testing.T) {
+	proofs.Check(t, "Workflow.EntryReadyCarry.control")
+}
+func TestLean_EntryReadyCarry_children_keeps_carry(t *testing.T) {
+	proofs.Check(t, "Workflow.EntryReadyCarry.children_keeps_carry")
+}
 func TestLean_ReportRule_valid_placed(t *testing.T) {
 	proofs.Check(t, "Workflow.ReportRule.valid_placed")
 }
@@ -918,6 +979,7 @@ var returnedInputs = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProofsRe
 	"Workflow.returnInputStep_skipped", "Workflow.failedTellSegments_coverage",
 	"Workflow.oweFailedFrom_shape", "Workflow.oweFailedFrom_account",
 	"Workflow.oweFailedFrom_none", "Workflow.oweFailedFrom_last", "Workflow.returnInputStep_effects",
+	"Workflow.returnInputStep_context",
 	"Workflow.returnInputTrace_chain", "Workflow.enter_attests", "Workflow.enter_append", "Workflow.enter_shape",
 	"Workflow.returnAttested_held_trace", "Workflow.holdInputs_frame",
 )
@@ -993,6 +1055,9 @@ func TestLean_oweFailedFrom_last(t *testing.T) {
 }
 func TestLean_returnInputStep_effects(t *testing.T) {
 	returnedInputs.Check(t, "Workflow.returnInputStep_effects")
+}
+func TestLean_returnInputStep_context(t *testing.T) {
+	returnedInputs.Check(t, "Workflow.returnInputStep_context")
 }
 func TestLean_returnInputTrace_chain(t *testing.T) {
 	returnedInputs.Check(t, "Workflow.returnInputTrace_chain")

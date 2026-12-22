@@ -146,7 +146,7 @@ the run's owe as advanced). The answer meets R9 read from doc.go, the settle rea
 time is not 0. -/
 theorem report_releases (s : State) (t : Task) («at» : Core.Time) (r : Report) (_hown : ReportOwed s t)
     (hT : C5Frames.TakenRead s r) :
-    ((reportMember s r).2 = 0 → step s (NewReport «at» r) = report.settleStep (afterTaken s «at» r)) ∧
+    ((reportMember s r).2 = 0 → step s (NewReport «at» r) = (reportOn.settleStep (afterTaken s «at» r)).out) ∧
       C5Reach.FinishesRead s «at» r (step s (NewReport «at» r)) ∧
       ValidReportAdvancesRuleSettleOn (step s (NewReport «at» r)) s «at» r ∧
       (completedRow s «at» r).completed = «at» ∧ («at» ≠ 0 → (completedRow s «at» r).completed ≠ 0) ∧
@@ -536,7 +536,7 @@ no round case on #10082, whose runner drops the round effect: a review idle with
 `Close.ReviewRoundOpen` (row "Review round"). -/
 theorem reviewRound_releases (s : State) (t : Task) («at» : Core.Time) (r : Report) (_hrev : phaseAt t = Reviewing)
     (hT : C5Frames.TakenRead s r) :
-    ((reportMember s r).2 = 0 → step s (NewReport «at» r) = report.settleStep (afterTaken s «at» r)) ∧
+    ((reportMember s r).2 = 0 → step s (NewReport «at» r) = (reportOn.settleStep (afterTaken s «at» r)).out) ∧
       C5Reach.FinishesRead s «at» r (step s (NewReport «at» r)) ∧
       ValidReportAdvancesRuleSettleOn (step s (NewReport «at» r)) s «at» r := by
   rw [step_report]
@@ -753,14 +753,14 @@ report of a task in no group, where the new text reads the old one. -/
 theorem m3_member_witness :
     (reportMember Faults.HeldGroupReport.standing Faults.HeldGroupReport.resent).2 ≠ 0 ∧
       (step Faults.HeldGroupReport.standing (NewReport 210 Faults.HeldGroupReport.resent)).1.tasks.map (·.groupTaken) ≠
-        (report.settleStep (afterTaken Faults.HeldGroupReport.standing 210 Faults.HeldGroupReport.resent)).1.tasks.map
+        (reportOn.settleStep (afterTaken Faults.HeldGroupReport.standing 210 Faults.HeldGroupReport.resent)).s.tasks.map
           (·.groupTaken) := by
   decide +kernel
 
 theorem m3_serial_control :
     (reportMember C5Reach.ReportTaken.serialStanding Faults.HeldGroupReport.resent).2 = 0 ∧
       step C5Reach.ReportTaken.serialStanding (NewReport 210 Faults.HeldGroupReport.resent) =
-        report.settleStep (afterTaken C5Reach.ReportTaken.serialStanding 210 Faults.HeldGroupReport.resent) := by
+        (reportOn.settleStep (afterTaken C5Reach.ReportTaken.serialStanding 210 Faults.HeldGroupReport.resent)).out := by
   refine ⟨C5Reach.ReportTaken.serial_control.1, ?_⟩
   rw [step_report, report_noMember C5Reach.ReportTaken.serial_control.1]
   exact reportOn_afterTaken C5Reach.ReportTaken.serial_control.2

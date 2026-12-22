@@ -84,24 +84,31 @@ theorem facts :
       refusedOut ≠ (PullRequestRules.recorded passedCase event.pullRequest, []) := by
   decide +kernel
 
+private theorem namesNoGroup : PullRequestRules.NamesNoGroup passedCase event.pullRequest := by
+  intro i hi
+  have he : i = 0 := Option.some.inj (hi.symm.trans (show PullRequestRules.namedTask passedCase event.pullRequest = some 0 from rfl))
+  subst i
+  decide +kernel
+
 /-- The plant ends the hold of a passed task, which the rule leaves alone. -/
 theorem refutes_ends : ¬ HoldEndsRule endsPassed := by
   intro h
-  obtain ⟨ho, hn, hM, hJ, hl, hm, hS, hp, -, -, hne⟩ := facts
-  have h1 := h passedCase 5 event.pullRequest 0 ho hn hM hJ hl hm
-  rw [show NewPullRequest 5 event.pullRequest = event from rfl, endsPassed_at, RoundRules.ite_t hS,
-    RoundRules.ite_t hp] at h1
+  obtain ⟨ho, hn, hM, hJ, hl, hm, -, -, -, -, hne⟩ := facts
+  have hrun : (passedCase.tasks.getD 0 default).state ≠ TaskRunning := by decide +kernel
+  have h1 := h passedCase 5 event.pullRequest 0 namesNoGroup ho hn hM hJ hl hm
+  rw [show NewPullRequest 5 event.pullRequest = event from rfl, endsPassed_at, RoundRules.ite_t hrun] at h1
   exact hne h1
 
 /-- The plant's answer is not the rule's. -/
 theorem refutes_rule : ¬ PullRequestEventRule endsPassed := by
   intro h
-  obtain ⟨ho, hn, hM, hJ, hl, hm, hS, hp, -, -, hne⟩ := facts
+  obtain ⟨ho, hn, hM, hJ, hl, hm, -, -, -, -, hne⟩ := facts
+  have hrun : (passedCase.tasks.getD 0 default).state ≠ TaskRunning := by decide +kernel
   have hs : step passedCase (NewPullRequest 5 event.pullRequest) =
       (PullRequestRules.recorded passedCase event.pullRequest, []) := by
-    rw [hold_ends_rule passedCase 5 event.pullRequest 0 ho hn hM hJ hl hm, RoundRules.ite_t hS, RoundRules.ite_t hp]
-  have h1 := h passedCase event rfl
-  rw [← pull_request_event_rule passedCase event rfl, endsPassed_at] at h1
+    rw [hold_ends_rule passedCase 5 event.pullRequest 0 namesNoGroup ho hn hM hJ hl hm, RoundRules.ite_t hrun]
+  have h1 := h passedCase event rfl namesNoGroup
+  rw [← pull_request_event_rule passedCase event rfl namesNoGroup, endsPassed_at] at h1
   exact hne (h1.trans hs)
 
 /-- The controls: the copy answers `passedCase` with the pull request recorded and nothing more, owing no start and

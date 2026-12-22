@@ -456,15 +456,16 @@ def enterGroup (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff)
     Core.EntrySuperseded
   enterMembers st t movedBack carried reason members ended
 
-/-- Go's `memberStarted` (`group.go`): `t`'s member at `p` was started in this round of its group: the group took its
-report, a start of it is owed, an open run of it stands (`OpenRuns`, of the state's generation), or its start waits in
-the agent queue (`waitMember`). The record's running agents list a member waiting for its agent as running, so they do
-not say it started. -/
-def memberStarted (s : State) (t : Task) (p : Int64) : Bool :=
-  if tookReport t p || s.owed.any (fun o => o.task == t.id && o.place == p) then true
+/-- A taken report, current owned wait or current open run still backs the member without any owe (`group.go`). -/
+def memberHasOtherStart (s : State) (t : Task) (p : Int64) : Bool :=
+  if tookReport t p then true
   else if s.agentWaiters.any (fun w => w.task == t.id && w.place == p && w.generation == s.generation && w.episode != 0)
     then true
   else s.openRuns.any fun u => u.task == t.id && u.place == p && u.generation == s.generation
+
+/-- An owed start also keeps the hand-off from entering the member again (`group.go`). -/
+def memberStarted (s : State) (t : Task) (p : Int64) : Bool :=
+  memberHasOtherStart s t p || s.owed.any (fun o => o.task == t.id && o.place == p)
 
 /-- Go's `handoffOfRow` (`group.go`): `row`'s report as a next task carries it, its word that of `phase` where `row`'s
 role writes it. -/
@@ -508,17 +509,91 @@ def clearOwedHandOffWait (st : Stepping) (ti from_ : Nat) : Stepping :=
     { st with s.tasks := putTask st.s.tasks ti { t with wait := "" } }
   else st
 
+/-- Go's `stepStanding` (`settle.go`). -/
+def stepStanding (t : Task) : Int64 × Bool :=
+  if (t.state != TaskRunning && t.state != TaskHeld) || t.wait != "" then (0, false)
+  else if !(stepAt t t.«at»).2 then (0, false)
+  else (t.«at», true)
+
+/-- Go's `runOver` (`settle.go`): `starting` is the place a start runs again, where a settle before a
+start names one. A run of an active member of the group its task stands at stands beside the other members' runs
+(`memberStanding`). -/
+def runOver (s : State) (r : OpenRun) (starting : Option StartPlace) : Bool :=
+  if starting.any (fun p => r.task == p.task && r.place == p.place) then true
+  else if r.retroOpen then false
+  else if r.generation != s.generation then true
+  else
+    let (ti, ok) := taskIndex s.tasks r.task
+    if !ok then true
+    else
+      let t := s.tasks.getD ti default
+      let (place, stands) := stepStanding t
+      if (!stands || place != r.place) && !memberStanding t r.place then true
+      else s.lingers && ((stepAt t r.place).1.phase != Merging || s.mergeCannotLand)
+
+/-- Go's `endedInStep` (`settle.go`): an end_step of `r`'s task and place among the first `settled`
+effects, those written before `endOverRuns` began. -/
+def endedInStep (st : Stepping) (r : OpenRun) (settled : Nat) : Bool :=
+  r.generation == st.s.generation && (st.effects.take settled).any fun e =>
+    e.kind == EffectEndStep && e.step.task == r.task && e.step.place == r.place
+
+/-- Go's `restarts` in `endOverRuns` (`settle.go`): `r` is the run a start of `starting` runs again at its own entry
+(the engine's `startAgainAt`, the rule LEGION accepted at 2026-12-17T02:45Z): of `starting`'s task, place, role and
+entry, that entry not 0. The new run carries the entry, so its owed task stays owed. -/
+def restartsEntry (starting : Option StartPlace) (r : OpenRun) : Bool :=
+  starting.any fun p =>
+    p.entry != 0 && r.task == p.task && r.place == p.place && r.role == p.role && r.entry == p.entry
+
+/-- Go's `endOverRunsWhere` (`settle.go`); an ordinary settle reads all runs. -/
+def endOverRuns (st : Stepping) (starting : Option StartPlace) (inScope : OpenRun → Bool := fun _ => true) :
+    Stepping := Id.run do
+  let settled := st.effects.length
+  let mut st := st
+  let mut kept : List OpenRun := []
+  for r in st.s.openRuns do
+    if !inScope r || !runOver st.s r starting then
+      kept := kept ++ [r]
+      continue
+    if endedInStep st r settled then
+      continue
+    if r.entry > 0 && !restartsEntry starting r then
+      st := mootOwed st (fun o => o.task == r.task && o.role == r.role && o.entry == r.entry) Core.RunEnd
+    st := (emit st { (default : Effect) with
+      kind := EffectEndStep
+      step := { (default : StepRecord) with
+        task := r.task, place := r.place, role := r.role, claim := r.claim, entry := r.entry,
+        result := ResultStopped, generation := r.generation } }).2
+  if kept.length != st.s.openRuns.length then
+    st := { st with s.openRuns := kept }
+  return st
+
+def handGroupSupersedesOwe (s : State) (t : Task) (places : List Int64) (o : Owed) : Bool :=
+  o.task == t.id && places.contains o.place &&
+    (let (step, ok) := stepAt t o.place
+     ok && step.role == o.role && !memberHasOtherStart s t o.place &&
+       !s.owed.any (fun other => other.task == t.id && other.place == o.place && other.role != o.role))
+
+/-- A hand-off settles only its group's runs. A held task's same-role owe cannot stand for a new start unless
+another start still backs that member. Go: `group.go:310–349`. -/
+def handGroupPreflight (st : Stepping) (t : Task) (places : List Int64) : Stepping :=
+  let st := endOverRuns st none (fun r => r.task == t.id && places.contains r.place)
+  if t.wait != "" then mootOwed st (handGroupSupersedesOwe st.s t places) Core.EntrySuperseded
+  else st
+
 /-- Go's `handGroup` (`group.go`): `start`, a start of the first active member of the group the task at `ti` stands at
 that the engine handed the core (`awaitAgent`), is the start of each active member the group has not started this
 round, carrying the reports `start` carries. A hand-off names no report: where `start` carries no report of its own and
 no group's reports, every member reads the work the group reads where the record holds its completion
 (`completedWork`), as a member started in the group's entry does. -/
 def handGroup (st : Stepping) (ti : Nat) (start : Owe) : Stepping :=
+  let t := st.s.tasks.getD ti default
+  let places := groupOf t
+  let st := handGroupPreflight st t places
   let start := if start.report == default && start.groupReports.isEmpty then
-      { start with report := completedWork st.s (st.s.tasks.getD ti default) }
+      { start with report := completedWork st.s t }
     else start
   let from_ := st.effects.length
-  let st := handMembers ti start (groupOf (st.s.tasks.getD ti default)) { st with carry := start.groupReports }
+  let st := handMembers ti start places { st with carry := start.groupReports }
   clearOwedHandOffWait { st with carry := [] } ti from_
 
 /-- Go's `startMemberWait` (`group.go`): the member whose wait is the agent queue's at `i`, a member of the group of
@@ -1867,63 +1942,6 @@ def awaitAgent (s : State) (at_ : Core.Time) (start : Owe) : State × List Effec
   st := forgetRunningAgent st t.id
   st := waitAgent st t step start since
   return (st.s, st.effects)
-
-/-- Go's `stepStanding` (`settle.go`). -/
-def stepStanding (t : Task) : Int64 × Bool :=
-  if (t.state != TaskRunning && t.state != TaskHeld) || t.wait != "" then (0, false)
-  else if !(stepAt t t.«at»).2 then (0, false)
-  else (t.«at», true)
-
-/-- Go's `runOver` (`settle.go`): `starting` is the place a start runs again, where a settle before a
-start names one. A run of an active member of the group its task stands at stands beside the other members' runs
-(`memberStanding`). -/
-def runOver (s : State) (r : OpenRun) (starting : Option StartPlace) : Bool :=
-  if starting.any (fun p => r.task == p.task && r.place == p.place) then true
-  else if r.retroOpen then false
-  else if r.generation != s.generation then true
-  else
-    let (ti, ok) := taskIndex s.tasks r.task
-    if !ok then true
-    else
-      let t := s.tasks.getD ti default
-      let (place, stands) := stepStanding t
-      if (!stands || place != r.place) && !memberStanding t r.place then true
-      else s.lingers && ((stepAt t r.place).1.phase != Merging || s.mergeCannotLand)
-
-/-- Go's `endedInStep` (`settle.go`): an end_step of `r`'s task and place among the first `settled`
-effects, those written before `endOverRuns` began. -/
-def endedInStep (st : Stepping) (r : OpenRun) (settled : Nat) : Bool :=
-  r.generation == st.s.generation && (st.effects.take settled).any fun e =>
-    e.kind == EffectEndStep && e.step.task == r.task && e.step.place == r.place
-
-/-- Go's `restarts` in `endOverRuns` (`settle.go`): `r` is the run a start of `starting` runs again at its own entry
-(the engine's `startAgainAt`, the rule LEGION accepted at 2026-12-17T02:45Z): of `starting`'s task, place, role and
-entry, that entry not 0. The new run carries the entry, so its owed task stays owed. -/
-def restartsEntry (starting : Option StartPlace) (r : OpenRun) : Bool :=
-  starting.any fun p =>
-    p.entry != 0 && r.task == p.task && r.place == p.place && r.role == p.role && r.entry == p.entry
-
-/-- Go's `endOverRuns` (`settle.go`). -/
-def endOverRuns (st : Stepping) (starting : Option StartPlace) : Stepping := Id.run do
-  let settled := st.effects.length
-  let mut st := st
-  let mut kept : List OpenRun := []
-  for r in st.s.openRuns do
-    if !runOver st.s r starting then
-      kept := kept ++ [r]
-      continue
-    if endedInStep st r settled then
-      continue
-    if r.entry > 0 && !restartsEntry starting r then
-      st := mootOwed st (fun o => o.task == r.task && o.role == r.role && o.entry == r.entry) Core.RunEnd
-    st := (emit st { (default : Effect) with
-      kind := EffectEndStep
-      step := { (default : StepRecord) with
-        task := r.task, place := r.place, role := r.role, claim := r.claim, entry := r.entry,
-        result := ResultStopped, generation := r.generation } }).2
-  if kept.length != st.s.openRuns.length then
-    st := { st with s.openRuns := kept }
-  return st
 
 /-- Go's `lastReport` (`settle.go`). -/
 def lastReport (s : State) (t : Task) : Handoff :=

@@ -14,10 +14,9 @@ to close it. Two moves of the copy at `origin/infra-6532/s2-on-cutover` 324e7d84
   it runs the attesting step again and sends none of the task's merged work back (`OnMainRejoin.lean`,
   `MergedNeverBack.lean`). Site 1 is now a control of that rule: the copy's settle and `settleOld` agree at the merged
   task (`site1_control`); `Faults/OnMainStaleJoinSkips.lean` plants the skip the decision removed.
-- Site 5: the task's own pull request event moved a passed task that stands before its line's end, its own pull request
-  merged, into its retro hold, so it lost its pass (`movesMerged`: today's answer, the copy's answer with the task's own
-  pull request not yet marked merged). `pull_request_event_rule` (`PullRequestEventRule`) refuses it: the rule gives
-  the recorded pull request and no effect.
+- Site 5: the plant uses the running task's move into its retro hold to model a move at a passed task's merged pull
+  request (`movesMerged`). The current own-pull-request event releases only a running task (`44b5514a`); the passed
+  input does not move. `pull_request_event_rule` (`PullRequestEventRule`) refuses the plant.
 
 `controls` shows the copy rejoins the merged task `i` as it does the open one, and leaves merged `b` as it was.
 -/
@@ -113,10 +112,20 @@ def prEvent : Event :=
 def markMerged (s : State) : State :=
   { s with tasks := s.tasks.map fun u => if u.id == "b" then { u with pullState := PullRequestMerged } else u }
 
-/-- Today's answer: the copy's with `b`'s own pull request not yet marked merged, then marked merged. -/
+/-- The running-task release supplies the effects of the planted move. -/
 def todayOut : State × List Effect :=
-  let o := step (passedBefore "") prEvent
+  let s := passedBefore ""
+  let running := { s with tasks := s.tasks.map fun (t : Task) => { t with state := TaskRunning } }
+  let o := step running prEvent
   (markMerged o.1, o.2)
+
+def todayPassedOut : State × List Effect :=
+  step (passedBefore "") prEvent
+
+/-- The running-task gate refuses the same release when the implementation is already passed (`44b5514a`). -/
+theorem today_passed_control :
+    todayPassedOut.2 = [] ∧ (todayPassedOut.1.tasks.map (·.state)) = [TaskPassed] := by
+  decide +kernel
 
 def movesMerged (s : State) (e : Event) : State × List Effect :=
   if s = passedBefore PullRequestMerged ∧ e = prEvent then todayOut else step s e
@@ -124,7 +133,7 @@ def movesMerged (s : State) (e : Event) : State × List Effect :=
 /-! ## The controls and the refutations -/
 
 /-- The copy rejoins the task `i` whose join went stale, its own pull request merged or open, as `settleOld` does. The
-copy's pull request event leaves merged `b` passed with no effect; today's moved it with three. -/
+copy's pull request event leaves merged `b` passed with no effect; the running fixture moves with three. -/
 theorem controls :
     ((settleAttestations (staleJoin PullRequestMerged)).s.tasks.map (·.joinAttempt)) = [0, 2] ∧
     ((settleOld (staleJoin PullRequestMerged)).s.tasks.map (·.joinAttempt)) = [0, 2] ∧
@@ -141,11 +150,13 @@ theorem site1_control :
       (settleOld (staleJoin PullRequestMerged)).effects = (settleAttestations (staleJoin PullRequestMerged)).effects := by
   decide +kernel
 
-/-- Site 5: the rule gives no effect at a merged passed task's own pull request event; today's gave three. -/
+/-- Site 5: the rule gives no effect at a merged passed task's own pull request event, unlike the planted move. -/
 theorem refutes_pull_request : ¬ PullRequestEventRule movesMerged := by
   intro h
-  have h1 := h (passedBefore PullRequestMerged) prEvent rfl
-  have h2 := pull_request_event_rule (passedBefore PullRequestMerged) prEvent rfl
+  have hng : PullRequestRules.NamesNoGroup (passedBefore PullRequestMerged) prEvent.pullRequest :=
+    PullRequestRules.namesNoGroup_of_no_joins (by decide +kernel)
+  have h1 := h (passedBefore PullRequestMerged) prEvent rfl hng
+  have h2 := pull_request_event_rule (passedBefore PullRequestMerged) prEvent rfl hng
   have hp : movesMerged (passedBefore PullRequestMerged) prEvent = todayOut := by
     simp only [movesMerged, and_self, ↓reduceIte]
   rw [hp, ← h2] at h1
@@ -153,6 +164,8 @@ theorem refutes_pull_request : ¬ PullRequestEventRule movesMerged := by
   simp only [controls.2.2.2.1, controls.2.2.2.2.2.1, List.length_nil] at this
   exact absurd this (by decide)
 
+/-- info: 'Workflow.Faults.MergedStands.today_passed_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms today_passed_control
 /-- info: 'Workflow.Faults.MergedStands.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms controls
 /-- info: 'Workflow.Faults.MergedStands.site1_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/

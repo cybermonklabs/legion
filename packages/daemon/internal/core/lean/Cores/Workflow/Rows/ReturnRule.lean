@@ -98,7 +98,7 @@ theorem told_waitAgent (n : Notice) (id : String) (st : Stepping) (t : Task) (st
 theorem told_takeMerge (n : Notice) (id : String) (st : Stepping) (t : Task) (step : LineStep) (claim : String)
     (hn : (n.kind != "") = true) : count (isTold n id) st < count (isTold n id) (takeMerge st t step claim n) := by
   unfold takeMerge
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_emit, count_mk, count_tellEnded, hn]
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_emit, count_mk, count_tellEnded, count_forget, hn]
   told_kinds
   omega
 
@@ -305,13 +305,15 @@ theorem return_rule : ReturnRule returnWork := by
   let w : StepRecord := { worked with result := ResultFailed, returnedTo := P }
   let E := enter { L with s.tasks := putTask L.s.tasks ti T2 } T2 true c reason ended
   let endE : Effect := { (default : Effect) with kind := EffectEndStep, step := w }
-  have hout : returnWork st ti rt c reason ended worked = (emit E endE).2 := heq'
+  have hG2 : grouped T2 = false := by
+    rw [grouped_congr (u := T2) (t := { T with «at» := P }) rfl rfl]; exact hG
+  have hout : returnWork st ti rt c reason ended worked = (emit E endE).2 := by
+    change returnWork st ti rt c reason ended worked = tailOf L ti T2 c reason ended w at heq'
+    simpa only [tailOf, hG2, Bool.and_false, Bool.false_eq_true, ↓reduceIte] using heq'
   rw [hout]
   have hwd : Working T P := working_dest T rt P hsteps hN hw hwrt hspec
   have hs : stepAt T2 T2.«at» = stepAt T P := rfl
   have hkk : (taskIndex L.s.tasks T2.id).1 = ti := by rw [hLt]; exact hfirst
-  have hG2 : grouped T2 = false := by
-    rw [grouped_congr (u := T2) (t := { T with «at» := P }) rfl rfl]; exact hG
   obtain ⟨hfr, hkey, hst⟩ := enterAt_spec L ti T2 c reason ended hkk (by rw [hLt]; exact hti)
     (by rw [hLt, hTdef]) hG2 (by rw [hs]; exact hwd.1) (by rw [hs]; exact hwd.2.1) (by rw [hs]; exact hwd.2.2)
   have hk : key ((emit E endE).2.s.tasks.getD ti default) = key T2 := by rw [emit_tasks]; exact hkey

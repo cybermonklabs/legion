@@ -19,9 +19,9 @@ among its effects): the input a return of attested work failed, which the step r
 held (its `Failed`, doc.go's `await_agent`; `setAgentWaitFailure`, `Step.lean`). A start that leaves, a start whose
 task, place, role, claim, agents, episode, since or payload the step rewrites, and a start whose failed input it
 rewrites without holding that start, must be ended. The statement implies the reading by episode (no held start of the
-output carries the episode). It holds under the runner's id contract: the input's held starts carry ids already minted
-(at most `LastEffect`), and the step's effects carry ids above `LastEffect` (the
-runner's `mintedInOrder`).
+output carries the episode). The proof assumes the input's held-start episodes are at most `LastEffect`. Both Go
+wait writers take the just-minted `await_agent` id for the episode. The runner records those obligations with the
+counter and checks that each new effect id exceeds it (`mintedInOrder`); the loader does not check the input premise.
 
 The proof is a frame, `KeepsStarts a b`: `b` keeps `a`'s issue and every effect of `a` (up to the failed input an owe
 may carry, `strip`), and ends every held start of `a` it no longer holds as it was, or carries its episode as the id
@@ -67,10 +67,9 @@ def HeldAs (effs : List Effect) (x w : AgentWaiter) : Prop :=
 
 /-- C5 for a held start (R7, `doc.go:308-312` and `109-110`): at every event, a core-owned held start of the input
 (episode above 0) that the output no longer holds as it was (`HeldAs`) is ended by the step: its `Moot`, or its
-`Close` `started`, as a start, of its subject and episode, is among the step's effects. It holds under the runner's id
-contract: every held start of the input carries an id the runner already minted (at most `LastEffect`), and every
-effect the step emits carries an id above `LastEffect` (the runner's
-`mintedInOrder` refuses an apply that emits an id at or below the subject's minted id). Under it a new held start's
+`Close` `started`, as a start, of its subject and episode, is among the step's effects. The proof assumes input
+episodes are at most `LastEffect`. Both Go wait writers use the new `await_agent` id for the episode and the runner
+stores it with the counter and enforces fresh effect ids (`mintedInOrder`). Therefore a new held start's
 episode is no stored one, so the queue's `put` (`Stepping.lean`), which replaces an entry its order finds equal, never
 replaces another held start of the task (`waitMember` leaves the task's other members' waits in the queue). -/
 def HeldStartsKept (stepFn : State → Event → State × List Effect) : Prop :=
@@ -923,10 +922,19 @@ theorem KeepsStarts.enterMembers {a : Stepping} {t : Task} {mb : Bool} {c : Hand
     simp only [Workflow.enterMembers]
     exact KeepsStarts.enterMembers (KeepsStarts.enterMember h)
 
+private theorem KeepsStarts.endGroupEntryRuns {a x : Stepping} {t : Task} {last : Int64}
+    (h : KeepsStarts a x) : KeepsStarts a (endGroupEntryRuns x t last) := by
+  have f := Rows.endGroupEntryRuns_frame x t last
+  have hr : (endGroupEntryRuns x t last).s.runs = x.s.runs := congrArg (·.s.runs) f.stepping
+  exact h.trans (KeepsStarts.of_eq (congrArg (·.s.issue) f.stepping)
+    (congrArg (·.s.agentWaiters) f.stepping) f.append (by rw [hr]; exact id)
+    (fun _ hAl => Al.endGroupEntryRuns hAl))
+
 theorem KeepsStarts.enterGroup {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : KeepsStarts a x) : KeepsStarts a (enterGroup x t mb c reason n) := by
   unfold Workflow.enterGroup
-  exact KeepsStarts.enterMembers (KeepsStarts.mootAgentTask (KeepsStarts.mk h rfl rfl rfl))
+  exact KeepsStarts.enterMembers
+    (KeepsStarts.mootAgentTask (KeepsStarts.mk (KeepsStarts.endGroupEntryRuns h) rfl rfl rfl))
 
 theorem KeepsStarts.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
     {ended : Notice} (h : KeepsStarts a x) : KeepsStarts a (enter x t movedBack carried reason ended) := by
@@ -1164,7 +1172,14 @@ theorem KeepsStarts.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Han
 theorem KeepsStarts.endHold {a x : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : KeepsStarts a x) :
     KeepsStarts a (endHold x ti reason w) := by
   ok_unfold [Workflow.endHold]
-  repeat' keeps_step
+  split
+  · have hretire (worked : StepRecord) : KeepsStarts a (retireHeldMemberRun x worked).1 := by
+      unfold retireHeldMemberRun
+      split
+      · exact h
+      · exact KeepsStarts.mk h rfl rfl rfl id rfl
+    exact KeepsStarts.enterMember (KeepsStarts.emit (hretire _))
+  · repeat' keeps_step
 
 theorem KeepsStarts.applyOnMain {a x : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff} {n : Notice}
     {w : StepRecord} {head : String} (h : KeepsStarts a x) : KeepsStarts a (applyOnMain x at' ti c n w head) := by
@@ -1196,10 +1211,19 @@ private theorem KeepsStarts.handMembers {a : Stepping} {ti : Nat} {start : Owe} 
     · exact KeepsStarts.handMembers ps x h
     · exact KeepsStarts.handMembers ps _ (KeepsStarts.enterMember h)
 
+private theorem KeepsStarts.clearOwedHandOffWait {a x : Stepping} {ti from_ : Nat} (h : KeepsStarts a x) :
+    KeepsStarts a (clearOwedHandOffWait x ti from_) := by
+  unfold clearOwedHandOffWait
+  dsimp only
+  split
+  · exact KeepsStarts.mk h rfl rfl rfl
+  · exact h
+
 private theorem KeepsStarts.handGroup {a x : Stepping} {ti : Nat} {start : Owe} (h : KeepsStarts a x) :
     KeepsStarts a (handGroup x ti start) := by
   unfold Workflow.handGroup
-  exact KeepsStarts.mk (KeepsStarts.handMembers _ _ (KeepsStarts.mk h rfl rfl rfl)) rfl rfl rfl
+  exact KeepsStarts.clearOwedHandOffWait
+    (KeepsStarts.mk (KeepsStarts.handMembers _ _ (KeepsStarts.mk h rfl rfl rfl)) rfl rfl rfl)
 
 private theorem KeepsStarts.endRunStopped {a x : Stepping} {r : OpenRun} (h : KeepsStarts a x) :
     KeepsStarts a (endRunStopped x r) := by
@@ -1285,8 +1309,20 @@ private theorem KeepsStarts.holdMembersAttested {a : Stepping} {ti : Nat} :
 
 private theorem KeepsStarts.returnFailedInput {a x : Stepping} {task : String} {f : GroupFailure} {c : Handoff}
     (h : KeepsStarts a x) : KeepsStarts a (returnFailedInput x task f c) := by
-  rw [returnFailedInput_eq]
-  exact KeepsStarts.returnInputStep h
+  let input := x.s.tasks.getD (taskIndex x.s.tasks f.input).1 default
+  have he : returnFailedInput x task f c =
+      if ((!revocable input) || lastImplementation input == 0) = true then x
+      else if aTaskVerifies x.s.tasks = true then waitVerifying x (taskIndex x.s.tasks f.input).1
+      else returnInput x f.input (lastImplementation input)
+        (returnWhy x.s { (default : Task) with id := task, «at» := f.place } f.row f.input) c := rfl
+  rw [he]
+  split
+  · exact h
+  · rename_i hc
+    split
+    · exact KeepsStarts.waitVerifying h
+    · rw [← returnInput_returnInputStep _ _ _ _ _ (Bool.eq_false_iff.mpr hc)]
+      exact KeepsStarts.returnInputStep h
 
 private theorem KeepsStarts.foldReturnFailedInput {a : Stepping} {task : String} {c : Handoff} :
     ∀ (fs : List GroupFailure) (x : Stepping), KeepsStarts a x →
@@ -1307,13 +1343,20 @@ private theorem KeepsStarts.returnGroupAttested {a x : Stepping} {ti : Nat} {rep
       let returned := R.2.2.foldl
         (fun acc f => Workflow.returnFailedInput acc (x.s.tasks.getD ti default).id f
           (carriedReport (carriedOf reports true))) before
-      let T := { returned.s.tasks.getD ti default with groupTaken := [], groupReturnTo := 0 }
-      let out : Stepping := { returned with carry := [], s.tasks := putTask returned.s.tasks ti T }
+      let pre : Stepping := { returned with carry := [] }
+      let U := pre.s.tasks.getD ti default
+      let cleared := mootAgentWaits pre (fun w =>
+        w.task == U.id && w.generation == pre.s.generation && tookReport U w.place &&
+          pre.s.owed.any (fun o => o.task == w.task && o.place == w.place)) Core.EntrySuperseded
+      let T := { U with groupTaken := [], groupReturnTo := 0 }
+      let out : Stepping := { cleared with s.tasks := putTask cleared.s.tasks ti T }
       have hR : KeepsStarts a R.1 := KeepsStarts.holdMembersAttested reports (x, false, []) h
       have hBefore : KeepsStarts a before := KeepsStarts.mk (x := R.1) hR rfl rfl rfl id rfl
       have hReturned : KeepsStarts a returned :=
         KeepsStarts.foldReturnFailedInput R.2.2 before hBefore
-      have hOut : KeepsStarts a out := KeepsStarts.mk (x := returned) hReturned rfl rfl rfl id rfl
+      have hPre : KeepsStarts a pre := KeepsStarts.mk (x := returned) hReturned rfl rfl rfl id rfl
+      have hCleared : KeepsStarts a cleared := KeepsStarts.mootAgentWaits hPre
+      have hOut : KeepsStarts a out := KeepsStarts.mk (x := cleared) hCleared rfl rfl rfl id rfl
       exact KeepsStarts.endMembersHeld reports out hOut
 
 private theorem KeepsStarts.tellGroupFailuresOnMain {a x : Stepping} {t : Task} {reports : List MemberReport}
@@ -1468,9 +1511,9 @@ theorem reachAt_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepp
     (h : C5Reach.ReachAt s t r st) : KeepsStarts { s, effects := [], «at» := t } st := by
   induction h with
   | pre hp => exact pre_keepsStarts hp
-  | moveOn c n w hp => exact KeepsStarts.moveOn (pre_keepsStarts hp)
-  | returnWork c reason n w hp => exact KeepsStarts.returnWork (pre_keepsStarts hp)
-  | settleRound row before at' c n w hp => exact KeepsStarts.settleRound (pre_keepsStarts hp)
+  | moveOn c n w hp _ => exact KeepsStarts.moveOn (pre_keepsStarts hp)
+  | returnWork c reason n w hp _ => exact KeepsStarts.returnWork (pre_keepsStarts hp)
+  | settleRound row before at' c n w hp _ => exact KeepsStarts.settleRound (pre_keepsStarts hp)
   | plain f _ _ ih => exact KeepsStarts.emit ih
   | ite _ _ iha ihb => exact keeps_ite iha ihb
 
@@ -1647,8 +1690,9 @@ theorem keptBy_awaitAgent (s : State) (t : Core.Time) (start : Owe) : KeptBy s (
   rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, stp, -, -, -, -, h⟩ |
       ⟨ti, stp, since, -, -, -, h⟩ | ⟨ti, stp, -, -, h⟩ <;> rw [h]
   · exact keptBy_same rfl
-  · exact keptBy_of (KeepsStarts.enterReady
-      (KeepsStarts.mk h0 rfl rfl rfl : KeepsStarts _ { s, effects := [], «at» := t, carry := start.groupReports })) rfl
+  · exact keptBy_of (KeepsStarts.clearOwedHandOffWait (KeepsStarts.mk (KeepsStarts.enterReady
+      (KeepsStarts.mk h0 rfl rfl rfl : KeepsStarts _ { s, effects := [], «at» := t, carry := start.groupReports }))
+      rfl rfl rfl)) rfl
   · exact keptBy_of (KeepsStarts.waitAgent (KeepsStarts.forgetRunningAgent (KeepsStarts.mootOwed h0))) rfl
   · exact keptBy_of (KeepsStarts.handGroup h0) rfl
 
@@ -1746,8 +1790,8 @@ theorem step_keeps_idsBelow (s : State) (e : Event)
 /-- info: 'Workflow.step_keeps_idsBelow' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms step_keeps_idsBelow
 
-/-- The loader's nonzero-episode clause (`HeldStartsOwned`) survives each step. Every output hold keeps an input
-episode or takes the id of an effect the step emitted. -/
+/-- Every output hold keeps an input episode or takes the id of an effect the step emitted. Go's wait writers
+use the emitted id as the episode (`core/workflow/agent_wait.go:131–148`, `group.go:252–267`). -/
 theorem step_keeps_nonzero_episodes (s : State) (e : Event)
     (owned : ∀ w ∈ s.agentWaiters, w.episode ≠ 0) (positive : ∀ f ∈ (step s e).2, 0 < f.id) :
     ∀ w ∈ (step s e).1.agentWaiters, w.episode ≠ 0 := by

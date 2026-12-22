@@ -104,7 +104,7 @@ theorem stray_takeMerge (id : String) (place : Int64) (role : String) (st : Step
     (claim : String) (ended : Notice) :
     count (stray id place role) (takeMerge st t step claim ended) = count (stray id place role) st := by
   unfold takeMerge
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_emit, count_mk, count_tellEnded]
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_emit, count_forget, count_mk, count_tellEnded]
   stray_kinds
 
 set_option maxHeartbeats 4000000 in
@@ -314,7 +314,8 @@ theorem count_badRole_enterMember (st : Stepping) (T : Task) (q : Int64) (mb : B
   have hwm := fun x step start since => count_badRole_waitMember T x T q step start since
   unfold enterMember
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  simp only [Rows.count_ite, Rows.count_ite', Rows.count_emit, Rows.count_tellEnded, Rows.count_mk, hmo, hwm, hr]
+  simp only [Rows.count_ite, Rows.count_ite', Rows.count_emit, Rows.count_tellEnded, Rows.count_mk, hmo, hwm, hr,
+    Rows.count_mootAgentMember _ (badRole_moot T)]
   simp (config := { decide := true }) only [badRole, EffectNotice, EffectOweTask, String.reduceBEq, Bool.false_and,
     Bool.false_eq_true, and_false, ↓reduceIte, Nat.add_zero]
   repeat' split
@@ -350,7 +351,7 @@ theorem handGroup_count_other (s : State) (at_ : Core.Time) (ti : Nat) (start : 
         { s, effects := [], «at» := at_, carry := cy }) = 0 :=
     fun _ cy => Nat.le_zero.mp ((count_startAt_handMembers k ti _ _ { s, effects := [], «at» := at_, carry := cy }
       (groupOf_nodup _) hsp).1 hk)
-  simp only [handGroup, Rows.count_mk]
+  simp only [handGroup, Rows.count, HandGroup.clearOwedHandOffWait_effects]
   exact key _ _
 
 /-- A group's hand-off from a stepping that emitted nothing makes no start at a member's place where a run of the
@@ -364,7 +365,7 @@ theorem handGroup_count_open (s : State) (at_ : Core.Time) (ti : Nat) (start : O
       Rows.count (startAt ((s.tasks.getD ti default).id, p)) (handMembers ti start' (groupOf (s.tasks.getD ti default))
         { s, effects := [], «at» := at_, carry := cy }) = 0 :=
     fun _ cy => Nat.le_zero.mp (handMembers_open_count ti _ p _ { s, effects := [], «at» := at_, carry := cy } hsp hu)
-  simp only [handGroup, Rows.count_mk]
+  simp only [handGroup, Rows.count, HandGroup.clearOwedHandOffWait_effects]
   exact key _ _
 
 /-- A group's hand-off from a stepping that emitted nothing owes each start with the role of the step at its place. -/
@@ -375,7 +376,7 @@ theorem handGroup_badRole (s : State) (at_ : Core.Time) (ti : Nat) (start : Owe)
       Rows.count (badRole (s.tasks.getD ti default)) (handMembers ti start' (groupOf (s.tasks.getD ti default))
         { s, effects := [], «at» := at_, carry := cy }) = 0 :=
     fun _ cy => count_badRole_handMembers ti _ _ { s, effects := [], «at» := at_, carry := cy } hsp
-  simp only [handGroup, Rows.count_mk]
+  simp only [handGroup, Rows.count, HandGroup.clearOwedHandOffWait_effects]
   exact key _ _
 
 /-- What a group's hand-off from a stepping that emitted nothing owes: each `owe_task` is of the task, at a member's
@@ -438,12 +439,14 @@ theorem handoff_opens_one_run (s : State) (e : Event) (he : e.kind = EventAwaitA
     have hat : (s.tasks.getD ti default).«at» = e.agentStart.place := hT.2.2.1
     have hrole : stp.role = e.agentStart.role := hT.2.2.2.2.1
     have hrf : Rf s.openRuns s.generation (AwaitAgentRepeat.owes s e.«at» e.agentStart ti stp) :=
-      Rf.enterReady (st := { s, effects := [], «at» := e.«at», carry := e.agentStart.groupReports }) h0
+      Rf.clearOwedHandOffWait
+        (rf_update (Rf.enterReady (st := { s, effects := [], «at» := e.«at», carry := e.agentStart.groupReports }) h0))
     have hstray : count (stray (s.tasks.getD ti default).id (s.tasks.getD ti default).«at» stp.role)
         (AwaitAgentRepeat.owes s e.«at» e.agentStart ti stp) = 0 := by
-      unfold AwaitAgentRepeat.owes
-      rw [stray_enterReady]
-      rfl
+      have hc := stray_enterReady { s, effects := [], «at» := e.«at», carry := e.agentStart.groupReports }
+        (s.tasks.getD ti default) stp e.agentStart.claim e.agentStart.movedBack e.agentStart.report
+        e.agentStart.reason default true e.agentStart.failed
+      simpa only [AwaitAgentRepeat.owes, count, HandGroup.clearOwedHandOffWait_effects, List.countP_nil] using hc
     have hstarts : (out0 : Stepping) → out0 = AwaitAgentRepeat.owes s e.«at» e.agentStart ti stp →
         (out0.effects.countP (Rows.isStart (s.tasks.getD ti default).id)) ≤ 1 := by
       intro out0 h
@@ -453,7 +456,7 @@ theorem handoff_opens_one_run (s : State) (e : Event) (he : e.kind = EventAwaitA
         { s, effects := [], «at» := e.«at», carry := e.agentStart.groupReports }
         (s.tasks.getD ti default) stp e.agentStart.claim e.agentStart.movedBack e.agentStart.report e.agentStart.reason
         default true e.agentStart.failed
-      simpa [Rows.one, Rows.starts, Rows.count] using this
+      simpa only [Rows.one, Rows.starts, Rows.count, HandGroup.clearOwedHandOffWait_effects] using this
     have hstarts := hstarts _ rfl
     generalize AwaitAgentRepeat.owes s e.«at» e.agentStart ti stp = out at hrf hstray hstarts ⊢
     have hfields : ∀ g ∈ out.effects, opensRun g = true →
@@ -829,6 +832,22 @@ theorem old_handoff_opens_one_run_refuted : ¬ OldHandOffOpensOneRun := fun h =>
   have h2 : (owedRuns groupFree (step groupFree handOff).2).length = 2 := by decide +kernel
   omega
 
+/-- Settling the handed place before the grouped hand-off does not reduce its two owed runs to one. -/
+theorem two_runs_after_settle_witness :
+    OpenRunsApart groupFree ∧
+    (let settled := settleStart groupFree handOff.«at» { task := memberStart2.task, place := memberStart2.place }
+     (owedRuns settled.1 (step settled.1 handOff).2).length = 2) := by
+  unfold OpenRunsApart
+  decide +kernel
+
+/-- The same settle and hand-off at a task in no group owes one run. -/
+theorem one_run_after_settle_control :
+    OpenRunsApart soloFree ∧
+    (let settled := settleStart soloFree handOff.«at» { task := memberStart2.task, place := memberStart2.place }
+     (owedRuns settled.1 (step settled.1 handOff).2).length = 1) := by
+  unfold OpenRunsApart
+  decide +kernel
+
 end HandOffWitness
 
 /-- info: 'Workflow.handoff_opens_one_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -851,6 +870,10 @@ end HandOffWitness
 info: 'Workflow.HandOffWitness.old_handoff_opens_one_run_refuted' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms HandOffWitness.old_handoff_opens_one_run_refuted
+/-- info: 'Workflow.HandOffWitness.two_runs_after_settle_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms HandOffWitness.two_runs_after_settle_witness
+/-- info: 'Workflow.HandOffWitness.one_run_after_settle_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms HandOffWitness.one_run_after_settle_control
 /-- info: 'Workflow.PromotionStart.starts_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms PromotionStart.starts_once
 /-- info: 'Workflow.CallerRunFault.caller_run_breaks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
