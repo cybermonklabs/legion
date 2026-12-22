@@ -25,7 +25,7 @@ var nextChangeAt = StartAt{Bookmark: "legion/LEGION-209", Base: "main", MergedHe
 const startLine = "Start your working copy at this change's branch before you change a file: " +
 	"`legion working-copy --branch legion/LEGION-209 --base main --merged-head 0000000000000000000000000000000000000003`. " +
 	fallbackLabel + `(cd "$LEGION_WORKSPACE" && jj git fetch --config=git.abandon-unreachable-commits=false --branch legion/LEGION-209 --branch main && ` +
-	`t=$(jj log --no-graph -r 'exactly(legion/LEGION-209, 1)' -T commit_id) && o=$(jj log --no-graph -r 'exactly(legion/LEGION-209@origin, 1)' -T commit_id) && ` +
+	`t=$(jj log --no-graph -r 'exactly(legion/LEGION-209, 1)' -T commit_id) && o=$(jj log --no-graph -r 'exactly(remote_bookmarks(exact:"legion/LEGION-209", exact:"origin"), 1)' -T commit_id) && ` +
 	`if [ "$t" != "$o" ]; then echo 'The copy did not move. Bookmark legion/LEGION-209 does not stand where origin'\''s does: push it, or set it to origin'\''s, then run this again.' >&2; false; ` +
 	`else p=$(jj log --no-graph -r @- -T 'commit_id ++ "\n"') && if [ "$p" != "$t" ]; then ` +
 	`w=$(jj log --no-graph -T 'commit_id ++ " "' -r '::@ ~ ::(remote_bookmarks() | present(commit_id(0000000000000000000000000000000000000003))) ~ (empty() & description(exact:""))') && ` +
