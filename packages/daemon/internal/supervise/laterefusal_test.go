@@ -125,7 +125,7 @@ func TestAReplayedRefusalOnlyClearsTheMarkItsPromptSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
 	if sent := gated.Prompts(); len(sent) != 1 || sent[0].DeliveryID != first.DeliveryID {
 		t.Fatalf("prompts after the restart = %+v, want the one re-send of %s", sent, first.DeliveryID)
@@ -206,7 +206,7 @@ func TestAReplayedRefusalTakesBackATaskAForeignTurnConfirmed(t *testing.T) {
 				t.Fatal(err)
 			}
 			gated.release <- struct{}{}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			// Every later prompt goes straight through.
 			go func() {
 				for range gated.entered {
@@ -377,7 +377,7 @@ func TestAReplayedRefusalWhileTheSendIsInFlightLeavesTheConfirmedTask(t *testing
 				t.Fatalf("pending after the replayed refusal = %+v, want %s's mark cleared: the refusal names the prompt that set it", p, marking)
 			}
 			gated.release <- struct{}{}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		})
 	}
 }
@@ -423,7 +423,7 @@ func TestAReplayedRefusalLeavesTheReSendUnderItsIdUnanswered(t *testing.T) {
 	}
 
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	if outstanding := h.outstanding(); !slices.Contains(outstanding, first) {
 		t.Fatalf("after the re-send's acknowledgement the prompts waiting on a result are %v, want %s: the acknowledgement is the re-send's", outstanding, first)
 	}
@@ -468,7 +468,7 @@ func TestAReplayedRefusalLeavesATaskThisConnectionReSent(t *testing.T) {
 			}
 			acknowledge := func() {
 				gated.release <- struct{}{}
-				h.m.Wait()
+				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			}
 			// Handled without waiting, since the re-send's goroutine is held until it is acknowledged.
 			replay := func(ev Event) {
@@ -542,7 +542,7 @@ func TestALateAcknowledgementOfATaskWhoseTurnRanWaitsForItsResult(t *testing.T) 
 	}
 
 	gated.release <- struct{}{}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	if p := h.claim().Pending; p == nil || p.ID != id {
 		t.Fatalf("after the late acknowledgement the claim holds %+v, want %s held for its prompt's result", p, id)
 	}
@@ -626,7 +626,7 @@ func TestALateAcknowledgementOfARetiredTaskRecordsNothing(t *testing.T) {
 				t.Fatalf("the row still holds delivery %+v after the acknowledgement's decision, want the retirement made", d)
 			}
 			gated.release <- struct{}{}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		})
 	}
 }
@@ -746,7 +746,7 @@ func TestAReplayedRefusalLeavesATaskItsConnectionSentBeforeItsHello(t *testing.T
 			handle(StreamHello{Claim: testToken, Generation: h.generation()})
 			handle(StreamTurnStart{Claim: testToken}) // the agent's own turn, replayed
 			replacement.release <- struct{}{}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			handle(StreamLateRefusal{Claim: testToken, DeliveryID: d, Error: busy, Outcome: runtime.OutcomeAgentBusy, Replayed: true, ConnSequence: replacement.Sequence()})
 
 			replacement.Conn.FailPrompt(busyRefusal())
@@ -871,7 +871,7 @@ func TestAReplayedRefusalLeavesATaskANewerConnectionReSent(t *testing.T) {
 			}
 			acknowledge := func() {
 				newest.release <- struct{}{}
-				h.m.Wait()
+				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			}
 			if ack == "before the turn starts" {
 				acknowledge()
