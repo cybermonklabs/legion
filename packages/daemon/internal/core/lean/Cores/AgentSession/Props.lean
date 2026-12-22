@@ -113,7 +113,7 @@ def mayHaveProcess (c : Call) : Bool :=
 
 /-- `cancelKillsRunning`: the step of a cancel that applies kills each call that may have a
 process and runs none; while a cancel stands no step runs a call; and a cancel stands until a new
-turn starts. -/
+turn starts or a rewind withdraws a turn whose start has not committed. -/
 def CancelKillsRunning (st : State → Event → State × List Effect) : Prop :=
   (∀ (s : State) (q : Int64), s.lost = false → s.seq < q →
       (s.phase = .starting ∨ s.phase = .running) → s.cancel = .none →
@@ -121,7 +121,9 @@ def CancelKillsRunning (st : State → Event → State × List Effect) : Prop :=
       (st s (.cancelRequested q)).1.cancel ≠ .none) ∧
   (∀ (s : State) (e : Event) (id : String), s.cancel ≠ .none → .runTool id ∉ (st s e).2) ∧
   (∀ (s : State) (e : Event), s.cancel ≠ .none →
-      (st s e).1.cancel ≠ .none ∨ ∃ t ins, (st s e).2 = [.startTurn t ins])
+    (st s e).1.cancel ≠ .none ∨ (∃ t ins, (st s e).2 = [.startTurn t ins]) ∨
+      (∃ q t, e = .rewindRequested q t ∧ s.phase = .starting ∧
+        (st s e).1.phase = .idle ∧ (st s e).1.turn = s.turn))
 
 /-- `continuesTurn`: running a tool, calling the model, or starting a different turn. -/
 def Effect.continuesTurn (turn : Int64) : Effect → Bool
@@ -129,15 +131,26 @@ def Effect.continuesTurn (turn : Int64) : Effect → Bool
   | .startTurn t _ => t != turn
   | _ => false
 
-/-- `rewindStopsTurn`: an eligible request kills every call that may have a process and leaves a
-standing cancel. A queued rewind bars tool runs, model calls and starts of a different turn. -/
+/-- `rewindStopsTurn`: a rewind of a running turn kills every call that may have a process and
+leaves a standing cancel. A queued rewind bars tool runs, model calls and starts of a different
+turn. -/
 def RewindStopsTurn (st : State → Event → State × List Effect) : Prop :=
   (∀ s q t, s.lost = false → s.seq < q → s.session = .active → s.parent = "" →
-    s.oneTurn = false → (s.phase = .starting ∨ s.phase = .running) → s.cancel = .none →
+    s.oneTurn = false → s.phase = .running → s.cancel = .none →
     (∀ c ∈ s.calls, mayHaveProcess c = true → .killTool c.id ∈ (st s (.rewindRequested q t)).2) ∧
     (∀ id, .runTool id ∉ (st s (.rewindRequested q t)).2) ∧
     (st s (.rewindRequested q t)).1.cancel ≠ .none) ∧
   (∀ s e, s.rewinds ≠ [] → ∀ x ∈ (st s e).2, x.continuesTurn s.turn = false)
+
+/-- `rewindWithdrawsStarting`: when no turn start has committed, an eligible rewind withdraws
+that turn without giving back its number or dropping the inputs it held. -/
+def RewindWithdrawsStarting (st : State → Event → State × List Effect) : Prop :=
+  ∀ s q t, s.lost = false → s.seq < q → s.session = .active → s.parent = "" →
+    s.oneTurn = false → s.phase = .starting →
+    let (after, effects) := st s (.rewindRequested q t)
+    after.phase = .idle ∧ after.turn = s.turn ∧ after.cancel = .none ∧ after.calling = false ∧
+      after.started = [] ∧ after.taken = [] ∧ after.joined = [] ∧ after.waiting = pending s ∧
+      (∀ x ∈ effects, ∃ request target inputs, x = .rewind request target inputs)
 
 /-- `rewindOnlyWhenIdle`: a rewind write requires an idle turn, no open calls or compaction,
 and no outstanding copies from a previous rewind. -/

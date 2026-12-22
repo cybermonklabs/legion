@@ -203,11 +203,18 @@ def stopTurn (s : State) (code : TurnCode) : State × List Effect :=
 
 def cancelRequested (s : State) : State × List Effect := stopTurn s .cancelled
 
+def withdrawStarting (s : State) : State :=
+  { s with
+    phase := .idle, cancel := .none, calling := false,
+    waiting := s.started ++ (s.taken ++ (s.joined ++ s.waiting)),
+    started := [], taken := [], joined := [] }
+
 def rewindRequested (s : State) (q to : Int64) : State × List Effect :=
   if s.session != .active || s.parent != "" || s.oneTurn then (s, [])
   else
     let s := { s with rewinds := s.rewinds ++ [⟨q, to⟩] }
-    if s.phase == .starting || s.phase == .running then stopTurn s .cancelled
+    if s.phase == .starting then maybeRewind (withdrawStarting s)
+    else if s.phase == .running then stopTurn s .cancelled
     else maybeRewind s
 
 /-- A `cancel_applied` of the current turn is followed with or without a standing cancel: a replay

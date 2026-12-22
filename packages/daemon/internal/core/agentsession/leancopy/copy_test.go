@@ -26,6 +26,7 @@ var requiredTheorems = []string{
 	"AgentSession.rewindStopsTurn", "AgentSession.rewindOnlyWhenIdle",
 	"AgentSession.rewoundDropsAbandoned", "AgentSession.oneTurnEnds",
 	"AgentSession.endedHasNoPendingRewind",
+	"AgentSession.rewindWithdrawsStarting",
 }
 
 var (

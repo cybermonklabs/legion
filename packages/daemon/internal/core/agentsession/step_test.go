@@ -110,6 +110,36 @@ func TestCloseWinsWhileRewindStopsTool(t *testing.T) {
 	}
 }
 
+func TestRewindConsumesCancelledStartingTurn(t *testing.T) {
+	s := State{Seq: 9, Turn: 2}
+	feed(t, &s, Input{Seq: 10, Wake: true}, StartTurn{Turn: 3, Inputs: []int64{10}})
+	feed(t, &s, CancelRequested{Seq: 11}, ApplyCancel{Turn: 3, Code: CodeCancelled})
+	want := Rewind{Request: 12, To: 9, Cleared: []int64{10}}
+	feed(t, &s, RewindRequested{Seq: 12, To: 9}, want)
+	if s.Phase != Idle || s.Turn != 3 || s.Cancel != CancelNone || s.Calling || len(s.Started) != 0 {
+		t.Fatalf("rewind did not withdraw the starting turn without reusing it: %+v", s)
+	}
+	feed(t, &s, CancelApplied{Seq: 13, Turn: 3, Code: CodeCancelled})
+	feed(t, &s, Recovered{}, want)
+
+	t.Run("checkpoint", func(t *testing.T) {
+		s := s
+		feed(t, &s, Rewound{Seq: 14, Request: 12, CoversTo: 13, Cleared: []int64{10}, Reappended: []int64{15}})
+		feed(t, &s, Input{Seq: 15, Wake: true}, StartTurn{Turn: 4, Inputs: []int64{15}})
+		feed(t, &s, TurnStarted{Seq: 16, Turn: 4}, CallModel{Turn: 4, Step: 1})
+		feed(t, &s, Reply{Seq: 17, Turn: 4, Step: 1, Calls: []ToolCall{{ID: "t4s1_note"}}}, PlanTool{Call: "t4s1_note"})
+		feed(t, &s, ToolPlanned{Seq: 18, Call: "t4s1_note"}, RunTool{Call: "t4s1_note"})
+	})
+	t.Run("close", func(t *testing.T) {
+		s := s
+		feed(t, &s, CloseRequested{Seq: 14}, EndSession{Code: CodeClosed, RefusedRewinds: []int64{12}})
+		feed(t, &s, SessionEnded{Seq: 15, Code: CodeClosed})
+		if s.Session != SessionClosed || len(s.Rewinds) != 0 || s.Turn != 3 {
+			t.Fatalf("close did not settle the withdrawn turn's rewind: %+v", s)
+		}
+	})
+}
+
 func TestRewindRecovered(t *testing.T) {
 	s := State{Seq: 2, Waiting: []int64{1, 2}}
 	want := Rewind{Request: 3, To: 1, Cleared: []int64{1, 2}}

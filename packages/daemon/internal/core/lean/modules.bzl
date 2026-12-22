@@ -265,6 +265,9 @@ MODULES = {
     "Cores.AgentSession.Faults.RewindKeepsRunning": [
         "Cores.AgentSession.Props",
     ],
+    "Cores.AgentSession.Faults.RewindLeavesStarting": [
+        "Cores.AgentSession.Props",
+    ],
     "Cores.AgentSession.Faults.RewindWhileOpen": [
         "Cores.AgentSession.Props",
     ],
@@ -1729,6 +1732,7 @@ ENTRIES = {
             "Cores.AgentSession.Faults.RewindBeforeReappend",
             "Cores.AgentSession.Faults.RewindClearsUnlisted",
             "Cores.AgentSession.Faults.RewindKeepsRunning",
+            "Cores.AgentSession.Faults.RewindLeavesStarting",
             "Cores.AgentSession.Faults.RewindWhileOpen",
             "Cores.AgentSession.Faults.RewoundKeepsWaiting",
             "Cores.AgentSession.Faults.RunInDoubt",

@@ -336,21 +336,34 @@ func TestCloseRecordsRefusedRewinds(t *testing.T) {
 	second, _ := mustAppend(t, l, sid, requestRewind(t, 1, first), AppendOpts{})
 	closeSeq, _ := mustAppend(t, l, sid, mustEvent(t, event.KindCloseRequested, event.AuthorGateway,
 		event.CloseRequested{DeliveryID: "close"}), AppendOpts{})
+	end := func(code event.TurnCode, refused ...int64) event.Event {
+		return mustEvent(t, event.KindSessionEnded, event.AuthorDriver,
+			event.SessionEnded{Code: code, RefusedRewinds: refused})
+	}
 	for _, write := range []struct {
+		name string
 		ev   event.Event
 		want error
 	}{
-		{rewindCheckpoint(t, 1, first, closeSeq, nil), ErrClosing},
-		{mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeClosed}), ErrWriter},
+		{"raced checkpoint", rewindCheckpoint(t, 1, first, closeSeq, nil), ErrClosing},
+		{"missing refusals", end(event.CodeClosed), ErrWriter},
+		{"partial refusals", end(event.CodeClosed, first), ErrWriter},
+		{"reordered refusals", end(event.CodeClosed, second, first), ErrWriter},
+		{"wrong end code", end(event.CodeDone, first, second), ErrWriter},
 	} {
-		if _, err := l.Write(ctx, sid, epoch, write.ev); !errors.Is(err, write.want) || forkHead(t, l, sid).HeadSeq != closeSeq {
-			t.Fatalf("write %s after close: %v; want %v and unchanged head", write.ev.Kind, err, write.want)
+		if !t.Run(write.name, func(t *testing.T) {
+			_, err := l.Write(ctx, sid, epoch, write.ev)
+			head := forkHead(t, l, sid).HeadSeq
+			if !errors.Is(err, write.want) || head != closeSeq {
+				t.Fatalf("write %s after close: head %d, %v; want head %d and %v", write.ev.Kind, head, err, closeSeq, write.want)
+			}
+		}) {
+			return
 		}
 	}
 	appendDeniedAt(t, l, sid, testOwner, requestRewind(t, 1, closeSeq), closeSeq, ErrEnded)
 	refused := []int64{first, second}
-	ended := mustWrite(t, l, sid, epoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver,
-		event.SessionEnded{Code: event.CodeClosed, RefusedRewinds: refused}))[0]
+	ended := mustWrite(t, l, sid, epoch, end(event.CodeClosed, refused...))[0]
 	h := forkHead(t, l, sid)
 	if h.State != StateEnded || len(h.PendingRewinds) != 0 {
 		t.Fatalf("closed head retained pending rewinds: %+v", h)

@@ -487,7 +487,16 @@ func rewindRequested(s State, e RewindRequested) (State, []Effect) {
 	copy(rewinds, s.Rewinds)
 	rewinds[len(s.Rewinds)] = RewindReq{Seq: e.Seq, To: e.To}
 	s.Rewinds = rewinds
-	if s.Phase == Starting || s.Phase == Running {
+	switch s.Phase {
+	case Starting:
+		// The rewind prevents turn_started from committing. Keep Turn so its cancel
+		// cannot be mistaken for a cancel of the next turn.
+		s.Phase = Idle
+		s.Cancel = CancelNone
+		s.Calling = false
+		s.Waiting = slices.Concat(s.Started, s.Taken, s.Joined, s.Waiting)
+		s.Started, s.Taken, s.Joined = nil, nil, nil
+	case Running:
 		return stopTurn(s, CodeCancelled)
 	}
 	return maybeRewind(s)
