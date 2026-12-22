@@ -360,6 +360,7 @@ go_test(
     tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/commitid",
+        "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
@@ -381,6 +382,8 @@ go_test(
         "//packages/envoy/internal/dispatch/githubauthority",
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/githubreads",
+        "//packages/envoy/internal/dispatch/goingplan",
+        "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/metrics",

@@ -78,6 +78,12 @@ test("a Stop says what the run did before it, offers Continue, and never repeats
   expect(endWords("stopped_person", "SIGN_IN_EXPIRED: …", "fast", "")?.text).toBe(
     "Stopped because your sign-in expired · kept what it did"
   );
+  expect(endWords("stopped_person", "TOKEN_EXPIRED: …", "fast", "")).toEqual({
+    action: undefined,
+    continueInDeep: false,
+    noModel: false,
+    text: "Stopped because the agent token it acted with expired · kept what it did",
+  });
 });
 
 // A run the model's provider stopped - its content filter refused a model call of the run, also
