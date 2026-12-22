@@ -298,6 +298,32 @@ func endJoinWait(h *harness, key string) error {
 	return nil
 }
 
+// waitForJoinLeavingTheRun writes that the step of task c of key at generation 1 waits for its join
+// (record.Store.WaitForJoin), in one transaction under the fact lock, and leaves every run
+// standing: the run of c's step is still the claim's open run once the join ends (endJoinWait).
+func waitForJoinLeavingTheRun(h *harness, key string) error {
+	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('legion.apply_fact'))`); err != nil {
+			return err
+		}
+		_, err := record.NewStore().WaitForJoin(ctx, tx, key, 1, "c", time.Now())
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("wait for c's join, its run standing: %w", err)
+	}
+	return nil
+}
+
+// pullRequestRow is what the record holds of pull request number: how many rows name it, and the
+// state and head of the one it holds ("" for none).
+func pullRequestRow(ctx context.Context, h *harness, number int) (rows int, state, head string, err error) {
+	err = h.store.Pool().QueryRow(ctx,
+		`select count(*), coalesce(min(state), ''), coalesce(min(head_sha), '') from pull_requests where number = $1`, number).
+		Scan(&rows, &state, &head)
+	return rows, state, head, err
+}
+
 // startSiblingRun starts the run of task b's planner's step of key at generation 1 by the claim
 // token, at entry 2, in one transaction under the fact lock, as the workflow's start of a run
 // commits it: the claim's newest run is then b's, while the completion it sends is of c's run at
@@ -768,5 +794,113 @@ func TestAJoinWaitThatBeginsDuringTheImplementersGitHubReadWritesNothing(t *test
 				t.Fatalf("the refused completion sent Dispatch %q; want nothing", taken)
 			}
 		})
+	}
+}
+
+// The narrowed contract's consequence, in the real workflow (newWorkflowHandoffHarness): a pull
+// request the route recorded from GitHub before a join wait began stands, and it does not stall the
+// same completion once the join resolves. c's implementer's run is open and c waits for nothing at
+// the route's read, and c's pull request #42 is open at the completion's commit against c's base.
+// The route records #42 from its read (the opened it applies ahead of the completion,
+// intake.PullRequestOpened.ForCompletion). At the route's next step before a fact's transaction
+// (Options.AwaitStream), the first after #42's row exists, c's step begins to wait for its join,
+// under the fact lock, its run left standing. The core refuses the completion 409
+// HANDOFF_JOIN_WAITING, Dispatch takes no request, and #42's row stands.
+//
+// Then the join resolves (c's step waits for nothing again, under the fact lock) and the same
+// completion is sent again, under a fresh grant; its key was left unspent, so it is judged again.
+// It is taken (200), its key spent (a core_events row), Dispatch takes exactly one handoff write,
+// and #42 is still the one recorded pull request, open at head-c: the route's second read finds #42
+// recorded, and the workflow ignores an opened of a pull request it already records. On both plan
+// settings.
+//
+// The control: the join does not resolve, and the completion sent again is refused
+// HANDOFF_JOIN_WAITING again, with no Dispatch request, so the retry is taken because the join
+// ended, not because it was sent again.
+func TestAPullRequestRecordedBeforeAJoinWaitDoesNotStallTheRetry(t *testing.T) {
+	const key = "LEGION-208"
+	for _, attests := range []bool{false, true} {
+		plan := "a plan that does not attest"
+		if attests {
+			plan = "a plan that attests"
+		}
+		for _, resolves := range []bool{true, false} {
+			name := plan + ", the join resolves"
+			if !resolves {
+				name = "control: " + plan + ", the join does not resolve"
+			}
+			t.Run(name, func(t *testing.T) {
+				var rig joinWaitingRig
+				var begun atomic.Bool
+				var failed atomic.Pointer[error]
+				rig = joinWaitingFixtureOn(t, key, true, attests, false, joinWaitingImplementer, func(o *Options) {
+					o.AwaitStream = func(ctx context.Context, _ claim.Token) {
+						if begun.Load() {
+							return
+						}
+						rows, _, _, err := pullRequestRow(ctx, rig.h, 42)
+						if err != nil {
+							failed.Store(&err)
+							return
+						}
+						if rows == 0 || !begun.CompareAndSwap(false, true) {
+							return
+						}
+						if err := waitForJoinLeavingTheRun(rig.h, key); err != nil {
+							failed.Store(&err)
+						}
+					}
+				})
+				rig.github.set(func(g *handoffGitHub) { g.pullState, g.pullHead, g.pullBase = "open", "head-c", "legion/LEGION-208" })
+				refusal := joinWaitingRefusalOf(key)
+				refusedSaying(t, rig.h.complete(rig.req), refusal.Status, refusal.Code, refusal.Message)
+				if err := failed.Load(); err != nil {
+					t.Fatalf("begin the wait: %v", *err)
+				}
+				if !begun.Load() {
+					t.Fatal("the wait never began: no step of the route before a fact's transaction found #42 recorded")
+				}
+				ctx := context.Background()
+				if rows, state, head, err := pullRequestRow(ctx, rig.h, 42); err != nil || rows != 1 {
+					t.Fatalf("after the refusal the record holds %d rows of #42 (%s at %s, %v); want the one the read recorded before the wait began", rows, state, head, err)
+				}
+				if taken := rig.handoffs.taken(); len(taken) != 0 {
+					t.Fatalf("the refused completion sent Dispatch %q; want nothing", taken)
+				}
+				if resolves {
+					if err := endJoinWait(rig.h, key); err != nil {
+						t.Fatal(err)
+					}
+				}
+				again := rig.req
+				again.GrantID = rig.worker.grant(t)
+				before := testdb.TableRows(t, rig.h.store.Pool())
+				answer := rig.h.complete(again)
+				changed := testdb.ChangedTables(before, testdb.TableRows(t, rig.h.store.Pool()))
+				taken := rig.handoffs.taken()
+				rows, state, head, err := pullRequestRow(ctx, rig.h, 42)
+				t.Logf("the retry answered %d %s; Dispatch took %q; changed %q; #42: %d rows, %s at %s", answer.Code, answer.Body.String(), taken, changed, rows, state, head)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !resolves {
+					refusedSaying(t, answer, refusal.Status, refusal.Code, refusal.Message)
+					if len(taken) != 0 {
+						t.Fatalf("the retry refused again sent Dispatch %q; want nothing", taken)
+					}
+					return
+				}
+				completion(t, answer)
+				if !slices.Contains(changed, "core_events") {
+					t.Fatalf("the taken retry changed the rows of %q; want core_events among them, its key spent", changed)
+				}
+				if want := []string{"POST /api/v1/issues/" + key + "/handoffs/implement"}; !slices.Equal(taken, want) {
+					t.Fatalf("the taken retry sent Dispatch %q in all; want %q", taken, want)
+				}
+				if rows != 1 || state != "open" || head != "head-c" {
+					t.Fatalf("after the taken retry the record holds %d rows of #42, %q at %q; want the one, open at head-c", rows, state, head)
+				}
+			})
+		}
 	}
 }
