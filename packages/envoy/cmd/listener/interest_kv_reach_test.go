@@ -45,6 +45,42 @@ func holdInterestCopyAt(t *testing.T, registry *store.Registry, stale natsgo.Key
 	})
 }
 
+// laggingInterestKV is a copy of the interest bucket behind its leader for one key, as the
+// replicas a run of direct gets reaches in turn can be: the nth direct get of key (from 1) answers
+// what answer gives for n, and an answer of nil with no error sends that get to the bucket. Every
+// other call goes to the bucket, the leader's reads among them (staleInterestKV says why).
+type laggingInterestKV struct {
+	natsgo.KeyValue
+	key    string
+	gets   *atomic.Int32
+	answer func(n int32) (natsgo.KeyValueEntry, error)
+}
+
+func (kv laggingInterestKV) Get(key string) (natsgo.KeyValueEntry, error) {
+	if key == kv.key {
+		if entry, err := kv.answer(kv.gets.Add(1)); entry != nil || err != nil {
+			return entry, err
+		}
+	}
+	return kv.KeyValue.Get(key)
+}
+
+// holdInterestCopyBy has the direct gets of key through registry answered by answer from now on
+// (laggingInterestKV), until t ends, and answers how many direct gets of key it has seen.
+func holdInterestCopyBy(t *testing.T, registry *store.Registry, key string, answer func(n int32) (natsgo.KeyValueEntry, error)) *atomic.Int32 {
+	t.Helper()
+	gets := new(atomic.Int32)
+	var base bus.KeyValue
+	swapRegistryInterestHandle(t, registry, func(current bus.KeyValue) bus.KeyValue {
+		base = current
+		return bus.NewKeyValue(laggingInterestKV{KeyValue: current.Legacy(), key: key, gets: gets, answer: answer}, current.WatchHandle(), current.Streams())
+	})
+	t.Cleanup(func() {
+		swapRegistryInterestHandle(t, registry, func(bus.KeyValue) bus.KeyValue { return base })
+	})
+	return gets
+}
+
 // afterLeaderReadKV is the interest bucket with a step after the leader's read of one key: the
 // first read of key from the stream's leader (bus.LeaderReads, which bus.KeyValue.ReadFromLeader
 // asks) runs after once its answer is in, before the reader gets that answer. Every other call,

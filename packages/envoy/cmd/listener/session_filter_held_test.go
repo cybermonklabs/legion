@@ -188,11 +188,13 @@ func restartSettleHeld(newer bool) func(t *testing.T, rig *relayRig, sessionID s
 }
 
 // heldFollowed is the topic every case's session follows, heldMessage a subject on it, and
-// heldAdded the topic a newer row names that the bucket loses under a settle (restartSettleHeld).
+// heldAdded the topic a newer row names that the bucket loses under a settle (restartSettleHeld),
+// heldAddedMessage a subject on it.
 const (
-	heldFollowed = "notifications.dispatch.issue.HELDFOLLOWED.>"
-	heldMessage  = "notifications.dispatch.issue.HELDFOLLOWED.comment"
-	heldAdded    = "notifications.dispatch.issue.HELDADDED.>"
+	heldFollowed     = "notifications.dispatch.issue.HELDFOLLOWED.>"
+	heldMessage      = "notifications.dispatch.issue.HELDFOLLOWED.comment"
+	heldAdded        = "notifications.dispatch.issue.HELDADDED.>"
+	heldAddedMessage = "notifications.dispatch.issue.HELDADDED.comment"
 )
 
 // A rebuild of a session consumer's filter that finds the session's interest row missing while
@@ -487,6 +489,103 @@ func requireLaggingCopyLeavesTheHold(t *testing.T) {
 	requireNothingPulled(t, rig, sessionID, before)
 }
 
+// A relay restart whose settle meets a copy of the interest bucket behind its leader pulls under
+// the leader's newest row. At the restart's read of the row, the bucket takes a newer row naming
+// one more topic (heldAdded), whose message was stored before the restart, so a pull under the
+// restart's own filter would move the consumer past it. In the first case the settle's direct get
+// answers the newer row, and every later direct get answers the restart's own row from a copy
+// behind: the corrective pass reads the row from the leader, writes the newer row's filter and
+// stands on it. A corrective pass that read by a direct get would write the restart's row again
+// and pull under it. In the second, the row is deleted and stored again under the restart, and
+// every direct get answers the delete from a copy behind: the settle's judgement of the missing
+// row finds the newer row on the leader, and the revision it answers starts the corrective pass.
+// A settle that judged the row and kept the direct get's revision of 0 would end on the
+// restart's filter.
+func TestARestartWhoseSettleMeetsACopyBehindItsLeaderPullsUnderTheNewestRow(t *testing.T) {
+	t.Parallel()
+	for _, behind := range []struct {
+		name string
+		// newer stores the newer row in kv, given the row the restart read, and answers what the
+		// copy behind answers the nth direct get of the row from then on (laggingInterestKV).
+		newer func(t *testing.T, kv natsgo.KeyValue, read natsgo.KeyValueEntry) func(n int32) (natsgo.KeyValueEntry, error)
+	}{
+		{"restarts_row_after_the_settles_read", func(t *testing.T, kv natsgo.KeyValue, read natsgo.KeyValueEntry) func(int32) (natsgo.KeyValueEntry, error) {
+			storeNewerRow(t, kv, read, heldAdded)
+			return func(n int32) (natsgo.KeyValueEntry, error) {
+				if n == 1 {
+					return nil, nil
+				}
+				return read, nil
+			}
+		}},
+		{"delete_of_the_row_stored_again", func(t *testing.T, kv natsgo.KeyValue, read natsgo.KeyValueEntry) func(int32) (natsgo.KeyValueEntry, error) {
+			if err := kv.Delete(read.Key()); err != nil {
+				t.Errorf("delete %s's interest row under the restart: %v", read.Key(), err)
+			}
+			storeNewerRow(t, kv, read, heldAdded)
+			return func(int32) (natsgo.KeyValueEntry, error) { return nil, natsgo.ErrKeyNotFound }
+		}},
+	} {
+		t.Run(behind.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+			sessionID := "ses_settle_behind_" + behind.name
+			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", heldFollowed))
+			before := rig.store(t, heldMessage)
+			rig.awaitPending(t, sessionID, 1)
+			added := rig.store(t, heldAddedMessage)
+			kv := interestBucket(t, rig.sessionConsumerRig)
+			read, err := kv.Get(sessionID)
+			if err != nil {
+				t.Fatalf("read %s's interest row before the restart: %v", sessionID, err)
+			}
+			var gets *atomic.Int32
+			rig.deps.consumers.afterStoredRowRead = func() {
+				if gets == nil {
+					gets = holdInterestCopyBy(t, rig.harness.registry, sessionID, behind.newer(t, kv, read))
+				}
+			}
+			_, pull, outcome := rig.relays.restart(testwait.Context(t), &relayRun{sessionID: sessionID, done: make(chan struct{}), resume: make(chan uint64, 1)})
+			rig.deps.consumers.afterStoredRowRead = nil
+			if pull == nil {
+				t.Fatalf("the restart whose settle met a copy behind its leader pulled nothing (outcome %d), want a pull under the newest row", outcome)
+			}
+			defer pull.Stop()
+			after := rig.store(t, heldMessage)
+			for _, want := range []uint64{before, added, after} {
+				message, err := pull.Next(testwait.Context(t))
+				if err != nil {
+					t.Fatalf("the restart's pull answered %v, want the message at %d", err, want)
+				}
+				if message.StreamSeq != want {
+					t.Fatalf("the restart's pull delivered the message at %d (%s), want the message at %d: its filter is not the newest row's", message.StreamSeq, message.Subject, want)
+				}
+			}
+			if gets == nil || gets.Load() < 2 {
+				t.Fatalf("UNKNOWN: the copy behind answered no direct get after the settle's corrective pass, so the case tests nothing")
+			}
+		})
+	}
+}
+
+// storeNewerRow stores under read's key the row read holds with topic added, at a higher revision.
+func storeNewerRow(t *testing.T, kv natsgo.KeyValue, read natsgo.KeyValueEntry, topic string) {
+	t.Helper()
+	var row map[string]any
+	if err := json.Unmarshal(read.Value(), &row); err != nil {
+		t.Fatalf("decode %s's interest row: %v", read.Key(), err)
+	}
+	topics, _ := row["topics"].([]any)
+	row["topics"] = append(topics, topic)
+	value, err := json.Marshal(row)
+	if err != nil {
+		t.Fatalf("encode %s's newer interest row: %v", read.Key(), err)
+	}
+	if _, err := kv.Put(read.Key(), value); err != nil {
+		t.Errorf("store %s's newer interest row: %v", read.Key(), err)
+	}
+}
+
 // The minute's re-check keeps a session that a writer holds again after the re-check's own read.
 // The re-check reads the held session's row from the interest bucket's leader and finds it stored,
 // a heartbeat wrote it; before the re-check acts on that read the row is lost again and a repair
@@ -731,6 +830,9 @@ func TestASessionThatFollowsNothingOrIsGoneIsNeverHeld(t *testing.T) {
 			if recorder.Code != http.StatusOK {
 				t.Fatalf("DELETE /v1/sessions/%s: status %d %s, want 200", sessionID, recorder.Code, recorder.Body.String())
 			}
+			// The stop's delete of the consumer runs after the answer and reads the consumer's
+			// floor first (deleteAfterAnswer), a read the count below would take for the rebuilds'.
+			rig.deps.consumers.awaitDeletes(testwait.Context(t))
 		}},
 		{"its record standing past the gone horizon", func(t *testing.T, rig *relayRig, _ string) {
 			t.Helper()
