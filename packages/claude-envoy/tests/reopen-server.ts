@@ -204,7 +204,6 @@ export interface ReopenServer {
   readonly stderrEnded: Promise<void>
   relaySubscriptions(): number
   state(): string
-  describeConnects(): Promise<string>
   checkConnects(held: boolean, what: string): Promise<void>
   /** Closed for good: the hub refuses the session twice and nats.js gives up, and every redial is
    *  refused until the gate opens again. */
@@ -367,7 +366,6 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
     stderrEnded,
     relaySubscriptions,
     state,
-    describeConnects,
     async checkConnects(held, what) {
       if (!held) throw new Error(`${what}: ${await describeConnects()}`)
     },
