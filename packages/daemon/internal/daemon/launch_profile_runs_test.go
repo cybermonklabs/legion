@@ -283,7 +283,7 @@ func (r *stepRecordsRig) asLegacyTranscript(token claim.Token, generation uint64
 		r.t.Fatalf("read historical claim: found %t, %v", found, err)
 	}
 	c.LaunchProfile, c.SessionRun.Profile = "legacy", "legacy"
-	if err := r.st.PutClaim(ctx, c); err != nil {
+	if _, err := r.st.PutClaim(ctx, c); err != nil {
 		r.t.Fatal(err)
 	}
 	if _, err := r.st.Pool().Exec(ctx, "update claim_launches set role_profile = 'legacy' where claim = $1 and generation = $2", string(token), int64(generation)); err != nil {

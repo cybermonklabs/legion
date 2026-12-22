@@ -1855,10 +1855,9 @@ func (d *daemon) state() api.State {
 	return state
 }
 
-// claims is the operator's view of every claim the daemon holds, in one read: what a caller that
-// asks about more than one of them takes, rather than listing them again per claim. One listing
-// serves the rig's release waves (idleWakeRig.awaitUnownedReleased), where a read per pod at every poll
-// would take the daemon's own Postgres away from the work they wait for.
+// claims reads the operator's inventory in one request, so the rig's release waves
+// (idleWakeRig.awaitUnownedReleased) need no separate database read for each claim on every poll.
+// The inventory omits over claims from closed trees. Use claim to read those claims by token.
 func (d *daemon) claims() []api.OperatorClaim {
 	d.t.Helper()
 	status, body := d.request(http.MethodGet, "/legion/v1/operator/claims", nil, true)
@@ -1872,7 +1871,7 @@ func (d *daemon) claims() []api.OperatorClaim {
 	return list.Claims
 }
 
-// claim is the operator's exact-token view, including a retired claim from an ended tree.
+// claim is the operator's exact-token view, including an over claim from an ended tree.
 func (d *daemon) claim(token claim.Token) api.OperatorClaim {
 	d.t.Helper()
 	status, body := d.request(http.MethodGet, "/legion/v1/operator/claims?token="+url.QueryEscape(string(token)), nil, true)
@@ -2782,8 +2781,9 @@ func TestRunStopsWithTheErrorWhenItsIntakeEnds(t *testing.T) {
 // issues, under a fast readinessRetry, and reaches /healthz — proving the wiring itself rides out
 // the outage, not just the adapter TestReadinessAttempt (readiness_test.go) already covers in
 // isolation.
+//
+//nolint:paralleltest // it writes the package variable readinessRetry (fastReadiness).
 func TestRunWaitsThroughADispatch503BeforeServing(t *testing.T) {
-	// Not parallel: it writes the package variable readinessRetry (fastReadiness).
 	fastReadiness(t, bootprobe.Retry{Initial: time.Millisecond, Max: 4 * time.Millisecond})
 	natsURL := workflowNATS(t)
 	var requests atomic.Int64

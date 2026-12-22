@@ -3427,7 +3427,7 @@ test("the controller reads the state without a grant and sets an issue's status 
     [{ op: "fresh_session", role: "implementer" }, "fresh_session requires issue"],
     [
       { op: "fresh_session", issue: "LEGION-209", role: "implementer", status: "todo" },
-      'fresh_session does not accept field "status"; it takes issue, role',
+      'fresh_session does not accept field "status"; it takes issue, role, claim',
     ],
     [
       { op: "read_state", to: "planning" },
@@ -3495,6 +3495,138 @@ test("read_state's summary lists the claim of a role of the deployment under its
   ]);
 });
 
+test("read_state's summary names every claim of the same role", async () => {
+  const first = "legion-legion-legion-209-implementer";
+  const second = "legion-legion-legion-209-implementer-2";
+  for (const names of [[first], [first, second]]) {
+    const state = legionState({
+      issues: {
+        "LEGION-209": {
+          key: "LEGION-209",
+          generation: 1,
+          phase: "implementing",
+          status: "in_progress",
+          workers: {},
+          claims: Object.fromEntries(
+            names.map((token, index) => [
+              token,
+              { role: "implementer", claim: { session: `session-${index}`, state: "working" } },
+            ])
+          ),
+        },
+      },
+    });
+    const { daemon } = recordingDaemon({ state });
+    const lines = await summaryLinesOf(daemon);
+    const rows = lines.filter((line) => line.startsWith("  implementer "));
+    const want = names.map((token) => `  implementer ${token} working - -`);
+    expect(rows).toEqual(want);
+    if (names.length === 2) {
+      const secondOnly = rows.filter((line) => line !== want[0]);
+      expect(secondOnly).not.toEqual(want);
+    }
+  }
+});
+
+// A claim queued on a done issue is over, and so is `retired` from a daemon below the claim-words
+// entry (LEGION-204's): neither gives a done or unrecorded issue its detail. A claim queued on an
+// unrecorded issue is not over, since no claim is over without its issue's record (LEGION-205's).
+test("read_state omits over claims under done and unrecorded issues", async () => {
+  const ended = "legion-legion-legion-201-implementer";
+  const live = "legion-legion-legion-202-implementer-2";
+  const waiting = "legion-legion-legion-203-implementer";
+  const queued = "legion-legion-legion-205-implementer";
+  const claim = (state: string) => ({ role: "implementer", claim: { session: "", state } });
+  const state = legionState({
+    issues: {
+      "LEGION-201": {
+        key: "LEGION-201",
+        generation: 1,
+        phase: "done",
+        status: "done",
+        workers: {},
+        designGate: { artifactId: "spec-201", currentVersion: 1, approvedVersion: 1 },
+        claims: { [ended]: claim("queued") },
+      },
+      "LEGION-202": {
+        key: "LEGION-202",
+        generation: 1,
+        phase: "done",
+        status: "done",
+        workers: {},
+        designGate: { artifactId: "spec-202", currentVersion: 2, approvedVersion: 2 },
+        claims: {
+          "legion-legion-legion-202-implementer": claim("queued"),
+          [live]: claim("working"),
+        },
+      },
+      "LEGION-203": {
+        key: "LEGION-203",
+        generation: 0,
+        phase: "unrecorded",
+        status: "unrecorded",
+        workers: {},
+        claims: { [waiting]: claim("ready") },
+      },
+      "LEGION-204": {
+        key: "LEGION-204",
+        generation: 0,
+        phase: "unrecorded",
+        status: "unrecorded",
+        workers: {},
+        claims: { "legion-legion-legion-204-implementer": claim("retired") },
+      },
+      "LEGION-205": {
+        key: "LEGION-205",
+        generation: 0,
+        phase: "unrecorded",
+        status: "unrecorded",
+        workers: {},
+        claims: { [queued]: claim("queued") },
+      },
+    },
+  });
+  const { daemon } = recordingDaemon({ state });
+  const lines = await summaryLinesOf(daemon);
+  const endedOnly = lines.indexOf("LEGION-201 done done");
+  expect(endedOnly).toBeGreaterThan(-1);
+  expect(lines[endedOnly + 1]).toBe("LEGION-202 done done");
+  const mixed = lines.indexOf("LEGION-202 done done");
+  expect(lines.slice(mixed + 1, mixed + 3)).toEqual([
+    "  gate 2 approved 2",
+    `  implementer ${live} working - -`,
+  ]);
+  const retired = lines.indexOf("LEGION-204 unrecorded unrecorded");
+  expect(retired).toBeGreaterThan(-1);
+  expect(lines.slice(retired + 1, retired + 3)).toEqual([
+    "LEGION-205 unrecorded unrecorded",
+    `  implementer ${queued} queued - -`,
+  ]);
+  expect(lines.filter((line) => line.startsWith("  implementer "))).toEqual([
+    `  implementer ${live} working - -`,
+    `  implementer ${waiting} ready - -`,
+    `  implementer ${queued} queued - -`,
+  ]);
+});
+
+test("the controller can stop the claim named in read_state", async () => {
+  const claimToken = "legion-legion-legion-209-implementer-2";
+  const answer = { claim: claimToken, state: "queued" };
+  const { calls, daemon } = recordingDaemon({ answers: { stopAgent: answer } });
+  const result = await controllerTool(daemon, []).execute(
+    "",
+    { op: "stop", issue: "LEGION-209", role: "implementer", claim: claimToken },
+    undefined,
+    undefined,
+    context("ses_controller")
+  );
+  expect(result.details).toEqual(answer);
+  expect(calls.at(-1)).toEqual([
+    "stopAgent",
+    { grantId: "controller-grant-1", issue: "LEGION-209", role: "implementer", claim: claimToken },
+  ]);
+});
+
 test("the controller stops and retries an agent it names by issue and role", async () => {
   const minted: string[] = [];
   // What the daemon answers each action (agent-*.json): the claim's state after it.
@@ -3534,7 +3666,7 @@ test("the controller stops and retries an agent it names by issue and role", asy
     [{ op: "stop", role: "tester" }, "stop requires issue"],
     [
       { op: "retry", issue: "LEGION-209", role: "tester", reason: "why" },
-      'retry does not accept field "reason"; it takes issue, role',
+      'retry does not accept field "reason"; it takes issue, role, claim',
     ],
   ] as const) {
     const result = await run(parameters);

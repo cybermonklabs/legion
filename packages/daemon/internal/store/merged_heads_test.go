@@ -104,7 +104,7 @@ func (r mergedHeadsRecord) delivery(key, tree string, role claim.Role, head stri
 	}
 	c := tmuxClaim(token)
 	c.Tree, c.Issue, c.Role = tree, key, role
-	if err := r.st.PutClaim(ctx, c); err != nil {
+	if _, err := r.st.PutClaim(ctx, c); err != nil {
 		r.t.Fatalf("put the claim %s: %v", token, err)
 	}
 	pending := supervise.Delivery{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: at(1)}

@@ -139,7 +139,7 @@ func TestAStartComputedFromAnUnfinalCreditTellsThePairBeforeItOnceThatCreditIsGi
 		t.Fatalf("the start carries %+v, want version 5 since version 4: the case's premise", computed.Items)
 	}
 
-	if err := r.store.RetireDelivery(r.ctx, r.claim(), first.ID); err != nil {
+	if _, err := r.store.RetireDelivery(r.ctx, r.claim(), first.ID); err != nil {
 		t.Fatalf("retire D1 before its turn's result: %v", err)
 	}
 	if took := r.took(); took != 3 {
@@ -189,7 +189,7 @@ func TestARaisePastAnUnfinalCreditGoesWithThatCredit(t *testing.T) {
 		t.Fatalf("the child's holder took version %d after the reconcile, want 5: the raise past an ask-only pair, the case's premise", took)
 	}
 
-	if err := r.store.RetireDelivery(r.ctx, r.claim(), first.ID); err != nil {
+	if _, err := r.store.RetireDelivery(r.ctx, r.claim(), first.ID); err != nil {
 		t.Fatalf("retire D1 before its turn's result: %v", err)
 	}
 	if took := r.took(); took != 3 {

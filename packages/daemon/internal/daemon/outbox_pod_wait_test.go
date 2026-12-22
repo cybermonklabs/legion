@@ -403,7 +403,7 @@ func TestAPodWaitIsToldOnceForEachStartWrittenOverItsRow(t *testing.T) {
 	setup := func(t *testing.T, lacks map[claim.Role]string) (*outbox, *supervisor, record.Issue) {
 		t.Helper()
 		runner, sup, _, issue := podWaitRunner(t, lacks)
-		if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+		if _, err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateQueued}); err != nil {
 			t.Fatal(err)
 		}
@@ -519,7 +519,7 @@ func TestAStartsFenceTellsNothingWhileARoundIsOpenOverAPodNoClaimRecords(t *test
 		t.Fatal(err)
 	}
 	opened := time.Now().UTC()
-	if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
+	if _, err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
 		TreeEpoch: 1, Generation: 1, State: supervise.StateQueued,
 		UpdateRound: supervise.PodRound("pod-1"), UpdateReasons: "roles implementer, without checker", UpdateOpenedAt: &opened}); err != nil {
 		t.Fatal(err)
@@ -585,7 +585,7 @@ func TestAStartThatWaitsBehindAStandingDeclineIsToldOnce(t *testing.T) {
 			} else {
 				c.State = supervise.StateQueued
 			}
-			if err := sup.store.PutClaim(ctx, c); err != nil {
+			if _, err := sup.store.PutClaim(ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := sup.store.DeclinePodReplacement(ctx, "legion", issue.Key, declineOf(claim.RoleImplementer, "pod-1", tc.declinedAt, work, nil)); err != nil {
@@ -684,7 +684,7 @@ func TestAStartWhoseNoticeTheStoreRefusedStaysAWaitAndIsToldOnceTheStoreTakesIt(
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
+	if _, err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
 		TreeEpoch: 1, Generation: 1, State: supervise.StateQueued}); err != nil {
 		t.Fatal(err)
 	}
@@ -824,12 +824,12 @@ func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *tes
 			if tc.turned != 0 {
 				turned = now.Add(-tc.turned)
 			}
-			if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
+			if _, err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
 				TreeEpoch: 1, Generation: 1, State: supervise.StateQueued, LastTurnStart: turned}); err != nil {
 				t.Fatal(err)
 			}
 			if tc.retired != 0 {
-				if err := sup.store.PutClaim(ctx, supervise.Claim{Token: tester, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleTester,
+				if _, err := sup.store.PutClaim(ctx, supervise.Claim{Token: tester, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleTester,
 					TreeEpoch: 1, Generation: 1, State: supervise.StateQueued, LastTurnStart: now.Add(-tc.retired)}); err != nil {
 					t.Fatal(err)
 				}
@@ -924,7 +924,7 @@ func TestAStartWhosePlanCannotBeReadKeepsItsWait(t *testing.T) {
 	t.Run("another start's wait, which the fence reads no plan for", func(t *testing.T) {
 		t.Parallel()
 		runner, sup, _, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
-		if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
+		if _, err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
 			TreeEpoch: 1, Generation: 1, State: supervise.StateIdle, Locator: podUpdateLocator(implementer, issue.Key, "pod-1")}); err != nil {
 			t.Fatal(err)
 		}

@@ -355,7 +355,7 @@ func (m *Machine) repairRetirement(ctx context.Context) {
 		c.CompletedPhase = completion
 		c.CompletionWrite = completion
 	}
-	err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.RetireDelivery(ctx, c, id) })
+	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) { return m.deps.Store.RetireDelivery(ctx, c, id) })
 	switch {
 	case err == nil:
 		m.confirmWork(c.WorkAdvance)

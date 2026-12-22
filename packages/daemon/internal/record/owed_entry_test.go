@@ -69,9 +69,9 @@ func TestTheRecordSaysWhichRolesAreOwedWorkWithEveryOutboxRowDeleted(t *testing.
 		if !r.claimed {
 			continue
 		}
-		must(t, st.PutClaim(ctx, supervise.Claim{Token: r.token, Project: issue.Project, Tree: issue.Tree,
+		must(t, claimWritten(st.PutClaim(ctx, supervise.Claim{Token: r.token, Project: issue.Project, Tree: issue.Tree,
 			Issue: issue.Key, Role: r.role, Generation: issue.Generation, State: r.state,
-			GivenEntry: r.given}))
+			GivenEntry: r.given})))
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		if _, err := tx.Exec(ctx, `delete from outbox where issue = $1`, issue.Key); err != nil {

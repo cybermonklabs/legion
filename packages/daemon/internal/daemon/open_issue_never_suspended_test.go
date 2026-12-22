@@ -128,7 +128,7 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 		if !ok {
 			t.Fatalf("no machine for %s", token)
 		}
-		if err := trees.PutClaim(ctx, machine.Claim()); err != nil {
+		if _, err := trees.PutClaim(ctx, machine.Claim()); err != nil {
 			t.Fatalf("persist %s: %v", token, err)
 		}
 	}

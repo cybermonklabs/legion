@@ -68,7 +68,7 @@ func TestAWholeTreeRerunRaisesTheTreeGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "acme", Tree: runRoot, Issue: runMember, Role: claim.RoleArchitect,
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "acme", Tree: runRoot, Issue: runMember, Role: claim.RoleArchitect,
 		TreeEpoch: 1, Generation: 1, State: supervise.StateQueued}); err != nil {
 		t.Fatal(err)
 	}

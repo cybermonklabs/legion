@@ -2381,7 +2381,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	retired.Budgets.Deaths = 0
 	// So does the mark of a task sent again (EndedWork.SentAgain): the task it names is gone.
 	retired.EndedWork.SentAgain = ""
-	err := m.writeClaim(ctx, func(ctx context.Context) error {
+	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) {
 		return m.deps.Store.RetireDelivery(ctx, retired, p.ID)
 	})
 	// The row holds a delivery this machine is not retiring, so what it lacks is exactly the
@@ -2406,6 +2406,9 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	writtenWork := retired.WorkAdvance
 	retired.WorkAdvance = WorkAdvance{}
 	retired.CompletionWrite = PhaseCompletion{}
+	// The over mark is the one the retirement's write left (writeClaim), not the one memory held
+	// when retired was copied from it.
+	retired.Over = m.claim.Over
 	// The store's projection can differ from the live state while admission waits. Keep the
 	// live launch and timer, but record the state the retirement actually wrote.
 	storedState := retired.State

@@ -169,7 +169,7 @@ func failedByAnEarlierDaemon(h *harness, cause FailureCause) {
 	h.wantState(StateFailed)
 	c := h.store.load(h.token)
 	c.FailureCause, c.Failure = cause, heldForCyberPolicyFailure
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		h.t.Fatal(err)
 	}
 	h.restart()

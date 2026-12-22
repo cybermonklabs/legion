@@ -63,7 +63,7 @@ type workflowRuntime struct {
 	// route, never to the controller; without a topic they are logged as undelivered.
 	alerts *alertline.Route
 	// Nil for a workflow that authenticates with dispatch_token_file.
-	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
+	putProjectController func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
 	// controllerP0 is `controller_p0`, which each outbox's controller publication reads.
 	controllerP0 bool
 	// recordStore is the Postgres store openWorkflow builds records over (projectRecords), kept so
@@ -158,6 +158,11 @@ type workflowRuntime struct {
 	// then — the outbox's boot sweep finds every row written before it ran. The engine's read of a
 	// step's agent reaches the supervisor through it too (stepAgent), and reads nothing before.
 	outboxWake atomic.Pointer[outbox]
+	// overSupervisor is the supervisor the records' word of a move of an issue's over mark reaches
+	// (overMoved): the records are built before the supervisor, so the word forwards to whatever
+	// the boot stored once it built the supervisor (run, before the supervisor restores a claim),
+	// and to nothing before then — the boot reads the live claims after that.
+	overSupervisor atomic.Pointer[supervisor]
 	// gatewayClassLane is the boot's own outbox runner of the gateway-class lane alone
 	// (startGatewayClassLane), which runs from before the boot's listing, before the roots'
 	// catch-up and attach; nil where the runtime writes no mark (gatewayClassWriter) or
@@ -661,8 +666,8 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	// (publishRecordStates).
 	w.catchUps = &catchUpPacing{ctx: ctx, pool: st.Pool(), pacer: pacer, now: clock, wake: w.wakeOutbox, log: log}
 	w.recordStore = record.NewStore()
-	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps,
-		gateSteps: cfg.Gates.Steps(), publishGates: true}
+	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, overMoved: w.overMoved,
+		log: log, catchUps: w.catchUps, gateSteps: cfg.Gates.Steps(), publishGates: true}
 	w.pool = st.Pool()
 	w.startFailures = newStartFailureQueue(func(ctx context.Context, token claim.Token, identity supervise.StartObligation, launch uint64, text string) (bool, error) {
 		if identity.Project != w.dispatchProject {

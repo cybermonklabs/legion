@@ -45,7 +45,7 @@ func TestTheClaimStartWorksWayBackLeavesTheStoreAsBeforeTheMigration(t *testing.
 	launching := tmuxClaim(token)
 	launching.State, launching.Generation, launching.Locator = supervise.StateLaunching, 2, nil
 	launching.Start = supervise.StartWork{Phase: phase.Implementing, Generation: 2}
-	if err := store.PutClaim(ctx, launching); err != nil {
+	if _, err := store.PutClaim(ctx, launching); err != nil {
 		t.Fatalf("put the launching claim: %v", err)
 	}
 	const start = `select start_phase || ' ' || start_generation::text from claims order by token`

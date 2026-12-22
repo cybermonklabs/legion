@@ -122,7 +122,7 @@ func TestEveryClaimWriteThatLeavesASessionBehindQueuesItsRelease(t *testing.T) {
 	t.Run("each claim write", func(t *testing.T) {
 		s, told := releasingStore(t)
 		openHolderTree(t, s)
-		put := func(c supervise.Claim) func() error { return func() error { return s.PutClaim(ctx, c) } }
+		put := func(c supervise.Claim) func() error { return func() error { return claimWritten(s.PutClaim(ctx, c)) } }
 		admit := func(c supervise.Claim) func() error {
 			return func() error {
 				_, err := s.AdmitClaim(ctx, c)
@@ -130,20 +130,22 @@ func TestEveryClaimWriteThatLeavesASessionBehindQueuesItsRelease(t *testing.T) {
 			}
 		}
 		delivered := func(c supervise.Claim, d supervise.Delivery) func() error {
-			return func() error { return s.PutClaimAndDelivery(ctx, c, d) }
+			return func() error { return claimWritten(s.PutClaimAndDelivery(ctx, c, d)) }
 		}
 		retired := func(c supervise.Claim, id string) func() error {
-			return func() error { return s.RetireDelivery(ctx, c, id) }
+			return func() error { return claimWritten(s.RetireDelivery(ctx, c, id)) }
 		}
 		releasedNames := func(c supervise.Claim, holds ...supervise.Hold) func() error {
 			return func() error {
-				_, err := s.ReleaseHolds(ctx, c, holds)
+				_, _, err := s.ReleaseHolds(ctx, c, holds)
 				return err
 			}
 		}
 		deliveredTx := func(c supervise.Claim, d supervise.Delivery) func() error {
 			return func() error {
-				return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error { return s.PutClaimAndDeliveryTx(ctx, tx, c, d) })
+				return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+					return claimWritten(s.PutClaimAndDeliveryTx(ctx, tx, c, d))
+				})
 			}
 		}
 		task := func(id string) supervise.Delivery {
@@ -216,7 +218,7 @@ func TestEveryClaimWriteThatLeavesASessionBehindQueuesItsRelease(t *testing.T) {
 				t.Fatalf("admit the claim: %v", err)
 			}
 			for _, c := range []supervise.Claim{holderClaim(supervise.StateRegistered, "ses-1"), forgotten(holderClaim(supervise.StateQueued, "ses-1"))} {
-				if err := s.PutClaim(ctx, c); err != nil {
+				if _, err := s.PutClaim(ctx, c); err != nil {
 					t.Fatalf("write the %s claim: %v", c.State, err)
 				}
 			}
@@ -240,7 +242,7 @@ func TestEveryClaimWriteThatLeavesASessionBehindQueuesItsRelease(t *testing.T) {
 			moved := c
 			moved.Session = c.Session + "-next"
 			for _, write := range []supervise.Claim{c, moved, forgotten(moved)} {
-				if err := s.PutClaim(ctx, write); err != nil {
+				if _, err := s.PutClaim(ctx, write); err != nil {
 					t.Fatalf("write %s with session %q: %v", write.Token, write.Session, err)
 				}
 			}
@@ -263,7 +265,7 @@ func TestEveryClaimWriteThatLeavesASessionBehindQueuesItsRelease(t *testing.T) {
 			spawn(supervise.StateRegistered, "ses-1"), spawn(supervise.StateRegistered, "ses-2"),
 			forgotten(spawn(supervise.StateQueued, "ses-2")),
 		} {
-			if err := s.PutClaim(ctx, c); err != nil {
+			if _, err := s.PutClaim(ctx, c); err != nil {
 				t.Fatalf("write the claim of OTHERPROJECT-9 with session %q: %v", c.Session, err)
 			}
 		}
@@ -285,7 +287,7 @@ func TestEveryClaimWriteThatLeavesASessionBehindQueuesItsRelease(t *testing.T) {
 			holderClaim(supervise.StateRegistered, "ses-1"), holderClaim(supervise.StateRegistered, "ses-2"),
 			forgotten(holderClaim(supervise.StateQueued, "ses-2")),
 		} {
-			if err := s.PutClaim(ctx, c); err != nil {
+			if _, err := s.PutClaim(ctx, c); err != nil {
 				t.Fatalf("write the claim with session %q: %v", c.Session, err)
 			}
 		}
@@ -304,7 +306,7 @@ func TestEveryClaimWriteThatLeavesASessionBehindQueuesItsRelease(t *testing.T) {
 		if _, err := s.AdmitClaim(ctx, holderClaim(supervise.StateLaunching, "")); err != nil {
 			t.Fatalf("admit the claim: %v", err)
 		}
-		if err := s.PutClaim(ctx, holderClaim(supervise.StateRegistered, "ses-1")); err != nil {
+		if _, err := s.PutClaim(ctx, holderClaim(supervise.StateRegistered, "ses-1")); err != nil {
 			t.Fatalf("the registration: %v", err)
 		}
 		rolledBack := errors.New("the caller's transaction fails after the claim write")

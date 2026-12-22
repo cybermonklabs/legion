@@ -46,7 +46,7 @@ func TestABootDropsTheStartFailureOfAClaimWhoseAgentCameUp(t *testing.T) {
 	suspended.Locator, suspended.CapabilityHash = nil, nil
 	for _, c := range []supervise.Claim{idle, ready, suspended} {
 		c.LastStartFailure = refusal
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatalf("record %s: %v", c.Token, err)
 		}
 	}

@@ -106,7 +106,7 @@ func TestAHeadlessCallerIsPlacedByItsPodsIssue(t *testing.T) {
 		{Token: controller, Project: testProject, Role: claim.RoleController, Generation: 1, State: supervise.StateReady,
 			PluginContract: processReadContract, Locator: controllerLocator},
 	} {
-		if err := h.store.PutClaim(h.ctx, c); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 			t.Fatalf("put %s: %v", c.Token, err)
 		}
 	}

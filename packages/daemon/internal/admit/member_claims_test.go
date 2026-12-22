@@ -54,7 +54,7 @@ func TestAdmissionReadsTheClaimsOfTheMemberIssuesAlone(t *testing.T) {
 	put := func(c supervise.Claim) {
 		t.Helper()
 		c.Project, c.TreeEpoch, c.Generation = project, 1, 1
-		if err := records.PutClaim(ctx, c); err != nil {
+		if _, err := records.PutClaim(ctx, c); err != nil {
 			t.Fatalf("record the claim %s: %v", c.Token, err)
 		}
 	}

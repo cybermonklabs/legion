@@ -59,7 +59,7 @@ func TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask(t *testing.T) {
 	c := tmuxClaim("legion-LEGION-209-implementer")
 	for _, kept := range []bool{true, false} {
 		c.EndKeptTask = kept
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatal(err)
 		}
 		got, found, err := st.ReadClaim(ctx, c.Token)

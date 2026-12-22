@@ -83,8 +83,6 @@ analyze plan_steps`
 
 // The counts of the claims pgplan.ClaimsFixture and planSeed hold.
 const (
-	// planTable is every claim of the table.
-	planTable = pgplan.FixtureLegion + pgplan.FixtureOther + 6
 	// planLive is the live claims of project legion: the fixture's, LEGION-45's two and LEGION-47's
 	// failed one; the queued claims of the done LEGION-44 and LEGION-46 are over.
 	planLive = pgplan.FixtureLive + 3
@@ -469,8 +467,7 @@ func fixtureRows(t *testing.T) []planRow {
 			_, _, err := f.st.GrantClaim(ctx, "legion", planIssue, planTree, "ses-32")
 			return err
 		}),
-		one("internal/store Store.HasLegacySandboxClaims 1",
-			pgplan.Bound{SeqRows: planTable, Scans: []pgplan.Scan{{Index: "claims_project", Key: []string{"project"}, Rows: pgplan.FixtureLegion + 6}}},
+		one("internal/store Store.HasLegacySandboxClaims 1", liveOf(planLive),
 			func(ctx context.Context, f *planFixture) error {
 				_, err := f.st.HasLegacySandboxClaims(ctx, "legion")
 				return err
@@ -669,16 +666,6 @@ func projectRows() []planRow {
 			_, err := f.st.ShownClaims(ctx, "legion", "LEGION", time.Now().UTC())
 			return err
 		}),
-		one("internal/store Store.EveryClaimOfProjectTx 1", byProject(pgplan.ProjectLegion), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.EveryClaimOfProject(ctx, "legion")
-			return err
-		}),
-		one("internal/store Store.EveryClaimOfProjectTx 1", byProject(pgplan.ProjectLegion), func(ctx context.Context, f *planFixture) error {
-			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := f.st.EveryClaimOfProjectTx(ctx, tx, "legion")
-				return err
-			})
-		}),
 		one("internal/store recordedNames 1", shown, func(ctx context.Context, f *planFixture) error {
 			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 				_, _, _, err := recordedNames(ctx, tx, "legion", "LEGION", time.Now().UTC())
@@ -701,7 +688,10 @@ func writeRows() []planRow {
 				return err
 			}
 			f.meter.Reset()
-			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { _, err := upsertClaim(ctx, tx, written); return err })
+			return f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := upsertClaim(ctx, tx, written)
+				return err
+			})
 		}
 	}
 	existing := func(ctx context.Context, f *planFixture) (supervise.Claim, error) {
@@ -825,7 +815,10 @@ func TestTheUpsertOfAClaimFindsItsConflictByItsTokenAlone(t *testing.T) {
 		written := tmuxClaim(c.token)
 		written.Tree, written.Issue = "LEGION-5", "LEGION-8"
 		f.meter.Reset()
-		if err := f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error { _, err := upsertClaim(ctx, tx, written); return err }); err != nil {
+		if err := f.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := upsertClaim(ctx, tx, written)
+			return err
+		}); err != nil {
 			t.Fatalf("upsert %s: %v", c.token, err)
 		}
 		statements := f.meter.Statements()

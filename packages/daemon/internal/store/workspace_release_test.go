@@ -301,7 +301,7 @@ func TestWorkspaceReleaseConsentIsFencedAndSurvivesItsPod(t *testing.T) {
 	ctx := context.Background()
 	openRunningTree(t, st)
 	architect := claim.Token("legion-legion-legion-208-architect")
-	if err := st.PutClaim(ctx, supervise.Claim{Token: architect, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: architect, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 		Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle}); err != nil {
 		t.Fatal(err)
 	}
@@ -519,7 +519,7 @@ func TestAWorkFoundBeforeANoReaderReadOfThePodSurvivesIt(t *testing.T) {
 	ctx := context.Background()
 	openRunningTree(t, st)
 	implementer := claim.Token("legion-legion-legion-208-implementer")
-	if err := st.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateFailed}); err != nil {
 		t.Fatal(err)
 	}
@@ -636,7 +636,7 @@ func TestAConfirmationIsRefusedWhileARoleOfTheIssueIsInATurn(t *testing.T) {
 		{Token: "legion-legion-legion-208-planner", Role: claim.RolePlanner, State: supervise.StateFailed},
 	} {
 		c.Project, c.Tree, c.Issue, c.TreeEpoch, c.Generation = "legion", rootIssue, rootIssue, 1, 1
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -708,7 +708,7 @@ func TestATurnThatStartsAsAConfirmationIsTakenEndsIt(t *testing.T) {
 	architect := claim.Token("legion-legion-legion-208-architect")
 	inPod := &runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: architect, Incarnation: "pod-a/1",
 		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-208", PodUID: "pod-a", Container: "roles", Generation: 1}}
-	if err := st.PutClaim(ctx, supervise.Claim{Token: architect, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+	if _, err := st.PutClaim(ctx, supervise.Claim{Token: architect, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 		Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle, Locator: inPod}); err != nil {
 		t.Fatal(err)
 	}

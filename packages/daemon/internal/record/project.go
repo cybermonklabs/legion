@@ -66,6 +66,15 @@ func OutOfWorkflow(status string) bool {
 	return slices.Contains(OutOfWorkflowStatuses, status)
 }
 
+// LeftWorkflowForGood says whether a Dispatch status takes an issue out of the workflow for good:
+// done, triage or icebox, the out-of-workflow statuses (OutOfWorkflow) but backlog, which parks an
+// issue for a while. A queued claim of an issue in one of them is over (supervise.Claim.Over): the
+// store's issues_left_workflow spells the same three in SQL (migration
+// 20261222043505_claims_over), and its triggers mark the claims as the status moves.
+func LeftWorkflowForGood(status string) bool {
+	return status == DoneStatus || status == "triage" || status == "icebox"
+}
+
 // EndChildRule is how an architect ends a child, in the short form that the daemon's refusals
 // and notices carry (dispatch://INFRA-3178 R6). The daemon takes the owning architect's done,
 // backlog, icebox or triage on a child as it takes a person's move (workflow's
@@ -1595,18 +1604,6 @@ func CatchesUp(issue Issue, gate TreeGate, slotted bool) bool {
 	}
 	return CanWaitOnPerson(issue, gate, slotted)
 }
-
-// WaitingLineBand is the wording shipped for where the line puts an issue whose work came back,
-// under either setting: in its band of Dispatch's decision (one of priority first's, or board
-// rank alone's one band), in that band's first part, oldest first (RankLine). It states a
-// placement, never a position: which place it gives an issue depends on what else waits. The
-// texts that state the line's order carry this fragment word for word — the
-// daemon's own comments, the architect's skills and the operator's guides — and workflow's
-// TestTheShippedWordsNameTheWaitingLineBand reads it from here and holds the files it lists to
-// it. That test reads whether a file carries the words, never whether the sentence around them
-// is true, which is why it also bans, in every one of those files, the wording that claims a
-// position instead.
-const WaitingLineBand = "within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first"
 
 // Waiting gathers the issues that wait for an admission slot. The cap counts issued slots,
 // not trees, so a child waits in this line as a root does. It returns work that came back in

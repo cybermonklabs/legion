@@ -309,7 +309,15 @@ type Claim struct {
 	// must bind its own key before it can trade, even when the previous process enrolled.
 	PodSessionRegistered string
 	State                ClaimState
-	Budgets              Budgets
+	// Over is the store's over mark of the claim's row (claims.over): the claim is queued and its
+	// issue has left the workflow for good (done, triage or icebox), so no session of it holds the
+	// role while the issue stays out (ClaimOver). The store's triggers own it: no claim write
+	// writes it, each claim write answers the mark its own statement left (Store.PutClaim,
+	// writeClaim), and a move of the issue into or out of those statuses moves it (OverMoved). A
+	// machine built from the row reads it, and a machine whose claim is over leaves the supervisor
+	// once it is idle (Evict).
+	Over    bool `json:"-"`
+	Budgets Budgets
 	// LaunchFailureTimes is when each launch failure the launch budget counted (chargeLaunch)
 	// within the last launchFailureWindow was charged, oldest first, and at most
 	// launch_failure_limit of them: the window a claim's launches are held to. A claim whose
@@ -1169,26 +1177,34 @@ type Event interface{ isEvent() }
 
 // Store is the persistence a machine writes through. A claim and its pending delivery are
 // written separately: the delivery changes on every send, the claim far less often.
+//
+// Each write of the claim's row (AdmitClaim, PutClaim, PutClaimAndDelivery, RetireDelivery,
+// ReleaseHolds) answers, where it lands, the over mark its own statement left on the row
+// (Claim.Over), which the store's trigger computes from the state written and the issue's status:
+// a claim whose session ends after its issue left the workflow is over, and its machine leaves
+// the supervisor, with no read of its own (writeClaim). The answer of a write that failed is
+// false and means nothing. A write of the delivery alone (PutDelivery, MarkDeliveryRan) leaves the
+// claim's row and its mark as they are, and answers its error alone.
 type Store interface {
-	// AdmitClaim binds a new or reactivated claim to an open durable tree lifecycle and writes it
-	// in that same short transaction. A cleanup reservation refuses before runnable work exists. It
-	// answers the claim as written: the epoch it bound, and the message mark the row holds after
-	// the write, which the write never sets from the claim it is sent (store.PutClaim).
+	// AdmitClaim binds a claim to an open lifecycle and writes it in the same transaction.
+	// It returns the bound tree and epoch, which a retry may have changed, the over mark the write
+	// left, and the message mark the row holds after the write, which the write never sets from the
+	// claim it is sent (store.PutClaim). A cleanup reservation refuses before runnable work exists.
 	AdmitClaim(ctx context.Context, c Claim) (Claim, error)
 	// CheckLaunch rechecks the bound lifecycle before a claim persists StateLaunching or calls the
 	// runtime; it returns the named cleanup wait without charging a launch failure.
 	CheckLaunch(ctx context.Context, c Claim) error
-	PutClaim(ctx context.Context, c Claim) error
+	PutClaim(ctx context.Context, c Claim) (bool, error)
 	PutDelivery(ctx context.Context, token claim.Token, d Delivery) error
 	// PutClaimAndDelivery writes both in one transaction: a confirmation records the claim and
 	// the delivery its turn started, and half of that is a task nothing sends again.
-	PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error
+	PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) (bool, error)
 	// RetireDelivery ends the claim's delivery and writes the claim it is given in the same
 	// transaction: the run a claim serves is set by the retiring of the task that ran. A delete
 	// that removes no row is refused two ways, because the table is keyed on the claim and not
 	// on the delivery: ErrNoSuchDelivery where the row holds no delivery at all, and
 	// ErrOtherDelivery where it holds one under another id.
-	RetireDelivery(ctx context.Context, c Claim, deliveryID string) error
+	RetireDelivery(ctx context.Context, c Claim, deliveryID string) (bool, error)
 	// MarkDeliveryRan records on the claim's row that the result of the prompt whose turn the
 	// delivery's confirmation took said that turn ran with no provider error (Delivery.Ran), and
 	// writes nothing else of the row: it is the write of a prompt's clean result (promptResulted).
@@ -1216,16 +1232,17 @@ type Store interface {
 	// ClaimHolds is every name token's claim holds within project, in kind and then name order.
 	ClaimHolds(ctx context.Context, project string, token claim.Token) ([]Hold, error)
 	// ReleaseHolds deletes every one of holds the table holds for c's claim within c's project and
-	// writes c, in one transaction, and answers the names it deleted, in kind and then name order:
-	// the operator's release (Machine.ReleaseNames), the one way a hold ends. A refused claim write
-	// frees nothing, so the claim's record of which abandoned session a release freed never
-	// disagrees with the names the store still holds for it.
-	ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, error)
+	// writes c, in one transaction, and answers the names it deleted, in kind and then name order,
+	// and the over mark the claim write left: the operator's release (Machine.ReleaseNames), the
+	// one way a hold ends. A refused claim write frees nothing, so the claim's record of which
+	// abandoned session a release freed never disagrees with the names the store still holds for
+	// it.
+	ReleaseHolds(ctx context.Context, c Claim, holds []Hold) ([]Hold, bool, error)
 	// ReadClaim is the claim of token as the store holds it, with its pending delivery, read as a
-	// daemon start reads each claim of its project, and false with no error where the store holds
-	// no row of token. It is the read a refused claim write is followed by (settleRefusal): the
-	// machine builds itself again over what it answers, as a daemon start builds a machine over the
-	// claim it reads.
+	// daemon start reads each live claim of its project, and false with no error where the store
+	// holds no row of token. It is the read a refused claim write is followed by (settleRefusal):
+	// the machine builds itself again over what it answers, as a daemon start builds a machine over
+	// the claim it reads.
 	ReadClaim(ctx context.Context, token claim.Token) (Claim, bool, error)
 }
 
@@ -1704,6 +1721,18 @@ type Deps struct {
 	// controller's claim (claim.IsController) reads it in place of Paused, for the same gate and
 	// send. nil holds the controller never.
 	PausedController func() (int64, bool)
+	// TurnOver is told the claim as a decision leaves it, once that decision has taken the claim
+	// out of its turn (Machine.inTurn): the claim was working, or out of a turn whose prompt's
+	// result it still awaited (resultPending), and is now neither, however the turn ended — its
+	// end, its prompt's result, a death, a compaction's end. A daemon's end of a claim in its turn
+	// answers ErrInTurn and changes nothing (endSession), so the asker that keeps the end durably
+	// waits; this is the word that what it waits on is over: the daemon makes a project pause's
+	// stop of the claim due at once (internal/daemon's projectPause.turnOver), so the pause stops
+	// the role at the end of its turn, and each turn the agent starts after the pause delays the
+	// stop no more than to that turn's end. It is called once the machine's lock is let go, on the
+	// goroutine that made the decision, so the claim's next decision waits for it. nil tells no
+	// one.
+	TurnOver func(c Claim)
 	// Worker is the context a goroutine the machine starts applies its decision on: a timer that
 	// fires (arm) and a prompt's send (startSend) each call Handle from a goroutine of their own,
 	// beside whatever goroutine feeds the machine its events, and the decision writes the claim
@@ -2545,6 +2574,10 @@ type Machine struct {
 	// not this one, and settle leaves it. A build from the store derives it (endRetiresOf), so a
 	// retirement that failed before a restart is made after it.
 	endRetires string
+	// inTurn is whether the claim was in its turn when the last decision ended: working, or out of a
+	// turn whose prompt's result it still awaited (turnRuns). build reads it off the claim it
+	// builds, and unlock tells Deps.TurnOver when a decision takes it from true to false.
+	inTurn bool
 	// goroutines counts sends whose outcome has not been handled yet; idle wakes Wait.
 	goroutines int
 	idle       *sync.Cond
@@ -2783,6 +2816,7 @@ func (m *Machine) build(c Claim, event string) {
 	case StateWorking:
 		m.askFirst = true
 	}
+	m.inTurn = m.turnRuns()
 	m.publish()
 }
 
@@ -4044,7 +4078,8 @@ func (m *Machine) stoppingProcess() func() {
 // (endLoggedWake), publishes the claim, says the machine decides nothing and that no
 // section holds mu, then releases mu. While a read of the claim's row is owed after a refused
 // claim write (Machine.rereadOwed), it publishes nothing: memory holds what that decision left, and
-// the view stays the one published before it.
+// the view stays the one published before it. Once mu is released it tells Deps.TurnOver of the
+// claim where the decision took it out of its turn (turnOverLocked).
 //
 // Every decision of a machine ends here, which is what makes it the place those are kept: every
 // locked section that can change the wake, the intent or the claim's process, or write
@@ -4079,23 +4114,76 @@ func (m *Machine) unlock() {
 	m.decide(nil)
 	m.section = ""
 	callback := m.quiescentLocked()
+	over, turnOver := m.turnOverLocked()
 	m.mu.Unlock()
 	if callback != nil {
 		callback(m)
 	}
+	if turnOver != nil {
+		turnOver(over)
+	}
 }
 
-// ClaimOver is whether c is over, so that its machine may leave the supervisor (evictableLocked,
-// Evict), the table's refusal answers a late registration of it (RetiredRegistrationRefusal), and
-// a reader of the stored claim filters it as over (internal/daemon's storedStepAgent). No claim is
-// over yet.
-// #8921 port: evicts once the claim is over (follow-up commit on this rehearsal)
-func ClaimOver(c *Claim) bool { return false }
+// turnRuns is whether the claim is in its turn as the daemon's end of it reads one: working (its
+// agent's turn or a compaction, where endSession answers ErrInTurn), or out of a turn whose
+// prompt's result is still to come (resultPending), whose task is still in the worker's hands and
+// whose end waits for that answer (afterTurn). The caller holds mu.
+func (m *Machine) turnRuns() bool {
+	return m.claim.State == StateWorking || m.resultPending()
+}
+
+// turnOverLocked records whether the claim is in its turn as the decision ending now leaves it
+// (inTurn), and answers the claim and Deps.TurnOver where the decision took it out of its turn,
+// nil otherwise. The caller holds mu, and calls what it answers once mu is released.
+func (m *Machine) turnOverLocked() (Claim, func(Claim)) {
+	was := m.inTurn
+	m.inTurn = m.turnRuns()
+	if !was || m.inTurn || m.deps.TurnOver == nil {
+		return Claim{}, nil
+	}
+	return m.current(), m.deps.TurnOver
+}
+
+// ClaimOver is whether c is over: queued, its row marked over (Claim.Over), its issue out of the
+// workflow for good. Its machine may then leave the supervisor (evictableLocked, Evict), the
+// table's refusal answers a late registration of it (RetiredRegistrationRefusal), and a reader of
+// the stored claim reads it as over (internal/daemon's storedStepAgent). A mark memory holds beside
+// another state is one from before a launch, whose own write clears it: until that write lands the
+// claim is not over.
+func ClaimOver(c *Claim) bool { return c.State == StateQueued && c.Over }
+
+// FailedOrOver is whether no session of c's claim holds its role again until a retry or the return
+// of its issue: it failed, or it is over (ClaimOver). A message held for the role ends at once at
+// such a claim (internal/daemon's deliverHeld and keptRoleMessageEnded).
+func FailedOrOver(c *Claim) bool { return c.State == StateFailed || ClaimOver(c) }
+
+// overMoved is the OverMoved row: the claim takes the over mark its row holds (rereadOver).
+func overMoved(m *Machine, ctx context.Context, _ Event) error {
+	m.rereadOver(ctx)
+	return nil
+}
+
+// rereadOver takes the over mark the claim's row holds (Claim.Over), which a move of its issue into
+// or out of the workflow moved with no write of the claim's (OverMoved). A claim that is over then
+// leaves the supervisor once the decision ends with the machine idle (unlock, quiescentLocked). A
+// read that fails is logged and leaves memory's mark as it was, as a row that is gone does: the next
+// claim write that lands answers the mark again (writeClaim).
+func (m *Machine) rereadOver(ctx context.Context) {
+	reading, cancel := m.bounded(ctx)
+	stored, found, err := m.deps.Store.ReadClaim(reading, m.claim.Token)
+	cancel()
+	switch {
+	case err != nil:
+		m.log.Warn("supervise: the claim's over mark could not be read after its issue moved; the claim keeps the mark it holds",
+			"over", m.claim.Over, "error", err)
+	case found:
+		m.claim.Over = stored.Over
+	}
+}
 
 // evictableLocked is whether the machine may leave the supervisor: over, owing no write, saving
 // nothing, owing no reread and running no goroutine. The caller holds mu.
 func (m *Machine) evictableLocked() bool {
-	// #8921 port: evicts once the claim is over (follow-up commit on this rehearsal)
 	return ClaimOver(&m.claim) && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && m.goroutines == 0
 }
 
@@ -4129,7 +4217,6 @@ func (m *Machine) OnQuiescent(callback func(*Machine)) {
 func (m *Machine) Evict() bool {
 	if !m.mu.TryLock() {
 		published := m.Published()
-		// #8921 port: evicts once the claim is over (follow-up commit on this rehearsal)
 		if ClaimOver(&published) && m.evictionWaiting.CompareAndSwap(false, true) {
 			go m.retryEvictionAfterUnlock()
 		}
@@ -4556,7 +4643,6 @@ func fenceClaimRequest(c *Claim, request string, generation uint64, session stri
 // RetiredRegistrationRefusal answers what the machine would refuse for a claim that is over.
 // The bool is false for a claim that is not over.
 func RetiredRegistrationRefusal(c *Claim, generation uint64, session string) (error, bool) {
-	// #8921 port: evicts once the claim is over (follow-up commit on this rehearsal)
 	if !ClaimOver(c) {
 		return nil, false
 	}
@@ -4567,7 +4653,6 @@ func RetiredRegistrationRefusal(c *Claim, generation uint64, session string) (er
 }
 
 func retiredRequestRefusal(c *Claim, kind eventKind, request string) error {
-	// #8921 port: evicts once the claim is over (follow-up commit on this rehearsal)
 	r, ok := table[key{c.State, kind}]
 	if !ok || r.ignore == "" {
 		return fmt.Errorf("the %s request of a claim that is over has no refusal in the transition table", request)
@@ -5162,6 +5247,12 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			err = m.reviewRefusal(starting, err)
 		}
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
+		if errors.Is(err, runtime.ErrPreviousTreeInUse) {
+			m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch waits for the previous tree's Sandbox", err,
+				"generation", m.claim.Generation, "retryAfter", m.deps.Timeouts.Probe)
+			m.relaunchAtProbe(l)
+			return m.persist(starting)
+		}
 		if errors.Is(err, ErrLaunchWaits) {
 			// The spec read something that has not caught up yet (ErrLaunchWaits): nothing
 			// started, nothing about the claim refused it, so nothing is charged, and the same
@@ -5323,7 +5414,6 @@ func (m *Machine) tryUnwritten(starting context.Context, l launchTry, err error)
 	return err
 }
 
-// relaunchAtProbe retries a write the store did not take or a session hold it did not answer.
 func (m *Machine) relaunchAtProbe(l launchTry) {
 	m.relaunchAfter(l, m.deps.Timeouts.Probe)
 }
@@ -7382,24 +7472,26 @@ func (m *Machine) markProcessEnded() bool {
 // TurnEndBefore): that undo belongs to the decision's close of the turn (closeEndedTurn), which
 // this write leaves unwritten, so a durable undo always stands beside the close it undoes. A row
 // that already records this end keeps its own record, the first one, with the undo of the close
-// the row holds.
+// the row holds. Its write answers the over mark it left on the row, as every claim write does
+// (writeClaim); one it does not make answers the mark of the row it read, or memory's where the
+// store holds no row.
 func (m *Machine) persistEndedObservation(ctx context.Context) error {
 	observed, token := m.claim.ProcessEnded, m.claim.Token
 	ended := EndedProcess{At: observed.At, Generation: observed.Generation, Incarnation: observed.Incarnation}
 	owed, owedGeneration := m.claim.OwedStartSince(), m.claim.StartOwedGeneration
-	err := m.writeClaim(ctx, func(ctx context.Context) error {
+	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) {
 		stored, found, err := m.deps.Store.ReadClaim(ctx, token)
 		if err != nil {
-			return fmt.Errorf("read claim %s before recording its observed process end: %w", token, err)
+			return false, fmt.Errorf("read claim %s before recording its observed process end: %w", token, err)
 		}
 		if !found {
-			return nil
+			return m.claim.Over, nil
 		}
 		recorded := stored.ProcessEnded
 		already := !stored.ProcessEndedAt().IsZero()
 		stored.ProcessEnded = ended
 		if stored.ProcessEndedAt().IsZero() {
-			return nil
+			return stored.Over, nil
 		}
 		if already {
 			stored.ProcessEnded = recorded
@@ -7658,8 +7750,9 @@ func (m *Machine) forgetSend() {
 // A decision in which the store has refused a claim write makes no other write: while the refusal
 // stands (Machine.refusal) each call answers it and reaches no store, and the decision ends by
 // building the machine again over the claim's row (settleRefusal). A claim write comes here through
-// writeClaim, which also holds it back in the window after that row's read (withheld);
-// HoldSessions, which writes no claim row, comes here directly.
+// writeClaim, and a write of the delivery alone through writeDelivery, each of which also holds it
+// back in the window after that row's read (withheld); HoldSessions, which writes no claim row,
+// comes here directly.
 func (m *Machine) write(ctx context.Context, call func(context.Context) error) error {
 	if err := m.refused(); err != nil {
 		return err
@@ -7736,7 +7829,7 @@ func (m *Machine) putClaim(ctx context.Context) error {
 		return m.putClaimAndPending(ctx)
 	}
 	c := m.stored()
-	err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutClaim(ctx, c) })
+	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) { return m.deps.Store.PutClaim(ctx, c) })
 	m.publishAnswered(err)
 	if err == nil {
 		m.confirmWork(c.WorkAdvance)
@@ -7795,7 +7888,7 @@ func (m *Machine) writeCarried(ctx context.Context) error {
 // does.
 func (m *Machine) putDelivery(ctx context.Context, d Delivery) error {
 	d.ShimRecord = m.shimRecord(d)
-	return m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutDelivery(ctx, m.claim.Token, d) })
+	return m.writeDelivery(ctx, func(ctx context.Context) error { return m.deps.Store.PutDelivery(ctx, m.claim.Token, d) })
 }
 
 // markDeliveryRan writes the pending delivery's mark that its turn ran (Delivery.Ran), which
@@ -7824,7 +7917,7 @@ func (m *Machine) markDeliveryRan(ctx context.Context) error {
 		return nil
 	}
 	token, id := m.claim.Token, m.claim.Pending.ID
-	err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.MarkDeliveryRan(ctx, token, id) })
+	err := m.writeDelivery(ctx, func(ctx context.Context) error { return m.deps.Store.MarkDeliveryRan(ctx, token, id) })
 	if err == nil || errors.Is(err, ErrNoSuchDelivery) || errors.Is(err, ErrOtherDelivery) {
 		return nil
 	}
@@ -7847,7 +7940,7 @@ func (m *Machine) markDeliveryRan(ctx context.Context) error {
 // lands moves the row to c's state (Machine.rowState), whatever else of c is ahead of memory.
 func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error {
 	d.ShimRecord = m.shimRecord(d)
-	if err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutClaimAndDelivery(ctx, c, d) }); err != nil {
+	if err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) { return m.deps.Store.PutClaimAndDelivery(ctx, c, d) }); err != nil {
 		return err
 	}
 	m.confirmWork(c.WorkAdvance)
@@ -8245,6 +8338,8 @@ func claimOf(ev Event) claim.Token {
 	case ResumePause:
 		return ev.Claim
 	case MessageMarked:
+		return ev.Claim
+	case OverMoved:
 		return ev.Claim
 	case SignOffMarked:
 		return ev.Claim

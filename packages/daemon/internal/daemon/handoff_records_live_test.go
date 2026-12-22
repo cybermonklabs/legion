@@ -111,8 +111,9 @@ type handoffRecordsLive struct {
 // TestHandoffRecordsLive drives the proof's steps against one booted daemon and one Dispatch.
 // A10 runs after the others, since it stops Dispatch under the daemon, and the retry of its
 // completion last.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestHandoffRecordsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newHandoffRecordsLive(t)
 	r.step("a6-a-40kb-handoff-reads-back-byte-identical-two-writes-are-versions-1-and-2", r.a6RoundTrip)
@@ -579,7 +580,7 @@ func (r *handoffRecordsLive) completionHeadClaims(key string) map[claim.Role]sup
 		r.t.Fatalf("seed the completed runs of %s: %v", key, err)
 	}
 	for role, c := range claims {
-		if err := r.st.PutClaim(ctx, c); err != nil {
+		if _, err := r.st.PutClaim(ctx, c); err != nil {
 			r.t.Fatalf("write %s's retained %s claim: %v", key, role, err)
 		}
 	}

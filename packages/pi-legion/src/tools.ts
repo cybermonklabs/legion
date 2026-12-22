@@ -93,8 +93,8 @@ type AgentAction = (typeof AGENT_ACTIONS)[number];
 const isAgentAction = (operation: string): operation is AgentAction =>
   (AGENT_ACTIONS as readonly string[]).includes(operation);
 
-/** The fields every agent action takes: the agent, by its issue and its role. */
-const AGENT_FIELDS = ["issue", "role"] as const;
+/** The issue and role identify an agent; claim selects one when the role is shared. */
+const AGENT_FIELDS = ["issue", "role", "claim"] as const;
 
 /** Each session kind's operations, in the order the tool's `op` enum lists them. The phase ops
  * (`@legion/pi-shared/legion-phase-ops`) are an architect's too, and `read_build` is every
@@ -188,7 +188,12 @@ const jsonSuccess = (details: Readonly<Record<string, unknown>>): ToolResult =>
 async function agentAction(
   client: LegionDaemonClient,
   operation: AgentAction,
-  request: { readonly grantId: string; readonly issue: string; readonly role: LegionStepRole }
+  request: {
+    readonly grantId: string;
+    readonly issue: string;
+    readonly role: LegionStepRole;
+    readonly claim?: string;
+  }
 ): Promise<ToolResult> {
   switch (operation) {
     case "compact":
@@ -214,6 +219,13 @@ const STATE_FILTERS = ["issue", "issues", "phase", "settings"] as const;
 
 /** One claim as the summary shows it, the architect's or a phase worker's. */
 type SummaryClaim = NonNullable<LegionIssue["architect"]>;
+
+/** Whether a `done` or `unrecorded` issue's summary leaves a claim out as over: `retired`, the
+ * state a daemon below the claim-words entry serves for a claim whose session ended, and, on a
+ * `done` issue, `queued`, since a claim queued on an issue that left the workflow is over. On an
+ * `unrecorded` issue a `queued` claim is listed: no claim is over without its issue's record. */
+const claimOver = (state: SummaryClaim["state"], phase: string): boolean =>
+  state === "retired" || (state === "queued" && phase === "done");
 
 /** Who acted on a pause, in the summary's words: the controller with `session`, the session it
  * acted from, or the operator where the entry names none. */
@@ -385,14 +397,16 @@ const SUMMARY_LEGEND =
   "repository <repo> [(served as <name>)]: <why>, as `legion state` prints it, for each " +
   "repository the live records name that GitHub's last read did not name or a role App is not " +
   "installed on; issues <count>; then " +
-  "<KEY> <phase> <status> for every issue the daemon records, and under each issue Legion still " +
-  "runs its slot, hold, gate <current> <spec step status>, approved version <version|none> (the " +
+  "<KEY> <phase> <status> for every issue the daemon records, with its slot, hold and gate " +
+  "when present; done and unrecorded issues have detail only while a claim is not over. " +
+  "The gate line is gate <current> <spec step status>, approved version <version|none> (the " +
   "step's status word as the daemon last told it: approved with an approved version below the " +
   "current one is an approval Dispatch reports current for the current version; " +
   "gate <current> approved <version|none> where the state names no spec step; for a spec step on " +
   "an ancestor's basis, gate <current> open_on_basis|pending_on_basis <ancestor> <version>: open on " +
-  "a person's approval of that ancestor version, or waiting on the request for one) and <role> " +
-  "<claim state> <last turn start> <last turn end> lines, - for a value the daemon has none for. " +
+  "a person's approval of that ancestor version, or waiting on the request for one). Claim lines " +
+  "are <role> <claim token> <claim state> <last turn start> <last turn end>; an older daemon " +
+  "without a claim map omits the token. A dash means the daemon has no value for that field. " +
   "read_state with issue, issues, phase or settings returns the full records it names.";
 
 /**
@@ -400,15 +414,14 @@ const SUMMARY_LEGEND =
  * or its last pause, the admission lists, the wakes the pacing holds, each consumer's open
  * give-ups, each capability's status, each repository the live records name that GitHub's last
  * read did not name or a role App is not installed on, and why, one line per recorded issue, and
- * under each issue Legion still runs its slot, its hold, its gate and its claims.
+ * under each issue its slot, hold, gate and claims, when present.
  *
  * Line-oriented, not JSON: the INFRA deployment's state is about 160 KB of JSON for the 92 issues
  * it records, and the tool's output reaches the controller cut at about 41 KB
  * (dispatch://INFRA-329), so the controller acted on a read whose middle it never saw. Every
  * recorded key is named, whatever the size: a summary that drops issues to fit is the bug this
- * replaces. What costs the bytes is the per-claim detail, so only an issue Legion still runs
- * carries it — a `done` issue's claims run nothing and an `unrecorded` one (an operator's claim)
- * has none — and `read_state` with a filter answers the rest in full.
+ * replaces. A `done` or `unrecorded` issue has detail only when its claim map names a claim
+ * that is not over (claimOver), and only those claims are listed.
  */
 function stateSummary(state: LegionState): string {
   const { admission, daemon } = state;
@@ -496,7 +509,17 @@ function stateSummary(state: LegionState): string {
     const issue = state.issues[key];
     if (issue === undefined) continue;
     lines.push(`${key} ${issue.phase} ${issue.status}`);
-    if (issue.phase === "done" || issue.phase === "unrecorded") continue;
+    const inactive = issue.phase === "done" || issue.phase === "unrecorded";
+    if (
+      inactive &&
+      !Object.values(issue.claims ?? {}).some(
+        (candidate) =>
+          candidate?.role !== undefined &&
+          candidate.claim !== undefined &&
+          !claimOver(candidate.claim.state, issue.phase)
+      )
+    )
+      continue;
     if (issue.slot !== undefined) {
       lines.push(`  slot ${issue.slot.index} since ${issue.slot.admittedAt}`);
     }
@@ -525,20 +548,28 @@ function stateSummary(state: LegionState): string {
       lines.push(line);
     }
     const claims: Array<readonly [string, SummaryClaim]> = [];
-    if (issue.architect !== undefined) claims.push(["architect", issue.architect]);
-    // Each worker of the issue's map: Legion's six in the order of the default steps, then each
-    // role of the deployment (the deployment roles' contract entry) or of the issue's plan, in the
-    // map's order.
-    const deployed = Object.keys(issue.workers ?? {}).filter((role) => !isLegionRole(role));
-    for (const role of [...LEGION_ROLES, ...deployed]) {
-      const claim = issue.workers?.[role]?.claim;
-      if (claim !== undefined) claims.push([role, claim]);
+    if (issue.claims !== undefined) {
+      for (const token of Object.keys(issue.claims).sort()) {
+        const entry = issue.claims[token];
+        if (
+          entry?.role !== undefined &&
+          entry.claim !== undefined &&
+          (!inactive || !claimOver(entry.claim.state, issue.phase))
+        ) {
+          claims.push([`${entry.role} ${token}`, entry.claim]);
+        }
+      }
+    } else {
+      if (issue.architect !== undefined) claims.push(["architect", issue.architect]);
+      const deployed = Object.keys(issue.workers ?? {}).filter((role) => !isLegionRole(role));
+      for (const role of [...LEGION_ROLES, ...deployed]) {
+        const claim = issue.workers?.[role]?.claim;
+        if (claim !== undefined) claims.push([role, claim]);
+      }
     }
-    for (const [role, claim] of claims) {
-      // A working claim whose last turn began hours ago is wedged; an idle claim's end is when
-      // it last did anything, and a dash is a turn the daemon recorded none of.
+    for (const [name, claim] of claims) {
       lines.push(
-        `  ${role} ${claim.state} ${claim.lastTurnStart ?? "-"} ${claim.lastTurnEnd ?? "-"}`
+        `  ${name} ${claim.state} ${claim.lastTurnStart ?? "-"} ${claim.lastTurnEnd ?? "-"}`
       );
     }
   }
@@ -703,6 +734,10 @@ function toolSchema(pi: PiApi): unknown {
     // contract entry): the role grammar of Dispatch's step record. The operation's own check
     // (`isStepRole`) also refuses the controller, whose claim holds no issue.
     role: z.string().regex(STEP_ROLE_PATTERN).optional(),
+    claim: z
+      .string()
+      .describe("The claim token from read_state, selecting one agent for a controller action")
+      .optional(),
     // The give-ups replay_give_up and discard_give_up take: one record by its id, or a consumer's
     // open records through a stream sequence, checked whole before a grant is minted
     // (`giveUpSelection`), as `version` is.
@@ -1089,8 +1124,10 @@ export function createLegionTool(deps: {
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
         "that kind (PLAN_REFUSED, including unknown needs, cycles, multiple final tasks, an implementation task with no tester " +
         "or reviewer step after its work and no task that needs it, implements nothing and has one, where the plan is new or the " +
-        "version adds the task, changes it (its steps, text, needs or merges, or a role its steps name) or takes away what attested it, removal of a running task, " +
-        "a change to a running task beyond its text or to a role its steps name: stop that task with stop_task first. " +
+        "version adds the task, changes it (its steps, text, needs or merges, or a role its steps name) or takes away what attested it, removal of a task with " +
+        "implementation work (its own branch, a pull request in any state or a run of it, or work an earlier run of the issue left under its id " +
+        "and did not merge: a step run, its branch and an open pull request there), which needs a recorded disposition that this release cannot take, so keep that task in the plan, " +
+        "and a change to a running task beyond its text or to a role its steps name: stop that task with stop_task first. " +
         "It also refuses a collision of an assigned claim slot with a pod volume or tmux GitHub directory, and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +
         "not have (VERSION_NOT_IN_DISPATCH), a version Dispatch serves as a stored file's bytes rather than Markdown: give a " +
@@ -1106,7 +1143,7 @@ export function createLegionTool(deps: {
         "running task default. Legion refuses every other plan of it (PLAN_NOT_TAKEN, naming the group): it records nothing, and " +
         "the same plan given again gets the same answer. " +
         "stop_task (issue, task) stops one task of the plan Legion runs for a recorded issue: its running step stops, and the task is " +
-        "held until a later version of the plan, given with register_plan, changes or replaces it, " +
+        "held until a later version of the plan, given with register_plan, changes it, or replaces it where it has no implementation work, " +
         "or, on a root held for the stop, a person sets the root todo; the task then starts at its first step (a task that never started waits for its " +
         "gate and its line, as any task does before its first step), unless a step of it names a role the deployment no longer " +
         "defines, whose stop stands; retry_or_escalate does not start it again (TASK_STOPPED). The tasks " +
@@ -1129,7 +1166,8 @@ export function createLegionTool(deps: {
         "and TASK_NOT_AT_PHASE refuses a task that does not stand in accepting. The daemon refuses, changing nothing, a " +
         "sign-off of an issue you no longer own (ISSUE_NOT_OWNED, or ISSUE_OUTSIDE_TREE once it left your tree), one of a run of the " +
         "issue or of accepting that ended before Legion applied it (SIGNOFF_STALE_GENERATION, SIGNOFF_STALE_ENTRY: read the issue and " +
-        "its evidence again), one in every other phase (SIGNOFF_OUTSIDE_ACCEPTING) and one on an issue in awaiting_children " +
+        "its evidence again), one in every other phase (SIGNOFF_OUTSIDE_ACCEPTING), one of a task in accepting that still waits for " +
+        "the join of its needs (SIGNOFF_JOIN_WAITING: sign it off once that join lands) and one on an issue in awaiting_children " +
         "(WAITING_ON_CHILDREN, naming its open Dispatch children and the start it holds: no phase of a parent starts while an open " +
         "child stands under it, and the parent goes back by itself once none is, to that start, a held test, review or acceptance " +
         "as the first step after the implementer's that its task runs, testing on the default steps, unless its pull request merged " +
@@ -1332,9 +1370,9 @@ export function createLegionTool(deps: {
         "reaches, or left in a turn under a relaunch the wake pacing parked " +
         "(CLAIM_UNSETTLED) — for an agent whose role runs on Claude Code (CLAIM_NOT_ON_OMP) " +
         "and for role controller. " +
-        "stop and retry (issue, role), with fresh_session and compact, are the actions on an agent, " +
-        "each naming one agent by its issue and role; the two " +
-        "are the operator's own. Each answers " +
+        "stop and retry, with fresh_session and compact, name an agent by issue and role. " +
+        "When a role has multiple claims, add its claim token from read_state; the daemon refuses an ambiguous role. " +
+        "The two lifecycle actions are the operator's own. Each answers " +
         "the claim's word after it: queued, starting, running or failed to start. " +
         "stop ends the agent: the daemon stops it at once, also in a turn, which loses that turn, and " +
         "leaves its claim queued with its session kept on record. Only retry, or a start of its issue's phase, runs " +
@@ -1456,8 +1494,17 @@ export function createLegionTool(deps: {
                 `${operation} requires role ${LEGION_ROLES.join(", ")} or a role of the deployment`
               );
             }
+            const claim =
+              parameters.claim === undefined
+                ? undefined
+                : requiredString(parameters, operation, "claim");
             const { grantId } = await controllerGrant(active.sessionID);
-            return await agentAction(client, operation, { grantId, issue, role });
+            return await agentAction(client, operation, {
+              grantId,
+              issue,
+              role,
+              ...(claim === undefined ? {} : { claim }),
+            });
           }
           // The project's pause and its resume name no issue: the daemon acts on its own project.
           // Each is validated whole before its grant is minted, and each answer is the daemon's

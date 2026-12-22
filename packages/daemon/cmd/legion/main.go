@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/registry"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const (
@@ -995,6 +996,9 @@ const waitingLineNamedCap = 10
 // line counts the issues the memory line counted before any experiment was declared, the
 // issues whose `memoryGroup` is set.
 //
+// A default-plan draw whose issue selected an owner plan is also left out of that comparison.
+// The other experiments of that issue still count, and --json keeps the original draw.
+//
 // The list is built from the settings and not from `settings.projects.<KEY>.experiments` alone,
 // because the two keys a project declares an experiment with are carried apart there: a
 // deployment that writes the `memory` block and no `experiments` key — which is what this fleet
@@ -1052,7 +1056,7 @@ func experimentLines(settings api.Settings, project string, issues map[string]ap
 			continue
 		}
 		for _, assignment := range issue.Assignments {
-			if assignment.DrawnAt == nil {
+			if assignment.DrawnAt == nil || assignment.Plan == string(config.PlanGroupDefault) && assignment.OwnerPlanSelected {
 				continue
 			}
 			count(assignment.Experiment, armDraw{variant: assignment.Variant, mode: assignment.Mode})
@@ -1373,13 +1377,13 @@ type issueRound struct {
 	roles []string
 }
 
-// openRounds is every update round the state's issues have open, by issue and then round, each
-// with its claims in role order: a round is the daemon holding a process back from replacement
-// until its worker has pushed its work and answered.
+// openRounds is every update round the state's issues have open, by issue and then round:
+// a round holds a process back from replacement until its worker has pushed and answered.
+// Claims are in token order, or role order for a legacy state.
 func openRounds(issues map[string]api.Issue) []issueRound {
 	rounds := map[string]*issueRound{}
 	var keys []string
-	add := func(issue, role string, view api.ClaimView) {
+	add := func(issue, label string, view api.ClaimView) {
 		if view.UpdateRound == "" {
 			return
 		}
@@ -1388,7 +1392,7 @@ func openRounds(issues map[string]api.Issue) []issueRound {
 			rounds[key] = &issueRound{issue: issue, round: view.UpdateRound}
 			keys = append(keys, key)
 		}
-		named := role
+		named := label
 		if view.UpdateHead != "" {
 			// The head is the worker's own word, which nothing verifies, so it is quoted: a
 			// newline in it would otherwise forge a row of this summary (claims.go's
@@ -1397,14 +1401,7 @@ func openRounds(issues map[string]api.Issue) []issueRound {
 		}
 		rounds[key].roles = append(rounds[key].roles, named)
 	}
-	for key, issue := range issues {
-		if issue.Architect != nil {
-			add(key, string(legionclaim.RoleArchitect), *issue.Architect)
-		}
-		for _, role := range slices.Sorted(maps.Keys(issue.Workers)) {
-			add(key, string(role), issue.Workers[role].Claim)
-		}
-	}
+	eachStateClaim(issues, add)
 	slices.Sort(keys)
 	open := make([]issueRound, len(keys))
 	for i, key := range keys {
@@ -1442,30 +1439,48 @@ type claimCall struct {
 // non-empty. openCallsSummary names each of these rows with that word. That is the shape a stalled
 // turn leaves behind: the daemon reads the same record to decide a turn has stopped moving, and
 // this is where an operator reads it. Only a claim in a turn has a turn in flight (the claim
-// view's `inTurn`, which `legion state` reads at the daemon's own contract): a queued claim keeps
+// view's `inTurn`, which `legion state` reads at the daemon's own contract; a daemon below that
+// contract sends no `inTurn`, and its stored `working` is read as the turn): a queued claim keeps
 // the step it was last in on its record, on purpose, so a call open there is no agent in a call. A
 // controller's claim is in none of these — internal/projection puts it on no issue — and is read
 // with `legion claims list` instead.
 func openCalls(issues map[string]api.Issue) []claimCall {
 	var calls []claimCall
-	open := func(issue, role string, view api.ClaimView) {
-		if view.InTurn == nil || !*view.InTurn || openCallWord(view.Step) == "" {
+	open := func(issue, label string, view api.ClaimView) {
+		// A daemon below the claim-words entry sends no inTurn: its stored `working` is the turn.
+		inTurn := view.State == string(supervise.StateWorking)
+		if view.InTurn != nil {
+			inTurn = *view.InTurn
+		}
+		if !inTurn || openCallWord(view.Step) == "" {
 			return
 		}
-		calls = append(calls, claimCall{issue: issue, role: role, step: *view.Step})
+		calls = append(calls, claimCall{issue: issue, role: label, step: *view.Step})
 	}
-	for key, issue := range issues {
-		if issue.Architect != nil {
-			open(key, string(legionclaim.RoleArchitect), *issue.Architect)
-		}
-		for _, role := range slices.Sorted(maps.Keys(issue.Workers)) {
-			open(key, string(role), issue.Workers[role].Claim)
-		}
-	}
+	eachStateClaim(issues, open)
 	slices.SortFunc(calls, func(a, b claimCall) int {
 		return cmp.Or(cmp.Compare(a.issue, b.issue), cmp.Compare(a.role, b.role))
 	})
 	return calls
+}
+
+// A legacy state has no token-keyed claims, so use its architect and workers instead.
+func eachStateClaim(issues map[string]api.Issue, visit func(issueKey, label string, view api.ClaimView)) {
+	for key, issue := range issues {
+		if len(issue.Claims) > 0 {
+			for _, token := range slices.Sorted(maps.Keys(issue.Claims)) {
+				entry := issue.Claims[token]
+				visit(key, string(entry.Role)+" "+string(token), entry.Claim)
+			}
+			continue
+		}
+		if issue.Architect != nil {
+			visit(key, string(legionclaim.RoleArchitect), *issue.Architect)
+		}
+		for _, role := range slices.Sorted(maps.Keys(issue.Workers)) {
+			visit(key, string(role), issue.Workers[role].Claim)
+		}
+	}
 }
 
 // openCallsSummary is the one line an operator reads for the agents in a tool call right now: how

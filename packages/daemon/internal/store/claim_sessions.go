@@ -119,13 +119,15 @@ func (s *Store) ClaimHolds(ctx context.Context, project string, token claim.Toke
 // claim write, by a daemon that stopped between them, would free names other claims may then
 // take, while the next boot takes back for this claim every one nobody took: a release undone with
 // no line that says so (review of #4355). A claim write the store refuses rolls the delete back
-// with it, so every name stays held, and the operator runs the release again.
-func (s *Store) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
+// with it, so every name stays held, and the operator runs the release again. Where the release
+// lands it answers the over mark its claim write left (putClaim).
+func (s *Store) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, bool, error) {
 	kinds, names := make([]string, len(holds)), make([]string, len(holds))
 	for i, h := range holds {
 		kinds[i], names[i] = string(h.Kind), h.Name
 	}
 	var freed []supervise.Hold
+	var over bool
 	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `delete from claim_sessions h
 			using unnest($3::text[], $4::text[]) as f(kind, name)
@@ -137,13 +139,15 @@ func (s *Store) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []sup
 		if freed, err = pgx.CollectRows(rows, scanHold); err != nil {
 			return err
 		}
-		_, err = s.putClaim(ctx, tx, c)
+		var written rowWritten
+		written, err = s.putClaim(ctx, tx, c)
+		over = written.over
 		return err
 	}); err != nil {
-		return nil, fmt.Errorf("release the names of %s: %w", c.Token, err)
+		return nil, false, fmt.Errorf("release the names of %s: %w", c.Token, err)
 	}
 	slices.SortFunc(freed, supervise.CompareHolds)
-	return freed, nil
+	return freed, over, nil
 }
 
 // scanHold reads a row of kind and name as a supervise.Hold.

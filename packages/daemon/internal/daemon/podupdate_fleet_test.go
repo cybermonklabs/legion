@@ -724,7 +724,7 @@ func TestPodUpdateRoundServesAWorkerOnItsPreviousContract(t *testing.T) {
 	// ready when this daemon started over it.
 	registered := rig.claimOf(fleetIssueB, claim.RolePlanner)
 	registered.State, registered.PluginContract = supervise.StateRegistered, api.DaemonAPIVersion()-1
-	if err := rig.sup.store.PutClaim(rig.ctx, registered); err != nil {
+	if _, err := rig.sup.store.PutClaim(rig.ctx, registered); err != nil {
 		t.Fatalf("record the planner registered on the previous contract: %v", err)
 	}
 	rig = rig.restart()

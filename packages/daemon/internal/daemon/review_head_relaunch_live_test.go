@@ -56,8 +56,9 @@ type reviewHeadRelaunchLive struct {
 
 // TestReviewHeadRelaunchLive drives the proof's four checks against one booted daemon and one
 // Dispatch.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestReviewHeadRelaunchLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newReviewHeadRelaunchLive(t)
 	r.step("round-1-launches-the-reviewer-at-the-first-head", r.roundOneAtTheFirstHead)

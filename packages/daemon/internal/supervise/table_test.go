@@ -155,6 +155,7 @@ func samples(t *testing.T) map[string][]Event {
 		"ResumePause":          {ResumePause{}},
 		"CompactEnded":         {CompactEnded{}},
 		"MessageMarked":        {MessageMarked{}},
+		"OverMoved":            {OverMoved{}},
 		"SignOffMarked":        {SignOffMarked{}},
 		"PodSessionTaken":      {PodSessionTaken{}},
 		"SessionConflict":      {SessionConflict{}},
@@ -427,7 +428,7 @@ func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
 				t.Run(string(state)+"/"+string(kindOf(sample)), func(t *testing.T) {
 					h := newBareHarness(t)
 					c := fixture(state)
-					if err := h.store.PutClaim(h.ctx, c); err != nil {
+					if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 						t.Fatal(err)
 					}
 					if err := h.store.PutDelivery(h.ctx, c.Token, *c.Pending); err != nil {
@@ -489,8 +490,9 @@ func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
 // The machine holds an action to its row: a row that names where it may leave the claim cannot
 // leave it anywhere else, and the error that says so names the row and carries errOutsideRow, by
 // which a reader tells that fault from the decision's own answer.
+//
+//nolint:paralleltest // it changes table, a variable of the whole test binary.
 func TestARowCannotMoveTheClaimOutsideTheStatesItNames(t *testing.T) {
-	// Not parallel: it changes table, a variable of the whole test binary.
 	h := newHarness(t)
 	k := key{StateQueued, kindOf(RequestSpawn{})}
 	saved := table[k]

@@ -295,7 +295,7 @@ func TestTheStateCountsTheClaimsTheStalePluginLaneHasLeftToRefresh(t *testing.T)
 	// says so rather than going quiet.
 	for _, c := range run.claims {
 		c.PluginContract = api.DaemonAPIVersion()
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatalf("bring %s onto this daemon's contract: %v", c.Token, err)
 		}
 	}

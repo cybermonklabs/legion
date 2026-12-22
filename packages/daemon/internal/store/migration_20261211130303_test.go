@@ -190,9 +190,9 @@ type phaseWorkShapeResult struct {
 // every row of both tables and takes longer than any run of the migration's text, which reads none
 // (pg_stat_xact_user_tables, phaseWorkScans), and the migration's apply ends inside 30 s.
 // The results go to the build Job's artifacts as phase-work-revision-shapes.json.
+//
+//nolint:paralleltest // it times migrations over gigabytes of heap, and a test beside it would share the server's disk and buffers with the runs it times.
 func TestPhaseWorkRevisionTimeAtProductionClaimShapes(t *testing.T) {
-	// Not parallel: it times migrations over gigabytes of heap, and a test beside it would share the
-	// server's disk and buffers with the runs it times.
 	if os.Getenv(phaseWorkShapesEnv) != "1" {
 		t.Skipf("%s is not 1: this test writes 5.4 GB of claims, which a build Job runs (scripts/e2e/daemon-go-job.sh --env %s=1)",
 			phaseWorkShapesEnv, phaseWorkShapesEnv)
@@ -368,14 +368,14 @@ func TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence(t *testing.T) {
 	applyVersion(t, st, backgroundSinceVersion)
 	applyVersion(t, st, deliveryPluginContractFloorVersion)
 	c := tmuxClaim("legion-LEGION-209-tester")
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	c.WorkRevision = 1
 	c.WorkAdvance = supervise.WorkAdvance{Base: 0, IDs: []string{"assignment"}}
 	d := supervise.Delivery{ID: "phase-task", Task: "test", Phase: phase.Testing, Generation: 1,
 		PhaseAssignment: true, PhaseAssignmentEntry: 4, PhaseAssignmentRevision: 1}
-	if err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
+	if _, err := st.PutClaimAndDelivery(ctx, c, d); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.Pool().Exec(ctx, `update claims set completed_phase_session=$2,

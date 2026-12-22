@@ -83,7 +83,7 @@ func TestAReleaseDoesNotInterruptTheControllersTaskTurn(t *testing.T) {
 	h := newBareHarness(t)
 	c := controllerClaim()
 	h.token = c.Token
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -131,7 +131,7 @@ func TestAStalePluginRefusedByTheLaunchPathChangesNothing(t *testing.T) {
 	c.PluginContract = 1
 	c.Pending = &Delivery{ID: "outbox:42", Task: "continue the plan", MinPluginContract: 24, QueuedAt: epoch}
 	c.LastTurnStart = epoch
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.store.PutDelivery(h.ctx, c.Token, *c.Pending); err != nil {

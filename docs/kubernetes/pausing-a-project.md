@@ -71,8 +71,10 @@ The stops themselves run in the outbox, so a pause of several hundred roles does
 
 - An idle or ready role stops at once.
 
-- A role in a turn is not cut off: its claim answers that it is in a turn (`supervise.ErrInTurn`), and its `pause_stop` row asks again ten minutes later (`pauseStopWait`, `internal/daemon/pause.go`), so the role stops at the first ask after its turn ends, with no deadline.
-  A boot while the project is paused asks each such stop again at once.
+- A role in a turn is not cut off: its claim answers that it is in a turn (`supervise.ErrInTurn`), and the role stops when that turn ends, with no deadline.
+  The end of the turn asks the role's `pause_stop` row again at once (`supervise.Deps.TurnOver`, `projectPause.turnOver` in `internal/daemon/pause.go`), so a turn the agent starts after the pause puts the stop off only to that turn's end.
+  A turn whose prompt's result is still to come ends when that result comes.
+  The row also asks again ten minutes after each such answer (`pauseStopWait`), for a turn whose end no daemon saw, and a boot while the project is paused asks each such stop again at once.
 
 - A start still in flight is cancelled, and a launch under way (`launching`, `shim_connected` or `registered`) is stopped at once, since its agent has run no turn.
 

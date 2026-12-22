@@ -599,7 +599,7 @@ func seedStoppedIssue(t *testing.T, rig *idleRig, key string) {
 	issue.Key, issue.Tree = key, key
 	putOutboxIssue(t, rig.pool, rig.issues, issue)
 	token := mustClaimToken(t, key, claim.RoleImplementer)
-	if err := rig.st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key,
+	if _, err := rig.st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key,
 		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: supervise.StateFailed,
 		Session: "ses-" + key, SessionFile: "/tmp/" + key + ".jsonl", PluginContract: rig.machine.Claim().PluginContract}); err != nil {
 		t.Fatalf("seed the failed implementer of %s: %v", key, err)

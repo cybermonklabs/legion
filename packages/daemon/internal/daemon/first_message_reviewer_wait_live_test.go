@@ -31,8 +31,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-reviewer-wait.sh", "Reviewer wait proof", nil)
 	issue := firstMessageIssue(t, r, "Reviewer wait proof", true)
 	// A second issue, whose reviewer waits for a pull request until the issue leaves the
@@ -133,15 +133,16 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 		// with no process. (A child that leaves, or a root that lingers, has its waiting reviewer's
 		// session ended by the daemon instead: TestReviewerWaitingForPullRequestStopsWhenIssueLeaves.)
 		// A launch refused for want of a recorded pull request would end failed, which this refuses.
+		// The operator's inventory omits an over claim of a closed tree, so the claim is read by
+		// its token (daemon.claim), which every claim answers.
 		r.await("the second reviewer's claim queued with no process", 2*time.Minute, func() bool {
-			view, found := r.heldClaim(reviewer2)
-			return found && claimHeldIn(view, supervise.StateQueued, nil) && r.rt.current(reviewer2) == nil
+			return claimHeldIn(r.d.claim(reviewer2), supervise.StateQueued, nil) && r.rt.current(reviewer2) == nil
 		})
 		// No process starts after the waiting launch's next try, at most 30 seconds later
 		// (reviewPullRequestRetry).
 		time.Sleep(35 * time.Second)
-		if view, found := r.heldClaim(reviewer2); !found || !claimHeldIn(view, supervise.StateQueued, nil) {
-			t.Fatalf("the second reviewer's claim after the waiting launch's next try = %+v (found %t), want it still queued", view, found)
+		if view := r.d.claim(reviewer2); !claimHeldIn(view, supervise.StateQueued, nil) {
+			t.Fatalf("the second reviewer's claim after the waiting launch's next try = %+v, want it still queued", view)
 		}
 		if pane := r.rt.current(reviewer2); pane != nil {
 			t.Fatalf("the backlogged issue's reviewer has a process: pid %d", pane.pid)

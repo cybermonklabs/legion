@@ -333,7 +333,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		// The daemon's own controller, which holds a claim on no issue.
 		{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, Generation: 1, State: supervise.StateReady},
 	} {
-		if err := r.claims.PutClaim(ctx, c); err != nil {
+		if _, err := r.claims.PutClaim(ctx, c); err != nil {
 			t.Fatalf("write the claim %s: %v", c.Token, err)
 		}
 	}

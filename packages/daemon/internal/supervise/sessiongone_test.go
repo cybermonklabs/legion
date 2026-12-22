@@ -26,7 +26,7 @@ func sessionStopsOf(t *testing.T, c Claim) (*harness, *[]string) {
 	h.token = c.Token
 	stopped := &[]string{}
 	h.deps.SessionGone = func(session string) { *stopped = append(*stopped, session) }
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)

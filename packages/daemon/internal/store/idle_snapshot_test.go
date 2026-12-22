@@ -32,7 +32,7 @@ func idleReleaseStore(t *testing.T) *Store {
 
 func putIdleClaim(t *testing.T, st *Store, state supervise.ClaimState) {
 	t.Helper()
-	if err := st.PutClaim(context.Background(), supervise.Claim{Token: idleIssueToken, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+	if _, err := st.PutClaim(context.Background(), supervise.Claim{Token: idleIssueToken, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: state}); err != nil {
 		t.Fatal(err)
 	}

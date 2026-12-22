@@ -206,11 +206,19 @@ func (m *Machine) revive(ctx context.Context, request string, exempt bool, place
 		return m.writeUnanswered("AdmitClaim", err)
 	}
 	m.confirmWork(c.WorkAdvance)
+	// The admission's write answers the over mark of the row it left, as every claim write does
+	// (Store.AdmitClaim, writeClaim): a claim admitted queued on an issue that has left the workflow
+	// is over at once. It answers the row's message mark too, which the write never sets from the
+	// claim it is sent.
 	m.claim.MessageMarkAt = bound.MessageMarkAt
-	m.rowState = bound.State
+	m.rowState, m.claim.Over = bound.State, bound.Over
 	m.settleOwedWrite(ctx, "AdmitClaim")
 	m.recorded(ctx, nil)
-	m.claim.TreeEpoch, m.claim.Start = bound.TreeEpoch, start.kept()
+	if m.claim.Tree != bound.Tree {
+		m.log.Info("supervise: the claim's issue moved to another tree", "from", m.claim.Tree, "to", bound.Tree)
+	}
+	m.claim.Tree, m.claim.TreeEpoch = bound.Tree, bound.TreeEpoch
+	m.claim.Start = start.kept()
 	if another {
 		m.log.Info("supervise: the step this start is for is another agent's than the one whose session the claim holds, so it starts in a new session",
 			"request", request, "agent", start.Agent, "sessionAgent", held, "session", m.claim.Session)

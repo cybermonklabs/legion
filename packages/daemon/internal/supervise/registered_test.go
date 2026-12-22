@@ -15,7 +15,7 @@ func TestEveryRegistrationAndNothingElseIsToldToRegistered(t *testing.T) {
 	h := newBareHarness(t)
 	var told []Claim
 	h.deps.Registered = func(_ context.Context, c Claim) { told = append(told, c) }
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())
@@ -64,7 +64,7 @@ func TestARegisteredThatNeverAnswersEndsAtTheClaimWriteBound(t *testing.T) {
 		<-ctx.Done()
 		telling <- told{left: left, ended: ctx.Err()}
 	}
-	if err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 		t.Fatal(err)
 	}
 	h.start(queuedClaim())

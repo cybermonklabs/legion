@@ -60,7 +60,7 @@ func newReviewerHarness(t *testing.T, head string) (*harness, *recordedHead) {
 	c := queuedClaim()
 	c.Token, c.Role = "legion-LEGION-209-reviewer", claim.RoleReviewer
 	h.token = c.Token
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -171,7 +171,7 @@ func TestAReviewersTaskWaitsForAProcessWhoseHeadTheMachineKnows(t *testing.T) {
 		h.m.Wait()
 		earlier := h.store.load(h.token)
 		earlier.ReviewLaunchHead, earlier.ReviewLaunchGeneration = "", 0
-		if err := h.store.PutClaim(h.ctx, earlier); err != nil {
+		if _, err := h.store.PutClaim(h.ctx, earlier); err != nil {
 			t.Fatal(err)
 		}
 		h.restart()
@@ -317,7 +317,7 @@ func TestOnlyAReviewersTaskReadsTheHead(t *testing.T) {
 	recorded := &recordedHead{head: "head-1"}
 	h.deps.ReviewHead = recorded.answer
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -426,7 +426,7 @@ func TestAnotherRolesTurnEndReadsNoReviewHead(t *testing.T) {
 	recorded := &recordedHead{head: "head-1"}
 	h.deps.ReviewHead = recorded.answer
 	c := queuedClaim()
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -459,7 +459,7 @@ func TestDeploymentReviewRolesRelaunchAtTheNewReviewHead(t *testing.T) {
 				t.Fatal(err)
 			}
 			c.Token, c.Role, h.token = token, role, token
-			if err := h.store.PutClaim(h.ctx, c); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 				t.Fatal(err)
 			}
 			h.start(c)
@@ -570,7 +570,7 @@ func planCriticHarness(t *testing.T, deployment plan.Deployment, read func(conte
 		t.Fatal(err)
 	}
 	c.Token, c.Role, h.token = token, "critic", token
-	if err := h.store.PutClaim(h.ctx, c); err != nil {
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	h.start(c)
@@ -687,7 +687,7 @@ func TestARestartTakesTheAgentsOwnTurnForAPlanRolesTaskOnlyWhereAPromptCarriedIt
 			if tc.start {
 				restored.Pending.StartAt = nextChangeAt
 			}
-			if err := h.store.PutClaim(h.ctx, restored); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, restored); err != nil {
 				t.Fatal(err)
 			}
 			if err := h.store.PutDelivery(h.ctx, token, *restored.Pending); err != nil {

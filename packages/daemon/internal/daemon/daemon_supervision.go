@@ -308,11 +308,12 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 // its catch-up and its resume.
 func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
 	pacer *wakepace.Pacer, interval time.Duration, pauses *projectPause) (*supervision, error) {
-	// The boot builds a machine for every claim of the project, queued and failed ones too, so an
-	// operator's retry of a failed claim, and an outbox start of a queued role, find its machine after a
-	// restart. It reads them in one statement through claims_project (store.EveryClaimOfProject),
-	// whatever the project's size.
-	claims, err := st.EveryClaimOfProject(boot, p.project)
+	// The boot builds a machine for every live claim of the project (store.LiveClaims: not over),
+	// queued and failed ones too, so an operator's retry of a failed claim, and an outbox start of a
+	// queued role, find its machine after a restart. An over claim, queued on an issue that left the
+	// workflow for good, gets its machine on demand (supervisor.MachineOf), as a read of it does, and
+	// again once its issue comes back (supervisor.overMoved).
+	claims, err := st.LiveClaims(boot, p.project)
 	if err != nil {
 		return nil, err
 	}
@@ -444,6 +445,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	}
 	if pauses != nil {
 		sup.deps.Paused, sup.deps.PausedController = pauses.service.Paused, pauses.service.ControllerPaused
+		// The end of a claim's turn asks the pause's stop of it again at once (projectPause.turnOver).
+		sup.deps.TurnOver = pauses.turnOver
 		pauses.supervisor = sup
 	}
 	stopping, beginStop := context.WithCancel(background)

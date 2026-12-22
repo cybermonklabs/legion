@@ -539,12 +539,9 @@ func valueStripCases() map[string]valueStripCase {
 				{Step: record.DesignStepSpec, Status: GatedStepStatus(undeclaredValue)},
 			}},
 		},
-		// An issue in `awaiting_children`, and the word at `heldFrom` and at a held task's `phase`,
-		// which no reader below gateBasisContract admits: the pod is served the issue's `phase` as
-		// `admitted` and neither other key where it names the word, and every other phase word as
-		// the body at gateBasisContract serves it. The word `step` is no word of this strip: the
-		// band of deploymentRolesContract, above this pod, serves an issue at step, its hold from
-		// step and a pending task at step as at `implementing` first (withoutDeploymentRoles).
+		// The pod's lowest contract admits neither awaiting_children nor verifying. An issue
+		// must still carry a phase, but heldFrom and a pending task's phase are optional.
+		// The earlier deployment-roles band serves step as implementing in all three places.
 		droppedPhase: {
 			state: stateCarryingEveryDeclaredValue, low: pauseContract, high: entryNumber(gateBasisContract),
 			carries: func(t *testing.T, body []byte) bool {
@@ -564,15 +561,20 @@ func valueStripCases() map[string]valueStripCase {
 						t.Errorf("the {%d, %d} pod is served %s as %q, want implementing: the band of deploymentRolesContract serves step as implementing below it",
 							pauseContract, entryNumber(gateBasisContract), place, got)
 					case word == string(phase.Step):
-					case word != string(phase.AwaitingChildren) && got != word:
-						t.Errorf("the {%d, %d} pod is served %s as %q, want %q: the strip takes only the word its process refuses",
-							pauseContract, entryNumber(gateBasisContract), place, got, word)
-					case word == string(phase.AwaitingChildren) && strings.HasSuffix(place, " phase") && got != string(phase.Admitted):
-						t.Errorf("the {%d, %d} pod is served %s as %q, want admitted: the issue's own phase is a key every reader requires",
-							pauseContract, entryNumber(gateBasisContract), place, got)
-					case word == string(phase.AwaitingChildren) && !strings.HasSuffix(place, " phase") && carried:
-						t.Errorf("the {%d, %d} pod is served %s as %q, want the key left off",
-							pauseContract, entryNumber(gateBasisContract), place, got)
+					case word == string(phase.AwaitingChildren) || word == string(phase.Verifying):
+						if strings.HasSuffix(place, " phase") {
+							want := phase.Admitted
+							if word == string(phase.Verifying) {
+								want = phase.Merging
+							}
+							if got != string(want) {
+								t.Errorf("the issue phase at %s is served as %q, want %q for %s", place, got, want, word)
+							}
+						} else if carried {
+							t.Errorf("the phase at %s is served as %q, want the key left off for %s", place, got, word)
+						}
+					case got != word:
+						t.Errorf("the phase at %s is served as %q, want the unchanged %q", place, got, word)
 					}
 				}
 			},
@@ -1666,7 +1668,7 @@ func staleWith(t *testing.T, h *harness, token claim.Token, with func(*supervise
 	t.Helper()
 	c := h.stored(token)
 	with(&c)
-	if err := h.store.PutClaim(t.Context(), c); err != nil {
+	if _, err := h.store.PutClaim(t.Context(), c); err != nil {
 		t.Fatalf("seed the stale window of %s: %v", token, err)
 	}
 	h.supervisor.restart(t, token)

@@ -76,7 +76,7 @@ func (r *keptRig) architect(tree string, rows ...int64) supervise.Claim {
 	token := claim.Token("legion-legion-" + tree + "-architect")
 	c := supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: tree, Role: claim.RoleArchitect, Generation: 1,
 		State: supervise.StateReady, DeliveredRows: rows}
-	if err := r.store.PutClaim(r.ctx, c); err != nil {
+	if _, err := r.store.PutClaim(r.ctx, c); err != nil {
 		r.t.Fatalf("put the architect claim of %s: %v", tree, err)
 	}
 	return c
@@ -121,12 +121,12 @@ func TestADeliveryWrittenBackUnconfirmedHoldsWhatItsConfirmationTold(t *testing.
 	r.keep(tree, ref, start)
 	architect := r.architect(tree, start)
 	d := r.task("outbox:1", tree, ref)
-	if err := r.store.PutClaimAndDelivery(r.ctx, architect, d); err != nil {
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, architect, d); err != nil {
 		t.Fatalf("queue the task: %v", err)
 	}
 	confirmed := d
 	confirmed.ConfirmedAt = r.at.Add(time.Minute)
-	if err := r.store.PutClaimAndDelivery(r.ctx, architect, confirmed); err != nil {
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, architect, confirmed); err != nil {
 		t.Fatalf("confirm the task: %v", err)
 	}
 	if stands, _, _, _ := r.row(ref); stands {
@@ -162,12 +162,12 @@ func TestADecisionPutBackKeepsItsReviewsSequenceDocumentAndVersion(t *testing.T)
 		t.Fatal(err)
 	}
 	d := supervise.Delivery{ID: "outbox:1", Task: "a person requested changes: " + ref, Generation: 1, QueuedAt: r.at, Kept: kept}
-	if err := r.store.PutClaimAndDelivery(r.ctx, architect, d); err != nil {
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, architect, d); err != nil {
 		t.Fatalf("queue the task: %v", err)
 	}
 	confirmed := d
 	confirmed.ConfirmedAt = r.at.Add(time.Minute)
-	if err := r.store.PutClaimAndDelivery(r.ctx, architect, confirmed); err != nil {
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, architect, confirmed); err != nil {
 		t.Fatalf("confirm the task: %v", err)
 	}
 	if stands, _, _, _ := r.row(ref); stands {
@@ -203,7 +203,7 @@ func TestADeliveryRewriteDoesNotTakeARowAnotherTreeHolds(t *testing.T) {
 	r.keep(moved, ref, oldStart)
 	oldArchitect := r.architect(old, oldStart)
 	oldTask := r.task("outbox:1", moved, ref)
-	if err := r.store.PutClaimAndDelivery(r.ctx, oldArchitect, oldTask); err != nil {
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, oldArchitect, oldTask); err != nil {
 		t.Fatalf("queue the old tree's task: %v", err)
 	}
 
@@ -218,7 +218,7 @@ func TestADeliveryRewriteDoesNotTakeARowAnotherTreeHolds(t *testing.T) {
 	}
 	newArchitect := r.architect(moved, newStart)
 	newTask := r.task("outbox:2", moved, ref)
-	if err := r.store.PutClaimAndDelivery(r.ctx, newArchitect, newTask); err != nil {
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, newArchitect, newTask); err != nil {
 		t.Fatalf("queue the new tree's task: %v", err)
 	}
 
@@ -248,7 +248,7 @@ func TestAHoldReleaseLeavesAClaimThatCounts(t *testing.T) {
 	r.keep(moved, ref, oldStart)
 	oldArchitect := r.architect(old, oldStart)
 	oldTask := r.task("outbox:1", moved, ref)
-	if err := r.store.PutClaimAndDelivery(r.ctx, oldArchitect, oldTask); err != nil {
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, oldArchitect, oldTask); err != nil {
 		t.Fatalf("queue the old tree's task: %v", err)
 	}
 
@@ -268,7 +268,7 @@ func TestAHoldReleaseLeavesAClaimThatCounts(t *testing.T) {
 	// on. It releases the hold and leaves the claim.
 	r.exec(`update parked_decisions set held_by_claim = $2, held_by_delivery = $3 where ref = $1`,
 		ref, string(oldArchitect.Token), oldTask.ID)
-	if err := r.store.RetireDelivery(r.ctx, oldArchitect, oldTask.ID); err != nil {
+	if _, err := r.store.RetireDelivery(r.ctx, oldArchitect, oldTask.ID); err != nil {
 		t.Fatalf("retire the old tree's task: %v", err)
 	}
 	if _, claimedBy, heldBy, _ := r.row(ref); claimedBy != catchUp || heldBy != "" {
@@ -429,10 +429,10 @@ func TestADeliveryWrittenOverNoConfirmationDoesNotPutBackADecisionAnotherRowTold
 	r.keep(tree, ref, start)
 	architect := r.architect(tree, start)
 	task := r.task(fmt.Sprintf("outbox:%d", start), tree, ref)
-	if err := r.store.PutClaimAndDelivery(r.ctx, architect, task); err != nil {
+	if _, err := r.store.PutClaimAndDelivery(r.ctx, architect, task); err != nil {
 		t.Fatalf("queue the start's task: %v", err)
 	}
-	if err := r.store.RetireDelivery(r.ctx, architect, task.ID); err != nil {
+	if _, err := r.store.RetireDelivery(r.ctx, architect, task.ID); err != nil {
 		t.Fatalf("retire the delivery: %v", err)
 	}
 

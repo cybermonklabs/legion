@@ -134,7 +134,7 @@ func TestTheControllerStopsAnAgentAndRetriesIt(t *testing.T) {
 	token := readyImplementer(t, h)
 
 	wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/stop", "LEGION-209", claim.RoleImplementer),
-		http.StatusOK, AgentActionResponse{State: "queued"})
+		http.StatusOK, AgentActionResponse{State: "queued", Claim: string(token)})
 	if got := h.stored(token); got.State != supervise.StateQueued || got.Session != "ses_implementer" {
 		t.Fatalf("the stopped agent's claim is %s on session %q, want it queued with its session kept", got.State, got.Session)
 	}
@@ -159,7 +159,8 @@ func TestTheControllerStopsAnAgentAndRetriesIt(t *testing.T) {
 
 // The controller's stop reaches a tree root's architect whatever its tree's state, as it reaches a
 // worker: the architect of a root parked in backlog, or of a done root, is stopped, its process
-// released and its claim retired with its session kept. Nothing waits for the tree to close
+// released and its claim queued with its session kept, and the answer names the stopped claim, as
+// every stop answer does (answerAgentAction). Nothing waits for the tree to close
 // (dispatch://INFRA-3570/comment/9310eb63-4609-47d9-ab73-acd5b9722a14).
 func TestTheControllerStopsTheArchitectOfABacklogOrDoneRoot(t *testing.T) {
 	for _, tc := range []struct {
@@ -185,7 +186,7 @@ func TestTheControllerStopsTheArchitectOfABacklogOrDoneRoot(t *testing.T) {
 			releases := len(h.runtime.CallsOf("Release"))
 
 			wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/stop", "LEGION-208", claim.RoleArchitect),
-				http.StatusOK, AgentActionResponse{State: string(supervise.StateQueued)})
+				http.StatusOK, AgentActionResponse{State: string(supervise.StateQueued), Claim: string(token)})
 
 			if got := h.stored(token); got.State != supervise.StateQueued || got.Locator != nil || got.Session != "ses_architect" {
 				t.Fatalf("the stopped root architect's claim is %s with process %+v on session %q, want it queued with no process and its session kept",

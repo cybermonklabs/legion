@@ -67,26 +67,6 @@ type releaseRuntime struct {
 	// before its answer reaches the daemon: a test replaces the issue's pod there, as a launch can
 	// while a read is in flight.
 	afterPodRead func()
-	// lacks, when set, names each role the issue's live pod was built without, with that pod's uid
-	// (runtime.IssuePodRoles).
-	lacks map[claim.Role]string
-}
-
-func (r *releaseRuntime) PodLacks(_ string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	var pod string
-	lack := runtime.PodLacks(func(name claim.Role) bool {
-		uid, lacks := r.lacks[name]
-		if lacks {
-			pod = uid
-		}
-		return lacks
-	}, slot, role)
-	if !lack.Any() {
-		return "", lack
-	}
-	return pod, lack
 }
 
 // PodWorkspaceWork is the embedded fake's read through the pod's launcher, with afterPodRead run
@@ -268,10 +248,10 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 	waits := issue.Phase == phase.AwaitingChildren
 	if waits {
 		stored.Pending = nil
-		if err := st.PutClaim(ctx, stored); err != nil {
+		if _, err := st.PutClaim(ctx, stored); err != nil {
 			t.Fatalf("seed the idle implementer: %v", err)
 		}
-	} else if err := st.PutClaimAndDelivery(ctx, stored, pending); err != nil {
+	} else if _, err := st.PutClaimAndDelivery(ctx, stored, pending); err != nil {
 		t.Fatalf("seed the idle implementer: %v", err)
 	}
 	if _, err := sup.restore(ctx, []supervise.Claim{stored}); err != nil {
@@ -459,7 +439,7 @@ func (r *idleRig) queuedRole(t *testing.T, role claim.Role) *supervise.Machine {
 		Role: role, TreeEpoch: 1, Generation: 1, ServingGeneration: 1,
 		State:   supervise.StateQueued,
 		Session: "ses-" + string(role), SessionFile: "/tmp/" + string(role) + ".jsonl", PluginContract: api.DaemonAPIVersion()}
-	if err := r.st.PutClaim(ctx, stored); err != nil {
+	if _, err := r.st.PutClaim(ctx, stored); err != nil {
 		t.Fatalf("seed the queued %s: %v", role, err)
 	}
 	if _, err := r.sup.restore(ctx, []supervise.Claim{stored}); err != nil {

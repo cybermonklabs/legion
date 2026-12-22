@@ -52,7 +52,7 @@ func TestABootStartsNoProcessForAParkedStartOfWorkItsIssueLeft(t *testing.T) {
 			parked := supervise.Claim{Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleTester,
 				Generation: 1, State: supervise.StateLaunching, PluginContract: sup.deps.PluginContract,
 				Start: supervise.StartWork{Phase: phase.Testing, Generation: 1}}
-			if err := sup.deps.Store.PutClaim(ctx, parked); err != nil {
+			if _, err := sup.deps.Store.PutClaim(ctx, parked); err != nil {
 				t.Fatalf("store the parked launch: %v", err)
 			}
 			unfinished, err := sup.restore(ctx, []supervise.Claim{parked})

@@ -526,13 +526,14 @@ func (s *seeding) openTrees(project string, trees ...string) {
 }
 
 // claimAs admits c's claim to its tree's open lifecycle (store.Store.AdmitClaim, the one way a
-// claim enters the store) and then writes it as its machine last persisted it (store.Store.PutClaim,
-// or PutClaimAndDelivery where it holds a pending task), with the step the stream last reported
-// (store.Store.PutClaimStep).
+// claim enters the store) as the new claim it was before any launch, at generation 0, so it keeps
+// the tree it was given, and then writes it as its machine last persisted it, at its own generation
+// (store.Store.PutClaim, or PutClaimAndDelivery where it holds a pending task), with the step the
+// stream last reported (store.Store.PutClaimStep).
 func (s *seeding) claimAs(c supervise.Claim) supervise.Claim {
 	s.t.Helper()
 	admitted, err := s.st.AdmitClaim(s.ctx, supervise.Claim{Token: c.Token, Project: c.Project, Tree: c.Tree, Issue: c.Issue,
-		Role: c.Role, Generation: c.Generation, State: supervise.StateQueued})
+		Role: c.Role, State: supervise.StateQueued})
 	s.must("the admission of claim "+string(c.Token), err)
 	c.TreeEpoch = admitted.TreeEpoch
 	return s.writeAdmitted(c)
@@ -563,10 +564,12 @@ func (s *seeding) writeAdmitted(c supervise.Claim) supervise.Claim {
 	s.t.Helper()
 	if pending := c.Pending; pending != nil {
 		c.Pending = nil
-		s.must("the claim "+string(c.Token)+" and its task", s.st.PutClaimAndDelivery(s.ctx, c, *pending))
+		_, err := s.st.PutClaimAndDelivery(s.ctx, c, *pending)
+		s.must("the claim "+string(c.Token)+" and its task", err)
 		c.Pending = pending
 	} else {
-		s.must("the claim "+string(c.Token), s.st.PutClaim(s.ctx, c))
+		_, err := s.st.PutClaim(s.ctx, c)
+		s.must("the claim "+string(c.Token), err)
 	}
 	if !c.Step.At.IsZero() {
 		known, err := s.st.PutClaimStep(s.ctx, c.Token, c.Step)

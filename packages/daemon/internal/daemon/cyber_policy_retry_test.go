@@ -162,7 +162,7 @@ func TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns(
 	records := record.NewStore()
 	putOutboxIssue(t, pool, records, issue)
 	token := mustClaimToken(t, issue.Key, claim.RoleTester)
-	if err := st.PutClaim(ctx, heldForCyberPolicy(supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, TreeEpoch: 1, Issue: issue.Key, Role: claim.RoleTester},
+	if _, err := st.PutClaim(ctx, heldForCyberPolicy(supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, TreeEpoch: 1, Issue: issue.Key, Role: claim.RoleTester},
 		supervise.CauseProviderError)); err != nil {
 		t.Fatalf("store the held tester: %v", err)
 	}

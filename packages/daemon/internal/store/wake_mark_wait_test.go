@@ -96,7 +96,7 @@ func TestAMessageMarkThatWaitsOnTheEndOfTheClaimsSessionMarksTheQueuedClaim(t *t
 	c := tmuxClaim("legion-LEGION-209-implementer")
 	turn := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
 	c.LastTurnStart = turn
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	standing := turn.Add(2 * time.Minute)
@@ -140,7 +140,7 @@ func TestASignOffMarkThatWaitsOnANewerMarkAnswersTheNewerMark(t *testing.T) {
 	st := migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-merger")
 	c.Role = claim.RoleMerger
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	at := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
@@ -182,7 +182,7 @@ func TestAMarkOfAClaimRunsAtReadCommittedWhateverTheDatabasesDefault(t *testing.
 	// each mark waits on.
 	aMachinesWriteOf := func(c supervise.Claim) func(context.Context, pgx.Tx) error {
 		t.Helper()
-		if err := st.PutClaim(ctx, c); err != nil {
+		if _, err := st.PutClaim(ctx, c); err != nil {
 			t.Fatal(err)
 		}
 		c.LastTurnStart = at.Add(-time.Hour)

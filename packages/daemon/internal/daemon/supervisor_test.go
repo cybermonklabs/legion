@@ -226,7 +226,7 @@ func (s *relaunchingStore) ClaimByBootTokenHash(_ context.Context, hash []byte) 
 // PutClaim writes c as the store does (store.PutClaim): it keeps the row's pod replacement hold
 // only for the locator it was taken for, and keeps or ends the row's message mark by the store's
 // rule, never setting it from c (supervisetest.WrittenMark).
-func (s *relaunchingStore) PutClaim(_ context.Context, c supervise.Claim) error {
+func (s *relaunchingStore) PutClaim(_ context.Context, c supervise.Claim) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	row := s.current
@@ -237,17 +237,17 @@ func (s *relaunchingStore) PutClaim(_ context.Context, c supervise.Claim) error 
 	c.MessageMarkAt = supervisetest.WrittenMark(row, row.Token == c.Token, c)
 	s.currentHash = c.BootTokenHash
 	s.current = c
-	return nil
+	return c.Over, nil
 }
 
-func (s *relaunchingStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
+func (s *relaunchingStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, bool, error) {
 	return s.Holds.ReleaseWith(ctx, s.PutClaim, c, holds)
 }
 
 // AdmitClaim writes c and answers it with the message mark its row holds after the write, as the
 // store does (store.AdmitClaim).
 func (s *relaunchingStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
-	if err := s.PutClaim(ctx, c); err != nil {
+	if _, err := s.PutClaim(ctx, c); err != nil {
 		return supervise.Claim{}, err
 	}
 	s.mu.Lock()
@@ -284,11 +284,11 @@ func (s *relaunchingStore) PutDelivery(context.Context, claim.Token, supervise.D
 	return nil
 }
 
-func (s *relaunchingStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, _ supervise.Delivery) error {
+func (s *relaunchingStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, _ supervise.Delivery) (bool, error) {
 	return s.PutClaim(ctx, c)
 }
 
-func (s *relaunchingStore) RetireDelivery(ctx context.Context, c supervise.Claim, _ string) error {
+func (s *relaunchingStore) RetireDelivery(ctx context.Context, c supervise.Claim, _ string) (bool, error) {
 	return s.PutClaim(ctx, c)
 }
 
@@ -339,11 +339,13 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 	}
 	rewrite := func(ctx context.Context, recording supervise.Store, c supervise.Claim) error {
 		c.State = supervise.StateLaunching
-		return recording.PutClaim(ctx, c)
+		_, err := recording.PutClaim(ctx, c)
+		return err
 	}
 	release := func(ctx context.Context, recording supervise.Store, c supervise.Claim) error {
 		c.State = supervise.StateQueued
-		return recording.PutClaim(ctx, c)
+		_, err := recording.PutClaim(ctx, c)
+		return err
 	}
 
 	for _, tc := range []struct {
@@ -371,7 +373,7 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 				Token: claim.Token("a-claim"), Generation: 1, BootTokenHash: supervise.HashBootToken(boot1),
 				State: tc.seeded,
 			}
-			if err := store.PutClaim(ctx, generation1); err != nil {
+			if _, err := store.PutClaim(ctx, generation1); err != nil {
 				t.Fatalf("write generation 1's claim: %v", err)
 			}
 
@@ -398,7 +400,7 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 			if err := tc.first(ctx, recording, generation1); err != nil {
 				t.Fatalf("write generation 1's claim: %v", err)
 			}
-			if err := recording.PutClaim(ctx, supervise.Claim{
+			if _, err := recording.PutClaim(ctx, supervise.Claim{
 				Token: claim.Token("a-claim"), Generation: 2, BootTokenHash: supervise.HashBootToken(boot2),
 			}); err != nil {
 				t.Fatalf("write generation 2's claim: %v", err)

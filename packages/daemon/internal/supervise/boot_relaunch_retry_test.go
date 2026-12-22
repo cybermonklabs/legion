@@ -351,7 +351,7 @@ func TestABootRelaunchRefusedForItsWorkDoesNotRetryAFailedRetirement(t *testing.
 			released := queuedClaim()
 			released.State, released.Generation, released.Start = StateLaunching, 1, startOfPhase
 			released.Pending = &Delivery{ID: "outbox:52", Task: "the old phase's task", Phase: phase.Testing, Generation: 1, QueuedAt: epoch}
-			if err := h.store.PutClaim(h.ctx, released); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, released); err != nil {
 				t.Fatal(err)
 			}
 			if err := h.store.PutDelivery(h.ctx, testToken, *released.Pending); err != nil {
@@ -407,7 +407,7 @@ func TestABootRelaunchRefusalIsNotRetriedWhenItsFinalLookReadFails(t *testing.T)
 				released.Session, released.SessionFile = session, sessionFile
 				h.store.setHold(sessionID(session), rootToken)
 			}
-			if err := h.store.PutClaim(h.ctx, released); err != nil {
+			if _, err := h.store.PutClaim(h.ctx, released); err != nil {
 				t.Fatal(err)
 			}
 			if err := h.store.PutDelivery(h.ctx, testToken, *released.Pending); err != nil {

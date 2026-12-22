@@ -301,26 +301,28 @@ func (s *newsModelStore) PutDelivery(ctx context.Context, token claim.Token, d s
 	return nil
 }
 
-func (s *newsModelStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) error {
+func (s *newsModelStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	if err := s.take(c.Token); err != nil {
-		return err
+		return false, err
 	}
-	if err := s.Store.PutClaimAndDelivery(ctx, c, d); err != nil {
-		return err
+	over, err := s.Store.PutClaimAndDelivery(ctx, c, d)
+	if err != nil {
+		return false, err
 	}
 	s.land(c.Token, &d)
-	return nil
+	return over, nil
 }
 
-func (s *newsModelStore) RetireDelivery(ctx context.Context, c supervise.Claim, id string) error {
+func (s *newsModelStore) RetireDelivery(ctx context.Context, c supervise.Claim, id string) (bool, error) {
 	if err := s.take(c.Token); err != nil {
-		return err
+		return false, err
 	}
-	if err := s.Store.RetireDelivery(ctx, c, id); err != nil {
-		return err
+	over, err := s.Store.RetireDelivery(ctx, c, id)
+	if err != nil {
+		return false, err
 	}
 	s.land(c.Token, nil)
-	return nil
+	return over, nil
 }
 
 // MarkDeliveryRan logs the delivery the mark left on the row, read back from the claim store: the
