@@ -197,6 +197,18 @@ import Cores.Workflow.Faults.FinishOwed
 import Cores.Workflow.Faults.StaleJoinUnrejoined
 import Cores.Workflow.Faults.AttestationReleasable
 import Cores.Workflow.LackingOnce
+import Cores.Workflow.VersionRules
+import Cores.Workflow.Faults.VersionStartsEnded
+import Cores.Workflow.Faults.CarriedJoinReadsHead
+import Cores.Workflow.Faults.KeptStartsBare
+import Cores.Workflow.Faults.CarriedAttestListed
+import Cores.Workflow.Faults.LaterStartsKept
+import Cores.Workflow.Faults.EndedMarksNothing
+import Cores.Workflow.Faults.SinkMovedReadsDone
+import Cores.Workflow.Faults.UnmarkedEndStarts
+import Cores.Workflow.Faults.StartReadyUnguarded
+import Cores.Workflow.Faults.ReturnKeepsMark
+import Cores.Workflow.Witnesses.MarkReadByAttester
 
 /-!
 # The workflow core's copy, its proofs and its planted faults
