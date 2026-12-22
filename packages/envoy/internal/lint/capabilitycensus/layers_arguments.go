@@ -28,7 +28,7 @@ func (r *reader) callValuesOf(n *node) callValues {
 	switch {
 	case values.param == nil:
 		values.unheld = "it takes no one route the census can hold its calls to: take as one parameter the route, or a step that names it"
-	case writesVar(r.pass.TypesInfo, n.body, values.param, false):
+	case r.assigned(n, values.param):
 		values.unheld = "it assigns " + values.param.Name() + ", which names the route it " + values.verb + ", so the census cannot tell which route its calls meet: assign it nothing"
 	case values.field != nil:
 		values.route = "the route it " + values.verb + " (" + values.param.Name() + "." + values.field.Name() + ")"
@@ -229,7 +229,7 @@ func (r *reader) stepExpr(n *node, expression ast.Expr, param, field *types.Var)
 		return false
 	}
 	variable, _ := info.Uses[ident].(*types.Var)
-	if variable == nil || writesVar(info, n.body, variable, false) {
+	if variable == nil || r.assigned(n, variable) {
 		return false
 	}
 	step := namedOf(variable.Type())

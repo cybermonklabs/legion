@@ -196,16 +196,18 @@ func (r *reader) passesReceiver(fn *node, c *call) bool {
 }
 
 // varWrite is a place that writes a variable, and the value it assigns: nil where the place assigns
-// no one value of its own (an assignment through the variable's address, a range's, one of several
-// results, a declaration with no value). defines marks the variable's declaration.
+// no one value of its own (a step by ++ or --, the taking of its address, a range's, one of
+// several results, a declaration with no value). defines marks the variable's declaration, and
+// addressed the taking of its address, through which a callee can write it.
 type varWrite struct {
-	at      token.Pos
-	value   ast.Expr
-	defines bool
+	at        token.Pos
+	value     ast.Expr
+	defines   bool
+	addressed bool
 }
 
 // varWrites is each place fn's body, its literals' among them, writes variable, a parameter or a
-// local of fn.
+// local of fn: an assignment, a step, a range into it, a declaration, or the taking of its address.
 func (r *reader) varWrites(fn *node, variable *types.Var) []varWrite {
 	info := r.pass.TypesInfo
 	names := func(expression ast.Expr) bool {
@@ -239,6 +241,10 @@ func (r *reader) varWrites(fn *node, variable *types.Var) []varWrite {
 			}
 		case *ast.UnaryExpr:
 			if x.Op == token.AND && names(x.X) {
+				writes = append(writes, varWrite{at: x.Pos(), addressed: true})
+			}
+		case *ast.IncDecStmt:
+			if names(x.X) {
 				writes = append(writes, varWrite{at: x.Pos()})
 			}
 		case *ast.RangeStmt:
@@ -249,6 +255,12 @@ func (r *reader) varWrites(fn *node, variable *types.Var) []varWrite {
 		return true
 	})
 	return writes
+}
+
+// assigned reports whether fn writes variable other than by its declaration or by taking its
+// address.
+func (r *reader) assigned(fn *node, variable *types.Var) bool {
+	return slices.ContainsFunc(r.varWrites(fn, variable), func(write varWrite) bool { return !write.defines && !write.addressed })
 }
 
 // namesLayer reports whether value, a value fn assigns a parameter each of its callers passes the
