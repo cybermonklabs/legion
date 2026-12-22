@@ -11,12 +11,13 @@ body: |-
   `events.prompts_by_session` (each delivery that reached a worker, counted once however many
   times it was sent, read from the worker lane's sends, refusals, results and confirmations),
   `events.session_releases` (each worker session's idle releases, and the release of the fresh
-  launch its resumes links reach), `events.release_windows` (each daemon release's first and last
-  fresh launch and its sessions by role), `events.issue_blocker_waits` (each stretch an issue
-  waited on a blocker in its `blocked_by` set while neither was done) and the window view
-  `events.issue_blocker_waits_summary` (each blocker's waiters and their hours). Each has a
-  `_public` view that `legion_reader` reads. On a store whose `events.issue_facts` held rows
-  before the migration, an agent runs the refill statements in REFERENCE.md once.
+  launch its resumes links reach), and the parameterized views over an issues pattern
+  `events.release_windows` (each daemon release's first and last fresh launch in a window and its
+  sessions by role), `events.issue_blocker_waits` (each stretch an issue waited on a blocker in its
+  `blocked_by` set while neither was done) and `events.issue_blocker_waits_summary` (each blocker's
+  waiters and their hours in a window), each of whose reads is bounded by its table's sort key.
+  Each has a `_public` view that `legion_reader` reads. On a store whose `events.issue_facts` held
+  rows before the migration, an agent runs the refill statements in REFERENCE.md once.
 time: 2026-12-22T06:36:13Z
 custom:
     Issue: INFRA-979
