@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The fallback is available only to an unconfigured in-cluster caller that supplied a request
@@ -134,7 +136,7 @@ func TestFallbackSelection(t *testing.T) {
 			}
 			script := `. "$1"; shift; legion_kubectl_incluster "$@"; status=$?; printf '%s:%s\n' "$status" "${KUBECONFIG-UNSET}"`
 			args := append([]string{"-c", script, "test", helper, sa, fallback}, tc.args...)
-			cmd := exec.Command("/bin/bash", args...)
+			cmd := exec.CommandContext(testwait.Context(t), "/bin/bash", args...)
 			cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + home, "KUBERNETES_SERVICE_HOST=10.0.0.1", "KUBERNETES_SERVICE_PORT=443"}
 			if tc.config != nil {
 				cmd.Env = append(cmd.Env, "KUBECONFIG="+*tc.config)

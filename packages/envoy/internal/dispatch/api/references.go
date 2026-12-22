@@ -135,7 +135,7 @@ func (s *server) readReferences(
 		s.writeHandlerError(w, r, missingReferencedDocument(query, ref))
 		return graphReferencesRead{}, false
 	}
-	who := caller.Recorded()
+	who := caller
 	if query.Direction == "in" {
 		resolved, ok := s.wholeReference(w, r, ref, who, human)
 		if !ok {
