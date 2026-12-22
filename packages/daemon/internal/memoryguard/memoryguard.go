@@ -828,14 +828,16 @@ type window struct {
 
 // scannedProcess is one process a scan of every process read (scanLargest): the process by its pid
 // and start time, the classifier's class of it, its size as the scan counts it (sizeEvery; the
-// guest watch's, its RssAnon plus its RssShmem, Guest.sizeAll), and its name as every line gives it
-// (processName), so the loop that writes the scan's line and takes its result reads nothing of the
-// table the scan read.
+// guest watch's, its RssAnon plus its RssShmem, Guest.sizeAll), its name as every line gives it
+// (processName), and its CPU time as the scan's stat read it (Process.cpuTicks, cpuRead), so the
+// loop that writes the scan's line and takes its result reads nothing of the table the scan read.
 type scannedProcess struct {
 	key        procKey
 	class      Class
 	size       uint64
 	executable string
+	cpuTicks   uint64
+	cpuRead    bool
 }
 
 // processScan is one scan of every process the pod shows, protected ones among them (scanLargest):
@@ -5026,14 +5028,13 @@ func (g *Guard) keepAgentBases(sc *processScan) {
 	}
 }
 
-// writeProcesses writes the processes line of sc (processesLine): what started it, its window and
-// the reading it started at, the fields its processes give (processesFieldsOf), how many it could
-// not read, and the hour and band scans not started since the last processes line because the slot
+// writeProcesses writes the processes line of sc (processesLine, processesLineOf): what started it,
+// its window and the reading it started at, the fields its processes give, how many it could not
+// read, and the hour and band scans not started since the last processes line because the slot
 // was busy, which it then counts from none again.
 func (g *Guard) writeProcesses(sc *processScan) {
-	f := processesFieldsOf(sc.processes)
-	g.logf(processesLine, sc.trigger, stamp(sc.window), stamp(sc.at), sc.reading, sc.limit, f.named, f.restCount, f.restBytes,
-		sc.unread, g.scanLeftOut, f.noRole, f.roles, f.list)
+	head := fmt.Sprintf(processesLine, sc.trigger, stamp(sc.window), stamp(sc.at), sc.reading, sc.limit)
+	g.logf("%s", processesLineOf(head, sc.processes, sc.unread, g.scanLeftOut))
 	g.scanLeftOut = 0
 }
 
@@ -5073,7 +5074,8 @@ func (g *Guard) scanLargest(found processScan, shmem uint64) {
 	found.unread = unread
 	found.processes = make([]scannedProcess, len(read))
 	for i, c := range read {
-		found.processes[i] = scannedProcess{key: procKey{pid: c.PID, start: c.StartTime}, class: classes[c.PID], size: c.size, executable: processName(c.Process)}
+		found.processes[i] = scannedProcess{key: procKey{pid: c.PID, start: c.StartTime}, class: classes[c.PID], size: c.size, executable: processName(c.Process),
+			cpuTicks: c.cpuTicks, cpuRead: c.cpuRead}
 	}
 	rankScanned(found.processes)
 }
