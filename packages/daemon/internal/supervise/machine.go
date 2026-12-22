@@ -590,9 +590,11 @@ type Claim struct {
 	// BootTokenHash is the hash of the current launch's boot token, which the shim's hello and the
 	// agent's registration are resolved by. CapabilityHash is the hash of the secret the agent's
 	// registration was issued.
-	BootTokenHash   []byte
-	CapabilityHash  []byte
-	UncertainStreak int
+	BootTokenHash  []byte
+	CapabilityHash []byte
+	// TerminalCapabilityHash proves the last launch's secret only for terminal report responses.
+	TerminalCapabilityHash []byte `json:"-"`
+	UncertainStreak        int
 	// SuspendedBy is who suspended the claim while it is suspended, and "" otherwise.
 	SuspendedBy SuspendSource
 	// SuspensionHeld is whether a suspension is held for the agent's turn (holdSuspension), and
@@ -8609,11 +8611,15 @@ func (m *Machine) takeOpenCall(callID string) (openCall, bool) {
 // start (Claim.StartOwedSince): what stopped it ended whatever launch it was owed, and a start
 // that brings it back is raised afresh.
 func NormalizeClaim(c *Claim) (enrollment *Enrollment, changed bool) {
-	if !HoldsCapability(c.State) {
-		if len(c.CapabilityHash) != 0 {
-			changed = true
+	terminal := c.State == StateRetired || c.State == StateFailed
+	if !HoldsCapability(c.State) && len(c.CapabilityHash) != 0 {
+		if terminal {
+			c.TerminalCapabilityHash = c.CapabilityHash
 		}
-		c.CapabilityHash = nil
+		c.CapabilityHash, changed = nil, true
+	}
+	if !terminal && len(c.TerminalCapabilityHash) != 0 {
+		c.TerminalCapabilityHash, changed = nil, true
 	}
 	if c.State != StateSuspended && c.SuspendedBy != "" {
 		c.SuspendedBy, changed = "", true
@@ -8900,6 +8906,7 @@ func copyClaim(c Claim) Claim {
 	}
 	c.BootTokenHash = bytes.Clone(c.BootTokenHash)
 	c.CapabilityHash = bytes.Clone(c.CapabilityHash)
+	c.TerminalCapabilityHash = bytes.Clone(c.TerminalCapabilityHash)
 	c.RoleEntries = maps.Clone(c.RoleEntries)
 	c.LaunchFailureTimes = slices.Clone(c.LaunchFailureTimes)
 	c.Readmissions = maps.Clone(c.Readmissions)

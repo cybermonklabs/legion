@@ -607,7 +607,7 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 	}
 	m, _, ok := s.authenticated(caller.ClaimToken, caller.Secret)
 	if !ok {
-		s.refuseReportClaim(w, r, caller.ClaimToken)
+		s.refuseReportClaim(w, r, caller.ClaimToken, caller.Secret)
 		return "", nil, false
 	}
 	if s.refuseIfStaleClaim(w, r, m.Claim()) {
@@ -625,11 +625,10 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 // recorded is dropped rather than written. It is written onto the launch whose secret
 // authenticated it — the generation read with the capability check — and nowhere else.
 //
-// A retired claim answers 409 CLAIM_RETIRED, even after its machine has left memory. Retirement
-// clears the capability, so after authentication fails the machine's state decides the refusal,
-// or the stored claim does when no machine exists. Other unknown claims and wrong secrets answer
-// claim.InvalidSecret; a stale plugin gets the stale-contract 409. A successful report answers
-// 204, as ready and exit do. A relaunch can move the claim on after the check, while the report
+// A retired claim answers 409 CLAIM_RETIRED only when the caller proves the secret of the last
+// launch. Retirement clears the live capability, so that proof uses the terminal hash.
+// Unknown claims and wrong secrets answer claim.InvalidSecret. A stale plugin gets the stale-contract 409.
+// A successful report answers 204. A relaunch can move the claim on after the check, while the report
 // is on its way to the store, and what it is answered
 // then depends on when the store's statement began (store.Store.PutClaimActivity). One that began
 // after the launch's write committed finds no row at its launch and is refused with
@@ -657,7 +656,7 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	}
 	m, held, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
-		reason := s.refuseReportClaim(w, r, req.ClaimToken)
+		reason := s.refuseReportClaim(w, r, req.ClaimToken, req.Secret)
 		s.log.Warn("api: refused a session activity report", "claim", req.ClaimToken, "session", req.SessionID, "reason", reason)
 		return
 	}
@@ -843,9 +842,8 @@ func recordedAt(at time.Time) string {
 
 // authenticated is the claim's machine, with the claim as it stood when secret was checked
 // against it, when secret is the one its registration was issued. A claim the daemon does not
-// supervise, one no agent has registered on, and a wrong secret return false. Each route decides
-// what to answer: activity and turn outcome name a retired claim even without its secret, and
-// owed answers a retired claim's recorded session that it owes nothing.
+// supervise, one no agent has registered on, and a wrong secret return false.
+// Terminal credentials cannot authorize live operations.
 func (s *server) authenticated(token claim.Token, secret string) (*supervise.Machine, supervise.Claim, bool) {
 	m, ok := s.supervisor.Machine(token)
 	if !ok {

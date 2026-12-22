@@ -34,7 +34,140 @@ func (h *harness) evict(token claim.Token) {
 	delete(h.supervisor.machines, token)
 }
 
-func TestRetiredClaimOwesNothingToItsSession(t *testing.T) {
+func secretClaimReport(h *harness, route string, token claim.Token, session, secret string, generation uint64) *httptest.ResponseRecorder {
+	h.t.Helper()
+	var body any
+	switch route {
+	case "activity":
+		body = claim.ActivityRequest{ClaimToken: token, SessionID: session, Secret: secret,
+			Activity: claim.SessionActivity{At: time.Unix(1, 0).UTC()}}
+	case "turn-outcome":
+		body = claim.TurnOutcomeRequest{ClaimToken: token, SessionID: session, Secret: secret,
+			Generation: generation, Sequence: 1, Outcome: claim.TurnClean}
+	case "owed":
+		body = OwedRequest{ClaimToken: token, SessionID: session, Secret: secret}
+	default:
+		h.t.Fatalf("unknown report route %q", route)
+	}
+	return h.request(http.MethodPost, "/legion/v1/claims/"+route, body, nil)
+}
+
+func TestClaimReportsHideTerminalStateWithoutSecret(t *testing.T) {
+	h := newHarness(t)
+	live, liveBoot := h.launch("LEGION-208", claim.RoleImplementer)
+	liveRegistration := h.registered(liveBoot, "ses_live")
+	retired, retiredBoot := h.launch("LEGION-209", claim.RoleImplementer)
+	retiredRegistration := h.registered(retiredBoot, "ses_retired")
+	h.retire(retired)
+	failed, failedBoot := h.launch("LEGION-210", claim.RoleImplementer)
+	failedRegistration := h.registered(failedBoot, "ses_failed")
+	report, answer := h.turnOutcome(claim.TurnOutcomeRequest{
+		ClaimToken: failed, SessionID: "ses_failed", Secret: failedRegistration.Secret,
+		Generation: failedRegistration.Generation, Sequence: 1, Outcome: claim.TurnRefused,
+		Message: "400 the provider refused the turn", HTTPStatus: http.StatusBadRequest, Unprompted: true,
+	})
+	if report.Code != http.StatusOK || !answer.Failed {
+		t.Fatalf("could not fail the claim: %d %s", report.Code, report.Body)
+	}
+	unknown, err := claim.NewToken(testProject, "LEGION-999", claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		token      claim.Token
+		session    string
+		generation uint64
+	}{
+		{"live", live, "ses_live", liveRegistration.Generation},
+		{"failed", failed, "ses_failed", failedRegistration.Generation},
+		{"retired in memory", retired, "ses_retired", retiredRegistration.Generation},
+		{"retired in store", retired, "ses_retired", retiredRegistration.Generation},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "retired in store" {
+				h.evict(retired)
+			}
+			for _, route := range []string{"activity", "turn-outcome", "owed"} {
+				for _, credential := range []struct{ name, secret string }{
+					{"missing", ""}, {"wrong", "wrong secret"},
+				} {
+					want := secretClaimReport(h, route, unknown, tc.session, credential.secret, tc.generation)
+					got := secretClaimReport(h, route, tc.token, tc.session, credential.secret, tc.generation)
+					if got.Code != want.Code || !bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) {
+						t.Errorf("%s with %s secret = %d %s, want %d %s (unknown claim)",
+							route, credential.name, got.Code, got.Body, want.Code, want.Body)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestRetiredClaimReportsRequireTheLaunchSecret(t *testing.T) {
+	h := newHarness(t)
+	const session = "ses_report"
+	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
+	first := h.registered(boot, session)
+	current := h.registered(boot, session)
+	h.retire(token)
+	for _, location := range []string{"held", "stored"} {
+		t.Run(location, func(t *testing.T) {
+			if location == "stored" {
+				h.evict(token)
+			}
+			for _, route := range []string{"activity", "turn-outcome"} {
+				refused(t, secretClaimReport(h, route, token, session, current.Secret, current.Generation),
+					http.StatusConflict, claim.RetiredClaimCode)
+				wantRefusal(t, secretClaimReport(h, route, token, session, first.Secret, current.Generation),
+					claim.InvalidSecret.Status, claim.InvalidSecret.Message)
+			}
+		})
+	}
+	t.Run("retired before the upgrade", func(t *testing.T) {
+		legacy, registration := retiredBeforeTerminalHash(t, h)
+		for _, route := range []string{"activity", "turn-outcome"} {
+			wantRefusal(t, secretClaimReport(h, route, legacy, "ses_legacy", registration.Secret, registration.Generation),
+				claim.InvalidSecret.Status, claim.InvalidSecret.Message)
+		}
+	})
+}
+
+func retiredBeforeTerminalHash(t *testing.T, h *harness) (claim.Token, claim.RegisterResponse) {
+	t.Helper()
+	token, boot := h.launch("LEGION-209", claim.RoleImplementer)
+	registration := h.registered(boot, "ses_legacy")
+	c := h.stored(token)
+	h.evict(token)
+	c.State, c.Locator, c.CapabilityHash = supervise.StateRetired, nil, nil
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatalf("store a pre-upgrade retired claim: %v", err)
+	}
+	return token, registration
+}
+
+func TestTerminalClaimOwedRequiresSecretAndRecordedSession(t *testing.T) {
+	t.Run("retired", retiredClaimOwesNothingToItsSession)
+	t.Run("failed", failedClaimOwesNothingToItsSession)
+	t.Run("retired before the upgrade", func(t *testing.T) {
+		h := newHarness(t)
+		token, registration := retiredBeforeTerminalHash(t, h)
+		req := OwedRequest{ClaimToken: token, SessionID: "ses_legacy", Secret: registration.Secret}
+		got := askOwed(h, req)
+		unknown, err := claim.NewToken(testProject, "LEGION-999", claim.RoleImplementer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.ClaimToken = unknown
+		want := askOwed(h, req)
+		wantRefusal(t, want, claim.InvalidSecret.Status, claim.InvalidSecret.Message)
+		if got.Code != want.Code || !bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) {
+			t.Errorf("pre-upgrade owed = %d %s, want %d %s (unknown claim)", got.Code, got.Body, want.Code, want.Body)
+		}
+	})
+}
+
+func retiredClaimOwesNothingToItsSession(t *testing.T) {
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	registered := h.registered(boot, "ses_implementer")
@@ -59,12 +192,13 @@ func TestRetiredClaimOwesNothingToItsSession(t *testing.T) {
 		}
 	}
 	check(request)
-	check(wrong)
+	wantRefusal(t, askOwed(h, wrong), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
 	otherSession := request
 	otherSession.SessionID = "ses_other"
 	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/owed", otherSession, nil), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
 	h.evict(token)
 	check(request)
+	wantRefusal(t, askOwed(h, wrong), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
 	wantRefusal(t, h.request(http.MethodPost, "/legion/v1/claims/owed", otherSession, nil), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
 	unknown := request
 	unknown.ClaimToken = "legion-legion-legion-999-implementer"
@@ -176,11 +310,10 @@ func TestAFailedClaimWithNoMachineIsRefusedItsOwedRead(t *testing.T) {
 	wantRefusal(t, askOwed(h, OwedRequest{ClaimToken: token, SessionID: "ses_any", Secret: "s"}), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
 }
 
-// A failed claim in memory answers its own session that it owes nothing, and refuses another
-// session.
-func TestAFailedClaimInMemoryRefusesAnotherSessionItsOwedRead(t *testing.T) {
+func failedClaimOwesNothingToItsSession(t *testing.T) {
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
+	first := h.registered(boot, "ses_implementer")
 	registered := h.registered(boot, "ses_implementer")
 	recorder, answer := h.turnOutcome(claim.TurnOutcomeRequest{
 		ClaimToken: token, SessionID: "ses_implementer", Secret: registered.Secret,
@@ -190,11 +323,15 @@ func TestAFailedClaimInMemoryRefusesAnotherSessionItsOwedRead(t *testing.T) {
 	if recorder.Code != http.StatusOK || !answer.Failed {
 		t.Fatalf("refused turn = %d %+v, want 200 with the claim failed; body %s", recorder.Code, answer, recorder.Body)
 	}
-	own := askOwed(h, OwedRequest{ClaimToken: token, SessionID: "ses_implementer", Secret: "wrong"})
+	own := askOwed(h, OwedRequest{ClaimToken: token, SessionID: "ses_implementer", Secret: registered.Secret})
 	if own.Code != http.StatusOK || strings.TrimSpace(own.Body.String()) != `{"owes":false,"work":""}` {
 		t.Fatalf("control: failed claim's own session = %d %s, want 200 with nothing", own.Code, own.Body)
 	}
-	wantRefusal(t, askOwed(h, OwedRequest{ClaimToken: token, SessionID: "ses_other", Secret: "wrong"}), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
+	wantRefusal(t, askOwed(h, OwedRequest{ClaimToken: token, SessionID: "ses_other", Secret: registered.Secret}), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
+	wantRefusal(t, askOwed(h, OwedRequest{ClaimToken: token, SessionID: "ses_implementer", Secret: "wrong"}), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
+	wantRefusal(t, askOwed(h, OwedRequest{ClaimToken: token, SessionID: "ses_implementer", Secret: first.Secret}), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
+	h.evict(token)
+	wantRefusal(t, askOwed(h, OwedRequest{ClaimToken: token, SessionID: "ses_implementer", Secret: registered.Secret}), claim.InvalidSecret.Status, claim.InvalidSecret.Message)
 }
 
 // A store read that fails stops each route that reads a claim without its secret at one 500 with
