@@ -198,8 +198,11 @@ func factFaults(pass *analysis.Pass, table Census) {
 			if statement.Function == "" && statement.Value != "" {
 				holder = name(statement.Value)
 			}
+			// An entry that names its package by path holds only in that package, where another
+			// package of the module can go by the same name.
+			byPath := pass.Pkg.Path() + strings.TrimPrefix(holder, pass.Pkg.Name())
 			for _, limit := range limits {
-				if slices.Contains(limit.allowed, holder) || !limit.pattern.MatchString(statement.Text) {
+				if slices.Contains(limit.allowed, holder) || slices.Contains(limit.allowed, byPath) || !limit.pattern.MatchString(statement.Text) {
 					continue
 				}
 				report.Reportf(pass, statement.Expr.Pos(), "%s: %s: it %ss rows of %s, and %s: take the statement out, or read the claim "+

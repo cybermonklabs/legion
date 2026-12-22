@@ -233,6 +233,13 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 		"the one statement that deletes a document's row is its removal's (removeArtifact), which refuses a document any approval request names " +
 		"(artifactIsUntouched), and no statement deletes an ask (Census.Undeleted); and " + newerContentReason,
 		Facts: Facts{
+			Code: map[string]string{
+				"api.server.removeArtifact":    "c6b9ec4d8e88be44",
+				"api.server.openArtifactWrite": "0a3a0dd19a95a2c7",
+				"api.artifactIsUntouched":      "50a9dc0a4371b7ad",
+				"api.artifactRemovalClears":    "0000000000000000",
+				"versions.DeleteVersionsOf":    "0000000000000000",
+			},
 			Deleters: map[string][]string{"artifacts": {"api.server.removeArtifact"}, "artifact_versions": artifactVersionDeleters},
 			Callers:  map[string][]string{"api.artifactRemovalClears": {"api.server.removeArtifact"}},
 		}},
@@ -278,6 +285,8 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 				"docs.latestVersion":               "36c13917e50767c8",
 				"api.server.removeArtifact":        "c6b9ec4d8e88be44",
 				"api.server.openArtifactWrite":     "0a3a0dd19a95a2c7",
+				"api.artifactRemovalClears":        "0000000000000000",
+				"versions.DeleteVersionsOf":        "0000000000000000",
 				"api.server.createIssueFrom":       "2f6c53ce31b0e711",
 				"docs.CreateDocument":              "2c6aa82d5283a955",
 				"api.server.storeArtifact":         "5719834d3babb674",
@@ -444,7 +453,8 @@ var uploadStops = map[string]RouteStop{
 const uploadAnswerReason = "the upload's answer reads its row with no include (answerUploadV2), so it reads no document text and no blocks"
 
 // artifactVersionDeleters are the holders of the module's deletes of artifact_versions: the
-// constant versions.DeleteVersionsOf, at its declaration, and artifactRemovalClears, which sends
-// it. The fold reads each use of the constant as a statement of the function that uses it, so a
-// function other than artifactRemovalClears that sends it still breaks the claim.
-var artifactVersionDeleters = []string{"api.artifactRemovalClears", "versions.DeleteVersionsOf"}
+// constant versions.DeleteVersionsOf at its declaration, named by its package's path so no other
+// package named versions holds it, and artifactRemovalClears, which sends it. The fold reads each
+// use of the constant as a statement of the function that uses it, so a function other than
+// artifactRemovalClears that sends it still breaks the claim.
+var artifactVersionDeleters = []string{"api.artifactRemovalClears", "github.com/sjawhar/envoy/internal/dispatch/versions.DeleteVersionsOf"}
