@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
@@ -51,9 +50,6 @@ var (
 	rankFields = []string{"rank", "priority", "resolved_priority", "priority_from", "parent"}
 	// journalEventTypes are the types of Dispatch's events whose payload journalKinds reads.
 	journalEventTypes = []string{"issue.updated", attributionEvent, "result.recorded", "result.retracted"}
-	// windowChecks are the window's own check, under either name its writer gives it, and the
-	// bot's: neither is a fact of a verdict, so the journal records no run of them.
-	windowChecks = []string{checknames.MergeWindowCheck, checknames.MergeOrderCheck, checknames.MergeBotCheck}
 )
 
 // verdictTimeRecord is one UTC day of Dispatch's merge-window journal, and each source of the

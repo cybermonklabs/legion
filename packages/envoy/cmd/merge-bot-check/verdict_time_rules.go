@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 // dayRuleset is a ruleset of the repository with the versions of it that a day needs: the one in
@@ -239,9 +241,11 @@ func requiredChecks(rules []branchRule) requiredSet {
 	return required
 }
 
-// holds is whether run is of a required check that is a fact of a verdict.
+// holds is whether run is of a required check that is a fact of a verdict. The merge window's and
+// the merge bot's own checks are not: Dispatch's journal leaves them out by
+// mergewindow.IsMergeOutputCheck, and holds asks the same predicate.
 func (required requiredSet) holds(run verdictCheckRun) bool {
-	return !slices.Contains(windowChecks, run.Name) && slices.ContainsFunc(required, func(check requiredCheck) bool {
+	return !mergewindow.IsMergeOutputCheck(run.Name) && slices.ContainsFunc(required, func(check requiredCheck) bool {
 		return check.Context == run.Name && (check.IntegrationID == nil || *check.IntegrationID == run.App.ID)
 	})
 }

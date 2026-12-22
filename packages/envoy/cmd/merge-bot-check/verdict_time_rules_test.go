@@ -5,6 +5,9 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 // verdictDayAt returns the fixture day's time, hh:mm UTC.
@@ -32,6 +35,30 @@ func contexts(required requiredSet) []string {
 		names = append(names, check.Context)
 	}
 	return names
+}
+
+// TestHoldsLeavesOutExactlyTheMergeOutputChecks holds the check to the journal's rule: Dispatch's
+// journal records a required run unless mergewindow.IsMergeOutputCheck names it, so a name added
+// to that set leaves the check's facts of a verdict too.
+func TestHoldsLeavesOutExactlyTheMergeOutputChecks(t *testing.T) {
+	names := []string{"ci-ok", "merge-windows", checknames.DispatchVerificationCheck, checknames.LegionVerificationCheck,
+		checknames.LegionVerdictCheck, checknames.MergeOrderCheck, checknames.MergeWindowCheck, checknames.MergeBotCheck}
+	required := requiredChecks(requiring(names...).Rules)
+	var held, left int
+	for _, name := range names {
+		got := required.holds(verdictCheckRun{Name: name})
+		if want := !mergewindow.IsMergeOutputCheck(name); got != want {
+			t.Errorf("holds(%q) = %v, want %v: the journal leaves out exactly the merge-output checks", name, got, want)
+		}
+		if got {
+			held++
+		} else {
+			left++
+		}
+	}
+	if held == 0 || left == 0 {
+		t.Fatalf("held %d and left out %d of %d required names; the cases must hold some and leave out some", held, left, len(names))
+	}
 }
 
 // TestRequiredAtReadsTheVersionInForce holds requiredAt to the version of each ruleset in force at
