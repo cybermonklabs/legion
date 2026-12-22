@@ -287,19 +287,27 @@ func TestAFactHeldPastItsAcknowledgementWindowIsDeliveredOnceAndPreparedOnce(t *
 
 	const heldFactLine = "an intake fact outlived its acknowledgement window and was held in progress while it ran"
 	written := logs.String()
-	line := logLine(written, heldFactLine)
-	if n := strings.Count(written, heldFactLine); n != 1 {
-		t.Errorf("the held backlog logged %d facts past the window, want one for the held fact:\n%s", n, written)
+	// The keeper holds the first event publishHeldBacklog sends. Other events can also
+	// take longer than the window on a loaded machine.
+	const heldEvent = "dispatch-1"
+	var heldLine string
+	count := 0
+	for line := range strings.SplitSeq(written, "\n") {
+		if strings.Contains(line, heldFactLine) && logValue(line, "event_id") == heldEvent {
+			count++
+			heldLine = line
+		}
+	}
+	if count != 1 {
+		t.Fatalf("the consumer logged %d long handlings of %s, want one:\n%s", count, heldEvent, written)
 	}
 	for key, want := range map[string]string{"consumer": dispatchConsumerName(spec.Project), "delivered": "1"} {
-		if got := logValue(line, key); got != want {
-			t.Errorf("the held fact's %s = %q, want %q: %s", key, got, want, line)
+		if got := logValue(heldLine, key); got != want {
+			t.Errorf("the held fact's %s = %q, want %q: %s", key, got, want, heldLine)
 		}
 	}
-	for _, key := range []string{"event_id", "took"} {
-		if logValue(line, key) == "" {
-			t.Errorf("the held fact's line names no %s: %s", key, line)
-		}
+	if logValue(heldLine, "took") == "" {
+		t.Errorf("the held fact's line names no took: %s", heldLine)
 	}
 
 	mu.Lock()
