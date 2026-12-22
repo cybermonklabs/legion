@@ -580,8 +580,11 @@ func unclosedCommentCutShapes() []countedShape {
 
 // unclosedCommentCutReadings are the recorded readings of unclosedCommentCutShapes. Each replaces
 // a timed row, so its targets are u/2 with u = 10 characters in a pair (countedReading).
+// headlineTags allocates nothing per added pair (bytesPast 0, where the rule's formula gives no
+// ceiling), so its byte ceiling is one byte per added pair: the first allocation a pair adds fails it.
 var unclosedCommentCutReadings = map[string]linearReading{
 	"<!--*<!--*/balanceCutMarkdown": {256, countedReading{past: 171, most: 171.3984375, scanMost: 9.998046875, pastMost: 684, bytesPastMost: 4339.714285714285, targetC: 5, bytesTargetC: 5}},
+	"<!--*<!--*/headlineTags":       {256, countedReading{past: 32, most: 32.1171875, scanMost: 9.998046875, pastMost: 128, bytesPastMost: 1, targetC: 5, bytesTargetC: 5}},
 }
 
 // A search hit's snippet is answered in work linear in its source, up to the most characters a
