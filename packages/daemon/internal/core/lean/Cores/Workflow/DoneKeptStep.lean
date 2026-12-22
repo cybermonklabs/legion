@@ -79,7 +79,9 @@ theorem clearReruns_length (x : Stepping) (i : Nat) : (clearReruns x i).s.tasks.
 set_option maxHeartbeats 1000000 in
 /-- A reviewer's round of the task at `ti`, which stands in the list: the writers of evidence keep the tasks, then the
 move, the return (S3: out of the merge's reruns first at a rerun, `clearReruns`), the pass of a rerun (`rerunPassed`),
-or a word to the owner; on work on main the reviewer is told first (`tellRejection`, which writes no task). -/
+or a word to the owner; on work on main the reviewer is told first (`tellRejection`, which writes no task). A return on
+a fact of GitHub that holds a passed input for a verifying holds the attester too (`waitVerifying`, a9cc8390), which
+writes its wait alone. -/
 theorem KeepsPast.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : String} {at' : Core.Time}
     {c : Handoff} {n : Notice} {w : StepRecord} (h : KeepsPast a x) (hti : ti < x.s.tasks.length)
     (hst : (x.s.tasks.getD ti default).state = TaskDone →
@@ -120,6 +122,8 @@ theorem KeepsPast.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : Str
     | exact KeepsPast.roundOpens (hT R2 _ _ hR)
     | exact KeepsPast.returnWork (KeepsPast.clearReruns hR) hti'' hstC
     | exact KeepsPast.returnWork hR hti' hstR
+    | exact KeepsPast.waitVerifying (KeepsPast.returnWork (KeepsPast.clearReruns hR) hti'' hstC)
+    | exact KeepsPast.waitVerifying (KeepsPast.returnWork hR hti' hstR)
     | exact KeepsPast.rerunPassed h
     | exact KeepsPast.roundOpens hA
     | exact KeepsPast.moveOn hA
@@ -129,8 +133,9 @@ theorem KeepsPast.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : Str
 
 set_option maxHeartbeats 1000000 in
 /-- S3: the round after a pull-request event: the row's deferral read, then the round settles where the task's round
-stands (`settleRound`), then its obligation ends where the round may no longer hold one (`endRound`; CoreDeletions-2's
-4acf7572 deleted the round's own read of GitHub's merge state). -/
+stands (`settleRound`), or, where its step waits for a verifying (a9cc8390), no round settles and a read that ends the
+deferral tells why the round is stuck (`tellStuck`), then its obligation ends where the round may no longer hold one
+(`endRound`; CoreDeletions-2's 4acf7572 deleted the round's own read of GitHub's merge state). -/
 theorem KeepsPast.roundAfter {a x : Stepping} {ti : Nat} {by_ : String} (h : KeepsPast a x)
     (hti : ti < x.s.tasks.length)
     (hst : (x.s.tasks.getD ti default).state = TaskDone →
@@ -138,13 +143,22 @@ theorem KeepsPast.roundAfter {a x : Stepping} {ti : Nat} {by_ : String} (h : Kee
     KeepsPast a (roundAfter x ti by_) := by
   have hT : ∀ y : Stepping, KeepsPast a y → KeepsPast a (Workflow.endRound y ti) :=
     fun _ hy => KeepsPast.endRound hy
+  have hS : ∀ (y : Stepping) (t' : Task) (row' : Row) (r' : Round) (b : String), KeepsPast a y →
+      KeepsPast a (Workflow.tellStuck y t' row' r' b) := fun y _ _ _ _ hy => by
+    unfold Workflow.tellStuck
+    split
+    · exact KeepsPast.tellStuckMergeState hy
+    · exact KeepsPast.stuckRound hy
   unfold Workflow.roundAfter
   dsimp only [Id.run]
-  split
-  · split <;> first
-      | exact hT _ (KeepsPast.settleRound h hti hst)
-      | exact hT _ (KeepsPast.settleRound (KeepsPast.mk h rfl rfl) hti hst)
-  · exact hT _ h
+  repeat' split
+  all_goals first
+    | exact hT _ (KeepsPast.settleRound h hti hst)
+    | exact hT _ (KeepsPast.settleRound (KeepsPast.mk h rfl rfl) hti hst)
+    | exact hT _ (hS _ _ _ _ _ h)
+    | exact hT _ (hS _ _ _ _ _ (KeepsPast.mk h rfl rfl))
+    | exact hT _ (KeepsPast.mk h rfl rfl)
+    | exact hT _ h
 
 namespace DoneKept
 
@@ -246,7 +260,7 @@ theorem pastOut_refuseSpent {s : State} {X : Stepping} {r : Report} {code w : St
 theorem pastOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.map (·.id)).Nodup) :
     PastOut s (report s t r) := by
   have hk : KeepsPast (ref s) { s, effects := [], «at» := t } := KeepsPast.refl _ hN
-  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]
     exact pastOut_refuse hk
   · rw [report_noRun h]
@@ -272,6 +286,9 @@ theorem pastOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.m
   · obtain ⟨w, hw⟩ := report_behind (t := t) h
     rw [hw]
     exact pastOut_refuse (kp_ite (kp_ite (KeepsPast.emit hk) (KeepsPast.owe hk)) hk)
+  · obtain ⟨w, hw⟩ := report_stalePlace (t := t) h
+    rw [hw]
+    exact pastOut_refuse hk
   · rcases report_later (t := t) hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]
       exact pastOut_refuseSpent hk
@@ -413,7 +430,8 @@ theorem step_pastOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
     exact pastOut_keeps (KeepsPast.returnLacking (Rows.oweCarriedReruns_induct _ (KeepsPast.joinCarried
-      (KeepsPast.releaseHeldRetro (KeepsPast.endOverRuns (KeepsPast.settleAttestations (KeepsPast.refl _ hN)))))
+      (KeepsPast.releaseHeldRetro (KeepsPast.endOverRuns (KeepsPast.settleAttestations
+        (KeepsPast.releaseVerifying (KeepsPast.refl _ hN))))))
       (fun _ _ _ hx => KeepsPast.oweRerun hx)))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
