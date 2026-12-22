@@ -16,4 +16,6 @@ const (
 
 const PullRequestDraftVersion = 20261212225005
 
-const AttestationBlockIdentityVersion = 20261221105704
+const AttestationPullsVersion = 20261221103934
+
+const AttestationBlockIdentityVersion = 20261221211005

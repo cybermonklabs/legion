@@ -185,9 +185,7 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
     if step.phase == Reviewing && !onMain t &&
         (!reviewAttestationStands settled.pullRequest t row || !approved) then
       continue
-    -- S3: a task does not leave its merge while a stale step still has to pass again, here as at its entry
-    -- (`takesMergeNow`) and at a return (`clearReruns`): LEGION 2026-12-18 16:27Z, "the take waits until every owed
-    -- rerun has passed again"; A8; R24's order.
+    -- A merge cannot leave its place until every owed rerun passes again.
     if step.phase == Merging && !t.reruns.isEmpty then
       continue
     let (word, writer) := handoffOf step.phase

@@ -251,6 +251,9 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		if err == nil {
 			s.Receipts, err = receipts(ctx, tx, *issue, e.Report)
 		}
+		if err == nil {
+			s.AttestationRun, err = c.attestationRun(ctx, tx, lines, &s, e.Report)
+		}
 	case workflow.EventPullRequest:
 		var reviewFallback *record.PullRequest
 		if e.PullRequest.Cause == workflow.CauseDeferredReviewExpired {
@@ -440,6 +443,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 		if err := c.mergePullOf(ctx, tx, *pr, &t); err != nil {
 			return workflow.Task{}, err
 		}
+		t.Forward = forwardOf(pr.ForwardRead)
 	}
 	held := t.State == workflow.TaskHeldForChildren
 	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l, held); err != nil {
@@ -862,6 +866,28 @@ func (c Core) runs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []l
 	return runs, nil
 }
 
+// attestationRun reads the report's launch, which can predate a carried plan. It does not add
+// that run to the runs that decide where the report stands.
+func (c Core) attestationRun(ctx context.Context, tx pgx.Tx, lines []line, s *workflow.State, report workflow.Report) (workflow.Run, error) {
+	if !s.Attests || report.Claim == "" || report.Entry <= 0 {
+		return workflow.Run{}, nil
+	}
+	site, found := workflow.ReportSiteOf(*s, report)
+	if !found || report.Entry >= site.Entry.Entry {
+		return workflow.Run{}, nil
+	}
+	l, found := lineOfRun(lines, s.Tasks[site.Task].ID)
+	if !found {
+		return workflow.Run{}, nil
+	}
+	run, found, err := c.store.AttestationRunOfEntry(ctx, tx, &l.task, claim.Token(report.Claim), claim.Role(report.Role), report.Entry)
+	if err != nil || !found {
+		return workflow.Run{}, err
+	}
+	return workflow.Run{Task: l.task.Task, Place: l.place(run.Ref.Place().TaskPlace()),
+		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, StepID: run.Kept.ID}, nil
+}
+
 // entries is the highest entry the record holds for each worker role of issue, by role, as the
 // engine raises a new entry above it (enter): the highest its runs raised, whatever their step,
 // mark and generation (record.RoleEntryRun), and where they raised none above it, the highest its
@@ -1029,6 +1055,24 @@ func mergeForwardOf(m *record.MergeForward) workflow.MergeForward {
 		read.Earlier = append(read.Earlier, workflow.LandedMergeForward{Head: landed.Head, Landed: landed.Landed})
 	}
 	return read
+}
+
+// forwardOf is Dispatch's answer, of the pull request's newest forward-merge observation, to whether
+// only merges of main lead from its From to its Head, as the core reads it (workflow.Forward): the
+// pair and whether the read found it so, where the answer decides it
+// (dispatch.ForwardMergeAnswer.Carries). It is no answer, From "", where the pull request holds no
+// observation, its read is pending, Dispatch could not read it, or the answer decides nothing (a
+// response from a Dispatch built before base_merges_only, which holds no such field): the task then
+// waits, and is neither carried nor sent back.
+func forwardOf(read *record.ForwardRead) workflow.Forward {
+	if read == nil || read.Answer == nil {
+		return workflow.Forward{}
+	}
+	carries, decided := read.Answer.Carries()
+	if !decided {
+		return workflow.Forward{}
+	}
+	return workflow.Forward{From: read.From, To: read.Head, Carries: carries}
 }
 
 // decisionOf is d as the core reads a review decision, the zero decision for none.

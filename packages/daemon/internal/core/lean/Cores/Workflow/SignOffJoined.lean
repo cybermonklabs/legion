@@ -60,7 +60,7 @@ has no refusal at an acceptance with no step before it: there `acceptedHead` rea
 - `sign_off_moves` (`SignOffMoves`): a sign-off of a task that implements nothing always moves it, with `signOffHead`,
   never empty, as its passed head: the merge's gate holds it at its acceptance, waiting for its attestation, its
   acceptance's run ended, or lets it through and it moves on (`SettleAttest.MovesFrom`).
-- `record_before_implements` (`passRecordedBefore`): for a task that implements, and at every step that is no
+- `record_before_implements` (`passRecordedWith namedHead`): for a task that implements, and at every step that is no
   acceptance, the record is the one with no fallback.
 
 ## A task that waits for its join (LEGION, 2026-12-19 11:10:53Z)
@@ -281,8 +281,9 @@ theorem sign_off_moves : SignOffMoves passAttested moveOn := by
 
 /-! ## A task that implements keeps the record before the rule -/
 
-/-- `passAttested`'s record before the rule: the head every pass names, `namedHead`, with no fallback. -/
-def passRecordedBefore (st : Stepping) (ti : Nat) : Task × Bool := Id.run do
+/-- `passAttested`'s record with `headOf` in place of `passHead`. -/
+def passRecordedWith (headOf : List Row → Task → LineStep → Row → String) (st : Stepping) (ti : Nat) : Task × Bool :=
+    Id.run do
   let mut t := st.s.tasks.getD ti default
   let lastStep := isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1)
   let implemented := t.«at» == lastImplementation t
@@ -290,27 +291,43 @@ def passRecordedBefore (st : Stepping) (ti : Nat) : Task × Bool := Id.run do
   if st.s.attests && isStepPlace t t.«at» && t.wait != WaitAttestation && (implemented || lastStep) then
     let step := (stepAt t t.«at»).1
     let row := rowAt st.s.rows t.id t.«at» step.role
-    let head := namedHead st.s.rows t step row
+    let head := headOf st.s.rows t step row
     if implemented || !implements t then
       t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
     t := { t with joinedHead := head }
     changed := true
   return (t, changed)
 
+/-- The copy's record is `passRecordedWith passHead`. -/
+theorem passRecorded_with (x : Stepping) (j : Nat) : SettleFrame.passRecorded x j = passRecordedWith passHead x j := by
+  unfold SettleFrame.passRecorded passRecordedWith
+  rfl
+
+/-- Two records whose head functions agree on the task's step and its row are one record. -/
+theorem passRecordedWith_congr {h₁ h₂ : List Row → Task → LineStep → Row → String} (x : Stepping) (j : Nat)
+    (h : h₁ x.s.rows (x.s.tasks.getD j default) (stepAt (x.s.tasks.getD j default) (x.s.tasks.getD j default).«at»).1
+        (rowAt x.s.rows (x.s.tasks.getD j default).id (x.s.tasks.getD j default).«at»
+          (stepAt (x.s.tasks.getD j default) (x.s.tasks.getD j default).«at»).1.role) =
+      h₂ x.s.rows (x.s.tasks.getD j default) (stepAt (x.s.tasks.getD j default) (x.s.tasks.getD j default).«at»).1
+        (rowAt x.s.rows (x.s.tasks.getD j default).id (x.s.tasks.getD j default).«at»
+          (stepAt (x.s.tasks.getD j default) (x.s.tasks.getD j default).«at»).1.role)) :
+    passRecordedWith h₁ x j = passRecordedWith h₂ x j := by
+  unfold passRecordedWith
+  generalize x.s.tasks.getD j default = T at h ⊢
+  dsimp only
+  rw [h]
+
 /-- A task that implements, or a pass at a step that is no acceptance, records what it recorded before the rule. -/
 theorem record_before_implements (x : Stepping) (j : Nat)
     (h : implements (x.s.tasks.getD j default) = true ∨
       ((stepAt (x.s.tasks.getD j default) (x.s.tasks.getD j default).«at»).1.phase ≠ Accepting)) :
-    SettleFrame.passRecorded x j = passRecordedBefore x j := by
-  unfold SettleFrame.passRecorded passRecordedBefore
+    SettleFrame.passRecorded x j = passRecordedWith namedHead x j := by
+  rw [passRecorded_with]
+  apply passRecordedWith_congr
   generalize x.s.tasks.getD j default = T at h ⊢
-  have hh : passHead x.s.rows T (stepAt T T.«at»).1 (rowAt x.s.rows T.id T.«at» (stepAt T T.«at»).1.role) =
-      namedHead x.s.rows T (stepAt T T.«at»).1 (rowAt x.s.rows T.id T.«at» (stepAt T T.«at»).1.role) := by
-    rcases h with h | h
-    · exact passHead_implements _ _ h
-    · simp [passHead, namedHead, h]
-  dsimp only
-  rw [hh]
+  rcases h with h | h
+  · exact passHead_implements _ _ h
+  · simp [passHead, namedHead, h]
 
 /-! ## A task that waits for its join (LEGION, 2026-12-19 11:10:53Z) -/
 

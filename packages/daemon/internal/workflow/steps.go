@@ -378,7 +378,7 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 		}
 	}
 	place := step.place.TaskPlace()
-	// A profile split has no walk and must not invent a snapshot for an older run.
+	// A start without a task walk can keep an existing snapshot but cannot reconstruct one.
 	if pull.attestationPulls == nil && s.walk.Task != "" && capturesLaunchHeads(*s, place, step.typ) {
 		var linked []record.PullRequest
 		if worksLinks(*s) {

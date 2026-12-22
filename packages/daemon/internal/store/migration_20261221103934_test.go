@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-const AttestationPullsVersion = 20261221103934
-
 const attestationPullsRelease = "the release that freezes attestation heads at launch"
 
 func TestTheAttestationPullsMigrationLeavesEarlierRunsUnrecorded(t *testing.T) {

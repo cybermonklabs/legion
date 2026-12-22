@@ -88,13 +88,13 @@ theorem rf_update {x : Stepping} {issue tree owner : String} {lingers mergerOwed
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {treeWaits mergeCannotLand awaitingPerson : Bool} {ownState : String}
-    {openStep : StepEntry} {lostWorkers : List LostWorker} {effects : List Effect} {at' : Core.Time}
+    {openStep : StepEntry} {lostWorkers : List LostWorker} {attestationRun : Run} {effects : List Effect} {at' : Core.Time}
     (h : Rf X G x) :
     Rf X G ⟨⟨issue, tree, x.s.generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
       agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, treeWaits, mergeCannotLand, awaitingPerson,
-      ownState, openStep, lostWorkers⟩, effects, at'⟩ :=
+      ownState, openStep, lostWorkers, attestationRun⟩, effects, at'⟩ :=
   h
 
 theorem rf_bind {m : Id Stepping} {k : Stepping → Id Stepping} (hm : Rf X G m) (hk : ∀ y, Rf X G y → Rf X G (k y)) :
@@ -385,6 +385,11 @@ theorem Rf.tellInputHead {st : Stepping} {input source verdict head : String} (h
 theorem Rf.queueAttestationRead {st : Stepping} {s' : State} {t : Task} (h : Rf X G st) :
     Rf X G (queueAttestationRead st s' t) := by
   ok_unfold [Workflow.queueAttestationRead]
+  repeat' rf_step
+
+theorem Rf.readForward {st : Stepping} {t : Task} {head : String} (h : Rf X G st) :
+    Rf X G (readForward st t head) := by
+  ok_unfold [Workflow.readForward]
   repeat' rf_step
 
 theorem Rf.keepAttestations {st : Stepping} {ti : Nat} {r : Report} {kept : List Attestation} (h : Rf X G st) :
@@ -747,7 +752,9 @@ theorem Rf.returnLacking {st : Stepping} (h : Rf X G st) : Rf X G (returnLacking
         exact Rf.returnInput hy
     · split
       · exact Rf.rejoinAttester hy
-      · exact hy
+      · split
+        · exact Rf.readForward hy
+        · exact hy
 
 /-! ## Every event -/
 

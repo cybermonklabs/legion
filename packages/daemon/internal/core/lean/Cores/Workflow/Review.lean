@@ -208,15 +208,18 @@ def waitingReviewRejected (evidence : List Attestation) (phase : Phase) (t : Tas
   else rejected
 
 
-/-- Only the task's own pull request can carry its approved completion across a head change. -/
+/-- The event's pull request can carry its bound approval or a proven move, but not during a pending push. -/
 def reviewAttestationStands (pr : PullRequest) (t : Task) (row : Row) : Bool :=
-  if t.pullNumber != 0 && t.pullNumber == pr.number && t.pullRepo == pr.repo then approvalStands pr true row.commit
-  else row.commit == t.pullHead
+  if t.pullNumber != 0 && t.pullNumber == pr.number && t.pullRepo == pr.repo then
+    approvalStands pr true row.commit || row.commit != t.pullHead && carriedTo t row.commit && !codeOnItsWay pr
+  else carriedTo t row.commit
+
+def approvedOnReport (row : Row) : Bool :=
+  row.decision.state == DecisionApproved && completionDecided row row.decision
 
 /-- Releasing an attestation wait cannot reuse a decision from a different run. -/
 def reviewAttestationApproved (phase : Phase) (row : Row) (entry : Run) (ran : Bool) : Bool :=
-  phase == Reviewing && ran && row.decision.entry == entry.entry &&
-    row.decision.state == DecisionApproved && completionDecided row row.decision
+  phase == Reviewing && ran && row.decision.entry == entry.entry && approvedOnReport row
 
 def settledApprovalHead (approved : Bool) (row : Row) (entry : Run) : String :=
   if approved && entry.pullRequest > 0 then row.decision.head else ""

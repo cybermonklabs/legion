@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -419,9 +420,9 @@ func (w *workflowRuntime) repairCutoverMergers(ctx context.Context) error {
 	return nil
 }
 
-// openUncountedRuns records starts that later facts need to settle, before the boot
-// applies any facts. It requeues attestations with a step record so they can reach
-// Dispatch without rerunning their steps.
+// openUncountedRuns records starts before applying facts, so those facts can settle
+// runs that started before boot. It also replays missing attestation publications
+// so they reach Dispatch without rerunning the steps.
 func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {

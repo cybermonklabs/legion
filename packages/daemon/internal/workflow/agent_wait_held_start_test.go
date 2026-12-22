@@ -24,12 +24,11 @@ import (
 
 const legacyWaitConversionStamp = 20261218200127
 
-// The fixture uses current record writers on both sides of the legacy wait conversion.
-// Apply their schema prerequisites without running the conversion before the wait is seeded.
+// Seed through current writers without applying the wait conversion to an empty database.
 const (
 	seedApprovalColumns     = 20261221053235
 	seedAttestationPulls    = 20261221103934
-	seedAttestationBlockIDs = 20261221105704
+	seedAttestationBlockIDs = 20261221211005
 	seedStartFresh          = 20261222023602
 )
 

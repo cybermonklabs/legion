@@ -108,13 +108,13 @@ theorem ph_update {x : Stepping} {issue tree owner : String} {generation : Int64
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand awaitingPerson : Bool}
-    {ownState : String} {openStep : StepEntry} {lostWorkers : List LostWorker} {effects : List Effect}
-    {at' : Core.Time} (h : Ph x) :
+    {ownState : String} {openStep : StepEntry} {lostWorkers : List LostWorker} {attestationRun : Run}
+    {effects : List Effect} {at' : Core.Time} (h : Ph x) :
     Ph ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, x.s.evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
       agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, awaitingPerson, ownState,
-      openStep, lostWorkers⟩, effects, at'⟩ :=
+      openStep, lostWorkers, attestationRun⟩, effects, at'⟩ :=
   h
 
 /-- `putAttestation` keeps the old rows and puts the new one. -/
@@ -145,13 +145,13 @@ theorem ph_put {x : Stepping} {a : Attestation} {issue tree owner : String} {gen
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand awaitingPerson : Bool}
-    {ownState : String} {openStep : StepEntry} {lostWorkers : List LostWorker} {effects : List Effect}
-    {at' : Core.Time} (h : Ph x) (ha : Good a) :
+    {ownState : String} {openStep : StepEntry} {lostWorkers : List LostWorker} {attestationRun : Run}
+    {effects : List Effect} {at' : Core.Time} (h : Ph x) (ha : Good a) :
     Ph ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, putAttestation x.s.evidence a, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
       agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, awaitingPerson, ownState,
-      openStep, lostWorkers⟩, effects, at'⟩ :=
+      openStep, lostWorkers, attestationRun⟩, effects, at'⟩ :=
   good_put h ha
 
 /-- A write of the input state `s0` of an event that keeps its evidence. -/
@@ -163,13 +163,13 @@ theorem ph_updateS {s0 : State} {issue tree owner : String} {generation : Int64}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand awaitingPerson : Bool}
-    {ownState : String} {openStep : StepEntry} {lostWorkers : List LostWorker} {effects : List Effect}
-    {at' : Core.Time} (h : PassReadHead s0) :
+    {ownState : String} {openStep : StepEntry} {lostWorkers : List LostWorker} {attestationRun : Run}
+    {effects : List Effect} {at' : Core.Time} (h : PassReadHead s0) :
     Ph ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, s0.evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
       agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, awaitingPerson, ownState,
-      openStep, lostWorkers⟩, effects, at'⟩ :=
+      openStep, lostWorkers, attestationRun⟩, effects, at'⟩ :=
   h
 
 theorem ph_bind {m : Id Stepping} {k : Stepping → Id Stepping} (hm : Ph m) (hk : ∀ y, Ph y → Ph (k y)) :
@@ -484,8 +484,8 @@ theorem ph_forIn_put {l : List Attestation} {x : Stepping} {f : Attestation → 
   exact good_put hb (hl a ha)
 
 /-- Every row `attestationsKept` builds records the report's commit as its read head (`Attest.lean:421-422`). -/
-theorem attestationsKept_readHead (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) :
-    ∀ a ∈ attestationsKept s t row entry r, a.readHead = r.commit := by
+theorem attestationsKept_readHead (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (stepID : String) :
+    ∀ a ∈ attestationsKept s t row entry r stepID, a.readHead = r.commit := by
   ok_unfold [attestationsKept]
   refine forIn_inv (fun kept : List Attestation => ∀ a ∈ kept, a.readHead = r.commit) (by simp) ?_
   intro id _ b hb
@@ -496,8 +496,8 @@ theorem attestationsKept_readHead (s : State) (t : Task) (row : Row) (entry : Ru
   · rw [List.mem_singleton.mp ha]
 
 /-- Where the step attests no input, `attestationsKept` builds no row (`Attest.lean:409, 420`). -/
-theorem attestationsKept_nil {s : State} {t : Task} {row : Row} {entry : Run} {r : Report}
-    (h : attestedInputs s t t.«at» = []) : attestationsKept s t row entry r = [] := by
+theorem attestationsKept_nil {s : State} {t : Task} {row : Row} {entry : Run} {r : Report} {stepID : String}
+    (h : attestedInputs s t t.«at» = []) : attestationsKept s t row entry r stepID = [] := by
   unfold attestationsKept
   simp only [h]
   rfl
@@ -654,7 +654,7 @@ theorem attestationOf_good (s : State) (t : Task) (row : Row) (entry : Run) (r :
         refine Or.inr ⟨fun he => hc ?_, rfl⟩
         simp [he])).2 hv
     simp only [Id.run_pure] at ha
-    have hk := attestationsKept_readHead s t row entry r a ha
+    have hk := attestationsKept_readHead s t row entry r (attestationStepID s t entry r) a ha
     refine good_of_head ?_
     rw [hk]
     refine h2 ?_
@@ -750,6 +750,10 @@ theorem Ph.tellInputHead {st : Stepping} {input source verdict head : String} (h
 theorem Ph.queueAttestationRead {st : Stepping} {s' : State} {t : Task} (h : Ph st) :
     Ph (queueAttestationRead st s' t) := by
   ok_unfold [Workflow.queueAttestationRead]
+  repeat' ph_step
+
+theorem Ph.readForward {st : Stepping} {t : Task} {head : String} (h : Ph st) : Ph (readForward st t head) := by
+  ok_unfold [Workflow.readForward]
   repeat' ph_step
 
 /-- A report's evidence keeps the rule where each row it keeps does. -/
@@ -1394,7 +1398,9 @@ theorem Ph.returnLacking {st : Stepping} (h : Ph st) : Ph (returnLacking st) := 
         exact Ph.returnInput hy
     · split
       · exact Ph.rejoinAttester hy
-      · exact hy
+      · split
+        · exact Ph.readForward hy
+        · exact hy
 
 /-! ## Every event keeps the rule -/
 

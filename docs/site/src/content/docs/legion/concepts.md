@@ -217,6 +217,11 @@ after origin rewrote or deleted its branch may not be kept.
 
 A failed test, a reviewer's `changes` verdict or a failed step of a role the deployment or plan defines sends the task back to the first implementation step before the failed step, or to the earlier step a failure names with `return_to`.
 The change then runs the issue's steps after that step again, with testing before review in the default steps.
+
+If a pull request moves during acceptance and the merge waits for attestations, its architect can use `request_backward_move` to return the task to its earlier `testing` step.
+The tester reads the new head on the same branch and plan.
+The merge still needs evidence for that head.
+
 A conflicting head moves no phase (below).
 Red CI sends no work back: the review round and CI are separate rules.
 The reviewer reads the head's checks before giving an `approve` verdict ([Review signalling](#review-signalling)).

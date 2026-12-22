@@ -1,6 +1,6 @@
 {
   "id": "step-workflow",
-  "protocol": "the workflow core's application of a phase worker's report: the next task owed, the current entry's task for a stale entry, or nothing for an applied retry (internal/core/workflow)",
+  "protocol": "the workflow core's application of a phase worker's report: the next task owed, the current entry's task for a stale entry, or nothing for an applied retry (internal/core/workflow); agreement is claimed for states with distinct task IDs",
   "owner": "INFRA-6532",
   "limit": "5m",
   "code": [
@@ -77,6 +77,7 @@
       "Cores.Workflow.Faults.OtherPlaceReport",
       "Cores.Workflow.RejoinRound",
       "Cores.Workflow.Faults.ApprovalAfterRejoin",
+      "Cores.Workflow.Faults.AttestationSteps",
       "Cores.Workflow.FirstJoinRules",
       "Cores.Workflow.Faults.FirstJoinStalls",
       "Cores.Workflow.MergedNeverBackStep",
@@ -1157,6 +1158,61 @@
       "test": "TestLean_MergedGate_revoke_skips_merged"
     },
     {
+      "name": "Workflow.MergesOfMain.carriedTo_iff",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_carriedTo_iff"
+    },
+    {
+      "name": "Workflow.MergesOfMain.gate_reads_rule",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_gate_reads_rule"
+    },
+    {
+      "name": "Workflow.MergesOfMain.gate_carries",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_gate_carries"
+    },
+    {
+      "name": "Workflow.MergesOfMain.moved_gate_shut",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_moved_gate_shut"
+    },
+    {
+      "name": "Workflow.MergesOfMain.moved_returns",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_moved_returns"
+    },
+    {
+      "name": "Workflow.MergesOfMain.passed_carried_done",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_passed_carried_done"
+    },
+    {
+      "name": "Workflow.MergesOfMain.passed_moved_returns",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_passed_moved_returns"
+    },
+    {
+      "name": "Workflow.MergesOfMain.passed_unanswered_asks",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_passed_unanswered_asks"
+    },
+    {
+      "name": "Workflow.MergesOfMain.review_carried_moves",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_review_carried_moves"
+    },
+    {
+      "name": "Workflow.MergesOfMain.review_moved_rejoins",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_review_moved_rejoins"
+    },
+    {
+      "name": "Workflow.MergesOfMain.review_unanswered_asks",
+      "module": "Cores.Workflow.MergesOfMain",
+      "test": "TestLean_MergesOfMain_review_unanswered_asks"
+    },
+    {
       "name": "Workflow.Witnesses.MergedGate.merged_lacking_moves",
       "module": "Cores.Workflow.Witnesses.MergedGate",
       "test": "TestLean_Witnesses_MergedGate_merged_lacking_moves"
@@ -1865,6 +1921,16 @@
       "name": "Workflow.failedInput_get_put",
       "module": "Cores.Workflow.Codec",
       "test": "TestLean_failedInput_get_put"
+    },
+    {
+      "name": "Workflow.forward_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_forward_get_put"
+    },
+    {
+      "name": "Workflow.readForward_get_put",
+      "module": "Cores.Workflow.Codec",
+      "test": "TestLean_readForward_get_put"
     },
     {
       "name": "Workflow.open_once",
@@ -5525,6 +5591,16 @@
       "name": "Workflow.RejoinRound.approval_after_rejoin",
       "module": "Cores.Workflow.RejoinRound",
       "test": "TestLean_RejoinRound_approval_after_rejoin"
+    },
+    {
+      "name": "Workflow.Faults.AttestationSteps.saved_read_approval_step",
+      "module": "Cores.Workflow.Faults.AttestationSteps",
+      "test": "TestLean_Faults_AttestationSteps_saved_read_approval_step"
+    },
+    {
+      "name": "Workflow.Faults.AttestationSteps.earlier_entry_report_step",
+      "module": "Cores.Workflow.Faults.AttestationSteps",
+      "test": "TestLean_Faults_AttestationSteps_earlier_entry_report_step"
     },
     {
       "name": "Workflow.Faults.ApprovalAfterRejoin.fires_ii_round",
@@ -10427,9 +10503,9 @@
       "test": "TestLean_Progress_Close_Cx_factKeepsProgress_false"
     },
     {
-      "name": "Workflow.Progress.Close.Cx.pullMoved_answer_refused",
+      "name": "Workflow.Progress.Close.Cx.pullMoved_answer_taken",
       "module": "Cores.Workflow.ProgressCloseCx",
-      "test": "TestLean_Progress_Close_Cx_pullMoved_answer_refused"
+      "test": "TestLean_Progress_Close_Cx_pullMoved_answer_taken"
     },
     {
       "name": "Workflow.Progress.Close.Cx.cx_finishedAttesterOnMain",
@@ -12622,6 +12698,11 @@
       "test": "TestLean_Faults_AcceptanceReport_copy_is_real_guard"
     },
     {
+      "name": "Workflow.Progress.Close.Cx.pullMoved_answer_refused",
+      "module": "Cores.Workflow.ProgressCloseCx",
+      "test": "TestLean_Progress_Close_Cx_pullMoved_answer_refused"
+    },
+    {
       "name": "Workflow.FirstJoinRules.unjoined_in",
       "module": "Cores.Workflow.FirstJoinRules",
       "test": "TestLean_FirstJoinRules_unjoined_in"
@@ -13280,6 +13361,12 @@
       "id": "codec-swapped-fields",
       "kind": "go",
       "test": "TestCodecAgreesWithLean_PlantedFault",
+      "refutes": "TestCodecAgreesWithLean"
+    },
+    {
+      "id": "codec-drops-attestation-run",
+      "kind": "go",
+      "test": "TestCodecRejectsDroppedAttestationRun",
       "refutes": "TestCodecAgreesWithLean"
     },
     {
@@ -14689,6 +14776,26 @@
       "valid_test": "TestLean_Faults_OtherPlaceReport_no_run_role_control"
     },
     {
+      "id": "approval-stamps-standing-step",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AttestationSteps",
+      "refutes": "Workflow.Faults.AttestationSteps.saved_read_approval_step",
+      "witness": "Workflow.Faults.AttestationSteps.standing_step_breaks_saved_read_approval",
+      "test": "TestLean_Faults_AttestationSteps_standing_step_breaks_saved_read_approval",
+      "valid": "Workflow.Faults.AttestationSteps.saved_read_approval_step",
+      "valid_test": "TestLean_Faults_AttestationSteps_saved_read_approval_step"
+    },
+    {
+      "id": "earlier-report-stamps-standing-step",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AttestationSteps",
+      "refutes": "Workflow.Faults.AttestationSteps.earlier_entry_report_step",
+      "witness": "Workflow.Faults.AttestationSteps.standing_step_breaks_earlier_entry_report",
+      "test": "TestLean_Faults_AttestationSteps_standing_step_breaks_earlier_entry_report",
+      "valid": "Workflow.Faults.AttestationSteps.earlier_entry_report_step",
+      "valid_test": "TestLean_Faults_AttestationSteps_earlier_entry_report_step"
+    },
+    {
       "id": "rejoin-approval-on-kept-report",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.ApprovalAfterRejoin",
@@ -15747,6 +15854,16 @@
       "test": "TestLean_Faults_LackingNamesNothing_refutes",
       "valid": "Workflow.Faults.LackingNamesNothing.control",
       "valid_test": "TestLean_Faults_LackingNamesNothing_control"
+    },
+    {
+      "id": "merge-of-main-waits",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergeOfMainWaits",
+      "refutes": "Workflow.MergesOfMain.gate_carries",
+      "witness": "Workflow.Faults.MergeOfMainWaits.refutes",
+      "test": "TestLean_Faults_MergeOfMainWaits_refutes",
+      "valid": "Workflow.Faults.MergeOfMainWaits.control",
+      "valid_test": "TestLean_Faults_MergeOfMainWaits_control"
     },
     {
       "id": "merged-gate-reads",

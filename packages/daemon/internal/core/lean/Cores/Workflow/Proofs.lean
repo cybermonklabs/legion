@@ -8599,13 +8599,13 @@ theorem al_update {x : Stepping} {tree : String} {generation : Int64}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry}
     {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant}
     {openRuns : List OpenRun} {treeWaits mergeCannotLand awaitingPerson : Bool} {ownState : String}
-    {openStep : StepEntry} {lostWorkers : List LostWorker}
+    {openStep : StepEntry} {lostWorkers : List LostWorker} {attestationRun : Run}
     {at' : Core.Time} (h : Al L x) :
     Al L ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, x.s.lastEffect, planRoles, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
       agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, awaitingPerson, ownState,
-      openStep, lostWorkers⟩,
+      openStep, lostWorkers, attestationRun⟩,
       x.effects, at'⟩ :=
   h
 

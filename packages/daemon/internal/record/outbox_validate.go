@@ -693,8 +693,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if _, err := uuid.Parse(value.ID); err != nil {
 			return fmt.Errorf("a plan record names no uuid as its id; it names %q", value.ID)
 		}
-	// Dispatch requires a step record UUID. queueAttestationRecords can have none
-	// for a legacy run; its publication ends without a write.
+	// Older queued rows can lack the step record UUID that Dispatch requires.
 	case AttestationRecord:
 		if value.Generation == 0 || value.Task == "" || value.Attester == "" || value.Place < 1 {
 			return fmt.Errorf("an attestation record names its generation, task, attester and place; it names %d, %q, %q and %d",

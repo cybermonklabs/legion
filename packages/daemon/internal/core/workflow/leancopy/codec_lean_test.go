@@ -89,7 +89,7 @@ func (g *codecGen) state() workflow.State {
 			return workflow.RoleEntry{Role: g.text(), Entry: g.num()}
 		}), AgentWaiters: codecList(g, (*codecGen).agentWaiter), RunningAgentsKnown: g.flag(),
 		RunningAgents: codecList(g, (*codecGen).agentOccupant), AwaitingPerson: g.flag(), OwnState: g.text(),
-		OpenStep: g.stepEntry(), LostWorkers: codecList(g, (*codecGen).lostWorker)}
+		OpenStep: g.stepEntry(), LostWorkers: codecList(g, (*codecGen).lostWorker), AttestationRun: g.run()}
 }
 
 func (g *codecGen) stepEntry() workflow.StepEntry {
@@ -182,7 +182,16 @@ func (g *codecGen) task() workflow.Task {
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
 		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(), Reruns: codecList(g, (*codecGen).num),
 		RerunWhy: g.text(), MergePull: g.num(), MergePullHead: g.text(), Round: g.num(),
-		ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(), PullRepo: g.text(), PullNumber: g.num()}
+		ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(), PullRepo: g.text(), PullNumber: g.num(),
+		Forward: g.forward()}
+}
+
+func (g *codecGen) forward() workflow.Forward {
+	return workflow.Forward{From: g.text(), To: g.text(), Carries: g.flag()}
+}
+
+func (g *codecGen) readForward() workflow.ReadForward {
+	return workflow.ReadForward{Task: g.text(), From: g.text(), To: g.text()}
 }
 
 func (g *codecGen) input() workflow.Input {
@@ -298,7 +307,8 @@ func (g *codecGen) effect() workflow.Effect {
 		Moot:  core.Moot{Kind: g.text(), Subject: g.text(), Episode: g.num(), By: core.Withdrawal(g.text())},
 		Step:  g.stepRecord(), Read: g.pullRequestKey(), Merge: g.pullRequestKey(), Tell: g.tell(), Late: g.lateReview(),
 		Inputs: g.readInputs(), Join: g.join(), AgentWait: g.agentWaitIdentity(), Message: g.message(),
-		Bind: workflow.ApprovalBinding{Task: g.text(), Head: g.text(), Entry: g.num(), PullRequest: g.num()}}
+		Bind: workflow.ApprovalBinding{Task: g.text(), Head: g.text(), Entry: g.num(), PullRequest: g.num()},
+		Forward: g.readForward()}
 }
 
 func (g *codecGen) stepRecord() workflow.StepRecord {
@@ -342,7 +352,7 @@ func (g *codecGen) owe() workflow.Owe {
 
 func (g *codecGen) failedInput() workflow.FailedInput {
 	return workflow.FailedInput{Task: g.text(), Place: g.num(), Input: g.text(), Head: g.text(),
-		ReviewHead: g.text(), ReviewBody: g.text(), Lacking: codecList(g, (*codecGen).input), Unread: g.flag()}
+		ReviewHead: g.text(), ReviewBody: g.text(), Lacking: codecList(g, (*codecGen).input), Unread: g.flag(), Moved: g.text()}
 }
 
 func (g *codecGen) handoff() workflow.Handoff {
@@ -468,6 +478,10 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			leancopy.GetApproval, leancopy.MarkApproval)},
 		{"Review", codecRoundTrip(leancopy.KindReview, (*codecGen).review, leancopy.PutReview,
 			leancopy.GetReview, leancopy.MarkReview)},
+		{"Forward", codecRoundTrip(leancopy.KindForward, (*codecGen).forward, leancopy.PutForward,
+			leancopy.GetForward, leancopy.MarkForward)},
+		{"ReadForward", codecRoundTrip(leancopy.KindReadForward, (*codecGen).readForward, leancopy.PutReadForward,
+			leancopy.GetReadForward, leancopy.MarkReadForward)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -578,6 +592,28 @@ func TestCodecRejectsDroppedStepID(t *testing.T) {
 			t.Fatalf("dropped Attestation.StepID: want a decoded empty ID instead of run-c, got %v", err)
 		}
 	})
+}
+
+func TestCodecRejectsDroppedAttestationRun(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+
+	states := []workflow.State{{AttestationRun: workflow.Run{
+		Task: "c", Place: 1, Role: workflow.Tester, Claim: "LEG-7/tester", Entry: 1, StepID: "reporting-run",
+	}}}
+	if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindState, states,
+		leancopy.PutState, leancopy.GetState, leancopy.MarkState); err != nil {
+		t.Fatal(err)
+	}
+	putWithoutRun := func(w *leancodec.Writer, s workflow.State) {
+		s.AttestationRun = workflow.Run{}
+		leancopy.PutState(w, s)
+	}
+	err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindState, states,
+		putWithoutRun, leancopy.GetState, leancopy.MarkState)
+	if err == nil || !strings.Contains(err.Error(), "StepID:#48") || !strings.Contains(err.Error(), "StepID:reporting-run#48") {
+		t.Fatalf("dropped State.AttestationRun: want a decoded empty step ID at 1+41+6 instead of reporting-run, got %v", err)
+	}
 }
 
 func TestAgentWaitIdentityCodecRejectsSwappedAgents(t *testing.T) {

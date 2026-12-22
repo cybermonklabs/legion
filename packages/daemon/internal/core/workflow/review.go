@@ -929,10 +929,12 @@ func withoutDeferred(row Row) Row {
 	return row
 }
 
-// tellStuckMergeState tells the reviewer and the owner, once for each head and finding, of an
-// approval whose head GitHub will not merge from, and marks the decision it is stuck on told. by is
-// the notice's summary: the fact that caused it (S3; R27).
+// An owed merge-forward ask already tells the reviewer and owner why the conflicting head is held.
 func (st *stepping) tellStuckMergeState(t Task, row Row, r round, by string) {
+	if pr := st.s.PullRequest; r.other == 0 && by != byAnswer &&
+		reviewedConflictingHead(row, pr) && owedMergeForward(st.s, pr, Reviewing) {
+		return
+	}
 	d := row.Decision
 	if r.other > 0 {
 		d = st.s.Linked[r.other-1].Decision

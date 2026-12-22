@@ -1757,15 +1757,9 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		if err := keepOpenReruns(ctx, tx, issue, to); err != nil {
 			return fmt.Errorf("%s: %w", describe, err)
 		}
-		// Dispatch keys the carried attestations by their new generation.
-		carriedEvidence, err := s.Attestations(ctx, tx, issue, to)
-		if err != nil {
+		// Dispatch keys each pull request's last publication by the new generation.
+		if err := s.replayCarriedAttestations(ctx, tx, issue, to); err != nil {
 			return fmt.Errorf("%s: %w", describe, err)
-		}
-		for _, a := range carriedEvidence {
-			if _, err := s.queueAttestationRecords(ctx, tx, a, false); err != nil {
-				return fmt.Errorf("%s: %w", describe, err)
-			}
 		}
 	}
 	noteRecordWrite(ctx)

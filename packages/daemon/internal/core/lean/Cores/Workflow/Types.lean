@@ -242,6 +242,16 @@ structure LineStep where
   key : String := ""
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.Forward` (`attest.go`): Dispatch's answer to the read of whether only merges of main lead from `from` to
+`to` on a task's own pull request (`record.ForwardRead`, Dispatch's `base_merges_only`): `carries` where every commit
+`from..to` that main lacks is a merge commit of exactly two parents, one of them a commit of main, whatever tree it
+records. `from` "" is no answer: no read, a read still pending, or one Dispatch could not read. -/
+structure Forward where
+  «from» : String
+  to : String
+  carries : Bool
+  deriving DecidableEq, Repr, Inhabited
+
 structure Task where
   id : String
   line : List LineStep
@@ -303,6 +313,10 @@ structure Task where
   move into a merge decides from, and names, the moving task's own pull request, never the event's. -/
   pullRepo : String := ""
   pullNumber : Int64 := 0
+  /-- The loader's answer, of the task's own pull request, to whether only merges of main lead from one head to another
+  (`record.PullRequest.ForwardRead`): the answer to the read a pass of the task asked (`EffectReadForward`), `from` ""
+  where none is. -/
+  forward : Forward := default
   deriving DecidableEq, Repr, Inhabited
 
 /-- A linked pull request and its head in the run's launch snapshot. -/
@@ -318,7 +332,6 @@ structure Run where
   role : String
   claim : String
   entry : Int64
-  /-- The run's step record ID; empty until the store starts the run. -/
   stepID : String := ""
   movedBack : Bool
   given : Bool
@@ -400,6 +413,9 @@ structure FailedInput where
   /-- Where the settle returns a task no read can serve: its step has no run in this generation (main's start words,
   `workflow/attestation.go:806-808`). -/
   unread : Bool := false
+  /-- Where the settle returns a task whose pass at `head` went stale: the head its own pull request moved to by a
+  commit that is no merge of main (`movedFrom`). -/
+  moved : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.Owe`. `accepted` is the place of the step the owner's sign-off accepted, on the start of the step the
@@ -546,6 +562,8 @@ structure State where
   /-- Go's `LostWorkers`: the points the core keeps of the lost workers of the issue's generation (`workerLostJudge`),
   in the order the core kept them. -/
   lostWorkers : List LostWorker := []
+  /-- The reporting run loaded to identify its step, not a replacement for a standing run in `runs`. -/
+  attestationRun : Run := default
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.EventKind`. The restart (`EventRestart`, `NewRestart`) is gone: the core has no case for it, and the
@@ -902,6 +920,14 @@ structure Join where
   carried : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.ReadForward` (`attest.go`): the read a pass at `from` waits for, of `task`'s own pull request, which holds
+`to`: whether only merges of main lead from `from` to `to` (`EffectReadForward`). -/
+structure ReadForward where
+  task : String
+  «from» : String
+  to : String
+  deriving DecidableEq, Repr, Inhabited
+
 /-- `workflow.Message` (`review.go`). -/
 structure Message where
   to : String
@@ -936,6 +962,7 @@ structure Effect where
   agentWait : AgentWaitIdentity := default
   message : Message
   bind : ApprovalBinding := default
+  forward : ReadForward := default
   deriving DecidableEq, Repr, Inhabited
 
 def ObligationStep : String := "step"

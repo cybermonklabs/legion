@@ -119,13 +119,13 @@ theorem fields_update {x : Stepping} {issue tree owner : String} {mergerOwed : B
     {linked : List PullRequest} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
     {treeWaits mergeCannotLand awaitingPerson : Bool} {ownState : String} {openStep : StepEntry}
-    {lostWorkers : List LostWorker} {effects : List Effect} {at_ : Core.Time}
+    {lostWorkers : List LostWorker} {attestationRun : Run} {effects : List Effect} {at_ : Core.Time}
     (h : Fields a x) :
     Fields a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, x.s.attests, x.s.evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, x.s.runs, rows, applied, owed, lastEffect, planRoles,
       x.s.outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, x.s.openChildren, x.s.beneath, x.s.resting, linked,
       x.s.closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand,
-      awaitingPerson, ownState, openStep, lostWorkers⟩, effects, at_⟩ :=
+      awaitingPerson, ownState, openStep, lostWorkers, attestationRun⟩, effects, at_⟩ :=
   h
 
 theorem fields_update_runs {x : Stepping} {issue tree owner : String} {mergerOwed : Bool}
@@ -135,13 +135,13 @@ theorem fields_update_runs {x : Stepping} {issue tree owner : String} {mergerOwe
     {linked : List PullRequest} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
     {treeWaits mergeCannotLand awaitingPerson : Bool} {ownState : String} {openStep : StepEntry}
-    {lostWorkers : List LostWorker} {effects : List Effect} {at_ : Core.Time}
+    {lostWorkers : List LostWorker} {attestationRun : Run} {effects : List Effect} {at_ : Core.Time}
     (hr : RunsHeld x.s.runs runs) (h : Fields a x) :
     Fields a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, x.s.attests, x.s.evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles,
       x.s.outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, x.s.openChildren, x.s.beneath, x.s.resting, linked,
       x.s.closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand,
-      awaitingPerson, ownState, openStep, lostWorkers⟩, effects, at_⟩ := by
+      awaitingPerson, ownState, openStep, lostWorkers, attestationRun⟩, effects, at_⟩ := by
   obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11⟩ := h
   exact ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11.trans hr⟩
 
@@ -436,6 +436,10 @@ theorem Fields.returnMoved {st : Stepping} {id : String} {why : FailedInput} (h 
     Fields a (returnMoved st id why) := by
   fields_unfold [Workflow.returnMoved]
   repeat' fields_step
+
+theorem Fields.readForward {st : Stepping} {t : Task} {head : String} (h : Fields a st) :
+    Fields a (readForward st t head) :=
+  readForward_of (P := Fields a) h (fun _ _ => fields_emit h) t head
 
 theorem Fields.lackingStep {s0 : State} {t : Task} {p : Stepping} (h : Fields a p) :
     Fields a (lackingStep s0 t p) := by

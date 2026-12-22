@@ -75,7 +75,7 @@ def todayAttestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Rep
     if r.commit == "" || !(r.commit == «in».head || t.joinedHead == r.commit && headOf t.joinedInputs «in».key == «in».head ||
         proved) then
       return ([], "ATTESTATION_OLD_HEAD", oldHeadWords r.commit «in».key «in».head)
-  return (attestationsKept s t row entry r, "", "")
+  return (attestationsKept s t row entry r entry.stepID, "", "")
 
 /-- Task `a` at its implementing step, the state holding no pull request of it. -/
 def noPullCase : State := { at_ 2 with pullRequest := default }

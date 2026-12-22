@@ -1074,7 +1074,8 @@ type Store interface {
 	TakeSignOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (SignOffTaken, error)
 	// UnprovedSignOffs counts unfinished issues of project with an unproved sign-off.
 	UnprovedSignOffs(ctx context.Context, tx pgx.Tx, project string) (int64, error)
-	// QueueOpenAttestations replays publishable verdicts of current, open runs on boot.
+	// QueueOpenAttestations replays missing per-pull-request publications for open issues'
+	// current generations. An older verdict with no saved publications needs its reporting step.
 	QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project string) (int, error)
 	// OpenStep is the open run of a step of issue at generation, of task where task is not "",
 	// whose start wrote the latest moment, of the several an issue can have open (Postgres.OpenStep),
@@ -1109,6 +1110,8 @@ type Store interface {
 	// RunOfEntry reads the run of the claim's reported entry for role at generation, even when
 	// a newer run of that claim has started or the claim works another role at the same entry.
 	RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, role claim.Role, entry int64) (Run, bool, error)
+	// AttestationRunOfEntry also finds a reporting run from before the attester's plan was carried.
+	AttestationRunOfEntry(ctx context.Context, tx pgx.Tx, attester *PlanTask, token claim.Token, role claim.Role, entry int64) (Run, bool, error)
 	// StepStands says whether token runs an open run of issue at generation whose place's phase is
 	// at and whose task is neither held nor stopped (Postgres.StepStands): whether a delivery or a
 	// start queued for at on that run is still its claim's work.
@@ -1642,6 +1645,9 @@ type Store interface {
 	TaskBranchQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, attempt int) (bool, error)
 	// TaskAttestationReadQueued fences a computed read to one step entry as well as its join.
 	TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, issue string, read TaskBranch) (bool, error)
+	// ForwardMergeReadQueued says whether the outbox still holds the forward_merge_read row of issue
+	// whose observation is id, whatever its lease or its next_at: that read has not finished.
+	ForwardMergeReadQueued(ctx context.Context, tx pgx.Tx, issue, id string) (bool, error)
 	// StepStopQueued says whether the outbox still holds a supervise row of issue whose op is
 	// step_stop, queued before the row before, whatever its lease or its next_at: the process of a
 	// stopped task's step may still run.

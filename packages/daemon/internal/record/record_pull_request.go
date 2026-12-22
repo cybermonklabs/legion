@@ -337,20 +337,10 @@ type PullRequest struct {
 	// the head leave it as it is (classify's replayRun, withJudgement and advance): the arrival of
 	// a new head is what Landed records, not a reason to drop the ask.
 	MergeForward *MergeForward
-	// ForwardRead is the newest head observed in merging and its one Dispatch forward-merge
-	// answer, nil while none was observed in this stretch of work. It is independent of the
-	// merge-forward ask: making, replacing, withdrawing or landing an ask never changes it,
-	// and recording a read or its answer never changes the ask.
-	//
-	// A daemon from before the approval cutover could queue one of these reads with the observation
-	// on the pull request. The executor lets such queued rows finish; no current writer queues them.
-	// What clears it: any transition into implementing (dropMergeForward), a move into
-	// awaiting_children, the issue leaving the workflow (clearMergeForward), and a new generation
-	// (Store.ClearGeneration), which end the stretch of work. A close and same-head reopen keep it.
-	//
-	// Who reads it: workflow's ForwardMergeReadAt, the outbox executor's fence before a read,
-	// and Engine.forwardMergeComputed, which applies the same fence before recording the answer.
-	// Neither pending nor answered observations move a phase, start a role or send a message.
+	// ForwardRead is the latest forward-merge observation and its Dispatch answer,
+	// separate from the merge-forward ask. A carry read checks whether a pass can
+	// stand across merges from main even when the issue is not in merging. A read
+	// queued by an older daemon outside that path can finish only in merging.
 	ForwardRead *ForwardRead
 	// ConflictNotice is the delivery state of the notice of a confirmed conflict that no merge
 	// forward covers (workflow's tellConfirmedConflict), nil while no notice was assigned. It

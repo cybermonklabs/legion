@@ -22,6 +22,19 @@ import (
 // nothing. A later version is compared with the plan in force only where the route read that
 // version before the fact (intake.HeldPlan.Reads), and else refused (intake.HeldPlanChanged).
 //
+// Each implementation task has at least one step that attests its work, and compareVersion holds
+// each version to it in the same three cases: a first plan is refused for each task no step attests
+// (plan.Unattested); the version in force given again is taken, and each such task of it is kept
+// as warned (plan.UnattestedKept); a later version is refused for each such task that is new or
+// newly so, and each it leaves as the plan in force held it is kept as warned (plan.UnattestedSince,
+// against heldPlan). Each version is judged at the steps the workflow runs: a step the workflow
+// keeps (givenRows) at the type stored with it, which the engine judges it at
+// (record.AttestingStep), and a step it writes at the type its role has now. The refused tasks are
+// given.unattested, which versionRefusal logs where its answer is that refusal (refusedUnattested),
+// and the warned ones given.warned, which planGiven logs once the version is taken
+// (warnUnattested). A later version's reasons of attestation come after the comparison's other
+// reasons, in one refusal.
+//
 // When both block IDs are known, plan.CompareTasks keeps the held ID for a run Dispatch dates
 // from at or before the held version: Legion already took that run (plan.Task.Replaces). A later
 // occurrence also keeps the held ID if record.PlanTask.CanRemoveFromPlan is false: a refused
@@ -108,10 +121,9 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 	stored := given.stored.StepTypes()
 	kept := make(plan.StepTypes, len(stored))
 	for task, types := range stored {
-		if given.writesAnew(task) {
-			continue
+		if !given.writesAnew(task) {
+			kept[task] = types
 		}
-		kept[task] = types
 	}
 	given.unattested, given.warned = plan.UnattestedSince(fact.Plan, held, e.cfg.Deployment, stored, kept)
 	running = append(running, given.unattested...)

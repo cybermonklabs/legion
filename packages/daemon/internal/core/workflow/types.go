@@ -117,6 +117,10 @@ type State struct {
 	// LostWorkers are the points the core keeps of the lost workers of the issue's generation
 	// (workerLostJudge), in the order the core kept them.
 	LostWorkers []LostWorker
+
+	// AttestationRun is a report's earlier run, loaded only to identify its launch for
+	// publication. It does not stand in for any current run in Runs.
+	AttestationRun Run
 }
 
 // RoleEntry is the highest entry the record holds for Role: over its runs of every generation and
@@ -262,6 +266,10 @@ type Task struct {
 	// that move tells (EffectTellCloseHolds).
 	PullRepo   string
 	PullNumber int64
+	// Forward is the loader's answer, of the task's own pull request, to whether only merges of main
+	// lead from one head to another (record.PullRequest.ForwardRead): the answer to the read a pass
+	// of the task asked (EffectReadForward), From "" where none is.
+	Forward Forward
 }
 
 type LineStep struct {
@@ -286,7 +294,7 @@ type Run struct {
 	Role      string
 	Claim     string
 	Entry     int64
-	StepID    string // The run's step record ID.
+	StepID    string
 	MovedBack bool
 	Given     bool
 	Reviewed  string
@@ -726,6 +734,7 @@ type Effect struct {
 
 	Message Message
 	Bind    ApprovalBinding
+	Forward ReadForward
 }
 
 // ApprovalBinding identifies the pull request and review entry that let a task move on.

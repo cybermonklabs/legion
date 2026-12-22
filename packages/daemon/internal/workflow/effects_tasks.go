@@ -387,7 +387,7 @@ func resumeText(issue record.Issue, at Standing) string {
 // hands them over instead (resumeTaskFrom).
 func (e *Engine) ResumeTask(ctx context.Context, tx pgx.Tx, s TaskScope) (string, error) {
 	var run record.Run
-	if s.walk.Place.Kind == record.PlaceStep && len(s.plan.AttestedInputs(s.walk.Task, s.walk.Place.Position)) > 0 {
+	if s.walk.Place.Kind == record.PlaceStep {
 		var err error
 		run, err = e.entryRunOn(ctx, tx, s.issue, s.walk, s.walk.endingRole(s.workPhase()))
 		if err != nil {

@@ -10,8 +10,8 @@ import (
 )
 
 // Attestation is one step's evidence about one implementation input, as task_attestations holds
-// it: the input Task, the Attester task, the Position and StepID of the run's step, the Entry
-// and join Attempt it was read on, the input's SourceHead, and the read's head, verdict and report.
+// it: the input Task, the Attester task, the step Position, the standing Entry and join Attempt
+// it was judged against, the reporting run's StepID, and the source and read heads, verdict and report.
 type Attestation struct {
 	Task       string
 	Attester   string
@@ -33,8 +33,8 @@ type Input struct {
 }
 
 // AttestationRead is the completion route's ancestry read of the commit an attesting completion
-// names (intake.AttestationRead); Head "" is no read. Entry is the entry of the run the completion
-// is of, as the route read it, not the entry the claim serves (Report.Entry).
+// names (intake.AttestationRead); Head "" is no read. Entry is the standing entry against which
+// the route checked ancestry, not the entry the claim serves (Report.Entry).
 type AttestationRead struct {
 	Task     string
 	Position int64
@@ -96,10 +96,11 @@ const (
 
 // The effects of attestation.
 const (
-	EffectTell       EffectKind = "tell"
-	EffectLateReview EffectKind = "late_review"
-	EffectReadInputs EffectKind = "read_attestations"
-	EffectJoin       EffectKind = "join"
+	EffectTell        EffectKind = "tell"
+	EffectLateReview  EffectKind = "late_review"
+	EffectReadInputs  EffectKind = "read_attestations"
+	EffectJoin        EffectKind = "join"
+	EffectReadForward EffectKind = "read_forward"
 )
 
 // The kinds of Told: an input's head told to the tasks that need it; a rejection whose failure is
@@ -142,8 +143,10 @@ type LateReview struct {
 // Task and its step's Place, the failed Input at its passed Head, and the review's head and body.
 // Where the settle returns a task whose own head's read lacks inputs, Lacking is each input that read
 // compared that the head does not contain, in key order (main's lackingInputs); where it returns a
-// task no read can serve, Unread says its step has no run in this generation. The runner names them
-// in the start, in main's words (cybermonklabs/legion#9982, workflow/attestation.go:787-808).
+// task no read can serve, Unread says its step has no run in this generation; where it returns a task
+// whose pass at Head went stale, Moved is the head its pull request moved to by a commit that is no
+// merge of main (movedFrom). The runner names them in the start, in main's words
+// (cybermonklabs/legion#9982, workflow/attestation.go:787-808).
 type FailedInput struct {
 	Task       string
 	Place      int64
@@ -153,6 +156,7 @@ type FailedInput struct {
 	ReviewBody string
 	Lacking    []Input
 	Unread     bool
+	Moved      string
 }
 
 // ReadInputs is the ancestry read of a passed task's head that its attestation waits for
@@ -180,6 +184,58 @@ type Join struct {
 	From    Phase
 	Reason  string
 	Carried bool
+}
+
+// Forward is Dispatch's answer to the read of whether only merges of main lead from From to To on a
+// task's own pull request (record.ForwardRead, Dispatch's base_merges_only): Carries where every
+// commit From..To that main lacks is a merge commit of exactly two parents, one of them a commit of
+// main, whatever tree it records. From "" is no answer: no read, a read still pending, or one
+// Dispatch could not read.
+type Forward struct {
+	From    string
+	To      string
+	Carries bool
+}
+
+// ReadForward is the read a pass at From waits for, of Task's own pull request, which holds To:
+// whether only merges of main lead from From to To (EffectReadForward).
+type ReadForward struct {
+	Task string
+	From string
+	To   string
+}
+
+// carriedTo says whether a pass at head stands at the head t's own pull request holds: head is that
+// head, or only merges of main lead from head to it, whatever they change, as Dispatch answered the
+// read of the pair (each pass, the owner's acceptance included, carries across a merge of main).
+// The merge's gate reads it at t's joined head (passedHeadCurrent), and the
+// settle reads it at a review's approved head (settleAttestations).
+func carriedTo(t Task, head string) bool {
+	return head == t.PullHead || head != "" && t.Forward == Forward{From: head, To: t.PullHead, Carries: true}
+}
+
+// movedFrom says whether a pass at head went stale: t's own pull request is open at another head, and
+// Dispatch answered the read of the pair that a commit other than a merge of main leads there (such
+// a commit makes the pass stale, so its step runs again).
+func movedFrom(t Task, head string) bool {
+	return t.PullState == PullRequestOpen && head != "" && head != t.PullHead && t.Forward == Forward{From: head, To: t.PullHead}
+}
+
+// forwardDue says whether a pass at head waits for the read of whether only merges of main lead from
+// head to the head t's open pull request holds: the pull request stands at another head, and no answer
+// names that pair.
+func forwardDue(t Task, head string) bool {
+	return t.PullState == PullRequestOpen && head != "" && head != t.PullHead && (t.Forward.From != head || t.Forward.To != t.PullHead)
+}
+
+// readForward asks the read of whether only merges of main lead from head to the head t's own pull
+// request holds, once in a step.
+func (st *stepping) readForward(t Task, head string) {
+	read := ReadForward{Task: t.ID, From: head, To: t.PullHead}
+	if slices.ContainsFunc(st.effects, func(e Effect) bool { return e.Kind == EffectReadForward && e.Forward == read }) {
+		return
+	}
+	st.emit(Effect{Kind: EffectReadForward, Forward: read})
 }
 
 func implements(t Task) bool {
@@ -656,6 +712,7 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, place int64, c
 			return nil, "ATTESTATION_OLD_HEAD", oldHeadWords(r.Commit, in.Key, in.Head)
 		}
 	}
+	stepID := attestationStepID(s, entry, r)
 	var kept []Attestation
 	for _, id := range inputs {
 		verdict := VerdictPass
@@ -665,10 +722,29 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, place int64, c
 		if slices.Contains(failed, id) {
 			verdict = VerdictFail
 		}
-		kept = append(kept, Attestation{Task: id, Attester: t.ID, Position: place, Entry: entry.Entry, StepID: entry.StepID,
+		kept = append(kept, Attestation{Task: id, Attester: t.ID, Position: place, Entry: entry.Entry, StepID: stepID,
 			Attempt: t.JoinAttempt, SourceHead: headOf(expected, id), ReadHead: r.Commit, Verdict: verdict, Report: r.Record})
 	}
 	return kept, "", ""
+}
+
+// An accepted report behind the standing entry can attest the current head, but it did not
+// read the linked pull request heads of a later launch. The loader reads its own run by entry.
+// If that run is missing, leave the reporting step ID empty.
+func attestationStepID(s State, entry Run, r Report) string {
+	if r.Entry <= 0 || r.Entry >= entry.Entry {
+		return entry.StepID
+	}
+	matches := func(run Run) bool {
+		return run.Task == entry.Task && run.Place == entry.Place && run.Role == r.Role && r.Claim != "" && run.Claim == r.Claim && run.Entry == r.Entry
+	}
+	if matches(s.AttestationRun) {
+		return s.AttestationRun.StepID
+	}
+	if i := slices.IndexFunc(s.Runs, matches); i >= 0 {
+		return s.Runs[i].StepID
+	}
+	return ""
 }
 
 // attestationReport is the inputs a report of task's step fails, failed naming them and fails
@@ -762,12 +838,11 @@ func stepHead(t Task, step LineStep, row Row) string {
 	return head
 }
 
-// acceptedHead is the head the owner's sign-off of t names: from the row of the step the acceptance
-// accepts (the step before it, the engine's acceptedRoleOn), else the head of t's own pull request,
-// as main's engine head rule read it before this core took the sign-off (c2d56297
-// engine_transition.go:136-162); at an acceptance that is t's first step, the pull request's head
-// alone (signoff-joined-head, cybermonklabs/legion#11136 at 220fdcc8). The acceptance's own row, the
-// sign-off, names no head (the loader's signOffRows). The copy's acceptedHead.
+// acceptedHead is the head the owner's sign-off of t names, read as the engine's sign-off reads it:
+// from the row of the step the acceptance accepts (the step before it, the engine's
+// acceptedRoleOn), else the head of t's own pull request; at an acceptance that is t's first step,
+// the pull request's head alone. The acceptance's own row, the sign-off, names no head (the
+// loader's signOffRows). The copy's acceptedHead.
 func acceptedHead(rows []Row, t Task) string {
 	if t.At > 1 {
 		accepted := t.Line[t.At-2]
@@ -789,9 +864,9 @@ func namedHead(rows []Row, t Task, step LineStep, row Row) string {
 }
 
 // passHead is the head passAttested records of a pass: namedHead, and, last, at the owner's
-// acceptance of a task that implements nothing where it names none, the head the task joined
-// (signoff-joined-head's fallback, cybermonklabs/legion#11136 at 220fdcc8 engine_transition.go:137-163;
-// the copy's passHead).
+// acceptance of a task that implements nothing where it names none, the head the task joined, as
+// the engine's sign-off of such a task passes it (engine_transition.go's head block; the copy's
+// passHead).
 func passHead(rows []Row, t Task, step LineStep, row Row) string {
 	head := namedHead(rows, t, step, row)
 	if head == "" && step.Phase == Accepting && !implements(t) {
@@ -1129,12 +1204,13 @@ func (st *stepping) settlePass() {
 		}
 		entry, ran := entryRun(st.s.Runs, t.ID, t.At, step.Role)
 		approved := step.Phase == Reviewing && ran && row.Decision.Entry == entry.Entry &&
-			row.Decision.State == DecisionApproved && completionDecided(row, row.Decision)
+			approvedOnReport(row)
 		if step.Phase == Reviewing && !onMain(t) {
 			pr := &settled.PullRequest
-			stands := row.Commit == t.PullHead
+			stands := carriedTo(t, row.Commit)
 			if t.PullNumber != 0 && t.PullNumber == pr.Number && t.PullRepo == pr.Repo {
-				stands = approvalStands(*pr, true, row.Commit)
+				stands = approvalStands(*pr, true, row.Commit) ||
+					row.Commit != t.PullHead && stands && !codeOnItsWay(*pr)
 			}
 			if !stands || !approved {
 				continue
@@ -1186,6 +1262,10 @@ func rejectedJoin(evidence []Attestation, t Task, phase Phase, row Row) bool {
 		return a.Attester == t.ID && a.Position == t.At && a.Entry == row.Decision.Entry &&
 			a.Attempt == t.JoinAttempt && a.Verdict == VerdictFail
 	})
+}
+
+func approvedOnReport(row Row) bool {
+	return row.Decision.State == DecisionApproved && completionDecided(row, row.Decision)
 }
 
 // finishAttested makes done, until a round makes none, each passed task whose needs are done, whose
@@ -1509,9 +1589,10 @@ func readStands(s State, t Task) bool {
 
 // passedHeadCurrent says whether t's final head, the head of its last own pass, is current: a read
 // of it stands for the inputs t needs now (readStands), and its pull request, where it has one,
-// stands at that head (main's workflow/attestation.go:246-253 at 22fa0ba1).
+// stands at that head or at a later head to which only merges of main lead from it
+// (carriedTo).
 func passedHeadCurrent(s State, t Task) bool {
-	return t.JoinedHead != "" && (t.PullState == "" || t.PullHead == t.JoinedHead) && readStands(s, t)
+	return t.JoinedHead != "" && (t.PullState == "" || carriedTo(t, t.JoinedHead)) && readStands(s, t)
 }
 
 // lackingInputs is each input t's read compares (readInputs) that its head does not contain, neither

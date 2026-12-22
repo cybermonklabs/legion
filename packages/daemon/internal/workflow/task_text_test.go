@@ -147,6 +147,9 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 	hasPrefix(t, "reviewer", reviewer, continued+"reviewing. Task: a. Step 2 of 2: reviewer."+steps+
 		" Step 1 (implementer) reported: implement version 1."+
 		handoffPartOf(t, "LEGION-208", "implement", 1))
+	if resume := phaseResumeTask(t, pool, engine, root.Key); !strings.HasSuffix(resume, reviewLaunchHeads) {
+		t.Fatalf("resume of the non-attesting review = %q, want its recorded launch heads %q", resume, reviewLaunchHeads)
+	}
 
 	// A worker resumed in its step is told the working copy, the phase and the report before its
 	// step, as the start that began it was, then the pull request of its task, #42 of sjawhar/legion

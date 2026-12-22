@@ -1052,13 +1052,9 @@ def rejoinAttester (st : Stepping) (ti : Nat) (carried : Bool := false) : Steppi
               «from» := if carried then "" else «from», reason := if carried then "" else rejoinReason, carried } }).2
   return st
 
-/-- Go's `settlePass` (`core/workflow/attest.go:1043-1109` at c2101c3a), one whole pass of the settle of the
-attestations: the finish (`finishAttested`), then, over the tasks the finish left, each stale join rejoined, and each
-wait for attestation whose work stands moved on (its merge's gate read on the way), or rejoined where the task
-implements nothing and its work was rejected, its reviewer's row holds no report on this join, or its join is no longer
-current; since S3 a task at its merge does not move on while a stale step of it still has to pass again (`reruns`).
-Since c2101c3a a move on from a review step on an approval binds it to the pull request the selected review run names
-(`Run.pullRequest`), the task's preferred one only where no run is found, and binds nothing where that run names none. -/
+/-- The attestation pass finishes eligible tasks, rejoins stale joins, and moves tasks whose attestation wait can clear.
+A review releases only on an approval of its own completed run; a merge stays in place while a stale step is rerunning.
+The selected review run names the pull request to bind, so a different pull request cannot inherit the approval. -/
 def settlePass (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -1094,9 +1090,7 @@ def settlePass (st : Stepping) : Stepping := Id.run do
     if step.phase == Reviewing && !onMain t &&
         (!reviewAttestationStands settled.pullRequest t row || !approved) then
       continue
-    -- S3: a task does not leave its merge while a stale step still has to pass again, here as at its entry
-    -- (`takesMergeNow`) and at a return (`clearReruns`): LEGION 2026-12-18 16:27Z, "the take waits until every owed
-    -- rerun has passed again"; A8; R24's order.
+    -- A merge cannot leave its place until every owed rerun passes again.
     if step.phase == Merging && !t.reruns.isEmpty then
       continue
     let (word, writer) := handoffOf step.phase
@@ -2800,51 +2794,70 @@ def joinCarried (st : Stepping) : Stepping := Id.run do
         carried := true } }).2
   return st
 
+/-- Go's `passMoved` (`settle.go`): `t`'s pass went stale: `t` passed or waits at its merge's gate
+(`waitsAtMergeGate`), a read of its own joined head, the head of its last own pass, stands (`readStands`), and a commit
+that is no merge of main moved its own pull request off that head (`movedFrom`), so no read of that head makes it
+current (`passedHeadCurrent`) and its steps run again. -/
+def passMoved (s : State) (t : Task) : Bool :=
+  (t.state == TaskPassed || waitsAtMergeGate t) && readStands s t && movedFrom t t.joinedHead
+
 /-- Go's `returnsLacking`: the settle's last pass returns task `t` of `s`: the plan attests, the tree does not linger,
 `t`'s own pull request did not merge to main (it would stand as on main, `standsOnMain`, or as merged at the merge's
-gate, `mergeAttested`; a merge into another issue's branch is no merge of its work, spec v105), `t` passed, or merges
-and waits for attestation at the merge's gate, which has not merged it, and `t` is in one of the pass's cases: its own
-head's read stands and lacks an input (`readLacksInput`, LEGION's decisions of 2026-12-16 22:36Z and 22:53Z); or it
-implements and cannot be read, no run of it at its place standing in the current generation (`unreadable`, LEGION's
-decisions of 2026-12-17 06:33Z for a passed task and 08:05Z at the merge's gate). INFRA-3570. -/
+gate, `mergeAttested`), and `t` passed or waits for attestation at that gate. The pass returns it when its head
+lacks an input, or when it implements and either cannot be read or its pass went stale (`passMoved`). -/
 def returnsLacking (s : State) (t : Task) : Bool :=
   s.attests && !s.lingers && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
-    (readLacksInput s t || implements t && unreadable s t)
+    (readLacksInput s t || implements t && unreadable s t || implements t && passMoved s t)
 
 /-- Go's `rejoinsUnread`: the settle's last pass rejoins task `t` of `s` (`rejoinAttester`: a new join, its own step
 runs again): the plan attests, the tree does not linger, `t`'s own pull request did not merge to main (it stands as on
 main and holds no task, or as merged at the merge's gate), `t` passed, or merges and waits for attestation at the
-merge's gate, implements nothing, and cannot be read (`unreadable`; LEGION's decisions of 2026-12-17 08:05Z for a
-passed task and of 2026-12-18 08:34Z, #10082, for the task that merges at its gate: with no run in the generation no
-read of its head is ever asked, so its gate stays shut, and the rejoin runs its step again, whose run lets the read be
-asked; main's `returnLacking`, `workflow/attestation.go:774` and `:800-804` at cybermonklabs/legion#9982's 22fa0ba1,
-which joins again such a task at its gate too). INFRA-3570. -/
+merge's gate, implements nothing, and either cannot be read or its pass went stale (`passMoved`). -/
 def rejoinsUnread (s : State) (t : Task) : Bool :=
   s.attests && !s.lingers && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
-    !implements t && unreadable s t
+    !implements t && (unreadable s t || passMoved s t)
 
 /-- Go's `lackingWhy`: what the return of `t` of `s` carries to its implementer, as the task `u` the stepping holds of
-its id, and as main's `returnLacking` words its start (`workflow/attestation.go:787-808` at cybermonklabs/legion#9982's
-22fa0ba1). Where its head's read lacks inputs (`readLacksInput`), its joined head and each input that head does not
-contain (`lackingInputs`), which the start names for its implementer to merge; else no read can serve it
+its id. Where its head's read lacks inputs (`readLacksInput`), its joined head and each input that head does not
+contain (`lackingInputs`), which the start names for its implementer to merge; where its pass went stale
+(`passMoved`), its joined head and the head its pull request moved to (`moved`); else no read can serve it
 (`unreadable`): its passed head, marked as having no run in this generation (`unread`). -/
 def lackingWhy (s : State) (t u : Task) : FailedInput :=
   if readLacksInput s t then
     { (default : FailedInput) with task := t.id, place := t.«at», input := t.id, head := u.joinedHead,
                                    lacking := lackingInputs s t }
+  else if passMoved s t then
+    { (default : FailedInput) with task := t.id, place := t.«at», input := t.id, head := u.joinedHead, moved := t.pullHead }
   else
     { (default : FailedInput) with task := t.id, place := t.«at», input := t.id, head := u.passedHead, unread := true }
+
+/-- Go's `forwardWaits` (`settle.go`): the head at which a pass of `t` waits for the read of whether only merges of main
+lead from it to the head `t`'s open pull request holds (`forwardDue`), and whether one does: on a plan that attests,
+in a tree that does not linger, of a task whose work is not on main, its joined head where it passed or waits at its
+merge's gate (the gate reads it, `passedHeadCurrent`), and its review's approved head where it waits for its
+attestation at a review (the settle reads it, `settleAttestations`). -/
+def forwardWaits (s : State) (t : Task) : String × Bool :=
+  if !s.attests || s.lingers || onMain t then ("", false)
+  else if t.state == TaskPassed || t.state == TaskRunning && waitsAtMergeGate t then
+    (t.joinedHead, forwardDue t t.joinedHead)
+  else if t.state != TaskRunning || t.wait != WaitAttestation || !(stepAt t t.«at»).2 ||
+      (stepAt t t.«at»).1.phase != Reviewing then ("", false)
+  else
+    let step := (stepAt t t.«at»).1
+    let row := rowAt s.rows t.id t.«at» step.role
+    if !approvedOnReport row then ("", false)
+    else (row.decision.head, forwardDue t row.decision.head)
 
 /-- Go's `returnLacking`, the settle's last pass: each task of the state the pass begins with (`s0`) that the pass
 returns (`returnsLacking`) goes back to its last implementation step by the return of a failed input (`returnInput`):
 it runs again, its count of returns raised, and its start, the ordinary start of that step, is owed or held carrying
 its own head as the one that failed, so its implementer brings the input in, or makes the head the current generation
-can read; a task that merges reaches the merge's gate again only through a read of its new head. Each task it rejoins
-(`rejoinsUnread`) goes back to its first attesting place through `rejoinAttester`: a new join is asked, and its own
-step runs again. A task whose own pull request merged to main stays: it stands as on main and holds no task, or
-stands as merged at the merge's gate. -/
+can read. A task that merges reaches its gate again only through a read of its new head. If a task in `s0`
+verifies, the pass holds an eligible return instead. An eligible rejoin with a nonempty line goes through
+`rejoinAttester`. A task whose own pull request merged to main stays. If neither branch is selected, the pass
+asks a due read of whether only merges of main lead to the task's pull request head, once per step. -/
 def returnLacking (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -2857,8 +2870,10 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
         st := waitVerifying st (taskIndex st.s.tasks t.id).1
       else
         st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
-    else if rejoinsUnread s0 t then
+    else if rejoinsUnread s0 t && !u.line.isEmpty then
       st := rejoinAttester st (taskIndex st.s.tasks t.id).1
+    else if (forwardWaits s0 t).2 then
+      st := readForward st t (forwardWaits s0 t).1
   return st
 
 /-- A stale step is started by an owe, a held start or an open run in the current generation. -/

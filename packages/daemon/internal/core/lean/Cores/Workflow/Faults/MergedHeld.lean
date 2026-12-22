@@ -71,7 +71,7 @@ def literalAttestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : R
     if r.commit == "" || !(r.commit == «in».head || t.joinedHead == r.commit && headOf t.joinedInputs «in».key == «in».head ||
         proved) then
       return ([], "ATTESTATION_OLD_HEAD", oldHeadWords r.commit «in».key «in».head)
-  return (attestationsKept s t row entry r, "", "")
+  return (attestationsKept s t row entry r entry.stepID, "", "")
 
 /-- Task `a` at its implementing step, its own pull request #42 merged into another issue's branch at `h7`. -/
 def otherHead : State := mergedPull "h7" true

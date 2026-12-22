@@ -1340,9 +1340,9 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 // custom plans did wherever the statistics said no lifecycle row exists
 // (TestTheDueReadsProbeOnlyTheirOwnProject). outboxLaneFree and heldRowsSQL's waits_on do the same.
 //
-// A delayed retry for the same attestation could overwrite a later verdict. Within the same
-// task and attesting step identity, a legacy row with no pull request overlaps every named
-// pull request because the publisher cannot know which one the reader will assign to it.
+// A delayed retry could overwrite a later verdict for the same pull request, even at
+// the same attempt and entry. A legacy unnamed write overlaps every pull request
+// under its task and attesting step key because its destination is not known.
 var outboxInOrder = builtSQL(`not (outbox.kind = $2 and exists (select 1 from outbox older
 			where older.project = outbox.project and older.kind = $2 and older.issue = outbox.issue and older.id < outbox.id))
 		and not (outbox.kind = $2 and exists (select 1 from outbox publish

@@ -25,7 +25,7 @@ import (
 const (
 	pullRequestApprovalStamp      = 20261221053235
 	attestationPullsStamp         = 20261221103934
-	attestationBlockIdentityStamp = 20261221105704
+	attestationBlockIdentityStamp = 20261221211005
 	startFreshStamp               = 20261222023602
 )
 

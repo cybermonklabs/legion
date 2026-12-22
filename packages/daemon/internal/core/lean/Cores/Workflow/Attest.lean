@@ -31,6 +31,7 @@ def EffectTell : EffectKind := "tell"
 def EffectLateReview : EffectKind := "late_review"
 def EffectReadInputs : EffectKind := "read_attestations"
 def EffectJoin : EffectKind := "join"
+def EffectReadForward : EffectKind := "read_forward"
 
 def ToldInputHead : String := "attestation-input-told"
 /-- The kind of the told record of a review whose failure is main's (`Review.lean`, `rejectionReturnsWork`). -/
@@ -428,10 +429,22 @@ def attestationReport (task : String) (inputs failed : List String) (fails : Boo
     return (inputs, "", "")
   return (failed, "", "")
 
-/-- The attestations a report at `t`'s attesting place keeps, one per input the step attests, of the run `entry` and
-`t`'s join attempt, read at the report's commit: `fail` for each input it fails, else `read` for a reviewer's approval,
-else `pass`. -/
-def attestationsKeptAt (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (place : Int64) :
+/-- An earlier report uses its own run's step ID. If that run is unknown, the ID is empty. -/
+def attestationStepID (s : State) (entry : Run) (r : Report) : String :=
+  if r.entry <= 0 || r.entry >= entry.entry then entry.stepID
+  else
+    let matchesRun := fun (run : Run) =>
+      run.task == entry.task && run.place == entry.place && run.role == r.role && r.claim != "" &&
+        run.claim == r.claim && run.entry == r.entry
+    if matchesRun s.attestationRun then s.attestationRun.stepID
+    else
+      match s.runs.find? matchesRun with
+      | some run => run.stepID
+      | none => ""
+
+/-- One row per input the step attests, at the standing entry and join attempt, with the reporting step ID.
+Each row records the report's commit: `fail` for a failed input, else `read` for a reviewer's approval, else `pass`. -/
+def attestationsKeptAt (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (place : Int64) (stepID : String) :
     List Attestation := Id.run do
   let inputs := attestedInputs s t place
   let fails := r.verdict == VerdictFail ||
@@ -445,13 +458,14 @@ def attestationsKeptAt (s : State) (t : Task) (row : Row) (entry : Run) (r : Rep
       verdict := VerdictRead
     if failed.contains id then
       verdict := VerdictFail
-    kept := kept ++ [{ task := id, attester := t.id, position := place, entry := entry.entry, stepID := entry.stepID,
+    kept := kept ++ [{ task := id, attester := t.id, position := place, entry := entry.entry, stepID,
                        attempt := t.joinAttempt, sourceHead := headOf expected id, readHead := r.commit,
                        verdict, report := r.record }]
   return kept
 
-def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : List Attestation :=
-  attestationsKeptAt s t row entry r t.«at»
+def attestationsKept (s : State) (t : Task) (row : Row) (entry : Run) (r : Report)
+    (stepID : String := entry.stepID) : List Attestation :=
+  attestationsKeptAt s t row entry r t.«at» stepID
 
 /-- Go's `onMainFailure`: the failure names at least one task (`failed`, the tasks `attestationReport` settles on: the
 tasks the report names, or the one input of a failure that names none) and every task it names is on main by its own
@@ -535,7 +549,7 @@ def attestationOfAt (s : State) (t : Task) (row : Row) (entry : Run) (r : Report
     return ([], code, words)
   else if r.role == Reviewer && failed.length > 0 && row.decision.state == DecisionApproved then
     return ([], "FAILED_TASKS_NEED_REJECTION", failedNeedRejectionWords)
-  else if r.role == Reviewer && fails && onMain t then
+  else if (r.role == Reviewer || place != t.«at») && fails && onMain t then
     return ([], "", "")
   else if !late && onMainFailure s failed then
     return ([], "FAILED_INPUTS_ON_MAIN", onMainWords t.id failed)
@@ -555,7 +569,8 @@ def attestationOfAt (s : State) (t : Task) (row : Row) (entry : Run) (r : Report
     if r.commit == "" || !(r.commit == «in».head || t.joinedHead == r.commit && headOf t.joinedInputs «in».key == «in».head ||
         proved) then
       return ([], "ATTESTATION_OLD_HEAD", oldHeadWords r.commit «in».key «in».head)
-  return (attestationsKeptAt s t row entry r place, "", "")
+  let stepID := attestationStepID s entry r
+  return (attestationsKeptAt s t row entry r place stepID, "", "")
 
 def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) (current late : Bool) :
     List Attestation × String × String := attestationOfAt s t row entry r t.«at» current late
@@ -820,11 +835,38 @@ added, the read no longer stands, and the head is read again (`queueAttestationR
 def readStands (s : State) (t : Task) : Bool :=
   (readInputs s t).2 && ownHeadCovered t && t.readComparedKnown && t.readCompared == (readInputs s t).1
 
+/-- Go's `carriedTo`: a pass at `head` stands at the head `t`'s own pull request holds: `head` is that head, or only
+merges of main lead from `head` to it, whatever they change, as Dispatch answered the read of the pair (each pass, the
+owner's acceptance included, carries across a merge of main). The merge's gate reads it at `t`'s joined head
+(`passedHeadCurrent`), and the settle reads it at a review's approved head (`settleAttestations`, `Step.lean`). -/
+def carriedTo (t : Task) (head : String) : Bool :=
+  head == t.pullHead || head != "" && t.forward == ({ «from» := head, to := t.pullHead, carries := true } : Forward)
+
+/-- Go's `movedFrom`: a pass at `head` went stale: `t`'s own pull request is open at another head, and Dispatch answered
+the read of the pair that a commit other than a merge of main leads there (such a commit makes the pass stale, so its
+step runs again). -/
+def movedFrom (t : Task) (head : String) : Bool :=
+  t.pullState == PullRequestOpen && head != "" && head != t.pullHead &&
+    t.forward == ({ «from» := head, to := t.pullHead, carries := false } : Forward)
+
+/-- Go's `forwardDue`: a pass at `head` waits for the read of whether only merges of main lead from `head` to the head
+`t`'s open pull request holds: the pull request stands at another head, and no answer names that pair. -/
+def forwardDue (t : Task) (head : String) : Bool :=
+  t.pullState == PullRequestOpen && head != "" && head != t.pullHead &&
+    (t.forward.«from» != head || t.forward.to != t.pullHead)
+
+/-- Go's `readForward`: the read of whether only merges of main lead from `head` to the head `t`'s own pull request
+holds, asked once in a step. -/
+def readForward (st : Stepping) (t : Task) (head : String) : Stepping :=
+  let read : ReadForward := { task := t.id, «from» := head, to := t.pullHead }
+  if st.effects.any (fun e => e.kind == EffectReadForward && e.forward == read) then st
+  else (emit st { (default : Effect) with kind := EffectReadForward, forward := read }).2
+
 /-- Go's `passedHeadCurrent`: `t`'s final head, the head of its last own-step pass, is current: a read of it stands for
-the inputs `t` needs now (`readStands`), and its pull request, where it has one, stands at that head (main's
-`workflow/attestation.go:246-253` at 22fa0ba1). -/
+the inputs `t` needs now (`readStands`), and its pull request, where it has one, stands at that head or at a later head
+to which only merges of main lead from it (`carriedTo`). -/
 def passedHeadCurrent (s : State) (t : Task) : Bool :=
-  t.joinedHead != "" && (t.pullState == "" || t.pullHead == t.joinedHead) && readStands s t
+  t.joinedHead != "" && (t.pullState == "" || carriedTo t t.joinedHead) && readStands s t
 
 /-- Go's `lackingInputs`, main's `lackingInputs` (`workflow/attestation.go:830-840` at 22fa0ba1): each input `t`'s read
 compares (`readInputs`) that its head does not contain, neither its joined head nor held under its key, in key order;
@@ -923,6 +965,12 @@ def finishAttested (st : Stepping) : Stepping :=
 
 def merges (t : Task) : Bool :=
   t.line.any fun step => step.phase == Merging
+
+/-- Go's `WaitsAtMergeGate`: `t` waits for attestation at its merge's gate: its line merges, its place is its last step
+with a place of its line after it, and its step waits for attestation. -/
+def waitsAtMergeGate (t : Task) : Bool :=
+  t.wait == WaitAttestation && merges t && isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1) &&
+    t.«at» < Int64.ofNat t.line.length
 
 def doneState (s : State) (t : Task) : TaskState :=
   if s.attests && !merges t then TaskPassed else TaskDone
