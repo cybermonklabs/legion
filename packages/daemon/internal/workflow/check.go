@@ -243,9 +243,8 @@ func (e *Engine) mergingTask(ctx context.Context, tx pgx.Tx, issue record.Issue)
 
 // checkWorker is the claim of check's checking worker, by the one rule of which claim works a
 // check's looks (record.CheckWorker), which the outbox's bound of a look a pause held reads too.
-// The workflow reads it for the looks' start, retirement and close (checkWorkerNamed), the boot's
-// read of the look task that claim holds (lookTaskGivesAnotherID), the claim failure that ends a
-// look (checksOn), the claim a retro (retroHoldsCheck, stopIssueAfterRetro), a leave and a linger
+// The workflow reads it for the looks' start, retirement and close (checkWorkerNamed), the claim
+// failure that ends a look (checksOn), the claim a retro (retroHoldsCheck, stopIssueAfterRetro), a leave and a linger
 // (beginLinger) spare for the check, and the one claim a wake between looks reaches (CheckWakeOf).
 func checkWorker(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, check record.ProductionCheck) (claim.Token, error) {
 	return record.CheckWorker(ctx, store, tx, issue.Key, issue.Project, check)
