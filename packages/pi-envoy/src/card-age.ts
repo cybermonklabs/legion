@@ -511,7 +511,7 @@ function toonString(raw: string): string {
 }
 
 /** A wait in whole minutes: `52 min`, or `4 h 45 min`. */
-export function duration(ms: number): string {
+function duration(ms: number): string {
   const minutes = Math.floor(ms / 60_000);
   const hours = Math.floor(minutes / 60);
   return hours === 0 ? `${minutes} min` : `${hours} h ${minutes % 60} min`;

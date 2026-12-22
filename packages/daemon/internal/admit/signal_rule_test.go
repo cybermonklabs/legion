@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/signals"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // Admission by signals: a pass admits an entry below P0 that takes a slot of the cap
@@ -301,7 +302,7 @@ func TestASignalReaderErrorEndsThePassAndChangesNothing(t *testing.T) {
 	admission.UseSignals(func(context.Context, pgx.Tx, time.Time) (signals.Snapshot, bool, error) {
 		return signals.Snapshot{}, false, unread
 	})
-	_, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "pause", "project-resumed", intake.ProjectResumed{},
+	_, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "pause", "project-resumed", intake.ProjectResumed{},
 		Handlers(record.NewStore(), acmeProject, admission.engine, admission)...)
 	if !errors.Is(err, unread) || !strings.Contains(err.Error(), "read the signals") {
 		t.Errorf("the resume's pass ended with %v, want the reader's error, wrapped with what the pass was reading", err)

@@ -317,6 +317,7 @@ type rankWindowStack struct {
 }
 
 // rankWindowPull is one pull request of the window's repository as the fake GitHub answers it.
+// Body is its description, empty unless a caller claims an issue there.
 type rankWindowPull struct {
 	Number                        int
 	Head, HeadRef, BaseRef, Title string
@@ -329,13 +330,13 @@ type rankWindowPull struct {
 // open puts pull request number of issue at head on the fake GitHub, its head branch
 // legion/<issue> into baseRef, approved at head by an account that can write to the repository,
 // with its required check passed at head in the listener's CI record. The title names the issue,
-// which is how Dispatch's attribution links it, and the body names it on a standalone
-// `Dispatch: <issue>` line, which is how the merge bot and its window find the issue of a pull
-// request no issue links; a Legion pull request names its issue both ways.
+// as a Legion pull request's does, which is how Dispatch's attribution links it; the body claims
+// it on a standalone `Dispatch:` line (statesClaim), which is how the merge bot and its window take
+// a pull request's issue, never from its title.
 func (w *rankWindow) open(number int, issue scratchIssue, head, baseRef string, stack *rankWindowStack) rankWindowPull {
 	w.t.Helper()
 	pull := rankWindowPull{Number: number, Head: head, HeadRef: "legion/" + issue.Key, BaseRef: baseRef,
-		Title: issue.Key + ": the change of " + issue.Key, Body: "Dispatch: " + issue.Key, Stack: stack, ApprovedAt: time.Now().UTC()}
+		Title: issue.Key + ": the change of " + issue.Key, Body: statesClaim(issue.Key), Stack: stack, ApprovedAt: time.Now().UTC()}
 	w.github.put(pull)
 	w.passed(number, head)
 	w.board.note("opened #%d of %s at %s, %s into %s, approved and %s passed at its head", number, issue.Key, head[:7], pull.HeadRef, baseRef, rankWindowRequired)
@@ -740,7 +741,11 @@ func (p rankWindowPull) node() map[string]any {
 	history["authorCanPushToRepository"] = true
 	opinion := review
 	histories := []any{history}
+	updatedAt := p.ApprovedAt
+	reviewDecision := "APPROVED"
 	if !p.ChangesRequestedAt.IsZero() {
+		updatedAt = p.ChangesRequestedAt
+		reviewDecision = "CHANGES_REQUESTED"
 		opinion = maps.Clone(review)
 		opinion["databaseId"] = 100*p.Number + 2
 		opinion["state"] = "CHANGES_REQUESTED"
@@ -749,8 +754,10 @@ func (p rankWindowPull) node() map[string]any {
 		changed["authorCanPushToRepository"] = true
 		histories = append(histories, changed)
 	}
-	return map[string]any{"number": p.Number, "state": "OPEN", "headRefOid": p.Head, "headRefName": p.HeadRef, "baseRefName": p.BaseRef,
-		"isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE", "stack": stack, "title": p.Title,
+	return map[string]any{"number": p.Number, "state": "OPEN", "updatedAt": updatedAt.Format(time.RFC3339Nano),
+		"headRefOid": p.Head, "headRefName": p.HeadRef, "baseRefName": p.BaseRef,
+		"isCrossRepository": false, "isDraft": false, "isInMergeQueue": false, "mergeable": "MERGEABLE",
+		"reviewDecision": reviewDecision, "stack": stack, "title": p.Title,
 		"labels":                   map[string]any{"nodes": []any{}},
 		"latestOpinionatedReviews": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{opinion}},
 		"reviews":                  map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": histories}}
