@@ -129,6 +129,7 @@ func readControllerInboundTranscript(body []byte, session, model string) ([]cont
 		}
 		var entry struct {
 			Type       string          `json:"type"`
+			Version    int             `json:"v"`
 			ID         string          `json:"id"`
 			Parent     string          `json:"parentId"`
 			CustomType string          `json:"customType"`
@@ -151,6 +152,10 @@ func readControllerInboundTranscript(body []byte, session, model string) ([]cont
 			return nil, fmt.Errorf("line %d: %w", lineNumber, err)
 		}
 		if !header {
+			// Oh My Pi reserves its first line for mutable title metadata.
+			if lineNumber == 1 && entry.Type == "title" && entry.Version == 1 {
+				continue
+			}
 			if entry.Type != "session" || entry.ID != session {
 				return nil, fmt.Errorf("transcript starts with %s %q, want session %s", entry.Type, entry.ID, session)
 			}
