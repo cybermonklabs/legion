@@ -69,8 +69,8 @@ var _ = declareSettingGroup(settingGroup{
 
 type workerListenerSettings struct {
 	address, certFile, keyFile string
-	issuer, audience          string
-	namespace, account        string
+	issuer, audience           string
+	namespace, account         string
 	chatTokenFile              string
 }
 
