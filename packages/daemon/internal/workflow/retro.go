@@ -390,7 +390,7 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // into merging does with a merge already made: where the workflow core takes it at that move
 // (plan.taken), no merger starts, and the take, early or the issue's last, is the core's, so the task
 // says only that (retroMergedTask, or retroLinkedMergedTask where the merge taken is of a linked pull
-// request the task merges by, having none of its own: linkedMergeOfTask); where the core takes
+// request the task merges by, having none of its own: LinkedOnlyMerge); where the core takes
 // nothing (a link of the issue's set, or this process's boot, holds its last take), the move starts
 // the merger (retroBesideMergeTask); one that merged into another issue's
 // branch starts no merger and takes nothing, and the issue stays in merging until a person for a
@@ -634,7 +634,7 @@ func retroMergedTask(stood record.Issue, at Standing) string {
 
 // retroLinkedMergedTask is retroMergedTask where the merge the workflow core takes at the move is
 // of a linked pull request of no task, which the task merges by since it has no pull request of its
-// own (linkedMergeOfTask), so the task names that linked pull request's merge, not its own.
+// own (LinkedOnlyMerge), so the task names that linked pull request's merge, not its own.
 func retroLinkedMergedTask(stood record.Issue, at Standing) string {
 	return retroTask(stood, at, openMergedFindingsClause, " A linked pull request merged before the merge of this retro's task started, and the task has "+
 		"no pull request of its own, so no merger runs. The retro moves the issue nowhere and holds no close.")

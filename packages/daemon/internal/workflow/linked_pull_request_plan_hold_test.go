@@ -107,3 +107,94 @@ func TestOnlyRunNamedLinksHoldTheCloseOfSeveralMerges(t *testing.T) {
 		})
 	}
 }
+
+func TestALinkOnlyMergeUsesTheSameLinkForItsQueueRemovalAndCloseHold(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		withOwn bool
+	}{
+		{name: "no own pull request"},
+		{name: "own pull request still open", withOwn: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const task = "review"
+			pool, engine := migratedPool(t), noCheckEngine()
+			root := stepRoot(t, pool, phase.Merging)
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: "work", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskDone, place: stepPlace(1)},
+				planTask{id: task, steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, needs: []string{"work"},
+					state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceMerge}})
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				for _, name := range []string{"work", task} {
+					id := storedTaskID(t, tx, engine.store, root.Key, root.Generation, name)
+					if _, err := engine.store.AssignTaskBranch(t.Context(), tx, id); err != nil {
+						return err
+					}
+				}
+				if !tc.withOwn {
+					return engine.store.DeletePullRequest(t.Context(), tx, root.Repo, 42)
+				}
+				return nil
+			})
+			merger := seedReleasedAgent(t, pool, root.Key, claim.RoleMerger, claim.NumberedAgentName(claim.RoleMerger, claim.FirstAgentNumber))
+			seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: task, Kind: record.PlaceMerge}, merger, record.RunEntry{}, stepClock, true)
+			apply := applyFacts(t, pool, engine)
+			linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
+			pr := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number)
+			root = storedIssue(t, pool, root.Key)
+			want := 1
+			if tc.withOwn {
+				want = 0
+			}
+			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				named, planned, err := engine.store.PlanRunPullRequests(ctx, tx, root.Key)
+				if err != nil {
+					return err
+				}
+				if !planned || runNamesPullRequest(named, engine.RepositoryRenames().Same, pr.Repo, pr.Number) {
+					t.Fatalf("premise: planned=%t, named links=%+v; want an owner plan whose runs do not name the link", planned, named)
+				}
+				holds, err := setHolds(ctx, engine.store, engine.RepositoryRenames(), tx, root.Key)
+				if err != nil {
+					return err
+				}
+				if len(holds) != want || want == 1 && (holds[0].row == nil || holds[0].row.Number != pr.Number || holds[0].row.Repo != pr.Repo) {
+					t.Errorf("close holds = %+v; want %d for the open linked pull request", holds, want)
+				}
+				at, err := MergingAt(ctx, engine.store, tx, root.Key, func(string) string { return pr.Repo },
+					engine.RepositoryRenames().Same, pr.Number, pr.HeadSHA)
+				if err != nil {
+					return err
+				}
+				if want == 1 && (at.Left != "" || at.Task != task || at.Merger != merger) ||
+					want == 0 && (at.Left == "" || at.Merger != "") {
+					t.Errorf("queue removal reads task %q, merger %q, left %q; want a route to %s's merger only without an own pull request", at.Task, at.Merger, at.Left, task)
+				}
+				return nil
+			})
+			mustSpend(t, "the linked pull request leaving the queue", apply("dequeue", intake.PullRequestDequeued{
+				Repo: pr.Repo, Number: pr.Number, HeadSHA: pr.HeadSHA, Reason: "CI_FAILURE",
+			}))
+			if got := len(issueOutboxOf(t, pool, root.Key, "merge_queue_read")); got != want {
+				t.Errorf("queued %d merge-queue reads; want %d", got, want)
+			}
+			mustSpend(t, "the queue read finding the linked pull request open", apply("dequeue-read", intake.MergeQueueReadDone{
+				Issue: root.Key, Repo: pr.Repo, Number: pr.Number, Head: pr.HeadSHA,
+			}))
+			if got := len(issueOutboxOf(t, pool, root.Key, "merge_queue_removal")); got != want {
+				t.Errorf("queued %d merger notices; want %d", got, want)
+			}
+			mustSpend(t, "the later merge of the link", apply("linked-merge", deployMerged))
+			if tc.withOwn {
+				stillOpen(t, pool, root.Key, phase.Merging, "the linked merge with an own pull request still open")
+			} else {
+				closedDone(t, pool, root.Key, "the linked merge with no own pull request")
+				if got := storedIssue(t, pool, root.Key).Merge; got.Number != pr.Number || got.Repo != pr.Repo {
+					t.Fatalf("the merge snapshot = %+v; want the same link the hold and the merger read", got)
+				}
+			}
+		})
+	}
+}

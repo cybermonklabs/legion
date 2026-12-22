@@ -679,17 +679,15 @@ func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err != nil {
 		return nil, nil, err
 	}
-	return e.mergesOfRunWithOwn(ctx, tx, issue, owns, reader, false)
+	return e.mergesOfRunWithOwn(ctx, tx, issue, owns, reader, nil)
 }
 
 // mergesOfRunWithOwn is mergesOfRun over owns, the own pull requests of the tasks that merge as the
-// caller read them, nil where the caller knows none counts. An owner's plan counts only links
-// named by a run. A sole merge task with no implementation or own pull request can instead take
-// a linked merge without a run naming it (allowUnnamedLinks). Other rows of a task count only
-// where its own row counts and a run named the row.
+// caller read them. It uses the same linked set as the close and queue; another row of a task
+// counts only where its own row counts and a run named it.
 // Keep the run's selection authoritative: an unrelated merge on the same task branch must not
 // create a production check that the issue would then have to wait for.
-func (e *Engine) mergesOfRunWithOwn(ctx context.Context, tx pgx.Tx, issue record.Issue, owns []record.PullRequest, reader string, allowUnnamedLinks bool) ([]*record.PullRequest, *record.PullRequest, error) {
+func (e *Engine) mergesOfRunWithOwn(ctx context.Context, tx pgx.Tx, issue record.Issue, owns []record.PullRequest, reader string, links *mergeLinkSet) ([]*record.PullRequest, *record.PullRequest, error) {
 	set, err := e.pullRequestSet(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, nil, err
@@ -719,41 +717,26 @@ func (e *Engine) mergesOfRunWithOwn(ctx context.Context, tx pgx.Tx, issue record
 	isOwn := func(pr record.PullRequest) bool {
 		return slices.ContainsFunc(owns, func(own record.PullRequest) bool { return e.samePullRequest(own, pr) })
 	}
-	var named []record.RunPullRequest
-	var readPlan, planned, unnamedSnapshot bool
-	namedByRun := func(pr *record.PullRequest) (bool, error) {
-		if !readPlan {
-			var err error
-			if named, planned, err = e.store.PlanRunPullRequests(ctx, tx, issue.Key); err != nil {
-				return false, err
-			}
-			readPlan = true
-		}
-		return runNamesPullRequest(named, e.cfg.RepositoryRenames.Same, pr.Repo, pr.Number), nil
-	}
+	unnamedSnapshot := false
 	for at := range set {
 		pr := &set[at]
 		if pr.State != record.PullRequestMerged || isOwn(*pr) {
 			continue
 		}
+		fromOwnTask := !pr.Linked && pr.Task != "" && ownTask(pr.Task)
+		if links == nil && (pr.Linked || fromOwnTask) {
+			read, err := mergeLinksOf(ctx, e.store, tx, issue.Key, nil)
+			if err != nil {
+				return nil, nil, err
+			}
+			links = &read
+		}
 		switch {
-		case pr.Linked && !allowUnnamedLinks:
-			ok, err := namedByRun(pr)
-			if err != nil {
-				return nil, nil, err
-			}
-			if planned && !ok {
-				unnamedSnapshot = unnamedSnapshot || pr == snapshot
-				continue
-			}
-		case !pr.Linked && pr.Task != "" && ownTask(pr.Task):
-			ok, err := namedByRun(pr)
-			if err != nil {
-				return nil, nil, err
-			}
-			if !ok {
-				continue
-			}
+		case pr.Linked && !links.includes(pr.Repo, pr.Number, pr.Task, e.cfg.RepositoryRenames.Same):
+			unnamedSnapshot = unnamedSnapshot || pr == snapshot
+			continue
+		case fromOwnTask && !runNamesPullRequest(links.named, e.cfg.RepositoryRenames.Same, pr.Repo, pr.Number):
+			continue
 		}
 		otherTask := pr.Task != "" && !ownTask(pr.Task)
 		if pr.MergedIntoIssueBase || otherTask || !madeInRun(pr, false, issue, run) {
@@ -1232,39 +1215,14 @@ func handedEntryOf(ctx context.Context, issue, task string) bool {
 	return ok && handed.issue == issue && handed.task == task
 }
 
-// linkedMergeOfTask is the merged linked pull request s's task takes as its merge where the task
-// has none of its own: a task with no implementation step can reach its merge with no own pull
-// request where its branch has no commits ahead of its base. It answers nil unless the task merges,
-// stands at its merge, implements nothing, its merge run names no pull request, it has no own pull
-// request (unless ownAbsenceKnown, the caller's own read of that), and the newest merge of the run
-// (newestMerge, applied breaking a tie) is a merged linked pull request of no task. The engine hands
-// it to the workflow core at an engine-written merge entry. Core-originated entry and recheck
-// load the candidate through LinkedOnlyMerge.
-func (e *Engine) linkedMergeOfTask(ctx context.Context, tx pgx.Tx, s TaskScope, ownAbsenceKnown bool) (*record.PullRequest, error) {
-	if s.plan == nil || !s.walk.Merges || !s.awaitsMerge() || s.plan.Implements(s.Task()) {
-		return nil, nil
-	}
-	if merging := s.plan.MergingTasks(); len(merging) != 1 || merging[0] != s.walk.Task {
-		return nil, nil
-	}
-	// A missing row is not proof that the merge run started without a pull request.
-	named, _, err := e.store.LatestRunPullRequest(ctx, tx, s.taskID, s.walk.Place)
-	if err != nil || named != nil {
+// LinkedOnlyMerge reads the latest eligible linked merge for task if it is the issue's only
+// merge task and has neither an implementation step nor an own pull request.
+func (e *Engine) LinkedOnlyMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, plan *record.StoredPlan, task string) (*record.PullRequest, error) {
+	links, err := mergeLinksOf(ctx, e.store, tx, issue.Key, plan)
+	if err != nil || links.linkOnlyTask == "" || links.linkOnlyTask != task {
 		return nil, err
 	}
-	if !ownAbsenceKnown {
-		own, err := e.store.MergePullRequestRow(ctx, tx, s.issue.Key, s.Task())
-		if err != nil || own != nil {
-			return nil, err
-		}
-	}
-	return e.LinkedOnlyMerge(ctx, tx, s.issue)
-}
-
-// LinkedOnlyMerge reads the latest eligible linked merge for the sole merge task after the caller
-// excludes any implementation step or own pull request. That task can take a link no run named.
-func (e *Engine) LinkedOnlyMerge(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.PullRequest, error) {
-	eligible, snapshot, err := e.mergesOfRunWithOwn(ctx, tx, issue, nil, "the merge snapshot", true)
+	eligible, snapshot, err := e.mergesOfRunWithOwn(ctx, tx, issue, nil, "the merge snapshot", &links)
 	if err != nil {
 		return nil, err
 	}

@@ -593,10 +593,9 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 // awaited it at its merge place (booted): for each issue in the workflow, not in verifying, the
 // workflow core rechecks the merge of each task standing at its merge, in the plan's task order
 // (recheckMerges), on that task's own selected pull request, the one its merger's run
-// names, ended or not, and before any run the one its branch ranks, or, for the plan's one task that
-// merges where it has no own pull request and its merge run names none, the newest linked merge of
-// the run (linkedMergeOfTask); a merged pull request of another task of its plan takes nothing for
-// it. A release before left such a task in merging, waiting for
+// names, ended or not, and before any run the one it selects, or the sole link-only task's
+// eligible linked merge (LinkedOnlyMerge). A merged pull request of another task takes nothing
+// for it. An older release left such a task in merging, waiting for
 // the issues beneath it, and so does a merge this process applied before its boot's fact
 // (AwaitBoot): the core takes each, the task done and, at the last take, the issue into verifying,
 // whose close waits for those issues as a term (takeCarried). Where no task stands at

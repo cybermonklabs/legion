@@ -2722,11 +2722,9 @@ type MergeAt struct {
 // (leftMergingAt). The task's own standing decides, never the phase the issue's other tasks give
 // it, so the merge of one task is judged while another task works a step or is held. The pull
 // request must be the own pull request of the task's merge (record.Store.MergeRunPullRequestRow
-// of that task), or one the issue links; under an owner's plan a linked pull request counts only
-// where a run of that plan names it (record.Store.PlanRunPullRequests, the rule each holder of the
-// close reads, setHolds), same saying whether two names are one repository. A pull request on no
-// task's branch is the merge of the plan's one merging task; where the plan has several, none of
-// them is picked for it, and the read answers why rather than failing the fact. The facts that
+// of that task), or a merge-relevant link (mergeLinksOf), same saying whether two names are one
+// repository. A pull request on no task's branch is the merge of the plan's one merging task; where
+// several merge, none is picked for it, and the read answers why rather than failing the fact. The facts that
 // write the read and the merger's message (dequeued, mergeQueueReadDone) and the daemon's outbox
 // rows that read the pull request and deliver the message read it through this one read, so all
 // four judge it from the same records. It is exported for those outbox rows (the daemon's
@@ -2750,19 +2748,19 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, r
 		return at, nil
 	}
 	at.PullRequest = pr
-	if pr.Linked {
-		named, planned, err := store.PlanRunPullRequests(ctx, tx, key)
-		if err != nil {
-			return MergeAt{}, err
-		}
-		if planned && !runNamesPullRequest(named, same, pr.Repo, pr.Number) {
-			at.Left = fmt.Sprintf("the issue links pull request %s, which no run of its owner's plan names", prName(pr.Repo, pr.Number))
-			return at, nil
-		}
-	}
 	stored, err := store.Plan(ctx, tx, key, issue.Generation)
 	if err != nil {
 		return MergeAt{}, err
+	}
+	if pr.Linked {
+		relevant, err := mergeLinksOf(ctx, store, tx, key, stored)
+		if err != nil {
+			return MergeAt{}, err
+		}
+		if !relevant.includes(pr.Repo, pr.Number, pr.Task, same) {
+			at.Left = fmt.Sprintf("the issue links pull request %s, which no run of its owner's plan names", prName(pr.Repo, pr.Number))
+			return at, nil
+		}
 	}
 	if stored != nil {
 		if _, on := pullRequestScopeOn(*issue, stored, *pr); !on && len(stored.MergingTasks()) != 1 {

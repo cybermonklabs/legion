@@ -128,7 +128,7 @@ type moveStart struct {
 //     held parent's release the core did not carry) onto an own pull request already merged to main
 //     hands that entry to the core (handMergeEntry, the merge_entry cause), which takes the merge or
 //     not; a task with no own pull request hands the merge of the linked pull request it waits on
-//     instead (linkedMergeOfTask). Where the core took, the take carried the whole merge step and the
+//     instead (LinkedOnlyMerge). Where the core took, the take carried the whole merge step and the
 //     retro, and the move ends with its news and notices. Every other move starts what a move into
 //     its phase starts (start): the phase's worker, the merger among them where the core took no
 //     merge GitHub already made (its close held by a link or the boot), and for accepting, whose
@@ -172,27 +172,22 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 		return err
 	}
 	pull := move.pull
-	ownAbsenceKnown := false
 	switch {
 	case move.take != nil:
 		// The merger and the retro beside it work the core's decision, the pull request its take
 		// names, never a row ranked again here.
 		pull, pr = decidedPull(move.takeRow), move.takeRow
 	case move.into == phase.Merging:
-		// The merger and the retro beside it work this new decision, not an ended run's row. A
-		// carried decision can name no pull request even when an own row now exists, so only a
-		// decision this start made knows the task has none (linkedMergeOfTask).
-		wasDecided := pull.decided
+		// The merger and the retro beside it work this new decision, not an ended run's row.
 		if pull, err = e.startPull(ctx, tx, s, pull); err != nil {
 			return err
 		}
 		pr = pull.row
-		ownAbsenceKnown = pr == nil && !wasDecided && pull.decided
 	}
 	if move.into == phase.Merging && move.take == nil && !move.core {
 		entry := pr
-		if entry == nil {
-			if entry, err = e.linkedMergeOfTask(ctx, tx, s, ownAbsenceKnown); err != nil {
+		if entry == nil && s.plan != nil && s.awaitsMerge() {
+			if entry, err = e.LinkedOnlyMerge(ctx, tx, issue, s.plan, s.Task()); err != nil {
 				return err
 			}
 		}
@@ -260,7 +255,7 @@ func (e *Engine) movedNews(ctx context.Context, tx pgx.Tx, issue record.Issue, n
 
 // handMergeEntry hands the workflow core the engine's own entry of s's task into its merge, where pr,
 // the pull request the move selected, or for a task with no own pull request the linked pull request
-// whose merge it waits on (linkedMergeOfTask), already merged to main (the
+// whose merge it waits on (LinkedOnlyMerge), already merged to main (the
 // merge_entry cause, Events.Merge), and answers whether the core took that merge. The core decides on
 // pr as the entry's selection; a take it makes is carried before this answer (Engine.TakeMerge), with
 // the whole merge step and the retro beside it (recordHandedEntry), and the move starts nothing more.
