@@ -402,6 +402,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",
     # merge_bot_runtime_control_anchors_test.go: the files the staging controls mutate.
+    "//packages/envoy/internal/dispatch/checkapply:go_files",
     "//packages/envoy/internal/dispatch/mergebot:go_files",
     "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:go_files",
     "//packages/envoy/internal/dispatch/mergewindow/conflicts:go_files",
