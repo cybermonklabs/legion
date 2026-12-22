@@ -132,7 +132,7 @@ func resolveWaits(tasks []Task, stepsOf func(Task) []WaitStep) []waitInputTask {
 		if !slices.ContainsFunc(in.line, WaitStep.Attests) {
 			continue
 		}
-		targets := attesttarget.Direct(task.ID, in.lastImplementation >= 0, task.Attests, task.Needs, func(id string) bool {
+		targets := attesttarget.Direct(task.ID, in.lastImplementation >= 0, task.Attests, func(id string) bool {
 			j, ok := at[id]
 			return ok && input[j].lastImplementation >= 0
 		})

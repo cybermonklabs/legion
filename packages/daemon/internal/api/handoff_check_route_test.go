@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -37,6 +38,13 @@ import (
 // fact the routes applied.
 func newWorkflowHarness(t *testing.T, cfg workflow.Config) (*harness, *workflow.Engine, *factRecorder) {
 	t.Helper()
+	return newWorkflowHarnessWith(t, cfg, nil)
+}
+
+// newWorkflowHarnessWith is newWorkflowHarness whose server options with, where given, changes
+// before the server is made: a test's reader of a repository's role files (Options.RepositoryRoles).
+func newWorkflowHarnessWith(t *testing.T, cfg workflow.Config, with func(*Options)) (*harness, *workflow.Engine, *factRecorder) {
+	t.Helper()
 	h := newHarness(t)
 	h.handoffs = &statusRecorder{}
 	github := newHandoffGitHub(t)
@@ -44,7 +52,7 @@ func newWorkflowHarness(t *testing.T, cfg workflow.Config) (*harness, *workflow.
 	records := record.NewStore()
 	engine := workflow.New(records, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	h.completions = workflowCompletions(h, records, engine)
-	h.handler = NewServer("127.0.0.1", 8437, Options{
+	options := Options{
 		Steps:      cfg.Steps,
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
 		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
@@ -54,7 +62,11 @@ func newWorkflowHarness(t *testing.T, cfg workflow.Config) (*harness, *workflow.
 		SubWorkflowMilestone: func(ctx context.Context, tx pgx.Tx, child string) (record.SubWorkflowMilestone, error) {
 			return workflow.SubWorkflowMilestone(ctx, tx, records, child)
 		},
-	}).Handler
+	}
+	if with != nil {
+		with(&options)
+	}
+	h.handler = NewServer("127.0.0.1", 8437, options).Handler
 	return h, engine, facts
 }
 
@@ -365,7 +377,7 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 		ctx := context.Background()
 		retroID := "outbox:retro-after-close"
 		if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: implementer.token, Task: retroTaskOf("LEGION-208"), ID: retroID,
-			Generation: 1, RetroRun: 1, PlanTask: "a"}); err != nil {
+			Generation: 1, RetroRun: 1, PlanTask: plan.DefaultTask}); err != nil {
 			t.Fatalf("deliver the retro's task behind the implementing turn: %v", err)
 		}
 		if p := machine.Claim().Pending; p == nil || p.ID != retroID || !p.ConfirmedAt.IsZero() || machine.Claim().State != supervise.StateWorking {
@@ -395,7 +407,7 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 		}
 		completion(t, h.complete(retroReportBy(implementer.grant(t))))
 		want := ratedReport("LEGION-208", implementer.token, 1)
-		want.Task = "a"
+		want.Task = plan.DefaultTask
 		if got := since(); !oneRetroReport(got, want) {
 			t.Fatalf("facts after the retro's own turn = %#v, want the one report %#v", got, want)
 		}
@@ -418,7 +430,7 @@ func closedBehindAnImplementingTurn(t *testing.T) (*harness, *factRecorder, live
 	h.handoffs.documents = map[string]string{planDoc: root}
 	h.handoffs.approvals = map[string]dispatch.Approval{planDoc: {State: "none", LatestVersion: 1}}
 	h.handoffs.plans = map[string]dispatch.DocumentVersion{}
-	h.handoffs.givePlan(planDoc, 1, taskBlock("a", "implementer reviewer"))
+	h.handoffs.givePlan(planDoc, 1, taskBlock(plan.DefaultTask, "implementer reviewer"))
 	architect := newLiveClaim(t, h, root, claim.RoleArchitect)
 	if given := registerPlan(h, architect.grant(t), root, planDoc, 1); given.Code != http.StatusOK {
 		t.Fatalf("the owner's plan = %d %s, want 200", given.Code, given.Body)

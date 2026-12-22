@@ -542,21 +542,21 @@ func seedAgentWorker(t *testing.T, pool *pgxpool.Pool, issue string, role claim.
 }
 
 // readyTaskPulls is, by task, the pull request seedReadyAsks records for each of the issue's two
-// running tasks a and b, as ownTaskIssue records them, and the other of the two tasks: a took the
-// issue's own branch, whose pull request is #42 at ownTaskHeadA, and b a branch of its own, whose
-// pull request is #45 at ownTaskHeadB.
+// running tasks a and b, and the other of the two tasks: a has legion/LEGION-208.a, whose pull
+// request is #42 at ownTaskHeadA, and b has legion/LEGION-208.b, whose pull request is #45 at
+// ownTaskHeadB.
 var readyTaskPulls = map[string]struct {
 	number       int
 	branch, head string
 	other        string
 }{
-	"a": {number: 42, branch: claim.IssueBranch("LEGION-208"), head: ownTaskHeadA, other: "b"},
+	"a": {number: 42, branch: "legion/LEGION-208.a", head: ownTaskHeadA, other: "b"},
 	"b": {number: 45, branch: "legion/LEGION-208.b", head: ownTaskHeadB, other: "a"},
 }
 
 // seedReadyTasks gives the issue's tasks a and b, which seedTasks wrote waiting, their branches
-// by their stored identities (record.TaskID), a the issue's own and b one of its own, and then
-// moves each to running at place, as twoAgentTasks does. The runs seeded after it run on each
+// by their stored identities (record.TaskID), a and b each a branch of its own, and then moves
+// each to running at place, as twoAgentTasks does. The runs seeded after it run on each
 // task's branch, and the pull request seedReadyAsks records on that branch is that task's
 // (record.PullRequest.Task).
 func seedReadyTasks(t *testing.T, pool *pgxpool.Pool, root record.Issue, place record.TaskPlace) {
@@ -695,6 +695,8 @@ func TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim(t *testing.T) {
 				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskWaiting},
 				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 			seedReadyTasks(t, pool, root, stepPlace(1))
+			ask := ownTaskAsk(phase.Implementing)
+			seedReadyAsks(t, pool, root.Key, ask)
 			a := seedAgentWorker(t, pool, root.Key, claim.RoleImplementer, "implementer")
 			b := seedAgentWorker(t, pool, root.Key, claim.RoleImplementer, "implementer-2")
 			aEntry := int64(1)
@@ -705,8 +707,6 @@ func TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim(t *testing.T) {
 				b, record.RunEntry{Entry: bEntry, Task: "Do b."}, stepClock, true)
 			seedGivenEntry(t, pool, a, aEntry)
 			seedGivenEntry(t, pool, b, bEntry)
-			ask := ownTaskAsk(phase.Implementing)
-			seedReadyAsks(t, pool, root.Key, ask)
 			standAsRows(t, pool, root.Key)
 			if tc.queued {
 				seedOutboxRow(t, pool, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleImplementer,
@@ -765,6 +765,9 @@ func TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim(t *testing.T) {
 				planTask{id: "b", steps: []string{"implementer", "tester"}, agents: agents["b"], state: record.TaskWaiting},
 				planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 			seedReadyTasks(t, pool, root, stepPlace(2))
+			// PutPullRequest attaches to open runs only; these include ended implementation runs.
+			ask := ownTaskAsk(phase.Testing)
+			seedReadyAsks(t, pool, root.Key, ask)
 			// b's runs raise each role's entry 1 and a's its entry 2, as twoAgentTasks seeds them:
 			// each implementer's run ended and each tester's open, so a's tester run holds the
 			// role's highest entry (record.RoleEntryRun) and b's does not.
@@ -776,8 +779,6 @@ func TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim(t *testing.T) {
 			}
 			seedGivenEntry(t, pool, seedAgentWorker(t, pool, root.Key, claim.RoleTester, "test-a"), entries["a"])
 			seedGivenEntry(t, pool, seedAgentWorker(t, pool, root.Key, claim.RoleTester, "test-b"), entries["b"])
-			ask := ownTaskAsk(phase.Testing)
-			seedReadyAsks(t, pool, root.Key, ask)
 			standAsRows(t, pool, root.Key)
 			agent := agents[tc.task][1]
 			named, err := record.SuperviseClaimNamed("legion", root.Key, claim.RoleTester, agentClaim(t, root.Key, agent))

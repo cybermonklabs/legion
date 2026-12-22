@@ -393,13 +393,9 @@ func (IssueBranch) OutboxKind() OutboxKind { return OutboxKindIssueBranch }
 // each other need, the task's branch then standing at the join branch's head. It ends with the
 // fact intake.TaskJoined, which names the needs whose merge conflicted and whether the join branch
 // merged into the task's branch, and which the workflow writes on the task as it ends the wait of
-// the task's step for this join (StepWaitJoin). The workflow queues one for each start of a task
-// that does not take the issue's own branch, and of a task on the issue's own branch that has
-// needs, whose work IssueBranch's branch at the default branch lacks (workflow's Engine.start); a
-// task on the issue's own branch with no needs queues none, since IssueBranch makes that branch,
-// so the one task of a plan of one queues none. No start of the issue waits for a row of this
-// kind, as one waits for IssueBranch (outboxInOrder): the step of its task waits for the join
-// itself, so a branch GitHub keeps refusing holds back that task's step alone.
+// the task's step for this join (StepWaitJoin). A task on a fresh issue branch with no
+// needs uses only IssueBranch; a reused issue branch needs its own preparation. Waiting
+// for this row holds back only its task.
 type TaskBranch struct {
 	// Generation is the issue generation of the task's plan. A row that serves no task that starts,
 	// one of an earlier generation among them, finishes without acting.
@@ -412,6 +408,8 @@ type TaskBranch struct {
 	// join that a stop and a later start of the task replaced start nothing. 0 is a row a release
 	// before the attempts queued, which serves no attempt and finishes without acting.
 	Attempt int `json:"attempt"`
+	// Allocation separates two uses of a retired ref even when their task and attempt match.
+	Allocation int64 `json:"allocation,omitempty"`
 	// ReadAttestations only compares the task's head with its attested inputs. It neither
 	// moves a ref nor starts a step, and retries outside the fact lock until coverage exists.
 	ReadAttestations    bool  `json:"readAttestations,omitempty"`

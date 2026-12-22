@@ -153,7 +153,7 @@ func (g *partWaitGraph) needAndAttestationWaits(tasks []Task, at map[string]int,
 			g.waits(w.workReports, w.reportsTo)
 		}
 		if !implements[i] && len(w.attestingReports) != 0 {
-			targets := attesttarget.Direct(task.ID, false, task.Attests, task.Needs, func(id string) bool {
+			targets := attesttarget.Direct(task.ID, false, task.Attests, func(id string) bool {
 				j, ok := at[id]
 				return ok && implements[j]
 			})

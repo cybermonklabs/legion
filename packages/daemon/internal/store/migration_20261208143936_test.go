@@ -170,15 +170,26 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 // A database main migrated recorded 20261208143936_step_commits, and every other migration of
 // main's, before 20261207052831_step_runs reached it, so the daemon that merges the two applies the
 // step runs, out of the order of their stamps, over rows that hold their commits, and then the
-// migrations that depend on them (notOnMainVersions). The step-run migration renames agent to
-// claim, adds each run's columns and keys the row by its run without touching its commits
-// (record.Run.StartCommit and EndCommit). A rollback to main runs the way back of
-// each migration main does not hold in reverse application order. The step-run way back folds
-// step_starts to the latest run of each place without touching the commit columns. Both passes of
-// the way back and the roll forward preserve those commits. A rollback past the step commits
-// undoes that migration after folding the step runs, as
-// docs/rollbacks/20261207052831_step_runs.md#release-rollback-order orders the releases rather than
-// their migration stamps. Rolling forward from there keeps the runs' claims but no commits.
+// migrations above them that were never on main and change the step runs' rows or schema
+// (notOnMainVersions): 20261210084214_legacy_reviewer_runs, which reads the rows the step runs make,
+// 20261215102522_plan_run_generation_bounds, which replaces their check on step_starts,
+// 20261217084900_step_sign_off_time, which adds a column to their step_sign_offs,
+// 20261217084908_no_round_count, which drops the round columns the step runs copy,
+// 20261221082259_fixed_task_branches, which drops plan_branches.one_task, and the owner-plan
+// selections, attestation identity, task retros and merger debts, which read columns the step
+// runs add.
+// Sub-owner tasks recreate the part_of column that the step runs drop. The plan-needs
+// backfill depends on the sub-owner columns.
+// The step runs change step_starts in place (they rename agent to claim, add each run's columns
+// and key a row by its run), so each run keeps its start and end commits, and the record reads
+// them (record.Run.StartCommit and EndCommit). A rollback to main runs the ways back newest first.
+// The fixed-branch way back restores plan_branches.one_task for the step-run replay. The step-run
+// way back folds step_starts to the latest run at each place, leaving both commits. Undo the
+// sub-owner schema once per downgrade. Running the remaining ways back twice leaves the same
+// rows. Rolling forward restores the run schema and keeps the commits. A rollback past step
+// commits runs the same ways back, then drops the commit
+// columns, as docs/rollbacks/20261207052831_step_runs.md#release-rollback-order specifies.
+// Rolling forward from there leaves the runs with their claims and no commits.
 //
 // The faults it catches are a step-run migration or way back that names a commit column, which a
 // database of one order lacks when it runs, and one that drops or rewrites a row's commits as it
@@ -259,20 +270,24 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		"3 1 " + tester + " ended '" + testStart + "' '" + testEnd + "'",
 		"4 1 " + reviewer + " open '" + reviewStart + "' ''",
 	}
-	// Undo the upgrade in reverse application order, before folding the step runs.
-	stepRunWaysBack := []string{
+	undoSubOwnerSchema := []string{
+		wayBackOf(t, planNeedsRecordedVersion, "the release before recorded plan needs"),
+		wayBackOf(t, SubOwnerTasksVersion, "the release before sub-owner tasks"),
+	}
+	// Run the later ways back in reverse stamp order. The fixed-branch way back restores
+	// plan_branches.one_task, which the step-run replay writes.
+	laterWaysBack := []string{
 		wayBackOf(t, taskMergerDebtsVersion, "the release before the task merger debts"),
 		wayBackOf(t, taskRetrosVersion, "the release before the task retros"),
 		wayBackOf(t, AttestationBlockIdentityVersion, attestationBlockIdentityRelease),
 		wayBackOf(t, ownerPlanSelectionVersion, ownerPlanSelectionRelease),
-		wayBackOf(t, noRoundCountVersion, noRoundCountRelease),
-		wayBackOf(t, signOffTimeVersion, signOffTimeRelease),
-		wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
-		wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease),
-		wayBackOf(t, stepRunsVersion, stepRunsRelease),
+		wayBackOf(t, fixedTaskBranchesVersion, fixedTaskBranchesRelease),
 	}
+	execAll(t, store, undoSubOwnerSchema...)
 	for run := 1; run <= 2; run++ {
-		execAll(t, store, stepRunWaysBack...)
+		execAll(t, store, laterWaysBack...)
+		execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease), wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
+			wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease), wayBackOf(t, stepRunsVersion, stepRunsRelease))
 		if got := rowsAsText(t, store, folded); !reflect.DeepEqual(got, foldedRows) {
 			t.Fatalf("the rows after step-run way back run %d = %q, want %q: each row keeps its commits", run, got, foldedRows)
 		}
@@ -289,7 +304,13 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	readsCommits("after the roll forward", testing3, testStart, testEnd)
 	readsCommits("after the roll forward", reviewing4, reviewStart, "")
 
-	execAll(t, store, stepRunWaysBack...)
+	execAll(t, store, undoSubOwnerSchema...)
+	execAll(t, store, laterWaysBack...)
+	execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease))
+	execAll(t, store, wayBackOf(t, signOffTimeVersion, signOffTimeRelease))
+	execAll(t, store, wayBackOf(t, generationBoundsVersion, generationBoundsRelease))
+	execAll(t, store, wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease))
+	execAll(t, store, wayBackOf(t, stepRunsVersion, stepRunsRelease))
 	execAll(t, store, wayBackOf(t, stepCommitsVersion, stepCommitsRelease))
 	for _, column := range []string{"start_commit", "end_commit"} {
 		if shape := columnShape(t, store, "step_starts", column); shape != "" {
@@ -297,14 +318,14 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		}
 	}
 	if applied, err := store.migrate(ctx, all); err != nil || applied != len(notOnMainVersions)+1 {
-		t.Fatalf("the roll forward after undoing step commits applied %d migrations, %v; want the step commits and each of %v", applied, err, notOnMainVersions)
+		t.Fatalf("the roll forward applied %d migrations, %v; want the step commits and each of %v", applied, err, notOnMainVersions)
 	}
-	readsCommits("after rolling step commits forward", testing3, "", "")
-	readsCommits("after rolling step commits forward", reviewing4, "", "")
+	readsCommits("after rolling forward past the step commits", testing3, "", "")
+	readsCommits("after rolling forward past the step commits", reviewing4, "", "")
 	if got, want := storedStart(t, store, testing3), startWords(1, tester, started, record.RunEnded, false); got != want {
-		t.Fatalf("after rolling step commits forward the tester's run reads as %s, want %s", got, want)
+		t.Fatalf("after rolling forward past the step commits the tester's run reads as %s, want %s", got, want)
 	}
 	if got, want := storedStart(t, store, reviewing4), startWords(1, reviewer, started, record.RunOpen, false); got != want {
-		t.Fatalf("after rolling step commits forward the reviewer's run reads as %s, want %s", got, want)
+		t.Fatalf("after rolling forward past the step commits the reviewer's run reads as %s, want %s", got, want)
 	}
 }

@@ -185,10 +185,11 @@ func (g *GitRepo) PullRequests() []PullRequest {
 //     order; 204 with no body where base holds that commit already; 409 "Merge conflict" with base
 //     left where it was; 404 for a base or head the repository lacks.
 //   - GET /repos/{owner}/{name}/compare/{base}...{head}, each a branch or a full commit id: the
-//     head's commits base lacks (ahead_by, total_commits) and base's commits the head lacks
-//     (behind_by), the status they make (ahead, behind, identical or diverged), the merge base and
-//     base's commit, and the files the head changes since the merge base; 404 for a branch or
-//     commit the repository lacks.
+//     head's commits base lacks (ahead_by, total_commits, and in commits each one's id, parents
+//     and message, oldest first and at most 250, as GitHub lists them) and base's commits the head
+//     lacks (behind_by), the status they make (ahead, behind, identical or diverged), the merge
+//     base and base's commit, and the files the head changes since the merge base; 404 for a
+//     branch or commit the repository lacks.
 //   - POST /repos/{owner}/{name}/pulls: 201 with the pull request it opens, numbered from 1, on
 //     head (a branch, or owner:branch) against base; 422 for a head that has an open pull request
 //     ("A pull request already exists for owner:branch." in errors[].message), for a head with no
@@ -481,6 +482,11 @@ func (g *GitRepo) compare(w http.ResponseWriter, basehead string) {
 		g.failed(w, "list the files "+headName+" changes since "+baseName, err)
 		return
 	}
+	commits, err := g.commitsSince(base, head)
+	if err != nil {
+		g.failed(w, "list the commits "+headName+" has that "+baseName+" lacks", err)
+		return
+	}
 	status := "diverged"
 	switch {
 	case ahead == 0 && behind == 0:
@@ -493,7 +499,7 @@ func (g *GitRepo) compare(w http.ResponseWriter, basehead string) {
 	g.answer(w, http.StatusOK, map[string]any{
 		"status": status, "ahead_by": ahead, "behind_by": behind, "total_commits": ahead,
 		"base_commit": map[string]string{"sha": base}, "merge_base_commit": map[string]string{"sha": mergeBase},
-		"files": files,
+		"files": files, "commits": commits,
 	})
 }
 
@@ -516,6 +522,36 @@ func (g *GitRepo) distance(base, head string) (ahead, behind int, mergeBase stri
 		}
 	}
 	return ahead, behind, mergeBase, nil
+}
+
+// compareCommitCap is the most commits GitHub lists in one compare's answer.
+const compareCommitCap = 250
+
+// commitsSince is each commit head has that base lacks, oldest first and at most
+// compareCommitCap, as GitHub lists a comparison's commits: its id, its parents' ids and its
+// message. It is empty, not nil, for none.
+func (g *GitRepo) commitsSince(base, head string) ([]map[string]any, error) {
+	out, err := g.git("log", "--reverse", "--format=%H%x00%P%x00%B%x1e", "--end-of-options", base+".."+head)
+	if err != nil {
+		return nil, err
+	}
+	commits := []map[string]any{}
+	for _, entry := range strings.Split(out, "\x1e") {
+		fields := strings.SplitN(strings.TrimLeft(entry, "\n"), "\x00", 3)
+		if len(fields) != 3 {
+			continue
+		}
+		parents := []map[string]string{}
+		for _, parent := range strings.Fields(fields[1]) {
+			parents = append(parents, map[string]string{"sha": parent})
+		}
+		commits = append(commits, map[string]any{"sha": fields[0], "parents": parents,
+			"commit": map[string]string{"message": strings.TrimRight(fields[2], "\n")}})
+		if len(commits) == compareCommitCap {
+			break
+		}
+	}
+	return commits, nil
 }
 
 // changedFiles is each file head changes since from, as GitHub lists a comparison's files: its

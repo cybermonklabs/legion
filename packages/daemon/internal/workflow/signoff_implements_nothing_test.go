@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -11,44 +10,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A implements; B, the task that merges, needs A, and its last step is the owner's acceptance.
-// Plan validation takes both lines below for a task with no implementer (plan/validate_steps.go
-// reads no order of its steps but a step of the type implementation). B reaches its acceptance,
-// and the owner signs it off. The sign-off of a task that implements nothing writes as its passed
-// head what the task joined: the head its join recorded (record.PlanTask.JoinedHead, written at the
-// end of its join, task_copy.go's taskJoined): its needs' merged work, or the base head its branch
-// started at where the join merged nothing in. B needs A, so it joins; a task that implements
-// nothing and needs no task has no join and no head at all, and its sign-off ends it done. The
-// sign-off is taken and moves B past its acceptance (LEGION, 2026-12-19 06:55:33Z).
-//
-//   - The planner before the acceptance, no pull request: a person merges A's pull request into
-//     main before B's join ends, so the outbox opens no pull request for B
-//     (daemon/outbox_task_branch.go's openTaskPullRequest); B's planner reports its plan and names
-//     no commit (the route asks a commit of the implementer, the merger and a deployment's roles
-//     alone, api/handoff.go). Nothing but the joined head names a head, and an empty one is what
-//     record.Store.SetPassedHead refuses.
-//   - The acceptance B's only step: no step stands before it, so the sign-off accepts no report
-//     (acceptedReport).
+// B needs A's implementation and runs only the owner's acceptance. Its sign-off needs no
+// earlier report and records B's joined head. An acceptance-only task with no needs has no
+// joined head; the daemon's no-work tests cover that case.
+// TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead covers a planner
+// before acceptance with no pull request.
 //
 // The control is a task that implements: its sign-off keeps its own implementation's passed head,
 // which the acceptance does not rewrite. Before its sign-off B's joined head is moved off that
 // head, as a later join would move it, so a sign-off that wrote the joined head as the passed head
 // of a task that implements shows here.
-//
-// B's pull request row is deleted as the state openTaskPullRequest leaves when it opens none; every
-// other step goes through the engine.
 func TestTheOwnersSignOffOfATaskThatImplementsNothingMovesIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		steps      []string
 		agents     []claim.Agent
-		noPull     bool
-		planner    bool
 		implements bool
 	}{
-		{name: "the planner before the acceptance, no pull request", steps: []string{"planner", "acceptance:owner"},
-			agents: []claim.Agent{"planner-b", "owner"}, noPull: true, planner: true},
 		{name: "the acceptance its only step", steps: []string{"acceptance:owner"}, agents: []claim.Agent{"owner"}},
 		{name: "control: a task that implements", steps: []string{"implementer", "acceptance:owner"},
 			agents: []claim.Agent{"impl-b", "owner"}, implements: true},
@@ -58,25 +37,8 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingMovesIt(t *testing.T) {
 			f := newAttestationFixture(t,
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "b", steps: tc.steps, agents: tc.agents, needs: []string{"a"}, state: record.TaskWaiting})
-			if tc.noPull {
-				seedRecord(t, f.pool, func(tx pgx.Tx) error {
-					return record.NewStore().DeletePullRequest(t.Context(), tx, f.pulls["b"].Repo, f.pulls["b"].Number)
-				})
-			}
 			mustTake(t, "A's implementation", f.complete("a", claim.RoleImplementer, "impl-a", "", "a-report"))
-			if tc.noPull {
-				pullA := f.pulls["a"]
-				mustTake(t, "a person's merge of A's pull request into main", applyFactsRaw(t, f.pool, f.engine)("merged-a", intake.PullRequestMerged{
-					Repo: pullA.Repo, Number: pullA.Number, HeadSHA: "head-a", MergeSHA: "merge-a", Base: "main", MergedAt: stepClock.Add(time.Hour)}))
-			}
 			joinsEndAll(t, f.pool, f.engine)
-			if tc.planner {
-				deliverStart(t, f.pool, f.issue.Key, "b", claim.RolePlanner)
-				planned := completedBy(t, f.issue.Key, claim.RolePlanner, "planner-b", "b", "")
-				planned.Commit, planned.HandoffRecord = "", "b-plan"
-				planned.Entry = taskRoleRun(t, f.pool, f.engine, f.issue.Key, "b", claim.RolePlanner).Entry.Entry
-				mustTake(t, "B's planner's plan, naming no commit", completeRaw(t, f.pool, f.engine, "b-plan", planned))
-			}
 			implemented := ""
 			if tc.implements {
 				deliverStart(t, f.pool, f.issue.Key, "b", claim.RoleImplementer)

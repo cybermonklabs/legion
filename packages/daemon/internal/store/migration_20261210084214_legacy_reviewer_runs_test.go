@@ -308,9 +308,10 @@ func reviewerEntryRuns(t *testing.T, st *store.Store, keys ...string) map[string
 // after the way back and after the roll forward. The store is the release before
 // 20261207052831_step_runs's (legacyReviewBefore), which that migration converts: each issue gets
 // its plan of one task, default, and each reviewer's row the stamp of that task's reviewing step,
-// place 4. The fixture applies later schema migrations out of order so the current plan and run
-// readers and StartRun can use their columns, including plan_tasks.attests, while the migration
-// under test is still unapplied.
+// place 4. The fixture applies later migrations out of order so the current readers and StartRun
+// have the columns they need, including the saved-start pull and draft fields, agent_wait_effect,
+// branch_allocation and attests. It leaves the legacy reviewer runs for the migration under test
+// to write.
 // At the version before this one no reviewer's run of that step holds an entry
 // (reviewerEntryRuns) for the unrecorded issue and the lingering member, whose reviewer's places hold no run,
 // nor for the uncounted issue, whose reviewer's place holds only the uncounted run of generation 1, to which
@@ -362,6 +363,7 @@ func TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision(t *testing
 	store.ApplyVersion(t, st, store.CoreAgentWaitVersion)
 	store.ApplyVersion(t, st, store.EndedUnmergedVersion)
 	store.ApplyVersion(t, st, store.VerifyingOverVersion)
+	store.ApplyVersion(t, st, store.FixedTaskBranchesVersion)
 	store.ApplyVersion(t, st, store.PlanTaskAttestsVersion)
 	store.ApplyVersion(t, st, store.CarriedTaskAttestationsVersion)
 	store.ApplyVersion(t, st, store.AttestationBlockIdentityVersion)

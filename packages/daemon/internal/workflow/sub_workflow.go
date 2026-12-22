@@ -303,6 +303,11 @@ func (e *Engine) SettleSubWorkflow(ctx context.Context, tx pgx.Tx, take record.T
 	if v.PassedOver && prior != nil && prior.Version.Version == staged.ExpectedVersion {
 		given.passedOver, given.stored = &prior.Version, nil
 	}
+	// Keep the staged registration's fixed-ref observations when its receipt
+	// activates a version that also restores a previously removed task.
+	if err := e.readReaddedTasks(ctx, tx, v.Fact, &given); err != nil {
+		return err
+	}
 	// Only the children in the receipt change environment. A pending root start
 	// keeps its old tree so that it cannot become a task of the child architect.
 	children, err := e.store.IssuesByKey(ctx, tx, take.Issues)

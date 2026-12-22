@@ -230,7 +230,7 @@ func (e *Engine) startedTasksMoved(issue record.Issue, fact intake.PlanGiven, gi
 		if err != nil {
 			return nil, err
 		}
-		if before != after {
+		if before != after && given.stored.MergesTask(task.Task) == next.MergesTask(task.Task) {
 			reasons = append(reasons, plan.Refusal{Task: task.Task, Reason: fmt.Sprintf(
 				"task %s has started on the base %s, and this version would base it on %s: stop it with stop_task before you change its base.",
 				task.Task, before, after)})

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The plan `acceptance:owner` alone is taken, and its owner's sign-off finishes the issue with no
@@ -35,6 +37,7 @@ func TestRegisteredAcceptanceOnlyPlanFinishesWithoutAPullRequest(t *testing.T) {
 		config.Project{ProductionCheck: claim.RoleTester})
 	r.givePlan("acceptance:owner")
 	r.openGate(phase.Accepting)
+	r.assertNoWorkTaskHasNoBranch("a")
 	if into := r.signOff(r.key); into != phase.Verifying && into != phase.Done {
 		t.Fatalf("the owner's sign-off of %s moved it into %s, want verifying or done", r.key, into)
 	}
@@ -64,38 +67,79 @@ func TestRegisteredAcceptanceOnlyPlanFinishesWithoutAPullRequest(t *testing.T) {
 	}
 }
 
+// Both independent tasks end at sign-off. With no merging task to own the wait, the issue
+// itself must still close on its checks after both are done.
+func TestIndependentNoWorkTasksCloseOnTheIssuesChecks(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	r.giveTasksPlan(tasksPlan{
+		order: []string{"a", "b"},
+		steps: map[string]string{"a": "acceptance:owner", "b": "acceptance:owner"},
+	})
+	r.openGate(phase.Accepting)
+	r.assertNoWorkTaskHasNoBranch("a")
+	r.assertNoWorkTaskHasNoBranch("b")
+	r.signOffMergeTask("a", 1, 1)
+	if got := r.d.state().Issues[r.key].Phase; got != phase.Accepting {
+		t.Fatalf("%s after signing off a is in %s, want accepting while b waits for sign-off", r.key, got)
+	}
+	r.signOffMergeTask("b", 1, 1)
+	r.waitPhase(phase.Done)
+	issue := recordOf(t, r.st.Pool(), r.records, r.key)
+	if issue.Merge.Merged() || issue.ClosedOnChecksAt == nil {
+		t.Fatalf("%s closed with the merge %+v, closed on its checks at %v; want no merge and a close on its checks", r.key, issue.Merge, issue.ClosedOnChecksAt)
+	}
+}
+
 // noWorkNeeded is a plan whose task b, which implements, needs task a, the owner's acceptance
 // alone: a has no work, so b, the task no task needs, is the one that merges.
 var noWorkNeeded = tasksPlan{order: []string{"a", "b"}, needs: map[string][]string{"a": nil, "b": {"a"}},
 	steps: map[string]string{"a": "acceptance:owner", "b": "implementer reviewer"}}
 
 // A task that needs a task with no work starts after that task's pass and joins nothing of it: b
-// waits while a stands at its owner's acceptance, its first step starts once the owner signed a
-// off, on a branch that holds main and no commit of a, and the walk merges b's pull request. No
-// pull request is opened from a's branch. The fault it catches on the release before is the
-// refusal of a at register_plan; past it, a join that waits for ever for a head of a, which has
-// none (record.StoredPlan.JoinInputs, the workflow core's joinInputs).
+// waits while a stands at its owner's acceptance, and its first step starts once the owner signed
+// a off and runs, on a branch whose join holds no input of a. No pull request is opened from a's
+// branch. The walk stops once b's first step ran: the merge of b's pull request is the example
+// plan's walk, which other tests hold. The fault it catches on the release before is the refusal
+// of a at register_plan; past it, a join that waits for ever for a head of a, which has none
+// (record.StoredPlan.JoinInputs and JoinOf, the workflow core's joinInputs).
 func TestATaskThatNeedsANoWorkTaskStartsAfterItsPassAndJoinsNothing(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
 	r.giveTasksPlan(noWorkNeeded)
 	r.openGate(phase.Accepting)
+	r.assertNoWorkTaskHasNoBranch("a")
 	if states := r.taskStates(); states["b"] == record.TaskRunning {
 		t.Fatalf("b runs before a's sign-off, its tasks %v: want it waiting for a", states)
 	}
 	if into := r.signOff(r.key); into != phase.Implementing {
 		t.Fatalf("the owner's sign-off of a moved %s into %s, want implementing, b's first step", r.key, into)
 	}
-	r.walkOn(nil)
+	r.walkOn(func() bool { _, ran := r.firstRunning["b"]; return ran })
 
 	r.startedAfter("b", "a")
 	if branch := claim.TaskBranch(r.key, "a"); r.openPullOf(branch) != 0 {
 		t.Errorf("a pull request is open on %s, a's branch, want none: a has no work", branch)
 	}
+	// The end of b's join writes its joined head (the base head where it merged nothing in): the
+	// join's inputs are read once it is written, so the check is not of a join not yet made.
+	var joinedHead string
+	var branch string
+	var joinAttempt int
 	var joined []string
-	if err := r.st.Pool().QueryRow(context.Background(), `select array(select jsonb_object_keys(joined_inputs)) from plan_tasks
-		where issue = $1 and task = 'b' and generation = (select max(generation) from plan_tasks where issue = $1)`, r.key).Scan(&joined); err != nil {
-		t.Fatal(err)
+	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+		if err := r.st.Pool().QueryRow(t.Context(), `select coalesce(joined_head, ''),
+			coalesce(array(select jsonb_object_keys(joined_inputs)), '{}'), branch, join_attempt from plan_tasks
+			where issue = $1 and task = 'b' and generation = (select max(generation) from plan_tasks where issue = $1)`, r.key).
+			Scan(&joinedHead, &joined, &branch, &joinAttempt); err != nil {
+			t.Fatal(err)
+		}
+		return joinedHead != ""
+	}) {
+		t.Fatalf("b's join wrote no joined head within %s", stepRecordsWait)
+	}
+	if want := claim.TaskBranch(r.key, "b"); branch != want || joinAttempt == 0 {
+		t.Errorf("work task b has branch %q and join attempt %d, want %q and a completed join", branch, joinAttempt, want)
 	}
 	if slices.Contains(joined, "a") {
 		t.Errorf("b's join holds the inputs %v, want no input of a", joined)
@@ -117,6 +161,7 @@ func TestAChildsMergeIntoAnAcceptanceOnlyParentClosesTheChildAndTheParentFinishe
 	parent := r.key
 	r.givePlan("acceptance:owner")
 	r.openGate(phase.Accepting)
+	r.assertNoWorkTaskHasNoBranch("a")
 
 	number := r.number + 1
 	child := r.seedChildAtMerging(number, "A child whose work the parent integrates")
@@ -144,6 +189,23 @@ func TestAChildsMergeIntoAnAcceptanceOnlyParentClosesTheChildAndTheParentFinishe
 	}
 	if got := recordOf(t, r.st.Pool(), r.records, parent); got.ClosedOnChecksAt == nil || got.Merge.Merged() {
 		t.Errorf("%s closed with the merge %+v, closed on its checks at %v; want no merge and a close on its checks", parent, got.Merge, got.ClosedOnChecksAt)
+	}
+}
+
+// assertNoWorkTaskHasNoBranch checks the persisted branch allocation and join attempt.
+// A completed join cannot hide a setup the task should never have owed.
+func (r *ownerStepsRig) assertNoWorkTaskHasNoBranch(task string) {
+	t := r.t
+	t.Helper()
+	var branch string
+	var attempt int
+	if err := r.st.Pool().QueryRow(t.Context(), `select branch, join_attempt from plan_tasks
+		where issue = $1 and task = $2 and generation = (select max(generation) from plan_tasks where issue = $1)`, r.key, task).
+		Scan(&branch, &attempt); err != nil {
+		t.Fatal(err)
+	}
+	if branch != "" || attempt != 0 {
+		t.Fatalf("no-work task %s has branch %q and join attempt %d, want no branch and no join", task, branch, attempt)
 	}
 }
 

@@ -16,11 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // ReviewAssignRequest is an architect's assignment of a pull request to the reviewer of an issue
@@ -122,10 +122,7 @@ func (s *server) reviewAssign(w http.ResponseWriter, r *http.Request) {
 	var refusal *assignmentRefusal
 	var revoked *intake.Refusal
 	outside := false
-	err = store.Transact(pg.InClass(r.Context(), pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return err
-		}
+	err = store.TransactScoped(r.Context(), s.pool, "record a review assignment", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if refusal, err := intake.ArchitectSessionRefusal(ctx, s.records, tx, grant.Claim); err != nil || refusal != nil {
 			revoked = refusal
 			return err

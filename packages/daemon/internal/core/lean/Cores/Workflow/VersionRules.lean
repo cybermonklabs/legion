@@ -115,7 +115,7 @@ did not merge there (`endedUnmerged`: its passed head empty, or not on main, `on
 deletes the merged pull request rows; a task that never ran there is the change's own work and is not marked. Each
 added task waits at no act, and nothing starts until the change's gate (`gate`). -/
 def openChange (s : State) (w : List Task) : State :=
-  { s with generation := s.generation + 1, rows := [], runs := [], mergerOwed := false,
+  { s with generation := s.generation + 1, rows := [], runs := [], mergerOwed := [],
            tasks := w.map fun t =>
              { t with endedUnmerged := stepsPassed t && (t.passedHead == "" || !onMain t),
                       state := if t.state == TaskVerifying then TaskDone else t.state } }
@@ -163,7 +163,7 @@ def take (g : Given) (v : Version) : Taken :=
 /-- The no-carry judge: the judge of the close starts a kept request (`startChangeIfDue` into `StartNextChange`) as one
 next change whose plan is not carried, so no task of the plan in force runs in it. -/
 def judgeNoCarry (k : State) : State :=
-  { k with generation := k.generation + 1, rows := [], runs := [], mergerOwed := false, tasks := [] }
+  { k with generation := k.generation + 1, rows := [], runs := [], mergerOwed := [], tasks := [] }
 
 /-- The judge's start (`startChangeIfDue` with `pendingVersion` and `carryVersion`): where the plan in force holds a task
 that waits at no act, a version written while the issue verified added it, and the change carries that plan exactly as
@@ -222,15 +222,26 @@ def attestedInputsUnfiltered (s : State) (t : Task) (place : Int64) : List Strin
 def verifyingCount (tasks : List Task) : Nat :=
   tasks.countP fun t => t.state == TaskVerifying
 
-/-- The change's merging task (`record.StoredPlan.MergingTask`): the first task whose line merges; where none does, the
-last task, whose move leaves the issue's own state verifying (`verifyingOver`'s `task`). -/
+/-- The final move owns verifying at its own merge. Away from its merge, it gives verifying to
+the sole self-merging task if there is one (`workflow/line.go`, `verifyingOver`). -/
 def overIndex (tasks : List Task) : Nat :=
-  if tasks.findIdx merges < tasks.length then tasks.findIdx merges else tasks.length - 1
+  let last := tasks.length - 1
+  let moved := tasks.getD last default
+  let first := tasks.findIdx merges
+  if (stepAt moved moved.«at»).1.phase ≠ Merging ∧ tasks.countP merges = 1 ∧ first < tasks.length then first else last
+
+-- With two merging tasks, the final move keeps its task; with a sole merger, it names that task.
+example :
+    let merge : LineStep := { (default : LineStep) with phase := Merging }
+    let a : Task := { (default : Task) with id := "a", line := [merge] }
+    let b : Task := { a with id := "b" }
+    overIndex [a, b] = 1 ∧ overIndex [a, { b with line := [] }] = 0 := by
+  decide +kernel
 
 /-- `endChange` (`workflow/next_change.go`): a next change ended with no pull request. Each task of the change's run
 ends where it stands, done, its wait cleared (`endTasks`, `moveTask`), and the move that leaves the issue's own state
-verifying names the change's merging task as the one its verifying stands over (`verifyingOver`,
-`record.Store.MarkVerifyingOver`, which marks by task id), which the loader reads as verifying (`verifiesOver`). -/
+verifying names the task chosen by `verifyingOver` (`record.Store.MarkVerifyingOver`), which the loader
+reads as verifying (`verifiesOver`). -/
 def endChange (s : State) : State :=
   let over := (s.tasks.getD (overIndex s.tasks) default).id
   { s with tasks := s.tasks.map fun t =>
@@ -245,7 +256,8 @@ inductive Route where
 /-- The states a route runs on: the merge finds its task, with no task verifying (the issue at its work); the end runs
 on a change's plan, whose tasks have distinct ids. -/
 def Route.Runs : Route → Prop
-  | .merged st t _ _ _ => (taskIndex st.s.tasks t.id).2 = true ∧ aTaskVerifies st.s.tasks = false
+  | .merged st t _ _ _ =>
+    (taskIndex st.s.tasks t.id).2 = true ∧ aTaskVerifies st.s.tasks = false ∧ lastToFinish st.s.tasks t.id = true
   | .ended s => s.tasks ≠ [] ∧ (s.tasks.map (·.id)).Nodup
 
 /-- The state a route leaves, the end's write being `endFn`. -/
@@ -612,7 +624,8 @@ theorem overIndex_lt {tasks : List Task} (h : tasks ≠ []) : overIndex tasks < 
   have hpos : 0 < tasks.length := List.length_pos_iff.mpr h
   unfold overIndex
   split
-  · assumption
+  · rename_i hf
+    exact hf.2.2
   · omega
 
 /-- The end keeps each task's id. -/
@@ -626,15 +639,14 @@ theorem endChange_over (s : State) (h : s.tasks ≠ []) :
   refine ⟨_, List.mem_map.mpr ⟨_, taskAt_mem (overIndex_lt h), rfl⟩, ?_⟩
   simp
 
-/-- **Each route into verifying leaves exactly one task verifying**: the merge's moves its task into verifying over a
-state where none verifies, and the end of a next change with no pull request leaves every task done but the change's
-merging task, which the loader reads as verifying. -/
+/-- Each route into verifying leaves exactly one task verifying. A merge enters verifying only
+on the last take; the end of a next change with no pull request leaves its merging task verifying. -/
 theorem one_verifying (e : Route) (h : e.Runs) : verifyingCount (e.entered endChange).tasks = 1 := by
   cases e with
   | merged st t step claim notice =>
-    obtain ⟨hok, hnv⟩ := h
+    obtain ⟨hok, hnv, hlast⟩ := h
     show verifyingCount (takeMerge st t step claim notice).s.tasks = 1
-    rw [Rows.takeMerge_tasks]
+    rw [Rows.takeMerge_tasks, hlast]
     exact verifyingCount_set (taskIndex_found_proof hok).1 rfl (aTaskVerifies_eq_false.mp hnv)
   | ended s =>
     obtain ⟨hne, hN⟩ := h

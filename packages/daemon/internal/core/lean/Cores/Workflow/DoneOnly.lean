@@ -11,16 +11,14 @@ This module holds what the statement over every step reads, and the gate's half 
 the task, at the task's passed head and read at a head of the attester's (`attested_of_taskAttested`), as the gate
 reads it (`attesterCovered`, `Attest.lean`: `a.sourceHead != input.passedHead` with `input := taskOf s.tasks id`, and
 `a.readHead == ""`, refuse); guarantee 7a(1) of INFRA-3570's plan and CHECK's assumption DK-6. What an attester reads
-depends on the tasks' shapes (`shape`), the plan's attests flag, the evidence and the carried mark of the task it
-would read (`attestedAs`, `attested_congr`). The walk over every function of the copy is `DoneOnlyWalk.lean`.
+depends only on the tasks' shapes (`shape`), the plan's attests flag, and the evidence (`attested_congr`).
+The walk over every function of the copy is `DoneOnlyWalk.lean`.
 -/
 
 namespace Workflow
 
 namespace DoneOnly
 
-/-- The fields that say what a task attests and what attests it: its id, needs, line and explicit targets.
-`attestedAs` reads the carried mark (`endedUnmerged`) separately. -/
 def shape (t : Task) : String × List String × List LineStep × Option (List String) :=
   (t.id, t.needs, t.line, t.attestationTargets)
 
@@ -142,60 +140,17 @@ theorem isStepPlace_shape {u v : Task} (h : shape u = shape v) (p : Int64) : isS
 theorem lastImplementation_shape {u v : Task} (h : shape u = shape v) : lastImplementation u = lastImplementation v := by
   unfold lastImplementation; rw [(shape_eq h).2.2]
 
-/-- What an attesting step of `X` at `place` reads of a task whose carried mark is `m`: `attestedInputs`, read for that
-task's mark. A task that implements reads itself from its last implementation on; any other reads its listed direct
-implementation needs, except a need with its carried mark set. -/
-def attestedAs (s : State) (X : Task) (place : Int64) (m : Bool) : List String :=
-  if !s.attests then []
-  else
-    let (step, ok) := stepAt X place
-    if !ok || !step.attests then []
-    else if implements X then
-      if place < lastImplementation X then [] else [X.id]
-    else if m then [] else integrationAttestationTargets s.tasks X
-
-/-- An attesting step reads a task exactly where it reads it for that task's own carried mark. -/
-theorem mem_attestedInputs_iff (s : State) (X : Task) (p : Int64) (id : String) :
-    id ∈ attestedInputs s X p ↔ id ∈ attestedAs s X p (taskOf s.tasks id).1.endedUnmerged := by
-  unfold attestedInputs attestedAs
-  rcases stepAt X p with ⟨step, ok⟩
-  dsimp only
-  by_cases h1 : (!s.attests) = true
-  · simp only [h1, ↓reduceIte]
-  · simp only [h1, Bool.false_eq_true, ↓reduceIte]
-    by_cases h2 : (!ok || !step.attests) = true
-    · simp only [h2, ↓reduceIte]
-    · simp only [h2, Bool.false_eq_true, ↓reduceIte]
-      by_cases h3 : implements X = true
-      · simp only [h3, ↓reduceIte]
-      · simp only [h3, Bool.false_eq_true, ↓reduceIte]
-        cases hm : (taskOf s.tasks id).1.endedUnmerged <;> simp [List.mem_filter, hm]
-
-theorem attestedAs_shape {s s' : State} (ha : s.attests = s'.attests) (h : s.tasks.map shape = s'.tasks.map shape)
-    {t u : Task} (htu : shape t = shape u) (p : Int64) (m : Bool) : attestedAs s t p m = attestedAs s' u p m := by
-  unfold attestedAs
+theorem attestedInputs_shape {s s' : State} (ha : s.attests = s'.attests) (h : s.tasks.map shape = s'.tasks.map shape)
+    {t u : Task} (htu : shape t = shape u) (p : Int64) : attestedInputs s t p = attestedInputs s' u p := by
+  unfold attestedInputs
   rw [ha, stepAt_shape htu, implements_shape htu, lastImplementation_shape htu, (shape_eq htu).1,
     integrationAttestationTargets_congr (ids_of_shape h) (shape_eq htu).2.1 (shape_targets htu)
       (fun id => implements_shape (taskOf_shape h id).2)]
 
-/-- `AttestedAtHead` with the attested task's carried mark given (`attestedAs`): every attester of `s` that reads `id`,
-as a task of mark `m`, holds a pass for it at `head`, read at a head of its own. -/
-def AttestedMarked (s : State) (id head : String) (m : Bool) : Prop :=
-  ∀ X ∈ s.tasks, ∀ k < X.line.length, isStepPlace X (Int64.ofNat (k + 1)) = true →
-    id ∈ attestedAs s X (Int64.ofNat (k + 1)) m →
-    ∃ e ∈ s.evidence, e.task = id ∧ e.attester = X.id ∧ e.position = Int64.ofNat (k + 1) ∧ e.verdict = VerdictPass ∧
-      e.sourceHead = head ∧ e.readHead ≠ ""
-
-theorem attestedMarked_iff {s : State} {id head : String} :
-    AttestedAtHead s id head ↔ AttestedMarked s id head (taskOf s.tasks id).1.endedUnmerged := by
-  unfold AttestedAtHead AttestedMarked
-  simp only [mem_attestedInputs_iff]
-
-/-- The passes every attester holds for a task of a given carried mark are the same in two states of the same attests,
+/-- What every attester reads, and the passes it holds at a head, are the same in two states of the same attests,
 shapes and evidence. -/
-theorem attestedMarked_congr {s s' : State} (ha : s.attests = s'.attests) (h : s.tasks.map shape = s'.tasks.map shape)
-    (he : s.evidence = s'.evidence) {id head : String} {m : Bool} (hA : AttestedMarked s id head m) :
-    AttestedMarked s' id head m := by
+theorem attested_congr {s s' : State} (ha : s.attests = s'.attests) (h : s.tasks.map shape = s'.tasks.map shape)
+    (he : s.evidence = s'.evidence) {id head : String} (hA : AttestedAtHead s id head) : AttestedAtHead s' id head := by
   intro X' hX' k hk hp hin
   obtain ⟨j, hj, hjX⟩ := List.getElem_of_mem hX'
   have hlen := length_of_shape h
@@ -207,53 +162,8 @@ theorem attestedMarked_congr {s s' : State} (ha : s.attests = s'.attests) (h : s
     rw [this, hjX]
   have hline := (shape_eq hsh).2.2
   obtain ⟨e, he', h1, h2, h3, h4⟩ := hA s.tasks[j] (List.getElem_mem hj') k (by rw [hline]; exact hk)
-    (by rw [isStepPlace_shape hsh]; exact hp) (by rw [attestedAs_shape ha h hsh]; exact hin)
+    (by rw [isStepPlace_shape hsh]; exact hp) (by rw [attestedInputs_shape ha h hsh]; exact hin)
   exact ⟨e, he ▸ he', h1, h2.trans (shape_eq hsh).1, h3, h4⟩
-
-/-- A set mark only drops reads: what an attesting step reads of a task of mark `true`, it reads of one of mark
-`false`. -/
-theorem attestedAs_mark (s : State) (X : Task) (p : Int64) {id : String} (h : id ∈ attestedAs s X p true) :
-    id ∈ attestedAs s X p false := by
-  unfold attestedAs at h ⊢
-  generalize stepAt X p = sp at h ⊢
-  obtain ⟨step, ok⟩ := sp
-  dsimp only at h ⊢
-  by_cases h1 : (!s.attests) = true
-  · simp [h1] at h
-  · simp only [h1, Bool.false_eq_true, ↓reduceIte] at h ⊢
-    by_cases h2 : (!ok || !step.attests) = true
-    · simp [h2] at h
-    · simp only [h2, Bool.false_eq_true, ↓reduceIte] at h ⊢
-      by_cases h3 : implements X = true
-      · simpa only [h3, ↓reduceIte] using h
-      · simp [h3] at h
-
-/-- Every pass held for a task read as unmarked is held for it read as marked, which fewer steps read. -/
-theorem attestedMarked_mark {s : State} {id head : String} (hA : AttestedMarked s id head false) :
-    AttestedMarked s id head true :=
-  fun X hX k hk hp hin => hA X hX k hk hp (attestedAs_mark s X _ hin)
-
-/-- What every attester reads of a task, and the passes it holds for it at a head, carry from one state to another of
-the same attests, shapes and evidence where that task, marked in the first, is marked in the second: a mark set only in
-the second drops reads. -/
-theorem attested_congr {s s' : State} (ha : s.attests = s'.attests) (h : s.tasks.map shape = s'.tasks.map shape)
-    (he : s.evidence = s'.evidence) {id head : String}
-    (hm : (taskOf s.tasks id).1.endedUnmerged = true → (taskOf s'.tasks id).1.endedUnmerged = true)
-    (hA : AttestedAtHead s id head) : AttestedAtHead s' id head := by
-  rw [attestedMarked_iff] at hA ⊢
-  have h2 := attestedMarked_congr ha h he hA
-  cases hb : (taskOf s'.tasks id).1.endedUnmerged
-  · have hc : (taskOf s.tasks id).1.endedUnmerged = false := by
-      cases hc : (taskOf s.tasks id).1.endedUnmerged
-      · rfl
-      · exact absurd (hm hc) (by rw [hb]; decide)
-    rw [hc] at h2
-    exact h2
-  · cases hc : (taskOf s.tasks id).1.endedUnmerged
-    · rw [hc] at h2
-      exact attestedMarked_mark h2
-    · rw [hc] at h2
-      exact h2
 
 /-! ## The gate gives a pass from every attester -/
 
@@ -535,7 +445,7 @@ theorem attests_of_mem {s : State} {X : Task} {p : Int64} {id : String} (h : id 
         · simp at h
         · simpa only [attestationTargets, himp, ↓reduceIte] using h
       · rename_i himp
-        simpa only [attestationTargets, himp, Bool.false_eq_true, ↓reduceIte] using (List.mem_filter.mp h).1
+        simpa only [attestationTargets, himp, Bool.false_eq_true, ↓reduceIte] using h
 
 /-- The gate of the settle gives a pass from every attester that reads the task, at the task's passed head and read at
 a head of the attester's (`AttestationComplete` reads `taskAttested`, whose `attesterCovered` refuses an evidence row

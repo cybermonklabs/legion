@@ -197,8 +197,8 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		ClaimRelease{},
 		ClaimRelease{Session: "ses-1"},
 		IssueBranch{Generation: 2},
-		// Keep decoding queued sibling-merge and plan-removal closes and working-copy removals.
-		// The workflow no longer queues these rows.
+		// Round-trip the rows earlier releases queued after a merge or a plan removed a task:
+		// both pull request closes and the removed task's working-copy removal.
 		TaskPullRequestsClose{Generation: 2, Numbers: []int{41, 43}, Comment: "Merged in #42."},
 		TaskPullRequestsClose{Generation: 3, Numbers: []int{44}, Comment: "Task c was removed from the plan."},
 		TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b"},
@@ -1902,6 +1902,7 @@ func TestAnAgentDecisionsTextIsCutAtTheSameLimitWithANote(t *testing.T) {
 // by kind, rather than to validating: the validation refuses a field that is missing, and a field
 // the publish changes instead of dropping is one it takes.
 func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
+	t.Parallel()
 	answered := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
 	paced := answered.Add(time.Minute)
 	// One notice per kind, each as its own kind's requirements have it: a catch-up carries its
@@ -2022,6 +2023,8 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			Reason: "LEGION-208 links acme/gadgets#7, whose head is in a fork, so it is no pull request of LEGION-208."},
 		{Kind: TaskJoinFailedNotice, Role: claim.RoleArchitect,
 			Reason: "task d of LEGION-208 waits for the join of its needs: GitHub has no branch legion/LEGION-208.c of its need c. Push that branch again, or stop the task with stop_task."},
+		{Kind: TaskRefKeptNotice, Role: claim.RoleArchitect,
+			Reason: "The new task is starting on legion/LEGION-208.d at c0de without resetting that ref. It keeps these commits: c0de."},
 		{Kind: "next-change-workspace", Role: claim.RoleImplementer, Phase: phase.Implementing,
 			Reason: "The implementer's task of the next change of LEGION-208, written before the change's working copy was started at legion/LEGION-208, waits. Its shim did not start the working copy there. The shim answered: Bookmark legion/LEGION-208 is conflicted."},
 		{Kind: "worker-restarts-stopped", Role: claim.RoleTester, Phase: phase.Testing,

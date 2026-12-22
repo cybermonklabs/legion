@@ -49,6 +49,37 @@ func TestATaskBranchRowNamesItsTask(t *testing.T) {
 	}
 }
 
+func TestTheOutboxDoesNotRetargetATaskBranchRow(t *testing.T) {
+	st := migratedStore(t)
+	inTx(t, st, func(tx pgx.Tx) {
+		ctx := t.Context()
+		records := NewStore()
+		putTasks(t, tx, planIssue, 1, 1, "b")
+		_, err := tx.Exec(ctx, `update plan_tasks set branch_allocation = 18 where issue = $1 and task = 'b'`, planIssue)
+		must(t, err)
+		const branch, head = "legion/LEGION-208.a", "0123456789abcdef0123456789abcdef01234567"
+		current, err := NewOutboxRow(planIssue, TaskBranch{Generation: 1, Task: "b", Attempt: 3, Allocation: 18,
+			Heads: map[string]string{branch: head}}, time.Now())
+		must(t, err)
+		currentID, err := records.EnqueueID(ctx, tx, current)
+		must(t, err)
+		row, err := NewOutboxRow(planIssue, TaskBranch{Generation: 1, Task: "b", Attempt: 3, Allocation: 17}, time.Now())
+		must(t, err)
+		id, err := records.EnqueueID(ctx, tx, row)
+		must(t, err)
+		var allocation int64
+		must(t, tx.QueryRow(ctx, `select (payload->>'allocation')::bigint from outbox where id = $1`, id).Scan(&allocation))
+		if allocation != 17 {
+			t.Errorf("queued allocation = %d, want 17 from the producer, not 18 from the current task", allocation)
+		}
+		var checkpoint string
+		must(t, tx.QueryRow(ctx, `select coalesce(payload->'heads'->>$2, '') from outbox where id = $1`, currentID, branch).Scan(&checkpoint))
+		if checkpoint != head {
+			t.Errorf("the new allocation's kept head = %q, want %s even after the stale row queues", checkpoint, head)
+		}
+	})
+}
+
 // A start of an issue's role waits for no task_branch row of its issue: a task's branch serves the
 // steps of that task alone, so a branch GitHub keeps refusing holds no start of the issue, as the
 // issue's own branch row does. While the row runs, the lifecycle lane holds the start behind it, as

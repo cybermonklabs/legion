@@ -211,7 +211,7 @@ func TestDefaultGroupKeepsAnOwnersPlanThatHasWork(t *testing.T) {
 			// The binary used during a rollback accepted and ran an owner plan in this group.
 			seedTasks(t, pool, issue.Key, issue.Generation,
 				planTask{id: "b", steps: []string{"implementer:b", "tester:b"}, agents: []claim.Agent{"impl-b", "impl-b"}, state: record.TaskWaiting})
-			branch := claim.IssueBranch(issue.Key)
+			branch := plan.TaskBranch(issue.Key, "b")
 			seedTaskBranch(t, pool, issue.Key, "b", branch)
 			seedRun(t, pool, issue.Key, issue.Generation, "b", 1, claim.Token(treeRoleToken(t, issue.Key, claim.RoleImplementer)), false)
 			if former {
@@ -256,7 +256,7 @@ func TestPlanningReadoutRemembersASelectedOwnerPlanAcrossLaterDefaultWork(t *tes
 	drawnInto(t, pool, issue.Key, "planning", "b", "default")
 	seedTasks(t, pool, issue.Key, issue.Generation,
 		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting})
-	seedTaskBranch(t, pool, issue.Key, "b", claim.IssueBranch(issue.Key))
+	seedTaskBranch(t, pool, issue.Key, "b", plan.TaskBranch(issue.Key, "b"))
 	seedRun(t, pool, issue.Key, issue.Generation, "b", 1, claim.Token(treeRoleToken(t, issue.Key, claim.RoleImplementer)), false)
 	next := issue.Generation + 1
 	execSQL(t, pool, `update issues set generation = $2 where key = $1`, issue.Key, int64(next))

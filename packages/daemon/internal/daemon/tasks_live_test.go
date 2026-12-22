@@ -56,6 +56,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -1145,7 +1146,8 @@ func (l *liveTasksRun) firstStepOf(task string) (*stepClaimant, taskStep) {
 
 // walkUntil works each step the daemon gives an agent of the walk's issue as the rig's walk works
 // it (nextStepOn, tasksRig.workStep), in the order given, until it is given a step stop holds of,
-// which it takes and answers unworked, or, with stop nil, until the issue is done.
+// which it takes and answers unworked, or, with stop nil, until the issue is done and every run of
+// it has ended (finishOpenRuns).
 func (l *liveTasksRun) walkUntil(what string, stop func(taskStep) bool) (*stepClaimant, taskStep) {
 	l.t.Helper()
 	for !l.done {
@@ -1158,7 +1160,34 @@ func (l *liveTasksRun) walkUntil(what string, stop func(taskStep) bool) (*stepCl
 	if stop != nil {
 		l.t.Fatalf("%s reached done before the walk was given %s", l.key, what)
 	}
+	l.finishOpenRuns(what)
 	return nil, taskStep{}
+}
+
+// finishOpenRuns works, once the walk's issue is done, each step of it whose run is still open,
+// until the record holds no open run of the issue. The daemon gives the merger's step and the retro
+// beside the merge in one move and promises no order between their prompts
+// (workflow's giveRetroBesideMerge): the walk ends at the merge (mergeOf), and the issue closes with
+// the retro open, which keeps its agent (the linger's close of an open retro after a close), so a
+// retro whose prompt came after the merger's is worked here, to its end, and a read of the issue
+// once done holds every run ended whichever prompt came first.
+func (l *liveTasksRun) finishOpenRuns(what string) {
+	l.t.Helper()
+	for {
+		var open []record.Run
+		if err := store.Transact(context.Background(), l.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			open, err = record.NewStore().OpenRuns(ctx, tx, []string{l.key})
+			return err
+		}); err != nil {
+			l.t.Fatalf("read the open runs of %s once it was done: %v", l.key, err)
+		}
+		if len(open) == 0 {
+			return
+		}
+		c, step := l.nextStepOn(fmt.Sprintf("%s: the step of %s's open run of task %s once it was done", what, l.key, open[0].Ref.Place().Task))
+		l.workStep(c, step)
+	}
 }
 
 // drainKinds are the kinds of outbox row that start or join a step's work: a row of one of them

@@ -37,11 +37,18 @@ const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's 
 // on step_starts, so it cannot apply before this one; 20261217084900_step_sign_off_time, which
 // adds a column to step_sign_offs, a table this one makes; 20261217084908_no_round_count, which
 // drops the round columns of plan_tasks that this one copies, so it cannot apply before this one
-// either. The owner-plan selection, attestation identity, task retro and per-task merger debt
-// backfills read columns this migration adds to step_starts. The test migrates every other
-// embedded migration first, then applies these in the upgrade.
-var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion,
-	ownerPlanSelectionVersion, AttestationBlockIdentityVersion, taskRetrosVersion, taskMergerDebtsVersion}
+// either; 20261221082259_fixed_task_branches, which drops plan_branches.one_task, which this
+// migration writes; 20261221115720_experiment_owner_plan_selections, which reads each run's
+// generation and plan version; and the attestation identity, task retro and merger debt
+// backfills, which read columns this migration adds to step_starts.
+// Sub-owner tasks recreate plan_tasks.part_of, which this migration drops. The plan-needs
+// backfill reads the sub-owner columns, so it must follow both.
+// A test of main's order migrates every other embedded migration first, and the upgrade then
+// applies these, as the daemon that merges them does.
+var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion,
+	signOffTimeVersion, noRoundCountVersion, fixedTaskBranchesVersion, ownerPlanSelectionVersion,
+	AttestationBlockIdentityVersion, taskRetrosVersion, taskMergerDebtsVersion,
+	SubOwnerTasksVersion, planNeedsRecordedVersion}
 
 // notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).
 func notOnMain(migration migrations.Migration) bool {
@@ -474,8 +481,8 @@ func TestTheStepRunMigrationNamesEachRunsTaskOwnPullRequest(t *testing.T) {
 			if _, err := store.migrate(ctx, mains); err != nil {
 				t.Fatalf("migrate as main did, every migration but %v: %v", notOnMainVersions, err)
 			}
-			// This one, the legacy reviewer runs, which read its rows, and the generation bounds,
-			// which replace its check (notOnMainVersions).
+			// This one, the legacy reviewer runs, which read its rows, the generation bounds,
+			// which replace its check, and the remaining migrations in notOnMainVersions.
 			return len(notOnMainVersions)
 		}},
 	} {

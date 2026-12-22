@@ -159,8 +159,11 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 	assertLegacyHold(t, pool, stopped, record.Hold{Reason: record.HoldTaskStopped}, phase.Held, record.TaskStopped, true)
 
-	wayBacks := []int{subOwnerTasksMigration, subWorkflowsMigration, noRoundCountMigration, signOffTimeMigration,
-		generationBoundsMigration, legacyReviewerRunsMigration, childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
+	// Roll back the newer plan migrations before replaying step runs: fixed task branches restores
+	// plan_branches.one_task, and the sub-owner migration later restores part_of.
+	wayBacks := []int{subOwnerTasksMigration, subWorkflowsMigration, fixedTaskBranchesMigration,
+		noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration,
+		childrenWaitOwnerMigration, stepRunWaitsMigration, stepRunsMigration}
 	for _, version := range wayBacks {
 		wayBack, err := migrations.WayBack(version)
 		if err != nil {

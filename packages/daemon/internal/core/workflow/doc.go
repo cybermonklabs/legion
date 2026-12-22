@@ -659,7 +659,9 @@
 // No extra attestation run of T can be pending. An already-merged T takes its own merge without a
 // fresh ancestry read.
 // Otherwise T's attestation must be complete:
-// T's own head is current (its pull request stands at its JoinedHead, and an ancestry read of that
+// T's own head is current (its pull request stands at its JoinedHead, or at a head to which only
+// merges of main lead from it, whatever they change, as Forward answers (each pass, the owner's
+// acceptance included, carries across a merge of main), and an ancestry read of that
 // head stands for the inputs T needs now: JoinedInputs names it under "head:" and T's id, and the
 // inputs it compared, ReadCompared where ReadComparedKnown, are T's join's inputs and the heads at
 // which its inputs were attested by an attester that does not read T, all ready; neither the inputs
@@ -676,9 +678,9 @@
 // After the settle's ordinary returns, a blocked gate can repair stale evidence of a finished
 // non-merging input at its stored passed head. An off-main attester rejoins once. An attester
 // on main cannot move back: the core owes each stale ordinal its own extra entry, with only the
-// affected input heads needed by the waiting gates. The completion writes only that entry's
-// result. If an input moves or the plan no longer names it, the core discards the report before it
-// can change any input. A lost worker receives the same extra entry again, not a new step.
+// affected input heads needed by the waiting gates. The extra run waits if its agent is merging.
+// Only that entry gets the result. If an input moves or the plan no longer names it, the core
+// discards the report before it can change any input. A lost worker gets the same extra entry.
 // To return: where Attests, T implements nothing and its step attests inputs, the work goes back to
 // the inputs instead (below). Otherwise to place ReturnTo; else to the last implementation step
 // before an attesting step, or the first before any other step. If none precedes it, the failed

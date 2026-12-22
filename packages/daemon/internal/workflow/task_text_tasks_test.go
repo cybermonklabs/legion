@@ -173,6 +173,7 @@ func TestALaterVersionChangesTheTextOfOneOfTwoRunningTasks(t *testing.T) {
 		t.Fatalf("the stored start tasks after version 2 = %q and %q, want them as the starts of a and b wrote them", stored, storedPlanner)
 	}
 
+	seedTaskPRs(t, pool, root.Key, "a")
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 	taskMoves(t, pool, engine, root.Key, "b", TriggerPlannerCompleted, "")
 
@@ -324,6 +325,7 @@ func TestTheNewTextOfOneOfTwoTasksReachesItsMoveBack(t *testing.T) {
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Admitted)
 	twoRunning(t, pool, engine, root)
+	seedTaskPRs(t, pool, root.Key, "a")
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 	retextA(t, pool, engine, root, 2)
 

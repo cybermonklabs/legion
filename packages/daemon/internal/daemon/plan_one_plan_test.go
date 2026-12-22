@@ -1,14 +1,11 @@
 // One plan of an issue, through the whole daemon over a real Dispatch of this tree
-// (ownerStepsRig, owner_steps_rig_test.go). The issue's plan.md holds the owner's task block and
-// the planner's task blocks under it, by their parent. Each planner's block is an element of the
-// owner's task, and Legion carries out the owner's task alone. An owner's version that changes
-// only the text of its block leaves each planner's block as it was. The test writes parent, which
-// this tree's Dispatch creates.
+// (ownerStepsRig, owner_steps_rig_test.go). A planner's block under the owner's task block is
+// part of that task; one at the top level runs as its own task. A version that only changes the
+// owner's text leaves the planner's blocks as they were.
 package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -316,18 +313,6 @@ func (r *ownerStepsRig) takesOne(artifact string, version int, task string, act 
 	r.t.Fatalf("register_plan of %s's version %d names %q, want the one task %s running at %+v", r.key, version, named, task, act)
 }
 
-// refused fails the test unless register_plan refuses version of the document artifact with
-// 409 PLAN_REFUSED, and answers the refusal.
-func (r *ownerStepsRig) refused(artifact string, version int) api.PlanRefusal {
-	r.t.Helper()
-	status, body := r.registerPlan(artifact, version)
-	var refusal api.PlanRefusal
-	if err := json.Unmarshal([]byte(body), &refusal); err != nil || status != http.StatusConflict || refusal.Code != "PLAN_REFUSED" {
-		r.t.Fatalf("register_plan of %s's version %d = %d %s, want 409 PLAN_REFUSED", r.key, version, status, body)
-	}
-	return refusal
-}
-
 // standsAsItWas fails the test unless task of the walk's issue stands where it stood before
 // (taskRow) after the moment after. task must be the one task the daemon stores for the issue,
 // and each step start of the issue must be one of task's (stepStarts).
@@ -372,8 +357,8 @@ func (r *ownerStepsRig) standsAsItWas(after, task, before string) {
 // no block default. The owner's version adds default and gives each block the parent default. The
 // answer is 200, the three blocks keep their ids, and Legion carries out the one task default.
 //
-// Issue F is as E, but the owner's version leaves t1 at the top. Legion refuses it, each reason
-// naming default and t1 and neither block under default, and records nothing.
+// Issue F is as E, but the owner's version leaves t1 at the top. The answer is 200, default
+// keeps its running step, and only t1 starts as a separate task.
 //
 // Issue G runs default steps that name no planner and has no plan.md. While the implementer works,
 // the owner writes plan.md with the one block default and gives it. The answer is 200, and the
@@ -469,20 +454,16 @@ func (r *ownerStepsRig) ownerLeavesABlockAtTheTop() {
 	doc := r.plannerAtTheTop()
 	before := r.taskRow("default")
 	given := r.upload("plan.md", plannerTasks(r.key, "Owner text six", "t2", "t3"), r.live(doc).Token)
-	refusal := r.refused(given.id, given.version)
-	// Each reason names the block at the top: how many kinds of cause the version gives (a plan of
-	// two tasks, and of two tasks that no task needs) is the plan package's, so the test holds what
-	// every reason says, not how many there are.
-	if len(refusal.Reasons) == 0 {
-		t.Fatalf("Legion refuses the version that leaves t1 at the top with no reason, want each reason to name default and t1")
+	want := map[string][]runningAct{
+		"default": {stepAt(2, claim.RoleImplementer)},
+		"t1":      {stepAt(1, claim.RolePlanner)},
 	}
-	for _, each := range refusal.Reasons {
-		if reason := each.Reason; !strings.Contains(reason, "default") || !strings.Contains(reason, "t1") ||
-			strings.Contains(reason, "t2") || strings.Contains(reason, "t3") {
-			t.Fatalf("Legion refuses the version that leaves t1 at the top with %q among %+v, want each reason to name default and t1 and neither block under default", reason, refusal.Reasons)
-		}
+	if got := r.registeredRunning(given.id, given.version); !reflect.DeepEqual(got, want) {
+		t.Fatalf("register_plan of the version with t1 at the top runs %+v, want %+v", got, want)
 	}
-	r.standsAsItWas("the refused version", "default", before)
+	if got := r.taskRow("default"); got != before {
+		t.Fatalf("task default after adding t1 stands %s, want it as it was: %s", got, before)
+	}
 }
 
 // ownerWritesThePlan is issue G (TestOnePlanHoldsTheOwnersTextAndThePlannersBlocks).

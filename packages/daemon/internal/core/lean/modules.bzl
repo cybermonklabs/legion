@@ -601,6 +601,7 @@ MODULES = {
         "Cores.Workflow.Faults.SettleReleaseFirst",
         "Cores.Workflow.Faults.SettleStartOpens",
         "Cores.Workflow.Faults.SettleStartRetro",
+        "Cores.Workflow.Faults.SeveralMerges",
         "Cores.Workflow.Faults.SignOffBeforeJoin",
         "Cores.Workflow.Faults.SignOffHoldFirst",
         "Cores.Workflow.Faults.SignOffIgnored",
@@ -1284,6 +1285,9 @@ MODULES = {
     "Cores.Workflow.Faults.SettleStartRetro": [
         "Cores.Workflow.SettleRules",
     ],
+    "Cores.Workflow.Faults.SeveralMerges": [
+        "Cores.Workflow.Step",
+    ],
     "Cores.Workflow.Faults.SignOffBeforeJoin": [
         "Cores.Workflow.Faults.SignOffRefused",
         "Cores.Workflow.SignOffEvent",
@@ -1526,6 +1530,7 @@ MODULES = {
         "Cores.Workflow.SettleFixpoint",
     ],
     "Cores.Workflow.ProgressCloseRead": [
+        "Cores.Workflow.LackingRules",
         "Cores.Workflow.ProgressCloseLacking",
     ],
     "Cores.Workflow.ProgressCloseRoute": [
@@ -1569,6 +1574,7 @@ MODULES = {
         "Cores.Workflow.ProgressEntryAttest",
     ],
     "Cores.Workflow.ProgressEvents": [
+        "Cores.Workflow.AwaitAgentRepeat",
         "Cores.Workflow.C5",
         "Cores.Workflow.ProgressSettle",
     ],
@@ -1628,6 +1634,7 @@ MODULES = {
     "Cores.Workflow.ProgressRelease2": [
         "Cores.Workflow.AgentWaitRules",
         "Cores.Workflow.C5Frames",
+        "Cores.Workflow.DoneOnlyWalk",
         "Cores.Workflow.Progress",
         "Cores.Workflow.ProgressCloseAvail",
         "Cores.Workflow.Proofs",
@@ -1755,7 +1762,7 @@ MODULES = {
         "Cores.Workflow.Held",
     ],
     "Cores.Workflow.ReviewHandler": [
-        "Cores.Workflow.GateRules",
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.RevokeRules": [
         "Cores.Workflow.Rows.Inputs",
@@ -1769,6 +1776,7 @@ MODULES = {
         "Cores.Workflow.Rows.Frame",
     ],
     "Cores.Workflow.Rows.EnterExact": [
+        "Cores.Workflow.AgentWaitRules",
         "Cores.Workflow.Rows.Inputs",
         "Cores.Workflow.Rows.OpenSpec",
     ],
@@ -2234,6 +2242,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.S6RetryReadsStepRole",
             "Cores.Workflow.Faults.S6RetryStartsHeld",
             "Cores.Workflow.Faults.S6StepNamedByRole",
+            "Cores.Workflow.Faults.SeveralMerges",
             "Cores.Workflow.Faults.SignOffStaleVisit",
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",

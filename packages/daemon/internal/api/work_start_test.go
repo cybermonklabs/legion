@@ -97,6 +97,21 @@ func TestOnlyAnOwnersDesignCompletionStartsWork(t *testing.T) {
 			if recorded == nil || len(recorded.Tasks) != 1 || recorded.Tasks[0].Task != wantTask {
 				t.Errorf("plan read at work start = %+v, want one task %q", recorded, wantTask)
 			}
+			if withPlan {
+				wantRuns("named task awaiting a branch join", 0)
+				var join record.TaskBranch
+				if err := h.store.Pool().QueryRow(ctx, `select payload from outbox
+					where issue = $1 and kind = $2 and payload->>'task' = $3`, key, record.OutboxKindTaskBranch, wantTask).Scan(&join); err != nil {
+					t.Fatalf("read the named task's queued branch join: %v", err)
+				}
+				if join.Generation != 1 || join.Attempt < 1 || join.ReadAttestations {
+					t.Fatalf("queued branch join = %+v, want the first generation's task setup", join)
+				}
+				applyEntryFact(t, h, engine, "design-work-branch-joined", intake.TaskJoined{
+					Issue: key, Generation: join.Generation, Task: join.Task, Branch: claim.IssueBranch(key) + "." + join.Task,
+					Attempt: join.Attempt, Allocation: join.Allocation, Head: headSHA,
+				})
+			}
 			wantRuns("first admitted step", 1)
 			complete(owner.grant(t), report, http.StatusOK)
 			complete(owner.grant(t), `{"summary":"A different report"}`, http.StatusConflict)

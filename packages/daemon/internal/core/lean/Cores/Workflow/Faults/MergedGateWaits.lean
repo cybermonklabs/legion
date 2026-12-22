@@ -46,6 +46,23 @@ theorem control :
     (todayGate holdingCase 1).1 = true := by
   decide +kernel
 
+/-- An auxiliary debt holds an already merged task at the gate; none of the other
+inputs changes between this case and the control above. -/
+example :
+    let pending := { stallCase with s.owed := [{ (default : Owed) with task := "m", auxiliary := true }] }
+    (mergeAttested pending 1).1 = false ∧ (mergeAttested stallCase 1).1 = true := by
+  decide +kernel
+
+/-- An unrelated running merger does not block M, but the same merger blocks M
+when it is one of M's ordinary needs. -/
+example :
+    let m := mTask holdingRead PullRequestOpen false
+    let o := { m with id := "other", wait := "" }
+    let s := { stallCase with s.tasks := [(stallCase.s.tasks.getD 0 default), m, o] }
+    let needed := { s with s.tasks := s.s.tasks.set 1 { m with needs := ["a", "other"] } }
+    (mergeAttested s 1).1 = true ∧ (mergeAttested needed 1).1 = false := by
+  decide +kernel
+
 /-- `mergeAttested_stands` refuses the plant: on `stallCase`, `m`'s own pull request merged to main and `a`, the other
 task, is done, and the plant keeps the gate shut. -/
 theorem refutes : ¬ StandsMergedAtGate todayGate := by
@@ -53,7 +70,9 @@ theorem refutes : ¬ StandsMergedAtGate todayGate := by
   have hm : onMainByOwnPullRequest ((finishAttested stallCase).s.tasks.getD 1 default) = true := by decide +kernel
   have ho : ∀ u ∈ (finishAttested stallCase).s.tasks,
       u.id ≠ ((finishAttested stallCase).s.tasks.getD 1 default).id → inputDone u = true := by decide +kernel
-  have hg := h stallCase 1 hm ho
+  have hp : auxiliaryPending (finishAttested stallCase).s
+      ((finishAttested stallCase).s.tasks.getD 1 default).id 0 = false := by decide +kernel
+  have hg := h stallCase 1 hm ho hp
   rw [control.1] at hg
   exact absurd hg (by decide)
 

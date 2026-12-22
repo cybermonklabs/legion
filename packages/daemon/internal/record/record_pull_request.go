@@ -16,7 +16,7 @@ import (
 type PullRequest struct {
 	Issue string
 	// Task is the task of Issue's plan at the issue's generation whose branch the pull request is on
-	// in Issue's repository (StoredPlan.TaskOfBranch), "" where it is no one task's, which every pull
+	// in Issue's repository (StoredPlan.PullRequestTask), "" where it is no one task's, which every pull
 	// request of an issue with no plan rows and every pull request of another repository is. It is
 	// read, never stored: every read derives it from the plan's rows, and PutPullRequest writes
 	// nothing of it, so no row holds a task the branch contradicts. Several pull requests can be of

@@ -41,7 +41,9 @@ func TestListedUsesOnlyTheSafeModelList(t *testing.T) {
 	}
 }
 
-// Validate refuses no plan for a step it lacks: a lone implementer is taken.
+// Validate refuses a step that names a role neither Legion, the plan nor the repository's
+// .legion/roles defines, naming the step, its task and the role. It refuses no plan for a step it
+// lacks: a lone implementer is taken.
 func TestValidateRefusesARoleThatNobodyDefines(t *testing.T) {
 	d := Deployment{Roles: BuiltinRoles()}
 	r := Validate(oneTask("a", "implementer prober reviewer"), d)
@@ -57,7 +59,7 @@ func TestValidateRefusesARoleThatNobodyDefines(t *testing.T) {
 	if r := Validate(oneTask("a", "implementer"), d); len(r) != 0 {
 		t.Fatalf("Validate(implementer) = %+v, want none", r)
 	}
-	// architect, merger and controller are no roles of a step: Legion's step roles are five, and a deployment adds its own.
+	// Architect, merger and controller are Legion roles, but not roles of a step.
 	for _, role := range []string{"architect", "merger", "controller"} {
 		r := Validate(oneTask("a", "implementer "+role+" reviewer"), d)
 		want := Refusal{Task: "a", Reason: "step 2 of task a names the role " + role + ", which neither Legion, the plan nor the repository's .legion/roles defines."}
@@ -799,12 +801,6 @@ func definingRole(p Plan, name string, typ Type) Plan {
 	return p
 }
 
-func withRole(name string, typ Type) Deployment {
-	roles := BuiltinRoles()
-	roles[name] = RoleDef{Name: name, Type: typ}
-	return Deployment{Roles: roles}
-}
-
 // An owner can define a role in its plan: a role block is no cause of Supported, and a task whose
 // step names that role, on a model the deployment lists, is taken by both checks.
 func TestSupportedTakesARoleBlock(t *testing.T) {
@@ -844,11 +840,10 @@ func TestSupportedTakesACustomDesignBeforeTheImplementation(t *testing.T) {
 	}
 }
 
-func TestAnEarlyReviewDoesNotAttestTheImplementation(t *testing.T) {
-	d := withRole("critic", TypeReview)
-	p := oneTask("a", "critic implementer tester")
+func TestRefusalsRejectsACustomReviewBeforeTheImplementation(t *testing.T) {
+	p := definingRole(oneTask("a", "critic implementer tester"), "critic", TypeReview)
 	wantOrder := []Refusal{{Task: "a", Reason: "step 1 of task a names critic before step 2 (implementer), its last implementation step; a test or review there must run again at the final head." + yet}}
-	if r := Refusals(p, d); !reflect.DeepEqual(r, wantOrder) {
+	if r := Refusals(p, builtin); !reflect.DeepEqual(r, wantOrder) {
 		t.Fatalf("Refusals(critic implementer tester) = %+v, want %+v", r, wantOrder)
 	}
 }
@@ -1013,9 +1008,9 @@ func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 
 // Every place that quotes a word of the plan quotes it to at most MostQuotedBytes, cut at the
 // start of a character and marked with the length of the word, and a word at the bound whole:
-// a need, a role nobody defines, a role block's id, a key acceptance does not take, and a step
-// that reads a pull request with no implementer before it; one id on two blocks and a step
-// outside the grammar each give an error of the read. FromBlocks takes a task id
+// a need, a role nobody defines, a role block's id, a key acceptance does not take, a step before
+// the last implementation step.
+// One id on two blocks and a step outside the grammar each give an error of the read. FromBlocks takes a task id
 // at steprecord.TaskIDMax and refuses one outside Dispatch's task form with one reason, which
 // states the form and quotes the id the same way. The fault is a reason that quotes a word whole;
 // the control is quoted with its cut taken out, under which each long word is quoted whole and the

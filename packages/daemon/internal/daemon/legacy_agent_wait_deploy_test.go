@@ -2,7 +2,7 @@ package daemon
 
 import (
 	"context"
-	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -46,27 +46,9 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	widened := false
-	for _, migration := range all {
-		if migration.Version >= legacyAgentWaitsMigration && !planColumnMigrations[migration.Version] {
-			continue
-		}
-		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
-				return err
-			}
-			if migration.Version > math.MaxInt32 && !widened {
-				if _, err := tx.Exec(ctx, "alter table schema_version alter column version type bigint"); err != nil {
-					return err
-				}
-				widened = true
-			}
-			_, err := tx.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", migration.Version)
-			return err
-		}); err != nil {
-			t.Fatalf("apply %s: %v", migration.Name, err)
-		}
-	}
+	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(migration migrations.Migration) bool {
+		return migration.Version >= legacyAgentWaitsMigration && !planColumnMigrations[migration.Version]
+	}))
 	if err := st.BuildClaimIndexes(ctx); err != nil {
 		t.Fatalf("build the claims' indexes: %v", err)
 	}
@@ -75,9 +57,10 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 
 // The current reader needs these columns and tables even on the legacy rows.
 var planColumnMigrations = map[int]bool{
-	20261221042130: true, 20261221042131: true, planTaskAttestsMigration: true, 20261221181800: true, attestationBlockIdentityStamp: true,
-	20261222023602: true, 20261222033749: true, 20261222033750: true, 20261222034520: true, 20261222043544: true,
-	20261222052603: true, 20261222053219: true, 20261222060122: true, 20261222064132: true,
+	20261221042130: true, 20261221042131: true, fixedTaskBranchesMigration: true, planTaskAttestsMigration: true,
+	20261221181800: true, attestationBlockIdentityStamp: true, 20261222023602: true, 20261222033749: true,
+	20261222033750: true, 20261222034520: true, 20261222043544: true, 20261222052603: true,
+	20261222053219: true, 20261222060122: true, 20261222064132: true,
 }
 
 // A wait for an agent that a release before the workflow core wrote on a step's row is held over

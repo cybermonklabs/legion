@@ -1191,11 +1191,7 @@ func agentRun(ctx context.Context, store record.Store, tx pgx.Tx, issue record.I
 	return "", record.Run{}, false, nil
 }
 
-// logTaskLeftPlan writes one Warn line through log, once the fact commits, of a reader of the
-// merge forward owed to or holding role's claim, token, that did nothing (did): the run that claim
-// runs, open or ended (agentRun), names a task the plan no longer holds. A stored run may outlive
-// a version that removed its task under an older release. There is no task to ask for a merge
-// forward. A refusal here would stop the daemon each time its boot replays that stored fact.
+// Refusing a fact whose task no longer exists would stop the daemon each time boot replays it.
 func logTaskLeftPlan(ctx context.Context, log *slog.Logger, issue record.Issue, role claim.Role, token claim.Token, task, did string) {
 	named := factClaim(issue, role, token)
 	pg.OnCommit(ctx, func() {

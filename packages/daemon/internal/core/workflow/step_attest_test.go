@@ -103,21 +103,19 @@ func TestTheAttestationHeadReadersUseTheCurrentPlan(t *testing.T) {
 	}
 }
 
-func TestExplicitAttestationTargetsKeepOnlyKnownNeedsInSelectionOrder(t *testing.T) {
+func TestExplicitAttestationTargetsKeepKnownImplementingTasksInSelectionOrder(t *testing.T) {
 	t.Parallel()
 	s := attesting()
-	s.Tasks = append(s.Tasks, Task{ID: "outside"})
-	s.Tasks[2].Needs = []string{"a", "b", "missing"}
-	s.Tasks[2].AttestationTargets = []string{"b", "outside", "missing", "a"}
+	s.Tasks = append(s.Tasks, Task{ID: "plain"})
+	s.Tasks[2].Needs = []string{"a"}
+	s.Tasks[2].AttestationTargets = []string{"b", "c", "plain", "missing", "a", "b"}
 	if got := attestedInputs(s, s.Tasks[2], 1); !slices.Equal(got, []string{"b", "a"}) {
 		t.Errorf("attested inputs = %q, want [b a]", got)
 	}
 }
 
-// R24: a step attests another task only where its task lists it in attests; a need alone, or an
-// entry that names a needed task with no implementation step, attests nothing. A task's own tester
-// after its implementation still attests that task, with no list.
-func TestAnAttesterAttestsOnlyTheImplementingNeedsItsTaskLists(t *testing.T) {
+// A need alone attests nothing, nor does an entry that names a task with no implementation.
+func TestAnAttesterAttestsOnlyItsOwnAndListedImplementation(t *testing.T) {
 	t.Parallel()
 	s := attesting()
 	s.Tasks[2].AttestationTargets = nil
@@ -133,6 +131,26 @@ func TestAnAttesterAttestsOnlyTheImplementingNeedsItsTaskLists(t *testing.T) {
 	m := mergingTask()
 	if got := attestedInputs(m, m.Tasks[0], 2); !slices.Equal(got, []string{"m"}) {
 		t.Errorf("m's tester after its implementer attests %q, want its own task m", got)
+	}
+}
+
+func TestOwnAttestationStartsAfterTheLastImplementation(t *testing.T) {
+	t.Parallel()
+	s := attesting()
+	c := &s.Tasks[2]
+	c.Line = []LineStep{
+		{Phase: Implementing, Role: Implementer, Implements: true},
+		{Phase: Reviewing, Role: Reviewer, Attests: true},
+		{Phase: Implementing, Role: Implementer, Implements: true},
+		{Phase: Testing, Role: Tester, Attests: true},
+	}
+	c.Needs = []string{"a"}
+	c.AttestationTargets = []string{"b", "c", "a", "b"}
+	if got := attestedInputs(s, *c, 2); !slices.Equal(got, []string{"b", "a"}) {
+		t.Errorf("before c's last implementation, attested inputs = %q, want [b a]", got)
+	}
+	if got := attestedInputs(s, *c, 4); !slices.Equal(got, []string{"c", "b", "a"}) {
+		t.Errorf("after c's last implementation, attested inputs = %q, want [c b a]", got)
 	}
 }
 
@@ -169,7 +187,7 @@ func implementing(claim string) []LineStep {
 }
 
 // attesting is LEG-7 on a plan that attests its tasks' inputs: tasks a and b implement and passed at
-// heads a1 and b1, each with a current read. Task c needs and names both as attestation targets.
+// heads a1 and b1, each with a current read. Task c needs and lists both in attests.
 // It implements nothing and tests both on its first entry, at a join that still holds older heads.
 func attesting() State {
 	return State{

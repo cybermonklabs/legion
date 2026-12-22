@@ -520,8 +520,10 @@ func runStepOn(ctx context.Context, t *testing.T, tx pgx.Tx, records record.Stor
 func TestAReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
+	// The bare issue branch has its own head, which neither named task's reviewer should read.
 	seedTasks(t, pool, []string{"a", "b"}, "b",
-		openOn(86, "legion/CAPTURE-1", "issue-head"),
+		openOn(85, "legion/CAPTURE-1", "issue-head"),
+		openOn(86, "legion/CAPTURE-1.a", "task-a-head"),
 		openOn(87, "legion/CAPTURE-1.b", "task-head"))
 	w := readRuntime(pool, "", quietLogger())
 	records := record.NewStore()
@@ -569,8 +571,8 @@ func TestAReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 	if got, err := w.reviewHead(ctx, "CAPTURE-1", "critic", reviewClaim("critic", "critic").Token); err != nil || got != "task-head" {
 		t.Fatalf("another role's newer run changed critic's head to %q, %v", got, err)
 	}
-	if got, err := w.reviewHead(ctx, "CAPTURE-1", claim.RoleReviewer, reviewer.Token); err != nil || got != "issue-head" {
-		t.Fatalf("the reviewer's new task reads %q, %v, want issue-head", got, err)
+	if got, err := w.reviewHead(ctx, "CAPTURE-1", claim.RoleReviewer, reviewer.Token); err != nil || got != "task-a-head" {
+		t.Fatalf("the reviewer's new task reads %q, %v, want task-a-head", got, err)
 	}
 
 	// Two claims of the same role keep their own heads, even when another claim's run of the role
@@ -606,14 +608,14 @@ func TestAReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 			t.Fatalf("%s's launch head = %q, %v; want %q", c.Token, spec.ReviewHead, err, want)
 		}
 	}
-	launchHead(reviewer, "issue-head")
+	launchHead(reviewer, "task-a-head")
 	launchHead(second, "task-head")
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		return records.MoveTask(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
 	}); err != nil {
 		t.Fatal(err)
 	}
-	launchHead(reviewer, "issue-head")
+	launchHead(reviewer, "task-a-head")
 	launchHead(second, "task-head")
 	wrongRole := second
 	wrongRole.Role = "critic"

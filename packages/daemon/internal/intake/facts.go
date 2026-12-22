@@ -2449,9 +2449,8 @@ func (f GateRegistered) namedIssue() (string, bool) { return f.Issue, true }
 // (record's readChildWaits states the rule), so the route reads them first, and the workflow
 // refuses a give whose plan in force is no longer the version Held read (HeldPlan.Reads).
 //
-// No release encodes a PlanGiven or reads one another release made: the route makes it and
-// applies it at once, in its own process (ApplyFact records its id alone), so Held and Adopting
-// change no fact a release before reads.
+// The route makes and applies PlanGiven in its own process. For a version that binds a child,
+// the workflow also stores the candidate with its reservation until the binding settles.
 type PlanGiven struct {
 	Issue            string
 	Generation       uint64
@@ -2460,7 +2459,16 @@ type PlanGiven struct {
 	Giver            plan.Giver
 	Held             HeldPlan
 	Adopting         string
+	Readded          map[string]PlanRefRead
 	StagingSupported bool
+}
+
+type PlanRefRead struct {
+	record.ReaddedRef
+	Unkept       []string
+	OpenPulls    []int
+	RetiredPulls []int
+	Repository   string
 }
 
 func (f PlanGiven) namedIssue() (string, bool) { return f.Issue, true }
@@ -2550,6 +2558,7 @@ type TaskJoined struct {
 	Conflicts  []string
 	Unmerged   bool
 	Attempt    int
+	Allocation int64
 	// Head and Inputs are the immutable snapshot the outbox merged, not moving branch names.
 	Head                string
 	Inputs              map[string]string
@@ -3425,8 +3434,9 @@ type Refusal struct {
 // register_plan answers it for a plan that plan.FromBlocks cannot read, or that plan.Supported or
 // plan.Validate refuses, each naming the first plan.MostReasons causes of each kind and counting
 // the rest, and the workflow for a version that removes a task with implementation work
-// (TaskWorkRemoved), removes a running task or changes more of it than its text (plan.RunningChange).
-// The message holds every reason in order.
+// (TaskWorkRemoved), removes a running task or changes more of it than its text
+// (plan.RunningChange). The message holds every reason given, in its order, so a reader of
+// the sentence alone reads every reason the list holds.
 func PlanRefused(reasons []plan.Refusal) *Refusal {
 	texts := make([]string, len(reasons))
 	for i, reason := range reasons {

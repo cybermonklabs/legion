@@ -388,18 +388,15 @@ func TestAFirstPlanThatLeavesOutTheDefaultTaskOfAnEarlierRunIsRefused(t *testing
 	}
 }
 
-// The one task of a plan of one holds the issue's open pull request that an earlier run of the issue
-// left: re-admitted, the first step carries the plan from its start, so x waits with no branch, and
-// the open pull request #42 on the issue's branch is x's, since x takes that branch at its first
-// start (record.StoredPlan.TaskOfBranch). A version that replaces x with y is refused, naming #42,
-// and the plan stands as it stood. It pins that work an earlier run left is refused for a task that
-// has not started in this run, where its removal would orphan the open pull request.
+// A legacy task could have worked on the issue's branch without a branch on its task row.
+// A carried copy must not let a later version orphan that earlier task's open pull request.
 func TestAVersionThatReplacesAPlanOfOneTaskHoldingAnEarlierRunsPullRequestIsRefused(t *testing.T) {
 	t.Parallel()
 	pool, engine := migratedPool(t), returnEngine()
 	root := stepRoot(t, pool, phase.Testing)
 	first, next := root.Generation, root.Generation+1
-	seedTasks(t, pool, root.Key, first, planTask{id: "x", steps: []string{"implementer:x"}, agents: []claim.Agent{"impl-x"}, state: record.TaskWaiting})
+	seedTasks(t, pool, root.Key, first, planTask{id: "x", steps: []string{"implementer:x"}, agents: []claim.Agent{"impl-x"},
+		state: record.TaskStopped, place: stepPlace(1)})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return record.NewStore().CarryPlan(t.Context(), tx, root.Key, first, next, false)
 	})

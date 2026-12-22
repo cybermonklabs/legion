@@ -60,6 +60,13 @@ structure MergerReceipt where
   commit : String
   generation : Int64
   entry : Int64
+  task : String := ""
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `workflow.MergerDebt` (`merger.go`): the merger completion owed for `task` at run `entry`. -/
+structure MergerDebt where
+  task : String
+  entry : Int64
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.Attestation` (`attest.go`). -/
@@ -282,11 +289,12 @@ structure Task where
   move into a merge decides from, and names, the moving task's own pull request, never the event's. -/
   pullRepo : String := ""
   pullNumber : Int64 := 0
+  /-- The other tasks the plan names for attestation, distinct from ordinary needs. -/
+  attestationTargets : Option (List String) := none
   /-- The loader's answer, of the task's own pull request, to whether only merges of main lead from one head to another
   (`record.PullRequest.ForwardRead`): the answer to the read a pass of the task asked (`EffectReadForward`), `from` ""
   where none is. -/
   forward : Forward := default
-  attestationTargets : Option (List String) := none
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
@@ -347,6 +355,13 @@ structure Owed where
   entry : Int64
   auxiliary : Bool := false
   deriving DecidableEq, Repr, Inhabited
+
+/-- Go's `workflow.AuxiliaryHandoff` (`workflow/types.go:714–721`). -/
+structure AuxiliaryHandoff where
+  phase : Phase
+  record : String
+  deriving DecidableEq, Repr, Inhabited
+
 structure Handoff where
   word : String
   version : Int64
@@ -357,7 +372,8 @@ structure Handoff where
   summary : String
   body : String
   /-- The handoff record that holds the report: the reporting row's `record` (Go `Handoff.Record`). -/
-  record : String
+  record : String := ""
+  auxiliary : Option AuxiliaryHandoff := none
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.FailedInput` (`attest.go`). -/
@@ -480,7 +496,6 @@ structure State where
   generation : Int64
   owner : String
   lingers : Bool
-  mergerOwed : Bool
   receipts : List MergerReceipt
   attests : Bool
   evidence : List Attestation
@@ -510,6 +525,7 @@ structure State where
   openRuns : List OpenRun := []
   treeWaits : Bool := false
   mergeCannotLand : Bool := false
+  mergerOwed : List MergerDebt := []
   /-- The issue's root waits on a person before its first step (`record.Issue.Awaiting` set), an own state of the
   issue no task row holds, which the issue's standing reads (the engine's `derivedStanding`, `scope.go:1179-1196`). -/
   awaitingPerson : Bool := false

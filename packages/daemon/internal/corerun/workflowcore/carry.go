@@ -1084,16 +1084,36 @@ func carriedRow(issue string, h workflow.Handoff) record.PhaseRow {
 		HandoffRecord: h.Record, HandoffVersion: int(h.Version), HandoffReport: h.Body, HandoffSession: h.Session}
 }
 
+func (c Core) branchEffectAt(ctx context.Context, tx pgx.Tx, subject, task string) (generation uint64, allocation int64, err error) {
+	issue, err := c.issue(ctx, tx, subject)
+	if err != nil {
+		return 0, 0, err
+	}
+	tasks, err := c.store.PlanTasksAt(ctx, tx, subject, issue.Generation)
+	if err != nil {
+		return 0, 0, err
+	}
+	if len(tasks) == 0 && task == "" {
+		return issue.Generation, 0, nil
+	}
+	row, ok := (&record.StoredPlan{Tasks: tasks}).TaskOf(task)
+	if !ok {
+		return 0, 0, fmt.Errorf("carry an effect of task %s of %s: the plan holds no such task", task, subject)
+	}
+	return issue.Generation, row.BranchAllocation, nil
+}
+
 // readInputs queues the ancestry read of r's task's head its attestation waits for, unless an
 // earlier fact queued the same read (record.Store.TaskAttestationReadQueued).
 func (c Core) readInputs(ctx context.Context, tx pgx.Tx, subject string, r workflow.ReadInputs) error {
-	issue, err := c.issue(ctx, tx, subject)
+	generation, allocation, err := c.branchEffectAt(ctx, tx, subject, r.Task)
 	if err != nil {
 		return err
 	}
-	read := record.TaskBranch{Generation: issue.Generation, Task: r.Task, Attempt: int(r.Attempt), ReadAttestations: true,
+	read := record.TaskBranch{Generation: generation, Task: r.Task, Attempt: int(r.Attempt),
+		Allocation: allocation, ReadAttestations: true,
 		AttestationPosition: int(r.Position), AttestationEntry: r.Entry}
-	queued, err := c.store.TaskAttestationReadQueued(ctx, tx, issue.Key, read)
+	queued, err := c.store.TaskAttestationReadQueued(ctx, tx, subject, read)
 	if err != nil || queued {
 		return err
 	}
@@ -1125,17 +1145,18 @@ func (c Core) readForward(ctx context.Context, tx pgx.Tx, subject string, r work
 // re-admission carried, and its rejoin of a task whose step never started) queues the join alone:
 // the start the task's row keeps stands as it is, its re-admission, pull selection and task among it.
 func (c Core) join(ctx context.Context, tx pgx.Tx, subject string, j workflow.Join) error {
-	issue, err := c.issue(ctx, tx, subject)
+	generation, allocation, err := c.branchEffectAt(ctx, tx, subject, j.Task)
 	if err != nil {
 		return err
 	}
-	if err := c.flow.Enqueue(ctx, tx, subject, record.TaskBranch{Generation: issue.Generation, Task: j.Task, Attempt: int(j.Attempt)}); err != nil {
+	if err := c.flow.Enqueue(ctx, tx, subject, record.TaskBranch{Generation: generation, Task: j.Task,
+		Attempt: int(j.Attempt), Allocation: allocation}); err != nil {
 		return err
 	}
 	if j.Carried {
 		return nil
 	}
-	return c.store.KeepWaitedStart(ctx, tx, issue.Key, issue.Generation, j.Task, record.WaitedStart{StepWaitFrom: phase.Phase(j.From),
+	return c.store.KeepWaitedStart(ctx, tx, subject, generation, j.Task, record.WaitedStart{StepWaitFrom: phase.Phase(j.From),
 		StartMovedBack: true, StartReason: j.Reason})
 }
 

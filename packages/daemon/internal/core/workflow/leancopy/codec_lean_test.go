@@ -180,9 +180,10 @@ func (g *codecGen) task() workflow.Task {
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
-		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input),
-		ReadComparedKnown: g.flag(), EndedUnmerged: g.flag(), Forward: g.forward(),
-		AttestationTargets: codecList(g, (*codecGen).text)}
+		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(),
+		ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(),
+		PullRepo: g.text(), PullNumber: g.num(), Forward: g.forward(),
+		AttestationTargets: codecList(g, (*codecGen).text), EndedUnmerged: g.flag()}
 }
 
 func (g *codecGen) forward() workflow.Forward {
@@ -517,14 +518,41 @@ func TestCodecAgreesWithLean(t *testing.T) {
 		})
 	})
 	t.Run("AttestationTargets", func(t *testing.T) {
-		t.Parallel()
-		states := []workflow.State{
-			{Tasks: []workflow.Task{{ID: "c", Needs: []string{"a", "b"}}}},
-			{Tasks: []workflow.Task{{ID: "c", Needs: []string{"a", "b"}, AttestationTargets: []string{}}}},
-			{Tasks: []workflow.Task{{ID: "c", Needs: []string{"a", "b"}, AttestationTargets: []string{"a"}}}},
-			{Tasks: []workflow.Task{{ID: "c", Needs: []string{"a", "b"}, AttestationTargets: []string{"a", "z"}}}},
+		forward := workflow.Forward{From: "before-main", To: "after-main", Carries: true}
+		values := []workflow.Task{
+			{ID: "t", EndedUnmerged: true, Forward: forward},
+			{ID: "t", EndedUnmerged: true, AttestationTargets: []string{}, Forward: forward},
+			{ID: "t", EndedUnmerged: true, AttestationTargets: []string{"b", "c"}, Forward: forward},
 		}
-		if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindState, states, leancopy.PutState, leancopy.GetState, leancopy.MarkState); err != nil {
+		if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindTask, values,
+			leancopy.PutTask, leancopy.GetTask, leancopy.MarkTask); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("TaskMergerDebtAndReceipts", func(t *testing.T) {
+		values := []workflow.State{
+			{},
+			{
+				MergerOwed: []workflow.MergerDebt{{Task: "a", Entry: 1}, {Task: "z", Entry: 14}},
+				Receipts: []workflow.MergerReceipt{
+					{Claim: "merger-a", Commit: "done-a", Generation: 3, Entry: 1, Task: "a"},
+					{Claim: "merger-z", Commit: "done-z", Generation: 3, Entry: 14, Task: "z"},
+				},
+			},
+		}
+		if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindState, values,
+			leancopy.PutState, leancopy.GetState, leancopy.MarkState); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("AuxiliaryHandoff", func(t *testing.T) {
+		values := []workflow.Handoff{
+			{Role: workflow.Tester, Record: "ordinary-report"},
+			{Role: workflow.Tester, Auxiliary: &workflow.AuxiliaryHandoff{}},
+			{Role: workflow.Tester, Record: "ordinary-report", Auxiliary: &workflow.AuxiliaryHandoff{Phase: workflow.Testing, Record: "extra-report"}},
+		}
+		if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindHandoff, values,
+			leancopy.PutHandoff, leancopy.GetHandoff, leancopy.MarkHandoff); err != nil {
 			t.Fatal(err)
 		}
 	})

@@ -368,6 +368,8 @@ const TaskJoinFailedNotice NoticeKind = "task-join-failed"
 
 const PartsDoneNotice NoticeKind = "parts-done"
 
+const TaskRefKeptNotice NoticeKind = "task-ref-kept"
+
 // HookPromptUndeliveredNotice is the architect's notice of a hook's prompt that ended undelivered
 // (validNoticeKinds says when it is written).
 const HookPromptUndeliveredNotice NoticeKind = "hook-prompt-undelivered"

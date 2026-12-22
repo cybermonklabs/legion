@@ -248,18 +248,19 @@ const noRoundCountMigration = 20261217084908
 const generationBoundsMigration = 20261215102522
 
 const (
-	subWorkflowsMigration  = 20261222034520
-	subOwnerTasksMigration = 20261222052603
+	fixedTaskBranchesMigration = 20261221082259
+	subWorkflowsMigration      = 20261222034520
+	subOwnerTasksMigration     = 20261222052603
 )
 
 var stepRecordWayBacks = []int{
-	subOwnerTasksMigration, subWorkflowsMigration,
+	subOwnerTasksMigration, subWorkflowsMigration, fixedTaskBranchesMigration,
 	noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration,
 	stepRunsMigration, migrations.StepRecordsRollForward,
 }
 
-// Reverse the newer plan migrations first: the step-runs migration removes the
-// old part_of column when it reapplies, so the sub-owner migration must recreate it.
+// rollBackStepRecords runs the ways back newest first. The step-run replay needs the old
+// plan_branches.one_task column and removes part_of, which the sub-owner migration then restores.
 func rollBackStepRecords(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	for _, version := range stepRecordWayBacks {

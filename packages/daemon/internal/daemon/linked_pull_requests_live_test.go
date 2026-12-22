@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -48,46 +47,35 @@ const (
 // dropOutboxKindsMigration, so the store keeps pull_requests keyed by the issue and the branch,
 // has no issues.next_change_follows_repo and still holds outbox_kinds. It also skips this
 // release's stepRunsMigration, legacyReviewerRunsMigration, generationBoundsMigration,
-// signOffTimeMigration, noRoundCountMigration, ownerPlanSelectionMigration,
-// attestationBlockIdentityStamp, taskRetrosMigration and taskMergerDebtsMigration. The step-run
-// fill reads pull_requests.merged_as_own, which the rekey adds. The later migrations need the
-// step runs' columns or tables, or drop columns the step-run fill still reads.
-// Boot applies the skipped migrations in version order.
+// signOffTimeMigration, noRoundCountMigration, fixedTaskBranchesMigration,
+// ownerPlanSelectionMigration, attestationBlockIdentityStamp, taskRetrosMigration and
+// taskMergerDebtsMigration. The step-run fill reads pull_requests.merged_as_own, which the rekey
+// adds, and writes plan_branches.one_task, which the fixed-branch migration drops. The generation
+// bounds check a column the step runs add, and the sign-off moment is a column of a table they
+// make. Main's writers still name the round counts. The owner-plan selections, attestation block
+// identities, task retros, and merger debts read columns the step runs add. On boot, the daemon
+// applies the skipped migrations in version order.
+//
 // It does not stop at the rekey's version: a version is the moment its author made the migration,
 // not the order main merged them in, and main holds migrations numbered above the rekey that a
 // store of main's records and this release's writers need (20261205154717's claims.starting_since,
 // which AdmitClaim writes, among them).
 func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	t.Helper()
-	ctx := context.Background()
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	widened := false
-	for _, migration := range all {
+	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(migration migrations.Migration) bool {
 		switch migration.Version {
 		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
 			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
-			ownerPlanSelectionMigration, attestationBlockIdentityStamp, taskRetrosMigration, taskMergerDebtsMigration:
-			continue
+			fixedTaskBranchesMigration, ownerPlanSelectionMigration, attestationBlockIdentityStamp,
+			taskRetrosMigration, taskMergerDebtsMigration:
+			return true
 		}
-		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
-				return err
-			}
-			if migration.Version > math.MaxInt32 && !widened {
-				if _, err := tx.Exec(ctx, "alter table schema_version alter column version type bigint"); err != nil {
-					return err
-				}
-				widened = true
-			}
-			_, err := tx.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", migration.Version)
-			return err
-		}); err != nil {
-			t.Fatalf("apply %s: %v", migration.Name, err)
-		}
-	}
+		return false
+	}))
 }
 
 // linkInDispatch has a person link the walk's issue to pull request number of acme/deploy, which

@@ -6,8 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -35,13 +37,19 @@ func TestAPlanWaitingAtGenerationZeroKeepsEarlierTaskWork(t *testing.T) {
 			root := stepRoot(t, pool, phase.Implementing)
 			child := stepChild(t, pool, "LEGION-209", phase.Admitted, nil)
 			b := planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting}
+			if tc.pullOnly {
+				// A legacy task could hold the issue's branch without a branch on its row.
+				b.state, b.place = record.TaskStopped, stepPlace(1)
+			}
 			tasks := []planTask{b}
 			if !tc.pullOnly {
 				tasks = append(tasks, planTask{id: "z", steps: []string{"reviewer:z"}, agents: []claim.Agent{"rev-z"}, needs: []string{"b"}, state: record.TaskWaiting})
 			}
 			seedTasks(t, pool, child.Key, child.Generation, tasks...)
-			branch := claim.IssueBranch(child.Key)
-			if !tc.pullOnly {
+			branch := plan.TaskBranch(child.Key, "b")
+			if tc.pullOnly {
+				branch = claim.IssueBranch(child.Key)
+			} else {
 				seedTaskBranch(t, pool, child.Key, "b", branch)
 			}
 			if !tc.branchOnly && !tc.pullOnly {
@@ -104,7 +112,7 @@ func stalePendingPlan(t *testing.T, anotherGiver bool) {
 		ownersPlan(t, child.Key, 0, 1, keyed(t, "z", "", []string{"implementer:z", "tester:z"}))))
 	mustTake(t, "plan that the first run uses", apply("selected-v2",
 		ownersPlan(t, child.Key, child.Generation, 2, keyed(t, "b", "", []string{"implementer:b"}), keyed(t, "z", "", []string{"reviewer:z"}, "b"))))
-	branch := claim.IssueBranch(child.Key)
+	branch := plan.TaskBranch(child.Key, "b")
 	seedTaskBranch(t, pool, child.Key, "b", branch)
 	seedRun(t, pool, child.Key, child.Generation, "b", 1, claim.Token(treeRoleToken(t, child.Key, claim.RoleImplementer)), false)
 	seedPR(t, pool, record.PullRequest{Issue: child.Key, Repo: child.Repo, Number: 43, Branch: branch, Base: "main", HeadSHA: "head-b", State: record.PullRequestOpen})
@@ -136,7 +144,7 @@ func TestFirstStepKeepsAnEarlierOwnersPlanThatHasWork(t *testing.T) {
 	}{
 		{name: "walks the retained plan", want: record.TaskRunning},
 		{name: "an orphan readmitted as a root keeps its plan", orphan: true, want: record.TaskRunning},
-		{name: "holds the retained plan if its role is missing", lostRole: true, want: record.TaskStopped},
+		{name: "holds the retained plan if its role's model is not listed", lostRole: true, want: record.TaskStopped},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -149,13 +157,20 @@ func TestFirstStepKeepsAnEarlierOwnersPlanThatHasWork(t *testing.T) {
 				Generation: 1, OwnState: record.IssueDone, Phase: phase.Done, Status: "backlog"})
 			seedTasks(t, pool, child.Key, child.Generation,
 				planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting})
-			branch := claim.IssueBranch(child.Key)
+			branch := plan.TaskBranch(child.Key, "b")
 			seedTaskBranch(t, pool, child.Key, "b", branch)
 			seedPR(t, pool, record.PullRequest{Issue: child.Key, Repo: child.Repo, Number: 43, Branch: branch, Base: "main", HeadSHA: "head-b", State: record.PullRequestOpen})
 			execSQL(t, pool, `update issue_plans set given_by = $2 where issue = $1`,
 				child.Key, string(treeRoleToken(t, parked, claim.RoleArchitect)))
 			if tc.lostRole {
-				execSQL(t, pool, `update plan_steps set role = 'former-builder' where issue = $1`, child.Key)
+				// The retained plan's step names builder, a role that plan defines on the model m-b,
+				// which this deployment does not list (returnEngine lists none), so the walk stops
+				// the task at it (lostWork) rather than start an agent.
+				execSQL(t, pool, `update plan_steps set role = 'builder' where issue = $1`, child.Key)
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return record.NewStore().PutPlanRoles(t.Context(), tx, child.Key, child.Generation, 1, []record.PlanRole{
+						{Issue: child.Key, Generation: child.Generation, Role: "builder", PlanVersion: 1, Type: plan.TypeImplementation, Model: "m-b"}})
+				})
 			}
 			next := child.Generation + 1
 			execSQL(t, pool, `update issues set generation = $2 where key = $1`, child.Key, int64(next))

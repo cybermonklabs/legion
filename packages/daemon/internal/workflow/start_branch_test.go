@@ -65,7 +65,7 @@ func TestAStartOfATaskNamesItsBranch(t *testing.T) {
 			phase phase.Phase
 			want  string
 		}{
-			{claim.RoleImplementer, phase.Implementing, ""},
+			{claim.RoleImplementer, phase.Implementing, "legion/LEGION-209.a"},
 			{claim.RoleReviewer, phase.Reviewing, "legion/LEGION-209.b"},
 		} {
 			start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: tc.role, Task: "Continue.", Generation: 1, Phase: tc.phase}

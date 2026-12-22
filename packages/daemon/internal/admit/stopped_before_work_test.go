@@ -134,8 +134,9 @@ func assertStartsItsFirstStepOnce(t *testing.T, pool *pgxpool.Pool, key string) 
 // admitted with no worker started, and the approval that opens the gate starts its first step,
 // once. A child that waits on an unfinished Dispatch issue stays at admitted with no worker started,
 // and the close of that issue starts its first step, once. The control is a task whose work ran: it
-// is stopped at its first step, and a later version that changes it starts it again there at once,
-// its pass raised, as a stopped task restarts.
+// is stopped at its first step, and a later version that changes it restarts it there without
+// reopening its gate or re-entering admission. Its pass is raised, and the start waits only
+// for its branch join.
 func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) {
 	t.Parallel()
 	const blocker = "LEGION-BLOCKER"
@@ -164,6 +165,7 @@ func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) 
 			assertWaitsForItsFirstStep(t, pool, pathsRoot, "with its design gate closed")
 			completeDesign(t, pool, admission, pathsRoot)
 			applyFact(t, pool, admission, "root-gate", openGate)
+			finishNamedTaskJoin(t, pool, admission, pathsRoot, 1, "a")
 			assertStartsItsFirstStepOnce(t, pool, pathsRoot)
 		})
 	}
@@ -187,6 +189,7 @@ func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) 
 		completeDesign(t, pool, admission, pathsChild)
 		applyMirrored(t, pool, admission, "blocker-done", intake.DispatchIssue{Key: blocker, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
 			Status: "done", Title: blocker, Rank: "Z"}, engineStub{})
+		finishNamedTaskJoin(t, pool, admission, pathsChild, 1, "a")
 		assertStartsItsFirstStepOnce(t, pool, pathsChild)
 	})
 
@@ -197,6 +200,7 @@ func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) 
 		seedGate(t, pool, record.DesignGate{Issue: pathsRoot, ArtifactID: "artifact-root", LatestVersion: 1, ApprovedVersion: new(1)})
 		applyOwnersCall(t, pool, admission, "plan-v1", ownersVersion(t, pathsRoot, 1, "Build the widget."))
 		completeDesign(t, pool, admission, pathsRoot)
+		finishNamedTaskJoin(t, pool, admission, pathsRoot, 1, "a")
 		assertStartsItsFirstStepOnce(t, pool, pathsRoot)
 		first := implementerEntries(t, pool, pathsRoot)
 		applyOwnersCall(t, pool, admission, "stop", intake.TaskStopped{Issue: pathsRoot, Task: "a", By: architectClaim(t, pathsRoot), Generation: 1})
@@ -205,6 +209,7 @@ func TestATaskStoppedBeforeItsFirstStepWaitsForWhatStartsThatStep(t *testing.T) 
 		}
 
 		applyOwnersCall(t, pool, admission, "plan-v2", ownersVersion(t, pathsRoot, 2, "Build the widget, and its manual."))
+		finishNamedTaskJoin(t, pool, admission, pathsRoot, 1, "a")
 
 		got, task := issue(t, pool, pathsRoot), taskOf(t, pool, pathsRoot)
 		if got.Phase != phase.Implementing || got.Hold != nil {

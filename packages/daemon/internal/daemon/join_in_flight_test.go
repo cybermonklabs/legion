@@ -241,7 +241,7 @@ func (r *inFlightRig) seedOldDefaultSteps(issue *inFlightIssue) {
 		values ($1, 1, 0, 'default', '', '', now() - interval '4 hours')`, key)
 	r.exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, steps_by_default, state, running_kind, position, pass, branch)
 		values ($1, 1, 'default', 0, 'The project''s default steps.', true, 'running', 'step', $2, 0, $3)`, key, place, claim.IssueBranch(key))
-	r.exec(`insert into plan_branches (issue, generation, branch, one_task) values ($1, 1, $2, true)`, key, claim.IssueBranch(key))
+	r.exec(`insert into plan_branches (issue, generation, branch) values ($1, 1, $2)`, key, claim.IssueBranch(key))
 	r.exec(`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent) values
 		($1, 1, 'default', 1, 'planner', 'planning', '', 'planner'),
 		($1, 1, 'default', 2, 'implementer', 'implementation', '', 'implementer'),

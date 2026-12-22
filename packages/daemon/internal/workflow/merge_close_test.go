@@ -141,9 +141,8 @@ func TestAnOffProjectsMergedRootCloseLingersWithEveryClaimSuspended(t *testing.T
 }
 
 // A merge that lands while the tree lingers stands the member in verifying: its status is testing,
-// nobody is told child-closed, no production check opens at the merge, and it retires nobody and
-// suspends nothing: no issue_close and no IssueSuspend, which the linger's own rows already wrote and
-// the tree's close completes.
+// the production check opens at the take, nobody is told child-closed, and it retires nobody and
+// suspends nothing: no issue_close and no IssueSuspend, which the linger's own rows already wrote.
 func TestALingeringMembersMergeWaitsInVerifying(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -169,10 +168,18 @@ func TestALingeringMembersMergeWaitsInVerifying(t *testing.T) {
 	if got := noticeKinds(t, pool, "LEGION-209"); containsNotice(got, "child-closed") {
 		t.Fatalf("child notices = %v, want no child-closed: the member waits for its checks", got)
 	}
-	for _, op := range []string{"issue_close", "suspend", "start"} {
+	for _, op := range []string{"issue_close", "suspend"} {
 		if got := superviseRequests(t, pool, op); len(got) != 0 {
-			t.Fatalf("%s rows = %v, want none: the linger's rows already stopped the member, and no look starts at the merge", op, got)
+			t.Fatalf("%s rows = %v, want none: the linger's rows already stopped the member", op, got)
 		}
+	}
+	if started := superviseRequests(t, pool, "start"); len(started) != 1 || started["LEGION-209/tester"] != 1 {
+		t.Fatalf("start rows = %v, want the lingering member's first production look only", started)
+	}
+	check := checkOfEachMerge(t, pool, "LEGION-209", "the lingering member's merge",
+		record.Merge{Repo: "sjawhar/legion", Number: 43, SHA: "merge-43"})[0]
+	if !check.LookOpen || check.Looks != 1 {
+		t.Fatalf("the lingering member's check at the take = %+v, want its first look open", check)
 	}
 	if got := issueSuspensions(t, pool, "LEGION-209"); len(got) != 0 {
 		t.Fatalf("issue suspensions = %+v, want none", got)

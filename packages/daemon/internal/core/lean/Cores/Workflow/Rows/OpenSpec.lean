@@ -272,7 +272,9 @@ theorem opensIn_takeMerge {issue owner : String} (st : Stepping) (t : Task) (ste
     (ended : Notice) (h : OpensIn issue owner st) : OpensIn issue owner (takeMerge st t step claim ended) := by
   unfold takeMerge
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
-  opens_in
+  refine opensIn_emit _ _ (by simp [EffectTakeMerge, EffectOweTask, EffectAwaitAgent])
+    (opensIn_tellEnded _ _ ?_)
+  exact opensIn_forget st t.id h
 
 theorem opensIn_awaitChildren {issue owner : String} (st : Stepping) (ti : Nat) (t : Task) (mb : Bool)
     (c : Handoff) (ended : Notice) {reason : String} (h : OpensIn issue owner st) :

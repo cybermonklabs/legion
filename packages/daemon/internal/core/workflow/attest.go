@@ -389,12 +389,24 @@ func implementationInputs(tasks []Task, t Task) []string {
 	return inputs
 }
 
-// An ordinary need supplies work for a join, not an attestation target.
 func attestationTargets(tasks []Task, t Task, implementing bool) []string {
-	return attesttarget.Direct(t.ID, implementing, t.AttestationTargets, t.Needs, func(id string) bool {
+	targets := attesttarget.Direct(t.ID, implementing, t.AttestationTargets, func(id string) bool {
 		u, ok := taskOf(tasks, id)
-		return ok && !u.EndedUnmerged && implements(u)
+		return ok && implements(u)
 	})
+	// The skip of a task carried unmerged applies to the listed targets, as before the shared rule:
+	// a step that attests its own task's work attests it whatever an ended change left of it.
+	unmerged := func(id string) bool {
+		input, _ := taskOf(tasks, id)
+		return id != t.ID && input.EndedUnmerged
+	}
+	if slices.ContainsFunc(targets, unmerged) {
+		targets = slices.DeleteFunc(slices.Clone(targets), unmerged)
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	return targets
 }
 
 func attestedInputs(s State, t Task, place int64) []string {
@@ -404,20 +416,14 @@ func attestedInputs(s State, t Task, place int64) []string {
 	return plannedAttestedInputs(s.Tasks, t, place)
 }
 
-// plannedAttestedInputs is the inputs the step at place of t attests as the current plan holds it,
-// over tasks: t itself where its last implementation step is behind the step, and each attestation
-// target t needs that is no carried need whose change ended unmerged. A step that attests nothing,
-// the owner's acceptance among them, attests none. currentAttestationPass reads it to judge whether
-// a recorded attestation still attests its task after a replan.
+// plannedAttestedInputs reads the targets of a step in the current plan. The owner's acceptance
+// attests nothing. currentAttestationPass uses the same targets to check evidence after a replan.
 func plannedAttestedInputs(tasks []Task, t Task, place int64) []string {
 	if step, ok := stepAt(t, place); !ok || !step.Attests || step.Role == "acceptance" || step.Owner {
 		return nil
 	}
 	last := lastImplementation(t)
-	if place < last {
-		return nil
-	}
-	return attestationTargets(tasks, t, last != 0)
+	return attestationTargets(tasks, t, last != 0 && place > last)
 }
 
 // currentAttestationPass says whether a, a recorded attestation, is a pass at passedHead that its

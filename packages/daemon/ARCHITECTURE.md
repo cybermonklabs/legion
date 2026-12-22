@@ -102,6 +102,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   An inline group's sub-owner plans and joins its parts, then reports the joined work from the group's first step; the group's child issue is a view, not another execution.
   A task with `issue` instead refers to a child's own workflow; a binding without `owner` uses the child's architect.
   The parent selects the version and writes the binding in one transaction after Dispatch commits the management move; tasks written under the reference are still the parent's tasks.
+  A binding cannot move a tree root alone while other issues still use that tree; use ordinary takeover first.
   A report names the child work it joins, down to the attempts and nested reports; a return makes that report no longer current, even at the same commit.
   A task may repeat a role; steps with no key start their own agents, and those with the same role and key reuse one agent.
   Testing and review follow the last implementation step. `acceptance:owner` is optional and may stand at any place, including in a task with no pull request. The owner's sign-off does not attest.
@@ -111,19 +112,23 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
   A task that needs others joins their work before its first step starts.
   An input's pass of its own steps lets the dependent task start; a need alone does not attest or make the input wait for an attester.
-  In a task with no implementation step, testing and review steps record evidence only for direct needs listed in `attests` that have an implementation step. Without `attests`, those steps attest no task.
-  Testing and review in a task with implementation steps attest only that task's own work. A plan may omit attesters.
+  When an input merges separately, a dependent that attests it can start before its merge; other dependents wait for the merge and take the input from the default branch.
+  Testing and review attest the task's own work after its last implementation step, and work of other implementation tasks named in `attests`.
+  A plan may omit attesters.
   A failed attestation sends back only the inputs it names, then the attester joins their corrected work again.
 
-- A task's branch is given under a lock on its generation's task rows: the first task to start takes the issue's branch, and each other task a branch named for its slug.
-  GitHub keeps a branch and its commits whatever becomes of its task, so a generation never gives one name twice.
-  The one exception keeps a plan of one task on the issue's branch: while every name the generation gave went to the sole task of a plan of one, a later version that again holds one task gives that task the issue's branch.
+- At its first start, a task takes `legion/<KEY>.<task slug>`. The task `default` takes `legion/<KEY>` unless another task keeps it, in which case it takes `legion/<KEY>.default`. An assigned branch stays with its task.
+  A task that has no implementation, input work or sub-owner, such as an acceptance-only task, gets no branch or pull request.
+  When a plan re-adds a removed task, Legion tells the architect about earlier work or unkept commits and names each earlier pull request only once per issue generation. An agent can archive a cancellation or record a transfer to another task.
+  If GitHub cannot be read at registration, Legion takes the version. That task's branch preparation waits only until GitHub answers; other tasks go on.
+  Legion moves a ref only if it can show that the earlier work is kept and, if registration verified the ref, its tip still matches that read. If the ref has unkept work, has changed since registration, or has an earlier pull request still open, the task starts on it as found.
+  If a next change reuses a branch with an earlier pull request still open, Legion keeps the branch's commits and asks the architect to have an agent close that pull request.
+  The first preparation of a reused join ref uses the first need as its base, rather than carrying earlier inputs forward when it can safely replace them.
 
-- A later version that removes a task with implementation work is refused whatever the task's state, but done or left.
-  The same check applies before a run's first step, including plans waiting for a parked child to restart or for another tree to release it.
+- A plan version cannot remove a task with implementation work. The same check applies before a run's first step, including plans waiting for a parked child to restart or for another tree to release it.
   The first step keeps an earlier owner's plan if the replacement omits unmerged work, and tells the receiving owner why.
-  Implementation work is a task's own branch, pull request or run, including unmerged work that the record still attributes to that task from an earlier run.
-  Removing that work needs the owner's recorded disposition of it, which this release cannot take, and a removal without one would leave nothing of what became of the work.
+  Implementation work is a task's assigned branch, pull request or run, including unmerged work that the record still attributes to that task from an earlier run.
+  Removing that work requires a recorded disposition from the owner, which Legion does not accept through plan registration.
 
 - A step run's task, generation, place and start count are fixed when the run is recorded, and so is its role; the run holds its own claim, entry, task text and pull request.
   A late report that names its entry keeps the run it was for, and an answer about a run reads that run: no reader infers a worker from the number of tasks or from a role's latest report.

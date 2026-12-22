@@ -23,8 +23,7 @@ func AttestingStep(step PlanStep) bool {
 }
 
 // ImplementationInputs resolves needs through tasks that do not implement. Each implementation
-// task occurs once, in plan order. An implementing task's own review reads its own diff, not its
-// upstream tasks' diffs.
+// task occurs once, in plan order.
 func (p *StoredPlan) ImplementationInputs(task string) []string {
 	row, ok := p.TaskOf(task)
 	if !ok {
@@ -64,22 +63,42 @@ func (p *StoredPlan) implementationInputs(needs []string) []string {
 	return result
 }
 
-// AttestationTargets is the work the task's attesting steps read (attesttarget.Direct).
+// AttestationTargets is the union of the inputs the task's attesting steps read.
 func (p *StoredPlan) AttestationTargets(task PlanTask) []string {
-	return p.attestationTargets(task, p.Implements(task.Task))
+	var inputs []string
+	for _, step := range p.Steps[task.Task] {
+		for _, id := range p.AttestedInputs(task.Task, step.Position) {
+			if !slices.Contains(inputs, id) {
+				inputs = append(inputs, id)
+			}
+		}
+	}
+	return inputs
 }
 
 func (p *StoredPlan) attestationTargets(task PlanTask, implementing bool) []string {
-	return attesttarget.Direct(task.Task, implementing, task.Attests, task.Needs, func(id string) bool {
-		input, ok := p.TaskOf(id)
-		return ok && !input.EndedUnmerged && p.Implements(id)
+	targets := attesttarget.Direct(task.Task, implementing, task.Attests, func(id string) bool {
+		_, known := p.TaskOf(id)
+		return known && p.Implements(id)
 	})
+	// As in the workflow core's attestationTargets, the skip of a task carried unmerged applies to
+	// the listed targets, never to the task's own work.
+	unmerged := func(id string) bool {
+		input, _ := p.TaskOf(id)
+		return id != task.Task && input.EndedUnmerged
+	}
+	if slices.ContainsFunc(targets, unmerged) {
+		targets = slices.DeleteFunc(slices.Clone(targets), unmerged)
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	return targets
 }
 
-// AttestedInputs is the work this step reads: its own implementation, once the task's last step
-// of type implementation is behind it, or the direct implementing needs a task lists in attests.
-// A need carried from an ended change whose work did not merge is not an attested input: the join
-// reads its base, not its work. The run's immutable flag selects this attestation mode.
+// AttestedInputs is the work this step reads: its own task after the last implementation step,
+// plus any other implementing tasks listed in attests. A task carried from an ended
+// change whose work did not merge (EndedUnmerged) is not an evidence input.
 func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
 		return nil
@@ -93,14 +112,11 @@ func (p *StoredPlan) plannedAttestedInputs(task string, position int) []string {
 		return nil
 	}
 	last, implementing := StepOfPlace(p.Steps[task], TaskPlace{Kind: PlaceRetro})
-	if implementing && position < last.Position {
-		return nil
-	}
 	row, ok := p.TaskOf(task)
 	if !ok {
 		return nil
 	}
-	return p.attestationTargets(row, implementing)
+	return p.attestationTargets(row, implementing && position > last.Position)
 }
 
 // CurrentAttestationPass reports whether a still applies to its input at passedHead.
@@ -644,8 +660,9 @@ func (s *Postgres) TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, iss
 	err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = 'task_branch'
 		and payload->>'readAttestations' = 'true' and (payload->>'generation')::bigint = $2
 		and payload->>'task' = $3 and (payload->>'attempt')::int = $4
-		and (payload->>'attestationPosition')::int = $5 and coalesce((payload->>'attestationEntry')::bigint, 0) = $6)`,
-		issue, int64(read.Generation), read.Task, read.Attempt, read.AttestationPosition, read.AttestationEntry).Scan(&queued)
+		and (payload->>'attestationPosition')::int = $5 and coalesce((payload->>'attestationEntry')::bigint, 0) = $6
+		and coalesce((payload->>'allocation')::bigint, 0) = $7)`,
+		issue, int64(read.Generation), read.Task, read.Attempt, read.AttestationPosition, read.AttestationEntry, read.Allocation).Scan(&queued)
 	if err != nil {
 		return false, fmt.Errorf("read whether the attestation read of task %s of %s is queued: %w", read.Task, issue, err)
 	}

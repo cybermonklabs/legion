@@ -908,14 +908,15 @@ const (
 	verifyingOverVersion = 20261221042131
 )
 
-// planTaskAttestsVersion adds plan_tasks.attests, which the current plan reader needs even
-// when it reads a fixture from before this migration.
+// planTaskAttestsVersion is the version of 20261221101726_plan_task_attests, which adds
+// plan_tasks.attests: record's reads of a plan's tasks name it, so a fixture below it that reads
+// through record applies it first (applyVersion).
 const planTaskAttestsVersion = 20261221101726
 
 // carriedTaskAttestationsVersion is the version of 20261221181800_carried_task_attestations, which
 // adds issue_plans.carried_task_attestations: record's reads of a plan name it (planTaskAttestations),
-// so a fixture below it that reads a plan through record applies it with the two above
-// (applyVersion). It only adds a nullable column.
+// so a fixture below it that reads a plan through record applies it with the plan-column
+// migrations before it, the attests one included (applyVersion). It only adds a nullable column.
 const carriedTaskAttestationsVersion = 20261221181800
 
 // answerRecordVersions are the answer records' seven migrations, 20261202073000 through

@@ -43,8 +43,8 @@ import (
 // record is the same one. The implementer completes, under the key that names task a and pass 0;
 // the reviewer starts once, and the implementer's record ends passed under the id its start wrote.
 // The control deletes the issue's plan rows before the second boot, and the same check must fail:
-// the issue then gets today's default plan rather than its owner's line. The boot cannot preserve
-// task a's open run as the sole run, so the same structured continuity check must fail.
+// the issue then gets today's default plan rather than its owner's line. The boot ends task a's
+// run and opens a default run, so the same structured continuity check must fail.
 func TestARestartBetweenAStepsStartAndItsCompletion(t *testing.T) {
 	t.Parallel()
 	rig := func(t *testing.T) *ownerStepsRig {
@@ -65,6 +65,9 @@ func TestARestartBetweenAStepsStartAndItsCompletion(t *testing.T) {
 		var mismatch *restartedStepStartsMismatch
 		if !errors.As(err, &mismatch) {
 			t.Fatalf("the check of %s with its plan rows deleted = %v, want the typed mismatch of its original open run", r.key, err)
+		}
+		if want := []string{"a step 1 starts 1 run ended", "default step 1 starts 1 run open"}; !slices.Equal(mismatch.got, want) {
+			t.Fatalf("the check of %s with its plan rows deleted reads %v, want %v", r.key, mismatch.got, want)
 		}
 		t.Logf("control: the check of %s with its plan rows deleted fails: %v", r.key, err)
 	})
@@ -141,7 +144,7 @@ func (r *ownerStepsRig) restartBetweenStartAndCompletion(between func()) error {
 		return fmt.Errorf("after the restart %s's implementer run is %+v, want the same reference, claim and entry as %+v", r.key, after, beforeRun)
 	}
 
-	r.github.open("legion/"+r.key, r.number)
+	r.github.open(planwords.TaskBranch(r.key, "a"), r.number)
 	if status, body := r.complete(implementer, api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead,
 		Report: r.report(implementer.session, "implement")}); status != http.StatusOK {
 		t.Fatalf("the implementer's completion after the restart = %d %s, want 200", status, body)
@@ -498,7 +501,11 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 					take("first restart")
 					stopTask("a")
 				} else {
-					if queued := implementerStarts(); queued != 1 {
+					var queued int
+					if !testwait.Holds(stepRecordsWait, testwait.Poll, func() bool {
+						queued = implementerStarts()
+						return queued > 0
+					}) || queued != 1 {
 						t.Fatalf("the implementer's starts queued before the second stop = %d, want the first restart's one", queued)
 					}
 					stopTask("a")
@@ -526,7 +533,13 @@ func TestAStoppedPlanRestartCarriesTheDefectItRepairs(t *testing.T) {
 			merger.relaunched()
 			fixingMerger := r.worker(claim.RoleMerger)
 			fixingMerger.take()
-			r.merge()
+			r.github.merged(r.number)
+			mergedAt := time.Now().UTC()
+			publishRigPull(&r.liveProof, rigGitHubPull{
+				number: r.number, branch: planwords.TaskBranch(r.key, "a"), head: stepRecordsHead, base: "main", repository: liveRepo,
+				merged: true, merge: "merge-" + stepRecordsHead, updatedAt: mergedAt, mergedAt: mergedAt,
+			}, r.key, "", "closed", fmt.Sprintf("pr-%d-merged", r.number))
+			r.waitPhaseOf(r.key, phase.Verifying, phase.Done)
 			merged := r.restartStateOf(r.key)
 			if fixed := merged.defect(id); merged.issue.Generation != before.issue.Generation ||
 				fixed.MergedAt == nil || fixed.WithdrawnAt != nil || fixed.CarriedBy != before.issue.Generation {

@@ -804,7 +804,10 @@ func TestARefusedStartOfALostModelStartsOnceABootListsTheModelAgain(t *testing.T
 	}
 }
 
-// A boot keeps an owed start paused until the owner replaces the legacy plan without recorded needs.
+// A boot leaves a refused start owed while the issue is under the plan sinks hold, and hands back
+// another issue's refused start; the plan version that ends the hold hands the held start back on
+// its own obligation. The checker is the plan's role of the type testing on the model m-b, which
+// lostChecker's deployment does not list and the boot's deployment lists again.
 func TestBootLeavesARefusedStartOwedWhileThePlanHasTwoSinks(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -831,7 +834,8 @@ func TestBootLeavesARefusedStartOwedWhileThePlanHasTwoSinks(t *testing.T) {
 		return
 	}
 
-	// z needs a, so its tester cannot start while a's checker still owes its report.
+	// z gains its own tester with its need for a, and z waits for a, so its tester starts no agent
+	// here. The version gives the checker's block as the plan in force defines it.
 	version := laterVersion(t, held.Key, held.Generation, 3,
 		givenTask(t, "Build the widget.", "implementer", "checker"),
 		keyed(t, "z", "Do z.", []string{"implementer", "tester"}, "a"))
@@ -847,21 +851,8 @@ func TestBootLeavesARefusedStartOwedWhileThePlanHasTwoSinks(t *testing.T) {
 	}
 }
 
-// One issue's hand-back that fails holds back neither another issue's hand-back nor the boot
-// (handBackRefusedStarts): the boot logs that issue's failure at ERROR and goes on with the next.
-// LEGION-208 and LEGION-210 each had the checker's start at step 2 refused under a deployment
-// that no longer defined the checker, and LEGION-208's hand-back is made to fail in one of two
-// ways: its kept owed start owes entry 5, which its open obligation does not name, so the core's
-// load refuses it before anything is written; or the clearing of its start error, the hand-back's
-// last write after the checker's start, fails as a statement, which aborts the transaction it runs
-// in. A boot under a deployment that defines the checker again applies: LEGION-210's checker
-// starts once, on its refused start's own obligation, and nothing of LEGION-208's failed
-// hand-back commits, so LEGION-208 holds no start of the checker and keeps its start error.
-//
-// The fault it catches is a hand-back failure that fails the boot fact, which then retries without
-// end while AwaitBoot holds every merge, close and check opening of the project, and a hand-back
-// that fails after it wrote run outside a savepoint of its own: its start would commit, or its
-// failed statement would fail every statement of the boot after it.
+// A boot restores each issue's owed start in its own savepoint. A failed write for one issue
+// must undo that issue's start without preventing the other issue from starting.
 func TestOneIssuesFailedHandBackHoldsBackNeitherAnotherIssuesNorTheBoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1397,6 +1388,7 @@ func TestAConfigWithoutADeploymentStartsLegionsRoles(t *testing.T) {
 			ownersPlan(t, root.Key, root.Generation, 1, givenTask(t, "Build the widget.", "implementer", "tester"))))
 
 		firstStep(t, pool, engine, root.Key)
+		seedTaskPRs(t, pool, root.Key, "a")
 
 		want := []string{"implementer/implementation", "tester/testing"}
 		if got := stepsOfTask(planStandingOf(t, pool, engine, root.Key, root.Generation).plan, "a"); !reflect.DeepEqual(got, want) {

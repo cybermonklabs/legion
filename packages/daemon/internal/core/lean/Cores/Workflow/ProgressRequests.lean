@@ -265,7 +265,7 @@ theorem waitAgent_unwaited (q : Stepping) {i : Nat} {t : Task} (hN : (q.s.tasks.
 
 /-- A fresh retry of a task waiting for its agent keeps the invariant: the owes of the task's step withdrawn and its
 occupant forgotten, its start is held again as the busy hand-off holds one (`waitAgent_keeps`, of the task waiting for
-nothing, `waitAgent_unwaited`); its step is no merge, where it waits for its agent (`Writes.heldStart_phase`). -/
+nothing, `waitAgent_unwaited`). -/
 theorem rehold_keeps {P : List (String × Int64)} {s : State} {at_ : Core.Time} {ti : Nat} {start : Owe}
     (h : InvAt P s) (hi : ti < s.tasks.length)
     (hon : (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).2 = true)
@@ -278,10 +278,7 @@ theorem rehold_keeps {P : List (String × Int64)} {s : State} {at_ : Core.Time} 
       (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1 start since) := by
   have hN : (s.tasks.map (·.id)).Nodup := (ProgressEntry.invAt_iff.mp h).1.contract.nodup
   have htm : s.tasks.getD ti default ∈ s.tasks := ProgressEntry.getD_mem hi
-  have hmer : (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1.phase ≠ Merging := by
-    obtain ⟨j, hj⟩ := ProgressEntry.Ledger.waits h.2.2.1 _ htm hrun hwa
-    exact Writes.heldStart_phase hN htm (ProgressEntry.invAt_iff.mp h).1.contract.noMergeWaits hj
-  generalize hT : s.tasks.getD ti default = t at hon hrun hwa hcl htm hmer ⊢
+  generalize hT : s.tasks.getD ti default = t at hon hrun hwa hcl htm ⊢
   have h0 : ProgressEntry.Keeps ((t.id, t.«at») :: P) { s, effects := [], «at» := at_ } :=
     (ProgressEntry.Keeps.start h).mono fun x hx => List.mem_cons_of_mem _ hx
   have K1 := ProgressEntry.mootOwed_keeps h0
@@ -322,7 +319,7 @@ theorem rehold_keeps {P : List (String × Int64)} {s : State} {at_ : Core.Time} 
     try exact rfl
   refine ProgressEntry.waitAgent_keeps K3 (by simpa [putTask] using hiX) (ProgressEntry.getD_putTask_self hiX _) hrun
     hon rfl hclaim
-    (by dsimp only; decide) (fun _ o ho => hgone o ho) ?_ since hmer
+    (by dsimp only; decide) (fun _ o ho => hgone o ho) ?_ since
   intro x hx hne
   rcases List.mem_cons.mp hx with rfl | hx
   · exact absurd rfl hne

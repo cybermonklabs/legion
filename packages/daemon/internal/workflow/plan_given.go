@@ -290,6 +290,7 @@ type givenVersion struct {
 	unread     bool
 	version    record.PlanVersion
 	tasks      []record.PlanTask
+	readded    map[string]readdedTask
 	steps      []record.PlanStep
 	partsOnly  bool
 }
@@ -352,10 +353,11 @@ func (g givenVersion) writesAnew(task string) bool {
 // running task whose text alone it changes, which it takes (plan.RunningChange), and a running task
 // whose refused step's role it alone defines (definesRefusedRole): every other change
 // of a running task, a held one among them, is refused, one reason for each, and so is a version
-// that removes a task with implementation work (removalRefusal), runs a started step as another
-// agent, or moves its base while its merge decision stays (startedTasksMoved), and any change of a
-// task that is done or left the workflow. A version can change whether a task merges by itself.
-// One refusal refuses the whole version, so a
+// that removes a task with implementation work, whatever its state (removalRefusal,
+// intake.TaskWorkRemoved), runs the step a running task stands at as another agent, or moves its
+// base while its merge decision stays (startedTasksMoved). Changes of tasks that are done or left
+// the workflow are refused. Changing whether a task merges by itself is not a reason to refuse.
+// A refusal of one task refuses the version whole, so a
 // version that changes the text of one running task and the steps of another writes nothing. A plan
 // given in a lingering tree is refused too, the version in force among them.
 //
@@ -483,6 +485,14 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if refused := plan.SelectedWaitRefusals(fact.Plan.Tasks, func(task plan.Task) []plan.WaitStep { return waitSteps[task.ID] }, given.partsOnly); len(refused) != 0 {
 		return givenVersion{}, intake.PlanRefused(refused), nil
 	}
+	if refused, err := branchRefusals(ctx, tx, given); err != nil {
+		return givenVersion{}, nil, err
+	} else if len(refused) != 0 {
+		return givenVersion{}, intake.PlanRefused(refused), nil
+	}
+	if err := e.readReaddedTasks(ctx, tx, fact, &given); err != nil {
+		return givenVersion{}, nil, err
+	}
 	earlier, err := e.store.PlanStepsOf(ctx, tx, fact.Issue)
 	if err != nil {
 		return givenVersion{}, nil, err
@@ -525,8 +535,8 @@ func attestsForComparison(p plan.Plan, stored *record.StoredPlan) plan.Plan {
 			continue
 		}
 		var targets []string
-		if stored.TaskAttestations && !stored.Implements(task.ID) && slices.ContainsFunc(stored.Steps[task.ID], record.AttestingStep) {
-			targets = attesttarget.Direct(task.ID, false, task.Attests, task.Needs, stored.Implements)
+		if stored.TaskAttestations && slices.ContainsFunc(stored.Steps[task.ID], record.AttestingStep) {
+			targets = attesttarget.Direct(task.ID, false, task.Attests, stored.Implements)
 		}
 		if targets != nil && len(targets) == len(task.Attests) {
 			continue
@@ -578,11 +588,7 @@ type writtenVersion struct {
 
 // writeVersion stores fact's version as the version in force, the rows versionRefusal built and
 // named (given, givenRows): each unchanged task and each running task whose text alone changes
-// keeps its steps and standing. Each other changed task takes its new steps. Removed tasks, none of
-// which has implementation work (compareVersion, issueWork.of), lose their rows. A version that
-// moves the merge away from its current task ends the open retro beside that merge before
-// writing the new plan (endRetroBesideMerge, record.RetroEndMergeMoved). If the issue is out of
-// the workflow, afterVersion's startReady starts its work again in the same fact.
+// keeps its steps and standing. Each other changed task takes its new steps.
 // The version's role definitions replace the previous version's definitions.
 func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion) (writtenVersion, error) {
 	version, tasks, steps := given.version, given.tasks, given.steps
@@ -623,12 +629,40 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		}
 	}
 	if len(removed) > 0 {
+		prs, err := e.store.TaskPullRequestRows(ctx, tx, fact.Issue)
+		if err != nil {
+			return writtenVersion{}, err
+		}
+		if err := rememberRemovedTasks(ctx, tx, fact, given.stored, removed, prs); err != nil {
+			return writtenVersion{}, err
+		}
 		if err := e.store.DeleteTasks(ctx, tx, fact.Issue, fact.Generation, removed); err != nil {
 			return writtenVersion{}, err
 		}
 	}
 	if err := e.store.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 		return writtenVersion{}, err
+	}
+	for _, task := range tasks {
+		readded, ok := given.readded[task.Task]
+		if !ok {
+			continue
+		}
+		refs := make(map[string]record.ReaddedRef, len(readded.refs))
+		for branch, read := range readded.refs {
+			refs[branch] = read.ReaddedRef
+			if len(read.RetiredPulls) != 0 {
+				if err := record.RetireTaskRefPullRequests(ctx, tx, fact.Issue, read.Repository, read.RetiredPulls); err != nil {
+					return writtenVersion{}, err
+				}
+			}
+		}
+		if err := record.KeepReaddedRefs(ctx, tx, fact.Issue, fact.Generation, task.Task, refs); err != nil {
+			return writtenVersion{}, err
+		}
+		if err := e.noticeReaddedTask(ctx, tx, &fact, task.Task, readded); err != nil {
+			return writtenVersion{}, err
+		}
 	}
 	if err := e.store.PutPlanRoles(ctx, tx, fact.Issue, fact.Generation, fact.Plan.Version, roleRows(fact)); err != nil {
 		return writtenVersion{}, err
@@ -881,8 +915,7 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 // changes the text of another task, or that replaces its task with a task of another id, gives it
 // no text of that other task. A held task that names no plan task, which a release before this
 // one queued, when every plan held one task, is read at this send as of the task that works on
-// the issue's own branch (record.StoredPlan.TaskOfBranch of claim.IssueBranch, for the issue the
-// plan is of, with no repository to weigh, since no pull request is read): the task of a plan of
+// the issue's own branch (record.StoredPlan.AssignedTaskOfBranch): the task of a plan of
 // one task, which takes that branch at its start and keeps it when a later version adds tasks.
 // A task whose own task stored no longer holds keeps the text its step was composed with, and so
 // does a task that holds no owner's part (HoldsTaskText): the task of an issue with no plan rows,
@@ -890,7 +923,7 @@ func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 func SentTask(held, task string, stored *record.StoredPlan) string {
 	if task == "" {
 		key := stored.Version.Issue
-		task, _ = stored.TaskOfBranch(record.Issue{Key: key}, "", claim.IssueBranch(key))
+		task, _ = stored.AssignedTaskOfBranch(key, claim.IssueBranch(key))
 	}
 	own, ok := stored.TaskOf(task)
 	if !ok {

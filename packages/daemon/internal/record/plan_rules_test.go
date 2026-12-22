@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	. "github.com/sjawhar/legion/daemon/internal/record"
@@ -55,32 +56,49 @@ func TestTheTasksThatMergeAndATaskByItsIdAreOneRuleEach(t *testing.T) {
 	}
 }
 
-// A task with no work (StoredPlan.NoWork: it implements nothing and needs no task, as the owner's
-// acceptance alone) merges nowhere: MergingTasks leaves it out. A plan read without its steps holds
-// no steps of the task, which reads as work. Its control: the same task with an implementation step
-// merges, and a task with no work that another task needs leaves that task the one that merges.
+// A task with no work merges nowhere. Missing steps do not prove absence of work.
+// A task can get its work from implementation, declared parts, or a bound child.
+// An inline group needs its branch before its parts exist, even though it has no work yet.
 func TestATaskWithNoWorkMergesNowhere(t *testing.T) {
 	t.Parallel()
 	accept := []PlanStep{{Task: "a", Position: 1, Role: "acceptance", AgentKey: "owner", Type: plan.TypeReview}}
 	implement := []PlanStep{{Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation}}
 	for _, tc := range []struct {
-		name   string
-		stored StoredPlan
-		noWork bool
-		want   []string
+		name       string
+		stored     StoredPlan
+		task       string
+		noWork     bool
+		needBranch bool
+		want       []string
 	}{
-		{"the owner's acceptance alone", StoredPlan{Tasks: []PlanTask{{Task: "a"}}, Steps: map[string][]PlanStep{"a": accept}}, true, nil},
-		{"control: a task that implements", StoredPlan{Tasks: []PlanTask{{Task: "a"}}, Steps: map[string][]PlanStep{"a": implement}}, false, []string{"a"}},
-		{"a plan read without its steps", StoredPlan{Tasks: []PlanTask{{Task: "a"}}}, false, []string{"a"}},
+		{"the owner's acceptance alone", StoredPlan{Tasks: []PlanTask{{Task: "a"}}, Steps: map[string][]PlanStep{"a": accept}}, "a", true, false, nil},
+		{"control: a task that implements", StoredPlan{Tasks: []PlanTask{{Task: "a"}}, Steps: map[string][]PlanStep{"a": implement}}, "a", false, true, []string{"a"}},
+		{"a plan read without its steps", StoredPlan{Tasks: []PlanTask{{Task: "a"}}}, "a", false, true, []string{"a"}},
+		{"an inline group before its sub-owner registers parts",
+			StoredPlan{Tasks: []PlanTask{{Task: "a", Owner: "architect"}},
+				Steps: map[string][]PlanStep{"a": {{Task: "a", Position: 1, Role: string(claim.RoleSubOwner)}}}}, "a", true, true, nil},
+		{"a group with a part",
+			StoredPlan{Tasks: []PlanTask{{Task: "a", Owner: "builder"}, {Task: "b", PartOf: "a"}},
+				Steps: map[string][]PlanStep{"a": accept}}, "a", false, true, []string{"a"}},
+		{"a task with a bound child that has not reported yet",
+			StoredPlan{Tasks: []PlanTask{{Task: "a", Owner: "builder"}}, Steps: map[string][]PlanStep{"a": accept},
+				SubWorkflowInputs: map[string]map[string]string{"a": nil}}, "a", false, true, []string{"a"}},
 		{"the owner's acceptance alone, needing a task that implements",
 			StoredPlan{Tasks: []PlanTask{{Task: "a"}, {Task: "b", Needs: []string{"a"}}},
 				Steps: map[string][]PlanStep{"a": implement, "b": {{Task: "b", Position: 1, Role: "acceptance", AgentKey: "owner", Type: plan.TypeReview}}}},
-			false, []string{"b"}},
+			"b", false, true, []string{"b"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := tc.stored.NoWork(tc.stored.Tasks[0]); got != tc.noWork {
-				t.Fatalf("NoWork(%s) = %t, want %t", tc.stored.Tasks[0].Task, got, tc.noWork)
+			task, ok := tc.stored.TaskOf(tc.task)
+			if !ok {
+				t.Fatalf("fixture is missing task %q", tc.task)
+			}
+			if got := tc.stored.NoWork(task); got != tc.noWork {
+				t.Fatalf("NoWork(%s) = %t, want %t", task.Task, got, tc.noWork)
+			}
+			if got := tc.stored.NeedsTaskBranch(task); got != tc.needBranch {
+				t.Fatalf("NeedsTaskBranch(%s) = %t, want %t", task.Task, got, tc.needBranch)
 			}
 			if got := tc.stored.MergingTasks(); !slices.Equal(got, tc.want) {
 				t.Fatalf("MergingTasks = %q, want %q", got, tc.want)

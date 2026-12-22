@@ -2314,6 +2314,14 @@ test("register_plan answers what its version added and each task with its steps,
     },
   };
   expect(LegionPlanRegisterResponse.parse(explicit)).toEqual(explicit);
+  const pending = {
+    plan: {
+      version: 3,
+      added: ["a"],
+      tasks: [{ id: "a", unverifiedRefs: ["legion/LEGION-208.a"] }],
+    },
+  };
+  expect(LegionPlanRegisterResponse.parse(pending)).toEqual(pending);
   const atRetro = {
     plan: {
       version: 2,

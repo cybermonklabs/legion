@@ -149,12 +149,12 @@
         "RetroHeldMovedBack": false,
         "PassedHeadOnMain": false,
         "EndedUnmerged": false,
+        "AttestationTargets": null,
         "ReadCompared": null,
         "ReadComparedKnown": false,
         "PullRepo": "acme/widgets",
         "PullNumber": 7,
-        "Forward": { "From": "", "To": "", "Carries": false },
-        "AttestationTargets": null
+        "Forward": { "From": "", "To": "", "Carries": false }
       }
     ],
     "Runs": [
@@ -771,7 +771,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "Reason": "",
         "Failed": {
@@ -841,7 +842,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "ReviewHead": "",
         "ReviewBody": ""
@@ -880,7 +882,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "Reason": "",
         "Failed": {
@@ -945,7 +948,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "ReviewHead": "",
         "ReviewBody": ""
@@ -984,7 +988,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "Reason": "",
         "Failed": {
@@ -1049,7 +1054,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "ReviewHead": "",
         "ReviewBody": ""

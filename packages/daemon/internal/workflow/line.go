@@ -102,7 +102,8 @@ type Walk struct {
 	WaitSince *time.Time
 	// JoinAttempt is the attempt of the join the step waits for, or last waited for
 	// (record.PlanTask.JoinAttempt): the task_branch row of that join names it.
-	JoinAttempt int
+	JoinAttempt      int
+	BranchAllocation int64
 	// Version is the version of the plan in force (record.StoredPlan.Version): where the plan came
 	// from, its document and its number, which the run's plan node names (planNode); zero where
 	// the run has no plan rows.
@@ -179,8 +180,8 @@ func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask) Wal
 	w := Walk{Stored: true, Task: task.Task, ID: task.ID, Branch: task.BranchOf(key), Text: task.BlockText, Steps: stored.Steps[task.Task], Needs: task.Needs,
 		bound: bound, Merges: !bound && stored.TaskMerges(task), State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
 		HoldReason: task.HoldReason, HoldOriginUnknown: task.HoldOriginUnknown, VerifyingOver: task.VerifyingOver, Wait: task.StepWait,
-		WaitSince: task.StepWaitSince, JoinAttempt: task.JoinAttempt, Version: stored.Version, TaskAttestations: stored.TaskAttestations,
-		Roles: stored.Roles}
+		WaitSince: task.StepWaitSince, JoinAttempt: task.JoinAttempt, BranchAllocation: task.BranchAllocation,
+		Version: stored.Version, TaskAttestations: stored.TaskAttestations, Roles: stored.Roles}
 	w.walkLine(stored.RetroBesideMerge)
 	return w
 }
@@ -558,7 +559,8 @@ func mergeForwardStands(w Walk, place record.TaskPlace) bool {
 // workflow core reads as verifying while the issue's close waits, whatever task a later version
 // makes the plan's sink.
 //
-// Starts from waiting or stopped join their inputs before an agent starts.
+// A task with work that starts from waiting or stopped prepares its branch and joins its inputs
+// before an agent starts.
 // Every other move clears the old wait. A move of another task does not end an existing merge
 // verification. Closing or leaving the run ends it through the merging task or endTasks.
 func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase.Phase, place record.TaskPlace, state record.TaskState) error {
@@ -585,7 +587,7 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 		}
 		w.Place, w.State, w.HoldOriginUnknown, w.Wait, w.WaitSince = place, state, false, record.StepWaitNone, nil
 		s.run = record.StepRef{}
-		if starts && joinsNeeds(*w, issue.Key) {
+		if starts && (w.Branch != claim.IssueBranch(issue.Key) || len(w.Needs) != 0 || w.BranchAllocation != 0) && s.needsTaskBranch() {
 			since := e.now()
 			attempt, err := e.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, w.Task, since)
 			if err != nil {
@@ -620,6 +622,11 @@ func (e *Engine) moveTask(ctx context.Context, tx pgx.Tx, s *TaskScope, to phase
 	}
 	issue.Running = running
 	return nil
+}
+
+func (s *TaskScope) needsTaskBranch() bool {
+	task, found := s.plan.TaskOf(s.walk.Task)
+	return !found || s.plan.NeedsTaskBranch(task)
 }
 
 // verifyingOver is the task the issue's verifying stands over once the move of task to place
@@ -684,11 +691,6 @@ func ownStateAfter(own record.IssueState, tasks []Walk) record.IssueState {
 // the one writer keeps (putStanding) is read or written here.
 func (e *Engine) runningAt(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, hold *record.Hold) ([]record.RunningStep, error) {
 	return e.store.RunningSteps(ctx, tx, issue, record.PhaseCopy{Phase: at, Hold: hold})
-}
-
-// joinsNeeds includes a task's new branch and every task with prerequisites.
-func joinsNeeds(w Walk, key string) bool {
-	return w.Branch != claim.IssueBranch(key) || len(w.Needs) > 0
 }
 
 // readRunning refreshes the steps at the task's canonical standing.

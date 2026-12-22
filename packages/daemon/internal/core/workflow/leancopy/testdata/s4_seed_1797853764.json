@@ -159,12 +159,12 @@
         "RetroHeldMovedBack": false,
         "PassedHeadOnMain": false,
         "EndedUnmerged": false,
+        "AttestationTargets": null,
         "ReadCompared": null,
         "ReadComparedKnown": false,
         "PullRepo": "",
         "PullNumber": 0,
-        "Forward": { "From": "", "To": "", "Carries": false },
-        "AttestationTargets": null
+        "Forward": { "From": "", "To": "", "Carries": false }
       },
       {
         "ID": "c",
@@ -218,12 +218,12 @@
         "RetroHeldMovedBack": false,
         "PassedHeadOnMain": false,
         "EndedUnmerged": false,
+        "AttestationTargets": null,
         "ReadCompared": null,
         "ReadComparedKnown": false,
         "PullRepo": "acme/widgets",
         "PullNumber": 42,
-        "Forward": { "From": "", "To": "", "Carries": false },
-        "AttestationTargets": null
+        "Forward": { "From": "", "To": "", "Carries": false }
       },
       {
         "ID": "d",
@@ -289,12 +289,12 @@
         "RetroHeldMovedBack": false,
         "PassedHeadOnMain": false,
         "EndedUnmerged": false,
+        "AttestationTargets": null,
         "ReadCompared": null,
         "ReadComparedKnown": false,
         "PullRepo": "o/r",
         "PullNumber": 42,
-        "Forward": { "From": "", "To": "", "Carries": false },
-        "AttestationTargets": null
+        "Forward": { "From": "", "To": "", "Carries": false }
       },
       {
         "ID": "s",
@@ -372,12 +372,12 @@
         "RetroHeldMovedBack": false,
         "PassedHeadOnMain": false,
         "EndedUnmerged": false,
+        "AttestationTargets": null,
         "ReadCompared": null,
         "ReadComparedKnown": false,
         "PullRepo": "acme/widgets",
         "PullNumber": 42,
-        "Forward": { "From": "", "To": "", "Carries": false },
-        "AttestationTargets": null
+        "Forward": { "From": "", "To": "", "Carries": false }
       }
     ],
     "Runs": [
@@ -718,7 +718,8 @@
             "Head": "h2",
             "Verdict": "",
             "Summary": "",
-            "Body": ""
+            "Body": "",
+            "Record": "rec-d-signoff"
           },
           "Reason": "",
           "Failed": {
@@ -1451,7 +1452,8 @@
           "Head": "h2",
           "Verdict": "",
           "Summary": "reviewed",
-          "Body": "{\"head\":\"h2\"}"
+          "Body": "{\"head\":\"h2\"}",
+          "Record": ""
         },
         "Reason": "",
         "Failed": {
@@ -1516,7 +1518,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "ReviewHead": "",
         "ReviewBody": ""
@@ -1555,7 +1558,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "Reason": "",
         "Failed": {
@@ -1627,7 +1631,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "ReviewHead": "",
         "ReviewBody": ""
@@ -1666,7 +1671,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "Reason": "",
         "Failed": {
@@ -1731,7 +1737,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "ReviewHead": "",
         "ReviewBody": ""
@@ -1770,7 +1777,8 @@
           "Head": "h2",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": "rec-d-signoff"
         },
         "Reason": "",
         "Failed": {
@@ -1835,7 +1843,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "ReviewHead": "",
         "ReviewBody": ""
@@ -1879,7 +1888,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "Reason": "",
         "Failed": {
@@ -1951,7 +1961,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "ReviewHead": "",
         "ReviewBody": ""
@@ -1990,7 +2001,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "Reason": "",
         "Failed": {
@@ -2055,7 +2067,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "ReviewHead": "",
         "ReviewBody": ""
@@ -2094,7 +2107,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "Reason": "",
         "Failed": {
@@ -2159,7 +2173,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "ReviewHead": "",
         "ReviewBody": ""
@@ -2198,7 +2213,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "Reason": "",
         "Failed": {
@@ -2263,7 +2279,8 @@
           "Head": "",
           "Verdict": "",
           "Summary": "",
-          "Body": ""
+          "Body": "",
+          "Record": ""
         },
         "ReviewHead": "",
         "ReviewBody": ""

@@ -238,6 +238,7 @@ go_test(
         "controller_notice_class_test.go",
         "copy_writers_test.go",
         "counter_generation_test.go",
+        "declared_waits_test.go",
         "defects_test.go",
         "deferred_review_backfill_test.go",
         "design_news_store_test.go",

@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -34,6 +36,146 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
+
+// Only work that a valid start does not keep warrants a notice about unkept commits.
+// A failed read is distinct from a missing ref and from a completed comparison.
+func TestRegisterPlanTellsTheArchitectAboutUnkeptCommitsOfAReaddedTask(t *testing.T) {
+	t.Parallel()
+	const branch = "legion/LEGION-209.a"
+	base, extra, integrate := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	for _, tc := range []struct {
+		name        string
+		tip         string
+		status      int
+		failCompare bool
+		unkept      bool
+		mergedBase  string
+		nextHead    string
+	}{
+		{name: "already kept", tip: base},
+		{name: "no earlier ref", status: http.StatusNotFound},
+		{name: "out of band commit", tip: extra, unkept: true},
+		{name: "earlier pull request squash-merged into main", tip: extra, mergedBase: "main"},
+		{name: "earlier pull request merged into another base", tip: extra, mergedBase: "release", unkept: true},
+		{name: "recorded next-change merge holds the tip", tip: extra, nextHead: integrate},
+		{name: "GitHub is unavailable", status: http.StatusServiceUnavailable},
+		{name: "GitHub cannot compare a read head", tip: extra, failCompare: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newPlanWorld(t, true)
+			h := w.h
+			w.givesWithSlug()
+			h.handoffs.givePlan(childDoc, 2, taskBlock("b", "implementer reviewer"))
+			if tc.nextHead != "" {
+				if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					return record.NewStore().PutNextChangeStart(ctx, tx, "LEGION-209", record.Merge{Number: 42, Base: "main", Head: tc.nextHead})
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var headReads atomic.Int32
+			github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/git/ref/heads/"+branch):
+					headReads.Add(1)
+					if tc.status != 0 {
+						http.Error(w, http.StatusText(tc.status), tc.status)
+					} else {
+						_, _ = fmt.Fprintf(w, `{"ref":"refs/heads/%s","object":{"sha":%q}}`, branch, tc.tip)
+					}
+				case strings.HasSuffix(r.URL.Path, "/git/ref/heads/main"):
+					_, _ = fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"sha":%q}}`, base)
+				case strings.HasSuffix(r.URL.Path, "/compare/"+base+"..."+extra):
+					if tc.failCompare {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
+					_, _ = fmt.Fprintf(w, `{"status":"ahead","ahead_by":1,"total_commits":1,"commits":[{"sha":%q,"parents":[{"sha":%q}]}]}`, extra, base)
+				case strings.HasSuffix(r.URL.Path, "/compare/"+extra+"..."+base):
+					_, _ = fmt.Fprint(w, `{"status":"diverged"}`)
+				case strings.HasSuffix(r.URL.Path, "/compare/"+extra+"..."+integrate) && tc.nextHead == integrate:
+					_, _ = fmt.Fprint(w, `{"status":"ahead"}`)
+				case strings.HasSuffix(r.URL.Path, "/pulls"):
+					if tc.mergedBase == "" {
+						_, _ = fmt.Fprint(w, `[]`)
+					} else {
+						_, _ = fmt.Fprintf(w, `[{"number":7,"state":"closed","merged":true,"head":{"ref":%q,"sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":%q,"repo":{"full_name":"acme/widgets"}}}]`, branch, tc.tip, tc.mergedBase)
+					}
+				default:
+					githubtest.Unexpected(t, w, r)
+				}
+			}})
+			h.handler = NewServer("127.0.0.1", 8437, Options{
+				Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
+				Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
+				Handlers: []intake.Handler{w.engine}, Dispatch: h.handoffs, Tokens: handoffTokens{}, GitHubAPI: github,
+			}).Handler
+			for _, version := range []int{1, 2} {
+				w.registeredAdded(t, w.root, version)
+			}
+			answer := registerPlan(h, w.root.grant(t), "LEGION-209", childDoc, 3)
+			if reads := headReads.Load(); reads != 1 {
+				t.Errorf("GitHub reads of %s = %d, want exactly one", branch, reads)
+			}
+			if answer.Code != http.StatusOK {
+				t.Fatalf("register = %d %s, want 200", answer.Code, answer.Body)
+			}
+			var taken PlanRegisterResponse
+			decodeInto(t, answer, &taken)
+			if taken.Plan.Version != 3 || len(taken.Plan.Tasks) != 1 || taken.Plan.Tasks[0].ID != "a" {
+				t.Fatalf("register answered %+v, want version 3 with task a", taken.Plan)
+			}
+			var wantUnverified []string
+			if tc.status == http.StatusServiceUnavailable || tc.failCompare {
+				wantUnverified = []string{branch}
+			}
+			if got := taken.Plan.Tasks[0].UnverifiedRefs; !slices.Equal(got, wantUnverified) {
+				t.Errorf("task a's unverified refs = %v, want %v", got, wantUnverified)
+			}
+			wantHead := tc.tip
+			if len(wantUnverified) != 0 {
+				wantHead = ""
+			}
+			var checked, provedStart string
+			err := h.store.Pool().QueryRow(t.Context(), `select readded_refs->($1::text)->>'head', readded_refs->($1::text)->>'start'
+				from plan_tasks where issue = 'LEGION-209' and generation = 1 and task = 'a'`, branch).Scan(&checked, &provedStart)
+			if err != nil || checked != wantHead {
+				t.Fatalf("accepted task kept head %q (%v), want %q", checked, err, wantHead)
+			}
+			if tc.unkept && provedStart != "" {
+				t.Errorf("registration recorded %q as a safe start despite the unkept commits", provedStart)
+			}
+			if replay := registerPlan(h, w.root.grant(t), "LEGION-209", childDoc, 3); replay.Code != http.StatusOK {
+				t.Fatalf("replay registration = %d %s, want 200", replay.Code, replay.Body)
+			}
+			rows, err := h.store.Pool().Query(t.Context(), `select payload from outbox
+				where issue = 'LEGION-209' and kind = 'notice' and payload->>'kind' = $1`, record.TaskRefKeptNotice)
+			if err != nil {
+				t.Fatal(err)
+			}
+			notices, err := pgx.CollectRows(rows, pgx.RowTo[record.Notice])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.unkept {
+				if len(notices) != 0 {
+					t.Errorf("notices = %+v, want none without a verified comparison showing unkept commits", notices)
+				}
+				return
+			}
+			if len(notices) != 1 || notices[0].Role != claim.RoleArchitect {
+				t.Fatalf("notices = %+v, want one for the architect", notices)
+			}
+			reason := notices[0].Reason
+			if strings.Count(reason, extra) < 2 || !strings.Contains(reason, branch) ||
+				!strings.Contains(reason, "task a") || !strings.Contains(reason, "refs/tags/legion-cancelled/<work-id>/<head>") ||
+				!strings.Contains(reason, "transfer") {
+				t.Errorf("notice = %q, want the task, ref, head, unkept commit and both remedies", reason)
+			}
+		})
+	}
+}
 
 // planDoc is the plan document of the tree root LEGION-208 these tests give Legion, and childDoc
 // the plan document of LEGION-209, a child of that tree.
@@ -267,9 +409,9 @@ func roleBlock(name string, typ plan.Type) dispatch.DocumentBlock {
 	return dispatch.DocumentBlock{ID: name, Type: plan.RoleBlockType, Attributes: map[string]string{"type": string(typ)}, Text: "# " + name}
 }
 
-// The final tester keeps the early-review cases attested so their refusal isolates step order. A
-// role of the plan of the type implementation is taken after the implementer and as the task's
-// only implementation step, with no step implementer (R14: no plan needs a particular step).
+// register_plan checks built-in and plan-defined roles with or without a deployment. The final
+// tester lets the early-review cases isolate the step order refusal. A plan-defined implementation
+// role may run after the built-in implementer or be the task's only implementation step.
 func TestRegisterPlanJudgesAgainstTheServersDeployment(t *testing.T) {
 	readsBeforeTheImplementer := PlanReason{Task: "a", Reason: "step 1 of task a names reviewer before step 2 (implementer), its last implementation step; a test or review there must run again at the final head. This release of Legion does not carry it out yet."}
 	checkerUndefined := PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither Legion, the plan nor the repository's .legion/roles defines."}
@@ -282,9 +424,9 @@ func TestRegisterPlanJudgesAgainstTheServersDeployment(t *testing.T) {
 		refused    []PlanReason
 	}{
 		{"checker the plan defines", legions, "implementer checker", []dispatch.DocumentBlock{roleBlock("checker", plan.TypeTesting)}, nil},
-		{"checker nobody defines", legions, "implementer checker reviewer", nil, []PlanReason{checkerUndefined}},
+		{"checker nobody defines", legions, "implementer checker", nil, []PlanReason{checkerUndefined}},
 		{"a review before the implementer", legions, "reviewer implementer tester", nil, []PlanReason{readsBeforeTheImplementer}},
-		{"checker with no deployment given", plan.Deployment{}, "implementer checker reviewer", nil, []PlanReason{checkerUndefined}},
+		{"checker with no deployment given", plan.Deployment{}, "implementer checker", nil, []PlanReason{checkerUndefined}},
 		{"a review before the implementer with no deployment given", plan.Deployment{}, "reviewer implementer tester", nil, []PlanReason{readsBeforeTheImplementer}},
 		{"implementer reviewer with no deployment given", plan.Deployment{}, "implementer reviewer", nil, nil},
 		{"a coder after the implementer", legions, "implementer coder reviewer", []dispatch.DocumentBlock{roleBlock("coder", plan.TypeImplementation)}, nil},
@@ -935,8 +1077,8 @@ func TestRegisterPlanStoresAndUsesOnlySelectedAttestationTargets(t *testing.T) {
 		{name: "empty", attribute: new(""), targets: [][]string{{}, {}}, explicit: []string{}},
 		{name: "missing entry", attribute: new("missing a"), targets: [][]string{{"a"}, {"a"}}, explicit: []string{"a"}},
 		{name: "foreign document", attribute: new("dispatch://LEGION-209/spec#b-a"), targets: [][]string{{}, {}}, explicit: []string{}},
-		{name: "not a need", attribute: new("c a"), targets: [][]string{{"a"}, {"a"}}, explicit: []string{"c", "a"}},
-		{name: "implements", steps: "implementer tester", attribute: new("a"), targets: [][]string{nil, {"integration"}}, explicit: []string{"a"}},
+		{name: "not a direct need", attribute: new("c a"), targets: [][]string{{"c", "a"}, {"c", "a"}}, explicit: []string{"c", "a"}},
+		{name: "implements", steps: "implementer tester", attribute: new("a"), targets: [][]string{nil, {"integration", "a"}}, explicit: []string{"a"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newPlanWorld(t, true)

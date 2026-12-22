@@ -141,10 +141,10 @@ func droppedAt(t *testing.T, contract int) string {
 // caller's strip stands below, and then the `dropped` of every row of valueStrips that took a
 // value off state, which follow its restore. The bands are read from the table rather than
 // written out here, so a narrowing added above the contract a row below reads is counted by that
-// row rather than failing it. Five bands write no line where their contract alone says they
+// row rather than failing it. Some bands write no line where their contract alone says they
 // should: below assignmentsContract, the bands for `plan` and `ownerPlanSelected` find no
-// assignment left because the earlier band already took `assignments` whole; below
-// slotsReadingContract, workingHolderTimesContract's band finds no reading left
+// assignment left because the earlier band already took `assignments` whole. Below slotsReadingContract,
+// workingHolderTimesContract's band finds no reading left
 // to take `working.oldest` from, because the earlier band already took `admission.slots` whole;
 // below whyAndLineFieldsContract, declaredWaitLineContract's band finds no `waitingOn` left
 // on the waiting line's member, because the earlier band rebuilt the member from its place and
@@ -676,8 +676,10 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 	// caller, where a band's line names the highest; the clause under `follows` is what tells an
 	// operator the two numbers of one request apart.
 	t.Run("each narrowing names its own keys", func(t *testing.T) {
-		// The older bands remove two assignment fields, working.oldest, waitingOn and attests
-		// along with their containing fields, so five later bands take nothing.
+		// Below assignmentsContract, both assignment child bands find no assignment. Below
+		// slotsReadingContract, the working-holder times band finds no reading, below
+		// whyAndLineFieldsContract, the declared wait band finds no waitingOn, and below
+		// tasksContract, planAttestsContract's band finds no task.
 		const shadowed, valueStrips = 5, 3
 		if want := narrowingsExpected(narrowingState(t), supervise.PodUpdateContract-1); len(want) != len(stateNarrowings())-shadowed+valueStrips {
 			t.Fatalf("a caller below every row expects %d lines, want %d band lines after parent removals and %d value strips: %v",

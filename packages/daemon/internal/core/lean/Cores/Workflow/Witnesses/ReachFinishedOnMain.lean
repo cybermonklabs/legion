@@ -111,6 +111,7 @@ def inputAgain : Task :=
 def mainTester : Task :=
   { (default : Task) with
     id := "b", line := [testStep], «at» := 1, state := TaskDone, needs := ["a"], passedHead := "hb", joinedHead := "hb",
+    attestationTargets := some ["a"],
     joinedInputs := [{ key := "a", head := "h0" }], passedHeadOnMain := true }
 def testerOnMain : State :=
   { (default : State) with
@@ -174,6 +175,7 @@ def aTask : Task :=
 def bTask : Task :=
   { (default : Task) with
     id := "b", line := [testB], «at» := 1, state := TaskDone, needs := ["a"], passedHead := "hb", joinedHead := "hb",
+    attestationTargets := some ["a"],
     joinedInputs := [{ key := "a", head := "h0" }, { key := "head:b", head := "hb" }], joinAttempt := 1,
     pullState := PullRequestOpen, pullHead := "hb", readCompared := [{ key := "a", head := "h0" }],
     readComparedKnown := true }
@@ -181,6 +183,7 @@ def bTask : Task :=
 def cTask : Task :=
   { (default : Task) with
     id := "c", line := [testC], «at» := 1, state := TaskRunning, needs := ["a", "b"], joinedHead := "hc0",
+    attestationTargets := some ["a"],
     joinedInputs := [{ key := "a", head := "h0" }, { key := "b", head := "hb" }], joinAttempt := 2 }
 
 /-- `b`'s pass of `a` at `h0`, read at `hb`. -/

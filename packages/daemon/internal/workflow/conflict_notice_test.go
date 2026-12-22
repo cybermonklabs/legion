@@ -203,8 +203,8 @@ func TestAMergeOutsideMergingKeepsNoConflictNotice(t *testing.T) {
 // head ownTaskHeadB on the issue's branch and confirmed conflicting with main: two repositories of
 // the issue each hold an open pull request of that one number at that one head, b's own #45 in
 // sjawhar/legion, the issue's repository, and the link in acme/other. The link is no task's,
-// whatever its branch's name (record.StoredPlan.TaskOfBranch holds a task's branch to the issue's
-// repository), so a's own pull request stays #42 in sjawhar/legion. Neither #45 holds a notice.
+// whatever its branch's name, because record.StoredPlan.PullRequestTask requires the issue's
+// repository. A's own pull request stays #42 in sjawhar/legion. Neither #45 holds a notice.
 func twoRepositoryTasks(t *testing.T, pool *pgxpool.Pool) *Engine {
 	t.Helper()
 	engine := twoAgentTasks(t, pool, phase.Testing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)

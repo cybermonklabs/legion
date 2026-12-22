@@ -48,11 +48,8 @@ const (
 	// runner time, which the core's runner applies when it comes due (CorePoint,
 	// outbox_core_point.go).
 	OutboxKindCorePoint OutboxKind = "core_point"
-	// OutboxKindTaskPullRequestsClose closes open pull requests of tasks of an issue: those of the
-	// other tasks once the pull request of the task that merges has merged into a branch that is
-	// not another issue's, or a later merge has carried its merge into another issue's branch on
-	// to such a branch, and that of a task a later version of the plan removed
-	// (TaskPullRequestsClose).
+	// OutboxKindTaskPullRequestsClose handles rows earlier releases queued after a sibling task
+	// merged or a plan removed a task. Neither event queues a new close (TaskPullRequestsClose).
 	OutboxKindTaskPullRequestsClose OutboxKind = "task_pull_requests_close"
 	// OutboxKindTaskCopyRemove removes the working copy of a task that a later version of the
 	// plan removed (TaskCopyRemove).
@@ -722,7 +719,7 @@ var validNoticeKinds = []NoticeKind{
 	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice, BranchRefusedNotice,
 	CoreObligationOwnerNotice,
-	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice, PartsDoneNotice,
+	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice, TaskRefKeptNotice, PartsDoneNotice,
 }
 
 const DesignReportNeededNotice NoticeKind = "design-report-needed"
