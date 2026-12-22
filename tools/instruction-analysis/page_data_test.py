@@ -159,6 +159,39 @@ class PageDataTest(unittest.TestCase):
         self.assertEqual(messages[3]['content'], '[Source line 4]\nsecond output')
         self.assertEqual(messages[6]['content'], '[Source line 7]\n[Result of the earlier tool call bg]\ncheck failed')
 
+    def test_export_matches_results_to_calls_in_order_and_keeps_groups_whole(self):
+        from export import build_packet
+        item = episode(1)
+        item['before'] = [
+            {'kind': 'tool_call', 'role': 'read', 'raw_line': 10, 'text': 'x.txt', 'tool_call_id': 'dup'},
+            {'kind': 'tool_call', 'role': 'read', 'raw_line': 10, 'text': 'y.txt', 'tool_call_id': 'dup'},
+            {'kind': 'tool_result', 'raw_line': 11, 'text': 'x output', 'tool_call_id': 'dup'},
+            {'kind': 'tool_result', 'raw_line': 12, 'text': 'y output', 'tool_call_id': 'dup'},
+            {'kind': 'tool_call', 'role': 'bash', 'raw_line': 20, 'text': 'make check &', 'tool_call_id': 'bg'},
+            {'kind': 'tool_result', 'raw_line': 21, 'text': 'started', 'tool_call_id': 'bg'},
+            {'kind': 'assistant', 'role': 'assistant', 'raw_line': 22, 'text': 'Meanwhile, the log.'},
+            {'kind': 'tool_call', 'role': 'read', 'raw_line': 23, 'text': 'log.txt', 'tool_call_id': 'now'},
+            {'kind': 'async_result', 'raw_line': 24, 'raw': {'content': 'check failed', 'toolCallId': 'bg'}},
+            {'kind': 'tool_result', 'raw_line': 25, 'text': 'now output', 'tool_call_id': 'now'},
+            {'kind': 'tool_call', 'role': 'read', 'raw_line': 30, 'text': 'cut.txt', 'tool_call_id': 'st'},
+            {'kind': 'assistant', 'role': 'assistant', 'raw_line': 31, 'text': 'Again.'},
+            {'kind': 'tool_call', 'role': 'read', 'raw_line': 32, 'text': 'cut.txt', 'tool_call_id': 'st'},
+            {'kind': 'tool_result', 'raw_line': 33, 'text': 'second try', 'tool_call_id': 'st'}]
+        [sample] = build_packet([(item, proposal(1))], 'fixture-week')['samples']
+        messages = sample['messages']
+        self.assertViewerShowsEveryResult(messages)
+        shown = {}
+        for message in messages:
+            for call in message.get('tool_calls', []):
+                shown[call['id']] = call['arguments']['raw']
+        results = {m['tool_call_id']: m['content'].split('\n', 1)[1] for m in messages if m['role'] == 'tool'}
+        self.assertEqual({shown[i]: text for i, text in results.items()},
+                         {'x.txt': 'x output', 'y.txt': 'y output', 'make check &': 'started',
+                          'log.txt': 'now output', 'cut.txt': 'second try'})
+        contents = [m['content'] for m in messages]
+        now = contents.index('[Source line 25]\nnow output')
+        self.assertEqual(contents[now + 1], '[Source line 24]\n[Result of the earlier tool call bg]\ncheck failed')
+
     def test_export_keeps_long_parts_of_one_line_apart(self):
         from export import build_packet
         from sources import FIELD_LIMIT

@@ -127,31 +127,40 @@ def _grouped(rows):
 
 
 def _viewable(pairs):
-    # Inspect's viewer looks for a result's call among the calls of the last message before it that
-    # is not a tool result, and takes the first call of an ID. A repeated call ID gets a numbered
-    # copy for each later call, with its results; a result whose call is not open there is shown as
-    # text that names the call.
-    seen, current, open_calls, out = {}, {}, set(), []
+    # Inspect's viewer groups the tool results that follow a message under that message, finds each
+    # result's call by ID among its calls, and takes the first call of an ID. A repeated call ID gets
+    # a numbered copy for each later call; results take their calls' IDs in call order, and a further
+    # result of an ID takes its last call's. A result whose call is not in the group's message is
+    # shown as text that names the call, after the group, so the group's other results keep their
+    # calls.
+    seen, waiting, last, open_calls, out, late = {}, {}, {}, set(), [], []
     for message, row in pairs:
         if message['role'] == 'tool':
             original = message['tool_call_id']
-            call_id = current.get(original, original)
+            queue = waiting.get(original, [])
+            pick = next((i for i, unique in enumerate(queue) if unique in open_calls), 0 if queue else None)
+            call_id = queue.pop(pick) if pick is not None else last.get(original, original)
             if call_id in open_calls:
                 out.append(({**message, 'tool_call_id': call_id}, row))
             else:
                 marker = 'Failed result' if 'error' in message else 'Result'
-                out.append(({'role': 'assistant', 'content': f'[{marker} of the earlier tool call {original}]\n'
-                             + message['content']}, row))
+                late.append(({'role': 'assistant', 'content': f'[{marker} of the earlier tool call {original}]\n'
+                              + message['content']}, row))
             continue
+        out.extend(late)
+        late.clear()
         if message.get('tool_calls'):
             calls = []
             for call in message['tool_calls']:
                 seen[call['id']] = seen.get(call['id'], 0) + 1
-                current[call['id']] = call['id'] if seen[call['id']] == 1 else f'{call["id"]} ({seen[call["id"]]})'
-                calls.append({**call, 'id': current[call['id']]})
+                unique = call['id'] if seen[call['id']] == 1 else f'{call["id"]} ({seen[call["id"]]})'
+                waiting.setdefault(call['id'], []).append(unique)
+                last[call['id']] = unique
+                calls.append({**call, 'id': unique})
             message = {**message, 'tool_calls': calls}
         open_calls = {call['id'] for call in message.get('tool_calls', [])}
         out.append((message, row))
+    out.extend(late)
     return [_cited(message, row) for message, row in out]
 
 
