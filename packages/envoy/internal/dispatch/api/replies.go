@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -650,7 +651,7 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 			sessions = append(sessions, row.Session.ID)
 		}
 	}
-	var gates map[string][]model.ApprovalGateLine
+	var gates map[string][]displaymodel.ApprovalGateLine
 	var titles map[string]string
 	if len(issueKeys) != 0 || len(sessions) != 0 {
 		var batch pgx.Batch
@@ -664,25 +665,19 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
 	response.Rows = append(response.Rows, rows...)
+	reader := s.readDisplayTrees(ctx, read.trees)
+	for _, gate := range gates {
+		registerApprovalGateTrees(reader, gate)
+	}
+	reader.resolve()
 	shapeMyReplyRows(response.Rows, gates, titles, read.trees)
 	return response, nil
 }
 
-// shapeMyReplyRows is readMyReplies' shape half, which GET /api/v2/me/inbox's thread entries share
-// (listMyInboxV2): each row's issue's approval gate where gates holds the issues' gates (nil where
-// the state shows none), each Agent row's session named from titles (delivery.SessionTitle), and
-// each subject's reading where trees asks for it. It sends no statement.
-//
-// Each row's subject carries the reading of its own line, for the caller that asked for the
-// trees. The Inbox draws that line through the one renderer every body is drawn with
-// (web/src/features/inbox/ThreadTitle.tsx), so the reading goes out beside it and no browser
-// parses it. A subject is read in the mode of the text it was cut from (texttrees.ModeOfKind),
-// an Agent row's being an agent's comment, and by the rule it was cut by (SubjectPiece): as the
-// whole text it starts where it starts the root's text, and as a piece of it otherwise
-// (firstLineIn). A subject is the thread root's first line cut by refs.FirstLine, which no
-// writer stores a tree of, so each is read where it stands (shapeBuilt), neither asked of the
-// table nor stored in it.
-func shapeMyReplyRows(rows []displaymodel.MyReplyRow, gates map[string][]model.ApprovalGateLine, titles map[string]string, trees bool) {
+// shapeMyReplyRows attaches the issue gate and session title and builds the subject and reply
+// first-line trees. The caller resolves shared gate trees before shaping rows. This sends no
+// statement: both lines are excerpts which have no stored tree of their own.
+func shapeMyReplyRows(rows []displaymodel.MyReplyRow, gates map[string][]displaymodel.ApprovalGateLine, titles map[string]string, trees bool) {
 	for index := range rows {
 		row := &rows[index]
 		if issue := row.Issue; issue != nil && gates != nil {
@@ -699,7 +694,14 @@ func shapeMyReplyRows(rows []displaymodel.MyReplyRow, gates map[string][]model.A
 			if kind == myReplyKindAgent {
 				kind = "comment"
 			}
+			// A post's line is read in the body mode, a message's and a comment's alike, and the
+			// ask's own answer in the latest mode, as every ask's text is.
+			mode := pmdoc.DisplayBody
+			if row.Reply.Kind == "answer" {
+				mode = pmdoc.DisplayLatest
+			}
 			reader.firstLineIn(texttrees.ModeOfKind(kind), &row.SubjectTree, row.Subject, row.SubjectPiece)
+			reader.textIn(mode, &row.Reply.FirstLineTree, row.Reply.FirstLine)
 		}
 	})
 	for index := range rows {
@@ -915,7 +917,7 @@ func scanMyReplyAnswer(row pgx.Row) (model.Ask, error) {
 }
 
 // answerReply sets reply from ask's answer, where the ask holds one (answerReplyRows says how).
-func answerReply(reply *model.MyReplyReply, ask model.Ask, origins text.Origins) {
+func answerReply(reply *displaymodel.MyReplyReply, ask model.Ask, origins text.Origins) {
 	if ask.Answer == nil {
 		return
 	}

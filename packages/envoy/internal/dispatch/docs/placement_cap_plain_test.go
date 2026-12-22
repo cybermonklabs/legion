@@ -33,8 +33,9 @@ import (
 // the inserted text. An unconditional batch is qualified after its apply refused it; a conditional
 // batch that deletes a table row is qualified by its table check, before the write reads the
 // document (prevalidateLiveOperations).
+//
+//nolint:paralleltest // each subtest's document holds about a million CRDT items.
 func TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor(t *testing.T) {
-	// Not parallel: each subtest's document holds about a million CRDT items.
 	for _, path := range []struct {
 		name        string
 		conditional bool

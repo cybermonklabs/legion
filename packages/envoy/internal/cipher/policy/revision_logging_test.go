@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+//nolint:paralleltest // logtest.SetDefault captures Current's process-wide adoption logger.
 func TestEachAdoptionLogsOneCanonicalIdentity(t *testing.T) {
-	// Not parallel: logtest.SetDefault captures Current's process-wide adoption logger.
 	r := newRevisionRig(t)
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
@@ -58,8 +58,8 @@ func TestEachAdoptionLogsOneCanonicalIdentity(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // logtest.SetDefault captures the reload ticker's process-wide logger.
 func TestAMovedHeadIsNotLoggedAsAStoreFailure(t *testing.T) {
-	// Not parallel: logtest.SetDefault captures the reload ticker's process-wide logger.
 	r := newRevisionRig(t)
 	view := &policytest.StaleStore{Store: r.secrets}
 	loader := r.loader
