@@ -22,6 +22,9 @@ The hosted registry invokes the script without arguments and gives it `COMPOSED_
 Its row is `dispatch_only`, so a manual `e2e.yaml` run tests the exact branch head.
 The nightly run excludes it.
 
+In a build Job without Git transport, pass `--producer-archive FILE` with the tar from `git archive <pinned commit>`.
+The driver checks the commit ID in the archive and records the archive checksum for both the case and its controls.
+
 The proof needs Go, Bun after `bun install`, git, jj, jq, tar, awk, python3 and libpq.
 `LEGION_TEST_PG_DSN` must name an isolated loopback PostgreSQL server with pgvector and permission to create and drop databases.
 Pinned writer capture also needs a `pg_dump` compatible with that PostgreSQL server.

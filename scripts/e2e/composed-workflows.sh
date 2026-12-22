@@ -13,9 +13,10 @@ writer=
 forms=
 control=
 upgrade_input=
+producer_archive=
 evidence=${COMPOSED_WORKFLOWS_EVIDENCE_DIR:-}
 usage() {
-  echo "usage: $0 [--cases NAME[,NAME...]] [--control NAME] [--upgrade-input DIR] [--evidence-dir DIR]" >&2
+  echo "usage: $0 [--cases NAME[,NAME...]] [--control NAME] [--upgrade-input DIR] [--producer-archive TAR] [--evidence-dir DIR]" >&2
   echo "       $0 --capture-writer HASH --forms ordinary-child,held-parent --evidence-dir DIR" >&2
   exit 2
 }
@@ -27,6 +28,7 @@ while (($#)); do
     --forms) (($# >= 2)) || usage; forms=$2; shift 2 ;;
     --control) (($# >= 2)) || usage; control=$2; shift 2 ;;
     --upgrade-input) (($# >= 2)) || usage; upgrade_input=$2; shift 2 ;;
+    --producer-archive) (($# >= 2)) || usage; producer_archive=$2; shift 2 ;;
     --evidence-dir) (($# >= 2)) || usage; evidence=$2; shift 2 ;;
     --help|-h) usage ;;
     *) usage ;;
@@ -71,6 +73,12 @@ if [[ "$declared_cases" == *,upgrade,* || "$control" == upgrade-* ]]; then
   command -v pg_restore >/dev/null || refuse_input 'pg_restore is required for upgrade'
 elif [[ -n "$upgrade_input" ]]; then
   refuse_input '--upgrade-input is only for upgrade'
+fi
+if [[ -n "$producer_archive" ]]; then
+  [[ -s "$producer_archive" ]] || refuse_input '--producer-archive must name a nonempty git archive'
+  producer_archive=$(realpath -- "$producer_archive")
+  [[ "$(git get-tar-commit-id <"$producer_archive")" == "$pinned" ]] ||
+    refuse_input "--producer-archive must record the pinned producer commit $pinned"
 fi
 [[ -d "$root/node_modules" ]] || refuse_input 'run bun install at the checkout root first'
 [[ -n "${LEGION_TEST_PG_DSN:-}" ]] || refuse_input 'LEGION_TEST_PG_DSN must name an isolated loopback test server'
@@ -169,6 +177,7 @@ if [[ -n "$control" ]]; then
   (cd "$scratch/control" && bun install --frozen-lockfile) >"$evidence/control-bun-install.log" 2>&1 ||
     refuse_input "bun install in the control's copy failed; see $evidence/control-bun-install.log"
   control_args=(--cases "$control_case" --evidence-dir "$evidence/run")
+  if [[ -n "$producer_archive" ]]; then control_args+=(--producer-archive "$producer_archive"); fi
   if [[ "$control_case" == upgrade ]]; then control_args+=(--upgrade-input "$upgrade_input"); fi
   if ((${#patch_names[@]})); then
     patches=()
@@ -253,19 +262,24 @@ GO
   export LEGION_E2E_COMPOSED_GATE="$scratch/composition-gate"
 fi
 
-# Archive production bytes by hash. If a shallow checkout lacks them, fetch into a scratch Git
-# repository, never into the caller's checkout or its branches. The archive is kept in evidence
-# by checksum, not copied into a public fixture or an artifact with installed dependencies.
-source_repo=$root
-if ! git -C "$root" cat-file -e "$pinned^{commit}" 2>/dev/null; then
-  git init --bare "$scratch/source.git"
-  git -C "$scratch/source.git" fetch --depth=1 https://github.com/cybermonklabs/legion.git "$pinned"
-  source_repo=$scratch/source.git
+# Use an earlier producer from its exact pinned commit, without changing the caller's checkout.
+# The archive is kept in evidence by checksum. A build Job without Git transport uses the
+# exact producer archive staged by its caller.
+if [[ -n "$producer_archive" ]]; then
+  archive=$producer_archive
+else
+  source_repo=$root
+  if ! git -C "$root" cat-file -e "$pinned^{commit}" 2>/dev/null; then
+    git init --bare "$scratch/source.git"
+    git -C "$scratch/source.git" fetch --depth=1 https://github.com/cybermonklabs/legion.git "$pinned"
+    source_repo=$scratch/source.git
+  fi
+  archive="$scratch/producer.tar"
+  git -C "$source_repo" archive "$pinned" >"$archive"
 fi
 mkdir "$scratch/previous"
-git -C "$source_repo" archive "$pinned" >"$scratch/producer.tar"
-sha256sum "$scratch/producer.tar" | awk '{print $1}' >"$evidence/producer-archive.sha256"
-tar -xf "$scratch/producer.tar" -C "$scratch/previous"
+sha256sum "$archive" | awk '{print $1}' >"$evidence/producer-archive.sha256"
+tar -xf "$archive" -C "$scratch/previous"
 (cd "$scratch/previous" && bun install --frozen-lockfile --ignore-scripts)
 reader_overlay=packages/daemon/internal/dispatch/composed_previous_reader_test.go
 reader_overlay_sha=
