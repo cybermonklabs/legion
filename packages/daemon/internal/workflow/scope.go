@@ -417,11 +417,14 @@ func standingScopeOn(issue record.Issue, stored *record.StoredPlan) (TaskScope, 
 // (pullRequestScopeOn), whatever task its row was recorded under, so a fact of one task's pull
 // request moves that task and no other, and one of a done or left task's moves none, its standing
 // being done; else the task that merges (mergingScopeOn), whose pull request is the issue's
-// own where no one task holds the branch. A run with no plan rows is its issue, whatever branch
-// the pull request is on. Every handler of a fact of a pull request reads its task here, never the
-// phase the issue's tasks derive: the opened (pullRequestOpened, on the plan it read,
-// pullRequestScopeIn), and through issueOfPullRequest the synchronize, the push, the merge state's
-// read and its failed read, the review, the merge and the close.
+// own where no one task holds the branch. A plan of several tasks that merge has no such task, so
+// a pull request on no task's branch there, a linked one among them, is read on the task that
+// stands where the issue stands (standingScopeOn): it is no task's own, and its facts move no
+// task. A run with no plan rows is its issue, whatever branch the pull request is on. Every
+// handler of a fact of a pull request reads its task here, never the phase the issue's tasks
+// derive: the opened (pullRequestOpened, on the plan it read, pullRequestScopeIn), and through
+// issueOfPullRequest the synchronize, the push, the merge state's read and its failed read, the
+// review, the merge and the close.
 func pullRequestScope(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (TaskScope, error) {
 	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -439,6 +442,9 @@ func pullRequestScopeIn(issue record.Issue, stored *record.StoredPlan, pr record
 	}
 	if s, ok := pullRequestScopeOn(issue, stored, pr); ok {
 		return s, nil
+	}
+	if len(stored.MergingTasks()) > 1 {
+		return standingScopeOn(issue, stored)
 	}
 	return mergingScopeOn(issue, stored)
 }

@@ -884,8 +884,8 @@ const planTaskAttestsVersion = 20261221101726
 
 // carriedTaskAttestationsVersion is the version of 20261221181800_carried_task_attestations, which
 // adds issue_plans.carried_task_attestations: record's reads of a plan name it (planTaskAttestations),
-// so a fixture below it that reads a plan through record applies it with the two above
-// (applyVersion). It only adds a nullable column.
+// so a fixture below it that reads a plan through record applies it with the plan-column
+// migrations before it, the attests one included (applyVersion). It only adds a nullable column.
 const carriedTaskAttestationsVersion = 20261221181800
 
 // answerRecordVersions are the answer records' seven migrations, 20261202073000 through
