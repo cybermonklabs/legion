@@ -53,7 +53,7 @@ const (
 // which the fixed-branch migration drops. The generation bounds check a column the step runs add,
 // and the sign-off moment is a column of a table they make. Main's writers still name the round
 // counts. The owner-plan selections, task retros, and merger debts read columns the step runs add.
-// It skips the tree fence (treeFenceMigration) too: it protects tables those migrations create.
+// Both tree fences wait for the migrations that create the tables they protect.
 // On boot, the daemon applies the skipped migrations in version order.
 //
 // It does not stop at the rekey's version: a version is the moment its author made the migration,
@@ -71,7 +71,7 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
 			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
 			fixedTaskBranchesMigration, ownerPlanSelectionMigration, taskRetrosMigration, taskMergerDebtsMigration,
-			treeFenceMigration:
+			treeFenceMigration, featureTaskTreeFencesMigration:
 			return true
 		}
 		return false

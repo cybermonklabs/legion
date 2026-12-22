@@ -33,10 +33,11 @@ import (
 // release before writes phases.last_handoff, which phase_handoff_report drops, and st.Migrate
 // applies both at the boot as a real upgrade does. The round counts' drop (no_round_count) is left
 // out too: the release before writes phases.rounds, which it drops. The tree fence installs
-// triggers on task_attestations and submitted_reviews, so boot also applies it after those
-// pending tables exist.
+// triggers on task_attestations and submitted_reviews, so boot applies it after those tables
+// exist, then adds the feature task fences that use its trigger function.
 var joinMigrations = []string{"_plan_step_together.up.sql", "_join_reports.up.sql", "_task_attestations.up.sql",
-	"_submitted_reviews.up.sql", "_phase_handoff_report.up.sql", "_no_round_count.up.sql", "_tree_fence.up.sql"}
+	"_submitted_reviews.up.sql", "_phase_handoff_report.up.sql", "_no_round_count.up.sql",
+	"_tree_fence.up.sql", "_feature_task_tree_fences.up.sql"}
 
 // oldDefaultStepsRig is the walk's rig on the store the release before leaves: the two issues
 // that release left on its default steps (inFlightRig's walks, the first in testing and the second

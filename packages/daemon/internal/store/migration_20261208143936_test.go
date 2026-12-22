@@ -176,8 +176,8 @@ func TestTheStepCommitsMigrationKeepsEachRowAndItsWayBackTakesTheCommitsOff(t *t
 // 20261217084900_step_sign_off_time, which adds a column to their step_sign_offs,
 // 20261217084908_no_round_count, which drops the round columns the step runs copy,
 // 20261221082259_fixed_task_branches, which drops plan_branches.one_task, the owner-plan
-// selections, task retros and merger debts, which read columns the step runs add, and the tree
-// fence, which protects step_sign_offs and the selections.
+// selections, task retros and merger debts, which read columns the step runs add, and the two
+// tree-fence migrations, which protect those tables.
 // The step runs change step_starts in place (they rename agent to claim, add each run's columns
 // and key a row by its run), so each run keeps its start and end commits, and the record reads
 // them (record.Run.StartCommit and EndCommit). A rollback to main runs the ways back newest first,
@@ -271,6 +271,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	// Run the later ways back in reverse stamp order. The fixed-branch way back restores
 	// plan_branches.one_task, which the step-run replay writes.
 	laterWaysBack := []string{
+		wayBackOf(t, featureTaskTreeFencesVersion, "the feature task tree fences"),
 		wayBackOf(t, taskMergerDebtsVersion, "the release before the task merger debts"),
 		wayBackOf(t, treeFenceVersion, "the tree write fence"),
 		wayBackOf(t, taskRetrosVersion, "the release before the task retros"),
