@@ -175,8 +175,7 @@ func MustGuard(keep ...string) {
 }
 
 // guardFailed ends the test process MustGuard could not guard. Guard can fail while changing its
-// environment or while realTools cannot identify a git or jj from the PATH it was given; that
-// second failure is observable outside this process (TestGuardNamesAToolItCannotRead). This
+// environment or while realTools cannot identify a git or jj from the PATH it was given. This
 // function is separate because it is the half of MustGuard a test can run.
 func guardFailed(err error) {
 	fmt.Fprintln(os.Stderr, "TestMain:", err)
@@ -359,15 +358,6 @@ func Live(t testing.TB) {
 	}
 }
 
-// Kept is the names the last Guard kept beyond the test inputs, nil before any Guard. A TestMain
-// that reads it immediately after its own Guard holds what that Guard was handed, which a Guard a
-// test runs later cannot change: a package whose gated proofs read an operator's variables can
-// then assert that its entry point kept them, where reading the live state would pass on whatever
-// the test that ran first had set.
-func Kept() []string {
-	return slices.Clone(guardedKeep)
-}
-
 // RequireGuarded fails the test unless the package's TestMain ran Guard and the process holds
 // none of the variables it takes out: the only GIT_ variable is GIT_ALLOW_PROTOCOL=file, the
 // only JJ_ one is the JJ_CONFIG a TestMain may set after it, and PATH holds no directory of
@@ -396,8 +386,8 @@ func RequireGuarded(t testing.TB) {
 // as the home, an empty user configuration, an empty state home and an identity of the test's. It
 // keeps no test input either, so a fixture that needs one appends it after. It drops:
 //
-//   - LEGION_*: LEGION_WORKSPACE names the workspace a shim adopts and bundles
-//     (shim.runAdoption, shim.runBundle); a test that leaves it out to see a refusal would
+//   - LEGION_*: LEGION_WORKSPACE names the workspace a shim reads and warms
+//     (shim.openWorkspace, shim.warmCodegraph); a test that leaves it out to see a refusal would
 //     otherwise run on the pod's own.
 //   - GIT_*, JJ_*, HOME, XDG_CONFIG_HOME: GIT_DIR and GIT_WORK_TREE name another repository
 //     whatever directory a command runs in, a pod hands every process a GIT_CONFIG_* block of its

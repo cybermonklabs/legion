@@ -392,12 +392,16 @@ func TestStreamConfigExcludesRoleLanes(t *testing.T) {
 }
 
 // streamGenerations pins the settings of every stream generation a build has shipped. A row is
-// never edited once a build carries it: a build that changes MaxAge, Duplicates or Subjects ships
-// a new generation (streamConfigGeneration) and a new row, so a running older build, which leaves a
-// stream of a higher generation alone, never reverts the change.
+// never edited once a build carries it: a build that changes MaxAge, Duplicates or Subjects, or the
+// GitHub kinds its retention durable keeps, ships a new generation (streamConfigGeneration) and a
+// new row, so a running older build, which leaves a stream of a higher generation alone, never
+// reverts the change, and no two builds give one retention durable's name two filter sets.
 var streamGenerations = map[int]struct {
 	maxAge, duplicates time.Duration
 	subjects           []string
+	// githubKinds are the GitHub kinds the generation's retention durable keeps; empty before
+	// generation 6, which has the first.
+	githubKinds []string
 }{
 	1: {
 		maxAge:     72 * time.Hour,
@@ -493,10 +497,60 @@ var streamGenerations = map[int]struct {
 			"notifications.envoy.takeover.>",
 		},
 	},
+	// Generation 6 adds the opt-in retention transition without changing the carried subjects.
+	6: {
+		maxAge:     72 * time.Hour,
+		duplicates: 72 * time.Hour,
+		subjects: []string{
+			"notifications.agent.>",
+			"notifications.dispatch.>",
+			"notifications.github.>",
+			"notifications.slack.>",
+			"notifications.legion.>",
+			"notifications.ghostwispr.>",
+			"notifications.whatsapp.>",
+			"notifications.team.>",
+			"notifications.envoy.exceptions.notifications.agent.>",
+			"notifications.envoy.exceptions.notifications.team.>",
+			"notifications.envoy.kept.>",
+			"notifications.envoy.resume.>",
+			"notifications.envoy.takeover.>",
+		},
+		githubKinds: []string{
+			"comment", "default_branch", "github_app_authorization", "installation", "installation_repositories",
+			"issue", "job", "mention", "merge_group", "pr", "push", "repository", "review", "sub_issue", "workflow",
+		},
+	},
+	// Generation 7 keeps cipher's Event Streams without changing the carried subjects.
+	7: {
+		maxAge:     72 * time.Hour,
+		duplicates: 72 * time.Hour,
+		subjects: []string{
+			"notifications.agent.>",
+			"notifications.dispatch.>",
+			"notifications.github.>",
+			"notifications.slack.>",
+			"notifications.legion.>",
+			"notifications.ghostwispr.>",
+			"notifications.whatsapp.>",
+			"notifications.team.>",
+			"notifications.envoy.exceptions.notifications.agent.>",
+			"notifications.envoy.exceptions.notifications.team.>",
+			"notifications.envoy.kept.>",
+			"notifications.envoy.resume.>",
+			"notifications.envoy.takeover.>",
+		},
+		githubKinds: []string{
+			"comment", "default_branch", "github_app_authorization", "installation", "installation_repositories",
+			"issue", "job", "mention", "merge_group", "pr", "push", "repository", "review", "stream", "sub_issue", "workflow",
+		},
+	},
 }
 
-// The stream this build ensures has exactly the settings pinned for its generation: a change to
-// them without a new generation and a new row fails here.
+// The stream this build ensures, and the retention durable it creates, have exactly the settings
+// pinned for its generation: the durable's filters are the pinned subjects with
+// notifications.github.> made into the pinned GitHub kinds. A change to either, a new GitHub kind
+// included, without a new generation and a new row fails here.
 func TestTheStreamConfigEqualsItsGenerationsPinnedRow(t *testing.T) {
 	t.Parallel()
 	row, ok := streamGenerations[streamConfigGeneration]
@@ -506,6 +560,25 @@ func TestTheStreamConfigEqualsItsGenerationsPinnedRow(t *testing.T) {
 	if streamCfg.MaxAge != row.maxAge || streamCfg.Duplicates != row.duplicates || !slices.Equal(streamCfg.Subjects, row.subjects) {
 		t.Fatalf("generation %d ships MaxAge=%s Duplicates=%s Subjects=%v, but its pinned row is MaxAge=%s Duplicates=%s Subjects=%v; a changed setting takes a new generation",
 			streamConfigGeneration, streamCfg.MaxAge, streamCfg.Duplicates, streamCfg.Subjects, row.maxAge, row.duplicates, row.subjects)
+	}
+	var want []string
+	for _, subject := range row.subjects {
+		if subject != "notifications.github.>" {
+			want = append(want, subject)
+			continue
+		}
+		for _, kind := range row.githubKinds {
+			want = append(want, "notifications.github.*.*."+kind, "notifications.github.*.*."+kind+".>")
+		}
+	}
+	got := RetentionDurableConfig().FilterSubjects
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("generation %d's retention durable keeps %v, but its pinned row gives %v; a changed filter takes a new generation", streamConfigGeneration, got, want)
+	}
+	if RetentionDurable != "keep-to-max-age-g"+strconv.Itoa(streamConfigGeneration) {
+		t.Fatalf("the retention durable is %s; want it named for generation %d", RetentionDurable, streamConfigGeneration)
 	}
 }
 
