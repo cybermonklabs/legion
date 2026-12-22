@@ -868,7 +868,7 @@ theorem evidence_kept {s : State} {t : Core.Time} {r : Report} (h : MergedFailur
         have h2 : (A id').task = a0.task := (stampFail_task _ _).symm.trans h1
         rw [show a0.task = id from stampFail_task _ _] at h2
         exact h2
-      rw [e]
+      exact congrArg (stampFail (taken1 s t r).s.tasks ∘ A) e
   have hat : a0.attempt = (A id).attempt := stampFail_attempt _ _
   have hen : a0.entry = (A id).entry := stampFail_entry _ _
   refine ⟨fun hc => ?_, fun hc => ?_⟩
