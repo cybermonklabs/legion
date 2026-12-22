@@ -6057,8 +6057,12 @@ test("claim actions take an optional non-empty planTask naming the task of the r
 });
 
 test("an action racing project release decodes both suspension sources", () => {
-  const settled = { state: "suspended", suspendedBy: "project_release" };
-  const held = { state: "working", suspensionHeld: true, suspensionHeldBy: "project_release" };
+  const settled = { state: "suspended", suspendedBy: "project_release" } as const;
+  const held = {
+    state: "working",
+    suspensionHeld: true,
+    suspensionHeldBy: "project_release",
+  } as const;
   expect(LegionAgentActionResponse.parse(settled)).toEqual(settled);
   expect(LegionAgentActionResponse.parse(held)).toEqual(held);
   expect(LegionAgentActionResponse.parse({ state: "suspended" })).toEqual({ state: "suspended" });

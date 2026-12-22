@@ -1125,6 +1125,7 @@ filegroup(
         "//.github/scripts:dispatch-browser-shard-by-name.sh",
         "//.github/scripts:dispatch-browser-shard-record.sh",
         "//.github/scripts:dispatch-browser-shard-suite.sh",
+        "//packages/contracts:dispatch_openapi_document",
         "//packages/contracts:dist",
         "//scripts/e2e/lib:process-tree.sh",
     ],
