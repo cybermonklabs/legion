@@ -176,9 +176,10 @@
 // admits the browser's sign-in cookie or, with IAP, the assertion on the upgrade, and an access
 // token the secrets broker issued under DPoP, whose connection is read-only for its whole life; it
 // reads no other Authorization header. During the connection it rechecks only the credential that
-// admitted it, once a second. A room of a document of a project that credential cannot see answers
+// admitted it, once a second, and reads whether that credential still sees the document's project
+// once each fifteen seconds. A room of a document of a project that credential cannot see answers
 // 404 as a room no document has, and an open socket whose credential can no longer see the project
-// closes within fifteen seconds, at the first check that reads the project again.
+// closes within fifteen seconds, at the first project read after.
 //
 // # Live socket: subscriptions and close codes
 //
