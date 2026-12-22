@@ -391,7 +391,11 @@ func baseTree(ctx context.Context, env *run.Env, all []run.Tool, selected map[st
 		return fmt.Sprintf("the base worktree could not be made: %v", err)
 	}
 	env.BaseRoot = root
-	cleanup.add("base worktree "+root, func(ctx context.Context) error { return removeBaseWorktree(ctx, env.Repo, root) })
+	cleanup.add("base worktree "+root, func(ctx context.Context) error {
+		bounded, cancel := context.WithTimeout(ctx, reportCleanupTimeout)
+		defer cancel()
+		return removeBaseWorktree(bounded, env.Repo, root)
+	})
 	return ""
 }
 
