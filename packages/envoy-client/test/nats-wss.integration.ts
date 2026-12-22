@@ -238,38 +238,42 @@ async function finishDiscoverySession(
 const HANDSHAKE_GUARD_MS = 15_000;
 const ROLL_GUARD_MS = 150_000;
 
-test("a timed-out WSS handshake closes its socket", async () => {
-  useRowGuard(HANDSHAKE_GUARD_MS);
-  const proxy = await startStallProxy("127.0.0.1:0"); // The first connection is never forwarded.
-  try {
-    proxy.stallNext(1);
-    const outcome = await connectNats(
-      connect,
-      {
-        ...natsConnectionOptions({
-          servers: [proxy.url.replace("nats://", "wss://")],
-          name: "stalled-handshake",
-          credential: { kind: "seed", seed: { value: seed, source: "test" } },
-        }),
-        timeout: 5_000,
-      },
-      { ...NATS_DIAL_PLAN, budgetMs: 5_000 }
-    ).then(
-      async (connection) => {
-        await connection.close();
-        return "connected";
-      },
-      () => "rejected"
-    );
-    expect(outcome).toBe("rejected");
-    expect(proxy.connections).toHaveLength(1);
-    const [connection] = proxy.connections;
-    if (connection === undefined) throw new Error("the client did not reach the stalled socket");
-    await settled("the stalled socket to close before proxy cleanup", connection.closed);
-  } finally {
-    await proxy.close();
-  }
-}, HANDSHAKE_GUARD_MS);
+test(
+  "a timed-out WSS handshake closes its socket",
+  async () => {
+    useRowGuard(HANDSHAKE_GUARD_MS);
+    const proxy = await startStallProxy("127.0.0.1:0"); // The first connection is never forwarded.
+    try {
+      proxy.stallNext(1);
+      const outcome = await connectNats(
+        connect,
+        {
+          ...natsConnectionOptions({
+            servers: [proxy.url.replace("nats://", "wss://")],
+            name: "stalled-handshake",
+            credential: { kind: "seed", seed: { value: seed, source: "test" } },
+          }),
+          timeout: 5_000,
+        },
+        { ...NATS_DIAL_PLAN, budgetMs: 5_000 }
+      ).then(
+        async (connection) => {
+          await connection.close();
+          return "connected";
+        },
+        () => "rejected"
+      );
+      expect(outcome).toBe("rejected");
+      expect(proxy.connections).toHaveLength(1);
+      const [connection] = proxy.connections;
+      if (connection === undefined) throw new Error("the client did not reach the stalled socket");
+      await settled("the stalled socket to close before proxy cleanup", connection.closed);
+    } finally {
+      await proxy.close();
+    }
+  },
+  HANDSHAKE_GUARD_MS
+);
 
 describe("session NATS transports against nats-server", () => {
   beforeAll(async () => {
@@ -398,136 +402,142 @@ describe("session NATS transports against nats-server", () => {
     expect(result).toEqual({ code: 0, stdout: "delivered\n", stderr: "" });
   }, 15_000);
 
-  test("WSS ignores an advertised address after backend loss, with a discovery-following control", async () => {
-    useRowGuard(ROLL_GUARD_MS);
-    const children: Subprocess[] = [];
-    let attempts = 0;
-    let cleartextAttempts = 0;
-    let unavailable = Promise.withResolvers<void>();
-    let advertisedDial = Promise.withResolvers<void>();
-    const serverName = Promise.withResolvers<string>();
-    const trap = Bun.listen({
-      hostname: "127.0.0.1",
-      port: 0,
-      socket: {
-        data(socket, bytes) {
-          if (bytes[0] === 22) {
-            attempts += 1;
-            advertisedDial.resolve();
-          } else cleartextAttempts += 1;
-          socket.end();
+  test(
+    "WSS ignores an advertised address after backend loss, with a discovery-following control",
+    async () => {
+      useRowGuard(ROLL_GUARD_MS);
+      const children: Subprocess[] = [];
+      let attempts = 0;
+      let cleartextAttempts = 0;
+      let unavailable = Promise.withResolvers<void>();
+      let advertisedDial = Promise.withResolvers<void>();
+      const serverName = Promise.withResolvers<string>();
+      const trap = Bun.listen({
+        hostname: "127.0.0.1",
+        port: 0,
+        socket: {
+          data(socket, bytes) {
+            if (bytes[0] === 22) {
+              attempts += 1;
+              advertisedDial.resolve();
+            } else cleartextAttempts += 1;
+            socket.end();
+          },
         },
-      },
-    });
-    let route: NatsWssRoute | undefined;
-    try {
-      route = await startNatsWssRoute(dnsCert, dnsKey, {
-        noBackend: () => unavailable.resolve(),
-        serverName: serverName.resolve,
       });
-      const wssRoute = route;
-      const configuredAdvertisement = new URL(wssRoute.url).host;
-      const internalAdvertisement = `127.0.0.1:${trap.port}`;
-      const memberConfig = (name: string, advertise: string, routes: string[]) => {
-        const path = join(work, `${name}.conf`);
-        writeFileSync(path, clusterConfig(name, -1, -1, advertise, routes));
-        return path;
-      };
-      const internal = await startClusterMember(
-        memberConfig("internal", internalAdvertisement, []),
-        join(work, "internal.log"),
-        children
-      );
-
-      // Each session meets the same transition: it connects through the route to a member
-      // whose cluster advertises the internal address; that member stops, the route has no
-      // backend for a moment, as a load balancer during a roll can, and then a replacement.
-      const roll = async (name: string, discovery: boolean) => {
-        const first = await startClusterMember(
-          memberConfig(`${name}-first`, configuredAdvertisement, [`nats://${internal.route}`]),
-          join(work, `${name}-first.log`),
-          children
-        );
-        wssRoute.pointTo(first.websocket);
-        const logPath = join(work, `${name}-session.log`);
-        const session = await startDiscoverySession(
-          wssRoute.url,
-          internalAdvertisement,
-          discovery,
-          logPath,
-          children
-        );
-        const replacement = await startClusterMember(
-          memberConfig(`${name}-replacement`, configuredAdvertisement, []),
-          join(work, `${name}-replacement.log`),
-          children
-        );
-        const before = attempts;
-        unavailable = Promise.withResolvers<void>();
-        advertisedDial = Promise.withResolvers<void>();
-        wssRoute.pointTo(undefined);
-        await stopProcess(first.process, "SIGTERM");
-        await settled(
-          discovery ? "a dial to the advertised address" : "a dial to the route without a backend",
-          discovery ? advertisedDial.promise : unavailable.promise
-        );
-        wssRoute.pointTo(replacement.websocket);
-        const result = await finishDiscoverySession(session, logPath);
-        await stopProcess(replacement.process, "SIGTERM");
-        return { ...result, internalDials: attempts - before };
-      };
-
-      // The certificate is trusted but names only localhost. The IP probe reaches the same route
-      // and must fail, while the copied ClientHello proves the successful dial sent localhost as SNI.
-      const sniMember = await startClusterMember(
-        memberConfig("sni", configuredAdvertisement, []),
-        join(work, "sni.log"),
-        children
-      );
-      wssRoute.pointTo(sniMember.websocket);
-      const hostname = await probe(wssRoute.url, { caFile: dnsCert });
-      if (hostname.code !== 0)
-        throw new Error(
-          `trusted hostname exited ${hostname.code}: ${hostname.stdout}\n${hostname.stderr}`
-        );
-      expect(hostname.stdout).toContain("delivered");
-      expect(await settled("the routed ClientHello's server name", serverName.promise)).toBe(
-        "localhost"
-      );
-      const beforeIp = wssRoute.connections;
-      const ip = await probe(wssRoute.ipUrl, { caFile: dnsCert });
-      expect(wssRoute.connections).toBeGreaterThan(beforeIp);
-      expect(ip.code).not.toBe(0);
-      expect(ip.stdout).not.toContain("delivered");
-      expect(ip.stderr).toMatch(/certificate|hostname|alt.?name|TLS/i);
-      await stopProcess(sniMember.process, "SIGTERM");
-
-      // The control follows discovery and dials the internal address, which an actor's egress
-      // refuses; the production session dials only the configured name and delivers.
-      const control = await roll("control", true);
-      expect(control.internalDials).toBeGreaterThan(0);
-      const session = await roll("session", false);
-      if (session.code !== 0)
-        throw new Error(`WSS session exited ${session.code}: ${session.output}`);
-      expect(session.output).toBe("connected\ndelivered\n");
-      expect(session.internalDials).toBe(0);
-      expect(cleartextAttempts).toBe(0);
-    } finally {
+      let route: NatsWssRoute | undefined;
       try {
-        for (const child of children.reverse()) {
-          if (child.exitCode === null && child.signalCode === null) {
-            await stopProcess(child, "SIGTERM");
-          }
-        }
+        route = await startNatsWssRoute(dnsCert, dnsKey, {
+          noBackend: () => unavailable.resolve(),
+          serverName: serverName.resolve,
+        });
+        const wssRoute = route;
+        const configuredAdvertisement = new URL(wssRoute.url).host;
+        const internalAdvertisement = `127.0.0.1:${trap.port}`;
+        const memberConfig = (name: string, advertise: string, routes: string[]) => {
+          const path = join(work, `${name}.conf`);
+          writeFileSync(path, clusterConfig(name, -1, -1, advertise, routes));
+          return path;
+        };
+        const internal = await startClusterMember(
+          memberConfig("internal", internalAdvertisement, []),
+          join(work, "internal.log"),
+          children
+        );
+
+        // Each session meets the same transition: it connects through the route to a member
+        // whose cluster advertises the internal address; that member stops, the route has no
+        // backend for a moment, as a load balancer during a roll can, and then a replacement.
+        const roll = async (name: string, discovery: boolean) => {
+          const first = await startClusterMember(
+            memberConfig(`${name}-first`, configuredAdvertisement, [`nats://${internal.route}`]),
+            join(work, `${name}-first.log`),
+            children
+          );
+          wssRoute.pointTo(first.websocket);
+          const logPath = join(work, `${name}-session.log`);
+          const session = await startDiscoverySession(
+            wssRoute.url,
+            internalAdvertisement,
+            discovery,
+            logPath,
+            children
+          );
+          const replacement = await startClusterMember(
+            memberConfig(`${name}-replacement`, configuredAdvertisement, []),
+            join(work, `${name}-replacement.log`),
+            children
+          );
+          const before = attempts;
+          unavailable = Promise.withResolvers<void>();
+          advertisedDial = Promise.withResolvers<void>();
+          wssRoute.pointTo(undefined);
+          await stopProcess(first.process, "SIGTERM");
+          await settled(
+            discovery
+              ? "a dial to the advertised address"
+              : "a dial to the route without a backend",
+            discovery ? advertisedDial.promise : unavailable.promise
+          );
+          wssRoute.pointTo(replacement.websocket);
+          const result = await finishDiscoverySession(session, logPath);
+          await stopProcess(replacement.process, "SIGTERM");
+          return { ...result, internalDials: attempts - before };
+        };
+
+        // The certificate is trusted but names only localhost. The IP probe reaches the same route
+        // and must fail, while the copied ClientHello proves the successful dial sent localhost as SNI.
+        const sniMember = await startClusterMember(
+          memberConfig("sni", configuredAdvertisement, []),
+          join(work, "sni.log"),
+          children
+        );
+        wssRoute.pointTo(sniMember.websocket);
+        const hostname = await probe(wssRoute.url, { caFile: dnsCert });
+        if (hostname.code !== 0)
+          throw new Error(
+            `trusted hostname exited ${hostname.code}: ${hostname.stdout}\n${hostname.stderr}`
+          );
+        expect(hostname.stdout).toContain("delivered");
+        expect(await settled("the routed ClientHello's server name", serverName.promise)).toBe(
+          "localhost"
+        );
+        const beforeIp = wssRoute.connections;
+        const ip = await probe(wssRoute.ipUrl, { caFile: dnsCert });
+        expect(wssRoute.connections).toBeGreaterThan(beforeIp);
+        expect(ip.code).not.toBe(0);
+        expect(ip.stdout).not.toContain("delivered");
+        expect(ip.stderr).toMatch(/certificate|hostname|alt.?name|TLS/i);
+        await stopProcess(sniMember.process, "SIGTERM");
+
+        // The control follows discovery and dials the internal address, which an actor's egress
+        // refuses; the production session dials only the configured name and delivers.
+        const control = await roll("control", true);
+        expect(control.internalDials).toBeGreaterThan(0);
+        const session = await roll("session", false);
+        if (session.code !== 0)
+          throw new Error(`WSS session exited ${session.code}: ${session.output}`);
+        expect(session.output).toBe("connected\ndelivered\n");
+        expect(session.internalDials).toBe(0);
+        expect(cleartextAttempts).toBe(0);
       } finally {
         try {
-          await route?.close();
+          for (const child of children.reverse()) {
+            if (child.exitCode === null && child.signalCode === null) {
+              await stopProcess(child, "SIGTERM");
+            }
+          }
         } finally {
-          trap.stop(true);
+          try {
+            await route?.close();
+          } finally {
+            trap.stop(true);
+          }
         }
       }
-    }
-  }, ROLL_GUARD_MS);
+    },
+    ROLL_GUARD_MS
+  );
 
   test("WSS refuses an untrusted server certificate", async () => {
     const result = await probe(wssUrl, { trusted: false });
