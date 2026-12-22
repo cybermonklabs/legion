@@ -104,45 +104,6 @@ func (reader markdownReader) readContext(unclosedFrontmatter bool, budget *Write
 	return pc, budget.elements.countParse(pc, server)
 }
 
-const maxReferenceLines = 1_024
-
-// linkReferenceDefinitions is goldmark's link reference definition transformer reading no more of a
-// paragraph than its first maxReferenceLines lines. Goldmark takes each definition it parses out of
-// the paragraph's lines by copying every line after it (parser/link_ref.go:41-50 at v1.8.6), so a
-// paragraph of n definitions costs n² line copies: a mebibyte of `[a]: b` lines took a minute to
-// refuse. Every document holding a definition is refused at the first one in document order
-// (convertedBlocks), which those first lines hold, so the paragraph's later lines stay its text and
-// the refusal is the one a whole read makes.
-type linkReferenceDefinitions struct{ parser.ParagraphTransformer }
-
-func (t linkReferenceDefinitions) Transform(node *ast.Paragraph, reader gmtext.Reader, pc parser.Context) {
-	lines := node.Lines()
-	if lines.Len() <= maxReferenceLines {
-		t.ParagraphTransformer.Transform(node, reader, pc)
-		return
-	}
-	parent, next := node.Parent(), node.NextSibling()
-	rest := lines.Sliced(maxReferenceLines, lines.Len())
-	head := gmtext.NewSegments()
-	head.AppendAll(lines.Sliced(0, maxReferenceLines))
-	node.SetLines(head)
-	t.ParagraphTransformer.Transform(node, reader, pc)
-	if node.Parent() == nil {
-		// Every line it read was a definition, and goldmark took the paragraph out: the rest is a
-		// paragraph of its own where that one stood.
-		node = ast.NewParagraph()
-		node.SetLines(gmtext.NewSegments())
-		if next != nil {
-			parent.InsertBefore(parent, next, node)
-		} else {
-			parent.AppendChild(parent, node)
-		}
-	}
-	kept := node.Lines()
-	kept.AppendAll(rest)
-	node.SetLines(kept)
-}
-
 var unclosedFrontmatterKey = parser.NewContextKey()
 
 // frontmatterAttempt is a container's parser - a list's, a quote's, a footnote definition's or a

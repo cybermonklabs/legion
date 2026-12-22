@@ -10,6 +10,7 @@ go_library(
         "digit_byte.go",
         "head_runes.go",
         "origins.go",
+        "reference_images.go",
         "refs.go",
         "storable_text.go",
     ],
@@ -19,6 +20,10 @@ go_library(
     deps = [
         "//packages/envoy/internal/weborigin",
         "@com_github_pmezard_go_difflib//difflib",
+        "@com_github_yuin_goldmark//ast",
+        "@com_github_yuin_goldmark//parser",
+        "@com_github_yuin_goldmark//text",
+        "@com_github_yuin_goldmark//util",
     ],
 )
 

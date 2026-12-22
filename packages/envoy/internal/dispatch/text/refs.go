@@ -248,10 +248,20 @@ func ExtractSpans(body string, origins Origins, spans [][]int, bounded bool) ([]
 		next, tailStart, tailEnd := firstPicker, 0, 0
 		var firstPending [1]int
 		pending := firstPending[:0]
+		var referenceImages []pickerReferenceImage
 		code = CodeRangesBesideLinks(body, func(opener, closer, end int) int {
 			// Ignore brackets opened in a destination or title, not an enclosing
 			// image label whose opener precedes that tail.
-			if opener >= tailStart && opener < tailEnd || closer+1 >= end || body[closer+1] != '(' {
+			if opener >= tailStart && opener < tailEnd || closer+1 >= end {
+				return closer + 1
+			}
+			if body[closer+1] != '(' {
+				// A label with an inline link needs an explicit reference label; its
+				// nested brackets cannot themselves be the reference definition's label.
+				if body[closer+1] == '[' && len(pending) > 0 &&
+					refs[pending[len(pending)-1]].Offset > opener && personPickerImage(body, opener) {
+					referenceImages = append(referenceImages, pickerReferenceImage{opener: opener - 1, closer: closer})
+				}
 				return closer + 1
 			}
 			start := closer + 2
@@ -281,6 +291,7 @@ func ExtractSpans(body string, origins Origins, spans [][]int, bounded bool) ([]
 			}
 			return closer + 1
 		})
+		suppressReferenceImageMentions(body, refs, referenceImages)
 	}
 	for i := range refs {
 		ref := &refs[i]
