@@ -556,6 +556,26 @@ func retriesListedInput(s State, t Task, role string) bool {
 	return slices.ContainsFunc(failedInputs(s, t, t.At, entry.Entry), func(id string) bool { return id != t.ID })
 }
 
+// A changed listed head invalidates the join of every attesting step, not just a plain need.
+func staleListedJoin(s State, t Task) bool {
+	if !implements(t) || onMain(t) || t.JoinBlocked || t.Wait != "" {
+		return false
+	}
+	step, ok := stepAt(t, t.At)
+	if !ok || !step.Attests {
+		return false
+	}
+	for _, id := range t.AttestationTargets {
+		input, ok := taskOf(s.Tasks, id)
+		joined := headOf(t.JoinedInputs, id)
+		if id != t.ID && ok && implements(input) && stepsPassed(input) && joined != "" &&
+			input.PassedHead != "" && input.PassedHead != joined {
+			return true
+		}
+	}
+	return false
+}
+
 // putAttestation keeps a, unless the evidence of its step is of a later join attempt or entry,
 // which a read of an earlier one does not replace.
 func putAttestation(evidence []Attestation, a Attestation) []Attestation {
@@ -1268,6 +1288,10 @@ func (st *stepping) settlePass() {
 			st.rejoinAttester(ti, false)
 			continue
 		}
+		if ready && t.State == TaskRunning && staleListedJoin(settled, t) {
+			st.rejoinAttester(ti, false)
+			continue
+		}
 		step, ok := stepAt(t, t.At)
 		if t.State != TaskRunning || t.Wait != WaitAttestation || !ready || !ok {
 			continue
@@ -1430,10 +1454,13 @@ func (st *stepping) queueAttestationRead(s State, t Task) {
 	st.emit(Effect{Kind: EffectReadInputs, Inputs: read})
 }
 
-// rejoinAttester joins corrected work before starting the step again. An implementing task stays
-// at the step that needs the repair. A task that only attests restarts at its first attesting step.
-// The rejoin counts a pass, withdraws owed tasks, joins at the next attempt, and clears the mark
-// of work carried unmerged (Task.EndedUnmerged).
+// rejoinAttester joins corrected work before starting a step again. A task whose current step is at
+// or before its last implementation step rejoins at that step, so it does not skip its own
+// implementation work; a task past its last implementation step, a task with none among them,
+// restarts at its first attesting step, so every attesting step on the line reads the listed
+// inputs (INFRA-3570's one rule, of #11861's retry at the failed step and #11666's rejoin at the
+// first attesting step). The rejoin counts a pass, withdraws owed tasks, joins at the next attempt,
+// and clears the mark of work carried unmerged (Task.EndedUnmerged).
 // The rejoin enters that step, so it clears the step's round as an entry does (clearRejoinedRound:
 // as enteredRow does, and at the reviewer's step every linked pull request's decision), but its
 // row keeps of the report it held the completion's time and verdict, which this settle's rejoin
@@ -1448,7 +1475,7 @@ func (st *stepping) queueAttestationRead(s State, t Task) {
 func (st *stepping) rejoinAttester(ti int, carried bool) {
 	t := st.s.Tasks[ti]
 	place := t.At
-	if !implements(t) {
+	if t.At > lastImplementation(t) {
 		place = firstAttesting(t)
 	}
 	step, ok := stepAt(t, place)

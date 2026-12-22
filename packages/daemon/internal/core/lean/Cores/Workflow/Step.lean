@@ -792,8 +792,8 @@ def releasedTask (t : Task) : Task :=
   if (t.wait != WaitVerifying) = true then t
   else { t with wait := if (t.state == TaskPassed) = true then "" else WaitAttestation }
 
-/-- Go's `rejoinAttester`: the task joins its corrected inputs and runs the attesting step again,
-at its current step if it implements or its first attesting step otherwise. The rejoin withdraws its owed tasks,
+/-- Go's `rejoinAttester`: the task joins corrected inputs at its current place at or before its last
+implementation step, or at its first attesting place after that. The rejoin withdraws its owed tasks,
 ends its carried mark (`endedUnmerged`), raises the pass and join attempt, and clears the round as an entry does
 (`clearRejoinedRound`: as `enteredRow` does, and at the reviewer's step every linked pull
 request's decision), but its row keeps of the report it held the completion's time and verdict, which the settle's
@@ -808,7 +808,7 @@ calls into
 def rejoinAttester (st : Stepping) (ti : Nat) (carried : Bool := false) : Stepping := Id.run do
   let mut st := st
   let mut t := st.s.tasks.getD ti default
-  let place := if implements t then t.«at» else firstAttesting t
+  let place := if t.«at» > lastImplementation t then firstAttesting t else t.«at»
   let (step, ok) := stepAt t place
   if !ok then
     return st
@@ -852,6 +852,9 @@ def settlePass (st : Stepping) : Stepping := Id.run do
     if !implements t && ready &&
         (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
         !joinedCurrent settled.tasks t && t.«at» != 0 then
+      st := rejoinAttester st ti
+      continue
+    if ready && t.state == TaskRunning && staleListedJoin settled t then
       st := rejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»
@@ -1221,6 +1224,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let lateReview := current && lateReviewReport s t row entry r
   let (kept, code, words) := attestationOf s t row entry r current lateReview
   if code != "" then
+    if (code == "ATTESTATION_STALE_READ" || code == "ATTESTATION_OLD_HEAD") && staleListedJoin s t &&
+        (joinInputs s.tasks t).2 then
+      st := rejoinAttester st ti
     return refuse st 409 code words
   let (word, writer) := handoffOf reported
   let mut word := word

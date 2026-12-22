@@ -586,15 +586,24 @@ func TestASignOffRefusalNamesTheStepAHeldAcceptanceGoesBackTo(t *testing.T) {
 			}
 		})
 	}
+	t.Run("the same acceptance without an open child", func(t *testing.T) {
+		if refusal := signOffOnWalk(todaysWalk(), nil); refusal != nil {
+			t.Fatalf("the sign-off under no hold = %+v; want it not refused", refusal)
+		}
+	})
 }
 
 func signOffChildHoldOn(w Walk) *coreflow.Refusal {
+	return signOffOnWalk(w, []coreflow.OpenChild{{Key: "LEGION-209", Status: "todo"}})
+}
+
+func signOffOnWalk(w Walk, children []coreflow.OpenChild) *coreflow.Refusal {
 	at, _ := w.placeIn(phase.Accepting)
 	line := make([]coreflow.LineStep, len(w.Line))
 	for i, p := range w.Line {
 		line[i] = coreflow.LineStep{Phase: coreflow.Phase(p), Implements: p == phase.Implementing}
 	}
-	state := coreflow.State{Issue: "LEGION-208", OpenChildren: []coreflow.OpenChild{{Key: "LEGION-209", Status: "todo"}},
+	state := coreflow.State{Issue: "LEGION-208", OpenChildren: children,
 		Tasks: []coreflow.Task{{ID: "a", At: int64(at.Position), State: coreflow.TaskRunning, Line: line}}}
 	refusal, _ := coreflow.SignOffJudgement(state, "")
 	return refusal

@@ -1374,21 +1374,6 @@ func TestRegisterPlanStoresAttestsWithoutChangingItsStartedRunMode(t *testing.T)
 			integration.Attributes["attests"] = "a"
 			w.h.handoffs.givePlan(childDoc, 2, a, b, precheck, integration)
 			answer := registerPlan(w.h, grant, "LEGION-209", childDoc, 2)
-			if !legacy {
-				// In a run with task attestations, precheck's and integration's lists add attesters of
-				// running tasks b and a, which changes when each is done: behaviour, not text (R20).
-				assertPlanRefused(t, answer,
-					PlanReason{Task: "a", Reason: "task a is running, so a later version can change only its text."},
-					PlanReason{Task: "b", Reason: "task b is running, so a later version can change only its text."})
-				delete(precheck.Attributes, "attests")
-				delete(integration.Attributes, "attests")
-				added := needing(taskBlock("added", "tester"), "b")
-				added.Attributes["attests"] = "b"
-				w.h.handoffs.givePlan(childDoc, 3, a, b, precheck, integration, added)
-				assertPlanRefused(t, registerPlan(w.h, grant, "LEGION-209", childDoc, 3),
-					PlanReason{Task: "b", Reason: "task b is running, so a later version can change only its text."})
-				return
-			}
 			if answer.Code != http.StatusOK {
 				t.Fatalf("register later plan = %d: %s", answer.Code, answer.Body)
 			}

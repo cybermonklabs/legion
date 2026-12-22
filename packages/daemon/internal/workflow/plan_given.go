@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/core/workflow/attesttarget"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -504,33 +503,51 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	return given, nil, nil
 }
 
-// attestersOf returns the other tasks whose effective attests list names task, in ID order.
-func attestersOf(p plan.Plan, task string) []string {
-	var attesters []string
-	for _, t := range p.Tasks {
-		if t.ID != task && slices.Contains(t.Attests, task) {
-			attesters = append(attesters, t.ID)
+func backfilledAttests(stored *record.StoredPlan) map[string][]string {
+	var lists map[string][]string
+	if stored != nil {
+		for _, row := range stored.Tasks {
+			if row.AttestsFromNeeds {
+				if lists == nil {
+					lists = make(map[string][]string)
+				}
+				lists[row.Task] = row.Attests
+			}
 		}
 	}
-	slices.Sort(attesters)
-	return attesters
+	return lists
 }
 
-// attestsForComparison is p with each task's attests list cut to the entries the run uses: those
-// that name an implementing task, where the run attests by task and the task has a step that
-// attests. An entry the run ignores changes the work of no existing step, so an edit to it alone
-// does not change a running task; the plan still stores the list as given, for a fresh run.
-func attestsForComparison(p plan.Plan, stored *record.StoredPlan) plan.Plan {
+func attestsForVersion(task plan.Task, backfilled map[string][]string) (targets []string, fromNeeds bool) {
+	if task.Attests != nil {
+		return task.Attests, false
+	}
+	targets, fromNeeds = backfilled[task.ID]
+	return targets, fromNeeds
+}
+
+// attestsForComparison ignores lists the run cannot use. The targets are the plan in force's
+// implementation tasks: a change to a stopped input's steps is not a change to its attester's block.
+func attestsForComparison(p plan.Plan, stored *record.StoredPlan, backfilled map[string][]string, canAttest func(plan.Task) bool) plan.Plan {
 	var tasks []plan.Task
 	for i, task := range p.Tasks {
-		if task.Attests == nil {
-			continue
-		}
+		list, fromNeeds := attestsForVersion(task, backfilled)
 		var targets []string
-		if stored.TaskAttestations && slices.ContainsFunc(stored.Steps[task.ID], record.AttestingStep) {
-			targets = attesttarget.Direct(task.ID, false, task.Attests, stored.Implements)
+		if stored.TaskAttestations && len(list) != 0 && canAttest(task) {
+			targets = list
+			if skip := slices.IndexFunc(list, func(id string) bool { return !stored.Implements(id) }); skip >= 0 {
+				targets = slices.Clone(list[:skip])
+				for _, id := range list[skip+1:] {
+					if stored.Implements(id) {
+						targets = append(targets, id)
+					}
+				}
+			}
 		}
-		if targets != nil && len(targets) == len(task.Attests) {
+		if len(targets) == 0 {
+			targets = nil
+		}
+		if !fromNeeds && (task.Attests == nil) == (targets == nil) && len(targets) == len(task.Attests) {
 			continue
 		}
 		if tasks == nil {
@@ -630,8 +647,18 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			return refusal, err
 		}
 	}
-	held := attestsForComparison(heldPlan(given.stored, fact.Held), given.stored)
-	next := attestsForComparison(fact.Plan, given.stored)
+	held := attestsForComparison(heldPlan(given.stored, fact.Held), given.stored, nil, func(task plan.Task) bool {
+		return slices.ContainsFunc(given.stored.Steps[task.ID], record.AttestingStep)
+	})
+	var roles map[string]plan.RoleDef
+	next := attestsForComparison(fact.Plan, given.stored, backfilledAttests(given.stored), func(task plan.Task) bool {
+		if roles == nil {
+			roles = plan.RolesOf(fact.Plan, e.cfg.Deployment)
+		}
+		return slices.ContainsFunc(plan.StepsOf(task, e.cfg.DefaultSteps), func(step plan.Step) bool {
+			return plan.WaitStep{Step: step, Type: roles[step.Role].Type}.Attests()
+		})
+	})
 	changed := plan.ChangedTasks(held, next) // sorted
 	var refused []plan.Refusal
 	for _, id := range changed {
@@ -705,20 +732,20 @@ func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.Stored
 		return false
 	}
 	named := func(r plan.PlanRole) bool { return r.Name == role }
-	kept := next
-	kept.Roles = slices.DeleteFunc(slices.Clone(next.Roles), named)
+	next.Roles = slices.DeleteFunc(slices.Clone(next.Roles), named)
 	if i := slices.IndexFunc(held.Roles, named); i >= 0 {
-		kept.Roles = append(kept.Roles, held.Roles[i])
+		next.Roles = append(next.Roles, held.Roles[i])
 	}
-	return plan.RunningChange(held, kept, task.Task) == nil
+	return plan.RunningChange(held, next, task.Task) == nil
 }
 
 // startedTasksMoved compares each running, held or passed task that refused does not name.
-// The version cannot change which other tasks attest it, the base of its pull request while
-// whether it merges by itself stays the same, or the agent that works its current step. A version that
-// changes whether a started task merges is taken, and the task keeps the base its pull request
-// records. It compares the version as givenRows would write it, without writing it, and keeps the
-// branch of each task the generation already knows.
+// The version cannot change the base of its pull request while whether it merges by itself stays
+// the same, or the agent that works its current step; a new tester of its work is taken (#11666),
+// while its own attests list stays as plan.RunningChange holds it. A version that changes whether
+// a started task merges is taken, and the task keeps the base its pull request records. It compares
+// the version as givenRows would write it, without writing it, and keeps the branch of each task
+// the generation already knows.
 //
 // A changed task count cannot change a stored run's worker. Compare the stored logical step
 // names directly, beside the pull request base, without deriving a worker from the task count.
@@ -742,14 +769,8 @@ func (e *Engine) startedTasksMoved(issue record.Issue, fact intake.PlanGiven, gi
 	for _, step := range steps {
 		next.Steps[step.Task] = append(next.Steps[step.Task], step)
 	}
-	proposed := attestsForComparison(fact.Plan, &next)
 	var reasons []plan.Refusal
 	for _, task := range started {
-		// Use the steps the version would actually store, including steps of new attesters.
-		if next.TaskAttestations && !slices.Equal(attestersOf(held, task.Task), attestersOf(proposed, task.Task)) {
-			reasons = append(reasons, plan.RunningTaskChanged(task.Task))
-			continue
-		}
 		before, err := given.stored.BaseOf(issue, task.Task)
 		if err != nil {
 			return nil, err
@@ -1134,9 +1155,11 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 	roles := plan.RolesOf(fact.Plan, d)
 	var tasks []record.PlanTask
 	var steps []record.PlanStep
+	backfilled := backfilledAttests(given.stored)
 	for _, task := range fact.Plan.Tasks {
+		attests, fromNeeds := attestsForVersion(task, backfilled)
 		tasks = append(tasks, record.PlanTask{Issue: fact.Issue, Generation: fact.Generation, Task: task.ID, PlanVersion: fact.Plan.Version,
-			BlockText: task.Text, Needs: task.Needs, Attests: task.Attests, Merges: task.Merges,
+			BlockText: task.Text, Needs: task.Needs, Attests: attests, AttestsFromNeeds: fromNeeds, Merges: task.Merges,
 			StepsByDefault: !task.NamesSteps() && task.Owner == "", State: record.TaskWaiting})
 		if !given.writesAnew(task.ID) {
 			steps = append(steps, given.stored.Steps[task.ID]...)

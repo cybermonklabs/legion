@@ -25,11 +25,12 @@ const (
 	// AwaitingChildren is a parent that held a phase start because a Dispatch child of it is still
 	// open: it keeps none of the cap's slots while it waits (record.PhaseKeepsSlot leaves it out),
 	// shows in_progress in Dispatch (workflow's phaseStatus), and no worker of it is woken for its
-	// work. When no open child is left it comes back as the step its return takes (workflow's
-	// Walk.returnPlace): for a held testing, reviewing, accepting or custom step, the step after
-	// the last implementation before it; otherwise the held start itself. A held implementation
-	// also returns to itself. AwaitingChildren stands outside Order, so no move into or out of it
-	// is a move back. No role works it.
+	// work. When no open child is left, a held testing, reviewing, accepting or custom step returns
+	// to the step after the last implementation before it (workflow's Walk.returnPlace). It resumes
+	// the held start if the held step is itself an implementation, no implementation precedes it
+	// or its pull request merged during the wait. Other held starts resume as themselves.
+	// AwaitingChildren stands outside Order, so phase order does not classify a move into or out of
+	// it as backward. A return entry still records MovedBack. No role works AwaitingChildren.
 	AwaitingChildren Phase = "awaiting_children"
 	Planning         Phase = "planning"
 	Implementing     Phase = "implementing"
