@@ -140,6 +140,47 @@ func TestAReaderBeforeTheLastImplementationIsRefused(t *testing.T) {
 	}
 }
 
+// Moving the tester after the last implementation lets the same task record both readers' passes
+// at the final head, not at the head the earlier tester would have read.
+func TestReadersAfterTheLastImplementationAttestItsHead(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	registerOrderedPlan(r, planOf("implementer", "implementer", "tester", "reviewer", "acceptance:owner"))
+	r.openGate(phase.Implementing)
+	first, step := expectOrderedStep(r, "a", 1, phase.Implementing)
+	earlier := r.implement(first, step).Commit
+	second, step := expectOrderedStep(r, "a", 2, phase.Implementing)
+	const changedFile, change = "second.txt", "the second implementation\n"
+	final := r.repo.Commit(t, step.branch, map[string]string{changedFile: change}, "Implement the second step")
+	if final == earlier || !r.ancestor(earlier, final) {
+		t.Fatalf("second implementation must advance the first head %s, got %s", earlier, final)
+	}
+	r.lasts["a"] = final
+	finishOrderedImplementation(r, second, final)
+
+	tester, step := expectOrderedStep(r, "a", 3, phase.Testing)
+	r.test(tester, step)
+	if got := r.tested[changedFile]; got != change {
+		t.Fatalf("the tester read %q in %s, want the final implementation's %q", got, changedFile, change)
+	}
+	reviewer, step := expectOrderedStep(r, "a", 4, phase.Reviewing)
+	r.review(reviewer, step)
+	r.waitPhase(phase.Accepting)
+	assertOrderedPlace(r, "a", 5)
+
+	for _, position := range []int{3, 4} {
+		var head, verdict string
+		err := r.st.Pool().QueryRow(t.Context(), `
+			select read_head, verdict from task_attestations
+			where issue = $1 and generation = 1 and task = 'a' and attester = 'a' and position = $2`,
+			r.key, position).Scan(&head, &verdict)
+		if err != nil || head != final || verdict != "pass" {
+			t.Fatalf("attestation of task a by step %d = %q at %s (error: %v), want pass at the final head %s, not %s",
+				position, verdict, head, err, final, earlier)
+		}
+	}
+}
+
 func expectOrderedStep(r *tasksRig, task string, place int, p phase.Phase) (*stepClaimant, taskStep) {
 	r.t.Helper()
 	c, step := r.nextStep(fmt.Sprintf("task %s step %d (%s)", task, place, p))
