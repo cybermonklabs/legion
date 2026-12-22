@@ -2718,7 +2718,7 @@ func TestAProductionReassessmentRequiresItsCarriedFailureAtEveryFence(t *testing
 				t.Fatalf("reassessment eligibility = %t, want %t", got, tc.want)
 			}
 			look := supervise.CheckLook{Look: 1, OpenedAt: now}
-			if got := record.LookHolds(&current, &check, look, check.LookID); got != tc.want {
+			if got := record.LookHolds(&current, &check, check.Role, look, check.LookID); got != tc.want {
 				t.Fatalf("shared look fence = %t, want %t", got, tc.want)
 			}
 			wantGeneration := uint64(changeGeneration - 1)
@@ -2842,7 +2842,7 @@ func TestAProductionReassessmentUsesACountedContainingMerge(t *testing.T) {
 			if start.Generation != changeGeneration || start.CheckLook != assessment.Looks ||
 				!start.CheckOpenedAt.Equal(assessment.OpenedAt) || start.LookID == "" ||
 				start.LookID != assessment.CurrentLookID() || start.LookID == starts[0].LookID ||
-				!record.LookHolds(&current, &assessment, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) {
+				!record.LookHolds(&current, &assessment, start.Role, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) {
 				t.Fatalf("the reassessment's delivered look lost its current identity: %+v", start)
 			}
 			assertTarget(start.Task)
@@ -2867,8 +2867,8 @@ func TestAProductionReassessmentUsesACountedContainingMerge(t *testing.T) {
 			assessment, current, start = repaired, rig.issue(waitRoot), starts[2]
 			if start.Generation != changeGeneration || start.CheckLook != assessment.Looks ||
 				!start.CheckOpenedAt.Equal(assessment.OpenedAt) || start.LookID != assessment.CurrentLookID() ||
-				!record.LookHolds(&current, &assessment, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) ||
-				record.LookHolds(&current, &assessment, supervise.CheckLook{Look: beforeBoot.CheckLook, OpenedAt: beforeBoot.CheckOpenedAt}, beforeBoot.LookID) ||
+				!record.LookHolds(&current, &assessment, start.Role, supervise.CheckLook{Look: start.CheckLook, OpenedAt: start.CheckOpenedAt}, start.LookID) ||
+				record.LookHolds(&current, &assessment, beforeBoot.Role, supervise.CheckLook{Look: beforeBoot.CheckLook, OpenedAt: beforeBoot.CheckOpenedAt}, beforeBoot.LookID) ||
 				!reflect.DeepEqual(assessment.ReassessmentReasons(current), carried.Reasons) {
 				t.Fatalf("boot did not preserve the reassessment's current generation, failure binding and new look fence: %+v", start)
 			}
