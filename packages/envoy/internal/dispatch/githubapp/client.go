@@ -259,10 +259,9 @@ func (c *ttlCache[K, V]) remember(key K, value V) {
 	c.mu.Unlock()
 }
 
-// get returns key's cached value when fresh; otherwise it calls fetch exactly once across every
-// concurrent caller for this key (singleflight, keyed by key's string form) and caches the
-// result for the rest. calls is the most API calls fetch sends one after another, which sizes
-// its deadline.
+// get shares a cold fetch with callers under the same admission policy. An exhausted
+// catch-up allowance may refuse a fetch that an ordinary caller is still allowed to make.
+// calls is the most API calls fetch sends one after another, which sizes its deadline.
 //
 // The one fetch serves every waiting caller, so it runs on ctx without its cancellation or
 // deadline: whichever caller started it may go away (a closed browser tab, an ended sync) while
@@ -282,7 +281,7 @@ func (c *ttlCache[K, V]) get(ctx context.Context, key K, calls int, fetch func(c
 	if err := ctx.Err(); err != nil {
 		return zero, err
 	}
-	results := c.group.DoChan(fmt.Sprint(key), func() (any, error) {
+	results := c.group.DoChan(fmt.Sprintf("%t:%v", restRequestPermit(ctx) != nil, key), func() (any, error) {
 		// Re-check: a sibling caller may have already refreshed this key while this one waited
 		// to acquire the singleflight call.
 		if value, ok := c.fresh(key); ok {
@@ -700,6 +699,22 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 	return c, nil
 }
 
+// NewCancelClient builds the merge-group cancel's client for app with New's base and options, which
+// in a deployment are the limits every process shares and the process's rate counter. It needs
+// the App's client ID, which names the App in its JWT, its private key, and its numeric ID, which
+// names the scope its JWT calls are held and recorded under (AppIDScope); an App without any of
+// them is an error, as is a key New cannot parse.
+func NewCancelClient(app *auth.AppConfig, base string, options ...Option) (*CancelClient, error) {
+	if app == nil || app.ClientID == "" || app.PEM == "" || app.ID <= 0 {
+		return nil, errors.New("the merge-group cancel App needs its client ID, its private key and its numeric App ID")
+	}
+	client, err := New(app, base, append(options, WithAppIDScope(app.ID))...)
+	if err != nil {
+		return nil, err
+	}
+	return &CancelClient{client: client, tokens: map[cancelTokenKey]cancelToken{}}, nil
+}
+
 // ownTransport is the transport of the HTTP client New builds where no WithHTTPClient gives one: a
 // clone of Go's default, whose idle connections nothing else in the process closes.
 // httptest.Server.Close closes those of http.DefaultTransport, and an answer with no body, such as
@@ -1027,7 +1042,10 @@ func (c *Client) RepositoryTokenWithStatuses(ctx context.Context, owner, repo st
 	}
 	minted, err := c.token(ctx, installationID)
 	if err != nil {
-		c.repositories.forget(name)
+		var refused *restPermitRefusal
+		if !errors.As(err, &refused) {
+			c.repositories.forget(name)
+		}
 		return "", false, err
 	}
 	return minted.token, minted.permissions.Statuses == "read", nil
@@ -1250,19 +1268,14 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 		}
 	}
 	target := c.base + "/graphql"
-	ctx, retainAnswer, observeQuota := c.rate.GraphQLReceiptWithQuota(ctx)
+	ctx, retainAnswer := c.rate.GraphQLBufferedReceipt(ctx)
 	body, status, header, err := c.send(ctx, installation, target, c.bearer(as), payload, limit, &times)
+	retainAnswer(body, err == nil)
 	pace := err == nil && c.limits != nil
 	var evidence graphQLLimitEvidence
-	if observeQuota || pace {
-		evidence = readGraphQLLimitEvidence(body, pace && status/100 == 2)
+	if pace {
+		evidence = readGraphQLLimitEvidence(body, status/100 == 2)
 	}
-	refusal := githubrate.NoLimit
-	if observeQuota {
-		// Pacing headers alone do not show that the current query was refused.
-		refusal = evidence.kind
-	}
-	retainAnswer(body, refusal)
 	if err != nil {
 		return body, status, header, times, err
 	}
