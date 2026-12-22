@@ -453,8 +453,8 @@ theorem doneState_ne (s' : State) (t : Task) : doneState s' t ≠ TaskRunning :=
   unfold doneState
   split <;> decide
 
-theorem waits_holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Waits s r x.s.tasks) (ht : WaitOK s r t) : Waits s r (holdsStart x t mb c n).2.s.tasks := by
+theorem waits_holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} {reason : String}
+    (h : Waits s r x.s.tasks) (ht : WaitOK s r t) : Waits s r (holdsStart x t mb c n reason).2.s.tasks := by
   unfold holdsStart holdRetro awaitChildren
   dsimp only [Id.run, pure, bind]
   repeat' split
@@ -475,7 +475,7 @@ theorem waits_takeMerge {x : Stepping} {t : Task} {step : LineStep} {claim : Str
 set_option backward.split false in
 theorem waits_enterReady {x : Stepping} {t : Task} {step : LineStep} {claim reason : String} {mb fromAgent : Bool}
     {c : Handoff} {n : Notice} {failed : FailedInput} (h : Waits s r x.s.tasks) :
-    Waits s r (enterReady x t step claim mb c reason n fromAgent failed).s.tasks := by
+    Waits s r (enterReady x t step claim mb c reason n fromAgent failed fresh).s.tasks := by
   unfold enterReady
   dsimp only [Id.run, pure, bind]
   repeat' split
@@ -485,13 +485,13 @@ theorem waits_enterReady {x : Stepping} {t : Task} {step : LineStep} {claim reas
     | exact h
     | exact waits_takeMerge (by (try simp only [mootOwed_tasks, mootAgentTask_tasks']); exact h)
 
-theorem waits_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : Waits s r x.s.tasks) (ht : WaitOK s r t) : Waits s r (enter x t mb c reason n).s.tasks := by
-  have h1 : Waits s r (holdsStart (forgetRunningAgent x t.id) t mb c n).2.s.tasks :=
+theorem waits_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice} {fresh : Bool}
+    (h : Waits s r x.s.tasks) (ht : WaitOK s r t) : Waits s r (enter x t mb c reason n fresh).s.tasks := by
+  have h1 : Waits s r (holdsStart (forgetRunningAgent x t.id) t mb c n reason).2.s.tasks :=
     waits_holdsStart (by rw [forget_tasks]; exact h) ht
   unfold enter
   simp only []
-  generalize holdsStart (forgetRunningAgent x t.id) t mb c n = q at h1 ⊢
+  generalize holdsStart (forgetRunningAgent x t.id) t mb c n reason = q at h1 ⊢
   obtain ⟨b, st'⟩ := q
   cases b <;> dsimp only [Id.run, pure, bind] at h1 ⊢
   · simp only [Bool.false_eq_true, ↓reduceIte]

@@ -110,6 +110,13 @@ theorem implementationInputs_view {a b : List Task} (h : a.map view = b.map view
   congr 1
   exact forIn_congr_ids (ids_of_view h) _ _ fun u v r huv => by simp only [huv]
 
+theorem attestationNamed_view {a b : List Task} (h : a.map view = b.map view) (e : Attestation) :
+    attestationNamed a e = attestationNamed b e := by
+  obtain ⟨hfound, hv⟩ := taskOf_view h e.attester
+  obtain ⟨hid, hn, hline, -⟩ := view_eq hv
+  apply attestationNamed_congr e hfound hid hline
+  rw [implementationInputs_view h, implementationInputs_congr_needs hn]
+
 theorem joinInputs_view {a b : List Task} (h : a.map view = b.map view) (t : Task) :
     joinInputs a t = joinInputs b t := by
   simp only [joinInputs, joinInputsForReport, reworkReady, Bool.false_and, Bool.not_false, Bool.and_true, Bool.true_or]
@@ -196,11 +203,12 @@ theorem finishPass_tasks (st : Stepping) :
         else do
           let __s ←
             forIn st.s.evidence st_1 fun a __s =>
-              have st := __s;
-              if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass) = true then
-                have st := tellInputHead st t.id t.passedHead "passed" a.readHead;
-                pure (ForInStep.yield st)
-              else pure (ForInStep.yield st)
+              have current := __s;
+              if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass &&
+                  attestationNamed st.s.tasks a) = true then
+                have updated := tellInputHead current t.id t.passedHead "passed" a.readHead;
+                pure (ForInStep.yield updated)
+              else pure (ForInStep.yield current)
           have st : Stepping := __s
           pure (ForInStep.yield st) : Id Stepping) → X.s.rows = st.s.rows ∧ X.s.tasks = st.s.tasks := by
       rintro X rfl
@@ -260,42 +268,44 @@ theorem finishPass_tasks (st : Stepping) :
 
 /-! ## One round of the copy is `roundWritten` -/
 
-theorem tells_inner (t : Task) : ∀ (evs : List Attestation) (st : Stepping),
+theorem tells_inner (tasks : List Task) (t : Task) : ∀ (evs : List Attestation) (st : Stepping),
     (forIn (m := Id) evs st fun a r =>
-      if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass) = true then
+      if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass && attestationNamed tasks a) = true then
         pure (ForInStep.yield (tellInputHead r t.id t.passedHead "passed" a.readHead))
       else pure (ForInStep.yield r)) =
     evs.foldl (fun st a =>
-      if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass) = true then
+      if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass && attestationNamed tasks a) = true then
         tellInputHead st t.id t.passedHead "passed" a.readHead
       else st) st
   | [], _ => rfl
   | a :: evs, st => by
     simp only [List.forIn_cons, List.foldl_cons]
-    split <;> exact tells_inner t evs _
+    split <;> exact tells_inner tasks t evs _
 
-theorem tells_outer (evs : List Attestation) : ∀ (L : List Task) (st : Stepping),
+theorem tells_outer (tasks : List Task) (evs : List Attestation) : ∀ (L : List Task) (st : Stepping),
     (forIn (m := Id) L st fun t r =>
       if (!implements t || !stepsPassed t) = true then pure (ForInStep.yield r)
       else do
         let r ← forIn evs r fun a r =>
-          if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass) = true then
+          if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass &&
+              attestationNamed tasks a) = true then
             pure (ForInStep.yield (tellInputHead r t.id t.passedHead "passed" a.readHead))
           else pure (ForInStep.yield r)
         pure (ForInStep.yield r)) =
     L.foldl (fun st t =>
       if (!implements t || !stepsPassed t) = true then st
       else evs.foldl (fun st a =>
-        if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass) = true then
+        if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass &&
+            attestationNamed tasks a) = true then
           tellInputHead st t.id t.passedHead "passed" a.readHead
         else st) st) st
   | [], _ => rfl
   | t :: L, st => by
     simp only [List.forIn_cons, List.foldl_cons]
     split
-    · exact tells_outer evs L _
-    · rw [← tells_inner t evs st]
-      exact tells_outer evs L _
+    · exact tells_outer tasks evs L _
+    · rw [← tells_inner tasks t evs st]
+      exact tells_outer tasks evs L _
 
 theorem queue_with_tasks (R : Stepping) (s : State) (t : Task) (ts : List Task) :
     queueAttestationRead { R with s.tasks := ts } s t = { queueAttestationRead R s t with s.tasks := ts } := by

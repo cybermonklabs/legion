@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -63,7 +64,7 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 		join artifacts a on a.id = d.artifact_id
 		join issues i on i.key = a.issue_key
 		join projects p on p.key = i.project_key
-		where `+aliasedVerificationRole+`
+		where `+inboxsql.AliasedVerificationRole+`
 		  and a.issue_key = any($1) and d.type = 'check' and d.block_id = $2
 		  and ($3 = '' or d.artifact_id = $3::uuid)
 		order by a.issue_key
