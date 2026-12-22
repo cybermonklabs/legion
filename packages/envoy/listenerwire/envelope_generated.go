@@ -24,6 +24,7 @@ type Envelope struct {
 	IssuedAt          int64                      `json:"issued_at"`
 	ExpiresAt         *int64                     `json:"expires_at,omitempty"`
 	KeptAt            *int64                     `json:"kept_at,omitempty"`
+	HolderEpoch       *int64                     `json:"holder_epoch,omitempty"`
 	MentionDedupeKeys map[string]string          `json:"mention_dedupe_keys,omitempty"`
 	Role              string                     `json:"role,omitempty"`
 	PayloadSummary    string                     `json:"payload_summary"`
@@ -246,6 +247,8 @@ var envelopeWireShape = envelopeShape{kind: "object",
 		"issued_at":  {kind: "integer"},
 		"expires_at": {kind: "integer"},
 		"kept_at":    {kind: "integer"},
+		"holder_epoch": {kind: "integer",
+			minimum: 1},
 		"mention_dedupe_keys": {kind: "object",
 			items: &envelopeShape{kind: "string"}},
 		"role": {kind: "string",
