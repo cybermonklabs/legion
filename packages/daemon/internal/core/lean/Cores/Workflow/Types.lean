@@ -60,6 +60,13 @@ structure MergerReceipt where
   commit : String
   generation : Int64
   entry : Int64
+  task : String := ""
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `workflow.MergerDebt` (`merger.go`): the merger completion owed for `task` at run `entry`. -/
+structure MergerDebt where
+  task : String
+  entry : Int64
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.Attestation` (`attest.go`). -/
@@ -448,7 +455,6 @@ structure State where
   generation : Int64
   owner : String
   lingers : Bool
-  mergerOwed : Bool
   receipts : List MergerReceipt
   attests : Bool
   evidence : List Attestation
@@ -479,6 +485,7 @@ structure State where
   openRuns : List OpenRun := []
   treeWaits : Bool := false
   mergeCannotLand : Bool := false
+  mergerOwed : List MergerDebt := []
   /-- The issue's root waits on a person before its first step (`record.Issue.Awaiting` set), an own state of the
   issue no task row holds, which the issue's standing reads (the engine's `derivedStanding`, `scope.go:1179-1196`). -/
   awaitingPerson : Bool := false

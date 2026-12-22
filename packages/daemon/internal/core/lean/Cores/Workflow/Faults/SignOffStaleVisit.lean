@@ -304,7 +304,7 @@ def applyOnMain (st : Stepping) («at» : Core.Time) (ti : Nat) (carried : Hando
   { st with s.tasks := putTask st.s.tasks ti t }
 
 def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
-  if !p.own then
+  if !s.ownsPullRequest p.pullRequest then
     return (s, [])
   let mut st : Stepping := { s, effects := [], «at» }
   st := { st with s.pullRequest := p.pullRequest }
@@ -451,9 +451,8 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if current && s.attests then
     st := keepAttestations st ti r kept
   if !current then
-    if r.role == Merger && stands == Verifying && s.mergerOwed then
-      st := { st with s.mergerOwed := false }
-      st := mergerCompleted st r entry
+    if r.role == Merger && (stands == Verifying || stands == Done) && owesMerger s t.id then
+      st := mergerCompleted st t r entry
     if row.record != "" then
       st := (emit st { (default : Effect) with
         kind := EffectReportStep

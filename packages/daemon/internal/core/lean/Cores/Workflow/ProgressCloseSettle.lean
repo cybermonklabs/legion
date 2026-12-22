@@ -51,11 +51,11 @@ namespace Close
 
 /-- What the close leaves of a task after its settle's last pass read it: the task as it was, or, where it ran or
 passed, the task of the same view moved to a state that is neither passed nor waiting for its attestation (returned,
-rejoined, released from its wait for its agent), or verifying where it merges (its merge taken). -/
+rejoined, released from its wait for its agent), or finished at its merge (verifying or done). -/
 def CloseMoved (x y : Task) : Prop :=
   y = x ∨ (SameView x y ∧ (x.state = TaskRunning ∨ x.state = TaskPassed) ∧
     ((y.state = TaskRunning ∧ y.wait ≠ WaitAttestation) ∨ y.state = TaskAwaitingChildren ∨
-      (y.state = TaskVerifying ∧ merges y = true)))
+      ((y.state = TaskVerifying ∨ y.state = TaskDone) ∧ merges y = true)))
 
 /-- What the close leaves of a task after its settle's last pass read it, the last pass's hold counted: moved as
 `CloseMoved` says, or, while a task verifies, a task the verifying guard holds (`holdable`) waiting for that verifying,
@@ -109,9 +109,9 @@ theorem closeMoved_attesting {x y : Task} (h : CloseMoved x y) (ha : Attesting y
   · rcases ha with hp | ⟨hr, -⟩
     · rw [hp] at hs; exact absurd hs passed_ne_awaiting
     · rw [hr] at hs; exact absurd hs running_ne_awaiting
-  · rcases ha with hp | ⟨hr, -⟩
-    · rw [hp] at hs; exact absurd hs passed_ne_verifying
-    · rw [hr] at hs; exact absurd hs running_ne_verifying
+  · rcases hs with hs | hs <;> rcases ha with hp | ⟨hr, -⟩
+    all_goals first | rw [hp] at hs | rw [hr] at hs
+    all_goals exact absurd hs (by decide)
 
 theorem closeMoved_passed {x y : Task} (h : CloseMoved x y) (hp : stepsPassed y = true) : y = x ∨ merges y = true := by
   rcases h with h | ⟨-, -, ⟨hr, -⟩ | hs | ⟨-, hm⟩⟩
@@ -119,14 +119,6 @@ theorem closeMoved_passed {x y : Task} (h : CloseMoved x y) (hp : stepsPassed y 
   · simp [stepsPassed, hr, TaskRunning, TaskPassed, TaskVerifying, TaskDone] at hp
   · simp [stepsPassed, hs, TaskAwaitingChildren, TaskPassed, TaskVerifying, TaskDone] at hp
   · exact Or.inr hm
-
-/-- A done task the close leaves is the one it read: the close moves no task to done. -/
-theorem closeMoved_done {x y : Task} (h : CloseMoved x y) (hd : y.state = TaskDone) : y = x := by
-  rcases h with h | ⟨-, -, ⟨hr, -⟩ | hs | ⟨hs, -⟩⟩
-  · exact h
-  · rw [hr] at hd; exact absurd hd (by decide)
-  · rw [hs] at hd; exact absurd hd (by decide)
-  · rw [hs] at hd; exact absurd hd (by decide)
 
 /-- A verifying task the close read it leaves as it was: the close moves only a running or passed task. -/
 theorem closeMoved_verifying {x y : Task} (h : CloseMoved x y) (hv : x.state = TaskVerifying) : y = x := by
@@ -185,9 +177,8 @@ theorem CloseMoved.trans_leaves {x y z : Task} (h1 : CloseMoved x y) (h2 : Close
       · rw [hs] at hp; exact absurd hp (by decide)
       · rw [hs] at hr; exact absurd hr (by decide)
     · exfalso
-      rcases holdable_state hh with hp | ⟨hr, -⟩
-      · rw [hs] at hp; exact absurd hp (by decide)
-      · rw [hs] at hr; exact absurd hr (by decide)
+      rcases hs with hs | hs <;> rcases holdable_state hh with hp | ⟨hr, -⟩
+      all_goals first | rw [hs] at hp; exact absurd hp (by decide) | rw [hs] at hr; exact absurd hr (by decide)
 
 /-! ## Small readings -/
 

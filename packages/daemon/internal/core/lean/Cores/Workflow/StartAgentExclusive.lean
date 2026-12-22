@@ -6,15 +6,12 @@ import Cores.Workflow.C5Queue
 
 S2 of the one-decider plan (INFRA-3570): the engine hands the core every start it makes, and the core alone
 decides whether the step's agent is free. `NoDoubleStart` (`StartOneDecider.lean`) bounds the starts one hand-off
-makes of its own task. This module states the per-agent property: **no two live starts share an agent**, where a
-live start is a task that runs at a step reserving an agent and either is not waiting for its agent or is owed a
-start at its place by the core (`LiveTask`, `Reserves`, `OneLiveStartPerAgent`).
+makes of its own task. This module proves that two live starts backed by the running-agent snapshot do not share
+an agent. A start is live if its task runs and either waits for nothing or is owed a start at its place
+(`LiveTask`, `Reserves`, `OneLiveStartPerAgent`).
 
-The core reads which agents are at work from one field, `State.runningAgents`, which the adapter loads at every
-fact from the record's running steps (`corerun/workflowcore/load.go:99-107`: one `AgentOccupant` per
-`record.RunningStep`, read by `record.Postgres.RunningSteps`, `record/store.go:1212`, from the plan rows alone:
-`pods.RunningColumn`, every task in the state running or held whose `step_wait` is empty, in task id order). The
-per-agent property holds only where that snapshot is whole, so the statement names it as a contract on the state
+For a non-merge step, the core reads which agents are at work from `State.runningAgents`. The adapter loads it
+from the record's running steps (`corerun/workflowcore/load.go`). The property requires a complete snapshot
 (`RunningSnapshot`):
 
 - the state knows its running agents (`runningAgentsKnown`, which the loader sets);
@@ -26,18 +23,13 @@ per-agent property holds only where that snapshot is whole, so the statement nam
 
 `handoff_keeps_one_live_start` proves that a hand-off keeps the contract and keeps the occupants apart
 (`OccupantsApart`), so `OneLiveStartPerAgent` holds of every state a hand-off leaves when both hold of the input. The
-merger's hand-off is one of them, with no premise on the start's phase and no contract on how many tasks a plan
-merges: on this core a merge reserves no agent, as a merge and a step its owner works reserve none in Go (`Reserves`;
-`agentBusyUnder`'s guard, `core/workflow/step.go:465`), so the hand-off finds the agent free and records no occupant,
-and whether it owes the start, takes a merge already made (row 5's rule) or finds the merge in the issue's base, it
-changes no other task's live start (`owes_merge_keeps`).
+merger's hand-off is one of them, with no premise on the start's phase. It can wait behind another merger, owe its
+start, take a merge already made or find the merge in the issue's base. None of these records a merger in the
+running-agent snapshot (`rememberRunningAgent`).
 
-That is the guarantee's limit on this core: it says nothing of a merger's agent. Kernel-checked in `MergerHandOff`, a
-merger agent is owed two starts at once, of two merges of one plan under one merger claim (`two_starts_owed`), and a
-merger's start is owed while a non-merge start of the same agent is live (`owed_beside_live_start`). Plan validation
-does not stop either: it counts the merging tasks of a plan (`manyMerges`, `plan/validate.go:836-840`), a rule the
-several-merges work lifts, and lets a plan name one agent for a merge and for another step (`AgentOf`,
-`plan/validate.go:826`). p-several-merges (#6115) strengthens the guarantee: there a merge reserves its merger's agent.
+`MergerHandOff` checks the separate merger rule: the running merge of one task keeps a second from starting under
+the same merger agent until the first task is done. The merger reads the tasks (`mergerHeld`), not the snapshot:
+`owed_beside_live_start` checks that a non-merge start of the same identity does not block the merger.
 
 `snapshot_without_y_breaks` is the case the contract excludes, kernel-checked: y is owed its start, the snapshot
 leaves y out, and the copy owes w a start under the same agent too.
@@ -62,10 +54,9 @@ def LiveTask (s : State) (t : Task) : Prop :=
 
 instance (s : State) (t : Task) : Decidable (LiveTask s t) := by unfold LiveTask; infer_instance
 
-/-- The step a task stands at reserves an agent (`agentBusyUnder`'s guard): the task has an id and a claim, the step
-stands, and it is neither the owner's nor a merge, nor an acceptance. An acceptance makes no start: the entry of an
-accepting step puts its run and tells the owner, and emits no `owe_task` and reads no agent (`enter`'s accepting
-branch, `Step.lean`; the architect accepts by `sign_off`, which `report` refuses as `ACCEPTANCE_IS_SIGN_OFF`). -/
+/-- A step whose live start must have an entry in the running-agent snapshot: the task has an id and a claim,
+the step stands, and it is neither the owner's, a merge, nor an acceptance. Merges use `mergerHeld` instead.
+An acceptance opens its run for the owner without owing a start or reading agent occupancy. -/
 def Reserves (s : State) (t : Task) : Prop :=
   t.id ≠ "" ∧ (stepAt t t.«at»).2 = true ∧ claimOf s t t.«at» ≠ "" ∧ (stepAt t t.«at»).1.owner = false ∧
     (stepAt t t.«at»).1.phase ≠ Merging ∧ (stepAt t t.«at»).1.phase ≠ Accepting
@@ -407,10 +398,9 @@ theorem owes_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step
     rw [if_neg hg']
     exact ⟨rfl, rfl, rfl, ⟨_, rfl, rfl, rfl, rfl⟩, rfl⟩
 
-/-- The free answer's state at a merge: a merge reserves no agent, so the running agents are the input's
-(`rememberRunningAgent` records none at a merge); the tasks are the input's, or the handed task taken to verifying
-where the hand-off takes a merge already made (row 5's rule, `takeMerge`); and every task owed but the handed one is
-owed still. -/
+/-- The free answer at a merge leaves the running-agent snapshot as it was. It takes an already-made merge by
+marking this task done, or verifying if it is last to finish; otherwise it leaves the tasks as they were.
+Every owed start of another task was owed before this answer. -/
 theorem owes_merge_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
     (hm : step.phase = Merging) :
     let t := s.tasks.getD ti default
@@ -419,7 +409,8 @@ theorem owes_merge_fields (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat)
     (AwaitAgentRepeat.owes s at_ start ti step).s.ownArchitect = s.ownArchitect ∧
     ((AwaitAgentRepeat.owes s at_ start ti step).s.tasks = s.tasks ∨
       (AwaitAgentRepeat.owes s at_ start ti step).s.tasks =
-        s.tasks.set (taskIndex s.tasks t.id).1 { t with state := TaskVerifying }) ∧
+        s.tasks.set (taskIndex s.tasks t.id).1
+          { t with state := if lastToFinish s.tasks t.id then TaskVerifying else TaskDone }) ∧
     ∀ o ∈ (AwaitAgentRepeat.owes s at_ start ti step).s.owed, o.task ≠ t.id → o ∈ s.owed := by
   intro t
   have hm' : (step.phase == Merging) = true := by rw [hm]; rfl
@@ -489,7 +480,9 @@ theorem free_apart {s : State} {t : Task} {step : LineStep} {claim : String} {i 
       unfold RunsUnder
       rw [if_pos hk]
       exact ⟨b, hb, hbt, hbc, (sameAgent_iff _ _).2 hm'⟩
-    have hB : AgentBusyUnder s t step claim i := ⟨hid, hc, hm, ho, Or.inl hR⟩
+    have hHeld : HoldsForStep s t.id step i := by simpa [HoldsForStep, hm] using hR
+    have hB : AgentBusyUnder s t step claim i :=
+      ⟨hid, hc, fun h => hm h.1, ho, Or.inl hHeld⟩
     rw [(agentBusyUnder_iff s t step claim i).1 hB] at hf
     exact Bool.noConfusion hf
 
@@ -756,8 +749,9 @@ theorem owes_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
       unfold agentOf
       rw [hstep, claimOf_frame harch, hclaim]
       unfold startIdentity
+      have hm' : (step.phase == Merging) = false := by simpa using hm
       rw [hkk, hk]
-      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      simp only [Bool.not_true, hm', Bool.false_or, Bool.false_eq_true, ↓reduceIte]
       rw [find?_unique hsorted' hvmem (p := fun o => o.task == t.id && o.place == t.«at» && o.claimAgent != "")
         (by simp [handed, startIdentity_claim_ne s t step hc])
         (fun x hx => by simp only [Bool.and_eq_true, beq_iff_eq] at hx; exact hx.1.1)]
@@ -783,9 +777,8 @@ theorem owes_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step 
         · exact hap a (hmemL a ha hat) b (hmemL b hb hbt) hab (hidT ▸ hat) (hidT ▸ hbt) hac hbc (hliveId _ hat hla)
             (hliveId _ hbt hlb)
 
-/-- The free answer at a merge keeps the contract and leaves every occupant of a live start apart, whatever the other
-tasks at a merge under the same agent: the handed task reserves no agent, and every other task's live start, its
-reservation and its agent are the input's. -/
+/-- A free merge hand-off leaves the snapshot contract and the occupants of live starts apart. Its task has no
+snapshot-backed reservation, and every other task's snapshot-backed start keeps its reservation and identity. -/
 theorem owes_merge_keeps (s : State) (at_ : Core.Time) (start : Owe) (ti : Nat) (step : LineStep)
     (hd : C5Frames.DistinctTasks s) (hT : AwaitAgentRepeat.Takes s start ti step) (hm : step.phase = Merging)
     (hsnap : RunningSnapshot s) (hap : OccupantsApartBut s start.task) :
@@ -863,9 +856,8 @@ open StartAgent in
 /-- A hand-off decides the start it is handed against every other live start. Where the occupants of the live
 starts but the handed task's are apart, and the snapshot is whole, the hand-off leaves the snapshot whole and those
 occupants apart; and where it answers (it owes the start, or holds it in a wait), it leaves every occupant of a live
-start apart, so at most one live start per agent. The merger's start among them; but on this core a merge reserves no
-agent, so the guarantee says nothing of a merger's agent (`MergerHandOff.two_starts_owed`,
-`MergerHandOff.owed_beside_live_start`), until p-several-merges, where a merge reserves its merger's agent. -/
+start apart, so snapshot-backed starts do not share an agent. This also covers the effect of a merger hand-off on
+those starts; the merger's own occupancy is checked separately by `mergerHeld`. -/
 theorem handoff_decides_one_live_start (s : State) (e : Event) (he : e.kind = EventAwaitAgent)
     (hd : C5Frames.DistinctTasks s) (hsnap : RunningSnapshot s) (hap : OccupantsApartBut s e.agentStart.task) :
     RunningSnapshot (step s e).1 ∧ OccupantsApartBut (step s e).1 e.agentStart.task ∧
@@ -880,9 +872,8 @@ theorem handoff_decides_one_live_start (s : State) (e : Event) (he : e.kind = Ev
   · obtain ⟨h1, h2⟩ := held_keeps s e.«at» e.agentStart ti stp since hd hT hsnap hap
     exact ⟨h1, apartBut_of h2 _, fun _ => ⟨h2, oneLiveStart_of h1 h2⟩⟩
 
-/-- Where every occupant of a live start is apart before a hand-off, it is after: at most one live start per agent at
-every hand-off, the merger's among them. On this core a merge reserves no agent, so this says nothing of a merger's
-agent (`MergerHandOff`), until p-several-merges, where a merge reserves its merger's agent. -/
+/-- The hand-off preserves the snapshot invariant: occupants of live starts stay apart.
+A merger hand-off does not record an occupant; it reads the tasks for merger occupancy (`mergerHeld`). -/
 theorem handoff_keeps_one_live_start (s : State) (e : Event) (he : e.kind = EventAwaitAgent)
     (hd : C5Frames.DistinctTasks s) (hsnap : RunningSnapshot s) (hap : OccupantsApart s) :
     RunningSnapshot (step s e).1 ∧ OccupantsApart (step s e).1 ∧ OneLiveStartPerAgent (step s e).1 := by
@@ -949,15 +940,7 @@ theorem snapshot_without_y_breaks :
 
 end SnapshotFault
 
-/-! ## The limit on this core: a merge reserves no agent
-
-Tasks `a` and `b` of one issue stand at their merge, place 6, under the one merger claim `m`, and the record lists
-both as running steps. Each merger start handed is owed at once, since a merge reserves no agent: two starts of `m`
-owed together, as Go's `agentBusy` answers (`core/workflow/step.go:465`). Neither reserves an agent, so
-`handoff_keeps_one_live_start` covers both hand-offs (`two_starts_by_theorem`), with no premise on the start's phase
-and no contract that a plan merges one task (`plan/validate.go:836-840`, which the several-merges work lifts). In the
-same way a merger's start is owed while another task's non-merge start of the merger's agent is live
-(`owed_beside_live_start`). Both are the states p-several-merges's busy rule for a merge answers otherwise. -/
+/-! ## A second merge waits for the first merger to finish -/
 
 namespace MergerHandOff
 
@@ -965,34 +948,66 @@ namespace MergerHandOff
 def mergerStart (id : String) : Owe :=
   { (default : Owe) with claim := "m", role := Merger, task := id, place := 6, phase := Merging }
 
-/-- Tasks `a` and `b` at their merge, both running steps of the record under the claim `m`. -/
-def twoMerges : State :=
-  { Witness.at_ 6 with
-    runningAgentsKnown := true,
-    tasks := [{ Witness.task with «at» := 6 }, { Witness.task with id := "b", «at» := 6 }],
-    runningAgents := [{ task := "a", place := 6, agent := "", claimAgent := "m", childrenHeld := false },
-                      { task := "b", place := 6, agent := "", claimAgent := "m", childrenHeld := false }] }
+/-- `a` is running its merger, already given. `b` is at implementation with the same merger next.
+The optional snapshot row is for `b`'s implementer; it does not contain `a`'s merger. -/
+def twoMerges (known : Bool) : State :=
+  let mergeLine := fun claim => [Witness.stepOf Implementing Implementer claim true, Witness.stepOf Merging Merger "m"]
+  { Witness.at_ 1 with
+    pullRequest := { (Witness.at_ 1).pullRequest with task := "b", number := 12 },
+    tasks := [{ Witness.task with line := mergeLine "ia", «at» := 2, passedHead := "a1" },
+      { Witness.task with id := "b", line := mergeLine "ib", «at» := 1,
+        pullState := PullRequestOpen, pullHead := "h2", pullNumber := 12 }],
+    runs := [Witness.run 2 Merger "m" 1, { Witness.run 1 Implementer "ib" 1 with task := "b" }],
+    lastEffect := 10,
+    runningAgentsKnown := known,
+    runningAgents := if known then [{ task := "b", place := 1, agent := "", claimAgent := "ib", childrenHeld := false }]
+      else [] }
 
 def handA : Event := NewAwaitAgent 300 (mergerStart "a")
 
-def handB : Event := NewAwaitAgent 310 (mergerStart "b")
+private def bPasses (known : Bool) : State × List Effect :=
+  step (twoMerges known) (NewReport 200 { Witness.implementer with key := "impl-b-pass", task := "b", claim := "ib" })
 
-/-- The state meets the theorem's hypotheses, and both hand-offs owe their start at once: two starts of the merger
-agent `m` owed together. -/
-theorem two_starts_owed :
-    (twoMerges.tasks.map (·.id)).Nodup ∧ RunningSnapshot twoMerges ∧ OccupantsApart twoMerges ∧
-    (step twoMerges handA).2.map (·.kind) = [EffectOweTask, EffectOpen] ∧
-    ((step twoMerges handA).1.tasks.map (·.id)).Nodup ∧
-    (step (step twoMerges handA).1 handB).2.map (·.kind) = [EffectOweTask, EffectOpen] ∧
-    (step (step twoMerges handA).1 handB).1.owed.map (fun o => (o.task, o.place, o.role, o.claim)) =
-      [("a", 6, Merger, "m"), ("b", 6, Merger, "m")] := by
-  decide +kernel
+private def startsOfB (effects : List Effect) : List (Int64 × String × String) :=
+  (effects.filter (fun e => e.kind == EffectOweTask && e.owe.task == "b")).map
+    (fun e => (e.owe.place, e.owe.role, e.owe.claim))
 
-/-- The theorem covers both merger hand-offs: at most one live start per agent after them. -/
-theorem two_starts_by_theorem : OneLiveStartPerAgent (step (step twoMerges handA).1 handB).1 :=
-  have h := two_starts_owed
-  have hA := handoff_keeps_one_live_start twoMerges handA rfl h.1 h.2.1 h.2.2.1
-  (handoff_keeps_one_live_start (step twoMerges handA).1 handB rfl h.2.2.2.2.1 hA.1 hA.2.1).2.2
+/-- A hand-off at the same pair of merge places. When the snapshot is known, `b` still has its implementer
+identity recorded at that place, as the record can read for a task at its merge. -/
+private def atHandoff (known : Bool) : State :=
+  let s := twoMerges known
+  { s with tasks := s.tasks.set 1 { s.tasks.getD 1 default with «at» := 2 },
+    runningAgents := s.runningAgents.map fun o => { o with place := 2 } }
+
+private def handB : Event := NewAwaitAgent 200 { mergerStart "b" with place := 2 }
+
+/-- After `b` passes implementation, it waits at its own merge and receives no start until `a` is done.
+The busy read also holds a handed start at that place, even with the implementer identity stored for `b`.
+The control bypasses that read as the merge exemption did: the ready branch would owe `b` immediately,
+though `a` is still at work. -/
+theorem b_waits_for_a (known : Bool) :
+    let waiting := (bPasses known).1
+    let b := waiting.tasks.getD 1 default
+    let early := step waiting (NewAgentAvailable 250 waiting.generation)
+    let handoff := atHandoff known
+    let stp := (stepAt (handoff.tasks.getD 1 default) 2).1
+    (waiting.tasks.getD 0 default).state = TaskRunning ∧ b.«at» = 2 ∧ b.wait = WaitAgent ∧
+      waiting.runningAgents = [] ∧ startsOfB (bPasses known).2 = [] ∧
+      early = (waiting, []) ∧
+      (step handoff handB).2.map (·.kind) = [EffectAwaitAgent, EffectOpen] ∧
+      startsOfB (AwaitAgentRepeat.owes handoff handB.«at» handB.agentStart 1 stp).effects = [(2, Merger, "m")] := by
+  cases known <;> decide +kernel
+
+/-- Changing only `a` to done frees its merger. The release owes `b` once, adds no merger to the snapshot,
+and a repeated release owes nothing. -/
+theorem b_starts_once_after_a_done (known : Bool) :
+    let waiting := (bPasses known).1
+    let freed := { waiting with tasks := waiting.tasks.set 0 { waiting.tasks.getD 0 default with state := TaskDone } }
+    let started := step freed (NewAgentAvailable 300 freed.generation)
+    let repeated := step started.1 (NewAgentAvailable 301 started.1.generation)
+    (started.1.tasks.getD 1 default).wait = "" ∧ started.1.runningAgents = [] ∧
+      startsOfB started.2 = [(2, Merger, "m")] ∧ startsOfB repeated.2 = [] := by
+  cases known <;> decide +kernel
 
 /-- The merge step and the implementer step of one line name the one planned agent `x`, which plan validation allows
 (`AgentOf`, `plan/validate.go:826`). -/
@@ -1010,9 +1025,8 @@ def mergeBesideWork : State :=
     runningAgents := [{ task := "a", place := 6, agent := "x", claimAgent := "m", childrenHeld := false },
                       { task := "b", place := 2, agent := "x", claimAgent := "i", childrenHeld := false }] }
 
-/-- The merger's start of `a` is owed at once while `b`'s live start holds the agent `x` that start runs as: a merge
-reads no agent. The state meets the theorem's hypotheses, and the guarantee holds after the hand-off only because
-`a`'s start reserves nothing. -/
+/-- The merger of `a` starts beside the non-merge start of `b` under the same agent `x`: `mergerHeld` does not read
+`b`'s snapshot occupant. The snapshot guarantee still holds. -/
 theorem owed_beside_live_start :
     (mergeBesideWork.tasks.map (·.id)).Nodup ∧ RunningSnapshot mergeBesideWork ∧ OccupantsApart mergeBesideWork ∧
     (step mergeBesideWork handA).2.map (·.kind) = [EffectOweTask, EffectOpen] ∧
@@ -1038,10 +1052,10 @@ end MergerHandOff
 #guard_msgs in #print axioms SnapshotFault.snapshot_with_y_by_theorem
 /-- info: 'Workflow.SnapshotFault.snapshot_without_y_breaks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms SnapshotFault.snapshot_without_y_breaks
-/-- info: 'Workflow.MergerHandOff.two_starts_owed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms MergerHandOff.two_starts_owed
-/-- info: 'Workflow.MergerHandOff.two_starts_by_theorem' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms MergerHandOff.two_starts_by_theorem
+/-- info: 'Workflow.MergerHandOff.b_waits_for_a' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms MergerHandOff.b_waits_for_a
+/-- info: 'Workflow.MergerHandOff.b_starts_once_after_a_done' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms MergerHandOff.b_starts_once_after_a_done
 /-- info: 'Workflow.MergerHandOff.owed_beside_live_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms MergerHandOff.owed_beside_live_start
 

@@ -6477,10 +6477,137 @@ func TestAgentWaitAgreesWithLean(t *testing.T) {
 	}
 }
 
+// severalMergesCases compare the report and release paths of the three core
+// cases in several_merges_merger_test.go. Check Go's answer independently so
+// a fixture that never reaches the intended branch cannot silently agree.
+func severalMergesCases() []stepCase {
+	const implA, implB, merger = "impl-a", "impl-b", "merger"
+	line := func(impl string) []workflow.LineStep {
+		return []workflow.LineStep{
+			{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: impl, Implements: true},
+			{Phase: workflow.Merging, Role: workflow.Merger, Claim: merger},
+		}
+	}
+	start := func() workflow.State {
+		return workflow.State{
+			Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner, LastEffect: 10,
+			PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "b1", Repo: "o/r", Number: 12, Task: "b"},
+			Tasks: []workflow.Task{
+				{ID: "a", Line: line(implA), At: 2, State: workflow.TaskRunning, PassedHead: "a1"},
+				{ID: "b", Line: line(implB), At: 1, State: workflow.TaskRunning, PullState: workflow.PullRequestOpen, PullHead: "b1"},
+			},
+			Runs: []workflow.Run{
+				{Task: "a", Place: 2, Role: workflow.Merger, Claim: merger, Entry: 1, Given: true},
+				{Task: "b", Place: 1, Role: workflow.Implementer, Claim: implB, Entry: 1, Given: true},
+			},
+		}
+	}
+	pass := workflow.NewReport(200, workflow.Report{
+		Key: "impl-b-pass", Claim: implB, Role: workflow.Implementer, Task: "b", Generation: 3, Serving: 3,
+		Entry: 1, Commit: "b1", Record: "rec-impl-b", Version: 1, Session: "s-impl-b", Body: caseImplBody,
+	})
+	mergerStarts := func(effects []workflow.Effect) int {
+		n := 0
+		for _, f := range effects {
+			if f.Kind == workflow.EffectOweTask && f.Owe.Task == "b" && f.Owe.Role == workflow.Merger {
+				n++
+			}
+		}
+		return n
+	}
+	var cases []stepCase
+	for _, known := range []bool{false, true} {
+		s := start()
+		if known {
+			s.RunningAgentsKnown = true
+			s.RunningAgents = []workflow.AgentOccupant{
+				{Task: "a", Place: 2, ClaimAgent: implA}, {Task: "b", Place: 1, ClaimAgent: implB},
+			}
+		}
+		cases = append(cases, stepCase{
+			name: fmt.Sprintf("several_merges_share_one_agent_snapshot_%t", known), start: s,
+			events: []workflow.Event{pass, workflow.NewAgentAvailable(300, 3), workflow.NewAgentAvailable(301, 3)},
+			between: func(s *workflow.State) {
+				s.Tasks = slices.Clone(s.Tasks)
+				s.Tasks[0].State = workflow.TaskDone
+				s.RunningAgents = slices.DeleteFunc(slices.Clone(s.RunningAgents), func(o workflow.AgentOccupant) bool { return o.Task == "a" })
+			},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if b := states[0].Tasks[1]; b.At != 2 || b.Wait != workflow.WaitAgent || mergerStarts(effects[0]) != 0 {
+					t.Fatalf("b must wait at its merge without starting while a holds the agent: task %+v, effects %+v", b, effects[0])
+				}
+				if b := states[1].Tasks[1]; b.Wait != "" || mergerStarts(effects[1]) != 1 || mergerStarts(effects[2]) != 0 {
+					t.Fatalf("releasing the agent must start b exactly once: task %+v, effects %+v", b, effects[1:])
+				}
+			},
+		})
+	}
+	for _, last := range []bool{false, true} {
+		s := start()
+		s.PullRequest.State = workflow.PullRequestMerged
+		b := &s.Tasks[1]
+		b.PullState, b.PullRepo, b.PullNumber = workflow.PullRequestMerged, "o/r", 12
+		s.Runs = append(s.Runs, workflow.Run{Task: "b", Place: 2, Role: workflow.Merger, Claim: merger, Entry: 2, Given: true})
+		want := workflow.TaskDone
+		if last {
+			s.Tasks[0].State = workflow.TaskDone
+			want = workflow.TaskVerifying
+		}
+		cases = append(cases, stepCase{
+			name: fmt.Sprintf("several_merges_take_last_%t", last), start: s, events: []workflow.Event{pass, pass},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if b := states[0].Tasks[1]; b.At != 2 || b.Wait != "" || b.State != want ||
+					!slices.Equal(states[0].MergerOwed, []workflow.MergerDebt{{Task: "b", Entry: 2}}) ||
+					!slices.ContainsFunc(effects[0], func(f workflow.Effect) bool {
+						return f.Kind == workflow.EffectTakeMerge && f.Step.Task == "b" && f.Merge.Number == 12
+					}) {
+					t.Fatalf("take must leave b %s at its merge, owing entry 2: task %+v, debts %+v, effects %+v",
+						want, b, states[0].MergerOwed, effects[0])
+				}
+				if !reflect.DeepEqual(states[0], states[1]) || len(effects[1]) != 0 {
+					t.Fatalf("repeat took the merge again: effects %+v", effects[1])
+				}
+			},
+		})
+	}
+	s := start()
+	s.Tasks[0].State = workflow.TaskDone
+	s.Tasks[1].At, s.Tasks[1].State = 2, workflow.TaskVerifying
+	s.Runs[1] = workflow.Run{Task: "b", Place: 2, Role: workflow.Merger, Claim: merger, Entry: 2, Given: true}
+	s.MergerOwed = []workflow.MergerDebt{{Task: "a", Entry: 1}, {Task: "b", Entry: 2}}
+	a := workflow.Report{Key: "merge-a", Task: "a", Role: workflow.Merger, Claim: merger, Commit: "m1", Generation: 3, Serving: 3, Entry: 1}
+	b := a
+	b.Key, b.Task, b.Commit, b.Entry = "merge-b", "b", "m2", 2
+	retry := a
+	retry.Key, retry.Serving = "merge-a-repeat", 0
+	return append(cases, stepCase{
+		name: "several_merges_each_completion_clears_one_debt", start: s,
+		events: []workflow.Event{workflow.NewReport(210, a), workflow.NewReport(220, retry), workflow.NewReport(230, b)},
+		check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+			debtB := []workflow.MergerDebt{{Task: "b", Entry: 2}}
+			receipts := []workflow.MergerReceipt{
+				{Claim: merger, Commit: "m1", Generation: 3, Entry: 1, Task: "a"},
+				{Claim: merger, Commit: "m2", Generation: 3, Entry: 2, Task: "b"},
+			}
+			if !slices.Equal(states[0].MergerOwed, debtB) || !slices.Equal(states[0].Receipts, receipts[:1]) ||
+				!slices.Equal(states[1].MergerOwed, debtB) {
+				t.Fatalf("a's completion must keep b's debt and record a's receipt: states %+v", states[:2])
+			}
+			if len(effects[1]) != 1 || effects[1][0].Kind != workflow.EffectRefuse || effects[1][0].Refuse.Code != "HANDOFF_ALREADY_RECORDED" {
+				t.Fatalf("a's retry must be recognized from its receipt while b verifies: effects %+v", effects[1])
+			}
+			if len(states[2].MergerOwed) != 0 || !slices.Equal(states[2].Receipts, receipts) {
+				t.Fatalf("b's completion must clear its debt and keep both receipts: debts %+v, receipts %+v",
+					states[2].MergerOwed, states[2].Receipts)
+			}
+		},
+	})
+}
+
 func TestStepAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)
-	for _, c := range stepCases() {
+	for _, c := range append(stepCases(), severalMergesCases()...) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			states, effects := c.answers()

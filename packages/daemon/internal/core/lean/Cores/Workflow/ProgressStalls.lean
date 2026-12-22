@@ -889,7 +889,7 @@ def mergeOnly : LineStep := { (default : LineStep) with phase := Merging, role :
 def mergeStart : Owe :=
   { (default : Owe) with claim := "m", role := Merger, task := "a", place := 1, phase := Merging }
 
-/-- A held start of `a`'s merge (episode 1) in generation 3: a wait the core never makes (`NoMergeWaits`). -/
+/-- A held start of `a`'s merge (episode 1) in generation 3, outside `NoMergeWaits`. -/
 def mergeHeld : AgentWaiter :=
   { generation := 3, task := "a", place := 1, role := Merger, claim := "m", agent := "", claimAgent := "m",
     since := 100, episode := 1, childrenHeld := false, start := mergeStart }
@@ -910,12 +910,9 @@ def beforeMergeReadmit : State :=
 def mergeReadmitted : State :=
   { beforeMergeReadmit with generation := 4, tasks := [{ mergeWaiting with wait := "" }] }
 
-/-- **`NoMergeWaits` is what `ledger_readmit` reads of a task that waited for its agent** (the control of the contract
-part, `Progress.lean`): `beforeMergeReadmit` meets every part of `Contract` but `NoMergeWaits` (its one held start is a
-merge's), no hold, and every task's history; the re-admission into generation 4 leaves `a` idle at its merge with its
-start owed, so outside PR-9's configuration (`ReadmitStalls` false), and its merge is not carried: its own pull request
-merged to main and no link holds the close. So the ledger fails after the write, as `ledger_readmit` without
-`NoMergeWaits` would have to deny. -/
+/-- A re-admission can break the ledger outside `ReadmitStalls` when the old wait is at a merge. Here the carried
+start is owed in generation 4, but the task stands idle at a pull request already merged to main with no close hold.
+The old `NoMergeWaits` side condition rules out this input to `ledger_readmit`. -/
 theorem readmit_needs_noMergeWaits :
     ¬ NoMergeWaits beforeMergeReadmit ∧
       (Contract { beforeMergeReadmit with agentWaiters := [{ mergeHeld with start := testStart }] }) ∧

@@ -374,8 +374,7 @@ theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tas
 
 /-- **Every engine write the copy models keeps `NoMergeWaits`** (no held start is a merge's, `Progress.lean`): each
 keeps the held starts but the re-admissions, whose held starts name the phases held starts before them named, or none
-(`WaitersReadAgain`, `Fact.lean`). The engine's review writes and the unmodelled writes (`unlisted`) are outside
-`ModelledWrite`; the statement reads `ContractL`, `NoMergeWaits` among it, of the state every write leaves. -/
+(`WaitersReadAgain`, `Fact.lean`). The engine's review writes and the unmodelled writes are outside `ModelledWrite`. -/
 theorem write_noMergeWaits {s s' : State} (hw : ModelledWrite s s') (h : NoMergeWaits s) : NoMergeWaits s' := by
   have hread : WaitersReadAgain s s' → NoMergeWaits s' := fun hr w hw' => by
     rcases (hr w hw').2 with ⟨v, hv, he⟩ | he

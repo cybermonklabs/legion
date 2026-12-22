@@ -7,8 +7,8 @@ import Cores.Acceptance.Workflow.Transport
 doc.go "State", AgentWaiters: "The runner keeps a core-owned await_agent until its Close or Moot ... so withdrawal
 cannot orphan the wait." doc.go rule 17: a report that is not current writes its row and its run's step record, "nothing
 moves". `LeftOutcome` (clauses 18 and 26) states the whole output state as rule 17's taken state (`TakenState`), so
-`agentWaiters` keeps its value; `MergerOutcome` states it as the taken state with MergerOwed cleared and the receipt
-kept. At 4426a10b6bae `LeftOutcome` named only `applied`, `movedAt`, `tasks`, `runs`, `rows`, `owed`, `mergerOwed`,
+`agentWaiters` keeps its value; `MergerOutcome` states it as the taken state without that task's merger debt and with
+its receipt kept. At 4426a10b6bae `LeftOutcome` named only `applied`, `movedAt`, `tasks`, `runs`, `rows`, `owed`, `mergerOwed`,
 `receipts` and the effects, and this planted step met it.
 
 `broken` is `Workflow.step` with one change: on `Witness.busyHeld` (reachable: `busyReview` after its tester's pass;

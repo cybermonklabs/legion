@@ -245,9 +245,13 @@ def returnRefusal (issue : String) (t : Task) (site : Int64) (reported : Phase) 
 def ranUnreported (row : Row) (entry : Run) (claim : String) : Bool :=
   claim != "" && row.completed == 0 && entry.given && !entry.beforeWait
 
+/-- `workflow.owesMerger` (`merger.go:29–31` at `3e34672a`). -/
+def owesMerger (s : State) (task : String) : Bool :=
+  s.mergerOwed.any (fun d => d.task == task)
+
 def leftItsPhase (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) : Bool := Id.run do
   let «at» := stoodAt t
-  if r.role == Merger && «at» == Verifying && s.mergerOwed then
+  if r.role == Merger && («at» == Verifying || «at» == Done) && owesMerger s t.id then
     return ranUnreported row entry r.claim
   if «at» == Admitted then
     return false

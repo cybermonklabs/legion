@@ -15,13 +15,23 @@ namespace Workflow
 open Codec
 
 instance : Wire MergerReceipt where
-  put x rest := Wire.put x.claim <| Wire.put x.commit <| Wire.put x.generation <| Wire.put x.entry rest
+  put x rest := Wire.put x.claim <| Wire.put x.commit <| Wire.put x.generation <|
+    Wire.put x.entry <| Wire.put x.task rest
   get bs := do
     let (claim, bs) ← Wire.get (α := String) bs
     let (commit, bs) ← Wire.get (α := String) bs
     let (generation, bs) ← Wire.get (α := Int64) bs
     let (entry, bs) ← Wire.get (α := Int64) bs
-    pure (⟨claim, commit, generation, entry⟩, bs)
+    let (task, bs) ← Wire.get (α := String) bs
+    pure (⟨claim, commit, generation, entry, task⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Wire MergerDebt where
+  put x rest := Wire.put x.task <| Wire.put x.entry rest
+  get bs := do
+    let (task, bs) ← Wire.get (α := String) bs
+    let (entry, bs) ← Wire.get (α := Int64) bs
+    pure (⟨task, entry⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Attestation where
@@ -484,7 +494,7 @@ instance : Wire LostWorker where
 
 instance : Wire State where
   put x rest := Wire.put x.issue <| Wire.put x.tree <| Wire.put x.generation <| Wire.put x.owner <|
-    Wire.put x.lingers <| Wire.put x.mergerOwed <| Wire.put x.receipts <| Wire.put x.attests <|
+    Wire.put x.lingers <| Wire.put x.receipts <| Wire.put x.attests <|
     Wire.put x.evidence <| Wire.put x.told <| Wire.put x.pullRequest <| Wire.put x.implementer <|
     Wire.put x.movedAt <| Wire.put x.tasks <| Wire.put x.runs <| Wire.put x.rows <|
     Wire.put x.applied <| Wire.put x.owed <| Wire.put x.lastEffect <| Wire.put x.planRoles <|
@@ -492,7 +502,8 @@ instance : Wire State where
     Wire.put x.childrenWaitedAt <| Wire.put x.openChildren <| Wire.put x.beneath <|
     Wire.put x.resting <| Wire.put x.linked <| Wire.put x.closeHeld <| Wire.put x.entries <|
     Wire.put x.agentWaiters <| Wire.put x.runningAgentsKnown <| Wire.put x.runningAgents <|
-    Wire.put x.openRuns <| Wire.put x.treeWaits <| Wire.put x.mergeCannotLand <| Wire.put x.awaitingPerson <|
+    Wire.put x.openRuns <| Wire.put x.treeWaits <| Wire.put x.mergeCannotLand <| Wire.put x.mergerOwed <|
+    Wire.put x.awaitingPerson <|
     Wire.put x.ownState <| Wire.put x.openStep <| Wire.put x.lostWorkers rest
   get bs := do
     let (issue, bs) ← Wire.get (α := String) bs
@@ -500,7 +511,6 @@ instance : Wire State where
     let (generation, bs) ← Wire.get (α := Int64) bs
     let (owner, bs) ← Wire.get (α := String) bs
     let (lingers, bs) ← Wire.get (α := Bool) bs
-    let (mergerOwed, bs) ← Wire.get (α := Bool) bs
     let (receipts, bs) ← Wire.get (α := List MergerReceipt) bs
     let (attests, bs) ← Wire.get (α := Bool) bs
     let (evidence, bs) ← Wire.get (α := List Attestation) bs
@@ -531,15 +541,16 @@ instance : Wire State where
     let (openRuns, bs) ← Wire.get (α := List OpenRun) bs
     let (treeWaits, bs) ← Wire.get (α := Bool) bs
     let (mergeCannotLand, bs) ← Wire.get (α := Bool) bs
+    let (mergerOwed, bs) ← Wire.get (α := List MergerDebt) bs
     let (awaitingPerson, bs) ← Wire.get (α := Bool) bs
     let (ownState, bs) ← Wire.get (α := String) bs
     let (openStep, bs) ← Wire.get (α := StepEntry) bs
     let (lostWorkers, bs) ← Wire.get (α := List LostWorker) bs
-    pure (⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
+    pure (⟨issue, tree, generation, owner, lingers, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles,
       outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting,
       linked, closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,
-      mergeCannotLand, awaitingPerson, ownState, openStep, lostWorkers⟩, bs)
+      mergeCannotLand, mergerOwed, awaitingPerson, ownState, openStep, lostWorkers⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire AttestationRead where
@@ -938,7 +949,10 @@ theorem workerLost_get_put (v : WorkerLost) (rest : List UInt8) :
 
 instance : Mark MergerReceipt where
   mark p x := ⟨Mark.mark (p + 1) x.claim, Mark.mark (p + 2) x.commit, Mark.mark (p + 3) x.generation,
-    Mark.mark (p + 4) x.entry⟩
+    Mark.mark (p + 4) x.entry, Mark.mark (p + 5) x.task⟩
+
+instance : Mark MergerDebt where
+  mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.entry⟩
 
 instance : Mark Attestation where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.attester, Mark.mark (p + 3) x.position,
@@ -1086,19 +1100,17 @@ instance : Mark LostWorker where
 
 instance : Mark State where
   mark p x := ⟨Mark.mark (p + 1) x.issue, Mark.mark (p + 2) x.tree, Mark.mark (p + 3) x.generation,
-    Mark.mark (p + 4) x.owner, Mark.mark (p + 5) x.lingers, Mark.mark (p + 6) x.mergerOwed,
-    Mark.mark (p + 7) x.receipts, Mark.mark (p + 8) x.attests, Mark.mark (p + 9) x.evidence,
-    Mark.mark (p + 10) x.told, Mark.mark (p + 11) x.pullRequest, Mark.mark (p + 12) x.implementer,
-    Mark.mark (p + 13) x.movedAt, Mark.mark (p + 14) x.tasks, Mark.mark (p + 15) x.runs,
-    Mark.mark (p + 16) x.rows, Mark.mark (p + 17) x.applied, Mark.mark (p + 18) x.owed,
-    Mark.mark (p + 19) x.lastEffect, Mark.mark (p + 20) x.planRoles,
-    Mark.mark (p + 21) x.outOfWorkflow, Mark.mark (p + 22) x.ownArchitect,
-    Mark.mark (p + 23) x.childrenWait, Mark.mark (p + 24) x.childrenWaitedAt,
-    Mark.mark (p + 25) x.openChildren, Mark.mark (p + 26) x.beneath, Mark.mark (p + 27) x.resting,
-    Mark.mark (p + 28) x.linked, Mark.mark (p + 29) x.closeHeld,
-    Mark.mark (p + 30) x.entries, Mark.mark (p + 31) x.agentWaiters,
-    Mark.mark (p + 32) x.runningAgentsKnown, Mark.mark (p + 33) x.runningAgents,
-    Mark.mark (p + 34) x.openRuns, Mark.mark (p + 35) x.treeWaits, Mark.mark (p + 36) x.mergeCannotLand,
+    Mark.mark (p + 4) x.owner, Mark.mark (p + 5) x.lingers, Mark.mark (p + 6) x.receipts,
+    Mark.mark (p + 7) x.attests, Mark.mark (p + 8) x.evidence, Mark.mark (p + 9) x.told,
+    Mark.mark (p + 10) x.pullRequest, Mark.mark (p + 11) x.implementer, Mark.mark (p + 12) x.movedAt,
+    Mark.mark (p + 13) x.tasks, Mark.mark (p + 14) x.runs, Mark.mark (p + 15) x.rows,
+    Mark.mark (p + 16) x.applied, Mark.mark (p + 17) x.owed, Mark.mark (p + 18) x.lastEffect,
+    Mark.mark (p + 19) x.planRoles, Mark.mark (p + 20) x.outOfWorkflow, Mark.mark (p + 21) x.ownArchitect,
+    Mark.mark (p + 22) x.childrenWait, Mark.mark (p + 23) x.childrenWaitedAt, Mark.mark (p + 24) x.openChildren,
+    Mark.mark (p + 25) x.beneath, Mark.mark (p + 26) x.resting, Mark.mark (p + 27) x.linked,
+    Mark.mark (p + 28) x.closeHeld, Mark.mark (p + 29) x.entries, Mark.mark (p + 30) x.agentWaiters,
+    Mark.mark (p + 31) x.runningAgentsKnown, Mark.mark (p + 32) x.runningAgents, Mark.mark (p + 33) x.openRuns,
+    Mark.mark (p + 34) x.treeWaits, Mark.mark (p + 35) x.mergeCannotLand, Mark.mark (p + 36) x.mergerOwed,
     Mark.mark (p + 37) x.awaitingPerson, Mark.mark (p + 38) x.ownState, Mark.mark (p + 39) x.openStep,
     Mark.mark (p + 40) x.lostWorkers⟩
 

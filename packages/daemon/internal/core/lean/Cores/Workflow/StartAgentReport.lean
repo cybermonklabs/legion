@@ -64,7 +64,7 @@ theorem pre_keeps {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hp :
     exact calm_keeps (X := s) (calm_of_tasks (by rfl) (by rfl) (by rfl) (by rfl)
       fun o ho => by exact (List.mem_filter.1 ho).1) h
   | keep ti kept _ ih => exact keepAttestations_keeps _ ti r kept ih
-  | merger entry _ ih => exact Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) ih
+  | merger T entry _ ih => exact Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) ih
   | plain f _ _ ih => exact keeps_emit f ih
   | rows rows _ ih => exact Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩) ih
   | lateReview ti entry c row _ ih => exact (fixed_tellLateReview _ ti entry c row).keeps ih

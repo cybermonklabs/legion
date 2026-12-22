@@ -13,8 +13,8 @@ meet the loader's contract on merges (`DoneKept.LinesOK`). Every function of the
 function `f`, through its body by `kmn_step`, the walk `kp_step` takes in `DoneKeptWalk.lean`), with what each needs of
 its arguments:
 
-- the merge's take (`takeMerge`) makes its task verifying where the task's own work is on main: `enterReady` takes it
-  only so (`takesMergeAtMove s t`, LEGION's decision of 2026-12-18 01:51Z);
+- taking a merge (`takeMerge`) makes its task verifying or done. `enterReady` only takes the merge when the
+  task's own work is on main (`takesMergeAtMove s t`);
 - the settle's finish (`finishPass`) makes done only a passed task, and no task that merges is passed;
 - a move on (`moveOn`) makes its task done past its line; a task that merges, at a step of its line that is no merge,
   stands before its merge, the last step of its line, so the move does not pass the line: `moveOn` takes that the task
@@ -955,8 +955,8 @@ theorem KeepsMain.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {c 
   ok_unfold [Workflow.tellLateReview]
   repeat' kmn_step
 
-theorem KeepsMain.mergerCompleted {a x : Stepping} {r : Report} {entry : Run} (h : KeepsMain a x) :
-    KeepsMain a (mergerCompleted x r entry) := by
+theorem KeepsMain.mergerCompleted {a x : Stepping} {t : Task} {r : Report} {entry : Run} (h : KeepsMain a x) :
+    KeepsMain a (mergerCompleted x t r entry) := by
   ok_unfold [Workflow.mergerCompleted]
   repeat' kmn_step
 
@@ -999,7 +999,7 @@ theorem KeepsMain.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim
   have hti : TaskMain a.s (taskIndex x.s.tasks t.id).1 t := EnterMain.at_index h ht
   ok_unfold [Workflow.takeMerge]
   repeat' kmn_step
-  all_goals exact TaskMain.ofOnMain hti rfl rfl rfl (by kmn_dec) rfl rfl hon
+  all_goals exact TaskMain.ofOnMain hti rfl rfl rfl (by first | kmn_dec | (split <;> kmn_dec)) rfl rfl hon
 
 theorem KeepsMain.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
     (h : KeepsMain a x) (ht : EnterMain a t) : KeepsMain a (waitAgent x t step start since) := by

@@ -873,8 +873,7 @@ theorem runStarted_unstarted {s s' : State} (h : RunStarted s s') : ∀ u ∈ s'
 theorem ledger_runStarted {E : List (String × Int64)} {s s' : State} (h : RunStarted s s') : Ledger E s' :=
   ledger_unstarted (runStarted_unstarted h)
 
-/-- Every write among the close's engine acts (`CloseAct`, `Fact.lean`) keeps the held starts, so no held start becomes
-a merge's (`NoMergeWaits`); the close's events are core events, which keep it (`ProgressEntry.waitAgent_keeps`). -/
+/-- The engine writes inside the close keep the held starts, so they preserve `NoMergeWaits` where it holds. -/
 theorem closeAct_noMergeWaits {s s' : State} (h : CloseAct s (.write s')) (hm : NoMergeWaits s) :
     NoMergeWaits s' := by
   cases h <;> exact hm

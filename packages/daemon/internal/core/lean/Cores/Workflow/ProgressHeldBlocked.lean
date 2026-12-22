@@ -40,14 +40,16 @@ set_option linter.unusedSimpArgs false
 structure Base (x : State) : Prop where
   nodup : (x.tasks.map (·.id)).Nodup
   known : x.runningAgentsKnown = true
+  oneMerge : OneMerge x
   beneath : x.beneath = []
   resting : x.resting = []
   children : x.openChildren = []
   unheld : ∀ u ∈ x.tasks, u.agentHeldByChildren = false
 
 theorem base_of_inv {x : State} (hI : Inv x) : Base x := by
+  have hM : OneMerge x := hI.1.2.2.2.2.1
   obtain ⟨⟨⟨hN, -, -⟩, hk, -⟩, ⟨-, hb, hr, hc, hu, -⟩, -, -⟩ := hI
-  exact ⟨hN, hk, hb, hr, hc, fun v hv => (hu v hv).2.2.2⟩
+  exact ⟨hN, hk, hM, hb, hr, hc, fun v hv => (hu v hv).2.2.2⟩
 
 /-- The held start at index `m` of `s`, where it is of the generation, the core's, valid, and its task runs, has a
 blocker. -/
@@ -63,6 +65,7 @@ structure BInv (x : State) (N k : Nat) (b : Stepping × Nat) : Prop where
   count : b.2 + N = b.1.s.agentWaiters.length + k
   kept : Release.Kept x b.1.s
   ids : b.1.s.tasks.map (·.id) = x.tasks.map (·.id)
+  mergeKeys : b.1.s.tasks.map mergeKey = x.tasks.map mergeKey
   tasks : ∀ j, b.1.s.tasks.getD j default = x.tasks.getD j default ∨ (b.1.s.tasks.getD j default).wait = ""
   occ : ∀ a ∈ b.1.s.runningAgents,
     ∀ j < b.1.s.tasks.length, (b.1.s.tasks.getD j default).id = a.task → (b.1.s.tasks.getD j default).wait ≠ WaitAgent
@@ -147,6 +150,7 @@ theorem sameAgent_self_of_match {Y X : AgentIdentity} (h : agentsMatch Y X = tru
 that holds its agent, where its task is found, runs and is not held by its children, and it is not held by
 children. -/
 theorem blocked_of_unready {s : State} {c : Nat} (hk : s.runningAgentsKnown = true)
+    (hM : ∀ t ∈ s.tasks, ∀ u ∈ s.tasks, merges t = true → merges u = true → t.id = u.id)
     (hch : (s.agentWaiters.getD c default).childrenHeld = false)
     (hf : (taskIndex s.tasks (s.agentWaiters.getD c default).task).2 = true)
     (hrun : (s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD c default).task).1 default).state = TaskRunning)
@@ -160,11 +164,13 @@ theorem blocked_of_unready {s : State} {c : Nat} (hk : s.runningAgentsKnown = tr
     refine ⟨?_, hch, ?_, ?_⟩
     · rw [taskWithId_any, hf, hrun, hu]
       simp
-    · unfold RunsUnder
-      simp only [hk, ↓reduceIte]
-      rintro ⟨o, ho, hne, hcho, hsame⟩
-      rw [hid, sameAgent_iff] at hsame
-      exact hO ⟨o, ho, hne, hcho, hsame⟩
+    · by_cases hm : (WaitStepOf s (s.agentWaiters.getD c default)).phase = Merging
+      · simp only [HoldsForStep, hm, ↓reduceIte]
+        exact no_other_merger hM hf hm _
+      · simp only [HoldsForStep, hm, ↓reduceIte, RunsUnder, hk]
+        rintro ⟨o, ho, hne, hcho, hsame⟩
+        rw [hid, sameAgent_iff] at hsame
+        exact hO ⟨o, ho, hne, hcho, hsame⟩
     · intro e he hge hche hste hany hsame
       obtain ⟨j, hjc, -, rfl⟩ := mem_take_index he
       rw [taskWithId_any] at hany
@@ -224,7 +230,7 @@ theorem BInv.unheld (hB : Base x) (h : BInv x N k b) {j : Nat} (hj : j < b.1.s.t
 
 /-- A pass that skips its held start, which has a blocker where the second pass reads it. -/
 theorem bInv_skip (h : BInv x N k b) (hc : Covered b.1.s b.2) : BInv x N (k + 1) (b.1, b.2 + 1) := by
-  refine ⟨?_, h.kept, h.ids, h.tasks, h.occ, h.free, ?_⟩
+  refine ⟨?_, h.kept, h.ids, h.mergeKeys, h.tasks, h.occ, h.free, ?_⟩
   · show b.2 + 1 + N = b.1.s.agentWaiters.length + (k + 1)
     have := h.count
     omega
@@ -245,9 +251,9 @@ theorem bInv_release (hB : Base x) (h : BInv x N k b) (hk : k < N)
   obtain ⟨r', hK, hW, -, hRA, hT⟩ := releaseFree_spec (st := b.1) (i := b.2)
     (h.kept.beneath.trans hB.beneath) (h.kept.resting.trans hB.resting) (h.kept.children.trans hB.children) hf
   have hZ : ∃ Z, (releaseFree b.1 b.2).s.tasks = b.1.s.tasks.set (heldIdx b.1 b.2) Z ∧ Z.wait = "" ∧
-      Z.id = (heldT b.1 b.2).id := by
-    rcases hT with ⟨e, -⟩ | ⟨e, -⟩ | ⟨e, -⟩ <;> exact ⟨_, e, rfl, rfl⟩
-  obtain ⟨Z, hZt, hZw, hZid⟩ := hZ
+      Z.id = (heldT b.1 b.2).id ∧ mergeKey Z = mergeKey (heldT b.1 b.2) := by
+    rcases hT with ⟨state, e, -⟩ | ⟨e, -⟩ | ⟨e, -⟩ <;> exact ⟨_, e, rfl, rfl, rfl⟩
+  obtain ⟨Z, hZt, hZw, hZid, hZkey⟩ := hZ
   have hlenZ : (releaseFree b.1 b.2).s.tasks.length = b.1.s.tasks.length := by rw [hZt, List.length_set]
   have hgetZ : ∀ j, (releaseFree b.1 b.2).s.tasks.getD j default =
       if j = heldIdx b.1 b.2 then Z else b.1.s.tasks.getD j default := by
@@ -286,7 +292,8 @@ theorem bInv_release (hB : Base x) (h : BInv x N k b) (hk : k < N)
       rcases hRA' a ha with ha' | ha'
       · exact h.occ a ha' j (by rw [← hlenZ]; exact hj) hid
       · exact absurd (index_eq_of_id hNb (by rw [← hlenZ]; exact hj) hlt' (hid.trans ha')) hj'
-  refine ⟨?_, h.kept.trans hK, by rw [hids', h.ids], ?_, hocc', ?_, ?_⟩
+  refine ⟨?_, h.kept.trans hK, by rw [hids', h.ids], by rw [hZt, mergeKeys_set hZkey, h.mergeKeys], ?_,
+    hocc', ?_, ?_⟩
   · show b.2 + N = (releaseFree b.1 b.2).s.agentWaiters.length + (k + 1)
     rw [hW, List.length_append, List.length_take, List.length_drop]
     have := h.count
@@ -367,8 +374,8 @@ theorem bInv_step (hB : Base x) (h : BInv x N k b) (hk : k < N) :
     rw [e1, e2, e3] at hc
     have hre : agentWaitReady b.1.s b.2 = false := by simpa using hc
     obtain ⟨-, hf, ⟨hTw, -, -⟩, -⟩ := valid_wait hv
-    exact blocked_of_unready (h.kept.known.trans hB.known) (h.free _ (getD_mem hlen)).1 hf hrun
-      (h.unheld hB (C5Frames.taskIndex_found hf).1 hTw) hre
+    exact blocked_of_unready (h.kept.known.trans hB.known) (uniqueMerger_of_keys h.mergeKeys hB.oneMerge)
+      (h.free _ (getD_mem hlen)).1 hf hrun (h.unheld hB (C5Frames.taskIndex_found hf).1 hTw) hre
   · rename_i hc
     simp only [Bool.or_eq_true, beq_iff_eq, bne_iff_ne, ne_eq, Bool.not_eq_true', not_or, Decidable.not_not,
       Bool.not_eq_false] at hc
@@ -395,7 +402,7 @@ theorem bInv_zero (hI : Inv x) (b : Stepping × Nat)
   have hT : b.1.s.tasks = x.tasks := by rw [he]
   have hR : b.1.s.runningAgents = x.runningAgents := by rw [he]
   refine ⟨by rw [h2]; omega, by rw [he]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩, by rw [hT],
-    fun j => Or.inl (by rw [hT]), ?_, ?_, ?_⟩
+    by rw [hT], fun j => Or.inl (by rw [hT]), ?_, ?_, ?_⟩
   · intro a ha j hj hid
     rw [hR] at ha
     rw [hT] at hj hid ⊢

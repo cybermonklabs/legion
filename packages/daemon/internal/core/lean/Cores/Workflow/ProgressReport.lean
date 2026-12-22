@@ -44,12 +44,8 @@ theorem keeps_rows {st : Stepping} (h : ProgressEntry.Keeps P st) (rows : List R
     ProgressEntry.Keeps P { st with s.rows := rows } :=
   h.frame (by constructor <;> rfl) (ProgressEntry.grows_of_eq rfl rfl)
 
-theorem keeps_mergerOwed {st : Stepping} (h : ProgressEntry.Keeps P st) (b : Bool) :
-    ProgressEntry.Keeps P { st with s.mergerOwed := b } :=
-  h.frame (by constructor <;> rfl) (ProgressEntry.grows_of_eq rfl rfl)
-
-theorem keeps_mergerCompleted {st : Stepping} (h : ProgressEntry.Keeps P st) (r : Report) (entry : Run) :
-    ProgressEntry.Keeps P (mergerCompleted st r entry) := by
+theorem keeps_mergerCompleted {st : Stepping} (h : ProgressEntry.Keeps P st) (task : Task) (r : Report)
+    (entry : Run) : ProgressEntry.Keeps P (mergerCompleted st task r entry) := by
   unfold mergerCompleted
   exact keeps_emit (h.frame (by constructor <;> rfl) (ProgressEntry.grows_of_eq rfl rfl)) _
 
@@ -117,7 +113,7 @@ theorem invAt_refShape {s : State} {t : Core.Time} {r : Report} {out : State × 
 /-- `Contract`'s run coherence (`RunsApart`). -/
 theorem contract_runsApart {s : State} (h : Contract s) : RunsApart s := by
   obtain ⟨-, -, -, -, -, -, -, -, h9, -⟩ := h
-  exact h9.1
+  exact h9
 
 theorem runsApart_of {s : State} (h : InvAt P s) : RunsApart s := contract_runsApart h.1
 
@@ -210,7 +206,7 @@ theorem pre_keeps {s : State} {t : Core.Time} {r : Report} (h : InvAt P s)
       x.generation = s.generation) ∨ RefusedStart s o) {st : Stepping} (hp : Pre s t r st) :
     ProgressEntry.Keeps P st := by
   refine Pre.keeps_of (ProgressEntry.Keeps P) (fun row => ?_) (fun _ ti kept hk => keeps_keepAttestations hk ti r kept)
-    (fun _ entry hk => keeps_mergerCompleted (keeps_mergerOwed hk false) r entry) (fun _ f hk => keeps_emit hk f)
+    (fun _ task entry hk => keeps_mergerCompleted hk task r entry) (fun _ f hk => keeps_emit hk f)
     (fun _ rows hk => keeps_rows hk rows) (fun _ ti e c row hk => keeps_tellLateReview hk ti e c row)
     (fun _ T c pr hk => keeps_tellPullRequestAtAnotherHead hk T c pr) hp
   have h0 : ProgressEntry.Keeps P ({ s, effects := [], «at» := t } : Stepping) := ProgressEntry.Keeps.start h

@@ -763,8 +763,8 @@ inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | base {st : Stepping} (row : Row) : st = takenWith s t r row → Reach s t r st
   | keep {st : Stepping} (ti : Nat) (kept : List Attestation) : Reach s t r st →
       Reach s t r (keepAttestations st ti r kept)
-  | merger {st : Stepping} (entry : Run) : Reach s t r st →
-      Reach s t r (mergerCompleted { st with s.mergerOwed := false } r entry)
+  | merger {st : Stepping} (T : Task) (entry : Run) : Reach s t r st →
+      Reach s t r (mergerCompleted st T r entry)
   | plain {st : Stepping} (f : Effect) : Quiet f → Reach s t r st → Reach s t r (emit st f).2
   | rows {st : Stepping} (rows : List Row) : Reach s t r st → Reach s t r { st with s.rows := rows }
   | moveOn {st : Stepping} (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) : Reach s t r st →

@@ -193,7 +193,8 @@ instance (s s' : State) : Decidable (WaitersReadAgain s s') := by unfold Waiters
   `TestACarriedPlanKeepsNoWaitForAnAgent`); a task's own pull request merges nowhere new;
 - the held starts the load reads are the issue's open start obligations (`WaitersReadAgain`): each of an earlier
   generation, naming the phase its held start named before;
-- the merger's completion owed goes with the old generation (`admit/admit.go:2318`);
+- the merger debts belong to the old generation: admission clears the issue's mark (`admit/admit.go:2403`),
+  and `CarryPlan` omits `merger_owed_entry` when it writes the new task rows (`record/plan.go:1712-1731`);
 - the status becomes `todo` (`:2319`), so whether the issue is in the workflow is read from the phase its carried plan
   puts it in (`record.InWorkflow`, `record/project.go:146-148`; `load.go:86`); the issue roots its own tree (`:2273`),
   so its owner and what its tree holds of it (the linger, open children, issues beneath, resting roots and the tree's
@@ -215,7 +216,7 @@ def Readmitted (s s' : State) : Prop :=
       (t'.pullState = PullRequestMerged →
         t.pullState = PullRequestMerged ∧ t'.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase)) ∧
     WaitersReadAgain s s' ∧
-    s' = { s with generation := s'.generation, runs := [], tasks := s'.tasks, mergerOwed := false,
+    s' = { s with generation := s'.generation, runs := [], tasks := s'.tasks, mergerOwed := [],
                   outOfWorkflow := s'.outOfWorkflow, owner := s'.owner, lingers := s'.lingers,
                   openChildren := s'.openChildren, beneath := s'.beneath, resting := s'.resting,
                   treeWaits := s'.treeWaits, movedAt := s'.movedAt, told := s'.told,
@@ -252,11 +253,27 @@ The engine starts the run's tasks only after its first step writes the plan (`Fi
 def ReadmittedFresh (s s' : State) : Prop :=
   s'.generation ≠ s.generation ∧ s'.tasks.length = 1 ∧ (∀ t ∈ s'.tasks, NoPlanTask t) ∧ s'.runs = [] ∧
     s'.evidence = [] ∧ s'.attests = false ∧ s'.planRoles = [] ∧ s'.outOfWorkflow = false ∧
-    s'.childrenWait = default ∧ s'.mergerOwed = false ∧ s'.runningAgents = [] ∧
+    s'.childrenWait = default ∧ s'.mergerOwed = [] ∧ s'.runningAgents = [] ∧
     WaitersReadAgain s s' ∧
     s'.issue = s.issue ∧ s'.owed = s.owed ∧ s'.openRuns = s.openRuns ∧ s'.entries = s.entries ∧
     s'.lastEffect = s.lastEffect ∧ s'.childrenWaitedAt = s.childrenWaitedAt ∧ s'.applied = s.applied ∧
     s'.runningAgentsKnown = s.runningAgentsKnown
+
+-- Both kinds of re-admission accept the new generation with no merger debt and reject it
+-- with even one of the old generation's debts, with every other field unchanged in each pair.
+example :
+    let before : State :=
+      { (default : State) with generation := 7,
+        tasks := [{ (default : Task) with id := "a", state := TaskDone },
+                  { (default : Task) with id := "c", state := TaskDone }],
+        mergerOwed := [⟨"a", 5⟩, ⟨"c", 9⟩] }
+    let carried := { before with generation := 8, mergerOwed := [] }
+    let fresh := { carried with tasks := [{ (default : Task) with state := TaskRunning }] }
+    Readmitted before carried ∧ ReadmittedFresh before fresh ∧
+      ¬ Readmitted before { carried with mergerOwed := [⟨"c", 9⟩] } ∧
+      ¬ ReadmittedFresh before { fresh with mergerOwed := [⟨"c", 9⟩] } := by
+  dsimp only [Readmitted, ReadmittedFresh]
+  decide +kernel
 
 /-- The first step's write of a run's plan where its generation holds none (`workflow/plan.go:158-190`
 `takeFirstPlan`, from `planFirstStep` `:115-146`, from `gateOpened` `workflow/engine_phase_start.go:415-418`, at

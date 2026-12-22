@@ -3,11 +3,12 @@ import Cores.Workflow.DoneKeptWalk
 /-!
 # 7a(3) over every step and every run: on a plan that does not attest, a task is made done only past its last step
 
-`unattested_done_past_last`: every event of the copy's `step`, from every state with distinct task ids, on a plan that
-does not attest, makes a task done only where it stands past its last step (`DoneKept.UnattestedDonePastLast`). Each
-event's output is a stepping the walk (`DoneKeptWalk.lean`) reaches from the input (`PastOut`): before a taken report
-moves its task, rule 17 changes no task's place or state (`C5Reach.Pre.kept`), so the move's return reads its task as
-the input holds it. `run_done_as_r7` is 7a(1) and 7a(3) at each step of every run.
+`unattested_done_past_last`: every event of the copy's `step`, from a state with distinct task ids and the loader's
+final-merge lines, on a plan that does not attest, makes a task done only where it stands past its last step
+(`DoneKept.UnattestedDonePastLast`). Each event's output is a stepping the walk (`DoneKeptWalk.lean`) reaches from
+the input (`PastOut`): before a taken report moves its task, rule 17 changes no task's place or state
+(`C5Reach.Pre.kept`), so the move's return reads its task as the input holds it. `run_done_as_r7` is 7a(1)
+and 7a(3) at each step of every run.
 -/
 
 namespace Workflow
@@ -30,7 +31,8 @@ theorem pastOut_same {s : State} (hN : (s.tasks.map (·.id)).Nodup) (E : List Ef
   ⟨{ s, effects := E, «at» := 0 }, rfl, KeepsPast.refl (ref s) hN⟩
 
 /-- The statement, of an output the walk reached. -/
-theorem pastLastAt_of {s : State} {out : State × List Effect} (h : PastOut s out) : PastLastAt s out := by
+theorem pastLastAt_of {s : State} {out : State × List Effect} (h : PastOut s out) (hf : FinalMergeLines s) :
+    PastLastAt s out := by
   intro ha T hT hd hU
   obtain ⟨x, hx, hk⟩ := h
   rw [hx] at hT
@@ -48,7 +50,9 @@ theorem pastLastAt_of {s : State} {out : State × List Effect} (h : PastOut s ou
   rcases hT' hd with h1 | h1 | h1
   · exact absurd h1 (hU s.tasks[i] (List.getElem_mem hlen) (shape_eq hsh).1.symm)
   · rw [ha] at h1; exact absurd h1 (by decide)
-  · exact h1
+  · apply h1
+    rw [(shape_eq hsh).2.2]
+    exact hf _ (List.getElem_mem hlen)
 
 end DoneKept
 
@@ -230,7 +234,8 @@ theorem pastOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point 
     all_goals first
       | exact pastOut_same hN []
       | (refine pastOut_keeps (X := _) ?_
-         repeat' kp_step)
+         repeat' kp_step
+         all_goals exact stepAt_released rfl)
 
 /-- An `AwaitAgent` changes nothing, owes its start at once (`enterReady`), or holds it in a wait (`waitAgent`):
 `AwaitAgentRepeat.awaitAgent_cases`. -/
@@ -243,7 +248,9 @@ theorem pastOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.ta
   rcases AwaitAgentRepeat.awaitAgent_cases s t start with h | ⟨ti, stp, hT, -, -, h⟩ | ⟨ti, stp, since, hT, -, h⟩ <;>
     rw [h]
   · exact pastOut_same hN []
-  · exact pastOut_keeps (KeepsPast.enterReady (KeepsPast.refl _ hN) (hE ti hT.1))
+  · have hs : stp = (stepAt (s.tasks.getD ti default) (s.tasks.getD ti default).«at»).1 := by
+      rw [hT.2.2.1, hT.2.1]
+    exact pastOut_keeps (KeepsPast.enterReady (KeepsPast.refl _ hN) (hE ti hT.1) hs)
   · exact pastOut_keeps (KeepsPast.waitAgent
       (KeepsPast.forgetRunningAgent (KeepsPast.mootOwed (KeepsPast.refl _ hN))) (hE ti hT.1))
 
@@ -380,13 +387,14 @@ open DoneKept
 
 /-- 7a(3): on a plan that does not attest, the copy's `step` makes a task done only past its last step. -/
 theorem unattested_done_past_last : UnattestedDonePastLast step :=
-  fun s e hN => pastLastAt_of (step_pastOut s e hN)
+  fun s e hN hf => pastLastAt_of (step_pastOut s e hN) hf
 
-/-- 7a(1) and 7a(3) at each step of every run of the copy's `step` from a state with distinct task ids. -/
+/-- 7a(1) and 7a(3) at each step of every run of the copy's `step` from a state with distinct task ids
+and the loader's final-merge lines. -/
 theorem run_done_as_r7 : RunDoneAsR7 step := by
-  intro s es hN k _
+  intro s es hN hf k _
   have hNx := run_nodup (es.take k) hN
-  exact ⟨attestedAt_of hNx, unattested_done_past_last _ _ hNx⟩
+  exact ⟨attestedAt_of hNx, unattested_done_past_last _ _ hNx (hf.of_idsLines (run_keeps_tasks s (es.take k) hN))⟩
 
 /-- info: 'Workflow.unattested_done_past_last' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms unattested_done_past_last

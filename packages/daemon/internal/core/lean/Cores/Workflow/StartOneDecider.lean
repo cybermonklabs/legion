@@ -15,8 +15,8 @@ statements the hand-off must meet, over every state, beside the repeat rule
   names (the guard refuses it, a valid wait of it stands, or the core owes it already).
 - `OwedStartNotCheckedAgain` (d): a hand-off of a start the core already owes, on that claim, changes nothing.
 
-The merge is left out of (a) and (b): a start at a merge place reserves no agent (`agentBusyUnder`), and what the
-core does with a merge already made is row 5's rule (`takeMerge`), not this one's.
+Statements (a) and (b) cover non-merge steps. A merge may take an already-made merge or find it in the issue's
+base without emitting either kind of start (`enterReady`); a merge that needs a merger checks `mergerHeld`.
 -/
 
 namespace Workflow
