@@ -724,25 +724,12 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 		let = m.spendKeptPlace()
 	}
 	var dropReason string
-	if waiting.pluginMark != nil && m.refreshOverturned() {
-		dropReason = "supervise: this plugin refresh is dropped: the claim is in a turn or no longer needs a replacement for its work"
-	} else if waiting.pluginMark != nil {
-		holds, err := m.pendingWorkHolds(ctx)
+	if waiting.pluginMark != nil {
+		var err error
+		dropReason, err = m.pluginRefreshAtWake(ctx, waiting.pluginMark)
 		if err != nil {
 			m.watchAgain()
 			return err
-		}
-		if !holds {
-			dropReason = "supervise: this stale-plugin refresh is dropped because its claim no longer owes work"
-		}
-		if holds {
-			floor := m.claim.Pending.MinPluginContract
-			if canRefresh, err := m.pluginRefreshAvailable(ctx, floor); err != nil || !canRefresh {
-				dropReason = "supervise: this plugin refresh is dropped: a qualifying plugin is not available"
-				if err != nil {
-					dropReason = err.Error()
-				}
-			}
 		}
 	}
 	if dropReason != "" {

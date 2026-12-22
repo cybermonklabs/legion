@@ -973,7 +973,7 @@ func TestArchitectAndPhaseRoutesApplyTheRequiredFacts(t *testing.T) {
 
 	signoffGrant := architect.grant(t)
 	signoff := h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{
-		"grantId": signoffGrant, "issue": "LEGION-208", "task": "a",
+		"grantId": signoffGrant, "issue": "LEGION-208", "task": "a", "commit": headSHA,
 	}, nil)
 	if signoff.Code != http.StatusOK {
 		t.Fatalf("signoff = %d: %s", signoff.Code, signoff.Body)
@@ -1010,7 +1010,7 @@ func TestArchitectAndPhaseRoutesApplyTheRequiredFacts(t *testing.T) {
 		fact.Decision != intake.RetryDecision || fact.Task != "b" {
 		t.Fatalf("retry fact = %#v", got[1])
 	}
-	if fact, ok := got[2].(intake.SignOff); !ok || fact.Issue != "LEGION-208" || fact.Task != "a" {
+	if fact, ok := got[2].(intake.SignOff); !ok || fact.Issue != "LEGION-208" || fact.Task != "a" || fact.Commit != headSHA {
 		t.Fatalf("signoff fact = %#v", got[2])
 	}
 	if fact, ok := got[3].(intake.BackwardMove); !ok || fact.Issue != "LEGION-208" ||
@@ -1035,7 +1035,7 @@ func TestArchitectRoutesRefuseWrongRoleAndForeignTree(t *testing.T) {
 
 	foreign := newLiveClaim(t, h, "LEGION-999", claim.RoleArchitect)
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{
-		"grantId": foreign.grant(t), "issue": "LEGION-209",
+		"grantId": foreign.grant(t), "issue": "LEGION-209", "commit": headSHA,
 	}, nil), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
 
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
@@ -1069,7 +1069,7 @@ func TestSignOffAndRetryAreTheOwningArchitects(t *testing.T) {
 	for n, route := range []struct {
 		path, op string
 		extra    map[string]any
-	}{{"/legion/v1/signoff", "sign_off", nil}, {"/legion/v1/phase/retry", "retry_or_escalate", map[string]any{"decision": "retry"}}} {
+	}{{"/legion/v1/signoff", "sign_off", map[string]any{"commit": headSHA}}, {"/legion/v1/phase/retry", "retry_or_escalate", map[string]any{"decision": "retry"}}} {
 		body := func(grant, issue string) map[string]any {
 			request := map[string]any{"grantId": grant, "issue": issue}
 			for key, value := range route.extra {
@@ -1186,7 +1186,7 @@ func TestABrokenParentChainIsTheTreeRootArchitects(t *testing.T) {
 		for _, route := range []struct {
 			path  string
 			extra map[string]any
-		}{{"/legion/v1/signoff", nil}, {"/legion/v1/phase/retry", map[string]any{"decision": "retry"}}} {
+		}{{"/legion/v1/signoff", map[string]any{"commit": headSHA}}, {"/legion/v1/phase/retry", map[string]any{"decision": "retry"}}} {
 			request := func(grant string) map[string]any {
 				body := map[string]any{"grantId": grant, "issue": issue}
 				for key, value := range route.extra {
@@ -1220,7 +1220,7 @@ func TestArchitectureRouteRefusalsExposeTheFactResultAndGrantState(t *testing.T)
 	grant := architect.grant(t)
 	now = now.Add(time.Minute)
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{
-		"grantId": grant, "issue": "LEGION-208",
+		"grantId": grant, "issue": "LEGION-208", "commit": headSHA,
 	}, nil), http.StatusForbidden, "GRANT_EXPIRED")
 	if len(statuses.writes) != 0 {
 		t.Fatalf("a sign-off refused before its fact wrote %+v to Dispatch, want nothing", statuses.writes)
@@ -1229,7 +1229,7 @@ func TestArchitectureRouteRefusalsExposeTheFactResultAndGrantState(t *testing.T)
 	now = now.Add(-time.Minute)
 	grant = architect.grant(t)
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{
-		"grantId": grant, "issue": "LEGION-208",
+		"grantId": grant, "issue": "LEGION-208", "commit": headSHA,
 	}, nil), http.StatusConflict, "PHASE_HELD")
 	if want := []statusWrite{{"LEGION-208", "retro", 7}, {"LEGION-208", "needs_review", 8}}; !reflect.DeepEqual(statuses.writes, want) {
 		t.Fatalf("Dispatch writes of a sign-off whose fact was refused = %+v, want retro and then needs_review written back: %+v", statuses.writes, want)
@@ -1237,11 +1237,11 @@ func TestArchitectureRouteRefusalsExposeTheFactResultAndGrantState(t *testing.T)
 	// The grant still authenticates a repeated call, and the repeated fact is refused again rather
 	// than answered as though it had applied.
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{
-		"grantId": grant, "issue": "LEGION-208",
+		"grantId": grant, "issue": "LEGION-208", "commit": headSHA,
 	}, nil), http.StatusConflict, "PHASE_HELD")
 	architect.replaceRegistration(t)
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{
-		"grantId": grant, "issue": "LEGION-208",
+		"grantId": grant, "issue": "LEGION-208", "commit": headSHA,
 	}, nil), http.StatusForbidden, "GRANT_REVOKED")
 
 	invalid := architect.grant(t)
@@ -2276,6 +2276,15 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 		h.handoffs.issues = map[string]dispatch.Issue{key: {Key: key, Status: "in_progress", LastSeq: 1}}
 		return h, newLiveClaim(t, h, key, claim.RoleArchitect)
 	}
+	seedSignOffHead := func(t *testing.T, h *harness, key string) {
+		t.Helper()
+		if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleImplementer,
+				Claim: "implementer-claim", StepTask: "a", StepPlace: 1, HandoffCommit: headSHA})
+		}); err != nil {
+			t.Fatalf("record the implementer's commit of %s's task a: %v", key, err)
+		}
+	}
 
 	type actSpec struct {
 		name      string
@@ -2296,22 +2305,26 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 			atPhase:       phase.Accepting,
 			readsOpenStep: true,
 			body: func(grant, issue, task string) map[string]any {
-				b := map[string]any{"grantId": grant, "issue": issue}
+				b := map[string]any{"grantId": grant, "issue": issue, "commit": headSHA}
 				if task != "" {
 					b["task"] = task
 				}
 				return b
 			},
 			seedOne: func(t *testing.T, key string) (*harness, liveClaim) {
-				return newActHarness(t, key, phase.Accepting, nil,
+				h, architect := newActHarness(t, key, phase.Accepting, nil,
 					ownerActTaskSeed{id: "a", steps: acceptingSteps("implementer", "tester"), state: record.TaskRunning, place: 2})
+				seedSignOffHead(t, h, key)
+				return h, architect
 			},
 			seedTwo: func(t *testing.T, key string) (*harness, liveClaim) {
-				return newActHarness(t, key, phase.Implementing, nil,
+				h, architect := newActHarness(t, key, phase.Implementing, nil,
 					ownerActTaskSeed{id: "a", steps: acceptingSteps("implementer", "tester"), state: record.TaskRunning, place: 2},
 					ownerActTaskSeed{id: "b", steps: acceptingSteps("implementer-2", "tester-2"), state: record.TaskRunning, place: 2},
 					ownerActTaskSeed{id: "c", steps: heldSteps("implementer-3", "reviewer"), state: record.TaskRunning, place: 1},
 					ownerActTaskSeed{id: "d", steps: heldSteps("implementer", "reviewer-2"), needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
+				seedSignOffHead(t, h, key)
+				return h, architect
 			},
 			checkA: func(t *testing.T, h *harness, key string) {
 				if got := planTasksOf(t, h, key)["a"]; got.State != record.TaskRunning || got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 3}) {
@@ -2484,8 +2497,7 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 			continue
 		}
 		t.Run(act.name+"/one running task, no task named taken", func(t *testing.T) {
-			h, architect := newActHarness(t, key, phase.Accepting, nil,
-				ownerActTaskSeed{id: "a", steps: acceptingSteps("implementer", "tester"), state: record.TaskRunning, place: 2})
+			h, architect := act.seedOne(t, key)
 			ranStep(t, h, key, "a", 2, architect.token, true)
 			resp := h.request(http.MethodPost, act.route, act.body(architect.grant(t), key, ""), nil)
 			if resp.Code != http.StatusOK {

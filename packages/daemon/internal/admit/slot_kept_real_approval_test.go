@@ -295,11 +295,11 @@ func seedKeptSlotPlan(t *testing.T, pool *pgxpool.Pool, key string, position int
 	})
 }
 
-// signOffForKeptSlot applies the owner's sign-off with the generation and step its route reads.
+// signOffForKeptSlot applies the owner's sign-off of the head the approval or handoff fixture read.
 func signOffForKeptSlot(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string) {
 	t.Helper()
 	by, generation, entry := rootArchitectsRead(t, pool, key)
-	accepted(t, pool, "sign-off-"+key, intake.SignOff{Issue: key, By: by, Generation: generation, Entry: entry},
+	accepted(t, pool, "sign-off-"+key, intake.SignOff{Issue: key, By: by, Generation: generation, Entry: entry, Commit: "head-42"},
 		admission.engine, admission)
 }
 

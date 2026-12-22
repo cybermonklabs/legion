@@ -183,8 +183,7 @@ func TestAMemberThatLeftAcceptingBeforeItsArchitectsSendIsToldByItsMerger(t *tes
 	}
 
 	// In that turn the architect signs the child off, and the child's retro completes.
-	// The sign-off names the root's architect, the child's generation and its run of accepting, as
-	// the route reads them (api's signOff).
+	// The sign-off names the child's accepted review at its pull request head.
 	var entry record.StepEntry
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		recorded, err := record.NewStore().Issue(r.ctx, tx, pathChild)
@@ -196,7 +195,7 @@ func TestAMemberThatLeftAcceptingBeforeItsArchitectsSendIsToldByItsMerger(t *tes
 	}); err != nil {
 		t.Fatalf("read %s's run of accepting: %v", pathChild, err)
 	}
-	signOff := intake.SignOff{Issue: pathChild, By: architectToken, Generation: readIssue(t, r.pool, pathChild).Generation, Entry: entry}
+	signOff := intake.SignOff{Issue: pathChild, By: architectToken, Generation: readIssue(t, r.pool, pathChild).Generation, Entry: entry, Commit: pathHead(pathChild)}
 	applyFact(t, r.pool, "api", "sign-off-"+pathChild, signOff, r.engine, r.admission)
 	r.complete(pathChild)
 	if issue := readIssue(t, r.pool, pathChild); issue.Phase != phase.Merging {

@@ -1204,7 +1204,7 @@ func TestAConflictAfterTheReviewLandsThroughTheMerger(t *testing.T) {
 	nothingAskedIn(phase.Accepting)
 	// The architect's sign-off names the claim, the generation and the run of accepting its route
 	// read, which the workflow judges again (rootsSignOff).
-	apply(3*time.Minute, rootsSignOff(t, pool, readsAfter(3*time.Minute), "LEGION-208"))
+	apply(3*time.Minute, rootsSignOff(t, pool, readsAfter(3*time.Minute), "LEGION-208", conflictHead))
 	nothingAskedIn(phase.Retro)
 	// A base push in retro reads the head again, and a read that finds it still conflicting asks
 	// nothing either.

@@ -586,7 +586,7 @@ func TestAnAskOfImplementingIsWithdrawnBeforeTestingOrTheMerge(t *testing.T) {
 
 			if tc.signsOff {
 				engine := readsAfter(3 * time.Minute)
-				applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208"))
+				applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208", conflictHead))
 				if got := issuePhase(t, pool); got != phase.Retro {
 					t.Fatalf("after the owner's sign-off the issue is in %s, want retro", got)
 				}

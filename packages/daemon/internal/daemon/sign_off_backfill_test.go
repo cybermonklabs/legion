@@ -93,7 +93,7 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 		t.Helper()
 		key := r.rootIn(phase.Accepting)
 		seedAcceptanceRun(t, r.pool, key, "default", 1, mustClaimToken(t, key, claim.RoleArchitect), record.RunOpen, r.clock.Now())
-		r.signOff(key, engine)
+		r.signOff(key, r.seedSignOffReviewHead(key), engine)
 		r.wantPhase(key, phase.Retro, "the owner's sign-off")
 		return key
 	}
@@ -230,7 +230,7 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.MarkSignedOff(ctx, tx, storedTaskID(t, tx, r.records, signed, 1, "default"),
-			record.TaskPlace{Kind: "step", Position: 5}, time.Now().UTC())
+			record.TaskPlace{Kind: "step", Position: 5}, time.Now().UTC(), "")
 	}); err != nil {
 		t.Fatalf("record a sign-off of %s: %v", signed, err)
 	}

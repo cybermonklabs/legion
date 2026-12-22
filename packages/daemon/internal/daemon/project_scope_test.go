@@ -718,6 +718,7 @@ func TestARestingRootOfAnotherProjectHoldsTheSignOff(t *testing.T) {
 	otherParent := "OTHR-1"
 	putOutboxIssue(t, pool, raw, record.Issue{Key: "LEGION-1", Tree: "LEGION-1", Project: "LEGION", Title: "ancestor", Phase: phase.Accepting, Generation: 1,
 		Status: "needs_review", DispatchStatus: "needs_review", Rank: "A", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+	head := seedAcceptanceReview(t, pool, "LEGION-1")
 	openTree(t, pool, "LEGION", "LEGION-1")
 	putOutboxIssue(t, pool, raw, record.Issue{Key: "OTHR-2", Tree: "OTHR-2", Project: "OTHR", Title: "resting root", Parent: &otherParent, Phase: phase.Planning,
 		Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", HandedOver: true, Repo: "acme/gadgets", DefaultBranch: "main", GitHubRepo: "acme/gadgets"})
@@ -732,7 +733,7 @@ func TestARestingRootOfAnotherProjectHoldsTheSignOff(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			refusal, _, err = engine.SignOffRefusal(ctx, tx, intake.SignOff{Issue: "LEGION-1", By: architectTopicToken(t, "LEGION-1"), Generation: 1, Entry: entry})
+			refusal, _, err = engine.SignOffRefusal(ctx, tx, intake.SignOff{Issue: "LEGION-1", By: architectTopicToken(t, "LEGION-1"), Generation: 1, Entry: entry, Commit: head})
 			return err
 		}); err != nil {
 			t.Fatalf("judge the sign-off of LEGION-1: %v", err)

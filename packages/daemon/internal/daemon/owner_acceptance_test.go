@@ -635,6 +635,24 @@ func ownerToldMarkOf(launch uint64, session string) record.OwnerTold {
 	return told
 }
 
+// seedAcceptanceReview supplies the completed review for a fixture that starts at acceptance.
+func seedAcceptanceReview(t *testing.T, pool *store.Pool, issue string) string {
+	t.Helper()
+	const head = "b0dc4ca5cb2e8aafa69f09b256be02d69eb8d5ef"
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{
+			Issue:         issue,
+			Role:          claim.RoleReviewer,
+			HandoffCommit: head,
+			Decision:      &record.ReviewDecision{State: "approved", Head: head},
+			CompletedAt:   time.Now().Add(-time.Minute),
+		})
+	}); err != nil {
+		t.Fatalf("record the completed review of %s: %v", issue, err)
+	}
+	return head
+}
+
 // ownerToldMigration is the migration that adds the three told columns of step_starts.
 const ownerToldMigration = 20261128211638
 
@@ -657,6 +675,9 @@ const generationBoundsMigration = 20261215102522
 // make (20261217084900_step_sign_off_time), so it applies only after the step runs and the release
 // before holds none of it either.
 const signOffTimeMigration = 20261217084900
+
+// The sign-off commit migration also needs the table the step-runs migration creates.
+const signOffReadCommitMigration = 20261222042641
 
 // noRoundCountMigration drops the round counts of phases and plan_tasks
 // (20261217084908_no_round_count), columns the step runs copy, so it applies only after the step
@@ -688,7 +709,8 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
 		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration ||
 			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration ||
-			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration
+			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration ||
+			migration.Version == signOffReadCommitMigration
 	}))
 	pool := st.Pool()
 	records := record.NewStore()
@@ -751,7 +773,8 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("read the open step of LEGION-208: %v", err)
 	}
-	if result := apply("sign-off", intake.SignOff{Issue: "LEGION-208", By: owner, Generation: 1, Entry: entry}); result.Refusal != nil {
+	head := seedAcceptanceReview(t, pool, "LEGION-208")
+	if result := apply("sign-off", intake.SignOff{Issue: "LEGION-208", By: owner, Generation: 1, Entry: entry, Commit: head}); result.Refusal != nil {
 		t.Fatalf("the sign-off of LEGION-208 = %+v, want it taken", result.Refusal)
 	}
 	if result := apply("move-back", intake.BackwardMove{Issue: "LEGION-210", Requester: claim.RoleImplementer, To: phase.Implementing,

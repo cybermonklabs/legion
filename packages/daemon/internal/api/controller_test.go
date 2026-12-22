@@ -448,7 +448,7 @@ func TestCredentialAndWorkflowRoutesRefuseAMissingFieldWithACode(t *testing.T) {
 		{"/legion/v1/handoff/complete", `{"grantId":"g"}`, "summary"},
 		{"/legion/v1/issues/status", `{"grantId":"g","issue":"LEGION-208"}`, "status"},
 		{"/legion/v1/issues/status", `{"grantId":"g","issue":"LEGION-208","status":"todo"}`, "expectedSequence"},
-		{"/legion/v1/signoff", `{"grantId":"g"}`, "issue"},
+		{"/legion/v1/signoff", `{"grantId":"g","commit":"` + headSHA + `"}`, "issue"},
 		{"/legion/v1/controller/github-credential", "{}", "secret"},
 		{"/legion/v1/children/rerun", `{"grantId":"g"}`, "issue"},
 	} {

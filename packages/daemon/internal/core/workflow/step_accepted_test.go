@@ -35,7 +35,7 @@ func TestASignOffsStartNamesTheAcceptedPlace(t *testing.T) {
 		accepted int64
 	}{
 		{"the settle's sign-off pass", atSignOff(), NewSettle(300), EffectOweTask, 2},
-		{"the sign_off event", unsigned, NewSignOff(300, "a"), EffectOweTask, 2},
+		{"the sign_off event", unsigned, NewSignOff(300, "a", "h2"), EffectOweTask, 2},
 		{"the retro's agent busy", busy, NewSettle(300), EffectAwaitAgent, 2},
 		{"an agent wait the hand-off answers", with(busy, func(s *State) { s.Tasks[0].At, s.Rows = 4, nil }),
 			NewAwaitAgent(300, Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 4, Phase: Retro, Accepted: 7}), EffectAwaitAgent, 0},

@@ -152,14 +152,27 @@ func (r *priorityWakeRig) wantPhase(issue string, want phase.Phase, what string)
 func (r *priorityWakeRig) signedOffIntoMerging() string {
 	r.t.Helper()
 	key := r.rootIn(phase.Accepting)
+	head := r.seedSignOffReviewHead(key)
 	owner := mustClaimToken(r.t, key, claim.RoleArchitect)
 	seedAcceptanceRun(r.t, r.pool, key, "default", 1, owner, record.RunOpen, r.clock.Now())
 	engine := r.engine()
-	r.signOff(key, engine)
+	r.signOff(key, head, engine)
 	r.wantPhase(key, phase.Retro, "the owner's sign-off")
-	r.completeRetro(key, "sha-"+key, engine)
+	r.completeRetro(key, head, engine)
 	r.wantPhase(key, phase.Merging, "the retro's completion")
 	return key
+}
+
+func (r *priorityWakeRig) seedSignOffReviewHead(key string) string {
+	r.t.Helper()
+	head := "sha-" + key
+	if err := store.Transact(r.t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, StepTask: "default", StepPlace: 4,
+			HandoffCommit: head})
+	}); err != nil {
+		r.t.Fatalf("seed the review head of %s: %v", key, err)
+	}
+	return head
 }
 
 // signedOffBeforeTheReview is the rig's next issue, whose owner's plan runs the task
@@ -223,7 +236,7 @@ func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 		Role: claim.RoleImplementer, Claim: mustClaimToken(r.t, key, claim.RoleImplementer), Summary: "implemented",
 		Commit: head, HandoffRecord: "implement-" + key, HandoffVersion: 1}, engine)
 	r.wantPhase(key, phase.Accepting, "the implementer's completion")
-	r.signOff(key, engine)
+	r.signOff(key, head, engine)
 	r.wantPhase(key, phase.Reviewing, "the owner's sign-off")
 	seedReviewerSession(r.t, r.pool, "LEGION", key, "ses-reviewer")
 	applyFact(r.t, r.pool, "github", "approved-"+key, intake.PullRequestReview{Repo: "acme/widgets", Number: number,
@@ -258,7 +271,7 @@ func (r *priorityWakeRig) signedOffBeforeTheReview(oldLine bool) string {
 
 // signOff applies the root architect's sign_off of the run of key's acceptance that stands open,
 // as the route builds it.
-func (r *priorityWakeRig) signOff(key string, engine *workflow.Engine) {
+func (r *priorityWakeRig) signOff(key, commit string, engine *workflow.Engine) {
 	r.t.Helper()
 	var entry record.StepEntry
 	if err := store.Transact(r.t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -269,7 +282,7 @@ func (r *priorityWakeRig) signOff(key string, engine *workflow.Engine) {
 		r.t.Fatalf("read the run of %s's acceptance: %v", key, err)
 	}
 	applyFact(r.t, r.pool, "api", "sign-off-"+key, intake.SignOff{Issue: key, By: mustClaimToken(r.t, key, claim.RoleArchitect),
-		Generation: 1, Entry: entry}, engine)
+		Generation: 1, Entry: entry, Commit: commit}, engine)
 }
 
 // completeRetro applies the implementer's completion of key's retro at commit.

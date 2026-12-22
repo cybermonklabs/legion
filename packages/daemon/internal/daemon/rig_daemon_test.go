@@ -593,7 +593,7 @@ func (r *rigDaemon) signOffTo(next phase.Phase) {
 	t.Helper()
 	c := r.worker(claim.RoleArchitect)
 	c.ownTurn()
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": c.grant(), "issue": r.key}, false); status != http.StatusOK {
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": c.grant(), "issue": r.key, "commit": stepRecordsHead}, false); status != http.StatusOK {
 		t.Fatalf("the architect's sign-off of %s = %d %s, want 200", r.key, status, body)
 	}
 	r.waitPhase(next)

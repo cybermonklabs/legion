@@ -485,7 +485,7 @@ func TestAnAcceptanceRecordsItsRequestWithNoAsker(t *testing.T) {
 		during, sent = askerRowsWhole(t, h, "LEGION-208"), write.Key
 		return dispatch.Issue{}, false, nil
 	}
-	if answer := h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil); answer.Code != http.StatusOK {
+	if answer := h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208", "commit": headSHA}, nil); answer.Code != http.StatusOK {
 		t.Fatalf("the sign-off = %d %s, want 200", answer.Code, answer.Body)
 	}
 	if want := []string{fmt.Sprintf(`(7,retro,"","",%s)`, sent)}; !slices.Equal(during, want) {
@@ -502,7 +502,7 @@ func TestAnAcceptanceRecordsItsRequestWithNoAsker(t *testing.T) {
 	h, _, statuses = newAcceptanceHarness(t, nil, nil)
 	architect = newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	statuses.foreignOpen = map[string][]dispatch.ForeignChild{"LEGION-208": {{Key: "OTHR-5", Project: "OTHR", Status: "triage"}}}
-	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
+	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208", "commit": headSHA}, nil),
 		http.StatusConflict, "SIGNOFF_CHILD_OPEN")
 	if left := askerRowsOf(t, h, "LEGION-208", `row(reading_seq)::text`); len(left) != 0 {
 		t.Fatalf("the rows of LEGION-208 after Dispatch refused the acceptance = %q, want none", left)

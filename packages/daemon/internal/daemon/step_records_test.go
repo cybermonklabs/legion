@@ -177,7 +177,7 @@ func TestOnlyTheSignOffAndTheMergeWaitForDispatch(t *testing.T) {
 	r.review("APPROVED", phase.Accepting)
 	architect := r.worker(claim.RoleArchitect)
 	architect.ownTurn()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(), "issue": r.key}, false)
+	status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(), "issue": r.key, "commit": stepRecordsHead}, false)
 	if status != http.StatusBadGateway || !strings.Contains(string(body), `"DISPATCH_FAILED"`) {
 		t.Fatalf("the architect's sign-off of %s while Dispatch is stopped = %d %s, want 502 DISPATCH_FAILED", r.key, status, body)
 	}
@@ -707,7 +707,7 @@ func TestAChildsAcceptanceRecordNamesItsOwnArchitect(t *testing.T) {
 		architect.send(shimwire.AgentStart{})
 		architect.waitState(supervise.StateWorking)
 		if status, body := r.heldRequest(architect, "stand-in/child-architect-second", "/legion/v1/signoff", map[string]any{
-			"grantId": architect.grant(), "issue": child,
+			"grantId": architect.grant(), "issue": child, "commit": stepRecordsHead,
 		}); status != http.StatusOK {
 			t.Fatalf("the sign-off of %s by its own architect = %d %s, want 200", child, status, body)
 		}

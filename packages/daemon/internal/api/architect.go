@@ -165,6 +165,7 @@ type SignOffRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`
 	Task    string `json:"task,omitempty"`
+	Commit  string `json:"commit"`
 }
 
 // SignOffResponse confirms the sign-off fact committed.
@@ -1872,7 +1873,7 @@ func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {
 // applied as any fact.
 func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 	var req SignOffRequest
-	if !s.readBody(w, r, &req, nil) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}) {
+	if !s.readBody(w, r, &req, nil) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}, field{"commit", req.Commit}) {
 		return
 	}
 	if !claim.IsIssueKey(req.Issue) {
@@ -1887,7 +1888,7 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	fact := intake.SignOff{Issue: req.Issue, By: grant.Claim, Generation: recorded.Generation, Entry: entry, Task: req.Task}
+	fact := intake.SignOff{Issue: req.Issue, By: grant.Claim, Generation: recorded.Generation, Entry: entry, Task: req.Task, Commit: req.Commit}
 	var judge acceptJudge
 	if s.acceptance != nil {
 		judge = func(ctx context.Context, tx pgx.Tx) (*intake.Refusal, bool, error) {

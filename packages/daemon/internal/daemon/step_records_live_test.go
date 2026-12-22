@@ -239,7 +239,7 @@ func (l *stepRecordsLive) outage() {
 	l.review("APPROVED", phase.Accepting)
 	architect := l.worker(claim.RoleArchitect)
 	architect.ownTurn()
-	status, body := l.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(), "issue": l.key}, false)
+	status, body := l.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(), "issue": l.key, "commit": stepRecordsHead}, false)
 	if status != http.StatusBadGateway || !strings.Contains(string(body), `"DISPATCH_FAILED"`) {
 		t.Fatalf("the architect's sign-off of %s while Dispatch is stopped = %d %s, want 502 DISPATCH_FAILED", l.key, status, body)
 	}
@@ -268,7 +268,7 @@ func (l *stepRecordsLive) outage() {
 	defer l.onSignOffStatusWrite(nil)
 	// Reuse the architect's answer from the refused request: this acceptance still has one model
 	// call, as every later read of its record requires. Each request redeems a fresh grant.
-	status, body = l.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(), "issue": key}, false)
+	status, body = l.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(), "issue": key, "commit": stepRecordsHead}, false)
 	if status != http.StatusOK {
 		t.Fatalf("the architect's sign-off of %s = %d %s, want 200", key, status, body)
 	}

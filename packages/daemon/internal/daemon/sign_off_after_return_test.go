@@ -88,3 +88,43 @@ func TestTheSecondSignOffAtTheSameHeadAfterAReturnReachesMerging(t *testing.T) {
 	}
 	merger.endTurn()
 }
+
+func TestOwnerSignOffRecordsOnlyTheHeadItRead(t *testing.T) {
+	t.Parallel()
+	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
+	r.givePlan("implementer", "tester", "acceptance:owner")
+	r.openGate(phase.Implementing)
+	r.runStep("implementer", answerPass, phase.Testing)
+	r.runStep("tester", answerPass, phase.Accepting)
+
+	owner := r.worker(claim.RoleArchitect)
+	owner.ownTurn()
+	signOff := func(commit string) (int, string) {
+		status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{
+			"grantId": owner.grant(), "issue": r.key, "task": "a", "commit": commit,
+		}, false)
+		return status, string(body)
+	}
+	if status, body := signOff(stepRecordsBase); status != http.StatusConflict || !strings.Contains(body, "SIGNOFF_HEAD_MISMATCH") {
+		t.Fatalf("sign-off of a different commit = %d %s, want 409 SIGNOFF_HEAD_MISMATCH", status, body)
+	}
+	if got := r.d.state().Issues[r.key].Phase; got != phase.Accepting {
+		t.Fatalf("after the refused sign-off the issue is in %s, want accepting", got)
+	}
+	var signed int
+	if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from step_sign_offs where issue = $1`, r.key).Scan(&signed); err != nil || signed != 0 {
+		t.Fatalf("sign-offs after refusal = %d, %v, want none", signed, err)
+	}
+	if status, body := signOff(stepRecordsHead); status != http.StatusOK {
+		t.Fatalf("sign-off of the passed commit = %d %s, want 200", status, body)
+	}
+	r.waitPhase(phase.Merging)
+	task, ok := r.storedPlan(r.key, 1).TaskOf("a")
+	if !ok || task.PassedHead != stepRecordsHead {
+		t.Fatalf("accepted task's passed head = %q (task found: %t), want %s", task.PassedHead, ok, stepRecordsHead)
+	}
+	var endCommit string
+	if err := r.st.Pool().QueryRow(t.Context(), `select end_commit from step_starts where issue = $1 and task = 'a' and role = 'acceptance' and run = 'ended'`, r.key).Scan(&endCommit); err != nil || endCommit != stepRecordsHead {
+		t.Fatalf("acceptance run's end commit = %q, %v, want %s", endCommit, err, stepRecordsHead)
+	}
+}

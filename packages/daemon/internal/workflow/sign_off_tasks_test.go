@@ -37,6 +37,11 @@ import (
 func TestASignOffNamesItsTask(t *testing.T) {
 	t.Parallel()
 	accepting := []string{"implementer", "acceptance:owner", "tester"}
+	seedAHead := func(t *testing.T, pool *pgxpool.Pool, key string) {
+		t.Helper()
+		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: "implementer-claim",
+			StepTask: "a", StepPlace: 1, HandoffCommit: "head-a"})
+	}
 
 	t.Run("two tasks at acceptance", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -47,9 +52,10 @@ func TestASignOffNamesItsTask(t *testing.T) {
 			planTask{id: "b", steps: accepting, agents: []claim.Agent{"implementer-2", "", "test-c"}, state: record.TaskRunning, place: stepPlace(2)},
 			planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, state: record.TaskRunning, place: stepPlace(1)},
 			planTask{id: "d", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
+		seedAHead(t, pool, root.Key)
 		apply := applyFacts(t, pool, engine)
 
-		signOff := rootsSignOff(t, pool, engine, root.Key)
+		signOff := rootsSignOff(t, pool, engine, root.Key, "head-a")
 		mustRefuse(t, "a sign-off that names no task", apply("sign-off-none", signOff),
 			"TASK_REQUIRED", "tasks a, b of LEGION-208 each stand at accepting: name the task with task.")
 		signOff.Task = "c"
@@ -62,7 +68,7 @@ func TestASignOffNamesItsTask(t *testing.T) {
 		assertTask(t, tasks, "a", record.TaskRunning, stepPlace(2))
 		assertTask(t, tasks, "b", record.TaskRunning, stepPlace(2))
 
-		signOff = rootsSignOff(t, pool, engine, root.Key)
+		signOff = rootsSignOff(t, pool, engine, root.Key, "head-a")
 		signOff.Task = "a"
 		mustTake(t, "the sign-off of a", apply("sign-off-a", signOff))
 		tasks = tasksOf(t, pool, engine, root.Key)
@@ -89,9 +95,10 @@ func TestASignOffNamesItsTask(t *testing.T) {
 			planTask{id: "b", steps: accepting, agents: []claim.Agent{"implementer-2", "", "test-c"}, state: record.TaskRunning, place: stepPlace(2)},
 			planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, state: record.TaskRunning, place: stepPlace(1)},
 			planTask{id: "d", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
+		seedAHead(t, pool, root.Key)
 		judge := func(task string) (*intake.Refusal, bool) {
 			t.Helper()
-			fact := rootsSignOff(t, pool, engine, root.Key)
+			fact := rootsSignOff(t, pool, engine, root.Key, "head-a")
 			fact.Task = task
 			var refusal *intake.Refusal
 			var accepts bool
@@ -122,9 +129,10 @@ func TestASignOffNamesItsTask(t *testing.T) {
 			planTask{id: "a", steps: accepting, agents: []claim.Agent{"implementer", "", "tester"}, state: record.TaskRunning, place: stepPlace(2)},
 			planTask{id: "b", steps: accepting, agents: []claim.Agent{"implementer-2", "", "test-c"}, state: record.TaskRunning, place: stepPlace(1)},
 			planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"reviewer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+		seedAHead(t, pool, root.Key)
 		apply := applyFacts(t, pool, engine)
 
-		mustTake(t, "a sign-off that names no task", apply("sign-off-one", rootsSignOff(t, pool, engine, root.Key)))
+		mustTake(t, "a sign-off that names no task", apply("sign-off-one", rootsSignOff(t, pool, engine, root.Key, "head-a")))
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertTask(t, tasks, "a", record.TaskRunning, stepPlace(3))
 		assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
@@ -136,9 +144,10 @@ func TestASignOffNamesItsTask(t *testing.T) {
 		root := stepRoot(t, pool, phase.Accepting)
 		seedTasks(t, pool, root.Key, root.Generation,
 			planTask{id: "a", steps: accepting, agents: []claim.Agent{"implementer", "", "tester"}, state: record.TaskRunning, place: stepPlace(2)})
+		seedAHead(t, pool, root.Key)
 		apply := applyFacts(t, pool, engine)
 
-		mustTake(t, "a sign-off that names no task", apply("sign-off-one-unnamed", rootsSignOff(t, pool, engine, root.Key)))
+		mustTake(t, "a sign-off that names no task", apply("sign-off-one-unnamed", rootsSignOff(t, pool, engine, root.Key, "head-a")))
 		assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(3))
 	})
 
@@ -148,22 +157,23 @@ func TestASignOffNamesItsTask(t *testing.T) {
 		root := stepRoot(t, pool, phase.Accepting)
 		seedTasks(t, pool, root.Key, root.Generation,
 			planTask{id: "a", steps: accepting, agents: []claim.Agent{"implementer", "", "tester"}, state: record.TaskRunning, place: stepPlace(2)})
+		seedAHead(t, pool, root.Key)
 		apply := applyFacts(t, pool, engine)
 
-		signOff := rootsSignOff(t, pool, engine, root.Key)
+		signOff := rootsSignOff(t, pool, engine, root.Key, "head-a")
 		signOff.Task = "b"
 		mustRefuse(t, "a sign-off naming an unknown task", apply("sign-off-unknown", signOff),
 			"TASK_NOT_AT_PHASE", "the plan of LEGION-208 holds no task b, so it stands at no accepting.")
 		assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(2))
 
-		signOff = rootsSignOff(t, pool, engine, root.Key)
+		signOff = rootsSignOff(t, pool, engine, root.Key, "head-a")
 		signOff.Task = "a"
 		mustTake(t, "a sign-off naming its one task", apply("sign-off-named", signOff))
 		assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(3))
 
 		// Outside accepting: no task named is refused SIGNOFF_OUTSIDE_ACCEPTING as on the base;
 		// naming the task itself is refused TASK_NOT_AT_PHASE.
-		outside := rootsSignOff(t, pool, engine, root.Key)
+		outside := rootsSignOff(t, pool, engine, root.Key, "head-a")
 		mustRefuse(t, "a sign-off outside accepting naming no task", apply("sign-off-outside-none", outside),
 			"SIGNOFF_OUTSIDE_ACCEPTING", "LEGION-208 is in phase testing, not accepting; this sign-off changed nothing")
 		outside.Task = "a"

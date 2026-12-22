@@ -169,7 +169,7 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   release_children: ["issues"],
   retry_or_escalate: ["issue", "decision", "reason", "task"],
   escalate: ["reason"],
-  sign_off: ["issue", "task"],
+  sign_off: ["issue", "task", "commit"],
   withdraw_defect: ["issue", "defect", "reason"],
   close_root: ["issue", "reason"],
   rerun_child: ["issue"],
@@ -666,6 +666,10 @@ function toolSchema(pi: PiApi): unknown {
         "stop_task's task: the id of its plan_task block in the plan Legion runs for the issue, default for the project's default steps. sign_off, retry_or_escalate and request_backward_move take it too, naming the task of the plan the call is of: retry_or_escalate needs it when two or more tasks are held, and sign_off and request_backward_move need it when two or more tasks of the issue each have a step that started and has not ended, or two or more stand in accepting"
       )
       .optional(),
+    commit: z
+      .string()
+      .describe("sign_off: the exact commit whose acceptance evidence you read")
+      .optional(),
     to: phaseOp.to,
     // The why of the operations that take one, a string as the phase op's own `reason` is, and
     // register_gate's reason for its basis. Agents sent it to rerun_child too, whose daemon route
@@ -1137,7 +1141,9 @@ export function createLegionTool(deps: {
         "of a parent in awaiting_children (WAITING_ON_CHILDREN, naming its open Dispatch children: act on the children). It also " +
         "refuses, changing nothing, a stop of an issue outside your tree or one that left it (ISSUE_OUTSIDE_TREE), and a stop of a run " +
         "of the issue that ended before Legion applied it: read the issue again (TASK_STALE_GENERATION). " +
-        "sign_off (issue, task) is the architect's acceptance of a task of an issue in accepting, moving the task to its next step; where the " +
+        "sign_off (issue, task, commit) accepts a task in accepting and moves it to its next step. " +
+        "Supply the exact commit whose acceptance evidence you read. " +
+        "On SIGNOFF_HEAD_MISMATCH, read the evidence at the commit in the refusal before you retry. Where the " +
         "acceptance is the task's last step, it moves the task that no task needs to merging, starting the merger and the retro together, " +
         "and any other task is done. task names the task the sign-off accepts; a sign-off that names none is refused TASK_REQUIRED, naming " +
         "the tasks, where two or more tasks of the issue each have a step that started and has not ended, or two or more stand in accepting, " +
@@ -1801,11 +1807,12 @@ export function createLegionTool(deps: {
             // A repeat after a sign-off that landed finds the issue out of accepting, at its task's next
             // step, in merging, or in retro on a run that started before this release, and changes nothing.
             const issue = requiredString(parameters, operation, "issue");
+            const commit = requiredString(parameters, operation, "commit");
             const task = namedTask(parameters, operation);
             await retryWhileDaemonRestarts(
               "sign_off",
               async () =>
-                client.signOff({ grantId: await mintClaimGrant(client, active), issue, ...task }),
+                client.signOff({ grantId: await mintClaimGrant(client, active), issue, ...task, commit }),
               restart
             );
             return jsonSuccess({});

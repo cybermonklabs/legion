@@ -29,7 +29,7 @@ func seedBeneath(t *testing.T, pool *pgxpool.Pool, key, tree, parent string, at 
 func signOffNow(t *testing.T, pool *pgxpool.Pool, id, key string) intake.Result {
 	t.Helper()
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, rootsSignOff(t, pool, engine, key), engine, admissionStub{})
+	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, rootsSignOff(t, pool, engine, key, "head"), engine, admissionStub{})
 	if err != nil {
 		t.Fatalf("apply %s: %v", id, err)
 	}
@@ -117,13 +117,13 @@ func TestTheSignOffAndCloseJudgementsReadTheirFactsRefusalsReadOnly(t *testing.T
 		return intake.CloseRoot{Issue: key, Reason: "moot", By: by, Generation: generation}
 	}
 
-	if refusal, _ := signOffJudged(rootsSignOff(t, pool, engine, "LEGION-208")); refusal == nil || refusal.Code != "SIGNOFF_CHILD_IN_WORKFLOW" || !strings.Contains(refusal.Message, "LEGION-209") {
+	if refusal, _ := signOffJudged(rootsSignOff(t, pool, engine, "LEGION-208", "head")); refusal == nil || refusal.Code != "SIGNOFF_CHILD_IN_WORKFLOW" || !strings.Contains(refusal.Message, "LEGION-209") {
 		t.Fatalf("the sign-off judgement with LEGION-209 beneath = %+v, want SIGNOFF_CHILD_IN_WORKFLOW naming it", refusal)
 	}
 	if refusal := closeJudged(rootsClose("LEGION-208")); refusal == nil || refusal.Code != "CLOSE_AFTER_PHASE_STARTED" {
 		t.Fatalf("the close judgement of a root in accepting = %+v, want CLOSE_AFTER_PHASE_STARTED", refusal)
 	}
-	if refusal, _ := signOffJudged(rootsSignOff(t, pool, engine, "LEGION-209")); refusal == nil || refusal.Code != "SIGNOFF_OUTSIDE_ACCEPTING" {
+	if refusal, _ := signOffJudged(rootsSignOff(t, pool, engine, "LEGION-209", "")); refusal == nil || refusal.Code != "SIGNOFF_OUTSIDE_ACCEPTING" {
 		t.Fatalf("the sign-off judgement of an issue in implementing = %+v, want SIGNOFF_OUTSIDE_ACCEPTING", refusal)
 	}
 	if refusal, accepts := signOffJudged(intake.SignOff{Issue: "LEGION-999"}); refusal != nil || !accepts {
@@ -131,7 +131,7 @@ func TestTheSignOffAndCloseJudgementsReadTheirFactsRefusalsReadOnly(t *testing.T
 	}
 	assertPhase(t, pool, phase.Accepting)
 	leave(t, pool, "LEGION-209", phase.Done, "done")
-	if refusal, accepts := signOffJudged(rootsSignOff(t, pool, engine, "LEGION-208")); refusal != nil || !accepts {
+	if refusal, accepts := signOffJudged(rootsSignOff(t, pool, engine, "LEGION-208", "head")); refusal != nil || !accepts {
 		t.Fatalf("the sign-off judgement once the issue beneath left = %+v, accepts %v; want none, and the sign-off accepting the issue", refusal, accepts)
 	}
 	if result := signOffNow(t, pool, "signoff-judged", "LEGION-208"); result.Refusal != nil {
@@ -149,7 +149,7 @@ func TestTheAcceptanceJudgementsMeetTheRequestFences(t *testing.T) {
 	pool := migratedPool(t)
 	seedAccepting(t, pool)
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	signOff := rootsSignOff(t, pool, engine, "LEGION-208")
+	signOff := rootsSignOff(t, pool, engine, "LEGION-208", "head")
 	judged := func(fact intake.Fact) *intake.Refusal {
 		t.Helper()
 		var refusal *intake.Refusal
@@ -209,7 +209,7 @@ func TestASignOffBeforeAnotherStepAcceptsNothing(t *testing.T) {
 			t.Parallel()
 			pool := plannedConflictIssue(t, phase.Accepting, settledGreen("lint"), tc.steps...)
 			engine := readsAfter(2 * time.Minute)
-			fact := rootsSignOff(t, pool, engine, "LEGION-208")
+			fact := rootsSignOff(t, pool, engine, "LEGION-208", conflictHead)
 			var refusal *intake.Refusal
 			var accepts bool
 			if err := pgx.BeginTxFunc(context.Background(), pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {

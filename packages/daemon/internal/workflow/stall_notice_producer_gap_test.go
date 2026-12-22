@@ -279,8 +279,9 @@ func TestStallProducerOwnerSignsOffBeforePullRequest(t *testing.T) {
 	pool := migratedPool(t)
 	standsIn(t, pool, phase.Accepting, "needs_review")
 	stallGapAssertNoPullRequest(t, pool)
+	seedPhase(t, pool, record.PhaseRow{Issue: stallGapIssue, Role: claim.RoleReviewer, Claim: "review-claim", HandoffCommit: conflictHead})
 	engine := readsAfter(time.Minute)
-	fact := rootsSignOff(t, pool, engine, stallGapIssue)
+	fact := rootsSignOff(t, pool, engine, stallGapIssue, conflictHead)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		refusal, accepts, err := engine.SignOffRefusal(t.Context(), tx, fact)
 		if err != nil || refusal != nil || !accepts {

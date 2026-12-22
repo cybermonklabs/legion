@@ -284,5 +284,5 @@ func loggedAcceptanceHarness(t *testing.T, over func(*statusRecorder) dispatch.C
 func signOffOf(t *testing.T, h *harness) *httptest.ResponseRecorder {
 	t.Helper()
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	return h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil)
+	return h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208", "commit": headSHA}, nil)
 }

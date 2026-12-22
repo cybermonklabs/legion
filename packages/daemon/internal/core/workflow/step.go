@@ -39,7 +39,7 @@ func Step(s State, e Event) (State, []Effect) {
 			return agentAvailable(s, e.At, s.Generation, &e.Point)
 		}
 	case EventSignOff:
-		return signOff(s, e.At, e.SignOffTask)
+		return signOff(s, e.At, e.SignOffTask, e.SignOffCommit)
 	}
 	return s, nil
 }

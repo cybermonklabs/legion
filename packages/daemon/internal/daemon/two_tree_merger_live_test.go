@@ -33,7 +33,7 @@ func (r *lateCompletionLive) mergerCompletesLate() {
 		r.twoTree.observeRegistration(architect, r.twoTree.helper.Contract)
 	}
 	r.assertPaneBackend(claim.RoleArchitect)
-	result, _ := r.repeatCompletion(claim.RoleArchitect, "accept the reviewed issue", map[string]any{"op": "sign_off", "issue": r.key})
+	result, _ := r.repeatCompletion(claim.RoleArchitect, "accept the reviewed issue", map[string]any{"op": "sign_off", "issue": r.key, "commit": r.head})
 	if result.isError {
 		t.Fatalf("ordinary-merge-transition: architect sign_off: %s", result.text)
 	}

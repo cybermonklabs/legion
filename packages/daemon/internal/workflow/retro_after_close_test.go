@@ -144,7 +144,8 @@ func (r *retroRig) walkTo(t *testing.T, key string, at phase.Phase) {
 			t.Fatalf("%s stands in %s, and no move of its line %v takes it on towards %s", key, from, line, at)
 		}
 		if from == phase.Accepting {
-			fact := rootsSignOff(t, r.pool, r.engine, key)
+			pr := recordedPR(t, r.pool, key)
+			fact := rootsSignOff(t, r.pool, r.engine, key, pr.HeadSHA)
 			id := "retro-walk-sign-off:" + StepID(key, fact.Generation, fact.Entry.Place, fact.Entry.Starts)
 			mustTake(t, "the owner's sign-off", r.apply(id, fact))
 		} else {

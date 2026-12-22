@@ -59,7 +59,7 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 		engine, clock := controlledEngine()
 		move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 		assertPhase(t, pool, phase.Accepting)
-		applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, root.Key))
+		applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, root.Key, "head"))
 		assertPhase(t, pool, phase.Retro)
 		outboxRan(t, pool)
 		return pool, engine, clock
@@ -106,7 +106,7 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 		assertPhase(t, pool, phase.Reviewing)
 		move(t, pool, engine, "LEGION-208", TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 		assertPhase(t, pool, phase.Accepting)
-		applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208"))
+		applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208", "head"))
 		assertPhase(t, pool, phase.Retro)
 		outboxRan(t, pool)
 		again := retroDone
@@ -180,7 +180,7 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 				assertPhase(t, pool, phase.Reviewing)
 				move(t, pool, engine, "LEGION-208", TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
 				assertPhase(t, pool, phase.Accepting)
-				applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208"))
+				applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208", "head"))
 				assertPhase(t, pool, phase.Retro)
 				outboxRan(t, pool)
 				again := retroDone
@@ -218,7 +218,7 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 		engine, clock := controlledEngine()
 		// The boot before the sign-off opens the acceptance no start of this release counted, as
 		// an issue in accepting at the deploy: the architect raises no entry, so its moment is unknown.
-		applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208"))
+		applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208", "head"))
 		assertPhase(t, pool, phase.Retro)
 		var acceptance record.Run
 		if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
@@ -378,7 +378,7 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 				assertWalksAt(t, pool, engine, "LEGION-208", phase.Accepting, stepPlace(3))
 				outboxRan(t, pool)
 				clock.now = clock.now.Add(time.Second)
-				applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208"))
+				applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208", "head"))
 				finishEntry(t, pool, engine, clock, "retro done")
 				if !line.oldLine {
 					assertMergerBesideTheRetro(t, pool, "LEGION-208", 1, 0)
@@ -393,7 +393,7 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 				pool, engine, clock := readyPlan(t, "implementer", "acceptance:owner", string(role))
 				assertWalksAt(t, pool, engine, "LEGION-208", phase.Accepting, stepPlace(2))
 				clock.now = clock.now.Add(time.Second)
-				applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208"))
+				applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208", "head"))
 				at := phase.Reviewing
 				if role == claim.RoleTester {
 					at = phase.Testing
@@ -503,7 +503,7 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 				assertWalksAt(t, pool, engine, "LEGION-208", phase.Accepting, stepPlace(3))
 				outboxRan(t, pool)
 				clock.now = clock.now.Add(time.Second)
-				applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208"))
+				applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208", "head"))
 				finishEntry(t, pool, engine, clock, "retro done again")
 				if start := mergerStart(t, pool, "LEGION-208", "after a fresh sign-off"); !start.AfterSignOff {
 					t.Fatalf("the merger's start after a fresh sign-off = %+v, want afterSignOff", start)

@@ -242,7 +242,7 @@ func startFenceOrderAcceptance(t *testing.T, r *causalRig, client dispatch.Clien
 		t.Fatal(err)
 	}
 	return startFenceOrderHTTP(t, fenceOrderAPI(r, client), "/legion/v1/signoff", map[string]any{
-		"grantId": grant.ID, "issue": mnwChild,
+		"grantId": grant.ID, "issue": mnwChild, "commit": stepRecordsHead,
 	})
 }
 

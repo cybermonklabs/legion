@@ -3270,7 +3270,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	// the run, so a notice of an earlier generation is stopped by that run check. A failed read
 	// retries the row rather than publish the text the Reason was composed with.
 	if payload.OwnerStep != nil {
-		runs, err := r.ownerStepRuns(ctx, row.Issue, *payload.OwnerStep)
+		runs, err := r.ownerStepRuns(ctx, row.Issue, issue.Generation, *payload.OwnerStep)
 		if err != nil {
 			return err
 		}
@@ -3278,9 +3278,6 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			r.log.Info(ownerStepStaleLine, "row", row.ID, "issue", row.Issue, "architect", architect, "phase", payload.Phase,
 				"task", payload.OwnerStep.Task, "place", payload.OwnerStep.Place, "starts", payload.OwnerStep.Starts)
 			return nil
-		}
-		if payload.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, issue.Generation, issue.Generation, payload.OwnerStep.Task, payload.Reason); err != nil {
-			return fmt.Errorf("read the text of the task of %s's owner-step: %w", row.Issue, err)
 		}
 	}
 	// A row waits here while its architect's pod is released or relaunching, and a re-held copy
@@ -3361,6 +3358,22 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	// ownerStepTold's.
 	var told supervise.Claim
 	if payload.OwnerStep != nil {
+		if err := r.admitOwnerStep(ctx, row, issue, architect, payload); err != nil {
+			return err
+		}
+		if runs, err := r.ownerStepRuns(ctx, row.Issue, issue.Generation, *payload.OwnerStep); err != nil || !runs {
+			return err
+		}
+		if payload.Reason == "" {
+			payload.Reason, err = r.restoreOwnerStepText(ctx, issue, *payload.OwnerStep)
+			if err != nil || payload.Reason == "" {
+				return err
+			}
+		}
+		if payload.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, issue.Generation, issue.Generation, payload.OwnerStep.Task, payload.Reason); err != nil {
+			return fmt.Errorf("read the text of the task of %s's owner-step: %w", row.Issue, err)
+		}
+		notice.Reason = payload.Reason
 		view, err := r.heldClaim(ctx, nil, architect)
 		if err != nil {
 			return err

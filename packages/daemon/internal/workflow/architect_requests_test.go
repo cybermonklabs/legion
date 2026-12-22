@@ -91,7 +91,7 @@ func personsTodoOnChild(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, p
 type architectsRequest struct {
 	name string
 	at   phase.Phase
-	fact func(by claim.Token, read record.Issue, entry record.StepEntry) intake.Fact
+	fact func(by claim.Token, read record.Issue, entry record.StepEntry, commit string) intake.Fact
 	// moved says whether the request moved the issue from where it stood, on w, the walk of its run
 	// after the request: the sign-off to the phase the pass of the last step enters (Walk.afterSteps:
 	// merging, with the retro beside it, or the retro of a run with no plan rows), the move back to
@@ -100,14 +100,14 @@ type architectsRequest struct {
 }
 
 var architectsRequests = []architectsRequest{
-	{"sign_off", phase.Accepting, func(by claim.Token, read record.Issue, entry record.StepEntry) intake.Fact {
-		return intake.SignOff{Issue: read.Key, By: by, Generation: read.Generation, Entry: entry}
+	{"sign_off", phase.Accepting, func(by claim.Token, read record.Issue, entry record.StepEntry, commit string) intake.Fact {
+		return intake.SignOff{Issue: read.Key, By: by, Generation: read.Generation, Entry: entry, Commit: commit}
 	}, func(issue record.Issue, w Walk) bool { return issue.Phase == w.afterSteps() }},
-	{"request_backward_move", phase.Accepting, func(by claim.Token, read record.Issue, entry record.StepEntry) intake.Fact {
+	{"request_backward_move", phase.Accepting, func(by claim.Token, read record.Issue, entry record.StepEntry, _ string) intake.Fact {
 		return intake.BackwardMove{Issue: read.Key, Requester: claim.RoleArchitect, To: phase.Implementing, Reason: "the evidence does not cover the migration",
 			By: by, Generation: read.Generation, Entry: entry}
 	}, func(issue record.Issue, _ Walk) bool { return issue.Phase == phase.Implementing }},
-	{"retry_or_escalate", phase.Held, func(by claim.Token, read record.Issue, _ record.StepEntry) intake.Fact {
+	{"retry_or_escalate", phase.Held, func(by claim.Token, read record.Issue, _ record.StepEntry, _ string) intake.Fact {
 		return intake.RetryOrEscalate{Issue: read.Key, Decision: intake.RetryDecision, Reason: "go on", By: by, Generation: read.Generation}
 	}, func(issue record.Issue, _ Walk) bool { return issue.Phase == phase.Implementing }},
 }
@@ -172,7 +172,7 @@ func TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 				engine := returnEngine()
 				read := subTreeTarget(t, pool, engine, request.at)
 				readEntry := openStepOf(t, pool, engine, read.Key)
-				fact := request.fact(subArchitect(t, "LEGION-209"), read, readEntry)
+				fact := request.fact(subArchitect(t, "LEGION-209"), read, readEntry, "head-44")
 				if window.between != nil {
 					window.between(t, pool, engine)
 				}

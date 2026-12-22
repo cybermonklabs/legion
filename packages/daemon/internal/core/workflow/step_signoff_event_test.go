@@ -21,7 +21,7 @@ func accepting() State {
 // completed at 300, the retro owed to the implementer at entry 1.
 func signedMoved() State {
 	return with(accepting(), func(s *State) {
-		s.Rows = append(s.Rows, Row{Task: "a", Place: 3, Role: Architect, Completed: 300})
+		s.Rows = append(s.Rows, Row{Task: "a", Place: 3, Role: Architect, Completed: 300, Commit: "h2"})
 		s.Tasks[0].At = 4
 		s.Runs = append(s.Runs, run(4, Implementer, cImplementer, 1))
 		s.Owed = []Owed{{Effect: 5, Claim: cImplementer, Task: "a", Place: 4, Role: Implementer, Entry: 1}}
@@ -35,7 +35,7 @@ func signedMovedEffects() []Effect {
 		{ID: 5, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 4, Phase: Retro, Entry: 1,
 			Report: reviewHandoff(), Accepted: 2}},
 		openStep(6, "LEG-7/a/4/implementer/1", 5),
-		stepEnd(7, StepRecord{Task: "a", Place: 3, Role: Architect, Result: ResultPassed}),
+		stepEnd(7, StepRecord{Task: "a", Place: 3, Role: Architect, Result: ResultPassed, Commit: "h2"}),
 	}
 }
 
@@ -58,10 +58,10 @@ func TestStepSignOffEvent(t *testing.T) {
 				"written; or the second sign-off moves the task again or changes more than the effect counter",
 			start: accepting(),
 			steps: []step{
-				{NewSignOff(300, ""), moved, signedMovedEffects()},
+				{NewSignOff(300, "", "h2"), moved, signedMovedEffects()},
 				func() step {
 					s, e := signOffRefused(moved, "SIGNOFF_OUTSIDE_ACCEPTING", outside)
-					return step{NewSignOff(400, ""), s, e}
+					return step{NewSignOff(400, "", "stale"), s, e}
 				}(),
 			},
 		},
@@ -69,7 +69,7 @@ func TestStepSignOffEvent(t *testing.T) {
 			name:    "a sign-off naming the task at the acceptance moves it as a sign-off naming none",
 			control: "a named task is judged apart from the one at the acceptance",
 			start:   accepting(),
-			steps:   []step{{NewSignOff(300, "a"), moved, signedMovedEffects()}},
+			steps:   []step{{NewSignOff(300, "a", "h2"), moved, signedMovedEffects()}},
 		},
 		{
 			name:    "a sign-off of a task at its reviewer's step is refused outside accepting, naming the issue's phase",
@@ -78,16 +78,16 @@ func TestStepSignOffEvent(t *testing.T) {
 			steps: []step{func() step {
 				s := with(accepting(), func(s *State) { s.Tasks[0].At = 2 })
 				next, e := signOffRefused(s, "SIGNOFF_OUTSIDE_ACCEPTING", "LEG-7 is in phase reviewing, not accepting; this sign-off changed nothing")
-				return step{NewSignOff(300, ""), next, e}
+				return step{NewSignOff(300, "", "stale"), next, e}
 			}()},
 		},
 		{
 			name:    "in a tree that lingers the sign-off writes the acceptance's row and moves nothing",
 			control: "the sign-off moves the task in a lingering tree, or writes no row",
 			start:   with(accepting(), func(s *State) { s.Lingers = true }),
-			steps: []step{{NewSignOff(300, ""), with(accepting(), func(s *State) {
+			steps: []step{{NewSignOff(300, "", "h2"), with(accepting(), func(s *State) {
 				s.Lingers = true
-				s.Rows = append(s.Rows, Row{Task: "a", Place: 3, Role: Architect, Completed: 300})
+				s.Rows = append(s.Rows, Row{Task: "a", Place: 3, Role: Architect, Completed: 300, Commit: "h2"})
 			}), nil}},
 		},
 	} {
@@ -107,9 +107,121 @@ func TestStepSignOffEvent(t *testing.T) {
 	}
 }
 
-// Each refusal of the sign-off, in the engine's order: the issue's wait on its open children, then
-// the task, then the first hold on the acceptance. A refusal changes nothing but the effect
-// counter, and emits the one refusal, 409.
+func TestStepSignOffRequiresTheAcceptedHead(t *testing.T) {
+	t.Parallel()
+	const pullHead, joinedHead = "pull-head", "joined-head"
+	accept := LineStep{Phase: Accepting, Role: Architect, Claim: owner, Owner: true}
+	for _, c := range []struct {
+		name     string
+		accepted LineStep
+		row      Row
+		pull     string
+		want     string
+		wrong    []string
+	}{
+		{
+			name:     "tester commit before the pull request and join",
+			accepted: LineStep{Phase: Testing, Role: Tester},
+			row:      Row{Commit: "tested-head"},
+			pull:     pullHead,
+			want:     "tested-head",
+			wrong:    []string{"tested", pullHead, joinedHead},
+		},
+		{
+			name:     "approved review head before the reported commit, pull request, and join",
+			accepted: LineStep{Phase: Reviewing, Role: Reviewer},
+			row:      Row{Commit: "reported-head", Decision: ReviewDecision{State: DecisionApproved, Head: "approved-head"}},
+			pull:     pullHead,
+			want:     "approved-head",
+			wrong:    []string{"reported-head", pullHead, joinedHead},
+		},
+		{
+			name:     "task pull request before the join if the accepted step has no commit",
+			accepted: LineStep{Phase: Planning, Role: Planner},
+			pull:     pullHead,
+			want:     pullHead,
+			wrong:    []string{joinedHead},
+		},
+		{
+			name:     "joined head if no accepted step or pull request names a commit",
+			accepted: LineStep{Phase: Planning, Role: Planner},
+			want:     joinedHead,
+			wrong:    []string{"stale"},
+		},
+		{
+			name:     "no joined head fallback for a task that implements",
+			accepted: LineStep{Phase: Implementing, Role: Implementer, Implements: true},
+			wrong:    []string{joinedHead},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			task := Task{ID: "a", At: 2, State: TaskRunning, Line: []LineStep{c.accepted, accept}, JoinedHead: joinedHead}
+			if c.pull != "" {
+				task.PullState, task.PullHead = PullRequestOpen, c.pull
+			}
+			row := c.row
+			row.Task, row.Place, row.Role, row.Completed = "a", 1, c.accepted.Role, 200
+			start := State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Tasks: []Task{task},
+				Rows: []Row{row}, Runs: []Run{{Task: "a", Place: 2, Role: Architect, Claim: owner}}}
+			unchanged := with(start, func(s *State) { s.LastEffect++ })
+			for _, commit := range append([]string{""}, c.wrong...) {
+				next, effects := Step(start, NewSignOff(300, "a", commit))
+				if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Status != 409 ||
+					effects[0].Refuse.Code != "SIGNOFF_HEAD_MISMATCH" || !reflect.DeepEqual(next, unchanged) {
+					t.Fatalf("sign-off at %q answered %s and left rows %s; want only a 409 SIGNOFF_HEAD_MISMATCH with no state change but the effect counter",
+						commit, encoded(effects), encoded(next.Rows))
+				}
+			}
+			if c.want == "" {
+				return
+			}
+			next, effects := Step(start, NewSignOff(300, "a", c.want))
+			if row := rowAt(next.Rows, "a", 2, Architect); row.Commit != c.want || row.Completed != 300 {
+				t.Errorf("acceptance row = %+v; want commit %q and completion at 300", row, c.want)
+			}
+			wantEnd := StepRecord{Task: "a", Place: 2, Role: Architect, Result: ResultPassed, Commit: c.want}
+			if len(effects) != 1 || effects[0].Kind != EffectEndStep || effects[0].Step != wantEnd {
+				t.Errorf("sign-off answered %s; want only the acceptance's passed end at %q", encoded(effects), c.want)
+			}
+		})
+	}
+}
+
+func TestSettleKeepsTheSignOffHeadAfterThePullRequestMoves(t *testing.T) {
+	t.Parallel()
+	const signedHead = "read-head"
+	accept := LineStep{Phase: Accepting, Role: Architect, Claim: owner, Owner: true}
+	start := State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true, Lingers: true,
+		Tasks: []Task{
+			{ID: "a", At: 1, State: TaskDone, Line: implementing(cImplA), PassedHead: "input-head", JoinedHead: "input-head"},
+			{ID: "b", At: 1, State: TaskRunning, Line: []LineStep{accept}, Needs: []string{"a"},
+				PullState: PullRequestOpen, PullHead: signedHead, JoinedHead: "input-head", JoinedInputs: []Input{{Key: "a", Head: "input-head"}}},
+		},
+		Runs: []Run{{Task: "b", Place: 1, Role: Architect, Claim: owner}},
+	}
+	written, effects := Step(start, NewSignOff(300, "b", signedHead))
+	row := rowAt(written.Rows, "b", 1, Architect)
+	if row.Commit != signedHead || row.Completed != 300 || written.Tasks[1].State != TaskRunning || len(effects) != 0 {
+		t.Fatalf("delayed sign-off left task b %s, row %+v and effects %s; want an open run with the sign-off recorded at %q",
+			written.Tasks[1].State, row, encoded(effects), signedHead)
+	}
+	written.Lingers = false
+	written.Tasks[1].PullHead = "new-head"
+	next, effects := Step(written, NewSettle(400))
+	if b := next.Tasks[1]; !stepsPassed(b) || b.PassedHead != signedHead {
+		t.Errorf("settle left task b %s, passed at %q; want it passed at the sign-off head %q", b.State, b.PassedHead, signedHead)
+	}
+	if row := rowAt(next.Rows, "b", 1, Architect); row.Commit != signedHead || row.Completed != 300 {
+		t.Errorf("settle left acceptance row %+v; want the sign-off at %q and time 300", row, signedHead)
+	}
+	wantEnd := StepRecord{Task: "b", Place: 1, Role: Architect, Result: ResultPassed, Commit: signedHead}
+	if !slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectEndStep && e.Step == wantEnd }) {
+		t.Errorf("settle answered %s; want the acceptance's passed end at %q", encoded(effects), signedHead)
+	}
+}
+
+// The issue's wait on open children, task selection, and acceptance holds all precede the
+// head check. A refusal changes nothing but the effect counter and emits one 409 refusal.
 func TestStepSignOffEventRefusals(t *testing.T) {
 	t.Parallel()
 	acceptTester := []LineStep{
@@ -202,7 +314,7 @@ func TestStepSignOffEventRefusals(t *testing.T) {
 			}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			next, effects := Step(c.s, NewSignOff(300, c.task))
+			next, effects := Step(c.s, NewSignOff(300, c.task, "stale"))
 			want := with(c.s, func(s *State) { s.LastEffect++ })
 			if len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Status != 409 || effects[0].Refuse.Code != c.code ||
 				!c.words(effects[0].Refuse.Words) || !reflect.DeepEqual(next, want) {
@@ -236,19 +348,21 @@ func TestStepSignOffEventMoves(t *testing.T) {
 	two := with(accepting(), func(s *State) {
 		s.Tasks = []Task{{ID: "a", At: 2, State: TaskRunning, Line: acceptTester}, {ID: "b", At: 2, State: TaskRunning, Line: acceptTester}}
 		s.Runs, s.Rows = nil, nil
+		s.Tasks[0].PullState, s.Tasks[0].PullHead = PullRequestOpen, "h2"
 	})
-	if next, _ := Step(two, NewSignOff(300, "a")); !slices.Equal(places(next), []int64{3, 2}) {
+	if next, _ := Step(two, NewSignOff(300, "a", "h2")); !slices.Equal(places(next), []int64{3, 2}) {
 		t.Errorf("the sign-off of a left the tasks at %v, want a at its tester, 3, and b at its acceptance, 2", places(next))
 	}
 	oneOfTwo := with(two, func(s *State) { s.Tasks[1].At = 1 })
-	if next, _ := Step(oneOfTwo, NewSignOff(300, "")); !slices.Equal(places(next), []int64{3, 1}) {
+	if next, _ := Step(oneOfTwo, NewSignOff(300, "", "h2")); !slices.Equal(places(next), []int64{3, 1}) {
 		t.Errorf("the sign-off naming no task left the tasks at %v, want a at its tester, 3, and b at its implementer, 1", places(next))
 	}
 	beforeReviewer := with(accepting(), func(s *State) {
 		s.Tasks[0].Line, s.Tasks[0].At = []LineStep{acceptTester[0], acceptTester[1], {Phase: Reviewing, Role: Reviewer, Claim: cReviewer}}, 2
 		s.Runs, s.Rows = nil, nil
+		s.Tasks[0].PullState, s.Tasks[0].PullHead = PullRequestOpen, "h2"
 	})
-	if next, effects := Step(beforeReviewer, NewSignOff(300, "")); next.Tasks[0].At != 3 || len(effects) == 0 || effects[0].Owe.Role != Reviewer {
+	if next, effects := Step(beforeReviewer, NewSignOff(300, "", "h2")); next.Tasks[0].At != 3 || len(effects) == 0 || effects[0].Owe.Role != Reviewer {
 		t.Errorf("the sign-off of an acceptance before a reviewer left the task at %d and answered %s, want it owed to its reviewer at 3",
 			next.Tasks[0].At, encoded(effects))
 	}
@@ -256,7 +370,7 @@ func TestStepSignOffEventMoves(t *testing.T) {
 		s.Attests = true
 		s.Tasks[0].Line, s.Tasks[0].Wait = signOffLine()[:4], WaitAttestation
 	})
-	signed := Row{Task: "a", Place: 3, Role: Architect, Completed: 300}
+	signed := Row{Task: "a", Place: 3, Role: Architect, Completed: 300, Commit: "h2"}
 	moved := with(attesting, func(s *State) {
 		s.Rows = append(s.Rows, signed)
 		s.Tasks[0].At, s.Tasks[0].Wait = 4, ""
@@ -266,11 +380,11 @@ func TestStepSignOffEventMoves(t *testing.T) {
 	})
 	movedEffects := []Effect{
 		{ID: 5, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 4, Phase: Retro, Entry: 1,
-			Report: Handoff{Role: Architect}, Accepted: 2}},
+			Report: Handoff{Role: Architect, Head: "h2"}, Accepted: 2}},
 		openStep(6, "LEG-7/a/4/implementer/1", 5),
-		stepEnd(7, StepRecord{Task: "a", Place: 3, Role: Architect, Result: ResultPassed}),
+		stepEnd(7, StepRecord{Task: "a", Place: 3, Role: Architect, Result: ResultPassed, Commit: "h2"}),
 	}
-	written, effects := Step(attesting, NewSignOff(300, ""))
+	written, effects := Step(attesting, NewSignOff(300, "", "h2"))
 	if !reflect.DeepEqual(written, moved) || !reflect.DeepEqual(effects, movedEffects) {
 		t.Fatalf("the sign-off on an attesting plan with no merge answered %s and left\n%s\nwant the row written, the task at its retro (4) owed there, "+
 			"the acceptance's run ended passed and no notice:\n%s\n%s", encoded(effects), encoded(written), encoded(movedEffects), encoded(moved))
@@ -284,7 +398,7 @@ func TestStepSignOffEventMoves(t *testing.T) {
 		s.LastEffect = 5
 	})
 	heldEffects := []Effect{{ID: 5, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "a", Position: 3}}}
-	if got, effects := Step(held, NewSignOff(300, "")); !reflect.DeepEqual(got, heldSigned) || !reflect.DeepEqual(effects, heldEffects) {
+	if got, effects := Step(held, NewSignOff(300, "", "h2")); !reflect.DeepEqual(got, heldSigned) || !reflect.DeepEqual(effects, heldEffects) {
 		t.Errorf("the sign-off on an attesting plan whose merge's gate is held answered %s and left\n%s\nwant the row written, the gate's "+
 			"ancestry read asked, the task still waiting at its acceptance (3), no start owed and no merger started:\n%s\n%s",
 			encoded(effects), encoded(got), encoded(heldEffects), encoded(heldSigned))

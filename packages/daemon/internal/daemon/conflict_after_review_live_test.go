@@ -57,7 +57,7 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 
 	signOff := func() {
 		r.arch.startTurn("")
-		status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": r.arch.grant(), "issue": r.key}, false)
+		status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": r.arch.grant(), "issue": r.key, "commit": afterReviewHead}, false)
 		if status != http.StatusOK {
 			t.Fatalf("the architect's sign-off = %d %s, want 200", status, body)
 		}

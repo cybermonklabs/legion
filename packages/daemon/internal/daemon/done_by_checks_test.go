@@ -602,7 +602,7 @@ func fifthSetBack(r *doneByChecksRig, third string) string {
 	r.stepOf(fifth, claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: doneByChecksGearsHead}, phase.Testing)
 	r.stepOf(fifth, claim.RoleTester, "test", testCompletion(doneByChecksGearsHead), r.testedInto(fifth))
 	r.reviewOf(fifth, doneByChecksGearsPull, doneByChecksGearsHead, phase.Accepting)
-	r.signOff(fifth)
+	r.signOffAt(fifth, doneByChecksGearsHead)
 	r.stepOf(fifth, claim.RoleImplementer, "", r.retroAt(doneByChecksGearsHead), phase.Merging)
 	merged := r.mergeOf(fifth, doneByChecksGearsPull, doneByChecksGearsMerge)
 	r.awaitCloseRead(fifth, "the fifth issue's merge", merged, namesMerge(doneByChecksCheck, doneByChecksGearsMerge))

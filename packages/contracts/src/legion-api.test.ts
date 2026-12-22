@@ -99,6 +99,8 @@ import {
 import { DISPATCH_KEY_PATTERN, isStepRole, LEGION_ROLES, roleToken } from "./legion-roles";
 import { PlanRatingCases } from "./plan-rating-cases";
 
+const SIGNOFF_COMMIT = "210d53a9d1b109df97fbb5dd5041d659dbab1323";
+
 test("a look's report names its check and carries no step's record or commit", () => {
   const report = {
     grantId: "grant",
@@ -2821,7 +2823,11 @@ test("every request the plugin sends parses and names its required fields", () =
       LegionStallStoppedRequest,
       { grantId: "grant-208", toolCallId: "toolu_01ABC", tool: "bash", stop: "exit-cap", exits: 3 },
     ],
-    ["signoff", LegionSignOffRequest, { grantId: "grant-208", issue: "LEGION-208" }],
+    [
+      "signoff",
+      LegionSignOffRequest,
+      { grantId: "grant-208", issue: "LEGION-208", commit: SIGNOFF_COMMIT },
+    ],
     [
       "root close",
       LegionRootCloseRequest,
@@ -5848,9 +5854,26 @@ test("both controller answers read repositorySkills, and an answer without it as
       .success
   ).toBeFalse();
 });
+
+test("sign_off requires a non-empty commit in the request", () => {
+  const base = { grantId: "grant-208", issue: "LEGION-208" };
+  const request = { ...base, commit: SIGNOFF_COMMIT };
+
+  for (const [kind, invalid] of [
+    ["missing commit", base],
+    ["empty commit", { ...base, commit: "" }],
+    ["non-string commit", { ...base, commit: 7 }],
+  ] as const) {
+    const refused = LegionSignOffRequest.safeParse(invalid);
+    expect(refused.success, kind).toBeFalse();
+    expect(refused.error?.issues.map((issue) => issue.path), kind).toEqual([["commit"]]);
+  }
+  expect(LegionSignOffRequest.parse(request)).toEqual(request);
+});
+
 // The owner-acts-task contract entry: sign_off, retry_or_escalate and request_backward_move take
-// an optional non-empty `task` naming the task of the issue's plan the act is of; a request with
-// no `task` is the request of the release before, and an empty string is refused.
+// an optional non-empty `task` naming the task of the issue's plan the act is of. Omitting it
+// leaves task selection to the daemon; an empty string is refused.
 test("sign_off, retry_or_escalate and request_backward_move take an optional non-empty task", () => {
   const cases = [
     [
@@ -5863,7 +5886,11 @@ test("sign_off, retry_or_escalate and request_backward_move take an optional non
       LegionPhaseRetryRequest,
       { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
     ],
-    ["signoff", LegionSignOffRequest, { grantId: "grant-208", issue: "LEGION-208" }],
+    [
+      "signoff",
+      LegionSignOffRequest,
+      { grantId: "grant-208", issue: "LEGION-208", commit: SIGNOFF_COMMIT },
+    ],
   ] as const;
   for (const [name, schema, base] of cases) {
     expect(schema.safeParse(base).success, `${name} without task`).toBeTrue();

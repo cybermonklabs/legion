@@ -170,7 +170,7 @@ func TestTheEndNamesThePullRequestItsEndCommitWasReadFrom(t *testing.T) {
 		firstStep(t, pool, engine, root.Key)
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		replacePullRequest(t, pool)
-		applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, root.Key))
+		applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, root.Key, headTwo))
 		start, end := runRecords(t, pool, 2, 1)
 		assertEndPairs(t, "the owner's acceptance run", start, end)
 	})

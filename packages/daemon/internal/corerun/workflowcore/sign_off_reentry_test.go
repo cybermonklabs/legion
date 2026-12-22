@@ -84,7 +84,7 @@ func TestASignOffOfAnEarlierVisitDoesNotMoveATaskThatReentersTheAcceptance(t *te
 			if err != nil {
 				return err
 			}
-			return records.MarkSignedOff(ctx, tx, id, reentryAcceptance, at)
+			return records.MarkSignedOff(ctx, tx, id, reentryAcceptance, at, "")
 		})
 	}
 	signOff(earlier)
@@ -153,7 +153,7 @@ func TestTheSaveDeletesTheSignOffOfAClearedAcceptance(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return records.MarkSignedOff(ctx, tx, id, acceptance, signedAt)
+		return records.MarkSignedOff(ctx, tx, id, acceptance, signedAt, "")
 	})
 	marks := func() int {
 		t.Helper()
@@ -201,7 +201,7 @@ func TestTheLoaderGivesOneRowPerAcceptanceKey(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if err := records.MarkSignedOff(ctx, tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: 5}, signedAt); err != nil {
+		if err := records.MarkSignedOff(ctx, tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: 5}, signedAt, ""); err != nil {
 			return err
 		}
 		phases, err := records.Phases(ctx, tx, issueKey)

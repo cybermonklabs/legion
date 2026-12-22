@@ -1551,6 +1551,7 @@ func TestRegistrationIsRefusedOnceAnotherProjectsDaemonAcceptsTheAncestor(t *tes
 			approval := other.approve(parent.PrimaryArtifactID)
 			parentGrant := other.admit(parent.Key)
 			other.moveRecord(parent.Key, phase.Accepting)
+			head := seedAcceptanceReview(t, other.pool, parent.Key)
 
 			// LEGION-1, a view on OTHR-1 whose one check serves OTHR-1's first block, with no
 			// parent.
@@ -1576,7 +1577,7 @@ func TestRegistrationIsRefusedOnceAnotherProjectsDaemonAcceptsTheAncestor(t *tes
 				issue, ok := fact.(intake.DispatchIssue)
 				return ok && issue.Key == parent.Key && issue.Status == "retro"
 			})
-			status, refusal := other.architectCall("/legion/v1/signoff", map[string]any{"grantId": parentGrant(), "issue": parent.Key})
+			status, refusal := other.architectCall("/legion/v1/signoff", map[string]any{"grantId": parentGrant(), "issue": parent.Key, "commit": head})
 			if seam == "afterSignOffStatusWrite" {
 				if ran, _ := act.result(); !ran {
 					t.Fatalf("the sign-off of %s answered %d %+v and the seam %s never ran", parent.Key, status, refusal, seam)
@@ -1654,6 +1655,7 @@ func TestARepairTickDuringASignOffWritesNothingOverItsAcceptance(t *testing.T) {
 	approval := other.approve(parent.PrimaryArtifactID)
 	parentGrant := other.admit(parent.Key)
 	other.moveRecord(parent.Key, phase.Accepting)
+	head := seedAcceptanceReview(t, other.pool, parent.Key)
 
 	root := legion.create(asSession, "Ledger export rewrite", map[string]any{"labels": []string{"legion"}})
 	rootGrant := legion.admit(root.Key)
@@ -1670,7 +1672,7 @@ func TestARepairTickDuringASignOffWritesNothingOverItsAcceptance(t *testing.T) {
 	written.arm(parent.Key, func() seamAnswer {
 		return seamAnswer{err: repairTickInsideSignOff(other, ticks, parent.Key, giveUp)}
 	})
-	if status, refusal := other.architectCall("/legion/v1/signoff", map[string]any{"grantId": parentGrant(), "issue": parent.Key}); status != http.StatusOK {
+	if status, refusal := other.architectCall("/legion/v1/signoff", map[string]any{"grantId": parentGrant(), "issue": parent.Key, "commit": head}); status != http.StatusOK {
 		t.Fatalf("the sign-off of %s = %d %+v, want 200", parent.Key, status, refusal)
 	}
 	ran, inside := written.result()
@@ -1824,6 +1826,7 @@ func TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick(t *tes
 	acceptingGrant := r.admit(accepting.Key)
 	r.setStatus(accepting.Key, "needs_review")
 	r.moveRecord(accepting.Key, phase.Accepting)
+	head := seedAcceptanceReview(t, r.pool, accepting.Key)
 	admitted := r.create(asSession, "Harbor crane scheduler", labelled)
 	admittedGrant := r.admit(admitted.Key)
 	r.controllerTick(ticks)
@@ -1834,7 +1837,7 @@ func TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick(t *tes
 	// OTHR-1 filed under the issue in accepting after the tick; no tick runs.
 	filed := inOther("Tidal gauge calibration")
 	r.mustLinkAcross(filed.Key, accepting.Key)
-	status, refusal := r.architectCall("/legion/v1/signoff", map[string]any{"grantId": acceptingGrant(), "issue": accepting.Key})
+	status, refusal := r.architectCall("/legion/v1/signoff", map[string]any{"grantId": acceptingGrant(), "issue": accepting.Key, "commit": head})
 	if status != http.StatusConflict || refusal.Code != "SIGNOFF_CHILD_OPEN" || !strings.Contains(refusal.Error, filed.Key) {
 		t.Fatalf("the sign-off of %s with %s open under it = %d %+v, want 409 SIGNOFF_CHILD_OPEN naming %s", accepting.Key, filed.Key, status, refusal, filed.Key)
 	}
@@ -1848,7 +1851,7 @@ func TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick(t *tes
 
 	// OTHR-1 in icebox: the sign-off takes the issue.
 	r.setStatus(filed.Key, "icebox")
-	if status, refusal := r.architectCall("/legion/v1/signoff", map[string]any{"grantId": acceptingGrant(), "issue": accepting.Key}); status != http.StatusOK {
+	if status, refusal := r.architectCall("/legion/v1/signoff", map[string]any{"grantId": acceptingGrant(), "issue": accepting.Key, "commit": head}); status != http.StatusOK {
 		t.Fatalf("the sign-off of %s with %s in icebox = %d %+v, want 200", accepting.Key, filed.Key, status, refusal)
 	}
 	testwait.Eventually(t, "the daemon to record "+accepting.Key+" in retro", func() bool {
@@ -1921,8 +1924,9 @@ func TestAnAcceptanceWritesNothingOverAPersonsMoveTheConsumerHasNotApplied(t *te
 	acceptingGrant := r.admit(accepting.Key)
 	r.setStatus(accepting.Key, "needs_review")
 	r.moveRecord(accepting.Key, phase.Accepting)
+	head := seedAcceptanceReview(t, r.pool, accepting.Key)
 	moved(accepting.Key, "done")
-	status, refusal := r.architectCall("/legion/v1/signoff", map[string]any{"grantId": acceptingGrant(), "issue": accepting.Key})
+	status, refusal := r.architectCall("/legion/v1/signoff", map[string]any{"grantId": acceptingGrant(), "issue": accepting.Key, "commit": head})
 	if status != http.StatusConflict || refusal.Code != "ISSUE_CHANGED" || !strings.Contains(refusal.Error, accepting.Key+" done") {
 		t.Fatalf("the sign-off of %s over the person's close = %d %+v, want 409 ISSUE_CHANGED naming the done", accepting.Key, status, refusal)
 	}

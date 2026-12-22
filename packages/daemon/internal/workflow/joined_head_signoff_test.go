@@ -117,8 +117,12 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 				t.Fatalf("B before the sign-off = state %s, place %+v, wait %q; want it running at its acceptance %+v",
 					before.State, before.Place, before.StepWait, stepPlace(2))
 			}
+			want := tc.named
+			if want == "" {
+				want = joined.JoinedHead
+			}
 			by, generation, entry := treeArchitectsRead(t, f.pool, f.engine, f.issue.Key)
-			result, err := factAnswered(t, f, "sign-off-b", intake.SignOff{Issue: f.issue.Key, By: by, Generation: generation, Entry: entry, Task: "b"})
+			result, err := factAnswered(t, f, "sign-off-b", intake.SignOff{Issue: f.issue.Key, By: by, Generation: generation, Entry: entry, Task: "b", Commit: want})
 			after := tasksOf(t, f.pool, f.engine, f.issue.Key)["b"]
 			t.Logf("the sign-off: error %v, refusal %+v; B before = passed head %q, joined head %q, inputs %v; after = state %s, place %+v, wait %q, passed head %q, joined head %q, inputs %v",
 				err, result.Refusal, before.PassedHead, before.JoinedHead, before.JoinedInputs,
@@ -131,10 +135,6 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 			}
 			if after.State == record.TaskRunning && after.Place == stepPlace(2) && after.StepWait == record.StepWaitNone {
 				t.Fatalf("the owner's sign-off of B left it running at its acceptance %+v with no wait", stepPlace(2))
-			}
-			want := tc.named
-			if want == "" {
-				want = joined.JoinedHead
 			}
 			if after.PassedHead != want || after.JoinedHead != want || after.JoinedInputs["a"] != "head-a" {
 				t.Fatalf("the sign-off wrote B's passed head %q and joined head %q beside inputs %v; want %q for both (named %q, joined %q), beside A at head-a",

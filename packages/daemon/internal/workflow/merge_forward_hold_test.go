@@ -137,7 +137,7 @@ func TestATesterStartedByTheSignOffWithdrawsTheImplementersAsk(t *testing.T) {
 	pool := plannedConflictIssue(t, phase.Accepting, settledGreen("lint"), "implementer", "acceptance:owner", "tester")
 	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 	engine := readsAfter(2 * time.Minute)
-	applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208"))
+	applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208", conflictHead))
 	if got := issuePhase(t, pool); got != phase.Testing {
 		t.Fatalf("after the owner's sign-off the issue is in %s, want testing", got)
 	}
@@ -170,7 +170,7 @@ func TestAWithdrawalEndsOnceItsRoleStandsAtTheImplementationStepThatDroppedTheAs
 	pool := plannedConflictIssue(t, phase.Accepting, settledGreen("lint"), "implementer", "acceptance:owner", "tester")
 	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 	engine := readsAfter(2 * time.Minute)
-	applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208"))
+	applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208", conflictHead))
 	why := record.ConflictCheckNotGreen
 	want := []record.MergeForwardMessage{withChecks(implementerAsked(phase.Accepting, why), "ci"), withdrawnIn(phase.Testing, why)}
 	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
@@ -543,7 +543,7 @@ func TestTheDefaultStepsSendWhatTheySentWhenAReviewedHeadConflicts(t *testing.T)
 	sent("the confirmed conflict", phase.Accepting)
 
 	engine := readsAfter(2 * time.Minute)
-	applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208"))
+	applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208", conflictHead))
 	sent("the sign-off", phase.Retro)
 
 	applyRefusingNothing(t, pool, readsAfter(3*time.Minute), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",

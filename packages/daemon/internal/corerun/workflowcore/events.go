@@ -157,8 +157,8 @@ func (e Events) SettleStart(ctx context.Context, tx pgx.Tx, issue, key, task str
 // it (JudgeSignOff), and answers its refusal; otherwise the acceptance's sign-off is written (Save)
 // and the task moves where the settle's sign-off pass moves it, its start carried as any move's.
 // The event spends no key (Core.Spent). Its source time is the engine's clock (Engine.Now).
-func (e Events) SignOff(ctx context.Context, tx pgx.Tx, issue, key, task string) (*intake.Refusal, error) {
-	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewSignOff(TimeOf(e.core.flow.Now()), task)))
+func (e Events) SignOff(ctx context.Context, tx pgx.Tx, issue, key, task, commit string) (*intake.Refusal, error) {
+	result, err := e.runner.ApplyIn(ctx, tx, issue, key, Event(issue, workflow.NewSignOff(TimeOf(e.core.flow.Now()), task, commit)))
 	if err != nil {
 		return nil, fmt.Errorf("apply the sign-off of %s: %w", issue, err)
 	}
@@ -175,8 +175,8 @@ func (e Events) SignOff(ctx context.Context, tx pgx.Tx, issue, key, task string)
 // its kept effects among it (corerun.Runner.StateIn), and never written
 // (workflow.SignOffJudgement, the judgement the sign_off event applies): its refusal, or else the
 // task it accepts.
-func (e Events) JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string) (*intake.Refusal, string, error) {
-	state, err := e.runner.StateIn(ctx, tx, issue, Event(issue, workflow.NewSignOff(TimeOf(e.core.flow.Now()), task)))
+func (e Events) JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task, commit string) (*intake.Refusal, string, error) {
+	state, err := e.runner.StateIn(ctx, tx, issue, Event(issue, workflow.NewSignOff(TimeOf(e.core.flow.Now()), task, commit)))
 	if err != nil {
 		return nil, "", fmt.Errorf("judge the sign-off of %s: %w", issue, err)
 	}
@@ -184,7 +184,7 @@ func (e Events) JudgeSignOff(ctx context.Context, tx pgx.Tx, issue, task string)
 		return nil, "", fmt.Errorf("judge the sign-off of %s: the load holds %d issues, want 1", issue, len(state.Issues))
 	}
 	s := state.Issues[0]
-	refusal, accepted := workflow.SignOffJudgement(s, task)
+	refusal, accepted := workflow.SignOffJudgement(s, task, commit)
 	if refusal != nil {
 		return refusalOf(*refusal), "", nil
 	}

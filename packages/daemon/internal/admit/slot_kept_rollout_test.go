@@ -126,7 +126,7 @@ func TestWorkPastReviewAtTheReleaseKeepsItsOldRule(t *testing.T) {
 	accepted(t, pool, "late-old-approval", lateReview, old.engine)
 	standsIn(t, pool, late, phase.Accepting, "the old writer approved the late issue")
 	by, generation, entry := rootArchitectsRead(t, pool, late)
-	accepted(t, pool, "late-old-sign-off", intake.SignOff{Issue: late, By: by, Generation: generation, Entry: entry}, old.engine)
+	accepted(t, pool, "late-old-sign-off", intake.SignOff{Issue: late, By: by, Generation: generation, Entry: entry, Commit: lateReview.CommitID}, old.engine)
 	tick(t, pool, current, "current-pass-after-late-old-writer")
 	assertSlots(t, pool, []record.Slot{beforeReview, kept})
 	checkOld(late, phase.Retro)

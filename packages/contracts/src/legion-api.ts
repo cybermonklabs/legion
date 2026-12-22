@@ -3937,8 +3937,11 @@ export const LegionStallStoppedRequest = z.strictObject({
  * (signoff-joined-head) a task at `accepting` that still waits for the join of its needs is refused
  * `409 SIGNOFF_JOIN_WAITING`, changing nothing: the architect signs it off once that join lands; and
  * a task that implements nothing, where neither the step before the acceptance nor its pull
- * request names a head, is signed off on the head it joined. A sign-off that accepts
- * the issue writes `retro` in Dispatch before the daemon records it, and the daemon records nothing
+ * request names a head, is signed off on the head it joined.
+ * With contract entry 20261222042641, `commit` names the exact commit the architect read.
+ * `409 SIGNOFF_HEAD_MISMATCH` means the commit does not match the one being passed. Read the
+ * evidence at the commit in the refusal before signing off again.
+ * A sign-off that accepts the issue writes `retro` in Dispatch before the daemon records it, and the daemon records nothing
  * where that write is refused or not made: `409 SIGNOFF_CHILD_OPEN`, `409 ISSUE_CHANGED`,
  * `500 RECORD_UNAVAILABLE`, or a `502` that carries `DISPATCH_FAILED` or Dispatch's own code. The
  * architect does what the refusal's own message says. */
@@ -3946,6 +3949,7 @@ export const LegionSignOffRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,
   task: nonEmptyString.optional(),
+  commit: nonEmptyString,
 });
 
 /** `api.RootCloseRequest`, a root architect's close of its tree before the tree's first phase starts,

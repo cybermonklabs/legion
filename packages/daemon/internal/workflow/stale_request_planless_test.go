@@ -96,7 +96,7 @@ func TestAnArchitectsRequestOnARunWithNoPlanRowsIsJudgedOnTheRecordItsFactReads(
 					t.Fatalf("premise: the route read %s in %s at generation %d with plan rows %v, want %s at generation 1 on the upgraded default plan",
 						read.Key, read.Phase, read.Generation, rows, request.at)
 				}
-				fact := request.fact(by, read, readEntry)
+				fact := request.fact(by, read, readEntry, "head")
 				if window.between != nil {
 					window.between(t, pool, engine)
 				}

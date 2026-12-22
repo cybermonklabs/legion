@@ -43,7 +43,7 @@ func TestAMergedTaskAtItsGateGoesOnOnceTheOtherTasksAreDone(t *testing.T) {
 	pr := f.pulls["d"]
 	pr.State = record.PullRequestMerged
 	seedPR(t, f.pool, pr)
-	signOff := rootsSignOff(t, f.pool, f.engine, f.issue.Key)
+	signOff := rootsSignOff(t, f.pool, f.engine, f.issue.Key, pr.HeadSHA)
 	signOff.Task = "d"
 	mustTake(t, "the owner's sign-off of D", applyFactsRaw(t, f.pool, f.engine)("sign-off-d", signOff))
 	if d := tasksOf(t, f.pool, f.engine, f.issue.Key)["d"]; d.State != record.TaskRunning || d.Place != stepPlace(2) || d.StepWait != record.StepWaitAttestation {

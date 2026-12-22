@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -20,14 +21,14 @@ import (
 //
 // Obligations (C5): those of the move the sign-off pass makes; a refusal opens, closes and
 // withdraws none.
-func signOff(s State, at core.Time, task string) (State, []Effect) {
+func signOff(s State, at core.Time, task, commit string) (State, []Effect) {
 	st := &stepping{s: s, at: at}
-	code, words, ti := signOffJudged(s, task)
+	code, words, ti := signOffReadJudged(s, task, commit)
 	if code != "" {
 		return st.refuse(409, code, words)
 	}
 	t := s.Tasks[ti]
-	st.s.Rows = putRow(st.s.Rows, signedOffRow(s, t, at))
+	st.s.Rows = putRow(st.s.Rows, signedOffRow(s, t, at, commit))
 	st.settleAttestations()
 	return st.s, st.effects
 }
@@ -36,21 +37,48 @@ func signOff(s State, at core.Time, task string) (State, []Effect) {
 // on s: the refusal, nil where none refuses it, and else the id of the task it accepts. It is the
 // judgement Step applies to a sign_off event (signOffJudged), which the sign_off route asks on a
 // state it loads read-only before it writes in Dispatch.
-func SignOffJudgement(s State, task string) (*Refusal, string) {
-	code, words, ti := signOffJudged(s, task)
+func SignOffJudgement(s State, task, commit string) (*Refusal, string) {
+	code, words, ti := signOffReadJudged(s, task, commit)
 	if code != "" {
 		return &Refusal{Status: 409, Code: code, Words: words}, ""
 	}
 	return nil, s.Tasks[ti].ID
 }
 
+// SignOffSubject selects the task whose pull request the adapter loads for the judgement.
+func SignOffSubject(s State, task string) (string, bool) {
+	code, _, ti := signOffJudged(s, task)
+	if code != "" {
+		return "", false
+	}
+	return s.Tasks[ti].ID, true
+}
+
+func signOffReadJudged(s State, task, commit string) (code, words string, ti int) {
+	code, words, ti = signOffJudged(s, task)
+	if code != "" {
+		return code, words, ti
+	}
+	t := s.Tasks[ti]
+	step, _ := stepAt(t, t.At)
+	head := passHead(s.Rows, t, step, rowAt(s.Rows, t.ID, t.At, step.Role))
+	switch {
+	case head == "":
+		return "SIGNOFF_HEAD_MISMATCH", fmt.Sprintf("No commit is recorded for the acceptance of %s. Read the task and its evidence before you sign off. Nothing was recorded.", s.Issue), ti
+	case commit != head:
+		return "SIGNOFF_HEAD_MISMATCH", fmt.Sprintf("The acceptance of %s passes commit %s, not %s. Read the evidence at %s before you sign off. Nothing was recorded.", s.Issue, head, commit, head), ti
+	default:
+		return "", "", ti
+	}
+}
+
 // signedOffRow is the acceptance's row of t signed off at at: the row as s holds it, completed at
 // at where it holds no completion.
-func signedOffRow(s State, t Task, at core.Time) Row {
+func signedOffRow(s State, t Task, at core.Time, commit string) Row {
 	step, _ := stepAt(t, t.At)
 	row := rowAt(s.Rows, t.ID, t.At, step.Role)
 	if row.Completed == 0 {
-		row.Completed = at
+		row.Completed, row.Commit = at, commit
 	}
 	return row
 }

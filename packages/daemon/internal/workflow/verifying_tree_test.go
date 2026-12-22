@@ -84,7 +84,7 @@ func TestAChildInVerifyingHoldsTheCloseAndNotTheSignOff(t *testing.T) {
 		rig := newWaitRig(t, "")
 		rig.seedRoot(phase.Accepting, "needs_review")
 		rig.seedChild(waitChild, phase.Verifying, "testing")
-		result := rig.fact(rootsSignOff(t, rig.pool, rig.engine, waitRoot))
+		result := rig.fact(rootsSignOff(t, rig.pool, rig.engine, waitRoot, headOne))
 		if result.Refusal != nil {
 			t.Fatalf("the sign-off over a child in verifying = %+v, want it taken", result.Refusal)
 		}
@@ -96,7 +96,7 @@ func TestAChildInVerifyingHoldsTheCloseAndNotTheSignOff(t *testing.T) {
 		rig := newWaitRig(t, "")
 		rig.seedRoot(phase.Accepting, "needs_review")
 		rig.seedChild(waitChild, phase.Implementing, "in_progress")
-		result := rig.fact(rootsSignOff(t, rig.pool, rig.engine, waitRoot))
+		result := rig.fact(rootsSignOff(t, rig.pool, rig.engine, waitRoot, headOne))
 		if result.Refusal == nil || result.Refusal.Code != signOffChildInWorkflow {
 			t.Fatalf("the sign-off over a child at work = %+v, want %s", result.Refusal, signOffChildInWorkflow)
 		}

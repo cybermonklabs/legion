@@ -381,7 +381,8 @@ type Event struct {
 
 	Starting StartPlace
 
-	SignOffTask string
+	SignOffTask   string
+	SignOffCommit string
 
 	Backward   Backward
 	Retry      Retry
@@ -510,9 +511,9 @@ func NewSettleStartAgain(at core.Time, task string, place, entry int64, role str
 	return Event{Kind: EventSettleStart, At: at, Starting: StartPlace{Task: task, Place: place, Entry: entry, Role: role}}
 }
 
-// NewSignOff is the owner's sign-off of task, "" where the call names none.
-func NewSignOff(at core.Time, task string) Event {
-	return Event{Kind: EventSignOff, At: at, SignOffTask: task}
+// NewSignOff names the commit the owner read and, when nonempty, its task.
+func NewSignOff(at core.Time, task, commit string) Event {
+	return Event{Kind: EventSignOff, At: at, SignOffTask: task, SignOffCommit: commit}
 }
 
 // NewBackward is a move back b (EventBackward).

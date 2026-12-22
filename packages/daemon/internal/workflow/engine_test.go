@@ -558,10 +558,13 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 		},
 		{
 			name: "sign-off", current: phase.Accepting,
+			setup: func(t *testing.T, pool *pgxpool.Pool) {
+				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: "review-claim", HandoffCommit: headOne})
+			},
 			// The root's architect signs off the run of accepting the seed opened (seedAt), which
 			// its route reads (rootsSignOff).
 			fact: func(t *testing.T, pool *pgxpool.Pool) intake.Fact {
-				return rootsSignOff(t, pool, testEngine(config.DesignGateRootIssues, nil), "LEGION-208")
+				return rootsSignOff(t, pool, testEngine(config.DesignGateRootIssues, nil), "LEGION-208", headOne)
 			},
 			wantPhase: phase.Retro, wantStatus: "retro", wantOutbox: []string{"dispatch_status", "supervise"},
 		},

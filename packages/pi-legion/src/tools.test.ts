@@ -93,6 +93,7 @@ const noBranchHead = async (): Promise<string> => {
 /** The claim's registration secret: random, as the daemon's is, since the pane holds it. */
 const CLAIM_SECRET = fixtureSecret("claim");
 const DISPATCH_TOKEN = fixtureSecret("dispatch");
+const SIGNOFF_COMMIT = "210d53a9d1b109df97fbb5dd5041d659dbab1323";
 
 /** The controller's session, and the credential its state reads present: the controller's claim
  * and its registration's secret. */
@@ -553,10 +554,13 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
     "phaseRetry",
     { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
   ]);
-  await expect(run(architect, { op: "sign_off", issue: "LEGION-208" })).resolves.toMatchObject({
-    details: {},
-  });
-  expect(calls.at(-1)).toEqual(["signOff", { grantId: "grant-208", issue: "LEGION-208" }]);
+  await expect(
+    run(architect, { op: "sign_off", issue: "LEGION-208", commit: SIGNOFF_COMMIT })
+  ).resolves.toMatchObject({ details: {} });
+  expect(calls.at(-1)).toEqual([
+    "signOff",
+    { grantId: "grant-208", issue: "LEGION-208", commit: SIGNOFF_COMMIT },
+  ]);
   await expect(
     run(architect, { op: "close_root", issue: "LEGION-208", reason: "no change" })
   ).resolves.toMatchObject({ details: {} });
@@ -604,8 +608,13 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
   await expect(run(architect, { op: "read_record", issue: "LEGION-208" })).resolves.toMatchObject({
     details: { record: state.issues["LEGION-208"] },
   });
-  for (const op of ["sign_off", "close_root", "rerun_child", "assign_review"]) {
-    await expect(run(worker, { op, issue: "LEGION-208" })).resolves.toMatchObject({
+  for (const parameters of [
+    { op: "sign_off", issue: "LEGION-208", commit: SIGNOFF_COMMIT },
+    { op: "close_root", issue: "LEGION-208" },
+    { op: "rerun_child", issue: "LEGION-208" },
+    { op: "assign_review", issue: "LEGION-208" },
+  ]) {
+    await expect(run(worker, parameters)).resolves.toMatchObject({
       isError: true,
     });
   }
@@ -718,12 +727,12 @@ test("sign_off, retry_or_escalate and request_backward_move send the task they n
       session: () => claimSession("architect"),
     }).execute("", parameters, undefined, undefined, context());
 
-  await expect(run({ op: "sign_off", issue: "LEGION-208", task: "a" })).resolves.toMatchObject({
-    details: {},
-  });
+  await expect(
+    run({ op: "sign_off", issue: "LEGION-208", task: "a", commit: SIGNOFF_COMMIT })
+  ).resolves.toMatchObject({ details: {} });
   expect(calls.at(-1)).toEqual([
     "signOff",
-    { grantId: "grant-208", issue: "LEGION-208", task: "a" },
+    { grantId: "grant-208", issue: "LEGION-208", task: "a", commit: SIGNOFF_COMMIT },
   ]);
   await expect(
     run({ op: "retry_or_escalate", issue: "LEGION-208", decision: "retry", task: "b" })
@@ -751,14 +760,20 @@ test("sign_off, retry_or_escalate and request_backward_move send the task they n
       task: "b",
     },
   ]);
-  await expect(run({ op: "sign_off", issue: "LEGION-208" })).resolves.toMatchObject({
-    details: {},
-  });
-  expect(calls.at(-1)).toEqual(["signOff", { grantId: "grant-208", issue: "LEGION-208" }]);
+  await expect(
+    run({ op: "sign_off", issue: "LEGION-208", commit: SIGNOFF_COMMIT })
+  ).resolves.toMatchObject({ details: {} });
+  expect(calls.at(-1)).toEqual([
+    "signOff",
+    { grantId: "grant-208", issue: "LEGION-208", commit: SIGNOFF_COMMIT },
+  ]);
 
   const before = calls.length;
   for (const [parameters, text] of [
-    [{ op: "sign_off", issue: "LEGION-208", task: " " }, "sign_off requires task"],
+    [
+      { op: "sign_off", issue: "LEGION-208", task: " ", commit: SIGNOFF_COMMIT },
+      "sign_off requires task",
+    ],
     [
       { op: "retry_or_escalate", issue: "LEGION-208", decision: "escalate", task: "" },
       "retry_or_escalate requires task",
@@ -770,6 +785,62 @@ test("sign_off, retry_or_escalate and request_backward_move send the task they n
     });
   }
   expect(calls).toHaveLength(before);
+});
+
+function signOffToolFixture() {
+  const { posted, daemon } = goldenDaemon({
+    "/legion/v1/grants": "grant.json",
+    "/legion/v1/signoff": "signoff.json",
+  });
+  const tool = createLegionTool({
+    pi,
+    daemon,
+    env: paneEnv,
+    controllerGrant: noControllerGrant,
+    onUpdateAnswered: () => undefined,
+    handoffReport: noHandoffReport,
+    branchHead: async () => STANDING,
+    dispatch: noDispatch,
+    session: () => claimSession("architect"),
+  });
+  return { posted, tool };
+}
+
+test("sign_off forwards the approved commit unchanged", async () => {
+  const { posted, tool } = signOffToolFixture();
+  const parameters = (tool.parameters as z.ZodType<Record<string, unknown>>).parse({
+    op: "sign_off",
+    issue: "LEGION-208",
+    commit: SIGNOFF_COMMIT,
+  });
+
+  const result = await tool.execute("", parameters, undefined, undefined, context());
+
+  expect(result.isError).toBeUndefined();
+  expect(posted).toEqual([
+    ["/legion/v1/grants", expect.anything()],
+    [
+      "/legion/v1/signoff",
+      { grantId: "grant-for-one-command", issue: "LEGION-208", commit: SIGNOFF_COMMIT },
+    ],
+  ]);
+});
+
+test("sign_off refuses a missing commit before minting a grant or posting", async () => {
+  const { posted, tool } = signOffToolFixture();
+  const result = await tool.execute(
+    "",
+    { op: "sign_off", issue: "LEGION-208" },
+    undefined,
+    undefined,
+    context()
+  );
+
+  expect(posted).toEqual([]);
+  expect(result).toMatchObject({
+    isError: true,
+    content: [{ type: "text", text: expect.stringContaining("commit") }],
+  });
 });
 
 // Architects sent a child operation a `reason`, as close_root and request_backward_move take one,
@@ -797,8 +868,8 @@ test("rerun_child refuses a reason before any grant, naming issue and the dispat
     ],
     // Every field the operation does not take is named, as a phase op's refusal names them.
     [
-      { op: "sign_off", issue: "LEGION-208", reason: "approved", note: "x" },
-      'sign_off does not accept field "reason"; sign_off does not accept field "note"; it takes issue, task',
+      { op: "sign_off", issue: "LEGION-208", commit: SIGNOFF_COMMIT, reason: "approved", note: "x" },
+      'sign_off does not accept field "reason"; sign_off does not accept field "note"; it takes issue, task, commit',
     ],
     [
       { op: "release_children", issues: ["LEGION-209"], reason: "wave 2" },
@@ -971,7 +1042,13 @@ test("a workflow refusal tells the agent both its code and message", async () =>
   });
 
   await expect(
-    tool.execute("", { op: "sign_off", issue: "LEGION-208" }, undefined, undefined, context())
+    tool.execute(
+      "",
+      { op: "sign_off", issue: "LEGION-208", commit: SIGNOFF_COMMIT },
+      undefined,
+      undefined,
+      context()
+    )
   ).resolves.toMatchObject({
     content: [{ type: "text", text: expect.stringContaining("SIGNOFF_OUTSIDE_ACCEPTING") }],
     isError: true,
@@ -3547,7 +3624,10 @@ test("the controller reads the state without a grant and sets an issue's status 
       "not available to a controller session",
     ],
     [{ op: "handoff_complete", summary: "Done." }, "not available to a controller session"],
-    [{ op: "sign_off", issue: "LEGION-208" }, "not available to a controller session"],
+    [
+      { op: "sign_off", issue: "LEGION-208", commit: SIGNOFF_COMMIT },
+      "not available to a controller session",
+    ],
   ] as const;
   for (const [parameters, message] of refusals) {
     const result = await run(parameters);

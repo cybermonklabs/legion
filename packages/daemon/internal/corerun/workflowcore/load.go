@@ -206,8 +206,11 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 			err = c.subjectOf(ctx, tx, *issue, stored, task, &s)
 		}
 	case workflow.EventSignOff:
-		if refusal, accepted := workflow.SignOffJudgement(s, e.SignOffTask); refusal == nil {
+		if accepted, ok := workflow.SignOffSubject(s, e.SignOffTask); ok {
 			err = c.subjectOf(ctx, tx, *issue, stored, accepted, &s)
+			if err == nil && stored == nil && len(s.Tasks) == 1 {
+				s.Tasks[0].PullState, s.Tasks[0].PullHead = s.PullRequest.State, s.PullRequest.Head
+			}
 		}
 	case workflow.EventBackward:
 		// The architect's move is fenced on the run of accepting its route read (State.OpenStep): the
@@ -696,10 +699,8 @@ func rowAt(l line, place int64, row record.PhaseRow) (workflow.Row, bool) {
 
 // signOffRows is the row of each owner's acceptance that signOffs, the sign-offs the record holds
 // of issue, complete at issue's generation, as the core reads it. The acceptance's work is the
-// owner's sign-off, which writes no phases row the core reads, so its row stands completed at the
-// moment the sign-off was made (record.SignOff.SignedAt) and holds nothing else, as the empty row
-// the core reads for that place before the sign-off holds nothing. A sign-off of another
-// generation, or of a place that is no acceptance on its task's line, is no row.
+// owner's sign-off. A sign-off of another generation or of a place that is not an acceptance
+// on its task's line is not that task's completion.
 func signOffRows(issue record.Issue, lines []line, signOffs []record.SignOff) []workflow.Row {
 	var rows []workflow.Row
 	for _, signOff := range signOffs {
@@ -708,7 +709,8 @@ func signOffRows(issue record.Issue, lines []line, signOffs []record.SignOff) []
 		if !ok || signOff.Generation != issue.Generation || place == 0 || l.phases[place-1] != phase.Accepting {
 			continue
 		}
-		rows = append(rows, workflow.Row{Task: l.task.Task, Place: place, Role: string(l.role(place)), Completed: TimeOf(signOff.SignedAt)})
+		rows = append(rows, workflow.Row{Task: l.task.Task, Place: place, Role: string(l.role(place)),
+			Completed: TimeOf(signOff.SignedAt), Commit: signOff.ReadCommit})
 	}
 	return rows
 }

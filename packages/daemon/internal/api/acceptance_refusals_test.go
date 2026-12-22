@@ -27,7 +27,8 @@ type acceptanceRoute struct {
 }
 
 var acceptanceRoutes = []acceptanceRoute{
-	{act: "sign_off", path: "/legion/v1/signoff", writes: "retro", again: "Sign off again"},
+	{act: "sign_off", path: "/legion/v1/signoff", writes: "retro", again: "Sign off again",
+		body: map[string]any{"commit": headSHA}},
 	{act: "close_root", path: "/legion/v1/roots/close", writes: "done", again: "Close the tree again",
 		body: map[string]any{"reason": "The human decided no change is needed."}},
 }

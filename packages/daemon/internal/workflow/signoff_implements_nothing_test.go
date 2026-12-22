@@ -94,7 +94,7 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingMovesIt(t *testing.T) {
 			}
 			at := stepPlace(len(tc.steps))
 			before := tasksOf(t, f.pool, f.engine, f.issue.Key)["b"]
-			_, held := pullRequestsOf(t, f.pool, f.issue.Key)[f.pulls["b"].Number]
+			pull, held := pullRequestsOf(t, f.pool, f.issue.Key)[f.pulls["b"].Number]
 			t.Logf("before the sign-off: issue in %s; B = state %s, place %+v, wait %q, passed head %q, joined head %q; B's pull request held %t",
 				issueAt(t, f.pool, f.issue.Key), before.State, before.Place, before.StepWait, before.PassedHead, before.JoinedHead, held)
 			if before.State != record.TaskRunning || before.Place != at || before.StepWait != record.StepWaitNone {
@@ -104,8 +104,20 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingMovesIt(t *testing.T) {
 			if before.JoinedHead == "" {
 				t.Fatalf("B before the sign-off joined no head; want the head its join recorded")
 			}
+			want := before.JoinedHead
+			if tc.implements {
+				want = implemented
+				if before.PassedHead != implemented || before.JoinedHead == implemented {
+					t.Fatalf("B before the sign-off = passed head %q, joined head %q; want %q passed and another head joined",
+						before.PassedHead, before.JoinedHead, implemented)
+				}
+			}
+			commit := want
+			if !tc.implements && held {
+				commit = pull.HeadSHA
+			}
 			by, generation, entry := treeArchitectsRead(t, f.pool, f.engine, f.issue.Key)
-			result, err := factAnswered(t, f, "sign-off-b", intake.SignOff{Issue: f.issue.Key, By: by, Generation: generation, Entry: entry, Task: "b"})
+			result, err := factAnswered(t, f, "sign-off-b", intake.SignOff{Issue: f.issue.Key, By: by, Generation: generation, Entry: entry, Task: "b", Commit: commit})
 			after := tasksOf(t, f.pool, f.engine, f.issue.Key)["b"]
 			t.Logf("after the sign-off: error %v; refusal %+v; issue in %s; B = state %s, place %+v, wait %q, passed head %q, joined head %q",
 				err, result.Refusal, issueAt(t, f.pool, f.issue.Key), after.State, after.Place, after.StepWait, after.PassedHead, after.JoinedHead)
@@ -114,14 +126,6 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingMovesIt(t *testing.T) {
 			}
 			if after.State == record.TaskRunning && after.Place == at && after.StepWait == record.StepWaitNone {
 				t.Fatalf("the owner's sign-off of B left it running at its acceptance %+v with no wait", at)
-			}
-			want := before.JoinedHead
-			if tc.implements {
-				want = implemented
-				if before.PassedHead != implemented || before.JoinedHead == implemented {
-					t.Fatalf("B before the sign-off = passed head %q, joined head %q; want %q passed and another head joined",
-						before.PassedHead, before.JoinedHead, implemented)
-				}
 			}
 			if after.PassedHead != want {
 				t.Fatalf("B's passed head after the sign-off = %q, want %q (implements %t)", after.PassedHead, want, tc.implements)

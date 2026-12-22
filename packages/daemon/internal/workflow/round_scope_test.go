@@ -88,7 +88,7 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 				t.Fatalf("the acceptance notice classes %s as %q, want a draft: %q", name, clause, finished[len(finished)-1].Reason)
 			}
 		}
-		mustSpend(t, "sign-off", apply("sign-off", intake.SignOff{Issue: root.Key, Generation: 1,
+		mustSpend(t, "sign-off", apply("sign-off", intake.SignOff{Issue: root.Key, Generation: 1, Commit: headOne,
 			By: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), Entry: record.StepEntry{Place: placeOf("step", 5), Starts: 1}}))
 		mustSpend(t, "retro completes", apply("retro-done", intake.HandoffComplete{Issue: root.Key, Generation: 1,
 			Role: claim.RoleImplementer, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer)), Summary: "retro done", Commit: headOne}))

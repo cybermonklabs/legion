@@ -66,7 +66,7 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	for _, migration := range all {
 		switch migration.Version {
 		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
-			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration:
+			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration, signoffNoticeMigrationVersion:
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

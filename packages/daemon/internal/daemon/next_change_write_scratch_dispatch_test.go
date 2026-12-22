@@ -141,7 +141,7 @@ func newNextChangeWriteRig(t *testing.T, tune func(*overrides)) *nextChangeWrite
 	r.stepOf(r.child, claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: nextChangeWriteChildHead}, phase.Testing)
 	r.stepOf(r.child, claim.RoleTester, "test", testCompletion(nextChangeWriteChildHead), r.testedInto(r.child))
 	r.reviewOf(r.child, nextChangeWriteChildPull, nextChangeWriteChildHead, phase.Accepting)
-	r.signOff(r.child)
+	r.signOffAt(r.child, nextChangeWriteChildHead)
 	r.stepOf(r.child, claim.RoleImplementer, "", r.retroAt(nextChangeWriteChildHead), phase.Merging)
 	// The merger is met while the walk is on the root, so its claimant names the tree the child
 	// runs in, as each of the child's roles before it does (workerOf).

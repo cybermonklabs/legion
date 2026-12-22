@@ -114,7 +114,7 @@ func TestEveryFactOfATaskMovesOnlyThatTask(t *testing.T) {
 			}, state: record.TaskRunning, place: stepPlace(1)},
 		{name: "a sign-off", at: phase.Testing, a: aTesting, b: bAccepting,
 			fact: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) intake.Fact {
-				signOff := rootsSignOff(t, pool, engine, "LEGION-208")
+				signOff := rootsSignOff(t, pool, engine, "LEGION-208", "head-b")
 				signOff.Task = "b"
 				return signOff
 			}, state: record.TaskRunning, place: stepPlace(3)},

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The `sign_off` operation requires the exact `commit` whose acceptance evidence the architect read. This operation needs a daemon with contract entry `20261222042641` (`signoff-read-commit`).
+time: 2026-12-22T04:26:41Z
+custom:
+  Issue: INFRA-3570

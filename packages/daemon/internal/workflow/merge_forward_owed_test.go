@@ -513,7 +513,7 @@ func TestABranchBackAtTheHeadALandedMergeReplacedIsTheMergersToMergeForward(t *t
 	if got := issuePhase(t, pool); got != phase.Accepting {
 		t.Fatalf("after the reviewer's approval of %s the issue is in %s, want accepting", conflictHead, got)
 	}
-	applyRefusingNothing(t, pool, readsAfter(7*time.Minute), rootsSignOff(t, pool, readsAfter(7*time.Minute), "LEGION-208"))
+	applyRefusingNothing(t, pool, readsAfter(7*time.Minute), rootsSignOff(t, pool, readsAfter(7*time.Minute), "LEGION-208", conflictHead))
 	if got := issuePhase(t, pool); got != phase.Retro {
 		t.Fatalf("after the sign-off the issue is in %s, want retro", got)
 	}

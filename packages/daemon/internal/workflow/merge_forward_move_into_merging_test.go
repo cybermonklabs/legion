@@ -136,7 +136,7 @@ func askRowEndsOutsideMerging(t *testing.T, pool *pgxpool.Pool, state supervise.
 func movesIntoMerging(t *testing.T, pool *pgxpool.Pool, want []record.MergeForwardMessage) {
 	t.Helper()
 	if issuePhase(t, pool) == phase.Accepting {
-		applyRefusingNothing(t, pool, readsAfter(5*time.Minute), rootsSignOff(t, pool, readsAfter(5*time.Minute), "LEGION-208"))
+		applyRefusingNothing(t, pool, readsAfter(5*time.Minute), rootsSignOff(t, pool, readsAfter(5*time.Minute), "LEGION-208", conflictHead))
 	}
 	if got := issuePhase(t, pool); got != phase.Retro {
 		t.Fatalf("before the move into merging the issue is in %s, want retro", got)

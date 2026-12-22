@@ -443,7 +443,8 @@ func slotRuleReaders() []slotRuleReader {
 				seedSlottedInPhase(t, pool, acmeProject, holder, "a", phase.Admitted, nil)
 				acmeRoot(t, pool, accepted, phase.Accepting, "needs_review", "b", nil, nil)
 				approvedGate(t, pool, accepted)
-				applyThrough(t, pool, ruledAdmission(t, 1, rule, silent()), "api", "sign-off", signOffOf(t, pool, accepted))
+				spSeedPhase(t, pool, record.PhaseRow{Issue: accepted, Role: claim.RoleReviewer, Claim: "review-claim", HandoffCommit: "approved-head"})
+				applyThrough(t, pool, ruledAdmission(t, 1, rule, silent()), "api", "sign-off", signOffOf(t, pool, accepted, "approved-head"))
 				return phaseWord(t, pool, accepted) + "; " + startsWord(accepted, startsOfForProject(t, pool, acmeProject, accepted)) + "; " +
 					owedWord(t, pool, accepted)
 			},
@@ -879,9 +880,9 @@ func acmeToken(t *testing.T, key string, role claim.Role) claim.Token {
 }
 
 // signOffOf is the sign-off of key's own architect, naming the stored run its route reads.
-func signOffOf(t *testing.T, pool *pgxpool.Pool, key string) intake.SignOff {
+func signOffOf(t *testing.T, pool *pgxpool.Pool, key, commit string) intake.SignOff {
 	t.Helper()
-	return intake.SignOff{Issue: key, By: acmeToken(t, key, claim.RoleArchitect), Generation: 1, Entry: openStepOf(t, pool, key)}
+	return intake.SignOff{Issue: key, By: acmeToken(t, key, claim.RoleArchitect), Generation: 1, Entry: openStepOf(t, pool, key), Commit: commit}
 }
 
 // approvedGate registers root's design gate with a person's approval on its document's current

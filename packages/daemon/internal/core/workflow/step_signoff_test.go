@@ -244,14 +244,14 @@ func TestASignOffWhileTheJoinWaitsIsRefused(t *testing.T) {
 		s.Rows = s.Rows[:1]
 		s.Beneath = []string{"LEG-9"}
 	})
-	got, effects := Step(waiting, NewSignOff(300, "a"))
+	got, effects := Step(waiting, NewSignOff(300, "a", "stale"))
 	if refused := signOffRefusal(effects); !strings.HasPrefix(refused, "SIGNOFF_JOIN_WAITING: ") || !reflect.DeepEqual(got.Tasks, waiting.Tasks) ||
 		!reflect.DeepEqual(got.Rows, waiting.Rows) {
 		t.Fatalf("the sign-off while the join waits was refused %q and left tasks %+v; want SIGNOFF_JOIN_WAITING, before the hold of the issue beneath, and nothing changed",
 			refused, got.Tasks)
 	}
 	free := with(waiting, func(s *State) { s.Tasks[0].Wait, s.Beneath = "", nil })
-	if _, effects := Step(free, NewSignOff(300, "a")); signOffRefusal(effects) != "" {
+	if _, effects := Step(free, NewSignOff(300, "a", "h2")); signOffRefusal(effects) != "" {
 		t.Fatalf("the sign-off with no wait was refused %q; want it taken", signOffRefusal(effects))
 	}
 }
@@ -305,7 +305,7 @@ func TestASignOffThatLeavesAStaleJoinRejoinsTheTaskInTheSameStep(t *testing.T) {
 		if !joinedCurrent(s.Tasks, s.Tasks[1]) {
 			t.Fatalf("%s: after u passed at j0, t's join is not current; the route needs it current through its joined head", c.name)
 		}
-		s, effects = Step(s, NewSignOff(300, "t"))
+		s, effects = Step(s, NewSignOff(300, "t", "h2"))
 		if signOffRefusal(effects) != "" {
 			t.Fatalf("%s: the sign-off was refused %q", c.name, signOffRefusal(effects))
 		}

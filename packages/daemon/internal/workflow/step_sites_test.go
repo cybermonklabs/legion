@@ -752,7 +752,7 @@ func TestAReviewsReportIsItsCompletionsWhicheverLandsFirst(t *testing.T) {
 				if tc.want != phase.Accepting {
 					return
 				}
-				apply("sign-off", rootsSignOff(t, pool, engine, "LEGION-208"))
+				apply("sign-off", rootsSignOff(t, pool, engine, "LEGION-208", headOne))
 				var ended bool
 				for _, w := range writesAt(stepWrites(t, pool, "LEGION-208"), "step", 5) {
 					if w.Report != nil {
@@ -908,7 +908,7 @@ func TestTheOwnersAcceptanceIsNeverDoneByAnArchitectAbove(t *testing.T) {
 				if above := noticesOf(t, pool, "LEGION-208", record.OwnerStepNotice); len(above) != 0 {
 					t.Fatalf("the root's outbox holds the owner-steps %+v, want none", above)
 				}
-				applyFacts(t, pool, engine)("sign-off", rootsSignOff(t, pool, engine, "LEGION-209"))
+				applyFacts(t, pool, engine)("sign-off", rootsSignOff(t, pool, engine, "LEGION-209", "head-43"))
 				if got := issueAt(t, pool, "LEGION-209"); got != phase.Retro {
 					t.Fatalf("LEGION-209 stands at %s after the root architect's sign-off, want retro", got)
 				}
@@ -931,7 +931,7 @@ func TestTheOwnersAcceptanceIsNeverDoneByAnArchitectAbove(t *testing.T) {
 			t.Run("a run the release before started", func(t *testing.T) {
 				pool, engine := seed(t, phase.Accepting)
 				startedUncounted(t, pool, "LEGION-209", placeOf("step", 5))
-				applyFacts(t, pool, engine)("sign-off", rootsSignOff(t, pool, engine, "LEGION-209"))
+				applyFacts(t, pool, engine)("sign-off", rootsSignOff(t, pool, engine, "LEGION-209", "head-43"))
 				writes := writesAt(stepWrites(t, pool, "LEGION-209"), "step", 5)
 				if len(writes) != 1 || writes[0].ID != StepID("LEGION-209", 3, placeOf("step", 5), 0) {
 					t.Fatalf("the writes of LEGION-209's step 5 = %+v, want one end at the count 0", writes)

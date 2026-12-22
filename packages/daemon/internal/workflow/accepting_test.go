@@ -84,7 +84,7 @@ func TestSignOffIsRefusedOutsideAccepting(t *testing.T) {
 			pool := migratedPool(t)
 			seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: at, Generation: 1, Status: PhaseStatus(at), Rank: "U"}, at)
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "signoff", rootsSignOff(t, pool, engine, "LEGION-208"), engine, admissionStub{})
+			result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "signoff", rootsSignOff(t, pool, engine, "LEGION-208", ""), engine, admissionStub{})
 			if err != nil || result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "SIGNOFF_OUTSIDE_ACCEPTING" {
 				t.Fatalf("sign-off in %s = %+v, %v; want 409 SIGNOFF_OUTSIDE_ACCEPTING", at, result.Refusal, err)
 			}
@@ -107,7 +107,7 @@ func TestSignOffInAcceptingStartsRetro(t *testing.T) {
 	pool := migratedPool(t)
 	seedAccepting(t, pool)
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208"))
+	applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208", "head"))
 	assertPhase(t, pool, phase.Retro)
 	var status string
 	if err := pool.QueryRow(context.Background(), "select status from issues where key = 'LEGION-208'").Scan(&status); err != nil || status != "retro" {
@@ -339,7 +339,7 @@ func TestSignOffIsAcceptedWhenNothingBeneathIsInTheWorkflow(t *testing.T) {
 			seedAccepting(t, pool)
 			tc.seed(t, pool)
 			engine := testEngine(config.DesignGateRootIssues, nil)
-			applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208"))
+			applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-208", "head"))
 			assertPhase(t, pool, phase.Retro)
 		})
 	}
@@ -355,7 +355,7 @@ func TestSignOffOnAChildIsAcceptedWhileItsRootRuns(t *testing.T) {
 		Decision: &record.ReviewDecision{State: "approved", Head: "head"}})
 
 	engine := testEngine(config.DesignGateRootIssues, nil)
-	applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-209"))
+	applyRefusingNothing(t, pool, engine, rootsSignOff(t, pool, engine, "LEGION-209", "head"))
 
 	if got := issueAt(t, pool, "LEGION-209"); got != phase.Retro {
 		t.Fatalf("the child is in phase %s, want retro", got)

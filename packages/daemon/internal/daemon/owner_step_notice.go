@@ -8,6 +8,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -18,11 +20,11 @@ const ownerStepStaleLine = "outbox owner-step finished undelivered: its acceptan
 
 // ownerStepRuns says whether the notice's stored run of the current generation remains open
 // and the issue stands unheld. An ended run or a held issue makes the notice stale.
-func (r *outbox) ownerStepRuns(ctx context.Context, issue string, step record.NoticeStep) (bool, error) {
+func (r *outbox) ownerStepRuns(ctx context.Context, issue string, generation uint64, step record.NoticeStep) (bool, error) {
 	var runs bool
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := r.records.Issue(ctx, tx, issue)
-		if err != nil || stored == nil || stored.Hold != nil {
+		if err != nil || stored == nil || stored.Generation != generation || stored.Hold != nil || !record.InWorkflow(*stored) {
 			return err
 		}
 		run, ran, err := r.records.RunOfNotice(ctx, tx, issue, step)
@@ -33,6 +35,43 @@ func (r *outbox) ownerStepRuns(ctx context.Context, issue string, step record.No
 		return false, fmt.Errorf("read whether the run of %s's owner-step still runs: %w", issue, err)
 	}
 	return runs, nil
+}
+
+func (r *outbox) admitOwnerStep(ctx context.Context, row record.OutboxRow, issue record.Issue, architect claim.Token, notice record.Notice) error {
+	if r.supervisor == nil {
+		return nil
+	}
+	machine, ok := r.supervisor.Machine(architect)
+	if !ok {
+		return fmt.Errorf("%w: notice row %d waits for %s to register", errNoticeWaits, row.ID, architect)
+	}
+	// A notice from before the release, including one made by the migration, has no number.
+	// Resolve it here because the deployment's build orders the registered entries.
+	floor := max(notice.MinPluginContract, api.AcceptancePluginContract())
+	step := *notice.OwnerStep
+	ready, err := machine.AdmitNotice(ctx, floor, func(ctx context.Context) (bool, error) {
+		return r.ownerStepRuns(ctx, issue.Key, issue.Generation, step)
+	})
+	if ready {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%w: notice row %d needs %s on plugin contract %d: %w", errNoticeWaits, row.ID, architect, floor, err)
+	}
+	return fmt.Errorf("%w: notice row %d waits for %s on plugin contract %d", errNoticeWaits, row.ID, architect, floor)
+}
+
+func (r *outbox) restoreOwnerStepText(ctx context.Context, issue record.Issue, step record.NoticeStep) (string, error) {
+	if r.engine == nil {
+		return "", fmt.Errorf("cannot compose the acceptance notice of %s without the workflow engine", issue.Key)
+	}
+	var text string
+	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		text, err = r.engine.ResumeOwnerAcceptance(ctx, tx, issue, step)
+		return err
+	})
+	return text, err
 }
 
 // ownerStepTold records on the run step names whom its owner-step reached

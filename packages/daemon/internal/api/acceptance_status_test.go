@@ -114,7 +114,7 @@ func TestAnAcceptanceIsWrittenInDispatchBeforeItsFact(t *testing.T) {
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	signOff := func() (int, string) {
 		t.Helper()
-		answer := h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil)
+		answer := h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208", "commit": headSHA}, nil)
 		if answer.Code == http.StatusOK {
 			return answer.Code, ""
 		}
@@ -123,7 +123,7 @@ func TestAnAcceptanceIsWrittenInDispatchBeforeItsFact(t *testing.T) {
 
 	// The workflow refuses: nothing is written.
 	judge.refusal = &intake.Refusal{Status: http.StatusConflict, Code: "SIGNOFF_OUTSIDE_ACCEPTING", Message: "LEGION-208 is in phase planning"}
-	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
+	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208", "commit": headSHA}, nil),
 		http.StatusConflict, "SIGNOFF_OUTSIDE_ACCEPTING")
 	if len(statuses.writes) != 0 || len(facts.recorded()) != 0 || len(seen) != 0 {
 		t.Fatalf("a sign-off the workflow refused wrote %+v, applied %#v and ran the seam %q, want none", statuses.writes, facts.recorded(), seen)
@@ -160,8 +160,9 @@ func TestAnAcceptanceIsWrittenInDispatchBeforeItsFact(t *testing.T) {
 	if entry == (record.StepEntry{}) {
 		t.Fatal("the record of LEGION-208 holds no open run of a step; the sign-off names none and this proves nothing of it")
 	}
-	if got := facts.recorded(); len(got) != 1 || got[0] != (intake.SignOff{Issue: "LEGION-208", By: architect.token, Generation: treeGeneration, Entry: entry}) {
-		t.Fatalf("facts = %#v, want the sign-off naming the run %+v", got, entry)
+	wantSignOff := intake.SignOff{Issue: "LEGION-208", By: architect.token, Generation: treeGeneration, Entry: entry, Commit: headSHA}
+	if got := facts.recorded(); len(got) != 1 || got[0] != wantSignOff {
+		t.Fatalf("facts = %#v, want the sign-off %+v", got, wantSignOff)
 	}
 
 	// close_root is judged as its own act and refused by Dispatch the same way, naming its act.
@@ -185,7 +186,7 @@ func TestAnAcceptanceWhoseFactDoesNotTakeWritesTheStatusBack(t *testing.T) {
 	h, facts, statuses := newAcceptanceHarness(t, nil, nil)
 	facts.refusal = &intake.Refusal{Status: http.StatusConflict, Code: "SIGNOFF_RESTING_ROOT_IN_WORKFLOW", Message: "LEGION-300 rests on LEGION-208"}
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
+	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208", "commit": headSHA}, nil),
 		http.StatusConflict, "SIGNOFF_RESTING_ROOT_IN_WORKFLOW")
 	if want := []statusWrite{{"LEGION-208", "retro", 7}, {"LEGION-208", "needs_review", 8}}; !reflect.DeepEqual(statuses.writes, want) {
 		t.Fatalf("Dispatch writes = %+v, want retro and then needs_review written back: %+v", statuses.writes, want)
@@ -193,7 +194,7 @@ func TestAnAcceptanceWhoseFactDoesNotTakeWritesTheStatusBack(t *testing.T) {
 
 	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase, issue.Status = phase.Done, "done" })
 	statuses.writes = nil
-	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
+	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208", "commit": headSHA}, nil),
 		http.StatusConflict, "SIGNOFF_RESTING_ROOT_IN_WORKFLOW")
 	if want := []statusWrite{{"LEGION-208", "retro", 9}}; !reflect.DeepEqual(statuses.writes, want) {
 		t.Fatalf("Dispatch writes over an issue the record holds out of the workflow = %+v, want retro alone: %+v", statuses.writes, want)
@@ -211,7 +212,7 @@ func TestAnAcceptanceWhoseAnswerWasLostIsSentAgainUnderItsKey(t *testing.T) {
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	signOff := func() *httptest.ResponseRecorder {
 		t.Helper()
-		return h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil)
+		return h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208", "commit": headSHA}, nil)
 	}
 
 	// Dispatch took the write and its answer was lost: the repeat under the key answers it landed.
@@ -272,7 +273,7 @@ func TestAMessageBetweenTheReadAndTheRepeatChangesNothingAKeySettles(t *testing.
 				statuses.issues[write.Issue] = moved
 				return dispatch.Issue{}, true, lost
 			}
-			if answer := h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil); answer.Code != http.StatusOK {
+			if answer := h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208", "commit": headSHA}, nil); answer.Code != http.StatusOK {
 				t.Fatalf("the sign-off = %d: %s, want 200", answer.Code, answer.Body)
 			}
 			if want := []string{"LEGION-208=retro"}; !slices.Equal(statuses.acceptances, want) || len(facts.recorded()) != 1 {
@@ -323,7 +324,7 @@ func TestAnUnechoedRefusalIsNoVerdictOnTheRequest(t *testing.T) {
 		return dispatch.Issue{}, true, &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ForeignChildOpen, Message: "LEGION-208 has an open child of another project",
 			Issues: []dispatch.ForeignChild{{Key: "OTHR-5", Project: "OTHR", Status: "triage"}}}
 	}
-	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
+	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208", "commit": headSHA}, nil),
 		http.StatusBadGateway, "DISPATCH_FAILED")
 	if len(facts.recorded()) != 0 {
 		t.Fatalf("facts = %#v, want none applied", facts.recorded())
@@ -342,7 +343,7 @@ func TestAKeyCommittedWithNoStatusChangeKeepsTheSetBack(t *testing.T) {
 	statuses.beforeAcceptance = func(dispatch.AcceptanceWrite, int) (dispatch.Issue, bool, error) {
 		return dispatch.Issue{}, true, &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyCommitted, Echoed: true}
 	}
-	message := refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
+	message := refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208", "commit": headSHA}, nil),
 		http.StatusBadGateway, "DISPATCH_FAILED")
 	if len(facts.recorded()) != 0 || !strings.Contains(message, "KEY_COMMITTED") || !strings.Contains(message, "fences that write") {
 		t.Fatalf("with KEY_COMMITTED and no status change, facts %#v and the answer %q; want nothing applied and the answer naming the fence", facts.recorded(), message)
@@ -356,7 +357,7 @@ func TestAnAcceptanceDeletesItsSetBackWhereDispatchRefusedTheWrite(t *testing.T)
 	h, _, statuses := newAcceptanceHarness(t, nil, nil)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	statuses.foreignOpen = map[string][]dispatch.ForeignChild{"LEGION-208": {{Key: "OTHR-5", Project: "OTHR", Status: "triage"}}}
-	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
+	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208", "commit": headSHA}, nil),
 		http.StatusConflict, "SIGNOFF_CHILD_OPEN")
 	if rows := outboxRowsOf(t, h, "LEGION-208"); rows != 0 {
 		t.Fatalf("outbox rows of LEGION-208 after Dispatch refused the write = %d, want its set-back deleted", rows)
@@ -398,7 +399,7 @@ func TestAnAcceptanceQueuesItsSetBackBeforeItsWrite(t *testing.T) {
 		queued = outboxRowsOf(t, signed, issue)
 	})
 	signer := newLiveClaim(t, signed, "LEGION-208", claim.RoleArchitect)
-	if answer := signed.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": signer.grant(t), "issue": "LEGION-208"}, nil); answer.Code != http.StatusOK {
+	if answer := signed.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": signer.grant(t), "issue": "LEGION-208", "commit": headSHA}, nil); answer.Code != http.StatusOK {
 		t.Fatalf("the sign-off = %d: %s, want 200", answer.Code, answer.Body)
 	}
 	if queued != 1 {
@@ -414,7 +415,7 @@ func TestAnAcceptanceQueuesItsSetBackBeforeItsWrite(t *testing.T) {
 func TestASignOffBeforeAnotherStepWritesNothingAhead(t *testing.T) {
 	h, facts, statuses := newAcceptanceHarness(t, &acceptanceJudge{laterStep: true}, nil)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	if answer := h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil); answer.Code != http.StatusOK {
+	if answer := h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208", "commit": headSHA}, nil); answer.Code != http.StatusOK {
 		t.Fatalf("the sign-off before a later step = %d: %s, want 200", answer.Code, answer.Body)
 	}
 	if len(statuses.writes) != 0 || len(facts.recorded()) != 1 || outboxRowsOf(t, h, "LEGION-208") != 0 {
@@ -440,7 +441,7 @@ func TestAnAcceptanceTheRequestFenceRefusesWritesNothing(t *testing.T) {
 		}
 	}
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
+	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208", "commit": headSHA}, nil),
 		http.StatusConflict, "SIGNOFF_STALE_GENERATION")
 	if len(statuses.writes) != 0 || outboxRowsOf(t, h, "LEGION-208") != 0 {
 		t.Fatalf("Dispatch writes %+v and %d outbox rows, want none: the request fence refuses before anything is written", statuses.writes, outboxRowsOf(t, h, "LEGION-208"))
@@ -511,13 +512,14 @@ func TestASignOffThatLosesToAnotherLeavesTheAcceptanceInDispatch(t *testing.T) {
 		// accepting it read (openStep).
 		entry := openStepOf(ctx, t, h, "LEGION-208")
 		result, err := intake.ApplyFact(ctx, h.store.Pool(), "api", "the-other-sign-off",
-			intake.SignOff{Issue: "LEGION-208", By: rootArchitect208, Entry: entry}, engine)
+			intake.SignOff{Issue: "LEGION-208", By: rootArchitect208, Entry: entry, Commit: headSHA}, engine)
 		if err != nil || result.Refusal != nil {
 			t.Fatalf("the other sign-off = %+v, %v; want it taken", result.Refusal, err)
 		}
 	})
+	seedApproval(t, h, "LEGION-208", headSHA)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
+	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208", "commit": headSHA}, nil),
 		http.StatusConflict, "SIGNOFF_STALE_ENTRY")
 	if at := recordedPhase(t, h, "LEGION-208"); at != phase.Retro {
 		t.Fatalf("LEGION-208 is recorded in %s, want retro, the other sign-off's", at)
@@ -536,8 +538,9 @@ func TestASignOffRefusedInPlaceWritesBackTheStatusItReplaced(t *testing.T) {
 		recordtest.Seed(t, h.store.Pool(), record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Tree: "LEGION-208", Project: testProject, Title: "LEGION-209", Parent: &parent, Generation: 1, Status: "in_progress"}, phase.Planning)
 	})
+	seedApproval(t, h, "LEGION-208", headSHA)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
+	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208", "commit": headSHA}, nil),
 		http.StatusConflict, "SIGNOFF_CHILD_IN_WORKFLOW")
 	if at := recordedPhase(t, h, "LEGION-208"); at != phase.Accepting {
 		t.Fatalf("LEGION-208 is recorded in %s, want accepting still", at)
@@ -561,7 +564,7 @@ func TestASignOffRefusedAfterAnotherMoveWritesBackTheStatusItReplaced(t *testing
 	})
 	facts.refusal = &intake.Refusal{Status: http.StatusConflict, Code: "WAITING_ON_CHILDREN", Message: "LEGION-208 waits on its children"}
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
+	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208", "commit": headSHA}, nil),
 		http.StatusConflict, "WAITING_ON_CHILDREN")
 	if want := []statusWrite{{"LEGION-208", "retro", 7}, {"LEGION-208", "needs_review", 8}}; !reflect.DeepEqual(statuses.writes, want) {
 		t.Fatalf("Dispatch writes = %+v, want retro and then needs_review written back: %+v", statuses.writes, want)
@@ -579,7 +582,7 @@ func TestARefusedSignOffLeavesAPersonsLaterCloseInDispatch(t *testing.T) {
 	statuses = shown
 	facts.refusal = &intake.Refusal{Status: http.StatusConflict, Code: "SIGNOFF_CHILD_IN_WORKFLOW", Message: "LEGION-209 is still in the workflow"}
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
+	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208", "commit": headSHA}, nil),
 		http.StatusConflict, "SIGNOFF_CHILD_IN_WORKFLOW")
 	if got := statuses.issues["LEGION-208"].Status; got != "done" {
 		t.Fatalf("Dispatch shows LEGION-208 %s, want the person's done: the write back landed over it", got)
@@ -600,7 +603,7 @@ func TestARefusedSignOffWritesBackOverAnEventThatKeptItsStatus(t *testing.T) {
 	statuses = shown
 	facts.refusal = &intake.Refusal{Status: http.StatusConflict, Code: "SIGNOFF_CHILD_IN_WORKFLOW", Message: "LEGION-209 is still in the workflow"}
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
+	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208", "commit": headSHA}, nil),
 		http.StatusConflict, "SIGNOFF_CHILD_IN_WORKFLOW")
 	if got := statuses.issues["LEGION-208"]; got.Status != "needs_review" || got.LastSeq != 10 {
 		t.Fatalf("Dispatch shows LEGION-208 %s at sequence %d, want needs_review written back at 10, past the message at 9", got.Status, got.LastSeq)
@@ -629,7 +632,7 @@ func TestASignOffWhoseCallerWentAwayAfterItsWriteFinishesTheAct(t *testing.T) {
 			h, facts, statuses := newAcceptanceHarness(t, nil, func(context.Context, string) { cancel() })
 			facts.refusal = tc.refusal
 			architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-			body, err := json.Marshal(map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"})
+			body, err := json.Marshal(map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208", "commit": headSHA})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -671,7 +674,7 @@ func TestASecondAcceptanceOfAnIssueWaitsForTheFirstToSettle(t *testing.T) {
 			return
 		}
 		go func() {
-			second <- h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": grants[1], "issue": "LEGION-208"}, nil)
+			second <- h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": grants[1], "issue": "LEGION-208", "commit": headSHA}, nil)
 		}()
 		select {
 		case <-overlapped:
@@ -695,7 +698,7 @@ func TestASecondAcceptanceOfAnIssueWaitsForTheFirstToSettle(t *testing.T) {
 	}, locks)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	grants = [2]string{architect.grant(t), architect.grant(t)}
-	if first := h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": grants[0], "issue": "LEGION-208"}, nil); first.Code != http.StatusOK {
+	if first := h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": grants[0], "issue": "LEGION-208", "commit": headSHA}, nil); first.Code != http.StatusOK {
 		t.Fatalf("the first sign-off = %d %s, want 200", first.Code, first.Body)
 	}
 	select {
@@ -738,8 +741,8 @@ func TestAnAcceptanceWritesNothingOverAPersonsMoveSinceItsRead(t *testing.T) {
 		name, route, writes, moved string
 		body                       map[string]any
 	}{
-		{name: "sign_off under a person's close", route: "/legion/v1/signoff", writes: "retro", moved: "done"},
-		{name: "sign_off with no move", route: "/legion/v1/signoff", writes: "retro"},
+		{name: "sign_off under a person's close", route: "/legion/v1/signoff", writes: "retro", moved: "done", body: map[string]any{"commit": headSHA}},
+		{name: "sign_off with no move", route: "/legion/v1/signoff", writes: "retro", body: map[string]any{"commit": headSHA}},
 		{name: "close_root under a person's park", route: "/legion/v1/roots/close", writes: "done", moved: "backlog",
 			body: map[string]any{"reason": "The human decided no change is needed."}},
 		{name: "close_root with no move", route: "/legion/v1/roots/close", writes: "done",
@@ -795,7 +798,7 @@ func TestAnAcceptanceWritesAtANewReadOverAnEventThatKeptTheStatus(t *testing.T) 
 	h, facts, shown := newAcceptanceHarness(t, judge, nil)
 	statuses = shown
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	answer := h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil)
+	answer := h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208", "commit": headSHA}, nil)
 	if answer.Code != http.StatusOK || len(facts.recorded()) != 1 {
 		t.Fatalf("the sign-off = %d %s with facts %#v, want 200 and its fact", answer.Code, answer.Body, facts.recorded())
 	}
@@ -816,6 +819,7 @@ func TestAnAcceptanceWritesAtANewReadOverAnEventThatKeptTheStatus(t *testing.T) 
 // no such move: the act is taken over each.
 func TestAnAcceptanceWritesNothingOverAPersonsMoveTheDaemonHasNotTaken(t *testing.T) {
 	closeBody := map[string]any{"reason": "The human decided no change is needed."}
+	signOffBody := map[string]any{"commit": headSHA}
 	person := statusEvent{seq: 8, kind: "user", id: "alice"}
 	daemon := statusEvent{seq: 8, kind: "session", id: dispatch.DaemonSession("LEGION-208")}
 	for _, tc := range []struct {
@@ -828,15 +832,15 @@ func TestAnAcceptanceWritesNothingOverAPersonsMoveTheDaemonHasNotTaken(t *testin
 		log             []statusEvent
 		moved           bool
 	}{
-		{name: "sign_off over a person's close", route: "/legion/v1/signoff", writes: "retro",
+		{name: "sign_off over a person's close", route: "/legion/v1/signoff", writes: "retro", body: signOffBody,
 			own: "needs_review", saw: "needs_review", sawSeq: 7, shows: "done", at: 8, log: []statusEvent{person}, moved: true},
-		{name: "sign_off over a person's move to backlog", route: "/legion/v1/signoff", writes: "retro",
+		{name: "sign_off over a person's move to backlog", route: "/legion/v1/signoff", writes: "retro", body: signOffBody,
 			own: "needs_review", saw: "needs_review", sawSeq: 7, shows: "backlog", at: 8, log: []statusEvent{person}, moved: true},
 		{name: "close_root over a person's move to icebox", route: "/legion/v1/roots/close", writes: "done", body: closeBody,
 			own: "todo", saw: "todo", sawSeq: 7, shows: "icebox", at: 8, log: []statusEvent{person}, moved: true},
-		{name: "sign_off over the status the daemon holds, before its echo", route: "/legion/v1/signoff", writes: "retro",
+		{name: "sign_off over the status the daemon holds, before its echo", route: "/legion/v1/signoff", writes: "retro", body: signOffBody,
 			own: "needs_review", saw: "testing", sawSeq: 7, shows: "needs_review", at: 8},
-		{name: "sign_off over the daemon's own earlier write, its event still on its way", route: "/legion/v1/signoff", writes: "retro",
+		{name: "sign_off over the daemon's own earlier write, its event still on its way", route: "/legion/v1/signoff", writes: "retro", body: signOffBody,
 			own: "needs_review", saw: "needs_review", sawSeq: 7, shows: "in_progress", at: 8, log: []statusEvent{daemon}},
 		{name: "close_root after a message the record has not taken", route: "/legion/v1/roots/close", writes: "done", body: closeBody,
 			own: "todo", saw: "todo", sawSeq: 7, shows: "todo", at: 9},
@@ -889,7 +893,7 @@ func TestAnAcceptanceWriteRefusedWithNoCodeAnswersDispatchFailed(t *testing.T) {
 			h, facts, statuses := newAcceptanceHarness(t, &acceptanceJudge{}, nil)
 			statuses.err = tc.err
 			architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-			refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
+			refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208", "commit": headSHA}, nil),
 				http.StatusBadGateway, tc.code)
 			if got := facts.recorded(); len(got) != 0 {
 				t.Fatalf("facts = %#v, want none applied", got)
@@ -1024,7 +1028,7 @@ func TestTheSignOffAndCloseRoutesOfAHeldPlanAnswerTheHold(t *testing.T) {
 			seedSinksPlan(t, h, tc.oneSink)
 			rows := outboxRowsOf(t, h, "LEGION-208")
 			architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-			answer := h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil)
+			answer := h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208", "commit": headSHA}, nil)
 			heldAnswer := answer.Code == http.StatusConflict && strings.Contains(answer.Body.String(), "PLAN_SINKS_HELD")
 			switch {
 			case !tc.oneSink && (!heldAnswer || !strings.Contains(answer.Body.String(), "registers a new version of the plan (register_plan)")):

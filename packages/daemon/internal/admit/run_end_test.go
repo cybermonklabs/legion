@@ -376,8 +376,10 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 			fact: intake.BackwardMove{Issue: inRetro, Requester: claim.RoleImplementer, To: phase.Implementing, Reason: "redo"}, leaves: inRetro}},
 		// The route builds each architect's request with its owner and the run it read (api's
 		// signOff): here the tree's root architect, and the run the start counted.
-		"SignOff": {{name: "the architect accepts a child", arrange: none, fact: intake.SignOff{Issue: inAccepting, By: ownersArchitect(t, finishedRoot), Generation: 1,
-			Entry: record.StepEntry{Place: stepPlaces[phase.Accepting], Starts: 1}}, leaves: inAccepting}},
+		"SignOff": {{name: "the architect accepts a child", arrange: func(t *testing.T, pool *pgxpool.Pool, _ *Admission, _ intake.Handler) {
+			spSeedPhase(t, pool, record.PhaseRow{Issue: inAccepting, Role: claim.RoleReviewer, Claim: "review-claim", HandoffCommit: "head-accepting"})
+		}, fact: intake.SignOff{Issue: inAccepting, By: ownersArchitect(t, finishedRoot), Generation: 1,
+			Entry: record.StepEntry{Place: stepPlaces[phase.Accepting], Starts: 1}, Commit: "head-accepting"}, leaves: inAccepting}},
 		// A first plan is taken only before the issue's work (workflow's planGiven), so a plan of a
 		// child whose step runs is refused, and the child keeps its step. The stop of the task a
 		// child of this release runs, the task default its seed wrote as its first step writes it

@@ -50,10 +50,10 @@ func treeArchitectsRead(t *testing.T, pool *pgxpool.Pool, engine *Engine, key st
 
 // rootsSignOff is the sign_off of key by its tree root's architect, as the route of engine's daemon
 // builds it.
-func rootsSignOff(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) intake.SignOff {
+func rootsSignOff(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, commit string) intake.SignOff {
 	t.Helper()
 	by, generation, entry := treeArchitectsRead(t, pool, engine, key)
-	return intake.SignOff{Issue: key, By: by, Generation: generation, Entry: entry}
+	return intake.SignOff{Issue: key, By: by, Generation: generation, Entry: entry, Commit: commit}
 }
 
 // rootsMoveBack is the request_backward_move of key to to by its tree root's architect, as the

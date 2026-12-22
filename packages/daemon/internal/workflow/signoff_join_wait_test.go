@@ -152,8 +152,13 @@ func TestTheOwnersSignOffOfATaskWaitingForItsJoinIsRefused(t *testing.T) {
 				t.Fatalf("setup: X after its join = state %s, place %+v, wait %q; want it running at its acceptance with no wait",
 					joined.State, joined.Place, joined.StepWait)
 			}
+			head := joined.JoinedHead
+			if !attests {
+				seedTaskPRs(t, pool, key, "x")
+				head = "head-x"
+			}
 			by, generation, entry := treeArchitectsRead(t, pool, engine, key)
-			result, err := joinWaitFactAnswered(t, pool, engine, "sign-off-x", intake.SignOff{Issue: key, By: by, Generation: generation, Entry: entry, Task: "x"})
+			result, err := joinWaitFactAnswered(t, pool, engine, "sign-off-x", intake.SignOff{Issue: key, By: by, Generation: generation, Entry: entry, Task: "x", Commit: head})
 			after := tasksOf(t, pool, engine, key)["x"]
 			marks := signOffMarks(t, pool, key, "x")
 			t.Logf("the sign-off after X's join: error %v; refusal %+v; issue in %s; X = state %s, place %+v, wait %q, passed head %q, joined head %q; sign-off marks of X %d",

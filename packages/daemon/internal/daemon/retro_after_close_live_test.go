@@ -1851,7 +1851,7 @@ func (r *retroLive) pullRequestOf(key string) int {
 func (r *retroLive) signOff(issue string) {
 	r.t.Helper()
 	r.root.ownTurn()
-	status, body := r.root.post("/legion/v1/signoff", api.SignOffRequest{GrantID: r.root.grant(), Issue: issue})
+	status, body := r.root.post("/legion/v1/signoff", api.SignOffRequest{GrantID: r.root.grant(), Issue: issue, Commit: stepRecordsHead})
 	if status != http.StatusOK {
 		r.fail("the architect's sign-off of %s = %d %s, want 200", issue, status, strings.TrimSpace(body))
 	}

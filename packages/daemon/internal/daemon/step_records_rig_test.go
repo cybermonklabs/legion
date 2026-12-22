@@ -840,11 +840,16 @@ func (r *stepRecordsRig) accept() {
 // its tree, through its own route, and answers the phase issue then stands in once it has left
 // accepting.
 func (r *stepRecordsRig) signOff(issue string) phase.Phase {
+	r.t.Helper()
+	return r.signOffAt(issue, stepRecordsHead)
+}
+
+func (r *stepRecordsRig) signOffAt(issue, commit string) phase.Phase {
 	t := r.t
 	t.Helper()
 	c := r.worker(claim.RoleArchitect)
 	c.ownTurn()
-	status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": c.grant(), "issue": issue}, false)
+	status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": c.grant(), "issue": issue, "commit": commit}, false)
 	if status != http.StatusOK {
 		t.Fatalf("the architect's sign-off of %s = %d %s, want 200", issue, status, body)
 	}
@@ -1469,6 +1474,11 @@ func (r *stepRecordsRig) worker(role claim.Role) *stepClaimant {
 // registered, or the launch the daemon makes now, registered and ready under a session of its own.
 // Its shim counts the agent's calls (dialCountingShim).
 func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
+	r.t.Helper()
+	return r.workerOfOnContract(issue, role, api.DaemonAPIVersion())
+}
+
+func (r *stepRecordsRig) workerOfOnContract(issue string, role claim.Role, contract int) *stepClaimant {
 	t := r.t
 	t.Helper()
 	token := r.tokenOf(issue, role)
@@ -1486,7 +1496,7 @@ func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
 	}
 	c := &stepClaimant{r: r, token: token, issue: issue, tree: launch.Tree, role: role, session: r.newSession(string(role)), model: model,
 		setModel: model, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
-	c.secret = c.register(launch.BootToken)
+	c.secret = c.registerOnContract(launch.BootToken, contract)
 	sh, d := c.sh, r.d
 	sh.serve(func() { c.serve(sh, d) })
 	c.ready(launch.Generation)
@@ -2058,11 +2068,16 @@ func (c *stepClaimant) grant() string {
 // register registers the claimant's session with the launch of bootToken, as its plugin does, its
 // file sessionFile's, and answers the secret the daemon gave it.
 func (c *stepClaimant) register(bootToken string) string {
+	c.r.t.Helper()
+	return c.registerOnContract(bootToken, api.DaemonAPIVersion())
+}
+
+func (c *stepClaimant) registerOnContract(bootToken string, contract int) string {
 	t := c.r.t
 	t.Helper()
 	status, body := c.r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: bootToken, SessionID: c.session, OmpSessionFile: sessionFile(c.session),
-		AgentID: c.session, PluginContract: api.DaemonAPIVersion(),
+		AgentID: c.session, PluginContract: contract,
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("register %s = %d %s, want 200", c.token, status, body)

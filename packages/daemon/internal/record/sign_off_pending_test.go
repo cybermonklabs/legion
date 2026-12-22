@@ -54,7 +54,7 @@ func TestTheSignOffIsOwedToTheFirstMoveIntoMergingOfItsGeneration(t *testing.T) 
 	mark := func(generation uint64) {
 		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) {
-			must(t, records.MarkSignedOff(t.Context(), tx, runTask(t, tx, "LEGION-1", generation, "default"), acceptance, at))
+			must(t, records.MarkSignedOff(t.Context(), tx, runTask(t, tx, "LEGION-1", generation, "default"), acceptance, at, "read-head"))
 		})
 	}
 	takeRolledBack := func(what string, want SignOffTaken) {
@@ -129,14 +129,14 @@ func TestTheSignOffIsOwedToTheFirstMoveIntoMergingOfItsGeneration(t *testing.T) 
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, writeIssue(t.Context(), tx, records, issueFixture(other)))
 		task := runTask(t, tx, other, 3, "default")
-		must(t, records.MarkSignedOff(t.Context(), tx, task, acceptance, at))
+		must(t, records.MarkSignedOff(t.Context(), tx, task, acceptance, at, "read-head"))
 		if got, found, err := records.LatestRun(t.Context(), tx, other, acceptance.StepPlace("default")); err != nil || found {
 			t.Fatalf("the sign-off of a place with no run fabricated %+v (found %t), %v", got, found, err)
 		}
 		if taken, err := records.TakeSignOff(t.Context(), tx, task, acceptance); err != nil || taken != owed {
 			t.Fatalf("the sign-off of a place with no run = %+v, %v; want it owed", taken, err)
 		}
-		must(t, records.MarkSignedOff(t.Context(), tx, task, acceptance, at))
+		must(t, records.MarkSignedOff(t.Context(), tx, task, acceptance, at, "read-head"))
 		if starts := raise(tx, other, 3, at); starts != 1 {
 			t.Fatalf("the next start of that place = %d; want the count 1", starts)
 		}
@@ -161,10 +161,10 @@ func TestASignOffKeepsTheMomentOfItsFirstFactAtItsGeneration(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, writeIssue(t.Context(), tx, records, issueFixture("LEGION-1")))
 	})
-	mark := func(generation uint64, at time.Time) {
+	mark := func(generation uint64, at time.Time, commit string) {
 		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) {
-			must(t, records.MarkSignedOff(t.Context(), tx, runTask(t, tx, "LEGION-1", generation, "default"), acceptance, at))
+			must(t, records.MarkSignedOff(t.Context(), tx, runTask(t, tx, "LEGION-1", generation, "default"), acceptance, at, commit))
 		})
 	}
 	read := func(what string, want SignOff) {
@@ -176,10 +176,10 @@ func TestASignOffKeepsTheMomentOfItsFirstFactAtItsGeneration(t *testing.T) {
 			}
 		})
 	}
-	mark(1, first)
-	read("the sign-off", SignOff{Task: "default", Place: acceptance, Generation: 1, SignedAt: first})
-	mark(1, first.Add(time.Hour))
-	read("a replay of the sign-off an hour later", SignOff{Task: "default", Place: acceptance, Generation: 1, SignedAt: first})
-	mark(2, first.Add(2*time.Hour))
-	read("the next generation's sign-off", SignOff{Task: "default", Place: acceptance, Generation: 2, SignedAt: first.Add(2 * time.Hour)})
+	mark(1, first, "head-1")
+	read("the sign-off", SignOff{Task: "default", Place: acceptance, Generation: 1, SignedAt: first, ReadCommit: "head-1"})
+	mark(1, first.Add(time.Hour), "head-replay")
+	read("a replay of the sign-off an hour later", SignOff{Task: "default", Place: acceptance, Generation: 1, SignedAt: first, ReadCommit: "head-1"})
+	mark(2, first.Add(2*time.Hour), "head-2")
+	read("the next generation's sign-off", SignOff{Task: "default", Place: acceptance, Generation: 2, SignedAt: first.Add(2 * time.Hour), ReadCommit: "head-2"})
 }

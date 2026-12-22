@@ -102,7 +102,20 @@ func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScop
 func (e *Engine) tellOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, starts int64, task string) error {
 	run := step.place.Notice(starts)
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.OwnerStepNotice, Role: claim.Role(step.role), Phase: step.at,
-		Reason: task, OwnerStep: &run})
+		Reason: task, OwnerStep: &run, MinPluginContract: e.cfg.AcceptancePluginContract})
+}
+
+// ResumeOwnerAcceptance composes the work of an acceptance that was open at upgrade.
+func (e *Engine) ResumeOwnerAcceptance(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.NoticeStep) (string, error) {
+	s, err := e.scopeOf(ctx, tx, issue, run.Task)
+	if err != nil {
+		return "", err
+	}
+	step, ok := ownersAcceptance(s)
+	if !ok || step.place != run.StepPlace() {
+		return "", nil
+	}
+	return e.resumeTaskOn(ctx, tx, s, nil, taskPull{})
 }
 
 // owedStep is the owner's acceptance an issue stands in whose run started and has not ended

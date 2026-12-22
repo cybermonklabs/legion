@@ -131,6 +131,7 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		const approved = "LEGION-200"
 		kept := []record.Slot{slottedRoot(t, pool, approved, phase.Accepting, "needs_review", "B", 0)}
 		seedGate(t, pool, record.DesignGate{Issue: approved, ArtifactID: "spec-200", LatestVersion: 1, ApprovedVersion: new(1)})
+		spSeedPhase(t, pool, record.PhaseRow{Issue: approved, Role: claim.RoleReviewer, Claim: "review-claim", HandoffCommit: "approved-head"})
 		competing(t, pool, competitor)
 
 		tick(t, pool, admission, "pass-in-accepting")
@@ -138,7 +139,7 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		heldWithNoSlot(t, pool, competitor)
 
 		by, generation, entry := rootArchitectsRead(t, pool, approved)
-		accepted(t, pool, "sign-off", intake.SignOff{Issue: approved, By: by, Generation: generation, Entry: entry},
+		accepted(t, pool, "sign-off", intake.SignOff{Issue: approved, By: by, Generation: generation, Entry: entry, Commit: "approved-head"},
 			admission.engine, admission)
 		standsIn(t, pool, approved, phase.Retro, "it walks the default steps, and the sign-off moves it from accepting to its retro")
 		assertSlots(t, pool, kept)
@@ -219,6 +220,7 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		kept := []record.Slot{slottedRoot(t, pool, holder, phase.Admitted, "in_progress", "A", 0)}
 		slotlessRoot(t, pool, approved, phase.Accepting, "needs_review", "D")
 		seedGate(t, pool, record.DesignGate{Issue: approved, ArtifactID: "spec-210", LatestVersion: 1, ApprovedVersion: new(1)})
+		spSeedPhase(t, pool, record.PhaseRow{Issue: approved, Role: claim.RoleReviewer, Claim: "review-claim", HandoffCommit: "approved-head"})
 		slotlessRoot(t, pool, merging, phase.Merging, "in_progress", "E")
 		competing(t, pool, competitor)
 
@@ -227,7 +229,7 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		heldWithNoSlot(t, pool, competitor)
 
 		by, generation, entry := rootArchitectsRead(t, pool, approved)
-		accepted(t, pool, "sign-off", intake.SignOff{Issue: approved, By: by, Generation: generation, Entry: entry},
+		accepted(t, pool, "sign-off", intake.SignOff{Issue: approved, By: by, Generation: generation, Entry: entry, Commit: "approved-head"},
 			admission.engine, admission)
 		standsIn(t, pool, approved, phase.Retro, "the sign-off moves it to its retro")
 		claimableFor(t, pool, approved, claim.RoleImplementer, "the retro of work accepted before it held a slot is not stopped")
@@ -279,12 +281,13 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 		approvedRecord := issue(t, pool, released)
 		approvedRecord.Phase, approvedRecord.Status, approvedRecord.DispatchStatus = phase.Accepting, "needs_review", "needs_review"
 		putIssue(t, pool, approvedRecord)
+		spSeedPhase(t, pool, record.PhaseRow{Issue: released, Role: claim.RoleReviewer, Claim: "review-claim", HandoffCommit: "approved-head"})
 		competing(t, pool, control)
 		tick(t, pool, admission, "pass-in-accepting")
 		heldWithNoSlot(t, pool, control)
 
 		by, generation, entry := rootArchitectsRead(t, pool, released)
-		accepted(t, pool, "sign-off", intake.SignOff{Issue: released, By: by, Generation: generation, Entry: entry},
+		accepted(t, pool, "sign-off", intake.SignOff{Issue: released, By: by, Generation: generation, Entry: entry, Commit: "approved-head"},
 			admission.engine, admission)
 		standsIn(t, pool, released, phase.Retro, "the sign-off moves it to its retro")
 		claimableFor(t, pool, released, claim.RoleImplementer, "the retro of work accepted while it held no slot is not stopped")

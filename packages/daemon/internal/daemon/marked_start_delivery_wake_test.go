@@ -201,8 +201,9 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 				owner := mustClaimToken(t, key, claim.RoleArchitect)
 				seedAcceptanceRun(t, r.pool, key, "default", 1, owner, record.RunOpen, r.clock.Now())
 				engine := r.engine()
-				r.signOff(key, engine)
-				r.completeRetro(key, "sha-"+key, engine)
+				head := r.seedSignOffReviewHead(key)
+				r.signOff(key, head, engine)
+				r.completeRetro(key, head, engine)
 				r.wantPhase(key, phase.Merging, "the sign-off and retro")
 				start = markedStart(r, key)
 				if wake.ID >= start.ID {

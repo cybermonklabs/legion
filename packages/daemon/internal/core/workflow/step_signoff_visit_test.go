@@ -85,7 +85,7 @@ func TestAFreshSignOffMovesATaskReturnedIntoItsAcceptance(t *testing.T) {
 	if a := returned.Tasks[0]; a.At != 2 || a.Wait != "" {
 		t.Fatalf("the return left task a at %d, wait %q, not waiting at its acceptance, 2: this control proves nothing", a.At, a.Wait)
 	}
-	signed, effects := Step(returned, NewSignOff(300, ""))
+	signed, effects := Step(returned, NewSignOff(300, "", "h2"))
 	if a := signed.Tasks[0]; a.At != 3 || !endsAcceptance(effects, "a", 2) {
 		t.Errorf("the sign-off after the return left task a at %d and answered %s, want it at its tester, 3, its acceptance's run ended",
 			a.At, encoded(effects))
@@ -129,7 +129,7 @@ func TestARejoinedAcceptanceWaitsForAFreshSignOff(t *testing.T) {
 		t.Errorf("the settle after the join ended left c at %d (%s, wait %q) and answered %s, want it running at its acceptance, 1, waiting for a sign-off of this visit: the sign-off before the rejoin moved it on",
 			c.At, c.State, c.Wait, encoded(effects))
 	}
-	signed, effects := Step(joined, NewSignOff(310, "c"))
+	signed, effects := Step(joined, NewSignOff(310, "c", "a2"))
 	if c := signed.Tasks[1]; !stepsPassed(c) || !endsAcceptance(effects, "c", 1) {
 		t.Errorf("control: the sign-off after the join ended left c %s at %d and answered %s, want it passed, its acceptance's run ended",
 			c.State, c.At, encoded(effects))

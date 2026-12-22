@@ -134,13 +134,14 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 	const accepted = "LEGION-200"
 	slotlessRoot(t, pool, accepted, phase.Accepting, "needs_review", "C")
 	seedGate(t, pool, record.DesignGate{Issue: accepted, ArtifactID: "spec-200", LatestVersion: 1, ApprovedVersion: new(1)})
+	spSeedPhase(t, pool, record.PhaseRow{Issue: accepted, Role: claim.RoleReviewer, Claim: "review-claim", HandoffCommit: "approved-head"})
 	// An issue at work that holds no row, whose start waits for one throughout.
 	const atWork = "LEGION-300"
 	slotlessRoot(t, pool, atWork, phase.Implementing, "in_progress", "D")
 	oweMemberStart(t, pool, atWork, atWork, phase.Implementing)
 
 	by, generation, entry := rootArchitectsRead(t, pool, accepted)
-	applyFact(t, pool, admission, "sign-off", intake.SignOff{Issue: accepted, By: by, Generation: generation, Entry: entry})
+	applyFact(t, pool, admission, "sign-off", intake.SignOff{Issue: accepted, By: by, Generation: generation, Entry: entry, Commit: "approved-head"})
 
 	if got := issue(t, pool, accepted); got.Phase != phase.Retro {
 		t.Fatalf("the accepted issue = %#v, want it in retro: the acceptance is its task's last step (it walks the default plan its seed writes), and the sign-off moves it there", got)
