@@ -13,13 +13,14 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 var sharedStore telemetrytest.SharedStore
 
 func TestMain(m *testing.M) {
-	status := m.Run()
+	status := testwait.Run(m)
 	if err := sharedStore.Close(); err != nil {
 		fmt.Fprintln(os.Stderr, "remove the shared event store:", err)
 		status = 1
