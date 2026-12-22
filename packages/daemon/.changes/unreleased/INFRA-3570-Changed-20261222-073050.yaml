@@ -2,15 +2,19 @@ kind: Changed
 body: |-
   The workflow core alone decides whether a task takes a merge GitHub already made of its own pull
   request: at the move into the merge, at GitHub's merge event, at a link's change and at the boot.
-  The daemon no longer judges that take a second time. A merge before the last task of a plan ends
-  only its own task: the issue keeps working its other tasks, and only the last task's merge enters
-  verifying. A link or the boot holds only that last take. The take reads the pull request the
-  task's own run selected, and the task keeps the merge it took as evidence that its work is on main.
+  The daemon no longer judges that take a second time. A take completes a task at its merge place:
+  the task ends done there, and only the last task's take enters verifying. A merge before the last
+  task of a plan ends only its own task, and the issue keeps working its other tasks. A link or the
+  boot holds only that last take. The take reads the pull request the task's own run selected.
+  Each task keeps one witness that its work is on main: the merge it took, or an earlier merge of
+  its own pull request to main, observed before the task reached its merge place. A witness alone
+  is no take: such a task still takes its merge at its merge place.
   Where no task stands at its merge any more, because its last unfinished task was cancelled after
-  the others merged, the core decides the issue's move into verifying with no take: at the version
-  of the plan that cancels it, or at the link's change or the boot that clears the last hold. Where
-  a link holds the last take, the merge snapshot is read from the pull request the core selected,
-  under the configured repository renames.
+  a task took its merge at its merge place, the core decides the issue's move into verifying with no
+  take: at the version of the plan that cancels it, or at the link's change or the boot that clears
+  the last hold. An issue a person moved to backlog, icebox or triage takes no merge and makes no
+  such move at a link's change, a version or the boot. Where a link holds the last take, the merge
+  snapshot is read from the pull request the core selected, under the configured repository renames.
 time: 2026-12-22T07:30:50Z
 custom:
   Issue: INFRA-3570

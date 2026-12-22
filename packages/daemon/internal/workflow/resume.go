@@ -21,10 +21,10 @@ import (
 //
 // First, the upgrade's sweep (sweepMerged): an issue of this project that awaits its merge on a
 // pull request already merged is one a release before left there, and the merge will never come
-// again, so the boot takes it as the merge would have (closeMerged): the issue waits in verifying,
-// where its close waits for the issues beneath it and its checks, and no running child is
-// suspended under a mass of lingers. The sweep then reads and judges verifying issues and
-// each open next change that is not parked (checksJudged).
+// again, so the boot has the workflow core take it as the merge would have (recheckMerges): at its
+// last take the issue waits in verifying, where its close waits for the issues beneath it and its
+// checks, and no running child is suspended under a mass of lingers. The sweep then reads and judges
+// verifying issues and each open next change that is not parked (checksJudged).
 //
 // Second, the status repair (correctStatuses): every issue the daemon works whose recorded
 // Dispatch status is not the status of its phase gets the Dispatch status write that corrects it,
@@ -162,7 +162,8 @@ func (e *Engine) handBackRefusedStarts(ctx context.Context, tx pgx.Tx) error {
 }
 
 // AwaitBoot holds, until the fact of this process's boot, applied under source and eventID
-// (intake.DaemonBooted), has been applied, a merge in merging (closeMerged), the close of an issue
+// (intake.DaemonBooted), has been applied, the take of a merge in merging (the workflow core's take,
+// which reads this hold as a hold of the close: CloseHeld), the close of an issue
 // in verifying (judgeCloseNoting) and the opening of its production checks (openChecksInVerifying).
 // Facts apply while the boot still reads the running issues' links from Dispatch and GitHub, and
 // until that read lands the store lacks each link Dispatch gained while no daemon of this release
