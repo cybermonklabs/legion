@@ -705,6 +705,7 @@ const keyCommandFailure = "The apiKey command for provider anthropic produced no
 // command that printed no key. And nothing of it ran: no model request reached the stand-in, and
 // no leak file is written, in the recorded directory or anywhere else the test owns.
 func TestAnswerRunsNothingOfAKeyCommandWhoseDirectoryIsGone(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages, withCredential(config.AnswerCredential{Command: "echo leaked > leak; echo key"}),
 		withBounds(func(b *config.AnswerBounds) { b.Answer = 10 * time.Second }))
 	recorded := filepath.Join(r.dir, "agent-work")

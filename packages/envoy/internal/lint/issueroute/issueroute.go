@@ -1,5 +1,5 @@
-// Package issueroute holds the rule that only the PATCH of an issue writes the issue's route, in
-// the module's Go code.
+// Package issueroute holds the rule that only the PATCH of an issue changes its route on a
+// running server.
 //
 // What the order of a mention's copy behind an earlier event of its issue rests on when the
 // issue's route moves: every write of an issue's route appends an event of that issue in its
@@ -15,11 +15,10 @@
 // rule reads each statement of every non-test file of the module as package sqltext folds it, for
 // an update that sets the column or an insert or a copy that lists it (ColumnWrites), and each
 // call of a function named set whose first argument is the string "route": no statement may write
-// the column, and Writer holds exactly one such call, which no other file holds. A test writes
-// rows directly on purpose, so test files are outside it. The migrations, scripts and seeds of the
-// module are no Go, and the test TestNoMigrationOrScriptWritesTheIssueRoute
-// (internal/dispatch/api/issue_route_writer_guard_test.go) reads them as text. A second writer
-// belongs behind the same rule: give it its event, then make it the rule's.
+// the column outside the offline evaluation seed. The seed inserts the initial route before
+// Dispatch starts, then writes and orders that issue's historical events in the same transaction.
+// fixtureimports checks that no server package imports the seed.
+// TestNoMigrationOrScriptWritesTheIssueRoute checks the non-Go writers separately.
 package issueroute
 
 import (
@@ -39,7 +38,7 @@ import (
 // Analyzer reports each write of an issue's route outside the PATCH of an issue.
 var Analyzer = &analysis.Analyzer{
 	Name:     "issueroute",
-	Doc:      "reports a statement of a non-test file that writes an issue's route, the PATCH of an issue's own file (internal/dispatch/api/issue_patch.go) among them, and a set(\"route\", ...) call of a non-test file outside that file, which holds exactly one",
+	Doc:      "reports writes of an issue's route outside the PATCH's one set(\"route\", ...) call and the offline evaluation seed's one initial insert",
 	Requires: []*analysis.Analyzer{sqltext.Analyzer},
 	Run:      run,
 }
@@ -50,6 +49,8 @@ var Analyzer = &analysis.Analyzer{
 const (
 	Writer         = "internal/dispatch/api/issue_patch.go"
 	WriterSetCalls = 1
+	SeedWriter     = "going/eval/write.go"
+	seedMethod     = "seedWriter.writeIssues"
 )
 
 // ColumnWrites matches a statement, lower-cased with its whitespace collapsed (package sqltext),
@@ -72,6 +73,8 @@ var routeWrite = ColumnWrites("route")
 func run(pass *analysis.Pass) (any, error) {
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
 	calls := 0
+	seedInserts := 0
+	var seedFile *ast.File
 	var writer *ast.File
 	for _, file := range folded.Files {
 		if file.Test {
@@ -81,14 +84,26 @@ func run(pass *analysis.Pass) (any, error) {
 		if !ok {
 			continue
 		}
+		if site.Path == SeedWriter {
+			seedFile = file.Syntax
+		}
 		// names is whether a statement of the file holds "route": the first argument of each
 		// set("route", ...) call is a statement of its own, so a file with none holds no such call.
 		names := false
 		for _, statement := range file.Statements() {
-			if writesRoute(statement.Text) {
-				report.Reportf(pass, statement.Expr.Pos(), "a write of an issue's route: %q. Only the PATCH of an issue writes it, through its one set(\"route\", ...) call. %s", statement.Text, appendTheEvent)
-			}
 			names = names || strings.Contains(statement.Text, "route")
+			if !writesRoute(statement.Text) {
+				continue
+			}
+			if seedFile == file.Syntax && statement.Function == seedMethod &&
+				strings.HasPrefix(strings.TrimSpace(statement.Text), "insert into issues (") &&
+				!strings.Contains(statement.Text, " on conflict") && !strings.Contains(statement.Text, ";") {
+				seedInserts++
+				if seedInserts == 1 {
+					continue
+				}
+			}
+			report.Reportf(pass, statement.Expr.Pos(), "a write of an issue's route: %q. Only the PATCH of an issue writes it on a running server, through its one set(\"route\", ...) call. %s", statement.Text, appendTheEvent)
 		}
 		isWriter := site.Path == Writer
 		if isWriter {
@@ -105,10 +120,18 @@ func run(pass *analysis.Pass) (any, error) {
 			report.Reportf(pass, call.Pos(), "%s names the route column in a set(\"route\", ...) call; only %s may write it. %s", site.Path, Writer, appendTheEvent)
 		}
 	}
-	if within, ok := strings.CutPrefix(pass.Pkg.Path(), report.ModulePath+"/"); !ok || within != path.Dir(Writer) {
+	within, ok := strings.CutPrefix(pass.Pkg.Path(), report.ModulePath+"/")
+	if !ok {
 		return nil, nil
 	}
-	if calls != WriterSetCalls {
+	if within == path.Dir(SeedWriter) && seedInserts == 0 {
+		at := token.NoPos
+		if seedFile != nil {
+			at = seedFile.Package
+		}
+		report.Absence(pass, at, "%s holds %d initial route inserts in %s, want 1", SeedWriter, seedInserts, seedMethod)
+	}
+	if within == path.Dir(Writer) && calls != WriterSetCalls {
 		at := token.NoPos
 		if writer != nil {
 			at = writer.Package

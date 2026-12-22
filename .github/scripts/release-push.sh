@@ -6,8 +6,8 @@
 # the credentials and runs no dependency code. `version`, `check-built`,
 # `extract-built`, `no-credential`, `fold-notes`, `pair-version` and
 # `legion-targets` are the build job's; `release`, `add-asset`,
-# `release-section`, `restart`, `push-tag`, `push-pin`, `hand-over`, `plugin-pair` and
-# `legion-assets` the publish job's; `tag`, `tagged` and `handed` serve both;
+# `release-section`, `section-sha256`, `restart`, `push-tag`, `push-pin`, `hand-over`,
+# `plugin-pair` and `legion-assets` the publish job's; `tag`, `tagged` and `handed` serve both;
 # `fold-orphans`, `fold-check` and `version-paths` are a pull request's; `pin-commit` is for
 # whoever opens or updates the release-pin pull request.
 #
@@ -186,8 +186,29 @@
 #            ('## ' and a title), the one shape a later run finds again, and the
 #            content must be a file that is not empty, or the heading would
 #            stand over nothing: either is an ::error:: naming it, with nothing
-#            written. It runs gh, awk, the shell and the leak guard below
-#            alone, as every caller is a job holding a credential.
+#            written. It runs gh, awk, sha256sum, cut, sleep, the shell and the
+#            leak guard below alone, as every caller is a job holding a
+#            credential. GitHub can answer a read of a release it has just
+#            created as no release, or a read of a body it has just edited with
+#            the body before the edit, so the body is read up to six times, with
+#            waits of 1, 2, 4, 8 and 16 seconds between the reads, until a read
+#            succeeds and, with --after <heading> <sha256>, the body it gives
+#            holds that heading's section with the content whose
+#            `section-sha256` that is: a section an earlier step wrote, which a
+#            write over an older body would drop or roll back. A body no read
+#            gives so is an ::error:: naming why, and nothing is written. The
+#            --after heading is held to the same shape as <heading>, and its
+#            digest must be 64 lower-case hex and not the digest of no text,
+#            which a body without that section would match.
+# section-sha256: print the digest release-section --after compares, of
+#            <content-file>, which must hold a line of text: the sha256 of its
+#            text with a carriage return dropped from each line's end and the
+#            blank lines before its first line of text and after its last
+#            dropped, which is what a later read of the body gives under the
+#            heading release-section wrote it under. A file of blank lines is
+#            refused, as its digest is that of a body without the section, and
+#            so is a file with a line starting '# ' or '## ': in a body that
+#            line ends the section, so no read would give the whole content.
 # Every GitHub call of `restart`, `release`, `add-asset` and
 #            `release-section` goes through gh_wait_reset of gh-read.sh,
 #            beside this file, which waits out a spent API budget within the
@@ -462,7 +483,7 @@ set -euo pipefail
 # a listing git made in full (measured on 5.2.21, Ubuntu 24.04's, and 5.2.37).
 shopt -s inherit_errexit lastpipe
 
-command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh plugin-pair | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-section <tag> <heading> <content-file> | release-push.sh push-tag <tag> | release-push.sh push-pin <tag> | release-push.sh pin-commit <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh hand-over <manifest> <tag-prefix> <version> <dir> | release-push.sh legion-targets | release-push.sh legion-assets <version> <dir> | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
+command=${1:?usage: release-push.sh version <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh version-paths <tag-prefix> [--first-npm <npm package>] [--expect <X.Y.Z>] [--patch-path <path>]... -- <paths>... | release-push.sh restart <workflow-file> <lost-races> | release-push.sh tag <version> <tag> | release-push.sh tagged <tag-prefix> | release-push.sh pair-version <tag-prefix> [<released version>] | release-push.sh plugin-pair | release-push.sh release [--notes <text>] [--upload-to-published] <tag> <title> <asset>... | release-push.sh add-asset <tag> <asset> | release-push.sh release-section [--after <heading> <sha256>] <tag> <heading> <content-file> | release-push.sh section-sha256 <content-file> | release-push.sh push-tag <tag> | release-push.sh push-pin <tag> | release-push.sh pin-commit <tag> | release-push.sh check-built <tar> | release-push.sh extract-built <tar> | release-push.sh handed <tag-prefix> <version> <dir> <file>... | release-push.sh hand-over <manifest> <tag-prefix> <version> <dir> | release-push.sh legion-targets | release-push.sh legion-assets <version> <dir> | release-push.sh fold-orphans <package-dir>... | release-push.sh fold-notes <version> <notes-file> <package-dir> <tag-prefix> | release-push.sh fold-check <package-dir>... | release-push.sh no-credential}
 
 # is_plain_version <value>: true when <value> is X.Y.Z, each field a number
 # without leading zeros (release-bump.sh does arithmetic on the fields, where a
@@ -1304,6 +1325,35 @@ version_args() {
   paths=("$@")
 }
 
+# section_sha256 <file>: the sha256 of a section's text as release-section compares it: each
+# line without a carriage return at its end, and the blank lines before the first line of text
+# and after the last dropped. The same digest of a content file before release-section writes it
+# and of the section a later read of the body gives says that section holds that content.
+section_sha256() {
+  awk '
+    { sub(/\r$/, ""); lines[NR] = $0 }
+    END {
+      first = 1
+      while (first <= NR && lines[first] ~ /^[ \t]*$/) first++
+      last = NR
+      while (last >= first && lines[last] ~ /^[ \t]*$/) last--
+      for (i = first; i <= last; i++) print lines[i]
+    }
+  ' "$1" | sha256sum | cut -d' ' -f1
+}
+
+# body_section <heading> <body-file>: the lines of <body-file> under <heading>'s line (trailing
+# blanks and a CR apart), down to the next heading of level one or two; nothing where the body
+# holds no such line.
+body_section() {
+  section_heading=$1 awk '
+    { line = $0; sub(/[ \t\r]+$/, "", line) }
+    on && /^##? / { exit }
+    on { print }
+    line == ENVIRON["section_heading"] { on = 1 }
+  ' "$2"
+}
+
 case "$command" in
   tag)
     version=${2:?version}
@@ -1663,18 +1713,38 @@ case "$command" in
     ;;
   release-section)
     shift
-    usage='usage: release-push.sh release-section <tag> <heading> <content-file>'
+    usage='usage: release-push.sh release-section [--after <heading> <sha256>] <tag> <heading> <content-file>'
+    afters=()
+    if [ "${1:-}" = --after ] && [ $# -ge 3 ]; then
+      afters=("$2")
+      after_sha256=$3
+      shift 3
+    fi
     if [ $# -ne 3 ]; then
       echo "::error::release-push.sh release-section: a tag, a heading and a content file are needed; $usage" >&2
       exit 2
     fi
     tag=$1 heading=$2 content=$3
+    after=${afters[0]-}
     repo=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must name the repository as owner/repo}
     # The heading is how a later run finds the section it must replace, so it is
     # refused unless it is a level-two heading line: under any other heading the
-    # awk below would find nothing and a re-run would add a second copy.
-    if [[ $heading != '## '[^[:space:]]* ]] || [[ $heading == *[[:space:]] ]]; then
-      echo "::error::release-push.sh release-section: the heading $(quote_all "$heading") is not a level-two heading line ('## ' and a title); refusing it" >&2
+    # awk below would find nothing and a re-run would add a second copy. An
+    # --after heading is found by the same line, so it is held to the same shape.
+    for line in "$heading" "${afters[@]}"; do
+      if [[ $line != '## '[^[:space:]]* ]] || [[ $line == *[[:space:]] ]] || [[ $line == *[$'\n\r']* ]]; then
+        echo "::error::release-push.sh release-section: the heading $(quote_all "$line") is not a level-two heading line ('## ' and a title); refusing it" >&2
+        exit 2
+      fi
+    done
+    if [ -n "$after" ] && [[ ! $after_sha256 =~ ^[0-9a-f]{64}$ ]]; then
+      echo "::error::release-push.sh release-section: --after $(quote_all "$after") names the digest $(quote_all "$after_sha256"), not 64 lower-case hex; refusing it" >&2
+      exit 2
+    fi
+    # The digest of no text is what a body without the --after section gives, so it would pass a
+    # body that lacks the section the caller waits for.
+    if [ -n "$after" ] && [ "$after_sha256" = "$(sha256sum < /dev/null | cut -d' ' -f1)" ]; then
+      echo "::error::release-push.sh release-section: --after $(quote_all "$after") names the digest of no text, which a body without that section matches too; refusing it" >&2
       exit 2
     fi
     section_dir=$(mktemp -d)
@@ -1690,10 +1760,26 @@ case "$command" in
     # content was never rendered: either way the body is left as it is.
     [ -s "$content" ] ||
       fail_error "nothing to write into the $heading section of release $tag: $shown holds no content"
-    body=$section_dir/body.md new=$section_dir/new-body.md
+    body=$section_dir/body.md new=$section_dir/new-body.md held=$section_dir/held.md
     # shellcheck source=.github/scripts/gh-read.sh
     source "$(dirname -- "${BASH_SOURCE[0]}")/gh-read.sh"
-    gh_wait_reset gh release view "$tag" --repo "$repo" --json body -q .body > "$body"
+    # A read GitHub refuses, or a body whose --after section is not the content an
+    # earlier step wrote there, is read again.
+    for wait in 1 2 4 8 16 0; do
+      if gh_wait_reset gh release view "$tag" --repo "$repo" --json body -q .body > "$body"; then
+        [ -z "$after" ] && break
+        body_section "$after" "$body" > "$held"
+        [ "$(section_sha256 "$held")" = "$after_sha256" ] && break
+        why="the $after section of the body GitHub gives is not the one an earlier step wrote (sha256 $after_sha256)"
+      else
+        why="GitHub's read of the release failed, as gh says above"
+      fi
+      if [ "$wait" = 0 ]; then
+        fail_error "$why, in six reads with waits of 1, 2, 4, 8 and 16 seconds between them, so nothing was written into the $heading section of release $tag"
+      fi
+      echo "Release $tag: $why; reading it again in ${wait}s"
+      sleep "$wait"
+    done
     # Every other line of the body is kept in its order; the section runs to the
     # next heading of level 1 or 2. The heading goes to awk through the
     # environment, which passes it as it is, where -v would read a backslash in
@@ -1719,6 +1805,15 @@ case "$command" in
     leak_guard 'the release-section body write' -- "$(<"$new")"
     gh_wait_reset gh release edit "$tag" --repo "$repo" --notes-file "$new"
     echo "Wrote the $heading section into the body of release $tag"
+    ;;
+  section-sha256)
+    [ $# -eq 2 ] && awk '/[^[:space:]]/ { text = 1; exit } END { exit !text }' "$2" ||
+      fail_error "usage: release-push.sh section-sha256 <content-file>, a file that holds a line of text"
+    # release-section, and a later read of the body, end a section at the next heading of level one
+    # or two, so such a line in the content would cut short the section a read gives.
+    ! awk '/^##? / { found = 1; exit } END { exit !found }' "$2" ||
+      fail_error "$(quote_all "$2") holds a line starting '# ' or '## ', which would end its section in a release body before its content ends; refusing it"
+    section_sha256 "$2"
     ;;
   push-tag)
     tag=${2:?tag}
