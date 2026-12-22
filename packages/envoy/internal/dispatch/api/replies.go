@@ -605,7 +605,7 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 			}
 			response.Total += total
 		}
-		// The reader's credential binds last, for each row's scopes (myRepliesPageRestFor).
+		// The reader's credential binds last, for each row's scopes (inboxsql.MyRepliesPageRestFor).
 		replyArgs := append(withAfter(myRepliesPageArgs(args, reach, from), after), refs.VisibilityArg(caller))
 		replyRows, err := s.readMyReplyRows(ctx, tx, pageQuery, replyArgs)
 		if err != nil {

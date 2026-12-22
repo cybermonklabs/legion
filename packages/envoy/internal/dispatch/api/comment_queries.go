@@ -718,7 +718,7 @@ func scanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 }
 
 // hydrateCommentSideTables loads the blocks a page's replies answer for who, and reads its mentions
-// and delivery attempts in one statement (commentSideTablesQuery). It names no comment's document:
+// and delivery attempts in one statement (inboxsql.CommentSideTables). It names no comment's document:
 // a write's answer reads through it (hydrateWrittenComment, freshComment), and a read that answers
 // its reader reads through hydrateCommentReads instead.
 func (s *server) hydrateCommentSideTables(ctx context.Context, q queryer, who model.Actor, comments []model.Comment) ([]model.Comment, error) {
@@ -904,13 +904,11 @@ type commentScopes struct {
 	readerBound bool
 }
 
-// commentScopeRowColumns is the select list of scopedCommentSideTablesQuery's arm of scopes, in
-// the places of commentDeliveryColumns: the id of the listed comment, aliased ids, and a typed
-// null in every other place. Like commentMentionColumns, it must list the same columns in the same
-// order and types as commentDeliveryColumns.
+// commentScopeRowColumns fills the inboxsql.CommentDeliveryColumns positions in the scope arm:
+// the listed comment's ID and typed nulls for the other columns. Keep the order and types aligned.
 const commentScopeRowColumns = `ids.id::text, null::text, null::integer, null::text, null::text, null::text, null::boolean, null::text, null::text, null::text, null::text, null::timestamptz`
 
-// scopedCommentSideTablesQuery is commentSideTablesQuery for a read that names each comment's
+// scopedCommentSideTablesQuery adds scopes to inboxsql.CommentSideTables for a read that names each comment's
 // documents for the reader bound at $2: its two arms, each with a null body_scope, block_scope and
 // reader_bound after its kind, and one more arm with a row for each distinct comment listed, which
 // carries the comment's id (commentScopeRowColumns), a null kind, the scope of the comment's body
@@ -918,7 +916,7 @@ const commentScopeRowColumns = `ids.id::text, null::text, null::integer, null::t
 // (refs.CommentScopes, bound from $3 by refs.CommentScopeArgs), and whether another reader may
 // read either otherwise (refs.CommentScopesReaderBound), which walks nothing where the store
 // reserves no node a scope reads. A comment two Inbox threads hold is listed twice
-// (loadInboxAskReplyChains), and refs.CommentScopes answers it once. It is a var, not a const,
+// in the input, and refs.CommentScopes answers it once. It is a var, not a const,
 // because refs builds the scope columns.
 var scopedCommentSideTablesQuery = `
 	select ` + inboxsql.CommentDeliveryColumns + `, false as mention, null::text as body_scope, null::text as block_scope, null::boolean as reader_bound
@@ -941,15 +939,15 @@ type commentSideRows struct {
 	scopes     commentScopes
 }
 
-// scanCommentSideTables reads the rows of commentSideTablesQuery or scopedCommentSideTablesQuery
+// scanCommentSideTables reads the rows of inboxsql.CommentSideTables or scopedCommentSideTablesQuery
 // into each comment's mentions, delivery attempts and scopes. It reads each row's kind first, from
 // the column it finds by the name mention: true for a mention, false for an attempt, and null for
 // a comment's scopes, which only scopedCommentSideTablesQuery answers. Then it reads the row as
 // that kind: a mention's comment id, target, delivery and resolved session id from
-// commentMentionColumns, an attempt by scanCommentDelivery, or a comment's id and its two scopes,
+// inboxsql.CommentMentionColumns, an attempt by scanCommentDelivery, or a comment's id and its two scopes,
 // from the columns it finds by the names body_scope and block_scope, with whether another reader
 // may read them otherwise from the one named reader_bound where the statement reads it. For a
-// mention and an attempt, the nil destinations after commentDeliveryColumns' places skip the kind
+// mention and an attempt, the nil destinations after inboxsql.CommentDeliveryColumns' places skip the kind
 // and every column after it. pgx's Scan decodes the row Next read each time it is called and skips
 // a nil destination, so one row is scanned twice.
 func scanCommentSideTables(rows pgx.Rows) (map[string]commentSideRows, error) {
