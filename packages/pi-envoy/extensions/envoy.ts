@@ -27,7 +27,7 @@ import {
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
   GITHUB_TOPIC_PREFIX,
-  isGithubCIKindSubject,
+  githubNamedOnlyKind,
   LISTENER_CALL_ATTEMPTS,
   LISTENER_CALL_RETRY_DELAY_MS,
   LISTENER_CALL_TIMEOUT_MS,
@@ -42,7 +42,7 @@ import {
   SHELL_INPUT_CAPABILITY,
   slackTopicChannel,
   topicForms,
-  topicNamesGithubCIKind,
+  topicNamesGithubKind,
   zodSchemaApi,
 } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY, shellCommandFrom } from "@legion/contracts/agent-stream";
@@ -200,9 +200,11 @@ import {
   holderStateOf,
   type Interest,
   isBusUnanswered,
+  isTaskSubagentAddress,
   mayActOnRoleRecord,
   mergeInterestSources,
   type SubscribeResult,
+  taskSubagentAddress,
   withoutCredentialOncePerSession,
 } from "@legion/envoy-client/transport";
 import {
@@ -274,6 +276,7 @@ import {
   subagentSessionCheck,
 } from "@legion/pi-shared/subagent-session";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
+import * as omp from "@oh-my-pi/pi-coding-agent";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger as hostLogger, postmortem, procmgr, VERSION } from "@oh-my-pi/pi-utils";
 import { encode } from "@toon-format/toon";
@@ -301,11 +304,14 @@ import {
 import { withDispatchFirst } from "../src/dispatch-first";
 import { sessionDispatchClient } from "../src/dispatch-session";
 import {
+  createWorkerDirectReplyLink,
+  reattachWorkerDirectReplyTarget,
   recordEnvoySession,
   resolveEnvoySession,
   resolveSubagentTopicRelay,
   type SubagentTopicRelay,
   type SubagentTopicTarget,
+  type WorkerDirectReplyLink,
 } from "../src/envoy-session";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
 import { listenerRoleKey } from "../src/listener-role-name";
@@ -329,6 +335,7 @@ import {
 import { createRoleTopicFollows, ROLE_TOPICS_VAR, readRoleTopics } from "../src/role-topics";
 import { scrubbedHost, scrubbedLogger } from "../src/scrubbed-host";
 import { ServerClock } from "../src/server-clock";
+import { bindServiceRequester } from "../src/service-requester";
 import {
   ANSWERS_SENT_ENTRY,
   type CarriedAnswers,
@@ -962,6 +969,19 @@ const timedDispatchClient = async (ms: number, session: () => string = currentSe
  *  gate over it (`logger`, below), and only the stop's own lines are written to it directly
  *  (`releaseRoleClaims`). */
 const scrubbedHostLogger = scrubbedLogger(hostLogger);
+
+// Names this process in OMP_SERVICE_REQUESTER (`../src/service-requester`), over the value an omp
+// started from another session's shell inherits, so each service this session asks Oh My Pi's
+// service broker for names this process to agent-secrets-helper: Oh My Pi builds a service's
+// environment from the shell's snapshot of `process.env` (above), which it takes after every
+// extension has loaded and takes again from `process.env` at each refresh.
+const serviceRequesterUnnamed = bindServiceRequester();
+if (serviceRequesterUnnamed !== undefined) {
+  scrubbedHostLogger.warn(
+    "envoy: OMP_SERVICE_REQUESTER cannot name this process, so agent-secrets-helper signs for none of the services Oh My Pi's service broker runs for this session",
+    { detail: messageFor(serviceRequesterUnnamed) }
+  );
+}
 
 /** What `envoy_unsubscribe` answers once the session's stop has begun: it drops no topic. */
 const STOPPING_UNSUBSCRIBES_NOTHING = "this session is stopping, so it unsubscribes nothing";
@@ -3738,12 +3758,22 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // subject.
   const followed = new Set<string>();
   const subagentTargets = new Set<SubagentTopicTarget>();
+  interface DirectSubagent {
+    target: SubagentTopicTarget | undefined;
+    readonly childID: string;
+    readonly agentID: string | undefined;
+    readonly sessionFile: string | null | undefined;
+    opening: Promise<string | undefined> | undefined;
+  }
+  const directSubagents = new Map<string, DirectSubagent>();
+  let stopDirectRosterWatch: (() => void) | undefined;
   let hasRelayedSubagentTopics = false;
   const parentFollowSince = new Map<string, number>();
   const pendingSubagentRemovals = new Set<string>();
   const childRemovalsOnWire = new Map<string, Promise<void>>();
   const childTopicHeld = (topic: string): boolean => {
     const interest = legacyTwin(topic) ?? topic;
+    if (directSubagents.has(interest)) return true;
     for (const target of subagentTargets) {
       for (const candidate of target.topics.keys()) {
         if ((legacyTwin(candidate) ?? candidate) === interest) return true;
@@ -3768,6 +3798,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const clearSubagentTopics = (): void => {
     for (const target of subagentTargets) target.topics.clear();
     subagentTargets.clear();
+    directSubagents.clear();
+    stopDirectRosterWatch?.();
+    stopDirectRosterWatch = undefined;
     pendingSubagentRemovals.clear();
   };
   let shortRegistry: { sessionID: string; keys: Map<string, string> } | undefined;
@@ -4088,13 +4121,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     exactShortKeys?: readonly string[]
   ): Promise<void> => {
     if (ledger === undefined || !ledgerOpen()) return;
-    if (subagentTargets.size === 0) {
+    if (subagentTargets.size === 0 && directSubagents.size === 0) {
       await ledger.followedChanged(unfollowed, exactShortKeys);
       return;
     }
     // The listener merges registrations into its row. If this process dies before a child
     // closes its topics, the parent must release those interests, not adopt them on resume.
-    const pending = new Set(unfollowed);
+    const pending = new Set([...directSubagents.keys(), ...(unfollowed ?? [])]);
     for (const target of subagentTargets) {
       for (const topic of target.topics.keys()) {
         // An equivalent spelling keeps the listener's logical interest alive, but the child's
@@ -4124,12 +4157,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // Per delivery attempt, not per message id: a retry must not replace a pending claim.
     readonly pendingInputs: Map<DeliveryClaim, PendingDispatchInput>;
     subscription: InboundSubscription | undefined;
+    subagentDirect: boolean | undefined;
     /** Why the last open of the relay subject failed, or why its subscription ended, in words a
      *  notice may hold (`natsFailureReason`): a registration sent while the subject is missing
      *  names it, whoever sends it. */
     missing: string | undefined;
   }
   let relay: Relay | undefined;
+  // A listener can roll back between two registrations. It cannot redirect an established
+  // direct-reply client to the parent by omitting the capability on a later answer.
+  let listenerAdvertisedSubagentDirect = false;
   // A stopped relay can still record refusals in its own transcript, but a replaced one cannot.
   let stoppedRelay: Relay | undefined;
   const relayOpen = (owner: Relay): boolean =>
@@ -4155,12 +4192,64 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // session is held from here, in the same run as that check, until the delivery and the work
     // it hands off end (`underWay`).
     await underWay(owner.sessionID, async () => {
+      const subject = legacyTwin(frame.subject) ?? frame.subject;
+      const agentPrefix = legacyAgentSubject("");
+      if (
+        subject.startsWith(agentPrefix) &&
+        isTaskSubagentAddress(subject.slice(agentPrefix.length))
+      ) {
+        // A private address must never fall through to the top-level inbox, even if its child
+        // has since closed or this instance did not restore the address.
+        const route = directSubagents.get(subject);
+        const rendered = renderInbound(frame.data, subject.slice(agentPrefix.length), subject);
+        if (
+          route !== undefined &&
+          !rendered.skip &&
+          rendered.delivery === undefined &&
+          rendered.envelope?.source === "agent" &&
+          rendered.envelope.role === undefined
+        ) {
+          frame.release();
+          try {
+            if (route.target === undefined && route.agentID !== undefined) {
+              const parentSessionFile = activeSessionContext?.sessionManager.getSessionFile();
+              if (parentSessionFile !== undefined) {
+                await pi.agents?.ensureLive(route.agentID, { parentSessionFile });
+                if (route.target === undefined && relayOpen(owner)) {
+                  reattachWorkerDirectReplyTarget(route.childID, recordOwner);
+                }
+              }
+            }
+            if (!relayOpen(owner)) {
+              frame.nak(closedRelayRefusal());
+              return;
+            }
+            const target = route.target;
+            if (target === undefined || !target.open()) {
+              throw new Error("the task subagent could not take its direct Envoy message");
+            }
+            await target.deliver(frame, rendered);
+          } catch (error) {
+            if (frame.delivered === 1) {
+              logger.warn("envoy: a task subagent could not take its direct Envoy message", {
+                subject,
+                error: messageFor(error),
+              });
+            }
+            frame.nak();
+            return;
+          }
+        }
+        frame.done();
+        owner.delivery.persist();
+        return;
+      }
       if (hasRelayedSubagentTopics) {
         const forms = topicForms(frame.subject);
-        const ci = forms.some(isGithubCIKindSubject);
+        const namedOnly = forms.map(githubNamedOnlyKind).find((kind) => kind !== undefined);
         const sinceLimit = frame.storedAtMs + FOLLOW_CLOCK_ALLOWANCE_MS;
         const reaches = (topic: string): boolean =>
-          (!ci || topicNamesGithubCIKind(topic)) &&
+          (namedOnly === undefined || topicNamesGithubKind(topic, namedOnly)) &&
           topicForms(topic).some((pattern) =>
             forms.some((subject) => subjectsOverlap(pattern, subject))
           );
@@ -4287,6 +4376,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       pendingCommands: new Map(),
       pendingInputs: new Map(),
       subscription: undefined,
+      subagentDirect: undefined,
       missing: undefined,
     };
   };
@@ -4439,6 +4529,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     result: SubscribeResult
   ): void => {
     if (sessionID !== registeredSession || relay !== asked) return;
+    listenerAdvertisedSubagentDirect ||= result.subagentDirect === true;
+    asked.subagentDirect = listenerAdvertisedSubagentDirect;
     asked.delivery.answered(result.delivery);
   };
 
@@ -5666,7 +5758,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       "subagentDelivery" in message.details &&
       typeof message.details.subagentDelivery === "string"
     ) {
-      subagentWrites.get(message.details.subagentDelivery)?.();
+      subagentWrites.get(message.details.subagentDelivery)?.written();
     }
     const userTurn = nativeUserTurn(message) ? message : undefined;
     const mayMatchDispatch =
@@ -6129,6 +6221,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               : undefined),
       ownAgentSubject: legacyAgentSubject(registeringFor),
       followed: registrationFollows,
+      subagentTopics: () => directSubagents.keys(),
       roles: role === undefined ? [] : [role],
       outage: inboundOutage,
       send: (topics, delivery) =>
@@ -6172,6 +6265,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         dropped?.push(...topics);
         if (sessionID !== registeringFor) return;
         const stillFollowed = topics.filter(dropFollow);
+        for (const topic of topics) directSubagents.delete(legacyTwin(topic) ?? topic);
         for (const target of subagentTargets) {
           for (const topic of topics) target.topics.delete(topic);
         }
@@ -7533,14 +7627,139 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
   if (publishedInterface !== undefined) publishedInterface.roleClaim.instances.push(claimInstance);
 
-  // A `task` subagent loads its own instance of this module in the parent's process and fires
-  // its own session_start. It shares the parent's Envoy identity: registering it would list an
-  // untitled session per subagent, heartbeated for as long as the parent process lives. The
-  // host's own roster decides (any storage, any transcript or none), and the transcript layout
-  // only where the roster gives no opinion.
+  // The host roster identifies a task subagent even if there is no transcript on disk.
   const isSubagent = subagentSessionCheck();
 
+  const releaseDirectSubagent = async (parentID: string, topic: string, route: DirectSubagent) => {
+    if (directSubagents.get(topic) !== route || !sessionOpen(parentID) || shuttingDown) return;
+    directSubagents.delete(topic);
+    pendingSubagentRemovals.add(topic);
+    await releaseSubagentInterests(parentID, [topic]);
+  };
+
+  const subagentRef = (childID: string) =>
+    hostAgentRoster().find((agent) => agent.session?.sessionManager.getSessionId() === childID);
+
+  const watchDirectSubagents = (parentID: string) => {
+    stopDirectRosterWatch ??= omp.AgentRegistry?.global().onChange?.((event) => {
+      const detached = event.type === "status_changed" && !event.ref.session;
+      const parked = detached && event.ref.status === "parked";
+      if (event.type !== "removed" && !(detached && event.ref.status === "aborted") && !parked) {
+        return;
+      }
+      for (const [topic, child] of directSubagents) {
+        if (event.ref.id !== child.agentID || event.ref.sessionFile !== child.sessionFile) continue;
+        if (parked && pi.agents !== undefined) {
+          child.target = undefined;
+          continue;
+        }
+        void inTopicTurns(
+          [topic],
+          () => releaseDirectSubagent(parentID, topic, child),
+          sharedInterestTurns
+        ).catch((error: unknown) =>
+          logger.warn("envoy: could not release a removed subagent's reply address", {
+            error: messageFor(error),
+          })
+        );
+      }
+    });
+  };
+
+  const directAddressError = "Envoy could not register the task subagent's direct reply address";
+
   const makeSubagentTopicRelay = (parentID: string): SubagentTopicRelay => ({
+    directAddress: async (target, childID) => {
+      // Keep the owning instance, not its old ID, when that instance switches sessions.
+      const parentID = sessionID;
+      const parentOpen = () => !shuttingDown && parentID !== "" && sessionOpen(parentID);
+      if (!parentOpen()) return undefined;
+      if (!target.open()) throw new Error(directAddressError);
+      if (relay?.subagentDirect === false) return parentID;
+      // With no relay subscription the parent takes no frame for a direct address, so its own
+      // session stays the subagent's reply address, unless a listener already advertised direct.
+      if (relay?.subscription === undefined && !listenerAdvertisedSubagentDirect) return parentID;
+      if (!relay?.subagentDirect || !ledgerOpen()) {
+        throw new Error(directAddressError);
+      }
+      const address = taskSubagentAddress(parentID, childID);
+      if (address === undefined) throw new Error(directAddressError);
+      const topic = legacyAgentSubject(address);
+      const existing = directSubagents.get(topic);
+      if (existing !== undefined) {
+        return existing.opening ?? address;
+      }
+      const ref = subagentRef(childID);
+      const child: DirectSubagent = {
+        target,
+        childID,
+        agentID: ref?.id,
+        sessionFile: ref?.sessionFile,
+        opening: undefined,
+      };
+      directSubagents.set(topic, child);
+      if (ref !== undefined) watchDirectSubagents(parentID);
+      child.opening = inTopicTurns(
+        [topic],
+        async () => {
+          try {
+            await ledgerFollowedChanged();
+            if (parentOpen() && target.open()) {
+              const answer = await registerSession();
+              if (parentOpen() && target.open() && directSubagents.get(topic) === child) {
+                if (answer.subagentDirect && answer.topics.includes(topic)) return address;
+              }
+            }
+          } catch (error) {
+            logger.warn("envoy: could not register the task subagent's reply address", {
+              error: messageFor(error),
+            });
+          }
+          await releaseDirectSubagent(parentID, topic, child).catch((error: unknown) =>
+            logger.warn("envoy: could not release the task subagent's reply address", {
+              error: messageFor(error),
+            })
+          );
+          throw new Error(directAddressError);
+        },
+        sharedInterestTurns
+      ).finally(() => {
+        child.opening = undefined;
+      });
+      return child.opening;
+    },
+    attachDirect: (target, childID) => {
+      if (shuttingDown || !sessionOpen(sessionID)) return;
+      const address = taskSubagentAddress(sessionID, childID);
+      if (address === undefined) return;
+      const child = directSubagents.get(legacyAgentSubject(address));
+      if (child !== undefined) child.target = target;
+    },
+    detachDirect: async (target, childID) => {
+      const parentID = sessionID;
+      const address = taskSubagentAddress(parentID, childID);
+      if (address === undefined) return;
+      const topic = legacyAgentSubject(address);
+      const child = directSubagents.get(topic);
+      if (child?.target !== target) return;
+      const parked = hostAgentRoster().some(
+        (agent) =>
+          agent.id === child.agentID &&
+          agent.sessionFile === child.sessionFile &&
+          agent.status === "parked"
+      );
+      if (parked && pi.agents !== undefined) {
+        child.target = undefined;
+        return;
+      }
+      await inTopicTurns(
+        [topic],
+        async () => {
+          if (child.target === target) await releaseDirectSubagent(parentID, topic, child);
+        },
+        sharedInterestTurns
+      );
+    },
     subscribe: (target, topics) =>
       inTopicTurns(
         topics,
@@ -7645,21 +7864,30 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   let parentTopicRelay: SubagentTopicRelay | undefined;
-  const subagentWrites = new Map<string, () => void>();
+  const subagentWrites = new Map<string, { written: () => void; close: () => void }>();
   const subagentTopicTarget: SubagentTopicTarget = {
     topics: new Map(),
     open: () => !shuttingDown,
-    deliver: (frame) => {
-      const rendered = renderInbound(frame.data, subagentID, frame.subject);
+    deliver: (frame, direct) => {
+      const rendered = direct ?? renderInbound(frame.data, subagentID, frame.subject);
       if (rendered.skip || rendered.delivery !== undefined) return;
-      const identity = ClaimIdentitySchema.safeParse(rendered.envelope);
-      const claim = delivered.claim(
-        identity.success ? identity.data : { event_id: `${frame.streamID}:${frame.streamSeq}` }
-      );
+      const parsed = ClaimIdentitySchema.safeParse(rendered.envelope);
+      const identity = parsed.success
+        ? parsed.data
+        : { event_id: `${frame.streamID}:${frame.streamSeq}` };
+      if (direct && delivered.pending(identity)) {
+        throw new Error("the task subagent is still writing this direct Envoy message");
+      }
+      const claim = delivered.claim(identity);
       if (claim === undefined) return;
       const subagentDelivery = `${frame.streamID}:${frame.streamSeq}`;
       const written = Promise.withResolvers<void>();
-      subagentWrites.set(subagentDelivery, written.resolve);
+      subagentWrites.set(subagentDelivery, {
+        written: written.resolve,
+        close: direct
+          ? () => written.reject(new Error("the task subagent closed before writing the message"))
+          : written.resolve,
+      });
       // The send promise can run until the end of the next model turn. Wait for the card's
       // message_end instead, without holding up other conversations on the same relay.
       try {
@@ -7684,6 +7912,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             if (rendered.envelope !== undefined && !shuttingDown) noteInbox(rendered.envelope);
           },
           (error: unknown) => {
+            if (direct) {
+              claim.release();
+              throw error;
+            }
             claim.settle();
             if (!shuttingDown) {
               logger.warn("envoy: a topic event could not be written to its subagent", {
@@ -7699,20 +7931,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
   let subagentID = "";
 
-  /**
-   * The Envoy address a reply to this instance reaches, and the source session its sends carry.
-   *
-   * An instance that took a session of its own answers with it — `liveSessionID` first, which
-   * the slash command passes because a session created lazily after `session_start` has moved
-   * past the module copy. A `task` subagent took none: it registers nothing, so its own host
-   * session id is an address no message can be delivered to, and the reachable session is the
-   * top-level one that spawned it, resolved from the host's roster or else its transcript path
-   * (`resolveEnvoySession`, which a subagent on a worker thread asks the main thread for). That
-   * resolves to `""` when this process cannot say which top-level session that is, and an empty
-   * address is what the caller reports and sends — naming an unrelated live session would send
-   * peers to a session that never spawned it. A hook that already asked the subagent check
-   * passes its answer as `subagent`, so it asks once.
-   */
+  let workerDirectReply: WorkerDirectReplyLink | undefined;
   const replyAddress = async (
     context: SessionIdentityContext,
     liveSessionID = "",
@@ -7720,19 +7939,21 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   ): Promise<string> => {
     if (sessionID !== "") return liveSessionID || sessionID;
     if (!(subagent ?? (await isSubagent(context)))) return liveSessionID;
-    return resolveEnvoySession(
+    if (workerDirectReply !== undefined) return workerDirectReply.address();
+    parentTopicRelay ??= resolveSubagentTopicRelay(
       context.sessionManager.getSessionFile(),
-      context.sessionManager.getSessionId()
+      subagentID
     );
+    return (await parentTopicRelay?.directAddress(subagentTopicTarget, subagentID)) ?? "";
   };
 
   pi.on("session_start", async (_event, context) => {
     if (await isSubagent(context)) {
       subagentID = context.sessionManager.getSessionId();
-      parentTopicRelay = resolveSubagentTopicRelay(
-        context.sessionManager.getSessionFile(),
-        subagentID
-      );
+      const sessionFile = context.sessionManager.getSessionFile();
+      parentTopicRelay = resolveSubagentTopicRelay(sessionFile, subagentID);
+      workerDirectReply = createWorkerDirectReplyLink(sessionFile, subagentID, subagentTopicTarget);
+      parentTopicRelay?.attachDirect(subagentTopicTarget, subagentID);
       return;
     }
     // The host's exit stops this session as its `session_shutdown` does (`stopSession`): in RPC
@@ -8072,7 +8293,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   pi.on("session_shutdown", async (_event, context) => {
     const stopped = stopSession(context);
     // A card still queued when this child closes no longer has a recipient.
-    for (const written of subagentWrites.values()) written();
+    for (const pending of subagentWrites.values()) pending.close();
+    const worker = workerDirectReply;
+    workerDirectReply = undefined;
+    if (worker !== undefined) {
+      await worker.close().catch((error: unknown) =>
+        scrubbedHostLogger.warn("envoy: could not release a worker's reply address", {
+          error: messageFor(error),
+        })
+      );
+    }
     const parent = parentTopicRelay;
     parentTopicRelay = undefined;
     if (parent !== undefined) {
@@ -8083,6 +8313,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             error: messageFor(error),
           })
         );
+      await parent.detachDirect(subagentTopicTarget, subagentID).catch((error: unknown) =>
+        scrubbedHostLogger.warn("envoy: could not release a stopped subagent's reply address", {
+          error: messageFor(error),
+        })
+      );
     }
     await stopped;
   });
@@ -8845,14 +9080,22 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             });
           }
           const registry = await client.getInterest(sessionID);
+          const agentPrefix = legacyAgentSubject("");
+          const registryTopics = registry.topics.filter((topic) => {
+            const subject = legacyTwin(topic) ?? topic;
+            return !(
+              subject.startsWith(agentPrefix) &&
+              isTaskSubagentAddress(subject.slice(agentPrefix.length))
+            );
+          });
           const interests = mergeInterestSources(
             hasRelayedSubagentTopics
-              ? registry.topics.filter(
+              ? registryTopics.filter(
                   (topic) =>
                     parentTopicHeld(topic) ||
                     (!childTopicHeld(topic) && !parentTopicHeld(topic, pendingSubagentRemovals))
                 )
-              : registry.topics,
+              : registryTopics,
             [...followed]
           );
           return toolSuccess(
@@ -8889,7 +9132,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         case EnvoyToolOperation.publish: {
           const topic = stringFor(parameters, "topic");
           const inSubagent = await isSubagent(context);
-          const source = await replyAddress(context, "", inSubagent);
+          const source = inSubagent
+            ? await resolveEnvoySession(
+                context.sessionManager.getSessionFile(),
+                context.sessionManager.getSessionId()
+              )
+            : sessionID;
           const result = await client.publish({
             sourceSessionID: source,
             topic,
@@ -9014,15 +9262,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         case EnvoyToolOperation.whoami: {
           const inSubagent = await isSubagent(context);
           const address = await replyAddress(context, "", inSubagent);
-          // A `task` subagent registers no Envoy session of its own, so the address a reply
-          // reaches is the session that spawned it. Its own host id is reported beside that,
-          // never as the reply address: nothing is listening on it.
+          const direct = isTaskSubagentAddress(address);
           const subagent = inSubagent
             ? {
                 session_id: context.sessionManager.getSessionId(),
-                note:
-                  address === ""
-                    ? "This session is a task subagent and registers no Envoy session of its own, and no top-level session that spawned it and takes replies was found for it, so it has no reply address at all: say who you are in the message body, and reach the agent that spawned you with a write to its agent:// address."
+                note: direct
+                  ? "Replies to session_id reach this task subagent directly."
+                  : address === ""
+                    ? "This task subagent has no reply address. Use the host's agent:// address to message it from this process."
                     : "This session is a task subagent and registers no Envoy session of its own; a reply to session_id reaches the agent that spawned it, which relays it with a write to your agent:// address. Your own envoy_publish never reaches that agent — use a write to its agent:// address for that hop.",
               }
             : undefined;

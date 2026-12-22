@@ -1030,8 +1030,9 @@ export function createLegionTool(deps: {
   readonly onWaitDeclared?: (context: SessionContext, id: string) => void;
   readonly env?: PhaseOpRuntime["env"];
   /** The daemon supplies the completion phase (`completionPhase`), and a record that names none is
-   * refused; the delivered task supplies its working copy. A rated completion with no verdict whose
-   * record says the claim serves a retro of no phase (`completionRetroReport`) asks it nothing. */
+   * refused; the delivered task supplies its working copy. A completion that `handoff_complete`
+   * sends as a retro's report (`@legion/pi-shared/legion-phase-ops`'s rule on retro reports) asks
+   * it nothing. */
   readonly handoffReport: PhaseOpRuntime["handoffReport"];
   readonly branchHead: PhaseOpRuntime["branchHead"];
   /** Resolves to the pane's Dispatch, the one its `dispatch` commands reach, or to undefined where
@@ -1232,6 +1233,8 @@ export function createLegionTool(deps: {
         "A sign_off that accepts the issue, and every close_root, writes retro or done in Dispatch before the daemon records it, " +
         "and records nothing where that write is refused or not made: 409 SIGNOFF_CHILD_OPEN, 409 ISSUE_CHANGED, " +
         "500 RECORD_UNAVAILABLE, or a 502 that carries DISPATCH_FAILED or Dispatch's own code. " +
+        "If Dispatch refuses the close because a check has not passed, close_root answers 409 CLOSE_CHECKS_NOT_PASSING and names the checks. " +
+        "Record each check's pass, or change the issue's Verification document, before calling close_root again. " +
         "Do what the refusal's own message says. " +
         "A release_children that names a child of another Dispatch project is refused whole and writes nothing " +
         "(ISSUE_OF_ANOTHER_PROJECT, naming both projects): release the rest without it. " +
@@ -1305,7 +1308,8 @@ export function createLegionTool(deps: {
         "suspension by the operator or the controller over a role the round asks keeps the " +
         "pod past the bound, until a resume of that role lifts it. The controller's own suspension counts too, so a controller that " +
         "suspended a role and then asks replace_pod waits on itself, and the round comes back as update-stalled. " +
-        "replace_pod is the one way the controller removes an issue pod whose workspace can hold work. The " +
+        "Remove an issue pod whose workspace can hold work with replace_pod: a delete of its Sandbox, where your " +
+        "deployment grants it, takes the pod's disk and its unpushed work with it. The " +
         "answer names the round, its reasons, and opened, which is false when a round was already open over the pod. " +
         "The daemon refuses it for an issue of another project and for an issue with no claim that it supervises " +
         "(NO_CLAIM), for an issue whose claims run no worker in a pod (NO_POD), for an issue whose pod it replaces " +
@@ -1332,6 +1336,8 @@ export function createLegionTool(deps: {
         "through the same read of it. " +
         "confirm_pod_release (issue, pod_uid, reason, confirmed_by, source) records a person's confirmation that the " +
         "workspace of the issue's exact pod may go. That confirmation lets the daemon delete a disk that no reader could read. " +
+        "It does not let the idle release, an update round or a launch delete the disk of a pod in which a project's pause " +
+        "stopped a role. Only its left-pod close can use a confirmation once neither the workflow nor a retro needs the pod. " +
         "Run it only on a person's Done in Dispatch, on an ask that names that exact pod uid. " +
         "Give that person as confirmed_by. Give the reference to that answer as source, such as dispatch://<KEY>/ask/<id>. " +
         "All five arguments are required. The tool refuses a missing or blank argument before it asks the daemon. " +
@@ -1340,12 +1346,17 @@ export function createLegionTool(deps: {
         "It refuses a pod unless the daemon keeps that pod because no reader can read it (POD_NOT_NO_READER). " +
         "It also refuses with POD_NOT_NO_READER while the decline keeps work that an earlier read of that pod found. " +
         "A role must push that work, and a later read must find it gone. " +
+        "A recorded pause stop that covers the pod while the workflow or a retro keeps it live adds a visible warning, not a refusal. " +
+        "A stop still owed by a machine does not trigger the warning; neither kind lets idle release, an update round or a launch use the confirmation. " +
+        "Only a later left-pod close may use it once the issue has left the workflow and no retro holds the pod. " +
+        'To preserve work, follow docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md, "Carrying unpushed work out of an issue\'s pod". ' +
         "It refuses a request while a role of the issue is in a turn (POD_IN_TURN). Confirm once no role of the issue is in a turn. " +
         "It refuses a request that lacks a field the record needs (MISSING_FIELD). " +
         "It refuses an issue of another project (ISSUE_OF_ANOTHER_PROJECT) and a key that is no issue key (INVALID_ISSUE). " +
         "It refuses a request while the runtime cannot say which pod the issue has now (POD_UNREAD). Ask again later. " +
         "The answer is the issue's records: each read that found no reader, with its notices, and each confirmation. " +
-        "The same request again, before a later start or turn of a role of the issue, answers the same record. " +
+        "The same request for the same pod and fence answers the original record if the refusal checks still pass, with any applicable warning again. " +
+        "A pause stop recorded since the first request adds that warning without changing the original record. " +
         "A later start or turn of a role of the issue ends the confirmation. " +
         "After that, confirm again only on a person's Done that covers the work written since. " +
         "The operation stops no role and ends no turn. " +
@@ -1628,7 +1639,13 @@ export function createLegionTool(deps: {
             };
             const { grantId } = await controllerGrant(active.sessionID);
             try {
-              return jsonSuccess(await client.podReleaseConfirmation({ grantId, ...request }));
+              const { records, warning } = await client.podReleaseConfirmation({
+                grantId,
+                ...request,
+              });
+              return warning === undefined
+                ? jsonSuccess(records)
+                : toolSuccess(`Warning: ${warning}\n\n${JSON.stringify(records)}`, records);
             } catch (error) {
               if (
                 error instanceof LegionDaemonApiError &&

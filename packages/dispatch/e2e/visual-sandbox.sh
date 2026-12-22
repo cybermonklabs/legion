@@ -3,7 +3,7 @@
 set -euo pipefail
 
 : "${DISPATCH_E2E_PG_CONNECTIONS:?dispatch-browser-built-inputs.sh must set the connection limit}"
-: "${PGBIN:?Bazel's postgresql_server tool must provide PGBIN}"
+: "${PGBIN:?the Bazel postgresql_server tool must provide PGBIN}"
 : "${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel must provide a test outputs directory}"
 export DISPATCH_E2E_PG_BIN=$PGBIN
 
