@@ -270,8 +270,10 @@ An integration task has testing or review steps and no implementation step.
 Its steps attest only the tasks it lists in `attests`, in the same form as `needs`.
 For example, a test task that needs `api` and `ui` can list only `api` in `attests`: the test still runs against the joined work of both tasks, but its result attests only `api`.
 Without `attests`, or with an empty `attests` (for example, `attests=""`), its steps attest no task: a need supplies the work and orders it, and makes no step attest that work or that work wait for a step.
-Legion ignores a reference that names no task in the plan, a task the integration task does not directly need, or a task with no implementation step, since a failure returns work to an implementation step.
-A testing or review step of a task with an implementation step attests its own task and ignores its `attests` list.
+A testing or review step of a task with an implementation step attests its own task and then each task its `attests` lists.
+A task that `attests` lists and the task does not need is added to its needs, so the attester waits for that task and works from its joined work; attests lists that make tasks wait for each other in a cycle are refused as a cycle.
+Legion refuses an `attests` reference that names no task in the plan, or a task of another issue, as it refuses such a `needs` reference.
+A listed task with no implementation step adds nothing to attest, since a failure returns work to an implementation step.
 The owner's acceptance attests no task.
 A run that started before task attestations keeps its original completion rules and does not use `attests`.
 

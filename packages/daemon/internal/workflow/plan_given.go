@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/core/workflow/attesttarget"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -316,8 +315,10 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	return given, nil, nil
 }
 
-// Only selections the run uses can change the work of an existing step. The original list is
-// still written to the plan so a fresh run can read it.
+// attestsForComparison is p with each task's attests list cut to the entries the run uses: those
+// that name an implementing task, where the run attests by task and the task has a step that
+// attests. An entry the run ignores changes the work of no existing step, so an edit to it alone
+// does not change a running task; the plan still stores the list as given, for a fresh run.
 func attestsForComparison(p plan.Plan, stored *record.StoredPlan) plan.Plan {
 	var tasks []plan.Task
 	for i, task := range p.Tasks {
@@ -325,8 +326,8 @@ func attestsForComparison(p plan.Plan, stored *record.StoredPlan) plan.Plan {
 			continue
 		}
 		var targets []string
-		if stored.TaskAttestations && !stored.Implements(task.ID) && slices.ContainsFunc(stored.Steps[task.ID], record.AttestingStep) {
-			targets = attesttarget.Direct(task.ID, false, task.Attests, task.Needs, stored.Implements)
+		if stored.TaskAttestations && slices.ContainsFunc(stored.Steps[task.ID], record.AttestingStep) {
+			targets = slices.DeleteFunc(slices.Clone(task.Attests), func(id string) bool { return !stored.Implements(id) })
 		}
 		if targets != nil && len(targets) == len(task.Attests) {
 			continue

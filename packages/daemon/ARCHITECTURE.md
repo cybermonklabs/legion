@@ -96,9 +96,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
   A task that needs others joins their work before its first step starts.
   An input's pass of its own last step lets that start happen but does not make the input done.
-  In a task with no implementation step, testing and review steps record evidence only for the direct needs that `attests` lists and that have an implementation step; without `attests` they attest no task, and a need alone adds no wait for an attester.
+  A task's testing and review steps record evidence for its own work where it has an implementation step, and for each task its `attests` lists that has an implementation step; without `attests` a task with no implementation step attests no task, and a need alone adds no wait for an attester.
+  A task that `attests` lists and the task does not need is added to its needs when the plan is read, so the attester joins that work, and lists that wait in a cycle are refused as a cycle.
   A failed attestation sends back only the inputs it names, then the attester joins their corrected work again.
-  A task with implementation steps attests only its own work.
 
 - A task's branch is given under a lock on its generation's task rows: the first task to start takes the issue's branch, and each other task a branch named for its slug.
   GitHub keeps a branch and its commits whatever becomes of its task, so a generation never gives one name twice.

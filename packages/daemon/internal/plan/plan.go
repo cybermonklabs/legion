@@ -138,8 +138,18 @@ type Task struct {
 	// it names, moves a word that names an element to ElementNeeds, keeps a reference into another
 	// issue in OutsideIssue, and keeps any other word that names no task in Unresolved.
 	Needs []string
-	// Attests is the explicit list of attestation target IDs; nil selects the default.
+	// Attests are the other tasks whose work this task's testing and review steps attest, each by
+	// its id, in the order the block writes them (R24): nil or empty attests no other task.
+	// FromBlocks reads each `attests` word as `needs` words are read, adds each task it names that
+	// Needs lacks to Needs, so the attester waits for that task and joins its work, and keeps a
+	// reference into another issue in AttestsOutsideIssue and any other word that names no task in
+	// AttestsUnresolved. A word naming the task itself names its own work, which a task that
+	// implements attests anyway, and is dropped.
 	Attests []string
+	// AttestsUnresolved and AttestsOutsideIssue are the `attests` words that name no task of the
+	// plan, and those that are references into another issue, in the block's order; Validate
+	// refuses each one, as it refuses such `needs` words.
+	AttestsUnresolved, AttestsOutsideIssue []string
 	// ElementNeeds are the `needs` words that name an element of the plan (Plan.Elements), in the
 	// block's order, as FromBlocks leaves them. Legion does not carry out an element, so no task
 	// waits for one, and Validate refuses each one.

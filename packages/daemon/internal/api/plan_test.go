@@ -723,6 +723,10 @@ func TestARegisteredPlanStoresItsNeedsAsTaskIds(t *testing.T) {
 	}
 }
 
+// An integration task's steps attest the implementing tasks its attests list names; with no list,
+// or an empty one, they attest none. A listed task the block does not need is added to its needs,
+// so the attester waits for it and joins its work (R14, R24). A task that implements attests its
+// own work and then the tasks its list names.
 func TestRegisterPlanStoresAndUsesOnlySelectedAttestationTargets(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -730,14 +734,13 @@ func TestRegisterPlanStoresAndUsesOnlySelectedAttestationTargets(t *testing.T) {
 		attribute *string
 		targets   [][]string
 		explicit  []string
+		needs     []string
 	}{
 		{name: "explicit", attribute: new(childRef("a") + "@v2 a"), targets: [][]string{{"a"}, {"a"}}, explicit: []string{"a"}},
 		{name: "absent", targets: [][]string{nil, nil}},
 		{name: "empty", attribute: new(""), targets: [][]string{{}, {}}, explicit: []string{}},
-		{name: "missing entry", attribute: new("missing a"), targets: [][]string{{"a"}, {"a"}}, explicit: []string{"a"}},
-		{name: "foreign document", attribute: new("dispatch://LEGION-209/spec#b-a"), targets: [][]string{{}, {}}, explicit: []string{}},
-		{name: "not a need", attribute: new("c a"), targets: [][]string{{"a"}, {"a"}}, explicit: []string{"c", "a"}},
-		{name: "implements", steps: "implementer tester", attribute: new("a"), targets: [][]string{nil, {"integration"}}, explicit: []string{"a"}},
+		{name: "not a need", attribute: new("c a"), targets: [][]string{{"c", "a"}, {"c", "a"}}, explicit: []string{"c", "a"}, needs: []string{"a", "b", "c"}},
+		{name: "implements", steps: "implementer tester", attribute: new("a"), targets: [][]string{nil, {"integration", "a"}}, explicit: []string{"a"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newPlanWorld(t, true)
@@ -791,6 +794,9 @@ func TestRegisterPlanStoresAndUsesOnlySelectedAttestationTargets(t *testing.T) {
 			decodeInto(t, answer, &response)
 			i := slices.IndexFunc(response.Plan.Tasks, func(task RegisteredTask) bool { return task.ID == "integration" })
 			wantNeeds := []string{"a", "b"}
+			if tc.needs != nil {
+				wantNeeds = tc.needs
+			}
 			var wantTargets *[]string
 			if tc.explicit != nil {
 				wantTargets = &tc.explicit
@@ -799,6 +805,61 @@ func TestRegisterPlanStoresAndUsesOnlySelectedAttestationTargets(t *testing.T) {
 				t.Errorf("expected integration to need %q and explicitly attest %q, got %+v", wantNeeds, tc.explicit, response)
 			}
 		})
+	}
+}
+
+// An attests word that names no task of the plan, or names work in another issue, is refused as
+// such a needs word is, naming the task and the word, and nothing is recorded (R14): a dropped word
+// would take away an attester the architect named, unseen.
+func TestRegisterPlanRefusesAnAttestsWordThatNamesNoTaskOfThePlan(t *testing.T) {
+	for _, tc := range []struct{ name, word, why string }{
+		{"missing", "missing", "which names no task of this plan"},
+		{"another document", "dispatch://LEGION-209/spec#b-a", "which names no task of this plan"},
+		{"another issue", "dispatch://LEGION-300/artifact/plan-md#b-a", "which names another issue"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newPlanWorld(t, true)
+			w.givesWithSlug()
+			integration := needing(taskBlock("integration", "tester reviewer"), childRef("a")+" "+childRef("b"))
+			integration.Attributes["attests"] = tc.word + " a"
+			w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer reviewer"), taskBlock("b", "implementer reviewer"), integration)
+			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
+			if answer.Code != http.StatusConflict {
+				t.Fatalf("status = %d, want 409; body %s", answer.Code, answer.Body)
+			}
+			var refusal PlanRefusal
+			decodeInto(t, answer, &refusal)
+			if refusal.Code != "PLAN_REFUSED" || !slices.ContainsFunc(refusal.Reasons, func(r PlanReason) bool {
+				return r.Task == "integration" && strings.HasPrefix(r.Reason, "task integration attests ") && strings.Contains(r.Reason, tc.why)
+			}) {
+				t.Fatalf("refusal = %+v, want PLAN_REFUSED naming integration's attests word %q, %s", refusal, tc.word, tc.why)
+			}
+			if stored := w.storedPlanIfAny(t); stored != nil {
+				t.Fatalf("a refused registration stored the plan %+v", stored)
+			}
+		})
+	}
+}
+
+// Two implementing tasks that each list the other in attests wait for each other: each listed
+// task is added to its attester's needs, and the cycle is refused as a cycle of needs, naming its
+// chain, since Legion cannot run it (R14).
+func TestRegisterPlanRefusesTheCycleBetweenTwoExplicitAttesters(t *testing.T) {
+	w := newPlanWorld(t, true)
+	w.givesWithSlug()
+	a, b := taskBlock("a", "implementer reviewer"), taskBlock("b", "implementer reviewer")
+	a.Attributes["attests"] = childRef("b")
+	b.Attributes["attests"] = childRef("a")
+	w.h.handoffs.givePlan(childDoc, 1, a, b)
+	answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
+	if answer.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409; body %s", answer.Code, answer.Body)
+	}
+	var refusal PlanRefusal
+	decodeInto(t, answer, &refusal)
+	cycle := PlanReason{Task: "a", Reason: "task a needs itself: a needs b, b needs a."}
+	if refusal.Code != "PLAN_REFUSED" || !slices.Contains(refusal.Reasons, cycle) {
+		t.Fatalf("refusal = %+v, want PLAN_REFUSED holding the reason %+v", refusal, cycle)
 	}
 }
 
@@ -937,7 +998,6 @@ func TestRegisterPlanStoresAttestsWithoutChangingItsStartedRunMode(t *testing.T)
 			}
 			precheck.Attributes["attests"] = "b"
 			integration.Attributes["attests"] = "a"
-			a.Attributes["attests"] = "b"
 			w.h.handoffs.givePlan(childDoc, 2, a, b, precheck, integration)
 			answer := registerPlan(w.h, grant, "LEGION-209", childDoc, 2)
 			if answer.Code != http.StatusOK {
@@ -960,10 +1020,6 @@ func TestRegisterPlanStoresAttestsWithoutChangingItsStartedRunMode(t *testing.T)
 					t.Errorf("later plan's %s attests %q, want %q", tc.task, got, want)
 				}
 			}
-			implementing, _ := after.TaskOf("a")
-			if !slices.Equal(implementing.Attests, []string{"b"}) {
-				t.Errorf("the running implementer's plan row stored %q, want [b]", implementing.Attests)
-			}
 		})
 	}
 }
@@ -971,12 +1027,22 @@ func TestRegisterPlanStoresAttestsWithoutChangingItsStartedRunMode(t *testing.T)
 // storedPlan is the plan of LEGION-209 at generation 1 as the store holds it.
 func (w planWorld) storedPlan(t *testing.T) *record.StoredPlan {
 	t.Helper()
+	stored := w.storedPlanIfAny(t)
+	if stored == nil {
+		t.Fatal("the store holds no plan of LEGION-209")
+	}
+	return stored
+}
+
+// storedPlanIfAny is the plan of LEGION-209 at generation 1 as the store holds it, nil for none.
+func (w planWorld) storedPlanIfAny(t *testing.T) *record.StoredPlan {
+	t.Helper()
 	var stored *record.StoredPlan
 	if err := store.Transact(t.Context(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		stored, err = record.NewStore().Plan(ctx, tx, "LEGION-209", 1)
 		return err
-	}); err != nil || stored == nil {
+	}); err != nil {
 		t.Fatalf("read the plan of LEGION-209: %v", err)
 	}
 	return stored

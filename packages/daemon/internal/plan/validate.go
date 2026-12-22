@@ -242,6 +242,8 @@ func (r *reasons) refusals() []Refusal {
 // element (Task.ElementNeeds), then each `needs` word that names no task of the plan
 // (Task.Unresolved), then each `needs` word that is a reference into another issue
 // (Task.OutsideIssue), naming that issue, each in the block's order, as FromBlocks fills them, then
+// each `attests` word that names no task of the plan (Task.AttestsUnresolved) and each that is a
+// reference into another issue (Task.AttestsOutsideIssue), then
 // each step whose key is longer than MostKeyBytes and each step that names a role neither d nor the
 // plan defines, refused once for each role at the first step of each task that names it, then each
 // key that two or more steps of one join name (joinKeyReasons); then one cycle of each set of tasks
@@ -309,6 +311,17 @@ func Validate(p Plan, d Deployment) []Refusal {
 			found.add(outsideIssueNeed, task.ID, func() string {
 				return fmt.Sprintf("task %s needs %s, which names another issue, %s: "+
 					"a task can need only a task of this plan, and an issue waits for another issue by a blocked_by link between the two, which dispatch issue blocker add makes.", task.ID, quoted(word), quoted(issueOf(word)))
+			})
+		}
+		for _, word := range task.AttestsUnresolved {
+			found.add(unresolvedNeed, task.ID, func() string {
+				return fmt.Sprintf("task %s attests %s, which names no task of this plan.", task.ID, quoted(word))
+			})
+		}
+		for _, word := range task.AttestsOutsideIssue {
+			found.add(outsideIssueNeed, task.ID, func() string {
+				return fmt.Sprintf("task %s attests %s, which names another issue, %s: "+
+					"a task attests only a task of this plan.", task.ID, quoted(word), quoted(issueOf(word)))
 			})
 		}
 		refused := map[string]bool{}

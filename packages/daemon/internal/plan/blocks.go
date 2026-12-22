@@ -205,7 +205,7 @@ func elementNeeds(p Plan, document string) Plan {
 	return p
 }
 
-// resolveTaskReferences resolves each task's needs and explicit targets: each word's id read against document
+// resolveTaskReferences resolves each task's needs and attests: each word's id read against document
 // (idInDocument), the id of the block after its last "#b-", decoded as Dispatch encodes a block
 // id (neededID), or the word itself where it holds no "#b-". So a reference to a block of another
 // document or another issue names no task of p, whatever its id, as elementNeeds reads it. The ids
@@ -213,7 +213,9 @@ func elementNeeds(p Plan, document string) Plan {
 // reference into an issue other than document's (issueOf) stays in Task.OutsideIssue, and any
 // other word that names no task of p in Task.Unresolved, each once however often the block writes
 // it, and Validate refuses both. It reads the words elementNeeds left, so a word that names an
-// element is never one of them.
+// element is never one of them. The `attests` words are read the same way into Task.Attests,
+// Task.AttestsUnresolved and Task.AttestsOutsideIssue, and each task Attests names that Needs lacks
+// is added to the end of Needs, so the attester waits for that work and joins it (R14, R24).
 func resolveTaskReferences(p Plan, document string) Plan {
 	ids := make(map[string]bool, len(p.Tasks))
 	for _, task := range p.Tasks {
@@ -222,13 +224,23 @@ func resolveTaskReferences(p Plan, document string) Plan {
 	issue := issueOf(document)
 	tasks := make([]Task, len(p.Tasks))
 	for i, task := range p.Tasks {
-		task.Needs, task.Unresolved, task.OutsideIssue = resolved(task.Needs, ids, document, issue, true)
+		task.Needs, task.Unresolved, task.OutsideIssue = resolved(task.Needs, ids, document, issue)
 		if task.Attests != nil {
-			targets, _, _ := resolved(task.Attests, ids, document, issue, false)
-			if targets == nil {
-				targets = []string{}
+			var targets []string
+			targets, task.AttestsUnresolved, task.AttestsOutsideIssue = resolved(task.Attests, ids, document, issue)
+			task.Attests = slices.DeleteFunc(targets, func(id string) bool { return id == task.ID })
+			if task.Attests == nil {
+				task.Attests = []string{}
 			}
-			task.Attests = targets
+			have := make(map[string]bool, len(task.Needs))
+			for _, id := range task.Needs {
+				have[id] = true
+			}
+			for _, id := range task.Attests {
+				if !have[id] {
+					task.Needs = append(task.Needs, id)
+				}
+			}
 		}
 		tasks[i] = task
 	}
@@ -248,28 +260,27 @@ func idInDocument(word, document string) string {
 	return neededID(word)
 }
 
-// resolved keeps the task IDs the words name in document, in order and without repeats.
-// For needs it also reports unknown words, separating references to a different issue.
-// The sets keep the work linear in the number of words even for a large attribute.
-func resolved(words []string, ids map[string]bool, document, issue string, reportUnknown bool) (needs, unresolved, outside []string) {
+// resolved keeps the task IDs the words name in document, in order and without repeats, and the
+// words that name none: a reference into another issue than issue in outside, any other in
+// unresolved, each once. The sets keep the work linear in the number of words even for a large
+// attribute.
+func resolved(words []string, ids map[string]bool, document, issue string) (needs, unresolved, outside []string) {
 	if len(words) == 0 {
 		return nil, nil, nil
 	}
 	needed, left := map[string]bool{}, map[string]bool{}
 	for _, word := range words {
-		if reportUnknown {
-			if other := issueOf(word); other != "" && other != issue {
-				if !left[word] {
-					left[word] = true
-					outside = append(outside, word)
-				}
-				continue
+		if other := issueOf(word); other != "" && other != issue {
+			if !left[word] {
+				left[word] = true
+				outside = append(outside, word)
 			}
+			continue
 		}
 		id := idInDocument(word, document)
 		switch {
 		case !ids[id]:
-			if reportUnknown && !left[word] {
+			if !left[word] {
 				left[word] = true
 				unresolved = append(unresolved, word)
 			}
@@ -456,7 +467,8 @@ func sameBesideText(a, b Task) bool {
 	return a.PartOf == b.PartOf && sameParent(a.ParentRef, b.ParentRef) && a.IssueRef == b.IssueRef && a.Owner == b.Owner && a.Merges == b.Merges &&
 		slices.Equal(a.Needs, b.Needs) && slices.Equal(a.ElementNeeds, b.ElementNeeds) &&
 		(a.Attests == nil) == (b.Attests == nil) && slices.Equal(a.Attests, b.Attests) &&
-		slices.Equal(a.OutsideIssue, b.OutsideIssue) && slices.Equal(a.Unresolved, b.Unresolved) && slices.Equal(a.Steps, b.Steps)
+		slices.Equal(a.OutsideIssue, b.OutsideIssue) && slices.Equal(a.Unresolved, b.Unresolved) &&
+		slices.Equal(a.AttestsOutsideIssue, b.AttestsOutsideIssue) && slices.Equal(a.AttestsUnresolved, b.AttestsUnresolved) && slices.Equal(a.Steps, b.Steps)
 }
 
 // sameParent says whether two parents, each a block's `parent` whole (Task.ParentRef), name one
