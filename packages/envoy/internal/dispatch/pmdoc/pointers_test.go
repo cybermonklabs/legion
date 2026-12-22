@@ -471,6 +471,7 @@ func withoutIssueTreeNeeds(t *testing.T, schema BlockSchema) BlockSchema {
 	return schema
 }
 
+//nolint:paralleltest // each case installs the process-wide block schema at its version.
 func TestQualifiedNeedsFollowTheWriterSchema(t *testing.T) {
 	// The writer is the version that creates needs into the issue tree, and the reader the one
 	// before it, which reads every element the shipped manifest declares.

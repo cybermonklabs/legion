@@ -15,8 +15,9 @@ const workspaceTask = ":::plan_task{#build steps=\"implementer\" workspace=\"wor
 // stored task that names one, edit beside it, and refuse a write that puts one into a document
 // that holds none; a build of 24 writes one; a build of 21 does not know it (ErrUnknownElement,
 // answered 409 DOC_NEWER_CONTENT).
+//
+//nolint:paralleltest // it installs the process-wide manifest at each version from 21 to 24.
 func TestTheTaskWorkspaceIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
-	// Not parallel: it installs the process-wide manifest at each version from 21 to 24.
 	const since, creates = 22, 24
 	requireReadFromAndWrittenFrom(t, Element{Kind: AttributeElement, Block: "plan_task", Name: "workspace"}, since, creates,
 		workspaceTask, strings.ReplaceAll(workspaceTask, "#build", "#review"))
@@ -26,8 +27,9 @@ func TestTheTaskWorkspaceIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
 // a write that puts one into a document that holds none: no build may create it before every Legion
 // daemon that reads plans from this Dispatch places a task by it. A test process told to create
 // what the manifest stages (CreateStagedForTest, DISPATCH_TEST_CREATE_STAGED=1) takes that write.
+//
+//nolint:paralleltest // it makes this process create the staged elements for a while.
 func TestThisBuildReadsATasksWorkspaceAndRefusesToCreateIt(t *testing.T) {
-	// Not parallel: it makes this process create the staged elements for a while.
 	refusal := `this Dispatch build reads attribute "workspace" of typed block "plan_task" but cannot write it yet`
 	if _, err := ParseForWrite(workspaceTask, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
 		t.Fatalf("this build writing a task whose workspace is \"worktree\" into no document = %v, want ErrSchema saying %q", err, refusal)

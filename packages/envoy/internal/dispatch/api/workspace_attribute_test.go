@@ -16,8 +16,9 @@ import (
 // a plan that holds none; the release before this build's answers 409 DOC_NEWER_CONTENT, naming
 // the schema version the stored version declares, the since of the newest element it holds.
 // Each version is read off the manifest, so the test holds whatever version this build is.
+//
+//nolint:paralleltest // the writer swaps in the process-wide manifest of a later build.
 func TestAVersionsBlocksCarryATasksWorkspace(t *testing.T) {
-	// Not parallel: the writer swaps in the process-wide manifest of a later build.
 	const plain = ":::plan_task{#build}\nBuild the parser.\n:::\n\n:::plan_task{#review steps=\"reviewer\"}\nReview the parser.\n:::\n"
 	placed := strings.Replace(strings.Replace(plain, "#build", `#build workspace="worktree"`, 1), "#review", `#review workspace="issue"`, 1)
 	versions, declared := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "workspace"}.Versions()

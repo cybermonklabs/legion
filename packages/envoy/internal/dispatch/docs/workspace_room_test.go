@@ -15,8 +15,9 @@ import (
 // and does not create. The room holds it as the string the write gave, the text read renders it,
 // and an upload by this build that changes only another paragraph is taken and leaves it as it
 // was, in the room and in the text.
+//
+//nolint:paralleltest // it makes the process create staged elements while it seeds the document.
 func TestTheRoomKeepsATasksWorkspaceAStagedProcessStored(t *testing.T) {
-	// Not parallel: it makes the process create staged elements while it seeds the document.
 	service, artifactID := newTestService(t)
 	const placed = `{#a workspace="worktree"}`
 	restore := pmdoc.CreateStagedForTest()
