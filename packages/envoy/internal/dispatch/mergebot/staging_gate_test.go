@@ -77,7 +77,7 @@ func linkGateToPullRequest(t *testing.T, r *stagingRig, gc gateCase, number, dae
 			Kind: new(workflowstore.StepKindStep), Role: new("implementer"), Generation: new(int64(1)),
 			StartedAt: new(botPassAt), PullRequest: &workflowstore.StepPullRequest{Repo: stagingRepo, Number: daemonPR},
 		}
-		if _, err := workflowstore.PutStep(ctx, tx, step, model.Actor{Kind: "session", ID: "legion-daemon:GATE", Proven: true}, botPassAt); err != nil {
+		if _, _, err := workflowstore.PutStep(ctx, tx, step, model.Actor{Kind: "session", ID: "legion-daemon:GATE", Proven: true}, botPassAt); err != nil {
 			t.Fatalf("record the daemon's step of #%d: %v", daemonPR, err)
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -242,13 +242,13 @@ func TestMergeBotReadyTakesALegionBranchOnlyAfterAcceptanceAndAnOpenDesignGate(t
 			if tc.pass {
 				actor := model.Actor{Kind: "session", ID: "legion-daemon:GATE", Proven: true}
 				if err := pgx.BeginFunc(ctx, r.p, func(tx pgx.Tx) error {
-					if _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
+					if _, _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
 						ID: uuid.NewString(), Issue: issue, Generation: new(int64(1)), Source: new(workflowstore.PlanSourceDefault),
 						Tasks: []workflowstore.PlanTask{{ID: "build", Steps: []string{"acceptance:owner"}}},
 					}, actor, botPassAt); err != nil {
 						return err
 					}
-					_, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
+					_, _, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
 						ID: uuid.NewString(), Issue: issue, Task: new("build"), Place: new(1),
 						Kind: new(workflowstore.StepKindStep), Role: new(workflowstore.RoleAcceptance), Generation: new(int64(1)),
 						StartedAt: new(botPassAt), EndedAt: new(botPassAt), Result: new(workflowstore.ResultPassed), EndCommit: new(head),

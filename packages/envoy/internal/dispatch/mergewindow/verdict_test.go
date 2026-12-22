@@ -113,7 +113,7 @@ func (r *verdictRig) namePullRequestByDaemon(t *testing.T, n int, issue, project
 	t.Helper()
 	ctx, now := t.Context(), r.h.Clock.Now()
 	if err := pgx.BeginFunc(ctx, r.h.Store.Pool, func(tx pgx.Tx) error {
-		_, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
+		_, _, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
 			ID: uuid.NewString(), Issue: issue, Project: new(project), Task: new("default"), Place: new(1),
 			Kind: new(workflowstore.StepKindStep), Role: new("implementer"), Generation: new(int64(1)),
 			StartedAt: new(now), PullRequest: &workflowstore.StepPullRequest{Repo: mergewindowtest.Repo, Number: n},
