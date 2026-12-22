@@ -207,19 +207,22 @@ func (b *planBackend) Observe(ctx context.Context, change agentwire.PlanChange) 
 // for the evidence the original proposal stored.
 func (b *planBackend) release(ctx context.Context, plan *goingplan.Plan) error {
 	for i := range plan.Rows {
-		row := &plan.Rows[i]
-		if err := goingplan.CheckVisibility(ctx, b.lookups, *row); err != nil {
-			var refused goingplan.Refusal
-			if errors.As(err, &refused) {
-				return planTargetRefusal()
-			}
-			return err
-		}
-		if err := row.FilterRelationships(ctx, b.visibleIssues); err != nil {
+		if err := b.releaseRow(ctx, &plan.Rows[i]); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (b *planBackend) releaseRow(ctx context.Context, row *goingplan.Row) error {
+	if err := goingplan.CheckVisibility(ctx, b.lookups, *row); err != nil {
+		var refused goingplan.Refusal
+		if errors.As(err, &refused) {
+			return planTargetRefusal()
+		}
+		return err
+	}
+	return row.FilterRelationships(ctx, b.visibleIssues)
 }
 
 func (b *planBackend) StatusSteps(ctx context.Context, opts goingplan.StatusOptions) ([]goingplan.StatusStep, error) {
@@ -330,9 +333,13 @@ func (b *planBackend) visibleIssues(ctx context.Context, keys []string) (map[str
 }
 
 // Use the ordinary issue row projection, but gate the row in the SQL that reads it.
-// The public detail GET on this base does not itself enforce project visibility.
-var goingPlanIssueRow = issueRowSelect(`select $1::text as key`, `, `+issueRowLinksColumn,
-	`i.key = $1 and `+access.IssueProjectClause("i.key", "$2"), issueAdvancesTerms, issueComponentsTerms, ``, false)
+// Assemble the same live projection from SQL fragments so the keyed-write rule can
+// see the statement. The detail GET does not enforce this project predicate.
+var goingPlanIssueRow = issueRowCTEsStart + `select $1::text as key),
+		` + issueAdvancesTerms + `,
+		` + issueComponentsTerms + issueRowCTEsEnd + issueRowLiveColumns + issueProgressColumnsUnread +
+	issueRowColumnsAfterProgress + `, ` + issueRowLinksColumn + issueRowFrom + issueRowJoins +
+	`i.key = $1 and ` + access.IssueProjectClause("i.key", "$2") + "\n\t"
 
 func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error) {
 	if issue, ok := b.issues[ref]; ok {

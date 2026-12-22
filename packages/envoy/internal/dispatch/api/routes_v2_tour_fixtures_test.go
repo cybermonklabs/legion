@@ -106,14 +106,8 @@ func newRouteTour(t *testing.T) *routeTour {
 	})
 	// The database exists once the server does, and no request has been sent yet.
 	principals.header = headerIdentity(database)
-	routes := map[string]apiRoute{}
-	for _, route := range served.routes() {
-		if route.v2Bound() {
-			routes[route.Method+" "+route.Pattern] = route
-		}
-	}
 	return &routeTour{
-		handler: handler, database: database, served: served, routes: routes,
+		handler: handler, database: database, served: served, routes: tourRouteIndex(served),
 		listener: listener, github: github, secrets: secrets, brokerTokens: brokerTokens,
 		serviceTokens:  serviceTokens,
 		agentStream:    agentStream,
@@ -121,6 +115,16 @@ func newRouteTour(t *testing.T) *routeTour {
 		scopelessToken: personalTokenOwnedBy(t, database, "alice"),
 		rewriteModel:   stand,
 	}
+}
+
+func tourRouteIndex(served *server) map[string]apiRoute {
+	routes := map[string]apiRoute{}
+	for _, route := range served.routes() {
+		if route.v2Bound() {
+			routes[route.Method+" "+route.Pattern] = route
+		}
+	}
+	return routes
 }
 
 // stampedCIStamps is the listener's CI bucket as the route tour and the read drives read it:

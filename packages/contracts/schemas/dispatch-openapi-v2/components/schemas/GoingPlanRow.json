@@ -42,7 +42,11 @@
     },
     "state": {
       "enum": [
-        "waiting"
+        "waiting",
+        "approved",
+        "done",
+        "failed",
+        "skipped"
       ],
       "type": "string"
     },

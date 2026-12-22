@@ -89,6 +89,25 @@ func (m *Membership) Confirm(ctx context.Context, email string) error {
 	return err
 }
 
+// ConfirmCurrent is the membership fence inside a command transaction. The
+// caller confirms at admission, before opening the transaction, where Confirm
+// can renew or end a lapsed sign-in independently of the command. This read
+// refuses a confirmation that has since ended or lapsed.
+func (m *Membership) ConfirmCurrent(ctx context.Context, email string, read func(context.Context, string) (auth.PersonMembership, bool, error)) error {
+	membership, found, err := read(ctx, email)
+	if err != nil {
+		return err
+	}
+	switch {
+	case found && m.fresh(membership):
+		return nil
+	case !found || membership.RefreshToken == "":
+		return ErrNoIdentity
+	default:
+		return ErrSignInUnavailable
+	}
+}
+
 func (m *Membership) refresh(ctx context.Context, email string) error {
 	// Read again under the flight: a refresh that finished just before this one began has
 	// already confirmed the person.
