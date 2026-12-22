@@ -196,10 +196,14 @@ disk_reading() {
 
 # check_stack_collation PORT DB: DB's datcollate, datctype and datlocprovider on the stack's
 # Postgres at PORT, to collation-DB.tsv (a header line, then DB and the three) and the bucket;
-# anything but en_US.UTF-8 for both, in either spelling of its encoding, with the libc provider,
-# production's collation, ends the run with 4. A root reused from another run can hold a cluster or
-# a seed made in another locale, which setup does not rewrite, so each database a phase reads is
-# checked, not the request.
+# anything but en_US.UTF-8 for both with the libc provider, production's collation, ends the run
+# with 4. en_US.UTF-8, en_US.utf8 and en_US.UTF8 each pass, so the check compares without case or
+# the hyphen: glibc loads the three as one locale, which sorts the same, and production's collation
+# is written en_US.UTF8, which a check of en_US.UTF-8 alone would refuse. No spelling glibc refuses,
+# such as en_us.utf8, can name a database's collation: PostgreSQL makes no database in it ("invalid
+# LC_COLLATE locale name"). A root reused from another run can hold a cluster or a seed made in
+# another locale, which setup does not rewrite, so each database a phase reads is checked, not the
+# request.
 check_stack_collation() {
   local port=$1 db=$2 collation collate ctype provider file=$out/collation-$2.tsv
   collation=$("$pg_bin/psql" -X -v ON_ERROR_STOP=1 -At -F $'\t' \

@@ -180,9 +180,9 @@ func continuationLastPlace(total int) (place, chunk int) {
 // preflight reads, before any timing, the issues of each project the caller sees by SQL and the
 // caller's first page of each of the two lists without continuation, and stops unless the first
 // page's total of each equals its SQL count, and, where expectTotal is set (the seed's corpus), the
-// largest list's equals it. The project's list is project, or the largest project the caller sees.
-// So a list of another size, whose last page lies in another chunk, is never timed. It then reads
-// issue_list_times beside issues (readIssueListTimes).
+// largest list's equals it, so a list of another size, whose last page lies in another chunk, is
+// never timed. The project's list is r.project's. It then reads issue_list_times beside issues
+// (readIssueListTimes).
 func (r *continuationCost) preflight(ctx context.Context, expectTotal int) error {
 	counts, err := r.db.visibleCounts(ctx, r.summary.Caller)
 	if err != nil {
@@ -196,17 +196,13 @@ func (r *continuationCost) preflight(ctx context.Context, expectTotal int) error
 	for _, p := range counts {
 		all += p.Issues
 	}
-	project := r.project
-	if project == "" {
-		project = counts[0].Key
-	}
-	i := slices.IndexFunc(counts, func(p continuationProjectCount) bool { return p.Key == project })
+	i := slices.IndexFunc(counts, func(p continuationProjectCount) bool { return p.Key == r.project })
 	if i < 0 {
-		return fmt.Errorf("preflight: %s sees no issue of the project %s", r.summary.Caller, project)
+		return fmt.Errorf("preflight: %s sees no issue of the project %s", r.summary.Caller, r.project)
 	}
 	r.summary.Lists = []continuationListSummary{
 		{continuationList: continuationIssues, SQLTotal: all},
-		{continuationList: newContinuationProjectList(project), SQLTotal: counts[i].Issues},
+		{continuationList: newContinuationProjectList(r.project), SQLTotal: counts[i].Issues},
 	}
 	for i := range r.summary.Lists {
 		list := &r.summary.Lists[i]
@@ -338,16 +334,16 @@ func (r *continuationCost) settle(ctx context.Context, w *counterWindow, phase s
 // measureWindow measures the reads of the server's own executions of one request of target, sent
 // as name (measure-second-<list> or measure-last-<list>), outside every timed sample, with
 // autovacuum off on issue_continuations and issue_continuation_keys from before its first try to
-// after its last (tablesAutovacuum, continuationTablesAutovacuumOffStatement says why), and back on
+// after its last (continuationTablesAutovacuumOffStatement says why), and back on
 // as the migration leaves it at its end, whatever its tries answered. A failure to turn it off or
 // back on ends the run as a harness failure naming it.
 func (r *continuationCost) measureWindow(ctx context.Context, name, target string) (read pageRead, again []string, err error) {
-	if err := r.db.tablesAutovacuum(ctx, false); err != nil {
+	if _, err := r.issuesStatement(ctx, continuationTablesAutovacuumOffStatement); err != nil {
 		return pageRead{}, nil, fmt.Errorf("%s: turn autovacuum off on %s and %s for the window: %w", name, headerTable, keysTable, err)
 	}
 	fmt.Printf("continuation-cost: %s: autovacuum off on %s and %s for the window\n", name, headerTable, keysTable)
 	defer func() {
-		if resetErr := r.db.tablesAutovacuum(context.WithoutCancel(ctx), true); resetErr != nil && err == nil {
+		if _, resetErr := r.issuesStatement(context.WithoutCancel(ctx), continuationTablesAutovacuumResetStatement); resetErr != nil && err == nil {
 			read, err = pageRead{}, fmt.Errorf("%s: put autovacuum back on %s and %s after the window: %w", name, headerTable, keysTable, resetErr)
 		}
 	}()
@@ -460,7 +456,7 @@ func (r *continuationCost) readIssuesPages(ctx context.Context, phase string) er
 	return err
 }
 
-// issuesStatement runs statement, one of the statements on issues, and answers the rows it
+// issuesStatement runs statement, one of the statements execIssues runs, and answers the rows it
 // affected; an error names the statement, its whitespace folded.
 func (r *continuationCost) issuesStatement(ctx context.Context, statement string) (int64, error) {
 	rows, err := r.db.execIssues(ctx, statement)
@@ -806,7 +802,7 @@ func runContinuationCost(args []string) error {
 	pgFile := fs.String("pg-file", "", "file holding the direct Postgres URL of the database Dispatch serves, read as its owner")
 	tokenFile := fs.String("token-file", "", "file holding the measured caller's bearer, a personal agent token")
 	caller := fs.String("caller", "", "the measured caller's login, under whose access SQL counts each list")
-	project := fs.String("project", "", "the project of the project's list (default: the largest project the caller sees, by SQL)")
+	project := fs.String("project", "", "the project of the project's list, which the caller must see")
 	expectTotal := fs.Int("expect-total", 0, "with a value, the first page's total of GET /api/v2/issues must be exactly it (the seed's corpus) before any timing")
 	logPath := fs.String("log", "", "Dispatch's access log, which the judge reads once the timed phases are done")
 	out := fs.String("out", "", "the directory of summary.json, report.md, table-counters.tsv, pg-stat-wal.tsv and sizes.tsv")
@@ -821,8 +817,8 @@ func runContinuationCost(args []string) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	if *caller == "" || *logPath == "" || *out == "" {
-		return errors.New("continuation-cost takes -url, -pg-file, -token-file, -caller, -log and -out")
+	if *caller == "" || *project == "" || *logPath == "" || *out == "" {
+		return errors.New("continuation-cost takes -url, -pg-file, -token-file, -caller, -project, -log and -out")
 	}
 	if *quietWait < quietFirstReads*quietEvery {
 		return fmt.Errorf("-quiet-wait %s is shorter than the first wait's %d reads %s apart", *quietWait, quietFirstReads, quietEvery)

@@ -5069,7 +5069,7 @@ another locale or provider ends the run with 4.
 `tests` keeps its own cluster, and `copy` reads the copy as it stands.
 
 `loadgen continuation-cost -url <Dispatch on loopback> -pg-file <file> -token-file <file> -caller
-<login> -log <Dispatch's access log> -out <dir> [-project <key>] [-expect-total <n>]
+<login> -project <key> -log <Dispatch's access log> -out <dir> [-expect-total <n>]
 [-quiet-wait <duration>] [-node <name>] [-limited-token-file <file> -limited-caller <login>]` refuses a Dispatch that is not on this machine's loopback,
 since each first page it sends writes a continuation. `-node`, the node the Job's pod runs on
 (`CONTINUATION_NODE`, the downward API's `spec.nodeName`, which `run.txt` names too), goes into
@@ -5078,7 +5078,7 @@ since each first page it sends writes a continuation. `-node`, the node the Job'
 1. The preflight, before any timing: the projects the caller sees and their issues, by SQL under the
    caller's access (`access.VisibleProjectsSQL`), and the caller's first page of
    `GET /api/v2/issues?limit=250` and of `GET /api/v2/projects/{key}/issues?limit=250`, the
-   project's list being `-project` or the largest project the caller sees. It stops unless each
+   project's list being `-project`'s. It stops unless each
    first page's `total` equals its SQL count, and, with `-expect-total`, unless the largest list's
    equals it (the seed's 178,440 with `-project P01`). It then reads `issue_list_times` beside
    `issues`: its rows, the count of issues and its size with its index and TOAST

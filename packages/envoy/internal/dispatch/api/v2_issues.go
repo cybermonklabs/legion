@@ -915,19 +915,24 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		s.answerChangedAfterIssueListV2(w, r, read, *filters.ChangedAfter)
 		return
 	case filters.Continuation:
-		read.continued = v2IssueListTextKey{
-			filters: filterSet, order: order, pinned: filters.Pinned, routes: routeStatus != "", continued: true,
-			terms: v2IssueFilterTermsOf(filterSet.hasFilter(), namesPriority, namesAdvances, filters.Own),
+		unfiltered := !filterSet.hasFilter()
+		keyFilters := filterSet
+		if unfiltered {
+			keyFilters.ProjectScan = len(projects) == 1
 		}
-		if !filterSet.hasFilter() {
-			read.continued.filters.ProjectScan = len(projects) == 1
-			switch {
-			case index:
-				read.continued = v2IssueListTextKey{filters: read.continued.filters, order: order, continued: true, index: true}
-			case plainPage:
-				if stored, drops := s.plainListStored(r.Context(), priorities, unsetPriority, namesAdvances); stored {
-					read.continued = v2IssueListTextKey{filters: read.continued.filters, order: order, continued: true, stored: true, drops: drops}
-				}
+		var stored, drops bool
+		if unfiltered && plainPage && !index {
+			stored, drops = s.plainListStored(r.Context(), priorities, unsetPriority, namesAdvances)
+		}
+		switch {
+		case unfiltered && plainPage && index:
+			read.continued = v2IssueListTextKey{filters: keyFilters, order: order, continued: true, index: true}
+		case stored:
+			read.continued = v2IssueListTextKey{filters: keyFilters, order: order, continued: true, stored: true, drops: drops}
+		default:
+			read.continued = v2IssueListTextKey{
+				filters: keyFilters, order: order, pinned: filters.Pinned, routes: routeStatus != "", continued: true,
+				terms: v2IssueFilterTermsOf(!unfiltered, namesPriority, namesAdvances, filters.Own),
 			}
 		}
 		s.answerContinuedIssueListV2(w, r, read, owner)
