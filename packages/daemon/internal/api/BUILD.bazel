@@ -242,6 +242,7 @@ go_test(
         "architect_test.go",
         "assignments_test.go",
         "attestation_test.go",
+        "attests_named_only_test.go",
         "awaiting_children_narrow_test.go",
         "backward_entry_test.go",
         "backward_moves_test.go",

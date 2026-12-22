@@ -25,6 +25,7 @@ go_library(
 go_test(
     name = "plan_test",
     srcs = [
+        "attests_test.go",
         "compare_test.go",
         "issue_test.go",
         "merging_refusal_test.go",
