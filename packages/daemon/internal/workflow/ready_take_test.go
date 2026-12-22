@@ -11,15 +11,17 @@ import (
 )
 
 // A take of a merge that leaves another task of the plan unfinished selects the tasks it made ready
-// once in its fact. m merges: the owner's acceptance is its last step, and GitHub already merged its
-// own pull request #44, so the owner's sign-off moves m into its merge, where the workflow core
-// takes that merge (take_merge). b, which m needs, still waits at no act (a state the rows of this
-// case seed: the plan's writers start b before m), so the take is not the issue's last: m is done at
-// its merge and the issue goes on. b's need, x, is done, so the step that took the merge selects b
-// (the core's selectAfter); b's first step names the checker, which lostChecker's deployment does
-// not define, so the selection stops b before it gets a branch. The engine's write of the take
-// (enterVerifying) runs inside that same fact, so it must leave the selection to the core's step:
-// b is stopped once and its owner is told once.
+// once in its fact. m merges by itself (its block says so, record.PlanTask.Merges) and b needs it,
+// so b waits at no act for m's own work on main. The owner's acceptance is m's last step, and
+// GitHub merged m's own pull request #44 while m stood there: a pull request's event moves no task
+// outside implementing (the core's pullRequestEvent), so it selects nothing and b still waits. The
+// owner's sign-off moves m into its merge, where the workflow core takes that merge (take_merge). b
+// is unfinished, so the take is not the issue's last: m is done at its merge and the issue goes on.
+// The step that took the merge selects b, whose need m is done with its work on main (the core's
+// selectAfter); the plan defines b's first step, the checker, on the model m-b (loseCheckersModel),
+// which lostChecker's deployment does not list, so the selection stops b before it gets a branch.
+// The engine's write of the take (enterVerifying) runs inside that same fact, so it must leave the
+// selection to the core's step: b is stopped once and its owner is told once.
 //
 // The fault it catches is a second selection in the fact: the engine's take asking the core's ready
 // event again (Engine.ready from enterVerifying) beside the step's own start_ready, which stops b
@@ -31,10 +33,10 @@ func TestANonLastTakeSelectsItsReadyTasksOnce(t *testing.T) {
 	engine := lostChecker()
 	root := stepRoot(t, pool, phase.Accepting)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "b", steps: []string{"checker"}, agents: []claim.Agent{"checker"}, needs: []string{"x"}, state: record.TaskWaiting},
-		planTask{id: "m", steps: []string{"implementer:m", "acceptance:owner"}, agents: []claim.Agent{"impl-m", ""}, needs: []string{"b", "x"},
-			state: record.TaskRunning, place: stepPlace(2)},
-		planTask{id: "x", steps: []string{"implementer:x"}, agents: []claim.Agent{"impl-x"}, state: record.TaskDone, place: stepPlace(1)})
+		planTask{id: "b", steps: []string{"checker"}, agents: []claim.Agent{"checker"}, needs: []string{"m"}, state: record.TaskWaiting},
+		planTask{id: "m", steps: []string{"implementer:m", "acceptance:owner"}, agents: []claim.Agent{"impl-m", ""}, merges: true,
+			state: record.TaskRunning, place: stepPlace(2)})
+	loseCheckersModel(t, pool, root.Key)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return record.NewStore().DeletePullRequest(t.Context(), tx, "sjawhar/legion", 42)
 	})
@@ -54,7 +56,7 @@ func TestANonLastTakeSelectsItsReadyTasksOnce(t *testing.T) {
 	if m := tasks["m"]; m.State != record.TaskDone || m.Place.Kind != record.PlaceMerge {
 		t.Fatalf("m after the sign-off = %s at %+v, want done at its merge: the case's premise, the core's take of #44", m.State, m.Place)
 	}
-	const why = "step 1 names the role checker, which the deployment no longer defines"
+	why := lostCheckerWhy(1)
 	if b := tasks["b"]; b.State != record.TaskStopped || b.StoppedReason != why {
 		t.Fatalf("task b = %s stopped for %q, want stopped for %q", b.State, b.StoppedReason, why)
 	}
@@ -62,6 +64,6 @@ func TestANonLastTakeSelectsItsReadyTasksOnce(t *testing.T) {
 		t.Fatalf("the task-stopped notices of %s = %+v, want exactly one, the checker's: the fact selects b once", root.Key, stopped)
 	}
 	if starts := roleStartsOf(t, pool, root.Key, "checker"); len(starts) != 0 {
-		t.Fatalf("the checker's starts of %s = %+v, want none: the deployment no longer defines it", root.Key, starts)
+		t.Fatalf("the checker's starts of %s = %+v, want none: the deployment no longer lists its model", root.Key, starts)
 	}
 }
