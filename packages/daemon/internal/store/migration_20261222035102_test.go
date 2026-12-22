@@ -8,9 +8,9 @@ import (
 )
 
 // workerSendBacksVersion is the version of the migration this file tests.
-const workerSendBacksVersion = 20261222013902
+const workerSendBacksVersion = 20261222035102
 
-// 20261222013902 adds worker_send_backs. Its way back, the last paragraph of the migration's header
+// 20261222035102 adds worker_send_backs. Its way back, the last paragraph of the migration's header
 // (migrations.WayBack), is one transaction that deletes each queued worker_event row carrying a
 // notice or a send_back, which the release before cannot decode, drops the table and deletes the
 // migration's version row, and runs again with no error. Every other queued row comes through it
@@ -67,7 +67,7 @@ func TestTheWorkerSendBacksMigrationsWayBackKeepsEveryRowTheReleaseBeforeReads(t
 	if got := rowsAsText(t, store, `select coalesce(to_regclass('worker_send_backs')::text, '<none>')`); !reflect.DeepEqual(got, []string{"<none>"}) {
 		t.Fatalf("after the way back worker_send_backs is %v, want it dropped", got)
 	}
-	const versionQuery = `select count(*)::text from schema_version where version = 20261222013902`
+	const versionQuery = `select count(*)::text from schema_version where version = 20261222035102`
 	if got := rowsAsText(t, store, versionQuery); !reflect.DeepEqual(got, []string{"0"}) {
 		t.Fatalf("version rows after the way back = %v, want none", got)
 	}
