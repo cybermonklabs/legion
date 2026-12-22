@@ -786,8 +786,8 @@ theorem KeepsMerged.endOverRuns {a x : Stepping} {starting : Option StartPlace} 
   ok_unfold [Workflow.endOverRuns]
   repeat' km_step
 
-theorem KeepsMerged.tellPullRequestAtAnotherHead {a x : Stepping} {t : Task} {c : String} {pr : PullRequest}
-    (h : KeepsMerged a x) : KeepsMerged a (tellPullRequestAtAnotherHead x t c pr) := by
+theorem KeepsMerged.tellPullRequestAtAnotherHead {a x : Stepping} {t : Task} {row : Row} {pr : PullRequest}
+    (h : KeepsMerged a x) : KeepsMerged a (tellPullRequestAtAnotherHead x t row pr) := by
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' km_step
 

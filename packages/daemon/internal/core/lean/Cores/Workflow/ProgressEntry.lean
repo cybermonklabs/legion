@@ -603,12 +603,12 @@ theorem fr_tellEnded (a : Stepping) (n : Notice) : Fr a (tellEnded a n) := by
 theorem tellEnded_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (n : Notice) :
     Keeps P (tellEnded st n) := h.fr (fr_tellEnded st n)
 
-theorem fr_tellPullRequestAtAnotherHead (a : Stepping) (t : Task) (commit : String) (pr : PullRequest) :
-    Fr a (tellPullRequestAtAnotherHead a t commit pr) := fr_emit _ _
+theorem fr_tellPullRequestAtAnotherHead (a : Stepping) (t : Task) (row : Row) (pr : PullRequest) :
+    Fr a (tellPullRequestAtAnotherHead a t row pr) := fr_emit _ _
 
 theorem tellPullRequestAtAnotherHead_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (t : Task)
-    (commit : String) (pr : PullRequest) : Keeps P (tellPullRequestAtAnotherHead st t commit pr) :=
-  h.fr (fr_tellPullRequestAtAnotherHead st t commit pr)
+    (row : Row) (pr : PullRequest) : Keeps P (tellPullRequestAtAnotherHead st t row pr) :=
+  h.fr (fr_tellPullRequestAtAnotherHead st t row pr)
 
 /-- A write of the rows keeps the invariant: no part of it reads a row. -/
 theorem fr_rows (a : Stepping) (rows : List Row) : Fr a { a with s.rows := rows } :=

@@ -168,6 +168,7 @@ def moveOnOld (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (w
     return st
   let mut st := st
   let mut t := st.s.tasks.getD ti default
+  st := mootOwed st (fun o => o.task == t.id && o.place == t.«at») Core.NoLongerWanted
   if t.«at» + 1 > Int64.ofNat t.line.length then
     t := { t with state := doneState st.s t }
     st := forgetRunningAgent st t.id
@@ -187,24 +188,42 @@ def pullRequestOld (s : State) («at» : Core.Time) (p : PullRequestEvent) : Sta
   let mut st : Stepping := { s, effects := [], «at» }
   st := { st with s.pullRequest := p.pullRequest }
   let (ti, found) := taskIndex s.tasks p.task
-  if !found || standing (s.tasks.getD ti default) != Implementing then
+  if !found || stepsPassed (s.tasks.getD ti default) then
     return (st.s, [])
   let t := s.tasks.getD ti default
-  let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
-  if row.commit == "" && row.record == "" then
+  let stands := standing t
+  if stands != Implementing && stands != StepPhase then
+    return (st.s, [])
+  let row := stepRow s t
+  if !implementationCompletion t stands row.verdict || (row.commit == "" && row.record == "") then
     return (st.s, [])
   let pr := p.pullRequest
-  if row.commit == pr.head then
-    if !s.lingers && letsImplementationMove pr then
-      let (word, _) := handoffOf Implementing
+  if pr.state == PullRequestClosed || pr.state == PullRequestMerged && row.commit != pr.head then
+    if !s.lingers then
+      let (entry, _) := entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role
+      let (ended, worked) := endingOf s t stands row entry
+      if onMain t || mergedToMain pr then
+        let (word, _) := handoffOf stands
+        let head := mainHead t pr
+        st := moveOnOld { st with s.movedAt := «at» } ti
+          { word, version := row.version, role := row.role, session := row.session,
+            head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+        let t := st.s.tasks.getD ti default
+        let t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
+        st := { st with s.tasks := putTask st.s.tasks ti t }
+      else
+        st := endHold st ti (settledPullRequestWords t.id row.commit pr) worked
+  else if row.commit == pr.head then
+    if !s.lingers && appliesImplementation pr then
+      let (word, _) := handoffOf stands
       st := { st with s.movedAt := «at» }
-      let (entry, _) := entryRun s.runs t.id row.place Implementer
-      let (ended, worked) := endingOf s t Implementing row entry
+      let (entry, _) := entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role
+      let (ended, worked) := endingOf s t stands row entry
       st := moveOnOld st ti { word, version := row.version, role := row.role, session := row.session,
                                head := row.commit, verdict := row.verdict, summary := row.summary,
                                body := row.report } ended worked
   else if p.tells && pr.state == PullRequestOpen then
-    st := tellPullRequestAtAnotherHead st t row.commit pr
+    st := tellPullRequestAtAnotherHead st t row pr
   return (st.s, st.effects)
 
 /-! ## The statements, met by the copy -/

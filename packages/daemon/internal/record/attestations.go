@@ -12,12 +12,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// AttestingStep is plan.StepAttests at the step's stored type: sign-off must not depend on itself.
+// AttestingStep excludes the owner's acceptance: sign-off must not depend on itself.
 func AttestingStep(step PlanStep) bool {
-	return plan.StepAttests(plan.Step{Role: step.Role, Key: step.AgentKey}, step.Type)
+	return step.Role != "acceptance" && !step.PlanAgent().Owner() && (step.Type == plan.TypeTesting || step.Type == plan.TypeReview)
 }
 
 // ImplementationInputs resolves needs through tasks that do not implement. Each implementation
@@ -69,6 +70,10 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
 		return nil
 	}
+	return p.plannedAttestedInputs(task, position)
+}
+
+func (p *StoredPlan) plannedAttestedInputs(task string, position int) []string {
 	step, ok := StepAt(p.Steps[task], TaskPlace{Kind: PlaceStep, Position: position})
 	if !ok || !AttestingStep(step) {
 		return nil
@@ -83,6 +88,13 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 		return []string{task}
 	}
 	return p.ImplementationInputs(task)
+}
+
+// CurrentAttestationPass reports whether a still applies to its input at passedHead.
+func (p *StoredPlan) CurrentAttestationPass(a Attestation, passedHead string) bool {
+	return core.CurrentAttestationPass(a.Verdict, a.SourceHead, passedHead, a.Task, func() []string {
+		return p.plannedAttestedInputs(a.Attester, a.Position)
+	})
 }
 
 // PlanAttesters is, for each task of p, the steps whose attested inputs hold it (AttestedInputs,
@@ -293,18 +305,18 @@ type Attestation struct {
 }
 
 // NeededAttestationHeads is the second ancestry fence: the needing task's own head must hold
-// the heads at which its inputs were attested, not merely their implementation SHAs. Only an
-// attester that does not read task counts: task's own step, and a task that needs task directly or
-// through another task, read task's head itself, so task's head can never hold theirs.
+// the heads at which its inputs were attested, not merely their implementation SHAs.
+// Only steps that attest the input in the current plan and do not read task count. A task's
+// own steps and steps of tasks that need it read its head, so it cannot hold their heads.
 func (p *StoredPlan) NeededAttestationHeads(task string, evidence []Attestation) map[string]string {
 	heads := map[string]string{}
 	inputs := p.ImplementationInputs(task)
 	for _, a := range evidence {
-		if !slices.Contains(inputs, a.Task) || a.Verdict != "pass" || p.reads(a.Attester, task) {
+		if !slices.Contains(inputs, a.Task) || p.reads(a.Attester, task) {
 			continue
 		}
 		input, ok := p.TaskOf(a.Task)
-		if !ok || input.PassedHead != a.SourceHead {
+		if !ok || !p.CurrentAttestationPass(a, input.PassedHead) {
 			continue
 		}
 		heads[fmt.Sprintf("attestation:%s:%s:%d", a.Task, a.Attester, a.Position)] = a.ReadHead

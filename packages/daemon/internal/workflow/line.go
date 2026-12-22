@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -117,22 +116,30 @@ func todaysWalk() Walk {
 	return Walk{Task: defaultTask, Steps: record.TodaysSteps, Line: phase.Order, Merges: true}
 }
 
-// LineOf is the line of phases of task, a task of issue's run (Walk.Line, scopeOn), as store holds
-// it in tx, and today's line for a run with no plan rows. It is the one order a reader outside the
-// engine names a task's steps in, such as the news of an approved design, whose answer for the
-// agent of a task's acceptance names the phases a move back reaches (acceptingAnswer): the task is
-// named, since the issue's phase names the least finished task of a plan of several. A task the
-// plan does not hold is an error.
-func LineOf(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, task string) ([]phase.Phase, error) {
+// MoveBackTargets reads the line and position of the same task: the issue phase may describe
+// another task, and the first acceptance on the line may already be over.
+func MoveBackTargets(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, task string) ([]phase.Phase, error) {
 	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil {
-		return todaysWalk().Line, err
+	if err != nil {
+		return nil, err
+	}
+	if stored == nil {
+		return acceptanceBackTargets(todaysWalk())
 	}
 	s, ok := scopeOn(issue, stored, task)
 	if !ok {
 		return nil, fmt.Errorf("the line of task %q of %s at generation %d: its plan holds no such task", task, issue.Key, issue.Generation)
 	}
-	return s.walk.Line, nil
+	return acceptanceBackTargets(s.walk)
+}
+
+// Keep every earlier position so a repeated phase can be named by returnTo.
+func acceptanceBackTargets(w Walk) ([]phase.Phase, error) {
+	place, ok := w.placeIn(phase.Accepting)
+	if !ok || place.Kind != record.PlaceStep || place.Position < 1 || place.Position > len(w.Line) {
+		return nil, fmt.Errorf("task %q does not stand at acceptance on line %v", w.Task, w.Line)
+	}
+	return w.Line[:place.Position-1], nil
 }
 
 // readWalks is the walk of each task of issue's run as store holds it in tx (walksOf, over
@@ -807,45 +814,6 @@ func (w Walk) returnOf(key string, from phase.Phase, trigger TriggerKind, target
 		return Row{}, false, fmt.Errorf("return the work of %s from %+v to %+v: its line %v holds no such return", key, at, to, w.Line)
 	}
 	return returned, false, nil
-}
-
-// returnStep is the one judge of the place a move back names: the place of step n of w's task,
-// which the move sent from the place at from names as the one its task returns to (returnTo), or
-// why it is refused, which changes nothing. That place is a step of the task, or its retro or its
-// merge, from which a move back is sent: every step ranks below the retro and the merge
-// (record.TaskPlace.Rank), so each step of the task is earlier than either. An issue with no plan
-// rows has no step to name, a place that is no step of the task's line now, nor its retro or its
-// merge, names no place to return from, a place past the task's last step names no step of it, and
-// the step at from itself or a later one is not earlier (the spec's words: a move that names a
-// step of another task, or a step that is not earlier). The sentences take the route's shape for a
-// returnTo it refuses before the workflow reads one (api's INVALID_RETURN_TO).
-func returnStep(issue record.Issue, w Walk, from stepSite, n int) (record.TaskPlace, string) {
-	if !w.Stored {
-		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and %s has no plan of tasks in Legion's record, so it has no step to name; send the move again without returnTo; nothing was recorded",
-			n, issue.Key)
-	}
-	at, ok := w.resolveSite(from)
-	step := at.Kind == record.PlaceStep && at.Position >= 1 && at.Position <= len(w.Steps)
-	if !ok || !step && at.Kind != record.PlaceRetro && at.Kind != record.PlaceMerge {
-		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and task %s of %s has no step that runs as %s now (its steps are %s), so this move names no step of the task to return to; send the move again without returnTo; nothing was recorded",
-			n, w.Task, issue.Key, from.at, strings.Join(plan.Words(record.NamedSteps(w.Steps)), " "))
-	}
-	// The place the move is sent from, as the refusals name it: the step with its role, or the
-	// retro or the merge.
-	sent := at.Kind
-	if step {
-		sent = fmt.Sprintf("step %d (%s)", at.Position, w.Steps[at.Position-1].Role)
-	}
-	named := record.TaskPlace{Kind: record.PlaceStep, Position: n}
-	switch {
-	case n > len(w.Steps):
-		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and task %s of %s has steps 1 to %d, so it names no step of the task whose %s moves back; send the move again naming an earlier step of that task, or without returnTo; nothing was recorded",
-			n, w.Task, issue.Key, len(w.Steps), sent)
-	case named.Rank() >= at.Rank():
-		return record.TaskPlace{}, fmt.Sprintf("returnTo is %d, and step %d (%s) of task %s of %s is not before %s, the step that moves back; send the move again naming an earlier step, or without returnTo; nothing was recorded",
-			n, n, w.Steps[n-1].Role, w.Task, issue.Key, sent)
-	}
-	return named, ""
 }
 
 // table is the table of w's line: Table for a run with no plan rows, which is TableOf(phase.Order)

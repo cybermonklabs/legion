@@ -24,9 +24,8 @@ import (
 // this release does not carry out yet, then Validate's, what no release can, then roleFiles, one
 // reason for each role file of the issue's repository that defines no role (register_plan's read
 // of them). Each check bounds its own kinds (reasons), and the three share none, so joining their
-// reasons bounds each kind of the refusal. Every caller that takes or refuses a plan reads it here:
-// register_plan, whose workflow then judges attestation (UnattestedSince), the configuration
-// loader's check of a project's default steps, and CanMoveBack.
+// reasons bounds each kind of the refusal. Callers include register_plan, the loader's check of
+// default steps, and CanMoveBack.
 func Refusals(p Plan, d Deployment, roleFiles ...Refusal) []Refusal {
 	var files reasons
 	for _, file := range roleFiles {
@@ -140,7 +139,6 @@ const (
 	longKey
 	joinKey
 	needsItself
-	unattested
 	roleFile
 	workOutsideRepository
 	workSharedPullRequest
@@ -180,7 +178,6 @@ var causeWords = [causes]string{
 	longKey:                "keys longer than an agent's name",
 	joinKey:                "keys that two steps of one join name",
 	needsItself:            "sets of tasks that need each other",
-	unattested:             "tasks with a step of the type implementation that no step attests",
 	roleFile:               "role files of the issue's repository that define no role",
 	workOutsideRepository:  "tasks that name a pull request outside the issue's repositories",
 	workSharedPullRequest:  "pull requests that more than one task names",
@@ -288,12 +285,11 @@ func (r *reasons) refusals() []Refusal {
 // key that two or more steps of one join name (joinKeyReasons); then one cycle of each set of tasks
 // that need each other (cycles), named by its first task in id order with the chain from that
 // task. A type of that form, whatever word it is, and a role with no type or no model, are taken.
-// It refuses a plan for no step the plan lacks: an implementation task that no step attests is the
-// workflow's to judge against the plan in force (Unattested, UnattestedSince). It holds a role's
-// prompt to no bound of its own. The key of a join is judged here although Supported refuses every
-// public join in this release, so that no release takes such a key. The other refusals of a plan no
-// release carries out need an attribute or a block that Supported refuses in this release, so the
-// release that lifts that refusal adds them here. Its reasons are bounded as reasons bounds each kind.
+// It refuses no plan for a step the plan lacks, and it holds a role's prompt to no bound of its own.
+// The key of a join is judged here although Supported refuses every public join in this release,
+// so that no release takes such a key. The other refusals of a plan no release carries out need an
+// attribute or a block that Supported refuses in this release, so the release that lifts that
+// refusal adds them here. Its reasons are bounded as reasons bounds each kind.
 func Validate(p Plan, d Deployment) []Refusal {
 	found := reasons{defaultSteps: d.DefaultSteps}
 	if len(p.Tasks) == 0 {
@@ -379,27 +375,6 @@ func Validate(p Plan, d Deployment) []Refusal {
 		found.add(needsItself, cycle[0], func() string {
 			return fmt.Sprintf("task %s needs itself: %s.", cycle[0], chainOf(cycle))
 		})
-	}
-	return found.refusals()
-}
-
-// Unattested is each task of p with a step of the type implementation whose work no step attests
-// (unattestedTasks), in task order, bounded as reasons bounds each kind, since each implementation
-// task has at least one attesting step. Each step has the type its role has among the roles of p
-// and d (RolesOf), as for a plan whose steps are all written anew: the configuration loader warns
-// of each in a project's default steps, and the workflow refuses each in a first plan.
-// UnattestedKept judges a plan whose stored steps the workflow keeps, and UnattestedSince a later
-// version against the plan in force.
-func Unattested(p Plan, d Deployment) []Refusal { return UnattestedKept(p, d, nil) }
-
-// UnattestedKept is Unattested where each step of a task kept holds has the type kept gives it, the
-// type stored with the step, which the engine judges it at (record.AttestingStep), and every other
-// step the type its role has. The workflow warns of each in the version in force given again, all
-// of whose stored steps it keeps.
-func UnattestedKept(p Plan, d Deployment, kept StepTypes) []Refusal {
-	var found reasons
-	for _, task := range unattestedTasks(p, RolesOf(p, d), kept) {
-		task.add(p, &found)
 	}
 	return found.refusals()
 }

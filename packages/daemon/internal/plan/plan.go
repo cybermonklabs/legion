@@ -421,7 +421,8 @@ func RolesOf(p Plan, d Deployment) map[string]RoleDef {
 
 // CommitsInPhase reports whether a claim of role commits to the issue's shared working copy in its
 // phase, where planned is the role of role's name the plan in force of the claim's issue defines
-// (nil where it defines none). A review role works in the same checkout as any other role but
+// (nil where it defines none). For a plan-defined name, its type comes from that plan (SourceOf);
+// otherwise it comes from d. A review role works in the same checkout as any other role but
 // reads a recorded head and commits nothing in its phase. The project controller works no checkout.
 func (d Deployment) CommitsInPhase(role claim.Role, planned *PlanRole) bool {
 	if role == claim.RoleController {
@@ -756,9 +757,7 @@ func MoveBackRefusal(from, to phase.Phase) string {
 	return "retro and merging end every line, and testing and review steps follow the last implementation"
 }
 
-// movesBack is CanMoveBack's set, each pair written "<from>-<to>" (phase.Pair), built at its
-// first read. Two roles the plan defines, of the type testing, stand for every role beside
-// Legion's that a plan's block or a repository's role file defines: no phase of Legion's is theirs.
+// One design role stands for any plan-defined role: all run as step.
 var movesBack = sync.OnceValue(func() map[string]bool {
 	words := make([]Step, 0, len(builtinRoles)+1)
 	for _, role := range builtinRoles {

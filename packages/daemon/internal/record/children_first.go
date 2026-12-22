@@ -116,7 +116,7 @@ func OpenChildHolds(p phase.Phase) bool {
 //
 // Nothing here is stored, and nothing here moves an issue: the admission pass moves a started
 // parent with an open child into awaiting_children and takes one whose last open child has gone
-// back to the step ReturnStep gives its held start (admit's childrenWaits), and the held list
+// back to the step the workflow chooses from its held start (admit's childrenWaits), and the held list
 // names the children of a parent in awaiting_children and of one held before its retro
 // (HeldReasonOf), each from this one read of the pass.
 func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string, held []string, facts LineFacts,

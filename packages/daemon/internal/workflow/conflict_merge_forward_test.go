@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"reflect"
 	"slices"
@@ -42,12 +43,13 @@ func readsAfter(d time.Duration) *Engine { return mergingEngineAt(firstConflictR
 
 // seedConflictIssue seeds LEGION-208 standing in at with Dispatch status status (standsIn), its
 // open pull request #42 at conflictHead onto main as pr records it otherwise, the implementer's
-// phases row, and the phases row of the phase's own worker where that is another role, as the
-// issue stands when GitHub first answers its head CONFLICTING, each role on entry 1 of its run
-// (seedStandingEntry), raised an hour before that first read, so before every fact these tests
-// apply and every review they submit (earlierRound). Each run names its role's own claim
-// (seededClaim), so later completions name the same worker. An issue at admitted or done has no
-// standing worker and needs no entry seed.
+// phases row where the issue's task gives the implementer a place (implementerWorks), and the
+// phases row of the phase's own worker where that is another role, as the issue stands when GitHub
+// first answers its head CONFLICTING, each role on entry 1 of its run (seedStandingEntry), raised
+// an hour before that first read, so before every fact these tests apply and every review they
+// submit (earlierRound). Each run names its role's own claim (seededClaim), so later completions
+// name the same worker. An issue at admitted or done has no standing worker and needs no entry
+// seed.
 func seedConflictIssue(t *testing.T, at phase.Phase, status string, pr record.PullRequest) *pgxpool.Pool {
 	t.Helper()
 	return seedConflictIssueOn(t, at, status, pr, nil)
@@ -81,13 +83,48 @@ func seedConflictIssueOn(t *testing.T, at phase.Phase, status string, pr record.
 		return pool
 	}
 	raised := firstConflictRead.Add(-time.Hour)
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer})
-	seedStandingEntry(t, pool, "LEGION-208", claim.RoleImplementer, record.RunEntry{Entry: 1}, raised)
+	if implementerWorks(t, pool) {
+		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer})
+		seedStandingEntry(t, pool, "LEGION-208", claim.RoleImplementer, record.RunEntry{Entry: 1}, raised)
+	}
 	if worker := recordtest.LineRole(at); worker != "" && worker != claim.RoleImplementer && worker != claim.RoleArchitect {
 		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: worker})
 		seedStandingEntry(t, pool, "LEGION-208", worker, record.RunEntry{Entry: 1}, raised)
 	}
 	return pool
+}
+
+// implementerWorks says whether the first task of LEGION-208's plan gives the implementer a place
+// where it stands (record.RunPlaceAt), the place a seed of the implementer's entry lands on
+// (recordtest.SeedEntry). A plan whose implementation step is another role's, `coder checker`
+// with coder of the type implementation, gives it none: that role runs the task's retro too
+// (record.PlaceRole), so the implementer works nothing there and holds no entry.
+func implementerWorks(t *testing.T, pool *pgxpool.Pool) bool {
+	t.Helper()
+	var placed bool
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		ctx, records := t.Context(), record.NewStore()
+		issue, err := records.Issue(ctx, tx, "LEGION-208")
+		if err != nil {
+			return err
+		}
+		if issue == nil {
+			return errors.New("read where LEGION-208's implementer works: the store holds no such issue")
+		}
+		stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		if stored == nil || len(stored.Tasks) == 0 {
+			return errors.New("read where LEGION-208's implementer works: its generation holds no plan rows")
+		}
+		task := stored.Tasks[0]
+		merging, merges := stored.MergingTask()
+		_, placed = record.RunPlaceAt(claim.RoleImplementer, task.Task, task.Place, stored.Steps[task.Task], merges && merging == task.Task,
+			record.StandsAtOf(issue.Phase, issue.Hold))
+		return nil
+	})
+	return placed
 }
 
 // startsConflictImplementer gives LEGION-208's implementer its work through the promotion's real

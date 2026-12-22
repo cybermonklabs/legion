@@ -26,7 +26,7 @@ theorem Pre.keeps_of
     (hplain : ∀ st (f : Effect), K st → K (emit st f).2)
     (hrows : ∀ st rows, K st → K { st with s.rows := rows })
     (hlate : ∀ st ti entry c row, K st → K (tellLateReview st ti entry c row))
-    (hpr : ∀ st T commit pr, K st → K (tellPullRequestAtAnotherHead st T commit pr))
+    (hpr : ∀ st T row pr, K st → K (tellPullRequestAtAnotherHead st T row pr))
     {st : Stepping} (h : Pre s t r st) : K st := by
   induction h with
   | base row h => subst h; exact hbase row
@@ -35,7 +35,7 @@ theorem Pre.keeps_of
   | plain f _ _ ih => exact hplain _ f ih
   | rows rows _ ih => exact hrows _ rows ih
   | lateReview ti entry c row _ ih => exact hlate _ ti entry c row ih
-  | pullRequest T commit pr _ ih => exact hpr _ T commit pr ih
+  | pullRequest T row pr _ ih => exact hpr _ T row pr ih
   | ite _ _ iha ihb => split <;> assumption
 
 /-- A taken report that moves no task keeps every property each of rule 17's writes keeps. -/

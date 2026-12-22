@@ -569,7 +569,7 @@ func TestEveryAcceptanceHoldRefusesBothActs(t *testing.T) {
 
 // A sign-off's refusal over children says where a held acceptance goes back once no child is open:
 // the first step of the issue's walk after the implementer's (heldAcceptanceBack,
-// record.ReturnStep). Today's line keeps its words, testing; a walk of an implementer, a reviewer
+// Walk.returnPlace). Today's line keeps its words, testing; a walk of an implementer, a reviewer
 // and the owner's acceptance goes back to reviewing, and one of an implementer and the owner's
 // acceptance alone to accepting, the start it held, with no step named.
 func TestASignOffRefusalNamesTheStepAHeldAcceptanceGoesBackTo(t *testing.T) {
@@ -581,9 +581,9 @@ func TestASignOffRefusalNamesTheStepAHeldAcceptanceGoesBackTo(t *testing.T) {
 		says string
 	}{
 		{name: "today's line", w: todaysWalk(), says: "goes back by itself to the start it held, a held acceptance as testing; otherwise sign off again."},
-		{name: "implementer reviewer acceptance", w: Walk{Line: []phase.Phase{phase.Implementing, phase.Reviewing, phase.Accepting, phase.Retro, phase.Merging}},
+		{name: "implementer reviewer acceptance", w: heldOn(3, "implementer", "reviewer", "acceptance:owner"),
 			says: "goes back by itself to the start it held, a held acceptance as reviewing; otherwise sign off again."},
-		{name: "implementer acceptance", w: Walk{Line: []phase.Phase{phase.Implementing, phase.Accepting, phase.Retro, phase.Merging}},
+		{name: "implementer acceptance", w: heldOn(2, "implementer", "acceptance:owner"),
 			says: "goes back by itself to the start it held; otherwise sign off again."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

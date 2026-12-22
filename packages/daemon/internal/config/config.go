@@ -428,9 +428,6 @@ type Config struct {
 	// one, no connection to the conversation store (answersOff). Under the broker it is the broker
 	// line alone; when both of the others are missing it is the provider line alone, which then
 	// names both (resolveAnswers); the loader settles `answers` only once it has read every key.
-	// Last comes one line for each reason a project's `default_steps` leave the task `default` with
-	// a step of the type implementation that no step attests, the projects in key order
-	// (checkDefaultSteps): the loader takes such steps, and a later release refuses them.
 	// `legion start` logs each before any other work this boot does with the configuration, and
 	// `legion config check` prints each right after its OK line, so an operator reads the
 	// same sentence either way.
@@ -1835,11 +1832,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	}
 	cfg.Hooks = settleHooks(file.Hooks, configDir)
 	// Every key whose names it judges is set by now.
-	warnings, err := checkDeploymentRoleKeys(cfg)
-	if err != nil {
+	if err := checkDeploymentRoleKeys(cfg); err != nil {
 		return Config{}, err
 	}
-	cfg.Warnings = append(cfg.Warnings, warnings...)
 	if cfg.Runtime.Name == "kubernetes" {
 		if err := checkPodReachable(cfg); err != nil {
 			return Config{}, err

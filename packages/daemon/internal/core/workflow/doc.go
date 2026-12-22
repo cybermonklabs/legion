@@ -238,8 +238,9 @@
 //     and Serving, the run the claim serves; Entry, the entry the claim serves (0 none); Commit,
 //     Verdict, Summary; ReturnTo, the step a fail names to return to (0 none); FailedTasks; Body,
 //     the report; Record and Version, the record written; Session, the claim's session it was
-//     written under; GitHubUnread, the route could not read GitHub's pull request of an
-//     implementer's completion; Rating and Reason, the plan's rating (0 none); MustRate, whether
+//     written under; GitHubUnread, whether the implementation route did not confirm the live
+//     pull request; the stored-head notice uses it to decide whether to offer a carry; Rating and
+//     Reason, the plan's rating (0 none); MustRate, whether
 //     the caller's plugin must rate; OwnClaim, whether Claim is the role's own claim of the issue
 //     (claim.NewToken); ClaimHolds, where Serving is 0 (the claim serves no run), what the claim
 //     holds, as the route reads it (api's heldTaskNotCurrent); and Read, the route's ancestry read
@@ -590,13 +591,14 @@
 //     reviewer's run's step record (report_step, as a report of an ended run's) where row names a
 //     Record; nothing moves. Otherwise, current, by phase(T):
 //     planning and retro move on, the retro's Rating written (rate_retro) where r rates the plan;
-//     implementing moves on where PullRequest lets an implementation move (open, or merged other
-//     than into another issue's branch) or is merged into another issue's branch (a merged one at
-//     another head than r.Commit was refused at 14c), but where GitHubUnread and it is open at
-//     another head than r.Commit, T is held: notice (pull-request-missing) to Owner, and a pull
-//     request event moves it on;
-//     testing and step move on at pass and return at fail, except that an attesting step of a
-//     task whose work is an existing pull request moves on with its failure report and no pass;
+//     implementing, and step at a step whose LineStep Implements where r passes, move on where
+//     PullRequest lets an implementation move (open at r.Commit, or merged other than into another
+//     issue's branch) or is merged into another issue's branch (a merged one at another head than
+//     r.Commit was refused at 14c); where it is open at another head than r.Commit, T is held and
+//     notice (pull-request-missing) to Owner, the record being behind GitHub or ahead of the
+//     route's read; with none, T is held; a pull request event moves it on;
+//     testing and any other step move on at pass and return at fail, except that an attesting step
+//     of a task whose work is an existing pull request moves on with its failure report and no pass;
 //     reviewing settles the round (below);
 //     any other phase moves nothing.
 //     Current at reviewing, a technical read is owed where OutOfWorkflow is false, the PullRequest
@@ -781,9 +783,10 @@
 // is the task's own, the one PullRequest holds (PullRequest is held, its State not empty, and p's pull
 // request has its Repo and its Number). Otherwise PullRequest becomes p's, the row the record holds
 // after its handler's write, and T, the task p.Task names, is judged where it stands in implementing,
-// its steps not passed (a passed task holds no completion, on main or not, and its event moves
-// nothing), and row, the row of the step T stands at (that step's role's row at T's place, as the
-// settle reads it), holds a completion (a Commit or a Record): where PullRequest is closed without
+// or at a step whose LineStep Implements and whose row passed, its steps not passed (a passed task
+// holds no completion, on main or not, and its event moves nothing), and row, the row of the step T
+// stands at (that step's role's row at T's place, as the settle reads it), holds a completion (a
+// Commit or a Record): where PullRequest is closed without
 // merging (a reopen is a new pull request), or merged (into any branch) at another head than row's
 // Commit, and the tree does not linger, the event ends the hold: where T's work is on main (T on
 // main, or PullRequest merged to main), T moves on as a report's move does, carrying row's
@@ -794,7 +797,7 @@
 // back with no report, its start owed with the words of the refusal the completion would have had
 // (closed without merging, or naming the merged head), and row's run ends failed, returned to T's
 // place. Else at p's Head equal to row's Commit, T moves on as a report's move does, carrying row's
-// report under the implement word, telling Owner phase-finished and ending row's run, where the tree
+// report under its phase's handoff word, telling Owner phase-finished and ending row's run, where the tree
 // does not linger and PullRequest lets an implementation move or is merged, and MovedAt is t; at
 // another head, where p.Tells and PullRequest is open, notice (pull-request-missing) to Owner. While
 // the tree lingers, nothing ends a hold. Anything else changes nothing more.

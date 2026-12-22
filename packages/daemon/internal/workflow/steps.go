@@ -139,9 +139,8 @@ func standingSteps(s TaskScope) []standing {
 }
 
 // StandingStepAgent is the role and the agent of the step issue stands in now, on the walk of the
-// task whose standing is the issue's computed phase, as store holds it in tx (standingScopeOn, as
-// LineOf reads it, then standingStep): the role that works that task's step and the identity of
-// the agent that does it (stepAgent as started names it), ""
+// task whose standing is the issue's computed phase (standingScopeOn, then standingStep).
+// The agent is the one that did the step (stepAgent); it is empty
 // where the step names no agent of the issue — a walk with no plan rows, a step of the key owner,
 // the merge. ok is false where the issue stands in no step at all.
 func StandingStepAgent(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (claim.Role, plan.AgentID, bool, error) {

@@ -605,8 +605,8 @@ theorem KeepsDone.endOverRuns {a x : Stepping} {starting : Option StartPlace} (h
   ok_unfold [Workflow.endOverRuns]
   repeat' kd_step
 
-theorem KeepsDone.tellPullRequestAtAnotherHead {a x : Stepping} {t : Task} {c : String} {pr : PullRequest}
-    (h : KeepsDone a x) : KeepsDone a (tellPullRequestAtAnotherHead x t c pr) := by
+theorem KeepsDone.tellPullRequestAtAnotherHead {a x : Stepping} {t : Task} {row : Row} {pr : PullRequest}
+    (h : KeepsDone a x) : KeepsDone a (tellPullRequestAtAnotherHead x t row pr) := by
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' kd_step
 

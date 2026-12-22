@@ -70,8 +70,8 @@ import (
 // where it can (stopLostRoles). The hold of each issue not at done whose plan of two or more
 // tasks records no needs follows (holdSinksAtBoot), so the resume starts no role of one either,
 // and its line counts it. If the deployment lists a previously unavailable model, the boot tries
-// the refused start on its original obligation (handBackRefusedStarts), except on issues under the
-// plan sinks hold: those starts stay owed until a plan version ends the hold. A task already
+// the refused start on its original obligation (handBackRefusedStarts), except on issues under
+// the plan sinks hold: those starts stay owed until a plan version ends the hold. A task already
 // stopped is not restarted. The owners' read
 // (suspendedPhaseOwners) comes next, and the status repair runs on the issues and running roots
 // that read holds, before any start. The read writes nothing, and the repair writes none of the
@@ -125,9 +125,10 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 }
 
 // handBackRefusedStarts reuses each refused start's open obligation when the boot lists its
-// model again and the issue is not under the plan sinks hold. A held issue's start stays owed until
-// the plan version that ends the hold retries it (endSinksHold, afterVersion). OpenUncountedRuns
-// must not have opened a run for it, and a task already stopped is not restarted.
+// model again, unless the issue is under the plan sinks hold: a held issue's start stays owed
+// until the plan version that ends the hold retries it (endSinksHold, afterVersion).
+// OpenUncountedRuns must not have opened a run for it, and a task already stopped is not
+// restarted.
 //
 // Each issue's hand-back runs under a savepoint of its own (pg.Savepoint). One that fails, on a
 // kept effect that does not decode or a start whose run holds another entry than the one the core

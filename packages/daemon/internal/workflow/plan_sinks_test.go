@@ -712,8 +712,7 @@ func TestAnOperatorRestartOfARoleOfAPlanOfTwoSinksAnswersTheHold(t *testing.T) {
 // carried. The held plan is waitingSteps' with every needs array emptied (record.NeedsUnrecorded),
 // and d's join names no needs, as such a plan's join does; the version that ends the hold keeps
 // every started task with no needs, y with its own tester as waitingSteps stores it, and gives z,
-// never started, the needs of the four others; z keeps its own tester, since the workflow refuses a
-// task no step attests whose needs a version changes. The control is waitingSteps' own plan, whose
+// never started, the needs of the four others. The control is waitingSteps' own plan, whose
 // needs are recorded, z needing m, y and d: its join end starts d's tester at once.
 func TestAStartOfAHeldIssueWaitsForTheVersionThatEndsTheHold(t *testing.T) {
 	t.Parallel()

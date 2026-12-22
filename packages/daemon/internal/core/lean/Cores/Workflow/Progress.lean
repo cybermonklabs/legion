@@ -264,7 +264,7 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   it (`startReady`, `workflow/tasks.go:96`), after each move of a task past its last step (`runReady`,
   `corerun/workflowcore/carry.go:703-724`), at the gate's opening and at a new plan version. While the tree lingers the
   engine starts nothing (the line skips a lingering member, `record/project.go:2101`; a new plan version returns at
-  `workflow/plan_given.go:274-277`; the core's work points do nothing, `C5Points.lean`): its move is the linger's end,
+  the check of `record.TreeLingers` in `versionRefusal`; the core's work points do nothing, `C5Points.lean`): its move is the linger's end,
   which the p-core-holds split takes (a linger is `NoHolds`' first hold). `gateOpened`'s own early return on a lingering
   tree (`workflow/engine_phase_start.go:438-440`) never fires: its one caller, admission's first-phase promotion, admits
   only an admitted, live, unlingering member with its gate open (`firstPhaseStartsNow`, `record/project.go:1981-1983,
@@ -287,7 +287,7 @@ def Progressing (reaches : Notice → Prop) (s : State) : Prop :=
 /-! ## The input's contract -/
 
 /-- R14, R29: the plan's needs have no cycle. `plan.Validate` refuses a plan with a cycle of needs
-(`packages/daemon/internal/plan/validate.go:332-335`, reason `needsItself`), and `register_plan` stores only plans it
+(reason `needsItself`), and `register_plan` stores only plans it
 takes. Stated as a rank that every need of a task of the state lowers. -/
 def NeedsAcyclic (s : State) : Prop :=
   ∃ rank : String → Nat, ∀ t ∈ s.tasks, ∀ n ∈ t.needs, rank n < rank t.id
@@ -317,7 +317,7 @@ instance (s : State) : Decidable (MergeAhead s) :=
 
 /-- The loader's contract on the plan's sinks (README, "The input's contracts"): a plan the loader gives, for any event but
 the delivery of an owe, of an issue whose merge is still ahead has one sink. It rests on three things, none a count of
-stored rows. Intake refuses a plan of more than one (`plan.Supported`, `plan/validate.go:855`), and every writer of a
+stored rows. Intake refuses a plan with more than one sink (`plan.Supported`, cause `manySinks`), and every writer of a
 plan stores exactly a version intake took, or the one task of the default steps, so no writer of this release stores a
 plan of two or more tasks with every stored needs array empty. Rows of that shape make each of their tasks a sink: the
 load refuses such a plan of an issue whose change has not merged and no one sink of which takes its merge

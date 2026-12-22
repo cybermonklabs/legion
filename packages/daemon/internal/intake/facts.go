@@ -2099,14 +2099,9 @@ type HandoffComplete struct {
 	// round, the tester and the reviewer the head their report names, empty where a planner's, a
 	// tester's or a reviewer's report names none; and the commit retro and merging stand on.
 	Commit string
-	// GitHubUnread is whether the route could not read GitHub's open pull request on the branch of
-	// an implementer completing implementing (api's implementationPullRequest: a repository the
-	// record cannot name, a failed token mint or a failed read), so that only the record says where
-	// that pull request stands. The workflow core then moves the issue on a pull request the record
-	// holds open only at Commit, and holds the completion otherwise. A
-	// completion the route read GitHub for found its pull request open at Commit, a push the
-	// record's head can lag, or found none open with the record holding it merged, and it moves
-	// on the record as it stands.
+	// GitHubUnread means the implementation route did not confirm the open pull request at Commit.
+	// A missed read permits conditional carry advice in the held notice, not a move: only the
+	// task's recorded pull request can release the completion.
 	GitHubUnread bool
 	// HandoffRecord and HandoffVersion name the Dispatch handoff record the completion of a phase
 	// with a handoff ends with (phase.Handoff): the record the route wrote of Report, under
@@ -2181,7 +2176,7 @@ type BackwardMove struct {
 	Entry      record.StepEntry
 	// ReturnTo is the step of the issue's running task the move names as the one it returns to:
 	// its place in the task, 1 for its first. A move that names one goes to that place, judged as
-	// a failed step's returnTo is (workflow's returnStep), and its To must be the phase that step
+	// a failed step's returnTo is, and its To must be the phase that step
 	// runs as. 0 names none, and the move goes to the one earlier place of its task that runs as
 	// To.
 	ReturnTo int
@@ -2275,13 +2270,17 @@ func (f RestartPhase) namedIssue() (string, bool) { return f.Issue, true }
 // "" for none named: a sign-off that names none is of the one task at accepting, refused
 // TASK_REQUIRED where two or more stand there, and one that names a task not at accepting is
 // refused TASK_NOT_AT_PHASE (workflow's actScope); of a run with no plan rows it is the issue's
-// sign-off as before, and one that names a task is refused TASK_NOT_AT_PHASE (TaskOfNoPlan).
+// sign-off as before, and one that names a task is refused TASK_NOT_AT_PHASE (TaskOfNoPlan). Place
+// is the place of the acceptance step it signs off, from 1, 0 for none named (the route refuses
+// one below 1): the workflow refuses a place other than the acceptance its task stands at
+// (PlaceStale), and no place where that task has more than one acceptance (PlaceRequired).
 type SignOff struct {
 	Issue      string
 	By         claim.Token
 	Generation uint64
 	Entry      record.StepEntry
 	Task       string
+	Place      int
 }
 
 func (f SignOff) namedIssue() (string, bool) { return f.Issue, true }
@@ -2609,7 +2608,34 @@ func (f SignOff) StaleGeneration(now uint64) *Refusal {
 func (f SignOff) ReadEntry() record.StepEntry { return f.Entry }
 
 func (f SignOff) StaleEntry(now record.StepEntry) *Refusal {
-	return staleEntry("SIGNOFF_STALE_ENTRY", "the sign-off", f.Issue, f.Entry, now, "Read the evidence of the run that stands before you sign it off. This sign-off changed nothing.")
+	return staleEntry("SIGNOFF_STALE_ENTRY", "the sign-off", f.Issue, f.Entry, now, signOffStaleThen)
+}
+
+// signOffStaleThen is what a sign-off refused for the run or the acceptance it was asked of tells
+// the architect to do.
+const signOffStaleThen = "Read the evidence of the run that stands before you sign it off. This sign-off changed nothing."
+
+// PlaceStale is the refusal of f, which names Place, where its task, task, stands at the
+// acceptance at place stands instead (workflow's signOffPlaceRefusal).
+func (f SignOff) PlaceStale(task string, stands int) *Refusal {
+	return &Refusal{Status: 409, Code: "SIGNOFF_STALE_ENTRY", Message: fmt.Sprintf(
+		"the sign-off names step %d of task %s of %s, and %s stands at the step at place %d of that task now. %s",
+		f.Place, task, f.Issue, f.Issue, stands, signOffStaleThen)}
+}
+
+// PlaceRequired is the refusal of f, which names no place, where its task, task, has an owner's
+// acceptance at each of places and stands at the one at stands (workflow's signOffPlaceRefusal).
+// Its words send the architect to the evidence of the acceptance that stands, since a sign-off of
+// an earlier acceptance, sent again by an earlier plugin's restart retry, is refused the same way.
+func (f SignOff) PlaceRequired(task string, places []int, stands int) *Refusal {
+	steps := make([]string, len(places))
+	for i, place := range places {
+		steps[i] = fmt.Sprint(place)
+	}
+	return &Refusal{Status: 400, Code: "PLACE_REQUIRED", Message: fmt.Sprintf(
+		"task %s of %s has more than one acceptance:owner step (steps %s) and stands at step %d now: name the step you sign off with place, "+
+			"and sign off step %d only once you have read the evidence of the run that stands. This sign-off changed nothing.",
+		task, f.Issue, strings.Join(steps, ", "), stands, stands)}
 }
 
 // Request is the architect's move from accepting alone (Requester claim.RoleArchitect), judged here
@@ -3365,8 +3391,7 @@ type Refusal struct {
 // plan.Validate refuses, each naming the first plan.MostReasons causes of each kind and counting
 // the rest, and the workflow for a version that removes a task with implementation work
 // (TaskWorkRemoved), removes a running task or changes more of it than its text
-// (plan.RunningChange), moves the merge away from a running task (MergeMovedFromRunningTask), or
-// holds a task no step attests that is new or newly so (plan.Unattested, plan.UnattestedSince).
+// (plan.RunningChange), or moves the merge away from a running task (MergeMovedFromRunningTask).
 // The message holds every reason given, in its order, so a reader of the sentence alone reads
 // every reason the list holds.
 func PlanRefused(reasons []plan.Refusal) *Refusal {

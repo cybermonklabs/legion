@@ -3948,10 +3948,14 @@ export const LegionStallStoppedRequest = z.strictObject({
  * `500 RECORD_UNAVAILABLE`, or a `502` that carries `DISPATCH_FAILED` or Dispatch's own code. The
  * architect does what the refusal's own message says. `place` is the place of the acceptance step
  * the architect signs off, from 1 (entry 20261222035525, sign-off-place): a task can name
- * `acceptance:owner` more than once, one grant spans every acceptance, and a sign-off that names
- * another place than the one its task stands at is refused `409 SIGNOFF_STALE_ENTRY`; a place
- * below 1 is refused `400 INVALID_PLACE`. A sign-off that names none is of the acceptance its task
- * stands at. */
+ * `acceptance:owner` more than once, and one grant spans every acceptance, so the daemon judges the
+ * place against the acceptance the task stands at when it judges the sign-off and again when it
+ * applies it, whether or not a run of that acceptance is open. A sign-off of another place is
+ * refused `409 SIGNOFF_STALE_ENTRY`, and one that names no place, where the task has more than one
+ * `acceptance:owner` step, `400 PLACE_REQUIRED`, naming those steps and the one the task stands at;
+ * each records nothing. A place below 1 is refused `400 INVALID_PLACE`. A sign-off that names no
+ * place of a task with one acceptance is of that acceptance. A plugin of an earlier contract sends
+ * no place, so it cannot sign off a task with more than one `acceptance:owner` step. */
 export const LegionSignOffRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,

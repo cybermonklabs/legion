@@ -446,7 +446,7 @@ func TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier(t *testing.T) {
 				Branch: bBranch, Base: "main", HeadSHA: conflictHead, ConflictingHead: conflictHead, Failing: []string{}}
 			seedPR(t, pool, pr)
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				at, hold, reviewerRuns, line, ok, err := StandingOfPullRequest(ctx, engine.store, tx, pr)
+				at, hold, reviewerRuns, line, place, ok, err := StandingOfPullRequest(ctx, engine.store, tx, pr)
 				if err != nil {
 					return err
 				}
@@ -457,7 +457,7 @@ func TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier(t *testing.T) {
 				if !ok || at != want || (hold != nil) != held || (held && hold.From != phase.Testing) {
 					t.Fatalf("the pull request's task stands in %s with %+v (%t), want %s from its testing step", at, hold, ok, want)
 				}
-				if classify.ConflictReadsHeadChecks(at, hold, reviewerRuns, line, nil, pr) {
+				if classify.ConflictReadsHeadChecks(at, hold, reviewerRuns, line, place, nil, pr) {
 					t.Fatal("the testing round requested head checks, want it to continue without them")
 				}
 				return nil

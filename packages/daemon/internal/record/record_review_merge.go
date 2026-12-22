@@ -243,8 +243,8 @@ type ConflictWhy string
 const (
 	// ConflictMergeNext: the issue stands in merging, or is held from it. A conflict where the
 	// merge comes next before merging - retro, or accepting where no step of the task follows the
-	// acceptance (classify.MergeComesNext) - waits for merging, where the merger merges the base
-	// forward (cybermonklabs/legion#4979).
+	// acceptance the task stands at (classify.MergeComesNext) - waits for merging, where the merger
+	// merges the base forward (cybermonklabs/legion#4979).
 	ConflictMergeNext ConflictWhy = "merge-next"
 	// ConflictRulesUnread: the daemon could not read the base branch's rules.
 	ConflictRulesUnread ConflictWhy = "base-rules-unread"

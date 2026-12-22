@@ -1226,9 +1226,7 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 
 	// named is the line a start task gives defect id, which says text (reasonLines).
 	named := func(id int64, text string) string { return fmt.Sprintf("\n- %d (defect) %s", id, text) }
-	// planOfAB is the plan of task a, standing at at, which needs task b, done. a's own tester
-	// attests a's work, so a version that changes a's text is no change of a task no step attests
-	// (plan.UnattestedSince).
+	// planOfAB is the plan of task a, standing at at, which needs task b, done.
 	planOfAB := func(t *testing.T, rig *waitRig, at record.TaskPlace) {
 		t.Helper()
 		// seedRoot now writes today's default plan. Replace it rather than leaving a

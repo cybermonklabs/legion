@@ -899,8 +899,8 @@ func (r *upgradeRun) taskTitle() string { return "automatic upgrade proof: " + r
 // merges, whose one step is the reviewer's, which attests a's work. Every later version keeps a,
 // changes b to a step of the implementer's role under a key of its own, and adds task c, which
 // needs a and b and so is the plan's one task that merges, whose one step is the reviewer's: once b
-// implements, c's reviewer attests the work of both (plan's unattestedTasks), so the workflow takes
-// such a version while a runs and b and c wait. The workflow names b's agent implementer-2
+// implements, c's reviewer attests the work of both. The workflow takes such a version while a
+// runs and b and c wait. It names b's agent implementer-2
 // (record.NameAgents), since a's agent holds the role's own name, and c's agent reviewer, the name
 // version 1 gave b's agent, so implementer-2 is the one slot a later version adds.
 func (r *upgradeRun) upgradePlan(version int) planmodel.Plan {

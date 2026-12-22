@@ -314,6 +314,14 @@ theorem stepMoves_of_two {s : State} {r : Report} {p q : Phase}
   · exact stepMoves_of_one h hp
   · exact stepMoves_of_one h hq
 
+private theorem stepMoves_of_completion {s : State} {r : Report}
+    (hi : implementationCompletion (Case.task s r) (standing (Case.task s r)) r.verdict = true) :
+    StepMoves s r := by
+  simp only [implementationCompletion, Bool.or_eq_true, Bool.and_eq_true] at hi
+  rcases hi with hb | ⟨⟨⟨hs, -⟩, -⟩, -⟩
+  · exact stepMoves_of_one hb (by decide)
+  · exact stepMoves_of_one hs (by decide)
+
 set_option maxHeartbeats 1000000 in
 /-- A taken report of the task's current run: an `RReach` stepping, settled. -/
 theorem report_rfinishes_current {s : State} {t : Core.Time} {r : Report} (h : Taken s r) (hC : Current s r) :
@@ -337,6 +345,7 @@ theorem report_rfinishes_current {s : State} {t : Core.Time} {r : Report} (h : T
     | (apply C5Reach.Pre.base'; rfl)
     | exact stepMoves_of_one ‹_› (by decide)
     | exact stepMoves_of_two ‹_› (by decide) (by decide)
+    | exact stepMoves_of_completion ‹_›
 
 set_option maxHeartbeats 1000000 in
 /-- A taken report that is not of the task's current run: rule 17's writes alone, settled. -/
@@ -467,16 +476,29 @@ theorem mainOut_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contr
     exact mainOut_of (KeepsMain.settleAttestations
       (rreach_main hc hm (C5Frames.taskIndex_found (OfTask.bools h.1.1.1).2.1).1 hR))
 
-/-- What a move of the task an own pull request's event names reads: it stands at its implementation step (the event's
-first guard, which also holds every passed task). -/
-theorem impl_facts {T : Task} {b c : Bool} (h : ¬(!b || standing T != Implementing || c) = true) :
+/-- An own pull-request event judges only the two implementation phase forms, neither at merge. -/
+private theorem implementation_phase_facts {T : Task}
+    (h : ¬(standing T != Implementing && standing T != StepPhase) = true) :
     (stepAt T T.«at»).2 = true ∧ (stepAt T T.«at»).1.phase ≠ Merging := by
-  have e : standing T = Implementing := by
-    simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Decidable.not_not] at h
-    exact h.1.2
-  refine ⟨MergedNeverBack.stepAt_ok_of_standing e (by decide) (by decide) (by decide) (by decide) (by decide), ?_⟩
-  rw [phase_of_standing e (by unfold StepPhaseOf; decide)]
-  decide
+  have hphase : standing T = Implementing ∨ standing T = StepPhase := by
+    by_cases hi : standing T = Implementing
+    · exact Or.inl hi
+    · by_cases hs : standing T = StepPhase
+      · exact Or.inr hs
+      · exact False.elim (h (by simp only [Bool.and_eq_true]; exact ⟨bne_iff_ne.mpr hi, bne_iff_ne.mpr hs⟩))
+  rcases hphase with h' | h' <;>
+    refine ⟨MergedNeverBack.stepAt_ok_of_standing h' (by decide) (by decide) (by decide) (by decide) (by decide), ?_⟩
+  · rw [phase_of_standing h' (by decide)]
+    decide
+  · rw [phase_of_standing h' (by decide)]
+    decide
+
+private theorem ownRequest_found {s : State} {p : PullRequestEvent}
+    (h : ¬(!(taskIndex s.tasks p.task).2 ||
+      stepsPassed (s.tasks.getD (taskIndex s.tasks p.task).1 default)) = true) :
+    (taskIndex s.tasks p.task).1 < s.tasks.length := by
+  simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Decidable.not_not] at h
+  exact (C5Frames.taskIndex_found (by simpa only [Bool.not_eq_false] using h.1)).1
 
 theorem mainOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s)
     (hm : MergeContract s) : MainOut s (pullRequestEvent s t p) := by
@@ -493,9 +515,9 @@ theorem mainOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
     | (refine mainOut_of (t := t) ?_
        repeat' kmn_step)
   all_goals first
-    | exact (impl_facts ‹_›).1
-    | exact (impl_facts ‹_›).2
-    | exact (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by simp_all)).1
+    | exact (implementation_phase_facts ‹_›).1
+    | exact (implementation_phase_facts ‹_›).2
+    | exact ownRequest_found (p := p) ‹_›
 
 theorem mainOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint)
     (hc : Rows.Contract s) (hm : MergeContract s) : MainOut s (agentAvailable s at_ g point) := by

@@ -411,11 +411,10 @@ const (
 // Reason that transition's reason, which the return names (dispatch://INFRA-3320 R12); Since when
 // the wait on the children began; and Children the children that held the wait. The daemon
 // resumes the parent from this when no open child is left (workflow's ReturnFromChildren): a held
-// planning or implementing starts that phase, and a held testing, reviewing or accepting, or a
-// held step after the implementer's, starts the first step of that task's walk after the
-// implementer's where that step stands at or before it (ReturnStep), testing on today's line, and
-// the held start itself where the walk holds no such step or the pull request merged during the
-// wait.
+// planning or implementing starts that phase, and a held testing, reviewing, step or accepting
+// starts the step of that task's walk right after the last step of the type implementation at or
+// before it, testing on today's line, and the held start itself where it is of that type, where no
+// such step stands before it or where the pull request merged during the wait.
 // Each task the return starts names every child of Children that merged during the wait.
 type ChildrenWait struct {
 	// Owner is the task whose start the wait holds, its id at the issue's generation: the column
@@ -499,36 +498,14 @@ func (i Issue) besidesChildrenWait(steps []RunningStep) []RunningStep {
 
 // ReturnsPastImplementing says whether a held start of held comes back, once no open child is
 // left and the pull request has not merged (workflow's ReturnFromChildren, dispatch://INFRA-3320
-// R12), as the first step of the issue's walk after the implementer's rather than as itself
-// (ReturnStep): a held testing, reviewing or accepting does, since each round of them before the
-// wait ran on a base without the children's merges, and a held planning or implementing comes
-// back as that phase. A held step, the step of a role the issue's plan defines, does too where its
-// place stands after the implementer's: several steps can run as step, so the workflow reads that
-// by the place the task stood at through the wait (workflow's Walk.returnPlace), and a step before
-// the implementer's comes back as itself.
+// R12), as the step right after the last step of the type implementation at or before its place
+// rather than as itself (workflow's Walk.returnPlace): a held testing, reviewing, accepting or step
+// does, since each round of them after that step ran on a base without the children's merges, and
+// a held planning or implementing comes back as that phase. Several steps can run as step or as
+// accepting, so the workflow reads that by the place the task stood at through the wait; a held
+// step of that type, and a held start with no such step before it, come back as themselves.
 func ReturnsPastImplementing(held phase.Phase) bool {
 	return held == phase.Testing || held == phase.Reviewing || held == phase.Step || held == phase.Accepting
-}
-
-// ReturnStep is the phase a held start of held comes back as once no open child is left and the
-// pull request has not merged, steps being the phases of the steps of the issue's walk in their
-// order: for a held testing, reviewing or accepting (ReturnsPastImplementing), the first step
-// after the implementer's in the walk's own order, where that step stands at or before held —
-// testing on today's line, reviewing on a walk of an implementer, a reviewer and the owner's
-// acceptance, and reviewing for a held testing on a walk that puts the reviewer before the tester;
-// and held itself where no step does: where steps hold no implementer's step or no step of held,
-// or hold held before the implementer's. Any other held start comes back as itself. A held step
-// is read here at the first step that runs as step, so the workflow reads a held step by the place
-// its task stood at instead (Walk.returnPlace), since several steps can run as step.
-func ReturnStep(steps []phase.Phase, held phase.Phase) phase.Phase {
-	if !ReturnsPastImplementing(held) {
-		return held
-	}
-	implementing, at := slices.Index(steps, phase.Implementing), slices.Index(steps, held)
-	if implementing < 0 || at <= implementing {
-		return held
-	}
-	return steps[implementing+1]
 }
 
 // ParkedDecision is a person's decision on a tree nobody in it could hear, which the daemon

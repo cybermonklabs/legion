@@ -89,20 +89,16 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   It may hold several tasks, but one task needs every other task, directly or through the tasks it needs, and only that task's work merges.
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
   A task can name the same role at several positions: steps with no key each start their own agent, and steps of the same role with one key reuse one agent and session.
-  A task that implements work includes an `implementer` step to open its pull request and may name other implementation roles too.
-  All testing and review steps follow its last implementation step.
-  The owner's acceptance, `acceptance:owner`, may stand anywhere and more than once; each sign-off completes the acceptance its task stands at.
-  A task with no implementation step must need other tasks, unless it names an existing pull request as its work.
-  Legion opens its pull request, and its testing and review steps attest the work it needs.
+  The first implementation step of a task opens its pull request, whichever role runs it.
+  All testing and review steps except the owner's acceptance follow the last implementation step.
+  The owner may accept at more than one place; if a task has more than one acceptance, the sign-off must name its place.
+  A task with no implementation step and no existing pull request must need other tasks; Legion opens its pull request, and its testing and review steps attest the work it needs.
   An unnamed return from a test or review of its own task goes to the last implementation step before it.
   An unnamed return from a non-attesting step goes to the first.
   The last implementation step's agent does the retro.
   For a task with no implementation step, the owner does it.
-  Each implementation task needs attestation: a testing or review step after its last implementation step, or such a step in a non-implementing task that needs it directly or through other non-implementing tasks.
-  The owner's sign-off does not attest the work.
-  The engine moves an implementation task to done only after its attesting steps pass, so the workflow refuses new or newly unattested tasks when it records a plan version under the fact lock.
-  The workflow logs a refusal as `plan_refused_unattested` and takes an unchanged task that the plan in force already left unattested with a `plan_would_refuse` warning.
-  The engine and the plan check share `plan.StepAttests`.
+  A plan may omit testing and review steps.
+  When a plan has them, the engine uses the stored step type to decide which steps attest; the owner's sign-off does not attest.
   A task can name an existing pull request of the issue's repository as its work (`pull_request`).
   No agent of the task makes that work: its steps read the pull request at its head, in the task's own working copy checked out at the pull request's head branch, and its merger merges it.
   The daemon writes nothing to such a pull request: it reads its state and head, and creates, resets, joins, opens or closes nothing.
@@ -121,8 +117,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   An issue that Dispatch opened for a pull request no issue owned carries that pull request, and with no plan of its owner its default task has it as its work and runs the project's default steps less every implementation step.
 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
-  A task that needs others joins their work before its first step starts.
-  An input's pass of its own last step lets that start happen but does not make the input done: in a task with no implementation step, each testing or review step except acceptance records the input commits it read, and a failed attestation sends back only the inputs it names, then joins their corrected work again; in a task with an implementation step, those steps attest only that task's own work.
+  A task that needs others joins their work before its first step starts, unless its work is an existing pull request.
+  An input's pass of its own last step lets that start happen but does not make the input done: in a task with no implementation step and no existing pull request, each testing or review step except acceptance records the input commits it read, and a failed attestation sends back only the inputs it names, then joins their corrected work again; in a task with an implementation step or an existing pull request, those steps attest only that task's own work.
 
 - A task's branch is given under a lock on its generation's task rows: the first task to start takes the issue's branch, and each other task a branch named for its slug.
   GitHub keeps a branch and its commits whatever becomes of its task, so a generation never gives one name twice.

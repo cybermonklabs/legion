@@ -43,6 +43,7 @@ func proberAtStep2(t *testing.T, pool *pgxpool.Pool, model string) record.Issue 
 	move(t, pool, before, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	pass := intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleImplementer,
 		Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer)), Summary: "built", Commit: stepCommitW, HandoffRecord: "impl-1", HandoffVersion: 1}
+	ownPullRequestAt(t, pool, root.Key, stepCommitW)
 	if result := complete(t, pool, before, "impl-1", pass); result.Refusal != nil {
 		t.Fatalf("the implementer's pass was refused: %+v", result.Refusal)
 	}

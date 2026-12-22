@@ -92,6 +92,15 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 		t.Fatalf("DefaultSteps = %+v, want %+v", got, want)
 	}
 
+	cfg, err = Load(writeConfigFile(t, defaultStepsFile("{default_steps: [implementer, implementer, reviewer]}")), noEnv)
+	if err != nil {
+		t.Fatalf("Load([implementer, implementer, reviewer]): %v", err)
+	}
+	want = []plan.Step{{Role: "implementer"}, {Role: "implementer"}, {Role: "reviewer"}}
+	if got := cfg.Projects["ACME"].DefaultSteps; !reflect.DeepEqual(got, want) {
+		t.Fatalf("DefaultSteps = %+v, want %+v", got, want)
+	}
+
 	// The owner's acceptance may stand before the implementer and again last.
 	cfg, err = Load(writeConfigFile(t, defaultStepsFile("{default_steps: [acceptance:owner, implementer, reviewer, acceptance:owner]}")), noEnv)
 	if err != nil {
@@ -123,6 +132,8 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 			refusal: "projects.ACME.default_steps: step 2 of task default names the role checker, " + legions},
 		{name: "a review before the last implementation step", value: "[reviewer, implementer, tester]",
 			refusal: "projects.ACME.default_steps: step 1 of task default names reviewer before step 2 (implementer), its last implementation step; a test or review there must run again at the final head." + yet},
+		{name: "a tester between implementations", value: "[implementer, tester, implementer, reviewer]",
+			refusal: "projects.ACME.default_steps: step 2 of task default names tester before step 3 (implementer), its last implementation step; a test or review there must run again at the final head." + yet},
 		{name: "a cause of each check", value: "[checker, reviewer]",
 			refusal: "projects.ACME.default_steps: task default has no step implementer and needs no task, so its steps have no work to read." + yet +
 				" step 1 of task default names the role checker, " + legions},
@@ -153,33 +164,16 @@ func TestDefaultStepsAreReadAndRefused(t *testing.T) {
 	}
 }
 
-// Default steps that leave the task default with no step that attests its work load, and the
-// loader warns of them (Config.Warnings, which boot logs and `legion config check` prints): one
-// line naming the key, that a tester or reviewer step goes after the last step of the type
-// implementation, and that a later release refuses them. It names no task that needs default,
-// since a list of steps holds none. The control is Legion's own default steps and implementer then
-// reviewer, each of which loads with no such line.
-func TestDefaultStepsNoStepAttestsAreTakenAndWarnedOf(t *testing.T) {
-	const warned = "projects.ACME.default_steps: no step attests the work of the task default: add a tester or reviewer step after the last step of the type implementation. " +
-		"A later release refuses these default steps."
+func TestDefaultStepsCanRunAnImplementerAlone(t *testing.T) {
 	cfg, err := Load(writeConfigFile(t, defaultStepsFile("{default_steps: [implementer]}")), noEnv)
 	if err != nil {
 		t.Fatalf("Load([implementer]) = %v, want it taken", err)
 	}
-	if !slices.Contains(cfg.Warnings, warned) {
-		t.Fatalf("Warnings = %q, want the line %q", cfg.Warnings, warned)
+	if slices.ContainsFunc(cfg.Warnings, func(line string) bool { return strings.Contains(line, "no step attests") }) {
+		t.Errorf("Load([implementer]) warned %q, want no warning about attestation", cfg.Warnings)
 	}
 	if got := cfg.Projects["ACME"].DefaultSteps; !reflect.DeepEqual(got, []plan.Step{{Role: "implementer"}}) {
 		t.Fatalf("DefaultSteps = %+v, want the implementer alone", got)
-	}
-	for _, value := range []string{"{}", "{default_steps: [planner, implementer, tester, reviewer, acceptance:owner]}", "{default_steps: [implementer, reviewer]}", "{default_steps: [implementer, tester]}"} {
-		cfg, err := Load(writeConfigFile(t, defaultStepsFile(value)), noEnv)
-		if err != nil {
-			t.Fatalf("Load(%s) = %v", value, err)
-		}
-		if slices.ContainsFunc(cfg.Warnings, func(line string) bool { return strings.Contains(line, "no step attests") }) {
-			t.Fatalf("Load(%s) warned %q, want no line of attestation", value, cfg.Warnings)
-		}
 	}
 }
 

@@ -923,8 +923,8 @@ theorem KeepsMain.endOverRuns {a x : Stepping} {starting : Option StartPlace} (h
   ok_unfold [Workflow.endOverRuns]
   repeat' kmn_step
 
-theorem KeepsMain.tellPullRequestAtAnotherHead {a x : Stepping} {t : Task} {c : String} {pr : PullRequest}
-    (h : KeepsMain a x) : KeepsMain a (tellPullRequestAtAnotherHead x t c pr) := by
+theorem KeepsMain.tellPullRequestAtAnotherHead {a x : Stepping} {t : Task} {row : Row} {pr : PullRequest}
+    (h : KeepsMain a x) : KeepsMain a (tellPullRequestAtAnotherHead x t row pr) := by
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' kmn_step
 

@@ -171,6 +171,7 @@ func TestAWorkflowStartOfASharedKeysOtherRoleHasAnInventoriedSlot(t *testing.T) 
 	given.Plan.Roles = []plan.PlanRole{{Name: "prober", Type: plan.TypeTesting, Prompt: "Probe."}}
 	mustTake(t, "the shared-key plan", applyFacts(t, pool, engine)(planID(root.Key, root.Generation, 1), given))
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	ownPullRequestAt(t, pool, root.Key, stepCommitW)
 	reportsAtEntry(t, pool, engine, "impl-1", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitW, 0)
 	starts := roleStartsOf(t, pool, root.Key, "prober")
 	wantClaim := claim.Token(treeRoleToken(t, root.Key, "prober"))
@@ -322,6 +323,7 @@ func TestDefaultingWorkflowRolesKeepsConfiguredPlanValidation(t *testing.T) {
 					}
 				}
 				move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+				ownPullRequestAt(t, pool, root.Key, stepCommitW)
 				reportsAtEntry(t, pool, engine, "impl-pass", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitW, 0)
 				if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskRunning ||
 					task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) {

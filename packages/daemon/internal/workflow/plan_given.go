@@ -47,7 +47,6 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 	}
 	if given.taken {
-		e.warnUnattested(ctx, fact, given.warned)
 		return intake.Result{}, e.addGiver(ctx, tx, fact, given.stored.Version)
 	}
 	if earlier := given.passedOver; earlier != nil {
@@ -58,12 +57,8 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 			"generation", earlier.Generation, "version", earlier.Version, "document", earlier.ArtifactID, "giver", giversOf(*earlier))
 	}
 	written, err := e.writeVersion(ctx, tx, fact, given)
-	if err != nil {
+	if err != nil || !given.recorded {
 		return intake.Result{}, err
-	}
-	e.warnUnattested(ctx, fact, given.warned)
-	if !given.recorded {
-		return intake.Result{}, nil
 	}
 	if err := e.endSinksHold(ctx, tx, *given.issue, fact.Plan.Version); err != nil {
 		return intake.Result{}, err
@@ -105,9 +100,6 @@ func (e *Engine) addGiver(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven,
 // released says the version waits at generation 0 for a release by the giver's tree
 // (intake.PlanGiven.Adopting, releasedToFirstStep), whose first step judges its givers in that
 // tree (compareVersion).
-// unattested is each task compareVersion refuses because no step attests its work, and warned each
-// such task the version in force holds unchanged, which planGiven logs once the version is taken
-// (warnUnattested).
 type givenVersion struct {
 	issue      *record.Issue
 	recorded   bool
@@ -122,8 +114,6 @@ type givenVersion struct {
 	version    record.PlanVersion
 	tasks      []record.PlanTask
 	steps      []record.PlanStep
-	unattested []plan.Refusal
-	warned     []plan.Refusal
 }
 
 // retextsAlone says whether the version changes nothing of the plan in force but the text of its
@@ -200,7 +190,7 @@ func (g givenVersion) writesAnew(task string) bool {
 // own instead (`<role>-2`, the first free number), which runs on a claim and in a session of its
 // own. The effective slots are then checked for pod-volume and tmux GitHub-directory collisions.
 // A task the version keeps keeps its stored steps with the names they hold, so a version that
-// changes only the text of a running task is taken, unless no step attests that task; and the
+// changes only the text of a running task is taken; and the
 // version in force given again (taken) is named and refused nothing, since nothing of it is written
 // but its giver.
 //
@@ -263,7 +253,6 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		}
 	}
 	if refusal != nil {
-		e.refusedUnattested(ctx, fact, given.unattested)
 		return givenVersion{}, refusal, nil
 	}
 	if issue != nil {
@@ -340,24 +329,13 @@ func (e *Engine) nameClaims(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // compareVersion reads into given the plan in force at fact's generation and what fact's version
 // changes over it (versionRefusal's second and third paragraphs), and answers the refusal that
 // comparison makes, nil for none. Before the first step that will run the version, a version in
-// force that only earlier owners gave is passed over when doing so would not omit work. The first
-// plan may not leave out a task with work that the first step would otherwise carry. A plan waiting
-// at generation 0 is judged for the run that will take it, in the giver's tree if the plan waits
-// for a release. Later versions are judged against the same version the route read.
+// force that only earlier owners gave is passed over when doing so would not omit work.
+// The first plan may not leave out a task with work that the first step would otherwise carry.
+// A plan waiting at generation 0 is judged for the run that will take it, in the giver's tree
+// if the plan waits for a release. Later versions are judged against the same version the route read.
 //
-// Each implementation task has at least one step that attests its work, and compareVersion holds
-// each version to it in the same three cases: a first plan is refused for each task no step attests
-// (plan.Unattested); the version in force given again is taken, and each such task of it is kept
-// as warned (plan.UnattestedKept); a later version is refused for each such task that is new or
-// newly so, and each it leaves as the plan in force held it is kept as warned (plan.UnattestedSince,
-// against heldPlan). Each version is judged at the steps the workflow runs: a step the workflow
-// keeps (givenRows) at the type stored with it, which the engine judges it at
-// (record.AttestingStep), and a step it writes at the type its role has now. The refused tasks are
-// given.unattested, which versionRefusal logs where its answer is that refusal (refusedUnattested),
-// and the warned ones given.warned, which planGiven logs once the version is taken
-// (warnUnattested). A version's reasons of attestation come after the comparison's other reasons:
-// a first plan that leaves out work is refused for that work alone, and a later version's reasons
-// of attestation follow its other reasons in one refusal.
+// A first plan that leaves out work is refused for that work alone.
+// A later version can be refused for more than one reason.
 func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given *givenVersion) (*intake.Refusal, error) {
 	var err error
 	var work issueWork
@@ -397,13 +375,9 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 				return refusal, err
 			}
 		}
-		if given.unattested = plan.Unattested(fact.Plan, e.cfg.Deployment); len(given.unattested) > 0 {
-			return intake.PlanRefused(given.unattested), nil
-		}
 		return nil, nil
 	}
 	if given.taken = sameVersion(given.stored.Version, fact.Plan); given.taken {
-		given.warned = plan.UnattestedKept(fact.Plan, e.cfg.Deployment, given.stored.StepTypes())
 		// Another giver moves a pending version's given_at forward. That can select it over a
 		// later run's plan, unlike an unchanged replay by one of the version's existing givers.
 		if !given.recorded && judged != nil && !slices.Contains(given.stored.Version.Givers(), fact.GivenBy) {
@@ -426,9 +400,8 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	if reasons := plan.BoundPullRequestRefusals(fact.Plan, held, e.cfg.RepositoryRenames); len(reasons) != 0 {
 		return intake.PlanRefused(reasons), nil
 	}
-	changed := plan.ChangedTasks(held, fact.Plan) // sorted
 	var refused []plan.Refusal
-	for _, id := range changed {
+	for _, id := range plan.ChangedTasks(held, fact.Plan) {
 		task, ok := given.stored.TaskOf(id)
 		if !ok {
 			given.changed = append(given.changed, id)
@@ -465,17 +438,6 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		}
 		given.textOnly = append(given.textOnly, id)
 	}
-	// The version keeps the stored steps of each task it leaves as it was and of each running task
-	// it changes in its text alone (givenRows), so each of those steps is judged at its stored type.
-	stored := given.stored.StepTypes()
-	kept := plan.StepTypes{}
-	for task, types := range stored {
-		if _, found := slices.BinarySearch(changed, task); !found || slices.Contains(given.textOnly, task) {
-			kept[task] = types
-		}
-	}
-	unattested, warned := plan.UnattestedSince(fact.Plan, held, e.cfg.Deployment, stored, kept)
-	given.warned = warned
 	refused = append(refused, mergeMovedFromRunning(given.stored, fact.Plan, refused)...)
 	refused = append(refused, mergeMovedToPassed(given.stored, fact.Plan, refused)...)
 	if given.issue != nil {
@@ -485,8 +447,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		}
 		refused = append(refused, moved...)
 	}
-	if refused = append(refused, unattested...); len(refused) > 0 {
-		given.unattested = unattested
+	if len(refused) > 0 {
 		return intake.PlanRefused(refused), nil
 	}
 	return nil, nil

@@ -10,7 +10,7 @@ f3e2446f, two traces made a task that merges verifying while its own pull reques
 `Workflow.step` except at one input, where it answers as the copy then did: the copy's answer with the moving task made
 verifying and the take of the event's pull request added.
 
-- `takesOneMerge` (one task that merges, which no task needs: `plan/validate.go:856`, `:861` hold): `m` needs `x`,
+- `takesOneMerge` (one task that merges, which no task needs: the `manySinks` and `manyMerges` checks in `plan.Supported` hold): `m` needs `x`,
   waits at its merge's gate, its own pull request #32 open; a person merged `x`'s own #31 to main; `x`'s implementer
   completes, the loader gives the state #31, and the settle moves `m` into its merge, made verifying on #31.
 - `takesTwoMerges` (the several-merges case): `u` and `a` merge, `a` needs `u`; `u` is verifying, its #21 merged; `u`'s
@@ -31,7 +31,7 @@ open Workflow DoneKept
 theorem control : MergingDoneOnMain step := merging_done_on_main
 
 /-- The plan holds one task that merges, and no task needs it (what `plan.Supported` takes on the #10082 line:
-`plan/validate.go:856`, `manySinks`, and `:861`, `manyMerges`). -/
+the `manySinks` and `manyMerges` checks). -/
 def OneMergeIn (s : State) : Prop :=
   ∀ u ∈ s.tasks, merges u = true → (∀ v ∈ s.tasks, merges v = true → v.id = u.id) ∧ ∀ v ∈ s.tasks, u.id ∉ v.needs
 

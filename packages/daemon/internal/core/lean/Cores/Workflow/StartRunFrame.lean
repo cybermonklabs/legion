@@ -367,8 +367,8 @@ theorem Rf.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} 
 
 theorem Rf.spend {st : Stepping} {r : Report} (h : Rf X G st) : Rf X G (spend st r) := h
 
-theorem Rf.tellPullRequestAtAnotherHead {st : Stepping} {t : Task} {c : String} {pr : PullRequest} (h : Rf X G st) :
-    Rf X G (tellPullRequestAtAnotherHead st t c pr) := by
+theorem Rf.tellPullRequestAtAnotherHead {st : Stepping} {t : Task} {row : Row} {pr : PullRequest} (h : Rf X G st) :
+    Rf X G (tellPullRequestAtAnotherHead st t row pr) := by
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' rf_step
 
@@ -688,7 +688,7 @@ set_option maxHeartbeats 2000000 in
 theorem pullRequestEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEvent) :
     RunsKept s (pullRequestEvent s t p) := by
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
-  unfold pullRequestEvent
+  ok_unfold [Workflow.pullRequestEvent]
   simp only [id_pure, id_run]
   repeat' split
   all_goals first

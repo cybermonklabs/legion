@@ -571,8 +571,8 @@ var sentBackPhases = []string{
 // On the observed part a stretch of `implementing` is compared with the closest stretch before it
 // whose phase is not `awaiting_children`: a failed test or a review that requests changes while a
 // Dispatch child of the issue is open moves it into awaiting_children first, and the return from
-// there brings it to implementing (dispatch://INFRA-3320, record.ReturnStep in
-// packages/daemon/internal/record), so the send-back is the move across that wait.
+// there brings it to implementing (dispatch://INFRA-3320, Walk.returnPlace in
+// packages/daemon/internal/workflow), so the send-back is the move across that wait.
 func sentBackOnce(issue *Issue, timeline phaseTimeline) bool {
 	statuses := timeline.statusesBefore(issue)
 	if statusMoved(slices.DeleteFunc(slices.Clone(statuses), issue.stepStatus), sentBackStatuses, statusImplementing) {

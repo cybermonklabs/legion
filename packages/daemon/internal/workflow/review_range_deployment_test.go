@@ -153,6 +153,10 @@ func TestACompletionOfTheEntryBeforeAResetMovesNoStepCommit(t *testing.T) {
 			if head := stepReviewedHead(t, pool, child.Key, "critic", !tc.promoted); head != tc.want {
 				t.Fatalf("the critic's step holds the commit %q after its completion of entry %d, want %q", head, tc.entry, tc.want)
 			}
+			// The implementer pushes Y after the critic's fail: its pull request reaches Y before its
+			// completion at Y, as an implementation moves on only at its pull request's head.
+			applyRefusingNothing(t, pool, engine, intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 43, Branch: "legion/LEGION-208",
+				Before: stepCommitX, HeadSHA: stepCommitY, UpdatedAt: stepClock})
 			reportsAtEntry(t, pool, engine, "impl-after", child.Key, child.Generation, claim.RoleImplementer, "", stepCommitY, 0)
 			next := roleEntryOf(t, pool, engine, child.Key, "critic").Entry.Task
 			if named := strings.Contains(next, reviewround.CommitLabel); named != (tc.want != "") {
