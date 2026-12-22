@@ -4476,11 +4476,11 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 // waits up to 20s for background outbox publishing and delivery retries on this stack to settle
 // before taking an effect snapshot or cross-build comparison read, and then for every reap the
 // listener's session reaper owes within identifierSessionReapLead (awaitSessionReaps) and, in a
-// settle that readies a window, every takeover record write its kept-role sweep owes within that
-// lead (awaitTakeoverWrites), reading the reaper again after each takeover wait, which can bring a
-// reap within the lead, and settling the rest again after such a wait. It waits out a
-// listener_ready report, a document compaction and the relay viewer's confirmation lapse due within
-// the lead its place gives it (settleReadyLead): the bound of the window it readies, bound, plus
+// settle that readies a window, every takeover record write its kept-role sweep owes within the lead
+// its place gives it (awaitTakeoverWrites), reading the reaper again after each takeover wait, which
+// can bring a reap within the reaper's lead, and settling the rest again after such a wait. It waits
+// out a listener_ready report, a document compaction and the relay viewer's confirmation lapse due
+// within the lead its place gives it (settleReadyLead): the bound of the window it readies, bound, plus
 // identifierReadyLeadMargin, and none inside a window on its database, where it is the settle that
 // closes the window or one inside it. No columns are excluded from table fingerprints; if
 // background work stays busy past the deadline, the case fails naming exactly what remained busy.
@@ -4954,9 +4954,9 @@ func (s *identifierRoleStack) sessionBucket(t *testing.T) natsgo.KeyValue {
 
 // identifierKeptRoleSweepInterval is how often a listener's kept-role sweep runs the passes of every
 // takeover and handover record that is not finished (roleWakeInterval, cmd/listener/wake.go:164 at W
-// 6cece6d2, :188 at B da72fb0f and H; the sweep starts at listener/main.go:2316-2317 at W, :2648-2649 at B,
-// and lists the records at role_keep_sweep.go:649 takenRoles at W, :712 at B), so a write a record
-// owes waits at most this long for the sweep that makes it.
+// 6cece6d2, :188 at B da72fb0f and H; the sweep starts at listener/main.go:2316-2317 at W,
+// :2648-2649 at B and H, and lists the records at role_keep_sweep.go:648 takenRoles at W, :712 at B
+// and H), so a write a record owes waits at most this long for the sweep that makes it.
 const identifierKeptRoleSweepInterval = 5 * time.Minute
 
 // identifierTakeoverRecordRefresh is how old a record's last write may be before a pass that changed
@@ -5151,18 +5151,18 @@ func (o identifierOwedTakeovers) moved(readings []identifierTakeoverReading) (id
 }
 
 // identifierSweepWriteSlack is how far from one of its ticks a write of the kept-role sweep may land
-// either way: a pass starts at its tick and writes each record it changes within seconds, and the
-// tick a settle keeps is the stored time of one such write, which lags its own tick as much. Twice it
-// and identifierSessionReapLead stay below identifierKeptRoleSweepInterval, so a settle meets at
-// most one tick within its lead.
-const identifierSweepWriteSlack = time.Minute
+// either way: a pass starts at its tick and writes each record it changes within a few seconds, and
+// the tick a settle keeps is the stored time of one such write, which lags its own tick as much.
+// Twice it and a window's ready lead stay far below identifierKeptRoleSweepInterval, so a settle
+// meets at most one tick within its lead.
+const identifierSweepWriteSlack = 15 * time.Second
 
 // identifierSweepTicks is the tick of one listener process's kept-role sweep. The sweep runs every
 // identifierKeptRoleSweepInterval at a fixed phase of the epoch (startSweep and untilPhase,
-// cmd/listener/main.go:2481-2512 at W, :2773-2803 at e510ed74, :2808-2837 at B and H), so the stored
-// time of one write it made fixes every tick of that process (t0), learned from that write's record;
-// the phase is drawn from the host name of the process (sweepPhaseSeed, :2526-2531 at W, :2853-2858
-// at B), so a new process is learned again.
+// cmd/listener/main.go:2481-2510 at W, :2839-2868 at B da72fb0f and H), so the stored time of one
+// write it made fixes every tick of that process (t0), learned from that write's record; the phase
+// is drawn from the host name of the process (sweepPhaseSeed, :2526-2531 at W, :2884-2889 at B and
+// H), so a new process is learned again.
 type identifierSweepTicks struct {
 	t0      time.Time
 	learned string
@@ -5253,17 +5253,32 @@ func identifierListenerProcessOf(l *nativeListenerProcess) identifierListenerPro
 	return identifierListenerProcess{listener: l, pid: l.Cmd.Process.Pid}
 }
 
+// identifierWindowMetTick names a window, labelled label and readied at readyAt with bound, that has
+// run past its bound by now and met a tick of ticks: the tick's span falls between readyAt and now.
+// The settle that readied it held no tick beyond the bound's lead, so only a window that outlasts
+// its bound can meet one; nil for any other window, or where the tick is not known.
+func identifierWindowMetTick(ticks identifierSweepTicks, label string, readyAt time.Time, bound time.Duration, now time.Time) error {
+	if !ticks.known() || now.Sub(readyAt) <= bound {
+		return nil
+	}
+	tick := ticks.next(readyAt)
+	if tick.Add(-identifierSweepWriteSlack).After(now) {
+		return nil
+	}
+	return fmt.Errorf("the window %q outlasted its bound %s (span %s from %s) and met the kept-role sweep's tick at %s (within %s either way)",
+		label, bound, now.Sub(readyAt).Round(time.Millisecond), readyAt.Format(time.RFC3339Nano), tick.Format(time.RFC3339Nano), identifierSweepWriteSlack)
+}
+
 // identifierSweepTickOf is each listener process's sweep tick once a settle has learned it, and
 // identifierTakeoverWaited each stack's whole wait for its records' writes (awaitTakeoverWrites),
 // which each wait logs, so a run's cost of the wait is read from its log.
 var identifierSweepTickOf, identifierTakeoverWaited sync.Map
 
-// awaitTakeoverWrites waits, in a settle that readies a window (readyLead above zero), until no
-// takeover or handover record on the stack's stream owes a write due within identifierSessionReapLead,
-// which bounds what follows such a wait before a case's second snapshot. The listener's kept-role
-// sweep makes each such write on the stack's stream although no request made it: a handover's copy
-// of the replaced session's unread messages, with the successor's wake, a record's refresh, a
-// takeover record's finish.
+// awaitTakeoverWrites waits, in a settle that readies a window (readyLead above zero, the bound of
+// that window plus identifierReadyLeadMargin), until no takeover or handover record on the stack's
+// stream owes a write due within that lead. The listener's kept-role sweep makes each such write on
+// the stack's stream although no request made it: a handover's copy of the replaced session's unread
+// messages, with the successor's wake, a record's refresh, a takeover record's finish.
 //
 // Until it knows the tick of the stack's listener process, it holds each record whose write comes
 // due within the lead until a read finds it written, for at most identifierTakeoverWriteBound from
@@ -5274,13 +5289,30 @@ var identifierSweepTickOf, identifierTakeoverWaited sync.Map
 // failing by name a write off the tick, and a late tick or a due write that did not come at it.
 //
 // A settle inside a window waits for none: a wait there could only bring the write into that window,
-// whose readying settle waited out every write due within it. A wait logs one line,
-// "takeover-settle:", with the writes it held by kind, how long it took and the stack's whole wait so
-// far, and it answers how many records it held, so the caller settles the stack's other writers
-// again after a wait.
+// whose readying settle waited out every write due within its lead. That settle fails by name a
+// window of the stack's own that has outlasted its bound and met a tick (identifierWindowMetTick).
+// A wait logs one line, "takeover-settle:", with the writes it held by kind, the tick it waited for,
+// how long it took and the stack's whole wait so far, and it answers how many records it held, so
+// the caller settles the stack's other writers again after a wait.
 func (s *identifierRoleStack) awaitTakeoverWrites(t *testing.T, label string, readyLead time.Duration) int {
 	t.Helper()
-	if readyLead <= 0 || s.Listener == nil || s.Probes == nil || s.Probes.NATSJetStream == nil {
+	if s.Listener == nil || s.Probes == nil || s.Probes.NATSJetStream == nil {
+		return 0
+	}
+	process := identifierListenerProcessOf(s.Listener)
+	var ticks identifierSweepTicks
+	if known, ok := identifierSweepTickOf.Load(process); ok {
+		ticks = known.(identifierSweepTicks)
+	}
+	if readyLead <= 0 {
+		s.windowMu.Lock()
+		window := s.window
+		s.windowMu.Unlock()
+		if window.open() {
+			if err := identifierWindowMetTick(ticks, window.label, window.readyAt, window.bound, time.Now()); err != nil {
+				t.Fatalf("%s: %s's listener: %v", label, s.Role, err)
+			}
+		}
 		return 0
 	}
 	read := func() []identifierTakeoverReading {
@@ -5293,16 +5325,11 @@ func (s *identifierRoleStack) awaitTakeoverWrites(t *testing.T, label string, re
 	registration := func(session string) identifierSessionReapReading {
 		return s.readSessionReap(t, s.sessionBucket(t), session)
 	}
-	process := identifierListenerProcessOf(s.Listener)
 	began := time.Now()
 	held, kinds, waits := 0, map[string]string{}, []string{}
-	var ticks identifierSweepTicks
-	if known, ok := identifierSweepTickOf.Load(process); ok {
-		ticks = known.(identifierSweepTicks)
-	}
 	if !ticks.known() {
 		owed := identifierOwedTakeovers{}
-		if added := owed.hold(read(), registration, began, identifierSessionReapLead); added > 0 {
+		if added := owed.hold(read(), registration, began, readyLead); added > 0 {
 			held += added
 			waits = append(waits, "records")
 			note := func() {
@@ -5321,7 +5348,7 @@ func (s *identifierRoleStack) awaitTakeoverWrites(t *testing.T, label string, re
 				}
 				owed.release(readings)
 				if len(owed) == 0 {
-					held += owed.hold(readings, registration, time.Now(), identifierSessionReapLead)
+					held += owed.hold(readings, registration, time.Now(), readyLead)
 					note()
 					if len(owed) == 0 {
 						return "no takeover record write owed", true
@@ -5335,7 +5362,7 @@ func (s *identifierRoleStack) awaitTakeoverWrites(t *testing.T, label string, re
 		}
 	}
 	if ticks.known() {
-		tick, due := identifierTickWrites(ticks, read(), registration, time.Now(), identifierSessionReapLead)
+		tick, due := identifierTickWrites(ticks, read(), registration, time.Now(), readyLead)
 		if len(due) > 0 {
 			held += len(due)
 			waits = append(waits, "tick "+tick.Format(time.RFC3339))
@@ -5752,10 +5779,10 @@ func TestIdentifierOwedReapsBoundsEachSessionFromItsOwnRead(t *testing.T) {
 // takeover record of a role taken from its holder. A handover record owes its copy once the replaced
 // session stops reading live, every record owes a refresh once its last write is fifteen minutes old,
 // and a takeover record owes its finish an hour after its claim; each is held only once its write
-// comes due within the lead, and a record whose due write does not come is named at the bound. A
-// window opened without the wait, in which the copy or the refresh then lands, fails its B-to-H
-// comparison naming the calls the other side's window lacks; once the record is written it owes
-// nothing, so a window the wait readies holds no call and compares equal.
+// comes due within the ready lead of a 20 s window, and a record whose due write does not come is
+// named at the bound. A window opened without the wait, in which the copy or the refresh then lands,
+// fails its B-to-H comparison naming the calls the other side's window lacks; once the record is
+// written it owes nothing, so a window the wait readies holds no call and compares equal.
 func TestIdentifierTakeoverWriteWaitKeepsSweepWritesOutOfTheWindow(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -5766,7 +5793,7 @@ func TestIdentifierTakeoverWriteWaitKeepsSweepWritesOutOfTheWindow(t *testing.T)
 	}
 	const role, previous, successor = "ar1rpsucc-1", "ar1-rp1-successor-old", "ar1-rp1-successor-new"
 	const eventID = "0195d1a03242700080000000000000d1"
-	const lead = identifierSessionReapLead
+	lead := identifierSettleReadyLead(false, identifierWindowSpanBound)
 	publish := func(subject, msgID string, body map[string]any) uint64 {
 		t.Helper()
 		data, err := json.Marshal(body)
@@ -5870,14 +5897,14 @@ func TestIdentifierTakeoverWriteWaitKeepsSweepWritesOutOfTheWindow(t *testing.T)
 	}
 
 	owed := identifierOwedTakeovers{}
-	if held := owed.hold(claimed, registered(contracts.SessionLiveWindow-time.Minute), now, lead); held != 1 || owed[handover].kind != "copy" || !owed[handover].from.Equal(now.Add(time.Minute)) {
+	if held := owed.hold(claimed, registered(contracts.SessionLiveWindow-20*time.Second), now, lead); held != 1 || owed[handover].kind != "copy" || !owed[handover].from.Equal(now.Add(20*time.Second)) {
 		t.Fatalf("a replaced session that stops reading live within the lead owes its copy from that moment: held %d %+v", held, owed)
 	}
-	if err := owed.overdue(now.Add(time.Minute + identifierTakeoverWriteBound)); err != nil {
+	if err := owed.overdue(now.Add(20*time.Second + identifierTakeoverWriteBound)); err != nil {
 		t.Errorf("a copy owed within its bound is not overdue: %v", err)
 	}
 	want := fmt.Sprintf("reads %s's subject from 0 (floor_missed=false) while that subject's last message is %d", previous, message)
-	if err := owed.overdue(now.Add(time.Minute + identifierTakeoverWriteBound + time.Second)); err == nil || !strings.Contains(err.Error(), "the takeover record "+handover+" still owes its copy") || !strings.Contains(err.Error(), want) {
+	if err := owed.overdue(now.Add(20*time.Second + identifierTakeoverWriteBound + time.Second)); err == nil || !strings.Contains(err.Error(), "the takeover record "+handover+" still owes its copy") || !strings.Contains(err.Error(), want) {
 		t.Errorf("a copy still owed past its bound must be named: %v", err)
 	} else {
 		t.Logf("must-fail control, a copy still owed past its bound: %v", err)
@@ -5901,7 +5928,7 @@ func TestIdentifierTakeoverWriteWaitKeepsSweepWritesOutOfTheWindow(t *testing.T)
 
 	written := find(copied, handover).written
 	refresh := identifierOwedTakeovers{}
-	if held := refresh.hold(copied, registered(contracts.SessionLiveWindow+time.Hour), written.Add(identifierTakeoverRecordRefresh-time.Minute), lead); held != 2 ||
+	if held := refresh.hold(copied, registered(contracts.SessionLiveWindow+time.Hour), written.Add(identifierTakeoverRecordRefresh-20*time.Second), lead); held != 2 ||
 		refresh[handover].kind != "refresh" || !refresh[handover].from.Equal(written.Add(identifierTakeoverRecordRefresh)) || refresh[takeover].kind != "refresh" {
 		t.Fatalf("records whose last writes come fifteen minutes old within the lead owe their refresh: held %d %+v", held, refresh)
 	}
@@ -5921,7 +5948,7 @@ func TestIdentifierTakeoverWriteWaitKeepsSweepWritesOutOfTheWindow(t *testing.T)
 	recent := find(copied, takeover)
 	recent.written = recent.claimedAt.Add(50 * time.Minute)
 	finish := identifierOwedTakeovers{}
-	if held := finish.hold([]identifierTakeoverReading{recent}, unregistered, recent.claimedAt.Add(identifierTakeoverRecordLife-time.Minute), lead); held != 1 ||
+	if held := finish.hold([]identifierTakeoverReading{recent}, unregistered, recent.claimedAt.Add(identifierTakeoverRecordLife-20*time.Second), lead); held != 1 ||
 		finish[takeover].kind != "finish" || !finish[takeover].from.Equal(recent.claimedAt.Add(identifierTakeoverRecordLife)) {
 		t.Errorf("a takeover record whose hour since its claim ends within the lead owes its finish: %+v", finish)
 	}
@@ -5941,24 +5968,26 @@ func TestIdentifierTakeoverWriteWaitKeepsSweepWritesOutOfTheWindow(t *testing.T)
 }
 
 // TestIdentifierSweepTickHoldsOnlyATickWithAWriteDue holds the settle's tick rule
-// (identifierSweepTicks, identifierTickWrites, identifierTickLanded) to records whose writes come
-// due before, inside and after a tick's span. The first write a held record gets teaches the tick. A
-// tick whose span opens within the lead holds the writes due by it, and its sure writes landing in
-// its span pass; a tick with no write due, and one beyond the lead, hold nothing. A write off the
-// tick, and a sure write missing once the span has ended, are named. A restarted listener is another
-// process, which has no tick until it is learned again. The window that a tick's write lands in when
-// no settle waited fails by name (TestIdentifierTakeoverWriteWaitKeepsSweepWritesOutOfTheWindow).
+// (identifierSweepTicks, identifierTickWrites, identifierTickLanded, identifierWindowMetTick) to
+// records whose writes come due before, inside and after a tick's span, under the ready lead of a
+// 20 s window. The first write a held record gets teaches the tick. A tick whose span opens within
+// the lead holds the writes due by it, and its sure writes landing in its span pass; a tick with no
+// write due, and one beyond the lead, hold nothing. A write off the tick, a sure write missing once
+// the span has ended, and a window that outlasted its bound and met a tick are named. A restarted
+// listener is another process, which has no tick until it is learned again. The window that a
+// tick's write lands in when no settle waited fails by name
+// (TestIdentifierTakeoverWriteWaitKeepsSweepWritesOutOfTheWindow).
 func TestIdentifierSweepTickHoldsOnlyATickWithAWriteDue(t *testing.T) {
 	t.Parallel()
 	t0 := time.Date(2026, 12, 21, 22, 1, 9, 0, time.UTC)
-	const lead = identifierSessionReapLead
+	lead := identifierSettleReadyLead(false, identifierWindowSpanBound)
 	unregistered := func(string) identifierSessionReapReading { return identifierSessionReapReading{} }
 	record := func(name string, sequence uint64, written time.Time) identifierTakeoverReading {
 		return identifierTakeoverReading{subject: bus.TakeoverSubject("ar1rprole-2", "ar1-rp2-role-old", name), previous: "ar1-rp2-role-old",
 			sequence: sequence, written: written, claimedAt: t0.Add(-30 * time.Minute)}
 	}
 	sure := record("a", 10, t0.Add(-12*time.Minute))
-	inSpan := record("b", 20, t0.Add(-10*time.Minute-30*time.Second))
+	inSpan := record("b", 20, t0.Add(-10*time.Minute-5*time.Second))
 	later := record("c", 30, t0.Add(-9*time.Minute))
 	written := func(r identifierTakeoverReading, at time.Time) identifierTakeoverReading {
 		r.sequence++
@@ -5968,7 +5997,7 @@ func TestIdentifierSweepTickHoldsOnlyATickWithAWriteDue(t *testing.T) {
 
 	taught := record("t", 5, t0.Add(-16*time.Minute))
 	owed := identifierOwedTakeovers{}
-	if held := owed.hold([]identifierTakeoverReading{taught}, unregistered, t0.Add(-150*time.Second), lead); held != 1 {
+	if held := owed.hold([]identifierTakeoverReading{taught}, unregistered, t0.Add(-75*time.Second), lead); held != 1 {
 		t.Fatalf("a refresh due within the lead must be held: held %d", held)
 	}
 	if _, ok := owed.moved([]identifierTakeoverReading{taught}); ok {
@@ -5980,7 +6009,7 @@ func TestIdentifierSweepTickHoldsOnlyATickWithAWriteDue(t *testing.T) {
 		t.Fatalf("the first write of a held record must teach the tick: %+v", ticks)
 	}
 
-	now := t0.Add(4 * time.Minute)
+	now := t0.Add(4*time.Minute + 30*time.Second)
 	tick, due := identifierTickWrites(ticks, []identifierTakeoverReading{sure, inSpan, later}, unregistered, now, lead)
 	if want := t0.Add(identifierKeptRoleSweepInterval); !tick.Equal(want) || len(due) != 2 || !due[sure.subject].sure || due[inSpan.subject].sure {
 		t.Fatalf("the next tick %s must hold the refresh due before its span as sure and the one due inside it as not: tick %s due %+v", want, tick, due)
@@ -5988,11 +6017,11 @@ func TestIdentifierSweepTickHoldsOnlyATickWithAWriteDue(t *testing.T) {
 	if _, idle := identifierTickWrites(ticks, []identifierTakeoverReading{later}, unregistered, now, lead); len(idle) != 0 {
 		t.Errorf("a tick within the lead with no write due must hold nothing: %+v", idle)
 	}
-	if _, far := identifierTickWrites(ticks, []identifierTakeoverReading{sure, inSpan}, unregistered, t0.Add(90*time.Second), lead); len(far) != 0 {
+	if _, far := identifierTickWrites(ticks, []identifierTakeoverReading{sure, inSpan}, unregistered, t0.Add(4*time.Minute), lead); len(far) != 0 {
 		t.Errorf("a tick whose span opens beyond the lead must hold nothing: %+v", far)
 	}
 
-	landing := tick.Add(9 * time.Second)
+	landing := tick.Add(3 * time.Second)
 	if landed, err := identifierTickLanded(ticks, tick, due, []identifierTakeoverReading{written(sure, landing), inSpan, later}, landing.Add(time.Second)); landed || err != nil {
 		t.Errorf("a tick whose span is open with a due write not yet landed must go on waiting: landed=%t err=%v", landed, err)
 	}
@@ -6011,6 +6040,24 @@ func TestIdentifierSweepTickHoldsOnlyATickWithAWriteDue(t *testing.T) {
 		t.Errorf("a sure write missing once the tick's span ended must be named: %v", err)
 	} else {
 		t.Logf("must-fail control, a late tick or a write that did not come at it: %v", err)
+	}
+
+	const label = "H-reply before reply-comment-v2/role/leading"
+	bound := identifierWindowSpanBound
+	if err := identifierWindowMetTick(ticks, label, tick.Add(-10*time.Second), bound, tick.Add(25*time.Second)); err == nil ||
+		!strings.Contains(err.Error(), fmt.Sprintf("the window %q outlasted its bound %s (span 35s", label, bound)) || !strings.Contains(err.Error(), "met the kept-role sweep's tick at "+tick.Format(time.RFC3339Nano)) {
+		t.Errorf("a window that outlasted its bound and met a tick must be named with its bound, span and tick: %v", err)
+	} else {
+		t.Logf("must-fail control, a window that outlasted its bound and met a tick: %v", err)
+	}
+	if err := identifierWindowMetTick(ticks, label, tick.Add(-10*time.Second), bound, tick.Add(5*time.Second)); err != nil {
+		t.Errorf("a window within its bound must pass, though it met a tick: %v", err)
+	}
+	if err := identifierWindowMetTick(ticks, label, tick.Add(20*time.Second), bound, tick.Add(time.Minute)); err != nil {
+		t.Errorf("a window past its bound that met no tick must pass: %v", err)
+	}
+	if err := identifierWindowMetTick(identifierSweepTicks{}, label, tick.Add(-10*time.Second), bound, tick.Add(25*time.Second)); err != nil {
+		t.Errorf("a window on a listener whose tick is not known yet must pass: %v", err)
 	}
 
 	original := &nativeListenerProcess{Process: &cmdtest.Process{Cmd: &exec.Cmd{Process: &os.Process{Pid: 4101}}}}
