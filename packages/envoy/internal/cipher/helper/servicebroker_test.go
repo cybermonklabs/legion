@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // underBroker is a services entry of startBrokerTree for a service whose OMP_SERVICE_REQUESTER
@@ -467,9 +468,7 @@ func TestProcServiceBrokerIsOmpsBinaryWithTheArgumentAlone(t *testing.T) {
 	}
 	dir := t.TempDir()
 	omp := filepath.Join(dir, "omp")
-	if err := os.WriteFile(omp, binary, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeHeldFromForks(t, omp, binary, 0o755)
 	// The script both read: it keeps its shell alive, waiting on a sleep, so each stays the process
 	// a check reads until the case ends it and the sleep, with its process group.
 	if err := os.WriteFile(filepath.Join(dir, serviceBrokerArg), []byte("sleep \"$LIVES\" &\nwait\n"), 0o644); err != nil {
@@ -491,19 +490,35 @@ func TestProcServiceBrokerIsOmpsBinaryWithTheArgumentAlone(t *testing.T) {
 	plainSh := start(sh, serviceBrokerArg)
 	for pid, says := range map[int]string{withExtra: "an omp copy with one more argument", plainSh: "sh whose argv0 reads omp"} {
 		// The argv the kernel reports is what a check of it reads; wait for the exec to show it.
-		deadline := time.Now().Add(10 * time.Second)
-		for {
-			if cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid)); err == nil && strings.Contains(string(cmdline), serviceBrokerArg) {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("pid %d never showed its argv", pid)
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
+		testwait.Until(t, fmt.Sprintf("pid %d's argv in its /proc cmdline", pid), func() (string, bool) {
+			cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+			return string(cmdline), err == nil && strings.Contains(string(cmdline), serviceBrokerArg)
+		})
 		if broker, err := procServiceBroker(pid); broker || err != nil {
 			t.Fatalf("procServiceBroker(%d), %s = %v, %v; want no broker and no error", pid, says, broker, err)
 		}
+	}
+}
+
+// writeHeldFromForks writes content to a new file at path, with mode perm, while it holds
+// syscall.ForkLock for reading. Every fork of the test process, another parallel test's included,
+// takes that lock for writing (syscall.forkExec), so no fork copies the file's write descriptor: a
+// fork that did would hold it until its own exec, and an exec of the file meanwhile fails with
+// ETXTBSY (golang/go#22315).
+func writeHeldFromForks(t *testing.T, path string, content []byte, perm os.FileMode) {
+	t.Helper()
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(content); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
