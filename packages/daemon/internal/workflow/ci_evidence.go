@@ -3,6 +3,7 @@ package workflow
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -52,12 +53,19 @@ func (e *Engine) stepCIBrief(ctx context.Context, tx pgx.Tx, s TaskScope, pr *re
 	if !ok {
 		return "", nil
 	}
-	head, ended, err := record.CIFixHeads(ctx, tx, s.taskID)
+	_, rawFix, err := record.TaskCI(ctx, tx, s.taskID)
 	if err != nil {
 		return "", err
 	}
-	if head != "" && ended == "" {
-		return fmt.Sprintf("\n\nThe implementer is running a CI fix at %s. Continue at the commit your step names. Do not push to the task branch. Leave the CI failure to the fix.", head), nil
+	if len(rawFix) != 0 {
+		var fix coreworkflow.CIFix
+		if err := json.Unmarshal(rawFix, &fix); err != nil {
+			return "", fmt.Errorf("read the CI fix for task %s: %w", s.walk.Task, err)
+		}
+		if fix.EndHead == "" {
+			return fmt.Sprintf("\n\nCI checks %q failed at %s. Leave these failures to the fix. Continue at the commit your step names. Do not push to the task branch.",
+				fix.Checks, fix.Head), nil
+		}
 	}
 	if step.Type != plan.TypeImplementation {
 		return "", nil

@@ -524,10 +524,15 @@ func (r *ciFixEndRig) assertFixRecords(c *stepClaimant, head string) {
 	r.t.Helper()
 	var steps []ciFixEndStep
 	if !testwait.Holds(testwait.Bounded(r.t, stepRecordsWait, time.Second), 100*time.Millisecond, func() bool {
+		// Dispatch writes a record's end before it adds its end commit. Read
+		// only after delivery has drained, not immediately before checking it.
+		if r.unfinishedRows(record.OutboxKindStepRecord) != 0 {
+			return false
+		}
 		steps = r.readStepHistory()
 		for _, s := range steps {
 			if s.Kind == "step" && s.Step == 1 && s.Attempt == 2 && s.EndedAt != nil {
-				return r.unfinishedRows(record.OutboxKindStepRecord) == 0
+				return s.EndCommit != nil
 			}
 		}
 		return false

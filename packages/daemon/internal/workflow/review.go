@@ -1829,7 +1829,12 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 			return false, err
 		}
 		if coreworkflow.CIReviewHead(head, ended, pulls.own.HeadSHA) != "" {
-			key := fmt.Sprintf("ci-review:%s:%s:%s", issue.Key, s.walk.Task, pulls.own.HeadSHA)
+			// A synchronize or an undeciding review can reach this path before the
+			// worker's report and the GitHub decision are both durable.
+			if row.CompletedAt.IsZero() || row.Decision == nil || row.Decision.State == "" {
+				return false, nil
+			}
+			key := fmt.Sprintf("ci-review:%s:%s:%s:%d", issue.Key, s.walk.Task, row.Decision.Head, row.CompletedAt.UnixNano())
 			return false, e.coreEvents.Testing(ctx, tx, issue.Key, key, coreworkflow.CauseCIReview, record.TestingWait{Task: s.walk.Task})
 		}
 	}

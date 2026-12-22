@@ -405,7 +405,7 @@ func testingEvent(s State, at core.Time, e TestingEvent) (State, []Effect) {
 			moved = true
 		}
 	}
-	if moved {
+	if moved || st.s.LeavesCI {
 		st.settleAttestations()
 	}
 	if e.Cause == CauseWaitBound {

@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -41,6 +42,12 @@ func TestVFixWaitsForItsAgentOnAnotherTask(t *testing.T) {
 			onTask(t, r.pool, r.engine, r.issue.Key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 				return r.engine.startReady(ctx, tx, s.issue, s.plan, TriggerGateOpened, "")
 			})
+			if joined := tasksOf(t, r.pool, r.engine, r.issue.Key)["b"]; joined.StepWait == record.StepWaitJoin {
+				mustTake(t, "task b joins at its own head", applyFactsRaw(t, r.pool, r.engine)("join-b", intake.TaskJoined{
+					Issue: r.issue.Key, Generation: r.issue.Generation, Task: "b", Branch: joined.BranchOf(r.issue.Key),
+					Needs: joined.Needs, Attempt: joined.JoinAttempt, Head: r.pulls["b"].HeadSHA,
+				}))
+			}
 			other := deliverStart(t, r.pool, r.issue.Key, "b", row.role)
 			if r.token(other) != r.token(r.implementation) || other.FreshSession {
 				t.Fatalf("task b did not occupy the original implementer's session: %+v versus %+v", other, r.implementation)
