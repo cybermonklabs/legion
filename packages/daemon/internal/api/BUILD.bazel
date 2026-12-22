@@ -127,6 +127,7 @@ go_library(
         "contract_20261221093521_plan-task-work-kept.go",
         "contract_20261221094715_project-release.go",
         "contract_20261221110851_experiment-owner-plan-selection.go",
+        "contract_20261221143320_live-launches-complete.go",
         "contract_20261221154702_working-copy-command.go",
         "contract_20261222014317_merge-report.go",
         "contracts.go",
@@ -297,6 +298,7 @@ go_test(
         "contract_20261220062702_plan-sinks-hold_test.go",
         "contract_20261221094715_project-release_test.go",
         "contract_20261221110851_experiment-owner-plan-selection_test.go",
+        "contract_20261221143320_live-launches-complete_test.go",
         "contract_shapes_test.go",
         "contracts_test.go",
         "controller_mint_outcome_test.go",
@@ -574,7 +576,7 @@ go_test_part(
     ],
     deadline = 60,
     services = [],
-    # Its test reads the contract entries and fixture files and opens no database, so it takes
+    # Its test reads the contract entries and fixture files and open no database, so it takes
     # no external tag, and a pass of it may be reused.
     tags = ["x86_64"],
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},

@@ -70,11 +70,6 @@ func TestRylPathWithGlobCharactersIsLiteral(t *testing.T) {
 	rylIntegration(t, "docs/a[1] b.yaml")
 }
 
-func TestIntegrationRyl(t *testing.T) {
-	requireTools(t, "bun", "git")
-	rylIntegration(t, "sample.yaml")
-}
-
 func rylCapture(t *testing.T, name string) output {
 	t.Helper()
 	// Captured with <npm>/node_modules/.bin/ryl check --no-cache -c .ryl.toml -f parsable -o -
