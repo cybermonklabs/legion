@@ -233,7 +233,9 @@ func outboxRows(t *testing.T, pool *store.Pool) int {
 func isolatedOutboxPool(t *testing.T) *store.Pool {
 	t.Helper()
 	testdb.RequireUnderBazel(t)
-	return store.NewPool(testpg.ClonePool(t, "legion_outbox_test"))
+	pool := store.NewPool(testpg.ClonePool(t, "legion_outbox_test"))
+	pool.UseProject(testpg.Project)
+	return pool
 }
 
 func outboxSuffix(t *testing.T) string {
