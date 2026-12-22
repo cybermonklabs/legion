@@ -120,8 +120,9 @@ final line feed, which it has always done, so `echo` and a file that ends in a n
 value without one.
 
 `--type` names what the broker mints a release from rather than releasing the stored value as it
-is: `github-app`, `github-app-kms`, `github-installations`, `google-login`, `azure-login`, `google-service-account`
-or `anthropic-federation`, or `none` for a stored secret. The docs site's
+is: `github-app`, `github-app-kms`, `github-installations`, `google-login`, `azure-login`,
+`google-service-account`, `anthropic-federation` or `userdata`, or `none` for a stored secret.
+The docs site's
 [Concepts](https://cybermonklabs.github.io/legion/broker/concepts/#requests-and-grants) page says
 what each type's value holds and what its release returns.
 
@@ -697,7 +698,9 @@ and services by their registered name, separated by spaces; `--requesters none` 
 on retag. The list bounds no grant by itself. A `google-service-account` or
 `anthropic-federation` secret names its owner in the list exactly once, beside the registered
 services a human-tier one may list: `--owner <email> --requesters <email>` for a person, and
-`--owner group:<email> --requesters group:<email>`, with no person, for a group. `secret create`
+`--owner group:<email> --requesters group:<email>`, with no person, for a group. A `userdata`
+secret names a list of people and groups alone, since each person who asks gets their own prefix
+and a service's pod acts for no person. `secret create`
 and `secret retag` check those rules before they write, but neither can
 check whether an entry naming a service is one your deployment registers: this CLI holds no list
 of registered services, so only the broker knows. The reread that follows the write is what
