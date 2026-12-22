@@ -55,13 +55,15 @@ context was that comment, were remade there with `git diff`, with the same delet
 lines, and both name that check at its new line, `refresh_hold_handoff_endings_test.go:505`. Every
 other patch applies alone to 71be8b46.
 
-The rehearsed merge of the merge train's sg6 head `a6d56b59` (`3a0ba95ed291f8e322edea6a698d4e0541dc6a9e`)
-adds the row `ProductionCheckHeldNotice` above `MergeUnreadNotice` in `record/outbox.go`'s
-controller notice table, so `controller-copy`, whose context was those rows, was remade there with
-`git diff`, with the same inserted lines. The merge also rewrites the comment above
-`deliverNotice`'s hold-back, which now says what a lingering tree does, so `l4j-exit-skipped`, whose
-context was that comment, was remade there with the same change, and `l4j-suspended-owner` deletes
-the same block, with that comment as it now reads. Every other patch applies alone to 3a0ba95e.
+The rehearsed merge of the merge train's sg6 head (`a6d56b59` at `3a0ba95ed291f8e322edea6a698d4e0541dc6a9e`,
+then its later push `58f8081c` at `832254bb8edc8c65a655973f015e5206c903bdf7`) adds the row
+`ProductionCheckHeldNotice` above `MergeUnreadNotice` in `record/outbox.go`'s controller notice
+table, so `controller-copy`, whose context was those rows, was remade there with `git diff`, with
+the same inserted lines. The merge also rewrites the comment above `deliverNotice`'s hold-back,
+which now says what a lingering tree does, so `l4j-exit-skipped`, whose context was that comment,
+was remade there with the same change, and `l4j-suspended-owner` deletes the same block, with that
+comment as it now reads. The three were seen red at 3a0ba95e (run
+`20261222T200811Z-7090e9035604-bd4a`). Every patch applies alone to 832254bb.
 
 Every row but the two of the exit-wake round was seen red in builds-bet Jobs
 (`legion/remote-test/legion-remote-test.sh --namespace builds-bet --mem 8Gi --sh 'bash mutants/run.sh …'`)
