@@ -126,8 +126,8 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 	}
 	reportListener()
 	m, n := r.issues[0].key, r.issues[1].key
-	var dispatchMessages int
-	var launchMark int
+	var dispatchMessages, launchMark int
+	var wake time.Time
 	merge := func(issue string, pull int, head, commit string) time.Time {
 		r.on(issue)
 		r.walkToMerging(pull, head)
@@ -188,7 +188,7 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		if open {
 			// The tester names its next look after the third day and inside the bound, so the
 			// check stays open between looks over the days the test reads.
-			wake := clock.Now().Add(84 * time.Hour)
+			wake = clock.Now().Add(84 * time.Hour).Truncate(time.Second)
 			r.reportLook(checker, opened, 1, lookID, "pending", &wake)
 			checker.endTurn()
 			if still := readProductionCheck(t, pool, r.records, m); !still.Open() || still.LookOpen {
@@ -237,8 +237,20 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 	if got := writtenNotices(t, pool, m, record.CloseWaitNoResultNotice); len(got) != ended {
 		t.Fatalf("%s's production-check-end notices = %+v, want %d", m, got, ended)
 	}
-	// Every notice for M after this point fails the test, whatever its kind.
+	// Every notice for M after this point fails the test, whatever its kind. So does a session
+	// start, a controller notice or a role message queued under M's key: those rows run on the
+	// outbox's wall clock, which the stepped days do not reach, so the test counts what the daemon
+	// wrote rather than what ran.
 	noticeMark := len(writtenNotices(t, pool, m, ""))
+	queuedFor := func() (starts, controller, role int) {
+		if err := pool.QueryRow(ctx, `select count(*) filter (where kind = 'supervise' and payload->>'op' = 'start'),
+			count(*) filter (where kind = 'controller_notice'), count(*) filter (where kind = 'role_message')
+			from outbox_written where issue = $1`, m).Scan(&starts, &controller, &role); err != nil {
+			t.Fatal(err)
+		}
+		return starts, controller, role
+	}
+	startsMark, controllerMark, roleMark := queuedFor()
 	dispatchMessages = r.daemonMessages(m)
 	r.notices.mu.Lock()
 	messageMark := len(r.notices.accepted)
@@ -323,18 +335,27 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		if got, read := r.rt.IssuePod(m); !read || got != pod {
 			t.Errorf("day %d: %s's pod = %q (read %t), want the original running pod %q", day, m, got, read, pod)
 		}
-		var open int
-		if err := pool.QueryRow(ctx, `select count(*) from core_live_obligations where issue = $1`, m).Scan(&open); err != nil {
+		var obligations int
+		if err := pool.QueryRow(ctx, `select count(*) from core_live_obligations where issue = $1`, m).Scan(&obligations); err != nil {
 			t.Fatal(err)
 		}
-		if open != 0 {
-			t.Errorf("day %d: %s has %d live obligations while waiting", day, m, open)
+		if obligations != 0 {
+			t.Errorf("day %d: %s has %d live obligations while waiting", day, m, obligations)
 		}
 		if got := outboxWrites(t, pool, m, record.OutboxKindCorePoint); got != points {
 			t.Errorf("day %d: daemon scheduled obligation points while %s waited: %d new rows", day, m, got-points)
 		}
 		for _, notice := range writtenNotices(t, pool, m, "")[noticeMark:] {
 			t.Errorf("day %d: daemon queued a notice for %s after its owner's exit: %s: %s", day, m, notice.Kind, notice.Reason)
+		}
+		if starts, controller, role := queuedFor(); starts != startsMark || controller != controllerMark || role != roleMark {
+			t.Errorf("day %d: after its owner's exit the daemon queued for %s %d session starts, %d controller notices and %d role messages",
+				day, m, starts-startsMark, controller-controllerMark, role-roleMark)
+		}
+		if open {
+			if c := readProductionCheck(t, pool, r.records, m); !c.Open() || c.LookOpen || c.Looks != 1 || c.WakeAt == nil || !c.WakeAt.Equal(wake) {
+				t.Errorf("day %d: %s's production check = %+v, want open between looks after look 1, its next look at %s", day, m, c, wake)
+			}
 		}
 		r.notices.mu.Lock()
 		messages := slices.Clone(r.notices.accepted[messageMark:])

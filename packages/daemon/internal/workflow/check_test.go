@@ -1523,16 +1523,10 @@ func TestTheBootSweepMovesMigratedMergedIssuesIntoVerifying(t *testing.T) {
 		t.Fatalf("the boot logged a move of the issue whose pull request is open:\n%s", rig.logged.String())
 	}
 
-	notices := func() (count int) {
-		if err := rig.pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'notice' and issue = 'LEGION-302'`).Scan(&count); err != nil {
-			t.Fatal(err)
-		}
-		return count
-	}
-	before := notices()
+	before := noticeKinds(t, rig.pool, "LEGION-302")
 	rig.apply("boot-again", intake.DaemonBooted{Boot: 2})
-	if after := notices(); after != before {
-		t.Fatalf("the waiting root's notices after a second boot = %d, want the %d it had before", after, before)
+	if after := noticeKinds(t, rig.pool, "LEGION-302"); len(after) != len(before) {
+		t.Fatalf("the waiting root's notices after a second boot = %v, want the %v it had before", after, before)
 	}
 
 	rig.apply("child-done", intake.DispatchIssue{Key: "LEGION-303", Seq: 2, Type: "issue.closed", Status: "done", Title: "running child", Parent: "LEGION-302", Rank: "C"})

@@ -425,6 +425,16 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 			lingerTree(t, rig)
 			rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 		}, "does not run while its root lingers"},
+		// While an agreed check has no pass no production term is named, and a production fail
+		// still is: as the reason its fail recorded (productionFail), in a tree that does not run.
+		{"a production fail while a check has no pass", claim.RoleTester, func(t *testing.T, rig *waitRig) {
+			lingerTree(t, rig)
+			rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
+			rig.report(waitRoot, 1, "fail", "the page is blank in production", nil)
+			if check := rig.check(waitRoot); check.Open() || check.Outcome != record.CheckDefect {
+				t.Fatalf("the production check after its fail = %+v, want it closed as a defect", check)
+			}
+		}, "the page is blank in production"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newWaitRig(t, tc.role)
@@ -501,18 +511,7 @@ func TestAnOpenProductionCheckWithAnAgreedCheckStillWaitingSendsNoDailyNotice(t 
 	rig.read(waitRoot, missing)
 	wake := rig.now.Add(84 * time.Hour)
 	rig.report(waitRoot, 1, "pending", "c-after has no result yet", &wake)
-	notices := func() []string {
-		rows, err := rig.pool.Query(t.Context(), `select payload->>'kind' from outbox where kind = 'notice' and issue = $1 order by id`, waitRoot)
-		if err != nil {
-			t.Fatal(err)
-		}
-		kinds, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatal(err)
-		}
-		return kinds
-	}
-	before := len(notices())
+	before := noticeKinds(t, rig.pool, waitRoot)
 	for day := 0; day <= 3; day++ {
 		if day > 0 {
 			rig.now = rig.now.Add(24 * time.Hour)
@@ -524,9 +523,9 @@ func TestAnOpenProductionCheckWithAnAgreedCheckStillWaitingSendsNoDailyNotice(t 
 		}
 		rig.stands(waitRoot, phase.Verifying, "testing")
 	}
-	if after := notices(); len(after) != before {
-		t.Fatalf("over four daily turns with the production check open, the owner's issue got %d new notices %v (close-wait-standing: %+v), want none",
-			len(after)-before, after[before:], noticesOfKind(t, rig.pool, waitRoot, record.CloseWaitStandingNotice))
+	if after := noticeKinds(t, rig.pool, waitRoot); len(after) != len(before) {
+		t.Fatalf("over four daily turns with the production check open, the owner's issue has notices %v, want the %v it had before (close-wait-standing: %+v)",
+			after, before, noticesOfKind(t, rig.pool, waitRoot, record.CloseWaitStandingNotice))
 	}
 }
 
