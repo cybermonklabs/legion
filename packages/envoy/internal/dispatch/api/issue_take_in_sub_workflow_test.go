@@ -34,7 +34,11 @@ func TestSubWorkflowTakeInMovesAllChildrenOrNone(t *testing.T) {
 		t.Helper()
 		req := caller.presenting(t, http.MethodPost, path, token, body)
 		req.Header.Set("Idempotency-Key", httpKey)
-		return rig.serve(req)
+		response := rig.serve(req)
+		if got := response.Header().Get("Idempotency-Key"); got != httpKey {
+			t.Fatalf("take-in response %d echoed key %q, want %q: %s", response.Code, got, httpKey, response.Body)
+		}
+		return response
 	}
 	terms := func(child, task, role string) map[string]any {
 		return map[string]any{"child": child, "task": task, "block_id": parent + "/plan-md#" + task + "@1", "manager_role": role}
@@ -69,13 +73,18 @@ func TestSubWorkflowTakeInMovesAllChildrenOrNone(t *testing.T) {
 		}
 	}
 	check("first take", send(operation, body), true)
-	check("same HTTP key", send(operation, body), false)
+	replay := send(operation, body)
+	check("same HTTP key", replay, true)
+	if replay.Header().Get("Idempotency-Replayed") != "?1" {
+		t.Fatal("same HTTP key did not replay the saved answer")
+	}
 	check("different HTTP key, same operation", send(uuid.NewString(), body), false)
 	check("same terms in another order", send(uuid.NewString(), withFields(body, map[string]any{
 		"children": []map[string]any{terms(second, "two", "reviewer"), terms(first, "one", "implementer")},
 	})), false)
 	conflict := withFields(body, map[string]any{"children": []map[string]any{terms(first, "one", "tester"), terms(second, "two", "reviewer")}})
-	expectRefusal(t, "changed terms with the same key", send(operation, conflict), http.StatusConflict, "OPERATION_REUSED", "operation")
+	expectRefusal(t, "changed request under the same HTTP key", send(operation, conflict), http.StatusUnprocessableEntity, apicode.KeyReused.Name(), "different content")
+	expectRefusal(t, "changed terms of the same operation under a new HTTP key", send(uuid.NewString(), conflict), http.StatusConflict, apicode.TakeInOperationReused.Name(), "operation")
 	other := uuid.NewString()
 	held := withFields(body, map[string]any{"operation": other, "children": []map[string]any{terms(untouched, "three", "tester"), terms(second, "four", "reviewer")}})
 	expectRefusal(t, "second child's live binding", send(other, held), http.StatusConflict, apicode.TakeInHeld.Name(), second)

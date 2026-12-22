@@ -44,7 +44,7 @@ func (s *server) takeInSubWorkflow(w http.ResponseWriter, r *http.Request, write
 	key := r.PathValue("key")
 	parent, _, err := parseIssueParent(body.Parent)
 	operation, opErr := uuid.Parse(body.Operation)
-	if err != nil || opErr != nil || parent == nil || *parent != key || body.Generation < 1 || len(body.Children) == 0 ||
+	if err != nil || opErr != nil || parent == nil || *parent != key || body.Generation == nil || *body.Generation < 0 || len(body.Children) == 0 ||
 		!dispatchtext.IsIssueKey(body.Tree) || strings.TrimSpace(body.Session) == "" || len(body.ExpectedParent) != 0 && string(body.ExpectedParent) != "null" ||
 		body.ExpectedRevision != nil || len(body.Acknowledged) != 0 || body.BlockID != "" || body.IncludeChildren {
 		writeError(w, r, apicode.InvalidIssue, "sub_workflow needs the parent named in the path, its tree and generation, a session, an operation UUID and children")
@@ -63,7 +63,7 @@ func (s *server) takeInSubWorkflow(w http.ResponseWriter, r *http.Request, write
 			return
 		}
 	}
-	terms := subWorkflowTakeInTerms{Parent: key, Tree: body.Tree, Session: body.Session, Generation: body.Generation, Children: children}
+	terms := subWorkflowTakeInTerms{Parent: key, Tree: body.Tree, Session: body.Session, Generation: *body.Generation, Children: children}
 	answer, err := s.writeSubWorkflowTakeIn(r.Context(), writer, operation.String(), terms)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -184,12 +184,16 @@ func (s *server) writeSubWorkflowTakeIn(ctx context.Context, writer issueWriter,
 	if err != nil {
 		return answer, err
 	}
+	parent.LastSeq = event.Seq
+	answer = issueTakeInAnswer{Issue: parent, TakenIn: receipt, Changed: true}
+	if err := bindRequestKeyRecovery(ctx, tx, answer); err != nil {
+		return issueTakeInAnswer{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return answer, err
 	}
 	s.publish(ctx, event)
-	parent.LastSeq = event.Seq
-	return issueTakeInAnswer{Issue: parent, TakenIn: receipt, Changed: true}, nil
+	return answer, nil
 }
 
 func checkSubWorkflowChildren(ctx context.Context, tx pgx.Tx, project string, keys []string) error {

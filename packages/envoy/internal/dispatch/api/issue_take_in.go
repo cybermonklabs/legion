@@ -26,7 +26,7 @@ type issueTakeInInput struct {
 	Kind             string                   `json:"kind,omitempty" enum:"take_in,takeover,sub_workflow" default:"take_in"`
 	ExpectedRevision *int64                   `json:"expected_revision,omitempty" minimum:"0"`
 	Acknowledged     []string                 `json:"acknowledged,omitempty"`
-	Generation       int64                    `json:"generation,omitempty" minimum:"1"`
+	Generation       *int64                   `json:"generation,omitempty" minimum:"0"`
 	Children         []subWorkflowTakeInChild `json:"children,omitempty"`
 }
 
@@ -89,7 +89,7 @@ func (s *server) takeInIssue(w http.ResponseWriter, r *http.Request) {
 		s.takeInSubWorkflow(w, r, writer, body)
 		return
 	}
-	if body.Generation != 0 || body.Children != nil {
+	if body.Generation != nil || body.Children != nil {
 		writeError(w, r, apicode.InvalidIssue, "generation and children are for kind sub_workflow")
 		return
 	}

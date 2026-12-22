@@ -31,9 +31,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"A successful write includes the taken_in receipt in its issue.updated event, including when takeover keeps the parent. " +
 			"The 200 answer gives the issue, receipt and whether the request wrote a change. The receipt's revision is zero for a take-in and the new management revision for a takeover. " +
 			"A takeover receipt includes issues, the keys whose management changed, sorted by key and including the issue named by the request. " +
-			"For kind sub_workflow, name the declaring issue in both the path and parent, its tree, session, generation and operation UUID, " +
-			"and children with each child's key, task, block_id and manager_role. All children move management together, without moving their parent links. " +
-			"The receipt names the operation, kind and each child's management_revision. Repeating the same operation and terms returns changed: false. " +
+			"For kind sub_workflow, name the declaring issue in both the path and parent, its tree, session, generation (zero before its first run) and operation UUID. " +
+			"Name each child's key, task, block_id and manager_role in children. All children move management together, without moving their parent links. " +
+			"The receipt names the operation, kind and each child's management_revision. A repeat under the same HTTP key replays the first answer. Repeating the same operation and terms under a new key returns changed: false. " +
 			"Other terms under the same operation return 409 OPERATION_REUSED. Another live sub-workflow operation holding a child returns 409 TAKE_IN_HELD. " +
 			"Moving work does not discharge its checks.",
 		Handler:  s.takeInIssue,
