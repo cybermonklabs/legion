@@ -36,7 +36,7 @@ func TestAReleaseDoesNotRelaunchAControllerOrWorkerWithoutWork(t *testing.T) {
 	// An independent role-profile migration must not replace the process in a
 	// proof about changes to the plugin contract alone.
 	controllerClaim.LaunchProfile = runtime.RebuiltRoleProfile
-	if err := openOutboxStore(t, pool).PutClaim(t.Context(), controllerClaim); err != nil {
+	if _, err := openOutboxStore(t, pool).PutClaim(t.Context(), controllerClaim); err != nil {
 		t.Fatalf("seed the adopted controller: %v", err)
 	}
 	working, registered := supervise.Claim{}, supervise.Claim{}
