@@ -66,22 +66,18 @@ theorem aTaskVerifies_eq_false {tasks : List Task} :
 
 /-- Go's `onMainByOwnPullRequest`: `t`'s own pull request merged to main, whoever merged it: merged (`PullState`), and
 not into another issue's branch (`PullMergedIntoIssueBase`, which the engine decides when it records the merge), which
-is no merge of the task's work. Since LEGION's decisions of 2026-12-17 23:45Z and 2026-12-18 00:51Z this is no longer
-what "on main" means (`onMain`): a merge of the task's own pull request is one of the two ways its work reaches main. -/
+is no merge of the task's work. This reads the branch-ranked pull request, not necessarily the run's selection. -/
 def onMainByOwnPullRequest (t : Task) : Bool :=
   t.pullState == PullRequestMerged && !t.pullMergedIntoIssueBase
 
-/-- Go's `onMain`: `t`'s work is already on main, by either way R7 names ("it merged by itself, or a person merged it
-outside Legion's merge"): its own pull request merged to main (`onMainByOwnPullRequest`), or its last passed head is an
-ancestor of the head of the issue's base branch (`passedHeadOnMain`, the fact the loader reads with each task from the
-engine's ancestry read). LEGION's decision of 2026-12-18 00:51Z: one per-task fact in one place, read by `revocable`,
-`standsOnMain`, `onMainFailure`, `ownOnMainFailure`, the merge's gate, the settle's rejoins and holds, the late review,
-`returnsLacking` and `rejoinsUnread`. A squash merge leaves the passed head off main, so the merged own pull request
-counts on its own. The gate reads it because `revocable` does: once a task's work is on main no failure of an attester
-returns it, so holding it at its gate for an attestation that can change nothing is a wait with no effect (LEGION,
-2026-12-18 03:00Z). The merge that a move takes is still the task's own (`takesMergeAtMove`). -/
+/-- A take records the selected pull request even if the branch ranks a different row. -/
+def takenOwnMerge (t : Task) : Bool :=
+  t.takenMerge.repo != "" && t.takenMerge.number > 0
+
+/-- Go's `onMain`: the branch-ranked pull request merged to main, the passed head is on main, or the
+task took its own selected merge. The merge take itself reads the selected pull request, not this evidence. -/
 def onMain (t : Task) : Bool :=
-  onMainByOwnPullRequest t || t.passedHeadOnMain
+  onMainByOwnPullRequest t || t.passedHeadOnMain || takenOwnMerge t
 
 /-- A task whose own pull request merged to main is on main. -/
 theorem onMain_of_own {t : Task} (h : onMainByOwnPullRequest t = true) : onMain t = true := by
@@ -89,11 +85,21 @@ theorem onMain_of_own {t : Task} (h : onMainByOwnPullRequest t = true) : onMain 
   rw [h]
   rfl
 
+/-- Changing a passed head drops its ancestry read but keeps its evidence for the return rule. -/
+def passedAt (t : Task) (head : String) : Task :=
+  { t with
+    wasOnMain := t.wasOnMain || (t.passedHeadOnMain && head != t.passedHead)
+    passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead
+    passedHead := head }
+
+def neverReturns (t : Task) : Bool :=
+  onMain t || t.wasOnMain
+
 /-- Go's `revocable`: an input a failure sends back to its last implementation step: its steps passed (passed,
 verifying or done) and its work is not on main (`onMain`, LEGION 2026-12-18 00:51Z; a merge into another issue's branch
 leaves it revocable, spec v105). -/
 def revocable (t : Task) : Bool :=
-  stepsPassed t && !onMain t
+  stepsPassed t && !neverReturns t
 
 def taskOf (tasks : List Task) (id : String) : Task × Bool :=
   let (i, ok) := taskIndex tasks id
@@ -605,7 +611,7 @@ evidence (`:510-529`, with `failureOnMain` answering false for an empty list, `:
 `late` for both refusals, so the copy takes it too. The refusal of a late report of merged work is a separate,
 shared rule, kept on `infra-6532/row7-late-refusal` for a decision against R7. -/
 def onMainFailure (s : State) (failed : List String) : Bool :=
-  !failed.isEmpty && failed.all fun id => onMain (taskOf s.tasks id).1
+  !failed.isEmpty && failed.all fun id => neverReturns (taskOf s.tasks id).1
 
 /-- The current report `r` would send `t` back: a test or step that fails, or, where `t` stands at its review, the
 reviewer's row requests changes on `t`'s own pull request, which rejects the round (`pullRound`). -/
@@ -622,7 +628,7 @@ too: LEGION's narrowing of 2026-12-18 17:14Z is the refusal of a failure that na
 and a report that would send the task itself back is refused whenever it would move it, which is what keeps merged
 work off every way back (`MergedNeverBackReport`). -/
 def ownOnMainFailure (t : Task) (row : Row) (r : Report) : Bool :=
-  onMain t && returnsTask t row r
+  neverReturns t && returnsTask t row r
 
 /-- The current report `r` is the completion of `t`'s implementation while `t`'s own pull request, as the state holds
 it, can change no more and does not hold the commit `r` reports: it is closed without merging (`PullRequestClosed`),
@@ -730,7 +736,7 @@ def tellLateReview (st : Stepping) (ti : Nat) (entry : Int64) (carried : Handoff
     let (input, _) := taskOf st.s.tasks id
     let place := lastImplementation input
     -- An input on main by its own pull request was never returned: its worker hears nothing (LEGION 22:48Z, (i)(b)).
-    if place == 0 || onMain input then
+    if place == 0 || neverReturns input then
       continue
     let role := (stepAt input place).1.role
     let (run, ok) := lastRunOfRole st.s.runs id role
@@ -1192,7 +1198,7 @@ def passAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
     -- The loader's ancestry fact is about the passed head it read (WF-OM1): a new passed head drops it (INFRA-6532,
     -- ProgressProof's control_flag_outlives_head).
     if implemented || !implements t then
-      t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
+      t := passedAt t head
     t := { t with joinedHead := head }
     changed := true
   if st.s.attests && merges t && lastStep && t.«at» < Int64.ofNat t.line.length then
