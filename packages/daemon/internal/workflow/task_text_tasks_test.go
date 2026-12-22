@@ -36,7 +36,7 @@ func twoRunning(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Is
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskWaiting},
 		planTask{id: "b", steps: []string{"planner", "implementer:b"}, agents: []claim.Agent{"planner", "impl-b"}, state: record.TaskWaiting},
-		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a", "b"}, noAttests: true, state: record.TaskWaiting})
 	firstStep(t, pool, engine, root.Key)
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))

@@ -176,7 +176,8 @@ pull request open, with no read of its head. -/
 def gateAttester : Task :=
   { (default : Task) with
     id := "m", line := [gateTestStep, mergeStep], «at» := 1, state := TaskRunning, wait := WaitAttestation,
-    needs := ["a"], attestationTargets := some ["a"], passedHead := "head-m", joinedHead := "head-m", joinedInputs := carried,
+    needs := ["a"], passedHead := "head-m", joinedHead := "head-m", joinedInputs := carried,
+    attestationTargets := some ["a"],
     pullState := PullRequestOpen, pullHead := "head-m" }
 
 /-- `a` done and `m` at its gate, in a generation that holds no run of `m`. -/
@@ -207,8 +208,8 @@ theorem gate_attester_run_waits :
 /-- `n` implements nothing (a tester), is done, and needs `i`. -/
 def nTask : Task :=
   { (default : Task) with
-    id := "n", line := [gateTestStep], «at» := 1, state := TaskDone, needs := ["i"]
-    attestationTargets := some ["i"], passedHead := "head-n" }
+    id := "n", line := [gateTestStep], «at» := 1, state := TaskDone, needs := ["i"], attestationTargets := some ["i"],
+    passedHead := "head-n" }
 
 /-- `i` implements, in `state`. -/
 def iTask (state : TaskState) : Task :=
@@ -316,7 +317,8 @@ def integration (aPull : String) : State :=
         id := "t",
         line := [{ (default : LineStep) with
                    phase := Testing, role := Tester, claim := "LEG-7/tester", attests := true, type := TypeTesting }],
-        «at» := 1, state := TaskRunning, needs := ["a", "c"], attestationTargets := some ["a", "c"], joinedHead := "t0",
+        «at» := 1, state := TaskRunning, needs := ["a", "c"], joinedHead := "t0",
+        attestationTargets := some ["a", "c"],
         joinedInputs := [{ key := "a", head := "a0" }, { key := "c", head := "c0" }], joinAttempt := 1,
         pullState := PullRequestOpen, pullHead := "t1" }],
     runs := [

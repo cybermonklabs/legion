@@ -5,9 +5,9 @@ package store
 // applied through a version (migrateThrough), one embedded migration applied out of stamp order
 // (applyVersion) and the versions of the migrations that add the saved-start pull-request columns
 // (savedStartPullVersion), the draft columns (PullRequestDraftVersion),
-// plan_tasks.agent_wait_effect, ended_unmerged, verifying_over, start_fresh, merger_owed_entry,
-// start_after_sign_off and started_base (coreAgentWaitVersion, endedUnmergedVersion,
-// verifyingOverVersion, startFreshVersion, taskMergerDebtsVersion, taskStartedBaseVersion) and
+// plan_tasks.agent_wait_effect, ended_unmerged, verifying_over, attests, start_fresh,
+// merger_owed_entry, start_after_sign_off and started_base (coreAgentWaitVersion, endedUnmergedVersion,
+// verifyingOverVersion, planTaskAttestsVersion, startFreshVersion, taskMergerDebtsVersion, taskStartedBaseVersion) and
 // issue_plans.carried_task_attestations and needs_unrecorded (carriedTaskAttestationsVersion,
 // planNeedsRecordedVersion), which this release's run
 // and plan readers name. A test that reads the daemon's state through internal/projection cannot be
@@ -24,6 +24,7 @@ const (
 	CoreAgentWaitVersion            = coreAgentWaitVersion
 	EndedUnmergedVersion            = endedUnmergedVersion
 	VerifyingOverVersion            = verifyingOverVersion
+	PlanTaskAttestsVersion          = planTaskAttestsVersion
 	CarriedTaskAttestationsVersion  = carriedTaskAttestationsVersion
 	StartFreshVersion               = startFreshVersion
 	TaskMergerDebtsVersion          = taskMergerDebtsVersion

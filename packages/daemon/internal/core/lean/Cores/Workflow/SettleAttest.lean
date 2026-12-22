@@ -134,8 +134,9 @@ theorem attestationNamed_view {a b : List Task} (h : a.map view = b.map view) (e
   obtain ⟨hfound, hv⟩ := taskOf_view h e.attester
   obtain ⟨hid, hn, hline, -⟩ := view_eq hv
   apply attestationNamed_congr e hfound
-  exact attestedInputs_read_eq e.position rfl hid hline hn (view_targets hv) fun id =>
-    ⟨(taskOf_view h id).1, (view_eq (taskOf_view h id).2).2.2.2.2.2.2⟩
+  exact attestedInputs_read_eq e.position rfl hid hline (view_targets hv) fun id =>
+    let hi := view_eq (taskOf_view h id).2
+    ⟨(taskOf_view h id).1, hi.2.2.1, hi.2.2.2.2.2.2⟩
 
 theorem attestationDeclared_view {a b : State} (h : a.tasks.map view = b.tasks.map view)
     (ha : a.attests = b.attests) (e : Attestation) : attestationDeclared a e = attestationDeclared b e := by
@@ -145,8 +146,9 @@ theorem attestationDeclared_view {a b : State} (h : a.tasks.map view = b.tasks.m
       isStepPlace (taskOf b.tasks e.attester).1 e.position := by
     unfold isStepPlace stepAt
     rw [hl]
-  have hi := attestedInputs_read_eq e.position ha hid hl hn (view_targets hv) fun id =>
-    ⟨(taskOf_view h id).1, (view_eq (taskOf_view h id).2).2.2.2.2.2.2⟩
+  have hi := attestedInputs_read_eq e.position ha hid hl (view_targets hv) fun id =>
+    let hi := view_eq (taskOf_view h id).2
+    ⟨(taskOf_view h id).1, hi.2.2.1, hi.2.2.2.2.2.2⟩
   rcases h₁ : taskOf a.tasks e.attester with ⟨x, fx⟩
   rcases h₂ : taskOf b.tasks e.attester with ⟨y, fy⟩
   simp only [h₁, h₂] at hf hs hi
@@ -2978,6 +2980,7 @@ def rejoinCase : Stepping :=
         { (default : Task) with id := "i", line := [dupStep], «at» := 1, state := TaskPassed, passedHead := "h1" },
         { (default : Task) with
           id := "a", needs := ["i"], «at» := 1, state := TaskRunning,
+          attestationTargets := some ["i"],
           line := [{ (default : LineStep) with phase := Testing, role := Tester, attests := true }] }] },
     effects := [], «at» := 0 }
 

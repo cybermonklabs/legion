@@ -98,7 +98,8 @@ at `a1`. -/
 def xWaiting (joined : String) : Task :=
   { (default : Task) with
     id := "x", line := [reviewStep, acceptStep], «at» := 1, state := TaskRunning, wait := WaitAttestation,
-    needs := ["a"], joinedHead := joined, joinAttempt := 1, pullState := PullRequestOpen, pullHead := "a1" }
+    needs := ["a"], attestationTargets := some ["a"],
+    joinedHead := joined, joinAttempt := 1, pullState := PullRequestOpen, pullHead := "a1" }
 
 /-- `x`'s reviewer's row: the maintainer's request for changes at `a1`, a person's, and no completion. -/
 def xRow : Row :=

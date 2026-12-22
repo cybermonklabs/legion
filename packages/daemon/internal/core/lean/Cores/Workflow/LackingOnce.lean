@@ -697,7 +697,12 @@ private theorem attestation_at_mark_low {a b : State} (h : LowerLe a.tasks b.tas
     · rw [he]; exact ⟨rfl, rfl, rfl, rfl⟩
     · exact ⟨he.1, he.2.2.1, he.2.1, he.2.2.2.2.2⟩
     · rw [he]; exact ⟨rfl, rfl, rfl, rfl⟩
-  exact SettleAttest.attestation_head_read_eq e ha hf hp.1 hp.2.1 hp.2.2.1 hp.2.2.2 (h.taskOf e.task).1 hm
+  have hline : (taskOf b.tasks e.task).1.line = (taskOf a.tasks e.task).1.line := by
+    rcases (h.taskOf e.task).2 with he | he | he
+    · rw [he]
+    · exact he.2.2.1
+    · rw [he]
+  exact SettleAttest.attestation_head_read_eq e ha hf hp.1 hp.2.1 hp.2.2.2 (h.taskOf e.task).1 hline hm
 
 private theorem marks_low_ready {a b : State} (h : LowerLe a.tasks b.tasks) (t : Task)
     (hr : (joinInputs b.tasks t).2 = true) : ∀ id ∈ implementationInputs a.tasks t,
