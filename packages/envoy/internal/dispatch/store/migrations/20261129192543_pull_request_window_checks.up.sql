@@ -7,9 +7,11 @@
 --   repo, number, head_sha
 --                    the pull request, repo as DISPATCH_MERGE_WINDOW_REPOS names it, and the head.
 --   settlement       every observation of the head's checks reduced into one, in the shape of a
---                    settlement (cistore.Summary): the newest run of each check name, the failed
---                    and cancelled checks, the commit statuses, and the generation and snapshot of
---                    the newest observation applied (delivery/window_checks.go, reduceWindowChecks).
+--                    settlement (cistore.Summary): the newest run of each check name; the newest
+--                    run of each check name by each App (CheckRunsByApp), kept only where the two
+--                    lists differ; the failed and cancelled checks; the commit statuses; and the
+--                    generation and snapshot of the last observation applied whole
+--                    (delivery/window_checks.go, reduceWindowChecks).
 --   failed_checks    every failed or cancelled check and failed status of settlement, sorted
 --                    (cistore.Summary.FailedChecks).
 --   unread           the reconcile's last read of the head's CI record failed or found none, and

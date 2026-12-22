@@ -8,8 +8,9 @@
 --
 -- The fill itself is store.FillDocumentSearch, which the boot runs in committed batches after
 -- the migrations and before the server serves (cmd/dispatch/startup_database.go). It is not a migration
--- because a migration is one transaction (store/store.go applyMigrationOnce), and the one
--- statement this file used to carry - `insert … select distinct on (artifact_id) … from
+-- because a migration is one transaction (store/store.go applyMigrationOnce) unless it is a single
+-- concurrent index build or drop marked non-transactional (pgmigrate.ExecNonTransactional), and
+-- the one statement this file used to carry - `insert … select distinct on (artifact_id) … from
 -- artifact_versions` - measured 35.5 s on a production-shaped database (artifact_versions
 -- 3337 MB, 200,000 versions, 40,000 documents), with every row it wrote uncommitted for those
 -- 35.5 s. 20261101182454's trigger is live by the time it runs, so a version write to a document
