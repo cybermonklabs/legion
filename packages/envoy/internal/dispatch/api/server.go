@@ -120,8 +120,7 @@ type Deps struct {
 	// reader's sign-in rule (holdsPeople): a reader with a Holds method, as identity.Membership
 	// has, says by it whether that rule holds anyone, and one with none holds people.
 	Standing identity.StandingReader
-	// People takes a person's people row `for share` in a mint's or a scope change's own
-	// transaction and reads the hold it records (heldAtMint); nil takes no lock and holds no mint.
+	// People reads the hold under the same row lock as each person credential write or relay.
 	People   PeopleLocks
 	CIStamps CIStamps
 	// Admins are the deployment's administrators (cmd/dispatch: DISPATCH_ADMINS), each a lowercase

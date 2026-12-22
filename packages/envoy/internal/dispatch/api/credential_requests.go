@@ -20,6 +20,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -30,9 +31,7 @@ import (
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -182,8 +181,7 @@ type credentialDecisionInput struct {
 // caller's canonical login, and the fields read from the browser's body are a machine login's
 // typed code and, on an approval alone (approve), the Dispatch scopes the person approves for a
 // Dispatch sign-in. Any other field the browser sends, an approver among them, and the scopes of a
-// denial, are ignored, never forwarded. An empty body is a decision with no code. Once the body has
-// arrived, a caller whose person is held now decides nothing (refuseHeldDecider).
+// denial, are ignored, never forwarded. An empty body is a decision with no code.
 func (s *server) decisionFor(w http.ResponseWriter, r *http.Request, actor model.Actor, approve bool) (cipher.Decision, bool) {
 	body, ok := s.readRelayBody(w, r)
 	if !ok {
@@ -196,9 +194,6 @@ func (s *server) decisionFor(w http.ResponseWriter, r *http.Request, actor model
 			return cipher.Decision{}, false
 		}
 	}
-	if s.refuseHeldDecider(w, r, actor) {
-		return cipher.Decision{}, false
-	}
 	decision := cipher.Decision{Approver: model.CanonicalLogin(actor.ID), Code: input.Code}
 	if approve {
 		decision.Scopes = input.Scopes
@@ -206,77 +201,56 @@ func (s *server) decisionFor(w http.ResponseWriter, r *http.Request, actor model
 	return decision, true
 }
 
-// refuseHeldDecider refuses the machine-login decision r carries, whose body has arrived, when
-// actor's person is held now, and answers whether it did: the caller was resolved before the body
-// came, which a slow body can stretch past a hold, so the hold is read again right before the
-// decision is relayed, as each credential's own check reads it. A personal token reads its
-// person's people row, and Standing for a confirmation older than an hour (personHold); a
-// broker-issued token the broker's answer again (Live) and the recorded hold (brokerTokenHold); a
-// browser its session, which every hold but one ends, and the recorded hold, which is that one:
-// another Google account's sign-in to the address, which leaves that account its session.
-func (s *server) refuseHeldDecider(w http.ResponseWriter, r *http.Request, actor model.Actor) bool {
-	if err := s.deciderHold(r, model.CanonicalLogin(actor.ID)); err != nil {
+// checkCredentialDecision releases the final local check before contacting the
+// broker. The returned context keeps the broker token's action budget through the
+// outgoing call. This transaction must never mark the external decision committed.
+func (s *server) checkCredentialDecision(w http.ResponseWriter, r *http.Request, actor model.Actor) (personCredentialWrite, bool) {
+	write, err := s.beginPersonCredentialWrite(r, actor, model.ScopeApprove, nil, "", true)
+	if err != nil {
 		s.writeAuthenticationError(w, r, err)
+		return personCredentialWrite{}, false
+	}
+	if err := write.tx.Commit(write.ctx); err != nil {
+		write.close()
+		s.writeAuthenticationError(w, r, err)
+		return personCredentialWrite{}, false
+	}
+	return write, true
+}
+
+func (s *server) refuseDecisionDeadline(w http.ResponseWriter, r *http.Request, write personCredentialWrite, err error) bool {
+	if err != nil && write.cancel != nil && errors.Is(write.ctx.Err(), context.DeadlineExceeded) {
+		s.writeHandlerError(w, r, err)
 		return true
 	}
 	return false
 }
 
-// deciderHold is refuseHeldDecider's read of person's hold, by the credential r presents: an error
-// is the refusal the decision gets.
-func (s *server) deciderHold(r *http.Request, person string) error {
-	ctx := r.Context()
-	var standing identity.Standing
-	var err error
-	switch presented, _ := s.credentialOf(r); presented {
-	case credentialBrokerToken:
-		if s.deps.BrokerTokens == nil {
-			return errNoBrokerConfigured()
-		}
-		caller, err := s.deps.BrokerTokens.Live(ctx, r)
-		if err != nil {
-			return s.brokerTokenRefusal(err)
-		}
-		return s.brokerTokenHold(ctx, caller)
-	case credentialPersonalToken:
-		if !s.holdsPeople() {
-			return nil
-		}
-		var facts identity.RowFacts
-		if facts, err = s.personRowFacts(ctx, person); err != nil {
-			return identityUnavailable(err)
-		}
-		standing, err = s.personHold(ctx, person, facts)
-	case credentialSignIn:
-		if _, err := s.deps.Identity.Login(r); err != nil {
-			return err
-		}
-		standing, err = s.recordedHold(ctx, person)
-		if err == nil && !standing.Held {
-			// Login may have waited for Google after reading the session generation.
-			// A replacement can end that session without leaving a hold.
-			if cookie, ok := s.deps.Identity.(identity.CookieIdentity); ok {
-				session, valid := auth.SessionFromRequest(r, cookie.SigningKey)
-				if !valid {
-					return identity.ErrNoIdentity
-				}
-				generation, found, checkErr := cookie.Sessions.CurrentSessionGeneration(ctx, session.Login)
-				if checkErr != nil {
-					return checkErr
-				}
-				if !found || generation != session.Generation {
-					return identity.ErrNoIdentity
-				}
-			}
-		}
+func (s *server) refuseDecisionRelay(w http.ResponseWriter, r *http.Request, write personCredentialWrite, err error) bool {
+	if s.refuseDecisionDeadline(w, r, write, err) {
+		return true
 	}
-	if err != nil {
-		return err
+	var refused *cipher.Error
+	if !errors.As(err, &refused) {
+		return false
 	}
-	if standing.Held {
-		return heldRefusal(person, standing)
+	switch refused.Code {
+	case "MEMBERSHIP_HELD":
+		writeError(w, r, apicode.MembershipHeld, brokerDecisionMessage(refused.Body, "Dispatch holds the approver's credentials"))
+	case "HOLD_UNCHECKABLE":
+		writeError(w, r, apicode.IdentityUnavailable, brokerDecisionMessage(refused.Body, "whether Dispatch holds the approver cannot be read"))
+	default:
+		return false
 	}
-	return nil
+	return true
+}
+
+func brokerDecisionMessage(body json.RawMessage, fallback string) string {
+	var answer struct{ Error string }
+	if json.Unmarshal(body, &answer) == nil && answer.Error != "" {
+		return answer.Error
+	}
+	return fallback
 }
 
 // --- GET /api/v1/credential-requests ---
@@ -326,8 +300,15 @@ func (s *server) approveCredentialRecord(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	body, err := client.Approve(r.Context(), r.PathValue("id"), decision, brokerApproverAtBrowser(r))
-	relayBrokerResponse(w, r, body, err)
+	write, ok := s.checkCredentialDecision(w, r, actor)
+	if !ok {
+		return
+	}
+	defer write.stop()
+	body, err := client.Approve(write.ctx, r.PathValue("id"), decision, brokerApproverAtBrowser(r))
+	if !s.refuseDecisionRelay(w, r, write, err) {
+		relayBrokerResponse(w, r, body, err)
+	}
 }
 
 func (s *server) denyCredentialRecord(w http.ResponseWriter, r *http.Request) {
@@ -339,8 +320,15 @@ func (s *server) denyCredentialRecord(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	body, err := client.Deny(r.Context(), r.PathValue("id"), decision, brokerApproverAtBrowser(r))
-	relayBrokerResponse(w, r, body, err)
+	write, ok := s.checkCredentialDecision(w, r, actor)
+	if !ok {
+		return
+	}
+	defer write.stop()
+	body, err := client.Deny(write.ctx, r.PathValue("id"), decision, brokerApproverAtBrowser(r))
+	if !s.refuseDecisionRelay(w, r, write, err) {
+		relayBrokerResponse(w, r, body, err)
+	}
 }
 
 func (s *server) lookupMachineCredential(w http.ResponseWriter, r *http.Request) {

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
@@ -169,6 +170,10 @@ func (s *server) decideRecord(w http.ResponseWriter, r *http.Request, approve bo
 	}
 	if (body.ApproverIssuer == "") != (body.ApproverSubject == "") {
 		writeError(w, http.StatusBadRequest, "APPROVER_ACCOUNT_INPUT", "approver_issuer and approver_subject name one account, so both are given or neither is")
+		return
+	}
+	// Dispatch checked before sending the request; ask afresh on this side of the hop.
+	if s.refuseHeld(w, r.WithContext(projectaccess.Fresh(r.Context())), body.Approver) {
 		return
 	}
 	// The generation is logged by value, none for a decision that carried none, so a refusal by it
@@ -331,6 +336,9 @@ func (s *server) decideSignInApprove(w http.ResponseWriter, r *http.Request, rec
 	}
 	if body.Code == nil || *body.Code == "" {
 		writeError(w, http.StatusBadRequest, "CODE_REQUIRED", "code is required to decide a box-approve request")
+		return
+	}
+	if s.refuseHeld(w, r.WithContext(projectaccess.Fresh(r.Context())), body.Approver) {
 		return
 	}
 	slog.Info("decision relayed", answer.ClipFields([]any{"caller", callerName, "approver", body.Approver,

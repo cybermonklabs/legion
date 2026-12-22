@@ -135,7 +135,15 @@ var brokerAccountRefusals = []brokerAccountRefusal{
 type brokerCall struct {
 	Routes   []string
 	Refusals []apicode.Refusal
+	Mapped   []brokerMappedRefusal
 	Missing  apicode.Refusal
+}
+
+// These verdicts reuse the caller refusals Dispatch already declares.
+type brokerMappedRefusal struct {
+	status int
+	name   string
+	code   apicode.Code
 }
 
 // brokerNotFoundCode is the code the broker answers, at 404, an id it holds no record of.
@@ -146,6 +154,11 @@ const brokerNotFoundCode = "NOT_FOUND"
 func (call brokerCall) code(status int, name string) (code apicode.Code, declared bool) {
 	if status == http.StatusNotFound && name == brokerNotFoundCode && !call.Missing.Code.IsZero() {
 		return call.Missing.Code, true
+	}
+	for _, refusal := range call.Mapped {
+		if refusal.status == status && refusal.name == name {
+			return refusal.code, true
+		}
 	}
 	for _, refusal := range call.Refusals {
 		if refusal.Code.Name() == name && refusal.Code.Status() == status {
@@ -207,6 +220,10 @@ var (
 			brokerRecordIDInputRefusal, brokerRecordTerminalRefusal, brokerRequestTooLargeRefusal, brokerScopeNotAskedRefusal,
 			brokerScopeNotConsentableRefusal, brokerScopesOnDenialRefusal, brokerScopesRequiredRefusal,
 			brokerServiceLogsInWithTokenRefusal,
+		},
+		Mapped: []brokerMappedRefusal{
+			{http.StatusForbidden, "MEMBERSHIP_HELD", apicode.MembershipHeld},
+			{http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", apicode.IdentityUnavailable},
 		},
 		Missing: credentialRequestMissingRefusal,
 	}
@@ -479,8 +496,7 @@ func (s *server) listCredentialRequestsV2(w http.ResponseWriter, r *http.Request
 // which it answers only a caller it admitted, is that same no-op, answered with the login as the
 // code read it. A decision that names no code reads no record: the broker refuses it, and its
 // refusal is answered as every refusal of brokerDecisionCall is (relayBrokerRefusalV2). An approve
-// or a deny by a caller whose person is held once the body has arrived is refused before any of it
-// (refuseHeldDecider), as /api/v1's are.
+// or a deny makes its final credential check after any lookup and before it is sent.
 func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Request) {
 	actor, client, ok := s.decidingBrokerCaller(w, r)
 	if !ok {
@@ -490,17 +506,18 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 		dismissCredentialRequestV2(w, r, client, model.CanonicalLogin(actor.ID))
 		return
 	}
-	// The body has arrived, so the caller's hold is read again before anything is relayed: the
-	// code's lookup as well as the decision, so a held person reads no record either.
-	if s.refuseHeldDecider(w, r, actor) {
-		return
-	}
 	input, id, login := v2Body[credentialRequestStateV2Input](r), r.PathValue("id"), model.CanonicalLogin(actor.ID)
 	browser := brokerApproverAtBrowser(r)
 	// standing is a service's login the code read already denied, which a deny sent again leaves
 	// as it stands once the broker admits its caller.
 	var standing json.RawMessage
 	if input.Code != nil {
+		// Retain the early refusal before a lookup reads the broker's record.
+		early, ok := s.checkCredentialDecision(w, r, actor)
+		if !ok {
+			return
+		}
+		early.stop()
 		record, raw, err := lookupMachineRecord(r.Context(), client, *input.Code, browser)
 		if err != nil {
 			s.writeBrokerLookupError(w, r, err)
@@ -519,15 +536,19 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	}
-	// The lookup can block until after the approver's session or access ends.
-	if input.Code != nil && s.refuseHeldDecider(w, r, actor) {
+	write, ok := s.checkCredentialDecision(w, r, actor)
+	if !ok {
 		return
 	}
+	defer write.stop()
 	decide := client.Deny
 	if input.State == "approved" {
 		decide = client.Approve
 	}
-	decided, err := decide(r.Context(), id, cipher.Decision{Approver: login, Code: input.Code}, browser)
+	decided, err := decide(write.ctx, id, cipher.Decision{Approver: login, Code: input.Code}, browser)
+	if s.refuseDecisionDeadline(w, r, write, err) {
+		return
+	}
 	if err != nil {
 		var brokerErr *cipher.Error
 		if standing != nil && errors.As(err, &brokerErr) &&

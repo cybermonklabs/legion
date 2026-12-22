@@ -216,16 +216,17 @@ type Rig struct {
 type Option func(*rigConfig)
 
 type rigConfig struct {
-	lease               time.Duration
-	maxConns            int
-	minters             map[string]requests.Minter
-	accessLifetime      time.Duration
-	personPods          []personPod
-	exchangeAccounts    string
-	exchangeJobAccounts string
-	exchangeListings    map[string]string
-	podRegistrars       api.PodRegistrars
-	projectAccess       *projectaccess.Client
+	lease                time.Duration
+	maxConns             int
+	minters              map[string]requests.Minter
+	accessLifetime       time.Duration
+	personPods           []personPod
+	exchangeAccounts     string
+	exchangeJobAccounts  string
+	exchangeListings     map[string]string
+	personSignInApproval *oauth.ApproveSettings
+	podRegistrars        api.PodRegistrars
+	projectAccess        *projectaccess.Client
 	// projectAccessNow is the clock WithDispatchAccess gives the client and the gate; nil is the
 	// wall clock.
 	projectAccessNow func() time.Time
@@ -321,6 +322,7 @@ type providerConfig struct {
 	accessLifetime time.Duration
 	projectAccess  projectaccess.Access
 	hold           *hold.Gate
+	approve        *oauth.ApproveSettings
 	// identities is the identity registry NewRig built and whose listed identities it gives the
 	// request machine too; nil has NewOAuthProvider build its own (newIdentities).
 	identities *identity.Registry
@@ -431,6 +433,11 @@ func WithAccessLifetime(d time.Duration) Option {
 // enroll.Service.MachineCredentials).
 func WithPersonSignIn(google *oidctest.Issuer) Option {
 	return func(c *rigConfig) { c.personSignIn = google }
+}
+
+// WithPersonSignInApproval lets a test confirm a box sign-in's approve request.
+func WithPersonSignInApproval(settings *oauth.ApproveSettings) Option {
+	return func(c *rigConfig) { c.personSignInApproval = settings }
 }
 
 // WithProfiles serves file as the deployment's profiles file, the JSON BROKER_PROFILES_FILE
@@ -714,6 +721,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	}
 	providerOptions := []ProviderOption{func(c *providerConfig) {
 		c.identities, c.personSignIns = identities, config.personSignIn != nil
+		c.approve = config.personSignInApproval
 	}}
 	// The hold gate, as main builds it where BROKER_PROJECT_ACCESS_URL is set: on the exchange's
 	// own Dispatch client, which keeps its answers in this rig's store. Without WithDispatchAccess
@@ -796,6 +804,23 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	rig.UIToken = rig.MintAccountToken(t, APIAccount, time.Hour)
 	rig.ListenerToken = rig.MintAccountToken(t, ListenerAccount, time.Hour)
 	return rig
+}
+
+// MintApproveGrantForTest runs the broker's proxy minting step for a grant the
+// test's own rig issued. Tests of Dispatch can then present the same credential
+// shape without also building a proxy and its certificate chain.
+func (r *Rig) MintApproveGrantForTest(t *testing.T, id, thumbprint string) string {
+	t.Helper()
+	grants := oauthstore.ApproveGrants{Store: oauthstore.New(r.Store.Pool)}
+	grant, err := grants.MintedByID(t.Context(), strings.TrimPrefix(id, "approve:"))
+	if err != nil {
+		t.Fatalf("read the test broker's approve grant: %v", err)
+	}
+	token, err := r.deps.OAuth.MintGrantToken(t.Context(), grant, thumbprint)
+	if err != nil {
+		t.Fatalf("mint the test broker's approve grant token: %v", err)
+	}
+	return token
 }
 
 // openSecretStore opens backend as cmd/cipherd opens the store it mounts: its configuration
@@ -1002,7 +1027,7 @@ func NewOAuthProvider(t *testing.T, st *store.Store, issuer *oidctest.Issuer, op
 	provider, err := oauth.New(oauth.Config{
 		Secret: secret, DeviceLifetime: DeviceLifetime, AccessLifetime: accessLifetime,
 		RefreshLifetime: 7 * 24 * time.Hour, VerificationURL: MachineLoginURL, ProofSkew: time.Minute,
-		Exchange: exchangeConfig, DispatchSignIn: config.dispatchSignIn,
+		Exchange: exchangeConfig, DispatchSignIn: config.dispatchSignIn, Approve: config.approve,
 	}, oauthStore)
 	if err != nil {
 		t.Fatalf("oauth.New: %v", err)

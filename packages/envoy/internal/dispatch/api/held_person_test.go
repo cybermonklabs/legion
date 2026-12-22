@@ -531,8 +531,8 @@ func TestALiveSocketOfAHeldPersonCloses(t *testing.T) {
 // alice's address, the browser that sign-in gave mints no personal token and widens none, on
 // /api/v1 and /api/v2 alike: each is refused 401 MEMBERSHIP_HELD naming the address, and no token
 // is made or changed. The mint and the scope change read that hold under their own lock of her
-// people row (Deps.People). A hold Google's refusal records is not this one, and leaves her
-// browser's mint as it was: that hold ends the browser's session, which is what refuses it.
+// people row (Deps.People). Google's recorded refusal also bars the write even
+// if the test's header identity still names her without a browser session.
 //
 // Control: make the mint skip its read of the hold. Its rows answer 201, and the test fails naming
 // them.
@@ -572,7 +572,9 @@ func TestAMintAtAnAddressAnotherAccountHoldsIsRefused(t *testing.T) {
 
 	releasePerson(t, database, "alice")
 	holdPerson(t, database, "alice", "")
-	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "under a hold Google's refusal records"}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("the mint while the hold Google's refusal records stands, which no browser session survives = %d %s, want 201: only another account's sign-in holds the browser's mint", response.Code, response.Body.String())
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": "under a hold Google's refusal records"}, "alice")
+	requireHeldRefusal(t, response, "a mint while Google's recorded refusal stands")
+	if after := countTokens(); after != before {
+		t.Fatalf("a mint under Google's recorded refusal added a token: count=%d, before=%d", after, before)
 	}
 }
