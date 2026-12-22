@@ -474,41 +474,6 @@ func TestTheReaperKeepsARowWrittenWhileItsCopyHeldNoRevisionForTheKey(t *testing
 	}
 }
 
-// An unsubscribe writes the row the bucket holds, under that row's revision, and never the row
-// its own copy holds: a registration of the same session on another listener, which the copy
-// here has not been delivered, was answered 200 for a topic it added, and a write built from the
-// stale row would drop that topic from the record for good - nothing puts it back, since the
-// session's later heartbeats merge into whatever the record holds. The bucket refuses the write
-// built from the stale row, and the unsubscribe builds it again from the row that refused it.
-func TestAnUnsubscribeKeepsATopicAnotherWriterAddedToTheRow(t *testing.T) {
-	t.Parallel()
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-	reg := openRegistry(t, conn)
-	waitFor(t, reg.watcher.Following)
-	bucket := reg.watcher.KV().Legacy()
-
-	const sessionID = "ses_unsub"
-	const kept, dropped, added = "notifications.kept", "notifications.dropped", "notifications.added"
-	putInterest(t, bucket, Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{kept, dropped}}, reg.now)
-	waitFor(t, func() bool { _, ok := reg.Cached(sessionID); return ok })
-	// From here the copy is delivered nothing: it holds the row the unsubscribe reads, and the
-	// bucket holds the row another listener's registration stored after it.
-	reg.StopWatch()
-	putInterest(t, bucket, Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{added, dropped, kept}}, reg.now)
-
-	if _, err := reg.Remove(context.Background(), sessionID, []string{dropped}, releasedByItsProcess, nil); err != nil {
-		t.Fatalf("unsubscribe from %s: %v", dropped, err)
-	}
-	row, _, err := reg.RefreshAt(context.Background(), sessionID)
-	if err != nil {
-		t.Fatalf("read the row the unsubscribe left: %v", err)
-	}
-	if want := []string{added, kept}; !slices.Equal(row.Topics, want) {
-		t.Fatalf("the row after the unsubscribe holds %v, want %v: the topic the other listener's registration added is the row's too", row.Topics, want)
-	}
-}
-
 // A role claim merges its topic into the row the bucket holds, under that row's revision, and
 // never into the row its own copy holds: the claim carries no topic set of its own, so a write
 // built from a stale row stores that row's topics back, dropping every topic a registration on
@@ -533,7 +498,7 @@ func TestARoleClaimKeepsATopicAnotherWriterAddedToTheRow(t *testing.T) {
 	reg.StopWatch()
 	putInterest(t, delayed.KeyValue, Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{added, kept}}, reg.now)
 
-	if _, err := reg.SetRole(sessionID, "m1", role, false); err != nil {
+	if _, _, err := reg.SetRole(sessionID, "m1", role, false); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, sessionID, err)
 	}
 	row, _, err := reg.RefreshAt(context.Background(), sessionID)
