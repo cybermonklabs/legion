@@ -264,8 +264,7 @@ def CIMergeReturnEntry (s : State) (w : TestingWait) (task : String) (mergePlace
     ∃ t, taskOf s.tasks task = (t, true) ∧ t.«at» = mergePlace ∧ t.state = TaskRunning ∧ standing t = Merging ∧
       implements t = false ∧ onMain t = false ∧ ciHead t = w.tested ∧
       (entryRun s.runs t.id t.«at» Merger).2 = true ∧ (entryRun s.runs t.id t.«at» Merger).1.entry = w.entry ∧
-      ciAttestingPlace t = place ∧ place ≠ 0 ∧
-      (∃ o ∈ s.owed, o.task = t.id ∧ o.place = t.«at»)
+      ciAttestingPlace t = place ∧ place ≠ 0
 
 /-- The places the event `e` can enter a task at, by the rules, from the input state `s`: a taken
 report's own moves and returns, its returned inputs and the tasks its settle moves on; a pull request

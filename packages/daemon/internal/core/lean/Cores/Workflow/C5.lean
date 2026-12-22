@@ -182,7 +182,7 @@ def AttestWaitCause (s : State) (e : Event) (o : Owed) : Prop :=
 matching merge owe when it returns the task to its first attester, without requiring a different place. -/
 def LeaveCause (s : State) (e : Event) (o : Owed) : Prop :=
   (C5Frames.DistinctTasks s → ∃ p, p ≠ o.place ∧ C5Frames.EnteredByEvent s e o.task p) ∨
-    (e.kind = EventTesting ∧ e.testing.cause = CauseMergeReturn ∧
+    (o ∈ s.owed ∧ e.kind = EventTesting ∧ e.testing.cause = CauseMergeReturn ∧
       ∃ p, C5Frames.CIMergeReturnEntry s e.testing.wait o.task o.place p)
 
 /-- `o` is owed for a run a settle ends: an `end_step` of `o`'s task, role and entry, `stopped`, at a `Settle` or
@@ -2071,7 +2071,7 @@ theorem int64_add_one_ne (x : Int64) : x + 1 ≠ x := by
 
 /-- Withdraw the owes at a task/place where the event has authority to make them no longer wanted. -/
 theorem ok_moot_place {st : Stepping} {id : String} {p : Int64} (h : Ok s e A st)
-    (hcause : ∀ o : Owed, o.task = id → o.place = p → LeaveCause s e o) :
+    (hcause : ∀ o ∈ st.s.owed, o.task = id → o.place = p → LeaveCause s e o) :
     Ok s e A (mootOwed st (fun o => o.task == id && o.place == p) Core.NoLongerWanted) := by
   refine ok_of_block (m := fun o => o.task == id && o.place == p) (by_ := Core.NoLongerWanted) (tail := []) h
     ?_ ?_ ?_ ?_ ?_ trivial (by simp) ?_ ?_ ?_ (WaitersFrom.of_eq (by simp only [mootOwed_eq]))
@@ -2083,9 +2083,9 @@ theorem ok_moot_place {st : Stepping} {id : String} {p : Int64} (h : Ok s e A st
   · intro o ho
     simp only [mootOwed_eq, List.mem_filter] at ho
     exact Or.inl ho.1
-  · intro o _ hmo
+  · intro o ho hmo
     simp only [Bool.and_eq_true, beq_iff_eq] at hmo
-    exact Or.inr (Or.inr ⟨rfl, hcause o hmo.1 hmo.2⟩)
+    exact Or.inr (Or.inr ⟨rfl, hcause o ho hmo.1 hmo.2⟩)
   · simpa only [mootOwed_eq] using h.lines
   · simpa only [mootOwed_eq] using h.pull
 
@@ -2093,16 +2093,18 @@ theorem ok_moot_place {st : Stepping} {id : String} {p : Int64} (h : Ok s e A st
 theorem ok_moot_left {st : Stepping} {id : String} {p : Int64} (h : Ok s e A st)
     (hleft : C5Frames.DistinctTasks s → ∃ q, q ≠ p ∧ C5Frames.EnteredByEvent s e id q) :
     Ok s e A (mootOwed st (fun o => o.task == id && o.place == p) Core.NoLongerWanted) :=
-  ok_moot_place h fun o hi hp => Or.inl fun hd => by
+  ok_moot_place h fun o _ hi hp => Or.inl fun hd => by
     rw [hi, hp]
     exact hleft hd
 
 /-- The CI command withdraws its merge entry's owes under the same guards that authorize its attester entry. -/
 theorem ok_moot_mergeReturn {st : Stepping} {id : String} {p target : Int64} (h : Ok s e A st)
+    (hsource : st.s.owed = s.owed)
     (he : e.kind = EventTesting) (hc : e.testing.cause = CauseMergeReturn)
     (hentry : C5Frames.CIMergeReturnEntry s e.testing.wait id p target) :
     Ok s e A (mootOwed st (fun o => o.task == id && o.place == p) Core.NoLongerWanted) :=
-  ok_moot_place h fun o hi hp => Or.inr ⟨he, hc, target, by rw [hi, hp]; exact hentry⟩
+  ok_moot_place h fun o ho hi hp =>
+    Or.inr ⟨by simpa only [hsource] using ho, he, hc, target, by rw [hi, hp]; exact hentry⟩
 
 /-- A return's leaving of its place (`leftFrom`): to another place, the withdrawal `ok_moot_left` keeps, where the
 event enters the task at another place (`hleft`); to its own place, nothing. -/
