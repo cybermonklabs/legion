@@ -403,8 +403,10 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 				grants.Machine, testenvoy.PinnedGrantsRelease, grants.Revision)
 		}
 	}
-	r.note("nats-server on %s, /connz on %s:%d, sessions admitted with no credential as members (core.SessionPermissions)",
-		r.nats.url, r.nats.host, r.nats.monitorPort)
+	if !external {
+		r.note("nats-server on %s, /connz on %s:%d, sessions admitted with no credential as members (core.SessionPermissions)",
+			r.nats.url, r.nats.host, r.nats.monitorPort)
+	}
 	r.note("every pane's turns go to %s (%s)", r.model, r.choice)
 	return r
 }

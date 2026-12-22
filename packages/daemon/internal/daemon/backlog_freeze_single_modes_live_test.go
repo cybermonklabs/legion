@@ -458,7 +458,8 @@ func (g *freezeGitHub) openPullRequest(origin *upgradeOrigin, seed, run, issue s
 	}
 	remote := "https://github.com/" + g.repo.String() + ".git"
 	helper := "credential.helper=" + g.credentialHelper()
-	origin.must(seed, "-c", helper, "fetch", "--quiet", "--depth", "1", remote, g.defaultBranch+":refs/remotes/test/"+g.defaultBranch)
+	// Whole, not shallow: the run's git server takes no shallow history.
+	origin.must(seed, "-c", helper, "fetch", "--quiet", remote, g.defaultBranch+":refs/remotes/test/"+g.defaultBranch)
 	base := origin.must(seed, "rev-parse", "refs/remotes/test/"+g.defaultBranch)
 	origin.must(seed, "push", "--quiet", "--force", origin.bare, base+":refs/heads/"+g.defaultBranch)
 	origin.must(seed, "checkout", "--quiet", "-B", g.branch, base)
