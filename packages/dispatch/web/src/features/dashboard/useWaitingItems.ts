@@ -1,5 +1,11 @@
-import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import {
+  notifyManager,
+  queryOptions,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 
 import { api } from "../../api/client";
 import { issueCoverageQuery, issueQuery, myRepliesKey, whoAmIQuery } from "../../api/queries";
@@ -320,31 +326,61 @@ export interface WaitingView {
  * its key, never by its age (`EVENT_FRESH`), so a part that mounts again sends none of them a
  * second time.
  */
-export function useWaitingItems(issueKey: string): WaitingView {
+export function useWaitingItems(issueKey: string, fetch = true): WaitingView {
   const whoAmI = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data;
   const viewer = whoAmI?.login;
   const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH }).data;
-  const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH }).data;
-  const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH }).data;
+  const askOptions = openAsksQuery(issueKey);
+  const decisionOptions = issueDecisionsQuery(issueKey, fetch);
+  const coverageOptions = issueCoverageQuery(issueKey);
+  const replyOptions = dashboardRepliesQuery(issueKey);
+  const asks = useQuery({ ...askOptions, ...EVENT_FRESH, enabled: fetch }).data;
+  const decisions = useQuery({ ...decisionOptions, ...EVENT_FRESH }).data;
   // The documents a Change of one of the decisions can be anchored in, whose comments hold them.
-  const changeDocuments = useMemo(
-    () => (issue === undefined ? [] : [...changeDocumentIds(issue, decisions)]),
-    [decisions, issue]
+  const changeReads = useMemo(
+    () =>
+      issue === undefined
+        ? []
+        : [...changeDocumentIds(issue, decisions)].map((id) => ({
+            ...decisionChangesQuery(issueKey, id),
+            ...EVENT_FRESH,
+            enabled: fetch,
+          })),
+    [decisions, fetch, issue, issueKey]
   );
   const changes = useQueries({
     combine: everyDocumentsChanges,
-    queries: changeDocuments.map((artifact) => ({
-      ...decisionChangesQuery(issueKey, artifact),
-      ...EVENT_FRESH,
-    })),
+    queries: changeReads,
   });
-  const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH }).data;
-  const replies = useQuery({ ...dashboardRepliesQuery(issueKey), ...EVENT_FRESH }).data;
+  const coverage = useQuery({ ...coverageOptions, ...EVENT_FRESH, enabled: fetch }).data;
+  const replies = useQuery({ ...replyOptions, ...EVENT_FRESH, enabled: fetch }).data;
+  const client = useQueryClient();
+  // The refresh scheduler marks inactive reads invalid on events without fetching them. An
+  // observer with `enabled: false` does not report that through its `isStale` property.
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      if (fetch) return () => undefined;
+      return client.getQueryCache().subscribe(notifyManager.batchCalls(onChange));
+    },
+    [client, fetch]
+  );
+  const cacheInvalid = useSyncExternalStore(subscribe, () => {
+    if (fetch) return false;
+    return (
+      client.getQueryState(askOptions.queryKey)?.isInvalidated === true ||
+      client.getQueryState(decisionOptions.queryKey)?.isInvalidated === true ||
+      client.getQueryState(coverageOptions.queryKey)?.isInvalidated === true ||
+      client.getQueryState(replyOptions.queryKey)?.isInvalidated === true ||
+      changeReads.some(({ queryKey }) => client.getQueryState(queryKey)?.isInvalidated)
+    );
+  });
   const loaded =
+    !cacheInvalid &&
     whoAmI !== undefined &&
     issue !== undefined &&
     asks !== undefined &&
     decisions !== undefined &&
+    (fetch || changes !== undefined) &&
     coverage !== undefined &&
     replies !== undefined;
   return useMemo(
