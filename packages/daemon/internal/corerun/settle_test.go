@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // settling is the tally core held to a rule over each whole apply, as the workflow engine holds the
@@ -58,7 +57,7 @@ func TestASettlerSettlesEachApplyAfterItsLastCarrierInItsTransaction(t *testing.
 	if _, err := pool.Exec(t.Context(), `create table corerun_settled (queued bigint not null)`); err != nil {
 		t.Fatal(err)
 	}
-	r := corerun.NewComposed[tallyState, tallyEvent, tallyEffect](store.NewPool(pool), settling{}).WithClock(clocktest.New(epoch))
+	r := corerun.NewComposed[tallyState, tallyEvent, tallyEffect](factPool(pool), settling{}).WithClock(clocktest.New(epoch))
 	apply(t, r, "s", "ask-1", tallyEvent{Kind: "add", N: 1, Ask: true})
 	if n := count(t, pool, `select count(*) from corerun_settled where queued = 1`); n != 1 {
 		t.Fatalf("settles that counted the one ask the apply carried = %d, want 1", n)
