@@ -46,6 +46,7 @@ func (s *documentSpeller) readWhole(markdown string) (*wholeReading, error) {
 	}
 	reading.written = &Node{Type: "doc", Children: children}
 	tree, starts, err := readBlockSource(renderingReader, markdown, s.budget.reading(readBackBudget()))
+	s.excludeFirstReadings(reading.tops)
 	switch {
 	case errors.Is(err, ErrSchema):
 		return reading, nil
@@ -64,6 +65,7 @@ func (s *documentSpeller) readWhole(markdown string) (*wholeReading, error) {
 		spellCopyWork.Add(uint64(len(lineFed)))
 	}
 	read, lineFeeds, err := readBlockSource(writtenReader, lineFed, s.budget.reading(NewWriteBudget()))
+	s.excludeFirstReadings(reading.lineFeedTops)
 	switch {
 	case errors.Is(err, ErrSchema):
 		reading.tree = nil
@@ -73,6 +75,19 @@ func (s *documentSpeller) readWhole(markdown string) (*wholeReading, error) {
 	}
 	reading.read, reading.lineFeeds = read, lineFeeds
 	return reading, nil
+}
+
+// excludeFirstReadings takes out of the unit the bytes a parse of the whole reading read, at tops,
+// of each block holding no candidate: its first reading, which no reading of its own makes, so that
+// it is no part of the unit as each block's own first reading is not (spellAt). The whole reading
+// runs once in a spelling's budget (spellWithBudget), so each such reading there is the block's
+// first.
+func (s *documentSpeller) excludeFirstReadings(tops []topRange) {
+	for index, at := range s.rendered {
+		if at >= 0 && s.blocks[index] == nil {
+			s.budget.excluded += uint64(tops[at].to - tops[at].from)
+		}
+	}
 }
 
 // lineFeedRanges is tops, ranges in ascending order of markdown, as they stand in

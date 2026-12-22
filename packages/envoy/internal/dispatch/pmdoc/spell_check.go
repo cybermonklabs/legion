@@ -39,6 +39,8 @@ type blockSpeller struct {
 	// with the textblocks it misread where that reading was local (localMisreads), nil otherwise:
 	// the same rungs write the same bytes there, so no later reading there renders them again.
 	misreads map[string]map[string]bool
+	// named is the nodes the last reading the block took named (culprits), not yet read back since.
+	named []int
 	// budget is the search the block is spelled in (spellBudget), nil for a block a test reads
 	// alone. stopping is whether the work bound stopped the block as it was read (stop), and cut
 	// whether the bound cut its spelling short, its step, its restore or its first reading, so that
@@ -649,7 +651,7 @@ type blockPlace struct {
 // is taken out is left for the caller to write as nothing. Its first write and first reading are
 // no part of its budget's unit.
 func (b *blockSpeller) spellAt(r *renderer, at blockPlace) error {
-	b.misreads = nil
+	b.misreads, b.named = nil, nil
 	if !b.reading.done && b.budget.isUnread() {
 		b.reading.done = true
 	}
@@ -798,27 +800,29 @@ func judgeReading(want, doc *Node, starts []int, from, to, sentinel int) blockVe
 	return verdict
 }
 
-// step takes the block's next rungs after a reading, and reports whether it changed them. Where
-// the block reads otherwise, the nodes the misread names step one rung, until the block's eighth
-// reading, after which every node steps to its removal; a block whose nodes all stand at their
-// removal and that still reads back otherwise takes its last rung, the block the parse gives,
-// only where a parse gives one and its reading runs past none of its bytes. Where the reading
-// takes the work past its budget's bound, the block stops (stop).
+// step takes the block's next rungs after a reading, and reports whether it changed them. The work
+// bound is checked before the reading is taken: where the work passed it, the block stops (stop),
+// even where the reading reads back. Otherwise, where the block reads otherwise, the nodes the
+// misread names step one rung, until the block's eighth reading, after which every node steps to
+// its removal; a block whose nodes all stand at their removal and that still reads back otherwise
+// takes its last rung, the block the parse gives, only where a parse gives one and its reading runs
+// past none of its bytes.
 func (b *blockSpeller) step(verdict blockVerdict) bool {
 	b.reading.rounds++
 	switch {
+	case !b.stopping && b.budget.over() && b.stop(b.unread(verdict)):
 	case verdict.readsBack:
 		b.reading.readsBack, b.reading.done = true, true
 		return false
 	case b.innocent(verdict):
 		b.reading.done = true
 		return false
-	case b.stopping || b.budget.over():
-		if !b.stop(verdict) {
+	case b.stopping:
+		if !b.stepOn(b.culprits(verdict)) {
 			b.reading.done, b.reading.parsed = true, !verdict.crossing && !verdict.refused
 			return false
 		}
-	case b.reading.rounds < spellRounds && b.stepNodes(b.culprits(verdict)):
+	case b.reading.rounds < spellRounds && b.stepNamed(verdict):
 	case !b.allRemoved():
 		for _, n := range b.nodes {
 			n.at = max(n.at, n.removal())
@@ -831,26 +835,43 @@ func (b *blockSpeller) step(verdict blockVerdict) bool {
 	return true
 }
 
-// stop is the step of a block the work bound stopped, which reads as no other block: the nodes the
-// misread names take their nearest spelling (nearestLossy) and are read again, and while the block
-// still reads otherwise they step on one rung at a time, as step steps them, never all of them
-// straight to their removal and never another node. It reports whether a node moved; one that
-// moves none leaves the block the parse gives (step).
-func (b *blockSpeller) stop(verdict blockVerdict) bool {
-	b.cut = true
-	culprits := b.culprits(verdict)
+// unread is the nodes not yet read back where the work bound stops the block at a reading: those it
+// names where it reads otherwise, and where it reads back, which the stop does not take, those the
+// reading before it named.
+func (b *blockSpeller) unread(verdict blockVerdict) []int {
+	if verdict.readsBack || b.innocent(verdict) {
+		return b.named
+	}
+	return b.culprits(verdict)
+}
+
+// stepNamed steps the nodes the reading names (stepNodes), which are then the nodes not yet read
+// back (named).
+func (b *blockSpeller) stepNamed(verdict blockVerdict) bool {
+	b.named = b.culprits(verdict)
+	return b.stepNodes(b.named)
+}
+
+// stop is the first step of a block the work bound stopped, which reads as no other block: each of
+// nodes, those not yet read back (unread), takes its nearest spelling (nearestLossy), and the block
+// is read again. It reports whether a node moved; where none did, the reading stands as it read
+// (step), and while the block still reads otherwise its nodes step on (stepOn).
+func (b *blockSpeller) stop(nodes []int) bool {
+	b.cut, b.stopping = true, true
 	moved := false
-	if !b.stopping {
-		b.stopping = true
-		for _, index := range culprits {
-			if n := b.nodes[index]; n.at < n.nearestLossy() {
-				n.at, moved = n.nearestLossy(), true
-			}
+	for _, index := range nodes {
+		if n := b.nodes[index]; n.at < n.nearestLossy() {
+			n.at, moved = n.nearestLossy(), true
 		}
 	}
-	if moved {
-		return true
-	}
+	return moved
+}
+
+// stepOn steps each of culprits one rung, as a block the work bound stopped steps while it reads
+// otherwise: never all of them straight to their removal and never another node. It reports whether
+// a node moved; one that moves none leaves the block the parse gives (step).
+func (b *blockSpeller) stepOn(culprits []int) bool {
+	moved := false
 	for _, index := range culprits {
 		if n := b.nodes[index]; n.at < len(n.ladder)-1 {
 			n.at++

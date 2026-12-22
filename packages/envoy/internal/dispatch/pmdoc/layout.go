@@ -428,7 +428,8 @@ type splicedRendering struct {
 }
 
 // splice is Splice, its blocks spelled in budget: one that reads nothing back writes each changed
-// and inserted block at its nodes' starting rungs and reads it back once (SpliceUnsearched).
+// and inserted block at its nodes' starting rungs and reads it back once (SpliceUnsearched), after
+// every decline, so that a splice that declines has read no block the whole render reads again.
 func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(index int) (*Node, error), budget *spellBudget) (spliced *splicedRendering, err error) {
 	defer recoverPanic(&spliced, &err, "splicing a document's blocks")
 	if l == nil || !l.incremental || read == nil || len(l.ends) == 0 || len(markdown) != int(l.ends[len(l.ends)-1])+len("\n") {
@@ -486,6 +487,13 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	s.r.b.WriteString("\n")
 	if len(s.offsets) > 0 || uint64(s.r.b.Len()) > math.MaxUint32 {
 		return nil, nil
+	}
+	for _, block := range s.unread {
+		readsBack, err := unreadReadsBack(block.b, string(s.r.b.Bytes()[block.from:block.to]), block.first, block.last, s.notes)
+		if err != nil {
+			return nil, nil
+		}
+		s.readsBack = s.readsBack && readsBack
 	}
 	answered := s.r.blockOffsets
 	if len(answered) == 0 {
@@ -579,7 +587,8 @@ func (l *Layout) labelsAfter(runs []BlockRun, read func(index int) (*Node, error
 // taken yet, the renderer writing the new markdown and recording the new offsets, the new layout so
 // far, the list markers of the new blocks so far, and how many blocks the new document holds and
 // the footnotes a block spelled in place reads around it (blockSpeller.check); the search its
-// blocks are spelled in, and whether each block it wrote read back.
+// blocks are spelled in, the blocks it wrote and is still to read (unread), and whether each block
+// it read read back.
 type splicer struct {
 	l         *Layout
 	markdown  string
@@ -591,7 +600,16 @@ type splicer struct {
 	blocks    int
 	notes     footnoteContext
 	budget    *spellBudget
+	unread    []unreadBlock
 	readsBack bool
+}
+
+// unreadBlock is a block holding a candidate that a splice reading nothing back wrote, from to in
+// its new markdown, opening the document where first says and ending it where last says.
+type unreadBlock struct {
+	b           *blockSpeller
+	from, to    int
+	first, last bool
 }
 
 // separate writes the separator before the next new block, where a block stands before it.
@@ -654,8 +672,8 @@ func (s *splicer) keep(from, to int) bool {
 // spelled in place as the whole render spells it (blockSpeller.spellAt), each rung a function of
 // the block alone; one whose reading runs past its bytes, that takes its last rung, that is taken
 // out or that changes its list marker class declines, and the document is rendered whole. A
-// splice that reads nothing back writes such a block at its nodes' starting rungs and reads it
-// once, recording whether it read back (unreadReadsBack).
+// splice that reads nothing back writes such a block at its nodes' starting rungs and leaves it to
+// splice to read once (unread).
 func (s *splicer) render(old int) bool {
 	index := len(s.next.ends)
 	s.separate()
@@ -701,13 +719,7 @@ func (s *splicer) render(old int) bool {
 		if spelled.removed || markerClass(spelled.want) != class {
 			return false
 		}
-		if s.budget.isUnread() {
-			readsBack, err := unreadReadsBack(spelled, string(r.b.Bytes()[start.length:]), place.first, place.last, s.notes)
-			if err != nil {
-				return false
-			}
-			s.readsBack = s.readsBack && readsBack
-		} else if !spelled.reading.readsBack {
+		if !s.budget.isUnread() && !spelled.reading.readsBack {
 			return false
 		}
 	}
@@ -726,6 +738,9 @@ func (s *splicer) render(old int) bool {
 		}
 		flags |= blockChargesSpanCells
 		s.next.spanCells += spans - r.spanBudget
+	}
+	if spelled != nil && s.budget.isUnread() {
+		s.unread = append(s.unread, unreadBlock{b: spelled, from: start.length, to: r.b.Len(), first: index == 0, last: index == s.blocks-1})
 	}
 	s.next.ends = append(s.next.ends, uint32(r.b.Len()))
 	s.next.flags = append(s.next.flags, flags)

@@ -325,7 +325,8 @@ func (s *documentSpeller) restore(state spellerState) {
 // it, where the reading runs past none of its bytes. A block that read back on its own but not
 // there, and one whose bytes read otherwise and that is stored as its nodes' rungs write it, since
 // its reading runs into a later block or no parse gives one, are each logged at Error and returned
-// in missed: a case its own reading missed.
+// in missed: a case its own reading missed. The whole reading is checked against the work bound as
+// each block's reading is, and stops the spelling where it passed it.
 func (s *documentSpeller) spelling() (spelling DocumentSpelling, missed []int, err error) {
 	markdown := s.r.b.String()
 	spellCopyWork.Add(uint64(len(markdown)))
@@ -365,6 +366,9 @@ func (s *documentSpeller) spelling() (spelling DocumentSpelling, missed []int, e
 		}
 	}
 	spelling.Tree = s.storedTree(taken)
+	// Checked after the losses: a stop at the whole reading cuts no node, so it names none with its
+	// cause (stoppedShort).
+	s.budget.over()
 	return spelling, missed, nil
 }
 

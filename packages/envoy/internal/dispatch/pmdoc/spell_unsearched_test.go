@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"slices"
 	"testing"
 )
 
@@ -92,6 +93,53 @@ func TestAnUnsearchedSpliceWritesWhatTheUnsearchedRenderWrites(t *testing.T) {
 		if !ok || got != want || readsBack != row.readsBack {
 			t.Fatalf("%s: SpliceUnsearched = ok %v, its bytes %v, reads back %v", row.name, ok, got == want, readsBack)
 		}
+	}
+}
+
+// An unsearched splice that declines reads no block back: neither the block it declines at, a block
+// holding a candidate that writes a blank empty code block (G7), nor a block holding a candidate it
+// wrote before that one. The whole unsearched render a commit's note takes instead
+// (RenderUnsearchedReading) reads each of them, once in all.
+func TestAnUnsearchedSpliceThatDeclinesReadsNoBlockTheRenderReadsAgain(t *testing.T) {
+	t.Parallel()
+	plain := func(text string) *Node { return seededParagraph(seededText(text)) }
+	markdown, offsets, layout, err := mustValid(t, roundTripDoc(plain("one"), plain("two"))).RenderUnsearched()
+	if err != nil || !layout.incremental {
+		t.Fatalf("the document before renders with no incremental layout (%v)", err)
+	}
+	declining := func() *Node {
+		code := &Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Null[string]()}}}
+		callout := &Node{Type: "callout", Attrs: Attrs{Block: BlockValues{"kind": "note", "title": ""}}, Children: []*Node{code}}
+		item := &Node{Type: "list_item", Attrs: seededItemAttrs(true), Children: []*Node{seededParagraph(seededText("item "), seededCodeSpan("a``b")), callout}}
+		return seededBulletList(item)
+	}
+	for _, row := range []struct {
+		name     string
+		after    *Node
+		runs     []BlockRun
+		inserted []int
+	}{
+		{"the block it declines at", roundTripDoc(plain("one"), plain("two"), declining()),
+			[]BlockRun{{Edit: BlockKept, Blocks: 2}, {Edit: BlockInserted, Blocks: 1}}, []int{2}},
+		{"a block before the one it declines at", roundTripDoc(plain("one"), seededParagraph(seededText("see "), seededCodeSpan("a``b")), plain("two"), declining()),
+			[]BlockRun{{Edit: BlockKept, Blocks: 1}, {Edit: BlockInserted, Blocks: 1}, {Edit: BlockKept, Blocks: 1}, {Edit: BlockInserted, Blocks: 1}}, []int{1, 3}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			EnsureBlockIDs(row.after)
+			read := func(index int) (*Node, error) { return row.after.Children[index], nil }
+			spliceBudget := &spellBudget{unread: true}
+			if spliced, err := layout.splice(markdown, offsets, row.runs, read, spliceBudget); err != nil || spliced != nil {
+				t.Fatalf("the insert of a block writing a blank empty code block spliced (%v)", err)
+			}
+			renderBudget := &spellBudget{}
+			if _, _, err := renderUnsearched(row.after, maxSpanCells, true, true, func(index int) bool { return slices.Contains(row.inserted, index) }, renderBudget); err != nil {
+				t.Fatal(err)
+			}
+			if spliceBudget.readings != 0 || renderBudget.readings != len(row.inserted) {
+				t.Fatalf("the splice read %d times and the render after it %d, want each of the %d inserted blocks read once, by the render",
+					spliceBudget.readings, renderBudget.readings, len(row.inserted))
+			}
+		})
 	}
 }
 

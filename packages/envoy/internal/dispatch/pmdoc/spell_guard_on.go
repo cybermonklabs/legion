@@ -31,7 +31,7 @@ type spellGuard struct {
 
 // guardWithoutPlace records a search that runs with no place, unless the nearest caller outside
 // this package's own non-test files is a test's, whose render builds its expected text (a frame in
-// a _test.go file), or the census's, which a function's name holding "Census" names.
+// a _test.go file), or a caller that is no server code (exemptCaller).
 func (u *spellGuard) guardWithoutPlace() {
 	if u.guarded {
 		return
@@ -42,7 +42,7 @@ func (u *spellGuard) guardWithoutPlace() {
 		if strings.HasPrefix(frame.Function, pmdocPackage+".") && !strings.HasSuffix(frame.File, "_test.go") {
 			continue
 		}
-		if strings.HasSuffix(frame.File, "_test.go") || censusFunction(frame.Function) {
+		if strings.HasSuffix(frame.File, "_test.go") || exemptCaller(frame.Function) {
 			return
 		}
 		break
@@ -59,14 +59,24 @@ func (u *spellGuard) recordRefusal(err error) {
 	recordViolation("a search for spellings ran where its place refused it: "+err.Error(), callers())
 }
 
-// censusFunction reports whether function, a frame's, is the census's: its own name, past its
-// package and before any closure's suffix, holds "Census".
-func censusFunction(function string) bool {
-	own := function[strings.LastIndexByte(function, '/')+1:]
-	if dot := strings.IndexByte(own, '.'); dot >= 0 {
-		own = own[dot+1:]
+// exemptCallers is each caller outside the tests that searches with no place and is no server code,
+// of those a test build of the server's packages reaches, the only builds that read the record:
+// the stored-order check of an operator's command (cmd/dispatch storedorder), and two fixtures of
+// docs' tests. docs' table of the renderer's callers (renderer_callers_test.go) exempts each too.
+var exemptCallers = []string{
+	"github.com/sjawhar/envoy/internal/dispatch/docs.renderStoredFold",
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest.HistoryBelowDecodeCap",
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/newerversion.StoreNewerVersion",
+}
+
+// exemptCaller reports whether function, a frame's, is one of exemptCallers or a closure inside one.
+func exemptCaller(function string) bool {
+	for _, exempt := range exemptCallers {
+		if function == exempt || strings.HasPrefix(function, exempt+".func") {
+			return true
+		}
 	}
-	return strings.Contains(own, "Census")
+	return false
 }
 
 func callers() []runtime.Frame {
@@ -96,7 +106,7 @@ func recordViolation(what string, frames []runtime.Frame) {
 // SearchViolations returns the searches the spellguard build recorded since the last call, each
 // with the stack that started it, and forgets them: each search that ran without a place, or whose
 // place's Searching refused it. Outside that build it returns none. A test's own render, which
-// builds its expected text, is not recorded, and neither is the census.
+// builds its expected text, is not recorded, and neither is a caller that is no server code.
 func SearchViolations() []string {
 	searchViolations.Lock()
 	defer searchViolations.Unlock()

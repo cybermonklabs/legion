@@ -81,18 +81,20 @@ func TestThePathWideCheckRecordsASpellingsSearchWithNoPlace(t *testing.T) {
 	}
 }
 
-// The census, which counts the spellings that stop at the work bound over the stored documents, is
-// exempt by name.
-func TestThePathWideCheckExemptsTheCensusByName(t *testing.T) {
+// The path-wide check exempts by name the callers that search with no place and are no server code
+// (exemptCallers), a closure inside one among them, and no other caller: neither the render of a
+// block docs compares, nor the census of the decisions step, whose name holds "Census".
+func TestThePathWideCheckExemptsTheCallersThatAreNoServerCode(t *testing.T) {
 	t.Parallel()
-	for function, census := range map[string]bool{
-		"github.com/sjawhar/envoy/internal/dispatch/docs.stopCensusTree":      true,
-		"github.com/sjawhar/envoy/cmd/spellcensus.(*run).SpellingCensus":      true,
-		"github.com/sjawhar/envoy/internal/dispatch/graphcensus.placeVersion": false,
-		"github.com/sjawhar/envoy/internal/dispatch/docs.(*Service).read":     false,
+	for function, exempt := range map[string]bool{
+		"github.com/sjawhar/envoy/internal/dispatch/docs.renderStoredFold":                        true,
+		"github.com/sjawhar/envoy/internal/dispatch/docs/docstest.HistoryBelowDecodeCap.func1":    true,
+		"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/newerversion.StoreNewerVersion": true,
+		"github.com/sjawhar/envoy/internal/dispatch/docs.renderBlock":                             false,
+		"github.com/sjawhar/envoy/internal/dispatch/docs.ReadDecisionsCensus":                     false,
 	} {
-		if censusFunction(function) != census {
-			t.Errorf("censusFunction(%q) = %v, want %v", function, !census, census)
+		if exemptCaller(function) != exempt {
+			t.Errorf("exemptCaller(%q) = %v, want %v", function, !exempt, exempt)
 		}
 	}
 }

@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/alonetest"
@@ -204,6 +205,88 @@ func TestASpellingWithNoWorkBoundRunsPastIt(t *testing.T) {
 	}
 	if unbounded.Stopped || unbounded.Work <= WorkBound(first) {
 		t.Fatalf("with no bound: Stopped=%v Work=%d, want it run past %d", unbounded.Stopped, unbounded.Work, WorkBound(first))
+	}
+}
+
+// fencedThenPlain is a paragraph whose code span holds a line ~~~, which misreads at its first
+// choice and reads back at a later rung, and a paragraph of plain holding no candidate after it.
+func fencedThenPlain(plain string) *Node {
+	doc := roundTripDoc(seededParagraph(seededText("x "), seededCodeSpan("a\n~~~"), seededText(" y")), roundTripParagraph(roundTripText(plain)))
+	EnsureBlockIDs(doc)
+	return doc
+}
+
+// spelledWithin is Spell of tree within bound, a work bound of its own, and the budget it spelled in.
+func spelledWithin(t *testing.T, tree *Node, bound uint64) (DocumentSpelling, *spellBudget) {
+	t.Helper()
+	budget := &spellBudget{bound: bound}
+	spelling, _, _, err := spellWithBudget(tree, 0, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return spelling, budget
+}
+
+// The work bound is checked before a reading is accepted, and on the final whole reading: a link
+// title whose lines would open an HTML block and a list item, which misreads as written and reads
+// back as written at its next rung, stops at a bound that next reading passes, and takes its
+// nearest spelling with cause=work-bound; at a bound only the final whole reading passes, the
+// spelling stops at that reading, which cuts no node, so it stores what it stores with no bound.
+// Each ends stopped with its Work past its Bound by no more than the step that crossed it, and
+// stores the tree its bytes parse to.
+func TestTheWorkBoundIsCheckedBeforeAReadingIsAccepted(t *testing.T) {
+	t.Parallel()
+	doc := roundTripDoc(seededParagraph(seededText(" w "), seededLink("x", "a\n<span>\n+ b"), seededText(" end")), seededParagraph(seededText("after")))
+	EnsureBlockIDs(doc)
+	first := firstChoiceSize(t, doc)
+	unbounded, searched := spelledWithin(t, doc, math.MaxUint64)
+	if unbounded.Stopped || searched.searches != 2 || len(unbounded.Losses) != 0 {
+		t.Fatalf("with no bound: Stopped=%v after %d searches, losing %v, want the title read back as written after one search of its block and the whole reading",
+			unbounded.Stopped, searched.searches, unbounded.Losses)
+	}
+	for _, row := range []struct {
+		name  string
+		bound uint64
+		cut   bool
+	}{
+		{"a block's reading", 1, true},
+		{"the final whole reading", unbounded.Work - 1, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			spelling, budget := spelledWithin(t, doc, row.bound)
+			if !spelling.Stopped || spelling.Bound != row.bound || budget.under > row.bound || spelling.Work <= row.bound || spelling.Work-budget.under > workBoundSlack(first) {
+				t.Fatalf("Stopped=%v Work=%d Bound=%d, last checked within it at %d, want stopped at the first check past %d by a step within %d",
+					spelling.Stopped, spelling.Work, spelling.Bound, budget.under, row.bound, workBoundSlack(first))
+			}
+			requireTreeIsTheWriteParse(t, row.name, spelling)
+			if !row.cut {
+				if spelling.Markdown != unbounded.Markdown || fmt.Sprint(spelling.Losses) != fmt.Sprint(unbounded.Losses) {
+					t.Fatalf("stored %q losing %v, want what the spelling with no bound stores, %q losing %v",
+						spelling.Markdown, spelling.Losses, unbounded.Markdown, unbounded.Losses)
+				}
+				return
+			}
+			if len(spelling.Losses) == 0 {
+				t.Fatalf("no loss, want the title's with cause %s", CauseWorkBound)
+			}
+			for _, loss := range spelling.Losses {
+				if loss.Writer != WriterTitle || loss.Cause != CauseWorkBound {
+					t.Fatalf("loss %+v, want only the title's with cause %s", loss, CauseWorkBound)
+				}
+			}
+		})
+	}
+}
+
+// A block holding no candidate is first read in the spelling's whole reading, which counts no
+// block's first reading: a spelling's Work is the same whatever the length of such a block, where
+// counting its first reading would add twice its bytes, once for each parse of the whole reading.
+func TestAPlainBlocksFirstReadingCostsNoWork(t *testing.T) {
+	t.Parallel()
+	short, _ := spelledWithin(t, fencedThenPlain("after"), math.MaxUint64)
+	long, _ := spelledWithin(t, fencedThenPlain(strings.Repeat("after ", 500)+"end"), math.MaxUint64)
+	if short.Stopped || long.Stopped || short.Work != long.Work {
+		t.Fatalf("Work=%d with a short plain paragraph and %d with a long one (stopped %v, %v), want the same", short.Work, long.Work, short.Stopped, long.Stopped)
 	}
 }
 
