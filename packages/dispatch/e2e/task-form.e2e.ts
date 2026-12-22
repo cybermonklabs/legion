@@ -39,7 +39,6 @@ import {
   expectFormReading,
   type Node,
   near,
-  nearNames,
   pasteComparable,
   recordedPaste,
   text,
@@ -152,47 +151,35 @@ function readingsRow(entry: Entry, pages: TaskFormPages): void {
           getArtifactVersionBlocks(id, seeded.version.number, trees)
         );
         record.reads.version_blocks = blocks;
-        // Every near fixture but those whose block HTML Go takes, as taskFormNearRefusesHTML
-        // (pmdoc/task_form_test.go) names them.
-        const refusedBlocks =
-          nearNames.has(entry.name) &&
-          ![
-            "inline-escaped-box",
-            "inline-two-spaces",
-            "task-form-typed-plan_role",
-            "plan-role-outside-task",
-          ].includes(entry.name);
+        // A version's read takes a near fixture's block of HTML as the browser editor reads it, a
+        // paragraph holding one html node, so no fixture's blocks are refused.
         if ("refused" in blocks) {
-          expect(refusedBlocks).toBe(true);
-          expect(blocks.code).toBe("DOC_SCHEMA");
-          expect(blocks.error).toContain("block HTML");
-        } else {
-          expect(refusedBlocks).toBe(false);
-          expectFormReading(blocks.markdown_tree as Node, entry);
-          // VersionBlocks lists typed blocks only, not the version's ordinary headings/lists.
-          const typed: string[] = [];
-          walk(entry.pm_json, (node) => {
-            if (
-              [
-                "ask",
-                "check",
-                "decision",
-                "plan_task",
-                "plan_role",
-                "requirement",
-                "callout",
-              ].includes(node.type)
-            ) {
-              typed.push(node.type);
-            }
-          });
-          expect((blocks.blocks ?? []).map((block) => block.type)).toEqual(typed);
-          for (const block of blocks.blocks ?? []) {
-            expect(block.from).toBeGreaterThanOrEqual(0);
-            expect(block.to).toBeGreaterThan(block.from);
-            expect(block.to).toBeLessThanOrEqual(blocks.markdown.length);
-            expect(blocks.markdown.slice(block.from, block.to)).toContain(`:::${block.type}`);
+          throw new Error(`the version's blocks were refused (${blocks.code}): ${blocks.error}`);
+        }
+        expectFormReading(blocks.markdown_tree as Node, entry);
+        // VersionBlocks lists typed blocks only, not the version's ordinary headings/lists.
+        const typed: string[] = [];
+        walk(entry.pm_json, (node) => {
+          if (
+            [
+              "ask",
+              "check",
+              "decision",
+              "plan_task",
+              "plan_role",
+              "requirement",
+              "callout",
+            ].includes(node.type)
+          ) {
+            typed.push(node.type);
           }
+        });
+        expect((blocks.blocks ?? []).map((block) => block.type)).toEqual(typed);
+        for (const block of blocks.blocks ?? []) {
+          expect(block.from).toBeGreaterThanOrEqual(0);
+          expect(block.to).toBeGreaterThan(block.from);
+          expect(block.to).toBeLessThanOrEqual(blocks.markdown.length);
+          expect(blocks.markdown.slice(block.from, block.to)).toContain(`:::${block.type}`);
         }
       });
       await checked(record, "progress", async () => {

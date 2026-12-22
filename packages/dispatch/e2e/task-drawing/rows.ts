@@ -268,8 +268,7 @@ export async function seedOriginDocuments(names: readonly string[]): Promise<See
   const documents: SeededOrigin[] = [];
   for (const name of names) {
     const created = await createIssueArtifact(owner.key, { content: "", name: `${name}.md` });
-    // An origin's source may hold block HTML, which renders no tree, and an issue document has no
-    // task count to record, so it is stored uncounted.
+    // An issue document has no task count to record, so an origin is stored uncounted.
     await storeUncountedVersion(created.artifact.id, documentSource(originCase(name).source));
     documents.push({ id: created.artifact.id, name });
   }

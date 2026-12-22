@@ -1687,15 +1687,15 @@ func TestApplyOperationsUnresolvedQuoteErrorsNameTheQuoteNotThePackage(t *testin
 }
 
 // Whether HTML opens a block depends on where the replacement lands, so the refusal is decided on
-// the document the replace produces: a replacement whose markdown the parser then refuses is
-// refused. These land where HTML starts a block - the whole of a paragraph, a list item's start.
-func TestApplyOperationReplaceRefusesHTMLThatOpensABlockWhereItLands(t *testing.T) {
+// the document the replace produces: a replacement that leaves a line only the browser editor's
+// parser reads as opening a block of HTML, a tag a tab ends, which this server reads as a
+// paragraph's text, is refused. These land where HTML starts a block - the whole of a paragraph, a
+// list item's start.
+func TestApplyOperationReplaceRefusesHTMLOnlyTheBrowserEditorReadsAsABlockWhereItLands(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ document, find, with string }{
-		{document: "Intro.\n\nBody.\n", find: "Body.", with: "<div>x</div>"},
-		{document: "Intro.\n\nBody.\n", find: "Body.", with: "<!-- note -->"},
-		{document: "Intro.\n\nBody.\n", find: "Body.", with: "<br>"},
-		{document: "- Body.\n", find: "Body.", with: "<div>x</div>"},
+		{document: "Intro.\n\nBody.\n", find: "Body.", with: "<div\tclass=\"note\">x</div>"},
+		{document: "- Body.\n", find: "Body.", with: "<div\tclass=\"note\">x</div>"},
 	} {
 		t.Run(test.document+test.with, func(t *testing.T) {
 			tree, err := parseInput(test.document)
@@ -1707,24 +1707,75 @@ func TestApplyOperationReplaceRefusesHTMLThatOpensABlockWhereItLands(t *testing.
 			if !errors.As(err, &invalid) || invalid.Field != "with" {
 				t.Fatalf("replace = %v, want invalid with", err)
 			}
-			if !strings.Contains(invalid.Reason, "block HTML") {
+			if !strings.Contains(invalid.Reason, "the browser editor's parser reads as a block where it lands") {
 				t.Fatalf("refusal = %q, want it to name the parser's reason", invalid.Reason)
 			}
 		})
 	}
 }
 
-// The positive control for that refusal: the same HTML where it opens no block - inside a line, in
-// a table cell, in a heading, or on the line a hard break opens, which the writer writes four
-// columns in - is kept, and the document reads back as written.
+// HTML that opens a block where it lands for goldmark as for the browser editor's parser is taken
+// as that parser reads it: the block is a paragraph holding one html node whose value is the
+// block's lines, and the document reads back as written.
+func TestApplyOperationReplaceTakesABlockOfHTMLAsAParagraphHoldingIt(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ document, with, html, writes string }{
+		{document: "Intro.\n\nBody.\n", with: "<!-- note -->", html: "<!-- note -->", writes: "Intro.\n\n<!-- note -->\n"},
+		{document: "Intro.\n\nBody.\n", with: "<br>", html: "<br>", writes: "Intro.\n\n<br>\n"},
+		{document: "- Body.\n", with: "<!-- note -->", html: "<!-- note -->", writes: "- <!-- note -->\n"},
+	} {
+		t.Run(test.document+test.with, func(t *testing.T) {
+			tree, err := parseInput(test.document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tree, err = applyAlone(tree, model.EditOp{Op: "replace", Find: "Body.", With: test.with})
+			if err != nil {
+				t.Fatalf("replace: %v", err)
+			}
+			markdown, err := renderTree(tree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if markdown != test.writes {
+				t.Fatalf("the replace wrote %q, want %q", markdown, test.writes)
+			}
+			back, err := parseInput(markdown)
+			if err != nil {
+				t.Fatalf("%q no longer parses: %v", markdown, err)
+			}
+			held := false
+			pmdoc.Walk(back, func(node *pmdoc.Node) bool {
+				if node.Type == "paragraph" && len(node.Children) == 1 && node.Children[0].Type == "html" {
+					html, _ := node.Children[0].Attrs.Core.(pmdoc.HTMLAttrs)
+					held = held || html.Value.Value() == test.html
+				}
+				return !held
+			})
+			if !held {
+				t.Fatalf("%q reads back with no paragraph holding one html node %q", markdown, test.html)
+			}
+			if again, err := renderTree(back); err != nil || again != markdown {
+				t.Fatalf("%q reads back as %q (%v)", markdown, again, err)
+			}
+		})
+	}
+}
+
+// The positive control for those: HTML where it opens no block - inside a line, in a table cell, in
+// a heading, or on the line a hard break opens, which the writer writes four columns in - is kept,
+// and the document reads back as written. A `with` that holds a block of HTML on a later line stays
+// in the text it lands in, where it opens no block.
 func TestApplyOperationReplaceKeepsHTMLThatOpensNoBlockWhereItLands(t *testing.T) {
 	t.Parallel()
 	const paragraph, cell, heading = "Intro.\n\nfoo Body. bar\n", "| h |\n| --- |\n| Body. |\n", "# Body.\n"
+	const tabbed = "<div\tclass=\"note\">x</div>"
 	for _, test := range []struct{ document, with, writes string }{
 		{document: "Intro.\n\nBody.\n", with: "before <b>x</b> after"},
 		{document: "Intro.\n\nBody.\n", with: `<span class="x">text</span>`},
 		{document: "Intro.\n\nBody.\n", with: "<br>after"},
 		{document: paragraph, with: "<div>x</div>"},
+		{document: paragraph, with: tabbed},
 		{document: paragraph, with: "<br>"},
 		{document: paragraph, with: "<br/>"},
 		{document: paragraph, with: "<img src=x>"},
@@ -1732,14 +1783,17 @@ func TestApplyOperationReplaceKeepsHTMLThatOpensNoBlockWhereItLands(t *testing.T
 		{document: paragraph, with: "<!-- c --> tail"},
 		{document: paragraph, with: "<b>x</b>\n<div>y</div>"},
 		{document: paragraph, with: "x  \n<div>y</div>", writes: "x\\\n    <div>y</div>"},
+		{document: paragraph, with: "x  \n<div\tclass=\"note\">y</div>", writes: "x\\\n    <div\tclass=\"note\">y</div>"},
 		{document: cell, with: "<ul><li>a</li><li>b</li></ul>"},
 		{document: cell, with: "<br>"},
 		{document: cell, with: "<img src=x>"},
 		{document: cell, with: "<div>x</div>"},
+		{document: cell, with: tabbed},
 		{document: cell, with: "<!-- c --> tail"},
 		{document: heading, with: "<br>"},
 		{document: heading, with: "<img src=x>"},
 		{document: heading, with: "<div>x</div>"},
+		{document: heading, with: tabbed},
 		{document: heading, with: "<!-- c --> tail"},
 	} {
 		t.Run(test.document+test.with, func(t *testing.T) {

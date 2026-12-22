@@ -36,6 +36,7 @@ type writeCalls struct {
 	parseFragment        func(markdown string, opensDocument bool, budget *WriteBudget) (*Node, error)
 	parseFragmentHolding func(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, error)
 	parseFragmentInto    func(markdown, parent string, budget *WriteBudget, live *Node) (*Node, error)
+	holdsBlockOfHTML     func(markdown string, opensDocument bool) bool
 }
 
 func functionCalls() writeCalls {
@@ -57,6 +58,7 @@ func functionCalls() writeCalls {
 		parseFragment:        ParseFragment,
 		parseFragmentHolding: ParseFragmentHolding,
 		parseFragmentInto:    ParseFragmentInto,
+		holdsBlockOfHTML:     FragmentHoldsBlockOfHTML,
 	}
 }
 
@@ -83,6 +85,7 @@ func spellingsCalls(s *Spellings, form Form) writeCalls {
 		parseFragment:        s.ParseFragment,
 		parseFragmentHolding: s.ParseFragmentHolding,
 		parseFragmentInto:    s.ParseFragmentInto,
+		holdsBlockOfHTML:     s.FragmentHoldsBlockOfHTML,
 	}
 }
 
@@ -132,6 +135,7 @@ func (c writeCalls) answers(t *testing.T, before, tree *Node) []writeAnswer {
 	budget = NewWriteBudget()
 	doc, err = c.parseFragmentInto(markdown, "blockquote", budget, tree)
 	answers = append(answers, writeAnswer{call: "ParseFragmentInto", values: []any{budget.state(), errText(err)}, trees: []*Node{doc}})
+	answers = append(answers, writeAnswer{call: "FragmentHoldsBlockOfHTML", values: []any{c.holdsBlockOfHTML(markdown, false)}})
 	return answers
 }
 
@@ -368,12 +372,13 @@ func TestALookupOnlyViewSearchesNothingAndFillMakesTheNextCallAHit(t *testing.T)
 
 // A stored text's judgement through a write's Spellings answers as RefuseMisreadStored answers and
 // reads back the parts the parser refuses within the write's place: a write beside an old paragraph
-// that opens with inline HTML, which the release before writes as block HTML, is excused by both,
-// the read-back telling the place of its search, and a lookup-only view answers *NeedsSpelling,
-// searching nothing, until Fill has made each search it lacks.
+// that opens with a div tag whose name a tab follows, which only the browser editor's parser reads
+// as opening a block of HTML, is excused by both, the read-back telling the place of its search,
+// and a lookup-only view answers *NeedsSpelling, searching nothing, until Fill has made each search
+// it lacks.
 func TestAStoredTextsJudgementSearchesWithinItsPlace(t *testing.T) {
 	t.Parallel()
-	before := roundTripDoc(seededParagraph(seededHTML("<div>"), seededText("x"), seededHTML("</div>"), seededText(" bar")), seededParagraph(seededText("kept")))
+	before := roundTripDoc(seededParagraph(seededHTML("<div\tclass=\"note\">"), seededText("x")), seededParagraph(seededText("kept")))
 	EnsureBlockIDs(before)
 	after := cloneNode(before)
 	after.Children = append(after.Children, seededParagraph(seededText("new")))

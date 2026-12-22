@@ -209,12 +209,13 @@ func TestCountTasksMarkdownDropsOneLeadingByteOrderMark(t *testing.T) {
 	}
 }
 
-// A document the Proof schema refuses for a block beside the list - an html block, an unknown
-// typed block - still has its task items counted, as the wide-row table is.
+// A document the Proof schema refuses for a block beside the list - a line only the browser
+// editor's parser opens a block of HTML on, an unknown typed block - still has its task items
+// counted, as the wide-row table is.
 func TestCountTasksMarkdownCountsPastOtherSchemaRefusals(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown, refusal string }{
-		{"html block", "<div>\nx\n</div>\n\n- [x] one\n- [ ] two\n", "block HTML"},
+		{"html block", "> </a\t>\n> text\n\n- [x] one\n- [ ] two\n", "block HTML"},
 		{"unknown typed block", ":::unknown{#b1}\nBody.\n:::\n\n- [x] one\n- [ ] two\n- [ ] three\n", "unknown typed block"},
 	} {
 		t.Run(test.name, func(t *testing.T) {

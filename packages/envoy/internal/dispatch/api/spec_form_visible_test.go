@@ -341,7 +341,7 @@ func TestALineUnderTermsIsRefused(t *testing.T) {
 
 // unreadableMarkdown is markdown that today's parser refuses, as a version that an earlier release
 // stored outside the schema.
-const unreadableMarkdown = "<div>\nblock HTML\n</div>\n"
+const unreadableMarkdown = "<div\tclass=\"note\">x</div>\n"
 
 // storeUnreadableVersion writes unreadableMarkdown over version of the document by SQL. A browser
 // edit can store such a version too (TestABrowserEditCanStoreAVersionThatDispatchCannotRead), and

@@ -45,13 +45,17 @@ type markdownReader struct {
 // readers of a body refuse it (blockRefusal): the write parses, a rendering's read-back
 // (renderingReader), a stored version's (storedVersionReader), and the display read's
 // DisplayLatest and DisplayVersion, so a language the renderer spells (spelledLanguage) reads
-// back.
+// back. readBlockHTML is the same reads but the display's, which draws a block of HTML itself
+// (drawDisplayHTML): each reads a block of HTML goldmark opens as the browser editor does, a
+// paragraph holding one html node (blocksOfHTMLRead), where Parse and the readers of a body
+// refuse it (ErrBlockHTML), so the html value the renderer writes alone on its line reads back.
 type parseOptions struct {
 	inlineReferenceLinks bool
 	decodeLanguages      bool
+	readBlockHTML        bool
 }
 
-var documentReadOptions = parseOptions{decodeLanguages: true}
+var documentReadOptions = parseOptions{decodeLanguages: true, readBlockHTML: true}
 
 var blockReader = markdownReader{md: goldmark.New(
 	goldmark.WithParser(parser.NewParser(
@@ -79,11 +83,15 @@ var blockReader = markdownReader{md: goldmark.New(
 // (parseStoredTypedAttributeValue), which a stored document's parse reads; where it does not
 // create it yet, a write takes the grammar of the version-16 build that stored that form
 // (parseUncreatedMinutesAttribute) (typedDirectiveRefusal). It also spells a reference-style link
-// inline and reads a code block's language decoded (parseOptions).
-var writtenReader = markdownReader{md: blockReader.md, written: true, options: parseOptions{inlineReferenceLinks: true, decodeLanguages: true}}
+// inline, reads a code block's language decoded and reads a block of HTML (parseOptions).
+var writtenReader = markdownReader{md: blockReader.md, written: true, options: parseOptions{inlineReferenceLinks: true, decodeLanguages: true, readBlockHTML: true}}
 
-// renderingReader is blockReader reading a code block's language decoded, as the read-back of a
-// rendering (ParseRendering, RenderingOutline) reads a document's markdown.
+// blockHTMLRefusingWrittenReader is writtenReader refusing a block of HTML as Parse does
+// (FragmentHoldsBlockOfHTML).
+var blockHTMLRefusingWrittenReader = markdownReader{md: blockReader.md, written: true, options: parseOptions{inlineReferenceLinks: true, decodeLanguages: true}}
+
+// renderingReader is blockReader reading a code block's language decoded and a block of HTML, as
+// the read-back of a rendering (ParseRendering, RenderingOutline) reads a document's markdown.
 var renderingReader = markdownReader{md: blockReader.md, options: documentReadOptions}
 
 func blockParsers() []util.PrioritizedValue {
@@ -367,6 +375,16 @@ func ParseFragment(markdown string, opensDocument bool, budget *WriteBudget) (*N
 // creates is still refused where the fragment sets or changes it (refuseUncreatable).
 func ParseFragmentHolding(markdown string, opensDocument bool, budget *WriteBudget, live *Node) (*Node, error) {
 	return parseForWriteHolding(markdown, nil, live, opensDocument, "", keepLeadingMark, budget)
+}
+
+// FragmentHoldsBlockOfHTML reports whether ParseFragment's reading of markdown holds a block of HTML
+// that goldmark opens, by a parse that reads the rest as a write does and refuses such a block as
+// Parse does (ErrBlockHTML). A replace's `with` continues the text it lands in, so one that holds
+// such a block is written there as inline text (docs' readReplacementWith), where the HTML opens
+// no block, rather than as blocks of its own. The parse spends a budget of its own.
+func FragmentHoldsBlockOfHTML(markdown string, opensDocument bool) bool {
+	_, err := parseMarkdown(blockHTMLRefusingWrittenReader, LineFeeds(markdown), fromStart, keepLeadingMark, opensDocument, "", NewWriteBudget(), nil)
+	return errors.Is(err, ErrBlockHTML)
 }
 
 // ParseFragmentInto parses markdown a caller writes inside a block of type parent of live, as
@@ -1348,6 +1366,10 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 		return &Node{Type: "paragraph", Children: displayLiteral(current.text)}, nil
 	case *displayHTML:
 		return &Node{Type: "paragraph", Children: []*Node{{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(current.value)}}}}}, nil
+	case *ast.HTMLBlock:
+		// refuseBlocks passes a block of HTML only in a document's read (blocksOfHTMLRead), which
+		// takes it as the display draws it, a paragraph holding one html node.
+		return parseBlock(displayHTMLOf(current, source), source, footnotes, depth)
 	default:
 		// refuseBlocks refuses every block outside convertedBlocks before conversion starts.
 		panic(fmt.Sprintf("conversion reached a %s block, which refuseBlocks passed and parseBlock does not convert (convertedBlocks)", node.Kind()))

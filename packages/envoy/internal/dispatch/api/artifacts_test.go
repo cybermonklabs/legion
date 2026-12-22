@@ -424,7 +424,7 @@ func TestUploadRejectsMarkdownOutsideProofSchema(t *testing.T) {
 	handler := newTestHandler(t)
 	issue := createArtifactIssue(t, handler)
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
-		"name": "architect-spec.md", "content": "<details>x</details>",
+		"name": "architect-spec.md", "content": "<div\tclass=\"note\">x</div>",
 	}, "alice")
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_MARKDOWN"`) {
 		t.Fatalf("invalid JSON Markdown: status=%d body=%s", response.Code, response.Body.String())

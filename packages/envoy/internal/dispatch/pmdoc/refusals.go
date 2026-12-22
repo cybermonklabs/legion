@@ -79,7 +79,11 @@ func blockRefusal(node ast.Node, source []byte, firstLine int, htmlFlow map[int]
 			return refuse("an indented code block right after a quote, which the browser editor's parser splits after its first line")
 		}
 	case *ast.HTMLBlock:
-		// Proof's doc accepts blocks only, while html is an inline atom.
+		// Proof's doc accepts blocks only, while html is an inline atom: a document's read takes the
+		// block as the browser editor reads it, a paragraph holding that atom (blocksOfHTMLRead).
+		if blocksOfHTMLRead(current) {
+			return nil
+		}
 		return ErrBlockHTML
 	case *extensionast.Footnote:
 		if _, nested := ancestor[*extensionast.Footnote](current); nested {

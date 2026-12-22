@@ -416,20 +416,20 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 	// The last rung: a block whose nodes all stand at their removal and that still reads back
 	// otherwise becomes the block the parse gives only where a parse gives one and its reading runs
 	// past none of its bytes. Its text is read here as the release before writes it, raw, since
-	// this build's renderer escapes each such text: text opening an HTML block of kind 1, which
-	// runs past two paragraphs after it and which the parse refuses, keeps the removal's tree; text
-	// opening a fence takes the code block the parse gives where it ends the document, and keeps the
-	// removal's tree before two paragraphs, into which it runs.
+	// this build's renderer escapes each such text: text opening an HTML block of kind 1 or a fence
+	// keeps the removal's tree before two paragraphs, into which it runs, and where it ends the
+	// document takes the block the parse gives, a paragraph holding the HTML or a code block.
 	t.Run("the last rung", func(t *testing.T) {
 		t.Parallel()
 		for _, row := range []struct {
-			name, text             string
-			last, crossing, parsed bool
+			name, text     string
+			last, crossing bool
+			block          string
 		}{
-			{"text opening an HTML block of kind 1 before two paragraphs", "<pre>", false, false, false},
-			{"text opening an HTML block of kind 1 ending the document", "<pre>", true, false, false},
-			{"text opening a fence before two paragraphs", "~~~", false, true, false},
-			{"text opening a fence ending the document", "~~~", true, false, true},
+			{"text opening an HTML block of kind 1 before two paragraphs", "<pre>", false, true, ""},
+			{"text opening an HTML block of kind 1 ending the document", "<pre>", true, false, "paragraph"},
+			{"text opening a fence before two paragraphs", "~~~", false, true, ""},
+			{"text opening a fence ending the document", "~~~", true, false, "code_block"},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				b := newBlockSpeller(roundTripParagraph(roundTripHTML("<b>"), roundTripText(row.text)), false)
@@ -444,11 +444,11 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 				if verdict.readsBack || verdict.crossing != row.crossing {
 					t.Fatalf("the paragraph's reading of %q reads back %v, runs past its bytes %v, want it read otherwise, running past them %v", row.text, verdict.readsBack, verdict.crossing, row.crossing)
 				}
-				if b.step(verdict) || !b.reading.done || b.reading.parsed != row.parsed {
-					t.Fatalf("the paragraph is done %v, takes the parse's block %v, want done and taking it %v", b.reading.done, b.reading.parsed, row.parsed)
+				if b.step(verdict) || !b.reading.done || b.reading.parsed != (row.block != "") {
+					t.Fatalf("the paragraph is done %v, takes the parse's block %v, want done and taking it %v", b.reading.done, b.reading.parsed, row.block != "")
 				}
-				if row.parsed && (len(verdict.parsed) != 1 || verdict.parsed[0].Type != "code_block") {
-					t.Fatalf("the parse gives %d blocks for the paragraph's bytes, want the one code block", len(verdict.parsed))
+				if row.block != "" && (len(verdict.parsed) != 1 || verdict.parsed[0].Type != row.block) {
+					t.Fatalf("the parse gives %d blocks for the paragraph's bytes, want the one %s", len(verdict.parsed), row.block)
 				}
 			})
 		}

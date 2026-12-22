@@ -19,20 +19,20 @@ import (
 // others it answers as they stand. Of the texts it cuts, one whose block holds only blank lines
 // has no content, and the item's block must then hold nothing (blockHoldingNothing). Every other
 // content's tree is compared with the item's node by node (sameNodes), which allows for the first
-// of the content's limits, columnsOff's: a text can hold spaces where the item's holds a tab, each
-// run as wide as columnsOff can write it. The trees may differ in two other ways, each allowed for
-// alone and counted. The limit blockTextContent names: the item's parse holds in its code the
-// lines of only spaces and tabs, one or several, that end a code block which ends the content, an
-// indented block or a fenced one its own fence does not close, and the content drops them; a text
-// whose trees are the same once those lines are taken off the item's code block is set aside. And
-// columnsOff's limit for a code span that crosses lines, one of whose ends a run written as spaces
-// decides: such a span can differ from the item's by one space or line ending at each end, either
-// way, and a text whose trees are the same once each such span is given the item's text
-// (alignSpanEnds) is counted at the span's ends. Any other difference fails. The fourth limit,
-// columnsOff's for a quote whose `>` stands four columns or more into a list item, is allowed for
-// nowhere here, since no text of these corpora reaches it; TestBlockTextContentReadsEveryShape
-// holds its shapes. Every count of each corpus is pinned, so a text that moves from one count to
-// another fails too.
+// of the content's limits, columnsOff's: a text, or a block of HTML's value, can hold spaces where
+// the item's holds a tab, each run as wide as columnsOff can write it. The trees may differ in two
+// other ways, each allowed for alone and counted. The limit blockTextContent names: the item's
+// parse holds in its code the lines of only spaces and tabs, one or several, that end a code block
+// which ends the content, an indented block or a fenced one its own fence does not close, and the
+// content drops them; a text whose trees are the same once those lines are taken off the item's
+// code block is set aside. And columnsOff's limit for a code span that crosses lines, one of whose
+// ends a run written as spaces decides: such a span can differ from the item's by one space or line
+// ending at each end, either way, and a text whose trees are the same once each such span is given
+// the item's text (alignSpanEnds) is counted at the span's ends. Any other difference fails. The
+// fourth limit, columnsOff's for a quote whose `>` stands four columns or more into a list item, is
+// allowed for nowhere here, since no text of these corpora reaches it;
+// TestBlockTextContentReadsEveryShape holds its shapes. Every count of each corpus is pinned, so a
+// text that moves from one count to another fails too.
 func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 	t.Parallel()
 	for _, corpus := range []struct {
@@ -43,7 +43,7 @@ func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 		{"openers by lines by fences", openerLineFenceTexts(),
 			corpusCounts{texts: 1152, cut: 256, empty: 0, exact: 212, byRuns: 44, spanEnds: 0, setAside: 0}},
 		{"tabs, containers and nested blocks", tabAndContainerTexts,
-			corpusCounts{texts: 66, cut: 56, empty: 0, exact: 48, byRuns: 8, spanEnds: 0, setAside: 0}},
+			corpusCounts{texts: 66, cut: 57, empty: 0, exact: 48, byRuns: 9, spanEnds: 0, setAside: 0}},
 		{"random openers, markers and blank lines", randomItemTexts(7000),
 			corpusCounts{texts: 7000, cut: 6947, empty: 636, exact: 3983, byRuns: 2224, spanEnds: 48, setAside: 56}},
 	} {

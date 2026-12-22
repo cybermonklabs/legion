@@ -192,9 +192,11 @@ func (n *ladderNode) startUntried(untried bool) {
 // oneHTMLConstruct reports whether value, read as inline content after a text, is exactly one
 // HTML node of that value. No faithful rung of an HTML value changes its bytes, and text written
 // after it cannot make it one node of the same value, so a value that is not reads back as other
-// nodes wherever it stands. A value holding a carriage return or a U+0000, which a read changes,
-// and one whose read is refused, such as a later line a directive's syntax opens, are not judged
-// here: holdsUnkeptLine judges their lines. The spelling u counts what it reads.
+// nodes wherever a line holds it with other content; alone on its line it can still read back as
+// a block of HTML, which htmlLadder leaves to the walk's judgement. A value holding a carriage
+// return or a U+0000, which a read changes, and one whose read is refused, such as a later line a
+// directive's syntax opens, are not judged here: holdsUnkeptLine judges their lines. The spelling u
+// counts what it reads.
 func oneHTMLConstruct(value string, u *spellBudget) bool {
 	spellScanWork.Add(2 * uint64(len(value)))
 	if strings.ContainsAny(value, "\r\x00") {
@@ -624,7 +626,9 @@ func htmlLadder(written, spelled *Node, index, prefix int, place breakLinePlace,
 		n.ladder = append(n.ladder, rungNearest)
 	}
 	n.ladder = append(n.ladder, rungFallback)
-	n.startUntried(holdsUnkeptLine(value, false, place, context) || !oneHTMLConstruct(value, context.spelling))
+	// A value the walk keeps where it stands (nearestHTML) reads back there, a block of HTML alone on
+	// its line among them, which is no one inline construct and whose later lines no paragraph holds.
+	n.startUntried(spelled != written && (holdsUnkeptLine(value, false, place, context) || !oneHTMLConstruct(value, context.spelling)))
 	return n
 }
 

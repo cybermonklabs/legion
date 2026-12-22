@@ -53,18 +53,18 @@ func TestTheStoredVersionHookIsMountedOnlyUnderTestHooks(t *testing.T) {
 // The stored-version hook stores a source's markdown byte for byte as the spec's next version,
 // which GET /api/v1/artifacts/{id}/versions/{number} answers as stored, as JSON and as a download:
 // a task box inside a heading (`- # [x] words`), a source of CRLF line ends, and a source an
-// upload refuses, a block of HTML before a task list. Each seed adds exactly one version. A
-// counted seed records the issue's task count at it from the tree it seeds from, here the
-// markdown's rendering (pmdoc.ParseRendering); the source an upload refuses renders no tree, so a
-// counted seed of it is refused, 400 INVALID_BODY, and stores nothing, and it is seeded uncounted,
-// which clears the issue's count.
+// upload refuses, a line only the browser editor's parser reads as a block of HTML before a task
+// list. Each seed adds exactly one version. A counted seed records the issue's task count at it
+// from the tree it seeds from, here the markdown's rendering (pmdoc.ParseRendering); the source
+// an upload refuses renders no tree, so a counted seed of it is refused, 400 INVALID_BODY, and
+// stores nothing, and it is seeded uncounted, which clears the issue's count.
 func TestTheStoredVersionHookStoresTheExactMarkdown(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
 	issue := createInteractionIssue(t, handler, "TEST", "Stored versions", "- [ ] one\n")
 	spec := issue.PrimaryArtifactID
 	awaitSettled(t, database, spec)
-	const refusedSource = "<div>\nx\n</div>\n\n- [x] one\n- [ ] two\n"
+	const refusedSource = "<div\tclass=\"note\">x</div>\n\n- [x] one\n- [ ] two\n"
 	if refused := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": "refused.md", "content": refusedSource,
 	}, "alice"); refused.Code != http.StatusBadRequest {

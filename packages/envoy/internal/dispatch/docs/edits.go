@@ -3879,11 +3879,11 @@ func insertTarget(tree *batchTree, op model.EditOp, field, anchor string, occurr
 // refuseUnreadableReplacement refuses a replace that makes the document-level block it lands in
 // unreadable: one the parser read back before the replace and refuses after it. What markdown
 // reads as a block depends on where the text lands, so the rendered block decides it rather than
-// the replacement alone: `<div>x</div>` over a whole paragraph, at a list item's start or after a
-// hard break opens an HTML block the Proof schema does not carry, while the same HTML inside a
-// line, a table cell or a heading is inline HTML and is kept. A block that was already unreadable,
-// or another block that is, is no reason to refuse this replace. backs holds the read-back of each
-// block it reads, which the replace's other check of the same blocks shares (blockReadBacks).
+// the replacement alone: HTML at a line's start that only the browser editor's parser reads as a
+// block of HTML (pmdoc.ErrBlockHTML) is refused there, while the same HTML inside a line is inline
+// HTML and is kept. A block that was already unreadable, or another block that is, is no reason to
+// refuse this replace. backs holds the read-back of each block it reads, which the replace's other
+// check of the same blocks shares (blockReadBacks).
 func refuseUnreadableReplacement(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string, backs blockReadBacks) error {
 	_, unreadable, err := replacementBroke(before.Node(), after, found, backs.read)
 	if err != nil || unreadable == nil {
@@ -3960,7 +3960,7 @@ func refuseCodePipeInTableCell(before pmdoc.ValidDocument, after *pmdoc.Node, fo
 func unreadableReason(with string, unreadable error) string {
 	if errors.Is(unreadable, pmdoc.ErrBlockHTML) {
 		return fmt.Sprintf(
-			"with %q is HTML that opens a block where it lands, and the Proof schema carries no block HTML; keep the HTML inside a line, where it opens no block",
+			"with %q is HTML that the browser editor's parser reads as a block where it lands, and this server as text; keep the HTML inside a line, where it opens no block",
 			with,
 		)
 	}
@@ -4293,23 +4293,31 @@ func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, o
 	// empty `with` parses to, go to the inline path, which parses the text again: that path
 	// carries the refusal of a `with` that renders to no text, the hard breaks, the whitespace at
 	// the text's edges and the anchor marks it strips, and reusing this paragraph would change
-	// all four. HTML the parser reads as a block goes there too: the Proof schema holds no block
-	// of HTML, so that text names no block, and where it lands it is inline text, as it is today
-	// (pmdoc's dropHTMLFlowLines), which the read-back refusals judge. Every other refusal of the
-	// parse is the caller's to read, as an insert's markdown is: the parse's own refusal says
-	// which, since the name uploadedInput gives it does not carry the refusal it wraps.
+	// all four. A `with` that holds a block of HTML among its blocks goes there too
+	// (pmdoc.FragmentHoldsBlockOfHTML): it continues the text it lands in, so its HTML stays in
+	// that text, where it opens no block. So does a line the parse refuses because only the
+	// browser editor's parser opens a block of HTML on it (pmdoc.ErrBlockHTML): where it lands it
+	// is inline text (pmdoc's dropHTMLFlowLines), which the read-back refusals judge. Every other
+	// refusal of the parse is the caller's to read, as an insert's markdown is: the parse's own
+	// refusal says which, since the name uploadedInput gives it does not carry the refusal it wraps.
 	//
-	// This parse says which of the two ways the `with` goes and nothing else, so it spends a
-	// budget of its own: the batch's budget is charged by the parse whose tree the document
-	// keeps, the inline path's parse of the same text or the write's second parse. A write's
-	// elements are counted across every parse of its markdown (pmdoc's elementCount), so charging
-	// this parse as well would halve the `with` one operation may send. The cost is one uncharged
-	// parse an operation, bounded by a budget of its own as every other parse is.
-	parsed, err := tree.w.memo().ParseFragmentHolding(replacement, opensDocument(tree.node, r.From), pmdoc.NewWriteBudget(), tree.node)
+	// This parse, and the check for a block of HTML, say which of the two ways the `with` goes and
+	// nothing else, so each spends a budget of its own: the batch's budget is charged by the parse
+	// whose tree the document keeps, the inline path's parse of the same text or the write's second
+	// parse. A write's elements are counted across every parse of its markdown (pmdoc's
+	// elementCount), so charging these as well would halve the `with` one operation may send. The
+	// cost is at most two uncharged parses an operation, each bounded by a budget of its own as
+	// every other parse is.
+	opens := opensDocument(tree.node, r.From)
+	parsed, err := tree.w.memo().ParseFragmentHolding(replacement, opens, pmdoc.NewWriteBudget(), tree.node)
 	switch {
 	case err == nil:
-		// Which way the `with` goes is its blocks' types and nothing else.
+		// Which way the `with` goes is its blocks' types and whether one is a block of HTML.
 		read.blocks = !pmdoc.EmptyDocument(parsed) && !isInlineDocument(parsed)
+		if read.blocks && tree.w.memo().FragmentHoldsBlockOfHTML(replacement, opens) {
+			read.blocks = false
+			break
+		}
 		read.parsed = parsed
 		read.definitions = !read.blocks && holdsLinkDefinition(replacement, parsed.Children[0])
 	case !errors.Is(err, pmdoc.ErrBlockHTML):
@@ -4325,18 +4333,19 @@ func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, o
 // that names blocks of its own is written by blockReplacement instead, and one that holds a link
 // reference definition by spelledReplacement, since this parse reads no definition. Its ErrSchema
 // refusal names the `with` as HTML that opens a block, which is true of the text it can be given
-// and of no other: its caller must reach it only for a `with` the block parser
-// (pmdoc.ParseFragmentHolding) refused with pmdoc.ErrBlockHTML, or read as one paragraph or as
-// nothing and took no link reference definition out of (holdsLinkDefinition), which is what
-// applyReplace does. Text no such parse has sorted could reach that refusal as a footnote
-// definition, a link reference definition or two paragraphs across a blank line, none of them
-// HTML. The elements it makes are spent from budget, the batch's.
+// and of no other: its caller must reach it only for a `with` that holds a block of HTML, which the
+// block parser (pmdoc.ParseFragmentHolding) refused with pmdoc.ErrBlockHTML or read among other
+// blocks (pmdoc.FragmentHoldsBlockOfHTML), or one it read as one paragraph or as nothing and took
+// no link reference definition out of (holdsLinkDefinition), which is what applyReplace does.
+// Text no such parse has sorted could reach that refusal as a footnote definition, a link reference
+// definition or two paragraphs across a blank line, none of them HTML. The elements it makes are
+// spent from budget, the batch's.
 func inlineReplacement(markdown string, edges textEdges, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
 	inline, err := pmdoc.ParseInline(markdown, budget)
 	if err != nil {
 		if errors.Is(err, pmdoc.ErrSchema) {
 			return nil, &ErrInvalidOp{Field: "with", Reason: fmt.Sprintf(
-				"with %q is HTML that opens a block where it lands, and the Proof schema carries no block HTML, so the with writes one textblock's text, which the text beside the HTML is more than (%v); keep the HTML inside a line, where it opens no block, or insert the blocks you mean as blocks of their own",
+				"with %q is HTML that opens a block where it lands, so the with writes one textblock's text, which the text beside the HTML is more than (%v); keep the HTML inside a line, where it opens no block, or insert the blocks you mean as blocks of their own",
 				markdown, err,
 			)}
 		}

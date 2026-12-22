@@ -49,7 +49,7 @@ func TestAnEditWhoseTextWouldReadBackOtherwiseIsRefusedAsAnUploadOfItIs(t *testi
 		name, markdown, field, reason string
 		op                            model.EditOp
 	}{
-		{"block HTML", "Intro.\n\nfoo <div>x</div> bar\n", "find", "cannot be read back", model.EditOp{Op: "delete", Find: "foo "}},
+		{"block HTML", "Intro.\n\nfoo <div\tclass=\"note\">x</div> bar\n", "find", "cannot be read back", model.EditOp{Op: "delete", Find: "foo "}},
 		{"emptied task", "- [ ] Done\n\nBody.\n", "with", "a task item reads back as a plain list item", model.EditOp{Op: "replace", Find: "Done", With: ""}},
 	} {
 		for _, conditional := range []bool{false, true} {
@@ -102,7 +102,7 @@ func TestStoredTextRefusalWarningsMatchTheEditVerdict(t *testing.T) {
 				_, serviceLogger := testLogger(slog.LevelWarn)
 				service, artifactID := newTestServiceTo(t, serviceLogger)
 				service.settle = time.Hour
-				seedServiceText(t, service, artifactID, "Intro.\n\nfoo <div>x</div> bar\n\nBody.\n\n- [ ] Done\n")
+				seedServiceText(t, service, artifactID, "Intro.\n\nfoo <div\tclass=\"note\">x</div> bar\n\nBody.\n\n- [ ] Done\n")
 				if test.damaged {
 					editLiveTree(t, service, artifactID, deleteRun("foo "))
 				}
@@ -184,7 +184,7 @@ func TestAnEditThatRemovesAnOldUnreadableBlockBesideAStaleSpreadIsStored(t *test
 			t.Run(fmt.Sprintf("%s/conditional=%v", test.name, conditional), func(t *testing.T) {
 				service, artifactID := newTestService(t)
 				service.settle = time.Hour
-				seedServiceText(t, service, artifactID, "- Body.\n- two\n\nfoo <div>x</div> bar\n\nqux <p>y</p> end\n")
+				seedServiceText(t, service, artifactID, "- Body.\n- two\n\nfoo <div\tclass=\"note\">x</div> bar\n\nqux <p\tclass=\"note\">y</p> end\n")
 				browserSpreadsSecondItem(t, service, artifactID)
 				for _, damage := range test.damage {
 					editLiveTree(t, service, artifactID, damage)
@@ -209,7 +209,7 @@ func TestAnEditThatRemovesAnOldUnreadableBlockBesideAStaleSpreadIsStored(t *test
 				if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "delete", Block: tree.Children[1].ID()}}, editingSession, precondition); err != nil {
 					t.Fatalf("the delete of the old unreadable block returned %v, want it stored", err)
 				}
-				want := strings.Replace(before, "\\<div>x</div> bar\n\n", "", 1)
+				want := strings.Replace(before, "\\<div\tclass=\"note\">x</div> bar\n\n", "", 1)
 				if got := documentText(t, service, artifactID); want == before || got != want {
 					t.Fatalf("the delete stored %q, want %q", got, want)
 				}

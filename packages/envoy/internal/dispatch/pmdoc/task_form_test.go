@@ -342,6 +342,18 @@ func taskFormNearRefusesHTML(name string) bool {
 	return name != "inline-escaped-box" && name != "inline-two-spaces" && name != "task-form-typed-plan_role" && name != "plan-role-outside-task"
 }
 
+// renderingReadsBack reports whether doc's rendering, the markdown a write stores it as, reads back
+// as doc.
+func renderingReadsBack(t *testing.T, doc *Node) bool {
+	t.Helper()
+	markdown, err := Render(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := ParseRendering(markdown)
+	return err == nil && read.Equal(doc)
+}
+
 func expectTaskFormSource(t *testing.T, markdown string, oracle *Node) {
 	t.Helper()
 	blocks, err := VersionSource(markdown)
@@ -562,11 +574,14 @@ func TestTaskFormReadings(t *testing.T) {
 						})
 						t.Run("ParseWritten", func(t *testing.T) {
 							// This build creates plan_role, so a write over no document takes the
-							// fixtures that hold one as it takes every other fixture.
+							// fixtures that hold one as it takes every other fixture. A near
+							// fixture's block of HTML, which Parse refuses, a document's write reads
+							// as the browser editor does (blocksOfHTMLRead); the write then refuses
+							// it only where its stored rendering reads back as another tree.
 							doc, readback, err := ParseWritten(spelling.markdown, nil)
-							if refused {
-								if !errors.Is(err, ErrBlockHTML) {
-									t.Fatalf("ParseWritten = %v, want ErrBlockHTML", err)
+							if refused && !renderingReadsBack(t, oracle) {
+								if !errors.Is(err, ErrMisreadRendering) {
+									t.Fatalf("ParseWritten = %v, want the refusal of its rendering (ErrMisreadRendering)", err)
 								}
 								return
 							}
@@ -620,12 +635,6 @@ func TestTaskFormReadings(t *testing.T) {
 							})
 						}
 						t.Run("VersionSource", func(t *testing.T) {
-							if refused {
-								if _, err := VersionSource(spelling.markdown); !errors.Is(err, ErrBlockHTML) {
-									t.Fatalf("VersionSource = %v, want ErrBlockHTML", err)
-								}
-								return
-							}
 							expectTaskFormSource(t, spelling.markdown, oracle)
 						})
 					})

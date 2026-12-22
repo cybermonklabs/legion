@@ -29,13 +29,6 @@ func TestEditRefusalsKeepTheirWords(t *testing.T) {
 		reason   string
 	}{
 		{
-			name:     "html that opens a block where it lands",
-			document: "Intro.\n\nBody.\n",
-			op:       model.EditOp{Op: "replace", Find: "Body.", With: "<div>x</div>"},
-			field:    "with",
-			reason:   `with "<div>x</div>" is HTML that opens a block where it lands, and the Proof schema carries no block HTML; keep the HTML inside a line, where it opens no block`,
-		},
-		{
 			name:     "code holding a pipe in a table cell",
 			document: "| h |\n| --- |\n| Body. |\n",
 			tableID:  "table-1",

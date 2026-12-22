@@ -633,12 +633,12 @@ func brokerAnswers(method, path string, status int, body map[string]string) func
 
 // The markdown of the tour's refusals of what a write puts into a document (tourRefusals): a check
 // block carrying ci_check with no negative control, which breaks a rule of a check CI proves; an
-// ask whose question holds a code block, which breaks an ask's content rule; and HTML, which is no
-// Proof document.
+// ask whose question holds a code block, which breaks an ask's content rule; and a line only the
+// browser editor's parser reads as a block of HTML, a tag a tab ends, which is no Proof document.
 const (
 	tourCICheckBroken   = ":::check{#c1 ci_check=\"go-test\"}\nThe server builds at the head.\n:::\n"
 	tourAskBlockBroken  = "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n```\ncode\n```\n:::\n\nAfter.\n"
-	tourMarkdownRefused = "<details>x</details>"
+	tourMarkdownRefused = "<div\tclass=\"note\">x</div>"
 )
 
 // refusalDocumentAnchor is a tourRefusal's change that anchors its step's comment or ask on the

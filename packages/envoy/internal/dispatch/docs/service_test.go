@@ -3993,7 +3993,7 @@ func TestARefusedSeedLeavesNoRoom(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown string }{
 		{"an ask breaking its content rule", "Intro.\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich?\n\n```\ncode\n```\n:::\n"},
-		{"markdown outside the schema", "<div>\nblock html\n</div>\n"},
+		{"markdown outside the schema", "<div\tclass=\"note\">x</div>\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)

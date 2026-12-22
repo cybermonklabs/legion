@@ -669,16 +669,16 @@ func blockTextContent(whole string, document bool, prefix string) string {
 // in the quote, and in code the quote holds, the run's columns past the code's are the code's text.
 //
 // So the content reads as the item's own parse reads the block but in three ways, the block
-// structure the same. A tab past the opener's columns that the item keeps as text, in code or
-// after a marker that opens no container, is written as spaces, so that text holds spaces where
-// the item's holds a tab. A `>` four columns or more into a list item (`10. >`, `-   >`,
-// `> 1.  >`) is a quote's that the walk does not take for one, so on a line of only spaces and
-// tabs in code that quote holds, the run kept as it stands starts columns earlier and a tab in it
-// can reach another stop: that line holds up to three columns more or fewer of whitespace than
-// the item's. And a code span that crosses lines, one of whose ends a run written as spaces
-// decides, can differ from the item's by one space or line ending at each end, either way:
-// CommonMark strips those two ends from a span whose text begins and ends with a space and is not
-// all spaces, and a tab is no space, so where the item's span keeps its ends the content's can
+// structure the same. A tab past the opener's columns that the item keeps as text, in code, in a
+// block of HTML, or after a marker that opens no container, is written as spaces, so that text
+// holds spaces where the item's holds a tab. A `>` four columns or more into a list item (`10. >`,
+// `-   >`, `> 1.  >`) is a quote's that the walk does not take for one, so on a line of only
+// spaces and tabs in code that quote holds, the run kept as it stands starts columns earlier and a
+// tab in it can reach another stop: that line holds up to three columns more or fewer of
+// whitespace than the item's. And a code span that crosses lines, one of whose ends a run written
+// as spaces decides, can differ from the item's by one space or line ending at each end, either
+// way: CommonMark strips those two ends from a span whose text begins and ends with a space and is
+// not all spaces, and a tab is no space, so where the item's span keeps its ends the content's can
 // lose them, and where the item's loses them the content's can keep them.
 func columnsOff(lines string, columns int) string {
 	if columns == 0 {

@@ -312,11 +312,11 @@ func decodedTree(t *testing.T, tree json.RawMessage) any {
 
 // sameNodes walks content, the decoded tree a block's content reads as, and item, the decoded
 // tree the item's own parse gives what the block holds, together, and reports whether they are
-// the same node by node. Where a text node of item holds a tab, its text and the text of
-// content's node in its place are compared run by run (sameRuns), since there the content can
-// hold spaces where the item holds a tab (columnsOff). Everything else is compared exactly: every
-// other text, each node's type, attrs and marks, and the shape, each node's keys and each list's
-// count of nodes. byRuns reports whether a text was compared run by run.
+// the same node by node. Where a text node of item holds a tab, or an html node's value does, that
+// text and the text of content's node in its place are compared run by run (sameRuns), since there
+// the content can hold spaces where the item holds a tab (columnsOff). Everything else is compared
+// exactly: every other text, each node's type, attrs and marks, and the shape, each node's keys and
+// each list's count of nodes. byRuns reports whether a text was compared run by run.
 func sameNodes(content, item any) (same, byRuns bool) {
 	switch item := item.(type) {
 	case []any:
@@ -348,6 +348,16 @@ func sameNodes(content, item any) (same, byRuns bool) {
 				}
 				byRuns = true
 				continue
+			}
+			if attrs, _ := value.(map[string]any); key == "attrs" && item["type"] == "html" && len(attrs) == 1 {
+				if html, _ := attrs["value"].(string); strings.Contains(html, "\t") {
+					otherAttrs, _ := other.(map[string]any)
+					if otherHTML, isText := otherAttrs["value"].(string); len(otherAttrs) != 1 || !isText || !sameRuns(otherHTML, html) {
+						return false, false
+					}
+					byRuns = true
+					continue
+				}
 			}
 			sameValue, byRunsValue := sameNodes(other, value)
 			if !sameValue {

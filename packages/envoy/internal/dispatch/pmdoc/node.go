@@ -30,8 +30,10 @@ type Node struct {
 
 var ErrSchema = errors.New("outside Proof schema")
 
-// ErrBlockHTML is the refusal of HTML that markdown reads as a block: the Proof schema carries
-// inline HTML only.
+// ErrBlockHTML is the refusal of HTML that markdown reads as a block: Parse's and a body's reader's
+// of each block of HTML, and every reader's of a line only the browser editor's parser opens one
+// on (htmlFlowRefusal). A document's read takes a block of HTML goldmark opens as a paragraph
+// holding one html node (blocksOfHTMLRead), the inline atom the Proof schema carries.
 var ErrBlockHTML = fmt.Errorf("%w: block HTML is not accepted by Proof", ErrSchema)
 
 // ErrUnknownElement marks a schema refusal (ErrSchema) of an element this build does not know: a

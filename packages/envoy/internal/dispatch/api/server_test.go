@@ -1336,7 +1336,7 @@ func TestCreateIssueRejectsSpecOutsideProofSchema(t *testing.T) {
 		t.Fatalf("create project: status=%d body=%s", project.Code, project.Body.String())
 	}
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
-		"project": "TEST", "title": "Invalid spec", "spec": "<details>x</details>",
+		"project": "TEST", "title": "Invalid spec", "spec": "<div\tclass=\"note\">x</div>",
 	}, "alice")
 	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_MARKDOWN"`) {
 		t.Fatalf("create invalid issue spec: status=%d body=%s", response.Code, response.Body.String())

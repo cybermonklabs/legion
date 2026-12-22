@@ -113,9 +113,9 @@ export async function storeVersion(
 
 /** Stores markdown alone as a document's latest version and records no task count for it
  *  (`task_progress: "uncounted"`). The hook counts the tree a version is seeded from, and markdown
- *  sent with no tree that renders none (block HTML, a link reference definition) has no tree, so
- *  a counted store of it is refused: a row whose text is such markdown, and which reads no task
- *  count, stores it here. */
+ *  sent with no tree that renders none (a line only the browser editor reads as a block of HTML,
+ *  a link reference definition) has no tree, so a counted store of it is refused: a row whose
+ *  text is such markdown, and which reads no task count, stores it here. */
 export async function storeUncountedVersion(
   artifactId: string,
   markdown: string
