@@ -342,16 +342,11 @@ func personsDispatchPATH(t *testing.T, root, cliHome string) string {
 	if err != nil {
 		t.Fatalf("the dispatch command of the person's shell runs under bun: %v", err)
 	}
-	for _, path := range []string{cli, bun} {
-		if strings.Contains(path, "'") {
-			t.Fatalf("%s holds a quotation mark the dispatch wrapper cannot quote", path)
-		}
-	}
 	bin := filepath.Join(cliHome, "bin")
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := execfile.Write(filepath.Join(bin, "dispatch"), []byte("#!/bin/sh\nexec '"+bun+"' '"+cli+"' \"$@\"\n"), 0o700); err != nil {
+	if err := execfile.Write(filepath.Join(bin, "dispatch"), []byte("#!/bin/sh\nexec "+shellQuote(bun)+" "+shellQuote(cli)+" \"$@\"\n"), 0o700); err != nil {
 		t.Fatalf("write the dispatch command of the person's shell: %v", err)
 	}
 	return "PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH")
