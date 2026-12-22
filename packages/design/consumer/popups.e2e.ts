@@ -162,6 +162,77 @@ for (const width of [1440, 390]) {
       await expect(button(modal, "More details")).toBeFocused();
     });
 
+    test("a tooltip inside a dialog draws above it", async ({ page }) => {
+      await open(page, width);
+
+      await test.step("the ordinary tooltip keeps its layer and portal", async () => {
+        const outside = page.getByRole("tooltip", { name: "Preferences apply to this project" });
+        await button(page, "Page target").focus();
+        await page.keyboard.press("Tab");
+        await expect(button(page, "Project help")).toBeFocused();
+        await expect(outside).toBeVisible();
+        expect(
+          await zIndex(outside.locator("..")),
+          "the ordinary tooltip Positioner layer"
+        ).toBe(400);
+        expect(
+          await outside.evaluate(
+            (node) => node.closest("[data-base-ui-portal]")?.parentElement === document.body
+          ),
+          "the ordinary tooltip portal is attached to the body"
+        ).toBe(true);
+        await page.keyboard.press("Tab");
+        await expect(outside).toBeHidden();
+      });
+
+      await activate(button(page, "Open dialog"));
+      const modal = page.getByRole("dialog", { name: "Preferences" });
+      await expect(button(modal, "More details")).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(button(modal, "Label help")).toBeFocused();
+      const tooltip = page.getByRole("tooltip", { name: "Refresh shows the latest project labels" });
+      await expect(tooltip).toBeVisible();
+
+      await expect
+        .poll(
+          () =>
+            page.evaluate(() => {
+              const tooltip = document.querySelector('[role="tooltip"][data-open]');
+              const modal = document.querySelector('[aria-labelledby][aria-modal="true"]');
+              if (tooltip === null) return "UNKNOWN: open tooltip missing";
+              if (modal === null) return "UNKNOWN: modal missing";
+              const a = tooltip.getBoundingClientRect();
+              const b = modal.getBoundingClientRect();
+              const left = Math.max(a.left, b.left);
+              const right = Math.min(a.right, b.right);
+              const top = Math.max(a.top, b.top);
+              const bottom = Math.min(a.bottom, b.bottom);
+              if (right - left < 2 || bottom - top < 2) return "UNKNOWN: no overlap";
+              const hits = document.elementsFromPoint((left + right) / 2, (top + bottom) / 2);
+              const modalHit = hits.findIndex((node) => modal.contains(node));
+              const tooltipHit = hits.findIndex((node) => tooltip.contains(node));
+              if (modalHit === -1) return "UNKNOWN: modal not under the probe";
+              if (tooltipHit === -1) return "UNKNOWN: tooltip not hit-testable";
+              return tooltipHit < modalHit ? "tooltip" : "covered";
+            }),
+          { message: "the tooltip owns the overlap with the modal" }
+        )
+        .toBe("tooltip");
+
+      expect(await zIndex(tooltip.locator("..")), "the in-modal tooltip Positioner layer").toBe(600);
+      expect(
+        await tooltip.evaluate((node) => {
+          const modalPortal =
+            document
+              .querySelector('[aria-labelledby][aria-modal="true"]')
+              ?.closest("[data-base-ui-portal]") ?? null;
+          const tooltipPortal = node.closest("[data-base-ui-portal]");
+          return modalPortal !== null && tooltipPortal?.parentElement === modalPortal;
+        }),
+        "the tooltip portal is a child of the modal portal, outside the modal popup"
+      ).toBe(true);
+    });
+
     test("the multiple combobox picks, removes and keeps the active option through a result change", async ({
       page,
     }) => {
