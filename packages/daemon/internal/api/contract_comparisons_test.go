@@ -101,6 +101,11 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "The controller registration's repository skills", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(repositoryRoleContract)"),
 	}},
+	// The task-stop-result entry's row of shapeAnswer (contract_20261222003251_task-stop-result.go),
+	// which takes stop_task's `message` off the answer of a caller below the entry.
+	{row: "Stop_task's message", compares: []comparisonSite{
+		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(taskStopResultContract)"),
+	}},
 	{row: "A caller's recorded contract", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "recordedContractAtOrBelow", "n >= DaemonAPIVersion()"),
 		comparedIn("internal/api/shaping.go", "restoreContract", "n < ServingFloor"),
