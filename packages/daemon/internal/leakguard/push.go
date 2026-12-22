@@ -902,9 +902,10 @@ func (g *Guard) DefaultBranchRef(ctx context.Context, dir, remote string, sameRe
 
 // gitFed runs git with the given child settings and the content-scan pins (gitArgv), through
 // gitRun. The listing of a commit's files, which brings an environment of its own
-// (Guard.fileLines), the diffs of a merge against its parents, which bring a standard input of
-// their own (Guard.mergeLines), and git's line counts of files with a zero byte, which bring an
-// environment of their own (Guard.binaries), are read through it by stdout.
+// (Guard.fileLines), the prefetch's diffs of what it reads (Guard.diffBlobs), the diffs of a merge
+// against its parents, which bring a standard input of their own (Guard.mergeLines), and git's
+// line counts of files with a zero byte, which bring an environment of their own
+// (Guard.binaries), are read through it by stdout.
 func (g *Guard) gitFed(ctx context.Context, c child, stdout func(io.Reader) error, args ...string) (string, error) {
 	c.argv = gitArgv(args...)
 	return g.gitRun(ctx, c, stdout)

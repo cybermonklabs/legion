@@ -96,9 +96,10 @@ func gitSaid(stderr string) string {
 // untranslated. Only the reads that can die with it in a partial clone run under it: the batch
 // checks (Guard.batchCheck), the batches (Guard.startGit), the walk of a push's commits
 // (Guard.commits), the read of a tag (Guard.tagRecords) and the listing of a commit's or a tree's
-// files (Guard.fileLines). Every other git keeps the caller's locale, which is the one git's push
-// resolves a source in: git matches a `^{/regex}` by LC_CTYPE, so the reread of a push's sources
-// (Guard.gitPushSource) reads a source as the push does only in that locale.
+// files (Guard.fileLines). A git that resolves a revision the push names keeps the caller's
+// locale, which is the one git's push resolves a source in: git matches a `^{/regex}` by
+// LC_CTYPE, so the reread of a push's sources (Guard.gitPushSource) reads a source as the push
+// does only in that locale.
 var untranslated = []string{"LC_ALL=C"}
 
 // promisorLacked is the line a git dies with where a read needs an object the clone lacks that a
