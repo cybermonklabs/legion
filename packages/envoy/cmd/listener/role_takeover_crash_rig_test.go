@@ -91,9 +91,10 @@ type crashRig struct {
 	// (crashStoreOrder).
 	storeOrder *storeOrder
 	// afterStore, when set, is the answer a forward of the listener's gives once the stream
-	// answered it, with that answer, in place of the answer itself: a row holds or loses an
-	// acknowledgement of a forward the stream stored (afterStoreOf).
-	afterStore atomic.Pointer[func(contracts.Envelope, bus.StoredAck) (bus.StoredAck, error)]
+	// answered it, with the subject the forward was published on and that answer, in place of the
+	// answer itself: a row holds or loses an acknowledgement of a forward the stream stored
+	// (afterStoreOf, afterStoreOnOf).
+	afterStore atomic.Pointer[func(string, contracts.Envelope, bus.StoredAck) (bus.StoredAck, error)]
 	// releaseGates holds shared fixture gates each listener cleanup releases before joining
 	// that listener's own admitted handovers.
 	releaseGates []func()
@@ -274,7 +275,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 		return func() (bus.StoredAck, error) {
 			ack, err := stored()
 			if after := rig.afterStore.Load(); after != nil && err == nil {
-				return (*after)(item, ack)
+				return (*after)(subject, item, ack)
 			}
 			return ack, err
 		}, nil
@@ -414,6 +415,15 @@ func (rig *crashRig) forwardsInFlight(subject string) []chan struct{} {
 // afterStoreOf sets the answer every forward of the listener's gives once the stream answered it
 // (afterStore), for the rest of the row.
 func (rig *crashRig) afterStoreOf(after func(contracts.Envelope, bus.StoredAck) (bus.StoredAck, error)) {
+	rig.afterStoreOnOf(func(_ string, forwarded contracts.Envelope, ack bus.StoredAck) (bus.StoredAck, error) {
+		return after(forwarded, ack)
+	})
+}
+
+// afterStoreOnOf is afterStoreOf for a row that tells forwards apart by the subject they were
+// published on: the stream answers a message id it already holds as a duplicate of that message
+// wherever it is stored, so the answer alone does not say where a forward was sent.
+func (rig *crashRig) afterStoreOnOf(after func(subject string, forwarded contracts.Envelope, ack bus.StoredAck) (bus.StoredAck, error)) {
 	rig.afterStore.Store(&after)
 	rig.t.Cleanup(func() { rig.afterStore.Store(nil) })
 }
