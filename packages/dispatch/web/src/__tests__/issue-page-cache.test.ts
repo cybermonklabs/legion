@@ -19,7 +19,7 @@ import { ThreadBody } from "../features/inbox/ThreadBody";
 import { answeredLooks, cachedLook, cacheOf, shownOn } from "../features/issue/issue-field-looks";
 import { IssuePageReadContext, useIssueRead } from "../features/issue/issue-page-read";
 import { useIssueComponents } from "../features/issue/useIssueComponents";
-import { issue as fixture, specArtifact } from "../features/margin/margin-fixture";
+import { comment, issue as fixture, specArtifact } from "../features/margin/margin-fixture";
 import { useRecordRecents } from "../features/search/recents";
 import { replyRow } from "../features/threads/replies-fixture";
 import { listFiles } from "./composer-census/program";
@@ -962,7 +962,10 @@ describe("IssueCacheReaderWriterInventory", () => {
         return Response.json(fixture);
       })
     );
-    const listComments = spyOn(api, "listComments").mockResolvedValue([]);
+    const getComment = spyOn(api, "getComment").mockImplementation(async (id) => ({
+      comment: { ...comment, id },
+      replies: [],
+    }));
     const listIssueMessages = spyOn(api, "listIssueMessages").mockResolvedValue([]);
     const onIssue = { issue: { key: fixture.key, title: fixture.title } };
 
@@ -1011,7 +1014,7 @@ describe("IssueCacheReaderWriterInventory", () => {
         "the Inbox's thread body sent its issue read with a referenced_by_count parameter"
       ).toEqual([]);
     } finally {
-      listComments.mockRestore();
+      getComment.mockRestore();
       listIssueMessages.mockRestore();
     }
   });
