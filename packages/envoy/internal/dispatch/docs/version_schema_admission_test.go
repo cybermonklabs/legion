@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The background passes' test of the admission by the stored schema version: each pass that
@@ -197,12 +196,7 @@ func declaredCIOKBaseline(t *testing.T, v backgroundVariant) {
 	// the test's own, writing its lines to the test's own log (Deps.Logger).
 	database, _ := blockIndexService(t)
 	logs, logger := testLogger(slog.LevelWarn)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Logger: logger})
-	testcleanup.Add(t, func() {
-		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = service.Shutdown(stop)
-	})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Logger: logger})
 	document := writeIndexedDocument(t, database, service, "verification", ciCheckOf("c1", ciCheckKept))
 	tag, err := database.Pool.Exec(context.Background(),
 		`update artifact_versions set created_at = $2 where artifact_id = $1::uuid and number = 1`,
@@ -239,12 +233,7 @@ func declaredWindowPass(t *testing.T, v backgroundVariant) {
 	// service of the test's own, writing its lines to the test's own log (Deps.Logger).
 	database, _ := blockIndexService(t)
 	logs, logger := testLogger(slog.LevelWarn)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Logger: logger})
-	testcleanup.Add(t, func() {
-		stop, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = service.Shutdown(stop)
-	})
+	service := newSeamService(t, Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Logger: logger})
 	ctx := context.Background()
 	const stored = "# Notes\n\nThe stored paragraph.\n"
 	document := createOwedDocument(t, database, service, "CORE-1", "", "notes", stored, "")
