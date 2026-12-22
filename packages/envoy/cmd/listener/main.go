@@ -1544,6 +1544,12 @@ var processStart = time.Now()
 // listenerCredentialWait (newNATSStart, Phase 5;
 // TestTheProductionStartWaitsTheBoundAndNoOtherCallerWaits reads its start in the source).
 func main() {
+	// The binary's one command besides serving, read off its first argument before anything of
+	// the listener's own start, config.Load included: envoy-listener raise-holder-epochs
+	// (runRaiseHolderEpochs).
+	if len(os.Args) > 1 && os.Args[1] == raiseHolderEpochsCommand {
+		os.Exit(runRaiseHolderEpochs(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	instance, err := listenerInstance()
 	if err != nil {
 		log.Fatal(err)

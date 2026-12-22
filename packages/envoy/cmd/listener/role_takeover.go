@@ -715,7 +715,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 			return settle(record, true, nil)
 		}
 	}
-	holder, err := readRoleClaimHolder(ctx, cfg, record.Role)
+	holder, _, err := readRoleClaimHolder(ctx, cfg, record.Role)
 	if err != nil {
 		return result, fmt.Errorf("read role %s's claim: %w", record.Role, err)
 	}
@@ -981,7 +981,9 @@ func takenFrame(data []byte, role, previous string, handover bool) (roleFrame, t
 
 // keepTakenRoleFrame copies item, the frame stored at seq on a session's own subject, to role's
 // lane for the frame's keep time, as its envelope without the forward mark
-// (contracts.RoleForwardDedupePrefix) and with a dedupe key of its own (takenFrameDedupeKey).
+// (contracts.RoleForwardDedupePrefix), without the holder epoch the frame's forward wrote
+// (holder_epoch, which no copy on a kept lane carries: the walk that forwards the copy writes the
+// epoch of the claim it reads) and with a dedupe key of its own (takenFrameDedupeKey).
 // It keeps the frame's keep headers, which name the original send, ask for receipts where its
 // sender did, and say when the message was first kept (bus.Keep.Since): the copy's window counts
 // from that time, not from its own store time, so a message that moves from holder to holder
@@ -1005,6 +1007,7 @@ func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	key := strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
 	kept := item
 	kept.DedupeKey = takenFrameDedupeKey(key, seq)
+	kept.HolderEpoch = nil
 	msgID := takenFrameMsgID(key, role, seq)
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
 	if keep.Since.IsZero() && item.KeptAt != nil {
@@ -1038,13 +1041,15 @@ const withdrawnFrameKeyPrefix = "withdrawn."
 // withdrawnFrame is the withdrawal mark of forwarded, the role message stored at seq on a session's
 // own subject, whose dedupe key without the forward mark is key: forwarded with the dedupe key of
 // the takeover copy of that frame (takenFrameDedupeKey) behind withdrawnFrameKeyPrefix, and with no
-// payload, as it is no message. It keeps the event id, the topic, the sender and the summary, so a
+// payload, as it is no message, and no holder epoch, as no copy on a kept lane carries one. It
+// keeps the event id, the topic, the sender and the summary, so a
 // reader of the kept lane sees which forward it withdrew; the forward itself stays on the
 // session's subject.
 func withdrawnFrame(forwarded contracts.Envelope, key string, seq uint64) contracts.Envelope {
 	mark := forwarded
 	mark.DedupeKey = withdrawnFrameKeyPrefix + takenFrameDedupeKey(key, seq)
 	mark.Payload = ""
+	mark.HolderEpoch = nil
 	return mark
 }
 
@@ -1110,7 +1115,7 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	// would strand it: a takeover's copy would meet the mark, and nothing else reads the frame.
 	// So the forward is withdrawn only once the role's claim, read from the leader, names another
 	// session or none. A claim that cannot be read is no withdrawal and no answer of delivered.
-	current, err := readRoleClaimHolder(context.WithoutCancel(ctx), cfg, role)
+	current, _, err := readRoleClaimHolder(context.WithoutCancel(ctx), cfg, role)
 	if err != nil {
 		return false, fmt.Errorf("read role %s's claim before withdrawing its late forward: %w", role, err)
 	}
@@ -1297,7 +1302,8 @@ func relayClaimHolder(ctx context.Context, cfg listenerDeliveryHandlerConfig, ro
 			return "", err
 		}
 	}
-	return readRoleClaimHolder(ctx, cfg, role)
+	holder, _, err := readRoleClaimHolder(ctx, cfg, role)
+	return holder, err
 }
 
 // relayCopyFrame is the session relay's copy of a frame (keepTakenRoleFrame) within
