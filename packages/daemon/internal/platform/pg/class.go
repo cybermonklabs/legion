@@ -25,7 +25,8 @@ const (
 	ClassSupervise Class = "supervise"
 	// ClassBoot holds the boot's steps that take no fact lock and the migrator.
 	ClassBoot Class = "boot"
-	// ClassHold is the project hold's own connection, outside the pool.
+	// ClassHold is a connection of its own, outside the pool, that holds a session-level key: the
+	// project hold's, and the claim index build's.
 	ClassHold Class = "hold"
 	// ClassSessions is the session store's connection, to another database, outside the pool.
 	ClassSessions Class = "sessions"

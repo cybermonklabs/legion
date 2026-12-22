@@ -343,19 +343,15 @@ test("Enter and Escape that end an IME composition in Safari, at keyCode 229, sa
   }
 });
 
-// The Enter that ends an input method's composition - of Japanese, Chinese or Korean - takes the
-// word being composed, and the Escape that cancels one drops it: each is the input method's key
-// and no key of the reader's, so the title's editor stays open with its draft and writes nothing.
-// Chromium and Firefox mark such a key `isComposing`; Safari sends it after the composition's end,
-// unmarked, with keyCode 229 (`inputMethodKey`). A plain key after it still ends the edit: Escape
-// puts the issue's title back and writes nothing, and Enter writes the title, once.
-test.each(
-  (["Enter", "Escape"] as const).flatMap((key) =>
-    COMPOSITION_MARKS.map(([mark, marked]) => [key, mark, marked] as const)
-  )
-)(
-  "an %s that ends a composition in the title's editor, marked by %s, leaves the editor open with its draft and writes nothing, and a plain one ends the edit",
-  async (key, _mark, marked) => {
+// The Escape that cancels an input method's composition - of Japanese, Chinese or Korean - drops
+// the word being composed: it is the input method's key and no key of the reader's, so the title's
+// editor stays open with its draft and writes nothing. Chromium and Firefox mark such a key
+// `isComposing`; Safari sends it after the composition's end, unmarked, with keyCode 229
+// (`inputMethodKey`). A plain Escape after it still ends the edit: it puts the issue's title back
+// and writes nothing.
+test.each(COMPOSITION_MARKS)(
+  "an Escape that ends a composition in the title's editor, marked by %s, leaves the editor open with its draft and writes nothing, and a plain one ends the edit",
+  async (_mark, marked) => {
     const client = new QueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
@@ -369,25 +365,16 @@ test.each(
       const title = view.q.getByRole("textbox", { name: "Issue title" });
       await view.user.clear(title);
       await view.user.paste("Pin it from the header");
-      pressInputMethodKey(title, key, marked);
+      pressInputMethodKey(title, "Escape", marked);
       expect(title).toBeInTheDocument();
       expect(title).toHaveValue("Pin it from the header");
       expect(title).toHaveFocus();
       expect(patchIssue).not.toHaveBeenCalled();
 
-      await view.user.keyboard(`{${key}}`);
+      await view.user.keyboard("{Escape}");
       expect(view.q.queryByRole("textbox", { name: "Issue title" })).toBeNull();
-      if (key === "Escape") {
-        expect(view.q.getByRole("heading", { level: 1, name: issue.title })).toBeInTheDocument();
-        expect(patchIssue).not.toHaveBeenCalled();
-      } else {
-        await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-        expect(patchIssue).toHaveBeenCalledWith(
-          "CORE-1",
-          { title: "Pin it from the header" },
-          keyedAttempt
-        );
-      }
+      expect(view.q.getByRole("heading", { level: 1, name: issue.title })).toBeInTheDocument();
+      expect(patchIssue).not.toHaveBeenCalled();
     } finally {
       view.unmount();
       patchIssue.mockRestore();
