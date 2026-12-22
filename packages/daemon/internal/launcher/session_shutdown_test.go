@@ -20,8 +20,9 @@ const launcherTermDialerEnv = "LEGION_LAUNCHER_TEST_TERM_DIALER"
 // it keeps working through its grace, and the work it finishes then is written to its session. Once
 // it is ready it waits for SIGTERM, then opens a fresh connection to its generation's session socket
 // and records whether anything answered, as an agent's last write after its pool went idle would.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestLauncherTermDialer(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	if os.Getenv(launcherTermDialerEnv) != "1" {
 		return
 	}
