@@ -8,9 +8,9 @@ import (
 )
 
 // issueTablesVersion is the version of the migration this file tests,
-// 20261219041602_core_issue_tables, which splits each project's obligation table into the tables of
+// 20261222034841_core_issue_tables, which splits each project's obligation table into the tables of
 // its issues and keeps the project's outage row.
-const issueTablesVersion = 20261219041602
+const issueTablesVersion = 20261222034841
 
 // obligationEntry is the JSON of one entry of an obligation table, as the composed step saves it
 // (internal/core/daemon's Entry): a step obligation of subject at episode, joined to the outage item
@@ -37,7 +37,7 @@ func jsonText(t *testing.T, store *Store, body string) string {
 	return rowsAsText(t, store, `select $1::jsonb::text`, body)[0]
 }
 
-// The migration 20261219041602_core_issue_tables splits each project table into the tables of its
+// The migration 20261222034841_core_issue_tables splits each project table into the tables of its
 // issues, and its way back joins them again. The project LEGION's table holds the entries of two
 // issues, LEGION-1 and LEGION-2, interleaved, two of them in the open outage item 3, one of each
 // issue, and the Highest rows of three issues, LEGION-3's an obligation that ended; the project
@@ -128,7 +128,7 @@ func TestTheIssueTablesMigrationSplitsEachProjectTableAndItsWayBackJoinsThem(t *
 	}
 }
 
-// The way back of 20261219041602_core_issue_tables starts the project table's counter at the
+// The way back of 20261222034841_core_issue_tables starts the project table's counter at the
 // greatest of the outage row's and every issue table's, so the release before mints above every id
 // this release minted: LEGION's outage row counts 42, and its issues' tables 45 and 30, so the
 // project table counts 45; and its now is the latest of the issue tables', 200. The control is the

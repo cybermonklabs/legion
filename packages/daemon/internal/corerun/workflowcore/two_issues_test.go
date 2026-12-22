@@ -54,7 +54,7 @@ func TestTwoIssuesMintTheSameIdAndBothDeliver(t *testing.T) {
 		r, report := planned(t)
 		runner := func() *workflowRunner {
 			c := workflowcore.ComposedWith(r.adapter(), outageFromTheIssuesCounter)
-			return corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](r.facts, c, c).WithClock(r.clock)
+			return corerun.NewComposed[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect](r.facts, c).WithClock(r.clock)
 		}
 		err := twoIssuesDeliver(r, report, runner)
 		if !errors.Is(err, errJoinLost) {
@@ -213,18 +213,17 @@ type outageEnd struct {
 	Item, Effect int64
 }
 
-// outageDispatch is Dispatch's outage route (dispatch.OutageWriter) as a test sees it: each write
-// is kept once by its key (dispatch.OutageKey: the project, the item and the effect); the same
-// write again is a replay, which keeps nothing more, and another write under a key it holds is
-// refused, as Dispatch answers 422 KEY_REUSED. carried is each core_outage row it took.
+// outageDispatch is Dispatch's outage route (dispatch.Client's OutageJoin and OutageEnd) as a test
+// sees it: each write is kept once by its key (dispatch.OutageKey: the project, the item and the
+// effect); the same write again is a replay, which keeps nothing more, and another write under a
+// key it holds is refused, as Dispatch answers 422 KEY_REUSED. carried is each core_outage row it
+// took.
 type outageDispatch struct {
 	kept    map[string]any
 	joins   []dispatch.OutageJoin
 	ends    []outageEnd
 	carried map[int64]bool
 }
-
-var _ dispatch.OutageWriter = (*outageDispatch)(nil)
 
 func newOutageDispatch() *outageDispatch {
 	return &outageDispatch{kept: map[string]any{}, carried: map[int64]bool{}}

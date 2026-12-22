@@ -1,12 +1,12 @@
--- 20261219041602_core_issue_tables.up.sql — the composed workflow's obligation table, split per
+-- 20261222034841_core_issue_tables.up.sql — the composed workflow's obligation table, split per
 -- issue.
 --
 -- Migration 20261217084904_core_obligations kept one obligation table per project: the state of
 -- core_obligation_tables is the composed state the release before saved, {"Table": {"Entries",
 -- "Highest", "Outage", "LastOutage", "LastEffect"}, "Issues": null}, which every apply of the
--- project locked and wrote. This release keeps one table per issue (INFRA-6532; INFRA-3570 plan
--- v155, p-tree-core). An obligation's issue is its subject before the first '/', and its core opens,
--- closes and withdraws it only in an apply to that issue (internal/core/daemon/table.go).
+-- project locked and wrote, so two applies of one project waited on each other. This release keeps
+-- one table per issue. An obligation's issue is its subject before the first '/', and its core
+-- opens, closes and withdraws it only in an apply to that issue (internal/core/daemon/table.go).
 -- core_issue_tables holds each issue's table: its entries and Highest rows, each in the order the
 -- project table held them, the counter its effects take their ids from, and the runner time of the
 -- table's last apply (now; the project table's now for a table this migration splits out).
@@ -59,7 +59,7 @@
 --       from core_issue_tables i where i.core = t.core and i.project = t.project), 0))),
 --     'Issues', null);
 -- drop table core_issue_tables;
--- delete from schema_version where version = 20261219041602;
+-- delete from schema_version where version = 20261222034841;
 -- commit;
 create table core_issue_tables (
   core text not null,

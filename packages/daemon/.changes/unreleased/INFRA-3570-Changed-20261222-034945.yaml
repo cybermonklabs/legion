@@ -9,10 +9,10 @@ body: |-
     the outage writes keep ids of their own, so Dispatch still keeps each by (project, item, effect).
     A point applies once under the key `point:<project>:<kind>:<episode>:<point>:<subject>`, which
     names its obligation and the point, in place of `point:<project>:<id>`. Store migration
-    20261219041602_core_issue_tables splits each project table, every counter starting above the
+    20261222034841_core_issue_tables splits each project table, every counter starting above the
     ids it minted, and drops `core_obligation_tables.now`; its way back joins the issue tables into
     the project table again, its counter above every id minted since, and must run before the way
     back of 20261218200127_legacy_agent_waits. Queued `core_point` rows stay both ways.
-time: 2026-12-19T04:26:33Z
+time: 2026-12-22T03:49:45Z
 custom:
-    Issue: INFRA-6532
+    Issue: INFRA-3570

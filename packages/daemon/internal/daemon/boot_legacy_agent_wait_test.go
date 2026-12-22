@@ -29,7 +29,7 @@ const legacyAgentWaitsMigration = 20261218200127
 // it: every embedded migration below that version applied, each as Store.Migrate applies it
 // (storeWithholding), and the deploy's migrations, that one and each above it, in version order,
 // which the test applies once it seeded the waits (applyMigrationsByHand). The migrations above it
-// change what it wrote: 20261219041602_core_issue_tables splits the project table it opens each
+// change what it wrote: 20261222034841_core_issue_tables splits the project table it opens each
 // held start in into the tables of the issues.
 func legacyWaitsDeploy(t *testing.T) (*store.Store, []migrations.Migration) {
 	t.Helper()

@@ -69,7 +69,7 @@ type IssueTable struct {
 // (treelock.Ensure); a transaction store.TransactScoped did not open is refused
 // (treelock.ErrNotRunner), so no apply of the core skips the pool's fact gate. A project with no
 // outage row gets the empty row; an issue with no table gets an empty one whose counter starts at
-// the outage row's, which store migration 20261219041602_core_issue_tables started at the project
+// the outage row's, which store migration 20261222034841_core_issue_tables started at the project
 // table's LastEffect, so the issue's effects take ids above every id the project table minted
 // before the split.
 //

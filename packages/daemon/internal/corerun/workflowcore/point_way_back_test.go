@@ -27,9 +27,9 @@ import (
 const obligationsVersion = 20261217084904
 
 // issueTablesVersion is the migration that splits the project's obligation table into the tables of
-// its issues (20261219041602_core_issue_tables), whose way back joins them into the project table
+// its issues (20261222034841_core_issue_tables), whose way back joins them into the project table
 // again. It stands above obligationsVersion, so a rollback runs its way back first.
-const issueTablesVersion = 20261219041602
+const issueTablesVersion = 20261222034841
 
 // errPointNotFired is what the check of TestAWorkPointFiresAfterTheObligationTablesWayBackAndASecondUpgrade
 // answers where the work point of the obligation owed after the way back does not fire.
