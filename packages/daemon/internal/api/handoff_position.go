@@ -230,12 +230,17 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 			return err
 		}
 		// The base of the completing task's pull request, where it is a need's branch or its join
-		// branch rather than the issue's default branch (record.StoredPlan.BaseOf): the
-		// implementer's completion is held to a pull request against it (implementationPullRequest).
+		// branch rather than the issue's default branch: the base the task started on where a later
+		// version moved the plan's answer (record.PlanTask.StartedBase), else the plan's
+		// (record.StoredPlan.BaseOf). The implementer's completion is held to a pull request against
+		// it (implementationPullRequest).
 		if pos.plan != nil && !pos.noStep {
 			base, err := pos.plan.BaseOf(*issue, pos.task)
 			if err != nil {
 				return err
+			}
+			if row, ok := pos.plan.TaskOf(pos.task); ok && row.StartedBase != "" {
+				base = row.StartedBase
 			}
 			if base != issue.DefaultBranch {
 				pos.base = base

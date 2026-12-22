@@ -1222,6 +1222,9 @@ type Store interface {
 	// verifying stands over (PlanTask.VerifyingOver), the write of every entry into verifying. A task
 	// the plan does not hold is refused, naming it.
 	MarkVerifyingOver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error
+	// KeepStartedBase writes the base task's pull request started on (PlanTask.StartedBase) where
+	// it keeps none; a task the plan does not hold is refused, naming it.
+	KeepStartedBase(ctx context.Context, tx pgx.Tx, task TaskID, base string) error
 	// DeletePlan deletes the plan of issue at generation from its four tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// DeleteTasks deletes each of tasks, waiting or stopped, with its steps, and gives back the
