@@ -163,6 +163,8 @@ var runtimeControls = map[string]runtimeControl{
 	var proved []provedCI`},
 		{"packages/envoy/internal/dispatch/api/results_ci.go", "case ciOKProvesNothing(run):", `case ciOKProvesNothing(run) && check.BlockID != "` + runtimeGroupCheck + `":`},
 	}},
+	"unnamed-check-nowhere":  {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/checkapply/checkapply.go", "if !doc.named.Matches(repo, branch) {", "if false {"}}},
+	"named-check-everywhere": {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/checkapply/checkapply.go", "if c.branches.Matches(repo, branch) {", "if true {"}}},
 }
 
 // runtimeMergePath is the path of GitHub's merge of a pull request, and of a stack through its top

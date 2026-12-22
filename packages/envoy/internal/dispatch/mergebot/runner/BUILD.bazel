@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "checks.go",
         "compare.go",
+        "events.go",
         "evidence.go",
         "expression.go",
     ],
@@ -50,4 +51,11 @@ exports_files(
         "//.github/scripts:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
     ],
+)
+
+go_test(
+    name = "runner_test",
+    srcs = ["events_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":runner"],
 )
