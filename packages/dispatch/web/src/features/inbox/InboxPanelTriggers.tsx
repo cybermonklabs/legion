@@ -1,14 +1,9 @@
-import { createContext, lazy, type ReactNode, type RefObject } from "react";
+import { lazy, type ReactNode } from "react";
 import { ControlPopover } from "../../components/ControlRow";
 import { CONTROL } from "../../components/control-names";
 import type { DisplayMenuProps } from "../../components/DisplayMenu";
 import type { ViewPanelProps } from "../../components/ViewPanel";
-
-export const InboxPanelContainer = createContext<RefObject<HTMLDivElement | null> | undefined>(
-  undefined
-);
-export const INBOX_PANEL_SCROLL =
-  "max-h-[max(0px,calc(var(--available-height)_-_10px))] overflow-y-auto";
+import { INBOX_PANEL_SCROLL, InboxPanelContainer } from "./inbox-panel-context";
 
 const loadFields = () => import("./InboxPanels");
 export const InboxFieldControl = lazy(() =>

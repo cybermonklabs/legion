@@ -20,7 +20,7 @@ import type { DisplayMenuSection } from "../../components/DisplayMenu";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { buildAgentLivePath } from "../refs/page-routes";
 
-import { INBOX_PANEL_SCROLL, InboxPanelContainer } from "./InboxPanelTriggers";
+import { INBOX_PANEL_SCROLL, InboxPanelContainer } from "./inbox-panel-context";
 
 const FIELD_ROW = "h-7! pointer-coarse:h-9!";
 const FIELD_BUTTON = `${FIELD_ROW} w-full min-w-0 justify-between! px-2!`;

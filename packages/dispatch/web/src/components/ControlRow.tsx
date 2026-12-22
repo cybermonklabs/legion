@@ -1,13 +1,11 @@
-import { Popover, PopoverPopup, PopoverTrigger } from "@legion/design/ui/popover";
 import {
   type ComponentType,
   type FocusEvent,
   type KeyboardEvent,
+  lazy,
   type ReactNode,
   type RefObject,
   Suspense,
-  useCallback,
-  useContext,
   useId,
   useLayoutEffect,
   useRef,
@@ -31,6 +29,7 @@ import {
 } from "./bar-look";
 import { Chip } from "./Chip";
 import { ColumnsMenu, type ColumnsMenuProps } from "./ColumnsMenu";
+import type { ControlPopupProps } from "./ControlPopup";
 import { CONTROL, type ControlSize, controlIn, controlSidePadding } from "./control-names";
 import { DisplayMenu, type DisplayMenuProps } from "./DisplayMenu";
 import { type FilterChip, filterChips } from "./filter-chips";
@@ -38,7 +37,6 @@ import { ARM_ON_PRESS, landWhole, useFocusPlace } from "./focus-place";
 import { MoreMenu } from "./MoreMenu";
 import { useNarrowBar } from "./narrow-bar";
 import { PANEL_FRAME, PanelTrigger, type PanelTriggerProps } from "./PanelTrigger";
-import { closeUnderDialogs, EnclosingPanel } from "./panel-nesting";
 import { SEARCH_HINT_ROOM, SearchBox, type SearchBoxProps } from "./SearchBox";
 import { SegmentedControl, type SegmentedControlProps } from "./SegmentedControl";
 import { ViewPanel, type ViewPanelProps } from "./ViewPanel";
@@ -73,10 +71,12 @@ interface ControlPopoverProps
     | "role"
     | "size"
   > {
-  readonly children: (close: () => void, container: RefObject<HTMLDivElement | null>) => ReactNode;
+  readonly children: ControlPopupProps["children"];
 }
 
-const NO_INNER_PORTALS: ReadonlySet<HTMLElement> = new Set();
+const LazyControlPopup = lazy(() =>
+  import("./ControlPopup").then(({ ControlPopup }) => ({ default: ControlPopup }))
+);
 
 export function ControlPopover({
   actionName,
@@ -96,24 +96,40 @@ export function ControlPopover({
 }: ControlPopoverProps): ReactNode {
   const anchor = useRef<HTMLButtonElement>(null);
   const popup = useRef<HTMLDivElement>(null);
-  const hold = useContext(EnclosingPanel);
-  // Options and More must count this portal as their content when they check outside presses.
-  const attachPopup = useCallback(
-    (node: HTMLDivElement | null) => {
-      popup.current = node;
-      if (node === null) return;
-      const release = hold?.(node);
-      const closeUnderLegacyDialog = closeUnderDialogs(node, anchor, NO_INNER_PORTALS, () =>
-        onOpenChange(false)
-      );
-      return () => {
-        release?.();
-        closeUnderLegacyDialog();
-        popup.current = null;
-      };
-    },
-    [hold, onOpenChange]
-  );
+  const popupId = useId();
+  const [popupReady, setPopupReady] = useState(false);
+  useLayoutEffect(() => {
+    const button = anchor.current;
+    if (!open || button === null) return;
+    const doc = button.ownerDocument;
+    const win = doc.defaultView;
+    const dismissWhileLoading = (event: Event) => {
+      if (popup.current === null && event.target instanceof Node && !button.contains(event.target))
+        onOpenChange(false);
+    };
+    const escapeOnTrigger = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || inputMethodKey(event)) return;
+      if (!(event.target instanceof Node) || !button.contains(event.target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onOpenChange(false);
+    };
+    // Options and More listen for Escape in document capture, before it can reach the button.
+    win?.addEventListener("keydown", escapeOnTrigger, true);
+    if (!popupReady) {
+      doc.addEventListener("pointerdown", dismissWhileLoading, true);
+      doc.addEventListener("focusin", dismissWhileLoading, true);
+    }
+    return () => {
+      win?.removeEventListener("keydown", escapeOnTrigger, true);
+      doc.removeEventListener("pointerdown", dismissWhileLoading, true);
+      doc.removeEventListener("focusin", dismissWhileLoading, true);
+      // Options or More can remove the trigger before Base UI sees the closing click.
+      queueMicrotask(() => {
+        if (!button.isConnected) onOpenChange(false);
+      });
+    };
+  }, [onOpenChange, open, popupReady]);
   const look = appearance?.kind === "bar" ? appearance.look : undefined;
   const countShown = count !== undefined && count > 0;
   const tone: BarTone = look?.filled ? "filled" : countShown ? "tint" : "quiet";
@@ -125,21 +141,32 @@ export function ControlPopover({
       ? appearance.className
       : barButton(size, tone, glyph !== undefined);
   return (
-    <Popover onOpenChange={onOpenChange} open={open}>
-      <PopoverTrigger
+    <>
+      <button
+        aria-controls={open && popupReady ? popupId : undefined}
+        aria-expanded={open}
+        aria-haspopup="dialog"
         aria-label={triggerName}
         className={className}
         data-control={control}
         data-dd-action-name={actionName}
+        data-design-focus=""
+        onClick={(event) => {
+          // Some browsers do not focus buttons on a pointer press.
+          if (!open) event.currentTarget.focus({ preventScroll: true });
+          onOpenChange(!open);
+        }}
         onKeyDown={(event) => {
-          if (!openOnArrow || open || inputMethodKey(event)) return;
-          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+          if (inputMethodKey(event)) return;
+          if (!openOnArrow || open || (event.key !== "ArrowDown" && event.key !== "ArrowUp"))
+            return;
           event.preventDefault();
           event.stopPropagation();
           onOpenChange(true);
         }}
         ref={anchor}
-        render={<button role={role} type="button" />}
+        role={role}
+        type="button"
       >
         {glyph === undefined ? (
           <>
@@ -149,18 +176,24 @@ export function ControlPopover({
         ) : (
           badged(glyph, count)
         )}
-      </PopoverTrigger>
-      <Suspense fallback={null}>
-        <PopoverPopup
-          align={align === "left" ? "start" : "end"}
-          aria-label={name}
-          className={`overflow-visible! ${panelClassName ?? ""}`}
-          ref={attachPopup}
-        >
-          {open ? children(() => onOpenChange(false), popup) : null}
-        </PopoverPopup>
-      </Suspense>
-    </Popover>
+      </button>
+      {open ? (
+        <Suspense fallback={null}>
+          <LazyControlPopup
+            align={align}
+            anchor={anchor}
+            className={panelClassName}
+            id={popupId}
+            label={name}
+            onOpenChange={onOpenChange}
+            onReadyChange={setPopupReady}
+            popup={popup}
+          >
+            {children}
+          </LazyControlPopup>
+        </Suspense>
+      ) : null}
+    </>
   );
 }
 
